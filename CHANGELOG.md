@@ -35,7 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The self-checks of `analyze`, `events` and `rerank` on a `highlights.json` without `style` (hand-made or foreign) use the fallback of the other readers (the recorded `style_base`, then the style the detection chose, then `action`), so such a gameplay file gets the kill-feed checks too; files with `style` are checked as before (#1015).
 - The installers (`install.sh`, `install.ps1`) refuse or pass on a version with a very long number part (such as `0.99999999999.0`) cleanly instead of failing with a shell or PowerShell conversion error (#1273).
 - A scene pass that was hard-killed (power loss, a forced kill) no longer leaves its large split and window scene proxies in the source cache: the next scene pass removes those of runs that are gone (#1271).
 - `mix` content QA no longer fails an under-filled selection of three or more categories inside the length window on max_share: it accepts up to 48% (40% of the budget at the shortest accepted length) (#1272).
