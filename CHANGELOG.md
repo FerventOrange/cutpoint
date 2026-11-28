@@ -35,7 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `cutpoint rerank` to a style with overlays (`sport`, `action`, `commentary`) now stops with `needs_analyze` (`layer:overlay` in `outputs.missing`) when the overlay layer never looked for that style's overlays, such as after `cutpoint events` on a `gaming` or `funny` project, instead of ranking without the overlay boost. A layer that looked for them and read none (no vision model, vision off, none shown) still counts as run (#1301).
 - The installers (`install.sh`, `install.ps1`) refuse or pass on a version with a very long number part (such as `0.99999999999.0`) cleanly instead of failing with a shell or PowerShell conversion error (#1273).
 - A scene pass that was hard-killed (power loss, a forced kill) no longer leaves its large split and window scene proxies in the source cache: the next scene pass removes those of runs that are gone (#1271).
 - `mix` content QA no longer fails an under-filled selection of three or more categories inside the length window on max_share: it accepts up to 48% (40% of the budget at the shortest accepted length) (#1272).
