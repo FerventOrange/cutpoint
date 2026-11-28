@@ -481,7 +481,8 @@ def write_private(
     (``file``) first, then a temporary file in the same folder is made owner-only (``file``: mode
     0o600 on POSIX, the owner-only DACL on Windows) before any byte is written, flushed and
     fsync-ed, and replaces ``path`` (``Path.replace``), which is checked again; on POSIX the folder
-    is fsync-ed too. The temporary file is removed when it can be, also when a step fails.
+    is fsync-ed too. The unique temporary file is removed when it can be, also when a step fails
+    (see ``temp`` for the fixed one).
 
     ``temp``: a fixed name for the temporary file instead of a unique one, for a caller that
     records it in a journal before the write. It is created exclusively (``O_EXCL``, mode 0o600:

@@ -900,6 +900,35 @@ def test_install_binary_failed_rename_changes_neither_file(
     assert sorted(p.name for p in dst_dir.iterdir()) == ["LICENSE", "fake.zip"]
 
 
+def test_install_binary_locked_binary_names_a_running_cliproxyapi(
+    temp_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The binary's rename stays locked (Windows error 32): say a running CLIProxyAPI holds it."""
+    zip_path = tmp_path / "valid.zip"
+    bin_name = "cli-proxy-api.exe" if sys.platform == "win32" else "cli-proxy-api"
+    _write_zip(zip_path, [(bin_name, b"new binary")])
+    monkeypatch.setattr(cliproxy, "_detect_platform_asset", lambda: ("fake.zip", "any_hash"))
+    monkeypatch.setattr(
+        "cutpoint.events.setup.download",
+        lambda url, dst, sha256: dst.write_bytes(zip_path.read_bytes()),
+    )
+    dst_dir = temp_home / "tools" / "cliproxy"
+    dst_dir.mkdir(parents=True)
+    (dst_dir / bin_name).write_bytes(b"old binary")
+
+    def locked(src: object, dst: object) -> None:
+        err = PermissionError(13, "The process cannot access the file")
+        err.winerror = 32  # type: ignore[attr-defined]
+        raise err
+
+    monkeypatch.setattr(cache.os, "replace", locked)
+    monkeypatch.setattr(cache.time, "sleep", lambda _s: None)
+    with pytest.raises(cliproxy.ProxyError, match="running CLIProxyAPI"):
+        cliproxy._install_binary(dst_dir)
+    assert (dst_dir / bin_name).read_bytes() == b"old binary"
+    assert sorted(p.name for p in dst_dir.iterdir()) == [bin_name, "fake.zip"]
+
+
 def test_install_binary_removes_temp_files_a_hard_kill_left(
     temp_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

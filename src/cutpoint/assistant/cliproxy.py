@@ -840,6 +840,17 @@ def _install_binary(dst_dir: Path) -> Path:
     except (OSError, tarfile.TarError, zipfile.BadZipFile, ProxyError) as err:
         if isinstance(err, ProxyError):
             raise
+        cause = err.__cause__
+        if (
+            isinstance(err, PermissionError)
+            and getattr(cause, "winerror", None) in (5, 32)
+            and str(final_bin) in str(err)
+        ):  # cache.retry_locked gave up on the binary's rename (the LICENSE's names its own path)
+            raise ProxyError(
+                f"cannot replace {final_bin}: it is in use, most likely by a running "
+                "CLIProxyAPI (for example from `cutpoint ui`); stop it and re-run "
+                f"({getattr(cause, 'strerror', None)})"
+            ) from err
         raise ProxyError(f"failed to extract CLIProxyAPI: {err}") from err
 
     return final_bin
