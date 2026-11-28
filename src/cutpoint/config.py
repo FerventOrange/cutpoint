@@ -255,7 +255,7 @@ def _load_config(path: Path) -> Config:
 
 def _memory_guard(path: Path, data: dict) -> float:
     """``memory_guard``: GB of RAM the memory guard keeps free (:mod:`cutpoint.memguard`), 0
-    or more; 0 turns it off. Default :data:`MEMORY_GUARD_GB`."""
+    or more; 0 turns it off, also its unloading of Ollama's models. Default :data:`MEMORY_GUARD_GB`."""
     value = data.get("memory_guard")
     if value is None:
         return MEMORY_GUARD_GB

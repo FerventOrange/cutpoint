@@ -2321,7 +2321,11 @@ matches. A vision server on this machine that is not Ollama gets only the
 RAM check and a `WARNING`, as Cutpoint cannot unload it: llama-server, LM Studio and other
 OpenAI-compatible servers have no unload request in that API, so `--batch-size` does not free
 their memory either. A hosted Vision provider has nothing on this machine to free and gets no
-extra request.
+extra request. With `memory_guard` `0` nothing is checked and Cutpoint never frees Ollama's
+models because memory is short: a model Ollama still holds stays loaded while Whisper, PANNs and
+the other models load, so the free memory of the machine must cover both (a run's vision model is
+still unloaded when its VLM layer is done; `ollama stop <model>` frees one, and Ollama drops an
+idle model after its `keep_alive`, 5 minutes by default).
 
 Ollama reloads a model asked for another context size (`num_ctx`), about 7 s for `qwen3.5:9b`.
 AI Chat asks for 50000 (`context_tokens`); vision requests need 8192 (16384 for the VLM layer
