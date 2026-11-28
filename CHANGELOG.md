@@ -35,7 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A damaged member inside an intact 360 view-layer archive (audit #1085 A728, #1232) no longer counts as cached: the presence check of `cutpoint 360 analyze` also tests the zip CRC of every member (streamed, no arrays kept), so that clip is computed again without `--force`; intact archives stay cached.
 - The installers (`install.sh`, `install.ps1`) refuse or pass on a version with a very long number part (such as `0.99999999999.0`) cleanly instead of failing with a shell or PowerShell conversion error (#1273).
 - A scene pass that was hard-killed (power loss, a forced kill) no longer leaves its large split and window scene proxies in the source cache: the next scene pass removes those of runs that are gone (#1271).
 - `mix` content QA no longer fails an under-filled selection of three or more categories inside the length window on max_share: it accepts up to 48% (40% of the budget at the shortest accepted length) (#1272).
