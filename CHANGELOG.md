@@ -35,7 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `cutpoint mix` on a very short `--target` no longer lets a category's first clip past `max_share` (such as a 20 s crash with its reaction on a 30 s target): a shorter clip takes its place. With none, the edit is shorter (`length_s`), or `mix` stops with "Nothing selected" when no clip fits. Targets where first clips fit (about 56 s and up for 20 s clips) select as before (#1298).
 - The installers (`install.sh`, `install.ps1`) refuse or pass on a version with a very long number part (such as `0.99999999999.0`) cleanly instead of failing with a shell or PowerShell conversion error (#1273).
 - A scene pass that was hard-killed (power loss, a forced kill) no longer leaves its large split and window scene proxies in the source cache: the next scene pass removes those of runs that are gone (#1271).
 - `mix` content QA no longer fails an under-filled selection of three or more categories inside the length window on max_share: it accepts up to 48% (40% of the budget at the shortest accepted length) (#1272).
