@@ -394,6 +394,24 @@ def test_the_chat_only_light_index_never_needs_analyze(home, tmp_path, monkeypat
     assert features_of(project, "action") == {"layer:crash"}
 
 
+def test_overlays_never_looked_for_need_analyze(home, tmp_path, monkeypatch):
+    """#1301: ``events`` on a gameplay project lists the overlay layer but looks for no
+    overlay kind; a style with overlays needs analyze, unless the layer looked for its kinds
+    (also when it then read nothing)."""
+    project = make_project(home, tmp_path, layers=("audio", "ocr", "overlay"))
+    monkeypatch.setattr(rerank, "_events_extra", lambda: True)
+    plan = analyze.LayerPlan(layers={"reactions": ("audio",), "keyframes": ("overlay",)})
+    monkeypatch.setattr(analyze, "plan_layers", lambda *a, **k: plan)
+    assert features_of(project, "sport") == {"layer:overlay"}
+    ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
+    ev["stats"] = {"overlays": {"kinds": ["scoreboard", "gauge"], "skipped": "no vision client"}}
+    (project / "events.json").write_text(json.dumps(ev), encoding="utf-8")
+    assert features_of(project, "sport") == set()
+    (miss,) = rerank.readiness(project, read(project), get_style("commentary")).missing
+    assert miss.feature == "layer:overlay"  # lower-thirds never looked for
+    assert miss.detail == "the overlay layer never looked for the commentary style's overlays"
+
+
 def test_no_events_extra_needs_no_layer(home, tmp_path):
     project = make_project(home, tmp_path, layers=())
     assert features_of(project, "action") == set()
