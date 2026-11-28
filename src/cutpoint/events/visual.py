@@ -811,8 +811,8 @@ def light_todo(
     force: bool = False,
 ) -> list[float]:
     """The times :func:`compute_light` would index for ``src`` (none when it has a full
-    index: the chat reads that)."""
-    if cache_path(src, VisualParams()).exists():
+    index: the chat reads that; an empty or damaged full index is none)."""
+    if _cached(src, VisualParams()):
         return []
     old = None if force else load_visual_light(src, params)
     done = (old.meta.get("done") or []) if old is not None else []

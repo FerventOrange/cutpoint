@@ -7,6 +7,7 @@ import os
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from cutpoint.events import common, pipeline, sheets, voice
@@ -30,7 +31,8 @@ def _source(tmp_path: Path, name: str) -> Source:
 def _cache_voice(src: Source) -> None:
     path = voice.cache_path(src, voice.VoiceParams())
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"")  # needs_run checks only that the file exists at the keyed path
+    names = ["wind_db", "level_db", "vad", *voice._grid_names()]
+    np.savez(path, **{n: np.zeros(3, np.float32) for n in names})
 
 
 @pytest.fixture
@@ -166,6 +168,19 @@ def test_needs_run_checks_the_cache_files(tmp_path: Path):
     assert not voice.needs_run([a], params)
     assert voice.needs_run([a], params, force=True)
     assert voice.needs_run([a, b], params)
+
+
+@pytest.mark.parametrize("damage", ["empty", "garbage", "missing-arrays"])
+def test_needs_run_reruns_an_empty_or_damaged_cache(tmp_path: Path, damage):
+    """#1260: a zero-byte, garbage or incomplete cache is not present: the layer re-runs."""
+    src = _source(tmp_path, "a")
+    path = voice.cache_path(src, voice.VoiceParams())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if damage == "missing-arrays":
+        np.savez(path, vad=np.zeros(3, np.float32))
+    else:
+        path.write_bytes(b"" if damage == "empty" else b"not a zip archive")
+    assert voice.needs_run([src], voice.VoiceParams())
 
 
 def test_needs_run_reruns_a_changed_source(tmp_path: Path, monkeypatch):
