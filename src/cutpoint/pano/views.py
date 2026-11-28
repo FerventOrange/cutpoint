@@ -239,9 +239,9 @@ def load_views(src: Path, params: ViewParams | None = None) -> PanoViews | None:
 
 def views_current(src: Path, params: ViewParams | None = None) -> bool:
     """Whether :func:`load_views` would return the clip's view layer, without decompressing
-    its arrays: the same file, meta and pair checks, on the archive's member list and its
-    ``pair`` token only. A member damaged inside an intact archive is only found by
-    :func:`load_views`."""
+    its arrays into memory: the same file, meta and pair checks, on the archive's member list
+    and its ``pair`` token, plus the zip CRC of every member (streamed, nothing kept), so a
+    member damaged inside an intact archive is not current and is computed again."""
     got = _current_meta(src, params)
     if got is None:
         return False
@@ -251,7 +251,7 @@ def views_current(src: Path, params: ViewParams | None = None) -> bool:
         return False
     try:
         with np.load(io.BytesIO(data), allow_pickle=False) as z:  # lazy: members on access
-            return _paired(z, meta)
+            return _paired(z, meta) and z.zip.testzip() is None
     except cache.NPZ_ERRORS:
         return False
 
