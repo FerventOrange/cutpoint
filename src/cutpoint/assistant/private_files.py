@@ -472,6 +472,7 @@ def write_private(
     path: Path,
     data: str | bytes,
     *,
+    temp: Path | None = None,
     directory: Callable[[Path], object] = private_directory,
     file: Callable[[Path], object] = private_file,
 ) -> None:
@@ -482,14 +483,25 @@ def write_private(
     fsync-ed, and replaces ``path`` (``Path.replace``), which is checked again; on POSIX the folder
     is fsync-ed too. The temporary file is removed when it can be, also when a step fails.
 
+    ``temp``: a fixed name for the temporary file instead of a unique one, for a caller that
+    records it in a journal before the write. It is created exclusively (``O_EXCL``, mode 0o600:
+    an existing file or symlink there raises FileExistsError and is left alone) and, unlike the
+    unique one, kept when a later step fails, as a hard kill would leave it: the caller's
+    recovery removes it.
+
     ``directory`` / ``file``: the checks to run (the callers pass their module's names, so a
     test that replaces them is honoured, as for :class:`Checked`)."""
     path = Path(path)
     directory(path.parent)
     if path.exists() or path.is_symlink():
         file(path)
-    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    temp = Path(name)
+    if temp is None:
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        temp, keep = Path(name), False
+    else:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # as mkstemp
+        fd = os.open(temp, flags, 0o600)
+        keep = True
     try:
         with os.fdopen(fd, "wb") as stream:
             file(temp)
@@ -505,8 +517,9 @@ def write_private(
             finally:
                 os.close(parent_fd)
     finally:
-        with contextlib.suppress(OSError):
-            temp.unlink()
+        if not keep:
+            with contextlib.suppress(OSError):
+                temp.unlink()
 
 
 def stamp(info: os.stat_result) -> tuple[int, ...]:

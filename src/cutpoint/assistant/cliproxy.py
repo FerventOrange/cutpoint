@@ -27,7 +27,7 @@ from typing import Any
 
 import requests
 
-from cutpoint import folders, paths, state
+from cutpoint import cache, folders, paths, state
 from cutpoint.assistant import _proxy_guardian, keys, proxy_tls
 from cutpoint.assistant.keys import KeyringError
 from cutpoint.assistant.private_files import (
@@ -780,11 +780,9 @@ def _install_binary(dst_dir: Path) -> Path:
     bin_name = "cli-proxy-api.exe" if sys.platform == "win32" else "cli-proxy-api"
     final_bin = dst_dir / bin_name
     final_license = dst_dir / "LICENSE"
-    tmp_bin = dst_dir / f"{bin_name}.tmp"
-    tmp_license = dst_dir / "LICENSE.tmp"
 
-    found_bin = False
-    found_license = False
+    bin_data: bytes | None = None
+    license_data: bytes | None = None
 
     try:
         if filename.endswith(".zip"):
@@ -797,13 +795,11 @@ def _install_binary(dst_dir: Path) -> Path:
                         )
                     base_name = p_member.name
                     if base_name in (bin_name, "cli-proxy-api", "cli-proxy-api.exe"):
-                        with zf.open(member) as src, tmp_bin.open("wb") as dst:
-                            dst.write(src.read())
-                        found_bin = True
+                        with zf.open(member) as src:
+                            bin_data = src.read()
                     elif base_name == "LICENSE":
-                        with zf.open(member) as src, tmp_license.open("wb") as dst:
-                            dst.write(src.read())
-                        found_license = True
+                        with zf.open(member) as src:
+                            license_data = src.read()
         else:
             with tarfile.open(archive_dst, "r:*") as tf:
                 for member in tf.getmembers():
@@ -816,31 +812,32 @@ def _install_binary(dst_dir: Path) -> Path:
                     if base_name in (bin_name, "cli-proxy-api", "cli-proxy-api.exe"):
                         f = tf.extractfile(member)
                         if f is not None:
-                            with tmp_bin.open("wb") as dst:
-                                dst.write(f.read())
-                            found_bin = True
+                            bin_data = f.read()
                     elif base_name == "LICENSE":
                         f = tf.extractfile(member)
                         if f is not None:
-                            with tmp_license.open("wb") as dst:
-                                dst.write(f.read())
-                            found_license = True
+                            license_data = f.read()
 
-        if not found_bin or not tmp_bin.exists():
+        if bin_data is None:
             raise ProxyError(
                 f"failed to extract {bin_name} from {filename}: member missing in archive"
             )
 
-        tmp_bin.chmod(0o755)
-        tmp_bin.replace(final_bin)
-        if found_license and tmp_license.exists():
-            tmp_license.replace(final_license)
+        # Each file goes through its own temp file and rename; the pair is not atomic. The
+        # binary is renamed first (the stack exits last in, first out), then the LICENSE; a
+        # failure before the binary's rename changes neither, one after it keeps the new binary
+        # with the LICENSE there before. Temp files are removed on any failure; those a hard
+        # kill left are swept for the big binary, and the fixed names of older versions here.
+        for old in (f"{bin_name}.tmp", "LICENSE.tmp"):
+            (dst_dir / old).unlink(missing_ok=True)
+        with contextlib.ExitStack() as stack:
+            if license_data is not None:
+                tmp_license = stack.enter_context(cache.atomic_path(final_license))
+                tmp_license.write_bytes(license_data)
+            tmp_bin = stack.enter_context(cache.atomic_path(final_bin, match=False, sweep=True))
+            tmp_bin.write_bytes(bin_data)
+            tmp_bin.chmod(0o755)
     except (OSError, tarfile.TarError, zipfile.BadZipFile, ProxyError) as err:
-        with contextlib.suppress(OSError):
-            if tmp_bin.exists():
-                tmp_bin.unlink()
-            if tmp_license.exists():
-                tmp_license.unlink()
         if isinstance(err, ProxyError):
             raise
         raise ProxyError(f"failed to extract CLIProxyAPI: {err}") from err

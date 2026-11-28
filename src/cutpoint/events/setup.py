@@ -46,6 +46,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from cutpoint import cache
 from cutpoint import paths as cutpoint_paths
 from cutpoint.events import paths
 from cutpoint.extras import LITE, install_hint
@@ -160,7 +161,6 @@ def download(
         SlowDownloadError: The download is slower than ``min_rate``.
     """
     sha256 = sha256.lower() if sha256 else None
-    part = dst.with_name(dst.name + ".part")
     if dst.exists() and (expected_size is None or dst.stat().st_size == expected_size):
         if sha256 is None or _sha256(dst) == sha256:
             logger.info("have %s", dst.name)
@@ -168,46 +168,48 @@ def download(
         # kept until a checked download replaces it: a failed one leaves it as it was
         logger.warning("%s does not match its sha256; downloading it again", dst.name)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    have = part.stat().st_size if part.exists() else 0
-    req = urllib.request.Request(url, headers={"User-Agent": "cutpoint-setup"})
-    if have:
-        req.add_header("Range", f"bytes={have}-")
-    logger.info("%s %s from %s", "resuming" if have else "downloading", dst.name, _host(url))
-    started = time.monotonic()
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        if have and resp.status != 206:  # server ignored Range: restart
-            have = 0
-        total = int(resp.headers.get("Content-Length") or 0) + have
-        mode = "ab" if have else "wb"
-        done, next_log = have, 0.0
-        first = done
-        with part.open(mode) as fh:
-            while chunk := resp.read1(1 << 20):  # returns what has arrived
-                fh.write(chunk)
-                done += len(chunk)
-                if min_rate is not None and (
-                    (elapsed := time.monotonic() - started) >= SLOW_START_WINDOW
-                ):
-                    if (rate := (done - first) / max(elapsed, 1e-9)) < min_rate:
-                        raise SlowDownloadError(
-                            f"{rate / 1e6:.2f} MB/s after {elapsed:.0f} s "
-                            f"(minimum {min_rate / 1e6:.2f} MB/s)"
+    with cache.resumable_path(dst) as part:  # kept on a failure, for the next run
+        have = part.stat().st_size if part.exists() else 0
+        req = urllib.request.Request(url, headers={"User-Agent": "cutpoint-setup"})
+        if have:
+            req.add_header("Range", f"bytes={have}-")
+        logger.info("%s %s from %s", "resuming" if have else "downloading", dst.name, _host(url))
+        started = time.monotonic()
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            if have and resp.status != 206:  # server ignored Range: restart
+                have = 0
+            total = int(resp.headers.get("Content-Length") or 0) + have
+            mode = "ab" if have else "wb"
+            done, next_log = have, 0.0
+            first = done
+            with part.open(mode) as fh:
+                while chunk := resp.read1(1 << 20):  # returns what has arrived
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if min_rate is not None and (
+                        (elapsed := time.monotonic() - started) >= SLOW_START_WINDOW
+                    ):
+                        if (rate := (done - first) / max(elapsed, 1e-9)) < min_rate:
+                            raise SlowDownloadError(
+                                f"{rate / 1e6:.2f} MB/s after {elapsed:.0f} s "
+                                f"(minimum {min_rate / 1e6:.2f} MB/s)"
+                            )
+                        min_rate = None  # checked once
+                    if total and done / total >= next_log:
+                        logger.info(
+                            "%s %5.1f%% of %.2f GB", dst.name, 100 * done / total, total / 1e9
                         )
-                    min_rate = None  # checked once
-                if total and done / total >= next_log:
-                    logger.info("%s %5.1f%% of %.2f GB", dst.name, 100 * done / total, total / 1e9)
-                    next_log += 0.1
-    # checked before it replaces dst: a bad download never removes a working older file
-    if sha256 is not None and (actual := _sha256(part)) != sha256:
-        part.unlink(missing_ok=True)
-        raise RuntimeError(f"{dst.name}: sha256 mismatch (expected {sha256}, got {actual})")
-    if (
-        sha256 is None
-        and expected_size is not None
-        and (got := part.stat().st_size) != (expected_size)
-    ):  # cut short: the .part stays for the next run to resume
-        raise RuntimeError(f"{dst.name}: {got} bytes downloaded, expected {expected_size}")
-    part.replace(dst)
+                        next_log += 0.1
+        # checked before it replaces dst: a bad download never removes a working older file
+        if sha256 is not None and (actual := _sha256(part)) != sha256:
+            part.unlink(missing_ok=True)
+            raise RuntimeError(f"{dst.name}: sha256 mismatch (expected {sha256}, got {actual})")
+        if (
+            sha256 is None
+            and expected_size is not None
+            and (got := part.stat().st_size) != (expected_size)
+        ):  # cut short: the .part stays for the next run to resume
+            raise RuntimeError(f"{dst.name}: {got} bytes downloaded, expected {expected_size}")
     return dst
 
 
@@ -256,7 +258,7 @@ def _download_mirrors(urls: list[str], dst: Path, size: int, sha256: str) -> Pat
     for i, url in enumerate(urls):
         host = _host(url)
         min_rate = PANNS_MIN_RATE if i < len(urls) - 1 else None
-        part = dst.with_name(dst.name + ".part")
+        part = cache.resumable_part(dst)
         try:
             try:
                 had_part = part.exists()
@@ -320,7 +322,7 @@ def install_visual() -> None:
     head = paths.aesthetic_head()
     _download_mirrors(list(AESTHETIC_MIRRORS), head, AESTHETIC_SIZE, AESTHETIC_SHA256)
     old = head.with_suffix(".pth")
-    for f in (old, old.with_name(old.name + ".part")):
+    for f in (old, cache.resumable_part(old)):
         f.unlink(missing_ok=True)
     for m in ("torch", "open_clip"):
         if importlib.util.find_spec(m) is None:

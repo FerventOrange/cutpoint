@@ -495,6 +495,23 @@ def atomic_path(path: Path, *, match: bool = True, sweep: bool = False) -> Itera
         raise
 
 
+def resumable_part(path: Path) -> Path:
+    """The ``<name>.part`` file :func:`resumable_path` writes ``path`` through."""
+    return path.with_name(path.name + ".part")
+
+
+@contextlib.contextmanager
+def resumable_path(path: Path) -> Iterator[Path]:
+    """Yield ``<name>.part`` beside ``path`` (:func:`resumable_part`) for a download to write or
+    append to, renamed onto ``path`` when the block ends, so ``path`` is left as it was until
+    the whole file is there. Unlike :func:`atomic_path` the name is fixed and the file is kept
+    when the block fails (Ctrl+C included), so the next run can resume it; a block that finds
+    its bytes bad removes it itself."""
+    part = resumable_part(path)
+    yield part
+    part.replace(path)
+
+
 def save_bytes(path: Path, data: bytes, *, parents: bool = False, durable: bool = False) -> None:
     """Atomically write ``data`` (unique temp file, then rename), with the mode a plain
     write would give (:func:`match_mode`); ``parents``: create the missing folders first.

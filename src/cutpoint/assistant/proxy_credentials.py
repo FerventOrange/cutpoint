@@ -474,19 +474,16 @@ class CredentialStore:
                 private_file(path)
             if stage.exists() or stage.is_symlink():
                 raise OSError("unowned credential staging file")
+            # the marker owns the fixed-name stage first: a failed or killed write leaves it
+            # for _recover_stage, and one that finds it taken never touches it
             self._write_marker("stored", managed, stage=True)
             try:
-                fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                write_private(
+                    path, content, temp=stage, directory=private_directory, file=private_file
+                )
             except FileExistsError:
                 self._write_marker("stored", managed)
                 raise
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-                private_file(stage)
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            stage.replace(path)
-            private_file(path)
             self._write_marker("stored", managed)
 
     def prepare(self) -> None:

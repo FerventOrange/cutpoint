@@ -383,7 +383,7 @@ def on_network(p: Path) -> bool:
     try:
         if sys.platform == "win32":
             try:
-                kind = projectdelete._drive_type(p.anchor)
+                kind = winvol.drive_type(p.anchor)
                 remote = kind in (winvol.DRIVE_REMOVABLE, winvol.DRIVE_REMOTE)
                 _REMOTE[key] = remote
                 return remote
