@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from cutpoint.events import regions
 from cutpoint.events.layers import OVERLAY_STYLES
 from cutpoint.events.regions import HudPreset, as_list, game_key_for_path, load_preset
 from cutpoint.styles import style_names
@@ -370,6 +371,14 @@ def from_dict(data: dict[str, Any]) -> EventType:
 
 _warned_types: set[tuple[str, str]] = set()  # (path, game) of presets already warned about
 _warned_resolve: set[tuple[str, str]] = set()  # (game, error) resolve already warned about
+
+
+def new_run() -> None:
+    """Forget the presets warned about: each run (a command, a UI re-rank preview) warns again,
+    once per preset and error (HUD preset file warnings too), also in a process that ran before (``cutpoint ui``, #1226)."""
+    _warned_types.clear()
+    _warned_resolve.clear()
+    regions.new_run()
 
 
 def types_for(preset: HudPreset | None) -> tuple[EventType, ...]:

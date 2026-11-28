@@ -32,6 +32,7 @@ from cutpoint import (
 )
 from cutpoint.assistant.providers import AUTO_SERVER_MODEL
 from cutpoint.errors import FolderBusyError, NeedsAnalyzeError, StaleRankingError
+from cutpoint.events import eventtypes
 from cutpoint.ffmpeg_utils import MediaInfo
 from cutpoint.scenes import LONG_FILE_S, SCENES_FILE, scores_scenes
 from cutpoint.sources import TRANSCRIPT_MODELS
@@ -434,6 +435,18 @@ def test_an_injected_cuda_answer_is_used_instead_of_torch(home, tmp_path, monkey
 
 
 # --------------------------------------------------------------------------- ranking and ids
+def test_each_ranking_starts_a_new_warning_run(home, tmp_path, monkeypatch):
+    # #1226: the ui preview calls ranked() in the long-running process
+    calls: list[int] = []
+    monkeypatch.setattr(eventtypes, "new_run", lambda: calls.append(1))
+    project = make_project(home, tmp_path)
+    hl = read(project)
+    calls.clear()
+    for _ in range(2):
+        rerank.ranked(project, hl, get_style("funny"))
+    assert len(calls) == 2
+
+
 def test_the_preview_equals_the_saved_ranking_and_writes_nothing(home, tmp_path):
     project = make_project(home, tmp_path)
     files = {p.name: p.read_bytes() for p in project.iterdir()}

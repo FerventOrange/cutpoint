@@ -2881,6 +2881,9 @@ def _run_project(args: argparse.Namespace) -> Path | None:
 def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     """Run the command; errors are logged (and recorded for --json) as an exit code.
     ``argv``: the command line, for ``progress.json``."""
+    from cutpoint.events import eventtypes  # noqa: PLC0415
+
+    eventtypes.new_run()  # a preset warning is once per run, not per process (#1226)
     try:
         with _stop_signal_as_interrupt(), _recorded(args, argv):
             code = args.func(args)

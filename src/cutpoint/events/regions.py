@@ -329,6 +329,12 @@ _warned_invalid: set[Path] = set()  # invalid presets already warned about (once
 _warned_stale: set[Path] = set()  # stale presets already noted (once per path)
 
 
+def new_run() -> None:
+    """Forget the presets warned about (:func:`cutpoint.events.eventtypes.new_run` calls it)."""
+    _warned_invalid.clear()
+    _warned_stale.clear()
+
+
 # path -> ((mtime_ns, size, file id), parsed JSON): the preset and game_keys.json files read
 _parsed: dict[str, tuple[tuple[int, int, int], Any]] = {}
 
