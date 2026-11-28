@@ -104,6 +104,13 @@ def test_feed_checks_apply_to_gaming_only() -> None:
     assert selfcheck.feed_quiet(hl, ev_of({"a.mp4": stat(1, 1.0)})) == []
 
 
+def test_a_file_without_style_is_checked_as_its_fallback_style() -> None:
+    # hand-made: no style, no style_base; the detection chose gaming (#1015)
+    hl = hl_of(detection={"style": "gaming"})
+    del hl["style"], hl["style_base"]
+    assert codes(selfcheck.feed_quiet(hl, ev_of({"a.mp4": stat(22, 1.0)}))) == ["feed_quiet"]
+
+
 # --------------------------------------------------------------------------- feed_missing
 def no_region() -> dict[str, Any]:
     return {"frames": 100, "menu_frames": 0, "feed_regions": {}}
