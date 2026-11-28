@@ -473,7 +473,7 @@ class _ViewPass:
                 x, np.stack([r @ _selfie_rotation(r, self.wear) for r in rv]), self.selfie_rays
             )  # (B, 3, S, S)
             allv = torch.cat([views, sel[:, None]], 1).reshape(b * 9, 3, p.view_px, p.view_px)
-            e = self.models._embed(allv).view(b, 9, -1)
+            e = self.models.embed_crops(allv).view(b, 9, -1)
         if self.flip:
             e = e[:, DET_PERM]
         self.embs.append(e.cpu().numpy().astype(np.float16))
@@ -496,7 +496,7 @@ class _ViewPass:
         if crops:
             with torch.inference_mode():
                 self.crop_embs.append(
-                    self.models._embed(torch.cat(crops, 0)).cpu().numpy().astype(np.float16)
+                    self.models.embed_crops(torch.cat(crops, 0)).cpu().numpy().astype(np.float16)
                 )
 
     def _rows(

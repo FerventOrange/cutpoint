@@ -261,6 +261,18 @@ class DetectorWeightsMissing(WeightsMissing):
     disk."""
 
 
+def embed_crops(torch: Any, clip: Any, mean: Any, std: Any, dtype: Any, c: Any) -> Any:
+    """CLIP image embeddings (L2-normalised) of ``(N, 3, h, w)`` 0-1 crops: bicubic resize
+    to 224, normalise with ``mean`` / ``std``, cast to ``dtype``, ``clip.encode_image``."""
+    c = torch.nn.functional.interpolate(
+        c, size=(224, 224), mode="bicubic", antialias=True, align_corners=False
+    ).clamp(0, 1)
+    c = ((c - mean) / std).to(dtype)
+    with torch.inference_mode():
+        e = clip.encode_image(c).float()
+    return e / e.norm(dim=-1, keepdim=True)
+
+
 def square_crops(x: Any) -> list[Any]:
     """Three square crops of ``(N, C, H, W)`` frames along their long side: left, centre and
     right, or top, centre and bottom for portrait frames (views, no copies)."""
@@ -403,16 +415,9 @@ class VisualModels:
             time.perf_counter() - t0,
         )
 
-    def _embed(self, c: Any) -> Any:
+    def embed_crops(self, c: Any) -> Any:
         """CLIP image embeddings (L2-normalised) of ``(N, 3, h, w)`` 0-1 crops."""
-        torch = self.torch
-        c = torch.nn.functional.interpolate(
-            c, size=(224, 224), mode="bicubic", antialias=True, align_corners=False
-        ).clamp(0, 1)
-        c = ((c - self.mean) / self.std).to(self.dtype)
-        with torch.inference_mode():
-            e = self.clip.encode_image(c).float()
-        return e / e.norm(dim=-1, keepdim=True)
+        return embed_crops(self.torch, self.clip, self.mean, self.std, self.dtype, c)
 
     def run(self, frames: np.ndarray) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]:
         """Frame embeddings ``(B, 3, 768)``, detections and person-crop embeddings.
@@ -426,7 +431,7 @@ class VisualModels:
         x = torch.from_numpy(frames).to(self.device).permute(0, 3, 1, 2).float() / 255
         b, _, h, w = x.shape
         c = torch.cat(square_crops(x), 0)  # (3B, 3, s, s): left block, centre block, right block
-        e = self._embed(c)
+        e = self.embed_crops(c)
         emb = e.view(3, b, -1).permute(1, 0, 2).cpu().numpy().astype(np.float16)
         with torch.inference_mode():
             if self.device == "cuda":
@@ -478,7 +483,7 @@ class VisualModels:
                 where.append((i, j))
         box_embs = [np.full((len(d), emb.shape[2]), np.nan, np.float32) for d in dets]
         if crops:
-            be = self._embed(torch.cat(crops, 0)).cpu().numpy()
+            be = self.embed_crops(torch.cat(crops, 0)).cpu().numpy()
             for (i, j), v in zip(where, be, strict=True):
                 box_embs[i][j] = v
         return emb, dets, box_embs

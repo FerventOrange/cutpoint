@@ -34,7 +34,7 @@ def test_detector_run_drops_non_person_detections():
     models = object.__new__(visual.VisualModels)
     models.torch, models.device, models.dtype = torch, "cpu", torch.float32
     models.box_min_score, models.box_max = 0.5, 6
-    models._embed = lambda c: torch.ones(c.shape[0], 768)  # no CLIP weights in a unit test
+    models.embed_crops = lambda c: torch.ones(c.shape[0], 768)  # no CLIP weights in a unit test
     models.det = lambda _xs: [{"boxes": boxes, "labels": labels, "scores": scores}]
 
     frames = np.zeros((1, 100, 100, 3), np.uint8)

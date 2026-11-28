@@ -88,7 +88,7 @@ def test_clip_encoder_embeds_as_the_visual_layer_does():
     for h, w in ((48, 80), (80, 48)):
         frames = rng.integers(0, 256, (3, h, w, 3), dtype=np.uint8)
         x = torch.from_numpy(frames).permute(0, 3, 1, 2).float() / 255
-        want = vm._embed(torch.cat(square_crops(x), 0)).view(3, 3, -1).permute(1, 0, 2).numpy()
+        want = vm.embed_crops(torch.cat(square_crops(x), 0)).view(3, 3, -1).permute(1, 0, 2).numpy()
         np.testing.assert_allclose(enc.embed(frames, batch=2), want, rtol=1e-5, atol=1e-6)
         centre = enc.embed(frames, centre=True)
         np.testing.assert_allclose(centre[:, 0], want[:, 1], rtol=1e-5, atol=1e-6)
