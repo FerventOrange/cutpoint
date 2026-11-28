@@ -110,7 +110,7 @@ class Models:
         self.det = Detector(rec)
         rec.built.append(self)
 
-    def _embed(self, c):
+    def embed_crops(self, c):
         self.rec.embeds.append(len(c))
         flat = np.asarray(c, np.float32).reshape(len(c), -1)
         out = np.zeros((len(c), 768), np.float32)
