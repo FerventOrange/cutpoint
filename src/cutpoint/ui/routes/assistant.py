@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
 
+from cutpoint import selfcheck
 from cutpoint.assistant import context as ai_context
 from cutpoint.assistant import edges as ai_edges
 from cutpoint.assistant import lookfor as ai_lookfor
@@ -230,7 +231,8 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         with contextlib.suppress(OSError, UnicodeDecodeError):
             transcript = (p / TRANSCRIPT).read_text(encoding="utf-8-sig")
     # the events VLM windows: what the vision model saw, which find_moments searches
-    windows = ai_context.vlm_windows(_load(p, EVENTS_JSON))
+    events = _load(p, EVENTS_JSON)
+    windows = ai_context.vlm_windows(events)
     # preview_ranking: an analyzed project that is not 360, ranked in its recorded style
     meta, hl = read_meta(p), _highlights(p)
     ranking = None
@@ -252,6 +254,7 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         ranking=ranking,
         ranking_key=ranking_key(p),  # kept in the turn: later turns know when ids changed
         files=chat_files(p),  # names only
+        kill_feed=selfcheck.feed_state(events, hl),  # whether kills could be credited
         folder=str(p),  # only a model on this machine is given it (Turn.folder)
     )
     if ai_providers.is_subscription(provider) and (why := proxy_error(app, logged_in_only=True)):

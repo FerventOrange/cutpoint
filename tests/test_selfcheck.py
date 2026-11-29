@@ -496,3 +496,21 @@ def test_json_warning_is_not_noted_twice_when_the_cli_line_is_in_the_log() -> No
     n = len(job.logs)
     _note_warnings(job)
     assert len(job.logs) == n
+
+
+def test_feed_state_from_the_recorded_analysis() -> None:
+    feed = {"stats": {"ocr": {"a.mp4": {"feed_regions": {"r": {"label": "feed", "lines": 40}}}}}}
+    tagged = {"settings": {"ocr": {"tags": ["pl"]}}}
+    hl = {"style_base": "gaming"}
+    assert selfcheck.feed_state(None, hl) == "" and selfcheck.feed_state({}, hl) == ""
+    assert selfcheck.feed_state(feed, hl) == "no_tags"
+    assert selfcheck.feed_state({**feed, **tagged}, hl) == "read"
+    empty = {"stats": {"ocr": {"a.mp4": {"feed_regions": {}}}}, **tagged}
+    assert selfcheck.feed_state(empty, hl) == "not_read"
+    quiet = {**hl, "settings": {"self_checks": [{"code": "feed_quiet"}]}}
+    assert selfcheck.feed_state({**feed, **tagged}, quiet) == "not_read"
+    assert selfcheck.feed_state({**feed, **tagged}, {"style_base": "funny"}) == "read"
+    # a gameplay project re-ranked to another style keeps its feed
+    assert selfcheck.feed_state({**feed, **tagged}, {"style_base": "commentary"}) == "read"
+    assert selfcheck.feed_state(tagged, {"style_base": "sport"}) == "none"  # no feed, no kills
+    assert selfcheck.feed_state({**feed, **tagged}, None) == "none"

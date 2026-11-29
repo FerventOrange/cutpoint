@@ -38,6 +38,7 @@ from cutpoint import state
 from cutpoint.config import source_path
 from cutpoint.events.scoring import LAUGH_STRONG
 from cutpoint.projectfiles import EVENTS_TXT, HIGHLIGHTS, TRANSCRIPT
+from cutpoint.selfcheck import KILL_WORDS
 from cutpoint.utils import data_block
 
 CHARS_PER_TOKEN = 2.5  # of JSON, data blocks and tool results (2.0-2.4); prose has about 4
@@ -474,6 +475,8 @@ class MomentTable:
         self._files: tuple[tuple[int, ...], dict[str, str]] | None = None  # file(): its key, names
         # the model runs on this machine: file() may tell sources apart by their folder's name
         self.local = False
+        # selfcheck.feed_state: whether the kill feed was read ("": unknown, "none": no kills)
+        self.kill_feed = ""
         extra = [s["id"] for s in segments if s["id"] not in self.candidates]
         for i, real in enumerate([*self.rank, *extra], 1):
             self._short[real] = f"m{i}"
@@ -583,6 +586,8 @@ class MomentTable:
         if isinstance(said, str) and said.strip():
             said = " ".join(said.split())
             out["said"] = said if full or len(said) <= SNIPPET_CHARS else said[:SNIPPET_CHARS] + "…"
+        if cand is not None and (n := _player_kills(cand)):
+            out["user_kills"] = n  # kills the feed credited to the player (player_tags)
         if (look := self.looks.get(real)) is not None:
             cap = SEEN_FULL_CHARS if full else SEEN_CHARS
             if look.seen:
@@ -732,6 +737,35 @@ def sequence_block(table: MomentTable) -> str:
     return data_block("sequence", _jsonl(rows) if rows else "(empty)")
 
 
+def _player_kills(cand: dict[str, Any]) -> int:
+    """Kills the analysis credited to the player in ``cand`` (``signals.events.player_kills``)."""
+    sig = cand.get("signals") if isinstance(cand.get("signals"), dict) else {}
+    ev = sig.get("events") if isinstance(sig.get("events"), dict) else {}
+    n = _num(ev.get("player_kills"))
+    return int(n) if n is not None and n > 0 else 0
+
+
+FEED_STATE = {
+    "no_tags": "player_tags is not set, so no kill is credited to the player",
+    "not_read": "the kill feed was not read (no feed region found, or it read almost nothing)",
+    "read": "the kill feed was read but none of its kills is credited to the player",
+}
+NO_KILL_CREDIT = (
+    "No moment has a kill credited to the user ({why}), so analysis cannot tell whose kills they "
+    "show. Describe a kill as the label or vision text does, never as the user's "
+    '(no "your kill", "you got it"). Asked for the user\'s kills: say analysis cannot tell, and '
+    "offer the moments that mention kills as unconfirmed."
+)
+
+
+def _kills_unattributed(table: MomentTable) -> bool:
+    """Whether moments mention kills (a label or what the vision model saw, by whole words) while
+    no moment has a kill credited to the player (:func:`_player_kills`)."""
+    if table.kill_feed == "none" or any(_player_kills(c) for c in table.candidates.values()):
+        return False
+    return any(KILL_WORDS.search(f"{k.label} {k.seen} {k.text}") for k in table.looks.values())
+
+
 def seen_rules(table: MomentTable, *, images: bool = False) -> str:
     """The rules' paragraph on what analysis saw, naming only the fields, cues and searches
     (:data:`RECIPES`) that the project's moments have."""
@@ -745,6 +779,11 @@ def seen_rules(table: MomentTable, *, images: bool = False) -> str:
         fields.append("seen (what the vision model described)")
     if heard:
         fields.append("heard (laughter or scream detected)")
+    if any(_player_kills(c) for c in table.candidates.values()):
+        fields.append(
+            "user_kills (kills analysis credited to the user; a moment without it shows no kill "
+            "confirmed as the user's: never call its kills theirs)"
+        )
     if have:
         fields.append(
             f"cues, strengths 0-10, strongest first; a cue not listed is 0 or weaker than the "
@@ -776,6 +815,9 @@ def seen_rules(table: MomentTable, *, images: bool = False) -> str:
     out.append(
         f"find_moments{also}: look moments up with it and these fields before asking the user for moment ids."
     )
+    if _kills_unattributed(table):
+        why = FEED_STATE.get(table.kill_feed or "not_read", FEED_STATE["not_read"])
+        out.append(NO_KILL_CREDIT.format(why=why))
     return " ".join(out)
 
 

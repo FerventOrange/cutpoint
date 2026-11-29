@@ -645,3 +645,46 @@ def test_diff_marks_a_label_only_change_as_relabelled() -> None:
     assert rows[0]["changes"] == ["relabelled"]
     assert (rows[0]["before"]["label"], rows[0]["after"]["label"]) == ("old", "new")
     assert ops.diff([a], [a])[0]["changes"] == []
+
+
+def _kill_table(signals: dict[str, Any] | None, feed: str) -> context.MomentTable:
+    cand = {**CANDS[0], "vision_label": "a kill in the feed", "signals": signals or {}}
+    table = context.MomentTable([cand, {**CANDS[1], "signals": {}}], [])
+    table.kill_feed = feed
+    return table
+
+
+@pytest.mark.parametrize("feed", ["", "no_tags", "not_read", "read"])
+def test_kills_are_not_attributed_to_the_user_without_kill_credit(feed: str) -> None:
+    table = _kill_table(None, feed)
+    rules = context.rules(table)
+    assert "No moment has a kill credited to the user" in rules and "never as the user's" in rules
+    assert context.FEED_STATE.get(feed or "not_read", "") in rules
+    assert "user_kills" not in table.row("c1") and "user_kills" not in table.row("c1", full=True)
+
+
+def test_the_no_kill_credit_rule_needs_kill_words_and_no_credit() -> None:
+    plain = context.rules(context.MomentTable(list(CANDS), []))
+    assert "No moment has a kill credited" not in plain
+    skill = {**CANDS[0], "vision_label": "a skill shot"}  # not a kill word
+    assert "No moment has a kill credited" not in context.rules(context.MomentTable([skill], []))
+
+
+def test_credited_kills_show_per_moment_without_the_no_credit_rule() -> None:
+    table = _kill_table({"events": {"player_kills": 2}}, "read")
+    assert table.row("c1")["user_kills"] == 2 and table.row("c1", full=True)["user_kills"] == 2
+    assert "user_kills" not in table.row("c2")
+    rules = context.rules(table)
+    assert "credits no kill" not in rules and "No moment has a kill credited" not in rules
+    assert "user_kills (kills analysis credited to the user" in rules
+    assert "user_kills" not in context.rules(_kill_table(None, "read"))
+
+
+def test_the_no_kill_credit_rule_is_skipped_for_footage_without_kills() -> None:
+    """A sport-style analysis (feed_state "none") with "eliminated" in a vision label."""
+    cand = {**CANDS[0], "vision_label": "a rider eliminated from the race"}
+    table = context.MomentTable([cand], [])
+    table.kill_feed = "none"
+    assert "No moment has a kill credited" not in context.rules(table)
+    table.kill_feed = "not_read"
+    assert "No moment has a kill credited" in context.rules(table)
