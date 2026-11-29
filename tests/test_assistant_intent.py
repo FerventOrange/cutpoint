@@ -309,6 +309,43 @@ def test_a_request_to_take_time_off_is_read_and_a_bare_cut_is_not(text: str, tri
     assert intent.Intent.from_regex(text).trims_time is trims
 
 
+CUT_SECONDS = [
+    ("trim 30 seconds", 30),
+    ("cut 2 minutes from the intro", 120),
+    ("trim the first 5 minutes", 300),
+    ("shorten it by 20 seconds", 20),
+    ("trim 10 s off the end", 10),
+    ("Shave 15 secs off", 15),
+    ("trim each clip to 5 s", None),  # a clip's length
+    ("trim 5 s from every clip", None),
+    ("trim the 10 s clips", None),
+    ("trim m3 by 10 s", None),  # one clip named
+    ("trim the clip at 3 minutes", None),  # a moment's place
+    ("trim the clip at 3 minutes by 10 s", None),  # two lengths
+    ("trim the jump at 1:30", None),  # a clock time
+    ("trim it", None),  # no amount
+    ("cut the crash", None),
+    ("remove 30 seconds from the end", None),  # a removal
+    ("cut it to 2 minutes", None),  # the video's length: a target
+    ("make it 30 s longer", None),  # lengthens
+    ("trim the intro and add 20 s of the jump", None),
+]
+
+
+@pytest.mark.parametrize(("text", "want"), CUT_SECONDS, ids=[text for text, _ in CUT_SECONDS])
+def test_the_time_a_message_asks_to_cut_is_read_only_from_one_plain_amount(
+    text: str, want: float | None
+) -> None:
+    assert intent.cut_seconds(text) == want
+    read = intent.Intent.from_regex(text)
+    assert read.cut_seconds == want
+    if want is not None:  # the amount is set aside: the model adds no length nor removal to it
+        model = intent.Intent(target_seconds=want, edit=True, remove=True)
+        merged = intent.merge(read, model)
+        assert merged.cut_seconds == want
+        assert merged.target_seconds is None and not merged.remove
+
+
 @pytest.mark.parametrize(("msg", "want"), INTENTS)
 def test_intent_from_regex(msg, want):
     assert intent.Intent.from_regex(msg) == intent.Intent(**want)

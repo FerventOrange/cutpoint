@@ -38,6 +38,7 @@ from cutpoint.assistant import (
     intent,
     intent_reader,
     ops,
+    proposing,
     providers,
     session,
     topup,
@@ -1628,8 +1629,8 @@ def test_a_trim_answered_by_removing_clips_goes_back_once_for_edge_trims() -> No
 
 
 def test_a_removal_sent_back_for_trims_is_offered_when_the_model_then_answers_in_text() -> None:
-    drop = propose("Cut 30 seconds", {"op": "remove", "id": "m4"}, {"op": "remove", "id": "m5"})
-    turn, _ = trim_turn("trim 30 seconds", drop, Reply("Done."), Reply("Done."))
+    drop = propose("Shortened it", {"op": "remove", "id": "m4"}, {"op": "remove", "id": "m5"})
+    turn, _ = trim_turn("shorten it", drop, Reply("Done."), Reply("Done."))
     assert turn.status == "done", turn.error
     shown = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
     assert len(shown) == 1 and kinds(turn)[0] == "rejected"
@@ -1658,14 +1659,14 @@ def test_one_removed_clip_is_named_in_the_singular() -> None:
 
 def test_a_removal_with_a_trim_or_the_same_removal_again_is_accepted() -> None:
     both = propose(
-        "Trim 30 seconds",
+        "Trim 15 seconds",
         {"op": "remove", "id": "m4"},
         {"op": "trim", "id": "m5", "end_delta": -5.0},
     )
-    turn, _ = trim_turn("trim 30 seconds", both)
+    turn, _ = trim_turn("trim 15 seconds", both)
     assert kinds(turn) == ["proposal"]
-    drop = propose("Trim 30 seconds", {"op": "remove", "id": "m4"}, {"op": "remove", "id": "m6"})
-    turn, fake = trim_turn("trim 30 seconds", drop, drop)
+    drop = propose("Shortened it", {"op": "remove", "id": "m4"}, {"op": "remove", "id": "m6"})
+    turn, fake = trim_turn("shorten it", drop, drop)
     assert kinds(turn) == ["rejected", "proposal"]  # once a turn: the second try stands
     assert sum(TRIM_NOTE in str(m.get("content")) for m in fake.requests[-1]["messages"]) == 1
 
@@ -1689,3 +1690,191 @@ def test_a_removal_the_message_asks_for_is_not_sent_back_as_a_trim(
     turn, fake = trim_turn(text, propose("Removed", *ops_), segments=SEQ, **read)
     assert kinds(turn) == ["proposal"], turn.view()["events"]
     assert not any(TRIM_NOTE in str(m.get("content")) for r in fake.requests for m in r["messages"])
+
+
+# -- the time a trim asks to cut is checked: sent back when the proposal cuts another amount ------
+
+CUT_NOTE = "the user asked to cut"
+
+
+def shave(seconds: float, ids: range = range(4, 10)) -> list[dict[str, Any]]:
+    """End trims of ``seconds`` each on the clips ``m<ids>`` of :data:`SIX`."""
+    return [{"op": "trim", "id": f"m{n}", "end_delta": -seconds} for n in ids]
+
+
+def test_a_trim_that_cuts_too_little_goes_back_with_the_amounts_and_the_next_is_taken() -> None:
+    little = propose("Trimmed the first clip", {"op": "trim", "id": "m4", "start_delta": 5.0})
+    turn, fake = trim_turn("trim 30 seconds", little, propose("Shaved every clip", *shave(5.0)))
+    assert turn.status == "done", turn.error
+    assert turn.intent.cut_seconds == 30 and turn.intent.target_seconds is None
+    assert kinds(turn) == ["rejected", "proposal"]
+    back = fake.requests[2]["messages"][-1]["content"]
+    assert (
+        "This proposal cuts 5 s; the user asked to cut 30 s. Trim clip edges further and propose "
+        "again."
+    ) in back
+    assert turn.view()["events"][0]["text"] == (
+        "Sent back: it cut 5 s of the 30 s you asked to cut; asked for more."
+    )
+    assert turn.view()["events"][1]["length"] == 30.0
+    # the model is shown no length for a cut: the amount stays the user's words
+    assert "asked for about" not in fake.requests[1]["messages"][1]["content"]
+
+
+def test_a_trim_within_the_tolerance_of_the_cut_is_taken() -> None:
+    turn, fake = trim_turn("trim 30 seconds", propose("Shaved every clip", *shave(4.5)))  # 27 s
+    assert kinds(turn) == ["proposal"]
+    assert not any(CUT_NOTE in str(m.get("content")) for r in fake.requests for m in r["messages"])
+
+
+def test_a_trim_that_cuts_too_much_goes_back_for_less() -> None:
+    much = propose("Shaved every clip", *shave(5.0))  # 30 s of 20
+    turn, fake = trim_turn(
+        "trim 20 seconds", much, propose("Shaved four", *shave(5.0, range(4, 8)))
+    )
+    assert kinds(turn) == ["rejected", "proposal"]
+    assert (
+        "This proposal cuts 30 s; the user asked to cut 20 s. Trim clip edges less and propose "
+        "again."
+    ) in fake.requests[2]["messages"][-1]["content"]
+    assert turn.view()["events"][0]["text"] == (
+        "Sent back: it cut 30 s of the 20 s you asked to cut; asked for less."
+    )
+    assert turn.view()["events"][1]["length"] == 40.0
+
+
+def test_a_text_reply_after_the_cut_send_backs_offers_the_closest_that_cuts_enough() -> None:
+    little = propose("Trimmed one clip", {"op": "trim", "id": "m4", "end_delta": -5.0})  # 5 s
+    much = propose("Shaved every clip", *shave(5.0))  # 30 s of 20: cuts enough
+    turn, _ = trim_turn("trim 20 seconds", little, much, Reply("Done."), Reply("Done."))
+    assert turn.status == "done", turn.error
+    shown = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert kinds(turn)[:2] == ["rejected", "rejected"]
+    assert len(shown) == 1 and shown[0]["length"] == 30.0  # never the one that cuts too little
+
+
+def test_a_removal_that_cuts_too_little_gets_both_notes_and_both_page_lines() -> None:
+    drop = propose("Cut a clip", {"op": "remove", "id": "m4"})  # 10 s of 30
+    turn, fake = trim_turn("trim 30 seconds", drop, propose("Shaved every clip", *shave(5.0)))
+    assert kinds(turn) == ["rejected", "proposal"]
+    back = fake.requests[2]["messages"][-1]["content"]
+    assert TRIM_NOTE in back and "This proposal cuts 10 s; the user asked to cut 30 s." in back
+    assert turn.view()["events"][0]["text"] == (
+        "Sent back: it removed 1 clip where you asked to trim time; asked for edge trims instead. "
+        "Sent back: it cut 10 s of the 30 s you asked to cut; asked for more."
+    )
+
+
+def test_the_cut_send_backs_stop_after_max_length_backs() -> None:
+    little = propose("Trimmed one clip", {"op": "trim", "id": "m4", "end_delta": -5.0})
+    turn, _ = trim_turn("trim 30 seconds", *[little] * (proposing.MAX_LENGTH_BACKS + 1))
+    assert kinds(turn) == ["rejected"] * proposing.MAX_LENGTH_BACKS + ["proposal"]
+
+
+# 32 invented clips of 27 s on one long source (864 s): m4..m35
+LONG_SRC = "/v/long.mp4"
+LONG = [
+    {"id": f"l{n}", "source": LONG_SRC, "start": 30.0 * n, "end": 30.0 * n + 27.0, "label": "x"}
+    for n in range(32)
+]
+
+
+def long_turn(text: str, *proposals: Any, segments: list[dict[str, Any]] = LONG, **read: Any):
+    fake = FakeProvider([read_as(edit=True, **read), *proposals])
+    p = session.Project(
+        list(CANDS),
+        list(segments),
+        ops.Durations({A: 100.0, LONG_SRC: 2000.0}, lambda _p: None),
+        "",
+        "k",
+    )
+    turn = session.Turn(fake, p, text, reader=intent_reader.IntentReader(fake, deadline=5))
+    turn.start()
+    assert turn.done.wait(10)
+    return turn, fake
+
+
+def test_the_first_minutes_cut_exactly_by_removals_and_one_trim_are_taken_at_once() -> None:
+    # as a hosted model answers: pos 1-11 removed (297 s) and pos 12's start moved 3 s later
+    ops_ = [{"op": "remove", "id": f"m{n}"} for n in range(4, 15)]
+    ops_.append({"op": "trim", "id": "m15", "start_delta": 3.0})
+    turn, fake = long_turn("trim the first 5 minutes", propose("Cut the first 5 minutes", *ops_))
+    assert turn.status == "done", turn.error
+    assert turn.intent.cut_seconds == 300
+    assert kinds(turn) == ["proposal"] and turn.view()["events"][0]["length"] == 564.0
+    assert len(fake.requests) == 2  # the reader and the one proposal: nothing sent back
+
+
+@pytest.mark.parametrize(
+    ("text", "read", "segments", "ops_", "length_"),
+    [
+        ("remove m5", {"remove": True}, SIX, [{"op": "remove", "id": "m5"}], 50.0),
+        (
+            "cut it to 2 minutes",
+            {"target_seconds": 120},
+            LONG[:6],
+            [{"op": "remove", "id": "m4"}, {"op": "remove", "id": "m5"}],
+            108.0,
+        ),
+        ("make it 30 s longer", {}, SIX, [{"op": "trim", "id": "m4", "end_delta": 5.0}], 65.0),
+    ],
+)
+def test_a_message_that_asks_no_cut_is_not_checked_for_one(
+    text: str,
+    read: dict,
+    segments: list[dict[str, Any]],
+    ops_: list[dict[str, Any]],
+    length_: float,
+) -> None:
+    turn, fake = long_turn(text, propose("Done", *ops_), segments=segments, **read)
+    assert turn.intent.cut_seconds is None
+    assert kinds(turn) == ["proposal"], turn.view()["events"]
+    assert turn.view()["events"][0]["length"] == length_
+    assert not any(CUT_NOTE in str(m.get("content")) for r in fake.requests for m in r["messages"])
+
+
+def test_a_retry_that_cuts_too_little_loses_to_the_closer_cut_sent_back() -> None:
+    near = propose("Shaved five clips", *shave(8.0, range(4, 9)))  # 40 s of 30: sent back
+    little = propose("Trimmed one clip", {"op": "trim", "id": "m4", "end_delta": -5.0})
+    turn, _ = trim_turn("trim 30 seconds", near, little, little, little)
+    assert turn.status == "done", turn.error
+    shown = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert kinds(turn) == ["rejected"] * proposing.MAX_LENGTH_BACKS + ["proposal"]
+    assert len(shown) == 1 and shown[0]["length"] == 20.0  # the 40 s cut, not the last 5 s one
+
+
+def test_removals_that_already_cut_the_asked_time_are_not_sent_back_for_trims() -> None:
+    ops_ = [{"op": "remove", "id": f"m{n}"} for n in range(4, 15)]  # pos 1-11: 297 s of 300
+    turn, fake = long_turn("trim the first 5 minutes", propose("Cut the first 5 minutes", *ops_))
+    assert turn.status == "done", turn.error
+    assert kinds(turn) == ["proposal"] and len(fake.requests) == 2
+
+
+def test_a_small_cut_has_a_floor_of_slack_for_the_export_plan() -> None:
+    # 8.4 s of 10: off by 1.6 s, over 15% of the cut (1.5 s) but within CUT_SLACK_MIN_S
+    end = propose("Trimmed the end", {"op": "trim", "id": "m9", "end_delta": -8.4})
+    turn, fake = trim_turn("trim 10 s off the end", end)
+    assert proposing.CUT_SLACK_MIN_S == 2.0
+    assert kinds(turn) == ["proposal"]
+    assert not any(CUT_NOTE in str(m.get("content")) for r in fake.requests for m in r["messages"])
+
+
+# 8 invented clips of 60 s on the long source (480 s): m4..m11
+EIGHT = [
+    {"id": f"e{n}", "source": LONG_SRC, "start": 70.0 * n, "end": 70.0 * n + 60.0, "label": "x"}
+    for n in range(8)
+]
+
+
+def test_a_cut_of_half_the_sequence_or_more_may_remove_half_the_clips() -> None:
+    ops_ = [{"op": "remove", "id": f"m{n}"} for n in range(4, 9)]  # 5 of 8 clips: 300 s
+    turn, fake = long_turn(
+        "trim the first 5 minutes", propose("Cut the first 5 minutes", *ops_), segments=EIGHT
+    )
+    assert turn.status == "done", turn.error
+    assert kinds(turn) == ["proposal"] and turn.view()["events"][0]["length"] == 180.0
+    assert len(fake.requests) == 2
+    # a cut under half the sequence still may not
+    turn, _ = long_turn("trim 2 minutes", propose("Cut", *ops_), segments=EIGHT)
+    assert kinds(turn)[0] == "rejected" and "proposal" not in kinds(turn)
+    assert "didn't ask to remove any" in turn.view()["events"][0]["text"]

@@ -232,6 +232,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._sent_back: set[str] = set()  # summary or trim problem sent back already (once a turn)
         self._searches: list[list[str]] = []  # real ids each search found, in order (top-up)
         self._length_backs = 0  # proposals sent back for their length (up to MAX_LENGTH_BACKS)
+        self._seq_length: float | None = None  # the sequence's length (_sequence_length)
         # the valid proposals sent back only for their length ((summary, checked)): the closest
         # to the asked length is offered when the retries do not get there
         self._candidates: list[tuple[str, dict[str, Any]]] = []

@@ -523,10 +523,9 @@ _NUM_UNIT = re.compile(rf"(?<![\w:.]){_NUM}{_UNIT}", re.I)
 _ANY_CLOCK = re.compile(r"(?<![\w:.])\d{1,2}:[0-5]\d(?![\w:])")
 # Before a length: a place or a part of the video in English ("at 3 minutes", "the first 5
 # minutes", "after 2 minutes"); before a clock time also "around 4:20", "from 1:30"
-_PLACE = re.compile(
-    r"(?:\b(?:at|after|before|until|till)\s+|\bthe\s+(?:first|last|opening|final|next)\s+)$",
-    re.I,
-)
+_AT = r"\b(?:at|after|before|until|till)\s+"
+_PLACE = re.compile(rf"(?:{_AT}|\bthe\s+(?:first|last|opening|final|next)\s+)$", re.I)
+_AT_PLACE = re.compile(rf"{_AT}$", re.I)  # a moment's place only ("the clip at 3 minutes")
 _CLOCK_PLACE = re.compile(r"\b(?:at|around|near|after|before|from|until|till)\s+$", re.I)
 # After a length: the part it is taken from ("2 minutes from the intro", "10 s off the end")
 _TAKEN_FROM = re.compile(r"\s+(?:from|off|out\s+of)\b", re.I)
@@ -610,6 +609,50 @@ def trims_time(text: str) -> bool:
     return bool(_TRIMS_TIME.search(text)) or _set_aside(text)[0]
 
 
+# A word that lengthens or goes clip by clip: no cut is read from a message with one ("trim m3
+# and add 30 s", "trim 5 s from each clip")
+_NOT_A_CUT = re.compile(
+    r"\b(?:add|adds|added|extra|another|more|plus|extend\w*|lengthen\w*|longer|each|every|per)\b",
+    re.I,
+)
+
+
+def cut_seconds(text: str) -> float | None:
+    """The seconds an English message asks to take off the sequence ("trim 30 seconds" 30, "cut
+    2 minutes from the intro" 120, "trim the first 5 minutes" 300, "shorten it by 20 seconds"
+    20, "trim 10 s off the end" 10), else None: only for a trim or cut verb (:func:`trims_time`)
+    with no removal, no length of the video, no word that lengthens or goes clip by clip ("add",
+    "longer", "each clip"), no clock time and exactly one length in English units that is
+    neither a clip's ("10 s clips", "m3 by 10 s") nor a moment's place ("trim the clip at 3
+    minutes"). A proposal that cuts another amount goes back to the model
+    (``Proposing._send_back``)."""
+    if (
+        not (trims_time(text) and _TRIMS.search(text))
+        or wants_removal(text)
+        or target_seconds(text) is not None  # a length of the video ("cut it to 2 minutes")
+        or not excludes_length(text)
+        or _NOT_A_CUT.search(text)
+        or _ANY_CLOCK.search(text)
+    ):
+        return None
+    found = list(_NUM_UNIT.finditer(text))
+    if len(found) != 1:
+        return None
+    m = found[0]
+    before = text[max(0, m.start() - _LOOKBACK) : m.start()]
+    minutes = m.group(2).lower().startswith("m")
+    if (
+        _CLIP_REF.search(before)
+        or _AT_PLACE.search(before)
+        or _PER_CLIP_AFTER.match(text, m.end())
+        or (
+            not minutes and any(_CLIPS_BEFORE.search(x) for x in (before, _CUE_END.sub("", before)))
+        )
+    ):
+        return None
+    return _count(m.group(1)) * (60 if minutes else 1)
+
+
 def advice_by_default(text: str) -> bool:
     """Whether :func:`asks_advice` reads ``text`` as advice only because it is a question with
     no English word either way: no advice word opens it and no edit word is in it (a polite
@@ -631,8 +674,9 @@ class Intent:
 
     ``length_excluded`` (:func:`excludes_length`), ``trim_excluded`` (:func:`excludes_removal`) and
     ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
-    :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) is
-    the regexes' alone too: :func:`merge` keeps it as they read it."""
+    :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
+    ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
+    they read them."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -645,6 +689,7 @@ class Intent:
     advice_default: bool = False
     trim_excluded: bool = False
     trims_time: bool = False
+    cut_seconds: float | None = None
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
@@ -661,6 +706,7 @@ class Intent:
             advice_default=advice_by_default(text),
             trim_excluded=excludes_removal(text),
             trims_time=trims_time(text),
+            cut_seconds=cut_seconds(text),
         )
 
 
@@ -701,4 +747,5 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         advice_default=regex.advice_default and not overruled,
         trim_excluded=regex.trim_excluded,
         trims_time=regex.trims_time,
+        cut_seconds=regex.cut_seconds,
     )

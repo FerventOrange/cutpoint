@@ -25,6 +25,9 @@ MAX_SUGGESTIONS = 4
 WORD_EDGE_S = 0.1  # an add or trim edge this close to a find_words hit edge is moved onto it, exact
 TOLERANCE = 0.15  # a proposal this far over or under the asked length is sent back
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
+# The least slack of a cut the user asked for: the export plan moves each edge by up to about
+# 1-2 s (boundaries.MAX_FORWARD_S, PULLBACK_INTO_PICK_S), so a small cut cannot be exact
+CUT_SLACK_MIN_S = 2.0
 
 
 class Proposing:
@@ -76,6 +79,8 @@ class Proposing:
         have = length(p.segments, p.edges.plan(p.segments) if p.edges is not None else None)
         target = self.intent.target_seconds
         wants_less = bool(target) and target < have * (1 - TOLERANCE)  # asks for removal
+        cut = self.intent.cut_seconds  # half the sequence or more asked to be cut: so does that
+        wants_less = wants_less or (bool(cut) and 2 * cut >= self._sequence_length())
         if p.segments and 2 * removed >= len(p.segments) and not (self.intent.remove or wants_less):
             return None, (
                 f"you removed {removed} of {len(p.segments)} clips; the user didn't ask to "
@@ -164,7 +169,7 @@ class Proposing:
             summary = self._true_summary(main)
         raw = args.get("suggestions")
         target = self.intent.target_seconds
-        if target and self._candidates:  # a sent-back one may be closer than this retry
+        if self._goal() and self._candidates:  # a sent-back one may be closer than this retry
             was = self._closest()
             if was is not None and self._rank(was[1]) < self._rank(main):
                 summary, main = was
@@ -438,9 +443,10 @@ class Proposing:
         self, summary: str, main: dict[str, Any], gap: str | None = None
     ) -> tuple[str, str] | None:
         """Why a valid proposal goes back to the model, once a turn for each problem: it only
-        removes clips where the user asked to trim time, it makes less than the length the user
-        asked for, or its summary says a change the ops do not make. ``(page line, note for the
-        model)``; None: accept it."""
+        removes clips where the user asked to trim time, it is off the length the user asked for
+        or cuts another amount of time than they asked to cut (:meth:`_goal`, up to
+        MAX_LENGTH_BACKS times a turn), or its summary says a change the ops do not make.
+        ``(page line, note for the model)``; None: accept it."""
         notes: list[str] = []
         page: list[str] = []
         trimmed = self._trim_back(main)
@@ -450,21 +456,35 @@ class Proposing:
         have = main["length"]
         by_length = False
         target = self.intent.target_seconds
-        if target and self._length_backs < MAX_LENGTH_BACKS:
-            need = target - have
-            if abs(need) > target * TOLERANCE:
+        goal = self._goal()
+        if goal and self._length_backs < MAX_LENGTH_BACKS:
+            need = goal[0] - have
+            if abs(need) > goal[1]:
                 self._length_backs += 1
                 by_length = True
-                fix = (
-                    f"add about {need:.0f} s more (extend clips within their room or add moments)"
-                    if need > 0
-                    else f"cut about {-need:.0f} s (trim clip edges, or remove whole clips)"
-                )
-                notes.append(
-                    f"This proposal makes {have:.0f} s of the {target:.0f} s asked; {fix} "
-                    "and propose again."
-                )
-                page.append(notes[-1])
+                if not target:  # time asked to be cut: the amounts, as cuts, not a length
+                    asked = self.intent.cut_seconds or 0.0
+                    cut = max(asked + need, 0.0)  # the sequence's length less this proposal's
+                    notes.append(
+                        f"This proposal cuts {cut:.0f} s; the user asked to cut {asked:.0f} s. "
+                        f"Trim clip edges {'further' if need < 0 else 'less'} and propose again."
+                    )
+                    page.append(
+                        f"Sent back: it cut {cut:.0f} s of the {asked:.0f} s you asked to cut; "
+                        f"asked for {'more' if need < 0 else 'less'}."
+                    )
+                else:
+                    fix = (
+                        f"add about {need:.0f} s more (extend clips within their room or add "
+                        "moments)"
+                        if need > 0
+                        else f"cut about {-need:.0f} s (trim clip edges, or remove whole clips)"
+                    )
+                    notes.append(
+                        f"This proposal makes {have:.0f} s of the {target:.0f} s asked; {fix} "
+                        "and propose again."
+                    )
+                    page.append(notes[-1])
         # a summary alone is no reason to send a proposal back: it gets a true one instead
         if by_length and gap and "summary" not in self._sent_back:
             self._sent_back.add("summary")
@@ -480,7 +500,8 @@ class Proposing:
     def _trim_back(self, main: dict[str, Any]) -> tuple[str, str] | None:
         """``(note for the model, page line)`` for a proposal that removes clips and trims none
         where the message asks to take time off (``intent.trims_time``) and neither to remove
-        clips nor for a length well under the sequence's; once a turn ("trim" in
+        clips nor for a length well under the sequence's, unless the removals already cut the
+        time asked to be cut (``intent.cut_seconds``, :meth:`_goal`); once a turn ("trim" in
         ``_sent_back``), so the same removal proposed again is accepted. None otherwise. The
         page line names no short ids: the user does not see them."""
         if not self.intent.trims_time or self.intent.remove or "trim" in self._sent_back:
@@ -496,6 +517,9 @@ class Proposing:
         cut = ("shortened", "trimmed")
         if not removed or any(c in cut for row in diff for c in row["changes"]):
             return None
+        goal = self._goal() if self.intent.cut_seconds else None
+        if goal and abs(goal[0] - main["length"]) <= goal[1]:  # the removals cut what was asked
+            return None
         self._sent_back.add("trim")
         k = len(removed)
         names = ", ".join(self.table.name(r) for r in removed)
@@ -509,26 +533,49 @@ class Proposing:
             "instead.",
         )
 
+    def _goal(self) -> tuple[float, float] | None:
+        """``(length, slack)`` a proposal is measured against: the length the user asked for
+        (``intent.target_seconds``), within TOLERANCE of it; or, for time asked to be cut
+        (``intent.cut_seconds``), the sequence's length less that time, within TOLERANCE of
+        the cut but at least CUT_SLACK_MIN_S. None: neither, or a cut of the whole sequence or
+        more. Only the checks of a proposal use it; the model is shown no length for a cut."""
+        target = self.intent.target_seconds
+        if target:
+            return target, target * TOLERANCE
+        cut = self.intent.cut_seconds
+        if not cut:
+            return None
+        have = self._sequence_length()
+        return (have - cut, max(cut * TOLERANCE, CUT_SLACK_MIN_S)) if cut < have else None
+
+    def _sequence_length(self) -> float:
+        """The length of the turn's sequence as exported, measured once a turn."""
+        if self._seq_length is None:
+            p = self.project
+            planned = p.edges.plan(p.segments) if p.edges is not None else None
+            self._seq_length = length(p.segments, planned)
+        return self._seq_length
+
     def _rank(self, main: dict[str, Any]) -> tuple[bool, float]:
-        """Sort key of a proposal against the asked length: one over it by more than the
-        tolerance loses to any other, then the closest."""
-        target = self.intent.target_seconds or 0.0
-        return main["length"] > target * (1 + TOLERANCE), abs(main["length"] - target)
+        """Sort key of a proposal against the length it is measured against (:meth:`_goal`):
+        one over it by more than the slack loses to any other, then the closest."""
+        target, slack = self._goal() or (0.0, 0.0)
+        return main["length"] > target + slack, abs(main["length"] - target)
 
     def _closest(self) -> tuple[str, dict[str, Any]] | None:
-        """The sent-back proposal closest to the asked length, never one over it by more than
-        the tolerance."""
+        """The sent-back proposal closest to the length it is measured against (:meth:`_goal`),
+        never one over it by more than the slack."""
         best = min(self._candidates, key=lambda c: self._rank(c[1]), default=None)
         return best if best is not None and not self._rank(best[1])[0] else None
 
     def _offer_fallback(self) -> bool:
         """Show the closest proposal that was sent back, when the turn would end without one:
-        of the one sent back for its length closest to the asked length (:meth:`_closest`) and
-        the removal sent back for trims (``_trim_kept``), the closer one that is not more than
-        the tolerance over it; without a length asked, the length one first. False when there
-        is none."""
+        of the one sent back for its length closest to the length it is measured against
+        (:meth:`_closest`, :meth:`_goal`) and the removal sent back for trims (``_trim_kept``),
+        the closer one that is not more than the slack over it; with nothing to measure
+        against, the length one first. False when there is none."""
         pool = [c for c in (self._closest(), self._trim_kept) if c is not None]
-        if self.intent.target_seconds:
+        if self._goal():
             pool = [c for c in pool if not self._rank(c[1])[0]]
             found = min(pool, key=lambda c: self._rank(c[1]), default=None)
         else:
