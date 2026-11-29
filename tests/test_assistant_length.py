@@ -992,7 +992,10 @@ def test_a_text_only_edit_turn_without_a_target_gets_one_nudge_toward_a_proposal
     ],
 )
 def test_which_phrasings_ask_for_an_edit(text: str, nudged: bool) -> None:
-    assert session.Turn._asks_edit(SimpleNamespace(text=text, target=None)) is nudged
+    assert (
+        session.Turn._asks_edit(SimpleNamespace(text=text, intent=intent.Intent.from_regex(text)))
+        is nudged
+    )
 
 
 @pytest.mark.parametrize(

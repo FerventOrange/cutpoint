@@ -209,9 +209,7 @@ class Turn(Prompting, ToolCalls, Proposing):
             }
             for i, t in enumerate(earlier)
         ]
-        self.target = intent.target_seconds(text)  # seconds the user asked for, if any
-        self.mix = intent.asks_for_mix(text)  # asks to break up / mix in kinds: code spreads them
-        self.dialogue = intent.names_dialogue(text)
+        self.intent = intent.Intent.from_regex(text)  # read once; the readers use it
         self._kinds: dict[str, str] = {}  # id -> pacing kind (memo of :meth:`_pace_kind`)
         self.status = "running"  # running | done | failed | cancelled
         self.error: str | None = None
@@ -551,7 +549,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         found, :data:`SPLICE_NUDGE`). Otherwise a lookup promised and not made (#1013):
         :data:`PROMISE_NUDGE`."""
         if (
-            (self._names_moments(text) and not intent.asks_advice(self.text))
+            (self._names_moments(text) and not self.intent.advice)
             or self._announces_work(text)
             or self._asks_edit()
         ):
@@ -588,7 +586,9 @@ class Turn(Prompting, ToolCalls, Proposing):
     def _announces_work(self, text: str) -> bool:
         """Whether ``text`` says more work follows ("Now let me search for ...") to a message
         that asks for an edit, instead of doing it."""
-        return bool(intent.ANNOUNCES.search(text) and (self.target or intent.edits(self.text)))
+        return bool(
+            intent.ANNOUNCES.search(text) and (self.intent.target_seconds or self.intent.edit)
+        )
 
     def _asks_edit(self) -> bool:
         """Whether the user's message asks for a change to the sequence: a length or an edit
@@ -596,8 +596,8 @@ class Turn(Prompting, ToolCalls, Proposing):
         for advice: "could we add the laugh?" and "add the laugh, ok?" do; "what would you
         trim?", "anything to fix?" and "can it be 40 s long?" do not."""
         if self.text.rstrip().endswith("?"):
-            return not intent.asks_advice(self.text)
-        return bool(self.target or intent.edits(self.text))
+            return not self.intent.advice
+        return bool(self.intent.target_seconds or self.intent.edit)
 
     def _names_moments(self, text: str) -> bool:
         """Whether ``text`` names a moment of the table (``m3``). The nudge skips this for an
