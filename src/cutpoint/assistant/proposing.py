@@ -91,6 +91,7 @@ class Proposing:
             checked["color"] = out.color
         if out.notes:
             checked["notes"] = out.notes
+            checked["ignored"] = len(out.ignored)
         used = {row["id"] for row in out.after or []}
         if moments := [c for c in known if c["id"] in used]:
             checked["moments"] = moments  # look_for finds: the page's analysis does not have them
@@ -153,7 +154,10 @@ class Proposing:
             gap = f"{gap} {wrong}" if gap else wrong
         if note := self._send_back(summary, main, gap):
             if main.get("notes"):  # the model learns that its edges were not used
-                note = f"{note} {' '.join(main['notes'])}"
+                plain = self._ignored_line(main.get("ignored") or 0)
+                return self._rejected(
+                    f"{note} {plain}".strip(), f"{note} {' '.join(main['notes'])}"
+                )
             return self._rejected(note, note)
         if gap:  # a summary that claims what the ops do not do is replaced by what they do
             summary = self._true_summary(main)
@@ -182,26 +186,35 @@ class Proposing:
                 logger.debug("assistant: dropped a suggestion that does not apply: %r", sug)
                 continue
             checked.pop("notes", None)
+            checked.pop("ignored", None)
             suggestions.append(self._numbered("s", label.strip()[:80], checked))
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         self._emit({**event, "suggestions": suggestions})
         return "", True
 
     @staticmethod
+    def _ignored_line(count: int) -> str:
+        """The user's line on ``count`` adds whose edges were ignored; empty for none."""
+        if not count:
+            return ""
+        who = "1 clip was" if count == 1 else f"{count} clips were"
+        return f"{who} added at {'its' if count == 1 else 'their'} own length: the times asked did not fit."
+
+    @staticmethod
     def _reserve(summary: str, main: dict[str, Any]) -> tuple[str, str]:
-        """``(summary, note)``: the note on the edges of an add that were ignored (at most 150
-        characters), and the summary cut to leave room for it and for the fill's own notes."""
-        note = " ".join(main.get("notes") or [])
+        """``(summary, note)``: the user's line on the adds whose edges were ignored (the
+        model's own notes stay in ``main["notes"]`` for its send-back), and the summary cut to
+        leave room for it and for the fill's own notes."""
+        note = Proposing._ignored_line(main.get("ignored") or 0)
         if not note:
             return summary, ""
-        if len(note) > 150:
-            note = note[:149] + "…"
         return summary.strip()[: max(MAX_SUMMARY - 200 - len(note) - 1, 100)], note
 
     @staticmethod
     def _noted(summary: str, main: dict[str, Any], note: str) -> str:
         """``summary`` with the edge ``note`` after it; the proposal ``main`` loses its notes."""
         main.pop("notes", None)
+        main.pop("ignored", None)
         return f"{summary.strip()} {note}" if note else summary
 
     def _rejected(self, reason: str, result: str) -> tuple[str, bool]:

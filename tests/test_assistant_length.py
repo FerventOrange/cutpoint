@@ -830,7 +830,8 @@ def test_an_add_edge_far_from_the_moment_is_ignored_and_the_rest_kept() -> None:
     assert all(s["id"] != "c2" for s in out.after)
     assert out.notes == ["add c1: start -10 ignored (not near the moment's 10-20); added as it is"]
     out = add(start=-50, end=2)  # both far away
-    assert edges(out) == (10, 20) and len(out.notes) == 2
+    assert edges(out) == (10, 20) and len(out.notes) == 2 and out.ignored == ["c1"]
+    assert add().ignored == [] and add(end=31).ignored == ["c1"]
     out = add(start=20)  # within the slack but not before the moment's own end: both fall back
     assert edges(out) == (10, 20) and out.notes[0].startswith("add c1: start 20 ignored (")
     out = add(start=19.95)  # under the shortest clip: only the edge given is named
@@ -849,22 +850,38 @@ def test_a_proposal_with_an_ignored_add_edge_is_shown_with_a_note() -> None:
     turn = run(FakeProvider([propose("Add the laugh", bad)]), "add the laugh")
     final = turn.view()["events"][-1]
     assert final["kind"] == "proposal" and "notes" not in final
-    assert "add m1: start -10 ignored (not near the moment's 10-20)" in final["summary"]
-    assert "add m1: end 5 ignored" in final["summary"]
+    assert "1 clip was added at its own length" in final["summary"]
+    assert "ignored" not in final["summary"] and "m1" not in final["summary"]
+    assert "ignored" not in "".join(str(e.get("text", "")) for e in turn.view()["events"][:-1])
     assert next(r["changes"] for r in final["diff"] if r["id"] == "c1")
+
+
+def test_two_ignored_adds_are_one_plural_line() -> None:
+    one = {"op": "add", "id": "m1", "start": -10, "end": 20}
+    two = {"op": "add", "id": "m3", "end": 500}  # the crash, out of the sequence here
+    proj = project(segments=[SEQ[0], SEQ[2]])
+    turn = run(FakeProvider([propose("Add both", one, two)]), "add both", proj=proj)
+    final = turn.view()["events"][-1]
+    assert (
+        "2 clips were added at their own length: the times asked did not fit." in final["summary"]
+    )
+    assert "ignored" not in final["summary"]
 
 
 def test_a_fallback_proposal_keeps_the_edge_note_and_no_notes_key() -> None:
     bad = {"op": "add", "id": "m1", "start": -10, "end": 20}
-    turn = run(
-        FakeProvider([propose("Add the laugh", bad)] + [call("find_moments", query="x")] * 8),
-        "make it 240 s",
-    )
+    fake = FakeProvider([propose("Add the laugh", bad)] + [call("find_moments", query="x")] * 8)
+    turn = run(fake, "make it 240 s")
     events = turn.view()["events"]
-    assert any(e["kind"] == "rejected" and "start -10 ignored" in e["text"] for e in events)
+    shown = [e["text"] for e in events if e["kind"] == "rejected" and "asked" in e["text"]]
+    assert shown and all("ignored" not in t and "m1" not in t for t in shown)
+    assert any("1 clip was added at its own length" in t for t in shown)
+    sent = fake.requests[1]["messages"][-1]["content"]  # the model keeps the tool's own note
+    assert "add m1: start -10 ignored (not near the moment's 10-20)" in sent
     final = events[-1]
     assert final["kind"] == "proposal" and "notes" not in final
-    assert "add m1: start -10 ignored" in final["summary"]
+    assert "1 clip was added at its own length" in final["summary"]
+    assert "ignored" not in final["summary"]
 
 
 def test_one_past_the_end_is_the_last_position() -> None:
