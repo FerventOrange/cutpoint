@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from cutpoint import folders, procs
+from cutpoint import cache, folders, procs
 from cutpoint.assistant import _proxy_guardian, cliproxy, keys
 from cutpoint.assistant.proxy_credentials import CredentialStore
 
@@ -869,6 +869,85 @@ def test_install_binary_synthetic_zip_valid(
     assert installed.exists()
     assert installed.name == bin_name
     assert installed.read_bytes() == b"synthetic zip binary"
+
+
+def test_install_binary_failed_rename_changes_neither_file(
+    temp_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#1233: the binary is renamed first; a failure there leaves the old LICENSE and no temp."""
+    zip_path = tmp_path / "valid.zip"
+    bin_name = "cli-proxy-api.exe" if sys.platform == "win32" else "cli-proxy-api"
+    _write_zip(zip_path, [(bin_name, b"new binary"), ("LICENSE", b"new license")])
+    monkeypatch.setattr(cliproxy, "_detect_platform_asset", lambda: ("fake.zip", "any_hash"))
+    monkeypatch.setattr(
+        "cutpoint.events.setup.download",
+        lambda url, dst, sha256: dst.write_bytes(zip_path.read_bytes()),
+    )
+    dst_dir = temp_home / "tools" / "cliproxy"
+    dst_dir.mkdir(parents=True)
+    (dst_dir / "LICENSE").write_bytes(b"old license")
+    replace = os.replace
+
+    def busy_binary(src: object, dst: object) -> None:
+        if Path(dst).name == bin_name:
+            raise OSError("binary busy")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", busy_binary)
+    with pytest.raises(cliproxy.ProxyError, match="binary busy"):
+        cliproxy._install_binary(dst_dir)
+    assert (dst_dir / "LICENSE").read_bytes() == b"old license"
+    assert sorted(p.name for p in dst_dir.iterdir()) == ["LICENSE", "fake.zip"]
+
+
+def test_install_binary_locked_binary_names_a_running_cliproxyapi(
+    temp_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The binary's rename stays locked (Windows error 32): say a running CLIProxyAPI holds it."""
+    zip_path = tmp_path / "valid.zip"
+    bin_name = "cli-proxy-api.exe" if sys.platform == "win32" else "cli-proxy-api"
+    _write_zip(zip_path, [(bin_name, b"new binary")])
+    monkeypatch.setattr(cliproxy, "_detect_platform_asset", lambda: ("fake.zip", "any_hash"))
+    monkeypatch.setattr(
+        "cutpoint.events.setup.download",
+        lambda url, dst, sha256: dst.write_bytes(zip_path.read_bytes()),
+    )
+    dst_dir = temp_home / "tools" / "cliproxy"
+    dst_dir.mkdir(parents=True)
+    (dst_dir / bin_name).write_bytes(b"old binary")
+
+    def locked(src: object, dst: object) -> None:
+        err = PermissionError(13, "The process cannot access the file")
+        err.winerror = 32  # type: ignore[attr-defined]
+        raise err
+
+    monkeypatch.setattr(cache.os, "replace", locked)
+    monkeypatch.setattr(cache.time, "sleep", lambda _s: None)
+    with pytest.raises(cliproxy.ProxyError, match="running CLIProxyAPI"):
+        cliproxy._install_binary(dst_dir)
+    assert (dst_dir / bin_name).read_bytes() == b"old binary"
+    assert sorted(p.name for p in dst_dir.iterdir()) == [bin_name, "fake.zip"]
+
+
+def test_install_binary_removes_temp_files_a_hard_kill_left(
+    temp_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#1233: a dead run's temp binary and the fixed temp names of older versions go."""
+    zip_path = tmp_path / "valid.zip"
+    bin_name = "cli-proxy-api.exe" if sys.platform == "win32" else "cli-proxy-api"
+    _write_zip(zip_path, [(bin_name, b"new binary")])
+    monkeypatch.setattr(cliproxy, "_detect_platform_asset", lambda: ("fake.zip", "any_hash"))
+    monkeypatch.setattr(
+        "cutpoint.events.setup.download",
+        lambda url, dst, sha256: dst.write_bytes(zip_path.read_bytes()),
+    )
+    monkeypatch.setattr(procs, "pid_alive", lambda pid, not_after=None: False)
+    dst_dir = temp_home / "tools" / "cliproxy"
+    dst_dir.mkdir(parents=True)
+    for name in (f"{bin_name}.tmp", "LICENSE.tmp", f"{bin_name}.1.{cache.host_tag()}.ab12.tmp"):
+        (dst_dir / name).write_bytes(b"left over")
+    cliproxy._install_binary(dst_dir)
+    assert sorted(p.name for p in dst_dir.iterdir()) == sorted([bin_name, "fake.zip"])
 
 
 @pytest.mark.parametrize(

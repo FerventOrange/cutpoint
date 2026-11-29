@@ -18,7 +18,7 @@ import sys
 from fastapi.testclient import TestClient
 
 from conftest import media_info, patch_ui
-from cutpoint import projectdelete, stage, ui
+from cutpoint import projectdelete, stage, ui, winvol
 
 DATA = b"0123456789" * 100
 
@@ -413,7 +413,7 @@ def test_the_project_lists_its_slow_start_hints(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     patch_ui(monkeypatch, "_REMOTE", {})
-    monkeypatch.setattr(projectdelete, "_drive_type", no_drive_type)  # tested apart
+    monkeypatch.setattr(winvol, "drive_type", no_drive_type)  # tested apart
     monkeypatch.setattr(stage, "is_remote", lambda path: True)
     fragmented = box(b"ftyp") + box(b"moov", box(b"mvex")) + box(b"moof") + box(b"mdat")
     pid, sid, _ = make_project(client, tmp_path, fragmented)
@@ -428,7 +428,7 @@ def test_a_flat_source_on_local_storage_has_no_hints(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     patch_ui(monkeypatch, "_REMOTE", {})
-    monkeypatch.setattr(projectdelete, "_drive_type", no_drive_type)  # tested apart
+    monkeypatch.setattr(winvol, "drive_type", no_drive_type)  # tested apart
     monkeypatch.setattr(stage, "is_remote", lambda path: False)
     pid, sid, _ = make_project(client, tmp_path, box(b"ftyp") + box(b"moov") + box(b"mdat"))
     assert client.get(media_url(client, pid, sid)).status_code == 200
@@ -470,7 +470,7 @@ def test_on_windows_the_drive_type_says_network(
     patch_ui(monkeypatch, "_REMOTE", {})
     monkeypatch.setattr(sys, "platform", "win32")
     roots: list[str] = []
-    monkeypatch.setattr(projectdelete, "_drive_type", lambda root: roots.append(root) or kind)
+    monkeypatch.setattr(winvol, "drive_type", lambda root: roots.append(root) or kind)
     monkeypatch.setattr(stage, "is_remote", lambda path: pytest.fail("not asked on Windows"))
     p = Path("F:/Projects/trip")
     assert ui.on_network(p) is expect
@@ -484,6 +484,6 @@ def test_on_windows_a_failed_drive_type_falls_back(monkeypatch: pytest.MonkeyPat
     def broken(root: str) -> int:
         raise OSError("no kernel32")
 
-    monkeypatch.setattr(projectdelete, "_drive_type", broken)
+    monkeypatch.setattr(winvol, "drive_type", broken)
     monkeypatch.setattr(stage, "is_remote", lambda path: True)
     assert ui.on_network(Path("F:/Projects/trip")) is True

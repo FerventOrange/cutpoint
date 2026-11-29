@@ -205,3 +205,47 @@ def test_install_visual_keeps_old_pth_when_every_mirror_fails(home, monkeypatch)
     with pytest.raises(RuntimeError):
         setup.install_visual()
     assert old.exists()
+
+
+# -- #1233: an interrupted download resumes ------------------------------------------------------
+
+
+def test_an_interrupted_download_resumes_from_its_part_file(tmp_path, monkeypatch):
+    """The .part survives a cut connection and the next run asks only for the rest."""
+    data = bytes(range(256)) * 8
+    dst = tmp_path / "out" / "m.bin"
+    asked: list[str | None] = []
+
+    class Answer:
+        def __init__(self, body: bytes, status: int, cut: bool) -> None:
+            self.chunks, self.status, self.cut = [body], status, cut
+            self.headers = {"Content-Length": str(len(body))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read1(self, _n: int) -> bytes:
+            if self.chunks:
+                return self.chunks.pop()
+            if self.cut:
+                raise ConnectionResetError("connection cut")
+            return b""
+
+    def urlopen(req, timeout):
+        rng = req.get_header("Range")
+        asked.append(rng)
+        if rng is None:
+            return Answer(data[:700], 200, cut=True)  # cut short after 700 bytes
+        return Answer(data[int(rng.removeprefix("bytes=").rstrip("-")) :], 206, cut=False)
+
+    monkeypatch.setattr(setup.urllib.request, "urlopen", urlopen)
+    sha = hashlib.sha256(data).hexdigest()
+    with pytest.raises(ConnectionResetError):
+        setup.download("https://example.com/m.bin", dst, len(data), sha)
+    assert not dst.exists() and dst.with_name("m.bin.part").read_bytes() == data[:700]
+    setup.download("https://example.com/m.bin", dst, len(data), sha)
+    assert asked == [None, "bytes=700-"]
+    assert dst.read_bytes() == data and not dst.with_name("m.bin.part").exists()
