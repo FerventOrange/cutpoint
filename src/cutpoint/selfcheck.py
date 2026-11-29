@@ -20,6 +20,7 @@ from pathlib import PureWindowsPath
 from typing import Any
 
 from cutpoint import jsonout
+from cutpoint.styles import style_name
 from cutpoint.utils import slugify
 
 logger = logging.getLogger(__name__)
@@ -85,8 +86,14 @@ def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _base(hl: dict[str, Any]) -> str:
+    """The built-in style the analysis ``hl`` ran as: its ``style_base``, else its style; a file
+    without ``style`` has the fallback of :func:`cutpoint.styles.style_name` (#1015)."""
+    return hl.get("style_base") or style_name(hl)
+
+
 def _gaming(hl: dict[str, Any]) -> bool:
-    return (hl.get("style_base") or hl.get("style")) == "gaming"
+    return _base(hl) == "gaming"
 
 
 def _tags(ev: dict[str, Any]) -> list[str]:
@@ -372,7 +379,7 @@ def _detected_label(c: dict[str, Any]) -> bool:
 def label_dominates(hl: dict[str, Any]) -> list[dict[str, Any]]:
     """One detection-named label (:func:`_detected_label`) on more than :data:`LABEL_SHARE` of the
     candidates."""
-    if (hl.get("style_base") or hl.get("style")) == "action-cam":
+    if _base(hl) == "action-cam":
         return []  # its labels name telemetry (``fast``, ``carve``), not a detection
     cands = [c for c in hl.get("candidates") or [] if isinstance(c, dict)]
     if len(cands) < LABEL_MIN_CANDIDATES:
