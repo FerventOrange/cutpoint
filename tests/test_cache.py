@@ -354,3 +354,23 @@ def test_load_part_treats_a_corrupt_features_file_as_a_miss(tmp_path):
     path.parent.mkdir(parents=True)
     _truncated(path)
     assert actioncam.load_part(tmp_path, src) is None
+
+
+def test_resumable_path_rename_retries_a_locked_target(tmp_path, monkeypatch):
+    """#1339: a target held open for a moment (Windows error 32) does not lose the .part."""
+    dst = tmp_path / "m.bin"
+    real, calls = cache.os.replace, []
+
+    def flaky(src, target):
+        calls.append(src)
+        if len(calls) == 1:
+            err = PermissionError(13, "in use")
+            err.winerror = 32  # type: ignore[attr-defined]
+            raise err
+        real(src, target)
+
+    monkeypatch.setattr(cache.os, "replace", flaky)
+    monkeypatch.setattr(cache.time, "sleep", lambda _s: None)
+    with cache.resumable_path(dst) as part:
+        part.write_bytes(b"data")
+    assert len(calls) == 2 and dst.read_bytes() == b"data" and not part.exists()

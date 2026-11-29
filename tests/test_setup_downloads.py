@@ -110,8 +110,8 @@ def test_install_panns_falls_back_to_next_mirror(tmp_path, monkeypatch, caplog, 
         if first == "missing"
         else write_bytes(srv / "bad.pth", b"X" * len(good))  # right size, wrong content
     )
-    if first == "slow":  # both mirrors serve the good file; the first is judged too slow
-        bad_url = write_bytes(srv / "slow.pth", good)
+    if first == "slow":  # the first mirror is judged too slow, with part of the file written
+        bad_url = write_bytes(srv / "slow.pth", good[:100])
         monkeypatch.setattr(setup, "SLOW_START_WINDOW", 0.0)
         monkeypatch.setattr(setup, "PANNS_MIN_RATE", float("inf"))
     good_url = write_bytes(srv / "good.pth", good)
@@ -249,3 +249,98 @@ def test_an_interrupted_download_resumes_from_its_part_file(tmp_path, monkeypatc
     setup.download("https://example.com/m.bin", dst, len(data), sha)
     assert asked == [None, "bytes=700-"]
     assert dst.read_bytes() == data and not dst.with_name("m.bin.part").exists()
+
+
+# -- #1339: a complete .part left by a locked rename -----------------------------------------------
+
+
+def _answer_416_then_serve(monkeypatch, data: bytes) -> list[str | None]:
+    """urlopen fake: 416 to a Range request, the whole file otherwise."""
+    asked: list[str | None] = []
+
+    class Whole:
+        status = 200
+
+        def __init__(self) -> None:
+            self.headers = {"Content-Length": str(len(data))}
+            self.chunks = [data]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read1(self, _n: int) -> bytes:
+            return self.chunks.pop() if self.chunks else b""
+
+    def urlopen(req, timeout):
+        asked.append(req.get_header("Range"))
+        if req.get_header("Range"):
+            raise setup.urllib.error.HTTPError(req.full_url, 416, "Range Not Satisfiable", {}, None)
+        return Whole()
+
+    monkeypatch.setattr(setup.urllib.request, "urlopen", urlopen)
+    return asked
+
+
+@pytest.mark.parametrize("sha_known", [True, False])
+@pytest.mark.parametrize("size_known", [True, False])
+def test_a_complete_good_part_is_renamed_without_a_new_download(
+    tmp_path, monkeypatch, size_known, sha_known
+):
+    data = bytes(range(256)) * 4
+    dst = tmp_path / "out" / "m.bin"
+    write(dst.with_name("m.bin.part"), data)
+    asked = _answer_416_then_serve(monkeypatch, data)
+    sha = hashlib.sha256(data).hexdigest() if sha_known else None
+    setup.download("https://example.com/m.bin", dst, len(data) if size_known else None, sha)
+    if size_known or sha_known:
+        assert dst.read_bytes() == data
+        assert asked == ([] if size_known else ["bytes=1024-"])
+    else:  # nothing to check it by: a 416 drops it and the file is fetched whole
+        assert dst.read_bytes() == data
+        assert asked == ["bytes=1024-", None]
+    assert not dst.with_name("m.bin.part").exists()
+
+
+@pytest.mark.parametrize("size_known", [True, False])
+def test_a_complete_bad_part_is_downloaded_again_not_stuck(tmp_path, monkeypatch, size_known):
+    data = bytes(range(256)) * 4
+    dst = tmp_path / "out" / "m.bin"
+    write(dst.with_name("m.bin.part"), b"\x00" * len(data))
+    asked = _answer_416_then_serve(monkeypatch, data)
+    setup.download(
+        "https://example.com/m.bin",
+        dst,
+        len(data) if size_known else None,
+        hashlib.sha256(data).hexdigest(),
+    )
+    assert dst.read_bytes() == data and not dst.with_name("m.bin.part").exists()
+    assert asked == ([None] if size_known else ["bytes=1024-", None])
+
+
+def test_a_dropped_complete_bad_part_is_not_retried_as_a_resume(tmp_path, monkeypatch, caplog):
+    """The full-size wrong .part is dropped by download() itself: its mirror fails once, with
+    no "restarting" retry, and the next mirror serves the file."""
+    good = b"good-checkpoint" * 20
+    srv = tmp_path / "srv"
+    bad_url = write_bytes(srv / "bad.pth", b"X" * len(good))
+    good_url = write_bytes(srv / "good.pth", good)
+    dst = tmp_path / "out" / "ckpt.pth"
+    write(dst.with_name("ckpt.pth.part"), b"Y" * len(good))
+    asked: list[str] = []
+    real = setup.urllib.request.urlopen
+
+    def counting(req, timeout):
+        asked.append(req.full_url)
+        return real(req, timeout=timeout)
+
+    monkeypatch.setattr(setup.urllib.request, "urlopen", counting)
+    with caplog.at_level("INFO"):
+        setup._download_mirrors(
+            [bad_url, good_url], dst, len(good), hashlib.sha256(good).hexdigest()
+        )
+    assert dst.read_bytes() == good
+    assert asked == [bad_url, good_url]
+    assert "restarting" not in caplog.text

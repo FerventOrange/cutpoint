@@ -509,7 +509,8 @@ def resumable_path(path: Path) -> Iterator[Path]:
     its bytes bad removes it itself."""
     part = resumable_part(path)
     yield part
-    part.replace(path)
+    # os.replace, not Path.replace: tests patch cache.os.replace; the .part stays on failure
+    retry_locked(partial(os.replace, part, path), path, "replace")
 
 
 def save_bytes(path: Path, data: bytes, *, parents: bool = False, durable: bool = False) -> None:
