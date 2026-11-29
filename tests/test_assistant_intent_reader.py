@@ -86,8 +86,8 @@ INVALID = [
     {k: v for k, v in answer().items() if k != "mix"},  # a field missing
     {k: v for k, v in answer().items() if k != "v"},
     {**answer(), "ids": ["m3"]},  # a field of another schema
-    answer(v=1),  # an older version
-    answer(v=3),
+    answer(v=INTENT_VERSION - 1),  # an older version
+    answer(v=INTENT_VERSION + 1),
     answer(v=True),
     answer(v="2"),
     answer(edit=1),  # flags are true or false
@@ -187,6 +187,28 @@ def test_a_place_a_change_or_a_clip_length_takes_no_length_from_the_model(text: 
 
 
 @pytest.mark.parametrize(
+    ("text", "removes"),
+    [
+        # time taken off in English: the model's removal does not count
+        ("trim the first 5 minutes", False),
+        ("cut 2 minutes from the intro", False),
+        # a removal in another language: it does (invented)
+        ("lösche den Clip mit dem Sturz", True),
+        ("quita el clip del salto", True),
+        # an English removal: the regexes' own
+        ("remove the clip at 3:00", True),
+        # words that only start like a trim verb are no trim
+        ("ditch the cutscenes", True),
+        ("drop the cute ones", True),
+    ],
+)
+def test_the_model_unlocks_removal_only_without_an_english_trim(text: str, removes: bool) -> None:
+    merged = intent.merge(Intent.from_regex(text), Intent(edit=True, remove=True, clear=True))
+    assert merged.remove is removes
+    assert merged.clear is (removes and not Intent.from_regex(text).trim_named)
+
+
+@pytest.mark.parametrize(
     ("text", "model", "asks"),
     [
         # a polite request as a question in another language: the model's edit decides
@@ -238,7 +260,7 @@ def test_a_thinking_models_reasoning_field_is_read_when_its_text_is_empty() -> N
     "step",
     [
         Reply("I think they want a shorter video."),  # no JSON
-        reply(v=1),  # another version
+        reply(v=INTENT_VERSION - 1),  # another version
         Reply(json.dumps({"target_seconds": 90})),  # not the whole schema
     ],
 )

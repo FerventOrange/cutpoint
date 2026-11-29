@@ -530,6 +530,22 @@ def mentions_length(text: str) -> bool:
     return bool(_ANY_LENGTH.search(text))
 
 
+# An English verb that takes time off ("trim the first 5 minutes", "cut 2 minutes from the intro",
+# "shorten m3"): no removal, though a model may read one
+_TRIMS = re.compile(
+    r"\b(?:trim(?:s|med|ming)?|cut(?:s|ting)?|shorten(?:s|ed|ing)?|shav(?:e|es|ed|ing)"
+    r"|tighten(?:s|ed|ing)?)\b",
+    re.I,
+)
+
+
+def mentions_trim(text: str) -> bool:
+    """Whether ``text`` has an English trim, cut or shorten verb or names a length at all
+    (:func:`mentions_length`). Where it does, :func:`wants_removal` and :data:`CLEARS` have
+    decided whether it removes clips, so :func:`merge` takes no removal from the model."""
+    return bool(_TRIMS.search(text)) or mentions_length(text)
+
+
 def advice_by_default(text: str) -> bool:
     """Whether :func:`asks_advice` reads ``text`` as advice only because it is a question with
     no English word either way: no advice word opens it and no edit word is in it (a polite
@@ -549,9 +565,9 @@ class Intent:
     """What a user message asks for, read once per turn. ``edit`` is the raw edit-word check:
     an advice question cancels it where a turn uses it (``Turn._asks_edit``), not here.
 
-    ``length_named`` (:func:`mentions_length`) and ``advice_default`` (:func:`advice_by_default`)
-    record how the regexes read the message, for :func:`merge`; a model's reading leaves them
-    false."""
+    ``length_named`` (:func:`mentions_length`), ``trim_named`` (:func:`mentions_trim`) and
+    ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
+    :func:`merge`; a model's reading leaves them false."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -562,6 +578,7 @@ class Intent:
     dialogue: bool = False
     length_named: bool = False
     advice_default: bool = False
+    trim_named: bool = False
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
@@ -576,6 +593,7 @@ class Intent:
             dialogue=names_dialogue(text),
             length_named=mentions_length(text),
             advice_default=advice_by_default(text),
+            trim_named=mentions_trim(text),
         )
 
 
@@ -583,13 +601,16 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     """``regex`` (:meth:`Intent.from_regex`) with the fields it left empty filled from the
     model's reading (:mod:`cutpoint.assistant.intent_reader`; None: no reading). A flag is set
     when either sets it (a model's false means "not said", so it never undoes a regex that
-    fired); removal and clearing too: the model may unlock them. Two exceptions:
+    fired). Three exceptions:
 
     - the length: a length the regexes found wins, and the model gives one only when the message
       names no English duration or clock time at all (``length_named``): where it does, a place,
       a clip's length or a change ("the first 5 minutes", "30 s longer") is no length on purpose;
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
-      model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change).
+      model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
+    - removal and clearing: the model may unlock them only when the message has no English trim,
+      cut or shorten verb and names no length (``trim_named``): "trim the first 5 minutes" takes
+      time off, it removes no clip. A removal in another language still unlocks them.
 
     ``advice`` still cancels ``edit`` where a turn uses them."""
     if model is None:
@@ -603,10 +624,11 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         target_seconds=target,
         edit=regex.edit or model.edit,
         advice=advice,
-        remove=regex.remove or model.remove,
-        clear=regex.clear or model.clear,
+        remove=regex.remove or (model.remove and not regex.trim_named),
+        clear=regex.clear or (model.clear and not regex.trim_named),
         mix=regex.mix or model.mix,
         dialogue=regex.dialogue or model.dialogue,
         length_named=regex.length_named,
         advice_default=regex.advice_default and not overruled,
+        trim_named=regex.trim_named,
     )

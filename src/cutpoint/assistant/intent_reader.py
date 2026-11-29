@@ -35,7 +35,7 @@ from cutpoint.utils import json_object
 
 logger = logging.getLogger(__name__)
 
-INTENT_VERSION = 2  # bump when PROMPT, SCHEMA or parse change (the cache key)
+INTENT_VERSION = 3  # bump when PROMPT, SCHEMA or parse change (the cache key)
 LOCAL_DEADLINE_S = 25.0  # an Ollama on this machine
 HOSTED_DEADLINE_S = 15.0  # every other model: hosted, or on another machine
 MAX_TARGET_S = 36000.0  # a longer target is read as this (10 h)
@@ -57,21 +57,21 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - target_seconds: the length the user wants for the WHOLE video, in seconds; null when it gives none. A length for each clip, a change ("30 s longer") or a place in the video ("the clip at 3:00") is null.
 - edit: it asks to change the sequence (make, add, remove, trim, reorder clips).
 - advice: it is a question that asks for an opinion or how something works, not for a change. A request worded as a question ("can you ...?") is an edit, not advice.
-- remove: it asks to take clips out or replace them. clear: it asks to empty the whole sequence or start over.
+- remove: it asks to take clips out or replace them; trimming time off clips or the start ("trim the first 5 minutes") is not remove. clear: it asks to empty the whole sequence or start over.
 - mix: it asks to mix in, break up, alternate or spread one kind of moment between others.
 - dialogue: it asks for talk, conversation, banter or commentary moments.
 Anything the message says it does not want is false.
 Examples:
-"make each clip about 5 s and the whole video 2 minutes" -> {"v":2,"target_seconds":120,"edit":true,"advice":false,"remove":false,"clear":false,"mix":false,"dialogue":false}
-"remove the clip at 3:00" -> {"v":2,"target_seconds":null,"edit":true,"advice":false,"remove":true,"clear":false,"mix":false,"dialogue":false}
-"Kannst du daraus ein Video von anderthalb Minuten machen?" -> {"v":2,"target_seconds":90,"edit":true,"advice":false,"remove":false,"clear":false,"mix":false,"dialogue":false}
-"keep it under a minute, no talking clips" -> {"v":2,"target_seconds":60,"edit":true,"advice":false,"remove":false,"clear":false,"mix":false,"dialogue":false}
-"Kürze das Video auf drei Minuten und lass zwischendurch ein paar Gespräche drin" -> {"v":2,"target_seconds":180,"edit":true,"advice":false,"remove":false,"clear":false,"mix":true,"dialogue":true}
-"¿qué recortarías para que quede más ágil?" -> {"v":2,"target_seconds":null,"edit":false,"advice":true,"remove":false,"clear":false,"mix":false,"dialogue":false}"""
+"make each clip about 5 s and the whole video 2 minutes" -> {"v":3,"target_seconds":120,"edit":true,"advice":false,"remove":false,"clear":false,"mix":false,"dialogue":false}
+"remove the clip at 3:00" -> {"v":3,"target_seconds":null,"edit":true,"advice":false,"remove":true,"clear":false,"mix":false,"dialogue":false}
+"Kannst du daraus ein Video von anderthalb Minuten machen?" -> {"v":3,"target_seconds":90,"edit":true,"advice":false,"remove":false,"clear":false,"mix":false,"dialogue":false}
+"keep it under a minute, no talking clips" -> {"v":3,"target_seconds":60,"edit":true,"advice":false,"remove":false,"clear":false,"mix":false,"dialogue":false}
+"Kürze das Video auf drei Minuten und lass zwischendurch ein paar Gespräche drin" -> {"v":3,"target_seconds":180,"edit":true,"advice":false,"remove":false,"clear":false,"mix":true,"dialogue":true}
+"¿qué recortarías para que quede más ágil?" -> {"v":3,"target_seconds":null,"edit":false,"advice":true,"remove":false,"clear":false,"mix":false,"dialogue":false}"""
 # Added for a provider that cannot constrain its reply to SCHEMA.
 JSON_ONLY = (
     "\nReply with JSON only, no other text, in this shape: "
-    '{"v":2,"target_seconds":null,"edit":false,"advice":false,"remove":false,"clear":false,'
+    '{"v":3,"target_seconds":null,"edit":false,"advice":false,"remove":false,"clear":false,'
     '"mix":false,"dialogue":false}'
 )
 

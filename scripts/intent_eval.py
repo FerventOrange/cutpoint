@@ -80,6 +80,9 @@ CASES: list[tuple[str, dict[str, Any]]] = [
     ("make each clip 5 s", {"edit": True}),
     ("remove the clip at 3 minutes", {"edit": True, "remove": True}),
     ("cut 2 minutes from the intro", {"edit": True}),
+    # time taken off is no removal of clips
+    ("trim the first 10 seconds of the opening", {"edit": True}),
+    ("cut a minute out of the middle part", {"edit": True}),
 ]
 
 
@@ -213,6 +216,9 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)-7s %(message)s",
         datefmt="%H:%M:%S",
     )
+    reconfigure = getattr(sys.stdout, "reconfigure", None)  # a cp1252 console: no mojibake
+    if reconfigure is not None:
+        reconfigure(encoding="utf-8", errors="replace")
     if not (args.local or args.chat):
         ap.error("give --local, --chat or both")
     from cutpoint.assistant.intent_reader import IntentReader  # noqa: PLC0415
