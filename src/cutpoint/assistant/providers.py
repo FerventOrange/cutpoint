@@ -35,6 +35,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -245,6 +246,20 @@ class OutputCapError(TruncatedError):
     def __init__(self, message: str, tokens: int = 0) -> None:
         super().__init__(message)
         self.tokens = tokens
+
+
+class ToolCallParseError(ProviderError):
+    """Ollama could not read the tool call the model wrote (its Go XML parser fails on a
+    malformed ``<function>``/``<parameter>`` block). The message is Ollama's raw text, for the
+    log: :meth:`OllamaProvider.chat` asks once more and raises a plain message for the user."""
+
+
+# Go's encoding/xml errors, as Ollama passes them on: "expected element type <function> but have
+# <parameter>", "XML syntax error on line 11: ...", "element <function> closed by </parameter>".
+# Not a bare "unexpected EOF": a cut-off connection says that too.
+_TOOL_CALL_PARSE = re.compile(
+    r"expected element type <|XML syntax error on line \d+|element <[^>]*> closed by </"
+)
 
 
 class CancelledError(ProviderError):
@@ -662,6 +677,12 @@ def _arguments(raw: Any) -> tuple[dict[str, Any], str | None]:
     return raw, None
 
 
+_TOOL_CALL_MESSAGE = (
+    "The local model wrote a tool call Ollama could not read{}. Try again, "
+    "or pick another model in the Models tab."
+)
+
+
 class OllamaProvider:
     """Ollama's native ``/api/chat``, with ``tools``, ``format`` and ``options.num_ctx``."""
 
@@ -792,7 +813,35 @@ class OllamaProvider:
         deterministic: bool = False,
     ) -> Reply:
         """Streamed, so a cancelled turn closes the request at the next chunk instead of
-        waiting for the whole reply."""
+        waiting for the whole reply. With tools, a reply Ollama could not parse as a tool call
+        (:class:`ToolCallParseError`, about one round in five on qwen3.5 with ``think: false``)
+        is asked once more with the ``think`` key left out (the model's default) and the same
+        sampling; nothing of the first try is kept, and a cancel is never retried."""
+        try:
+            return self._chat_once(messages, tools, schema, cancelled, deterministic, False)
+        except ToolCallParseError as err:
+            if cancelled is not None and cancelled():
+                raise CancelledError("cancelled") from err
+            logger.info(
+                "assistant: Ollama could not read a tool call (%s); asking again without think=false",
+                err,
+            )
+        try:
+            return self._chat_once(messages, tools, schema, cancelled, deterministic, None)
+        except ToolCallParseError as err:
+            logger.info("assistant: Ollama could not read a tool call again (%s)", err)
+            raise ProviderError(_TOOL_CALL_MESSAGE.format(" (twice)")) from err
+
+    def _chat_once(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        schema: dict[str, Any] | None,
+        cancelled: Callable[[], bool] | None,
+        deterministic: bool,
+        think: bool | None,
+    ) -> Reply:
+        """One request. ``think``: the value of the ``think`` key, ``None`` to leave it out."""
         options = self.options()
         if deterministic:  # num_ctx stays: no reload
             options["temperature"] = 0.0
@@ -801,9 +850,10 @@ class OllamaProvider:
             "model": self.resolve_model(),
             "messages": [_ollama_message(m) for m in messages],
             "stream": True,
-            "think": False,  # a reply in seconds, not a reasoning trace that fills num_ctx
             "options": options,
         }
+        if think is not None:  # False: a reply in seconds, not a reasoning trace in num_ctx
+            payload["think"] = think
         if tools:
             payload["tools"] = tools
         if schema:
@@ -814,8 +864,12 @@ class OllamaProvider:
                 why = self._error(resp)
                 if tools and "does not support tools" in why:
                     raise ToolsUnsupportedError(why)
+                if tools and _TOOL_CALL_PARSE.search(why):
+                    raise ToolCallParseError(f"Ollama answered {resp.status_code}: {why}")
                 raise ProviderError(f"Ollama answered {resp.status_code}: {why}")
-            text, raw_calls = self._read_stream(resp, cancelled, self.options().get("num_predict"))
+            text, raw_calls = self._read_stream(
+                resp, cancelled, self.options().get("num_predict"), bool(tools)
+            )
         finally:
             resp.close()
         calls = []
@@ -834,6 +888,7 @@ class OllamaProvider:
         resp: requests.Response,
         cancelled: Callable[[], bool] | None,
         num_predict: int | None = None,
+        tools: bool = False,
     ) -> tuple[str, list[Any]]:
         """``(text, raw tool calls)`` of a streamed reply: one JSON object per line, each with
         a piece of ``message``, the last with ``done``."""
@@ -855,7 +910,10 @@ class OllamaProvider:
                 if not isinstance(chunk, dict):
                     raise ProviderError("Ollama sent an unreadable answer")
                 if chunk.get("error"):
-                    raise ProviderError(f"Ollama: {str(chunk['error'])[:300]}")
+                    why = str(chunk["error"])[:300]
+                    if tools and _TOOL_CALL_PARSE.search(why):
+                        raise ToolCallParseError(f"Ollama: {why}")
+                    raise ProviderError(f"Ollama: {why}")
                 msg = chunk.get("message")
                 if isinstance(msg, dict):
                     got = True

@@ -34,6 +34,9 @@ USER = "Travis"
         ("open /home/u/x.json failed", "open x.json failed"),
         ("open '/home/u/my dir/x.json' failed", "open x.json failed"),
         ("open ~/Videos/x.mp4", "open x.mp4"),
+        ("</home/me/a.mp4>", "<a.mp4>"),
+        ("file </home/travis/secret> here", "file <<folder>> here"),
+        ("</etc/passwd>", "<<folder>>"),
         (r"cannot read C:\Users\Jörg\Vidéos\a.mp4", "cannot read a.mp4"),
         (r"open ~\Videos\x.mp4", "open x.mp4"),
         # a folder, a name without an extension, a dotfile, a bare drive or home: <folder>
@@ -57,6 +60,8 @@ def test_paths_become_a_bare_name_or_folder(text: str, want: str) -> None:
         "Ollama at http://host:11434/api is down",
         "HTTPConnectionPool(host='h', port=1): Max retries, url: /api/chat (Caused by x)",
         "use and/or 1/2 of action / sport",
+        "element <function> closed by </parameter>",  # an XML closing tag, not a root path
+        "XML syntax error on line 11: <br/> then </a>",
     ],
 )
 def test_text_that_is_not_a_path_stays(text: str) -> None:
