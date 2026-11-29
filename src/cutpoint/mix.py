@@ -309,8 +309,9 @@ def select_mix(
             have = secs(cat)
             if have >= cap:
                 break
-            fits = have + c.seconds <= min(cap * 1.15, share * budget) or have == 0
-            if fits and secs() + c.seconds <= budget and allowed(c, chosen, r):
+            # the first clip may pass the quota, never max_share (#1298)
+            limit = min(cap * 1.15, share * budget) if have else share * budget
+            if have + c.seconds <= limit and secs() + c.seconds <= budget and allowed(c, chosen, r):
                 chosen.append(c)
     for c in ranked:  # flex: best of the rest, no category past max_share
         if c in chosen or secs() + c.seconds > budget:
