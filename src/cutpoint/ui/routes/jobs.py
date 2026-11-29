@@ -167,7 +167,10 @@ def _analyze_360_job(r: _JobRequest) -> JobSpec:
         raise bad("the style of a 360 project cannot be changed")
     _no_options([meta["source"]], "the source")
     only = [c for c in meta.get("clips") or [] if isinstance(c, str)]
-    if not all(re.fullmatch(r"\d{3}|\d{8}_\d{6}_\d{3}", c) for c in only):  # X3 clip ids
+    # X3 clip ids; a hand-edited meta.json may name a tagged id from `360 scan` (x3.recording_tags)
+    if not all(
+        re.fullmatch(r"\d{3}|\d{8}_\d{6}_\d{3}(_[a-z0-9][a-z0-9-]{0,15})?", c) for c in only
+    ):
         raise bad("the clips in the project's ui/meta.json are not clip ids")
     f = insta360.parse_name(Path(meta["source"]))
     if f:  # a project made before A207 holds the bare number of its one picked file

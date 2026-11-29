@@ -308,3 +308,109 @@ def test_pano_json_carries_no_camera_serial_forward(tmp_path: Path) -> None:
     assert "IAQEB1234" not in text and "serial" not in text
     clips = json.loads(text)["clips"]
     assert [c["meta"] for c in clips] == [{"camera": "Insta360 X3", "firmware": "v1.0.40"}] * 2
+
+
+TWIN = "VID_20260301_101500_00_029.insv"  # one remote started both cameras on one count
+
+
+def _twins(*folders: str) -> list[x3.X3Clip]:
+    return [_clip(f"{f}/{TWIN}") for f in folders]
+
+
+def test_two_cameras_with_one_stamp_and_number_get_their_folder_in_the_id() -> None:
+    """#1106: the folder name where the two cameras' paths part tells them apart."""
+    a, b = _twins("/x/camA/DCIM/Camera01", "/x/camB/DCIM/Camera01")
+    other = _clip("/x/camA/DCIM/Camera01/VID_20260301_103000_00_030.insv")
+    x3.assign_ids([b, other, a])
+    assert (a.clip_id, b.clip_id, other.clip_id) == (
+        "20260301_101500_029_cama", "20260301_101500_029_camb", "030",
+    )  # fmt: skip
+    assert (a.folder_tag, b.folder_tag, other.folder_tag) == ("_cama", "_camb", "")
+    assert x3.same_stamp([a, b, other]) == {
+        "20260301_101500_029": ["20260301_101500_029_cama", "20260301_101500_029_camb"]
+    }
+    assert x3.duplicate_numbers([a, b, other]) == {}  # same_stamp's, not warned twice
+    third = _clip("/x/camA/VID_20250101_090000_00_029.insv")
+    assert x3.duplicate_numbers([a, b, third]) == {
+        "029": ["20250101_090000_029", "20260301_101500_029_cama", "20260301_101500_029_camb"]
+    }
+
+
+def test_folder_tags_fall_back_to_a_path_hash_and_stay_the_same() -> None:
+    a, b = _twins("/x/cam A", "/x/cam-a")  # every name slugs alike: a short path hash
+    x3.assign_ids([a, b])
+    assert a.clip_id != b.clip_id and len(a.folder_tag) == len(b.folder_tag) == 9
+    again = _twins("/x/cam-a", "/x/cam A")
+    x3.assign_ids(again)
+    assert (again[1].clip_id, again[0].clip_id) == (a.clip_id, b.clip_id)
+    win = _twins("D:\\cams\\left", "D:\\cams\\right")
+    x3.assign_ids(win)
+    assert [c.folder_tag for c in win] == ["_left", "_right"]
+
+
+def test_a_single_camera_keeps_its_ids_and_stitch_names(home) -> None:
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    old, new = _clip(SAME_NUMBER[0]), _clip(SAME_NUMBER[2])
+    one = _clip(f"/x/cam/{TWIN}")
+    same_folder = _clip(f"/x/cam/{TWIN}")  # one recording twice (two entries): no tag
+    x3.assign_ids([old, new, one, same_folder])
+    assert [c.clip_id for c in (old, new, one, same_folder)] == [
+        "20240831_194807_029", "20260122_132929_029", "20260301_101500_029", "20260301_101500_029",
+    ]  # fmt: skip
+    assert x3.same_stamp([one, same_folder]) == {}
+    assert project.sdk_output(one).name == "VID_20260301_101500_029.equirect.mp4"
+    assert project.sdk_output(new).name == "VID_20260122_132929_029.equirect.mp4"
+
+
+def test_two_cameras_with_one_stamp_get_their_own_stitch_and_clip(home) -> None:
+    from cutpoint.pano import cli, project  # noqa: PLC0415
+
+    a, b = _twins("/x/camA", "/x/camB")
+    x3.assign_ids([a, b])
+    assert project.sdk_output(a).name == "VID_20260301_101500_029_cama.equirect.mp4"
+    assert project.sdk_output(b).name == "VID_20260301_101500_029_camb.equirect.mp4"
+    clips = {project.norm(c.source): c for c in (a, b)}
+    assert project.clip_for(clips, b.source) is b
+    assert project.clip_for(clips, f"/moved/{TWIN}") is None  # by name alone: either camera
+    seg = (12.0, 20.0, "jump", False, {})
+    keys = {cli._plan_key(project.clip_for(clips, c.source).clip_id, *seg) for c in (a, b)}
+    assert len(keys) == 2
+
+
+def test_select_names_a_camera_by_its_tagged_id_and_refuses_the_bare_one() -> None:
+    from cutpoint.jsonout import ArgumentError  # noqa: PLC0415
+
+    a, b = _twins("/x/camA", "/x/camB")  # as fresh scans of two folders: ids "029"
+    assert x3.select([a, b], ["20260301_101500_029_camb"], "--only") == [b]
+    with pytest.raises(ArgumentError, match="date, time and clip number 20260301_101500_029"):
+        x3.select([a, b], ["20260301_101500_029"], "--only")
+    with pytest.raises(ArgumentError, match="029_cama, 20260301_101500_029_camb"):
+        x3.select([a, b], ["029"], "--clips")
+
+
+def test_one_recording_scanned_at_two_paths_is_not_two_cameras(home) -> None:
+    """#1106 review: another drive letter (the same size and frames) or the folder in
+    another case is one recording: no tag, no warning, the stitch name unchanged."""
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    moved = _twins("E:/DCIM/Camera01", "F:/DCIM/Camera01")
+    for c in moved:
+        c.bytes_insv, c.frames = 4_000_000_000, 9000
+    cased = _twins("D:/Videos/360", "d:/videos/360")  # not probed: the folders, case-folded
+    for pair in (moved, cased):
+        x3.assign_ids(pair)
+        assert [c.clip_id for c in pair] == ["029", "029"]
+        assert x3.same_stamp(pair) == {}
+        assert project.sdk_output(pair[0]).name == "VID_20260301_101500_029.equirect.mp4"
+    unprobed = _twins("E:/DCIM/Camera01", "F:/DCIM/Camera01")  # one copy's probe failed
+    unprobed[0].bytes_insv, unprobed[0].frames = 4_000_000_000, 9000
+    unprobed[1].bytes_insv = 4_000_000_000
+    x3.assign_ids(unprobed)
+    assert [c.clip_id for c in unprobed] == ["029", "029"]
+    camb = _clip(f"/x/camB/{TWIN}")
+    camb.bytes_insv, camb.frames = 3_900_000_000, 9000
+    x3.assign_ids([*moved, camb])  # a real second camera: the drive copies share one tag
+    assert [c.clip_id for c in (*moved, camb)] == [
+        "20260301_101500_029_camera01", "20260301_101500_029_camera01", "20260301_101500_029_camb",
+    ]  # fmt: skip

@@ -461,6 +461,33 @@ def test_find_studio_export_searches_the_original_and_the_remapped_folder(
     assert project.find_studio_export(clip)[0] == export
 
 
+def test_a_shared_studio_export_dated_like_two_cameras_goes_to_neither(
+    tmp_path, monkeypatch, caplog
+):
+    """#1106: twin cameras share the stamp; a shared folder's export needs the folder tag."""
+    monkeypatch.setattr(
+        ffmpeg_utils, "probe", lambda p: SimpleNamespace(width=200, height=100, duration=1.0)
+    )
+    twins = [
+        x3clip(clip_id="029", insv=[str(write(tmp_path / cam / "VID_20260301_101500_00_029.insv"))])
+        for cam in ("camA", "camB")
+    ]
+    x3.assign_ids(twins)
+    a, b = twins
+    shared = tmp_path / "exports"
+    plain = write(shared / "VID_20260301_101500_029.mp4")
+    with caplog.at_level(logging.WARNING):
+        assert [project.find_studio_export(c, [shared])[0] for c in twins] == [None, None]
+    assert "clip 20260301_101500_029_cama: VID_20260301_101500_029.mp4: dated" in caplog.text
+    assert "clip 20260301_101500_029_camb: VID_20260301_101500_029.mp4: dated" in caplog.text
+    assert "add cama to its name" in caplog.text
+    tagged = write(shared / "VID_20260301_101500_029_cama.mp4")
+    assert project.find_studio_export(a, [shared])[0] == tagged
+    assert project.find_studio_export(b, [shared])[0] is None
+    own = write(tmp_path / "camB" / "export" / plain.name)  # in its camera's folder: its own
+    assert project.find_studio_export(b, [shared])[0] == own
+
+
 # --------------------------------------------------------------------------- orientation filter
 class TestQuatTrack:
     T = np.arange(0, 30.0, 0.001)  # 1 kHz IMU

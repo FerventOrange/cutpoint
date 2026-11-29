@@ -746,6 +746,33 @@ def test_360_scan_warns_when_a_second_folder_brings_a_number_the_project_has(
     assert [c["id"] for c in doc["outputs"]["clips"]] == ["20260122_132929_029"]
 
 
+def test_360_scan_warns_once_about_two_cameras_with_one_stamp_and_number(
+    home, tmp_path, monkeypatch, capsys
+):
+    """#1106: two cameras started together; the second folder's scan names both by folder."""
+    name = "VID_20260301_101500_00_029.insv"
+
+    def scan(folder):
+        return [x3clip(clip_id="029", insv=[str(folder / name)])]
+
+    for sub in ("camA", "camB"):
+        write(tmp_path / sub / name)
+    monkeypatch.setattr(x3, "scan", scan)
+    monkeypatch.setattr(insta360, "imu_source", lambda src: None)
+    code, doc = run_json(capsys, ["360", "scan", str(tmp_path / "camA"), "--out", "trip"])
+    assert code == 0 and doc["warnings"] == []
+    assert [c["id"] for c in doc["outputs"]["clips"]] == ["029"]
+    code, doc = run_json(capsys, ["360", "scan", str(tmp_path / "camB"), "--out", "trip"])
+    assert code == 0 and warning_codes(doc) == ["same_stamp_recordings"]
+    ids = ["20260301_101500_029_cama", "20260301_101500_029_camb"]
+    assert f"20260301_101500_029 ({', '.join(ids)})" in doc["warnings"][0]["message"]
+    assert len(doc["warnings"][0]["files"]) == 2
+    assert [c["id"] for c in doc["outputs"]["clips"]] == ids[1:]
+    clips = P.load(home / "projects" / "trip")
+    assert sorted(c.clip_id for c in clips.values()) == ids
+    assert len({P.sdk_output(c) for c in clips.values()}) == 2
+
+
 def test_pano_json_warns_once_about_a_clip_paired_across_two_recordings(home, tmp_path, caplog):
     """A207: a scan before the fix could pair one recording's proxy with another's lenses."""
     cam = tmp_path / "cam"
