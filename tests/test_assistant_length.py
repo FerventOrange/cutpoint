@@ -1618,9 +1618,35 @@ def test_a_trim_answered_by_removing_clips_goes_back_once_for_edge_trims() -> No
         "Trim clip edges inward instead (trim with start_delta > 0 or end_delta < 0); remove a "
         "clip only when the time to cut covers all of it. Propose again."
     ) in back
-    assert TRIM_NOTE in turn.view()["events"][0]["text"]
+    line = turn.view()["events"][0]["text"]  # the page's line: plain, no short ids
+    assert line == (
+        "Sent back: it removed 2 clips where you asked to trim time; asked for edge trims instead."
+    )
+    assert "m4" not in line and TRIM_NOTE not in line
     changes = [row["changes"] for row in turn.view()["events"][1]["diff"]]
     assert ["shortened"] in changes and ["removed"] not in changes
+
+
+def test_a_removal_sent_back_for_trims_is_offered_when_the_model_then_answers_in_text() -> None:
+    drop = propose("Cut 30 seconds", {"op": "remove", "id": "m4"}, {"op": "remove", "id": "m5"})
+    turn, _ = trim_turn("trim 30 seconds", drop, Reply("Done."), Reply("Done."))
+    assert turn.status == "done", turn.error
+    shown = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert len(shown) == 1 and kinds(turn)[0] == "rejected"
+    assert [r["changes"] for r in shown[0]["diff"] if r["changes"]] == [["removed"]] * 2
+
+
+def test_the_kept_removal_is_offered_when_it_is_closer_to_the_length_than_a_later_try() -> None:
+    drop = propose("Cut a clip", {"op": "remove", "id": "m4"})  # 50 s of 55: kept, sent back
+    deep = [{"op": "trim", "id": f"m{n}", "start_delta": 4.0} for n in range(4, 10)]
+    over = propose("Trimmed every clip", *deep)  # 36 s of 55: sent back for its length
+    turn, fake = trim_turn("trim it to 55 s", drop, over, Reply("Done."), Reply("Done."))
+    assert turn.status == "done", turn.error
+    assert turn.intent.target_seconds == 55 and turn.intent.trims_time
+    assert "makes 36 s of the 55 s asked" in fake.requests[3]["messages"][-1]["content"]
+    shown = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert len(shown) == 1 and shown[0]["length"] == 50.0
+    assert [r["changes"] for r in shown[0]["diff"] if r["changes"]] == [["removed"]]
 
 
 def test_one_removed_clip_is_named_in_the_singular() -> None:

@@ -152,13 +152,14 @@ class Proposing:
         gap = summary_gap(summary, main["diff"], main.get("color"))
         if wrong := self._length_gap(summary, main, lambda: self._other_lengths(main)):
             gap = f"{gap} {wrong}" if gap else wrong
-        if note := self._send_back(summary, main, gap):
+        if back := self._send_back(summary, main, gap):
+            page, note = back
             if main.get("notes"):  # the model learns that its edges were not used
                 plain = self._ignored_line(main.get("ignored") or 0)
                 return self._rejected(
-                    f"{note} {plain}".strip(), f"{note} {' '.join(main['notes'])}"
+                    f"{page} {plain}".strip(), f"{note} {' '.join(main['notes'])}"
                 )
-            return self._rejected(note, note)
+            return self._rejected(page, note)
         if gap:  # a summary that claims what the ops do not do is replaced by what they do
             summary = self._true_summary(main)
         raw = args.get("suggestions")
@@ -188,6 +189,7 @@ class Proposing:
             checked.pop("notes", None)
             checked.pop("ignored", None)
             suggestions.append(self._numbered("s", label.strip()[:80], checked))
+        self._trim_kept = None  # this one is shown: the sent-back removal is not offered
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         self._emit({**event, "suggestions": suggestions})
         return "", True
@@ -432,13 +434,19 @@ class Proposing:
         note = " ".join(parts)
         return f"{text[: MAX_SUMMARY - len(note) - 1]} {note}".strip(), done
 
-    def _send_back(self, summary: str, main: dict[str, Any], gap: str | None = None) -> str | None:
+    def _send_back(
+        self, summary: str, main: dict[str, Any], gap: str | None = None
+    ) -> tuple[str, str] | None:
         """Why a valid proposal goes back to the model, once a turn for each problem: it only
         removes clips where the user asked to trim time, it makes less than the length the user
-        asked for, or its summary says a change the ops do not make. None: accept it."""
+        asked for, or its summary says a change the ops do not make. ``(page line, note for the
+        model)``; None: accept it."""
         notes: list[str] = []
-        if trimmed := self._trim_back(main):
-            notes.append(trimmed)
+        page: list[str] = []
+        trimmed = self._trim_back(main)
+        if trimmed is not None:
+            notes.append(trimmed[0])
+            page.append(trimmed[1])
         have = main["length"]
         by_length = False
         target = self.intent.target_seconds
@@ -456,19 +464,25 @@ class Proposing:
                     f"This proposal makes {have:.0f} s of the {target:.0f} s asked; {fix} "
                     "and propose again."
                 )
+                page.append(notes[-1])
         # a summary alone is no reason to send a proposal back: it gets a true one instead
         if by_length and gap and "summary" not in self._sent_back:
             self._sent_back.add("summary")
             notes.append(gap)
-        if by_length:  # a candidate to offer later, with a summary that says what its ops do
-            self._candidates.append((self._true_summary(main) if gap else summary, main))
-        return " ".join(notes) or None
+            page.append(gap)
+        shown = self._true_summary(main) if gap else summary  # says what its ops do
+        if by_length:  # a candidate to offer later
+            self._candidates.append((shown, main))
+        elif trimmed is not None:  # offered if the turn ends without another proposal
+            self._trim_kept = (shown, main)
+        return (" ".join(page), " ".join(notes)) if notes else None
 
-    def _trim_back(self, main: dict[str, Any]) -> str | None:
-        """The note for a proposal that removes clips and trims none where the message asks to
-        take time off (``intent.trims_time``) and neither to remove clips nor for a length well
-        under the sequence's; once a turn ("trim" in ``_sent_back``), so the same removal
-        proposed again is accepted. None otherwise."""
+    def _trim_back(self, main: dict[str, Any]) -> tuple[str, str] | None:
+        """``(note for the model, page line)`` for a proposal that removes clips and trims none
+        where the message asks to take time off (``intent.trims_time``) and neither to remove
+        clips nor for a length well under the sequence's; once a turn ("trim" in
+        ``_sent_back``), so the same removal proposed again is accepted. None otherwise. The
+        page line names no short ids: the user does not see them."""
         if not self.intent.trims_time or self.intent.remove or "trim" in self._sent_back:
             return None
         p = self.project
@@ -485,11 +499,14 @@ class Proposing:
         self._sent_back.add("trim")
         k = len(removed)
         names = ", ".join(self.table.name(r) for r in removed)
+        clips = f"{k} clip{'s' * (k != 1)}"
         return (
-            f"You removed {k} clip{'s' * (k != 1)} ({names}), but the user asked to trim time, "
+            f"You removed {clips} ({names}), but the user asked to trim time, "
             "not to remove clips. Trim clip edges inward instead (trim with start_delta > 0 or "
             "end_delta < 0); remove a clip only when the time to cut covers all of it. "
-            "Propose again."
+            "Propose again.",
+            f"Sent back: it removed {clips} where you asked to trim time; asked for edge trims "
+            "instead.",
         )
 
     def _rank(self, main: dict[str, Any]) -> tuple[bool, float]:
@@ -505,15 +522,24 @@ class Proposing:
         return best if best is not None and not self._rank(best[1])[0] else None
 
     def _offer_fallback(self) -> bool:
-        """Show the closest proposal that was sent back, when the turn would end without one.
-        False when there is none."""
-        found = self._closest()
+        """Show the closest proposal that was sent back, when the turn would end without one:
+        of the one sent back for its length closest to the asked length (:meth:`_closest`) and
+        the removal sent back for trims (``_trim_kept``), the closer one that is not more than
+        the tolerance over it; without a length asked, the length one first. False when there
+        is none."""
+        pool = [c for c in (self._closest(), self._trim_kept) if c is not None]
+        if self.intent.target_seconds:
+            pool = [c for c in pool if not self._rank(c[1])[0]]
+            found = min(pool, key=lambda c: self._rank(c[1]), default=None)
+        else:
+            found = pool[0] if pool else None
         if found is None:
             return False
         summary, edges = self._reserve(*found)
         summary, main = self._paced(*self._filled(summary, found[1]))
         summary = self._noted(summary, main, edges)
         self._candidates = []
+        self._trim_kept = None
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         return self._emit({**event, "suggestions": []})
 

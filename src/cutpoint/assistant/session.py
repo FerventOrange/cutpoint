@@ -235,6 +235,9 @@ class Turn(Prompting, ToolCalls, Proposing):
         # the valid proposals sent back only for their length ((summary, checked)): the closest
         # to the asked length is offered when the retries do not get there
         self._candidates: list[tuple[str, dict[str, Any]]] = []
+        # the valid proposal sent back only for removing clips where the user asked to trim time
+        # ((summary, checked)): offered when the turn ends without another proposal
+        self._trim_kept: tuple[str, dict[str, Any]] | None = None
         self._nudged: str | None = None  # the text-only reply that got the nudge (this turn's one)
         self._splice: str | None = None  # the add_range ops of a phrase said apart (_apart)
         # find_words found the words, this turn or an earlier one the model is shown
