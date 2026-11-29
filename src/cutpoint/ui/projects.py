@@ -208,8 +208,7 @@ def source_entries(
                 found = [
                     g["lrv"]
                     for g in (clips[n] for n in _usable(clips))
-                    if not only
-                    or {g["num"], x3.clip_key(g["date"], g["time"], g["num"])} & set(only)
+                    if not only or any(_clip_wanted(g, w) for w in only)
                 ]
             else:
                 found = find_picked(picked, *picked_filters(meta))
@@ -1063,6 +1062,16 @@ def inspect_source(src: Path) -> tuple[list[Path], dict[str, dict[str, Any]], Co
         if p.suffix.lower() not in VIDEO_EXTS and not insta360.NAME_RE.match(p.name)
     )
     return videos, x3.group_files(files), other
+
+
+def _clip_wanted(g: dict[str, Any], wanted: str) -> bool:
+    """Whether ``wanted`` (a clip number, ``YYYYMMDD_HHMMSS_NNN`` or that with a folder tag,
+    ``x3.recording_tags``) names the X3 clip group ``g``."""
+    key = x3.clip_key(g["date"], g["time"], g["num"])
+    return isinstance(wanted, str) and (  # a hand-edited meta.json may hold anything
+        wanted in (g["num"], key)
+        or bool(re.fullmatch(re.escape(key) + r"_[a-z0-9][a-z0-9-]{0,15}", wanted))
+    )
 
 
 def _usable(clips: dict[str, dict[str, Any]]) -> list[str]:
