@@ -66,6 +66,26 @@ def test_sizes_are_decimal_as_paths_reports_them():
     assert cacheprune.human_size(cacheprune.parse_size("120MB")) == "120 MB"
 
 
+@pytest.mark.parametrize(
+    ("size", "text"),
+    [
+        (0, "0 B"),
+        (999, "999 B"),
+        (1_000, "1 KB"),
+        (100_000, "100 KB"),
+        (1_000_000, "1 MB"),
+        (120_000_000, "120 MB"),
+        (1_000_000_000, "1.0 GB"),
+        (999_499, "999 KB"),
+        (999_500, "1 MB"),
+        (999_499_999, "999 MB"),
+        (999_500_000, "1.0 GB"),
+    ],
+)
+def test_small_sizes_are_readable(size, text):
+    assert cacheprune.human_size(size) == text
+
+
 @pytest.mark.parametrize("value", ["lots", "0", "-1"])
 def test_bad_max_size_is_bad_args(capsys, value):
     with pytest.raises(SystemExit) as exc:
@@ -196,8 +216,25 @@ def test_text_output(caplog):
     with caplog.at_level("INFO"):
         assert cli.main(["cache", "--max-size", "15KB", "--dry-run"]) == 0
     assert f"Would remove {folder}" in caplog.text
-    assert "Would remove 1 cache folder for the 0 MB cap" in caplog.text
+    assert "Would remove 1 cache folder for the 15 KB cap" in caplog.text
     assert "kept 1 used more recently" in caplog.text
+
+
+def test_removals_are_logged_before_the_over_cap_warning(tmp_path, caplog):
+    folder = _folder("a-00000000000000aa", 90, size=10 * KB)
+    src = _source(tmp_path)
+    keep = cache.source_dir(src)
+    write(keep / "audio16k.wav", b"\0" * (10 * KB))
+    _age(keep, 90)
+    _project("p", [str(src)])
+    with caplog.at_level(logging.INFO):
+        assert cli.main(["cache", "--max-size", "5KB"]) == 0
+    msgs = [r.getMessage() for r in caplog.records]
+    removed = next(i for i, m in enumerate(msgs) if m.startswith(f"Removed {folder}"))
+    summary = next(i for i, m in enumerate(msgs) if m.startswith("Removed 1 cache folder"))
+    warned = next(i for i, m in enumerate(msgs) if "over its 5 KB cap" in m)
+    assert removed < summary < warned
+    assert not folder.exists() and keep.is_dir()
 
 
 def test_cap_must_be_positive():

@@ -92,6 +92,7 @@ class Report:
     leftovers: int = 0  # bytes of unfinished earlier prunes removed
     max_size: int | None = None  # the cap of :func:`cap`, in bytes
     after: int | None = None  # bytes in the cache folder after :func:`cap` (estimated)
+    over_cap: str | None = None  # the ``cache_over_cap`` message: :func:`warn_over_cap` logs it
 
     @property
     def freed(self) -> int:
@@ -122,8 +123,14 @@ def parse_size(value: object) -> int:
 
 
 def human_size(n: int) -> str:
-    """``5.6 GB``, ``120 MB`` below 1 GB, ``0 MB`` for an empty folder."""
-    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+    """``5.6 GB``, ``120 MB`` below 1 GB, ``100 KB`` below 1 MB, ``512 B`` below 1 KB."""
+    if n < 1000:
+        return f"{n} B"
+    for unit, scale, digits in (("KB", 1e3, 0), ("MB", 1e6, 0)):
+        text = f"{n / scale:.{digits}f}"
+        if float(text) < 1000:  # the unit after rounding: never "1000 KB"
+            return f"{text} {unit}"
+    return f"{n / 1e9:.1f} GB"
 
 
 def _is_link(entry: os.DirEntry[str]) -> bool:
@@ -506,7 +513,8 @@ def cap(
     """Remove source cache folders, least recently used first, until the cache folder holds
     ``max_size`` bytes or less. What :func:`prune` keeps (except for its age) stays here too,
     and the folders named in ``keep``; a ``cache_over_cap`` warning says how much is left over
-    and why when the cap cannot be met.
+    and why when the cap cannot be met (``report.over_cap``; the caller logs it with
+    :func:`warn_over_cap` after its own lines about the removals).
 
     Args:
         max_size: The cap in bytes (1 or more).
@@ -570,12 +578,18 @@ def cap(
         if not dry_run and report.removed:
             _drop_timeline_entries(root, {os.path.normcase(r.path.name) for r in report.removed})
     if total > max_size:
-        _over_cap(report, stuck, failed, owners)
+        report.over_cap = _over_cap(report, stuck, failed, owners)
     return report
 
 
-def _over_cap(report: Report, stuck: dict[str, int], failed: int, owners: _Owners) -> None:
-    """The ``cache_over_cap`` warning of :func:`cap`: how much is left over and why."""
+def warn_over_cap(report: Report) -> None:
+    """Log the ``cache_over_cap`` warning of :func:`cap`, if it has one."""
+    if report.over_cap is not None:
+        jsonout.log_warn("cache_over_cap", report.over_cap, [report.cache], logger=logger)
+
+
+def _over_cap(report: Report, stuck: dict[str, int], failed: int, owners: _Owners) -> str:
+    """The ``cache_over_cap`` message of :func:`cap`: how much is left over and why."""
     assert report.max_size is not None and report.after is not None
     why = []
     if stuck[PROJECT]:
@@ -608,7 +622,7 @@ def _over_cap(report: Report, stuck: dict[str, int], failed: int, owners: _Owner
             f"; the run lock {lock} (taken {datetime.fromtimestamp(taken):%Y-%m-%d %H:%M}) "
             "keeps every folder used since then: delete it if no run is active"
         )
-    jsonout.log_warn("cache_over_cap", message, [report.cache], logger=logger)
+    return message
 
 
 def run_configured() -> Report | None:
@@ -647,6 +661,7 @@ def run_configured() -> Report | None:
             "" if len(report.removed) == 1 else "s",
             human_size(report.freed),
         )
+    warn_over_cap(report)
     return report
 
 
