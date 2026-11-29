@@ -787,13 +787,16 @@ Reading your message: the length, edit, advice, removal, mix and dialogue rules 
 English wording. Before it answers, the chat also asks its model what your message asks for, in
 any language ("mach daraus ein 90-Sekunden-Video" asks for about 90 s), with one short extra
 request; what the English rules find wins, and the model fills in only what they did not. It
-gives no length when your message names a time in English units or as a clock time ("trim the
-first 5 minutes", "30 s longer", "each clip 5 s"): the rules have read it already, as the video's
-length or as a place, a change or a clip's length. A question with no English advice or edit word
+gives no length where English rules have set every time in your message aside as no length of
+the video: a place ("the clip at 3:00", "the first 5 minutes"), a change ("30 s longer"), a clip's
+length ("each clip 5 s") or time taken off ("cut 2 minutes from the intro"). A length left over
+("each clip 5 s and the whole video 2 minutes") or in another language ("fais une vidéo de 3
+minutes", "video de 1:30") is the model's to read. A question with no English advice or edit word
 ("Kannst du ...?") is an edit when the model reads it as one. The model's reading of a removal
-counts only when your message has no English trim, cut or shorten word and names no time:
-"trim the first 5 minutes" takes time off and removes no clip, while a removal asked in another
-language lets a proposal remove clips. When
+counts only when your message has no English trim, cut or shorten word and no time set aside so
+(any one blocks it): "trim the first 5 minutes" takes time off and removes no clip, while a removal
+asked in another language, also at a time ("lösche den Clip bei 1:30"), lets a proposal remove
+clips. When
 that request fails, gives no usable answer or takes too long (25 s for Ollama on this machine,
 15 s for other models (hosted or another machine)), the English rules alone decide. Turn it off with
 [`assistant.read_intent`](configuration.md#assistant): `false`.

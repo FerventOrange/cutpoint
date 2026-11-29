@@ -67,6 +67,11 @@ CASES: list[tuple[str, dict[str, Any]]] = [
         {"target_seconds": 180, "edit": True, "mix": True},
     ),
     ("chaque clip doit durer 6 secondes", {"edit": True}),
+    # a length or a time in another language: no English rule sets it aside
+    ("gör en video på 3 min", {"target_seconds": 180, "edit": True}),
+    ("haz un video de 1:30", {"target_seconds": 90, "edit": True}),
+    ("déjalo sobre 45s", {"target_seconds": 45, "edit": True}),
+    ("lösche den Clip bei 1:30", {"edit": True, "remove": True}),
     ("rendilo più corto, circa 40 secondi", {"target_seconds": 40, "edit": True}),
     ("o que você acha da ordem atual?", {"advice": True}),
     ("voeg wat gesprekken toe", {"edit": True, "dialogue": True}),

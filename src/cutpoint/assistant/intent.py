@@ -518,16 +518,69 @@ def names_dialogue(text: str) -> bool:
     return _wanted(_DIALOGUE, text)
 
 
-# Any length, place or change in English units or a clock time ("the first 5 minutes", "30 s
-# longer", "each clip 5 s", "at 3:00"), whether or not :func:`target_seconds` takes it as a length
-_ANY_LENGTH = re.compile(rf"(?<![\w:.]){_NUM}{_UNIT}|(?<![\w:.])\d{{1,2}}:[0-5]\d(?![\w:])", re.I)
+# A length in English units or a clock time, wherever it is
+_NUM_UNIT = re.compile(rf"(?<![\w:.]){_NUM}{_UNIT}", re.I)
+_ANY_CLOCK = re.compile(r"(?<![\w:.])\d{1,2}:[0-5]\d(?![\w:])")
+# Before a length: a place or a part of the video in English ("at 3 minutes", "the first 5
+# minutes", "after 2 minutes"); before a clock time also "around 4:20", "from 1:30"
+_PLACE = re.compile(
+    r"(?:\b(?:at|after|before|until|till)\s+|\bthe\s+(?:first|last|opening|final|next)\s+)$",
+    re.I,
+)
+_CLOCK_PLACE = re.compile(r"\b(?:at|around|near|after|before|from|until|till)\s+$", re.I)
+# After a length: the part it is taken from ("2 minutes from the intro", "10 s off the end")
+_TAKEN_FROM = re.compile(r"\s+(?:from|off|out\s+of)\b", re.I)
 
 
-def mentions_length(text: str) -> bool:
-    """Whether ``text`` names a duration in English units or a clock time at all. Where it does,
-    :func:`target_seconds` has decided whether it is the video's length (and a place, a clip's
-    length or a change is none on purpose), so :func:`merge` takes no length from the model."""
-    return bool(_ANY_LENGTH.search(text))
+# "each clip", "per clip": a clip's length follows. Stricter than _PER_CLIP_BEFORE, whose bare
+# "per" also opens "per favore" (Italian) or "per minuut" (Dutch); used only by _set_aside
+_PER_CLIP_STRICT = re.compile(
+    rf"\b(?:each|every|per\s+(?:clip|one|{_VIDEO}))\b"
+    rf"(?:\s+(?:one\s+)?(?:of\s+(?:the|these|those)\s+)?{_VIDEO}\b)?"
+    rf"(?:(?!{_SEQ_WORD}|{_NUM}{_UNIT})[^.!?;\n])*$",
+    re.I,
+)
+
+
+def _set_aside(text: str) -> tuple[bool, bool]:
+    """Whether any, and whether every, length in English units or clock time in ``text`` is one
+    an English rule of :func:`target_seconds` sets aside as no length of the video: a change
+    ("30 s longer", "by 2 minutes"), a clip's length ("each clip 5 s", "10 s clips"), a moment's
+    place ("m3 at 1:30", "the clip at 3 minutes", "the first 5 minutes") or a part taken off ("cut
+    2 minutes from the intro"). (False, False) without any."""
+    found: list[bool] = []
+    for m in _NUM_UNIT.finditer(text):
+        before = text[max(0, m.start() - _LOOKBACK) : m.start()]
+        stems = (before, _CUE_END.sub("", before))
+        found.append(
+            bool(
+                _CHANGE.search(before)
+                or _CLIP_REF.search(before)
+                or _PER_CLIP_STRICT.search(before)
+                or _PLACE.search(before)
+                or _PER_CLIP_AFTER.match(text, m.end())
+                or _TAKEN_FROM.match(text, m.end())
+                or (
+                    not m.group(2).lower().startswith("m")
+                    and any(_CLIPS_BEFORE.search(x) for x in stems)
+                )
+            )
+        )
+    for m in _ANY_CLOCK.finditer(text):
+        before = text[max(0, m.start() - _LOOKBACK) : m.start()]
+        found.append(
+            bool(_CHANGE.search(before) or _CLIP_REF.search(before) or _CLOCK_PLACE.search(before))
+        )
+    return any(found), bool(found) and all(found)
+
+
+def excludes_length(text: str) -> bool:
+    """Whether every English length or clock time in ``text`` is set aside as no length of the
+    video (:func:`_set_aside`). Where it is, :func:`merge` takes no length from the model, which
+    may read one; one left over ("trim the first 5 minutes so it's 3 min", "each clip 5 s and the
+    whole video 2 minutes") may be the video's length, and a length in another language ("une
+    vidéo de 3 minutes", "video de 1:30") sets nothing aside."""
+    return _set_aside(text)[1]
 
 
 # An English verb that takes time off ("trim the first 5 minutes", "cut 2 minutes from the intro",
@@ -539,11 +592,13 @@ _TRIMS = re.compile(
 )
 
 
-def mentions_trim(text: str) -> bool:
-    """Whether ``text`` has an English trim, cut or shorten verb or names a length at all
-    (:func:`mentions_length`). Where it does, :func:`wants_removal` and :data:`CLEARS` have
-    decided whether it removes clips, so :func:`merge` takes no removal from the model."""
-    return bool(_TRIMS.search(text)) or mentions_length(text)
+def excludes_removal(text: str) -> bool:
+    """Whether ``text`` has an English trim, cut or shorten verb or a length an English rule
+    sets aside (any, :func:`_set_aside`). Where it does, :func:`wants_removal` and
+    :data:`CLEARS` have decided whether it removes clips, so :func:`merge` takes no removal from
+    the model ("trim the first 5 minutes" takes time off); a removal in another language, also
+    one at a time ("lösche den Clip bei 1:30"), sets nothing aside."""
+    return bool(_TRIMS.search(text)) or _set_aside(text)[0]
 
 
 def advice_by_default(text: str) -> bool:
@@ -565,7 +620,7 @@ class Intent:
     """What a user message asks for, read once per turn. ``edit`` is the raw edit-word check:
     an advice question cancels it where a turn uses it (``Turn._asks_edit``), not here.
 
-    ``length_named`` (:func:`mentions_length`), ``trim_named`` (:func:`mentions_trim`) and
+    ``length_excluded`` (:func:`excludes_length`), ``trim_excluded`` (:func:`excludes_removal`) and
     ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
     :func:`merge`; a model's reading leaves them false."""
 
@@ -576,9 +631,9 @@ class Intent:
     clear: bool = False
     mix: bool = False
     dialogue: bool = False
-    length_named: bool = False
+    length_excluded: bool = False
     advice_default: bool = False
-    trim_named: bool = False
+    trim_excluded: bool = False
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
@@ -591,9 +646,9 @@ class Intent:
             clear=bool(CLEARS.search(text)),
             mix=asks_for_mix(text),
             dialogue=names_dialogue(text),
-            length_named=mentions_length(text),
+            length_excluded=excludes_length(text),
             advice_default=advice_by_default(text),
-            trim_named=mentions_trim(text),
+            trim_excluded=excludes_removal(text),
         )
 
 
@@ -603,20 +658,22 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     when either sets it (a model's false means "not said", so it never undoes a regex that
     fired). Three exceptions:
 
-    - the length: a length the regexes found wins, and the model gives one only when the message
-      names no English duration or clock time at all (``length_named``): where it does, a place,
-      a clip's length or a change ("the first 5 minutes", "30 s longer") is no length on purpose;
+    - the length: a length the regexes found wins, and the model gives none where an English
+      rule set every length in the message aside on purpose (``length_excluded``: a place, a
+      clip's length, a change or a part taken off, "the first 5 minutes", "30 s longer"); a
+      length left over or in another language ("une vidéo de 3 minutes") is the model's;
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
       model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
     - removal and clearing: the model may unlock them only when the message has no English trim,
-      cut or shorten verb and names no length (``trim_named``): "trim the first 5 minutes" takes
-      time off, it removes no clip. A removal in another language still unlocks them.
+      cut or shorten verb and no length an English rule set aside (``trim_excluded``): "trim the
+      first 5 minutes" takes time off, it removes no clip. A removal in another language, also
+      one at a time ("lösche den Clip bei 1:30"), still unlocks them.
 
     ``advice`` still cancels ``edit`` where a turn uses them."""
     if model is None:
         return regex
     target = regex.target_seconds
-    if target is None and not regex.length_named:
+    if target is None and not regex.length_excluded:
         target = model.target_seconds
     overruled = regex.advice_default and model.edit and not model.advice
     advice = False if overruled else regex.advice or model.advice
@@ -624,11 +681,11 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         target_seconds=target,
         edit=regex.edit or model.edit,
         advice=advice,
-        remove=regex.remove or (model.remove and not regex.trim_named),
-        clear=regex.clear or (model.clear and not regex.trim_named),
+        remove=regex.remove or (model.remove and not regex.trim_excluded),
+        clear=regex.clear or (model.clear and not regex.trim_excluded),
         mix=regex.mix or model.mix,
         dialogue=regex.dialogue or model.dialogue,
-        length_named=regex.length_named,
+        length_excluded=regex.length_excluded,
         advice_default=regex.advice_default and not overruled,
-        trim_named=regex.trim_named,
+        trim_excluded=regex.trim_excluded,
     )
