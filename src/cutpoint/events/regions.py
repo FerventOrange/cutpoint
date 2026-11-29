@@ -213,6 +213,10 @@ def _regions(data: dict[str, Any], where: str = "preset") -> tuple[Region, ...]:
 
 # Game-agnostic banner vocabulary for the generic big-text check, merged into
 # every JSON preset's phrases. Matching is fuzzy.
+# Not derived from eventtypes.BANNER_PAYOFFS (#1223): eventtypes imports this module, and the
+# lists differ on purpose. This one is what the big-text check looks for on screen (broad);
+# BANNER_PAYOFFS is what scores, seeds the VLM windows and tails a clip. Changing either list
+# changes detection or ranking; tests/test_event_types.py pins how they differ.
 GENERIC_BANNERS: tuple[str, ...] = (
     "VICTORY",
     "DEFEAT",
