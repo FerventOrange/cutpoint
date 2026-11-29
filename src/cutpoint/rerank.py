@@ -47,6 +47,7 @@ from cutpoint import (
 )
 from cutpoint.config import projects_dir, remap_source
 from cutpoint.errors import NeedsAnalyzeError, StaleRankingError
+from cutpoint.events import eventtypes
 from cutpoint.events.layers import overlay_kinds
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.pool_record import is_pool
@@ -504,6 +505,7 @@ def ranked(
     ``settings.self_checks``).
     """
     t0 = time.perf_counter()
+    eventtypes.new_run()  # one run of its own in cutpoint ui's preview (#1226)
     style = reanalyze.restyled(hl, style)
     new = copy.deepcopy({k: v for k, v in hl.items() if k != "candidates"})
     new.update(style=style.name, style_kind=style.kind, style_base=style.base)

@@ -622,6 +622,31 @@ def test_invalid_preset_warned_once(tmp_path, home, caplog, monkeypatch):
     assert sum("Ignoring invalid HUD preset" in r.getMessage() for r in caplog.records) == 1
 
 
+def test_invalid_preset_warns_again_in_the_next_run(tmp_path, home, caplog, monkeypatch):
+    # #1226: the file warnings are per run too
+    monkeypatch.setattr(regions, "_warned_invalid", set())
+    project = _custom(tmp_path, [])
+    (project / "hud_presets" / "foo.json").write_text("{not json", encoding="utf-8")
+    for _ in range(2):
+        eventtypes.new_run()
+        load_preset("foo", project)
+        load_preset("foo", project)
+    assert sum("Ignoring invalid HUD preset" in r.getMessage() for r in caplog.records) == 2
+
+
+def test_each_command_run_starts_a_new_warning_run(monkeypatch):
+    # #1226: cli._run is the entry point that resets the dedupe
+    import argparse  # noqa: PLC0415
+
+    from cutpoint import cli  # noqa: PLC0415
+
+    calls: list[int] = []
+    monkeypatch.setattr(eventtypes, "new_run", lambda: calls.append(1))
+    for _ in range(2):
+        assert cli._run(argparse.Namespace(func=lambda a: 0), []) == 0
+    assert len(calls) == 2
+
+
 def test_preset_type_replaces_builtin(tmp_path, home):
     mine = {"name": "player_kills", "when": [{"type": "kill", "flag": "player"}],
             "score": 3, "payoff": False}  # fmt: skip
@@ -678,6 +703,24 @@ def test_resolve_warns_once_per_game_and_error(tmp_path, home, caplog, monkeypat
     (w,) = [w for w in res.warnings if w["code"] == "preset_unreadable"]
     assert "HUD preset foo could not be read (bad preset)" in w["message"]
     assert w["files"] == [evs[0]["source"]]
+
+
+def test_resolve_warns_again_in_the_next_run(tmp_path, home, monkeypatch):
+    # #1226: the dedupe is per run, not per process (a long-running ui keeps warning)
+    monkeypatch.setattr(eventtypes, "_warned_resolve", set())
+
+    def broken(game, project):
+        raise ValueError("bad preset")
+
+    monkeypatch.setattr(eventtypes, "load_preset", broken)
+    evs = [{"source": str(tmp_path / "a.mp4"), "kind": "ocr"}]
+    data = {"settings": {"ocr": {"game": "foo"}}, "events": evs}
+    for _ in range(2):
+        eventtypes.new_run()
+        with jsonout.run("events") as res:
+            eventtypes.resolve(tmp_path, data)
+            eventtypes.resolve(tmp_path, data)  # same run: no second warning
+        assert [w["code"] for w in res.warnings] == ["preset_unreadable"]
 
 
 def test_a_vlm_reply_object_parses_as_its_json_text():
