@@ -761,6 +761,10 @@ text while the sequence is still short of the length you asked for, Cutpoint bui
 from the current sequence itself and shows it next to the text, labelled "the assistant didn't
 propose an edit" (not for a question). A proposal that
 removes half or more of the clips when you did not ask to remove any is sent back and never used.
+When your message asks to take time off ("trim the first 5 minutes", "shorten", "cut 2 minutes from
+the intro"; a bare "cut the crash" does not count) and neither to remove clips nor for a length
+well under the sequence's, a proposal that removes clips and trims none is sent back once a turn
+with a request to trim clip edges inward; the same removal proposed again is taken.
 
 Mixing kinds: when your message asks to break up, mix in or intersperse kinds ("an occasional
 funny moment to break up the action", "sprinkle in", "now and then", "alternate", "vary the

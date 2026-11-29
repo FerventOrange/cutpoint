@@ -168,7 +168,7 @@ class Proposing:
             over = main["length"] - target
             note = (
                 f"This proposal makes {main['length']:.0f} s of the {target:.0f} s asked; "
-                f"cut about {over:.0f} s (shorten or remove clips) and propose again."
+                f"cut about {over:.0f} s (trim clip edges, or remove whole clips) and propose again."
             )
             return self._rejected(note, note)
         summary, edges = self._reserve(summary, main)
@@ -420,10 +420,12 @@ class Proposing:
         return f"{text[: MAX_SUMMARY - len(note) - 1]} {note}".strip(), done
 
     def _send_back(self, summary: str, main: dict[str, Any], gap: str | None = None) -> str | None:
-        """Why a valid proposal goes back to the model, once a turn for each problem: it makes
-        less than the length the user asked for, or its summary says a change the ops do not
-        make. None: accept it."""
+        """Why a valid proposal goes back to the model, once a turn for each problem: it only
+        removes clips where the user asked to trim time, it makes less than the length the user
+        asked for, or its summary says a change the ops do not make. None: accept it."""
         notes: list[str] = []
+        if trimmed := self._trim_back(main):
+            notes.append(trimmed)
         have = main["length"]
         by_length = False
         target = self.intent.target_seconds
@@ -435,7 +437,7 @@ class Proposing:
                 fix = (
                     f"add about {need:.0f} s more (extend clips within their room or add moments)"
                     if need > 0
-                    else f"cut about {-need:.0f} s (shorten or remove clips)"
+                    else f"cut about {-need:.0f} s (trim clip edges, or remove whole clips)"
                 )
                 notes.append(
                     f"This proposal makes {have:.0f} s of the {target:.0f} s asked; {fix} "
@@ -448,6 +450,34 @@ class Proposing:
         if by_length:  # a candidate to offer later, with a summary that says what its ops do
             self._candidates.append((self._true_summary(main) if gap else summary, main))
         return " ".join(notes) or None
+
+    def _trim_back(self, main: dict[str, Any]) -> str | None:
+        """The note for a proposal that removes clips and trims none where the message asks to
+        take time off (``intent.trims_time``) and neither to remove clips nor for a length well
+        under the sequence's; once a turn ("trim" in ``_sent_back``), so the same removal
+        proposed again is accepted. None otherwise."""
+        if not self.intent.trims_time or self.intent.remove or "trim" in self._sent_back:
+            return None
+        p = self.project
+        target = self.intent.target_seconds
+        if target:
+            have = length(p.segments, p.edges.plan(p.segments) if p.edges is not None else None)
+            if target < have * (1 - TOLERANCE):  # asks for removal, as in _checked_real
+                return None
+        diff = main["diff"]
+        removed = [row["id"] for row in diff if "removed" in row["changes"]]
+        cut = ("shortened", "trimmed")
+        if not removed or any(c in cut for row in diff for c in row["changes"]):
+            return None
+        self._sent_back.add("trim")
+        k = len(removed)
+        names = ", ".join(self.table.name(r) for r in removed)
+        return (
+            f"You removed {k} clip{'s' * (k != 1)} ({names}), but the user asked to trim time, "
+            "not to remove clips. Trim clip edges inward instead (trim with start_delta > 0 or "
+            "end_delta < 0); remove a clip only when the time to cut covers all of it. "
+            "Propose again."
+        )
 
     def _rank(self, main: dict[str, Any]) -> tuple[bool, float]:
         """Sort key of a proposal against the asked length: one over it by more than the

@@ -450,7 +450,8 @@ def test_at_8192_one_small_sheet_leaves_the_budget_at_its_floor() -> None:
     plan = context.budget(8192, turn._tools(), images=1, image_tokens=750)
     assert plan.chars == int(8192 // 4 * context.CHARS_PER_TOKEN)  # the floor
     messages = turn._messages(False)
-    assert "view_moment(id)" in messages[0]["content"] and "m1" in messages[1]["content"]
+    assert "view_moment(id)" in messages[0]["content"]
+    assert "use find_moments" in messages[1]["content"]  # no room left to list a moment
     assert messages[-1] == {"role": "user", "content": "x"}
 
 

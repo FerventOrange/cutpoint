@@ -585,11 +585,11 @@ def excludes_length(text: str) -> bool:
 
 # An English verb that takes time off ("trim the first 5 minutes", "cut 2 minutes from the intro",
 # "shorten m3"): no removal, though a model may read one
-_TRIMS = re.compile(
-    r"\b(?:trim(?:s|med|ming)?|cut(?:s|ting)?|shorten(?:s|ed|ing)?|shav(?:e|es|ed|ing)"
-    r"|tighten(?:s|ed|ing)?)\b",
-    re.I,
-)
+_TRIM_VERBS = r"trim(?:s|med|ming)?|shorten(?:s|ed|ing)?|shav(?:e|es|ed|ing)|tighten(?:s|ed|ing)?"
+_TRIMS = re.compile(rf"\b(?:{_TRIM_VERBS}|cut(?:s|ting)?)\b", re.I)
+# The same without "cut", which also removes ("cut the crash"); a length after it sets aside
+# ("cut 2 minutes from the intro") is read by _set_aside
+_TRIMS_TIME = re.compile(rf"\b(?:{_TRIM_VERBS})\b", re.I)
 
 
 def excludes_removal(text: str) -> bool:
@@ -599,6 +599,15 @@ def excludes_removal(text: str) -> bool:
     the model ("trim the first 5 minutes" takes time off); a removal in another language, also
     one at a time ("lösche den Clip bei 1:30"), sets nothing aside."""
     return bool(_TRIMS.search(text)) or _set_aside(text)[0]
+
+
+def trims_time(text: str) -> bool:
+    """Whether ``text`` asks to take time off: an English trim, shorten, shave or tighten verb
+    (a bare "cut" alone does not count: "cut the crash" removes it) or a length an English rule
+    sets aside (any, :func:`_set_aside`: "cut 2 minutes from the intro", "the first 5
+    minutes"). A proposal that only removes clips for it goes back to the model once a turn
+    (``Proposing._send_back``)."""
+    return bool(_TRIMS_TIME.search(text)) or _set_aside(text)[0]
 
 
 def advice_by_default(text: str) -> bool:
@@ -622,7 +631,8 @@ class Intent:
 
     ``length_excluded`` (:func:`excludes_length`), ``trim_excluded`` (:func:`excludes_removal`) and
     ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
-    :func:`merge`; a model's reading leaves them false."""
+    :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) is
+    the regexes' alone too: :func:`merge` keeps it as they read it."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -634,6 +644,7 @@ class Intent:
     length_excluded: bool = False
     advice_default: bool = False
     trim_excluded: bool = False
+    trims_time: bool = False
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
@@ -649,6 +660,7 @@ class Intent:
             length_excluded=excludes_length(text),
             advice_default=advice_by_default(text),
             trim_excluded=excludes_removal(text),
+            trims_time=trims_time(text),
         )
 
 
@@ -688,4 +700,5 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         length_excluded=regex.length_excluded,
         advice_default=regex.advice_default and not overruled,
         trim_excluded=regex.trim_excluded,
+        trims_time=regex.trims_time,
     )

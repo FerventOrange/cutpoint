@@ -32,7 +32,16 @@ from assistant_helpers import (
     run,
 )
 from cutpoint import cache
-from cutpoint.assistant import context, edges, intent, ops, providers, session, topup
+from cutpoint.assistant import (
+    context,
+    edges,
+    intent,
+    intent_reader,
+    ops,
+    providers,
+    session,
+    topup,
+)
 from cutpoint.clips import EXACT_KEYS
 from test_assistant_routes import proj as proj
 
@@ -1540,3 +1549,100 @@ def test_the_edge_plan_of_a_deleted_user_style_reads_its_recorded_base(
         with pytest.raises(RuntimeError, match="stop"):
             plan._plan([row], True, True, edges.ExportOptions())
     assert seen == ["commentary", "action", "action", "sport", "funny"]
+
+
+# -- a request to trim time is answered with trims, not removals (#1354) ---------------------------
+
+# six invented clips of 10 s on one source: m4..m9 (no analysis moment, so after m1..m3)
+SIX = [
+    {"id": f"r{n}", "source": A, "start": 15.0 * n, "end": 15.0 * n + 10.0, "label": f"part {n}"}
+    for n in range(6)
+]
+TRIM_NOTE = "but the user asked to trim time, not to remove clips"
+
+
+def read_as(**fields: Any) -> Reply:
+    """The intent reader's reply: nothing asked, with ``fields`` changed."""
+    flags = dict.fromkeys(intent_reader.FLAGS, False)
+    v = intent_reader.INTENT_VERSION
+    return Reply(json.dumps({"v": v, "target_seconds": None, **flags, **fields}))
+
+
+def trim_turn(
+    text: str, *proposals: Any, segments: list[dict[str, Any]] = SIX, **read: Any
+) -> tuple[session.Turn, FakeProvider]:
+    """A turn of ``text`` with the model's reading ``read`` (first request) and ``proposals``."""
+    fake = FakeProvider([read_as(edit=True, **read), *proposals])
+    turn = session.Turn(
+        fake, project(segments), text, reader=intent_reader.IntentReader(fake, deadline=5)
+    )
+    turn.start()
+    assert turn.done.wait(10)
+    return turn, fake
+
+
+def test_a_trim_answered_by_removing_clips_goes_back_once_for_edge_trims() -> None:
+    drop = propose(
+        "Cut the first 5 minutes", {"op": "remove", "id": "m4"}, {"op": "remove", "id": "m5"}
+    )
+    trims = propose(
+        "Trimmed the start",
+        {"op": "trim", "id": "m4", "start_delta": 6.0},
+        {"op": "trim", "id": "m5", "start_delta": 4.0},
+    )
+    # the model reads a removal, the regexes keep it out: "trim" takes time off
+    turn, fake = trim_turn("trim the first 5 minutes", drop, trims, remove=True)
+    assert turn.status == "done", turn.error
+    assert turn.intent.trims_time and not turn.intent.remove
+    assert kinds(turn) == ["rejected", "proposal"]
+    back = fake.requests[2]["messages"][-1]["content"]
+    assert (
+        "You removed 2 clips (m4, m5), but the user asked to trim time, not to remove clips. "
+        "Trim clip edges inward instead (trim with start_delta > 0 or end_delta < 0); remove a "
+        "clip only when the time to cut covers all of it. Propose again."
+    ) in back
+    assert TRIM_NOTE in turn.view()["events"][0]["text"]
+    changes = [row["changes"] for row in turn.view()["events"][1]["diff"]]
+    assert ["shortened"] in changes and ["removed"] not in changes
+
+
+def test_one_removed_clip_is_named_in_the_singular() -> None:
+    drop = propose("Cut 2 minutes from the intro", {"op": "remove", "id": "m4"})
+    turn, fake = trim_turn("cut 2 minutes from the intro", drop, drop)
+    assert kinds(turn) == ["rejected", "proposal"]
+    assert "You removed 1 clip (m4), but" in fake.requests[2]["messages"][-1]["content"]
+
+
+def test_a_removal_with_a_trim_or_the_same_removal_again_is_accepted() -> None:
+    both = propose(
+        "Trim 30 seconds",
+        {"op": "remove", "id": "m4"},
+        {"op": "trim", "id": "m5", "end_delta": -5.0},
+    )
+    turn, _ = trim_turn("trim 30 seconds", both)
+    assert kinds(turn) == ["proposal"]
+    drop = propose("Trim 30 seconds", {"op": "remove", "id": "m4"}, {"op": "remove", "id": "m6"})
+    turn, fake = trim_turn("trim 30 seconds", drop, drop)
+    assert kinds(turn) == ["rejected", "proposal"]  # once a turn: the second try stands
+    assert sum(TRIM_NOTE in str(m.get("content")) for m in fake.requests[-1]["messages"]) == 1
+
+
+CRASH_ONLY = [{"op": "remove", "id": "m3"}]
+JUMP_ONLY = [{"op": "remove", "id": "m3"}, {"op": "remove", "id": "m4"}]
+
+
+@pytest.mark.parametrize(
+    ("text", "read", "ops_"),
+    [
+        ("remove the crash", {"remove": True}, CRASH_ONLY),  # a removal asked for
+        ("cut the crash", {}, CRASH_ONLY),  # a bare cut is no trim of time
+        ("cut it to 10 s", {"target_seconds": 10}, JUMP_ONLY),  # well under the sequence's
+        ("trim it to 10 s", {"target_seconds": 10}, JUMP_ONLY),
+    ],
+)
+def test_a_removal_the_message_asks_for_is_not_sent_back_as_a_trim(
+    text: str, read: dict, ops_: list[dict[str, Any]]
+) -> None:
+    turn, fake = trim_turn(text, propose("Removed", *ops_), segments=SEQ, **read)
+    assert kinds(turn) == ["proposal"], turn.view()["events"]
+    assert not any(TRIM_NOTE in str(m.get("content")) for r in fake.requests for m in r["messages"])

@@ -99,6 +99,9 @@ Sequence rows have len (seconds as the clip will export, its end finished at the
 phrase) and room_before / room_after (seconds of the source before the start and after the \
 end, at most 10); the last line is the total. To lengthen a clip, trim it with end_delta > 0 (or \
 start_delta < 0) within its room, or add moments. A clip that ends abruptly: move its end later. \
+To cut time ("trim 30 s", "cut the first 2 minutes"), trim clip edges inward (start_delta > 0, \
+end_delta < 0); remove a clip only when the cut covers all of it. "The first N minutes" counts \
+from pos 1 of the sequence: add up len. \
 When the user gives a length (about 4 minutes), the sequence must reach it: check the total, \
 then extend or add clips until it does. A trim lengthens each edge by at most 10 s per \
 proposal; add takes source times within 10 s of the moment's own start and end.

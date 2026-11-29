@@ -272,9 +272,12 @@ INTENTS = [
     ("make it 4 minutes", {"target_seconds": 240, "edit": True}),
     (
         "make each clip 10 s",
-        {"edit": True, "length_excluded": True, "trim_excluded": True},
+        {"edit": True, "length_excluded": True, "trim_excluded": True, "trims_time": True},
     ),  # a clip's, not the video's
-    ("what would you trim?", {"advice": True, "edit": True, "trim_excluded": True}),
+    (
+        "what would you trim?",
+        {"advice": True, "edit": True, "trim_excluded": True, "trims_time": True},
+    ),
     ("remove the intro", {"edit": True, "remove": True}),
     ("start over", {"remove": True, "clear": True}),
     ("add an occasional funny moment to break up the action", {"edit": True, "mix": True}),
@@ -282,6 +285,28 @@ INTENTS = [
     ("hello there", {}),
     ("ok like that?", {"advice": True, "advice_default": True}),  # only the question mark
 ]
+
+
+# -- a request to take time off (#1354) ------------------------------------------------------------
+
+TRIMS_TIME = [
+    ("trim the first 5 minutes", True),
+    ("shorten m3", True),
+    ("shave a bit off the ending", True),
+    ("tighten the middle", True),
+    ("trim 30 seconds", True),
+    ("cut 2 minutes from the intro", True),  # a bare cut, but a length taken off
+    ("cut the first 2 minutes", True),
+    ("cut the crash", False),  # a bare cut removes
+    ("remove m3", False),
+    ("make it 2 minutes", False),  # the video's length
+]
+
+
+@pytest.mark.parametrize(("text", "trims"), TRIMS_TIME, ids=[text for text, _ in TRIMS_TIME])
+def test_a_request_to_take_time_off_is_read_and_a_bare_cut_is_not(text: str, trims: bool) -> None:
+    assert intent.trims_time(text) is trims
+    assert intent.Intent.from_regex(text).trims_time is trims
 
 
 @pytest.mark.parametrize(("msg", "want"), INTENTS)
