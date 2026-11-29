@@ -1274,6 +1274,7 @@ def _cmd_cache(a: argparse.Namespace) -> None:
             projects,
             kept[cacheprune.IN_USE],
         )
+    cacheprune.warn_over_cap(report)
     jsonout.output("cache", report.cache)
     if a.max_size is not None:
         jsonout.output("max_size_bytes", report.max_size)
