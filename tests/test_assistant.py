@@ -677,6 +677,7 @@ def test_credited_kills_show_per_moment_without_the_no_credit_rule() -> None:
     rules = context.rules(table)
     assert "credits no kill" not in rules and "No moment has a kill credited" not in rules
     assert "user_kills (kills analysis credited to the user" in rules
+    assert "a label or seen text saying kill is not" in rules
     assert "user_kills" not in context.rules(_kill_table(None, "read"))
 
 

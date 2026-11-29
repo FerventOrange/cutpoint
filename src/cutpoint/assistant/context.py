@@ -781,8 +781,9 @@ def seen_rules(table: MomentTable, *, images: bool = False) -> str:
         fields.append("heard (laughter or scream detected)")
     if any(_player_kills(c) for c in table.candidates.values()):
         fields.append(
-            "user_kills (kills analysis credited to the user; a moment without it shows no kill "
-            "confirmed as the user's: never call its kills theirs)"
+            "user_kills (kills analysis credited to the user, the only credit there is: a label or "
+            "seen text saying kill is not; a moment without it shows no kill confirmed as the "
+            "user's: never call its kills theirs or count them as theirs)"
         )
     if have:
         fields.append(
