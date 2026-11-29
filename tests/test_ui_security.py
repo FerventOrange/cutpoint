@@ -89,6 +89,11 @@ def test_a_360_clip_in_meta_json_that_is_not_a_number_never_reaches_the_job(
     res = ui_client.post(f"/api/projects/{pid}/jobs", json={"action": "analyze"})
     assert res.status_code == 400 and "not clip ids" in res.json()["detail"]
     assert seen == []
+    tagged = "20260301_101500_029_cama"  # #1106: a CLI scan's id with its folder tag
+    cache.save_json(meta_file, {**meta, "clips": ["001", tagged]})
+    res = ui_client.post(f"/api/projects/{pid}/jobs", json={"action": "analyze"})
+    assert res.status_code < 300, res.text
+    assert seen[-1][-2:] == ["001", tagged]
 
 
 def _put_chunked(app, chunks: list[bytes], token: str) -> tuple[list[int], dict, bytes]:

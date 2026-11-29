@@ -17,7 +17,9 @@ cheap) and for rendering.
 
 The camera's clip number repeats (a formatted card, a second camera, merged days). A
 clip's id is its number, or ``YYYYMMDD_HHMMSS_NNN`` when another recording of the scan or
-project has that number (:func:`assign_ids`).
+project has that number (:func:`assign_ids`). Two cameras started together can even share
+the date, time and number; their recordings are told apart by their folders
+(``YYYYMMDD_HHMMSS_NNN_<folder tag>``, :func:`recording_tags`).
 
 On the user's mount the ``_00_`` lens looks at the sky and ``_10_`` down at the
 rider, so the lens seam lies on the horizon (see ``docs/insta360-sdk.md``).
@@ -25,17 +27,19 @@ rider, so the lens seam lies on the horizon (see ``docs/insta360-sdk.md``).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from cutpoint import cache
 from cutpoint.insta360 import parse_name
+from cutpoint.utils import slugify
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +52,8 @@ class X3Clip:
 
     Attributes:
         clip_id: The clip number (``"035"``), or ``YYYYMMDD_HHMMSS_NNN`` when another
-            recording has that number (:func:`assign_ids`).
+            recording has that number, with ``_<folder tag>`` when another camera's
+            recording also has that date and time (:func:`assign_ids`).
         start_local: Wall-clock start from the file name (camera clock, local).
         mode: ``"5.7k"`` (two 2880x2880 lens files) or ``"4k"`` (one 3840x1920 file).
         lrv: The proxy (source identity for analysis and clips), or None.
@@ -81,9 +86,17 @@ class X3Clip:
 
     @property
     def recording_id(self) -> str:
-        """``YYYYMMDD_HHMMSS_NNN``: unique per recording (the clip id when not parseable)."""
+        """``YYYYMMDD_HHMMSS_NNN`` (the clip id when not parseable): unique per recording of
+        one camera; two cameras started together can share it (:func:`recording_tags`)."""
         f = parse_name(self.insv[0]) if self.insv else None
         return clip_key(f["date"], f["time"], f["num"]) if f else self.clip_id
+
+    @property
+    def folder_tag(self) -> str:
+        """``_<tag>`` the clip id adds to :attr:`recording_id` (:func:`recording_tags`), or
+        ``""`` for a recording no other camera's shares."""
+        rec = self.recording_id
+        return self.clip_id[len(rec) :] if self.clip_id.startswith(rec + "_") else ""
 
     @property
     def source(self) -> str:
@@ -171,14 +184,83 @@ def clip_key(date: str, hms: str, num: str) -> str:
     return f"{date}_{hms}_{num}"
 
 
-def assign_ids(clips: list[X3Clip]) -> None:
-    """Set the ids of ``clips`` (one project): the clip number, or ``YYYYMMDD_HHMMSS_NNN``
-    when another recording among them has that number. A clip without an X3 name keeps
-    its id."""
-    shared = Counter(n for n, _ in {(c.number, c.recording_id) for c in clips})
+def _folder(clip: X3Clip) -> PurePosixPath:
+    """The folder of ``clip``'s ``_00_`` lens file (forward slashes)."""
+    return PurePosixPath(clip.insv[0].replace("\\", "/")).parent
+
+
+def _folder_tags(folders: list[PurePosixPath]) -> dict[PurePosixPath, str]:
+    """``_<tag>`` per folder: the nearest folder name (going up) in which all of them differ,
+    slugged, else a short hash of the whole path (case-folded)."""
+    for depth in range(1, max(len(f.parts) for f in folders) + 1):
+        names = [slugify(f.parts[-depth], 16, "") if len(f.parts) >= depth else "" for f in folders]
+        if all(names) and len(set(names)) == len(names):
+            return {f: f"_{n}" for f, n in zip(folders, names, strict=True)}
+    return {f: "_" + hashlib.sha1(str(f).lower().encode("utf-8")).hexdigest()[:8] for f in folders}
+
+
+def _same_recordings(group: list[X3Clip]) -> list[list[X3Clip]]:
+    """``group`` (one date, time and number) split into recordings: two clips are one when
+    their ``.insv`` size and frame count match (one recording scanned at two paths, such as
+    another drive letter or a copy; a frame count of 0, a failed probe, matches any) or their
+    folders match case-folded."""
+    parent = list(range(len(group)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(group):
+        for j in range(i):
+            b = group[j]
+            same_content = (  # a failed probe of one copy leaves its frames at 0
+                a.bytes_insv
+                and a.bytes_insv == b.bytes_insv
+                and (a.frames == b.frames or not (a.frames and b.frames))
+            )
+            if same_content or _folder(a).as_posix().lower() == _folder(b).as_posix().lower():
+                parent[root(i)] = root(j)
+    parts: dict[int, list[X3Clip]] = {}
+    for i, c in enumerate(group):
+        parts.setdefault(root(i), []).append(c)
+    return list(parts.values())
+
+
+def recording_tags(clips: Iterable[X3Clip]) -> dict[int, str]:
+    """``{id(clip): "_<tag>"}`` of the clips whose date, time and clip number another
+    recording has too (two cameras started together, with their cards on the same count;
+    :func:`_same_recordings`); the tag comes from each recording's first folder
+    (:func:`_folder_tags`), so it stays the same on every run. Other clips are not in it."""
+    by_rec: dict[str, list[X3Clip]] = {}
     for c in clips:
         if c.insv and parse_name(c.insv[0]) is not None:
-            c.clip_id = c.recording_id if shared[c.number] > 1 else c.number
+            by_rec.setdefault(c.recording_id, []).append(c)
+    tags: dict[int, str] = {}
+    for group in by_rec.values():
+        recordings = _same_recordings(group)
+        if len(recordings) < 2:
+            continue
+        first = [min((_folder(c) for c in r), key=str) for r in recordings]
+        names = _folder_tags(sorted(first, key=str))
+        for r, f in zip(recordings, first, strict=True):
+            tags.update((id(c), names[f]) for c in r)
+    return tags
+
+
+def assign_ids(clips: list[X3Clip]) -> None:
+    """Set the ids of ``clips`` (one project): the clip number, or ``YYYYMMDD_HHMMSS_NNN``
+    when another recording among them has that number, with its folder tag when another
+    camera's recording has that date and time too (:func:`recording_tags`). A clip without
+    an X3 name keeps its id."""
+    tags = recording_tags(clips)
+    shared = Counter(
+        n for n, _ in {(c.number, c.recording_id + tags.get(id(c), "")) for c in clips}
+    )
+    for c in clips:
+        if c.insv and parse_name(c.insv[0]) is not None:
+            long_id = c.recording_id + tags.get(id(c), "")
+            c.clip_id = long_id if shared[c.number] > 1 else c.number
 
 
 def group_files(paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
@@ -207,30 +289,54 @@ def group_files(paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
 
 
 def duplicate_numbers(clips: Iterable[X3Clip]) -> dict[str, list[str]]:
-    """Clip numbers that more than one recording has: ``{number: [recording ids]}``."""
+    """Clip numbers that recordings of more than one date and time have:
+    ``{number: [recording ids]}`` (with their folder tags, :func:`recording_tags`). Recordings
+    that only share their date and time as well are :func:`same_stamp`'s."""
+    clips = list(clips)
+    tags = recording_tags(clips)
+    ids: dict[str, set[str]] = {}
+    stamps: dict[str, set[str]] = {}
+    for c in clips:
+        ids.setdefault(c.number, set()).add(c.recording_id + tags.get(id(c), ""))
+        stamps.setdefault(c.number, set()).add(c.recording_id)
+    return {n: sorted(v) for n, v in sorted(ids.items()) if len(stamps[n]) > 1}
+
+
+def same_stamp(clips: Iterable[X3Clip]) -> dict[str, list[str]]:
+    """Recordings with the same date, time and clip number (two cameras started together,
+    :func:`recording_tags`): ``{YYYYMMDD_HHMMSS_NNN: [their ids with folder tags]}``."""
+    clips = list(clips)
+    tags = recording_tags(clips)
     ids: dict[str, set[str]] = {}
     for c in clips:
-        ids.setdefault(c.number, set()).add(c.recording_id)
-    return {n: sorted(v) for n, v in sorted(ids.items()) if len(v) > 1}
+        if id(c) in tags:
+            ids.setdefault(c.recording_id, set()).add(c.recording_id + tags[id(c)])
+    return {r: sorted(v) for r, v in sorted(ids.items())}
 
 
 def select(clips: list[X3Clip], wanted: Iterable[str], option: str) -> list[X3Clip]:
-    """The clips of ``wanted`` (in ``clips`` order): clip ids, ``YYYYMMDD_HHMMSS_NNN`` ids,
+    """The clips of ``wanted`` (in ``clips`` order): clip ids, ``YYYYMMDD_HHMMSS_NNN`` ids
+    (with the folder tag when two cameras' recordings share one, :func:`recording_tags`),
     or clip numbers that one recording has. Unknown names select nothing.
 
     Raises:
-        cutpoint.jsonout.ArgumentError: For a number more than one recording uses.
+        cutpoint.jsonout.ArgumentError: For a number, or an id without its folder tag, more
+            than one recording uses.
     """
     from cutpoint.jsonout import ArgumentError  # noqa: PLC0415
 
+    tags = recording_tags(clips)
+    long_id = {id(c): c.recording_id + tags.get(id(c), "") for c in clips}
     picked: set[int] = set()
     for w in wanted:
-        hits = [c for c in clips if w in (c.clip_id, c.recording_id)]
+        hits = [c for c in clips if w in (c.clip_id, long_id[id(c)])]
+        hits = hits or [c for c in clips if w == c.recording_id]
         hits = hits or [c for c in clips if c.number == w]
-        ids = sorted({c.recording_id for c in hits})
+        ids = sorted({long_id[id(c)] for c in hits})
         if len(ids) > 1:
+            what = "date, time and clip number" if w == hits[0].recording_id else "clip number"
             raise ArgumentError(
-                f"{option} {w}: more than one recording has clip number {w}; "
+                f"{option} {w}: more than one recording has {what} {w}; "
                 f"name one by its id: {', '.join(ids)}"
             )
         picked |= {id(c) for c in hits}

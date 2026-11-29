@@ -399,15 +399,19 @@ def norm(path: str | Path) -> str:
 
 
 def clip_for(clips: dict[str, X3Clip], source: str | Path) -> X3Clip | None:
-    """The X3 clip whose source identity is ``source`` (also by file name)."""
+    """The X3 clip whose source identity is ``source`` (also by file name, when only one
+    clip has it)."""
     hit = clips.get(norm(source))
     if hit is not None:
         return hit
     name, key = source_path(source).name, source_path(norm(source)).name
-    for c in clips.values():
-        if source_path(c.source).name == name or source_path(norm(c.source)).name == key:
-            return c
-    return None
+    hits = [
+        c
+        for c in clips.values()
+        if source_path(c.source).name == name or source_path(norm(c.source)).name == key
+    ]
+    # two cameras' recordings can have one file name (x3.recording_tags): none is taken then
+    return hits[0] if len({c.clip_id for c in hits}) == 1 else None
 
 
 # --------------------------------------------------------------------------- sources
@@ -435,12 +439,17 @@ class RenderSource:
     note: str
 
 
+def _camera_dirs(clip: X3Clip) -> list[Path]:
+    """The export folders next to ``clip``'s camera files: the original camera folder's
+    first, then the remapped copy's (its folders moved with it)."""
+    cams = dict.fromkeys([Path(clip.insv[0]).parent, remap_source(clip.insv[0]).parent])
+    return [c / s for c in cams for s in ("_stitched", "export", "Export")]
+
+
 def _studio_dirs(clip: X3Clip, extra: list[Path]) -> list[Path]:
     cfg = pano_config().get("studio_dirs")
     dirs = [Path(d) for d in (cfg if isinstance(cfg, list) else default_studio_dirs())]
-    # The original camera folder first, then the remapped copy (its folders moved with it).
-    cams = dict.fromkeys([Path(clip.insv[0]).parent, remap_source(clip.insv[0]).parent])
-    dirs += [c / s for c in cams for s in ("_stitched", "export", "Export")] + extra
+    dirs += _camera_dirs(clip) + extra
     return list(dict.fromkeys(d for d in dirs if d.is_dir()))
 
 
@@ -482,6 +491,9 @@ def find_studio_export(
     f = parse_name(clip.insv[0]) or {}
     stem = f"{f.get('date', '')}_{f.get('time', '')}"
     shared: bool | None = None  # _number_shared, read on the first number-only name
+    tag = clip.folder_tag[1:]  # another camera's recording has this stamp (x3.recording_tags)
+    tag_re = re.compile(rf"(?:^|[_\-\s]){re.escape(tag)}(?:[_\-\s.]|$)") if tag else None
+    own = set(_camera_dirs(clip))
     reasons = []
     for d in _studio_dirs(clip, extra_dirs or []):
         for p in sorted(d.iterdir()):
@@ -493,6 +505,15 @@ def find_studio_export(
             if stamps:
                 if stem not in stamps:
                     continue  # another recording's export
+                if tag_re and d not in own and not tag_re.search(p.stem.lower()):
+                    why = (
+                        f"clip {clip.clip_id}: {p.name}: dated {stem}, which another camera's "
+                        "recording has too; "
+                        f"add {tag} to its name or move it to the camera folder's export"
+                    )
+                    _warn_once(p, why)
+                    reasons.append(why)
+                    continue
             elif clip.number not in _NUM_RE.findall(p.stem):
                 continue
             else:
@@ -529,9 +550,11 @@ def find_studio_export(
 
 
 def sdk_output(clip: X3Clip) -> Path:
-    """Path of the SDK-stitched equirect of ``clip``."""
+    """Path of the SDK-stitched equirect of ``clip``: ``VID_<stamp>_NNN.equirect.mp4``, with
+    the clip's folder tag before ``.equirect`` when another camera's recording has its date,
+    time and number (:attr:`~cutpoint.pano.x3.X3Clip.folder_tag`)."""
     stem = Path(clip.insv[0]).name.replace("_00_", "_").rsplit(".", 1)[0]
-    return stitched_dir() / f"{stem}.equirect.mp4"
+    return stitched_dir() / f"{stem}{clip.folder_tag}.equirect.mp4"
 
 
 def equirect_sidecar(equirect: Path) -> Path:

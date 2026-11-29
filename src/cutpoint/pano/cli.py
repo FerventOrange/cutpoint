@@ -107,6 +107,7 @@ def _set_folder_project(folder: Path) -> None:
 TIMINGS_FILE = PANO_TIMINGS
 STALE_TIMINGS_KEPT = "stale_timings_kept"  # --json warning: an earlier run's timings not removed
 DUPLICATE_CLIP_NUMBERS = "duplicate_clip_numbers"  # --json warning: recordings share a number
+SAME_STAMP_RECORDINGS = "same_stamp_recordings"  # --json warning: cameras share date+time+number
 
 
 def _timing(project: Path, key: str, value: Any) -> None:
@@ -191,7 +192,7 @@ def _scan(
     from cutpoint.insta360 import imu_source  # noqa: PLC0415
     from cutpoint.pano import geometry as G  # noqa: PLC0415
     from cutpoint.pano import project as P  # noqa: PLC0415
-    from cutpoint.pano.x3 import duplicate_numbers, scan, select  # noqa: PLC0415
+    from cutpoint.pano.x3 import duplicate_numbers, same_stamp, scan, select  # noqa: PLC0415
 
     t0 = time.perf_counter()
     clips = []
@@ -233,6 +234,22 @@ def _scan(
             DUPLICATE_CLIP_NUMBERS,
             message,
             [Path(c.source) for c in saved if c.number in dups],
+        )
+    same = same_stamp(saved)
+    if same:
+        message = (
+            "recordings in more than one folder have the same date, time and clip number "
+            "(two cameras started together?): "
+            + "; ".join(f"{r} ({', '.join(ids)})" for r, ids in same.items())
+            + ". Each is a clip of its own with its folder in the id: name these clips so in "
+            "--clips and --only. Stitch both again (`360 stitch <project> --clips <ids>`); an "
+            "earlier VID_<stamp>_NNN.equirect.mp4 is not used and can be deleted"
+        )
+        logger.warning("%s", message)
+        jsonout.warn(
+            SAME_STAMP_RECORDINGS,
+            message,
+            [Path(c.source) for c in saved if c.recording_id in same],
         )
     el = round(time.perf_counter() - t0, 1)
     if timings is None:
