@@ -1980,8 +1980,10 @@ Joins the `.mp4` files currently in the folder, in natural filename order (`2_x`
 holds the folder's [lock](#clips) while it runs. The audio fade and peak compression baked
 into a clip renamed during review are read from its manifest entry, matched by size.
 
-- `cut` (default) stream-copies the video when all clips share parameters, else normalises and
-  re-encodes it. The audio is always re-encoded once (192k AAC), so `final.mp4`'s audio and
+- `cut` (default) stream-copies the video when all clips share their video parameters (codec,
+  size, frame rate, pixel format, colour tags and the video's stream position), whatever their
+  audio; else it normalises and re-encodes it. If that copy fails on clips whose audio differs,
+  they are re-encoded instead. The audio is always re-encoded once (192k AAC), so `final.mp4`'s audio and
   container end with the video to within one audio frame, and the `.fcpxml` and `.otio` end
   where `final.mp4` ends. `fade` crossfades video and audio over `--fade-dur` seconds (default 0.25,
   greater than 0), rounded to whole frames of the first clip's frame rate (0.25 s at 29.97 fps
