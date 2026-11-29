@@ -37,8 +37,8 @@ Replies in the AI Chat or `--vision` ratings that take very long usually mean th
 the CPU (it did not fit in GPU memory); a smaller model or a GPU helps.
 
 If an AI Chat turn ends with "The local model wrote a tool call Ollama could not read (twice)",
-Ollama's parser failed on the model's tool call two times in a row (the chat asks again once at
-temperature 0 on its own). Send the message again, or pick another model in the Models tab.
+Ollama's parser failed on the model's tool call two times in a row (the chat asks again once on its
+own, with the model's own thinking setting). Send the message again, or pick another model in the Models tab.
 
 The VLM layer of `cutpoint events` uses the same vision model as `--vision`: Ollama with
 `qwen3.5:9b` (`CUTPOINT_VISION_MODEL` changes it), or the hosted (API or subscription) Vision

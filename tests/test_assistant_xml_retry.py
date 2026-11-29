@@ -1,4 +1,4 @@
-"""A local model's malformed tool-call XML is asked again once at temperature 0 (#1351)."""
+"""A local model's malformed tool-call XML is asked again once without think=false (#1351)."""
 
 from __future__ import annotations
 
@@ -47,16 +47,19 @@ def good() -> _Resp:
 
 
 @pytest.mark.parametrize("bad", [status_500, stream_error], ids=["http-500", "stream-chunk"])
-def test_a_tool_call_parse_error_is_asked_again_at_temperature_0(monkeypatch, caplog, bad) -> None:
+def test_a_tool_call_parse_error_is_asked_again_without_think_false(
+    monkeypatch, caplog, bad
+) -> None:
     sent = wire(monkeypatch, [bad(), good()])
     with caplog.at_level(logging.INFO, logger=providers.logger.name):
         reply = provider().chat(HI, tools=toolcalls.TOOLS)
     assert reply.tool_calls == [ToolCall("get_moment", {"id": "m2"})]
     assert len(sent) == 2
-    assert sent[0]["options"]["temperature"] != 0 and "presence_penalty" in sent[0]["options"]
-    assert sent[1]["options"]["temperature"] == 0
-    assert "presence_penalty" not in sent[1]["options"]
-    assert sent[1]["options"]["num_ctx"] == sent[0]["options"]["num_ctx"] == 8192
+    assert sent[0]["think"] is False and "think" not in sent[1]
+    assert sent[1]["options"] == sent[0]["options"]  # same sampling and num_ctx
+    assert sent[1]["options"]["temperature"] == 1.0
+    assert sent[1]["options"]["presence_penalty"] == 1.5
+    assert dict(sent[1]) == {k: v for k, v in sent[0].items() if k != "think"}
     assert sum("asking again" in r.getMessage() for r in caplog.records) == 1
 
 
@@ -100,11 +103,29 @@ def test_a_request_without_tools_is_not_asked_again(monkeypatch) -> None:
     assert len(sent) == 1
 
 
-def test_a_deterministic_request_is_not_asked_again(monkeypatch) -> None:
-    sent = wire(monkeypatch, [status_500(), good()])
-    with pytest.raises(ProviderError, match="could not read\\. Try again"):
-        provider().chat(HI, tools=toolcalls.TOOLS, deterministic=True)
-    assert len(sent) == 1
+def _thinking(content: str, reason: str = "stop") -> list[dict]:
+    return [
+        {"message": {"role": "assistant", "content": "", "thinking": "hmm, "}, "done": False},
+        {"message": {"role": "assistant", "content": content}, "done": False},
+        {"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": reason},
+    ]
+
+
+def test_thinking_chunks_are_not_part_of_the_reply(monkeypatch) -> None:
+    wire(monkeypatch, [_Resp(lines=_thinking("Take m1"))])
+    reply = provider().chat(HI, tools=toolcalls.TOOLS)
+    assert reply.text == "Take m1" and "thinking" not in reply.message
+
+
+def test_a_reply_cut_off_while_thinking_is_a_truncated_reply(monkeypatch) -> None:
+    lines = _thinking("")
+    lines[-1] |= {"eval_count": 16384, "prompt_eval_count": 100}
+    lines[-1]["done_reason"] = "length"
+    wire(monkeypatch, [_Resp(lines=lines)])
+    p = OllamaProvider("http://h:1", "qwen3.5:9b", 50000)  # room left: the output cap
+    p._model = "qwen3.5:9b"
+    with pytest.raises(providers.OutputCapError):
+        p.chat(HI, tools=toolcalls.TOOLS)
 
 
 def test_a_cancelled_turn_is_not_asked_again(monkeypatch) -> None:

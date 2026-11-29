@@ -814,19 +814,20 @@ class OllamaProvider:
     ) -> Reply:
         """Streamed, so a cancelled turn closes the request at the next chunk instead of
         waiting for the whole reply. With tools, a reply Ollama could not parse as a tool call
-        (:class:`ToolCallParseError`, about one round in five on qwen3.5) is asked once more at
-        temperature 0; nothing of the first try is kept, and a cancel is never retried."""
+        (:class:`ToolCallParseError`, about one round in five on qwen3.5 with ``think: false``)
+        is asked once more with the ``think`` key left out (the model's default) and the same
+        sampling; nothing of the first try is kept, and a cancel is never retried."""
         try:
-            return self._chat_once(messages, tools, schema, cancelled, deterministic)
+            return self._chat_once(messages, tools, schema, cancelled, deterministic, False)
         except ToolCallParseError as err:
-            if deterministic:  # already at temperature 0: asking again changes nothing
-                logger.info("assistant: Ollama could not read a tool call (%s)", err)
-                raise ProviderError(_TOOL_CALL_MESSAGE.format("")) from err
             if cancelled is not None and cancelled():
                 raise CancelledError("cancelled") from err
-            logger.info("assistant: Ollama could not read a tool call (%s); asking again", err)
+            logger.info(
+                "assistant: Ollama could not read a tool call (%s); asking again without think=false",
+                err,
+            )
         try:
-            return self._chat_once(messages, tools, schema, cancelled, True)
+            return self._chat_once(messages, tools, schema, cancelled, deterministic, None)
         except ToolCallParseError as err:
             logger.info("assistant: Ollama could not read a tool call again (%s)", err)
             raise ProviderError(_TOOL_CALL_MESSAGE.format(" (twice)")) from err
@@ -838,7 +839,9 @@ class OllamaProvider:
         schema: dict[str, Any] | None,
         cancelled: Callable[[], bool] | None,
         deterministic: bool,
+        think: bool | None,
     ) -> Reply:
+        """One request. ``think``: the value of the ``think`` key, ``None`` to leave it out."""
         options = self.options()
         if deterministic:  # num_ctx stays: no reload
             options["temperature"] = 0.0
@@ -847,9 +850,10 @@ class OllamaProvider:
             "model": self.resolve_model(),
             "messages": [_ollama_message(m) for m in messages],
             "stream": True,
-            "think": False,  # a reply in seconds, not a reasoning trace that fills num_ctx
             "options": options,
         }
+        if think is not None:  # False: a reply in seconds, not a reasoning trace in num_ctx
+            payload["think"] = think
         if tools:
             payload["tools"] = tools
         if schema:
