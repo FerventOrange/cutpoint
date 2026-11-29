@@ -48,6 +48,7 @@ from cutpoint import (
 from cutpoint.config import projects_dir, remap_source
 from cutpoint.errors import NeedsAnalyzeError, StaleRankingError
 from cutpoint.events import eventtypes
+from cutpoint.events.layers import overlay_kinds
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.pool_record import is_pool
 from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS, RERANK_BACKUP, check_candidates
@@ -314,14 +315,22 @@ def _has_audio(src: Path) -> bool:
         return True
 
 
-def _events_layers(project: Path) -> tuple[set[str], list[dict[str, Any]]]:
-    """The layers the project's events.json was made with, and its events (none without)."""
+def _events_layers(project: Path, style: Style) -> tuple[set[str], list[dict[str, Any]], bool]:
+    """The layers the project's events.json was made with, its events (none without) and
+    whether it lists the overlay layer. The overlay layer counts only when it looked for every
+    overlay kind ``style`` scores (``stats.overlays.kinds``; it looks for none for a gameplay
+    style, #1301), also when it then read nothing (no vision model, vision off, no overlays
+    shown)."""
     ev = cache.load_json(project / EVENTS_JSON)
     if not isinstance(ev, dict):
-        return set(), []
-    layers = (ev.get("settings") or {}).get("layers") or []
+        return set(), [], False
+    layers = {str(x) for x in (ev.get("settings") or {}).get("layers") or []}
+    listed = "overlay" in layers
+    looked = ((ev.get("stats") or {}).get("overlays") or {}).get("kinds") or []
+    if not set(overlay_kinds(style.name, style.base)) <= set(looked):
+        layers.discard("overlay")
     events = [e for e in ev.get("events") or [] if isinstance(e, dict)]
-    return {str(x) for x in layers}, events
+    return layers, events, listed
 
 
 def _events_extra() -> bool:
@@ -363,7 +372,8 @@ def readiness(
     when scene detection is on and ``style`` weighs scenes, or the source is too long for
     edge windows (:func:`~cutpoint.scenes.edge_windows`); a source with nothing cached to
     build its grid from (no audio and no scene cuts); an event layer ``style``'s category
-    plans that events.json lacks. Dialogue never read (``style`` reads it, the project's did
+    plans that events.json lacks (the overlay layer also when it never looked for an overlay
+    kind ``style`` scores). Dialogue never read (``style`` reads it, the project's did
     not) is a note only. Reads only: no cache folder is made. ``cuda``: whether a CUDA GPU is
     there, for the layer plan (None: torch's own check in :func:`cutpoint.analyze.plan_layers`;
     ``cutpoint ui`` asks a child process, never importing torch itself).
@@ -405,9 +415,13 @@ def readiness(
             continue
         if c.gap is not None:
             miss(Missing(c.gap, _gap_detail(c.gap, name), path))
-    ran, events = _events_layers(project)
+    ran, events, overlay_listed = _events_layers(project, style)
     for layer in _missing_layers(style, ran, cuda):
-        miss(Missing(f"layer:{layer}", f"the {layer} layer has not run for this project"))
+        if layer == "overlay" and overlay_listed:
+            detail = f"the overlay layer never looked for the {style.name} style's overlays"
+        else:
+            detail = f"the {layer} layer has not run for this project"
+        miss(Missing(f"layer:{layer}", detail))
     timings = hl.get("timings") or {}
     if (
         style.open_list

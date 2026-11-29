@@ -457,3 +457,39 @@ def test_write_private_refuses_a_symlinked_target(tmp_path: Path) -> None:
         write_private(link, "new")
     assert elsewhere.read_text(encoding="utf-8") == "theirs"
     assert _entries(tmp_path) == ["elsewhere.json", "keys.json"]
+
+
+def test_write_private_with_a_fixed_temp_creates_it_exclusively_and_keeps_it_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1233: the journaled stage of the credential store: private before any byte, never
+    taken over when it exists, and left for the caller's recovery when a later step fails."""
+    target, stage = tmp_path / "account.json", tmp_path / ".stage"
+    seen: list[tuple[str, int, int]] = []
+
+    def check(path: Path) -> os.stat_result:
+        info = private_file(path)
+        seen.append((Path(path).name, info.st_size, info.st_mode & 0o777))
+        return info
+
+    write_private(target, "fake token", temp=stage, file=check)
+    assert seen[0][:2] == (".stage", 0)  # checked while still empty
+    if os.name != "nt":
+        assert seen[0][2] == 0o600
+    assert target.read_text(encoding="utf-8") == "fake token"
+    assert _entries(tmp_path) == ["account.json"]
+
+    stage.write_text("theirs", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        write_private(target, "new token", temp=stage)
+    assert stage.read_text(encoding="utf-8") == "theirs"
+    stage.unlink()
+
+    def fail(*_args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        write_private(target, "new token", temp=stage)
+    assert stage.read_text(encoding="utf-8") == "new token"  # kept, as a hard kill leaves it
+    assert target.read_text(encoding="utf-8") == "fake token"

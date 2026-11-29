@@ -388,6 +388,23 @@ def test_run_mix_underfilled_three_categories_pass_max_share_in_the_length_windo
     assert checks["max_share"]["ok"]
 
 
+def test_run_mix_short_target_skips_a_first_clip_past_max_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1298: on a 30 s target a 20 s first run clip (a crash and its reaction can be
+    that long) is over 40% of the budget; a shorter run clip takes its place."""
+    cands = [_c("run", 100, 9.0, src="long", dur=20.0)]
+    cands += [_c("run", 100, 1.0 + i, src=f"run{i}", dur=8.0) for i in range(3)]
+    cands += [_c("social", 100, 1.0 + i, src=f"social{i}", dur=5.0) for i in range(4)]
+    cands += [_c("jump", 100, 1.0 + i, src=f"jump{i}", dur=4.0) for i in range(4)]
+    _fake_day(monkeypatch, cands)
+    rep = mix.run_mix(tmp_path, target_s=30.0, sheet=False)
+    checks = rep["content_qa"]["checks"]
+    assert checks["max_share"]["ok"], checks
+    assert checks["length_s"]["ok"], checks
+    assert all(c["source"] != "long" for c in cache.load_json(tmp_path / "mix_segments.json"))
+
+
 def test_content_qa_max_share_follows_the_available_categories() -> None:
     segs = _timed(["scenery", "social", "scenery"], 40)  # scenery 2/3 of the length
     assert not content_qa(segs, available={"scenery", "social", "jump"})["checks"]["max_share"][

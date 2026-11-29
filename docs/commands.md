@@ -1328,8 +1328,15 @@ cut, 1 + the rank of its last pick before vision), `band_k` (moments below the c
 `rated_by_kind` (`speech` and `frames` counts), `centre` (`speech` and `frames`, `null` for a
 kind not rated), `share` (`vision_time_share`), `budget_s`, `budget_base` (`pre_vision_s`, or
 `earlier_total_s` for a re-rank), `capped` (the cap stopped the calls), `skipped_by_cap`
-(moments it left unrated) and `clamped` (rated moments whose score the clamp changed; each
-`events` rescore updates it). `requested` is the band's size (the edit's moments (not must-include ones) plus
+(moments it left unrated), `stopped` (why fewer than `requested` were tried: `"time_cap"`, or
+`"unavailable"` when Ollama was down and only cached ratings were used; `null` for a run that
+asked for every moment of the band; `rated` below `requested` with `stopped` `null` means
+failed requests, see `failed`) and `clamped` (rated moments whose score the clamp changed; each
+`events` rescore updates it). A vision step that could not run (no consent for the provider, an unusable or unreachable
+model) writes `settings.vision` as `{"rated": 0, "stopped": "consent"}` (or
+`"unavailable"`; an `events` rescore adds `clamped`), so it differs from a project that never asked for vision (no
+`settings.vision`); older files without `stopped` are complete or from before this field.
+`requested` is the band's size (the edit's moments (not must-include ones) plus
 `band_k` below, fewer at the end of the list) after `--vision-top`. A hosted provider reports no timings: its wall time is
 in `reply_s`. `-v` logs one DEBUG line per request. `scripts/vision_eval.py` compares such projects (see the script's docstring).
 
@@ -2239,8 +2246,10 @@ or transcript; a source without a full scene pass when scene detection is on and
 weighs scene cuts (or the source is longer than 30 min); a source with nothing cached (no
 loudness, transcript or scene cuts) or no recorded length; an event layer the style's footage
 category runs (such as the crash and visual layers of `action`) that the project's
-`events.json` lacks. The `ERROR` line names what is missing and the command to run (for an
-offline source: reconnect the footage first; with nothing else missing, rerank again).
+`events.json` lacks, or an overlay layer that never looked for the style's overlays (such as
+`sport` after `gaming`; one that looked and read none, without a vision model, counts). The
+`ERROR` line names what is missing and the command to run (for an offline source: reconnect
+the footage first; with nothing else missing, rerank again).
 `--analyze` runs it in that case: analyze again with the recorded inputs and settings and the
 new style, with its event layers (minutes to hours; cached work is reused). It writes
 `highlights.before-rerank.json` before it starts. `rerank --analyze` is not resumable
@@ -2321,7 +2330,11 @@ matches. A vision server on this machine that is not Ollama gets only the
 RAM check and a `WARNING`, as Cutpoint cannot unload it: llama-server, LM Studio and other
 OpenAI-compatible servers have no unload request in that API, so `--batch-size` does not free
 their memory either. A hosted Vision provider has nothing on this machine to free and gets no
-extra request.
+extra request. With `memory_guard` `0` nothing is checked and Cutpoint never frees Ollama's
+models because memory is short: a model Ollama still holds stays loaded while Whisper, PANNs and
+the other models load, so the free memory of the machine must cover both (a run's vision model is
+still unloaded when its VLM layer is done; `ollama stop <model>` frees one, and Ollama drops an
+idle model after its `keep_alive`, 5 minutes by default).
 
 Ollama reloads a model asked for another context size (`num_ctx`), about 7 s for `qwen3.5:9b`.
 AI Chat asks for 50000 (`context_tokens`); vision requests need 8192 (16384 for the VLM layer

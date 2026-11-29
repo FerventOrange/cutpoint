@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -92,6 +94,40 @@ def test_preset_lookup_order(preset_env):
     assert regions.load_preset("foo", project).player_tags == ("user",)
     pu.unlink()
     assert regions.load_preset("foo", project) is None
+
+
+def test_preset_listing_cached_until_folder_changes(preset_env, monkeypatch):
+    put, project, proj_dir, user_dir = preset_env
+    pu = put(user_dir, "user")
+    old = time.time_ns() - 10 * 10**9  # a settled folder: its listing is trusted
+    os.utime(user_dir, ns=(old, old))
+    globs = []
+    real_glob = Path.glob
+
+    def counting(self, pattern):
+        globs.append(self)
+        return real_glob(self, pattern)
+
+    monkeypatch.setattr(Path, "glob", counting)
+    assert regions.preset_files(project) == [pu]  # the project folder does not exist yet
+    for _ in range(3):
+        assert regions.preset_files(project) == [pu]
+    assert globs == [user_dir]  # listed once, not on every call
+    # a new file changes the folder's mtime: found at once
+    pu2 = put(user_dir, "other", game="bar")
+    assert regions.preset_files(project) == [pu2, pu]
+    assert regions.load_preset("bar", project) is not None
+    # a project folder created later is picked up
+    pp = put(proj_dir, "project")
+    assert regions.preset_files(project) == [pp, pu2, pu]
+
+
+def test_preset_added_in_same_tick_is_found(preset_env):
+    put, _, _, user_dir = preset_env
+    pu = put(user_dir, "user")
+    assert regions.preset_files() == [pu]
+    pu2 = put(user_dir, "other", game="bar")  # right after the listing, same mtime tick
+    assert regions.preset_files() == [pu2, pu]
 
 
 def test_load_preset_matches_game_key_not_file_name(preset_env):

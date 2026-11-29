@@ -160,7 +160,7 @@ def test_views_current_agrees_with_load_views_without_reading_the_arrays(
     home, tmp_path, monkeypatch
 ) -> None:
     """A728: the presence check answers as load_views does on missing, damaged and
-    incomplete files, from the archive's member list and pair token alone."""
+    incomplete files, from the archive's member list, pair token and member CRCs, never loading the arrays into numpy."""
     src = tmp_path / "clip.lrv"
     src.write_bytes(b"x")
     path = VW.cache_path(src)
@@ -177,12 +177,30 @@ def test_views_current_agrees_with_load_views_without_reading_the_arrays(
             path.write_bytes(path.read_bytes()[:40])
         elif case == "garbage":
             path.write_bytes(b"not an archive at all")
+        elif case == "bad member":  # intact directory, one member's bytes damaged
+            cache.save_npz(path, **good | {"emb": np.arange(500.0)})
+            raw = bytearray(path.read_bytes())
+            raw[raw.index(b"emb.npy") + 7 + 20] ^= 0xFF
+            path.write_bytes(bytes(raw))
+        elif case == "bad crc":  # stored bytes: only the CRC no longer matches
+            cache.save_npz(path, compressed=False, **good | {"emb": np.arange(500.0)})
+            raw = bytearray(path.read_bytes())
+            raw[raw.index(b"emb.npy") + 7 + 20 + 200] ^= 0xFF
+            path.write_bytes(bytes(raw))
         elif case == "no emb":
             cache.save_npz(path, **{k: v for k, v in good.items() if k != "emb"})
 
     path.parent.mkdir(parents=True, exist_ok=True)
     cache.save_json(path.with_suffix(".json"), {"source": str(src), "pair": "p1"})
-    cases = {"missing": False, "truncated": False, "garbage": False, "no emb": False, "ok": True}
+    cases = {
+        "missing": False,
+        "truncated": False,
+        "garbage": False,
+        "bad member": False,
+        "bad crc": False,
+        "no emb": False,
+        "ok": True,
+    }
     for case, want in cases.items():
         damaged(case)
         assert (VW.load_views(src) is not None) is want, case

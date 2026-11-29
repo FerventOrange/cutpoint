@@ -733,3 +733,36 @@ def test_a_vlm_reply_object_parses_as_its_json_text():
         "label": "Big Kill!",
     }
     assert vw.parse_reply(reply) == vw.parse_reply(json.dumps(reply)) is not None
+
+
+def test_generic_banners_and_banner_payoffs_differ_on_purpose() -> None:
+    """GENERIC_BANNERS (big-text check) and BANNER_PAYOFFS (scoring, seeds, tails) differ (#1223)."""
+    generic = set(GENERIC_BANNERS)
+    payoffs = set(eventtypes.BANNER_PAYOFFS)
+    generic_only = frozenset(
+        {
+            "YOU WIN",
+            "YOU LOSE",
+            "WASTED",
+            "DESTROYED",
+            "KILLED",
+            "LEVEL UP",
+            "ACHIEVEMENT",
+            "ACHIEVEMENT UNLOCKED",
+            "KILLING SPREE",
+            "HEADSHOT",
+            "FIRST BLOOD",
+            "WINNER",
+            "GAME OVER",
+            "DRAW",
+            "CHAMPION",
+            "RANK UP",
+            "NEW RECORD",
+        }
+    )
+    payoffs_only = frozenset(
+        {"CLUTCH", "TARGET DESTROYED", "YOU HAVE BEEN DESTROYED", "CREW KNOCKED OUT"}
+    )
+    hint = "decide deliberately whether a new banner belongs in one or both lists (#1223)"
+    assert generic - payoffs == generic_only, hint
+    assert payoffs - generic == payoffs_only, hint

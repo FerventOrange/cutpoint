@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from conftest import link_dir, link_file, patch_ui, write
-from cutpoint import folders, projectdelete, projectfiles, runstate, ui
+from cutpoint import folders, projectdelete, projectfiles, runstate, ui, winvol
 from cutpoint.ui import ranking as ui_ranking
 from cutpoint.ui.routes import assistant as assistant_routes
 from cutpoint.ui.routes import jobs as jobs_routes
@@ -315,11 +315,11 @@ def windows_probe(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         policy=(False, None),
         settings_missing=False,
     )
-    monkeypatch.setattr(projectdelete, "_mount_root", lambda path: "C:\\")
-    monkeypatch.setattr(projectdelete, "_drive_type", lambda root: probe.drive)
-    monkeypatch.setattr(projectdelete, "_dos_target", lambda drive: probe.dos_target)
-    monkeypatch.setattr(projectdelete, "_volume_total_mb", lambda root: probe.total_mb)
-    monkeypatch.setattr(projectdelete, "_bin_used", lambda root: probe.used)
+    monkeypatch.setattr(winvol, "mount_root", lambda path: "C:\\")
+    monkeypatch.setattr(winvol, "drive_type", lambda root: probe.drive)
+    monkeypatch.setattr(winvol, "dos_target", lambda drive: probe.dos_target)
+    monkeypatch.setattr(winvol, "volume_total_mb", lambda root: probe.total_mb)
+    monkeypatch.setattr(winvol, "bin_used", lambda root: probe.used)
     monkeypatch.setattr(projectdelete, "_policy", lambda: probe.policy)
 
     def guid(root: str) -> str:
@@ -334,7 +334,7 @@ def windows_probe(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             raise PermissionError("denied")
         return probe.nuke, probe.mb
 
-    monkeypatch.setattr(projectdelete, "_volume_guid", guid)
+    monkeypatch.setattr(winvol, "volume_guid", guid)
     monkeypatch.setattr(projectdelete, "_bin_settings", settings)
     return probe
 

@@ -41,6 +41,7 @@ import hashlib
 import logging
 import os
 import re
+import time
 import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -213,6 +214,10 @@ def _regions(data: dict[str, Any], where: str = "preset") -> tuple[Region, ...]:
 
 # Game-agnostic banner vocabulary for the generic big-text check, merged into
 # every JSON preset's phrases. Matching is fuzzy.
+# Not derived from eventtypes.BANNER_PAYOFFS (#1223): eventtypes imports this module, and the
+# lists differ on purpose. This one is what the big-text check looks for on screen (broad);
+# BANNER_PAYOFFS is what scores, seeds the VLM windows and tails a clip. Changing either list
+# changes detection or ranking; tests/test_event_types.py pins how they differ.
 GENERIC_BANNERS: tuple[str, ...] = (
     "VICTORY",
     "DEFEAT",
@@ -319,10 +324,33 @@ def bigtext_region() -> Region:
     )
 
 
+# folder -> (mtime_ns, sorted *.json, settled)
+_preset_listings: dict[str, tuple[int, list[Path], bool]] = {}
+_LISTING_SETTLE_NS = 2_000_000_000  # mtime granularity: FAT/exFAT 2 s, the coarsest we accept
+
+
+def _preset_listing(folder: Path) -> list[Path]:
+    """The sorted ``*.json`` files of ``folder`` (empty when it is no folder), listed again
+    when its modification time changes (a file added, removed or renamed; #1267). A listing
+    made while the mtime is under 2 s old is not trusted (a file added in the same timestamp
+    tick would not change it), like git's racily-clean rule."""
+    try:
+        mtime = folder.stat().st_mtime_ns
+    except OSError:
+        _preset_listings.pop(str(folder), None)
+        return []
+    hit = _preset_listings.get(str(folder))
+    if hit is None or hit[0] != mtime or not hit[2]:
+        files = sorted(folder.glob("*.json"))
+        settled = mtime < time.time_ns() - _LISTING_SETTLE_NS
+        hit = _preset_listings[str(folder)] = (mtime, files, settled)
+    return hit[1]
+
+
 def preset_files(project: Path | None = None) -> list[Path]:
     """JSON preset files: project-local first, then user presets."""
     dirs = ([project / "hud_presets"] if project else []) + [paths.presets_dir()]
-    return [p for d in dirs if d.is_dir() for p in sorted(d.glob("*.json"))]
+    return [p for d in dirs for p in _preset_listing(d)]
 
 
 _warned_invalid: set[Path] = set()  # invalid presets already warned about (once per path)

@@ -295,18 +295,6 @@ def in_container() -> bool:
     ) or bool(os.environ.get("container"))  # noqa: SIM112 - the name podman and systemd set
 
 
-_drive_type = winvol.drive_type
-_mount_root = winvol.mount_root
-_volume_guid = winvol.volume_guid
-_volume_total_mb = winvol.volume_total_mb
-_bin_used = winvol.bin_used
-
-
-def _dos_target(drive: str) -> str:
-    """Where the drive letter ``drive`` (``X:``) points; empty when Windows cannot say."""
-    return winvol.dos_target(drive)
-
-
 def _bin_settings(guid: str) -> tuple[int, int | None]:
     """``(NukeOnDelete, MaxCapacity in MB or None)`` the Recycle Bin of the volume ``guid`` is
     set to (None: no capacity of its own, Windows' default applies).
@@ -370,22 +358,26 @@ def windows_blocker(items: list[tuple[Path, int]]) -> str | None:
         sizes: dict[str, int] = {}
         for path, size in items:
             drive = os.path.splitdrive(os.path.abspath(path))[0]  # noqa: PTH100
-            if len(drive) == 2 and drive[1] == ":" and _dos_target(drive).startswith("\\??\\"):
+            if (
+                len(drive) == 2
+                and drive[1] == ":"
+                and winvol.dos_target(drive).startswith("\\??\\")
+            ):
                 # realpath would show the real folder, but the Shell gets the X: paths and
                 # recycles nothing there
                 return "it is on a substituted drive (subst), which has no Recycle Bin"
             real = os.path.realpath(path)
             if real.startswith("\\\\"):
                 return "it is on a network share, which has no Recycle Bin"
-            root = _mount_root(real)
+            root = winvol.mount_root(real)
             sizes[root] = sizes.get(root, 0) + size
         no_recycle, percent = _policy()
         for root, total in sizes.items():
-            if _drive_type(root) != winvol.DRIVE_FIXED:
+            if winvol.drive_type(root) != winvol.DRIVE_FIXED:
                 return f"{root} is not a fixed drive, so it has no Recycle Bin"
             if no_recycle:
                 return "a Group Policy turns the Recycle Bin off"
-            guid = _volume_guid(root)
+            guid = winvol.volume_guid(root)
             try:
                 nuke, capacity_mb = _bin_settings(guid)
             except FileNotFoundError:
@@ -393,10 +385,10 @@ def windows_blocker(items: list[tuple[Path, int]]) -> str | None:
             if nuke:
                 return f"the Recycle Bin of {root} is set to delete files at once"
             if capacity_mb is None:
-                capacity_mb = _default_capacity_mb(_volume_total_mb(root))
+                capacity_mb = _default_capacity_mb(winvol.volume_total_mb(root))
             if percent is not None:
-                capacity_mb = _volume_total_mb(root) * percent // 100
-            room = capacity_mb * 2**20 * 9 // 10 - _bin_used(root)
+                capacity_mb = winvol.volume_total_mb(root) * percent // 100
+            room = capacity_mb * 2**20 * 9 // 10 - winvol.bin_used(root)
             if total > room:
                 return f"the files are bigger than the room in the Recycle Bin of {root}"
     except (OSError, ValueError, AttributeError) as err:
@@ -414,7 +406,7 @@ def source_key(path: str) -> str:
             local = (
                 bool(drive)
                 and not drive.startswith("\\\\")
-                and _drive_type(drive + "\\") == winvol.DRIVE_FIXED
+                and winvol.drive_type(drive + "\\") == winvol.DRIVE_FIXED
             )
         except (OSError, AttributeError):
             local = False

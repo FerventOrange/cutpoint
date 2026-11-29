@@ -239,9 +239,9 @@ def load_views(src: Path, params: ViewParams | None = None) -> PanoViews | None:
 
 def views_current(src: Path, params: ViewParams | None = None) -> bool:
     """Whether :func:`load_views` would return the clip's view layer, without decompressing
-    its arrays: the same file, meta and pair checks, on the archive's member list and its
-    ``pair`` token only. A member damaged inside an intact archive is only found by
-    :func:`load_views`."""
+    its arrays into memory: the same file, meta and pair checks, on the archive's member list
+    and its ``pair`` token, plus the zip CRC of every member (streamed, nothing kept), so a
+    member damaged inside an intact archive is not current and is computed again."""
     got = _current_meta(src, params)
     if got is None:
         return False
@@ -251,7 +251,7 @@ def views_current(src: Path, params: ViewParams | None = None) -> bool:
         return False
     try:
         with np.load(io.BytesIO(data), allow_pickle=False) as z:  # lazy: members on access
-            return _paired(z, meta)
+            return _paired(z, meta) and z.zip.testzip() is None
     except cache.NPZ_ERRORS:
         return False
 
@@ -473,7 +473,7 @@ class _ViewPass:
                 x, np.stack([r @ _selfie_rotation(r, self.wear) for r in rv]), self.selfie_rays
             )  # (B, 3, S, S)
             allv = torch.cat([views, sel[:, None]], 1).reshape(b * 9, 3, p.view_px, p.view_px)
-            e = self.models._embed(allv).view(b, 9, -1)
+            e = self.models.embed_crops(allv).view(b, 9, -1)
         if self.flip:
             e = e[:, DET_PERM]
         self.embs.append(e.cpu().numpy().astype(np.float16))
@@ -496,7 +496,7 @@ class _ViewPass:
         if crops:
             with torch.inference_mode():
                 self.crop_embs.append(
-                    self.models._embed(torch.cat(crops, 0)).cpu().numpy().astype(np.float16)
+                    self.models.embed_crops(torch.cat(crops, 0)).cpu().numpy().astype(np.float16)
                 )
 
     def _rows(

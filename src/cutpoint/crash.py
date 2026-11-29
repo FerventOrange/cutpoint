@@ -524,16 +524,11 @@ class ClipEncoder:
         enc.on_device = False
         return enc
 
-    @property
-    def clip(self) -> Any:
-        """The CLIP model, under the name ``VisualModels`` gives it (for its ``_embed``)."""
-        return self.model
-
     def embed(self, frames: np.ndarray, batch: int = 32, centre: bool = False) -> np.ndarray:
         """``(N, 3, 768)`` L2-normalised embeddings of left / centre / right crops; with
         ``centre`` ``(N, 1, 768)`` of the centre crop alone (the light frame index, #989).
         Portrait frames are cropped top / centre / bottom, as the visual layer does."""
-        from cutpoint.events.visual import VisualModels, square_crops  # noqa: PLC0415
+        from cutpoint.events.visual import embed_crops, square_crops  # noqa: PLC0415
 
         torch = self.torch
         if not self.on_device:
@@ -555,7 +550,7 @@ class ClipEncoder:
             sq = square_crops(x)
             c = sq[1] if centre else torch.cat(sq, 0)
             # the visual layer's resize, normalisation and CLIP pass (#1085 A357)
-            e = VisualModels._embed(self, c)  # same attributes: one implementation
+            e = embed_crops(torch, self.model, self.mean, self.std, self.dtype, c)
             out.append(e.view(crops, b, -1).permute(1, 0, 2).cpu().numpy())
         return np.concatenate(out) if out else np.zeros((0, crops, 768), np.float32)
 

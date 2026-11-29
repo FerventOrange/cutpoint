@@ -129,6 +129,16 @@ def test_skipped_steps_carry_the_plan_reasons(run, capsys):
     assert final["transcribe"]["state"] == final["ranking"]["state"] == "done"
 
 
+class _consent_rater:
+    consent_needed = "no consent"
+
+    def __init__(self, **_):
+        pass
+
+    def warn_consent(self):
+        return "needs consent"
+
+
 def test_vision_is_skipped_when_ollama_is_unreachable(run, capsys):
     run.vision_ok = False
     run.go(vision=True)
@@ -137,6 +147,16 @@ def test_vision_is_skipped_when_ollama_is_unreachable(run, capsys):
     assert "not reachable" in with_warning["detail"]
     assert (run.proj / "highlights.json").is_file()
     assert run.rated == 0
+    hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
+    assert hl["settings"]["vision"] == {"rated": 0, "stopped": "unavailable"}  # #1034
+
+
+def test_vision_without_consent_records_the_stop(run, monkeypatch):
+    """#1034: a provider without consent rates nothing; settings.vision says why."""
+    monkeypatch.setattr(vision_step, "VisionRater", _consent_rater)
+    run.go(vision=True)
+    hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
+    assert hl["settings"]["vision"] == {"rated": 0, "stopped": "consent"}
 
 
 def test_vision_is_skipped_on_a_bad_ollama_port(run, capsys, monkeypatch):
@@ -218,11 +238,13 @@ def test_vision_counts_the_candidates_without_a_cached_rating(run, monkeypatch):
     hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
     assert hl["settings"]["vision_used"] is True
     assert hl["settings"]["vision"].items() >= {"requested": 2, "failed": 0, "uncached": 1}.items()
+    assert hl["settings"]["vision"]["stopped"] == "unavailable"  # #1034: partly cached
 
     run.vision_ok = True  # online: nothing is "uncached"
     run.go(vision=True, vision_top=2)
     hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
     assert hl["settings"]["vision"].items() >= {"requested": 2, "failed": 0}.items()
+    assert hl["settings"]["vision"]["stopped"] is None
 
 
 def _two_candidates(src, style, tr, use_scenes, max_cand, timings, **kw):
@@ -290,7 +312,7 @@ def test_the_vision_settings_carry_the_run_stats(run, monkeypatch):
         "requested", "failed", "rated", "cached", "calls", "vision_s", "pre_vision_s", "grab_s",
         "load_s", "prompt_s", "reply_s", "prompt_tokens", "reply_tokens", "model", "provider",
         "cut", "band_k", "rated_by_kind", "centre", "share", "budget_s", "budget_base", "capped",
-        "skipped_by_cap", "clamped",
+        "stopped", "skipped_by_cap", "clamped",
     }  # fmt: skip
     assert (v["requested"], v["failed"], v["rated"]) == (2, 0, 2)
     # both moments fit the edit's target: the cut is after the 2nd, k = band_k(2) = 2
@@ -302,6 +324,7 @@ def test_the_vision_settings_carry_the_run_stats(run, monkeypatch):
     # pre_vision_s is stored to 0.01 s
     assert v["budget_s"] == pytest.approx(1000.0 * v["pre_vision_s"], abs=1000.0 * 0.006)
     assert (v["capped"], v["skipped_by_cap"], v["clamped"]) == (False, 0, 0)
+    assert v["stopped"] is None
     assert (v["cached"], v["calls"]) == (1, 1)  # the hit is not a call
     assert (v["grab_s"], v["load_s"], v["prompt_s"], v["reply_s"]) == (0.25, 3.0, 1.0, 2.0)
     assert (v["prompt_tokens"], v["reply_tokens"]) == (100, 20)
@@ -2933,6 +2956,7 @@ def test_the_time_cap_leaves_the_far_moments_unrated(band_run):
     assert band_run.asked == [_start(5), _start(6)]  # the two closest to the cut
     assert _rated_starts(hl) == [_start(5), _start(6)]
     assert (v["capped"], v["skipped_by_cap"], v["rated"], v["requested"]) == (True, 6, 2, 8)
+    assert v["stopped"] == "time_cap"  # #1034
     assert v["calls"] == 2 and v["share"] == 0.3
 
 
