@@ -1,4 +1,7 @@
-"""``cutpoint cache --prune DAYS``: remove the source cache folders not used for DAYS days.
+"""``cutpoint cache --prune DAYS``: remove the source cache folders not used for DAYS days;
+``cutpoint cache --max-size SIZE`` and ``cache_max_size`` in ``config.json`` (#1058): remove
+them, least recently used first, until the cache folder holds SIZE or less (:func:`cap`,
+:func:`run_configured`).
 
 Only the per-source folders of :func:`cutpoint.cache.source_dir` (``<name>[@offset]-<16 hex>``)
 are removed, least recently used first. Their last use is the newest modification time of the
@@ -32,20 +35,21 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import re
 import shutil
 import stat
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from cutpoint import cache, folders, jsonout, paths, projectfiles, runstate, stage
-from cutpoint.config import projects_dir
+from cutpoint.config import get_config, projects_dir
 from cutpoint.errors import FolderBusyError
 from cutpoint.projectfiles import PANO
 
@@ -78,7 +82,7 @@ class Report:
     """What :func:`prune` did."""
 
     cache: Path
-    days: int
+    days: int | None  # None: a size cap (:func:`cap`)
     include_projects: bool
     dry_run: bool
     size: int | None = None  # bytes in the cache folder before (None when it is missing)
@@ -86,10 +90,35 @@ class Report:
     kept: dict[str, int] = field(default_factory=lambda: {RECENT: 0, PROJECT: 0, IN_USE: 0})
     failed: list[Path] = field(default_factory=list)
     leftovers: int = 0  # bytes of unfinished earlier prunes removed
+    max_size: int | None = None  # the cap of :func:`cap`, in bytes
+    after: int | None = None  # bytes in the cache folder after :func:`cap` (estimated)
 
     @property
     def freed(self) -> int:
         return sum(r.bytes for r in self.removed) + self.leftovers
+
+
+SIZE_UNITS = {"kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12}  # decimal, as human_size
+SIZE = re.compile(r"(\d+(?:\.\d*)?|\.\d+)\s*(kb|mb|gb|tb)?", re.IGNORECASE)
+
+
+def parse_size(value: object) -> int:
+    """Bytes of a cache size: ``"50GB"``, ``"500 mb"``, ``"1.5TB"`` (KB, MB, GB or TB, decimal
+    units as :func:`human_size`; any case, a space allowed) or a bare number of GB (``50``,
+    ``"50"``), greater than 0.
+
+    Raises:
+        ValueError: For anything else; its message says what is expected.
+    """
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        number, unit = float(value), "gb"
+    elif isinstance(value, str) and (m := SIZE.fullmatch(value.strip())):
+        number, unit = float(m[1]), (m[2] or "gb").lower()
+    else:
+        raise ValueError("expected a size such as 50GB or 500MB (a bare number is GB)")
+    if not math.isfinite(number) or round(number * SIZE_UNITS[unit]) < 1:
+        raise ValueError("must be greater than 0")
+    return round(number * SIZE_UNITS[unit])
 
 
 def human_size(n: int) -> str:
@@ -188,17 +217,34 @@ def _source_folders(src: str) -> tuple[set[str], str | None]:
     return names, None
 
 
+RUN_START_SLACK_S = 60.0  # a folder used this long before a run took its lock may be its
+# cap keeps a folder used this recently: longer than mark_used's interval, so a folder read in
+# the last hour always counts
+RECENT_USE_S = 2 * cache.USED_INTERVAL_S
+
+
 @dataclass
 class _Owners:
-    names: dict[str, set[Path]] = field(default_factory=dict)  # folder name -> its projects
+    # os.path.normcase(folder name) -> its projects
+    names: dict[str, set[Path]] = field(default_factory=dict)
     stems: dict[str, set[Path]] = field(default_factory=dict)  # stem of unreadable sources
     busy: set[Path] = field(default_factory=set)  # projects with a run going when listed
+    all: list[Path] = field(default_factory=list)  # every project folder
+    # run lock file -> when it was taken, of the runs going on (as listed, and as read again)
+    busy_locks: dict[Path, float] = field(default_factory=dict)
+    kept_by_run: bool = False  # used_by_a_run kept a folder
+
+    @property
+    def busy_since(self) -> float | None:
+        """When the earliest run going on took its lock (None: no run)."""
+        return min(self.busy_locks.values(), default=None)
 
     def projects(self, name: str) -> set[Path]:
         """The projects owning the cache folder ``name``."""
-        out = set(self.names.get(name, ()))
+        out = set(self.names.get(os.path.normcase(name), ()))
+        flags = re.IGNORECASE if os.path.normcase("A") != "A" else 0  # Windows: any case
         for stem, projects in self.stems.items():
-            if re.fullmatch(re.escape(stem) + r"(@\d+)?-[0-9a-f]{16}", name):
+            if re.fullmatch(re.escape(stem) + r"(@\d+)?-[0-9a-f]{16}", name, flags):
                 out |= projects
         return out
 
@@ -210,6 +256,42 @@ class _Owners:
         """Whether a run of a project owning ``name`` holds its run lock now."""
         return any(folders.lock_held(p / runstate.LOCK_NAME) for p in self.projects(name))
 
+    def used_by_a_run(self, newest: float, *, again: bool = False) -> bool:
+        """Whether a folder last used at ``newest`` may belong to a run going on that its
+        project's files do not name yet (a first ``analyze`` writes ``progress.json`` only
+        after its first transcript): it was used at most :data:`RUN_START_SLACK_S` before
+        a run took its lock. ``again``: read the run locks now, not as listed."""
+        if again:
+            fresh = _busy_locks(self.all)
+            since = min(fresh.values(), default=None)
+            self.busy_locks.update(fresh)
+        else:
+            since = self.busy_since
+        kept = since is not None and newest >= since - RUN_START_SLACK_S
+        self.kept_by_run |= kept
+        return kept
+
+    def earliest_lock(self) -> tuple[Path, float] | None:
+        """The run lock file taken first, and when (None: no run)."""
+        return min(self.busy_locks.items(), key=lambda kv: kv[1], default=None)
+
+
+def _lock_taken(project: Path) -> tuple[Path, float] | None:
+    """The run lock file of the run going on ``project`` and when it was taken (its
+    modification time), or None when no run holds it."""
+    if not folders.lock_held(project / runstate.LOCK_NAME):
+        return None
+    lock = folders.lock_path(project / runstate.LOCK_NAME)
+    try:
+        return (lock, lock.stat().st_mtime) if lock is not None else None
+    except OSError:  # released meanwhile
+        return None
+
+
+def _busy_locks(projects: list[Path]) -> dict[Path, float]:
+    """The run locks held on ``projects`` now, each with when it was taken."""
+    return dict(got for p in projects if (got := _lock_taken(p)) is not None)
+
 
 def _owners() -> _Owners:
     """The cache folders of the projects in the projects folder."""
@@ -218,16 +300,26 @@ def _owners() -> _Owners:
         projects = sorted(d for d in projects_dir().iterdir() if d.is_dir())
     except OSError:
         return out
+    out.all = projects
     for d in projects:
         for src in _project_sources(d):
             got, stem = _source_folders(src)
             for name in got:
-                out.names.setdefault(name, set()).add(d)
+                out.names.setdefault(os.path.normcase(name), set()).add(d)
             if stem:
                 out.stems.setdefault(stem, set()).add(d)
-        if folders.lock_held(d / runstate.LOCK_NAME):
+        if (taken := _lock_taken(d)) is not None:
             out.busy.add(d)
+            out.busy_locks[taken[0]] = taken[1]
     return out
+
+
+def _recently_used(newest: float, owners: _Owners, *, again: bool = False) -> bool:
+    """Whether :func:`cap` keeps a folder last used at ``newest`` as in use, whoever owns it:
+    a run going on may be using it (:meth:`_Owners.used_by_a_run`), or it was used within
+    :data:`RECENT_USE_S` (a command that holds no run lock, such as ``detect`` or the AI
+    Chat, marks its folders used once per :data:`cutpoint.cache.USED_INTERVAL_S`)."""
+    return newest > time.time() - RECENT_USE_S or owners.used_by_a_run(newest, again=again)
 
 
 def _locked(folder: Path) -> bool:
@@ -273,16 +365,20 @@ def _used_since(folder: Path, cutoff: float) -> bool:
         return True
 
 
-def _remove(folder: Path, report: Report, cutoff: float, owners: _Owners) -> Removed | None:
+def _remove(
+    folder: Path, report: Report, cutoff: float, owners: _Owners, *, recent: bool = False
+) -> Removed | None:
     """Remove the cache folder ``folder`` if it is still unused since ``cutoff``; the
     removed folder, or None (it was used meanwhile, or a warning says why it stays).
 
     A run can mark it used at any moment, so the cheap checks are made again last thing
-    before the rename, and once more after it: a folder used meanwhile is renamed back."""
+    before the rename, and once more after it: a folder used meanwhile is renamed back.
+    ``recent``: also keep a folder :func:`_recently_used` (:func:`cap`)."""
     size, newest, complete = tree_stats(folder)
     if (
         not complete
         or newest > cutoff
+        or (recent and _recently_used(newest, owners, again=True))
         or _locked(folder)
         or _used_since(folder, cutoff)  # the walk above takes a while
         or owners.running(folder.name)
@@ -318,6 +414,29 @@ def _failed(report: Report, folder: Path, why: str) -> None:
     logger.warning("%s", message)
     report.failed.append(folder)
     jsonout.warn("cache_remove_failed", message, [folder])
+
+
+def _source_cache_folders(root: Path, report: Report) -> list[Path]:
+    """The source cache folders in ``root``, by name. Removes what earlier prunes left
+    (``report.leftovers``) unless ``report.dry_run``; skips symlinks and everything else."""
+    out: list[Path] = []
+    with os.scandir(root) as it:
+        entries = sorted(it, key=lambda e: e.name)
+    for e in entries:
+        if not e.is_dir(follow_symlinks=False) or _is_link(e):
+            continue
+        path = Path(e.path)
+        if LEFTOVER.fullmatch(e.name):
+            if not report.dry_run:
+                size = tree_stats(path)[0]
+                if errors := _rmtree(path):
+                    _failed(report, path, errors[0])
+                else:
+                    report.leftovers += size
+            continue
+        if FOLDER_NAME.fullmatch(e.name):
+            out.append(path)
+    return out
 
 
 @contextlib.contextmanager
@@ -357,28 +476,13 @@ def prune(
         owners = _owners()
         report.size = tree_stats(root)[0]
         found: list[tuple[float, Path]] = []
-        with os.scandir(root) as it:
-            entries = sorted(it, key=lambda e: e.name)
-        for e in entries:
-            if not e.is_dir(follow_symlinks=False) or _is_link(e):
-                continue
-            path = Path(e.path)
-            if LEFTOVER.fullmatch(e.name):
-                if not dry_run:
-                    size = tree_stats(path)[0]
-                    if errors := _rmtree(path):
-                        _failed(report, path, errors[0])
-                    else:
-                        report.leftovers += size
-                continue
-            if not FOLDER_NAME.fullmatch(e.name):
-                continue
+        for path in _source_cache_folders(root, report):
             _, newest, complete = tree_stats(path)
-            if not complete or owners.owns(e.name, busy=True) or _locked(path):
+            if not complete or owners.owns(path.name, busy=True) or _locked(path):
                 report.kept[IN_USE] += 1
             elif newest > cutoff:
                 report.kept[RECENT] += 1
-            elif not include_projects and owners.owns(e.name):
+            elif not include_projects and owners.owns(path.name):
                 report.kept[PROJECT] += 1
             else:
                 found.append((newest, path))
@@ -389,6 +493,160 @@ def prune(
                 report.removed.append(done)
         if not dry_run and report.removed:
             _drop_timeline_entries(root, {os.path.normcase(r.path.name) for r in report.removed})
+    return report
+
+
+def cap(
+    max_size: int,
+    *,
+    include_projects: bool = False,
+    dry_run: bool = False,
+    keep: Collection[str] = (),
+) -> Report:
+    """Remove source cache folders, least recently used first, until the cache folder holds
+    ``max_size`` bytes or less. What :func:`prune` keeps (except for its age) stays here too,
+    and the folders named in ``keep``; a ``cache_over_cap`` warning says how much is left over
+    and why when the cap cannot be met.
+
+    Args:
+        max_size: The cap in bytes (1 or more).
+        include_projects: Also remove folders of projects in the projects folder (never one
+            in use).
+        dry_run: Only report what would be removed.
+        keep: Names of cache folders to keep (the current run's sources).
+
+    Raises:
+        ValueError: If ``max_size`` is below 1.
+        FolderBusyError: If another prune is running.
+    """
+    if max_size < 1:
+        raise ValueError(f"max_size must be 1 byte or more, not {max_size}")
+    root = paths.cache_dir()
+    report = Report(root, None, include_projects, dry_run, max_size=max_size)
+    if not root.is_dir():
+        return report
+    keep = {os.path.normcase(n) for n in keep}
+    with _prune_lock(root, dry_run):
+        owners = _owners()
+        report.size = tree_stats(root)[0]
+        found: list[tuple[float, Path, int]] = []
+        stuck = {PROJECT: 0, IN_USE: 0}  # bytes kept for these reasons
+        for path in _source_cache_folders(root, report):
+            size, newest, complete = tree_stats(path)
+            if (
+                not complete
+                or os.path.normcase(path.name) in keep
+                or _recently_used(newest, owners)
+                or owners.owns(path.name, busy=True)
+                or _locked(path)
+            ):
+                report.kept[IN_USE] += 1
+                stuck[IN_USE] += size
+            elif not include_projects and owners.owns(path.name):
+                report.kept[PROJECT] += 1
+                stuck[PROJECT] += size
+            else:
+                found.append((newest, path, size))
+        total = report.size - report.leftovers
+        failed = 0  # bytes of folders that could not be removed
+        for newest, path, size in sorted(found, key=lambda f: f[0]):  # least recently used first
+            if total <= max_size:
+                report.kept[RECENT] += 1
+            elif dry_run:
+                report.removed.append(Removed(path, size, newest))
+                total -= size
+            else:
+                in_use = report.kept[IN_USE]
+                # cutoff: its last use when listed, so a folder used since then stays
+                done = _remove(path, report, newest, owners, recent=True)
+                if done is not None:
+                    report.removed.append(done)
+                    total -= done.bytes
+                elif report.kept[IN_USE] > in_use:
+                    stuck[IN_USE] += size
+                else:
+                    failed += size
+        report.after = total
+        if not dry_run and report.removed:
+            _drop_timeline_entries(root, {os.path.normcase(r.path.name) for r in report.removed})
+    if total > max_size:
+        _over_cap(report, stuck, failed, owners)
+    return report
+
+
+def _over_cap(report: Report, stuck: dict[str, int], failed: int, owners: _Owners) -> None:
+    """The ``cache_over_cap`` warning of :func:`cap`: how much is left over and why."""
+    assert report.max_size is not None and report.after is not None
+    why = []
+    if stuck[PROJECT]:
+        why.append(
+            f"{human_size(stuck[PROJECT])} in {report.kept[PROJECT]} folder(s) of projects "
+            "(cutpoint cache --max-size SIZE --all removes them)"
+        )
+    if stuck[IN_USE]:
+        why.append(
+            f"{human_size(stuck[IN_USE])} in {report.kept[IN_USE]} folder(s) in use "
+            "(a run is using them, they were used within the last two hours, or they cannot be "
+            "read in full)"
+        )
+    if failed:
+        why.append(
+            f"{human_size(failed)} in {len(report.failed)} folder(s) that could not be removed"
+        )
+    other = report.after - stuck[PROJECT] - stuck[IN_USE] - failed
+    if other > 0:
+        why.append(f"{human_size(other)} of other files, which are never removed")
+    verb = "would stay" if report.dry_run else "stays"
+    message = (
+        f"The cache folder {verb} over its {human_size(report.max_size)} cap by "
+        f"{human_size(report.after - report.max_size)} ({human_size(report.after)}): "
+        + "; ".join(why or ["nothing more can be removed"])
+    )
+    if owners.kept_by_run and (earliest := owners.earliest_lock()) is not None:
+        lock, taken = earliest
+        message += (
+            f"; the run lock {lock} (taken {datetime.fromtimestamp(taken):%Y-%m-%d %H:%M}) "
+            "keeps every folder used since then: delete it if no run is active"
+        )
+    jsonout.log_warn("cache_over_cap", message, [report.cache], logger=logger)
+
+
+def run_configured() -> Report | None:
+    """The automatic pass at the end of ``analyze``, ``edit``, ``events`` and ``360 analyze``:
+    :func:`cap` at ``cache_max_size`` of ``config.json``, keeping every folder of a project and
+    the current run's sources (:func:`cutpoint.cache.used_folders`). Nothing without the key.
+    Never raises: a bad value or a failure is a ``cache_cap_failed`` warning, as an interrupt
+    (the run before it has finished)."""
+    try:
+        value = get_config().cache_max_size
+        if value is None:
+            return None
+        try:
+            max_size = parse_size(value)
+        except ValueError as err:
+            message = (
+                f"{paths.config_file()}: cache_max_size is {value!r}: {err}; "
+                "the cache size was not checked"
+            )
+            jsonout.log_warn("cache_cap_failed", message, [paths.config_file()], logger=logger)
+            return None
+        report = cap(max_size, keep=cache.used_folders())
+    except (Exception, KeyboardInterrupt) as err:  # the run itself has succeeded
+        logger.debug("cache size pass failed", exc_info=True)
+        message = (
+            "The cache size could not be checked against cache_max_size: "
+            f"{str(err) or type(err).__name__}"
+        )
+        jsonout.log_warn("cache_cap_failed", message, logger=logger)
+        return None
+    if report.removed:
+        logger.info(
+            "Cache over its %s cap: removed %d least recently used source cache folder%s (%s)",
+            human_size(max_size),
+            len(report.removed),
+            "" if len(report.removed) == 1 else "s",
+            human_size(report.freed),
+        )
     return report
 
 
