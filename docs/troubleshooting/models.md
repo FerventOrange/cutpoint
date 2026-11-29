@@ -36,6 +36,10 @@ INFO line when it is not usable. To install it, see
 Replies in the AI Chat or `--vision` ratings that take very long usually mean the model runs on
 the CPU (it did not fit in GPU memory); a smaller model or a GPU helps.
 
+If an AI Chat turn ends with "The local model wrote a tool call Ollama could not read (twice)",
+Ollama's parser failed on the model's tool call two times in a row (the chat asks again once at
+temperature 0 on its own). Send the message again, or pick another model in the Models tab.
+
 The VLM layer of `cutpoint events` uses the same vision model as `--vision`: Ollama with
 `qwen3.5:9b` (`CUTPOINT_VISION_MODEL` changes it), or the hosted (API or subscription) Vision
 model of the Models tab once you allowed vision requests there. When neither answers, `events` logs
