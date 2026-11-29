@@ -273,19 +273,14 @@ def compute_voice(
 
 
 def needs_run(sources: list[Source], params: VoiceParams, force: bool = False) -> bool:
-    """Whether :func:`run_layer` would compute any grids (checks the cache files only).
+    """Whether :func:`run_layer` would compute any grids (checks the cache archives only: a missing, empty or
+    damaged one, or one without the needed arrays, counts as not cached, as in :func:`run_layer`).
 
     The cache path carries the source key (path, size, mtime; see
     :func:`cutpoint.cache.source_dir`), so a changed source has no grids there yet."""
     if force:
         return True
-    for s in sources:
-        try:
-            if not cache_path(s, params).exists():
-                return True
-        except OSError:  # load_voice gives None: run_layer tries it
-            return True
-    return False
+    return any(not _cached(s, params) for s in sources)
 
 
 def run_layer(

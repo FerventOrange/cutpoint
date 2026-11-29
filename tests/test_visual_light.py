@@ -66,6 +66,16 @@ def test_nothing_is_todo_for_a_source_with_a_full_index(tmp_path: Path) -> None:
     assert V.light_todo(src, []) == []
 
 
+def test_an_empty_or_damaged_full_index_does_not_suppress_the_light_index(tmp_path: Path) -> None:
+    """#1260: only a full index holding its arrays counts."""
+    src = source(tmp_path)
+    path = V.cache_path(src, V.VisualParams())
+    path.write_bytes(b"")
+    assert V.light_todo(src, []) != []
+    path.write_bytes(b"not a zip archive")
+    assert V.light_todo(src, []) != []
+
+
 def test_nothing_is_todo_for_an_up_to_date_light_cache_unless_forced(tmp_path: Path) -> None:
     src = source(tmp_path)
     marks = V.light_todo(src, [])
