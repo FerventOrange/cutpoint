@@ -300,6 +300,16 @@ def _vision_batches(top: list[dict[str, Any]], size: int) -> list[list[dict[str,
     return [[c for g in parts[i : i + size] for c in g] for i in range(0, len(parts), size)]
 
 
+def _record_stop(hl: dict[str, Any], reason: str, cache_only: bool) -> None:
+    """``settings.vision`` of a vision step that rated nothing because it could not run
+    (#1034): ``rated`` 0 and ``stopped`` ``reason`` (``"consent"`` or ``"unavailable"``), so
+    a reader tells it from a project that never asked for vision. A re-rank (``cache_only``)
+    writes no stop record: it asks no model, and ``rerank`` has already reset
+    ``settings.vision``."""
+    if not cache_only:
+        hl["settings"]["vision"] = {"rated": 0, "stopped": reason}
+
+
 def vision_step(
     hl: dict[str, Any],
     ev: Any,
@@ -337,6 +347,7 @@ def vision_step(
     elif not cands:
         steps.skip("vision", "no candidates to rate")
     elif rater is None:
+        _record_stop(hl, "unavailable", vision_cache_only)
         message = f"vision model not usable ({bad_url}); the vision step is skipped"
         logger.warning("%s", message)
         jsonout.warn("vision_unavailable", message)
@@ -344,6 +355,7 @@ def vision_step(
     elif rater.consent_needed:
         # a provider the user did not agree to (a hosted one, or an Ollama on another
         # machine): no request, no cached ratings either
+        _record_stop(hl, "consent", vision_cache_only)
         steps.skip("vision", rater.warn_consent())
     else:
         # the default edit and the band below its cut, from the ranking before vision
@@ -467,6 +479,13 @@ def vision_step(
                     "budget_s": round(budget_s, 2),
                     "budget_base": budget_base,
                     "capped": outcome.capped,
+                    "stopped": (
+                        "time_cap"
+                        if outcome.capped
+                        else "unavailable"
+                        if rater.missed and not online and not vision_cache_only
+                        else None
+                    ),
                     "skipped_by_cap": outcome.skipped_by_cap,
                     "clamped": n_clamped,
                 }
@@ -474,6 +493,7 @@ def vision_step(
             logger.info("Vision: no cached rating for these moments; they stay unrated")
             steps.skip("vision", "no cached ratings (re-rank)")
         else:
+            _record_stop(hl, "unavailable", vision_cache_only)
             message = "vision rating requested but Ollama/model unavailable; continuing without it"
             logger.warning("%s", message)
             jsonout.warn("vision_unavailable", message)

@@ -1328,8 +1328,15 @@ cut, 1 + the rank of its last pick before vision), `band_k` (moments below the c
 `rated_by_kind` (`speech` and `frames` counts), `centre` (`speech` and `frames`, `null` for a
 kind not rated), `share` (`vision_time_share`), `budget_s`, `budget_base` (`pre_vision_s`, or
 `earlier_total_s` for a re-rank), `capped` (the cap stopped the calls), `skipped_by_cap`
-(moments it left unrated) and `clamped` (rated moments whose score the clamp changed; each
-`events` rescore updates it). `requested` is the band's size (the edit's moments (not must-include ones) plus
+(moments it left unrated), `stopped` (why fewer than `requested` were tried: `"time_cap"`, or
+`"unavailable"` when Ollama was down and only cached ratings were used; `null` for a run that
+asked for every moment of the band; `rated` below `requested` with `stopped` `null` means
+failed requests, see `failed`) and `clamped` (rated moments whose score the clamp changed; each
+`events` rescore updates it). A vision step that could not run (no consent for the provider, an unusable or unreachable
+model) writes `settings.vision` as `{"rated": 0, "stopped": "consent"}` (or
+`"unavailable"`; an `events` rescore adds `clamped`), so it differs from a project that never asked for vision (no
+`settings.vision`); older files without `stopped` are complete or from before this field.
+`requested` is the band's size (the edit's moments (not must-include ones) plus
 `band_k` below, fewer at the end of the list) after `--vision-top`. A hosted provider reports no timings: its wall time is
 in `reply_s`. `-v` logs one DEBUG line per request. `scripts/vision_eval.py` compares such projects (see the script's docstring).
 
