@@ -415,6 +415,28 @@ def test_360_file_pick_takes_its_recording_when_another_has_its_number(
     assert seen[0][-2:] == ["--only", "20260122_132929_029"]
 
 
+def test_360_project_lists_the_lrv_of_a_clip_named_by_its_tagged_id(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """A tagged id of two cameras that share a stamp (hand-edited meta.json) finds the .lrv."""
+    folder = tmp_path / "cama"
+    folder.mkdir()
+    names = [
+        "VID_20260301_101500_00_029.insv", "LRV_20260301_101500_11_029.lrv",
+        "VID_20260302_090000_00_030.insv", "LRV_20260302_090000_11_030.lrv",
+    ]  # fmt: skip
+    for name in names:
+        (folder / name).write_bytes(b"")
+    res = client.post("/api/projects", json={"name": "T", "source": str(folder)})
+    p = ui.project_dir(res.json()["id"])
+    for only in (["20260301_101500_029_cama"], ["20260301_101500_029"], ["029"]):
+        cache.save_json(p / ui.META_FILE, {**ui.read_meta(p), "clips": only})
+        assert [Path(e["path"]).name for e in ui.source_entries(p, None)] == [names[1]]
+    for only in (["20260301_101500_031_cama"], [5]):
+        cache.save_json(p / ui.META_FILE, {**ui.read_meta(p), "clips": only})
+        assert ui.source_entries(p, None) == []
+
+
 def test_list_projects_shows_ui_360_projects_but_hides_command_line_ones(
     client: TestClient, tmp_path: Path
 ) -> None:
