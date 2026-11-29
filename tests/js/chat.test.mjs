@@ -969,6 +969,21 @@ test('"Filter list by" is offered only when the list\'s own filter finds a shown
   assert.equal(n.d.querySelector('#chatLog [data-act=filter]'), null, 'a filter that would show 0 moments is not offered');
 });
 
+test('a credited find_moments reads as the credited kills and offers no list filter by its query', async (t) => {
+  const m = await chatPage(t, {
+    routes: turnRoutes([
+      { kind: 'tool', n: 0, name: 'find_moments', query: 'laugh', found: 2, credited: true },
+      { kind: 'show', n: 1, ids: ['h001', 'h002'] },
+    ]),
+  });
+  await m.send('my kills');
+  await m.tick(1000);
+  const full = [...m.d.querySelectorAll('#chatLog .tool-details li')].map((li) => li.textContent);
+  assert.deepEqual(full, ['Listed the moments with your credited kills: 2 found']);
+  assert.ok(m.d.querySelector('#chatLog [data-act=show]'), 'Highlight in list is still offered');
+  assert.equal(m.d.querySelector('#chatLog [data-act=filter]'), null, 'no filter by a query that only ordered them');
+});
+
 test('a proposal row names a moment as the Moments list does: its display_label while the row keeps the analysis label', async (t) => {
   const project = makeProject();
   project.highlights.candidates[0].display_label = 'Smooth run';

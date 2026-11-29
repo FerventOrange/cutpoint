@@ -438,7 +438,9 @@ async function revertChange(entry) {
 }
 
 const TOOL_TEXT = {
-  find_moments: (ev) => `Searched for “${ev.query}”: ${ev.found} found`,
+  find_moments: (ev) => ev.credited
+    ? `Listed the moments with your credited kills: ${ev.found} found`
+    : `Searched for “${ev.query}”: ${ev.found} found`,
   find_words: (ev) => `Looked for the words “${ev.query}”: said ${times(Number(ev.found) || 0)}`,
   get_moment: (ev) => `Looked at ${momentName(ev.id)}`,
   get_transcript: (ev) => `Read the transcript around ${momentName(ev.id)}`,
@@ -518,7 +520,7 @@ function turnItems(t) {
   for (const ev of t.events) {
     const id = `${t.id}-${ev.n}`;
     if (ev.kind === 'tool' || ev.kind === 'rejected') {
-      if (ev.name === 'find_moments') query = ev.query;
+      if (ev.name === 'find_moments') query = ev.credited ? '' : ev.query;
       steps.push(ev);
       if (ev.name === 'look_for' && ev.possible?.length) {
         flush();

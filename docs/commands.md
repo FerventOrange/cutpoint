@@ -922,7 +922,11 @@ one 0-10 scale (`beauty`, `people`, `group`, `speed`, `carve`, `airtime`, `crash
 `stopped`, the action-cam tags such as `transit` or `scenic_vista`, and more; the strongest six
 per moment in the list, all of them in `get_moment`). Its `find_moments` tool searches labels,
 transcripts, `seen` text, heard sounds and the names of cues of 5 or more (`air` finds `airtime`
-and `jump_air`). The instructions name only the cues the project has, and requests such as
+and `jump_air`). In gameplay, a moment with kills the kill feed credited to the player
+(`player_tags`, `signals.events.player_kills`) has `user_kills`; the model gets a list of those
+moments before the others (the ten with the most kills) and `find_moments` gets a `credited`
+filter that returns only them, so "my kills" names no moment whose label merely says kill.
+Without any credited kill, neither is sent. The instructions name only the cues the project has, and requests such as
 "beauty shots", "steady action" or "bloopers" work without moment ids only when it has the cues
 for them: action-cam footage with telemetry (`--style action-cam`), the `events` vision layer
 (window descriptions and tags) or visual-pool moments. Other styles have the vision rating

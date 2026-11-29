@@ -91,6 +91,21 @@ JSON_SCHEMA = {
     },
     "required": ["tool"],
 }
+# find_moments when a moment has kills credited to the user (context.credited): the same tool
+# with ``credited``, offered in its place (Prompting._tools)
+CREDITED = {
+    "type": "boolean",
+    "description": "true: only the moments with user_kills (kills analysis credited to the "
+    "user); use it whenever the user asks for their kills. The query then only orders them",
+}
+FIND_CREDITED = _tool(
+    "find_moments",
+    TOOLS[0]["function"]["description"]
+    + " credited true lists only the user's credited kills: use it for the user's kills.",
+    {**TOOLS[0]["function"]["parameters"]["properties"], "credited": CREDITED},
+    ["query"],
+)
+JSON_FIND_CREDITED = "find_moments {query, limit?, credited?}"
 _JSON_TOOLS = [
     "find_moments {query, limit?}",
     lookfor.JSON_TOOL,
@@ -124,16 +139,38 @@ class ToolCalls:
         return real, ""
 
     def _tool_find_moments(self, args: dict[str, Any]) -> tuple[str, bool]:
-        query = args.get("query")
-        if not isinstance(query, str) or not query.strip():
+        query = args.get("query", "")
+        if not isinstance(query, str):
             return "error: query must be text", False
         limit = args.get("limit")
         if isinstance(limit, bool) or not isinstance(limit, int):
             limit = 10
-        found = self.table.find(query, max(1, min(limit, context.MAX_FOUND)))
+        limit = max(1, min(limit, context.MAX_FOUND))
+        v = args.get("credited")  # a weak local model can send the string
+        only = v is True or (isinstance(v, str) and v.strip().lower() == "true")
+        if only:
+            mine = context.credited(self.table)
+            if not mine:
+                return (
+                    "no moment has a kill credited to the user (user_kills): analysis cannot "
+                    "tell whose kills the moments show"
+                ), False
+            # the query's matches among them first, then the rest, the most kills first
+            hits = set(self.table.find(query, len(self.table.rank))) if query.strip() else set()
+            found = sorted(mine, key=lambda r: r not in hits)[:limit]
+        else:
+            if not query.strip():
+                return "error: query must be text", False
+            found = self.table.find(query, limit)
         self._remember(found)
         self._emit(
-            {"kind": "tool", "name": "find_moments", "query": query[:200], "found": len(found)}
+            {
+                "kind": "tool",
+                "name": "find_moments",
+                "query": query[:200],
+                "found": len(found),
+                **({"credited": True} if only else {}),
+            }
         )
         if not found:
             return "no moment's label, transcript, seen text or cues have those words", False
