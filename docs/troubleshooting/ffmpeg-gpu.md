@@ -175,7 +175,7 @@ sudo apt install fontconfig fonts-dejavu-core
 Close other GPU programs (games, other models). The VLM layer, run by the Ollama vision model, is
 the heaviest; lower its request size with `events --frames 12`, or skip it with `--no-vlm`.
 Ollama models are unloaded only when the memory guard finds too little free memory for a model
-(`memory_guard` in `config.json`), and the vision model is unloaded when the VLM layer is done.
+(`memory_guard` in `config.json`; with `0` they are never unloaded for memory), and the vision model is unloaded when the VLM layer is done.
 
 ## `events` is very slow
 

@@ -291,7 +291,10 @@ Whisper, the event layers' models or the vision model load, Cutpoint checks that
 estimated need plus this much RAM is free (on the GPU: the model's VRAM, and this much RAM);
 when it is not, it frees cached models and unloads Ollama's, and if that does not help it stops
 with `low_memory` (exit 1) so `cutpoint resume <project>` can continue later. Whisper, PANNs
-and the crash check's CLIP short of VRAM run on the CPU instead. Checked on Linux and Windows. See
+and the crash check's CLIP short of VRAM run on the CPU instead. Checked on Linux and Windows. With `0`
+the guard also never unloads Ollama's models, so a model Ollama still holds stays in memory while
+the audio and other models load: your free memory must cover both (`ollama stop <model>` frees
+one; Ollama drops an idle model after its `keep_alive`, 5 minutes by default). See
 [docs/commands.md](commands.md#memory-guard).
 
 ### assistant
