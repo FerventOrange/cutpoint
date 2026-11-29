@@ -284,6 +284,20 @@ The clips, their names and manifest.json are the same as with 1, and the per-cli
 
 Failure handling: the first failure or Ctrl+C stops every export in progress and removes its partial file. With `video_encoder` `auto`, when a GPU encode fails and is redone on the CPU, a clip after it that was already encoding on the GPU at that moment keeps its GPU encode; clips that start later, during the redo too, are encoded on the CPU (with 1, every clip after the failed one is encoded on the CPU). It has the same frames and length; only the encoder differs. When NVENC has no free encode session (consumer NVIDIA drivers limit them, and ShadowPlay or OBS may hold one), the clip is not redone on the CPU: the rest of the run exports one clip at a time (one INFO line, "NVENC has no free encode session; exporting one clip at a time") and the clip is encoded on the GPU again once it runs alone; only if that fails too is it redone on the CPU as above.
 
+### cache_max_size
+
+A size cap for the cache folder, such as `"50GB"` or `"500MB"` (`KB`, `MB`, `GB` or `TB`, any
+case, a space allowed, decimal units as `cutpoint paths` shows the cache size; a bare number such
+as `50` is GB). No key (the default): no cap, the cache grows until you clean it with
+[`cutpoint cache`](commands.md#cache). With a cap, every successful `analyze`, `edit`, `events`
+and `360 analyze` ends with the pass of `cutpoint cache --max-size` (see
+[Size cap](commands.md#size-cap)): it removes source cache folders, least recently used first,
+until the cache folder holds the cap or less. It never removes the folders of projects in the
+projects folder, folders in use or the run's own sources; a removed folder is made again when its
+source is analysed again, which can take minutes to hours. When the cap cannot be met, a
+`cache_over_cap` WARNING says how much is left over and why. An invalid value is a WARNING
+(`cache_cap_failed`) and no pass, and so is a pass that fails; neither fails the command.
+
 ### memory_guard
 
 GB of RAM left free when a model loads (default `2`; `0` turns the memory guard off). Before

@@ -56,7 +56,7 @@ a detailed diagram of each analyze step, the background OCR and the `edit --kind
 | `category.py` | Footage category detection: `--style auto` and `cutpoint detect` |
 | `rerank.py` | `cutpoint rerank`: re-rank an analysed project with another style from its caches |
 | `tsrepair.py`, `envelope.py` | Joined `.ts` and `.mpg` recordings whose timestamps jump (read through a stream copy in the cache); audio peak envelope for the UI's trim rail |
-| `cacheprune.py` | `cutpoint cache --prune`: remove source cache folders not used for a number of days |
+| `cacheprune.py` | `cutpoint cache --prune` and `--max-size`: remove source cache folders not used for a number of days, or the least recently used until the cache fits a size cap (also the `cache_max_size` pass at the end of `analyze`, `edit`, `events` and `360 analyze`) |
 | `srt.py` | Subtitles of clips and finals |
 | `activity.py` | Activity profiles (`cutpoint profile`, `activity.json`) |
 | `transcribe.py`, `vision.py`, `backends.py` | faster-whisper wrapper; Ollama client; Ollama URL handling |

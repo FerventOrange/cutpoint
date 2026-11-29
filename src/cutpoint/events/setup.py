@@ -170,38 +170,72 @@ def download(
     dst.parent.mkdir(parents=True, exist_ok=True)
     with cache.resumable_path(dst) as part:  # kept on a failure, for the next run
         have = part.stat().st_size if part.exists() else 0
-        req = urllib.request.Request(url, headers={"User-Agent": "cutpoint-setup"})
-        if have:
-            req.add_header("Range", f"bytes={have}-")
-        logger.info("%s %s from %s", "resuming" if have else "downloading", dst.name, _host(url))
-        started = time.monotonic()
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            if have and resp.status != 206:  # server ignored Range: restart
+        verified = False
+        if have and expected_size is not None and have == expected_size:
+            # a complete .part (its rename onto dst failed earlier): finish it, or start over
+            if sha256 is None or _sha256(part) == sha256:
+                logger.info("have complete %s.part; finishing it", dst.name)
+                verified = True
+            else:
+                logger.warning("%s.part does not match its sha256; downloading it again", dst.name)
+                part.unlink()
                 have = 0
-            total = int(resp.headers.get("Content-Length") or 0) + have
-            mode = "ab" if have else "wb"
-            done, next_log = have, 0.0
-            first = done
-            with part.open(mode) as fh:
-                while chunk := resp.read1(1 << 20):  # returns what has arrived
-                    fh.write(chunk)
-                    done += len(chunk)
-                    if min_rate is not None and (
-                        (elapsed := time.monotonic() - started) >= SLOW_START_WINDOW
-                    ):
-                        if (rate := (done - first) / max(elapsed, 1e-9)) < min_rate:
-                            raise SlowDownloadError(
-                                f"{rate / 1e6:.2f} MB/s after {elapsed:.0f} s "
-                                f"(minimum {min_rate / 1e6:.2f} MB/s)"
+        if not verified:
+            resp = None
+            for _ in range(2):
+                req = urllib.request.Request(url, headers={"User-Agent": "cutpoint-setup"})
+                if have:
+                    req.add_header("Range", f"bytes={have}-")
+                logger.info(
+                    "%s %s from %s", "resuming" if have else "downloading", dst.name, _host(url)
+                )
+                started = time.monotonic()
+                try:
+                    resp = urllib.request.urlopen(req, timeout=60)
+                    break
+                except urllib.error.HTTPError as err:
+                    if err.code != 416 or not have:
+                        raise
+                # 416: the .part already holds everything the server has
+                if sha256 is not None and expected_size in (None, have) and _sha256(part) == sha256:
+                    logger.info("have complete %s.part; finishing it", dst.name)
+                    verified = True
+                    break
+                logger.warning(
+                    "%s.part does not match its sha256 (or cannot be checked); "
+                    "downloading it again",
+                    dst.name,
+                )
+                part.unlink()  # unknown or wrong: start over
+                have = 0
+        if not verified:
+            with resp:
+                if have and resp.status != 206:  # server ignored Range: restart
+                    have = 0
+                total = int(resp.headers.get("Content-Length") or 0) + have
+                mode = "ab" if have else "wb"
+                done, next_log = have, 0.0
+                first = done
+                with part.open(mode) as fh:
+                    while chunk := resp.read1(1 << 20):  # returns what has arrived
+                        fh.write(chunk)
+                        done += len(chunk)
+                        if min_rate is not None and (
+                            (elapsed := time.monotonic() - started) >= SLOW_START_WINDOW
+                        ):
+                            if (rate := (done - first) / max(elapsed, 1e-9)) < min_rate:
+                                raise SlowDownloadError(
+                                    f"{rate / 1e6:.2f} MB/s after {elapsed:.0f} s "
+                                    f"(minimum {min_rate / 1e6:.2f} MB/s)"
+                                )
+                            min_rate = None  # checked once
+                        if total and done / total >= next_log:
+                            logger.info(
+                                "%s %5.1f%% of %.2f GB", dst.name, 100 * done / total, total / 1e9
                             )
-                        min_rate = None  # checked once
-                    if total and done / total >= next_log:
-                        logger.info(
-                            "%s %5.1f%% of %.2f GB", dst.name, 100 * done / total, total / 1e9
-                        )
-                        next_log += 0.1
+                            next_log += 0.1
         # checked before it replaces dst: a bad download never removes a working older file
-        if sha256 is not None and (actual := _sha256(part)) != sha256:
+        if not verified and sha256 is not None and (actual := _sha256(part)) != sha256:
             part.unlink(missing_ok=True)
             raise RuntimeError(f"{dst.name}: sha256 mismatch (expected {sha256}, got {actual})")
         if (
@@ -261,7 +295,8 @@ def _download_mirrors(urls: list[str], dst: Path, size: int, sha256: str) -> Pat
         part = cache.resumable_part(dst)
         try:
             try:
-                had_part = part.exists()
+                # a complete .part is checked or dropped by download() itself: no resume
+                had_part = part.exists() and part.stat().st_size != size
                 return download(url, dst, size, sha256, min_rate=min_rate)
             except RuntimeError:
                 if not had_part:

@@ -517,20 +517,15 @@ class MediaInfo:
     fstart: float = 0.0
     # ffprobe's format_name of the file probed (``mpegts``, ``mov,mp4,m4a,3gp,3g2,mj2``, ...).
     container: str = ""
+    # Index of the video stream among the file's streams: the concat demuxer joins by index.
+    vindex: int = 0
 
     def concat_key(self) -> tuple:
-        """Parameters that must match for lossless concat-demuxer joining."""
-        return (
-            self.vcodec,
-            self.width,
-            self.height,
-            self.fps,
-            self.pix_fmt,
-            self.acodec,
-            self.sample_rate,
-            self.channels,
-            self.audio_streams,
-        )
+        """Parameters that must match to join the video losslessly with the concat demuxer,
+        colour tags included (the copy keeps the first clip's); the audio is decoded and
+        encoded again anyway (:func:`~cutpoint.assemble.concat_copy`)."""
+        colour = (self.color_space, self.color_primaries, self.color_transfer, self.color_range)
+        return (self.vcodec, self.width, self.height, self.fps, self.pix_fmt, self.vindex, *colour)
 
 
 _STANDARD_FPS = [
@@ -639,6 +634,7 @@ def _probe(path: Path) -> MediaInfo:
         vstart=float(video.get("start_time") or f_start) - f_start,
         fstart=f_start,
         container=str(data.get("format", {}).get("format_name") or ""),
+        vindex=int(video.get("index") or 0),
     )
 
 

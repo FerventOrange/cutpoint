@@ -1238,7 +1238,10 @@ def _cmd_paths(a: argparse.Namespace) -> None:
 def _cmd_cache(a: argparse.Namespace) -> None:
     from cutpoint import cacheprune  # noqa: PLC0415
 
-    report = cacheprune.prune(a.prune, include_projects=a.all, dry_run=a.dry_run)
+    if a.max_size is not None:
+        report = cacheprune.cap(a.max_size, include_projects=a.all, dry_run=a.dry_run)
+    else:
+        report = cacheprune.prune(a.prune, include_projects=a.all, dry_run=a.dry_run)
     verb = "Would remove" if a.dry_run else "Removed"
     for r in report.removed:
         size = cacheprune.human_size(r.bytes)
@@ -1249,20 +1252,33 @@ def _cmd_cache(a: argparse.Namespace) -> None:
         if kept[cacheprune.PROJECT]
         else ""
     )
-    logger.info(
-        "%s %d cache folder%s not used for %d day%s (%s); kept %d used since%s, %d in use",
-        verb,
-        len(report.removed),
-        "" if len(report.removed) == 1 else "s",
-        a.prune,
-        "" if a.prune == 1 else "s",
-        cacheprune.human_size(report.freed),
-        kept[cacheprune.RECENT],
-        projects,
-        kept[cacheprune.IN_USE],
-    )
+    removed = f"{verb} {len(report.removed)} cache folder{'' if len(report.removed) == 1 else 's'}"
+    if a.max_size is not None:
+        logger.info(
+            "%s for the %s cap (%s); kept %d used more recently%s, %d in use",
+            removed,
+            cacheprune.human_size(a.max_size),
+            cacheprune.human_size(report.freed),
+            kept[cacheprune.RECENT],
+            projects,
+            kept[cacheprune.IN_USE],
+        )
+    else:
+        logger.info(
+            "%s not used for %d day%s (%s); kept %d used since%s, %d in use",
+            removed,
+            a.prune,
+            "" if a.prune == 1 else "s",
+            cacheprune.human_size(report.freed),
+            kept[cacheprune.RECENT],
+            projects,
+            kept[cacheprune.IN_USE],
+        )
     jsonout.output("cache", report.cache)
-    jsonout.output("days", report.days)
+    if a.max_size is not None:
+        jsonout.output("max_size_bytes", report.max_size)
+    else:
+        jsonout.output("days", report.days)
     jsonout.output("all", report.include_projects)
     jsonout.output("dry_run", report.dry_run)
     jsonout.output(
@@ -1281,6 +1297,8 @@ def _cmd_cache(a: argparse.Namespace) -> None:
     jsonout.output("kept", report.kept)
     jsonout.output("failed", report.failed)
     jsonout.output("cache_bytes", report.size)
+    if a.max_size is not None:
+        jsonout.output("cache_bytes_after", report.after)
 
 
 def _cmd_capabilities(a: argparse.Namespace) -> None:
@@ -2605,15 +2623,23 @@ def _add_cache_parser(sub: argparse._SubParsersAction) -> None:
     """``cutpoint cache``."""
     ca = sub.add_parser(
         "cache",
-        help="remove the source cache folders not used for DAYS days, least recently used "
-        "first (folders of projects in the projects folder stay unless --all)",
+        help="remove the source cache folders not used for DAYS days, or until the cache is "
+        "no larger than SIZE, least recently used first (folders of projects in the projects "
+        "folder stay unless --all)",
     )
-    ca.add_argument(
+    what = ca.add_mutually_exclusive_group(required=True)
+    what.add_argument(
         "--prune",
         metavar="DAYS",
         type=positive_int,
-        required=True,
         help="remove the source cache folders not used for this many days (1 or more)",
+    )
+    what.add_argument(
+        "--max-size",
+        metavar="SIZE",
+        type=_cache_size,
+        help="remove the least recently used source cache folders until the cache folder "
+        "holds this much or less: 50GB, 500MB (KB, MB, GB or TB; a bare number is GB)",
     )
     ca.add_argument(
         "--all",
@@ -2625,6 +2651,16 @@ def _add_cache_parser(sub: argparse._SubParsersAction) -> None:
     )
     _add_json_argument(ca)
     ca.set_defaults(func=_cmd_cache)
+
+
+def _cache_size(text: str) -> int:
+    """argparse type of ``cache --max-size``: bytes (:func:`cutpoint.cacheprune.parse_size`)."""
+    from cutpoint.cacheprune import parse_size  # noqa: PLC0415
+
+    try:
+        return parse_size(text)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(f"{text!r}: {err}") from None
 
 
 def _add_capabilities_parser(sub: argparse._SubParsersAction) -> None:
@@ -2878,6 +2914,10 @@ def _run_project(args: argparse.Namespace) -> Path | None:
     return resolve_project_path(args.project)
 
 
+# Commands after which cache_max_size's automatic pass runs (#1058)
+CACHE_CAP_COMMANDS = frozenset({"analyze", "edit", "events", "360 analyze"})
+
+
 def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     """Run the command; errors are logged (and recorded for --json) as an exit code.
     ``argv``: the command line, for ``progress.json``."""
@@ -2885,8 +2925,13 @@ def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
 
     eventtypes.new_run()  # a preset warning is once per run, not per process (#1226)
     try:
-        with _stop_signal_as_interrupt(), _recorded(args, argv):
-            code = args.func(args)
+        with _stop_signal_as_interrupt():
+            with _recorded(args, argv):
+                code = args.func(args)
+            if not code and getattr(args, "json_command", None) in CACHE_CAP_COMMANDS:
+                from cutpoint import cacheprune  # noqa: PLC0415
+
+                cacheprune.run_configured()  # cache_max_size; never fails the run
     except ModuleNotFoundError as err:
         from cutpoint.extras import missing_module_message  # noqa: PLC0415
 

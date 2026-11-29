@@ -66,7 +66,7 @@ class Proposing:
             return None, out.error
         if out.color is None and not any(row["changes"] for row in out.diff):
             return None, "these ops leave the sequence as it is"
-        if p.segments and not out.after and not intent.CLEARS.search(self.text):
+        if p.segments and not out.after and not self.intent.clear:
             return None, (
                 "these ops remove every clip, but the user did not ask to clear or start over; "
                 "keep the clips that stay and change only what was asked"
@@ -74,12 +74,9 @@ class Proposing:
         removed = sum("removed" in row["changes"] for row in out.diff)
         planned = p.edges.plan(out.after or []) if p.edges is not None else None
         have = length(p.segments, p.edges.plan(p.segments) if p.edges is not None else None)
-        wants_less = bool(self.target) and self.target < have * (1 - TOLERANCE)  # asks for removal
-        if (
-            p.segments
-            and 2 * removed >= len(p.segments)
-            and not (intent.wants_removal(self.text) or wants_less)
-        ):
+        target = self.intent.target_seconds
+        wants_less = bool(target) and target < have * (1 - TOLERANCE)  # asks for removal
+        if p.segments and 2 * removed >= len(p.segments) and not (self.intent.remove or wants_less):
             return None, (
                 f"you removed {removed} of {len(p.segments)} clips; the user didn't ask to "
                 "remove any. Keep the clips that are there and add or change only what was asked"
@@ -161,15 +158,16 @@ class Proposing:
         if gap:  # a summary that claims what the ops do not do is replaced by what they do
             summary = self._true_summary(main)
         raw = args.get("suggestions")
-        if self.target and self._candidates:  # a sent-back one may be closer than this retry
+        target = self.intent.target_seconds
+        if target and self._candidates:  # a sent-back one may be closer than this retry
             was = self._closest()
             if was is not None and self._rank(was[1]) < self._rank(main):
                 summary, main = was
                 raw = []  # its suggestions were not kept
-        if self.target and self._rank(main)[0]:  # never shown over the length by more than 15%
-            over = main["length"] - self.target
+        if target and self._rank(main)[0]:  # never shown over the length by more than 15%
+            over = main["length"] - target
             note = (
-                f"This proposal makes {main['length']:.0f} s of the {self.target:.0f} s asked; "
+                f"This proposal makes {main['length']:.0f} s of the {target:.0f} s asked; "
                 f"cut about {over:.0f} s (shorten or remove clips) and propose again."
             )
             return self._rejected(note, note)
@@ -272,11 +270,12 @@ class Proposing:
         the user to review. False when the message asks no edit, nothing is short or there is
         nothing to fill it with. An advice question (:func:`intent.asks_advice`) gets none."""
         p = self.project
-        if not self.target or intent.asks_advice(self.text):
+        target = self.intent.target_seconds
+        if not target or self.intent.advice:
             return False
         planned = p.edges.plan(p.segments) if p.edges is not None else None
         have = length(p.segments, planned)
-        if have >= self.target * (1 - TOLERANCE):
+        if have >= target * (1 - TOLERANCE):
             return False
         base = {"ops": [], "after": [dict(s) for s in p.segments], "diff": [], "length": have}
         why = " (the assistant didn't propose an edit)"
@@ -293,12 +292,13 @@ class Proposing:
         """``(summary, proposal)`` topped up by code when it is still short of the asked length
         (:func:`topup.top_up`): real ops marked ``auto``, their rows and the summary say so."""
         p = self.project
-        if not self.target or main["length"] >= self.target * (1 - TOLERANCE):
+        target = self.intent.target_seconds
+        if not target or main["length"] >= target * (1 - TOLERANCE):
             return summary, main
-        goal = f"~{int(self.target) // 60}:{int(self.target) % 60:02d}"
+        goal = f"~{int(target) // 60}:{int(target) % 60:02d}"
         found = top_up(
             main,
-            target=self.target,
+            target=target,
             tolerance=TOLERANCE,
             evaluate=lambda ops: self._checked_real(ops)[0],
             before=p.segments,
@@ -312,7 +312,7 @@ class Proposing:
         )
         base = summary.strip()[:300]
         if found is None:
-            short = self.target - main["length"]
+            short = target - main["length"]
             return f"{base} (Still {short:.0f} s short of {goal}: nothing to fill it with.)", main
         done = found.checked
         auto = set(found.lengthened) | set(found.added)
@@ -326,7 +326,7 @@ class Proposing:
             parts.append(f"added {len(found.added)} from your searches")
         head = (f"to reach {goal}" if found.reached else f"towards {goal}") + why
         done["auto"] = {
-            "target": self.target,
+            "target": target,
             "lengthened": found.lengthened,
             "added": found.added,
             "reached": found.reached,
@@ -365,18 +365,19 @@ class Proposing:
         """``(summary, proposal)`` with the kinds spread between the action clips
         (:func:`pacing.pace`) when the message asks to break up or mix kinds: real ops marked
         ``auto``, their rows and the summary say so. Unchanged for any other message."""
-        if not self.mix:
+        if not self.intent.mix:
             return summary, main
         p = self.project
         pool = {c["id"]: c for c in [*p.candidates, *self.found]}
+        target = self.intent.target_seconds
         found = pacing.pace(
             main,
             kind_of=self._pace_kind,
             evaluate=lambda ops: self._checked_real(ops)[0],
             candidates=pool,
             searched=self._searches,
-            dialogue=self.dialogue,
-            upper=self.target * (1 + TOLERANCE) if self.target else None,
+            dialogue=self.intent.dialogue,
+            upper=target * (1 + TOLERANCE) if target else None,
             removable=(main.get("auto") or {}).get("added", []),
         )
         if found is None:
@@ -425,9 +426,10 @@ class Proposing:
         notes: list[str] = []
         have = main["length"]
         by_length = False
-        if self.target and self._length_backs < MAX_LENGTH_BACKS:
-            need = self.target - have
-            if abs(need) > self.target * TOLERANCE:
+        target = self.intent.target_seconds
+        if target and self._length_backs < MAX_LENGTH_BACKS:
+            need = target - have
+            if abs(need) > target * TOLERANCE:
                 self._length_backs += 1
                 by_length = True
                 fix = (
@@ -436,7 +438,7 @@ class Proposing:
                     else f"cut about {-need:.0f} s (shorten or remove clips)"
                 )
                 notes.append(
-                    f"This proposal makes {have:.0f} s of the {self.target:.0f} s asked; {fix} "
+                    f"This proposal makes {have:.0f} s of the {target:.0f} s asked; {fix} "
                     "and propose again."
                 )
         # a summary alone is no reason to send a proposal back: it gets a true one instead
@@ -450,7 +452,7 @@ class Proposing:
     def _rank(self, main: dict[str, Any]) -> tuple[bool, float]:
         """Sort key of a proposal against the asked length: one over it by more than the
         tolerance loses to any other, then the closest."""
-        target = self.target or 0.0
+        target = self.intent.target_seconds or 0.0
         return main["length"] > target * (1 + TOLERANCE), abs(main["length"] - target)
 
     def _closest(self) -> tuple[str, dict[str, Any]] | None:

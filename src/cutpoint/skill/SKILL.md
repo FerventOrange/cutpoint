@@ -87,8 +87,10 @@ is missing: tell the user, and with their OK run the command the ERROR line name
 - Ask the user before `cutpoint setup` (about 2.5 GB of downloads, 3.5 GB with an NVIDIA GPU),
   `cutpoint stage` (copies footage to local disk), and before `cutpoint clips --force` or
   `cutpoint edit --force` over a non-empty folder.
-- Ask the user before `cutpoint cache --prune` (rebuilding the caches costs minutes to hours of
-  analysis); `cutpoint cache --prune DAYS --dry-run` needs no OK.
+- Ask the user before `cutpoint cache --prune` or `cutpoint cache --max-size` (rebuilding the
+  caches costs minutes to hours of analysis); with `--dry-run` they need no OK.
+  Never add cache_max_size to the user's config.json yourself: the automatic pass it turns on is
+  theirs to choose.
 - Transcription, `cutpoint analyze`, `cutpoint events` and export can take minutes to hours:
   run them in the background or with a long timeout.
 - Results are files: read the JSON in the project folder instead of parsing logs. Logs and

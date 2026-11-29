@@ -264,3 +264,22 @@ DIALOGUE = [
 @pytest.mark.parametrize(("text", "named"), DIALOGUE, ids=[text for text, _ in DIALOGUE])
 def test_dialogue_is_named_by_its_words(text: str, named: bool) -> None:
     assert intent.names_dialogue(text) is named
+
+
+# -- the whole intent of a message ----------------------------------------------------------------
+
+INTENTS = [
+    ("make it 4 minutes", {"target_seconds": 240, "edit": True}),
+    ("make each clip 10 s", {"edit": True}),  # a clip's length, not the video's
+    ("what would you trim?", {"advice": True, "edit": True}),
+    ("remove the intro", {"edit": True, "remove": True}),
+    ("start over", {"remove": True, "clear": True}),
+    ("add an occasional funny moment to break up the action", {"edit": True, "mix": True}),
+    ("add some banter", {"edit": True, "dialogue": True}),
+    ("hello there", {}),
+]
+
+
+@pytest.mark.parametrize(("msg", "want"), INTENTS)
+def test_intent_from_regex(msg, want):
+    assert intent.Intent.from_regex(msg) == intent.Intent(**want)

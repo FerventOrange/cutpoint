@@ -263,7 +263,8 @@ def concat_copy(
     fades: list[float] | None = None,
     peaks: list[str] | None = None,
 ) -> None:
-    """Join with the concat demuxer (inputs must share parameters): the video is
+    """Join with the concat demuxer (inputs must share video parameters, see
+    :meth:`~cutpoint.ffmpeg_utils.MediaInfo.concat_key`): the video is
     stream-copied, the audio rebuilt from the clips and encoded once.
 
     Stream-copied AAC does not join cleanly: each later clip's priming frame (1024 samples)
@@ -1206,6 +1207,12 @@ def _edge_fades(clips_dir: Path, files: list[Path], audio_fade: float) -> list[f
     return fades
 
 
+def _audio_key(info: MediaInfo) -> tuple:
+    """The audio parameters :func:`_join` stream-copied clips used to have to share; clips
+    that differ in them only (#1238) fall back to :func:`concat_reencode` if the copy fails."""
+    return (info.acodec, info.sample_rate, info.channels, info.audio_streams)
+
+
 def _join(
     files: list[Path],
     infos: list[MediaInfo],
@@ -1234,12 +1241,16 @@ def _join(
         transition = "fade" if fade_dur else "cut"
     if len(files) == 1 or transition == "cut":
         fades = _edge_fades(clips_dir, files, audio_fade)
-        uniform = len({i.concat_key() for i in infos}) == 1 and infos[0].audio_streams == 1
-        if uniform:
-            concat_copy(files, out, infos, fades, peaks)
-        else:
-            logger.info("Clip parameters differ; re-encoding instead of stream copy")
-            concat_reencode(files, infos, out, fades, peaks)
+        if len({i.concat_key() for i in infos}) == 1:
+            try:
+                concat_copy(files, out, infos, fades, peaks)
+                return 0.0
+            except FFmpegError as exc:
+                if len({_audio_key(i) for i in infos}) == 1:
+                    raise
+                logger.debug("Stream copy failed on clips whose audio differs: %s", exc)
+        logger.info("Clip parameters differ; re-encoding instead of stream copy")
+        concat_reencode(files, infos, out, fades, peaks)
         return 0.0
     if transition == "fade":
         mixed = isinstance(fade_dur, list)
