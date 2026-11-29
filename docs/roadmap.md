@@ -47,14 +47,14 @@ timeline
                    : Action footage category
                    : --context carries your words about the footage
                    : Re-rank with another style in seconds
-                   : Overlay layer for scoreboards and gauges
+                   : Overlay layer, first version
                    : Cheaper vision rating, no renaming
                    : AI Chat reads requests in other languages
                    : Cache size control and self-checks
                    : Hardening pass across CLI and UI
     section Next
         Zero config : Detection and scoring need no settings
-        Vision and speed : Faster scene detection on game footage
+        Speed : Faster scene detection on game footage
                          : Intel QSV and Apple VideoToolbox encode and decode
         Requests steer scoring : Re-rank from a request
                                : Assistant-made styles
@@ -80,7 +80,7 @@ timeline
 Issues behind the Next bands:
 
 - Zero config: [#901](https://github.com/FerventOrange/cutpoint/issues/901) (agents and CLI on auto), [#904](https://github.com/FerventOrange/cutpoint/issues/904) (lite).
-- Vision and speed: [#730](https://github.com/FerventOrange/cutpoint/issues/730) (scene detection), [#448](https://github.com/FerventOrange/cutpoint/issues/448) (QSV and VideoToolbox).
+- Speed: [#730](https://github.com/FerventOrange/cutpoint/issues/730) (scene detection), [#448](https://github.com/FerventOrange/cutpoint/issues/448) (QSV and VideoToolbox).
 - AI Chat and agents: [#706](https://github.com/FerventOrange/cutpoint/issues/706) (Chat runs commands, controls the UI), [#708](https://github.com/FerventOrange/cutpoint/issues/708) (llama.cpp provider, word-level trims, voice, attachments), [#260](https://github.com/FerventOrange/cutpoint/issues/260) (editable transcript), [#2](https://github.com/FerventOrange/cutpoint/issues/2) (one-click edit: model-chosen clip order), [#1354](https://github.com/FerventOrange/cutpoint/issues/1354) (precise editing tools).
 - More footage: [#800](https://github.com/FerventOrange/cutpoint/issues/800), [#872](https://github.com/FerventOrange/cutpoint/issues/872), [#874](https://github.com/FerventOrange/cutpoint/issues/874) (gaming), [#10](https://github.com/FerventOrange/cutpoint/issues/10), [#345](https://github.com/FerventOrange/cutpoint/issues/345), [#344](https://github.com/FerventOrange/cutpoint/issues/344), [#341](https://github.com/FerventOrange/cutpoint/issues/341) (360), [#290](https://github.com/FerventOrange/cutpoint/issues/290) (color matching), [#8](https://github.com/FerventOrange/cutpoint/issues/8) (game profiles discovered from the footage), [#1347](https://github.com/FerventOrange/cutpoint/issues/1347), [#1348](https://github.com/FerventOrange/cutpoint/issues/1348) (broadcast graphics and overlays).
 

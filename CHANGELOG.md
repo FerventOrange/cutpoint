@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Auto is the default: `analyze` and `edit` detect the footage, including a new Action category, and `--context` carries your own words about it (#899, #958, #1068).
 - Re-rank an analysed project with another style in seconds, from the CLI (`cutpoint rerank`) or the UI with preview and Undo/Redo (#902).
-- Overlay layer reads scoreboards, speed and altitude gauges and lower-thirds for sport, action, action-cam and commentary footage (#1069).
+- Overlay layer (first version) looks for scoreboards, speed and altitude gauges and lower-thirds on sport, action, action-cam and commentary footage (#1069).
 - Vision rating costs less (time cap, parallel frame grabs) and no longer renames moments (#909, #913).
 - The AI Chat reads requests in other languages too, finds exact word splices and knows the project's files (#1010, #1167).
 - Cache control with `cutpoint cache --prune` and `--max-size`, self-checks that warn when a detection silently failed, and a broad hardening pass (#1058, #1073, #1085).
