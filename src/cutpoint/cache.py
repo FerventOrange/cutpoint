@@ -102,6 +102,12 @@ def mark_used(folder: Path) -> None:
     _USED[key] = now
 
 
+def used_folders() -> set[str]:
+    """Names of the cache folders :func:`mark_used` marked in this process (the current run's
+    sources; ``cache_max_size``'s automatic pass never removes them)."""
+    return {Path(k).name for k in _USED}
+
+
 class HeldOutputs:
     """Files of a project that a run in progress holds back (see :func:`hold_outputs`):
     ``files`` maps each resolved path to the bytes it will get, or None to delete it;

@@ -96,7 +96,9 @@ So do these combinations:
 | `kept_sources` | `clips`, `extend` | A file the run reads, or the clips were cut from, was not replaced |
 | `join_unmatched` | `assemble` with `--joins` | A pair in the joins file is not two clips next to each other in this order; `files` names the two clips. That join uses `--transition` |
 | `join_no_room` | `assemble` with `--joins` | A Fade join has no room for one frame next to a clip (more than 45% of the shorter clip); `files` names the two clips. It becomes a cut |
-| `cache_remove_failed` | `cache` | A cache folder could not be removed: a file in it is open in another program (Windows), or permission was denied. `files` names it. If it was renamed already, the next `cache --prune` removes the rest |
+| `cache_remove_failed` | `cache`, the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | A cache folder could not be removed: a file in it is open in another program (Windows), or permission was denied. `files` names it. If it was renamed already, the next `cache --prune` or `--max-size` removes the rest |
+| `cache_over_cap` | `cache --max-size`, the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | The cache folder is still larger than the cap after every folder that may go was removed. The message says by how much and what is left: folders of projects (`cache --max-size SIZE --all` removes them; the automatic pass never does), folders in use (also the current run's sources), folders that could not be removed and other files, which are never removed. `files` names the cache folder |
+| `cache_cap_failed` | the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | The cache size was not checked: `cache_max_size` in `config.json` is not a size (`files` names `config.json`), another `cache` run held the cache folder's lock, or the pass failed or was interrupted. The command itself succeeded |
 | `temporary_clips` | `assemble <project>`, `edit --no-keep-clips` | The clips were exported into a temporary folder and removed after the join; `outputs` lists no clips. Export them with `clips` to keep them |
 | `temporary_clips_left` | `assemble <project>`, `edit --no-keep-clips` | A temporary clips folder could not be removed (a file in it is open in another program); `files` names it. Delete it, or the next such run in the project removes it |
 | `skipped_clips` | `extend` | Files without a manifest entry were not re-exported; the message says why for each (a source, renamed during review, or added by hand) |
@@ -159,7 +161,7 @@ So do these combinations:
 | Command | `outputs` |
 |---|---|
 | `paths` | One key per folder printed (`home`, `config`, `cache`, `models`, `tools`, `stage`, `styles`, `presets`, `profiles`, `projects`), `missing`, the keys whose path does not exist, and `cache_bytes`, the size of the cache folder (`null` when it is missing) |
-| `cache` | `cache` (the cache folder), `days`, `all`, `dry_run`, `removed` (least recently used first, each `path`, `bytes`, `last_used`: a local ISO time), `count`, `freed_bytes` (with `--dry-run`: what would be freed), `kept` (counts of the folders kept: `recent`, `project`, `in_use`), `failed` (the folders that could not be removed) and `cache_bytes` (the size of the cache folder before; `null` when it is missing) |
+| `cache` | `cache` (the cache folder), `days` (with `--prune`) or `max_size_bytes` (with `--max-size`), `all`, `dry_run`, `removed` (least recently used first, each `path`, `bytes`, `last_used`: a local ISO time), `count`, `freed_bytes` (with `--dry-run`: what would be freed), `kept` (counts of the folders kept: `recent`, `project`, `in_use`), `failed` (the folders that could not be removed) and `cache_bytes` (the size of the cache folder before; `null` when it is missing) and, with `--max-size`, `cache_bytes_after` (estimated size after the run) |
 | `resume` | `resume` (`argv`, `status_before`, `done_before`), `resumed`, and the replayed command's outputs |
 | `rerank` | `highlights`, `backup` (`highlights.before-rerank.json` when saved, else `null`), `saved`, `analyzed` (`--analyze` ran analyze), `style`, `from` (the style before), `candidates` (count), `suggested_top`, `top` and `before` (the first `--top` moments after and before: each `rank`, `id`, `source`, `start`, `end`, `score`, `label`; `top` also `was`, the moment's rank before or `null` for a new span), `new_ids`, `dropped_ids`, `notes`, `seconds`. With `needs_analyze`: `missing` (each `feature`, `detail`, `source`) and `analyze_command` |
 | `analyze` | `highlights`, `transcript`, `candidates` (count, visual candidates included), `visual_candidates` (count; action-cam, action and sport), `suggested_top` (when set; the number of moments the default `clips` edit picks), `style`; unless `--style` names a style, `detection` (the `highlights.json` block, see [detect](#detect)) |
@@ -2559,10 +2561,12 @@ the cache folder. `--json` writes them as one [JSON envelope](#json-output).
 
 ```text
 cutpoint cache --prune DAYS [--all] [--dry-run] [--json]
+cutpoint cache --max-size SIZE [--all] [--dry-run] [--json]
 ```
 
-Removes the cache folders of sources not used for `DAYS` days (1 or more), least recently used
-first. Each source analysed gets one folder in the cache (see [paths](#paths)) with its audio,
+`--prune` removes the cache folders of sources not used for `DAYS` days (1 or more), least
+recently used first. `--max-size` removes them, least recently used first, until the cache folder
+holds `SIZE` or less (see [Size cap](#size-cap)); give one of the two. Each source analysed gets one folder in the cache (see [paths](#paths)) with its audio,
 transcript and other results. A removed folder is made again when the source is analysed again,
 which can take minutes to hours.
 
@@ -2586,6 +2590,30 @@ which can take minutes to hours.
 A folder that cannot be removed is a `WARNING` (`cache_remove_failed` with `--json`), and the run
 goes on. One prune runs at a time (lock file `.prune.cutpoint-lock` in the cache folder); a second
 gets `folder_busy`. `--json` writes the result as one [JSON envelope](#json-output).
+
+### Size cap
+
+`SIZE` is a number with `KB`, `MB`, `GB` or `TB` (`50GB`, `500 MB`, `1.5TB`; any case, a space
+allowed), in decimal units as [paths](#paths) shows the cache size (1 GB is 1,000,000,000 bytes); a
+bare number is GB. It must be more than 0; anything else exits 2 (`bad_args`). The size counts
+everything in the cache folder, but only source cache folders are removed, and what `--prune`
+keeps (folders of projects without `--all`, folders in use) stays here too, whatever its age. A
+folder used within the last two hours stays too (a command without a run lock, such as `detect`
+or the AI Chat, may be using it), and so does one used from a minute before a run still going
+took its run lock (a first `analyze` names its sources in its project only after the first
+transcript); when that keeps the cache over the cap, the `cache_over_cap` message names the
+oldest such lock file, which a run on another computer may have left behind (delete it if no run
+is active). A folder used since the listing stays. When the cap cannot be met, one `WARNING`
+(`cache_over_cap` with `--json`) says how much is left over and why. `--dry-run` lists what
+would be removed. With `--json`, `outputs` has `max_size_bytes` instead of `days`, and
+`cache_bytes_after` (an estimate of the size after the run).
+
+With [`cache_max_size`](configuration.md#cache_max_size) in `config.json`, the same pass runs
+on its own at the end of every successful `analyze`, `edit`, `events` and `360 analyze` (also when
+`resume` replays one). That pass never removes folders of projects in the projects folder, folders
+in use or the folders of the run's own sources. It never fails the command: an invalid value, a
+pass that fails or is interrupted, or another `cache` run holding the lock is a `WARNING`
+(`cache_cap_failed`), and the command still exits 0. A cap it cannot meet is `cache_over_cap`.
 
 ## guide
 

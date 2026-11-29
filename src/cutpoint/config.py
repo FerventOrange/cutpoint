@@ -88,6 +88,9 @@ class Config:
     ocr_det_skip: bool = False  # HUD OCR skips the det gate of unchanged regions (#807)
     vision_time_share: float = VISION_TIME_SHARE  # vision time cap, share of analyze (#909)
     vision_detect_all: bool = False  # --style auto shows every source to the vision model (#1069)
+    # cache size cap of the automatic pass, as written (#1058); cacheprune.run_configured
+    # parses it and warns about a bad value instead of failing every command
+    cache_max_size: object = None
 
 
 def load_config_data(path: Path | None = None) -> dict:
@@ -250,6 +253,7 @@ def _load_config(path: Path) -> Config:
         ocr_det_skip=data.get("ocr_det_skip") is True,
         vision_time_share=_vision_time_share(path, data),
         vision_detect_all=data.get("vision_detect_all") is True,
+        cache_max_size=data.get("cache_max_size"),
     )
 
 
