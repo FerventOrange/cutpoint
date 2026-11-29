@@ -97,6 +97,7 @@ class Outcome:
     error: str | None = None
     color: dict[str, Any] | None = None
     notes: list[str] = field(default_factory=list)  # edges of an add that were ignored
+    ignored: list[str] = field(default_factory=list)  # ids of the adds that had edges ignored
 
 
 class Durations(Mapping[str, float | None]):
@@ -154,12 +155,13 @@ def apply_ops(
     """
     color: dict[str, Any] = {}
     notes: list[str] = []
+    ignored: list[str] = []
     try:
-        rows = _apply(before, ops, candidates, durations, name, color, snap, notes)
+        rows = _apply(before, ops, candidates, durations, name, color, snap, notes, ignored)
         after = _check(rows, durations, name)
     except OpsError as err:
         return Outcome(error=str(err))
-    return Outcome(after, diff(before, after), color=color or None, notes=notes)
+    return Outcome(after, diff(before, after), color=color or None, notes=notes, ignored=ignored)
 
 
 def rows_after(
@@ -216,8 +218,10 @@ def _apply(
     color: dict[str, Any],
     snap: Snap | None = None,
     notes: list[str] | None = None,
+    ignored: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     notes = [] if notes is None else notes
+    ignored = [] if ignored is None else ignored
     if not isinstance(ops, list) or not ops:
         raise OpsError("ops must be a non-empty list of edits")
     if len(ops) > MAX_OPS:
@@ -257,6 +261,7 @@ def _apply(
             at = at if at and at <= len(rows) + 1 else len(rows) + 1  # 0 or too far: append
             start, end = _number(op, "start", where), _number(op, "end", where)
             own = f"{cand['start']:g}-{cand['end']:g}"
+            mark = len(notes)
             said = f"add {name(sid)}"
             for edge, value in (("start", start), ("end", end)):
                 if value is not None and abs(value - float(cand[edge])) > ADD_SLACK_S:
@@ -276,6 +281,8 @@ def _apply(
                     f"{MIN_EXPORT_S:g} s); added as it is"
                 )
                 start = end = None
+            if len(notes) > mark and sid not in ignored:
+                ignored.append(sid)  # the user hears of it once per clip, not per edge
             exact = op.get("exact")
             if exact is not None and not isinstance(exact, bool):
                 raise OpsError(f"{where}: exact must be true or false")
