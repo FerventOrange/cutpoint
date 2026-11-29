@@ -12,6 +12,7 @@ from fastapi import APIRouter, FastAPI, Request
 
 from cutpoint.assistant import context as ai_context
 from cutpoint.assistant import edges as ai_edges
+from cutpoint.assistant import intent_reader as ai_intent_reader
 from cutpoint.assistant import lookfor as ai_lookfor
 from cutpoint.assistant import ops as ai_ops
 from cutpoint.assistant import providers as ai_providers
@@ -258,7 +259,10 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         raise bad(why, 503)
     assistant_save(p, ai_store.CHAT)
     viewer = ai_watch.Viewer(p, provider, resolve=remap_source, consent=lambda: frames_given(p))
-    turn = ai_session.Turn(provider, project, text.strip(), ai_store.turns(p), viewer=viewer)
+    reader = ai_intent_reader.reader_for(provider)  # None: assistant.read_intent is false
+    turn = ai_session.Turn(
+        provider, project, text.strip(), ai_store.turns(p), viewer=viewer, reader=reader
+    )
     try:
         turns.start(str(p), turn, lambda t: ai_store.add_turn(p, t.record()))
     except ai_session.BusyError as err:

@@ -56,8 +56,17 @@ class FakeProvider:
     def capabilities(self) -> Capabilities:
         return self.caps
 
-    def chat(self, messages, *, tools=None, schema=None, cancelled=None) -> Reply:
-        self.requests.append({"messages": list(messages), "tools": tools, "schema": schema})
+    def chat(
+        self, messages, *, tools=None, schema=None, cancelled=None, deterministic=False
+    ) -> Reply:
+        self.requests.append(
+            {
+                "messages": list(messages),
+                "tools": tools,
+                "schema": schema,
+                "deterministic": deterministic,
+            }
+        )
         step = self.script.pop(0) if self.script else call("find_moments", query="laugh")
         return step(messages) if callable(step) else step
 

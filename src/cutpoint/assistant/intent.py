@@ -4,7 +4,8 @@ message asks for (:func:`target_seconds`) or a proposal's summary claims (:func:
 (:func:`edits`, :func:`asks_advice`, :func:`wants_removal`), a mix of kinds or dialogue
 (:func:`asks_for_mix`, :func:`names_dialogue`), and whether a reply promises work it does not do
 (:func:`promises`, :data:`ANNOUNCES`). Regular expressions over English wording, so other languages
-read as no intent; issue #1167 proposes structured output from the model instead.
+read as no intent; :mod:`cutpoint.assistant.intent_reader` reads a user message with the chat model
+too, and :func:`merge` joins the two (#1167).
 """
 
 from __future__ import annotations
@@ -517,10 +518,56 @@ def names_dialogue(text: str) -> bool:
     return _wanted(_DIALOGUE, text)
 
 
+# Any length, place or change in English units or a clock time ("the first 5 minutes", "30 s
+# longer", "each clip 5 s", "at 3:00"), whether or not :func:`target_seconds` takes it as a length
+_ANY_LENGTH = re.compile(rf"(?<![\w:.]){_NUM}{_UNIT}|(?<![\w:.])\d{{1,2}}:[0-5]\d(?![\w:])", re.I)
+
+
+def mentions_length(text: str) -> bool:
+    """Whether ``text`` names a duration in English units or a clock time at all. Where it does,
+    :func:`target_seconds` has decided whether it is the video's length (and a place, a clip's
+    length or a change is none on purpose), so :func:`merge` takes no length from the model."""
+    return bool(_ANY_LENGTH.search(text))
+
+
+# An English verb that takes time off ("trim the first 5 minutes", "cut 2 minutes from the intro",
+# "shorten m3"): no removal, though a model may read one
+_TRIMS = re.compile(
+    r"\b(?:trim(?:s|med|ming)?|cut(?:s|ting)?|shorten(?:s|ed|ing)?|shav(?:e|es|ed|ing)"
+    r"|tighten(?:s|ed|ing)?)\b",
+    re.I,
+)
+
+
+def mentions_trim(text: str) -> bool:
+    """Whether ``text`` has an English trim, cut or shorten verb or names a length at all
+    (:func:`mentions_length`). Where it does, :func:`wants_removal` and :data:`CLEARS` have
+    decided whether it removes clips, so :func:`merge` takes no removal from the model."""
+    return bool(_TRIMS.search(text)) or mentions_length(text)
+
+
+def advice_by_default(text: str) -> bool:
+    """Whether :func:`asks_advice` reads ``text`` as advice only because it is a question with
+    no English word either way: no advice word opens it and no edit word is in it (a polite
+    request in another language, "Kannst du ...?", reads so). The model may overrule that
+    (:func:`merge`)."""
+    text = text.rstrip()
+    return (
+        text.endswith("?")
+        and not _ADVICE.match(text)
+        and not _EDIT_ASK.search(text)
+        and not _EDIT_LEAD.search(text)
+    )
+
+
 @dataclass(frozen=True)
 class Intent:
     """What a user message asks for, read once per turn. ``edit`` is the raw edit-word check:
-    an advice question cancels it where a turn uses it (``Turn._asks_edit``), not here."""
+    an advice question cancels it where a turn uses it (``Turn._asks_edit``), not here.
+
+    ``length_named`` (:func:`mentions_length`), ``trim_named`` (:func:`mentions_trim`) and
+    ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
+    :func:`merge`; a model's reading leaves them false."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -529,6 +576,9 @@ class Intent:
     clear: bool = False
     mix: bool = False
     dialogue: bool = False
+    length_named: bool = False
+    advice_default: bool = False
+    trim_named: bool = False
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
@@ -541,4 +591,44 @@ class Intent:
             clear=bool(CLEARS.search(text)),
             mix=asks_for_mix(text),
             dialogue=names_dialogue(text),
+            length_named=mentions_length(text),
+            advice_default=advice_by_default(text),
+            trim_named=mentions_trim(text),
         )
+
+
+def merge(regex: Intent, model: Intent | None) -> Intent:
+    """``regex`` (:meth:`Intent.from_regex`) with the fields it left empty filled from the
+    model's reading (:mod:`cutpoint.assistant.intent_reader`; None: no reading). A flag is set
+    when either sets it (a model's false means "not said", so it never undoes a regex that
+    fired). Three exceptions:
+
+    - the length: a length the regexes found wins, and the model gives one only when the message
+      names no English duration or clock time at all (``length_named``): where it does, a place,
+      a clip's length or a change ("the first 5 minutes", "30 s longer") is no length on purpose;
+    - advice: when the regexes read it only from the question mark (``advice_default``) and the
+      model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
+    - removal and clearing: the model may unlock them only when the message has no English trim,
+      cut or shorten verb and names no length (``trim_named``): "trim the first 5 minutes" takes
+      time off, it removes no clip. A removal in another language still unlocks them.
+
+    ``advice`` still cancels ``edit`` where a turn uses them."""
+    if model is None:
+        return regex
+    target = regex.target_seconds
+    if target is None and not regex.length_named:
+        target = model.target_seconds
+    overruled = regex.advice_default and model.edit and not model.advice
+    advice = False if overruled else regex.advice or model.advice
+    return Intent(
+        target_seconds=target,
+        edit=regex.edit or model.edit,
+        advice=advice,
+        remove=regex.remove or (model.remove and not regex.trim_named),
+        clear=regex.clear or (model.clear and not regex.trim_named),
+        mix=regex.mix or model.mix,
+        dialogue=regex.dialogue or model.dialogue,
+        length_named=regex.length_named,
+        advice_default=regex.advice_default and not overruled,
+        trim_named=regex.trim_named,
+    )

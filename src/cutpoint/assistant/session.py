@@ -10,6 +10,9 @@ and the one after ``view_moment`` hit its limit, is the closing round: it offers
 ``propose_edit`` and asks for the answer (:data:`CLOSING`); a model that still looks something up
 gets that round once more, then the turn ends with the best it has (an earlier proposal, its
 first answer, or a short answer of the code's), never without one.
+Before the loop, the model reads what the user's message asks for
+(:class:`~cutpoint.assistant.intent_reader.IntentReader`, when the turn is given one), which fills
+what the English regexes left empty (:func:`cutpoint.assistant.intent.merge`).
 A proposal is checked with :func:`cutpoint.assistant.ops.apply_ops`; a rejected one goes back to
 the model with the reason. A model without tool calls (or one that refuses them) answers in JSON
 mode: one ``{"tool", "arguments"}`` object per reply, constrained by
@@ -39,6 +42,7 @@ from typing import Any
 
 from cutpoint.assistant import context, errtext, intent, lookfor, ranking, watch
 from cutpoint.assistant.edges import EdgePlanner
+from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.ops import change_counts
 from cutpoint.assistant.prompting import Prompting, _earlier_reply, _without_folder, _without_names
 from cutpoint.assistant.proposing import Proposing
@@ -171,6 +175,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         text: str,
         earlier: list[dict[str, Any]] | None = None,
         viewer: watch.Viewer | None = None,
+        reader: IntentReader | None = None,
     ) -> None:
         self.id = secrets.token_hex(6)
         self.provider = provider
@@ -210,6 +215,8 @@ class Turn(Prompting, ToolCalls, Proposing):
             for i, t in enumerate(earlier)
         ]
         self.intent = intent.Intent.from_regex(text)  # read once; the readers use it
+        # the model's reading of the message, merged in when the turn starts (_read_intent)
+        self.reader = reader
         self._kinds: dict[str, str] = {}  # id -> pacing kind (memo of :meth:`_pace_kind`)
         self.status = "running"  # running | done | failed | cancelled
         self.error: str | None = None
@@ -366,6 +373,7 @@ class Turn(Prompting, ToolCalls, Proposing):
 
     def _run(self) -> None:
         try:
+            self._read_intent()
             self._loop()
         except ProviderError as err:
             self._finish("failed", str(err))
@@ -375,6 +383,15 @@ class Turn(Prompting, ToolCalls, Proposing):
         finally:
             self._save()
             self.done.set()
+
+    def _read_intent(self) -> None:
+        """Fill what the regexes left empty in :attr:`intent` from the model's reading of the
+        message (:class:`IntentReader`), before the chat loop. No reader, or no reading (an
+        error, the deadline, an invalid reply, a cancel): the regexes' reading stands."""
+        if self.reader is None:
+            return
+        model = self.reader.read(self.text, cancelled=lambda: self.status != "running")
+        self.intent = intent.merge(self.intent, model)
 
     def _ask(self, messages: list[dict[str, Any]], json_mode: bool, closing: bool = False) -> Reply:
         """One reply. A model that refuses the sheets sent (:func:`watch.rejected_image`) is
