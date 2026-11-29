@@ -99,7 +99,7 @@ class Prompting:
                 plan,
                 json_tools=tools,
                 images=bool(self._watch),
-                target=self.target,
+                target=self.intent.target_seconds,
                 late_rules=late + rank_rules + after,
                 files=self.project.files,
                 folder=self.folder(),

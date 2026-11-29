@@ -10,6 +10,7 @@ read as no intent; issue #1167 proposes structured output from the model instead
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 _COUNTS = {
     "a": 1,
@@ -514,3 +515,30 @@ def names_dialogue(text: str) -> bool:
     """Whether the message asks for dialogue (dialogue, conversation, banter, commentary, talk or
     chat moments), unless the words before it negate it ("no dialogue")."""
     return _wanted(_DIALOGUE, text)
+
+
+@dataclass(frozen=True)
+class Intent:
+    """What a user message asks for, read once per turn. ``edit`` is the raw edit-word check:
+    an advice question cancels it where a turn uses it (``Turn._asks_edit``), not here."""
+
+    target_seconds: float | None = None
+    edit: bool = False
+    advice: bool = False
+    remove: bool = False
+    clear: bool = False
+    mix: bool = False
+    dialogue: bool = False
+
+    @classmethod
+    def from_regex(cls, text: str) -> Intent:
+        """The intent of ``text`` read by the English regexes of this module."""
+        return cls(
+            target_seconds=target_seconds(text),
+            edit=edits(text),
+            advice=asks_advice(text),
+            remove=wants_removal(text),
+            clear=bool(CLEARS.search(text)),
+            mix=asks_for_mix(text),
+            dialogue=names_dialogue(text),
+        )
