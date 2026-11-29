@@ -32,13 +32,17 @@ def test_cut_offsets_use_the_container_duration():
     assert timeline.clip_offsets(infos, 0.5) == pytest.approx([0.0, 1.5, 3.0])
 
 
-def _clip(out: Path, video: float, audio: float, rate: str = "25") -> None:
-    """A 64x48 clip (``rate`` fps, default 25) of ``video`` s whose audio runs ``audio`` s."""
+def _clip(
+    out: Path, video: float, audio: float, rate: str = "25", sr: int = 48000, channels: int = 1
+) -> None:
+    """A 64x48 clip (``rate`` fps, default 25) of ``video`` s whose audio (``sr`` Hz,
+    ``channels``) runs ``audio`` s; no audio for ``audio`` 0."""
+    sound = ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={sr}:duration={audio}",
+             "-ac", str(channels), "-c:a", "aac"] if audio else []  # fmt: skip
     subprocess.run(
         [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
-         f"testsrc=size=64x48:rate={rate}:duration={video}", "-f", "lavfi", "-i",
-         f"sine=frequency=440:sample_rate=48000:duration={audio}", "-c:v", "libx264",
-         "-pix_fmt", "yuv420p", "-c:a", "aac", str(out)],
+         f"testsrc=size=64x48:rate={rate}:duration={video}", *sound, "-c:v", "libx264",
+         "-pix_fmt", "yuv420p", str(out)],
         check=True,
     )  # fmt: skip
 
@@ -115,6 +119,91 @@ def test_fade_join_without_room_falls_back_to_cuts(tmp_path, monkeypatch):
     join = assemble.JoinOptions(transition="fade", fade_dur=0.25, audio_fade=0.25)
     used = assemble._join(files, infos, tmp_path, tmp_path / "final.mp4", join)
     assert (used, joined) == (0.0, ["cut"])
+
+
+def _cut_join(tmp_path, monkeypatch, infos, copy=None):
+    """``_join`` with cuts over ``infos``; the joiner(s) it ran, the copy's ``copy`` side effect."""
+    joined = []
+
+    def fake_copy(*_a, **_k):
+        joined.append("copy")
+        if copy:
+            copy()
+
+    monkeypatch.setattr(assemble, "concat_copy", fake_copy)
+    monkeypatch.setattr(assemble, "concat_reencode", lambda *a, **_: joined.append("reencode"))
+    files = [tmp_path / f"00{n}_a.mp4" for n in range(len(infos))]
+    join = assemble.JoinOptions(transition="cut", fade_dur=0.25, audio_fade=0.25)
+    assemble._join(files, infos, tmp_path, tmp_path / "final.mp4", join)
+    return joined
+
+
+_AUDIO_ONLY = {"sample_rate": 44100, "channels": 1, "acodec": "mp3"}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [_AUDIO_ONLY, {"audio_streams": 0, "acodec": None}, {"audio_streams": 2}],
+    ids=["format", "no-audio", "two-tracks"],
+)
+def test_cut_join_stream_copies_clips_that_differ_only_in_audio(tmp_path, monkeypatch, other):
+    """#1238: concat_copy decodes each clip's audio anyway, so only the video must match."""
+    infos = [media_info(), replace(media_info(), **other), media_info()]
+    assert _cut_join(tmp_path, monkeypatch, infos) == ["copy"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{"width": 1280}, {"fps": Fraction(25)}, {"vindex": 1}, {"color_space": "bt470bg"}],
+    ids=["size", "fps", "index", "colour"],
+)
+def test_cut_join_reencodes_clips_whose_video_differs(tmp_path, monkeypatch, caplog, other):
+    infos = [media_info(), replace(media_info(), **other)]
+    with caplog.at_level(logging.INFO, logger=assemble.logger.name):
+        assert _cut_join(tmp_path, monkeypatch, infos) == ["reencode"]
+    assert "Clip parameters differ; re-encoding instead of stream copy" in caplog.text
+
+
+def test_cut_join_reencodes_when_the_copy_of_audio_differing_clips_fails(
+    tmp_path, monkeypatch, caplog
+):
+    infos = [media_info(), replace(media_info(), **_AUDIO_ONLY)]
+
+    def fail():
+        raise FFmpegError("concat failed")
+
+    with caplog.at_level(logging.INFO, logger=assemble.logger.name):
+        assert _cut_join(tmp_path, monkeypatch, infos, fail) == ["copy", "reencode"]
+    assert "Clip parameters differ; re-encoding instead of stream copy" in caplog.text
+    with pytest.raises(FFmpegError):  # clips that share their audio too: the error stands
+        _cut_join(tmp_path, monkeypatch, [media_info(), media_info()], fail)
+
+
+@needs_ffmpeg
+def test_assemble_cut_stream_copies_clips_that_differ_only_in_audio(tmp_path, monkeypatch, caplog):
+    """#1238: a 44.1 kHz mono clip and one without audio no longer re-encode the video."""
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+    _clip(clips_dir / "001_a.mp4", 2.0, 2.0, channels=2)
+    _clip(clips_dir / "002_b.mp4", 2.0, 2.0, sr=44100)
+    _clip(clips_dir / "003_c.mp4", 2.0, 0)
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)  # no final.srt
+    with caplog.at_level(logging.INFO, logger=assemble.logger.name):
+        final = assemble.assemble(clips_dir, join=assemble.JoinOptions(transition="cut"))
+    assert "Clip parameters differ" not in caplog.text
+    clips = sorted(clips_dir.glob("0*.mp4"))
+    assert _frames(final) == sum(_frames(c) for c in clips)
+    durations = _stream_durations(final)
+    assert durations["audio"] == pytest.approx(durations["video"], abs=1024 / 48000)
+
+
+def _frames(path: Path) -> int:
+    out = subprocess.run(
+        [shutil.which("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_packets",
+         "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    return int(out)
 
 
 @needs_ffmpeg
