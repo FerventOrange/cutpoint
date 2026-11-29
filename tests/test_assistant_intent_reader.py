@@ -136,8 +136,8 @@ MERGED = [
     ),
     (Intent(), Intent(mix=True, dialogue=True), Intent(mix=True, dialogue=True)),
     (Intent(), Intent(advice=True), Intent(advice=True)),
-    # an English duration or clock time named anywhere: no length from the model
-    (Intent(length_named=True), Intent(target_seconds=300), Intent(length_named=True)),
+    # a length an English rule set aside: no length from the model
+    (Intent(length_excluded=True), Intent(target_seconds=300), Intent(length_excluded=True)),
     # advice read only from the question mark: an edit without advice from the model ends it
     (Intent(advice=True, advice_default=True), Intent(edit=True), Intent(edit=True)),
     (
@@ -182,8 +182,44 @@ def test_advice_from_the_model_still_cancels_an_edit_question() -> None:
 )
 def test_a_place_a_change_or_a_clip_length_takes_no_length_from_the_model(text: str) -> None:
     regex = Intent.from_regex(text)
-    assert regex.target_seconds is None and regex.length_named
+    assert regex.target_seconds is None and regex.length_excluded
     assert intent.merge(regex, Intent(target_seconds=300, edit=True)).target_seconds is None
+
+
+@pytest.mark.parametrize(
+    ("text", "guess", "target", "removes"),
+    [
+        # a length in another language: the model's, and so is its removal (invented)
+        ("fais une vidéo de 3 minutes", 180, 180, True),
+        ("gör en video på 3 min", 180, 180, True),
+        ("video de 1:30", 90, 90, True),
+        ("sobre 45s", 45, 45, True),
+        # a removal at a time in another language: the model unlocks it
+        ("lösche den Clip bei 1:30", None, None, True),
+        # English rules that set a length aside keep it so, and block the model's removal
+        ("trim the first 5 minutes", 300, None, False),
+        ("cut 2 minutes from the intro", 120, None, False),
+        ("make it 30 s longer", 30, None, False),
+        ("make each clip 5 s", 5, None, False),
+        ("m3 at 1:30 please", 90, None, False),
+        # "per" without a clip noun is no clip's length (Italian "per favore")
+        ("per favore, rendilo di 2 min", 120, 120, True),
+        # a length left over beside the set-aside ones is the model's; removal stays blocked
+        ("make each clip about 5 s and the whole video 2 minutes", 120, 120, False),
+        ("make the whole video 2 minutes, each clip 5 s", 120, 120, False),
+        ("trim the first 5 minutes so it's 3 min", 180, 180, False),
+        # the regexes' own reading wins
+        ("remove the clip at 3:00", 180, None, True),
+        ("start over and build a 45 second reel", 300, 45, True),
+    ],
+)
+def test_only_an_english_rule_that_fired_holds_the_model_back(
+    text: str, guess: float | None, target: float | None, removes: bool
+) -> None:
+    model = Intent(target_seconds=guess, edit=True, remove=True)
+    merged = intent.merge(Intent.from_regex(text), model)
+    assert merged.target_seconds == target
+    assert merged.remove is removes
 
 
 @pytest.mark.parametrize(
@@ -205,7 +241,7 @@ def test_a_place_a_change_or_a_clip_length_takes_no_length_from_the_model(text: 
 def test_the_model_unlocks_removal_only_without_an_english_trim(text: str, removes: bool) -> None:
     merged = intent.merge(Intent.from_regex(text), Intent(edit=True, remove=True, clear=True))
     assert merged.remove is removes
-    assert merged.clear is (removes and not Intent.from_regex(text).trim_named)
+    assert merged.clear is (removes and not Intent.from_regex(text).trim_excluded)
 
 
 @pytest.mark.parametrize(
