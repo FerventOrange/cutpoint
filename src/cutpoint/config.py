@@ -63,6 +63,7 @@ class AssistantSettings:
     # 0: the provider's default (50000 Ollama, 8192 other local servers, 32768 hosted)
     context_tokens: int = 0
     consent: tuple[str, ...] = ()  # "<role>-v<n>:<provider>@<host>" the user agreed to
+    read_intent: bool = True  # AI Chat asks the model what a message asks for (intent_reader)
 
 
 @dataclass(frozen=True)
@@ -305,6 +306,7 @@ def _assistant(path: Path, data: dict) -> AssistantSettings:
         ("model", _is_str, "a string"),
         ("url", _is_str, "a string"),
         ("consent", _is_str_list, "a list of assistant-v3:<provider>@<host> entries"),
+        ("read_intent", _is_bool, "true or false"),
     )
     for key, ok, what in checks:
         _check_type(path, {f"assistant.{key}": section.get(key)}, f"assistant.{key}", ok, what)
@@ -328,6 +330,7 @@ def _assistant(path: Path, data: dict) -> AssistantSettings:
         (section.get("url") or "").strip(),
         tokens,
         tuple(dict.fromkeys(section.get("consent") or ())),
+        section.get("read_intent", True) is not False,
     )
 
 

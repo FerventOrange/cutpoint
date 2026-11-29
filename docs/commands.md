@@ -780,6 +780,18 @@ count. These are `move`, `add` and `remove` ops marked
 were spread. Without such wording the order is the assistant's. `move` and `add` positions
 written as `3.0` or `"3"` count as 3.
 
+Reading your message: the length, edit, advice, removal, mix and dialogue rules above read
+English wording. Before it answers, the chat also asks its model what your message asks for, in
+any language ("mach daraus ein 90-Sekunden-Video" asks for about 90 s), with one short extra
+request; what the English rules find wins, and the model fills in only what they did not. It
+gives no length when your message names a time in English units or as a clock time ("trim the
+first 5 minutes", "30 s longer", "each clip 5 s"): the rules have read it already, as the video's
+length or as a place, a change or a clip's length. A question with no English advice or edit word
+("Kannst du ...?") is an edit when the model reads it as one. When
+that request fails, gives no usable answer or takes too long (25 s for Ollama on this machine,
+15 s for other models (hosted or another machine)), the English rules alone decide. Turn it off with
+[`assistant.read_intent`](configuration.md#assistant): `false`.
+
 Ranking preview: when you ask for a different kind of moment first ("show me the funny bits
 first", "more talk"), the chat can preview the whole moments list ranked in another style, a
 built-in or one you saved. A card shows the new top 10 next to the current list. Nothing changes

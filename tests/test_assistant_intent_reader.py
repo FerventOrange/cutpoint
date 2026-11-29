@@ -1,0 +1,461 @@
+"""AI Chat's model reading of a user message (#1167, :mod:`cutpoint.assistant.intent_reader`):
+the reply's validation, its merge with the regexes' reading, the request on the JSON-schema and
+the JSON-only path, the fallbacks (deadline, invalid reply, error, cancel), the cache,
+``assistant.read_intent`` and a non-English length that reaches the model's goal line.
+
+The model is the scripted ``FakeProvider``; every message is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("httpx")
+from fastapi.testclient import TestClient
+
+from assistant_helpers import (
+    KEY,
+    FakeProvider,
+    Reply,
+    Wire,
+    _chunks,
+    _Resp,
+    an_reply,
+    oa_reply,
+    project,
+    rs_reply,
+    rs_text,
+)
+from conftest import set_config
+from cutpoint.assistant import intent, intent_reader, providers, session
+from cutpoint.assistant.intent import Intent
+from cutpoint.assistant.intent_reader import (
+    HOSTED_DEADLINE_S,
+    INTENT_VERSION,
+    JSON_ONLY,
+    LOCAL_DEADLINE_S,
+    PROMPT,
+    SCHEMA,
+    IntentReader,
+    parse,
+)
+from cutpoint.assistant.providers import (
+    AnthropicProvider,
+    Capabilities,
+    OllamaProvider,
+    OpenAIProvider,
+    ProviderError,
+)
+from test_assistant_routes import ask, use
+from test_assistant_routes import proj as proj
+
+FLAGS = intent_reader.FLAGS
+
+
+def answer(**fields: Any) -> dict[str, Any]:
+    """A valid reply: nothing asked, with ``fields`` changed."""
+    return {"v": INTENT_VERSION, "target_seconds": None, **dict.fromkeys(FLAGS, False), **fields}
+
+
+def reply(**fields: Any) -> Reply:
+    return Reply(json.dumps(answer(**fields)))
+
+
+# -- the reply: valid only whole --------------------------------------------------------------
+
+PARSED = [
+    (answer(), Intent()),
+    (answer(target_seconds=90), Intent(target_seconds=90.0)),
+    (answer(target_seconds=90.5, edit=True, mix=True), Intent(90.5, edit=True, mix=True)),
+    (answer(target_seconds=0.4), Intent(target_seconds=1.0)),  # clamped to 1 s
+    (answer(target_seconds=10**6), Intent(target_seconds=36000.0)),  # clamped to 10 h
+    (answer(remove=True, clear=True), Intent(remove=True, clear=True)),
+    (answer(advice=True, dialogue=True), Intent(advice=True, dialogue=True)),
+]
+INVALID = [
+    None,
+    [],
+    "{}",
+    {k: v for k, v in answer().items() if k != "mix"},  # a field missing
+    {k: v for k, v in answer().items() if k != "v"},
+    {**answer(), "ids": ["m3"]},  # a field of another schema
+    answer(v=1),  # an older version
+    answer(v=3),
+    answer(v=True),
+    answer(v="2"),
+    answer(edit=1),  # flags are true or false
+    answer(edit="true"),
+    answer(dialogue=None),
+    answer(target_seconds="90"),
+    answer(target_seconds=True),
+    answer(target_seconds=0),  # no length: null
+    answer(target_seconds=-30),
+    answer(target_seconds=float("nan")),
+    answer(target_seconds=float("inf")),
+]
+
+
+@pytest.mark.parametrize(("raw", "want"), PARSED)
+def test_a_whole_valid_reply_is_an_intent(raw: dict[str, Any], want: Intent) -> None:
+    assert parse(raw) == want
+
+
+@pytest.mark.parametrize("raw", INVALID)
+def test_anything_else_is_no_reading(raw: Any) -> None:
+    assert parse(raw) is None
+
+
+def test_the_schema_requires_every_field_and_no_other() -> None:
+    assert set(SCHEMA["required"]) == set(SCHEMA["properties"]) == {"v", "target_seconds", *FLAGS}
+    assert SCHEMA["additionalProperties"] is False
+
+
+# -- the merge: a regex that fires wins, the model fills what is empty ------------------------
+
+MERGED = [
+    # no reading: the regexes' as it is
+    (Intent(target_seconds=60, edit=True), None, Intent(target_seconds=60, edit=True)),
+    # a regex length wins over the model's
+    (Intent(target_seconds=60), Intent(target_seconds=90), Intent(target_seconds=60)),
+    # the model fills a length the regexes did not find
+    (Intent(), Intent(target_seconds=90, edit=True), Intent(target_seconds=90, edit=True)),
+    # a model's false never undoes a regex that fired
+    (Intent(mix=True, dialogue=True), Intent(), Intent(mix=True, dialogue=True)),
+    # the model may unlock removal and clearing
+    (
+        Intent(edit=True),
+        Intent(remove=True, clear=True),
+        Intent(edit=True, remove=True, clear=True),
+    ),
+    (Intent(), Intent(mix=True, dialogue=True), Intent(mix=True, dialogue=True)),
+    (Intent(), Intent(advice=True), Intent(advice=True)),
+    # an English duration or clock time named anywhere: no length from the model
+    (Intent(length_named=True), Intent(target_seconds=300), Intent(length_named=True)),
+    # advice read only from the question mark: an edit without advice from the model ends it
+    (Intent(advice=True, advice_default=True), Intent(edit=True), Intent(edit=True)),
+    (
+        Intent(advice=True, advice_default=True),
+        Intent(edit=True, advice=True),
+        Intent(edit=True, advice=True, advice_default=True),
+    ),
+    (
+        Intent(advice=True, advice_default=True),
+        Intent(),
+        Intent(advice=True, advice_default=True),
+    ),
+    # advice read from an advice word stays
+    (Intent(advice=True, edit=True), Intent(edit=True), Intent(advice=True, edit=True)),
+]
+
+
+@pytest.mark.parametrize(("regex", "model", "want"), MERGED)
+def test_the_merge_fills_only_what_the_regexes_left_empty(
+    regex: Intent, model: Intent | None, want: Intent
+) -> None:
+    assert intent.merge(regex, model) == want
+
+
+def test_advice_from_the_model_still_cancels_an_edit_question() -> None:
+    text = "¿qué opinas del cut final?"  # invented: "cut" reads as an edit to the regexes
+    regex = Intent.from_regex(text)
+    assert session.Turn._asks_edit(SimpleNamespace(text=text, intent=regex)) is True
+    merged = intent.merge(regex, Intent(advice=True))
+    assert session.Turn._asks_edit(SimpleNamespace(text=text, intent=merged)) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "trim the first 5 minutes",
+        "make it 30 s longer",
+        "make each clip 5 s",
+        "remove the clip at 3 minutes",
+        "cut 2 minutes from the intro",
+    ],
+)
+def test_a_place_a_change_or_a_clip_length_takes_no_length_from_the_model(text: str) -> None:
+    regex = Intent.from_regex(text)
+    assert regex.target_seconds is None and regex.length_named
+    assert intent.merge(regex, Intent(target_seconds=300, edit=True)).target_seconds is None
+
+
+@pytest.mark.parametrize(
+    ("text", "model", "asks"),
+    [
+        # a polite request as a question in another language: the model's edit decides
+        ("Kannst du daraus ein 90-Sekunden-Video machen?", Intent(90, edit=True), True),
+        # English questions read as before, whatever the model says
+        ("what would you trim?", Intent(edit=True), False),
+        ("could we add the laugh?", Intent(edit=True), True),
+    ],
+)
+def test_a_question_asks_an_edit_as_the_merge_reads_it(
+    text: str, model: Intent, asks: bool
+) -> None:
+    merged = intent.merge(Intent.from_regex(text), model)
+    assert session.Turn._asks_edit(SimpleNamespace(text=text, intent=merged)) is asks
+
+
+# -- the request ------------------------------------------------------------------------------
+
+
+def test_a_schema_provider_gets_the_schema_and_only_the_message() -> None:
+    fake = FakeProvider([reply(target_seconds=90, edit=True)])
+    got = IntentReader(fake).read("mach daraus ein 90-Sekunden-Video")
+    assert got == Intent(target_seconds=90.0, edit=True)
+    (sent,) = fake.requests
+    assert sent["schema"] == SCHEMA and sent["tools"] is None
+    assert sent["messages"] == [
+        {"role": "system", "content": PROMPT},
+        {"role": "user", "content": "mach daraus ein 90-Sekunden-Video"},
+    ]
+
+
+def test_a_provider_without_a_schema_is_asked_for_json_only() -> None:
+    fake = FakeProvider(
+        [Reply("Sure:\n```json\n" + json.dumps(answer(mix=True)) + "\n```")],
+        caps=Capabilities(True, False),
+    )
+    assert IntentReader(fake).read("alterna las tomas con algo de charla") == Intent(mix=True)
+    (sent,) = fake.requests
+    assert sent["schema"] is None
+    assert sent["messages"][0]["content"] == PROMPT + JSON_ONLY
+
+
+def test_a_thinking_models_reasoning_field_is_read_when_its_text_is_empty() -> None:
+    fake = FakeProvider([Reply("", reasoning=json.dumps(answer(edit=True)))])
+    assert IntentReader(fake).read("rends-le plus court") == Intent(edit=True)
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        Reply("I think they want a shorter video."),  # no JSON
+        reply(v=1),  # another version
+        Reply(json.dumps({"target_seconds": 90})),  # not the whole schema
+    ],
+)
+def test_an_invalid_reply_leaves_the_regexes(step: Reply) -> None:
+    assert IntentReader(FakeProvider([step])).read("kürzer bitte") is None
+
+
+def test_an_error_leaves_the_regexes() -> None:
+    def fail(_messages: Any) -> Reply:
+        raise ProviderError("Ollama answered 500: boom")
+
+    assert IntentReader(FakeProvider([fail])).read("kürzer bitte") is None
+
+
+def test_the_deadline_and_a_cancel_leave_the_regexes_without_waiting() -> None:
+    gate = threading.Event()
+
+    def slow(_messages: Any) -> Reply:
+        gate.wait(5)
+        return reply(edit=True)
+
+    try:
+        t0 = time.monotonic()
+        assert IntentReader(FakeProvider([slow]), deadline=0.2).read("kürzer bitte") is None
+        assert time.monotonic() - t0 < 2
+        t0 = time.monotonic()
+        reader = IntentReader(FakeProvider([slow]), deadline=30)
+        assert reader.read("kürzer bitte", cancelled=lambda: True) is None
+        assert time.monotonic() - t0 < 2
+    finally:
+        gate.set()
+
+
+@pytest.mark.parametrize(
+    ("make", "deadline"),
+    [
+        (lambda: OllamaProvider("http://127.0.0.1:11434", "m", 8192), LOCAL_DEADLINE_S),
+        (lambda: OllamaProvider("http://localhost", "m", 8192), LOCAL_DEADLINE_S),
+        (lambda: OllamaProvider("http://192.168.1.20:11434", "m", 8192), HOSTED_DEADLINE_S),
+        (lambda: OpenAIProvider("http://localhost:1234", "m", 8192, None), HOSTED_DEADLINE_S),
+        (lambda: AnthropicProvider("", "m", 0, "k"), HOSTED_DEADLINE_S),
+        (lambda: FakeProvider([]), HOSTED_DEADLINE_S),  # local, but no Ollama
+    ],
+)
+def test_only_an_ollama_on_this_machine_gets_the_longer_deadline(
+    make: Any, deadline: float
+) -> None:
+    assert IntentReader(make()).deadline == deadline
+
+
+def test_a_reading_is_cached_per_model_and_text() -> None:
+    fake = FakeProvider([reply(edit=True), reply(mix=True), reply(advice=True)])
+    reader = IntentReader(fake)
+    assert reader.read("rends-le plus court") == Intent(edit=True)
+    assert reader.read("rends-le plus court") == Intent(edit=True)  # from the cache
+    assert len(fake.requests) == 1
+    assert reader.read("mélange un peu") == Intent(mix=True)  # another text
+    other = FakeProvider([reply(advice=True)])
+    other.model = "other-model"  # type: ignore[misc]
+    assert IntentReader(other).read("rends-le plus court") == Intent(advice=True)
+    assert len(fake.requests) == 2 and len(other.requests) == 1
+
+
+def test_an_invalid_reading_is_not_cached() -> None:
+    fake = FakeProvider([Reply("no"), reply(edit=True)])
+    reader = IntentReader(fake)
+    assert reader.read("kürzer bitte") is None
+    assert reader.read("kürzer bitte") == Intent(edit=True)
+
+
+# -- in a turn --------------------------------------------------------------------------------
+
+
+def run_turn(fake: FakeProvider, text: str, reader: IntentReader | None) -> session.Turn:
+    turn = session.Turn(fake, project(), text, reader=reader)
+    turn.start()
+    assert turn.done.wait(10)
+    return turn
+
+
+def test_a_german_length_reaches_the_goal_line() -> None:
+    text = "mach daraus ein 90-Sekunden-Video"  # invented
+    assert Intent.from_regex(text).target_seconds is None  # the regexes read no length
+    fake = FakeProvider([reply(target_seconds=90, edit=True), Reply("Gut."), Reply("Gut.")])
+    turn = run_turn(fake, text, IntentReader(fake))
+    assert turn.status == "done"
+    assert turn.intent.target_seconds == 90.0
+    chat = fake.requests[1]["messages"]
+    assert any("The user asked for about 90 s." in str(m["content"]) for m in chat)
+
+
+def test_a_german_question_asking_for_a_length_gets_the_auto_fill_offer() -> None:
+    text = "Kannst du daraus ein 90-Sekunden-Video machen?"  # invented
+    assert Intent.from_regex(text).advice  # the question mark alone reads advice
+    fake = FakeProvider([reply(target_seconds=90, edit=True), Reply("Gut."), Reply("Gut.")])
+    turn = run_turn(fake, text, IntentReader(fake))
+    assert turn.status == "done" and not turn.intent.advice
+    offers = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert offers and "didn't propose an edit" in offers[0]["summary"]
+
+
+def test_the_reader_asks_for_a_deterministic_reply_and_the_chat_does_not() -> None:
+    fake = FakeProvider([reply(), Reply("Gut.")])
+    run_turn(fake, "zeig mir die Momente", IntentReader(fake))
+    assert [r["deterministic"] for r in fake.requests] == [True, False]
+
+
+def test_without_a_reader_the_turn_asks_nothing_more() -> None:
+    fake = FakeProvider([Reply("Gut.")])
+    turn = run_turn(fake, "zeig mir die Momente", None)
+    assert turn.status == "done" and len(fake.requests) == 1
+    assert fake.requests[0]["schema"] is None  # the chat request, not an intent one
+
+
+def test_a_failed_reading_never_fails_the_turn() -> None:
+    def fail(_messages: Any) -> Reply:
+        raise ProviderError("Ollama answered 500: boom")
+
+    fake = FakeProvider([fail, Reply("Okay.")])
+    turn = run_turn(fake, "show me the laughs", IntentReader(fake))
+    assert turn.status == "done"
+    assert turn.intent == Intent.from_regex("show me the laughs")
+
+
+# -- assistant.read_intent --------------------------------------------------------------------
+
+
+READER_FOR = intent_reader.reader_for  # read at import, before the suite turns it off
+
+
+@pytest.fixture
+def reader_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route's real ``reader_for`` (conftest turns it off for every other test)."""
+    monkeypatch.setattr(intent_reader, "reader_for", READER_FOR)
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_read_intent_turns_the_request_on_and_off(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, home: Path, proj, reader_on, on: bool
+) -> None:
+    if not on:
+        set_config(home, assistant={"read_intent": False})
+    fake = use(monkeypatch, FakeProvider([reply(), Reply("Gut.")] if on else [Reply("Gut.")]))
+    _, seq, _ = proj
+    assert ask(ui_client, "zeig mir die Momente", seq)["status"] == "done"
+    schemas = [r["schema"] for r in fake.requests]
+    assert schemas == ([SCHEMA, None] if on else [None])
+
+
+def test_read_intent_must_be_true_or_false(home: Path) -> None:
+    from cutpoint import config  # noqa: PLC0415
+
+    set_config(home)
+    assert config.assistant_settings().read_intent is True
+    set_config(home, assistant={"read_intent": "no"})
+    with pytest.raises(ValueError, match=r"assistant\.read_intent must be true or false"):
+        config.get_config()
+
+
+# -- deterministic sampling on each provider --------------------------------------------------
+
+HI = [{"role": "user", "content": "hi"}]
+
+
+def test_ollama_reads_at_temperature_0_without_a_presence_penalty(monkeypatch) -> None:
+    wire = Wire(monkeypatch, _Resp(lines=_chunks("{}")), _Resp(lines=_chunks("{}")))
+    p = OllamaProvider("http://127.0.0.1:11434", "qwen3.5:9b", 8192)
+    p.chat(HI, deterministic=True)
+    p.chat(HI)
+    exact, chat = (s["json"]["options"] for s in wire.sent)
+    assert exact == {k: v for k, v in chat.items() if k != "presence_penalty"} | {
+        "temperature": 0.0
+    }
+    assert exact["num_ctx"] == chat["num_ctx"] == 8192  # the same context: no reload
+    assert chat["temperature"] == 1.0 and chat["presence_penalty"] == 1.5  # the chat's own
+
+
+def test_an_openai_compatible_server_that_refuses_temperature_is_asked_without_it(
+    monkeypatch,
+) -> None:
+    refusal = _Resp({"error": {"message": "Unsupported parameter: 'temperature'"}}, 400)
+    wire = Wire(monkeypatch, refusal, oa_reply("{}"), oa_reply("{}"), oa_reply("{}"))
+    p = OpenAIProvider("http://localhost:1234", "m", 8192, None)
+    p.chat(HI, deterministic=True)
+    p.chat(HI, deterministic=True)  # remembered: not sent again
+    p.chat(HI)
+    sent = [s["json"] for s in wire.sent]
+    assert sent[0]["temperature"] == 0
+    assert all("temperature" not in body for body in sent[1:])
+
+
+def test_openai_responses_and_anthropic_read_at_temperature_0(monkeypatch) -> None:
+    wire = Wire(monkeypatch, rs_reply(rs_text("{}")), an_reply({"type": "text", "text": "{}"}))
+    OpenAIProvider("", "gpt-6.1-sol", 0, KEY).chat(HI, deterministic=True)
+    AnthropicProvider("", "m", 0, KEY).chat(HI, deterministic=True)
+    assert [s["json"]["temperature"] for s in wire.sent] == [0, 0]
+
+
+def test_anthropic_refusing_temperature_is_asked_once_without_it(monkeypatch) -> None:
+    refusal = _Resp({"error": {"message": "temperature is not supported for this model"}}, 400)
+    ok = an_reply({"type": "text", "text": "{}"})
+    wire = Wire(monkeypatch, refusal, ok, an_reply({"type": "text", "text": "{}"}))
+    p = AnthropicProvider("", "m", 0, KEY)
+    assert p.chat(HI, deterministic=True).text == "{}"
+    p.chat(HI, deterministic=True)
+    sent = [s["json"] for s in wire.sent]
+    assert sent[0]["temperature"] == 0 and "temperature" not in sent[1] | sent[2]
+
+
+def test_a_subscription_sends_no_temperature(monkeypatch) -> None:
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(providers.cliproxy, "status", lambda p: {"logged_in": True, "error": None})
+
+    def fake_chat(provider: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sent.append(payload)
+        return {"choices": [{"message": {"role": "assistant", "content": "{}"}}]}
+
+    monkeypatch.setattr(providers.cliproxy, "chat", fake_chat)
+    providers.SubscriptionProvider("codex", "", "gpt-5.6-sol", 0).chat(HI, deterministic=True)
+    assert "temperature" not in sent[0]

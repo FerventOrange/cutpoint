@@ -344,7 +344,8 @@ asks again; see [AI Chat](commands.md#ai-chat)), and Other model… takes any ot
   a smaller number if the model does not fit. A reply cut off at the end of the context is
   asked again with less in the conversation once, then the chat shows an error naming the size.
   AI Chat on Ollama also sends temperature 1.0, presence_penalty 1.5, top_k 20, top_p 0.95 and
-  num_predict 16384 (fixed; the Vision role keeps the model's own).
+  num_predict 16384 (fixed; the Vision role keeps the model's own); its reading of your message
+  (`read_intent`) uses temperature 0 and no presence_penalty, with the same context.
 - `consent`: the hosted providers the user agreed to send project text to, as
   `assistant-v3:<provider>@<host>` (for example `assistant-v3:anthropic@api.anthropic.com`; the
   host has its port when that is not the scheme's default); the AI Chat tab adds them. An entry without the `assistant-v3:` prefix (including `assistant-v2:`), saved by an earlier version
@@ -360,6 +361,17 @@ asks again; see [AI Chat](commands.md#ai-chat)), and Other model… takes any ot
   loopback address, except on the port of the [`cutpoint proxy`](commands.md#proxy) (the running
   proxy's port, else `CUTPOINT_CLIPROXY_PORT`, the port saved at its last start, or 18317), which forwards to hosted models; any other host, a LAN address too,
   is hosted.
+- `read_intent`: `true` (default) or `false`. With `true`, AI Chat first asks its own model what
+  your message asks for (the length of the whole video, an edit, advice, a removal, clearing the
+  sequence, a mix of kinds, dialogue), as a small JSON answer, so a message in any language gets
+  the length target, the nudges and the mix that English wording gets. It is one short extra
+  request per message to the same provider and model (only your message, which the chat sends
+  anyway; the same consent), given up after 25 s for Ollama on this machine and 15 s for
+  other models (hosted or another machine), and asked at temperature 0 where the provider takes
+  it (not through the subscription providers). The English rules still read every message and
+  win where they find something; the model only fills in what they did not, and gives no length
+  where the message names an English duration or clock time. `false` reads messages with the
+  English rules alone.
 - `frames_consent`: the projects whose video frames AI Chat may send to a hosted provider
   (`view_moment`, see [AI Chat](commands.md#ai-chat)): an object from a project folder to its
   `frames-v1:<provider>@<host>` entries, for example

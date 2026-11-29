@@ -199,6 +199,7 @@ _NO_TOOLS = ("support", "requires", "jinja", "enable")
 _OPTIONAL_FIELDS = (
     ("chat_template_kwargs", ("chat_template_kwargs", "enable_thinking")),
     ("response_format", ("response_format", "json_schema")),
+    ("temperature", ("temperature",)),
 )
 # an error that names no field: it is about chat_template_kwargs, the field servers do not all know
 _UNKNOWN_FIELD = (
@@ -303,9 +304,12 @@ class Provider(Protocol):
         tools: list[dict[str, Any]] | None = None,
         schema: dict[str, Any] | None = None,
         cancelled: Callable[[], bool] | None = None,
+        deterministic: bool = False,
     ) -> Reply:
         """One reply to ``messages``, with ``tools`` offered or constrained to ``schema``.
-        Raises :class:`CancelledError` soon after ``cancelled()`` turns true."""
+        Raises :class:`CancelledError` soon after ``cancelled()`` turns true. ``deterministic``:
+        temperature 0 and no presence penalty where the provider takes them (the intent reading
+        of :mod:`cutpoint.assistant.intent_reader`); the model and its context stay the same."""
         ...
 
     def tool_result(self, call: ToolCall, content: str) -> dict[str, Any]:
@@ -785,15 +789,20 @@ class OllamaProvider:
         tools: list[dict[str, Any]] | None = None,
         schema: dict[str, Any] | None = None,
         cancelled: Callable[[], bool] | None = None,
+        deterministic: bool = False,
     ) -> Reply:
         """Streamed, so a cancelled turn closes the request at the next chunk instead of
         waiting for the whole reply."""
+        options = self.options()
+        if deterministic:  # num_ctx stays: no reload
+            options["temperature"] = 0.0
+            options.pop("presence_penalty", None)
         payload: dict[str, Any] = {
             "model": self.resolve_model(),
             "messages": [_ollama_message(m) for m in messages],
             "stream": True,
             "think": False,  # a reply in seconds, not a reasoning trace that fills num_ctx
-            "options": self.options(),
+            "options": options,
         }
         if tools:
             payload["tools"] = tools
@@ -1076,6 +1085,7 @@ class OpenAIProvider(_HttpProvider):
         super().__init__(_openai_base(url or self.default_url), model, context_tokens, key)
         self._no_schema = False  # the server refused response_format: later calls leave it out
         self._no_thinking = False  # the server refused chat_template_kwargs: same
+        self._no_temperature = False  # the model refused temperature (deterministic): same
 
     @property
     def title(self) -> str:
@@ -1148,6 +1158,7 @@ class OpenAIProvider(_HttpProvider):
         tools: list[dict[str, Any]] | None = None,
         schema: dict[str, Any] | None = None,
         cancelled: Callable[[], bool] | None = None,
+        deterministic: bool = False,
     ) -> Reply:
         self._need_key()
         if self.responses:
@@ -1166,10 +1177,12 @@ class OpenAIProvider(_HttpProvider):
                 }
             if self.asks_no_thinking:
                 payload["chat_template_kwargs"] = dict(NO_THINKING)
+        if deterministic and not self._no_temperature:
+            payload["temperature"] = 0
         self._stop(cancelled)
         resp = self._send("POST", f"{self.url}/{endpoint}", payload, self.timeout)
         self._stop(cancelled)
-        for _ in range(2):  # each optional field is dropped once, then remembered
+        for _ in _OPTIONAL_FIELDS:  # each optional field is dropped once, then remembered
             refused = (
                 refused_field(self._why(resp), payload) if resp.status_code in (400, 422) else None
             )
@@ -1179,6 +1192,8 @@ class OpenAIProvider(_HttpProvider):
             logger.info("%s refused %s: asking without it", self.title, refused)
             if refused == "response_format":
                 self._no_schema = True
+            elif refused == "temperature":
+                self._no_temperature = True
             else:
                 self._no_thinking = True
             del payload[refused]
@@ -1351,6 +1366,7 @@ class AnthropicProvider(_HttpProvider):
 
     def __init__(self, url: str, model: str, context_tokens: int, key: str | None) -> None:
         super().__init__(_http_url(url or ANTHROPIC_URL), model, context_tokens, key)
+        self._no_temperature = False  # the model refused temperature (deterministic): left out
 
     @property
     def model(self) -> str:
@@ -1409,6 +1425,7 @@ class AnthropicProvider(_HttpProvider):
         tools: list[dict[str, Any]] | None = None,
         schema: dict[str, Any] | None = None,  # unused: in JSON mode the rules ask for JSON
         cancelled: Callable[[], bool] | None = None,
+        deterministic: bool = False,
     ) -> Reply:
         self._need_key()
         system, wire = _anthropic_messages(messages)
@@ -1429,10 +1446,18 @@ class AnthropicProvider(_HttpProvider):
                 for t in tools
                 if isinstance(fn := t.get("function"), dict)
             ]
+        if deterministic and not self._no_temperature:
+            payload["temperature"] = 0
         self._stop(cancelled)
         timeout = max(self.timeout, ANTHROPIC_TIMEOUT_S)  # a whole MAX_TOKENS reply
         resp = self._send("POST", f"{self.url}/v1/messages", payload, timeout)
         self._stop(cancelled)
+        if resp.status_code == 400 and refused_field(self._why(resp), payload) == "temperature":
+            logger.info("%s refused temperature: asking without it", self.title)
+            self._no_temperature = True
+            del payload["temperature"]
+            resp = self._send("POST", f"{self.url}/v1/messages", payload, timeout)
+            self._stop(cancelled)
         if resp.status_code >= 400:
             raise self._fail(resp)
         data = self._read(resp)
@@ -1653,7 +1678,10 @@ class SubscriptionProvider(OpenAIProvider):
         tools: list[dict[str, Any]] | None = None,
         schema: dict[str, Any] | None = None,
         cancelled: Callable[[], bool] | None = None,
+        deterministic: bool = False,
     ) -> Reply:
+        # deterministic is not sent: the proxy's models (Codex's among them) may refuse a
+        # temperature, and the reply is checked either way
         formatted_messages = [_format_openai_message(m) for m in messages]
         if self.name == "claude-code":
             has_identity = any(

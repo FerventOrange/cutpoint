@@ -269,14 +269,15 @@ def test_dialogue_is_named_by_its_words(text: str, named: bool) -> None:
 # -- the whole intent of a message ----------------------------------------------------------------
 
 INTENTS = [
-    ("make it 4 minutes", {"target_seconds": 240, "edit": True}),
-    ("make each clip 10 s", {"edit": True}),  # a clip's length, not the video's
+    ("make it 4 minutes", {"target_seconds": 240, "edit": True, "length_named": True}),
+    ("make each clip 10 s", {"edit": True, "length_named": True}),  # a clip's, not the video's
     ("what would you trim?", {"advice": True, "edit": True}),
     ("remove the intro", {"edit": True, "remove": True}),
     ("start over", {"remove": True, "clear": True}),
     ("add an occasional funny moment to break up the action", {"edit": True, "mix": True}),
     ("add some banter", {"edit": True, "dialogue": True}),
     ("hello there", {}),
+    ("ok like that?", {"advice": True, "advice_default": True}),  # only the question mark
 ]
 
 

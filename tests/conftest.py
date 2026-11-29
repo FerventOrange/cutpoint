@@ -119,6 +119,11 @@ def no_host_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     from cutpoint import category  # noqa: PLC0415
 
     monkeypatch.setattr(category.FootageVision, "client", lambda self: None)
+    # no intent request before a chat turn the UI starts (#1167): a scripted provider answers
+    # the turn only; tests of the reader give a turn its reader or put reader_for back
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    monkeypatch.setattr(intent_reader, "reader_for", lambda provider: None)
 
 
 @pytest.fixture
