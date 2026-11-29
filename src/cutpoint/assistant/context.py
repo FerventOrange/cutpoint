@@ -38,6 +38,7 @@ from cutpoint import state
 from cutpoint.config import source_path
 from cutpoint.events.scoring import LAUGH_STRONG
 from cutpoint.projectfiles import EVENTS_TXT, HIGHLIGHTS, TRANSCRIPT
+from cutpoint.selfcheck import KILL_WORDS
 from cutpoint.utils import data_block
 
 CHARS_PER_TOKEN = 2.5  # of JSON, data blocks and tool results (2.0-2.4); prose has about 4
@@ -474,6 +475,8 @@ class MomentTable:
         self._files: tuple[tuple[int, ...], dict[str, str]] | None = None  # file(): its key, names
         # the model runs on this machine: file() may tell sources apart by their folder's name
         self.local = False
+        # selfcheck.feed_state: whether the kill feed was read ("": unknown, "none": no kills)
+        self.kill_feed = ""
         extra = [s["id"] for s in segments if s["id"] not in self.candidates]
         for i, real in enumerate([*self.rank, *extra], 1):
             self._short[real] = f"m{i}"
@@ -583,6 +586,8 @@ class MomentTable:
         if isinstance(said, str) and said.strip():
             said = " ".join(said.split())
             out["said"] = said if full or len(said) <= SNIPPET_CHARS else said[:SNIPPET_CHARS] + "…"
+        if cand is not None and (n := _player_kills(cand)):
+            out["user_kills"] = n  # kills the feed credited to the player (player_tags)
         if (look := self.looks.get(real)) is not None:
             cap = SEEN_FULL_CHARS if full else SEEN_CHARS
             if look.seen:
@@ -732,6 +737,69 @@ def sequence_block(table: MomentTable) -> str:
     return data_block("sequence", _jsonl(rows) if rows else "(empty)")
 
 
+def _player_kills(cand: dict[str, Any]) -> int:
+    """Kills the analysis credited to the player in ``cand`` (``signals.events.player_kills``)."""
+    sig = cand.get("signals") if isinstance(cand.get("signals"), dict) else {}
+    ev = sig.get("events") if isinstance(sig.get("events"), dict) else {}
+    n = _num(ev.get("player_kills"))
+    return int(n) if n is not None and n > 0 else 0
+
+
+FEED_STATE = {
+    "no_tags": "player_tags is not set, so no kill is credited to the player",
+    "not_read": "the kill feed was not read (no feed region found, or it read almost nothing)",
+    "read": "the kill feed was read but none of its kills is credited to the player",
+}
+NO_KILL_CREDIT = (
+    "No moment has a kill credited to the user ({why}), so analysis cannot tell whose kills they "
+    "show. Describe a kill as the label or vision text does, never as the user's "
+    '(no "your kill", "you got it"). Asked for the user\'s kills: say analysis cannot tell, and '
+    "offer the moments that mention kills as unconfirmed."
+)
+
+
+def _kills_unattributed(table: MomentTable) -> bool:
+    """Whether moments mention kills (a label or what the vision model saw, by whole words) while
+    no moment has a kill credited to the player (:func:`_player_kills`)."""
+    if table.kill_feed == "none" or any(_player_kills(c) for c in table.candidates.values()):
+        return False
+    return any(KILL_WORDS.search(f"{k.label} {k.seen} {k.text}") for k in table.looks.values())
+
+
+MAX_CREDITED = 10  # moments the credited list names (credited_block)
+
+
+def credited(table: MomentTable) -> list[str]:
+    """Real ids of the ranked moments with kills credited to the player (:func:`_player_kills`),
+    the most kills first, then by rank."""
+    got = [(-_player_kills(table.candidates[r]), i, r) for i, r in enumerate(table.rank)]
+    return [r for n, _, r in sorted(got) if n]
+
+
+def credited_block(table: MomentTable) -> str:
+    """The moments with kills credited to the user, for the context before the moments, at most
+    :data:`MAX_CREDITED` of them; empty when no moment has credit."""
+    ids = credited(table)
+    if not ids:
+        return ""
+    shown = []
+    for real in ids[:MAX_CREDITED]:
+        n = _player_kills(table.candidates[real])
+        shown.append(f"{table.name(real)} {n} kill{'' if n == 1 else 's'}")
+    more = len(ids) - MAX_CREDITED
+    listed = ", ".join(shown) + (f", and {more} more" if more > 0 else "")
+    only = (
+        "Only these moments"
+        if more <= 0
+        else f"Only these and the {more} more that find_moments with credited true lists"
+    )
+    return (
+        f"Kills credited to the user by analysis (user_kills): {listed}. {only} are the user's "
+        "kills; a kill in any other moment is not confirmed as theirs. find_moments with "
+        "credited true lists them.\n"
+    )
+
+
 def seen_rules(table: MomentTable, *, images: bool = False) -> str:
     """The rules' paragraph on what analysis saw, naming only the fields, cues and searches
     (:data:`RECIPES`) that the project's moments have."""
@@ -745,6 +813,11 @@ def seen_rules(table: MomentTable, *, images: bool = False) -> str:
         fields.append("seen (what the vision model described)")
     if heard:
         fields.append("heard (laughter or scream detected)")
+    if any(_player_kills(c) for c in table.candidates.values()):
+        fields.append(
+            "user_kills (kills analysis credited to the user; only moments with user_kills (the "
+            "credited list) are the user's kills, a label or seen text saying kill is no credit)"
+        )
     if have:
         fields.append(
             f"cues, strengths 0-10, strongest first; a cue not listed is 0 or weaker than the "
@@ -776,6 +849,9 @@ def seen_rules(table: MomentTable, *, images: bool = False) -> str:
     out.append(
         f"find_moments{also}: look moments up with it and these fields before asking the user for moment ids."
     )
+    if _kills_unattributed(table):
+        why = FEED_STATE.get(table.kill_feed or "not_read", FEED_STATE["not_read"])
+        out.append(NO_KILL_CREDIT.format(why=why))
     return " ".join(out)
 
 
@@ -886,7 +962,8 @@ def build_messages(
     )
     seq = sequence_block(table)
     named = files_block(files or [], folder)
-    room = plan.chars - len(text_rules) - len(text) - len(seq) - len(named)
+    credit = credited_block(table)
+    room = plan.chars - len(text_rules) - len(text) - len(seq) - len(named) - len(credit)
     history: list[dict[str, Any]] = []
     spent = 0
     for turn in reversed(turns[-plan.turns :] if plan.turns else []):
@@ -932,7 +1009,8 @@ def build_messages(
     context = (
         f"The current sequence and the project's moments ({scores}; seq is the moment's "
         "position in the sequence, null when it is not in it):\n"
-        f"{goal}{seq}\n{data_block('moments', chr(10).join(rows) or '(none)')}{note}{named}"
+        f"{goal}{seq}\n{credit}{data_block('moments', chr(10).join(rows) or '(none)')}{note}"
+        f"{named}"
     )
     return [
         {"role": "system", "content": text_rules},

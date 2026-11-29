@@ -137,6 +137,8 @@ class Project:
     ranking_key: str | None = None
     # the project's files the model may name (context.project_files): names only
     files: list[dict[str, str]] = field(default_factory=list)
+    # selfcheck.feed_state: whether the kill feed was read ("": unknown, "none": no kills)
+    kill_feed: str = ""
     # the absolute project folder: given only to a model on this machine (Turn.folder)
     folder: str = ""
 
@@ -182,6 +184,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         self.project = project
         self.text = text
         self.table = context.MomentTable(project.candidates, project.segments, project.windows)
+        self.table.kill_feed = project.kill_feed
         self.table.durations = project.durations
         self.table.local = self._on_this_machine()  # before the earlier turns name files
         # the edges of the find_words hits of this turn and the earlier ones: an add or trim to

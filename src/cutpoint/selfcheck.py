@@ -86,14 +86,14 @@ def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _base(hl: dict[str, Any]) -> str:
+def base_style(hl: dict[str, Any]) -> str:
     """The built-in style the analysis ``hl`` ran as: its ``style_base``, else its style; a file
     without ``style`` has the fallback of :func:`cutpoint.styles.style_name` (#1015)."""
     return hl.get("style_base") or style_name(hl)
 
 
 def _gaming(hl: dict[str, Any]) -> bool:
-    return _base(hl) == "gaming"
+    return base_style(hl) == "gaming"
 
 
 def _tags(ev: dict[str, Any]) -> list[str]:
@@ -262,6 +262,38 @@ def feed_missing(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]
     ]
 
 
+def feed_state(ev: dict[str, Any] | None, hl: dict[str, Any] | None) -> str:
+    """Whether the kill feed was read, for the AI Chat, from what the analysis recorded: ``none``
+    (not a gameplay or funny analysis, and no feed region recorded: kills are no concern), ``""`` (no events.json), ``no_tags``
+    (``player_tags`` unset: no kill can be credited to the player), ``not_read`` (no feed region
+    with lines, or the self-checks ``feed_missing`` or ``feed_quiet`` found it) or ``read``."""
+    if not isinstance(hl, dict):
+        return "none"
+    # a gameplay project re-ranked to another style (rerank writes its base) keeps its feed
+    feed = any(
+        isinstance(s.get("feed_regions"), dict) and s["feed_regions"]
+        for s in _ocr_stats(ev if isinstance(ev, dict) else {}).values()
+    )
+    if base_style(hl) not in ("gaming", "funny") and not feed:
+        return "none"
+    if not isinstance(ev, dict) or not ev:
+        return ""
+    if not _tags(ev):
+        return "no_tags"
+    found = _dict(hl.get("settings")).get("self_checks")
+    codes = (
+        {f.get("code") for f in found if isinstance(f, dict)} if isinstance(found, list) else set()
+    )
+    if codes & {"feed_quiet", "feed_missing"}:
+        return "not_read"
+    for stat in _ocr_stats(ev).values():
+        for region in _dict(stat.get("feed_regions")).values():
+            lines = _dict(region).get("lines")
+            if _dict(region).get("label") == "feed" and isinstance(lines, int) and lines > 0:
+                return "read"
+    return "not_read"
+
+
 def _flagged(e: dict[str, Any], flag: str) -> bool:
     return bool(e.get(flag) or _dict(e.get("details")).get(flag))
 
@@ -379,7 +411,7 @@ def _detected_label(c: dict[str, Any]) -> bool:
 def label_dominates(hl: dict[str, Any]) -> list[dict[str, Any]]:
     """One detection-named label (:func:`_detected_label`) on more than :data:`LABEL_SHARE` of the
     candidates."""
-    if _base(hl) == "action-cam":
+    if base_style(hl) == "action-cam":
         return []  # its labels name telemetry (``fast``, ``carve``), not a detection
     cands = [c for c in hl.get("candidates") or [] if isinstance(c, dict)]
     if len(cands) < LABEL_MIN_CANDIDATES:

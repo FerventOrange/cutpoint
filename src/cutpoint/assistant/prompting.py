@@ -15,7 +15,15 @@ from typing import Any
 
 from cutpoint.assistant import context, errtext, lookfor, ranking, watch, words
 from cutpoint.assistant.providers import is_consent_exempt
-from cutpoint.assistant.toolcalls import _JSON_TOOLS, FINAL_TOOL, JSON_SCHEMA, TOOL_NAMES, TOOLS
+from cutpoint.assistant.toolcalls import (
+    _JSON_TOOLS,
+    FINAL_TOOL,
+    FIND_CREDITED,
+    JSON_FIND_CREDITED,
+    JSON_SCHEMA,
+    TOOL_NAMES,
+    TOOLS,
+)
 
 
 def _earlier_reply(turn: Mapping[str, Any]) -> str:
@@ -76,7 +84,12 @@ class Prompting:
         )
         tools = None
         if json_mode:
-            listed = [t for t, n in zip(_JSON_TOOLS, TOOL_NAMES, strict=True) if self._offered(n)]
+            credit = bool(context.credited(self.table))
+            listed = [
+                JSON_FIND_CREDITED if credit and n == FIND_CREDITED["function"]["name"] else t
+                for t, n in zip(_JSON_TOOLS, TOOL_NAMES, strict=True)
+                if self._offered(n)
+            ]
             tools = [
                 *listed,
                 *([ranking.JSON_TOOL] if self._styles else []),
@@ -149,6 +162,9 @@ class Prompting:
         if closing:
             return [t for t in TOOLS if t["function"]["name"] == FINAL_TOOL]
         base = [t for t in TOOLS if self._offered(t["function"]["name"])]
+        if context.credited(self.table):  # find_moments with its credited filter
+            name = FIND_CREDITED["function"]["name"]
+            base = [FIND_CREDITED if t["function"]["name"] == name else t for t in base]
         if self._styles:  # this turn's styles are the enum of its style
             base.append(ranking.tool([n for n, _ in self._styles]))
         return [*base, watch.TOOL] if self._watch else base

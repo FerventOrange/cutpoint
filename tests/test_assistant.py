@@ -645,3 +645,175 @@ def test_diff_marks_a_label_only_change_as_relabelled() -> None:
     assert rows[0]["changes"] == ["relabelled"]
     assert (rows[0]["before"]["label"], rows[0]["after"]["label"]) == ("old", "new")
     assert ops.diff([a], [a])[0]["changes"] == []
+
+
+def _kill_table(signals: dict[str, Any] | None, feed: str) -> context.MomentTable:
+    cand = {**CANDS[0], "vision_label": "a kill in the feed", "signals": signals or {}}
+    table = context.MomentTable([cand, {**CANDS[1], "signals": {}}], [])
+    table.kill_feed = feed
+    return table
+
+
+@pytest.mark.parametrize("feed", ["", "no_tags", "not_read", "read"])
+def test_kills_are_not_attributed_to_the_user_without_kill_credit(feed: str) -> None:
+    table = _kill_table(None, feed)
+    rules = context.rules(table)
+    assert "No moment has a kill credited to the user" in rules and "never as the user's" in rules
+    assert context.FEED_STATE.get(feed or "not_read", "") in rules
+    assert "user_kills" not in table.row("c1") and "user_kills" not in table.row("c1", full=True)
+
+
+def test_the_no_kill_credit_rule_needs_kill_words_and_no_credit() -> None:
+    plain = context.rules(context.MomentTable(list(CANDS), []))
+    assert "No moment has a kill credited" not in plain
+    skill = {**CANDS[0], "vision_label": "a skill shot"}  # not a kill word
+    assert "No moment has a kill credited" not in context.rules(context.MomentTable([skill], []))
+
+
+def test_credited_kills_show_per_moment_without_the_no_credit_rule() -> None:
+    table = _kill_table({"events": {"player_kills": 2}}, "read")
+    assert table.row("c1")["user_kills"] == 2 and table.row("c1", full=True)["user_kills"] == 2
+    assert "user_kills" not in table.row("c2")
+    rules = context.rules(table)
+    assert "credits no kill" not in rules and "No moment has a kill credited" not in rules
+    assert "user_kills (kills analysis credited to the user" in rules
+    assert "a label or seen text saying kill is no credit" in rules
+    assert "user_kills" not in context.rules(_kill_table(None, "read"))
+
+
+def test_the_no_kill_credit_rule_is_skipped_for_footage_without_kills() -> None:
+    """A sport-style analysis (feed_state "none") with "eliminated" in a vision label."""
+    cand = {**CANDS[0], "vision_label": "a rider eliminated from the race"}
+    table = context.MomentTable([cand], [])
+    table.kill_feed = "none"
+    assert "No moment has a kill credited" not in context.rules(table)
+    table.kill_feed = "not_read"
+    assert "No moment has a kill credited" in context.rules(table)
+
+
+def _credited_project() -> session.Project:
+    """c1 says kill without credit; c3 has 1 kill and c2 2 kills credited to the player."""
+    kills = {"c2": 2, "c3": 1}
+    cands = [
+        {
+            **c,
+            **({"label": "aerial combat kill"} if c["id"] == "c1" else {}),
+            "signals": {"events": {"player_kills": kills[c["id"]]}} if c["id"] in kills else {},
+        }
+        for c in CANDS
+    ]
+    proj = session.Project(cands, list(SEQ), durations(), "", "key0")
+    proj.kill_feed = "read"
+    return proj
+
+
+def test_the_credited_list_names_exactly_the_credited_moments_before_the_moments() -> None:
+    fake = FakeProvider([Reply("ok", [], {"role": "assistant", "content": "ok"})])
+    turn = run(fake, "show only my kills", proj=_credited_project())
+    t = turn.table
+    assert context.credited(t) == ["c2", "c3"]  # the most kills first
+    want = f"{t.name('c2')} 2 kills, {t.name('c3')} 1 kill. Only these moments"
+    block = context.credited_block(t)
+    assert want in block and t.name("c1") + " " not in block
+    ctx = fake.requests[0]["messages"][1]["content"]
+    assert block in ctx and ctx.index(block) < ctx.index("<<<DATA moments")
+    assert (
+        "only moments with user_kills (the credited list)"
+        in fake.requests[0]["messages"][0]["content"]
+    )
+
+
+def test_the_credited_list_is_capped() -> None:
+    cands = [
+        {**CANDS[0], "id": f"k{i}", "score": 90 - i, "signals": {"events": {"player_kills": 1}}}
+        for i in range(context.MAX_CREDITED + 3)
+    ]
+    block = context.credited_block(context.MomentTable(cands, []))
+    assert block.count(" 1 kill") == context.MAX_CREDITED and ", and 3 more." in block
+    assert "Only these and the 3 more that find_moments with credited true lists are" in block
+    assert "Only these moments" not in block
+    exact = context.credited_block(context.MomentTable(cands[: context.MAX_CREDITED], []))
+    assert "Only these moments are the user's kills" in exact and "more" not in exact
+
+
+def test_without_credit_nothing_about_credited_kills_is_sent() -> None:
+    """No credit (the NO_KILL_CREDIT path) and a project without kills keep main's context."""
+    for proj in (project(), _kill_project_without_credit()):
+        fake = FakeProvider([Reply("ok", [], {"role": "assistant", "content": "ok"})])
+        turn = run(fake, "show only my kills", proj=proj)
+        assert context.credited_block(turn.table) == ""
+        sent = fake.requests[0]
+        assert "Kills credited to the user" not in sent["messages"][1]["content"]
+        assert sent["tools"] == toolcalls.TOOLS
+        assert "credited" not in json.dumps(sent["tools"])
+
+
+def _kill_project_without_credit() -> session.Project:
+    proj = session.Project(
+        [{**CANDS[0], "label": "aerial combat kill"}, *CANDS[1:]],
+        list(SEQ),
+        durations(),
+        "",
+        "key0",
+    )
+    proj.kill_feed = "read"
+    return proj
+
+
+def test_find_moments_offers_the_credited_filter_only_with_credit() -> None:
+    fake = FakeProvider([call("find_moments", query="kill", credited=True)])
+    turn = run(fake, "show only my kills", proj=_credited_project())
+    tools = {t["function"]["name"]: t["function"] for t in fake.requests[0]["tools"]}
+    props = tools["find_moments"]["parameters"]["properties"]
+    assert (
+        props["credited"]["type"] == "boolean"
+        and "user's kills" in tools["find_moments"]["description"]
+    )
+    assert tools["find_moments"]["parameters"]["required"] == ["query"]
+    found = fake.requests[1]["messages"][-1]["content"]
+    t = turn.table
+    ids = re.findall(r'"id":\s*"(m\d+)"', found)
+    assert ids == [t.name("c2"), t.name("c3")]  # c1's "kill" label is no credit
+    assert '"user_kills"' in found
+    event = turn.view()["events"][0]
+    assert event["name"] == "find_moments" and event["credited"] is True and event["found"] == 2
+
+
+def test_find_moments_credited_puts_query_matches_first_and_needs_no_query() -> None:
+    fake = FakeProvider(
+        [
+            call("find_moments", query="crash", credited=True),
+            call("find_moments", credited=True),
+            call("find_moments", query="kill", credited="true"),  # a weak model's string
+        ]
+    )
+    turn = run(fake, "my kills", proj=_credited_project())
+    t = turn.table
+    first, second = (fake.requests[i]["messages"][-1]["content"] for i in (1, 2))
+    assert re.findall(r'"id":\s*"(m\d+)"', first) == [t.name("c3"), t.name("c2")]
+    assert re.findall(r'"id":\s*"(m\d+)"', second) == [t.name("c2"), t.name("c3")]
+    third = fake.requests[3]["messages"][-1]["content"]
+    assert re.findall(r'"id":\s*"(m\d+)"', third) == [t.name("c2"), t.name("c3")]
+
+
+def test_find_moments_credited_without_credit_says_analysis_cannot_tell() -> None:
+    fake = FakeProvider(
+        [call("find_moments", query="kill", credited=True), call("find_moments", query="")]
+    )
+    run(fake, "my kills", proj=_kill_project_without_credit())
+    first, second = (fake.requests[i]["messages"][-1]["content"] for i in (1, 2))
+    assert first.startswith("no moment has a kill credited to the user")
+    assert second == "error: query must be text"
+
+
+def test_json_mode_lists_the_credited_filter_only_with_credit() -> None:
+    def json_tools(proj: session.Project) -> str:
+        fake = FakeProvider(
+            [Reply(json.dumps({"tool": "reply", "text": "ok"}))], Capabilities(False, True)
+        )
+        run(fake, "my kills", proj=proj)
+        return fake.requests[0]["messages"][0]["content"]
+
+    assert toolcalls.JSON_FIND_CREDITED in json_tools(_credited_project())
+    plain = json_tools(_kill_project_without_credit())
+    assert "find_moments {query, limit?}" in plain and "credited" not in plain
