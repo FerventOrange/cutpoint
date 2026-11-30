@@ -466,9 +466,10 @@ def test_reanalyze_asks_again_for_an_action_cam_style_that_fell_back(tmp_path, m
     ("settings", "vision"),
     [
         ({"vision_requested": True, "vision_used": False}, True),  # asked; Ollama was down
-        # not asked: no rating (None: as no --vision given; the HUD map and overlays as usual)
+        # not asked for (None: the default, so rated on re-analysis, quietly; the HUD map and
+        # overlays as usual)
         ({"vision_requested": False, "vision_used": False}, None),
-        # before vision was opt-in: an automatic run is no request, so no Ollama call now
+        # an older run that recorded no request: the default
         ({"vision_used": True}, None),
         ({}, None),
         # --no-vision recorded (#1069 V1): every vision call stays off
@@ -485,6 +486,19 @@ def test_reanalyze_uses_vision_only_when_the_earlier_run_asked_for_it(
     monkeypatch.setattr(analyze, "analyze", lambda *a, **kw: seen.update(kw) or proj)
     reanalyze.reanalyze(proj)
     assert seen["vision"] is vision
+
+
+def test_reanalyze_never_rates_a_360_project(tmp_path, monkeypatch):
+    """360 analyses never rate frames: a pano.json project analysed before vision_off was
+    recorded (no vision_off) is not rated on re-analysis."""
+    proj = tmp_path / "proj"
+    write(proj / "highlights.json", json.dumps({"style": "action", "sources": [], "settings": {
+        "inputs": [str(tmp_path / "a.mp4")], "vision_requested": False}}))  # fmt: skip
+    write(proj / "pano.json", json.dumps({"clips": []}))
+    seen: dict = {}
+    monkeypatch.setattr(analyze, "analyze", lambda *a, **kw: seen.update(kw) or proj)
+    reanalyze.reanalyze(proj)
+    assert seen["vision"] is False
 
 
 def _words(probs, texts=None):

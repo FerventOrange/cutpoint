@@ -566,9 +566,9 @@ def test_analyze_follows_settings_saved_just_before(
         res = client.post(f"/api/projects/{pid}/jobs", json={"action": "analyze"})
         assert res.status_code == 200
     assert [("--vision" in a, "--no-vision" in a) for a in captured] == [
-        (True, False),
-        (False, False),  # unticked: the key is gone, so neither flag
-        (True, False),
+        (False, False),  # ticked: the key is removed (the default), so neither flag
+        (False, True),  # unticked: "vision": false
+        (False, False),
     ]
 
 

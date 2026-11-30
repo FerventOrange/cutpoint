@@ -19,6 +19,7 @@ from typing import Any
 import cv2
 import numpy as np
 import pytest
+import requests
 
 import cutpoint.actioncam as actioncam
 from analyze_steps_helpers import last_states, progress_lines
@@ -131,11 +132,13 @@ def test_skipped_steps_carry_the_plan_reasons(run, capsys):
 
 class _consent_rater:
     consent_needed = "no consent"
+    warned = 0
 
     def __init__(self, **_):
-        pass
+        type(self).warned = 0
 
-    def warn_consent(self):
+    def warn_consent(self, **_):
+        type(self).warned += 1
         return "needs consent"
 
 
@@ -157,6 +160,69 @@ def test_vision_without_consent_records_the_stop(run, monkeypatch):
     run.go(vision=True)
     hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
     assert hl["settings"]["vision"] == {"rated": 0, "stopped": "consent"}
+
+
+def _warning_codes(result) -> list[str]:
+    return [w["code"] for w in result.warnings]
+
+
+def test_vision_is_on_by_default(run, capsys):
+    """No --vision, no --no-vision (None): the moments are rated, quietly."""
+    with jsonout.run("analyze") as result:
+        run.go(vision=None)
+    assert last_states(progress_lines(capsys))["vision"]["state"] == "done"
+    assert run.rated == 1
+    assert "vision_unavailable" not in _warning_codes(result)
+
+
+def test_no_vision_rates_nothing(run, capsys):
+    run.go(vision=False)
+    got = last_states(progress_lines(capsys))["vision"]
+    assert got["state"] == "skipped" and "vision is off" in got["detail"]
+    assert run.rated == 0
+    hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
+    assert hl["settings"]["vision_off"] is True
+
+
+def test_default_vision_without_a_model_is_one_info_line_and_no_warning(
+    run, capsys, caplog, monkeypatch
+):
+    """On by default but no Ollama: the real rater says why in one INFO line; no WARNING, no
+    --json warning, and the run completes with the stop recorded."""
+    monkeypatch.setattr(vision_step, "VisionRater", vision.VisionRater)
+
+    def down(*_a, **_k):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(vision, "ollama_get", down)
+    with caplog.at_level(logging.INFO), jsonout.run("analyze") as result:
+        run.go(vision=None)
+    skipped = [r for r in caplog.records if "skipping vision" in r.getMessage()]
+    assert [r.levelno for r in skipped] == [logging.INFO]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "vision_unavailable" not in _warning_codes(result)
+    assert last_states(progress_lines(capsys))["vision"]["state"] == "skipped"
+    assert (run.proj / "highlights.json").is_file()
+    hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
+    assert hl["settings"]["vision"] == {"rated": 0, "stopped": "unavailable"}
+
+
+def test_asked_for_vision_without_a_model_warns(run):
+    """--vision (True): a missing model is still the vision_unavailable warning."""
+    run.vision_ok = False
+    with jsonout.run("analyze") as result:
+        run.go(vision=True)
+    assert "vision_unavailable" in _warning_codes(result)
+
+
+@pytest.mark.parametrize("vision_arg", [None, True])
+def test_vision_without_consent_warns_by_default_too(run, monkeypatch, vision_arg):
+    """The consent case is unchanged: nothing is sent and the consent warning is given, with
+    --vision or by default."""
+    monkeypatch.setattr(vision_step, "VisionRater", _consent_rater)
+    with jsonout.run("analyze"):
+        run.go(vision=vision_arg)
+    assert _consent_rater.warned == 1 and run.rated == 0
 
 
 def test_vision_is_skipped_on_a_bad_ollama_port(run, capsys, monkeypatch):

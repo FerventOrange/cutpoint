@@ -1367,6 +1367,31 @@ def test_a_hosted_unset_model_is_resolved_before_the_cached_ratings(home, tmp_pa
 
 
 @pytest.mark.parametrize(
+    ("recorded", "want"),
+    [
+        ({"vision_requested": True}, True),  # asked for: as the analysis did
+        ({"vision_requested": False}, None),  # the default (on, quiet): cached ratings are used
+        ({}, None),  # an older file
+        ({"vision_requested": False, "vision_off": True}, False),  # --no-vision stays off
+    ],
+)
+def test_a_rerank_follows_the_vision_setting_the_analysis_recorded(
+    home, tmp_path, monkeypatch, recorded, want
+):
+    project = make_project(home, tmp_path)
+    hl = read(project)
+    hl["settings"].pop("vision_requested", None)
+    hl["settings"].update(recorded)
+    seen: list = []
+    real = analyze.rank_parts
+    monkeypatch.setattr(
+        analyze, "rank_parts", lambda *a, **kw: seen.append(kw["vision"]) or real(*a, **kw)
+    )
+    rerank.ranked(project, hl, get_style("funny"))
+    assert seen == [want]
+
+
+@pytest.mark.parametrize(
     ("context", "vision_context", "want"),
     [
         (None, ..., None),

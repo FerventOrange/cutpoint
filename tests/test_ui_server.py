@@ -1588,9 +1588,10 @@ def test_a_resumed_analysis_without_a_style_uses_the_default(
         ({"vision_assistant": {"provider": "codex"}}, ["--vision"], "funny", True),
         # neither --vision nor --no-vision: the vision setting of config.json
         ({"vision": True, "vision_assistant": {"provider": "codex"}}, [], "funny", True),
-        # vision unset: only auto asks the vision model (the unsure-source check)
+        # vision unset: on by default
         ({"vision_assistant": {"provider": "codex"}}, [], "auto", True),
-        ({"vision_assistant": {"provider": "codex"}}, [], "gaming", False),
+        ({"vision_assistant": {"provider": "codex"}}, [], "gaming", True),
+        ({"vision": False, "vision_assistant": {"provider": "codex"}}, [], "gaming", False),
         # an explicit Ollama option wins over a subscription Vision model and the chat model
         (
             {"vision_assistant": {"provider": "codex"}, **CHAT},

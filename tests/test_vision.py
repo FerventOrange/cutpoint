@@ -21,7 +21,7 @@ import pytest
 import requests
 
 import cutpoint.analyze
-from conftest import HOP, SLED, needs_ffmpeg
+from conftest import HOP, SLED, needs_ffmpeg, set_config
 from cutpoint import activity, backends, cache, cli, errors, vision, vision_record, vision_step
 from cutpoint.styles import get_style
 from vision_helpers import Resp
@@ -488,12 +488,40 @@ def _argv(video: Path, *flags: str, style: str = "commentary") -> list[str]:
     return ["analyze", str(video), "--style", style, "--out", "v", "--no-scenes", *flags, *skip]
 
 
+def _settings(home: Path) -> dict:
+    return json.loads((home / "projects" / "v" / "highlights.json").read_text("utf-8"))["settings"]
+
+
 @needs_ffmpeg
-def test_analyze_does_not_use_vision_by_default_even_when_ollama_is_reachable(video, home, rater):
+def test_analyze_rates_with_vision_by_default(video, home, rater):
+    """On by default: no flag, no config.json key; asked for is recorded only when explicit."""
     assert cli.main(_argv(video, style="gaming")) == 0
-    assert rater.calls == []  # not even asked whether Ollama is there
-    st = json.loads((home / "projects" / "v" / "highlights.json").read_text("utf-8"))["settings"]
-    assert (st["vision_requested"], st["vision_used"]) == (False, False)
+    assert rater.calls[:3] == ["init", "available", "rate"]
+    st = _settings(home)
+    assert (st["vision_requested"], st["vision_used"]) == (False, True)
+    assert "vision_off" not in st
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("how", ["flag", "config"])
+def test_analyze_does_not_use_vision_when_turned_off(video, home, rater, how):
+    """--no-vision or "vision": false asks the model nothing, not even whether it is there."""
+    if how == "config":
+        set_config(home, vision=False)
+    assert cli.main(_argv(video, *(["--no-vision"] if how == "flag" else []), style="gaming")) == 0
+    assert rater.calls == []
+    st = _settings(home)
+    assert (st["vision_requested"], st["vision_used"], st["vision_off"]) == (False, False, True)
+
+
+@needs_ffmpeg
+def test_analyze_vision_flag_overrides_config_false(video, home, rater):
+    set_config(home, vision=False)
+    assert cli.main(_argv(video, "--vision", style="gaming")) == 0
+    assert rater.calls[:3] == ["init", "available", "rate"]
+    st = _settings(home)
+    assert (st["vision_requested"], st["vision_used"]) == (True, True)
+    assert "vision_off" not in st
 
 
 @needs_ffmpeg

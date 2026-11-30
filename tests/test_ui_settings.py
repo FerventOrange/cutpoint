@@ -235,7 +235,7 @@ def test_settings_report_the_folder_the_lock_and_the_config_file(
     assert got["projects_dir"] == str(config.projects_dir())
     assert got["projects_dir_locked"] is False
     assert got["config_file"] == str(home / "config.json")
-    assert got["vision"] is False and got["vision_model"]
+    assert got["vision"] is True and got["vision_model"]  # on by default
     locked = tmp_path / "locked"
     monkeypatch.setenv("CUTPOINT_PROJECTS_DIR", str(locked))
     config.get_config.cache_clear()
@@ -318,21 +318,23 @@ def test_put_settings_saves_the_vision_default(
     res = client.put("/api/settings", json={"vision": True})
     assert res.status_code == 200, res.text
     assert res.json()["vision"] is True
-    assert json.loads(cfg.read_text("utf-8")) == {"player_tags": ["Me"], "vision": True}
-    assert client.get("/api/settings").json()["vision"] is True
-    assert config.get_config().vision is True
-
-    # Unticking removes the key (the default) instead of writing false (#919).
-    assert client.put("/api/settings", json={"vision": False}).json()["vision"] is False
-    assert config.get_config().vision is None
+    # Ticking restores the default (on) by removing the key, not by writing true.
     assert json.loads(cfg.read_text("utf-8")) == {"player_tags": ["Me"]}
-    assert client.put("/api/settings", json={"vision": True}).json()["vision"] is True
+    assert client.get("/api/settings").json()["vision"] is True
+    assert config.get_config().vision is None
 
-    both = {"projects_dir": str(tmp_path), "vision": True}
+    # Unticking writes false: the rating is on by default, so no key would mean on.
+    assert client.put("/api/settings", json={"vision": False}).json()["vision"] is False
+    assert config.get_config().vision is False
+    assert json.loads(cfg.read_text("utf-8")) == {"player_tags": ["Me"], "vision": False}
+    assert client.put("/api/settings", json={"vision": True}).json()["vision"] is True
+    assert json.loads(cfg.read_text("utf-8")) == {"player_tags": ["Me"]}
+
+    both = {"projects_dir": str(tmp_path), "vision": False}
     got = client.put("/api/settings", json=both).json()
-    assert got["vision"] is True and got["projects_dir"] == str(tmp_path)
+    assert got["vision"] is False and got["projects_dir"] == str(tmp_path)
     data = json.loads(cfg.read_text("utf-8"))
-    assert data == {"player_tags": ["Me"], "vision": True, "projects_dir": str(tmp_path)}
+    assert data == {"player_tags": ["Me"], "vision": False, "projects_dir": str(tmp_path)}
 
     other = tmp_path / "other"  # a later folder replaces the old one in place; other keys stay
     other.mkdir()
@@ -355,16 +357,16 @@ def test_put_settings_vision_needs_a_boolean_and_no_folder_rules(
     assert client.put("/api/settings", json={"vision": True}).status_code == 200
     both = {"vision": False, "projects_dir": str(tmp_path)}
     assert client.put("/api/settings", json=both).status_code == 409
-    assert json.loads((home / "config.json").read_text("utf-8")) == {"vision": True}
+    assert json.loads((home / "config.json").read_text("utf-8")) == {}
 
 
-def test_settings_show_a_wrongly_typed_vision_as_off_and_replace_it(
+def test_settings_show_a_wrongly_typed_vision_as_the_default_and_replace_it(
     client: TestClient, home: Path
 ) -> None:
     set_config(home, vision="yes")
     assert client.get("/api/projects").status_code == 409  # rejected by get_config
-    assert client.get("/api/settings").json()["vision"] is False
-    assert client.put("/api/settings", json={"vision": True}).status_code == 200
+    assert client.get("/api/settings").json()["vision"] is True
+    assert client.put("/api/settings", json={"vision": False}).status_code == 200
     assert client.get("/api/projects").status_code == 200
 
 
