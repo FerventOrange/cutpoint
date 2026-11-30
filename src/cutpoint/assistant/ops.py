@@ -26,9 +26,11 @@ Ops (positions count from 1):
   that stretch of the edited video, in seconds of its planned length (the ``len`` the model
   sees, :mod:`cutpoint.assistant.amounts`). Rows wholly inside it go (keep_range: wholly
   outside), rows across an edge are shortened, and a cut inside one row splits it: the second
-  piece is a new row as an ``add_range`` row's, with the label and not exact. An edge that falls
-  inside an utterance, a dialogue stretch or an event (``planner``) moves out of it, and the
-  movable edge settles the planned amount within :func:`amounts.tolerance`; ``"exact": true``
+  piece is a new row as an ``add_range`` row's, with the label and not exact. An edge moves to
+  the nearest pause at most :data:`amounts.RANGE_SNAP_S` away (out of a dialogue stretch or an
+  event, ``planner``, else to a sentence end, else off a word: :func:`amounts.snap`), and the
+  movable edge settles the planned amount within :func:`amounts.tolerance`. ``from``/``to`` and
+  ``start``/``end`` are taken for ``edit_from``/``edit_to``; ``"exact": true``
   cuts at exactly these times and makes the rows cut exact. Exact rows are not shortened or
   split. :attr:`Outcome.adjustments` has a line for the user on each.
 * ``{"op": "order", "ids"}``: every sequence id once, in the new order.
@@ -96,7 +98,6 @@ MAX_GROW_S = 10.0  # a trim moves an edge outward by at most this much per propo
 ADD_SLACK_S = 10.0  # an add's start and end stay this close to the moment's own window
 # What a range op's edge was moved out of, in its line for the user
 KEPT_WHOLE = {
-    "utterance": "a sentence",
     "dialogue": "a dialogue stretch",
     "event": "an event and its reaction",
 }
@@ -123,11 +124,14 @@ class Outcome:
 
 class Planner(Protocol):
     """What the range ops need of :class:`cutpoint.assistant.edges.EdgePlanner`: the rows'
-    exported edges, the stretches a cut stays out of, and phrase ends (``snap``)."""
+    exported edges, the stretches a cut stays out of, the words a cut goes between, and phrase
+    ends (``snap``)."""
 
     def plan(self, rows: Sequence[dict[str, Any]]) -> dict[str, tuple[float, float]]: ...
 
     def protected(self, source: str) -> list[tuple[float, float, str]]: ...
+
+    def words(self, source: str) -> list[dict[str, Any]]: ...
 
     def phrase_end(self, source: str, t: float) -> float: ...
 
@@ -525,6 +529,9 @@ def _range(
     (see the module's docstring; the ids it removes join ``removed``) and the user's line on it
     (edit positions, no ids or names)."""
     cut = op["op"] == "cut_range"
+    for key, aliases in (("edit_from", ("from", "start")), ("edit_to", ("to", "end"))):
+        given = next((k for k in (key, *aliases) if op.get(k) is not None), key)
+        op = {**op, key: op.get(given)}  # a small model's from/to or start/end
     first, last = _number(op, "edit_from", where), _number(op, "edit_to", where)
     if first is None or last is None:
         raise OpsError(f"{where}: needs edit_from and edit_to, in seconds of the edited video")
@@ -546,15 +553,19 @@ def _range(
     sign = (1.0 if movable == 1 else -1.0) * (1.0 if cut else -1.0)
     # how close the settling edge may come to the other one: a keep keeps half of its stretch
     least = MIN_EXPORT_S if cut else max(MIN_EXPORT_S, (last - first) / 2)
-    guarded: dict[str, list[amounts.Guard]] = {}
+    guarded: dict[str, tuple[list[amounts.Guard], amounts.Talk]] = {}
 
     def place(source: str, t: float) -> amounts.Cut:
         if exact:
             return amounts.Cut(t, t, exact=True)
         if source not in guarded:
             kept = planner.protected(source) if planner is not None else []
-            guarded[source] = amounts.guards(kept)
-        return amounts.snap(t, guarded[source], (w for s, w in words if s == source))
+            said = planner.words(source) if planner is not None else []
+            # speech that runs on is cut at its pauses: only dialogue and events are kept whole
+            spans = amounts.guards(s for s in kept if s[2] != "utterance")
+            guarded[source] = (spans, amounts.Talk.of(said))
+        spans, talk = guarded[source]
+        return amounts.snap(t, spans, (w for s, w in words if s == source), talk)
 
     def attempt(
         shift: float,
@@ -597,8 +608,13 @@ def _range(
         if abs(moved) >= 0.05:
             said.append(f"{side} moved {moved:+.1f} s {why}")
             whys += [why] * (why not in whys and why.startswith("to keep"))
-    if shown[1] - shown[0] < 0.05:  # both edges moved out of one span: the asked range stays
-        shown, said = [first, last], [" ".join(["nothing", *whys[:1]])]
+    if shown[1] - shown[0] < 0.05:  # both edges snapped to one point: the asked range stays
+        ends = (info.moves.get(a, (0.0, "")), info.moves.get(b, (0.0, "")))
+        whys = whys or [w for _m, w in ends if w][:1]
+        shown, said = (
+            [first, last],
+            [" ".join(["both edges moved", *whys[:1]]) + ", onto one point"],
+        )
     n = info.counts
     parts = [f"removed {n['removed']} clip{'s' * (n['removed'] != 1)}"] if n["removed"] else []
     parts += [f"{w} {n[w]}" for w in ("shortened", "split") if n[w]]
@@ -608,16 +624,21 @@ def _range(
     amount = f"{_secs(done)} s {'cut' if cut else 'kept'}"
     if abs(done - (last - first)) > tol:
         amount += f" of the {_secs(last - first)} s asked"
-    extra = (b - last if movable == 1 else first - a) * (1.0 if cut else -1.0)
-    if abs(extra) >= 0.05:  # positive: the edit lost more, as the export keeps tails
-        more = (extra > 0) == cut
-        back = abs((b - a) - (got if cut else total - got))  # what the export changed itself
+    # the amount against the range stated: what the settling edge and the export's own tails
+    # and clip ends added (positive: more cut, or more kept)
+    gap = done - (shown[1] - shown[0])
+    if abs(gap) >= GAP_SHOWN_S:
+        settled = (b - last if movable == 1 else first - a) * (1.0 if cut else -1.0)
+        settled = settled if cut else -settled
+        export = gap - settled
         why = (
-            ("as the export keeps tails" if extra > 0 else "as the export moves clip ends")
-            if back >= abs(extra) / 2
-            else "as the settling edge moved"
+            "as the settling edge moved"
+            if abs(settled) >= abs(export)
+            else "as the export keeps tails"
+            if (export > 0) != cut
+            else "as the export moves clip ends"
         )
-        amount += f" ({_secs(abs(extra))} s {'more' if more else 'less'}, {why})"
+        amount += f" ({_secs(abs(gap))} s {'more' if gap > 0 else 'less'}, {why})"
     fine = shown[1] - shown[0] < 10
     line = (
         f"{'Cut' if cut else 'Kept'} {_clock(shown[0], fine)}\u2013{_clock(shown[1], fine)} "
@@ -628,6 +649,7 @@ def _range(
     return out, line
 
 
+GAP_SHOWN_S = 0.5  # an amount this far from the range stated says why
 TAKE_REST = "to take the rest of a clip"
 EXACT_WHOLE = "as an exact clip is kept whole"
 
@@ -730,9 +752,7 @@ def _cut_rows(
                     info.moves[t] = (p0 - p1, TAKE_REST)
                 continue
             for c, x in ((head, h), (tail, t)):
-                if c is not None and x is not None:
-                    # what the snap moved: the export puts back what the raw range cuts off
-                    info.held += c.asked - c.t if c is head else c.t - c.asked
+                if c is not None and x is not None:  # a snap is bounded: settled like a tail
                     info.moves[x] = (c.t - c.asked, _snap_why(c))
             made.append((start, end))
         joined: list[tuple[float, float]] = []
@@ -783,10 +803,10 @@ def _holds(outer: dict[str, Any], inner: dict[str, Any]) -> bool:
 
 
 def _snap_why(c: amounts.Cut) -> str:
-    """Why a cut edge moved: out of the spans it fell in, or onto a found word."""
+    """Why a cut edge moved: out of the spans it fell in, to a pause, or onto a found word."""
     if c.kinds:
         return f"to keep {' and '.join(KEPT_WHOLE[k] for k in c.kinds)} whole"
-    return "onto a found word" if c.exact else ""
+    return "onto a found word" if c.exact else c.why
 
 
 def _secs(t: float) -> str:
