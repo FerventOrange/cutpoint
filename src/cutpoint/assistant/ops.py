@@ -921,7 +921,7 @@ def _shorten(
         out: dict[int, float] = {}
         for i in open_:
             if amount <= f_all:
-                out[i] = max(0.0, amount) * free[i] / f_all
+                out[i] = max(0.0, amount) * free[i] / f_all if f_all > 0 else 0.0
             else:
                 more = min(amount - f_all, r_all)
                 out[i] = free[i] + (more * rest[i] / r_all if r_all > 0 and more > 0 else 0.0)

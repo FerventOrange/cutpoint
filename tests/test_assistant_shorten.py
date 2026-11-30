@@ -13,8 +13,10 @@ from assistant_helpers import A, B
 from cutpoint.assistant import amounts, ops
 from test_assistant_cut_range import (
     SHORTEN_KINDS,
+    PurePlanner,
     in_words,
     random_op,
+    said,
     snapped_within_the_bound,
     world,
 )
@@ -88,3 +90,46 @@ def test_shorten_cuts_the_amount_within_tolerance_or_says_what_was_asked(
         ), line
         moves = [float(m) for g in MOVED.findall(line) for m in re.findall(r"[-+][\d.]+", g)]
         assert all(abs(m) <= amounts.RANGE_SNAP_S + 0.05 for m in moves), line
+
+
+def no_room_world() -> tuple[PurePlanner, list[list[dict]]]:
+    """Invented sequences with no free room: clips that are speech to their planned edges, and
+    rows at the export's minimum length."""
+    words = said(10.0, *([0.4] * 40), gap=0.0) + said(30.0, *([0.4] * 20), gap=0.0)
+    whole = [{"id": "a", "source": A, "start": 10.0, "end": 26.0, "label": "x"}]
+    two = [
+        {"id": "a", "source": A, "start": 10.0, "end": 18.0, "label": "x"},
+        {"id": "b", "source": A, "start": 30.0, "end": 38.0, "label": "y"},
+    ]
+    least = [
+        {"id": "a", "source": A, "start": 10.0, "end": 10.0 + ops.MIN_EXPORT_S, "label": "x"},
+        {"id": "b", "source": A, "start": 30.0, "end": 38.0, "label": "y"},
+    ]
+    return PurePlanner({A: words}, {A: []}, 200.0), [whole, two, least]
+
+
+@pytest.mark.parametrize("exact", [None, True, False])
+@pytest.mark.parametrize("mode", ["start", "end", "each", "evenly"])
+@pytest.mark.parametrize("seconds", [0.1, 1.0, 5.0])
+def test_shorten_with_no_free_room_gives_a_result_or_an_error_text(
+    mode: str, exact: bool | None, seconds: float
+) -> None:
+    """No clip has free room (speech to the planned edges, rows at MIN_EXPORT_S): the settle
+    probes an amount of 0 or less; it ends in a result or an error text, never a division by
+    zero (``from: evenly`` and ``exact: true`` was one)."""
+    planner, sequences = no_room_world()
+    d = ops.Durations({A: 200.0, B: 30.0}, lambda _p: None)
+    op = {"op": "shorten", "seconds": seconds, "from": mode}
+    if exact is not None:
+        op["exact"] = exact
+    for seq in sequences:
+        for plan in (planner, None):
+            out = ops.apply_ops(seq, [op], [], d, planner=plan)
+            assert out.error or out.after is not None, (seq, op)
+
+
+def test_settle_probing_a_zero_or_negative_shift_does_not_divide() -> None:
+    """``amounts.settle`` with a cut that gives the same planned seconds at every shift (no
+    slope) ends with the best try, not an exception."""
+    found = amounts.settle(lambda shift: (shift, 0.0), 2.0, 0.1)
+    assert found is not None and found[1] == 0.0
