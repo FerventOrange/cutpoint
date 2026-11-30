@@ -274,7 +274,10 @@ INTENTS = [
         "make each clip 10 s",
         {"edit": True, "length_excluded": True, "trim_excluded": True},
     ),  # a clip's, not the video's
-    ("what would you trim?", {"advice": True, "edit": True, "trim_excluded": True}),
+    (
+        "what would you trim?",
+        {"advice": True, "edit": True, "trim_excluded": True, "trims_time": True},
+    ),
     ("remove the intro", {"edit": True, "remove": True}),
     ("start over", {"remove": True, "clear": True}),
     ("add an occasional funny moment to break up the action", {"edit": True, "mix": True}),
@@ -282,6 +285,79 @@ INTENTS = [
     ("hello there", {}),
     ("ok like that?", {"advice": True, "advice_default": True}),  # only the question mark
 ]
+
+
+# -- a request to take time off (#1354) ------------------------------------------------------------
+
+TRIMS_TIME = [
+    ("trim the first 5 minutes", True),
+    ("shorten m3", True),
+    ("shave a bit off the ending", True),
+    ("tighten the middle", True),
+    ("trim 30 seconds", True),
+    ("cut 2 minutes from the intro", True),  # a bare cut, but a length taken off
+    ("cut the first 2 minutes", True),
+    ("cut the crash", False),  # a bare cut removes
+    ("remove m3", False),
+    ("make it 2 minutes", False),  # the video's length
+    ("make it 30 s longer", False),  # a length set aside, but no cut verb
+    ("make it 30 s shorter", True),
+    ("take 30 seconds off the end", True),
+    ("lose 2 minutes from the intro", True),
+    ("skip the first 5 minutes", True),
+    ("add 20 s to m3", False),
+    ("start with the clip at 2:15", False),  # a moment's place
+]
+
+
+@pytest.mark.parametrize(("text", "trims"), TRIMS_TIME, ids=[text for text, _ in TRIMS_TIME])
+def test_a_request_to_take_time_off_is_read_and_a_bare_cut_is_not(text: str, trims: bool) -> None:
+    assert intent.trims_time(text) is trims
+    assert intent.Intent.from_regex(text).trims_time is trims
+
+
+CUT_SECONDS = [
+    ("trim 30 seconds", 30),
+    ("cut 2 minutes from the intro", 120),
+    ("trim the first 5 minutes", 300),
+    ("shorten it by 20 seconds", 20),
+    ("trim 10 s off the end", 10),
+    ("Shave 15 secs off", 15),
+    ("trim each clip to 5 s", None),  # a clip's length
+    ("trim 5 s from every clip", None),
+    ("trim the 10 s clips", None),
+    ("trim m3 by 10 s", None),  # one clip named
+    ("shorten clip 3 by 4 seconds", None),
+    ("trim 4 seconds off the second clip", None),
+    ("cut 10 seconds from m3", None),
+    ("trim the last clip by 5 seconds", None),
+    ("trim the first clip by 5 seconds", None),
+    ("trim 5 s off the end of m2", None),
+    ("trim 2 seconds off the second clip", None),
+    ("trim the clip at 3 minutes", None),  # a moment's place
+    ("trim the clip at 3 minutes by 10 s", None),  # two lengths
+    ("trim the jump at 1:30", None),  # a clock time
+    ("trim it", None),  # no amount
+    ("cut the crash", None),
+    ("remove 30 seconds from the end", None),  # a removal
+    ("cut it to 2 minutes", None),  # the video's length: a target
+    ("make it 30 s longer", None),  # lengthens
+    ("trim the intro and add 20 s of the jump", None),
+]
+
+
+@pytest.mark.parametrize(("text", "want"), CUT_SECONDS, ids=[text for text, _ in CUT_SECONDS])
+def test_the_time_a_message_asks_to_cut_is_read_only_from_one_plain_amount(
+    text: str, want: float | None
+) -> None:
+    assert intent.cut_seconds(text) == want
+    read = intent.Intent.from_regex(text)
+    assert read.cut_seconds == want
+    if want is not None:  # the amount is set aside: the model adds no length nor removal to it
+        model = intent.Intent(target_seconds=want, edit=True, remove=True)
+        merged = intent.merge(read, model)
+        assert merged.cut_seconds == want
+        assert merged.target_seconds is None and not merged.remove
 
 
 @pytest.mark.parametrize(("msg", "want"), INTENTS)

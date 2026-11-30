@@ -523,10 +523,9 @@ _NUM_UNIT = re.compile(rf"(?<![\w:.]){_NUM}{_UNIT}", re.I)
 _ANY_CLOCK = re.compile(r"(?<![\w:.])\d{1,2}:[0-5]\d(?![\w:])")
 # Before a length: a place or a part of the video in English ("at 3 minutes", "the first 5
 # minutes", "after 2 minutes"); before a clock time also "around 4:20", "from 1:30"
-_PLACE = re.compile(
-    r"(?:\b(?:at|after|before|until|till)\s+|\bthe\s+(?:first|last|opening|final|next)\s+)$",
-    re.I,
-)
+_AT = r"\b(?:at|after|before|until|till)\s+"
+_PLACE = re.compile(rf"(?:{_AT}|\bthe\s+(?:first|last|opening|final|next)\s+)$", re.I)
+_AT_PLACE = re.compile(rf"{_AT}$", re.I)  # a moment's place only ("the clip at 3 minutes")
 _CLOCK_PLACE = re.compile(r"\b(?:at|around|near|after|before|from|until|till)\s+$", re.I)
 # After a length: the part it is taken from ("2 minutes from the intro", "10 s off the end")
 _TAKEN_FROM = re.compile(r"\s+(?:from|off|out\s+of)\b", re.I)
@@ -585,9 +584,25 @@ def excludes_length(text: str) -> bool:
 
 # An English verb that takes time off ("trim the first 5 minutes", "cut 2 minutes from the intro",
 # "shorten m3"): no removal, though a model may read one
-_TRIMS = re.compile(
-    r"\b(?:trim(?:s|med|ming)?|cut(?:s|ting)?|shorten(?:s|ed|ing)?|shav(?:e|es|ed|ing)"
-    r"|tighten(?:s|ed|ing)?)\b",
+_TRIM_VERBS = r"trim(?:s|med|ming)?|shorten(?:s|ed|ing)?|shav(?:e|es|ed|ing)|tighten(?:s|ed|ing)?"
+_TRIMS = re.compile(rf"\b(?:{_TRIM_VERBS}|cut(?:s|ting)?)\b", re.I)
+# The same without "cut", which also removes ("cut the crash"); a length after it sets aside
+# ("cut 2 minutes from the intro") is read by _set_aside
+_TRIMS_TIME = re.compile(rf"\b(?:{_TRIM_VERBS})\b", re.I)
+# Other English ways to take time off, with a length set aside: "take 30 seconds off the end",
+# "lose 2 minutes from the intro", "skip the first 5 minutes", "make it 30 s shorter"
+_TAKES_OFF = re.compile(
+    r"\b(?:los(?:e|es|ing)|skip(?:s|ped|ping)?|shorter|(?:take|takes|taking|took)\b[^.!?;\n]*"
+    r"\boff)\b",
+    re.I,
+)
+_LONGER = re.compile(r"\blonger\b", re.I)
+# One clip named anywhere ("m3", "clip 3", "the second clip", "the last clip"): its time is that
+# clip's, not the edit's
+_ONE_CLIP = re.compile(
+    r"\bm\d+\b|\bclip\s*#?\d+\b|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth"
+    r"|ninth|tenth|last|final|opening|closing|next|previous|\d+(?:st|nd|rd|th))\s+"
+    r"(?:clip|moment|segment|shot)\b",
     re.I,
 )
 
@@ -599,6 +614,72 @@ def excludes_removal(text: str) -> bool:
     the model ("trim the first 5 minutes" takes time off); a removal in another language, also
     one at a time ("lösche den Clip bei 1:30"), sets nothing aside."""
     return bool(_TRIMS.search(text)) or _set_aside(text)[0]
+
+
+def trims_time(text: str) -> bool:
+    """Whether ``text`` asks to take time off: an English trim, shorten, shave or tighten verb
+    (a bare "cut" alone does not count: "cut the crash" removes it), or a cut verb with a
+    length an English rule sets aside (any, :func:`_set_aside`: "cut 2 minutes from the
+    intro", "cut the first 5 minutes"), as is a take, lose or skip verb or "shorter" with one
+    ("take 30 seconds off the end", "skip the first 5 minutes", "make it 30 s shorter"; not
+    "make it 30 s longer" or "the clip at 1:30"). Such a turn gets a late rule to cut with
+    ``shorten`` or ``cut_range`` (``Prompting._messages``)."""
+    if _TRIMS_TIME.search(text):
+        return True
+    if not _set_aside(text)[0]:
+        return False
+    return bool(_TRIMS.search(text)) or bool(_TAKES_OFF.search(text) and not _LONGER.search(text))
+
+
+def names_one_clip(text: str) -> bool:
+    """Whether ``text`` names one clip anywhere ("m3", "clip 3", "the second clip", "the last
+    clip"): a time to cut is then that clip's (:func:`cut_seconds` reads none)."""
+    return bool(_ONE_CLIP.search(text))
+
+
+# A word that lengthens or goes clip by clip: no cut is read from a message with one ("trim m3
+# and add 30 s", "trim 5 s from each clip")
+_NOT_A_CUT = re.compile(
+    r"\b(?:add|adds|added|extra|another|more|plus|extend\w*|lengthen\w*|longer|each|every|per)\b",
+    re.I,
+)
+
+
+def cut_seconds(text: str) -> float | None:
+    """The seconds an English message asks to take off the sequence ("trim 30 seconds" 30, "cut
+    2 minutes from the intro" 120, "trim the first 5 minutes" 300, "shorten it by 20 seconds"
+    20, "trim 10 s off the end" 10), else None: only for a trim or cut verb (:func:`trims_time`)
+    with no removal, no length of the video, no word that lengthens or goes clip by clip ("add",
+    "longer", "each clip"), no clock time and exactly one length in English units that is
+    neither a clip's ("10 s clips", "m3 by 10 s") nor a moment's place ("trim the clip at 3
+    minutes"), and no clip named anywhere (:func:`names_one_clip`). It goes in that late rule, and a proposal that trims or removes instead gets
+    a suggestion to shorten by it (``Proposing._cut_suggestion``)."""
+    if (
+        not (trims_time(text) and _TRIMS.search(text))
+        or wants_removal(text)
+        or target_seconds(text) is not None  # a length of the video ("cut it to 2 minutes")
+        or not excludes_length(text)
+        or _NOT_A_CUT.search(text)
+        or _ANY_CLOCK.search(text)
+        or names_one_clip(text)
+    ):
+        return None
+    found = list(_NUM_UNIT.finditer(text))
+    if len(found) != 1:
+        return None
+    m = found[0]
+    before = text[max(0, m.start() - _LOOKBACK) : m.start()]
+    minutes = m.group(2).lower().startswith("m")
+    if (
+        _CLIP_REF.search(before)
+        or _AT_PLACE.search(before)
+        or _PER_CLIP_AFTER.match(text, m.end())
+        or (
+            not minutes and any(_CLIPS_BEFORE.search(x) for x in (before, _CUE_END.sub("", before)))
+        )
+    ):
+        return None
+    return _count(m.group(1)) * (60 if minutes else 1)
 
 
 def advice_by_default(text: str) -> bool:
@@ -622,7 +703,9 @@ class Intent:
 
     ``length_excluded`` (:func:`excludes_length`), ``trim_excluded`` (:func:`excludes_removal`) and
     ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
-    :func:`merge`; a model's reading leaves them false."""
+    :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
+    ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
+    they read them."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -634,6 +717,8 @@ class Intent:
     length_excluded: bool = False
     advice_default: bool = False
     trim_excluded: bool = False
+    trims_time: bool = False
+    cut_seconds: float | None = None
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
@@ -649,6 +734,8 @@ class Intent:
             length_excluded=excludes_length(text),
             advice_default=advice_by_default(text),
             trim_excluded=excludes_removal(text),
+            trims_time=trims_time(text),
+            cut_seconds=cut_seconds(text),
         )
 
 
@@ -688,4 +775,6 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         length_excluded=regex.length_excluded,
         advice_default=regex.advice_default and not overruled,
         trim_excluded=regex.trim_excluded,
+        trims_time=regex.trims_time,
+        cut_seconds=regex.cut_seconds,
     )

@@ -10,6 +10,7 @@ side, a lead breath before its start or a breath after its end
 nearest gap between words; never into a word. A cut within :data:`WORD_EDGE_S` of a find_words
 hit goes exactly onto it. :func:`settle` moves a cut until the planned amount is within
 :func:`tolerance` of the one asked; each try snaps again from where it put the cut.
+:func:`free_room` is what a clip can lose before its words: the ``shorten`` op takes it first.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from itertools import pairwise
 from typing import Any
 
 from cutpoint.boundaries import EPS, SpeechSettings
+from cutpoint.tail import TailSettings
 
 WORD_EDGE_S = 0.1  # an edge this close to a find_words hit edge is moved onto it, exact
 TOLERANCE_S = 0.5  # a planned amount this close to the one asked is right ...
@@ -31,6 +33,7 @@ MIN_STEP_S = 0.05  # :func:`settle` stops when its next step is smaller
 RANGE_SNAP_S = 3.0  # a range op's edge moves at most this far to a pause or out of a span
 SENTENCE_ENDS = (".", "!", "?", "\u2026")  # a word ending so ends a sentence
 _SPEECH = SpeechSettings()  # the speech-aware pass's breath and lead breath
+TAIL_MIN_S = TailSettings().tail_min  # the export keeps at least this after a clip's last word
 
 Span = tuple[float, float, str]  # (start, end, kind), source seconds
 Guard = tuple[float, float, tuple[str, ...]]  # a span with its breaths, merged with its neighbours
@@ -111,6 +114,24 @@ class Talk:
         for a, b, ends in self.gaps:
             if ends or not sentence:
                 yield a, b
+
+
+def free_room(
+    talk: Talk, start: float, end: float, held: Sequence[Guard] = ()
+) -> tuple[float, float]:
+    """``(head, tail)``: the seconds of the clip ``start``-``end`` (source seconds) before its
+    first word less a lead breath and its first ``held`` span (a dialogue stretch or an event
+    with its reaction, :func:`guards`), and after its last word plus :data:`TAIL_MIN_S` and its
+    last held span; a clip with neither is free from either edge, all of it."""
+    said = [
+        (s - _SPEECH.lead_breath, e + TAIL_MIN_S) for s, e in talk.words if s < end and e > start
+    ]
+    said += [(s, e) for s, e, _kinds in held if s < end and e > start]
+    if not said:
+        return max(0.0, end - start), max(0.0, end - start)
+    head = min(s for s, _e in said) - start
+    tail = end - max(e for _s, e in said)
+    return max(0.0, head), max(0.0, tail)
 
 
 def _into(t: float, gap: tuple[float, float]) -> float:

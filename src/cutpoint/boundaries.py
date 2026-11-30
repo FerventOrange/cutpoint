@@ -56,10 +56,11 @@ from typing import Any
 
 import numpy as np
 
+from cutpoint import cache
 from cutpoint.dsp import clean_mask, mask_runs
 from cutpoint.styles import Style
 from cutpoint.transcribe import is_laugh
-from cutpoint.utils import seconds_keys
+from cutpoint.utils import file_stamp, seconds_keys
 
 logger = logging.getLogger(__name__)
 
@@ -243,6 +244,20 @@ class SpeechMap:
         if t1 - cur > best_len:
             best = (cur + t1) / 2
         return best
+
+
+def speech_map_stamps(src: Path) -> tuple[Any, ...]:
+    """The stamps of the cached files :func:`build_speech_map` reads of ``src`` besides its
+    words and events: the voice grid and the telemetry speed (None each when missing)."""
+    from cutpoint import telemetry  # noqa: PLC0415
+    from cutpoint.events import voice as VO  # noqa: PLC0415
+
+    try:
+        voice = file_stamp(VO.cache_path(src, VO.VoiceParams()))
+    except OSError:
+        voice = None
+    speed = cache.source_dir(src) / f"telemetry-{telemetry.TelemetryParams().key()}.npz"
+    return (voice, file_stamp(speed))
 
 
 def build_speech_map(

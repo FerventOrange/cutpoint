@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint.assistant import context, errtext, lookfor, ranking, watch, words
+from cutpoint.assistant.intent import Intent
 from cutpoint.assistant.providers import is_consent_exempt
 from cutpoint.assistant.toolcalls import (
     _JSON_TOOLS,
@@ -24,6 +25,27 @@ from cutpoint.assistant.toolcalls import (
     TOOL_NAMES,
     TOOLS,
 )
+
+# The late rule of a turn that asks to take time off (:attr:`intent.Intent.trims_time`): with
+# the seconds read (:func:`intent.cut_seconds`), else without them
+CUT_RULE = (
+    "\nThe user asks to cut {seconds:g} s: use shorten or cut_range, not trim or remove; code "
+    "picks the edges."
+)
+CUT_RULE_ANY = (
+    "\nThe user asks to cut time: use shorten or cut_range, not trim or remove, unless they name "
+    "one clip; code picks the edges."
+)
+
+
+def cut_rule(read: Intent) -> str:
+    """The late rule for the intent ``read`` of a turn that asks to take time off and no advice;
+    empty for any other turn."""
+    if not read.trims_time or read.advice:
+        return ""
+    if read.cut_seconds is None:
+        return CUT_RULE_ANY
+    return CUT_RULE.format(seconds=read.cut_seconds)
 
 
 def _earlier_reply(turn: Mapping[str, Any]) -> str:
@@ -95,14 +117,15 @@ class Prompting:
                 *([ranking.JSON_TOOL] if self._styles else []),
                 *([watch.JSON_TOOL] if self._watch else []),
             ]
-        # find_words', look_for's and preview_ranking's rules, then how and when to watch, after
-        # the others and measured with them
+        # find_words', look_for's and preview_ranking's rules, then how and when to watch and
+        # how to cut the time asked, after the others and measured with them
         late = words.RULES
         if self.project.frame_index:
             late += lookfor.rules(bool(self._watch))
         else:
             late += lookfor.unindexed_rules(self.project.index_state or {})
         after = watch.RULES.replace("{cap}", watch.views(sheets)) if self._watch else ""
+        after += cut_rule(self.intent)  # last: the rule of this turn
 
         def build(rank_rules: str) -> list[dict[str, Any]]:
             return context.build_messages(

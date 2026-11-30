@@ -84,11 +84,15 @@ def ask(ui_client: TestClient, text: str, segments: list[dict[str, Any]]) -> dic
     return finish(ui_client, res.json()["id"])
 
 
+@pytest.mark.parametrize(
+    "cut",
+    [{"op": "cut_range", "edit_from": 0, "edit_to": 3}, {"op": "shorten", "seconds": 3}],
+    ids=["cut_range", "shorten"],
+)
 def test_a_range_cut_is_applied_as_made_but_never_rebased(
-    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, cut: dict[str, Any]
 ) -> None:
     _p, seq, _ids = proj
-    cut = {"op": "cut_range", "edit_from": 0, "edit_to": 3}
     use(monkeypatch, FakeProvider([call("propose_edit", summary="Cut the start", ops=[cut])]))
     prop = ask(ui_client, "cut the first 3 seconds", seq)["events"][-1]
     assert prop["kind"] == "proposal", prop
