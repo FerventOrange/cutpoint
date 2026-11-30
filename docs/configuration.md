@@ -52,7 +52,7 @@ All optional.
 | `CUTPOINT_SCENE_DECODE` | How the full scene detection pass of `analyze` decodes a source. `auto` (default, also any other value) splits it between NVDEC and the CPU, which decode the two parts of the source at once (about 1/3 faster), when an NVIDIA GPU decodes it, it is 8-bit 4:2:0 H.264 (the CPU decodes HEVC too slowly to help) in MP4, MOV, M4V or MKV whose video starts with the file, 2 to 30 minutes long, the machine has at least 6 logical CPUs (2 are left free) and nothing else uses the CPU then: no background HUD OCR read and no Whisper on the CPU (with `CUTPOINT_ANALYZE_SCENE_OVERLAP=1`); otherwise one decode, as before. `gpu`: always one decode (on the GPU decoder when there is one), as before this option. `cpu`: one decode on the CPU. `hybrid`: split whenever NVDEC decodes the source (a whole source of up to 30 minutes without read errors), also when it is short, not H.264 or the CPU is busy (for measuring; only MP4, MOV, M4V or MKV: other containers decode in one pass). The scene cuts match those of one decode, apart from a rare cut where the frames the CPU and NVDEC decode differ slightly; if a part of the split fails, a WARNING says so and the source decodes in one pass |
 | `CUTPOINT_FADE_COPY` | `0` re-encodes the whole video of `assemble --transition fade` instead of stream-copying between the fades (see [assemble](commands.md#assemble)). An escape hatch: the same number of frames at the same times, the same audio and the same timelines either way |
 | `CUTPOINT_PANNS_URL` | URL for the PANNs checkpoint, tried before the built-in mirrors (see [models troubleshooting](troubleshooting/models.md#cutpoint-setup-fails-or-is-incomplete)) |
-| `CUTPOINT_VISION_MODEL` | Ollama model for `analyze --vision`, the VLM layer of `cutpoint events`, `360 director --vl-check` and building activity profiles (default `qwen3.5:9b`; `qwen3-vl:8b`, the earlier default, still works); the AI Chat falls back to it when `qwen3.5:9b` is not pulled |
+| `CUTPOINT_VISION_MODEL` | Ollama model for the vision rating of `analyze`, the VLM layer of `cutpoint events`, `360 director --vl-check` and building activity profiles (default `qwen3.5:9b`; `qwen3-vl:8b`, the earlier default, still works); the AI Chat falls back to it when `qwen3.5:9b` is not pulled |
 | `CUTPOINT_INSTA360_SDK` | Full path to the SDK's `MediaSDKTest` executable (overrides `pano.sdk_exe`) |
 | `OLLAMA_HOST` | Ollama URL; overrides `ollama_url` (a bare `host:port` gets `http://`) |
 | `CUTPOINT_CLIPROXY_PORT` | Loopback port of the [`cutpoint proxy`](commands.md#proxy) daemon (default 18317, or the port saved at the last start) |
@@ -144,7 +144,7 @@ overrides it per run. Default: none.
 
 ### ollama_url
 
-Ollama base URL for `analyze --vision`, the VLM layer of `events`, `360 director --vl-check`,
+Ollama base URL for the vision rating of `analyze`, the VLM layer of `events`, `360 director --vl-check`,
 the AI Chat and new activity profiles. `events` also uses it to build crash profiles, and the
 [memory guard](#memory_guard) to unload Ollama's models when a model does not fit. `OLLAMA_HOST`
 overrides it. Default `http://127.0.0.1:11434` (not `localhost`, which can hang on some Windows machines;
@@ -152,12 +152,15 @@ see [troubleshooting](troubleshooting/models.md)).
 
 ### vision
 
-`true`, `false`, or no key (the default). With no key, `--style auto` and `cutpoint detect` ask the vision model about unsure footage and camera footage without telemetry, and the frame rating is off; `false` also turns that check off. With `true`, `analyze` and `edit` rate the default edit and the moments below its cut with the
-configured vision model
-([getting started](getting-started.md#optional-ollama-for-frame-rating-and-ai-chat)) unless
-`--no-vision` is given; with `false` or no key, only `--vision` turns it on for one run. The UI's
-Models tab writes `true` when you tick "Rate frames with vision model" and removes the key when you untick it
-(the footage check of `--style auto` stays on; turn it off with `"vision": false` by hand or `--no-vision`), and
+`true`, `false`, or no key (the default, same as on). With no key, `analyze` and `edit` rate the
+default edit and the moments below its cut with the configured vision model
+([getting started](getting-started.md#optional-ollama-for-frame-rating-and-ai-chat)), and
+`--style auto` and `cutpoint detect` ask it about unsure footage and camera footage without telemetry;
+without a vision model the rating is skipped with one INFO line and no warning. `true` is the
+same but a missing model is a `vision_unavailable` warning. `false` turns the rating, that check and the
+gameplay HUD map, overlay layer and feed labels' frames off, as `--no-vision` does for one run;
+`--vision` turns it on for one run. The UI's
+Models tab shows "Rate frames with vision model" ticked unless the value is `false`, removes the key when you tick it (the default) and writes `false` when you untick it, and
 every analysis the UI starts ("Analyze footage" or "Analyze again") passes its value at that
 moment as `--vision` or `--no-vision` (neither when there is no key); the UI has no per-run choice. Other values are rejected.
 A rating covers a moment's frames and, except for `action-cam`, the speech in it (the Vision

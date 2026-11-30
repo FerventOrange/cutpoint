@@ -2,13 +2,13 @@
 
 ## Ollama is not reachable
 
-`analyze` uses Ollama only for the optional `--vision` rating, which is off unless you pass
-`--vision` (or turn it on in the Models tab in `cutpoint ui`, which sets `"vision": true` in
-`config.json`; see [configuration](../configuration.md#vision)). If the server or model is not available
-then, it logs a WARNING (a `vision_unavailable` warning with `--json`) and continues without the
-rating; if some of the moments to rate have cached ratings, it uses those instead. The local AI
+`analyze` uses Ollama for the vision rating, which is on unless you pass `--no-vision` (or untick
+it in the Models tab in `cutpoint ui`, which sets `"vision": false` in `config.json`; see
+[configuration](../configuration.md#vision)). If the server or model is not available, it logs one
+INFO line and continues without the rating (with `--vision`, a WARNING and a `vision_unavailable`
+warning with `--json`); if some of the moments to rate have cached ratings, it uses those instead. The local AI
 Chat and `360 director --vl-check` use it too, and so does discovering an activity profile:
-`analyze` and `edit` do that whenever a local Ollama answers, without `--vision`, and only log an
+`analyze` and `edit` do that whenever a local Ollama answers, and only log an
 INFO line when it is not usable. To install it, see
 [getting started](../getting-started.md#optional-ollama-for-frame-rating-and-ai-chat).
 
@@ -33,14 +33,14 @@ INFO line when it is not usable. To install it, see
    `0.0.0.0:11434` is turned into `127.0.0.1`.
 5. For another model, use `CUTPOINT_VISION_MODEL` or `analyze --ollama-model NAME`.
 
-Replies in the AI Chat or `--vision` ratings that take very long usually mean the model runs on
+Replies in the AI Chat or vision ratings that take very long usually mean the model runs on
 the CPU (it did not fit in GPU memory); a smaller model or a GPU helps.
 
 If an AI Chat turn ends with "The local model wrote a tool call Ollama could not read (twice)",
 Ollama's parser failed on the model's tool call two times in a row (the chat asks again once on its
 own, with the model's own thinking setting). Send the message again, or pick another model in the Models tab.
 
-The VLM layer of `cutpoint events` uses the same vision model as `--vision`: Ollama with
+The VLM layer of `cutpoint events` uses the same vision model as the rating: Ollama with
 `qwen3.5:9b` (`CUTPOINT_VISION_MODEL` changes it), or the hosted (API or subscription) Vision
 model of the Models tab once you allowed vision requests there. When neither answers, `events` logs
 `VLM: vision model ... not available`, keeps the window descriptions it has cached and goes on

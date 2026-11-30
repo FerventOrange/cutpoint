@@ -8,7 +8,7 @@
 | [uv](https://docs.astral.sh/uv/) | Manages the virtual environment and dependencies. |
 | ffmpeg and ffprobe 5.1 or newer | Decoding, loudness, encoding. Working NVIDIA/AMD encoders are probed; libx264 is the software fallback. |
 | NVIDIA GPU (recommended) | Whisper transcription uses CUDA when the `gpu` extra is installed and falls back to the CPU otherwise. The optional `events` layers pick the GPU automatically and run on the CPU otherwise, much more slowly. |
-| Ollama (optional) | Only for `analyze --vision`, `edit --vision`, `360 director --vl-check`, discovering activity profiles (also without `--vision`) and the local AI Chat ([setup](#optional-ollama-for-frame-rating-and-ai-chat)). |
+| Ollama (optional) | Only for the vision rating of `analyze` and `edit` (skipped without it), `360 director --vl-check`, discovering activity profiles and the local AI Chat ([setup](#optional-ollama-for-frame-rating-and-ai-chat)). |
 | Disk space | Caches and models live under the data folder. Models for `cutpoint setup` are large (see [Download models](#download-models-only-for-cutpoint-events)). Clips and finals are re-encoded, so budget for them in the project folder. |
 
 Windows and Linux are tested (CI runs the tests on both). Lite
@@ -377,10 +377,10 @@ packages; the `pip` step only checks them and prints the install command. The VL
 
 Ollama runs local models. Cutpoint works without it. Only these features use it:
 
-- `analyze --vision` and `edit --vision`: a vision model rates the default edit's moments and a few just below its cut. It is off
-  unless you ask for it per run or turn it on by default with "Rate frames with vision
-  model" in the UI's Models tab, which saves [`"vision": true`](configuration.md#vision)
-  in `config.json` (unticking removes the key) (`--no-vision` then skips it for one run). In `cutpoint ui`, that setting is
+- `analyze` and `edit`: a vision model rates the default edit's moments and a few just below its cut. It is on
+  by default and adds time; without Ollama or the model it is skipped with one INFO line. Turn it off with
+  `--no-vision` for one run, or for every run with `"vision": false` in `config.json` (unticking "Rate frames with vision
+  model" in the UI's Models tab saves [`"vision": false`](configuration.md#vision)). In `cutpoint ui`, that setting is
   the only switch: every analysis there follows it. The model is unloaded from GPU memory as soon
   as the rating is done.
 - The VLM layer of `cutpoint events` (and `edit --events`): the same vision model describes
@@ -389,7 +389,7 @@ Ollama runs local models. Cutpoint works without it. Only these features use it:
   there ([`vision_assistant`](configuration.md#vision_assistant)); with neither, the layer is
   skipped with a WARNING and earlier descriptions are kept.
 - `360 director --vl-check` and discovering an activity profile (`analyze` and `edit` do it
-  without `--vision` whenever a local Ollama answers; see
+  whenever a local Ollama answers; see
   [action-cam](workflows/action-cam.md#activity-profiles)).
 - The [AI Chat](commands.md#ai-chat) tab in `cutpoint ui`, when its provider is `ollama` (the
   default). The hosted providers (OpenAI-compatible, Anthropic) do not need Ollama.
@@ -422,7 +422,7 @@ serve` starts it by hand.
 **Pull the model.**
 
 ```powershell
-ollama pull qwen3.5:9b         # vision model for --vision and the AI Chat model, about 6.6 GB
+ollama pull qwen3.5:9b         # vision model for the rating and the AI Chat model, about 6.6 GB
 ```
 
 `qwen3.5:9b` is the default vision model and the AI Chat's model, so one download is enough.
@@ -440,7 +440,7 @@ it as hosted and asks for [consent](commands.md#ai-chat) before the first messag
 it frames only after "Allow vision requests" in the Models tab, and the Models tab
 refuses a URL with a user name or password.
 
-**Turn it on.** Run `analyze --vision` or `edit --vision`, or set `"vision": true`. For the chat,
+**Use it.** `analyze` and `edit` rate the moments with it as soon as it answers; `--vision` asks for it explicitly. For the chat,
 open the AI Chat tab in `cutpoint ui` on an analyzed project. If it does not connect, see
 [Ollama is not reachable](troubleshooting/models.md#ollama-is-not-reachable).
 

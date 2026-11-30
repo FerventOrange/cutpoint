@@ -19,7 +19,7 @@ cutpoint assemble projects/trip/clips --loudnorm
 - skips scene detection;
 - runs the reaction (sound events, voice), keyframe (visual, with a CUDA GPU; without one only the AI Chat's light frame index) and crash
   steps when the `events` extra and models are installed, writing `events.json` and
-  `crashes.json` (`--skip` leaves steps out); the Ollama frame rating runs only with `--vision`;
+  `crashes.json` (`--skip` leaves steps out); the Ollama frame rating runs unless `--no-vision` is given;
 - writes `telemetry.json` (day summary, runs with their `riding_s`, `top_speed_kmh` and
   `vertical_m`, per-source summary and events);
 - writes these files, `crash_check\` and `action_cam_features\` only when it completes: a cancelled
@@ -81,7 +81,7 @@ Action-cam footage goes through discovery like any other:
    example profiles, gets the same profile without asking the model again. A discovery the
    model answered unusably is remembered too: that footage is not sent to the
    model again until `--refresh-profile`; a timeout or a connection error is not, so the next run asks again. In `analyze` and
-   `edit` this runs whenever a local Ollama answers, without `--vision`, and is quiet (one INFO
+   `edit` this runs whenever a local Ollama answers, and is quiet (one INFO
    line when it is skipped).
 5. If no model answers, the nearest library profile is used, else `generic` (`source:
    fallback`, with CLIP's three best vocabulary terms in its `description`), and the next run
