@@ -2611,7 +2611,8 @@ def analyze(
             used, ``settings.style_requested`` ``auto`` and the ``detection`` block.
         out_dir: Project directory.
         vision: True = rate the default edit and the moments below its cut (a warning if it is not
-            available); False or None = no rating (opt-in, never automatic). For
+            available); None = the same by default, but a missing model is one INFO line, no
+            warning; False = no rating (``--no-vision``). For
             ``--style auto`` it also steers the footage question to the vision model about
             unsure sources and camera-tagged sources without telemetry: None asks quietly, True asks and warns of a missing consent,
             False does not ask.

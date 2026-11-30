@@ -27,6 +27,7 @@ what the footage is, pass their words with `--context "<the user's words>"` on `
 | CLI `cutpoint` with the commands below | Clip order chosen by a local model |
 | `--context TEXT` on `analyze` and `edit` (also `detect`): the user's words about the footage, given before the analysis, go to the footage question of `--style auto` (a hint; the frames decide), the crash step's activity profile (as `crashes --context`) and the vision rating, dialogue and `events` VLM prompts; no scoring weight. Recorded as `settings.context` in `highlights.json` (`crashes --context` and `profile --context` update it) and reused by `events`, `rerank` and `resume` | |
 | `cutpoint edit`: analyze, clips and assemble in one command | |
+| Per-moment vision rating in `analyze` and `edit`: on by default (Ollama, or the hosted Vision model the user allowed), it rates the default edit's moments and a few below its cut from their frames and adds time; `--no-vision` or `"vision": false` in `config.json` turns it off. Without a vision model (Ollama not reachable or the model not pulled, lite) it is skipped with one INFO line and no `--json` warning (a missing consent stays the `vision_consent_needed` warning); `--vision` or `"vision": true` asks for it explicitly, and then a missing model is a warning too | |
 | `cutpoint resume <project>`: re-runs an interrupted or failed run from its `progress.json` | |
 | `cutpoint rerank <project> --style NAME`: re-ranks an analysed project with another style from its caches, in seconds (`--dry-run` previews; `needs_analyze` when a feature the style needs is missing, `--analyze` then analyzes again) | |
 | `cutpoint analyze` includes the reaction, keyframe and crash steps, and for `gaming` a `dialogue` step (a text model marks funny or heated talk); crashes in `crashes.json` become moments (not for 360) | |
@@ -125,11 +126,12 @@ uv run cutpoint edit D:\Videos\clip.mp4 --kind funny-moments
 - Options: `--style`, `--top`, `--max-total`, `--vertical`, `--force` and `--events` override
   the kind. `--no-keep-clips` exports the clips into a temporary folder that is removed after
   the join (not with `--kind clips`). `--format fcpxml|otio` writes that timeline instead of
-  the final video (clips kept). `--vision` adds the optional frame rating, which also reads what was said in each moment
+  the final video (clips kept). The frame rating is on by default; it also reads what was said in each moment
   except for `action-cam` (Ollama by default;
-  the Vision role in the `cutpoint ui` Models tab can route it to a hosted provider). It is off
-  for every style unless `"vision": true` in the user's `config.json` turns it on; `--no-vision`
-  then skips it, and also sends no new frames for the gameplay HUD map, the overlay layer and the gameplay feed labels; HUD presets and overlay events found earlier are kept (INFO line each; OCR and pixel rules instead; `settings.vision_off`, which `events`, `resume` and `rerank --analyze` follow). An explicit `--ollama-url` or `--ollama-model` wins over a hosted Vision
+  the Vision role in the `cutpoint ui` Models tab can route it to a hosted provider). It adds
+  time; `--no-vision` or `"vision": false` in the user's `config.json` turns it off, and
+  `--vision` asks for it explicitly (a missing model is then a warning, not the one
+  INFO line of the default). `--no-vision` also sends no new frames for the gameplay HUD map, the overlay layer and the gameplay feed labels; HUD presets and overlay events found earlier are kept (INFO line each; OCR and pixel rules instead; `settings.vision_off`, which `events`, `resume` and `rerank --analyze` follow). An explicit `--ollama-url` or `--ollama-model` wins over a hosted Vision
   provider and over the AI Chat model for dialogue reading, and also applies to the
   crash/profile step. An `--ollama-url` on another machine, or a hosted Vision provider in the
   Models tab, needs the user's Vision consent (Models tab); without it vision is skipped with a
@@ -287,7 +289,7 @@ Variants:
 Read the `ERROR` line, then
 [docs/troubleshooting/README.md](https://github.com/FerventOrange/cutpoint/blob/main/docs/troubleshooting/README.md).
 The usual causes: ffmpeg not on `PATH`, a missing optional extra, Ollama not reachable (only
-affects `--vision` and the vision check of `--style auto`), a non-empty output folder.
+affects the vision rating and the vision check of `--style auto`), a non-empty output folder.
 
 Whisper runs on the CPU unless the `gpu` extra is installed; if the user has an NVIDIA GPU and
 `transcribe` logs an INFO line about missing CUDA libraries, add `gpu` with the install command

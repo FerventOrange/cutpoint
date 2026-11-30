@@ -749,7 +749,7 @@ function fillVisionRoleSettings(v, enabled, defaultLocalModel, consent) {
   const box = $('#visionRoleEnabled');
   box.checked = enabled === true;
   box.dataset.saved = String(box.checked);
-  $('#visionRoleEnabledHint').textContent = `Rates moments using video frames (the frame rating only). Off by default.${defaultLocalModel ? ` Local model: ${defaultLocalModel}.` : ''}${S.project?.kind === '360' ? ' Vision rating is not used for 360 footage.' : ''}`;
+  $('#visionRoleEnabledHint').textContent = `Rates moments using video frames (the frame rating only). On by default; skipped when no vision model answers.${defaultLocalModel ? ` Local model: ${defaultLocalModel}.` : ''}${S.project?.kind === '360' ? ' Vision rating is not used for 360 footage.' : ''}`;
 
   S.visionAi = v ?? {
     provider: 'ollama',
@@ -856,7 +856,7 @@ async function saveModels() {
   if (st.vision_assistant) {
     fillVisionRoleSettings(st.vision_assistant, st.vision, st.vision_model, st.vision_consent);
   } else if (st.vision !== undefined) {
-    $('#visionRoleEnabled').checked = st.vision === true;
+    $('#visionRoleEnabled').checked = st.vision !== false;
     $('#visionRoleEnabled').dataset.saved = String($('#visionRoleEnabled').checked);
   }
   status.className = 'hint ok';

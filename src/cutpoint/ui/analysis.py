@@ -492,10 +492,8 @@ def _subscription_roles(args: list[str], style: object) -> bool:
     if any(a.startswith(("--ollama-url", "--ollama-model")) for a in args):
         return False
     try:
-        setting = get_config().vision  # unset: only ``auto`` asks the vision model (unsure footage and camera footage without telemetry)
-        rating = "--vision" in args or (
-            "--no-vision" not in args and (setting is True or (setting is None and style == AUTO))
-        )
+        setting = get_config().vision  # unset: rating on, as for the CLI
+        rating = "--vision" in args or ("--no-vision" not in args and setting is not False)
         if rating and ai_providers.is_subscription(vision_assistant_settings().provider):
             return True
         given = any(a == "--skip" or a.startswith("--skip=") for a in args)
@@ -511,8 +509,8 @@ def _vision_args(st: dict[str, Any]) -> list[str]:
     """Vision options for an analysis: the Settings values now (explicit, so the job and the page
     agree even if config.json changes before the CLI reads it), including the visual index, and
     the recorded Ollama options. With no ``vision`` key in config.json no vision flag is passed:
-    the CLI default asks the vision model about unsure sources and camera-tagged sources without
-    telemetry."""
+    the CLI default rates the moments with the vision model and asks it about unsure sources and
+    camera-tagged sources without telemetry."""
     cfg = get_config()
     setting = cfg.vision
     args = [] if setting is None else ["--vision" if setting else "--no-vision"]

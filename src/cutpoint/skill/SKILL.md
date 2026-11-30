@@ -48,11 +48,12 @@ It writes the project with the clips, `final.mp4` and `<name>-final.mp4` plus `.
 subtitles; the last log lines name them. `--out NAME` names the project. `--no-keep-clips`
 removes the clips after the join when the user wants only the final video.
 
-`--vision` (on `edit` and `analyze`) adds an optional frame rating by the vision model (Ollama
-by default; the Vision role in the `cutpoint ui` Models tab can route it to a hosted
-provider). It is off by default: slower and uses several GB of GPU memory, so pass it only when the
-user asks for it. If the user's `config.json` has `"vision": true`, it is on by default and
-`--no-vision` skips it.
+The frame rating by the vision model (Ollama by default; the Vision role in the `cutpoint ui`
+Models tab can route it to a hosted provider) is on by default for `edit` and `analyze`: it adds
+time and uses several GB of GPU memory, but rates the moments better. Without a vision model it
+is skipped with one INFO line. `--no-vision` (or `"vision": false` in the user's `config.json`)
+turns it off; pass it when the user wants a faster run. `--vision` asks for it explicitly: a
+missing model is then a warning too (a missing consent always is).
 
 Choosing the moments yourself:
 

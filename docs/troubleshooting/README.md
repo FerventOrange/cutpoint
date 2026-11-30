@@ -7,7 +7,7 @@ when interrupted).
 | Symptom | Page |
 |---|---|
 | ffmpeg not found, GPU encoder issues (NVENC, AMF, VAAPI), slow encoding, CUDA or cuDNN errors, out of GPU memory, CPU-only torch on an NVIDIA machine (`capabilities` warning) | [ffmpeg and GPU](ffmpeg-gpu.md) |
-| Ollama not reachable or model not pulled (`--vision`, the `events` VLM layer, AI Chat), model downloads fail, missing module, `setup` problems | [Models and Ollama](models.md) |
+| Ollama not reachable or model not pulled (the vision rating, the `events` VLM layer, AI Chat), model downloads fail, missing module, `setup` problems | [Models and Ollama](models.md) |
 | Disk full, slow or network drives, read errors, damaged files | [Storage](storage.md) |
 | 360 clips, SDK not found, stitching fails | [360 and the Insta360 SDK](360.md) |
 
@@ -41,7 +41,7 @@ nvidia-smi                      # driver and GPU are visible (NVIDIA)
 | Results look stale after a code or setting change | Analysis is cached per source file in `<CUTPOINT_HOME>\cache`. The cache is safe to delete, or recompute layers with `events --force LAYER` |
 | Wrong clips in `highlights.json` for silent footage | Scoring is heuristic and works best with voice or mic audio. Silent gameplay relies on loudness, scene cuts and vision only. Pick segments yourself with `clips --segments` |
 | Whisper hallucinated text such as "Yeah. Yeah. Yeah." | Obvious repeats are filtered. Delete `cache\<source>\transcript-*.json` to re-transcribe with the full filter |
-| `--vision` ratings stay the same on every rerun | Ratings are cached per source and per frame times, model and prompt, and the cache records the Ollama model's digest: a model pulled again under the same tag is rated again, and with Ollama down the cached ratings for the tag are used. Delete `cache\<source>\vision-ratings.json` to ask Ollama again |
+| Vision ratings stay the same on every rerun | Ratings are cached per source and per frame times, model and prompt, and the cache records the Ollama model's digest: a model pulled again under the same tag is rated again, and with Ollama down the cached ratings for the tag are used. Delete `cache\<source>\vision-ratings.json` to ask Ollama again |
 
 If none of this helps, open an issue with the command, the log lines around the error, your OS
 and GPU, and the output of `cutpoint paths`. Remove private paths first. Do not paste Insta360

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Vision rating is on by default (`--no-vision` or `"vision": false` turns it off); without a vision model it is skipped with an INFO line.
+
 ## [0.6.0] - 2026-11-29
 
 ### Highlights

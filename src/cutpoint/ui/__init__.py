@@ -47,11 +47,11 @@ Trust boundaries:
   ``visual_index`` and the assistant's ``provider``, ``model`` and ``url`` in ``config.json``. The projects folder never changes while a job runs or when
   ``CUTPOINT_PROJECTS_DIR`` sets it; existing projects are not moved. Every analysis the page
   starts (first or again) passes ``--vision`` or ``--no-vision`` as ``vision`` says when it
-  starts (neither while ``config.json`` has no ``vision`` key: the CLI default asks the vision
-  model about unsure sources and camera-tagged sources without telemetry); the page has no per-run vision box. The same goes for
-  ``--visual-index`` or ``--no-visual-index`` as ``visual_index`` says. The vision box rates
-  frames only: ``vision: false`` in a PUT removes the key (the default) and never writes false;
-  a hand-set ``"vision": false`` stays until then.
+  starts (neither while ``config.json`` has no ``vision`` key: the CLI default rates the
+  moments with the vision model, quietly, and asks it about unsure sources and camera-tagged
+  sources without telemetry); the page has no per-run vision box. The same goes for
+  ``--visual-index`` or ``--no-visual-index`` as ``visual_index`` says. The vision box is ticked
+  while ``vision`` is not false; unticking writes ``"vision": false``.
   While ``config.json`` is unreadable or holds a value Cutpoint rejects, the project routes answer
   409 naming the file and the error; session, pick and settings keep working.
 * The assistant (``/api/projects/<id>/assistant/...``) takes the token header only, never

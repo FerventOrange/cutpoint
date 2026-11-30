@@ -111,7 +111,7 @@ def put_settings(request: Request, body: dict[str, Any]):
     for flag in ("vision", "visual_index"):
         if flag in body:
             updates[flag] = _flag(body, flag)
-    if updates.get("vision") is False:  # unticked: back to the default, not "vision": false
+    if updates.get("vision") is True:  # ticked: back to the default (on), not "vision": true
         del updates["vision"]
         removals = ("vision",)
     data = config_data()  # an unreadable config.json: refuse before creating the folder

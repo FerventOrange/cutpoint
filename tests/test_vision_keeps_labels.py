@@ -72,7 +72,7 @@ def test_analyze_with_vision_gives_the_labels_and_clip_names_of_a_run_without(
 ):
     monkeypatch.setattr(vision_step, "VisionRater", _HighRater)
     monkeypatch.setattr(cutpoint.config, "vision_time_share", lambda: 1000.0)  # never capped
-    assert cli.main(_argv(video, "plain")) == 0
+    assert cli.main(_argv(video, "plain", "--no-vision")) == 0
     assert cli.main(_argv(video, "seen", "--vision")) == 0
     plain, seen = _load(home, "plain"), _load(home, "seen")
     assert seen["settings"]["vision_used"] is True

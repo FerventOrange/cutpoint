@@ -97,6 +97,24 @@ class _NoNvidiaSmi:
         return subprocess.run(cmd, *args, **kwargs)
 
 
+class _NoVisionModel:
+    """A :class:`~cutpoint.vision.VisionRater` whose model never answers."""
+
+    consent_needed = None
+    via = None
+    model = "m"
+    cache_only = False
+
+    def __init__(self, **_kw) -> None:
+        pass
+
+    def available(self) -> bool:
+        return False
+
+    def cached(self, *_a, **_k) -> None:
+        return None
+
+
 @pytest.fixture(autouse=True)
 def no_host_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the host out of the tests: no ``nvidia-smi`` spawn (the GPU probes see no GPU) and no
@@ -119,6 +137,11 @@ def no_host_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     from cutpoint import category  # noqa: PLC0415
 
     monkeypatch.setattr(category.FootageVision, "client", lambda self: None)
+    # the rating is on by default: no request to a vision model the host runs; a stand-in with
+    # no model answering (tests of the rating patch ``vision_step.VisionRater`` themselves)
+    from cutpoint import vision_step  # noqa: PLC0415
+
+    monkeypatch.setattr(vision_step, "VisionRater", _NoVisionModel)
     # no intent request before a chat turn the UI starts (#1167): a scripted provider answers
     # the turn only; tests of the reader give a turn its reader or put reader_for back
     from cutpoint.assistant import intent_reader  # noqa: PLC0415

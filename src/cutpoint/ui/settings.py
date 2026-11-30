@@ -114,7 +114,7 @@ def settings_view(data: dict[str, Any]) -> dict[str, Any]:
         "projects_dir": folder,
         "projects_dir_locked": paths.env("PROJECTS_DIR") is not None,
         "config_file": str(paths.config_file()),
-        "vision": data.get("vision") is True,
+        "vision": data.get("vision") is not False,
         "visual_index": data.get("visual_index") is True,
         "vision_model": default_model(),
         "compress_peaks": peaks if peaks in COMPRESS_PEAKS else "off",
