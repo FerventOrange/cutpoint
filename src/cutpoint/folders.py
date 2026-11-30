@@ -724,6 +724,7 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
         return
     with output_dir(lock.parent):
         token = uuid.uuid4().hex
+        key = path_key(str(lock))
         data = json.dumps(
             {
                 "pid": os.getpid(),
@@ -748,16 +749,21 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
                 logger.info("Not locking %s: %s is read-only", dst, lock.parent)
                 yield
                 return
+            # Added before the write, so a thread that reads the written record (our pid)
+            # before swap_lock returns finds the lock held, not left over.
+            _HELD_LOCKS.add(key)
             try:
-                os.write(fd, data)
-            finally:
-                os.close(fd)
+                try:
+                    os.write(fd, data)
+                finally:
+                    os.close(fd)
+            except BaseException:
+                _HELD_LOCKS.discard(key)
+                raise
             break
         else:
             found = _read_lock(lock)
             raise _busy_error(subject or dst, lock, found[1] if found else None)
-        key = path_key(str(lock))
-        _HELD_LOCKS.add(key)
         try:
             yield
         finally:

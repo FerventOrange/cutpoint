@@ -11,6 +11,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -1264,6 +1265,66 @@ def test_stale_lock_of_a_killed_run_is_taken_over(monkeypatch, home, caplog, lef
     assert f"Removed {lock}" in caplog.text
     assert all((project / "clips" / n).read_bytes() == b"new" for n in NAMES)
     _only_original_folders(project)  # the run's own lock is gone too
+
+
+@pytest.mark.parametrize("pause", ["write", "close"])
+def test_second_thread_cannot_take_a_lock_being_created(monkeypatch, tmp_path, pause):
+    """Thread A created the lock file and is paused before its record is written ("write":
+    the file is empty) or after ("close": the record has this process's id): thread B of the
+    same process is stopped, never judging the lock left over. Only "close" reproduces #1373
+    (the record is written, the key was not yet added); "write" guards the empty-file path."""
+    dst = tmp_path / "out"
+    inside, release = threading.Event(), threading.Event()
+    real = {"write": os.write, "close": os.close}
+
+    def hook(name):
+        def wrapped(fd, *a):
+            if threading.current_thread().name == "holder" and name == pause:
+                inside.set()
+                assert release.wait(10)
+            return real[name](fd, *a)
+
+        return wrapped
+
+    monkeypatch.setattr(os, "write", hook("write"))
+    monkeypatch.setattr(os, "close", hook("close"))
+    held = threading.Event()
+
+    def hold():
+        with folders.swap_lock(dst):
+            held.set()
+
+    holder = threading.Thread(target=hold, name="holder")
+    holder.start()
+    try:
+        assert inside.wait(10)
+        with pytest.raises(FolderBusyError), folders.swap_lock(dst):
+            pytest.fail("locked by the other thread")
+        assert folders.lock_path(dst).exists()
+    finally:
+        release.set()
+        holder.join(10)
+    assert held.is_set()
+    assert not folders.lock_path(dst).exists()
+    assert folders.path_key(str(folders.lock_path(dst))) not in folders._HELD_LOCKS
+
+
+@pytest.mark.parametrize("failing", ["write", "close"])
+def test_lock_is_not_held_when_its_record_cannot_be_written(monkeypatch, tmp_path, failing):
+    dst = tmp_path / "out"
+    real_close = os.close
+
+    def write(fd, data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def close(fd):
+        real_close(fd)
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(os, failing, write if failing == "write" else close)
+    with pytest.raises(OSError, match=r"No space|Input/output"), folders.swap_lock(dst):
+        pytest.fail("not locked")
+    assert folders.path_key(str(folders.lock_path(dst))) not in folders._HELD_LOCKS
 
 
 def test_a_run_never_removes_a_lock_it_does_not_own(monkeypatch, home):
