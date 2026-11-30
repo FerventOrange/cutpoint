@@ -595,7 +595,17 @@ def _range(
     spans = amounts.edit_map(rows, edges)
     total = spans[-1][1] if spans else 0.0
     if not 0 <= first < last:
-        raise OpsError(f"{where}: needs 0 <= edit_from < edit_to (got {first:g}-{last:g})")
+        said = (
+            f"{where}: edit_from must be 0 or more and before edit_to, both seconds of the edited video "
+            f"(0-{total:.1f}); got {first:g}-{last:g}."
+        )
+        if total > 0:
+            n = 60 if total >= 120 else max(1, int(total // 2))
+            said += (
+                f" The first {n:g} s is edit_from 0, edit_to {n:g}; the last {n:g} s is "
+                f"edit_from {total - n:.1f}, edit_to {total:.1f}"
+            )
+        raise OpsError(said)
     if first >= total:
         raise OpsError(f"{where}: edit_from {first:g} is past the end of the edit ({total:.1f} s)")
     last = min(last, total)

@@ -376,8 +376,21 @@ def test_range_op_errors_name_the_op_in_plain_words() -> None:
         "op 1 (cut_range): edit_from 30 is past the end of the edit (24.0 s)"
     )
     assert "needs edit_from and edit_to" in error({"op": "keep_range", "edit_to": 4})
-    assert "needs 0 <= edit_from < edit_to" in error(
-        {"op": "cut_range", "edit_from": 5, "edit_to": 2}
+    tail = (
+        " The first 12 s is edit_from 0, edit_to 12; the last 12 s is edit_from 12.0, edit_to 24.0"
+    )
+    for first, last in ((5, 2), (0, 0), (-3, 8)):
+        assert error({"op": "cut_range", "edit_from": first, "edit_to": last}) == (
+            "op 1 (cut_range): edit_from must be 0 or more and before edit_to, both seconds of the "
+            f"edited video (0-24.0); got {first:g}-{last:g}.{tail}"
+        )
+    long = [{**SEQ[0], "start": 0.0, "end": 200.0}]  # a 200 s edit: the examples use 60 s
+    assert ops.apply_ops(
+        long, [{"op": "keep_range", "edit_from": 347.1, "edit_to": 60}], CANDS, durations()
+    ).error == (
+        "op 1 (keep_range): edit_from must be 0 or more and before edit_to, both seconds of the "
+        "edited video (0-200.0); got 347.1-60. The first 60 s is edit_from 0, edit_to 60; the last "
+        "60 s is edit_from 140.0, edit_to 200.0"
     )
 
 
