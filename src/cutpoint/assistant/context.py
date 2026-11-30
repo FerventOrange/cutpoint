@@ -26,9 +26,10 @@ definitions and room for a reply with a whole proposal are kept free (:class:`Bu
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePath
@@ -38,8 +39,11 @@ from cutpoint import state
 from cutpoint.config import source_path
 from cutpoint.events.scoring import LAUGH_STRONG
 from cutpoint.projectfiles import EVENTS_TXT, HIGHLIGHTS, TRANSCRIPT
+from cutpoint.segments import LABEL_MAX
 from cutpoint.selfcheck import KILL_WORDS
 from cutpoint.utils import data_block
+
+logger = logging.getLogger(__name__)
 
 CHARS_PER_TOKEN = 2.5  # of JSON, data blocks and tool results (2.0-2.4); prose has about 4
 LOCAL_TOKENS = 8192  # a small context: 40 moments, 4 turns, fewer images; more scales up
@@ -97,8 +101,8 @@ for the export, not a moment; strength 0-1 optional; one per proposal, alone or 
 Color: auto fixes dull, washed-out or tinted footage; underwater only grades underwater footage \
 (use it only when the user or the data say the footage is underwater, else auto); off turns it \
 off.
-Sequence rows have len (seconds as the clip will export, its end finished at the end of the \
-phrase) and room_before / room_after (seconds of the source before the start and after the \
+Every len is seconds as the clip will export, its end at the end of the phrase. Sequence rows \
+have room_before / room_after (seconds of the source before the start and after the \
 end, at most 10); the last line is the total. To lengthen a clip, trim it with end_delta > 0 (or \
 start_delta < 0) within its room, or add moments. A clip that ends abruptly: move its end later. \
 When the user gives a length (about 4 minutes), the sequence must reach it: check the total, \
@@ -463,6 +467,16 @@ class MomentTable:
         # sequence row id -> its (start, end) as exported (edges.EdgePlanner.plan); {}: the raw
         # range is the length. durations: the project's sources, for the room around a row
         self.planned: dict[str, tuple[float, float]] = {}
+        # plans rows as they export (edges.EdgePlanner.plan); None: a moment not in the sequence
+        # shows its raw range. Asked only for the moments shown, each once a table (a turn):
+        # their lengths as planned alone in _alone (#1391)
+        self.plan_rows: Callable[[Sequence[dict[str, Any]]], Mapping[str, Any]] | None = None
+        self._alone: dict[str, float] = {}
+        self._alone_failed = False  # planning one alone failed this turn (logged once)
+        # whether a source's last probe failed (edges.EdgePlanner.unreadable); the sources it
+        # named after a plan alone this turn: their other moments are not planned this turn
+        self.source_failed: Callable[[str], bool] | None = None
+        self._dead: set[str] = set()
         self.durations: Mapping[str, float | None] = {}
         self.rank = list(self.candidates)
         by_source: dict[str, list[dict[str, Any]]] = {}
@@ -549,11 +563,55 @@ class MomentTable:
         return next((i for i, s in enumerate(self.segments, 1) if s["id"] == real), None)
 
     def length(self, real: str) -> float:
-        """Seconds of the moment ``real``: a sequence row as it exports, else its own range."""
+        """Seconds of the moment ``real`` as it exports: a sequence row as planned in the
+        sequence, a moment not in it as planned alone (:meth:`_alone_length`), else its own
+        range."""
         seg = next((s for s in self.segments if s["id"] == real), None)
+        if seg is None and self.plan_rows is not None and real in self.candidates:
+            return self._alone_length(real, self.plan_rows)
         item = seg or self.candidates.get(real) or {}
         start, end = self.planned.get(real) or (item.get("start", 0), item.get("end", 0))
         return float(end) - float(start)
+
+    def _alone_length(
+        self, real: str, plan: Callable[[Sequence[dict[str, Any]]], Mapping[str, Any]]
+    ) -> float:
+        """Seconds the moment ``real`` would export as, added alone as an ``add`` op makes its
+        row (its own range and label), planned once a table; its raw range when planning
+        fails, or without planning when :attr:`durations` already found its source unreadable
+        (None) or a plan alone this turn could not read it (:attr:`source_failed`). Alone: its
+        neighbours count once it is placed, in the sequence rows."""
+        if real in self._alone:
+            return self._alone[real]
+        cand = self.candidates[real]
+        start, end = float(cand.get("start", 0)), float(cand.get("end", 0))
+        label = cand.get("label") if isinstance(cand.get("label"), str) else ""
+        source = cand.get("source")
+        row = {"id": real, "source": source, "start": start, "end": end}
+        unreadable = isinstance(source, str) and (source in self._dead or self._unreadable(source))
+        try:
+            got = None if unreadable else plan([{**row, "label": label[:LABEL_MAX]}]).get(real)
+            if got is not None:
+                start, end = float(got[0]), float(got[1])
+        except Exception as err:  # noqa: BLE001  the raw range, as without a planner
+            if not self._alone_failed:
+                logger.warning("could not plan a moment alone (%s); raw lengths for those", err)
+            self._alone_failed = True
+        failed = self.source_failed
+        if not unreadable and isinstance(source, str) and failed is not None and failed(source):
+            self._dead.add(source)  # this turn only: the next table probes it again
+        self._alone[real] = end - start
+        return self._alone[real]
+
+    def _unreadable(self, source: str) -> bool:
+        """Whether :attr:`durations` already found ``source`` unreadable (None), without
+        asking: an :class:`~cutpoint.assistant.ops.Durations` probes a duration it does not
+        know yet, and its None means unreadable only once probed."""
+        known = getattr(self.durations, "known", self.durations)
+        if source not in known or known[source] is not None:
+            return False
+        probed = getattr(self.durations, "probed", None)
+        return probed is None or source in probed
 
     def label(self, real: str, label: Any) -> str:
         """``label`` of the moment ``real`` (its own, or a sequence row's) as the model sees it:

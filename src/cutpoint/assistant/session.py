@@ -440,6 +440,8 @@ class Turn(Prompting, ToolCalls, Proposing):
         json_mode = not caps.tool_calls
         if (planner := self.project.edges) is not None:  # the lengths the model sees: as exported
             self.table.planned = planner.plan(self.project.segments)
+            self.table.plan_rows = planner.plan  # the moments shown, each planned alone
+            self.table.source_failed = planner.unreadable
         self._watch = self.viewer is not None and watch.takes_images(self.provider, caps)
         messages = self._messages(json_mode)
         base = len(messages)  # the context built up front; what follows is this turn's exchange
