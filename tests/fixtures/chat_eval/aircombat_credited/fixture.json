@@ -1,0 +1,36 @@
+{
+ "name": "aircombat_credited",
+ "sources": {
+  "source1.mp4": 766.166
+ },
+ "words": false,
+ "sequences": {
+  "top12": [
+   "h001",
+   "h011",
+   "h004",
+   "h002",
+   "h009",
+   "h006",
+   "h003",
+   "h005",
+   "h012",
+   "h010",
+   "h007",
+   "h008"
+  ],
+  "no_kills": [
+   "h011",
+   "h002",
+   "h009",
+   "h006",
+   "h003",
+   "h005",
+   "h012",
+   "h010",
+   "h007",
+   "h008"
+  ]
+ },
+ "notes": "From an air-combat game battle analysed in the gaming style with a player tag: the kill feed is read and two moments (h001, h004) credit kills to the player. Kill-feed names are replaced (PlayerOne for the tag, Pilot01... for others) and raw OCR text is dropped; a stale kills_uncredited self-check that contradicted the credited moments is left out. No speech, so no words file."
+}

@@ -1,0 +1,344 @@
+{
+ "style": "commentary",
+ "style_kind": "generic",
+ "style_base": "commentary",
+ "created": "2026-11-29T05:32:06",
+ "settings": {
+  "must_include_crash": 0.6,
+  "whisper_model": "medium",
+  "whisper_device": "cuda",
+  "scenes": true,
+  "vision_requested": true,
+  "vision_used": true,
+  "vision": {
+   "requested": 8,
+   "failed": 0,
+   "rated": 2,
+   "cached": 0,
+   "calls": 2,
+   "vision_s": 16.54,
+   "pre_vision_s": 40.36,
+   "grab_s": 1.1,
+   "load_s": 4.33,
+   "prompt_s": 2.27,
+   "reply_s": 0.4,
+   "prompt_tokens": 3241,
+   "reply_tokens": 31,
+   "model": "qwen3.5:9b",
+   "provider": "ollama",
+   "cut": 8,
+   "band_k": 3,
+   "rated_by_kind": {
+    "speech": 2
+   },
+   "centre": {
+    "speech": 4.8,
+    "frames": null
+   },
+   "share": 0.3,
+   "budget_s": 12.11,
+   "budget_base": "pre_vision_s",
+   "capped": true,
+   "stopped": "time_cap",
+   "skipped_by_cap": 6,
+   "clamped": 0
+  },
+  "vision_top": null,
+  "target_total": 750.0,
+  "weights": {
+   "continuity": 0.45,
+   "loudness": 0.3,
+   "speech": 0.15,
+   "laughter": 0.1,
+   "scene": 0.0
+  },
+  "style_hash": "33a32fbcfd47",
+  "features_available": [
+   "airtime",
+   "beauty",
+   "carve",
+   "continuity",
+   "crash",
+   "event_laughter",
+   "event_reactions",
+   "event_scream",
+   "event_types",
+   "faces",
+   "group",
+   "laughter",
+   "loudness",
+   "people",
+   "scene",
+   "scenic",
+   "short_clip",
+   "social",
+   "speech",
+   "speed",
+   "stopped",
+   "vlm",
+   "vlm_window",
+   "voice",
+   "voice_laughter",
+   "wipeout"
+  ],
+  "features_by_source": {
+   "source1.mp4": [
+    "airtime",
+    "beauty",
+    "carve",
+    "continuity",
+    "crash",
+    "event_laughter",
+    "event_reactions",
+    "event_scream",
+    "event_types",
+    "faces",
+    "group",
+    "laughter",
+    "loudness",
+    "people",
+    "scene",
+    "scenic",
+    "short_clip",
+    "social",
+    "speech",
+    "speed",
+    "stopped",
+    "vlm",
+    "vlm_window",
+    "voice",
+    "voice_laughter",
+    "wipeout"
+   ]
+  },
+  "inputs": [
+   "source1.mp4"
+  ],
+  "exclude": [],
+  "recursive": false,
+  "language": null,
+  "max_candidates": null,
+  "recover": false,
+  "events_rescored": "2026-11-29T05:31:48",
+  "overlays": {
+   "v": 2,
+   "kinds": [
+    "lower_third"
+   ],
+   "model": "ollama@localhost:11434:qwen3.5:9b",
+   "calls": 3,
+   "events": {},
+   "confirmed": []
+  },
+  "last_candidate_id": 8
+ },
+ "suggested_top": 8,
+ "sources": [
+  {
+   "path": "source1.mp4",
+   "duration": 651.738,
+   "width": 1920,
+   "height": 1080,
+   "fps": 29.97002997002997
+  }
+ ],
+ "candidates": [
+  {
+   "id": "h001",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 255.83,
+   "end": 378.68,
+   "duration": 122.85,
+   "score": 67.9,
+   "signals": {
+    "loudness": 0.41,
+    "speech": 0.632,
+    "laughter": 0.0,
+    "scene": 0.0,
+    "continuity": 1.0,
+    "keywords": [
+     "oh my god",
+     "what"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 11.2,
+     "laughter": 0.187,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "oh-my-god",
+   "transcript": "The next issue, which seems equally terrible and needs discussion, is his constant mean insults and personal attacks, especially toward females. Whether it is the host- Give me a break. What do you mean give me a break? the host this week. ",
+   "score_pre_events": 56.7
+  },
+  {
+   "id": "h002",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 180.2,
+   "end": 255.83,
+   "duration": 75.63,
+   "score": 64.2,
+   "signals": {
+    "loudness": 0.589,
+    "speech": 0.918,
+    "laughter": 0.0,
+    "scene": 0.0,
+    "continuity": 1.0,
+    "keywords": [
+     "lets go",
+     "no way"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 0.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "lets-go",
+   "transcript": "Your opening words were, ready for hard inquiries? Really? That's no way to talk. That's no way to speak. I think we have enough interview time here, Hope. Okay? Stop. Let's leave. Let's leave. The only way it won't happen again is if you s",
+   "score_pre_events": 64.2
+  },
+  {
+   "id": "h003",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 0.0,
+   "end": 125.18,
+   "duration": 125.18,
+   "score": 64.1,
+   "signals": {
+    "loudness": 0.339,
+    "speech": 0.551,
+    "laughter": 0.0,
+    "scene": 0.0,
+    "continuity": 1.0,
+    "keywords": [
+     "oh no",
+     "what"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 4.0,
+     "laughter": 0.067,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "oh-no",
+   "transcript": "I feel he ought to do this few times weekly. This was a wonderful interview. Storm out of chats? Oh, no, totally, because that leader's fans and most folks still see the big news outlets as quite biased versus them. They feel heavily target",
+   "score_pre_events": 60.1
+  },
+  {
+   "id": "h007",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 378.68,
+   "end": 453.68,
+   "duration": 75.0,
+   "score": 59.0,
+   "signals": {
+    "loudness": 0.362,
+    "speech": 0.497,
+    "laughter": 0.0,
+    "scene": 0.0,
+    "continuity": 1.0,
+    "keywords": [
+     "look at",
+     "what"
+    ],
+    "vision": 7.33,
+    "events": {
+     "boost": 9.8,
+     "laughter": 0.164,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "look-at",
+   "transcript": "(overlapping chatter) I see it, you wish the leader looks nice. I see it, you wish to discuss last year. I won't mention that again. (overlapping chatter) I truly raised the point on twenty fifteen, when he began telling false things. You d",
+   "score_pre_events": 49.2,
+   "vision_label": "confrontational exchange",
+   "vision_rated": {
+    "start": 378.68,
+    "end": 453.68,
+    "base": 44.7,
+    "blended": 49.2,
+    "kind": "speech",
+    "centre": 4.8
+   }
+  },
+  {
+   "id": "h008",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 125.18,
+   "end": 180.2,
+   "duration": 55.02,
+   "score": 58.6,
+   "signals": {
+    "loudness": 0.384,
+    "speech": 0.081,
+    "laughter": 0.0,
+    "scene": 0.0,
+    "continuity": 1.0,
+    "keywords": [
+     "what"
+    ],
+    "vision": 4.38,
+    "events": {
+     "boost": 3.3,
+     "laughter": 0.055,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "commentary-moment",
+   "transcript": "He sits there during a bad media interview. What does the press event relate to her request for fraud proof? Here's the point about the leader. When he ran as candidate the former president and faced the primary and beat by a senator, his ",
+   "score_pre_events": 55.3,
+   "vision_label": "contextual analysis",
+   "vision_rated": {
+    "start": 125.18,
+    "end": 180.2,
+    "base": 56.2,
+    "blended": 55.3,
+    "kind": "speech",
+    "centre": 4.8
+   }
+  }
+ ]
+}

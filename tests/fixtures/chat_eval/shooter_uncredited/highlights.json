@@ -1,0 +1,1744 @@
+{
+ "version": 1,
+ "style": "gaming",
+ "style_kind": "generic",
+ "style_base": "gaming",
+ "detection": {
+  "version": 4,
+  "category": "gameplay",
+  "emphasis": "hype",
+  "style": "gaming",
+  "reason": "no static HUD, no HUD text, vision: gameplay",
+  "ambiguous": false,
+  "scores": {
+   "action-cam": 0.0,
+   "action": 0.0,
+   "gameplay": 1.0,
+   "talk": 0.0,
+   "general": 0.0
+  },
+  "fallback": null,
+  "suggest": "commentary",
+  "decided_by": [
+   "vision"
+  ],
+  "sources": [
+   {
+    "path": "source1.mp4",
+    "duration": 10772.333,
+    "category": "gameplay",
+    "ambiguous": false,
+    "reason": "no static HUD, no HUD text, vision: gameplay",
+    "gameplay": 0.406,
+    "speech": 0.659,
+    "decided_by": "vision"
+   }
+  ]
+ },
+ "created": "2026-11-14T00:36:24",
+ "settings": {
+  "must_include_crash": 0.6,
+  "whisper_model": "large-v3",
+  "whisper_device": "cuda",
+  "scenes": true,
+  "vision_requested": true,
+  "vision_used": true,
+  "vision": {
+   "requested": 8,
+   "failed": 0,
+   "rated": 4,
+   "cached": 1,
+   "calls": 3,
+   "vision_s": 9.95,
+   "pre_vision_s": 23.59,
+   "grab_s": 3.87,
+   "load_s": 0.0,
+   "prompt_s": 0.0,
+   "reply_s": 4.73,
+   "prompt_tokens": 0,
+   "reply_tokens": 0,
+   "model": "claude-sonnet-5-5",
+   "provider": "anthropic",
+   "cut": 11,
+   "band_k": 2,
+   "rated_by_kind": {
+    "frames": 1,
+    "speech": 3
+   },
+   "centre": {
+    "speech": 4.64,
+    "frames": 5.28
+   },
+   "share": 0.3,
+   "budget_s": 7.08,
+   "budget_base": "pre_vision_s",
+   "capped": true,
+   "skipped_by_cap": 4,
+   "clamped": 4
+  },
+  "vision_top": null,
+  "target_total": 90.0,
+  "weights": {
+   "loudness": 0.45,
+   "speech": 0.35,
+   "laughter": 0.15,
+   "scene": 0.05
+  },
+  "style_hash": "ffa7bbe602e7",
+  "features_available": [
+   "airtime",
+   "beauty",
+   "carve",
+   "continuity",
+   "crash",
+   "event_laughter",
+   "event_reactions",
+   "event_scream",
+   "event_types",
+   "faces",
+   "group",
+   "laughter",
+   "loudness",
+   "people",
+   "scene",
+   "scenic",
+   "short_clip",
+   "social",
+   "speech",
+   "speed",
+   "stopped",
+   "vlm",
+   "vlm_window",
+   "voice",
+   "voice_laughter",
+   "wipeout"
+  ],
+  "features_by_source": {
+   "source1.mp4": [
+    "airtime",
+    "beauty",
+    "carve",
+    "continuity",
+    "crash",
+    "event_laughter",
+    "event_reactions",
+    "event_scream",
+    "event_types",
+    "faces",
+    "group",
+    "laughter",
+    "loudness",
+    "people",
+    "scene",
+    "scenic",
+    "short_clip",
+    "social",
+    "speech",
+    "speed",
+    "stopped",
+    "vlm",
+    "vlm_window",
+    "voice",
+    "voice_laughter",
+    "wipeout"
+   ]
+  },
+  "inputs": [
+   "source1.mp4"
+  ],
+  "exclude": [],
+  "recursive": false,
+  "language": null,
+  "max_candidates": 150,
+  "recover": true,
+  "style_requested": "auto",
+  "last_candidate_id": 194,
+  "events_rescored": "2026-11-14T00:48:51"
+ },
+ "suggested_top": 6,
+ "sources": [
+  {
+   "path": "source1.mp4",
+   "duration": 10772.333,
+   "width": 1920,
+   "height": 1080,
+   "fps": 30.0
+  }
+ ],
+ "candidates": [
+  {
+   "id": "h028",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 6214.59,
+   "end": 6225.0,
+   "duration": 10.41,
+   "score": 54.6,
+   "signals": {
+    "loudness": 0.278,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 14.1,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 5,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.7,
+     "vlm": {
+      "highlight": 8,
+      "funny": 3,
+      "label": "1v1-clutch-win",
+      "window": [
+       6213.6,
+       6235.0
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 14.7,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h156",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 2391.02,
+   "end": 2443.04,
+   "duration": 52.02,
+   "score": 53.0,
+   "signals": {
+    "loudness": 0.226,
+    "speech": 0.777,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "oh my god",
+     "dude"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 13.5,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 4,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.5,
+     "vlm": {
+      "highlight": 5,
+      "funny": 5,
+      "label": "round-lost-riley-roasted",
+      "window": [
+       2390.0,
+       2426.0
+      ]
+     }
+    }
+   },
+   "label": "teammates-who-cant-listen",
+   "transcript": "",
+   "score_pre_events": 39.5,
+   "widened_from": {
+    "start": 2391.02,
+    "end": 2403.4,
+    "label": "oh-my-god",
+    "title_conf": 0.5,
+    "title_label": "teammates-who-cant-listen"
+   },
+   "dialogue_title": "Teammates Who Can't Listen"
+  },
+  {
+   "id": "h158",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 9103.24,
+   "end": 9189.4,
+   "duration": 86.16,
+   "score": 52.9,
+   "signals": {
+    "loudness": 0.379,
+    "speech": 0.777,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "clutch"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 8.1,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 3,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.7
+    }
+   },
+   "label": "pop-star-fumble-album-bit",
+   "transcript": "",
+   "score_pre_events": 44.8,
+   "vision_skipped": [
+    9103.24,
+    9189.4
+   ],
+   "widened_from": {
+    "start": 9183.5,
+    "end": 9188.92,
+    "label": "clutch",
+    "title_conf": 0.7,
+    "title_label": "pop-star-fumble-album-bit"
+   },
+   "dialogue_title": "Pop Star Fumble Album Bit"
+  },
+  {
+   "id": "h007",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 1937.0,
+   "end": 1941.68,
+   "duration": 4.68,
+   "score": 50.2,
+   "signals": {
+    "loudness": 0.303,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [],
+    "vision": 1.5,
+    "events": {
+     "boost": 19.8,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 2,
+     "self_kills": 0,
+     "announcements": 2,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.6,
+     "vlm": {
+      "highlight": 6,
+      "funny": 5,
+      "label": "overtime-loss-banter",
+      "window": [
+       1935.0,
+       1962.2
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 16.1,
+   "score_pre_events": 21.0,
+   "vision_label": "Lost round screen",
+   "vision_rated": {
+    "start": 1937.0,
+    "end": 1941.68,
+    "base": 26.88,
+    "blended": 21.0,
+    "kind": "speech",
+    "centre": 4.64
+   }
+  },
+  {
+   "id": "h009",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 4162.5,
+   "end": 4169.5,
+   "duration": 7.0,
+   "score": 49.9,
+   "signals": {
+    "loudness": 0.113,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.275,
+    "keywords": [],
+    "vision": 4.0,
+    "events": {
+     "boost": 18.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 2,
+     "self_kills": 0,
+     "announcements": 2,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 6,
+      "funny": 4,
+      "label": "match-point-clutch-win",
+      "window": [
+       4161.5,
+       4189.8
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 7.5,
+   "score_pre_events": 24.5,
+   "vision_label": "Round win moment",
+   "vision_rated": {
+    "start": 4162.5,
+    "end": 4169.5,
+    "base": 26.88,
+    "blended": 24.5,
+    "kind": "frames",
+    "centre": 5.28
+   }
+  },
+  {
+   "id": "h003",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 8391.5,
+   "end": 8401.3,
+   "duration": 9.8,
+   "score": 49.8,
+   "signals": {
+    "loudness": 0.449,
+    "speech": 0.699,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.738,
+    "keywords": [
+     "oh my god",
+     "what"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 7.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 1
+    }
+   },
+   "label": "oh-my-god",
+   "transcript": "",
+   "score_pre_events": 42.8
+  },
+  {
+   "id": "h012",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 10704.84,
+   "end": 10712.23,
+   "duration": 7.39,
+   "score": 49.8,
+   "signals": {
+    "loudness": 0.175,
+    "speech": 0.699,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.825,
+    "keywords": [
+     "oh my god"
+    ],
+    "vision": 6.5,
+    "events": {
+     "boost": 10.5,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.5,
+     "vlm": {
+      "highlight": 6,
+      "funny": 4,
+      "label": "failed-1v3-clutch",
+      "window": [
+       10703.8,
+       10737.4
+      ]
+     }
+    }
+   },
+   "label": "oh-my-god",
+   "transcript": "",
+   "score_pre_events": 37.7,
+   "vision_label": "Clutch kill reaction",
+   "vision_rated": {
+    "start": 10704.84,
+    "end": 10712.23,
+    "base": 33.4,
+    "blended": 37.7,
+    "kind": "speech",
+    "centre": 4.64
+   }
+  },
+  {
+   "id": "h014",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 10714.5,
+   "end": 10720.96,
+   "duration": 6.46,
+   "score": 49.2,
+   "signals": {
+    "loudness": 0.175,
+    "speech": 0.259,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "what"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 16.5,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 2,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.5,
+     "vlm": {
+      "highlight": 6,
+      "funny": 4,
+      "label": "failed-1v3-clutch",
+      "window": [
+       10703.8,
+       10737.4
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 15.4,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h020",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 7227.41,
+   "end": 7234.5,
+   "duration": 7.09,
+   "score": 48.2,
+   "signals": {
+    "loudness": 0.091,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.0,
+    "continuity": 0.637,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 15.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 2,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 6,
+      "funny": 4,
+      "label": "overtime-match-win",
+      "window": [
+       7226.4,
+       7254.9
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 4.1,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h006",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 6919.37,
+   "end": 6926.5,
+   "duration": 7.13,
+   "score": 48.0,
+   "signals": {
+    "loudness": 0.401,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 20.1,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 2,
+     "self_kills": 0,
+     "announcements": 2,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.7,
+     "vlm": {
+      "highlight": 5,
+      "funny": 5,
+      "label": "annoyed-after-lost-round",
+      "window": [
+       6918.4,
+       6936.5
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 18.2,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h022",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 6012.2,
+   "end": 6018.2,
+   "duration": 6.0,
+   "score": 47.1,
+   "signals": {
+    "loudness": 0.364,
+    "speech": 0.403,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.6,
+    "keywords": [
+     "dude"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 15.3,
+     "laughter": 0.055,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 2,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 6,
+      "funny": 4,
+      "label": "1v1-clutch-win",
+      "window": [
+       6008.0,
+       6034.7
+      ]
+     }
+    }
+   },
+   "label": "gaming-moment",
+   "transcript": "",
+   "score_pre_events": 24.9
+  },
+  {
+   "id": "h010",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 4415.74,
+   "end": 4426.5,
+   "duration": 10.76,
+   "score": 46.2,
+   "signals": {
+    "loudness": 0.287,
+    "speech": 0.632,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "one tap",
+     "kill"
+    ],
+    "vision": 7.0,
+    "events": {
+     "boost": 9.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 5,
+      "funny": 3,
+      "label": "lost-1v3-clutch",
+      "window": [
+       4414.7,
+       4447.0
+      ]
+     }
+    }
+   },
+   "label": "one-tap",
+   "transcript": "",
+   "score_pre_events": 40.4,
+   "vision_label": "Clutch 1v4 kills",
+   "vision_rated": {
+    "start": 4415.74,
+    "end": 4426.5,
+    "base": 34.7,
+    "blended": 40.4,
+    "kind": "speech",
+    "centre": 4.64
+   }
+  },
+  {
+   "id": "h055",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 689.1,
+   "end": 695.1,
+   "duration": 6.0,
+   "score": 44.3,
+   "signals": {
+    "loudness": 0.238,
+    "speech": 0.551,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.663,
+    "keywords": [
+     "got him"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 6.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 6,
+      "funny": 3,
+      "label": "match-won-victory-dance",
+      "window": [
+       688.1,
+       706.0
+      ]
+     }
+    }
+   },
+   "label": "got-him",
+   "transcript": "",
+   "score_pre_events": 29.9
+  },
+  {
+   "id": "h066",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 2805.01,
+   "end": 2810.5,
+   "duration": 5.49,
+   "score": 44.3,
+   "signals": {
+    "loudness": 0.308,
+    "speech": 0.093,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.813,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 9.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 6,
+      "funny": 4,
+      "label": "favela-round-win",
+      "window": [
+       2790.5,
+       2820.5
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 15.9,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h071",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 512.2,
+   "end": 520.2,
+   "duration": 8.0,
+   "score": 43.8,
+   "signals": {
+    "loudness": 0.359,
+    "speech": 0.259,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.488,
+    "keywords": [
+     "what"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 10.7,
+     "laughter": 0.159,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.4,
+     "vlm": {
+      "highlight": 6,
+      "funny": 5,
+      "label": "surprise-shotgun-ambush",
+      "window": [
+       511.2,
+       543.2
+      ]
+     }
+    }
+   },
+   "label": "gaming-moment",
+   "transcript": "",
+   "score_pre_events": 24.4
+  },
+  {
+   "id": "h085",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 2791.5,
+   "end": 2797.53,
+   "duration": 6.03,
+   "score": 42.8,
+   "signals": {
+    "loudness": 0.233,
+    "speech": 0.731,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.825,
+    "keywords": [
+     "oh my god"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 3.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 6,
+      "funny": 4,
+      "label": "favela-round-win",
+      "window": [
+       2790.5,
+       2820.5
+      ]
+     }
+    }
+   },
+   "label": "oh-my-god",
+   "transcript": "",
+   "score_pre_events": 30.5
+  },
+  {
+   "id": "h173",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 4983.32,
+   "end": 4991.5,
+   "duration": 8.18,
+   "score": 42.4,
+   "signals": {
+    "loudness": 0.117,
+    "speech": 0.259,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.663,
+    "keywords": [
+     "what"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 6.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 6,
+      "funny": 4,
+      "label": "match-point-victory",
+      "window": [
+       4973.5,
+       5001.5
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 12.2,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h067",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 4429.5,
+   "end": 4437.03,
+   "duration": 7.53,
+   "score": 40.8,
+   "signals": {
+    "loudness": 0.28,
+    "speech": 0.014,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 9.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 5,
+      "funny": 3,
+      "label": "lost-1v3-clutch",
+      "window": [
+       4414.7,
+       4447.0
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 13.7,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h030",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 3508.5,
+   "end": 3516.57,
+   "duration": 8.07,
+   "score": 40.7,
+   "signals": {
+    "loudness": 0.157,
+    "speech": 0.33,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "dude"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 13.8,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 4,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.6,
+     "vlm": {
+      "highlight": 4,
+      "funny": 4,
+      "label": "weird-easy-round-win",
+      "window": [
+       3507.5,
+       3526.6
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 17.7,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h042",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 1372.33,
+   "end": 1381.36,
+   "duration": 9.03,
+   "score": 40.4,
+   "signals": {
+    "loudness": 0.2,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.194,
+    "continuity": 1.0,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 13.5,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 3,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.5,
+     "vlm": {
+      "highlight": 4,
+      "funny": 4,
+      "label": "lost-round-banter",
+      "window": [
+       1371.3,
+       1401.5
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 9.1,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h083",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 1695.4,
+   "end": 1701.45,
+   "duration": 6.05,
+   "score": 40.2,
+   "signals": {
+    "loudness": 0.304,
+    "speech": 0.259,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.588,
+    "keywords": [
+     "what"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 13.8,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 3,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.6,
+     "vlm": {
+      "highlight": 5,
+      "funny": 3,
+      "label": "round-won-replay",
+      "window": [
+       1694.4,
+       1711.5
+      ]
+     }
+    }
+   },
+   "label": "gaming-moment",
+   "transcript": "",
+   "score_pre_events": 21.1
+  },
+  {
+   "id": "h045",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 7702.5,
+   "end": 7709.5,
+   "duration": 7.0,
+   "score": 39.3,
+   "signals": {
+    "loudness": 0.079,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.0,
+    "continuity": 0.0,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 12.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 4,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 4,
+      "funny": 0,
+      "label": "round-won-spectating",
+      "window": [
+       7701.5,
+       7719.5
+      ]
+     },
+     "nominated": [
+      "banners"
+     ]
+    }
+   },
+   "label": "banners",
+   "transcript": "",
+   "grid_score": 3.5,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h046",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 8222.68,
+   "end": 8230.78,
+   "duration": 8.1,
+   "score": 38.4,
+   "signals": {
+    "loudness": 0.254,
+    "speech": 0.632,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.95,
+    "keywords": [
+     "headshot"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 3.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "headshot",
+   "transcript": "",
+   "score_pre_events": 35.4
+  },
+  {
+   "id": "h049",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 4879.71,
+   "end": 4886.17,
+   "duration": 6.46,
+   "score": 38.0,
+   "signals": {
+    "loudness": 0.242,
+    "speech": 0.699,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "ace"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 6.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 2,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "ace",
+   "transcript": "",
+   "score_pre_events": 32.0
+  },
+  {
+   "id": "h059",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 5386.1,
+   "end": 5392.9,
+   "duration": 6.8,
+   "score": 36.9,
+   "signals": {
+    "loudness": 0.288,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 10.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 2,
+     "score_changes": 0,
+     "explosions": 1,
+     "nominated": [
+      "explosions"
+     ]
+    }
+   },
+   "label": "explosions",
+   "transcript": "",
+   "grid_score": 15.2,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h050",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 8341.5,
+   "end": 8349.67,
+   "duration": 8.17,
+   "score": 36.5,
+   "signals": {
+    "loudness": 0.277,
+    "speech": 0.008,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 9.7,
+     "laughter": 0.136,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.5,
+     "nominated": [
+      "laughter"
+     ]
+    }
+   },
+   "label": "laughter",
+   "transcript": "",
+   "grid_score": 12.5,
+   "score_pre_events": 26.88
+  },
+  {
+   "id": "h058",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 3630.6,
+   "end": 3636.87,
+   "duration": 6.27,
+   "score": 36.4,
+   "signals": {
+    "loudness": 0.202,
+    "speech": 0.551,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.813,
+    "keywords": [
+     "got him"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 6.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 2,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "got-him",
+   "transcript": "",
+   "score_pre_events": 30.4
+  },
+  {
+   "id": "h068",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 6646.6,
+   "end": 6652.6,
+   "duration": 6.0,
+   "score": 36.4,
+   "signals": {
+    "loudness": 0.298,
+    "speech": 0.393,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "yes"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 12.5,
+     "laughter": 0.173,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.7
+    }
+   },
+   "label": "yes",
+   "transcript": "",
+   "score_pre_events": 23.9
+  },
+  {
+   "id": "h076",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 258.35,
+   "end": 270.05,
+   "duration": 11.7,
+   "score": 36.3,
+   "signals": {
+    "loudness": 0.355,
+    "speech": 0.699,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "oh my god",
+     "yes"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 1.5,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.5
+    }
+   },
+   "label": "oh-my-god",
+   "transcript": "",
+   "score_pre_events": 34.8
+  },
+  {
+   "id": "h114",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 9208.32,
+   "end": 9220.5,
+   "duration": 12.18,
+   "score": 36.2,
+   "signals": {
+    "loudness": 0.487,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 6.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 1,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 5,
+      "funny": 3,
+      "label": "match-point-win",
+      "window": [
+       9198.8,
+       9230.5
+      ]
+     }
+    }
+   },
+   "label": "gaming-moment",
+   "transcript": "",
+   "score_pre_events": 22.7
+  },
+  {
+   "id": "h084",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 7558.26,
+   "end": 7565.3,
+   "duration": 7.04,
+   "score": 33.7,
+   "signals": {
+    "loudness": 0.172,
+    "speech": 0.777,
+    "laughter": 0.0,
+    "scene": 0.455,
+    "continuity": 0.925,
+    "keywords": [
+     "lets go"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 3.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "lets-go",
+   "transcript": "",
+   "score_pre_events": 30.7
+  },
+  {
+   "id": "h186",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 4012.63,
+   "end": 4075.24,
+   "duration": 62.61,
+   "score": 33.1,
+   "signals": {
+    "loudness": 0.081,
+    "speech": 0.7,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "oh my god"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 7.5,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 3,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.5
+    }
+   },
+   "label": "horror-game-doctor-without",
+   "transcript": "",
+   "score_pre_events": 25.6,
+   "widened_from": {
+    "start": 4027.8,
+    "end": 4035.59,
+    "label": "oh-my-god",
+    "title_conf": 0.5,
+    "title_label": "horror-game-doctor-without"
+   },
+   "dialogue_title": "Horror Game Doctor Without Insurance"
+  },
+  {
+   "id": "h088",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 4517.35,
+   "end": 4525.39,
+   "duration": 8.04,
+   "score": 33.0,
+   "signals": {
+    "loudness": 0.341,
+    "speech": 0.676,
+    "laughter": 0.0,
+    "scene": 0.429,
+    "continuity": 1.0,
+    "keywords": [
+     "got him",
+     "dude"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 0.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "got-him",
+   "transcript": "",
+   "score_pre_events": 33.0
+  },
+  {
+   "id": "h113",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 9221.8,
+   "end": 9227.8,
+   "duration": 6.0,
+   "score": 32.6,
+   "signals": {
+    "loudness": 0.462,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.6,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 0.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "vlm": {
+      "highlight": 5,
+      "funny": 3,
+      "label": "match-point-win",
+      "window": [
+       9198.8,
+       9230.5
+      ]
+     }
+    }
+   },
+   "label": "gaming-moment",
+   "transcript": "",
+   "score_pre_events": 23.3
+  },
+  {
+   "id": "h107",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 9404.9,
+   "end": 9414.16,
+   "duration": 9.26,
+   "score": 32.1,
+   "signals": {
+    "loudness": 0.386,
+    "speech": 0.386,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "dude",
+     "what"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 2.1,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.7
+    }
+   },
+   "label": "gaming-moment",
+   "transcript": "",
+   "score_pre_events": 30.0
+  },
+  {
+   "id": "h101",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 1133.5,
+   "end": 1141.5,
+   "duration": 8.0,
+   "score": 30.8,
+   "signals": {
+    "loudness": 0.292,
+    "speech": 0.777,
+    "laughter": 0.0,
+    "scene": 0.429,
+    "continuity": 0.388,
+    "keywords": [
+     "clutch"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 3.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "clutch",
+   "transcript": "",
+   "score_pre_events": 27.8
+  }
+ ]
+}
