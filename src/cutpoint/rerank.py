@@ -558,7 +558,9 @@ def ranked(
             steps,
             t_start=t0,
             crash_moments=st.get("crash_moments") is not False,
-            vision=st.get("vision_requested") is True,
+            vision=False
+            if st.get("vision_off") is True
+            else (True if st.get("vision_requested") is True else None),
             vision_top=st.get("vision_top"),
             ollama_url=st.get("ollama_url"),
             ollama_model=st.get("ollama_model"),

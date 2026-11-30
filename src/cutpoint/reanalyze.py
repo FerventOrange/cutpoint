@@ -235,11 +235,16 @@ def reanalyze(
         [Path(p) for p in inputs],
         style,
         project,
-        # rating opt-in: only if the earlier run asked (older projects record no request:
-        # off); --no-vision recorded (settings.vision_off) keeps every vision call off
-        vision=True
-        if st.get("vision_requested") is True
-        else (False if st.get("vision_off") is True else None),
+        # the rating is on by default: True when the earlier run asked for it, None (the
+        # default) otherwise; --no-vision recorded (settings.vision_off) keeps every vision
+        # call off
+        vision=False
+        if pano  # 360 analyses never rate frames
+        else (
+            True
+            if st.get("vision_requested") is True
+            else (False if st.get("vision_off") is True else None)
+        ),
         vision_top=st.get("vision_top"),
         ollama_url=st.get("ollama_url"),
         ollama_model=st.get("ollama_model"),

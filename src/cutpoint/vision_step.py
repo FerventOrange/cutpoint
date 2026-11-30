@@ -330,31 +330,40 @@ def vision_step(
 ) -> None:
     """:func:`~cutpoint.analyze.rank_parts`'s vision step, in place: the rating of the default edit
     and the band below its cut (:func:`vision_band`), blended in and clamped; ``hl["timings"]`` gets
-    ``vision_s`` and ``hl["settings"]`` the ``vision`` record."""
+    ``vision_s`` and ``hl["settings"]`` the ``vision`` record.
+
+    ``vision``: False (``--no-vision``, ``"vision": false``) rates nothing; True asked for it
+    (``--vision``, ``"vision": true``: a missing model is a WARNING); None is the default, on,
+    but quiet about a missing model (lite has no Ollama): the rating is skipped with one INFO
+    line. A missing consent is the ``vision_consent_needed`` WARNING either way."""
     timings = hl["timings"]
     cands = hl["candidates"]
+    explicit = vision is True
     rater: VisionRater | None = None
     bad_url: ValueError | None = None
-    if vision and cands:
+    if vision is not False and cands:
         try:
             rater = VisionRater(
                 **{k: v for k, v in {"url": ollama_url, "model": ollama_model}.items() if v}
             )
         except ValueError as err:  # a bad port in OLLAMA_HOST / ollama_url
             bad_url = err
-    if not vision:
-        steps.skip("vision", "vision is off (Settings, config.json or --vision)")
+    if vision is False:
+        steps.skip("vision", 'vision is off (--no-vision, "vision": false or Settings)')
     elif not cands:
         steps.skip("vision", "no candidates to rate")
     elif rater is None:
         _record_stop(hl, "unavailable", vision_cache_only)
         message = f"vision model not usable ({bad_url}); the vision step is skipped"
-        logger.warning("%s", message)
-        jsonout.warn("vision_unavailable", message)
+        if explicit:
+            logger.warning("%s", message)
+            jsonout.warn("vision_unavailable", message)
+        else:
+            logger.info("Vision rating skipped: %s", message)
         steps.skip("vision", message)
     elif rater.consent_needed:
         # a provider the user did not agree to (a hosted one, or an Ollama on another
-        # machine): no request, no cached ratings either
+        # machine): no request, no cached ratings either; the WARNING, by default too
         _record_stop(hl, "consent", vision_cache_only)
         steps.skip("vision", rater.warn_consent())
     else:
@@ -408,13 +417,16 @@ def vision_step(
         if online or n_cached:
             if not online and not vision_cache_only:
                 n_none = len(order) - n_cached
-                message = (
-                    "vision rating requested but Ollama/model unavailable; using "
-                    f"{n_cached} cached rating{'s' if n_cached != 1 else ''}, "
+                counts = (
+                    f"using {n_cached} cached rating{'s' if n_cached != 1 else ''}, "
                     f"{n_none} candidate{'s' if n_none != 1 else ''} had no cached rating"
                 )
-                logger.warning("%s", message)
-                jsonout.warn("vision_unavailable", message)
+                if explicit:
+                    message = f"vision rating requested but Ollama/model unavailable; {counts}"
+                    logger.warning("%s", message)
+                    jsonout.warn("vision_unavailable", message)
+                else:
+                    logger.info("Vision: model unavailable; %s", counts)
             with steps.step("vision"):
                 t0 = time.perf_counter()
                 pre_vision_s = t0 - t_start
@@ -494,7 +506,11 @@ def vision_step(
             steps.skip("vision", "no cached ratings (re-rank)")
         else:
             _record_stop(hl, "unavailable", vision_cache_only)
-            message = "vision rating requested but Ollama/model unavailable; continuing without it"
-            logger.warning("%s", message)
-            jsonout.warn("vision_unavailable", message)
+            if explicit:
+                message = (
+                    "vision rating requested but Ollama/model unavailable; continuing without it"
+                )
+                logger.warning("%s", message)
+                jsonout.warn("vision_unavailable", message)
+            # by default the INFO line of the check (rater.available) says why; no more
             steps.skip("vision", "Ollama or its vision model is not reachable")

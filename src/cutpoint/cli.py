@@ -82,8 +82,8 @@ PROXY_PROVIDERS = ("claude-code", "codex", "antigravity")  # cutpoint.assistant.
 
 def _vision(a: argparse.Namespace) -> bool | None:
     """``--vision`` / ``--no-vision`` as given, else ``vision`` in config.json; None when
-    neither says (rating is then off, the footage detection asks about unsure sources and camera-tagged ones
-    without telemetry)."""
+    neither says (the default: rating is on but quiet, a missing model is one INFO line; the footage detection asks about unsure sources and camera-tagged ones without
+    telemetry)."""
     return get_config().vision if a.vision is None else a.vision
 
 
@@ -1749,8 +1749,8 @@ def _add_vision_arguments(p: argparse.ArgumentParser, lead: str) -> None:
         "--vision",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help=f"{lead}--no-vision skips it when config.json turns it on "
-        "(default: vision in config.json, else off)",
+        help=f'{lead}--no-vision (or "vision": false in config.json) skips it '
+        "(default: on; without a vision model it is skipped with an INFO line)",
     )
     p.add_argument(
         "--vision-top",
