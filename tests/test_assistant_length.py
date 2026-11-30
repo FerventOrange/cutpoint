@@ -1267,6 +1267,19 @@ def test_a_proposal_that_removes_half_the_clips_unasked_is_rejected_and_never_a_
     assert kinds(one) == ["proposal"]  # under half
 
 
+def test_a_range_cut_does_not_let_other_removes_past_the_half_guard() -> None:
+    seq = [*SEQ, {"id": "c1", "source": A, "start": 10.0, "end": 20.0, "label": "big laugh"}]
+    cut = {"op": "cut_range", "edit_from": 0, "edit_to": 2}
+    drop = [{"op": "remove", "id": f"m{i}"} for i in (1, 2, 3)]  # 3 of 4 rows, unasked
+    fake = FakeProvider([propose("Trim and tidy", cut, *drop)] * 2)
+    turn = run(fake, "cut the first two seconds", proj=project(seq))
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert "you removed 3 of 4 clips; the user didn't ask to remove any" in sent
+    assert "proposal" not in kinds(turn)
+    alone = run(FakeProvider([propose("Cut", {**cut, "edit_to": 22})]), "cut the start")
+    assert kinds(alone) == ["proposal"]  # the 2 clips the range takes are asked for
+
+
 def test_adds_take_one_hit_from_each_search_in_turn() -> None:
     cands = [
         {"id": f"n{i}", "source": A, "start": 82.0 + 2 * i, "end": 83.5 + 2 * i, "label": "x"}

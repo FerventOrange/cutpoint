@@ -255,7 +255,8 @@ def test_a_turn_looks_moments_up_retries_a_rejected_proposal_and_ends_with_it() 
     assert turn.status == "done", turn.error
     first = fake.requests[0]["messages"]
     assert first[-1] == {"role": "user", "content": "start on the laugh"}
-    assert '"id":"m1"' in first[1]["content"] and "c1" not in first[1]["content"]
+    # short ids only (c1, m1, no longer fits the 8192-token floor since the cut_range line)
+    assert '"id":"m2"' in first[1]["content"] and "c2" not in first[1]["content"]
     found = fake.requests[1]["messages"][-1]
     assert found["role"] == "tool" and "big laugh" in found["content"]
     rejected = fake.requests[2]["messages"][-1]["content"]

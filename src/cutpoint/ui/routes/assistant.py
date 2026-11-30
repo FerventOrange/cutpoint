@@ -329,10 +329,15 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
             raise bad("the sequence changed since this revert was previewed: preview it again", 409)
         after, changes = back, ai_ops.diff(before, back)
     elif key != proposal.get("base_key"):
+        if any(
+            isinstance(op, dict) and op.get("op") in ("cut_range", "keep_range")
+            for op in proposal.get("ops") or []
+        ):  # its edit times were of the sequence it was made on
+            raise bad("the sequence changed since this cut was proposed: ask again", 409)
         # look_for moments are not in highlights.json: the proposal carries them
         known = [*moments, *ai_ops.extra_moments(proposal.get("moments"))]
         out = ai_ops.apply_ops(
-            before, proposal.get("ops"), known, durations, snap=edge_planner(app, p).phrase_end
+            before, proposal.get("ops"), known, durations, planner=edge_planner(app, p)
         )
         if out.error:
             raise bad(f"the proposal no longer applies to this sequence: {out.error}", 409)

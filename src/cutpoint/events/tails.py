@@ -130,6 +130,17 @@ def speech_end(start: float, end: float, words: list[dict[str, Any]] | None) -> 
     return min(end, last) if last is not None else end
 
 
+def payoff_span(e: dict[str, Any], settings: EventTailSettings) -> tuple[float, float]:
+    """``(end, kept)`` of a payoff event: where it ends and where :func:`event_tail` ends a clip
+    for it, its reaction (``pad``, or the preset's ``_tail_s``) included."""
+    e_end = max(e["start"], e.get("end") or e["start"])
+    if e.get("kind") == "ocr":
+        # An OCR event's end is how long the banner/kill row stays on screen,
+        # not the reaction; the reaction is covered by ``pad``.
+        e_end = min(e_end, e["start"] + OCR_HOLD_S)
+    return e_end, e_end + e.get("_tail_s", settings.pad)
+
+
 def event_tail(
     start: float,
     end: float,
@@ -161,19 +172,14 @@ def event_tail(
             break
         if not is_payoff(e, settings):
             continue
-        e_end = max(e["start"], e.get("end") or e["start"])
-        if e.get("kind") == "ocr":
-            # An OCR event's end is how long the banner/kill row stays on screen,
-            # not the reaction; the reaction is covered by ``pad``.
-            e_end = min(e_end, e["start"] + OCR_HOLD_S)
-        pad = e.get("_tail_s", settings.pad)
+        e_end, kept = payoff_span(e, settings)
         starts_after = ref - 0.5 <= e["start"]
         runs_past = e["start"] <= end < e_end  # still going at the cut
-        if not (starts_after or runs_past) or e_end + pad <= end:
+        if not (starts_after or runs_past) or kept <= end:
             continue
         if e["start"] >= cap:
             continue
-        target = max(target, min(cap, e_end + pad))
+        target = max(target, min(cap, kept))
         used.append(describe(e))
     if target <= end + 0.05:
         return end, None, []

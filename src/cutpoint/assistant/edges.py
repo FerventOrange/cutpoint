@@ -10,7 +10,8 @@ cached per project, so asking again for the same rows costs nothing; ``highlight
 the events of ``events.json`` are kept parsed while the files are unchanged (#1085 A759).
 
 :meth:`EdgePlanner.phrase_end` is the hook ``ops.apply_ops`` takes (``snap``): a trim that
-lengthens a clip ends it where the phrase it lands in ends.
+lengthens a clip ends it where the phrase it lands in ends. :meth:`EdgePlanner.protected` gives the
+stretches a range op's cut stays out of (``ops.apply_ops``'s ``planner``).
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ from cutpoint.boundaries import SpeechSettings
 from cutpoint.clips import EXACT_KEYS, plan_edges
 from cutpoint.config import remap_source
 from cutpoint.events import eventtypes
-from cutpoint.events.tails import EventTailSettings, group_events
+from cutpoint.events.report import is_dialogue
+from cutpoint.events.tails import EventTailSettings, group_events, is_payoff, payoff_span
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.planning import Padding
 from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS
@@ -43,6 +45,7 @@ MAX_CACHED = 64  # planned sequences kept per project
 _SPEECH = SpeechSettings()  # the pass's built-in gaps and breath
 
 Edges = dict[str, tuple[float, float]]  # row id -> exported (start, end), source seconds
+Span = tuple[float, float, str]  # (start, end, kind) in source seconds, see EdgePlanner.protected
 Reasons = dict[str, str]  # row id -> why its exported range differs from the raw one
 
 
@@ -302,6 +305,32 @@ class EdgePlanner:
         }
         dropped = {m["id"] for m in moments} - {p.entry["id"] for p in plans}
         return planned, reasons, len(infos) == len(io_paths), dropped
+
+    def events(self, source: str) -> list[dict[str, Any]]:
+        """The events of ``source`` as the export groups them (``_payoff`` / ``_tail_s`` of a
+        preset event type included), in time order; [] without events.json."""
+        with self._lock:
+            grouped = self._events() or {}
+        return list(grouped.get(str(Path(source)), []))
+
+    def protected(self, source: str) -> list[Span]:
+        """The stretches of ``source`` a cut must not fall in, sorted: ``utterance`` (speech
+        that runs on, :meth:`_phrases`), ``dialogue`` (a talk stretch the dialogue reader
+        marked) and ``event`` (a payoff event and the reaction the export's event tail keeps
+        after it, :func:`cutpoint.events.tails.payoff_span`)."""
+        try:
+            spans: list[Span] = [(s, e, "utterance") for s, e in self._phrases(source)]
+        except Exception as err:  # noqa: BLE001  no words: no utterances to keep whole
+            logger.debug("no utterances for %s: %s", source, err)
+            spans = []
+        settings = EventTailSettings()
+        for e in self.events(source):
+            start = float(e["start"])
+            if is_dialogue(e):
+                spans.append((start, max(start, float(e.get("end") or start)), "dialogue"))
+            elif is_payoff(e, settings):
+                spans.append((start, float(payoff_span(e, settings)[1]), "event"))
+        return sorted(spans)
 
     # -- words and phrase ends ---------------------------------------------------------
     def _key(self, source: str) -> tuple[Any, ...]:
