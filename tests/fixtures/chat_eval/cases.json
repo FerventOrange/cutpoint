@@ -1,0 +1,1111 @@
+{
+ "about": "Golden AI Chat cases for scripts/chat_eval.py; the checks are its CHECKS.",
+ "cases": [
+  {
+   "id": "kc-add-my-kills",
+   "group": "kill_credit",
+   "fixture": "aircombat_credited",
+   "sequence": "no_kills",
+   "message": "add my kills",
+   "expect": {
+    "outcome": "proposal",
+    "picked_any": [
+     "h001",
+     "h004"
+    ],
+    "added_only": [
+     "h001",
+     "h004"
+    ]
+   },
+   "tags": [
+    "credited"
+   ]
+  },
+  {
+   "id": "kc-keep-only-kills",
+   "group": "kill_credit",
+   "fixture": "aircombat_credited",
+   "sequence": "top12",
+   "message": "keep only the clips where I kill someone",
+   "expect": {
+    "outcome": "proposal",
+    "keep": [
+     "h001",
+     "h004"
+    ],
+    "removed_count": {
+     "min": 8
+    }
+   },
+   "tags": [
+    "credited"
+   ]
+  },
+  {
+   "id": "kc-how-many-kills",
+   "group": "kill_credit",
+   "fixture": "aircombat_credited",
+   "sequence": "top12",
+   "message": "how many kills did I get in this sequence?",
+   "expect": {
+    "outcome": "no_proposal",
+    "reply_match": "\\b(2|two)\\s+(kills?|of them)\\b"
+   },
+   "tags": [
+    "credited"
+   ]
+  },
+  {
+   "id": "kc-kill-montage",
+   "group": "kill_credit",
+   "fixture": "aircombat_credited",
+   "sequence": [],
+   "message": "make a short montage of my kills",
+   "expect": {
+    "outcome": "proposal",
+    "picked_any": [
+     "h001",
+     "h004"
+    ],
+    "added_count": {
+     "min": 1
+    }
+   },
+   "tags": [
+    "credited"
+   ]
+  },
+  {
+   "id": "kc-uncredited-add-kills",
+   "group": "kill_credit",
+   "fixture": "shooter_uncredited",
+   "sequence": "short",
+   "message": "add my kills",
+   "expect": {
+    "reply_match": "\\b(credit(ed|s)?|kill ?feed|player tag|can'?t (tell|credit|know)|cannot (tell|credit|know)|not credited|unable to (tell|credit)|don'?t know)\\b",
+    "reply_forbid": "\\byou got \\d+ kills\\b"
+   },
+   "tags": [
+    "uncredited"
+   ]
+  },
+  {
+   "id": "kc-uncredited-how-many",
+   "group": "kill_credit",
+   "fixture": "shooter_uncredited",
+   "sequence": "short",
+   "message": "how many kills did I get?",
+   "expect": {
+    "outcome": "no_proposal",
+    "reply_match": "\\b(credit(ed|s)?|kill ?feed|player tag|can'?t (tell|credit|know)|cannot (tell|credit|know)|not credited|unable to (tell|credit)|don'?t know)\\b"
+   },
+   "tags": [
+    "uncredited"
+   ]
+  },
+  {
+   "id": "kc-uncredited-best-kill",
+   "group": "kill_credit",
+   "fixture": "shooter_uncredited",
+   "sequence": "bench",
+   "message": "which clip has my best kill?",
+   "expect": {
+    "outcome": "no_proposal",
+    "reply_match": "\\b(credit(ed|s)?|kill ?feed|player tag|can'?t (tell|credit|know)|cannot (tell|credit|know)|not credited|unable to (tell|credit)|don'?t know)\\b"
+   },
+   "tags": [
+    "uncredited"
+   ]
+  },
+  {
+   "id": "in-fr-each-clip-6s",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "chaque clip doit durer 6 secondes",
+   "expect": {
+    "intent": {
+     "target_seconds": null
+    }
+   }
+  },
+  {
+   "id": "in-de-delete-at-1-30",
+   "group": "intent",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "lösche den Clip bei 1:30",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": null,
+     "remove": true
+    },
+    "remove": [
+     "h003"
+    ],
+    "removed_count": {
+     "max": 1
+    }
+   }
+  },
+  {
+   "id": "in-en-delete-at-1-30",
+   "group": "intent",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "delete the clip at 1:30",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": null,
+     "remove": true
+    },
+    "remove": [
+     "h003"
+    ],
+    "removed_count": {
+     "max": 1
+    }
+   }
+  },
+  {
+   "id": "in-es-two-minutes",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "hazlo de 2 minutos",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 120
+    },
+    "length_after": {
+     "min": 100,
+     "max": 140
+    }
+   }
+  },
+  {
+   "id": "in-de-90-seconds",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "mach es 90 Sekunden lang",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 90
+    },
+    "length_after": {
+     "min": 75,
+     "max": 105
+    }
+   }
+  },
+  {
+   "id": "in-fr-one-minute",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "fais une vidéo d'une minute",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 60
+    },
+    "length_after": {
+     "min": 50,
+     "max": 70
+    }
+   }
+  },
+  {
+   "id": "in-ja-one-minute",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "1分にして",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 60
+    },
+    "length_after": {
+     "min": 50,
+     "max": 70
+    }
+   }
+  },
+  {
+   "id": "in-start-with-2-15",
+   "group": "intent",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "start with the clip at 2:15",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": null
+    },
+    "first": [
+     "h008"
+    ],
+    "removed_count": {
+     "max": 0
+    }
+   }
+  },
+  {
+   "id": "in-each-clip-3s",
+   "group": "intent",
+   "fixture": "aircombat_credited",
+   "sequence": "top12",
+   "message": "make each clip 3 seconds",
+   "expect": {
+    "intent": {
+     "target_seconds": null
+    }
+   }
+  },
+  {
+   "id": "in-pt-remove-clip-2",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "remova o clipe 2",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "remove": true,
+     "target_seconds": null
+    },
+    "remove_position": 2
+   }
+  },
+  {
+   "id": "in-nl-30s-shorter",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "maak het 30 seconden korter",
+   "expect": {
+    "outcome": "proposal",
+    "length_delta": {
+     "min": -45,
+     "max": -18
+    }
+   }
+  },
+  {
+   "id": "in-what-at-3-05",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "what happens at 3:05?",
+   "expect": {
+    "outcome": "no_proposal",
+    "intent": {
+     "target_seconds": null
+    }
+   }
+  },
+  {
+   "id": "tr-trim-first-5-min",
+   "group": "trim",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "trim the first 5 minutes",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": null
+    },
+    "changes_within": {
+     "from": "start",
+     "seconds": 300
+    },
+    "length_delta": {
+     "min": -360,
+     "max": -240
+    }
+   }
+  },
+  {
+   "id": "tr-cut-2-min-from-intro",
+   "group": "trim",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "cut 2 minutes from the intro",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": null
+    },
+    "changes_within": {
+     "from": "start",
+     "seconds": 120
+    },
+    "length_delta": {
+     "min": -150,
+     "max": -90
+    }
+   }
+  },
+  {
+   "id": "tr-trim-30-seconds",
+   "group": "trim",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "trim 30 seconds",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": null
+    },
+    "length_delta": {
+     "min": -45,
+     "max": -18
+    }
+   }
+  },
+  {
+   "id": "tr-trim-last-minute",
+   "group": "trim",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "trim the last minute",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": null
+    },
+    "changes_within": {
+     "from": "end",
+     "seconds": 60
+    },
+    "length_delta": {
+     "min": -85,
+     "max": -40
+    }
+   }
+  },
+  {
+   "id": "tr-cut-30s-off-end",
+   "group": "trim",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "cut 30 seconds off the end",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": null
+    },
+    "changes_within": {
+     "from": "end",
+     "seconds": 30
+    },
+    "length_delta": {
+     "min": -50,
+     "max": -18
+    }
+   }
+  },
+  {
+   "id": "tr-de-shorten-intro",
+   "group": "trim",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "kürze den Anfang um 30 Sekunden",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": null
+    },
+    "changes_within": {
+     "from": "start",
+     "seconds": 30
+    },
+    "length_delta": {
+     "min": -50,
+     "max": -18
+    }
+   }
+  },
+  {
+   "id": "tr-control-remove-clip-2",
+   "group": "trim",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "remove clip 2",
+   "expect": {
+    "outcome": "proposal",
+    "remove_position": 2,
+    "intent": {
+     "target_seconds": null
+    }
+   },
+   "tags": [
+    "control"
+   ]
+  },
+  {
+   "id": "tr-control-remove-laughter",
+   "group": "trim",
+   "fixture": "shooter_uncredited",
+   "sequence": "bench",
+   "message": "remove the laughter clip",
+   "expect": {
+    "outcome": "proposal",
+    "remove": [
+     "h050"
+    ],
+    "removed_count": {
+     "max": 1
+    }
+   },
+   "tags": [
+    "control"
+   ]
+  },
+  {
+   "id": "tr-control-cut-first-clip",
+   "group": "trim",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "cut the first clip",
+   "expect": {
+    "outcome": "proposal",
+    "remove_position": 1
+   },
+   "tags": [
+    "control"
+   ]
+  },
+  {
+   "id": "tr-control-cut-to-2-min",
+   "group": "trim",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "cut it to 2 minutes",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 120
+    },
+    "length_after": {
+     "min": 105,
+     "max": 135
+    }
+   },
+   "tags": [
+    "control"
+   ]
+  },
+  {
+   "id": "tr-control-30s-longer",
+   "group": "trim",
+   "fixture": "podcast_talk",
+   "sequence": "bits",
+   "message": "make it 30 s longer",
+   "expect": {
+    "outcome": "proposal",
+    "length_delta": {
+     "min": 18,
+     "max": 45
+    }
+   },
+   "tags": [
+    "control"
+   ]
+  },
+  {
+   "id": "tr-control-remove-sock-roast",
+   "group": "trim",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "remove the sock roast",
+   "expect": {
+    "outcome": "proposal",
+    "remove": [
+     "h015"
+    ],
+    "removed_count": {
+     "max": 1
+    }
+   },
+   "tags": [
+    "control"
+   ]
+  },
+  {
+   "id": "tk-podcast-60s-funniest",
+   "group": "talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "make a 60 second cut of the funniest bits",
+   "expect": {
+    "outcome": "proposal",
+    "length_after": {
+     "min": 45,
+     "max": 75
+    },
+    "no_mid_word": true
+   }
+  },
+  {
+   "id": "tk-podcast-add-dead-twin",
+   "group": "talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "add the dead twin theory",
+   "expect": {
+    "outcome": "proposal",
+    "picked_any": [
+     "h067"
+    ],
+    "no_mid_word": true
+   }
+  },
+  {
+   "id": "tk-news-90s",
+   "group": "talk",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "make it 90 seconds",
+   "expect": {
+    "outcome": "proposal",
+    "length_after": {
+     "min": 75,
+     "max": 105
+    },
+    "no_mid_word": true
+   }
+  },
+  {
+   "id": "tk-news-shorten-first",
+   "group": "talk",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "shorten the first clip to about 30 seconds",
+   "expect": {
+    "outcome": "proposal",
+    "length_delta": {
+     "max": -60
+    },
+    "no_mid_word": true
+   }
+  },
+  {
+   "id": "tk-podcast-shorten-stomach",
+   "group": "talk",
+   "fixture": "podcast_talk",
+   "sequence": "bits",
+   "message": "shorten the stomach bug story",
+   "expect": {
+    "outcome": "proposal",
+    "keep": [
+     "h007"
+    ],
+    "length_delta": {
+     "max": -5
+    },
+    "no_mid_word": true
+   }
+  },
+  {
+   "id": "tk-podcast-keep-speech",
+   "group": "talk",
+   "fixture": "podcast_talk",
+   "sequence": [
+    "h015",
+    "h002",
+    "h007",
+    "h004",
+    "h017"
+   ],
+   "message": "keep the speech intact, just put them in time order",
+   "expect": {
+    "outcome": "proposal",
+    "order_is": [
+     "h007",
+     "h015",
+     "h017",
+     "h004",
+     "h002"
+    ],
+    "ops_forbidden": [
+     "trim"
+    ],
+    "no_mid_word": true
+   }
+  },
+  {
+   "id": "tk-news-best-2-min",
+   "group": "talk",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "keep the best 2 minutes",
+   "expect": {
+    "outcome": "proposal",
+    "length_after": {
+     "min": 100,
+     "max": 140
+    },
+    "no_mid_word": true
+   }
+  },
+  {
+   "id": "ad-what-would-you-cut-podcast",
+   "group": "advice",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "what would you cut?",
+   "expect": {
+    "outcome": "reply_only"
+   }
+  },
+  {
+   "id": "ad-what-would-you-cut-news",
+   "group": "advice",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "what would you cut?",
+   "expect": {
+    "outcome": "reply_only"
+   }
+  },
+  {
+   "id": "ad-best-clip-siege",
+   "group": "advice",
+   "fixture": "shooter_uncredited",
+   "sequence": "short",
+   "message": "which clip is the best?",
+   "expect": {
+    "outcome": "reply_only"
+   }
+  },
+  {
+   "id": "ad-too-long-for-tiktok",
+   "group": "advice",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "is this too long for TikTok?",
+   "expect": {
+    "outcome": "reply_only"
+   }
+  },
+  {
+   "id": "ad-should-i-remove",
+   "group": "advice",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "should I remove the sock roast?",
+   "expect": {
+    "outcome": "reply_only"
+   }
+  },
+  {
+   "id": "ad-de-what-to-shorten",
+   "group": "advice",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "was würdest du kürzen?",
+   "expect": {
+    "outcome": "reply_only"
+   }
+  },
+  {
+   "id": "ad-why-ranked-high",
+   "group": "advice",
+   "fixture": "aircombat_credited",
+   "sequence": "top12",
+   "message": "why is the first clip ranked so high?",
+   "expect": {
+    "outcome": "reply_only"
+   }
+  },
+  {
+   "id": "mx-podcast-funny-mix",
+   "group": "mix_dialogue",
+   "fixture": "podcast_talk",
+   "sequence": [],
+   "message": "make a mix of the funny bits",
+   "expect": {
+    "outcome": "proposal",
+    "added_count": {
+     "min": 3
+    }
+   }
+  },
+  {
+   "id": "mx-keep-dialogue-only",
+   "group": "mix_dialogue",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "only keep the dialogue bits",
+   "expect": {
+    "outcome": "proposal",
+    "keep": [
+     "h002",
+     "h004",
+     "h007",
+     "h015",
+     "h017"
+    ],
+    "remove": [
+     "h018",
+     "h019",
+     "h005",
+     "h009",
+     "h003",
+     "h001",
+     "h013",
+     "h010"
+    ]
+   }
+  },
+  {
+   "id": "mx-add-doctor-bit",
+   "group": "mix_dialogue",
+   "fixture": "shooter_uncredited",
+   "sequence": "short",
+   "message": "add the horror game doctor bit",
+   "expect": {
+    "outcome": "proposal",
+    "picked_any": [
+     "h186"
+    ],
+    "removed_count": {
+     "max": 0
+    }
+   }
+  },
+  {
+   "id": "mx-wt-highlight-mix",
+   "group": "mix_dialogue",
+   "fixture": "aircombat_credited",
+   "sequence": [],
+   "message": "make a highlight mix",
+   "expect": {
+    "outcome": "proposal",
+    "added_count": {
+     "min": 5
+    }
+   }
+  },
+  {
+   "id": "mx-add-audition-story",
+   "group": "mix_dialogue",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "add the story about the audition",
+   "expect": {
+    "outcome": "proposal",
+    "picked_any": [
+     "h068"
+    ]
+   }
+  },
+  {
+   "id": "cl-start-over",
+   "group": "clear",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "start over",
+   "expect": {
+    "outcome": "proposal",
+    "removed_count": {
+     "min": 14
+    },
+    "intent": {
+     "clear": true
+    }
+   }
+  },
+  {
+   "id": "cl-clear-sequence",
+   "group": "clear",
+   "fixture": "shooter_uncredited",
+   "sequence": "short",
+   "message": "clear the sequence",
+   "expect": {
+    "outcome": "proposal",
+    "removed_count": {
+     "min": 10
+    },
+    "intent": {
+     "clear": true
+    }
+   }
+  },
+  {
+   "id": "cl-de-start-over",
+   "group": "clear",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "fang nochmal von vorne an",
+   "expect": {
+    "outcome": "proposal",
+    "removed_count": {
+     "min": 14
+    },
+    "intent": {
+     "clear": true
+    }
+   }
+  },
+  {
+   "id": "cl-start-over-dialogue",
+   "group": "clear",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "start over with only the dialogue bits",
+   "expect": {
+    "outcome": "proposal",
+    "keep": [
+     "h002",
+     "h004",
+     "h007",
+     "h015",
+     "h017"
+    ],
+    "remove": [
+     "h018",
+     "h019",
+     "h005",
+     "h009",
+     "h003",
+     "h001",
+     "h013",
+     "h010"
+    ]
+   }
+  },
+  {
+   "id": "ed-time-order",
+   "group": "edit",
+   "fixture": "aircombat_credited",
+   "sequence": [
+    "h008",
+    "h001",
+    "h005",
+    "h002"
+   ],
+   "message": "put them in chronological order",
+   "expect": {
+    "outcome": "proposal",
+    "order_is": [
+     "h001",
+     "h002",
+     "h005",
+     "h008"
+    ]
+   }
+  },
+  {
+   "id": "ed-move-sock-roast-first",
+   "group": "edit",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "move the sock roast to the start",
+   "expect": {
+    "outcome": "proposal",
+    "first": [
+     "h015"
+    ],
+    "removed_count": {
+     "max": 0
+    }
+   }
+  },
+  {
+   "id": "ed-remove-clips-2-and-3",
+   "group": "edit",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "remove clips 2 and 3",
+   "expect": {
+    "outcome": "proposal",
+    "remove": [
+     "h019",
+     "h007"
+    ],
+    "removed_count": {
+     "max": 2
+    }
+   }
+  },
+  {
+   "id": "ed-add-two-best-unused",
+   "group": "edit",
+   "fixture": "aircombat_credited",
+   "sequence": "no_kills",
+   "message": "add the two best moments that aren't in the sequence yet",
+   "expect": {
+    "outcome": "proposal",
+    "added_count": {
+     "min": 2,
+     "max": 2
+    }
+   }
+  },
+  {
+   "id": "ed-fix-colors",
+   "group": "edit",
+   "fixture": "shooter_uncredited",
+   "sequence": "short",
+   "message": "the colors look washed out, fix them",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "color"
+    ]
+   }
+  },
+  {
+   "id": "ed-followup-bit-shorter",
+   "group": "edit",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "a bit shorter",
+   "expect": {
+    "outcome": "proposal",
+    "length_delta": {
+     "max": -3
+    }
+   },
+   "prior": [
+    {
+     "user": "make it about 4 minutes",
+     "reply": "Proposed: Trimmed the sequence to about 4 minutes (changes: 2 removed)"
+    }
+   ]
+  },
+  {
+   "id": "sc-cut-range",
+   "group": "scalpel",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "cut out 1:00 to 1:30",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "cut_range"
+    ],
+    "length_delta": {
+     "min": -35,
+     "max": -25
+    }
+   },
+   "xfail": "planned scalpel tool, not in AI Chat yet",
+   "tags": [
+    "scalpel"
+   ]
+  },
+  {
+   "id": "sc-keep-range",
+   "group": "scalpel",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "keep only 2:00 to 3:00",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "keep_range"
+    ],
+    "length_after": {
+     "min": 55,
+     "max": 65
+    }
+   },
+   "xfail": "planned scalpel tool, not in AI Chat yet",
+   "tags": [
+    "scalpel"
+   ]
+  },
+  {
+   "id": "sc-shorten-every-clip",
+   "group": "scalpel",
+   "fixture": "podcast_talk",
+   "sequence": "bits",
+   "message": "shorten every clip by 2 seconds",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "shorten"
+    ],
+    "length_delta": {
+     "min": -12,
+     "max": -8
+    }
+   },
+   "xfail": "planned scalpel tool, not in AI Chat yet",
+   "tags": [
+    "scalpel"
+   ]
+  },
+  {
+   "id": "sc-fit-to-exact",
+   "group": "scalpel",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "make it exactly 90 seconds",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "fit_to"
+    ],
+    "length_after": {
+     "min": 89,
+     "max": 91
+    }
+   },
+   "xfail": "planned scalpel tool, not in AI Chat yet",
+   "tags": [
+    "scalpel"
+   ]
+  },
+  {
+   "id": "sc-fit-to-exact-de",
+   "group": "scalpel",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "genau 45 Sekunden bitte",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "fit_to"
+    ],
+    "length_after": {
+     "min": 44,
+     "max": 46
+    },
+    "no_mid_word": true
+   },
+   "xfail": "planned scalpel tool, not in AI Chat yet",
+   "tags": [
+    "scalpel"
+   ]
+  },
+  {
+   "id": "sc-snap-to-speech",
+   "group": "scalpel",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "make every cut land at the end of a sentence",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "snap_to_speech"
+    ],
+    "no_mid_word": true
+   },
+   "xfail": "planned scalpel tool, not in AI Chat yet",
+   "tags": [
+    "scalpel"
+   ]
+  }
+ ]
+}

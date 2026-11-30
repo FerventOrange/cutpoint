@@ -1,0 +1,57 @@
+{
+ "name": "shooter_uncredited",
+ "sources": {
+  "source1.mp4": 10772.333
+ },
+ "words": false,
+ "sequences": {
+  "bench": [
+   "h076",
+   "h071",
+   "h055",
+   "h101",
+   "h042",
+   "h083",
+   "h007",
+   "h156",
+   "h085",
+   "h066",
+   "h030",
+   "h058",
+   "h186",
+   "h009",
+   "h010",
+   "h067",
+   "h088",
+   "h173",
+   "h059",
+   "h022",
+   "h028",
+   "h068",
+   "h006",
+   "h020",
+   "h084",
+   "h045",
+   "h050",
+   "h003",
+   "h158",
+   "h114",
+   "h113",
+   "h107",
+   "h014"
+  ],
+  "short": [
+   "h076",
+   "h071",
+   "h055",
+   "h101",
+   "h042",
+   "h083",
+   "h007",
+   "h156",
+   "h085",
+   "h066"
+  ]
+ },
+ "notes": "From a tactical-shooter stream analysed in the gaming style with a player tag the kill feed never credits. 36 of its moments; the transcript is left out (crude, names real people): candidate transcripts are empty, three dialogue moments keep rewritten titles and descriptions, crude vision lines are dropped, window summaries rewritten, names and gamertags replaced."
+}

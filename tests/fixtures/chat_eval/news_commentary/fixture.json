@@ -1,0 +1,17 @@
+{
+ "name": "news_commentary",
+ "sources": {
+  "source1.mp4": 651.738
+ },
+ "words": true,
+ "sequences": {
+  "all": [
+   "h003",
+   "h008",
+   "h002",
+   "h001",
+   "h007"
+  ]
+ },
+ "notes": "From a TV news panel analysed in the commentary style: 5 contiguous long moments (0-454 s). The transcript is trimmed to them and paraphrased by a local model as for podcast_talk; politicians, hosts and places are replaced by roles."
+}
