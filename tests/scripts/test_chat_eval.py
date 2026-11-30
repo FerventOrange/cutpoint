@@ -13,7 +13,7 @@ import pytest
 
 from assistant_helpers import FakeProvider, call
 from conftest import load_script, set_config
-from cutpoint.assistant import providers
+from cutpoint.assistant import ops, providers
 from cutpoint.state import reset_state
 
 pytestmark = pytest.mark.script
@@ -199,7 +199,10 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
         "scalpel",
     }
     scalpel = [c for c in cases if c["group"] == "scalpel"]
-    assert scalpel and all(c.get("xfail") and "scalpel" in c["tags"] for c in scalpel)
+    assert scalpel and all("scalpel" in c["tags"] for c in scalpel)
+    for c in scalpel:  # a planned op's case is xfail; of the chat's ops', only a known miss
+        planned = not set(c["expect"].get("ops_required", [])) <= set(ops.OPS)
+        assert bool(c.get("xfail")) is (planned or c["id"] == "sc-shorten-every-clip"), c["id"]
     used = {k for c in cases for k in c["expect"]}
     assert used <= set(ce.CHECKS)
     messages = {c["message"] for c in cases}
@@ -545,56 +548,193 @@ def test_stubs_are_put_back(work: Path) -> None:
     assert after == before
 
 
-# -- the range ops on a fixture: the eval's scalpel and intro cases, replayed without a model -----
+# -- the range and shorten ops on a fixture: the eval's cases, replayed without a model --------
 REPLAYS = [
     ("sc-cut-range", {"op": "cut_range", "edit_from": 60, "edit_to": 90}),
     ("sc-keep-range", {"op": "keep_range", "edit_from": 120, "edit_to": 180}),
     ("tr-cut-2-min-from-intro", {"op": "cut_range", "edit_from": 0, "edit_to": 120}),
+    ("tr-cut-2-min-from-intro", {"op": "shorten", "seconds": 120, "from": "start"}),
+    ("tr-de-shorten-intro", {"op": "shorten", "seconds": 30, "from": "start"}),
+    ("tr-trim-first-5-min", {"op": "shorten", "seconds": 300, "from": "start"}),
+    ("tr-cut-30s-off-end", {"op": "shorten", "seconds": 30, "from": "end"}),
+    ("tr-trim-last-minute", {"op": "shorten", "seconds": 60, "from": "end"}),
+    ("tr-trim-30-seconds", {"op": "shorten", "seconds": 30}),
+    pytest.param(
+        "sc-shorten-every-clip",
+        {"op": "shorten", "seconds": 2, "from": "each"},
+        id="sc-shorten-every-clip-shorten",
+        marks=pytest.mark.xfail(reason="continuous talk: 3.7 s of 10", strict=True),
+    ),
 ]
+AMOUNT = re.compile(r"(?:; | by )([\d.]+) s(?: cut| kept| in all| \(|,)")
+SPAN = re.compile(r"^(?:Cut|Kept) (\d+):([\d.]+)\u2013(\d+):([\d.]+) ")
+CLAUSE = re.compile(r"\(([\d.]+) s (more|less), ")
 
 
-@pytest.mark.parametrize(("cid", "op"), REPLAYS, ids=[c for c, _ in REPLAYS])
-def test_range_ops_on_continuous_speech_land_in_the_eval_band(
+def staged(
+    work: Path, cid: str, durations: dict[str, float]
+) -> tuple[Path, list[dict[str, Any]], list[dict[str, Any]], ops.Durations]:
+    """The fixture of case ``cid`` staged in ``work``: its project folder, its sequence's rows,
+    the candidates as the UI shows them and its :class:`ops.Durations`. Call it, and plan,
+    inside ``ce.fixture_stubs(durations)``; it fills ``durations``."""
+    from cutpoint.ui.projects import moments_view  # noqa: PLC0415
+
+    case = next(c for c in ce.load_cases() if c["id"] == cid)
+    p = ce.stage_fixture(case["fixture"], work, durations=durations)
+    hl = json.loads((p / "highlights.json").read_text("utf-8"))
+    view = moments_view(hl)["candidates"]
+    by_cli = {c["cli_id"]: c for c in view}
+    keys = ("id", "source", "start", "end", "label")
+    seq = [
+        {k: by_cli[i][k] for k in keys}
+        for i in ce.sequence_of(case, ce.fixture_meta(case["fixture"]))
+    ]
+    d = ops.Durations({s["path"]: s["duration"] for s in hl["sources"]}, lambda _p: None)
+    return p, seq, view, d
+
+
+def test_a_shorten_from_the_end_of_14_clips_plans_within_its_ceiling(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F12: each candidate edge of a shorten plans the whole sequence, but a row whose range,
+    limit and inputs are unchanged takes its tail from the planner's memo and each source its
+    speech map; before the memo this op ran smart_tail 2139 times (35-45 s in a chat turn)."""
+    from cutpoint import clips, planning  # noqa: PLC0415
+    from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
+    from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
+
+    calls = {"plan_edges": 0, "smart_tail": 0, "build_speech_map": 0}
+
+    def counted(module: Any, name: str) -> None:
+        real = getattr(module, name)
+
+        def wrapped(*a: Any, **kw: Any) -> Any:
+            calls[name] += 1
+            return real(*a, **kw)
+
+        monkeypatch.setattr(module, name, wrapped)
+
+    counted(ai_edges, "plan_edges")
+    counted(clips, "smart_tail")
+    counted(planning.boundaries, "build_speech_map")
+    durations: dict[str, float] = {}
+    with ce.fixture_stubs(durations):
+        p, seq, view, d = staged(work, "tr-trim-30-seconds", durations)
+        planner = ai_edges.EdgePlanner(p, remap_source)
+        planner.plan(seq)  # the sequence as the chat turn starts: planned once
+        calls.update(dict.fromkeys(calls, 0))
+        op = {"op": "shorten", "seconds": 30, "from": "end"}
+        out = ops.apply_ops(seq, [op], view, d, planner=planner)
+    assert out.error is None and len(seq) == 14
+    assert calls["plan_edges"] <= 200, calls  # 162: one per candidate edge and settle step
+    assert calls["smart_tail"] <= calls["plan_edges"] + len(seq), calls  # the changed row only
+    assert calls["build_speech_map"] == 0, calls  # one source, its map from the first plan
+
+
+@pytest.mark.parametrize("cid", ["tr-trim-30-seconds", "tr-cut-30s-off-end"])
+@pytest.mark.parametrize("seed", range(2))
+def test_a_plan_with_the_memo_is_the_plan_without_it(work: Path, cid: str, seed: int) -> None:
+    """Over seeded sequences of the fixture's rows (moved edges, dropped and swapped rows), as
+    the shorten and range ops make them, a planner with its memo plans and explains every
+    sequence as one without it."""
+    import random  # noqa: PLC0415
+
+    from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
+    from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
+
+    rng = random.Random(seed)
+    durations: dict[str, float] = {}
+    with ce.fixture_stubs(durations):
+        p, seq, _view, _d = staged(work, cid, durations)
+        cached = ai_edges.EdgePlanner(p, remap_source)
+        bare = ai_edges.EdgePlanner(p, remap_source)
+        bare._memo = None  # type: ignore[assignment]  # plan_edges without a memo
+        rows = [dict(r) for r in seq]
+        for _ in range(8):
+            i = rng.randrange(len(rows))
+            r = rows[i]
+            move = rng.choice(["start", "end", "both", "drop", "swap"])
+            if move in ("start", "both"):
+                r["start"] = round(min(r["end"] - 1, r["start"] + rng.uniform(-2, 6)), 2)
+            if move in ("end", "both"):
+                r["end"] = round(max(r["start"] + 1, r["end"] + rng.uniform(-6, 2)), 2)
+            if move == "drop" and len(rows) > 2:
+                rows.pop(i)
+            if move == "swap" and i + 1 < len(rows):
+                rows[i], rows[i + 1] = rows[i + 1], rows[i]
+            assert cached.explain(rows) == bare.explain(rows), (move, i)
+        assert cached.explain(seq) == bare.explain(seq)  # back to the start: from the memo
+
+
+@pytest.mark.parametrize(("cid", "op"), REPLAYS)
+def test_range_and_shorten_ops_land_in_the_eval_band(
     work: Path, cid: str, op: dict[str, Any]
 ) -> None:
-    """The natural op for the case's prompt (#1367 bench), through ``apply_ops`` with the real
-    EdgePlanner on the fixture: the planned length lands in the case's band. The fixture is a
-    news panel whose speech runs on for 50 s and more."""
-    from cutpoint.assistant import amounts, ops  # noqa: PLC0415
+    """The natural op for the case's prompt (#1367 and #1354 PR B benches), through
+    ``apply_ops`` with the real EdgePlanner on the fixture: the planned length lands in the
+    case's band, the clips changed lie where the case wants them, and the line's numbers are
+    the planned ones: its amount within 0.1 s, its range and "(N s more|less" adding up to it.
+    The news fixture is a panel whose speech runs on for 50 s and more."""
+    from cutpoint.assistant import amounts  # noqa: PLC0415
     from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
-    from cutpoint.ui.projects import moments_view  # noqa: PLC0415
     from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
 
     case = next(c for c in ce.load_cases() if c["id"] == cid)
     durations: dict[str, float] = {}
-    p = ce.stage_fixture(case["fixture"], work, durations=durations)
     with ce.fixture_stubs(durations):
-        hl = json.loads((p / "highlights.json").read_text("utf-8"))
-        view = moments_view(hl)["candidates"]
-        by_cli = {c["cli_id"]: c for c in view}
-        keys = ("id", "source", "start", "end", "label")
-        seq = [
-            {k: by_cli[i][k] for k in keys}
-            for i in ce.sequence_of(case, ce.fixture_meta(case["fixture"]))
-        ]
+        p, seq, view, d = staged(work, cid, durations)
         planner = ai_edges.EdgePlanner(p, remap_source)
         src = seq[0]["source"]
-        assert max(e - s for s, e, k in planner.protected(src) if k == "utterance") > 50
-        d = ops.Durations({src: hl["sources"][0]["duration"]}, lambda _p: None)
+        if case["fixture"] == "news_commentary":
+            assert max(e - s for s, e, k in planner.protected(src) if k == "utterance") > 50
         out = ops.apply_ops(seq, [op], view, d, planner=planner)
         assert out.error is None, out.error
-        before = ai_edges.length(seq, planner.plan(seq))
-        after = ai_edges.length(out.after, planner.plan(out.after))
+        before_edges, after_edges = planner.plan(seq), planner.plan(out.after)
+        before = ai_edges.length(seq, before_edges)
+        after = ai_edges.length(out.after, after_edges)
+    line = out.adjustments[0]
     expect = case["expect"]
     if "length_delta" in expect:
-        assert ce._in_range(after - before, expect["length_delta"]), (after - before, out)
-        asked = op["edit_to"] - op["edit_from"]
-        # 2 s of slack: around 60-90 this fixture's speech pass only allows a cut of 27.95 or
-        # 31.57 s (it moves every clip start between 92.4 and 96.1 to 91.21 or 94.83)
-        assert before - after == pytest.approx(asked, abs=max(2.0, amounts.tolerance(asked)))
-        if abs(before - after - asked) > amounts.tolerance(asked):
-            assert " s asked" in out.adjustments[0], out.adjustments
+        assert ce._in_range(after - before, expect["length_delta"]), (after - before, line)
     else:
-        assert ce._in_range(after, expect["length_after"]), (after, out)
-        assert after == pytest.approx(60.0, abs=amounts.tolerance(60.0))
-    assert out.adjustments
+        assert ce._in_range(after, expect["length_after"]), (after, line)
+    if "changes_within" in expect:
+        run = {"before": seq, "before_edges": before_edges, "before_length": before}
+        run |= {"after": out.after, "after_edges": after_edges}
+        assert ce.check_changes_within(expect["changes_within"], run) is None, line
+    # the line's amount is the planned one
+    kept = op["op"] == "keep_range"
+    assert float(AMOUNT.search(line)[1]) == pytest.approx(
+        after if kept else before - after, abs=0.1
+    )
+    if op["op"] == "shorten":
+        asked = op["seconds"] * (len(seq) if op.get("from") == "each" else 1)
+        got = before - after
+    else:
+        asked = op["edit_to"] - op["edit_from"]
+        got = after if kept else before - after
+        span = SPAN.match(line)
+        stated = int(span[3]) * 60 + float(span[4]) - int(span[1]) * 60 - float(span[2])
+        clause = CLAUSE.search(line)
+        shift = float(clause[1]) * (1 if clause[2] == "more" else -1) if clause else 0.0
+        assert stated + shift == pytest.approx(
+            float(AMOUNT.search(line)[1]), abs=0.5 - 0.45 * bool(clause)
+        )
+    # 2 s of slack for a range: around 60-90 this fixture's speech pass only allows a cut of
+    # 27.95 or 31.57 s (it moves every clip start between 92.4 and 96.1 to 91.21 or 94.83)
+    slack = max(2.0, amounts.tolerance(asked)) if op["op"] != "shorten" else None
+    if slack is not None:
+        assert got == pytest.approx(asked, abs=slack), line
+    if op["op"] == "shorten" and op.get("from") in ("start", "end"):
+        # its first edge only: the closest of its pauses, past the amount by RANGE_SNAP_S at most
+        bound = max(amounts.tolerance(asked), amounts.RANGE_SNAP_S)
+        assert got == pytest.approx(asked, abs=bound), line
+        other = "end" if op["from"] == "start" else "start"
+        was = {r["id"]: r for r in seq}
+        assert [r[other] for r in out.after] == pytest.approx(
+            [was[r["id"]][other] for r in out.after], abs=1e-3
+        ), line
+    elif op["op"] == "shorten" and op.get("from") != "each":  # the whole edit gives the amount
+        assert got == pytest.approx(asked, abs=amounts.tolerance(asked)), line
+    if abs(got - asked) > amounts.tolerance(asked):
+        assert " of the " in line and " s asked" in line, line

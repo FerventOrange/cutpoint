@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path, PureWindowsPath
@@ -71,13 +71,17 @@ from cutpoint.ffmpeg_utils import (
 )
 from cutpoint.planning import (
     MANIFEST_GENERATOR,
+    MEMO_MISS,
     Padding,
+    PlanMemo,
+    digest,
     exact_fade,
     file_size,
     pad,
     replace_plan,
     report_clips,
     select_moments,
+    source_inputs,
     speech_pass,
     warn_kept,
     warn_pano_sources,
@@ -699,14 +703,48 @@ def plan_edges(
     speech: boundaries.SpeechSettings,
     padding: Padding | None = None,
     language: str | None = None,
+    memo: PlanMemo | None = None,
 ) -> list[ClipPlan]:
     """The in/out points of the clips of ``ordered`` moments as they export: tails, padding
     and the speech-aware pass of :func:`plan_clips`, without the crops (``crop`` is None).
 
     Reads cached analysis data (transcripts, audio, read errors); writes nothing. Arguments
-    as in :func:`plan_clips`.
+    as in :func:`plan_clips`; ``memo``: the tails and speech maps of earlier plans, reused
+    while every input of one is the same (a row's tail: :func:`source_inputs`, its range and
+    limit, the tail and event-tail settings and its source's events).
     """
+    with sources.parts_memo():  # one look at each source's cached parts for every row
+        return _plan_edges(
+            ordered,
+            project,
+            io_paths=io_paths,
+            infos=infos,
+            tail=tail,
+            events=events,
+            event_settings=event_settings,
+            speech=speech,
+            padding=padding,
+            language=language,
+            memo=memo,
+        )
+
+
+def _plan_edges(
+    ordered: list[dict[str, Any]],
+    project: Path,
+    *,
+    io_paths: dict[str, Path],
+    infos: dict[str, MediaInfo],
+    tail: TailSettings,
+    events: dict[str, list[dict[str, Any]]] | None,
+    event_settings: EventTailSettings,
+    speech: boundaries.SpeechSettings,
+    padding: Padding | None,
+    language: str | None,
+    memo: PlanMemo | None,
+) -> list[ClipPlan]:
     words_cache: dict[Path, list[dict[str, Any]] | None] = {}
+    keys: dict[Path, tuple[Any, ...]] = {}  # source_inputs and events digest, once per source
     plans: list[ClipPlan] = []
     for idx, (m, nxt) in enumerate(zip(ordered, _tail_limits(ordered), strict=True), 1):
         name = f"{idx:03d}_{slugify(m.get('label', ''), 40)}.mp4"
@@ -725,28 +763,36 @@ def plan_edges(
             settings = TailSettings(enabled=False)
         if "tail" in m:
             settings = TailSettings(fixed=m["tail"])
-        if src not in words_cache and settings.enabled and settings.fixed is None:
-            words_cache[src] = sources.source_words(src, language)
-
-        def audio(t0: float, t1: float, s: Path = src, i: MediaInfo = info):
-            return sources.audio_window(s, i, t0, t1)
-
-        res = smart_tail(start, end, words_cache.get(src), audio, settings, max(limit, end))
-        payoffs: list[str] = []
-        if event_settings.enabled and m.get("smart_tail") is not False and "tail" not in m:
-            if src not in words_cache:
+        evented = event_settings.enabled and m.get("smart_tail") is not False and "tail" not in m
+        evs = events.get(str(Path(m["source"]))) if events else None
+        tkey = None
+        if memo is not None:
+            if src not in keys:
+                keys[src] = (source_inputs(src, language), digest(evs))
+            tkey = (keys[src], start, end, limit, settings, evented, event_settings)
+            held = memo.get("tails", tkey)
+        if memo is None or held is MEMO_MISS:
+            if src not in words_cache and settings.enabled and settings.fixed is None:
                 words_cache[src] = sources.source_words(src, language)
-            ev_end, ev_reason, payoffs = event_tail(
-                start,
-                res.end,
-                words_cache.get(src),
-                events.get(str(Path(m["source"]))) if events else None,
-                event_settings,
-                max(limit, end),
-            )
-            if ev_reason:
-                res.end, res.reason = ev_end, ev_reason
-                res.extension = round(ev_end - end, 3)
+
+            def audio(t0: float, t1: float, s: Path = src, i: MediaInfo = info):
+                return sources.audio_window(s, i, t0, t1)
+
+            res = smart_tail(start, end, words_cache.get(src), audio, settings, max(limit, end))
+            payoffs: list[str] = []
+            if evented:
+                if src not in words_cache:
+                    words_cache[src] = sources.source_words(src, language)
+                ev_end, ev_reason, payoffs = event_tail(
+                    start, res.end, words_cache.get(src), evs, event_settings, max(limit, end)
+                )
+                if ev_reason:
+                    res.end, res.reason = ev_end, ev_reason
+                    res.extension = round(ev_end - end, 3)
+            if memo is not None and tkey is not None:
+                memo.put("tails", tkey, (replace(res), list(payoffs)))
+        else:
+            res, payoffs = replace(held[0]), list(held[1])
         end = res.end
 
         keep_start, keep_end = start, end
@@ -765,6 +811,7 @@ def plan_edges(
         fit_end=lambda e: "tail" not in e,
         words_cache=words_cache,
         language=language,
+        memo=memo,
     )
     for plan in plans:
         plan.speech = speech_recs.get(plan.name)

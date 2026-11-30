@@ -37,8 +37,8 @@ _OPS = {
     "type": "array",
     "items": {"type": "object"},
     "description": (
-        "edits in order: add, add_range, remove, move, trim, cut_range, keep_range, order, sort "
-        "or color ops"
+        "edits in order: add, add_range, remove, move, trim, cut_range, keep_range, shorten, "
+        "order, sort or color ops"
     ),
 }
 TOOLS = [

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from cutpoint.assistant import context, intent, pacing
-from cutpoint.assistant.amounts import WORD_EDGE_S
+from cutpoint.assistant.amounts import WORD_EDGE_S, tolerance
 from cutpoint.assistant.edges import length
 from cutpoint.assistant.ops import apply_ops, change_counts, rows_after, summary_gap
 from cutpoint.assistant.topup import kind_groups, top_up
@@ -25,6 +25,7 @@ MAX_SUMMARY = 500
 MAX_SUGGESTIONS = 4
 TOLERANCE = 0.15  # a proposal this far over or under the asked length is sent back
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
+CUT_BY = ("shorten", "cut_range", "keep_range")  # ops where code picks the edges of a cut
 
 
 class Proposing:
@@ -51,6 +52,8 @@ class Proposing:
                     "confirm it with view_moment first, or tell the user it is uncertain "
                     "(they can add it from the chat)"
                 )
+            if slip := self._in_minutes(op):
+                return None, f"op {n} (shorten): {slip}"
         p = self.project
         known = [c for c in self.found if c["id"] not in blocked]
         mapped = self._at_words(mapped, [*p.candidates, *known])
@@ -102,6 +105,49 @@ class Proposing:
         if moments := [c for c in known if c["id"] in used]:
             checked["moments"] = moments  # look_for finds: the page's analysis does not have them
         return checked, ""
+
+    def _in_minutes(self, op: Any) -> str | None:
+        """Why a ``shorten`` op gives the minutes the user said as its seconds (``seconds`` x 60
+        is the :attr:`intent.Intent.cut_seconds` read: "cut 2 minutes", ``"seconds": 2``); None
+        for any other op."""
+        cut = self.intent.cut_seconds
+        if not isinstance(op, dict) or op.get("op") != "shorten" or cut is None:
+            return None
+        seconds = _num(op.get("seconds"))
+        if seconds is None:
+            return None
+        if abs(seconds * 60 - cut) > 1e-6:
+            return None
+        return (
+            f"seconds counts seconds, not minutes: the user asked to cut {cut:g} s, so give "
+            f'"seconds": {cut:g}'
+        )
+
+    def _cut_suggestion(self, main: dict[str, Any]) -> dict[str, Any] | None:
+        """A suggestion to cut exactly the seconds the user asked to take off
+        (:attr:`intent.Intent.cut_seconds`) with a ``shorten`` op, for a proposal ``main`` that
+        trims or removes more than one clip for it instead of letting code pick the edges; None
+        for any other proposal, or when the shorten does not apply or its planned amount is not
+        within :func:`amounts.tolerance` of the seconds asked. Its line follows the label."""
+        cut = self.intent.cut_seconds
+        ops = [op for op in main["ops"] if isinstance(op, dict)]
+        kinds = {op.get("op") for op in ops}
+        if cut is None or not kinds & {"trim", "remove"} or kinds & set(CUT_BY):
+            return None
+        rows = {op.get("id") for op in ops if op.get("op") in ("trim", "remove")}
+        if len(rows) <= 1:  # one clip trimmed or removed: the user's cut may be that clip's
+            return None
+        checked = self._checked_real([{"op": "shorten", "seconds": cut}])[0]
+        if checked is None:
+            return None
+        p = self.project
+        have = length(p.segments, p.edges.plan(p.segments) if p.edges is not None else None)
+        if abs(have - checked["length"] - cut) > tolerance(cut) + 0.05:  # length is in tenths
+            return None
+        line = " ".join(checked.pop("adjustments", []))
+        for key in ("notes", "ignored"):
+            checked.pop(key, None)
+        return self._numbered("s", f"Cut exactly {cut:g} s. {line}".strip(), checked)
 
     def _at_words(self, ops: Any, moments: list[dict[str, Any]]) -> Any:
         """``ops`` with each add or trim edge (in seconds or as a delta) within
@@ -184,8 +230,9 @@ class Proposing:
         summary, edges = self._reserve(summary, main)
         summary, main = self._paced(*self._filled(summary, main))
         summary = self._noted(summary, main, edges)
-        suggestions = []
-        for sug in (raw if isinstance(raw, list) else [])[:MAX_SUGGESTIONS]:
+        own = self._cut_suggestion(main)
+        suggestions = [own] if own is not None else []
+        for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
             label = sug.get("label") if isinstance(sug, dict) else None
             checked = self._checked(sug.get("ops"))[0] if isinstance(label, str) else None
             if checked is None or not label.strip():

@@ -138,6 +138,8 @@ MERGED = [
     (Intent(), Intent(advice=True), Intent(advice=True)),
     # a length an English rule set aside: no length from the model
     (Intent(length_excluded=True), Intent(target_seconds=300), Intent(length_excluded=True)),
+    # trims_time is the regexes' alone: kept as they read it
+    (Intent(trims_time=True), Intent(remove=True), Intent(remove=True, trims_time=True)),
     # advice read only from the question mark: an edit without advice from the model ends it
     (Intent(advice=True, advice_default=True), Intent(edit=True), Intent(edit=True)),
     (

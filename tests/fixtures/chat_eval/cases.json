@@ -999,7 +999,6 @@
      "max": -25
     }
    },
-   "xfail": "planned scalpel tool, not in AI Chat yet",
    "tags": [
     "scalpel"
    ]
@@ -1020,7 +1019,6 @@
      "max": 65
     }
    },
-   "xfail": "planned scalpel tool, not in AI Chat yet",
    "tags": [
     "scalpel"
    ]
@@ -1041,7 +1039,7 @@
      "max": -8
     }
    },
-   "xfail": "planned scalpel tool, not in AI Chat yet",
+   "xfail": "continuous talk: the export finishes each cut utterance; 3.7 s of 10 come off",
    "tags": [
     "scalpel"
    ]

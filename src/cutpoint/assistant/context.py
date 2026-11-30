@@ -86,9 +86,10 @@ from 1. Ops:
 - {"op": "add", "id": "m4", "at": 2, "start": 1631.5, "end": 1638}  (at, start, end optional)
 - {"op": "remove", "id": "m4"}
 - {"op": "move", "id": "m4", "to": 1}
-- {"op": "trim", "id": "m4", "start": 1632.0, "end": 1637.5}  or with start_delta / end_delta in \
-seconds added to the current edge (negative: earlier)
+- {"op": "trim", "id": "m4", "start": 1632.0, "end": 1637.5}  or start_delta / end_delta \
+(seconds; negative: earlier)
 - {"op": "cut_range", "edit_from": 0, "edit_to": 300}  or keep_range; seconds of the edited video
+- {"op": "shorten", "seconds": 30, "from": "start" | "end" | "each" | "evenly"}
 - {"op": "order", "ids": ["m3", "m1", "m2"]}  (every sequence moment once)
 - {"op": "sort", "by": "time" | "score" | "length", "desc": true}
 - {"op": "color", "mode": "off" | "auto" | "underwater", "strength": 0.8}  (the project's Color \

@@ -5,6 +5,8 @@
   readable part of its source;
 * :func:`speech_pass`: the speech-aware boundary pass
   (:mod:`cutpoint.boundaries`) over a list of planned clips;
+* :class:`PlanMemo` / :func:`source_inputs`: tails and speech maps of earlier plans, keyed by
+  every input they read, for a caller that plans the same rows again and again;
 * :func:`report_clips`: the ``--json`` outputs of the clips folder written.
 * :func:`manifest_entries` / :func:`check_own_manifest`: which clips and which
   manifest.json a clips folder's run made (renamed clips by size; ``generator``).
@@ -17,9 +19,12 @@ Nothing here encodes or writes files (see :mod:`cutpoint.encode`).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -39,7 +44,7 @@ from cutpoint.events.tails import load_events
 from cutpoint.ffmpeg_utils import MediaInfo
 from cutpoint.projectfiles import MANIFEST
 from cutpoint.styles import style_name
-from cutpoint.utils import clip_files
+from cutpoint.utils import clip_files, file_stamp
 
 logger = logging.getLogger(__name__)
 
@@ -302,6 +307,69 @@ class SpeechPlan(Protocol):
     keep: tuple[float, float]  # the picked moment, before padding
 
 
+MEMO_TAILS = 4096  # per-row tails a PlanMemo keeps, the oldest dropped first
+MEMO_MAPS = 16  # speech maps a PlanMemo keeps (one per source and settings)
+MEMO_MISS = object()
+
+
+@dataclass
+class PlanMemo:
+    """Per-row tails (:func:`cutpoint.clips.plan_edges`) and per-source speech maps
+    (:func:`speech_pass`) of earlier plans, for a caller that plans the same rows again and
+    again (the AI Chat's :class:`~cutpoint.assistant.edges.EdgePlanner`, one per project,
+    owns one). Each result is keyed by every input it reads: :func:`source_inputs` (the file and
+    its cached audio, read errors and transcript), the row's range and limit, the settings
+    and a digest of the events; so any change misses. The oldest go past
+    :data:`MEMO_TAILS` / :data:`MEMO_MAPS`. Not locked: its owner plans one at a time."""
+
+    tails: OrderedDict[tuple[Any, ...], Any] = field(default_factory=OrderedDict)
+    maps: OrderedDict[tuple[Any, ...], Any] = field(default_factory=OrderedDict)
+
+    def get(self, kind: str, key: tuple[Any, ...]) -> Any:
+        """The result kept under ``key`` in ``tails`` or ``maps``, else ``MEMO_MISS``."""
+        held: OrderedDict[tuple[Any, ...], Any] = getattr(self, kind)
+        if key not in held:
+            return MEMO_MISS
+        held.move_to_end(key)
+        return held[key]
+
+    def put(self, kind: str, key: tuple[Any, ...], value: Any) -> None:
+        held: OrderedDict[tuple[Any, ...], Any] = getattr(self, kind)
+        held[key] = value
+        while len(held) > (MEMO_TAILS if kind == "tails" else MEMO_MAPS):
+            held.popitem(last=False)
+
+
+def source_inputs(src: Path, language: str | None) -> tuple[Any, ...]:
+    """What a plan of a clip of ``src`` reads of it besides the rows, settings and events:
+    the file (path, mtime_ns, size), the transcript ``language`` and, per cached part, its
+    offset, folder and readable end and the stamps of its ``audio16k.wav``,
+    ``read_errors.json`` and the transcript :func:`cutpoint.sources.source_words` reads."""
+    try:
+        st = src.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = (0, 0)
+    parts = tuple(
+        (
+            p.offset,
+            str(p.cdir),
+            p.end,
+            file_stamp(p.cdir / "audio16k.wav"),
+            file_stamp(p.cdir / sources.READ_ERRORS_FILE),
+            sources.transcript_stamp(p.cdir, language),
+        )
+        for p in sources.parts(src)
+    )
+    return (str(src), stamp, language, parts)
+
+
+def digest(data: Any) -> str:
+    """A digest of JSON-like ``data`` (events of a source), for a :class:`PlanMemo` key."""
+    raw = json.dumps(data, sort_keys=True, default=repr).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def speech_pass[P: SpeechPlan](
     plans: Sequence[P],
     speech: boundaries.SpeechSettings,
@@ -311,6 +379,7 @@ def speech_pass[P: SpeechPlan](
     hi_clamp: Callable[[P, float], float] | None = None,
     words_cache: dict[Path, list[dict[str, Any]] | None] | None = None,
     language: str | None = None,
+    memo: PlanMemo | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Run the speech-aware boundary pass on planned clips (updates their in/out).
 
@@ -330,6 +399,9 @@ def speech_pass[P: SpeechPlan](
             steps (filled as needed).
         language: Transcript language the analysis forced; None: the detected one
             (:func:`cutpoint.sources.source_words`).
+        memo: Speech maps of earlier passes, reused while every input of a map is the same
+            (:func:`source_inputs`, :func:`cutpoint.boundaries.speech_map_stamps`, the source's
+            events and ``speech``).
 
     Returns:
         ``{clip name: manifest record}`` for the clips the pass looked at.
@@ -353,11 +425,22 @@ def speech_pass[P: SpeechPlan](
             continue
         key = e["source"]
         if key not in maps:
-            if src not in words:
-                words[src] = sources.source_words(src, language)
-            maps[key] = boundaries.build_speech_map(
-                src, words[src], events.get(str(Path(key))), speech
-            )
+            evs = events.get(str(Path(key)))
+            mkey = None
+            if memo is not None:
+                mkey = (
+                    source_inputs(src, language),
+                    boundaries.speech_map_stamps(src),
+                    digest(evs),
+                    speech,
+                )
+                maps[key] = memo.get("maps", mkey)
+            if maps.get(key, MEMO_MISS) is MEMO_MISS:
+                if src not in words:
+                    words[src] = sources.source_words(src, language)
+                maps[key] = boundaries.build_speech_map(src, words[src], evs, speech)
+                if memo is not None and mkey is not None:
+                    memo.put("maps", mkey, maps[key])
         keep_start, keep_end = plan.keep
         lo, hi = _readable_bounds(src, info, keep_start)
         if hi_clamp is not None:

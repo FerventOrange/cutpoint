@@ -13,6 +13,9 @@ from __future__ import annotations
 import logging
 import re
 import wave
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -59,8 +62,34 @@ def load_read_errors(cdir: Path) -> dict[str, Any] | None:
     return cache.load_json(cdir / READ_ERRORS_FILE)
 
 
+# parts() of each source within a parts_memo() block, else None
+_PARTS: ContextVar[dict[Path, list[Part]] | None] = ContextVar("parts_memo", default=None)
+
+
+@contextmanager
+def parts_memo() -> Iterator[None]:
+    """Within the block, :func:`parts` looks each source's cached parts up once (one plan
+    of clip edges reads them for every row: its readable range, audio and transcript)."""
+    token = _PARTS.set({})
+    try:
+        yield
+    finally:
+        _PARTS.reset(token)
+
+
 def parts(src: Path) -> list[Part]:
-    """Cached parts of ``src`` in time order (at least the base part)."""
+    """Cached parts of ``src`` in time order (at least the base part); within
+    :func:`parts_memo` as first looked up there."""
+    memo = _PARTS.get()
+    if memo is not None and src in memo:
+        return list(memo[src])
+    out = _parts(src)
+    if memo is not None:
+        memo[src] = out
+    return list(out)
+
+
+def _parts(src: Path) -> list[Part]:
     out: list[Part] = []
     offset = 0.0
     for _ in range(MAX_PARTS):

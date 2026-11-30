@@ -1,6 +1,7 @@
 """AI Chat range ops (#1354): edit time on planned lengths, cuts kept out of utterances,
-dialogue stretches and events (:mod:`cutpoint.assistant.amounts`), ``cut_range`` and
-``keep_range`` through ``apply_ops`` and a turn, and a seeded property test over every op kind.
+dialogue stretches and events (:mod:`cutpoint.assistant.amounts`), ``cut_range``,
+``keep_range`` and ``shorten`` through ``apply_ops`` and a turn, the cut-time rule and
+suggestion of a turn, and a seeded property test over every op kind.
 
 The words and events are invented; :class:`PurePlanner` plans them with the export's own pure
 functions.
@@ -11,6 +12,7 @@ from __future__ import annotations
 import json
 import random
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +20,7 @@ import numpy as np
 import pytest
 
 from assistant_helpers import CANDS, SEQ, A, B, FakeProvider, call, durations, project, run
-from cutpoint.assistant import amounts, edges, ops
+from cutpoint.assistant import amounts, edges, ops, prompting
 from cutpoint.assistant.amounts import WORD_EDGE_S
 from cutpoint.boundaries import EPS, FORWARD_INTO_PICK_S, Span, SpeechMap, SpeechSettings
 from cutpoint.boundaries import fit_end as fit_end
@@ -45,23 +47,38 @@ class PurePlanner:
 
     def __init__(self, words: dict[str, list], events: dict[str, list], length: float = 100.0):
         self.said, self.events, self.length = words, events, length
+        # by the words and events they come from, as EdgePlanner's memo keeps them (F12)
+        self._maps: dict[tuple, SpeechMap | None] = {}
+        self._tails: dict[tuple, float] = {}
 
     def words(self, source: str) -> list[dict[str, Any]]:
         return list(self.said.get(source) or [])
 
+    def _said(self, source: str) -> tuple:
+        return tuple((x["start"], x["end"], x["word"]) for x in self.said.get(source) or [])
+
     def _map(self, source: str) -> SpeechMap | None:
-        w = self.said.get(source) or []
-        spans = [Span(x["start"], x["end"], frozenset({"word"}), x["word"]) for x in w]
-        return SpeechMap(spans, SPEECH) if spans else None
+        key = self._said(source)
+        if key not in self._maps:
+            spans = [Span(s, e, frozenset({"word"}), w) for s, e, w in key]
+            self._maps[key] = SpeechMap(spans, SPEECH) if spans else None
+        return self._maps[key]
+
+    def _tail(self, source: str, start: float, end: float) -> float:
+        key = (self._said(source), repr(self.events.get(source)), start, end, self.length)
+        if key not in self._tails:
+            w, evs = self.said.get(source), self.events.get(source)
+            end = smart_tail(start, end, w, silence, TailSettings(), self.length).end
+            self._tails[key] = event_tail(start, end, w, evs, EventTailSettings(), 1e9)[0]
+        return self._tails[key]
 
     def plan(self, rows, **_kw):
         out = {}
         for r in rows:
             start, end, src = r["start"], r["end"], r["source"]
             if not r.get("exact"):
-                w, smap = self.said.get(src), self._map(src)
-                end = smart_tail(start, end, w, silence, TailSettings(), self.length).end
-                end = event_tail(start, end, w, self.events.get(src), EventTailSettings(), 1e9)[0]
+                smap = self._map(src)
+                end = self._tail(src, start, end)
                 hi = max(start, start + FORWARD_INTO_PICK_S)
                 start = fit_start(start, smap, SPEECH, lo=0.0, hi=hi).new
                 end = fit_end(end, smap, SPEECH, lo=start + 1.0, hi=self.length).new
@@ -197,7 +214,7 @@ def test_a_cut_inside_one_clip_splits_it_and_the_second_piece_keeps_the_label() 
     assert spans(out)[:2] == [("c", 40.0, 42.0, False), ("r", 45.0, 50.0, False)]
     assert out.after[1]["label"] == "jump" and out.diff[1]["changes"] == ["added"]
     assert out.adjustments == [
-        "Cut 0:02.0\u20130:05.0 of the edit: shortened 1, split 1; 3.0 s cut."
+        "Cut 0:02.0\u20130:05.0 of the edit: shortened 1, split 1; 3 s cut."
     ]  # tenths under 10 s
 
 
@@ -228,7 +245,7 @@ def test_exact_cuts_where_asked_and_an_exact_row_is_left_whole() -> None:
     assert spans(whole)[:2] == [("c", 40.0, 50.0, True), ("c", 7.0, 9.0, False)]
     assert whole.adjustments == [
         "Cut 0:10.0\u20130:12.0 of the edit (start moved +8.0 s as an exact clip is kept whole): "
-        "shortened 1, left 1 exact clip whole; 2.0 s cut of the 10 s asked."
+        "shortened 1, left 1 exact clip whole; 2 s cut of the 10 s asked."
     ]
     hit = cut({"op": "cut_range", "edit_from": 0, "edit_to": 2.92}, words=[(A, 43.0)])
     assert spans(hit)[0] == ("c", 43.0, 50.0, False)  # onto the find_words hit; tails stay
@@ -241,7 +258,7 @@ def test_a_cut_takes_the_rest_of_a_clip_or_stops_short_of_a_long_span() -> None:
     assert [r["id"] for r in out.after] == ["c3", "x9"]
     assert out.adjustments == [
         "Cut 0:00\u20130:12 of the edit (end moved +0.3 s to take the rest of a clip): "
-        "removed 1 clip; 12 s cut."
+        "removed 1 clip; 11.6 s cut."
     ]
     # an event and its reaction (43.0-45.5): the cut's end moves out to its start, not past it
     events = {A: [{"kind": "audio", "label": "Cheering", "confidence": 0.5, "source": A,
@@ -250,7 +267,7 @@ def test_a_cut_takes_the_rest_of_a_clip_or_stops_short_of_a_long_span() -> None:
     assert short.after[0]["start"] == pytest.approx(43.0 - SPEECH.lead_breath)
     assert short.adjustments == [
         "Cut 0:00.0\u20130:02.9 of the edit (end moved -1.1 s to keep an event and its reaction "
-        "whole): shortened 1; 2.9 s cut of the 4.0 s asked."
+        "whole): shortened 1; 2.9 s cut of the 4 s asked."
     ]  # the far side, 1.9 s on, cuts further from the amount
     # a dialogue stretch of four sentences (41.0-50.65): 5.6 s in, 3 s from its sides, the cut
     # ends at the nearest sentence end inside it
@@ -292,16 +309,15 @@ def test_continuous_speech_is_cut_at_sentence_ends_and_the_amount_settles() -> N
     assert [(r["start"], r["end"]) for r in out.after] == [(99.0, 108.95), (141.15, 161.5)]
     assert out.adjustments == [
         "Cut 0:10\u20130:40 of the edit (end moved -0.3 s to end a sentence): shortened 1, "
-        "split 1; 30 s cut."
+        "split 1; 29.9 s cut."
     ]  # 108.95 and 141.15: just after "w39." and "w179."; not 50 s away at the utterance's ends
     kept = ops.apply_ops(seq, [{"op": "keep_range", "edit_from": 20, "edit_to": 35}], [], d,
                          planner=planner)  # fmt: skip
     assert abs(length(kept.after) - 15.0) < 2.3  # within one sentence: they end 2.3 s apart
     assert kept.adjustments == [
         "Kept 0:19\u20130:35 of the edit (start moved -0.8 s to end a sentence; end moved "
-        "-0.3 s to end a sentence): shortened 1; 16 s kept of the 15 s asked (0.6 s more, as "
-        "the export keeps tails)."
-    ]
+        "-0.3 s to end a sentence): shortened 1; 16.1 s kept of the 15 s asked."
+    ]  # 0:19-0:35 is the 16 s kept: no clause
 
 
 def test_a_range_op_takes_from_to_and_start_end_for_its_edit_times() -> None:
@@ -347,7 +363,7 @@ def test_a_short_keep_never_moves_its_settling_edge_past_the_other() -> None:
     out = ops.apply_ops(seq, [keep], moments, d, planner=planner)
     assert [(r["id"], r["start"]) for r in out.after] == [("k4", 168.413)]  # the stretch asked
     assert out.adjustments == [
-        "Kept 0:10.2\u20130:15.6 of the edit: removed 4 clips, shortened 1; 10 s kept of the "
+        "Kept 0:10.2\u20130:15.6 of the edit: removed 4 clips, shortened 1; 10.2 s kept of the "
         "5.4 s asked (4.8 s more, as the export keeps tails)."
     ]
 
@@ -362,6 +378,185 @@ def test_range_op_errors_name_the_op_in_plain_words() -> None:
     assert "needs edit_from and edit_to" in error({"op": "keep_range", "edit_to": 4})
     assert "needs 0 <= edit_from < edit_to" in error(
         {"op": "cut_range", "edit_from": 5, "edit_to": 2}
+    )
+
+
+# -- shorten through apply_ops ------------------------------------------------------------------
+
+
+def shorten(seconds: float, planner: Any = None, seq=SEQ, **kw: Any) -> ops.Outcome:
+    return cut({"op": "shorten", "seconds": seconds, **kw}, planner, seq)
+
+
+def test_shorten_evenly_takes_the_amount_from_every_clip_by_its_free_room() -> None:
+    out = shorten(6)  # no words: every clip is free room, 9.9 + 3.9 + 9.9 s of it
+    assert [(r["id"], r["start"], round(r["end"], 2)) for r in out.after] == [
+        ("c2", 40.0, 47.49),  # 6 s x 9.9 / 23.7 off the end
+        ("c3", 5.0, 8.01),
+        ("x9", 60.0, 67.49),
+    ]
+    assert out.adjustments == ["Shortened 3 clips by 6 s in all (6 s asked)."]
+    assert out.range_removed == []
+
+
+def test_shorten_from_the_start_or_end_removes_whole_clips_then_shortens_the_next() -> None:
+    first = shorten(12, **{"from": "start"})
+    assert spans(first) == [("c", 7.0, 9.0, False), ("x", 60.0, 70.0, False)]
+    assert first.range_removed == ["c2"]
+    assert first.adjustments == [
+        "Shortened the opening of the edit by 12 s (12 s asked): removed 1 clip, shortened 1."
+    ]
+    last = shorten(12, **{"from": "end"})
+    assert spans(last) == [("c", 40.0, 50.0, False), ("c", 5.0, 7.0, False)]
+    assert last.adjustments[0].startswith("Shortened the close of the edit by 12 s (12 s asked)")
+
+
+def test_shorten_each_takes_the_seconds_off_every_clip() -> None:
+    out = shorten(1.5, **{"from": "each"})
+    assert [(r["start"], r["end"]) for r in out.after] == [(40.0, 48.5), (5.0, 7.5), (60.0, 68.5)]
+    assert out.adjustments == ["Shortened 3 clips by 4.5 s in all (4.5 s asked, 1.5 s each)."]
+
+
+def test_shorten_each_leaves_a_clip_too_short_for_its_seconds_as_it_is_and_names_it() -> None:
+    out = shorten(4.5, **{"from": "each"})  # c3 is 4 s: losing 4.5 s would leave nothing
+    assert spans(out) == [
+        ("c", 40.0, 45.5, False),
+        ("c", 5.0, 9.0, False),
+        ("x", 60.0, 65.5, False),
+    ]
+    assert out.after[1] == SEQ[1] and out.range_removed == []
+    assert out.adjustments == [
+        "Shortened 2 clips by 9 s in all, of the 13.5 s asked (4.5 s each; clip 2 was left as it "
+        "is, too short to lose 4.5 s)."
+    ]
+
+
+def test_shorten_each_says_speech_the_export_finishes_kept_a_clip_short() -> None:
+    talk = {A: said(39.0, *[0.5] * 24) + said(59.0, *[0.5] * 24), B: said(4.0, *[0.5] * 12)}
+    out = shorten(2, PurePlanner(talk, {}), **{"from": "each"})  # all talk, no span
+    line = out.adjustments[0]
+    assert "came 2.4 s short in all; the rest would cut into speech the export finishes)" in line
+    assert "event" not in line and "dialogue" not in line
+
+
+def test_shorten_from_the_start_cuts_the_opening_of_the_edit_and_from_the_end_its_close() -> None:
+    first = shorten(3, **{"from": "start"})  # edit 0-3: the head of the first clip
+    assert spans(first) == [
+        ("c", 43.0, 50.0, False),
+        ("c", 5.0, 9.0, False),
+        ("x", 60.0, 70.0, False),
+    ]
+    first = shorten(12, **{"from": "start"})  # edit 0-12: c2, then the head of c3
+    assert spans(first) == [("c", 7.0, 9.0, False), ("x", 60.0, 70.0, False)]
+    last = shorten(3, **{"from": "end"})  # the tail of the last clip
+    assert spans(last) == [
+        ("c", 40.0, 50.0, False),
+        ("c", 5.0, 9.0, False),
+        ("x", 60.0, 67.0, False),
+    ]
+
+
+def test_shorten_exact_refuses_when_the_tails_it_drops_are_more_than_asked() -> None:
+    planner = PurePlanner({A: said(49.0, 0.8) + said(69.0, 0.8)}, {})  # c2, x9 end 1.3 s later
+    out = ops.apply_ops(SEQ, [{"op": "shorten", "seconds": 1, "exact": True}], CANDS, durations(),
+                        planner=planner)  # fmt: skip
+    assert out.error == (
+        "op 1 (shorten): exact drops 2.6 s of tails, more than the 1 s asked; leave exact out"
+    )
+    out = shorten(6, planner, exact=True)  # settled with the tails counted
+    assert out.adjustments == ["Shortened 3 clips by 6 s in all (6 s asked)."]
+    assert all(r["exact"] for r in out.after)
+
+
+def test_shorten_from_the_start_takes_what_a_blocked_clip_cannot_give_from_the_next() -> None:
+    planner = PurePlanner({A: said(39.0, *[0.5] * 24)}, {})  # c2 is all talk: its head gives
+    out = shorten(2, planner, **{"from": "start"})  # nothing short of 5.15 s, 3.15 s too many
+    assert spans(out) == [
+        ("c", 40.0, 50.0, False),
+        ("c", 7.0, 9.0, False),  # the 2 s c2 could not give, from the head of c3
+        ("x", 60.0, 70.0, False),
+    ]
+    assert out.adjustments == ["Shortened the opening of the edit by 2 s (2 s asked): shortened 1."]
+
+
+def test_shorten_from_the_start_or_end_moves_only_the_first_edge_and_says_why_it_overshot() -> None:
+    planner = PurePlanner({A: said(39.0, *[0.5] * 24)}, {})  # 5.5 s is within 3 s of the 4 asked
+    out = shorten(4, planner, **{"from": "start"})
+    assert spans(out) == [
+        ("c", 44.35, 50.0, False),  # its end stays where it was
+        ("c", 5.0, 9.0, False),
+        ("x", 60.0, 70.0, False),
+    ]
+    assert out.adjustments == [
+        "Shortened the opening of the edit by 5.5 s, of the 4 s asked (the rest would cut into "
+        "speech the export finishes): shortened 1; 1 start moved at a pause between words (+1.5 s)."
+    ]
+
+
+def test_shorten_takes_the_free_tail_then_the_free_head_then_a_whole_utterance() -> None:
+    # c2 40-50 exports as it is; two utterances: 43.0-43.9, 45.0-46.7
+    planner = PurePlanner({A: said(43.0, 0.4, 0.4) + said(45.0, 0.5, 0.5, 0.5)}, {})
+
+    def after(seconds: float) -> tuple[float, float]:
+        out = shorten(seconds, planner, [SEQ[0]])
+        assert out.adjustments[0].endswith(f"({seconds:g} s asked).")
+        return out.after[0]["start"], round(out.after[0]["end"], 2)
+
+    assert after(2) == (40.2, 48.2)  # the 1.8 s after the last word + 1.5 s, then the head
+    assert after(5) == (42.85, 47.85)  # all of the head, to a lead breath before the words
+    start, end = after(8)  # the last utterance goes whole, not part of it
+    assert start == 42.85 and 44.0 < end < 45.0
+
+
+def test_shorten_never_touches_an_exact_clip() -> None:
+    word = [{**SEQ[0], "exact": True}, *SEQ[1:]]
+    out = shorten(4, seq=word)
+    assert out.after[0] == word[0] and spans(out)[1:] == [
+        ("c", 5.0, pytest.approx(7.87, abs=0.01), False),
+        ("x", 60.0, pytest.approx(67.13, abs=0.01), False),
+    ]
+    start = shorten(4, seq=word, **{"from": "start"})
+    assert spans(start) == [("c", 40.0, 50.0, True), ("x", 60.0, 70.0, False)]  # c3 fits in 4 s
+
+
+def test_shorten_exact_cuts_where_the_amount_says_and_makes_the_rows_exact() -> None:
+    planner = PurePlanner({A: said(43.0, 0.4, 0.4)}, {})
+    out = shorten(3, planner, [SEQ[0]], exact=True)
+    assert spans(out) == [("c", 40.0, pytest.approx(47.0), True)]  # no snap, no tail after it
+    assert out.adjustments == ["Shortened 1 clip by 3 s in all (3 s asked)."]
+
+
+def test_shorten_says_what_kept_it_short_of_the_amount() -> None:
+    out = shorten(4, PurePlanner({A: said(39.0, *[0.5] * 24)}, {}), [SEQ[0]])  # all talk
+    assert out.adjustments == [
+        "Shortened 1 clip by 1.2 s in all, of the 4 s asked (the rest would cut into speech the "
+        "export finishes); 1 end moved at a pause between words (+0.3 s)."
+    ]
+
+
+def test_shorten_errors_name_the_op_in_plain_words() -> None:
+    def error(op: dict, seq=SEQ) -> str | None:
+        return ops.apply_ops(seq, [{"op": "shorten", **op}], CANDS, durations()).error
+
+    assert error({}) == "op 1 (shorten): needs seconds, how many seconds to take off (more than 0)"
+    assert error({"seconds": -2}).startswith("op 1 (shorten): needs seconds")
+    assert error({"seconds": 2, "from": "middle"}) == (
+        "op 1 (shorten): from must be one of start, end, each, evenly"
+    )
+    assert error({"seconds": 24}) == (
+        "op 1 (shorten): 24 s is the whole edit (24.0 s) or more; remove clips or shorten by less"
+    )
+    assert error({"seconds": 8, "from": "each"}).startswith("op 1 (shorten): 24 s is the whole")
+    assert error({"seconds": 2}, [{**r, "exact": True} for r in SEQ]) == (
+        "op 1 (shorten): no clip to shorten (exact clips are cut where they are)"
+    )
+    events = {A: [{"kind": "audio", "label": "Cheering", "confidence": 0.5, "source": A,
+                   "start": 40.0, "end": 49.0}]}  # fmt: skip
+    planner = PurePlanner({}, events)  # c2 is all event and reaction
+    op = {"op": "shorten", "seconds": 2}
+    assert ops.apply_ops(SEQ[:1], [op], CANDS, durations(), planner=planner).error == (
+        "op 1 (shorten): shortening by 2 s cuts nothing as exported (the export keeps a tail on "
+        'each clip); remove a clip, or give "exact": true'
     )
 
 
@@ -383,6 +578,80 @@ def test_a_turn_cuts_the_first_seconds_and_says_what_code_cut() -> None:
     turn = run(FakeProvider([call("propose_edit", summary="Keep", ops=[bad])] * 2), proj=p)
     assert turn.view()["events"][0]["text"] == (
         "op 1 (keep_range): edit_from 99 is past the end of the edit (24.0 s)"
+    )
+
+
+def rules_of(fake: FakeProvider) -> str:
+    return fake.requests[0]["messages"][0]["content"]
+
+
+def test_a_cut_time_turn_ends_its_rules_with_how_to_cut_the_time() -> None:
+    noop = call("propose_edit", summary="Sorted", ops=[{"op": "sort", "by": "score"}])
+    for text, rule in (
+        ("trim 6 seconds", "\nThe user asks to cut 6 s: use shorten or cut_range, not trim or "
+         "remove; code picks the edges."),
+        ("shorten every clip by 2 seconds", prompting.CUT_RULE_ANY),
+        ("shorten clip 3 by 4 seconds", prompting.CUT_RULE_ANY),  # one clip named
+        ("trim 5 s off the end of m2", prompting.CUT_RULE_ANY),
+        ("take 30 seconds off the end", prompting.CUT_RULE_ANY),
+        ("make it 30 s longer", ""),
+        ("what would you trim?", ""),  # advice: no edit
+    ):  # fmt: skip
+        fake = FakeProvider([noop])
+        run(fake, text)
+        assert rules_of(fake).endswith(rule or "picks the edges.") is bool(rule), text
+
+
+def trims(*positions: int) -> Callable[[list[dict[str, Any]]], Any]:
+    """A proposal that trims 3 s off the end of the clips at ``positions``, by their short ids."""
+
+    def reply(messages: list[dict[str, Any]]) -> Any:
+        text = "\n".join(m["content"] for m in messages if isinstance(m.get("content"), str))
+        sids = [re.search(rf'"pos":\s*{n},\s*"id":\s*"(m\d+)"', text)[1] for n in positions]
+        ops = [{"op": "trim", "id": sid, "end_delta": -3} for sid in sids]
+        return call("propose_edit", summary="Trimmed", ops=ops)
+
+    return reply
+
+
+def test_a_trim_on_a_cut_time_turn_comes_with_a_suggestion_to_cut_exactly() -> None:
+    turn = run(FakeProvider([trims(1, 3)]), "trim 6 s")
+    event = turn.view()["events"][-1]
+    assert event["kind"] == "proposal", turn.view()["events"]
+    (own,) = event["suggestions"]
+    assert own["summary"] == "Cut exactly 6 s. Shortened 3 clips by 6 s in all (6 s asked)."
+    assert own["ops"] == [{"op": "shorten", "seconds": 6.0}] and "adjustments" not in own
+    assert own["length"] == pytest.approx(18.0)
+    used = {"op": "shorten", "seconds": 6}
+    turn = run(FakeProvider([call("propose_edit", summary="Cut", ops=[used])]), "trim 6 s")
+    assert turn.view()["events"][-1]["suggestions"] == []  # code picked the edges already
+    turn = run(FakeProvider([trims(1, 3)]), "trim the first clip")
+    assert turn.view()["events"][-1]["suggestions"] == []  # no amount asked
+    turn = run(FakeProvider([trims(1)]), "trim 6 s")
+    assert turn.view()["events"][-1]["suggestions"] == []  # one clip trimmed: maybe its cut
+    turn = run(FakeProvider([trims(2)]), "trim 2 seconds off the second clip")
+    assert turn.view()["events"][-1]["suggestions"] == []  # one clip named: no amount read
+    p = project()  # every clip is all talk: a shorten cuts 3.6 s of the 6 s asked
+    talk = {A: said(39.0, *[0.5] * 24) + said(59.0, *[0.5] * 24), B: said(4.0, *[0.5] * 12)}
+    p.edges = PurePlanner(talk, {})  # type: ignore[assignment]
+    turn = run(FakeProvider([trims(1, 3)]), "trim 6 s", proj=p)
+    assert turn.view()["events"][-1]["suggestions"] == []
+
+
+def test_a_shorten_by_the_minutes_said_is_sent_back_and_the_opening_may_go() -> None:
+    slip, right = {"op": "shorten", "seconds": 0.25}, {"op": "shorten", "seconds": 15}
+    fake = FakeProvider([call("propose_edit", summary="Cut", ops=[slip]),
+                         call("propose_edit", summary="Cut", ops=[{**right, "from": "start"}])])  # fmt: skip
+    turn = run(fake, "trim 0.25 minutes from the start")
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert (
+        "op 1 (shorten): seconds counts seconds, not minutes: the user asked to cut 15 s, so give "
+        '"seconds": 15'
+    ) in sent
+    event = turn.view()["events"][-1]
+    assert event["kind"] == "proposal"  # 2 of 3 clips removed: what the opening asked for
+    assert [r["id"] for r in event["after"]] == ["x9"] and event["summary"].endswith(
+        "Shortened the opening of the edit by 15 s (15 s asked): removed 2 clips, shortened 1."
     )
 
 
@@ -482,6 +751,10 @@ def random_op(kind: str, rng: random.Random, seq: list, moments: list, total: fl
         "cut_range": {"op": "cut_range", "edit_from": a, "edit_to": b + 0.5},
         "keep_range": {"op": "keep_range", "edit_from": a, "edit_to": b + 0.5},
         "cut_words": {"op": "cut_range", "edit_from": a, "edit_to": b + 0.5},
+        **{f"shorten_{m}": {"op": "shorten", "from": m,
+                            "seconds": rng.uniform(0.3, 4) if m == "each"
+                            else rng.uniform(0.05, 0.6) * total}
+           for m in ops.SHORTEN_FROM},
     }[kind]  # fmt: skip
 
 
@@ -514,7 +787,8 @@ def inside(planner: PurePlanner, rows: list[dict]) -> list[str]:
     return bad
 
 
-RANGE_KINDS = ("cut_range", "keep_range", "cut_words")
+SHORTEN_KINDS = ("shorten_start", "shorten_end", "shorten_each", "shorten_evenly")
+RANGE_KINDS = ("cut_range", "keep_range", "cut_words", *SHORTEN_KINDS)
 CASES = [
     pytest.param(
         kind, seed,
@@ -558,14 +832,14 @@ def in_words(planner: PurePlanner, rows: list[dict]) -> list[str]:
 
 
 @pytest.mark.parametrize("talky", [False, True], ids=["gaps", "talky"])
-@pytest.mark.parametrize("kind", RANGE_KINDS)
+@pytest.mark.parametrize("kind", ["cut_range", "keep_range", "cut_words"])
 @pytest.mark.parametrize("seed", range(18))
 def test_a_range_op_cuts_at_a_pause_within_the_bound(
     seed: int, kind: str, talky: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No planned edge that is not exact inside a word; each cut moves at most RANGE_SNAP_S from
     where settling put it; it lands in a dialogue stretch or an event only when no point outside
-    one is that close."""
+    one is that close. Over the range ops (shorten's four modes: test_assistant_shorten.py)."""
     planner, seq, moments = world(seed, talky)
     total = amounts.edit_map(seq, planner.plan(seq))[-1][1]
     op = random_op(kind, random.Random(seed * 31 + len(kind)), seq, moments, total)
@@ -576,11 +850,18 @@ def test_a_range_op_cuts_at_a_pause_within_the_bound(
     d = ops.Durations({A: planner.length, B: 30.0}, lambda _p: None)
     out = ops.apply_ops(seq, [op], moments, d, planner=planner, words=hits)
     if out.error:
-        assert "makes the exported video longer" in out.error and kind != "keep_range"
+        assert "makes the exported video longer" in out.error, out.error
+        assert kind != "keep_range", out.error
         return
     assert in_words(planner, out.after or []) == [], (op, out.adjustments)
-    spans = amounts.guards(s for s in planner.protected(A) if s[2] != "utterance")
     assert snaps
+    snapped_within_the_bound(planner, snaps)
+
+
+def snapped_within_the_bound(planner: PurePlanner, snaps: list[amounts.Cut]) -> None:
+    """Each cut not exact moved at most RANGE_SNAP_S from where it was asked, into a dialogue
+    stretch or an event only when no side of it was that close."""
+    spans = amounts.guards(s for s in planner.protected(A) if s[2] != "utterance")
     for c in snaps:
         if c.exact:
             continue
@@ -592,6 +873,7 @@ def test_a_range_op_cuts_at_a_pause_within_the_bound(
 
 LINE = re.compile(r"(?:Cut|Kept) (\d+):([\d.]+)\u2013(\d+):([\d.]+) .*; ([\d.]+) s (?:cut|kept)")
 SHIFT = re.compile(r"\(([\d.]+) s (?:more|less), ")
+CLAUSE = re.compile(r"\(([\d.]+) s (more|less), ")
 
 
 def line_of(seed: int, kind: str, op: dict | None = None, talky: bool = False) -> str:
@@ -604,6 +886,20 @@ def line_of(seed: int, kind: str, op: dict | None = None, talky: bool = False) -
     d = ops.Durations({A: planner.length, B: 30.0}, lambda _p: None)
     out = ops.apply_ops(seq, [op], moments, d, planner=planner, words=hits)
     return out.error or out.adjustments[0]
+
+
+def adds_up(line: str) -> bool:
+    """Whether the range a range op's line states and its "(N s more|less, ...)" add up to the
+    amount it states, to the tenth; without the clause, whether they are within
+    :data:`ops.GAP_SHOWN_S` (#1367 bench: "1:00-1:29 ... 32 s cut ... (3.4 s more").)"""
+    m = LINE.match(line)
+    assert m, line
+    stated = int(m[3]) * 60 + float(m[4]) - int(m[1]) * 60 - float(m[2])
+    clause = CLAUSE.search(line)
+    if clause is None:
+        return abs(float(m[5]) - stated) < ops.GAP_SHOWN_S
+    sign = 1 if clause[2] == "more" else -1
+    return abs(stated + sign * float(clause[1]) - float(m[5])) <= 0.051
 
 
 def agrees(line: str) -> bool:
@@ -634,7 +930,7 @@ def test_the_line_states_a_range_and_an_amount_that_agree_or_says_what_was_asked
         if "makes the exported video longer" in line:
             assert kind != "keep_range", line
             continue
-        assert agrees(line), (seed, line)
+        assert agrees(line) and adds_up(line), (seed, line)
         assert "(nothing)" not in line, (seed, line)
 
 
@@ -647,7 +943,7 @@ def test_the_line_states_a_range_and_an_amount_that_agree_or_says_what_was_asked
         (
             112,
             {"op": "cut_range", "edit_from": 4.163, "edit_to": 27.964},
-            "(2.9 s more, as the settling edge moved)",
+            "(3.3 s more, as the settling edge moved)",
         ),
     ],
 )

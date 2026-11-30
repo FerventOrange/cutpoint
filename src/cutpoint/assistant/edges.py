@@ -33,7 +33,7 @@ from cutpoint.events import eventtypes
 from cutpoint.events.report import is_dialogue
 from cutpoint.events.tails import EventTailSettings, group_events, is_payoff, payoff_span
 from cutpoint.ffmpeg_utils import probe
-from cutpoint.planning import Padding
+from cutpoint.planning import Padding, PlanMemo
 from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS
 from cutpoint.styles import STYLES, analysis_style, style_name
 from cutpoint.tail import TailSettings
@@ -103,6 +103,9 @@ class EdgePlanner:
         self._files: dict[str, tuple[tuple[int, int, int], Any]] = {}
         self._grouped: tuple[tuple[int, int, int], Any, dict[str, list[dict[str, Any]]]] | None
         self._grouped = None
+        # the per-row tails and per-source speech maps of earlier plans, keyed by every input
+        # they read (cutpoint.planning.PlanMemo); used under _lock only
+        self._memo = PlanMemo()
 
     # -- exported edges ----------------------------------------------------------------
     def _stamp(self) -> tuple[int, ...]:
@@ -294,6 +297,7 @@ class EdgePlanner:
             ),
             padding=padding if padding.active else None,
             language=settings.get("language"),
+            memo=self._memo,
         )
         planned = {p.entry["id"]: (round(p.start, 3), round(p.end, 3)) for p in plans}
         reasons = {
