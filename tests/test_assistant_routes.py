@@ -23,6 +23,7 @@ from assistant_helpers import FakeProvider, FakeRing, Reply, _Resp, call
 from conftest import set_config
 from cutpoint import cache, config, ui
 from cutpoint.assistant import cliproxy, keys, lookfor, providers, session
+from cutpoint.assistant import ops as ai_ops
 from cutpoint.assistant import store as ai_store
 from proxy_helpers import FakeLauncher
 
@@ -166,6 +167,40 @@ def test_a_proposal_is_applied_rebased_or_refused_and_kept_in_the_history(
     assert len(ui_client.get("/api/projects/cli/assistant/history").json()["applied"]) == 2
     assert ui_client.post(url, json={"segments": seq}).status_code == 404
     assert not (p / "ui" / "review.json").exists()
+
+
+def test_an_op_bug_on_a_rebased_apply_is_a_409_not_a_500(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """Issue #1393: a non-OpsError raised inside an op on apply (the rebase path) must answer
+    409 "no longer applies", not escape as a 500."""
+    _p, seq, _ids = proj
+    use(
+        monkeypatch,
+        FakeProvider(
+            [
+                call("show_moments", ids=["m3"], note="the fall"),
+                call(
+                    "propose_edit", summary="Add the fall", ops=[{"op": "add", "id": "m3", "at": 1}]
+                ),
+            ]
+        ),
+    )
+    _show, prop = ask(ui_client, "add the fall first", seq)["events"]
+    armed = []
+    real = ai_ops._number
+
+    def flaky(op, key, where):
+        if armed:
+            raise RuntimeError("injected op failure")
+        return real(op, key, where)
+
+    monkeypatch.setattr(ai_ops, "_number", flaky)
+    armed.append(True)  # only the apply below hits the bug; the proposal was made without it
+    url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
+    res = ui_client.post(url, json={"segments": seq[1:]})
+    assert res.status_code == 409
+    assert "no longer applies" in res.json()["detail"] and "internal error" in res.json()["detail"]
 
 
 def test_get_routes_change_nothing(ui_client: TestClient, monkeypatch, proj) -> None:

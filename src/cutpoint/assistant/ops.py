@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -68,6 +69,7 @@ from cutpoint.clips import MIN_EXPORT_S, too_short
 from cutpoint.config import COLOR_MODES, source_path
 from cutpoint.segments import LABEL_MAX, MAX_SEGMENTS, check_segments
 
+_log = logging.getLogger(__name__)
 MAX_OPS = 100  # ops in one proposal
 OPS = (
     *("add", "add_range", "remove", "move", "trim", "cut_range", "keep_range", "shorten"),
@@ -215,6 +217,7 @@ def apply_ops(
     lines: list[str] = []
     gone: list[str] = []
     snap = snap if snap is not None or planner is None else planner.phrase_end
+    trace: list[tuple[int, str]] = []  # (op number, kind) of the op being applied
     try:
         rows = _apply(
             before,
@@ -230,7 +233,19 @@ def apply_ops(
             words=words,
             adjustments=lines,
             range_removed=gone,
+            trace=trace,
         )
+    except OpsError as err:
+        return Outcome(error=str(err))
+    except Exception as err:  # noqa: BLE001  a bug in one op must not end the chat turn
+        n, kind = trace[-1] if trace else (0, "ops")
+        # the exception text can carry a row label or path: log its type and the op only
+        _log.warning("op %d (%s) failed inside apply_ops: %s", n, kind, type(err).__name__)
+        return Outcome(
+            error=f"op {n} ({kind}): could not be applied (internal error); "
+            "try another op or other values"
+        )
+    try:
         after = _check(rows, durations, name)
     except OpsError as err:
         return Outcome(error=str(err))
@@ -306,11 +321,13 @@ def _apply(
     words: Sequence[tuple[str, float]] = (),
     adjustments: list[str] | None = None,
     range_removed: list[str] | None = None,
+    trace: list[tuple[int, str]] | None = None,
 ) -> list[dict[str, Any]]:
     notes = [] if notes is None else notes
     ignored = [] if ignored is None else ignored
     adjustments = [] if adjustments is None else adjustments
     range_removed = [] if range_removed is None else range_removed
+    trace = [] if trace is None else trace
     if not isinstance(ops, list) or not ops:
         raise OpsError("ops must be a non-empty list of edits")
     if len(ops) > MAX_OPS:
@@ -332,6 +349,7 @@ def _apply(
         if not isinstance(op, dict) or op.get("op") not in OPS:
             raise OpsError(f"op {n}: expected an object with op one of {', '.join(OPS)}")
         kind = op["op"]
+        trace.append((n, kind))
         sid = op.get("id")
         where = f"op {n} ({kind} {name(sid)})" if isinstance(sid, str) else f"op {n} ({kind})"
         if kind == "color":

@@ -84,6 +84,23 @@ def test_durations_probe_a_source_only_when_an_op_needs_it() -> None:
     assert out.error is None and probed == [A]
 
 
+def test_an_op_bug_is_an_error_text_not_an_exception(monkeypatch) -> None:
+    """Issue #1393: a non-OpsError raised inside one op (here a RuntimeError) became an error
+    text for the model; it used to escape apply_ops and end the chat turn."""
+
+    def broken(op: dict, where: str) -> dict:
+        raise RuntimeError("injected op failure")
+
+    monkeypatch.setattr(ops, "_color_op", broken)
+    before = [dict(s) for s in SEQ]
+    out = ops.apply_ops(before, [{"op": "color", "mode": "auto"}], CANDS, durations())
+    assert out.after is None
+    assert out.error == (
+        "op 1 (color): could not be applied (internal error); try another op or other values"
+    )
+    assert before == SEQ
+
+
 # -- providers -------------------------------------------------------------------------------
 
 
