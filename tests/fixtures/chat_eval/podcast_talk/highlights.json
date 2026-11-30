@@ -1,0 +1,906 @@
+{
+ "style": "gaming",
+ "style_kind": "generic",
+ "style_base": "gaming",
+ "detection": {
+  "category": "gameplay",
+  "emphasis": "hype",
+  "style": "gaming",
+  "reason": "static HUD 19%, lower-third box",
+  "ambiguous": false,
+  "scores": {
+   "action-cam": 0.0,
+   "action": 0.0,
+   "gameplay": 1.0,
+   "talk": 0.0,
+   "general": 0.0
+  },
+  "fallback": null,
+  "suggest": "commentary",
+  "decided_by": [
+   "static HUD"
+  ],
+  "sources": [
+   {
+    "path": "source1.mp4",
+    "duration": 3916.278,
+    "category": "gameplay",
+    "ambiguous": false,
+    "reason": "static HUD 19%, lower-third box",
+    "gameplay": 0.8,
+    "speech": 0.908,
+    "decided_by": "static HUD"
+   }
+  ]
+ },
+ "created": "2026-11-29T05:28:03",
+ "settings": {
+  "must_include_crash": 0.6,
+  "whisper_model": "medium",
+  "whisper_device": "cuda",
+  "scenes": true,
+  "vision_requested": true,
+  "vision_used": true,
+  "vision": {
+   "requested": 13,
+   "failed": 0,
+   "rated": 13,
+   "cached": 0,
+   "calls": 13,
+   "vision_s": 74.24,
+   "pre_vision_s": 2049.19,
+   "grab_s": 7.24,
+   "load_s": 4.66,
+   "prompt_s": 15.54,
+   "reply_s": 3.23,
+   "prompt_tokens": 20780,
+   "reply_tokens": 250,
+   "model": "qwen3.5:9b",
+   "provider": "ollama",
+   "cut": 16,
+   "band_k": 3,
+   "rated_by_kind": {
+    "speech": 13
+   },
+   "centre": {
+    "speech": 5.38,
+    "frames": null
+   },
+   "share": 0.3,
+   "budget_s": 614.76,
+   "budget_base": "pre_vision_s",
+   "capped": false,
+   "stopped": null,
+   "skipped_by_cap": 0,
+   "clamped": 2
+  },
+  "vision_top": null,
+  "target_total": 90.0,
+  "weights": {
+   "loudness": 0.45,
+   "speech": 0.35,
+   "laughter": 0.15,
+   "scene": 0.05
+  },
+  "style_hash": "955ad9f1713f",
+  "features_available": [
+   "airtime",
+   "beauty",
+   "carve",
+   "continuity",
+   "crash",
+   "event_laughter",
+   "event_reactions",
+   "event_scream",
+   "event_types",
+   "faces",
+   "group",
+   "laughter",
+   "loudness",
+   "people",
+   "scene",
+   "scenic",
+   "short_clip",
+   "social",
+   "speech",
+   "speed",
+   "stopped",
+   "vlm",
+   "vlm_window",
+   "voice",
+   "voice_laughter",
+   "wipeout"
+  ],
+  "features_by_source": {
+   "source1.mp4": [
+    "airtime",
+    "beauty",
+    "carve",
+    "continuity",
+    "crash",
+    "event_laughter",
+    "event_reactions",
+    "event_scream",
+    "event_types",
+    "faces",
+    "group",
+    "laughter",
+    "loudness",
+    "people",
+    "scene",
+    "scenic",
+    "short_clip",
+    "social",
+    "speech",
+    "speed",
+    "stopped",
+    "vlm",
+    "vlm_window",
+    "voice",
+    "voice_laughter",
+    "wipeout"
+   ]
+  },
+  "inputs": [
+   "source1.mp4"
+  ],
+  "exclude": [],
+  "recursive": false,
+  "language": null,
+  "max_candidates": null,
+  "recover": false,
+  "style_requested": "auto",
+  "events_rescored": "2026-11-29T05:26:47",
+  "last_candidate_id": 80,
+  "self_checks": [
+   {
+    "code": "signal_dominates",
+    "message": "One signal is behind most of the top 11 moments (event 'announcements' in 7)",
+    "hint": "Check it is real and not a misread (a caption read as an announcement, a common word as a keyword); the ranking was not changed",
+    "files": []
+   }
+  ]
+ },
+ "suggested_top": 11,
+ "sources": [
+  {
+   "path": "source1.mp4",
+   "duration": 3916.278,
+   "width": 1920,
+   "height": 1080,
+   "fps": 23.976023976023978
+  }
+ ],
+ "candidates": [
+  {
+   "id": "h001",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 1631.39,
+   "end": 1636.5,
+   "duration": 5.11,
+   "score": 50.0,
+   "signals": {
+    "loudness": 0.56,
+    "speech": 0.0,
+    "laughter": 0.861,
+    "scene": 0.503,
+    "continuity": 0.8,
+    "keywords": [
+     "laughing"
+    ],
+    "vision": 5.41,
+    "events": {
+     "boost": 10.0,
+     "laughter": 0.14,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "laughing",
+   "transcript": "Us. Small amount, poor standard. (laughi",
+   "score_pre_events": 40.0,
+   "vision_label": "casual banter",
+   "vision_rated": {
+    "start": 1631.39,
+    "end": 1636.5,
+    "base": 39.9,
+    "blended": 40.0,
+    "kind": "speech",
+    "centre": 5.38
+   }
+  },
+  {
+   "id": "h002",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 2878.63,
+   "end": 2933.85,
+   "duration": 55.22,
+   "score": 50.0,
+   "signals": {
+    "loudness": 0.585,
+    "speech": 0.0,
+    "laughter": 0.638,
+    "scene": 0.308,
+    "continuity": 0.763,
+    "keywords": [
+     "all laughing"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 14.4,
+     "laughter": 0.224,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.801
+    }
+   },
+   "label": "twin-festival-trip",
+   "transcript": "you do. Nah, buddy. Every fine group. We need to head to the Twin Festival though. Oh my gosh. That biggest yearly meetup. Oh, the Twin Festival yep. a TV channel just got this wild (beep) clip of it. Oh, did he do that? Yep, he made a wild",
+   "score_pre_events": 35.6,
+   "vision_skipped": [
+    2878.63,
+    2933.85
+   ],
+   "widened_from": {
+    "start": 2900.4,
+    "end": 2906.4,
+    "label": "all-laughing",
+    "title_conf": 0.801,
+    "title_label": "twin-festival-trip"
+   },
+   "dialogue_title": "Twin Festival Trip"
+  },
+  {
+   "id": "h003",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 1164.83,
+   "end": 1171.69,
+   "duration": 6.86,
+   "score": 47.4,
+   "signals": {
+    "loudness": 0.541,
+    "speech": 0.0,
+    "laughter": 0.632,
+    "scene": 0.572,
+    "continuity": 0.838,
+    "keywords": [
+     "laughing"
+    ],
+    "vision": 4.39,
+    "events": {
+     "boost": 15.4,
+     "laughter": 0.184,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 1.0
+    }
+   },
+   "label": "laughing",
+   "transcript": "banal evil. It works quite easily. Nietzsche once stated this, this is Tom actually by the way. (",
+   "score_pre_events": 32.0,
+   "vision_label": "mundane conversation",
+   "vision_rated": {
+    "start": 1164.83,
+    "end": 1171.69,
+    "base": 34.4,
+    "blended": 32.0,
+    "kind": "speech",
+    "centre": 5.38
+   }
+  },
+  {
+   "id": "h004",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 2097.59,
+   "end": 2160.06,
+   "duration": 62.47,
+   "score": 46.7,
+   "signals": {
+    "loudness": 0.321,
+    "speech": 0.551,
+    "laughter": 0.0,
+    "scene": 0.308,
+    "continuity": 1.0,
+    "keywords": [
+     "wow"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 19.1,
+     "laughter": 0.215,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 3,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.968
+    }
+   },
+   "label": "evil-twin-fan-questions",
+   "transcript": "The web clearly thinks you're the bad brothers. Share ten magazine tips for the ideal summer shape? I can't grasp why I enjoy that bit. You enjoy that bit. I enjoy that bit. Wow, whoever sent that in. That's wild. Here is a great one. You w",
+   "score_pre_events": 27.6,
+   "vision_skipped": [
+    2097.59,
+    2160.06
+   ],
+   "widened_from": {
+    "start": 2106.93,
+    "end": 2113.2,
+    "label": "wow",
+    "title_conf": 0.968,
+    "title_label": "evil-twin-fan-questions"
+   },
+   "dialogue_title": "Evil Twin Fan Questions"
+  },
+  {
+   "id": "h005",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 531.2,
+   "end": 537.2,
+   "duration": 6.0,
+   "score": 45.3,
+   "signals": {
+    "loudness": 0.457,
+    "speech": 0.001,
+    "laughter": 0.632,
+    "scene": 0.0,
+    "continuity": 0.862,
+    "keywords": [
+     "laughter"
+    ],
+    "vision": 6.28,
+    "events": {
+     "boost": 13.6,
+     "laughter": 0.421,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "laughter",
+   "transcript": "He wakes for cash offers [laughter]",
+   "score_pre_events": 31.7,
+   "vision_label": "funny reaction to in-game event",
+   "vision_rated": {
+    "start": 531.2,
+    "end": 537.2,
+    "base": 29.8,
+    "blended": 31.7,
+    "kind": "speech",
+    "centre": 5.38
+   }
+  },
+  {
+   "id": "h007",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 134.93,
+   "end": 185.18,
+   "duration": 50.25,
+   "score": 44.5,
+   "signals": {
+    "loudness": 0.361,
+    "speech": 0.373,
+    "laughter": 0.0,
+    "scene": 0.532,
+    "continuity": 1.0,
+    "keywords": [
+     "sick",
+     "yes",
+     "what",
+     "dude"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 14.6,
+     "laughter": 0.312,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.852,
+     "nominated": [
+      "dialogue-story"
+     ]
+    }
+   },
+   "label": "four-week-stomach-bug-story",
+   "transcript": "you think less of it. You go, well, I've had loose stool for four weeks, but it doesn't really matter. It was, no. And then you go out to the pub anyway. Don't, friend. And then everybody gets loose stool. Everybody gets, you're calling me ",
+   "dialogue_title": "Four-Week Stomach Bug Story",
+   "grid_score": 17.8,
+   "score_pre_events": 29.924999999999997,
+   "vision_skipped": [
+    134.93,
+    185.18
+   ]
+  },
+  {
+   "id": "h009",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 1156.99,
+   "end": 1164.0,
+   "duration": 7.01,
+   "score": 43.2,
+   "signals": {
+    "loudness": 0.305,
+    "speech": 0.012,
+    "laughter": 0.632,
+    "scene": 0.532,
+    "continuity": 1.0,
+    "keywords": [
+     "laughing"
+    ],
+    "vision": 5.79,
+    "events": {
+     "boost": 18.0,
+     "laughter": 0.222,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 2,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 1.0
+    }
+   },
+   "label": "laughing",
+   "transcript": "you do my thing. We got, fine, Ben, that's his name, for our listeners. (laughing) It is Ben. The arrogant one, right.",
+   "score_pre_events": 25.2,
+   "vision_label": "funny banter",
+   "vision_rated": {
+    "start": 1156.99,
+    "end": 1164.0,
+    "base": 24.5,
+    "blended": 25.2,
+    "kind": "speech",
+    "centre": 5.38
+   }
+  },
+  {
+   "id": "h010",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 2214.99,
+   "end": 2221.0,
+   "duration": 6.01,
+   "score": 42.2,
+   "signals": {
+    "loudness": 0.279,
+    "speech": 0.26,
+    "laughter": 0.632,
+    "scene": 0.514,
+    "continuity": 0.738,
+    "keywords": [
+     "all laughing"
+    ],
+    "vision": 5.59,
+    "events": {
+     "boost": 12.0,
+     "laughter": 0.304,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "all-laughing",
+   "transcript": "your big part in a horror comedy. Who cares? (all la",
+   "score_pre_events": 30.2,
+   "vision_label": "unrelated commentary",
+   "vision_rated": {
+    "start": 2214.99,
+    "end": 2221.0,
+    "base": 29.8,
+    "blended": 30.2,
+    "kind": "speech",
+    "centre": 5.38
+   }
+  },
+  {
+   "id": "h013",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 2079.7,
+   "end": 2090.0,
+   "duration": 10.3,
+   "score": 39.7,
+   "signals": {
+    "loudness": 0.429,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 0.963,
+    "keywords": [],
+    "vision": 5.9,
+    "events": {
+     "boost": 14.9,
+     "laughter": 0.224,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.968,
+     "nominated": [
+      "laughter"
+     ]
+    }
+   },
+   "label": "laughter",
+   "transcript": "What's hardest about hiding you're a messy jerk?",
+   "grid_score": 19.3,
+   "score_pre_events": 24.8,
+   "vision_label": "humorous gaming banter",
+   "vision_rated": {
+    "start": 2079.7,
+    "end": 2090.0,
+    "base": 23.939999999999998,
+    "blended": 24.8,
+    "kind": "speech",
+    "centre": 5.38
+   }
+  },
+  {
+   "id": "h014",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 191.4,
+   "end": 197.62,
+   "duration": 6.22,
+   "score": 39.0,
+   "signals": {
+    "loudness": 0.375,
+    "speech": 0.225,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "bro"
+    ],
+    "vision": 5.7,
+    "events": {
+     "boost": 12.0,
+     "laughter": 0.312,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0
+    }
+   },
+   "label": "gaming-moment",
+   "transcript": "three secs. Whoa. Teach cooking, bro. You ate six wraps with sauce",
+   "score_pre_events": 27.0,
+   "vision_label": "funny cooking banter",
+   "vision_rated": {
+    "start": 191.4,
+    "end": 197.62,
+    "base": 26.4,
+    "blended": 27.0,
+    "kind": "speech",
+    "centre": 5.38
+   }
+  },
+  {
+   "id": "h015",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 1064.25,
+   "end": 1080.63,
+   "duration": 16.38,
+   "score": 38.9,
+   "signals": {
+    "loudness": 0.219,
+    "speech": 0.0,
+    "laughter": 0.026,
+    "scene": 0.572,
+    "continuity": 1.0,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 15.0,
+     "laughter": 0.159,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 2,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.733,
+     "nominated": [
+      "dialogue-out_of_pocket"
+     ]
+    }
+   },
+   "label": "the-sock-roast",
+   "transcript": "show segment. Yet, I feel deep self-hate too. equal measure. Yep. No way, see these socks. I love them so much. They seemed cool, matching your shoes. Thanks, since they",
+   "dialogue_title": "The Sock Roast",
+   "grid_score": 10.8,
+   "score_pre_events": 23.939999999999998,
+   "vision_skipped": [
+    1064.25,
+    1080.63
+   ]
+  },
+  {
+   "id": "h017",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 1172.89,
+   "end": 1193.17,
+   "duration": 20.28,
+   "score": 38.0,
+   "signals": {
+    "loudness": 0.311,
+    "speech": 0.12,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "dude",
+     "what"
+    ],
+    "vision": 4.85,
+    "events": {
+     "boost": 15.0,
+     "laughter": 0.317,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 1.0,
+     "nominated": [
+      "dialogue-ragebait"
+     ]
+    }
+   },
+   "label": "podcast-for-small-towns",
+   "transcript": "the hit since I oughta've figured that out. that crowd feels just like reality TV fans do. Like, it acts as the male counterpart for women in those rural areas, man. Like I, like I, you get my point? I'm also, here's another issue is,",
+   "dialogue_title": "Podcast For Small Towns",
+   "grid_score": 15.0,
+   "score_pre_events": 23.0,
+   "vision_label": "casual banter",
+   "vision_rated": {
+    "start": 1172.89,
+    "end": 1193.17,
+    "base": 23.939999999999998,
+    "blended": 23.0,
+    "kind": "speech",
+    "centre": 5.38
+   }
+  },
+  {
+   "id": "h018",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 75.0,
+   "end": 82.43,
+   "duration": 7.43,
+   "score": 37.6,
+   "signals": {
+    "loudness": 0.189,
+    "speech": 0.0,
+    "laughter": 0.632,
+    "scene": 0.572,
+    "continuity": 0.938,
+    "keywords": [
+     "laughing"
+    ],
+    "vision": 4.54,
+    "events": {
+     "boost": 13.6,
+     "laughter": 0.242,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0,
+     "nominated": [
+      "laughter"
+     ]
+    }
+   },
+   "label": "laughter",
+   "transcript": "whenever you speak something, can we just say Max's name? No. (laughing) For the talk to start moving better. D",
+   "grid_score": 18.2,
+   "score_pre_events": 22.5,
+   "vision_label": "casual banter",
+   "vision_rated": {
+    "start": 75.0,
+    "end": 82.43,
+    "base": 23.939999999999998,
+    "blended": 22.5,
+    "kind": "speech",
+    "centre": 5.38
+   }
+  },
+  {
+   "id": "h019",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 88.42,
+   "end": 97.42,
+   "duration": 9.0,
+   "score": 37.6,
+   "signals": {
+    "loudness": 0.235,
+    "speech": 0.014,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "what"
+    ],
+    "vision": 4.06,
+    "events": {
+     "boost": 14.9,
+     "laughter": 0.242,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 2,
+     "score_changes": 0,
+     "explosions": 0,
+     "nominated": [
+      "laughter"
+     ]
+    }
+   },
+   "label": "laughter",
+   "transcript": "me. What occurred? Just one podcast episode and half my supporters vanished. I dislike this person. Alright, I want to inform you. I worked hard not to",
+   "grid_score": 12.8,
+   "score_pre_events": 21.7,
+   "vision_label": "unrelated conversation",
+   "vision_rated": {
+    "start": 88.42,
+    "end": 97.42,
+    "base": 23.939999999999998,
+    "blended": 21.7,
+    "kind": "speech",
+    "centre": 5.38
+   }
+  },
+  {
+   "id": "h067",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 3034.29,
+   "end": 3050.53,
+   "duration": 16.24,
+   "score": 25.9,
+   "signals": {
+    "loudness": 0.411,
+    "speech": 0.213,
+    "laughter": 0.0,
+    "scene": 0.503,
+    "continuity": 1.0,
+    "keywords": [
+     "oh no"
+    ],
+    "vision": null,
+    "events": {
+     "boost": 0.6,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 0,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.2
+    }
+   },
+   "label": "the-dead-twin-theory",
+   "transcript": "film I adore him Twins are gone Oh, twins are gone Twins are gone Oh, nope Alright Gone twins Gone twins Let's discuss... Let's discuss deceased siblings. That actor. a new film, they portrayed twins. One passed and turned into a beast. Dea",
+   "score_pre_events": 25.3,
+   "widened_from": {
+    "start": 3034.29,
+    "end": 3040.4,
+    "label": "oh-no",
+    "title_conf": 0.2,
+    "title_label": "the-dead-twin-theory"
+   },
+   "dialogue_title": "The Dead Twin Theory"
+  },
+  {
+   "id": "h068",
+   "source": "source1.mp4",
+   "source_index": 0,
+   "start": 1559.06,
+   "end": 1576.76,
+   "duration": 17.7,
+   "score": 25.9,
+   "signals": {
+    "loudness": 0.253,
+    "speech": 0.0,
+    "laughter": 0.0,
+    "scene": 0.507,
+    "continuity": 1.0,
+    "keywords": [],
+    "vision": null,
+    "events": {
+     "boost": 2.0,
+     "laughter": 0.0,
+     "scream": 0.0,
+     "player_kills": 0,
+     "teamkills": 0,
+     "banners": 0,
+     "self_kills": 0,
+     "announcements": 1,
+     "score_changes": 0,
+     "explosions": 0,
+     "dialogue": 0.2,
+     "nominated": [
+      "dialogue-story"
+     ]
+    }
+   },
+   "label": "same-actor-at-every-audition",
+   "transcript": "faces. Like one person who stands out always is, I feel like we spotted that actor three hundred times. The secret agent child. The secret agent child. I feel like I saw that actor three hundred times. And it's since many of those rooms wer",
+   "dialogue_title": "Same Actor At Every Audition",
+   "grid_score": 13.7,
+   "score_pre_events": 23.939999999999998
+  }
+ ]
+}

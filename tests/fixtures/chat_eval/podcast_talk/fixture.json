@@ -1,0 +1,33 @@
+{
+ "name": "podcast_talk",
+ "sources": {
+  "source1.mp4": 3916.278
+ },
+ "words": true,
+ "sequences": {
+  "mix": [
+   "h018",
+   "h019",
+   "h007",
+   "h014",
+   "h005",
+   "h015",
+   "h009",
+   "h003",
+   "h017",
+   "h001",
+   "h013",
+   "h004",
+   "h010",
+   "h002"
+  ],
+  "bits": [
+   "h007",
+   "h015",
+   "h017",
+   "h004",
+   "h002"
+  ]
+ },
+ "notes": "From a two-host video podcast (talk footage; Auto recorded the gaming style). 16 moments, the transcript trimmed to the stretches around them (+-6 s) and paraphrased by a local model, keeping the segment times and the words the cases check; word times follow the original words and stop at their pauses. Names of people, shows and places replaced; dialogue titles and descriptions rewritten."
+}
