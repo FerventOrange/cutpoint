@@ -36,7 +36,10 @@ _ID = {"type": "string", "description": "short moment id such as m3"}
 _OPS = {
     "type": "array",
     "items": {"type": "object"},
-    "description": "edits in order: add, add_range, remove, move, trim, order, sort or color ops",
+    "description": (
+        "edits in order: add, add_range, remove, move, trim, cut_range, keep_range, order, sort "
+        "or color ops"
+    ),
 }
 TOOLS = [
     _tool(

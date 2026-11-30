@@ -84,6 +84,22 @@ def ask(ui_client: TestClient, text: str, segments: list[dict[str, Any]]) -> dic
     return finish(ui_client, res.json()["id"])
 
 
+def test_a_range_cut_is_applied_as_made_but_never_rebased(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    _p, seq, _ids = proj
+    cut = {"op": "cut_range", "edit_from": 0, "edit_to": 3}
+    use(monkeypatch, FakeProvider([call("propose_edit", summary="Cut the start", ops=[cut])]))
+    prop = ask(ui_client, "cut the first 3 seconds", seq)["events"][-1]
+    assert prop["kind"] == "proposal", prop
+    url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
+    res = ui_client.post(url, json={"segments": seq[1:]})  # its edit times were of seq
+    assert res.status_code == 409
+    assert res.json()["detail"] == "the sequence changed since this cut was proposed: ask again"
+    same = ui_client.post(url, json={"segments": seq}).json()
+    assert same["rebased"] is False and same["after"] == prop["after"]
+
+
 def files(p: Path) -> dict[str, int]:
     return {str(f.relative_to(p)): f.stat().st_mtime_ns for f in p.rglob("*") if f.is_file()}
 

@@ -543,3 +543,58 @@ def test_stubs_are_put_back(work: Path) -> None:
     ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
     after = (edges.probe, sources.audio_window, watch.takes_images, route.assistant_provider)
     assert after == before
+
+
+# -- the range ops on a fixture: the eval's scalpel and intro cases, replayed without a model -----
+REPLAYS = [
+    ("sc-cut-range", {"op": "cut_range", "edit_from": 60, "edit_to": 90}),
+    ("sc-keep-range", {"op": "keep_range", "edit_from": 120, "edit_to": 180}),
+    ("tr-cut-2-min-from-intro", {"op": "cut_range", "edit_from": 0, "edit_to": 120}),
+]
+
+
+@pytest.mark.parametrize(("cid", "op"), REPLAYS, ids=[c for c, _ in REPLAYS])
+def test_range_ops_on_continuous_speech_land_in_the_eval_band(
+    work: Path, cid: str, op: dict[str, Any]
+) -> None:
+    """The natural op for the case's prompt (#1367 bench), through ``apply_ops`` with the real
+    EdgePlanner on the fixture: the planned length lands in the case's band. The fixture is a
+    news panel whose speech runs on for 50 s and more."""
+    from cutpoint.assistant import amounts, ops  # noqa: PLC0415
+    from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
+    from cutpoint.ui.projects import moments_view  # noqa: PLC0415
+    from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
+
+    case = next(c for c in ce.load_cases() if c["id"] == cid)
+    durations: dict[str, float] = {}
+    p = ce.stage_fixture(case["fixture"], work, durations=durations)
+    with ce.fixture_stubs(durations):
+        hl = json.loads((p / "highlights.json").read_text("utf-8"))
+        view = moments_view(hl)["candidates"]
+        by_cli = {c["cli_id"]: c for c in view}
+        keys = ("id", "source", "start", "end", "label")
+        seq = [
+            {k: by_cli[i][k] for k in keys}
+            for i in ce.sequence_of(case, ce.fixture_meta(case["fixture"]))
+        ]
+        planner = ai_edges.EdgePlanner(p, remap_source)
+        src = seq[0]["source"]
+        assert max(e - s for s, e, k in planner.protected(src) if k == "utterance") > 50
+        d = ops.Durations({src: hl["sources"][0]["duration"]}, lambda _p: None)
+        out = ops.apply_ops(seq, [op], view, d, planner=planner)
+        assert out.error is None, out.error
+        before = ai_edges.length(seq, planner.plan(seq))
+        after = ai_edges.length(out.after, planner.plan(out.after))
+    expect = case["expect"]
+    if "length_delta" in expect:
+        assert ce._in_range(after - before, expect["length_delta"]), (after - before, out)
+        asked = op["edit_to"] - op["edit_from"]
+        # 2 s of slack: around 60-90 this fixture's speech pass only allows a cut of 27.95 or
+        # 31.57 s (it moves every clip start between 92.4 and 96.1 to 91.21 or 94.83)
+        assert before - after == pytest.approx(asked, abs=max(2.0, amounts.tolerance(asked)))
+        if abs(before - after - asked) > amounts.tolerance(asked):
+            assert " s asked" in out.adjustments[0], out.adjustments
+    else:
+        assert ce._in_range(after, expect["length_after"]), (after, out)
+        assert after == pytest.approx(60.0, abs=amounts.tolerance(60.0))
+    assert out.adjustments

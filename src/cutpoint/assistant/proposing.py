@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from cutpoint.assistant import context, intent, pacing
+from cutpoint.assistant.amounts import WORD_EDGE_S
 from cutpoint.assistant.edges import length
 from cutpoint.assistant.ops import apply_ops, change_counts, rows_after, summary_gap
 from cutpoint.assistant.topup import kind_groups, top_up
@@ -22,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 MAX_SUMMARY = 500
 MAX_SUGGESTIONS = 4
-WORD_EDGE_S = 0.1  # an add or trim edge this close to a find_words hit edge is moved onto it, exact
 TOLERANCE = 0.15  # a proposal this far over or under the asked length is sent back
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
 
@@ -60,7 +60,8 @@ class Proposing:
             [*p.candidates, *known],
             p.durations,
             name=self.table.name,
-            snap=p.edges.phrase_end if p.edges is not None else None,
+            planner=p.edges,
+            words=self._word_edges,
         )
         if out.error:
             return None, out.error
@@ -71,7 +72,10 @@ class Proposing:
                 "these ops remove every clip, but the user did not ask to clear or start over; "
                 "keep the clips that stay and change only what was asked"
             )
-        removed = sum("removed" in row["changes"] for row in out.diff)
+        # a range op removes the clips of the stretch it was asked to cut: only the others count
+        removed = sum(
+            "removed" in row["changes"] and row["id"] not in out.range_removed for row in out.diff
+        )
         planned = p.edges.plan(out.after or []) if p.edges is not None else None
         have = length(p.segments, p.edges.plan(p.segments) if p.edges is not None else None)
         target = self.intent.target_seconds
@@ -92,6 +96,8 @@ class Proposing:
         if out.notes:
             checked["notes"] = out.notes
             checked["ignored"] = len(out.ignored)
+        if out.adjustments:
+            checked["adjustments"] = out.adjustments
         used = {row["id"] for row in out.after or []}
         if moments := [c for c in known if c["id"] in used]:
             checked["moments"] = moments  # look_for finds: the page's analysis does not have them
@@ -120,7 +126,7 @@ class Proposing:
                 continue
             row: dict[str, Any] = dict(own.get(sid) or {})  # an add: the moment's own range
             if kind == "trim":
-                rows = rows_after(p.segments, out, moments, p.durations, snap=snap)
+                rows = rows_after(p.segments, out, moments, p.durations, snap, p.edges)
                 row = next((r for r in rows or [] if r.get("id") == sid), {})
             source = row.get("source") or (own.get(sid) or {}).get("source")
             hits = [w for src, w in self._word_edges if src == source]
@@ -185,8 +191,8 @@ class Proposing:
             if checked is None or not label.strip():
                 logger.debug("assistant: dropped a suggestion that does not apply: %r", sug)
                 continue
-            checked.pop("notes", None)
-            checked.pop("ignored", None)
+            for key in ("notes", "ignored", "adjustments"):
+                checked.pop(key, None)
             suggestions.append(self._numbered("s", label.strip()[:80], checked))
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         self._emit({**event, "suggestions": suggestions})
@@ -203,9 +209,11 @@ class Proposing:
     @staticmethod
     def _reserve(summary: str, main: dict[str, Any]) -> tuple[str, str]:
         """``(summary, note)``: the user's line on the adds whose edges were ignored (the
-        model's own notes stay in ``main["notes"]`` for its send-back), and the summary cut to
-        leave room for it and for the fill's own notes."""
-        note = Proposing._ignored_line(main.get("ignored") or 0)
+        model's own notes stay in ``main["notes"]`` for its send-back) and those of the range
+        ops (``main["adjustments"]``), and the summary cut to leave room for them and for the
+        fill's own notes."""
+        lines = [Proposing._ignored_line(main.get("ignored") or 0), *main.get("adjustments", [])]
+        note = " ".join(line for line in lines if line)
         if not note:
             return summary, ""
         return summary.strip()[: max(MAX_SUMMARY - 200 - len(note) - 1, 100)], note
@@ -213,8 +221,8 @@ class Proposing:
     @staticmethod
     def _noted(summary: str, main: dict[str, Any], note: str) -> str:
         """``summary`` with the edge ``note`` after it; the proposal ``main`` loses its notes."""
-        main.pop("notes", None)
-        main.pop("ignored", None)
+        for key in ("notes", "ignored", "adjustments"):
+            main.pop(key, None)
         return f"{summary.strip()} {note}" if note else summary
 
     def _rejected(self, reason: str, result: str) -> tuple[str, bool]:
