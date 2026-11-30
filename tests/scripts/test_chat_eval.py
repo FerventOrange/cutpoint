@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 
 from assistant_helpers import FakeProvider, call
-from conftest import load_script
+from conftest import load_script, set_config
+from cutpoint.assistant import providers
 from cutpoint.state import reset_state
 
 pytestmark = pytest.mark.script
@@ -402,8 +403,10 @@ CASE = {
 }
 
 
-def test_runner_plays_a_case_through_the_turn_routes(work: Path) -> None:
+def test_runner_plays_a_case_through_the_turn_routes(work: Path, home: Path) -> None:
     fake = FakeProvider([remove_at(2)])
+    fake.local = False  # a hosted model never sees the project folder (a local one gets it)
+    set_config(home, assistant={"consent": [providers.consent_key(fake)]})
     runner = ce.Runner(fake, ce.Budget(), work)
     data = ce.run_all(runner, [CASE])
     case = data["cases"]["t-remove-2"]
@@ -423,8 +426,17 @@ def test_runner_plays_a_case_through_the_turn_routes(work: Path) -> None:
     raw = sum(r["end"] - r["start"] for r in run["before"])
     assert run["before_length"] != pytest.approx(raw)
     assert data["summary"]["overall"] == {"passed": 1, "runs": 1, "rate": 1.0}
-    text = json.dumps(fake.requests, ensure_ascii=False)
-    assert str(work) not in text and str(work).replace("\\", "/") not in text
+    text = "\n".join(
+        m["content"]
+        for r in fake.requests
+        for m in r["messages"]
+        if isinstance(m.get("content"), str)
+    )
+    assert text
+    folder = str(work)
+    # as typed, with forward slashes, and JSON-escaped (the files block is JSON lines)
+    for form in (folder, folder.replace("\\", "/"), folder.replace("\\", "\\\\")):
+        assert form not in text
 
 
 def test_runner_names_the_failing_check_and_counts_runs(work: Path) -> None:
