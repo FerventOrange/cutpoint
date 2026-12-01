@@ -16,6 +16,7 @@ import pytest
 from conftest import needs_ffmpeg, run_json, write
 from cutpoint import assemble, clips, sequence, sources
 from cutpoint.assistant import edges
+from cutpoint.ffmpeg_utils import probe
 from cutpoint.segments import moment_id
 
 
@@ -176,6 +177,32 @@ def test_the_exported_edges_are_those_the_sequence_plans(
         assert got[rid] == pytest.approx(edge, abs=0.01)
     assert got[rows[0]["id"]] == pytest.approx((6.0, 7.3), abs=0.01)  # exact: its own edges
     assert got[rows[1]["id"]] != pytest.approx((1.0, 2.2), abs=0.01)  # moved by the plan
+
+
+@needs_ffmpeg
+def test_a_plain_row_inside_an_exact_row_exports_its_own_edges_with_smart_tails(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#1426's export repro: p 6.39-7.33 inside the exact w 5.03-8.44. With Smart tails on (the
+    default) p exported 6.39-9.1 and the final was 6.13 s, 6.39-8.44 playing twice; p now keeps
+    its own edges and the final is the two rows, 3.41 + 0.94 s."""
+    said = [(1.0, 1.5), (1.6, 2.0), (5.0, 5.5), (5.6, 6.0), (7.1, 7.6)]
+    monkeypatch.setattr(
+        sources, "source_words", lambda _s, _l=None: [
+            {"word": "w", "start": a, "end": b} for a, b in said
+        ],
+    )  # fmt: skip
+    p = _project(home, str(video), [(5.03, 8.44, True), (6.39, 7.33, False)])
+    w, q = (r["id"] for r in _segments(p))
+    code, doc = run_json(capsys, ["clips", "p", "--sequence"])
+    assert code == 0, doc["error"]
+    manifest = json.loads((p / "clips" / "manifest.json").read_text(encoding="utf-8"))
+    got = {c["id"]: (c["start"], c["end"]) for c in manifest["clips"]}
+    assert got[w] == pytest.approx((5.03, 8.44), abs=0.01)
+    assert got[q] == pytest.approx((6.39, 7.33), abs=0.01)  # main: 6.39-9.1
+    code, doc = run_json(capsys, ["assemble", "p", "--sequence"])
+    assert code == 0, doc["error"]
+    assert probe(p / "final.mp4").duration == pytest.approx(3.41 + 0.94, abs=0.1)  # main: 6.13
 
 
 @pytest.mark.parametrize("bad", ["duplicate", "too_many"])

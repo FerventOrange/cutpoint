@@ -1862,7 +1862,7 @@ Optional per-segment keys:
 | `extend`, `extend_start`, `extend_end` | Padding for this segment |
 | `speech_max_extend`, `speech_max_lead` | Speech-aware caps for this segment |
 | `min_start`, `max_end` | Source times the clip never extends past |
-| `exact` | `true` cuts the clip at exactly `start` and `end`: no tail, speech-aware move or padding, a 10 ms audio fade. The manifest records it, and `assemble` joins it with hard cuts (an AI Chat word splice) |
+| `exact` | `true` cuts the clip at exactly `start` and `end`: no tail, speech-aware move or padding, a 10 ms audio fade. The manifest records it, and `assemble` joins it with hard cuts (an AI Chat word splice). The tails, lead-in and padding of the other clips of its source stop at it: they go no further into it than their own range already does |
 
 Notes:
 

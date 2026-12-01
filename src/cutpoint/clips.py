@@ -487,6 +487,43 @@ def segment_moments(items: list[Any], base: Path) -> list[dict[str, Any]]:
     return moments
 
 
+def is_exact(moment: dict[str, Any]) -> bool:
+    """Whether ``moment`` is an exact segment (``"exact": true``: :func:`segment_moments` of a
+    segments file or a sequence, and the rows :class:`cutpoint.assistant.edges.EdgePlanner`
+    plans), cut at its own edges."""
+    return moment.get("exact") is True
+
+
+def _held_at_exact(ordered: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``ordered`` with each plain moment's ``min_start`` / ``max_end`` tightened so its lead-in,
+    tails, padding and speech-aware moves never go further into an exact moment of its source
+    than its own edges already are (#1426): a start ``s`` stays at or after ``min(x.end, s)``
+    of each exact ``x`` that starts before it, an end ``e`` at or before ``max(x.start, e)``
+    of each that ends after it. An overlap the ranges already have stays as it is, an exact
+    moment wholly inside the plain one adds no limit and moving out stays allowed. Changed
+    moments are copies; the others are ``ordered``'s own."""
+    exact: dict[str, list[tuple[float, float]]] = {}
+    for m in ordered:
+        if is_exact(m):
+            exact.setdefault(m["source"], []).append((float(m["start"]), float(m["end"])))
+    out = []
+    for m in ordered:
+        spans = exact.get(m["source"])
+        if not spans or is_exact(m):
+            out.append(m)
+            continue
+        s, e = float(m["start"]), float(m["end"])
+        floor = max((min(x1, s) for x0, x1 in spans if x0 < s - 1e-6), default=None)
+        cap = min((max(x0, e) for x0, x1 in spans if x1 > e + 1e-6), default=None)
+        held = dict(m)
+        if floor is not None:
+            held["min_start"] = max(m.get("min_start", floor), floor)
+        if cap is not None:
+            held["max_end"] = min(m.get("max_end", cap), cap)
+        out.append(held if held != m else m)
+    return out
+
+
 def _tail_limits(ordered: list[dict[str, Any]]) -> list[float | None]:
     """For each moment, the start of the next selected moment in the same source.
 
@@ -720,6 +757,9 @@ def plan_edges(
 ) -> list[ClipPlan]:
     """The in/out points of the clips of ``ordered`` moments as they export: tails, padding
     and the speech-aware pass of :func:`plan_clips`, without the crops (``crop`` is None).
+    A plain moment's planned edges never go further into an exact moment (:func:`is_exact`) of
+    its source than its own edges already are (:func:`_held_at_exact`; its ``min_start`` /
+    ``max_end`` are tightened, as the plan's entry and the manifest record).
 
     Reads cached analysis data (transcripts, audio, read errors); writes nothing. Arguments
     as in :func:`plan_clips`; ``memo``: the tails and speech maps of earlier plans, reused
@@ -761,6 +801,7 @@ def _plan_edges(
     memo: PlanMemo | None,
     speech_events: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[ClipPlan]:
+    ordered = _held_at_exact(ordered)  # a plain moment's edges stop at an exact one
     words_cache: dict[Path, list[dict[str, Any]] | None] = {}
     keys: dict[Path, tuple[Any, ...]] = {}  # source_inputs and events digest, once per source
     plans: list[ClipPlan] = []
