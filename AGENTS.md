@@ -253,7 +253,8 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
      either way nothing is written.
    - Export it again: `uv run cutpoint clips clip-edit --sequence --force` (ask first, as for
      `clips --force`), or assemble it directly (step 6). `--sequence` exports at the edges
-     `show` plans; exact rows cut hard.
+     `show` plans with the default timing options (`--extend*`, `--tail-*`, `--event-*`,
+     `--speech-max-*` move them); exact rows cut hard.
 
    Only to assemble an exported clips folder as it is: delete clips the user rejects and
    rename to reorder (for example `005_x.mp4` to `001b_x.mp4`, and its `005_x.srt` to

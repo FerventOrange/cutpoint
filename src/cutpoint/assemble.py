@@ -90,6 +90,7 @@ from cutpoint.ffmpeg_utils import (
 )
 from cutpoint.planning import EXACT_AUDIO_FADE_S, manifest_entries
 from cutpoint.projectfiles import FINAL_VERTICAL, FINAL_VIDEO
+from cutpoint.segments import MAX_SEGMENTS
 from cutpoint.timeline import clip_offsets, per_join, write_timeline
 from cutpoint.transcribe import Transcriber, split_markers
 from cutpoint.utils import clip_files
@@ -1389,6 +1390,31 @@ def _report_joins(
 
 
 JOIN_TRANSITIONS = ("cut", "fade")  # what a join of ``assemble --joins`` can be
+
+
+def check_joins(raw: object) -> list[dict[str, str]]:
+    """The cleaned ``joins`` of a review (``ui/review.json``): a clip pair by segment id (``a``
+    then ``b``) and its ``transition``. The one rule set of ``cutpoint ui`` and
+    ``assemble --sequence``; a broken rule raises ``ValueError`` with the message the UI shows."""
+    if not isinstance(raw, list):
+        raise ValueError("joins must be a list")
+    if len(raw) > MAX_SEGMENTS:
+        raise ValueError(f"at most {MAX_SEGMENTS} joins")
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for i, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"join {i}: object expected")
+        a, b, kind = item.get("a"), item.get("b"), item.get("transition")
+        if not all(isinstance(s, str) and 0 < len(s) <= 64 for s in (a, b)):
+            raise ValueError(f"join {i}: a and b must be segment ids of 1-64 characters")
+        if (a, b) in seen:
+            raise ValueError(f"join {i}: the pair {a}, {b} is already set")
+        seen.add((a, b))
+        if kind not in JOIN_TRANSITIONS:
+            raise ValueError(f"join {i}: transition must be 'cut' or 'fade'")
+        out.append({"a": a, "b": b, "transition": kind})
+    return out
 
 
 def default_audio_transition(transition: str) -> str:

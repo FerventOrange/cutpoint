@@ -1725,7 +1725,9 @@ def _add_selection_arguments(p: argparse.ArgumentParser, *, mix: bool) -> None:
         action="store_true",
         help="export the project's sequence (ui/review.json, as `cutpoint sequence` and "
         "`cutpoint ui` edit it) in its order, at the edges `cutpoint sequence show` plans: "
-        "smart tails and speech-aware cuts on unless --no-smart-tail / --no-speech-aware"
+        "smart tails and speech-aware cuts on unless --no-smart-tail / --no-speech-aware "
+        "(with the default timing options: --extend*, --tail-*, --event-* and --speech-max-* "
+        "move the edges, as on any export)"
         + ("" if mix else "; with the joins saved with it unless --joins"),
     )
     if mix:

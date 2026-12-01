@@ -28,7 +28,7 @@ from cutpoint import (
     stage,
     winvol,
 )
-from cutpoint.assemble import JOIN_TRANSITIONS
+from cutpoint.assemble import check_joins, sequence_joins
 from cutpoint.assistant import context as ai_context
 from cutpoint.assistant import ops as ai_ops
 from cutpoint.clips import MIN_EXPORT_S
@@ -505,25 +505,10 @@ def validate_joins(raw: Any) -> list[dict[str, str]]:
     """The cleaned ``joins`` of a review: a clip pair by segment id (``a`` then ``b``) and its
     ``transition``. The ids need not be in the sequence now: a pair a reorder separated keeps
     its choice for when the two are next to each other again."""
-    if not isinstance(raw, list):
-        raise bad("joins must be a list")
-    if len(raw) > MAX_SEGMENTS:
-        raise bad(f"at most {MAX_SEGMENTS} joins")
-    out: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for i, item in enumerate(raw, 1):
-        if not isinstance(item, dict):
-            raise bad(f"join {i}: object expected")
-        a, b, kind = item.get("a"), item.get("b"), item.get("transition")
-        if not all(isinstance(s, str) and 0 < len(s) <= 64 for s in (a, b)):
-            raise bad(f"join {i}: a and b must be segment ids of 1-64 characters")
-        if (a, b) in seen:
-            raise bad(f"join {i}: the pair {a}, {b} is already set")
-        seen.add((a, b))
-        if kind not in JOIN_TRANSITIONS:
-            raise bad(f"join {i}: transition must be 'cut' or 'fade'")
-        out.append({"a": a, "b": b, "transition": kind})
-    return out
+    try:
+        return check_joins(raw)
+    except ValueError as e:
+        raise bad(str(e)) from None
 
 
 def _joins_of(review: Any) -> list[dict[str, str]]:
@@ -554,11 +539,7 @@ def export_joins(folder: Path, joins: list[dict[str, str]]) -> list[dict[str, st
     r"""The review's ``joins`` as ``assemble --joins`` entries for the clips in ``folder``,
     through its manifest's ``id``\ s. Only pairs next to each other in the clip order: the
     others use the global transition, which is no mismatch to warn about."""
-    return [
-        {"from": j["from"], "to": j["to"], "transition": j["transition"]}
-        for j in clip_joins(folder, joins)
-        if j["transition"]
-    ]
+    return sequence_joins(folder, joins)
 
 
 def load_exports(p: Path) -> list[dict[str, Any]]:

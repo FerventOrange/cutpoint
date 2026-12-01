@@ -1777,7 +1777,7 @@ computer (a network folder) is not, so delete it by hand if no run is active.
 | `--top N` | Top N by score (default: the best moments that fit the style's target length, a moment longer than a third of it or that does not fit in the room left is skipped and the next one tried; a must-include crash is always kept, and if none fits the best one is taken). An automatic pick skips a candidate that mostly overlaps one already picked from the same source; `--ids` does not. |
 | `--ids ...` | Explicit candidate ids |
 | `--segments FILE` | Export exactly the listed segments in the listed order |
-| `--sequence` | Export the project's [sequence](#sequence) (`ui/review.json`) in its order, at the edges `sequence show` plans: `--smart-tail` and `--speech-aware` are on unless `--no-smart-tail` / `--no-speech-aware` (which turn them off on every row, event tails too), exact rows cut hard. No saved sequence is `not_found`; an empty one an error |
+| `--sequence` | Export the project's [sequence](#sequence) (`ui/review.json`) in its order, at the edges `sequence show` plans with the default timing options (`--extend*`, `--tail-min`, `--tail-max`, `--event-tails`, `--event-window` and `--speech-max-*` move the edges, as on any export): `--smart-tail` and `--speech-aware` are on unless `--no-smart-tail` / `--no-speech-aware` (which turn them off on every row, event tails too), exact rows cut hard. No saved sequence is `not_found`; an empty one an error |
 | `--max-total S` | Keep the best-scoring moments that fit in S seconds. An automatic pick skips a candidate that mostly overlaps one already picked from the same source; `--ids` does not. |
 | `--order` | `chronological`, `score`, `story` (default, except `commentary`: `chronological`; opens with the second-best moment, ends with the best) or `arc` (the default with `--mix`) |
 | `--vertical` | Centre-crop to 9:16, 1080x1920. Default folder `clips_vertical` |
@@ -2330,7 +2330,7 @@ the sequence and `highlights.json` are unchanged, else `stale`; without it the o
 sequence as read. `--out FILE` writes the result as a segments file for `clips --segments`
 instead (a new file; an existing one is `output_not_empty`, a missing folder `not_found`). A
 file `ui/review.json` that cannot be read is never written over. `clips <project> --sequence`
-and `assemble <project> --sequence` export the sequence at the edges `show` plans. An open
+and `assemble <project> --sequence` export the sequence at the edges `show` plans (with the default timing options; `--extend*`, `--tail-*`, `--event-*` and `--speech-max-*` move them). An open
 `cutpoint ui` page shows the new sequence when it has no unsaved edits; saving its own edits
 replaces it. A CLI apply is not in the AI Chat's history.
 

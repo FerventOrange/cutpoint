@@ -176,3 +176,16 @@ def test_the_exported_edges_are_those_the_sequence_plans(
         assert got[rid] == pytest.approx(edge, abs=0.01)
     assert got[rows[0]["id"]] == pytest.approx((6.0, 7.3), abs=0.01)  # exact: its own edges
     assert got[rows[1]["id"]] != pytest.approx((1.0, 2.2), abs=0.01)  # moved by the plan
+
+
+@pytest.mark.parametrize("bad", ["duplicate", "too_many"])
+def test_invalid_saved_joins_are_not_used(project: Path, bad: str) -> None:
+    doc = json.loads((project / "ui" / "review.json").read_text())
+    [j] = doc["joins"][:1]
+    doc["joins"] = (
+        [j, dict(j, transition="cut")]
+        if bad == "duplicate"
+        else [{"a": f"a{n}", "b": f"b{n}", "transition": "cut"} for n in range(501)]
+    )
+    write(project / "ui" / "review.json", json.dumps(doc))
+    assert sequence.joins(sequence.load(project)) == []
