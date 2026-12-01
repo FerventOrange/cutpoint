@@ -739,7 +739,7 @@ def test_cold_one_row_plans_group_the_events_once(
 
 
 def test_a_missing_source_is_probed_and_logged_once(
-    work: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    work: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """#1391 R2, R5: three moments of one missing source in a turn cost one probe, not one
     each; the next turn probes it again (nothing outlives the turn), and its WARNING is
@@ -749,6 +749,7 @@ def test_a_missing_source_is_probed_and_logged_once(
     from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
 
     durations: dict[str, float] = {}
+    original_probe = ai_edges.probe
     with ce.fixture_stubs(durations):
         p, _seq, _view, _d = staged(work, "tr-trim-30-seconds", durations)
         probes: list[Path] = []
@@ -758,20 +759,22 @@ def test_a_missing_source_is_probed_and_logged_once(
             probes.append(Path(path))
             return real(path)
 
-        monkeypatch.setattr(ai_edges, "probe", probe)
         planner = ai_edges.EdgePlanner(p, remap_source)
         gone = str(work / "media" / "gone.mp4")
         cands = [
             {"id": f"g{i}", "source": gone, "start": 10.0 * i, "end": 10.0 * i + 5, "score": 50}
             for i in range(3)
         ]
-        for _turn in range(2):
-            table = context.MomentTable(cands, [])
-            table.plan_rows = planner.plan
-            table.source_failed = planner.unreadable
-            assert [table.row(c["id"])["len"] for c in cands] == [5.0, 5.0, 5.0]
+        with ce.patched((ai_edges, "probe", probe)):  # put back before fixture_stubs' own
+            for _turn in range(2):
+                table = context.MomentTable(cands, [])
+                table.plan_rows = planner.plan
+                table.source_failed = planner.unreadable
+                assert [table.row(c["id"])["len"] for c in cands] == [5.0, 5.0, 5.0]
     warned = [r for r in caplog.records if "could not read" in r.getMessage()]
     assert len(probes) == 2 and len(warned) == 1, (probes, warned)  # 1 probe a turn
+    # no fake probe outlives the test (it broke later tests in the same worker)
+    assert ai_edges.probe is original_probe
 
 
 def test_moments_not_in_the_sequence_show_the_length_they_add(work: Path) -> None:
