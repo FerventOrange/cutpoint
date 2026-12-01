@@ -1219,3 +1219,20 @@ test('Revert of an applied change sends the Export panel as it is (#1385)', asyn
   await m.click('#chatHistory [data-act="revert"]');
   assert.deepEqual(m.posts('/history/e1/revert')[0].body.output, after);
 });
+
+test('a toggle the user already set as the proposal\'s set_output sets is no timing change: no note, Apply on (#1385)', async (t) => {
+  const planned = { smart_tail: true, speech_aware: true, event_tails: 'auto' };
+  const ops = [{ op: 'set_output', smart_tail: false }, { op: 'shorten', seconds: 2 }];
+  const m = await cardPage(t, { events: [proposal({ timing: planned, output: { smart_tail: false }, ops })] });
+  await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
+  m.$('#optTail').checked = false;
+  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  await m.page.settle();
+  assert.equal(m.$('#propNote').hidden, true, 'the timing after the op is the one it was planned with');
+  assert.equal(m.$('#propApply').disabled, false);
+  m.$('#optSpeech').checked = false;
+  m.$('#optSpeech').dispatchEvent(new m.page.window.Event('change'));
+  await m.page.settle();
+  assert.equal(m.$('#propNote').hidden, false);
+  assert.equal(m.$('#propApply').disabled, true, 'a cut of the old timing: ask again');
+});

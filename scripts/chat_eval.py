@@ -152,13 +152,14 @@ def check_ops_forbidden(want: list[str], out: dict[str, Any]) -> str | None:
 
 
 def check_output_is(want: dict[str, Any], out: dict[str, Any]) -> str | None:
-    """The proposal's set_output op sets each field of ``want`` to its value (#1385); other
-    fields may be set too."""
+    """The proposal's set_output op sets each field of ``want`` to its value and no other field
+    (#1385): a model copying the rule's ``"vertical": true`` example into another request fails."""
     ops = (out.get("proposal") or {}).get("ops") or []
     got = next((o for o in ops if isinstance(o, dict) and o.get("op") == "set_output"), None)
     if got is None:
         return "no set_output op"
     off = [f"{k}={got.get(k)!r}" for k, v in want.items() if got.get(k) != v]
+    off += [f"{k}={got[k]!r} (not asked)" for k in sorted(set(got) - {"op"} - set(want))]
     return f"set_output {', '.join(off)}" if off else None
 
 

@@ -103,13 +103,14 @@ class Timing:
         """These settings after a set_output op's ``smart_tail`` / ``speech_aware`` (#1385), as
         the page then sends them: a toggle turned off takes the fields the Export panel turns
         off with it (Smart tails: Tail min and max, Event tails and Event window; Speech-aware
-        cuts: their caps), so the page leaves them out (``planTiming``)."""
+        cuts: their caps), so the page leaves them out (``planTiming``). A toggle already off
+        keeps its fields as sent: the page sends Event tails with Smart tails off in auto picks."""
         smart = output.get("smart_tail")
         speech = output.get("speech_aware")
         opts = self.options
-        if smart is False:
+        if smart is False and self.smart_tail:  # already off: the page sends what it has
             opts = replace(opts, tail_min=None, tail_max=None, event_tails=None, event_window=None)
-        if speech is False:
+        if speech is False and self.speech_aware:
             opts = replace(opts, speech_max_extend=None, speech_max_lead=None)
         return Timing(
             smart_tail=smart if isinstance(smart, bool) else self.smart_tail,

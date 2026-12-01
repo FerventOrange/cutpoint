@@ -155,16 +155,21 @@ class Proposing:
         (:attr:`intent.Intent.cut_seconds`) with a ``shorten`` op, for a proposal ``main`` that
         trims or removes more than one clip for it instead of letting code pick the edges; None
         for any other proposal, or when the shorten does not apply or its planned amount is not
-        within :func:`amounts.tolerance` of the seconds asked. Its line follows the label."""
+        within :func:`amounts.tolerance` of the seconds asked. Its line follows the label. It keeps
+        ``main``'s set_output op; one that sets Smart tails or Speech-aware cuts gets none (the
+        seconds asked are then of either timing)."""
         cut = self.intent.cut_seconds
         ops = [op for op in main["ops"] if isinstance(op, dict)]
         kinds = {op.get("op") for op in ops}
         if cut is None or not kinds & {"trim", "remove"} or kinds & set(CUT_BY):
             return None
+        output = [op for op in ops if op.get("op") == "set_output"]
+        if any(k in op for op in output for k in TIMING_FIELDS):
+            return None
         rows = {op.get("id") for op in ops if op.get("op") in ("trim", "remove")}
         if len(rows) <= 1:  # one clip trimmed or removed: the user's cut may be that clip's
             return None
-        checked = self._checked_real([{"op": "shorten", "seconds": cut}])[0]
+        checked = self._checked_real([{"op": "shorten", "seconds": cut}, *output])[0]
         if checked is None:
             return None
         p = self.project

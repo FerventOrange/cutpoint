@@ -301,6 +301,7 @@ OUTPUTS = [
     ("fade between the clips", True),
     ("export it 9:16 for TikTok", True),
     ("portrait for shorts", True),
+    ("export it in portrait mode", True),
     ("turn off smart tails", True),
     ("turn off smart tail and cut it to 60 s", True),
     ("no speech-aware cuts", True),
@@ -309,6 +310,11 @@ OUTPUTS = [
     ("the clip at 3:00", False),
     ("add the laugh", False),
     ("normalize the order", False),
+    # footage words, not the export (review of #1414)
+    ("add the clips with the big vertical drop", False),
+    ("keep the vertical drop at the start", False),
+    ("portrait of the dog", False),
+    ("add the jump where he's in shorts", False),
 ]
 
 

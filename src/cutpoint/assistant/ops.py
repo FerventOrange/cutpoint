@@ -86,6 +86,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from cutpoint.assistant import amounts
+from cutpoint.assistant.intent import OUTPUT_TERMS, VERTICAL
 from cutpoint.boundaries import EPS, SpeechSettings
 from cutpoint.clips import MIN_EXPORT_S, too_short
 from cutpoint.config import COLOR_MODES, source_path
@@ -152,20 +153,30 @@ _COLOR_WORDS = re.compile(
     r"(?<![\w-])(?:colou?r(?:s|ed|ing)?|regrad(?:e|es|ed|ing)|colou?r[ -]grad\w+)(?![\w-])", re.I
 )
 # Words of a summary that claim an export setting changed (a set_output op): narrow, so "a
-# smoother transition" or "the vertical drop" claim none
-_OUTPUT_TERMS = (
-    r"9:16|vertical(?! (?:drops?|walls?|faces?|lines?|climbs?|jumps?|gains?)\b)"
-    r"|captions?|subtitles?|loudness|normali[sz]\w*|(?:fade|cut|crossfade)[ -]transitions?"
-    r"|crossfades?|smart[ -]tails?|speech[ -]aware"
+# smoother transition", "the vertical drop" or "the steep vertical section" claim none
+# (vertical only as the format: "made it vertical", "vertical 9:16"), nor does a setting kept
+# ("captions stay off")
+_VERTICAL_SAID = (
+    rf"(?:made (?:it )?|to |in |as ){VERTICAL}|vertical(?:[ -]9:16| format| video| version)"
 )
-_OUTPUT_WORDS = re.compile(rf"(?<![\w-])(?:{_OUTPUT_TERMS})(?![\w-])", re.I)
+_OUTPUT_TERMS = (
+    rf"{_VERTICAL_SAID}|{OUTPUT_TERMS}|normali[sz]\w*|(?:fade|cut|crossfade)[ -]transitions?"
+)
+_OUTPUT_WORDS = re.compile(
+    rf"(?<![\w-])(?:{_OUTPUT_TERMS})(?![\w-])"
+    r"(?![^\S\n]+(?:stays?|remains?|unchanged|(?:is|are)[^\S\n]+(?:still|unchanged))\b)",
+    re.I,
+)
 # ... and, with a set_output op, a claim verb up to three words before such a setting ("Added
 # burned-in captions", "removed the loudness normalization", "added fade transitions"): no
-# claim of a clip change
+# claim of a clip change. The words between stop at "and", "with", "for" and "from" ("Removed 2
+# clips with captions"), and a clause going on to a clip ("Added a fade transition and the dog
+# clip") keeps its claim
 _OUTPUT_CLAIM = re.compile(
     r"(?<![\w-])(?:" + "|".join(w for _, w, _ in CLAIMS) + r")(?![\w-])"
-    r"(?:[^\S\n]+(?!and\b)[\w:'-]+){0,3}?[^\S\n]+"
-    rf"(?:{_OUTPUT_TERMS}|transitions?|fades?)(?![\w-])",
+    r"(?:[^\S\n]+(?!(?:and|with|for|from)\b)[\w:'-]+){0,3}?[^\S\n]+"
+    rf"(?:{_OUTPUT_TERMS}|transitions?|fades?)(?![\w-])"
+    r"(?![^.;!?\n]*?\b(?:and|plus|with)[^\S\n]+(?:the|a|an|\d+|m\d+)\b)",
     re.I,
 )
 MAX_GROW_S = 10.0  # a trim moves an edge outward by at most this much per proposal

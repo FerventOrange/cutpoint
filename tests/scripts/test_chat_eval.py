@@ -69,10 +69,17 @@ def test_outcome_and_ops() -> None:
 def test_output_is_compares_the_set_output_fields() -> None:
     sets = {"op": "set_output", "vertical": True, "transition": "fade"}
     prop = outcome(["h001", "h002"], ops=[{"op": "remove", "id": "h003"}, sets])
-    assert ce.check_output_is({"vertical": True}, prop) is None
     assert ce.check_output_is({"vertical": True, "transition": "fade"}, prop) is None
-    assert ce.check_output_is({"captions": True}, prop) == "set_output captions=None"
-    assert ce.check_output_is({"vertical": False}, prop) == "set_output vertical=True"
+    # exact: a field not asked for fails (a copied "vertical": true example)
+    assert (
+        ce.check_output_is({"vertical": True}, prop) == "set_output transition='fade' (not asked)"
+    )
+    assert ce.check_output_is({"captions": True, "vertical": True, "transition": "fade"}, prop) == (
+        "set_output captions=None"
+    )
+    assert ce.check_output_is({"vertical": False, "transition": "fade"}, prop) == (
+        "set_output vertical=True"
+    )
     plain = outcome(["h001"], ops=[{"op": "remove", "id": "h002"}])
     assert ce.check_output_is({"vertical": True}, plain) == "no set_output op"
     assert ce.check_output_is({"vertical": True}, outcome(None)) == "no set_output op"

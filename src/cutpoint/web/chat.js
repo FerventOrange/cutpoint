@@ -49,8 +49,22 @@ const timingShape = (t) => {
   const all = { smart_tail: true, speech_aware: true, event_tails: 'auto', ...(t ?? {}) };
   return JSON.stringify(Object.keys(all).sort().map((k) => [k, all[k]]));
 };
-/** Whether the export settings changed since proposal ``p`` was planned: Apply plans it again (a revert restores rows: no plan). */
-const timingMoved = (p) => !isRevert(p) && timingShape(p.timing) !== timingShape(planTiming());
+/**
+ * Export settings ``t`` (planTiming's shape) after set_output fields ``o`` (#1385), as the server's
+ * Timing.with_output: Smart tails or Speech-aware cuts turned off drops the fields the panel turns off with it.
+ */
+const withOutput = (t, o) => {
+  const all = { smart_tail: true, speech_aware: true, event_tails: 'auto', ...(t ?? {}) };
+  if (o?.smart_tail === false && all.smart_tail) {
+    for (const k of ['tail_min', 'tail_max', 'event_window']) delete all[k];
+    all.event_tails = 'auto';
+  }
+  if (o?.speech_aware === false && all.speech_aware) for (const k of ['speech_max_extend', 'speech_max_lead']) delete all[k];
+  for (const k of ['smart_tail', 'speech_aware']) if (typeof o?.[k] === 'boolean') all[k] = o[k];
+  return all;
+};
+/** Whether the export settings changed since proposal ``p`` was planned, after its set_output op on both sides: Apply plans it again (a revert restores rows: no plan). */
+const timingMoved = (p) => !isRevert(p) && timingShape(withOutput(p.timing, p.output)) !== timingShape(withOutput(planTiming(), p.output));
 /** Whether Apply would be refused: proposal ``p`` cuts by times or amounts planned with export settings that changed since. */
 const cutMoved = (p) => timingMoved(p) && (p.ops ?? []).some((op) => CUT_OPS.has(op?.op));
 /** A saved turn (chat.json) or a polled one, in one shape. */

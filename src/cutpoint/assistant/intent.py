@@ -675,13 +675,23 @@ def tightens(text: str) -> bool:
     return _wanted(_TIGHTENS, text) or _wanted(_TIGHTEN_VERB, text)
 
 
-# An export setting of the set_output op (#1385): Vertical 9:16, captions, loudness, the
-# transition, Smart tails or Speech-aware cuts. "reel" alone is none (a length rule reads it);
-# neither is "fade out at the end"
+# Words of an export setting the set_output op sets (#1385), read both here (the request) and in
+# a proposal's summary (``ops.summary_gap``). "vertical" is the footage's in "the vertical drop",
+# "a vertical wall" and the like
+VERTICAL = (
+    r"vertical(?![ -](?:drops?|walls?|faces?|lines?|climbs?|jumps?|gains?|sections?|ascents?"
+    r"|descents?|metres?|meters?|feet)\b)"
+)
+OUTPUT_TERMS = r"9:16|captions?|subtitles?|loudness|crossfades?|smart[ -]?tails?|speech[ -]aware"
+# An export setting asked for: Vertical 9:16, captions, loudness, the transition, Smart tails or
+# Speech-aware cuts. "reel" alone is none (a length rule reads it), nor is "fade out at the end";
+# portrait and shorts need a format around them ("in portrait", "for shorts"), not "a portrait of
+# the dog" or "he's in shorts"
 _OUTPUTS = re.compile(
-    r"(?<![\w-])(?:vertical|portrait|9:16|shorts|tiktok|captions?|subtitles?|loudness"
-    r"|normali[sz]e (?:the )?(?:audio|loudness|volume)|transitions?|crossfades?|fades? between"
-    r"|smart[ -]?tails?|speech[ -]aware(?: cuts?)?)(?![\w-])",
+    rf"(?<![\w-])(?:{VERTICAL}|{OUTPUT_TERMS}|(?:in|to|as) portrait"
+    r"|portrait (?:mode|format|video|version|orientation)|(?:for|as|to) (?:youtube )?shorts"
+    r"|shorts format|tiktok|normali[sz]e (?:the )?(?:audio|loudness|volume)|transitions?"
+    r"|fades? between)(?![\w-])",
     re.I,
 )
 

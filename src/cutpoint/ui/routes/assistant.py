@@ -337,9 +337,9 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
     ``color`` is the page's Color now (``{mode, strength}``); a proposal with a color op
     (or a revert of one) records it as ``before`` with the Color it sets as ``after``;
     ``output`` (:func:`_output_state`) likewise for a set_output op (#1385). The export
-    settings the page sends (:func:`_timing`) other than those the proposal was planned with
-    (its ``timing``; none: the defaults) count as a change too: its ops are planned again with
-    them, and with the Smart tails and Speech-aware cuts its set_output op sets."""
+    settings the page sends (:func:`_timing`) count as a change too when, after the Smart tails
+    and Speech-aware cuts its set_output op sets, they differ from those the proposal was
+    planned with (its ``timing``; none: the defaults): its ops are planned again with them."""
     app, media, sources, turns = (
         request.app,
         request.app.state.media,
@@ -371,13 +371,16 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
     before = validate_segments(body.get("segments"), sources.entries(p), media)
     moments, durations, key = assistant_state(app, p, before)
     after, changes, rebased = proposal.get("after"), proposal.get("diff"), False
+    # the timing after its set_output op, page and proposal alike: a toggle the user already set
+    # as the op does is no change
+    op_sets = output if isinstance(output, dict) else {}
     if back is not None:
         if body.get("base_key") != key:
             raise bad("the sequence changed since this revert was previewed: preview it again", 409)
         after, changes = back, ai_ops.diff(before, back)
-    elif (moved := key != proposal.get("base_key")) or timing != ai_edges.Timing.from_json(
-        proposal.get("timing")
-    ):
+    elif (moved := key != proposal.get("base_key")) or timing.with_output(
+        op_sets
+    ) != ai_edges.Timing.from_json(proposal.get("timing")).with_output(op_sets):
         if any(
             isinstance(op, dict)
             and op.get("op") in ("cut_range", "keep_range", "shorten", "tighten")
@@ -392,9 +395,7 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
             proposal.get("ops"),
             known,
             durations,
-            planner=edge_planner(app, p).timed(
-                timing.with_output(output if isinstance(output, dict) else {})
-            ),
+            planner=edge_planner(app, p).timed(timing.with_output(op_sets)),
         )
         if out.error:
             raise bad(f"the proposal no longer applies to this sequence: {out.error}", 409)

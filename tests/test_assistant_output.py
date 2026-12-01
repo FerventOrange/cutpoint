@@ -15,6 +15,7 @@ import pytest
 from assistant_helpers import CANDS, SEQ, FakeProvider, call, durations, project, run
 from cutpoint import cli
 from cutpoint.assistant import edges, ops, prompting, session
+from test_assistant_cut_range import trims
 
 OUT = {"op": "set_output"}
 
@@ -130,6 +131,25 @@ def test_change_counts_name_the_settings() -> None:
 def test_a_setting_claimed_with_a_set_output_op_is_no_clip_claim(summary: str) -> None:
     fields = {"captions": True, "transition": "fade", "loudnorm": False, "smart_tail": False}
     assert ops.summary_gap(summary, [], None, fields) is None
+
+
+@pytest.mark.parametrize(
+    ("summary", "rows", "output", "gap"),
+    [
+        # footage and a setting kept claim no export change (review of #1414)
+        ("Added the steep vertical section", [{"changes": ["added"]}], None, None),
+        ("Removed the intro; captions stay off", [{"changes": ["removed"]}], None, None),
+        # a clip claim next to a setting is still a clip claim
+        ("Removed 2 clips with captions", [], {"captions": True}, "removed"),
+        ("Added a fade transition and the dog clip", [], {"transition": "fade"}, "added"),
+        ("Made it vertical", [], None, "changed an export setting"),
+    ],
+)
+def test_summary_claims_read_the_format_not_the_footage(
+    summary: str, rows: list, output: dict | None, gap: str | None
+) -> None:
+    said = ops.summary_gap(summary, rows, None, output)
+    assert (said is None) if gap is None else f"says it {gap}," in (said or ""), said
 
 
 def test_a_setting_claimed_without_a_set_output_op_is_a_false_claim() -> None:
@@ -248,6 +268,9 @@ def test_timing_with_output_flips_the_toggles_and_drops_what_the_panel_turns_off
     assert off.options == edges.ExportOptions(extend_end=2.0)
     assert off.with_output({"smart_tail": True}).smart_tail is True
     assert t.with_output({"captions": True}) == t
+    # a toggle already off keeps what the page sends (Event tails in auto picks): no new plan
+    already = edges.Timing(smart_tail=False, speech_aware=False, options=opts)
+    assert already.with_output({"smart_tail": False, "speech_aware": False}) == already
 
 
 def test_a_proposal_that_turns_smart_tails_off_is_planned_and_measured_without_them() -> None:
@@ -297,6 +320,22 @@ def test_a_set_output_without_timing_fields_plans_with_the_turns_timing() -> Non
     prop = run(fake, "make it vertical", proj=p).events[-1]
     assert prop["length"] == 30.0 and "timing_after" not in prop
     assert all(t == edges.Timing() for t in p.edges.log)  # type: ignore[union-attr]
+
+
+def test_a_cut_exactly_suggestion_keeps_the_set_output_op_unless_it_sets_the_timing() -> None:
+    def trims_and(sets: dict[str, Any]):
+        def reply(messages):
+            ops_ = [*trims(1, 3)(messages).tool_calls[0].arguments["ops"], {**OUT, **sets}]
+            return call("propose_edit", summary="Trimmed", ops=ops_)
+
+        return reply
+
+    turn = run(FakeProvider([trims_and({"captions": True})]), "turn on captions and trim 6 s")
+    (own,) = turn.view()["events"][-1]["suggestions"]
+    assert own["ops"] == [{"op": "shorten", "seconds": 6.0}, {**OUT, "captions": True}]
+    assert own["output"] == {"captions": True}
+    turn = run(FakeProvider([trims_and({"smart_tail": False})]), "no smart tails and trim 6 s")
+    assert turn.view()["events"][-1]["suggestions"] == []  # 6 s of which timing: none
 
 
 # -- routes ------------------------------------------------------------------------------------
@@ -396,3 +435,22 @@ def test_a_stale_output_only_proposal_applies_again_and_plans_with_the_timing_it
     assert entry["output"]["after"]["smart_tail"] is False
     assert asked and asked[-1].smart_tail is False  # the ops planned as they will export
     assert entry["timing"]["smart_tail"] is True  # the page's timing when applied
+
+
+def test_a_cut_whose_timing_the_user_already_set_as_its_op_applies_as_proposed(
+    ui_client: TestClient, monkeypatch, proj
+) -> None:
+    """Smart tails turned off by hand before Apply of a proposal that turns them off and
+    shortens: the timing after the op is the one it was planned with, so no "ask again"."""
+    _, seq, _ids = proj
+    sets = [{**OUT, "smart_tail": False}, {"op": "shorten", "seconds": 2}]
+    use(monkeypatch, FakeProvider([call("propose_edit", summary="Shorter", ops=sets)]))
+    prop = ask(ui_client, "turn off smart tails and cut 2 s", seq)["events"][0]
+    assert prop["kind"] == "proposal", prop
+    url = f"{BASE}/proposals/{prop['id']}/applied"
+    body = {"segments": seq, "base_key": prop["base_key"], "output": PAGE}
+    off = ui_client.post(url, json={**body, "smart_tail": False})
+    assert off.status_code == 200, off.text
+    assert off.json()["rebased"] is False and off.json()["after"] == prop["after"]
+    speech = ui_client.post(url, json={**body, "smart_tail": False, "speech_aware": False})
+    assert speech.status_code == 409 and "ask again" in speech.json()["detail"]
