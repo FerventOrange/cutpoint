@@ -63,9 +63,19 @@ Choosing the moments yourself:
    `transcript`) and `transcript.txt` in the project folder.
 3. Export: `cutpoint clips <project> --top 8`, `cutpoint clips <project> --ids h001 h004` or
    `cutpoint clips <project> --segments segments.json` (the format is in `cutpoint guide`).
-4. Review: tell the user which clips were exported. Delete clips they reject; rename to reorder
-   (`005_x.mp4` to `001b_x.mp4`, and its `.srt` the same way).
-5. Assemble: `cutpoint assemble projects/<project>/clips --transition fade --loudnorm`.
+4. Review: tell the user which clips were exported. To drop, reorder or trim, edit the
+   project's sequence (the one `cutpoint ui` shows; empty until one is saved), not the files:
+   `cutpoint sequence show <project> --json` (rows with `h001` ids, planned times, `base_key`),
+   then `cutpoint sequence apply <project> ops.json --base <base_key> --dry-run`, then without
+   `--dry-run`. Ops are a JSON list such as `[{"op": "add", "id": "h001"}, {"op": "remove",
+   "id": "h004"}, {"op": "move", "id": "h007", "to": 1}, {"op": "trim", "id": "h002", "end":
+   1219.5}]`; also `cut_range`, `keep_range`, `shorten`, `order`, `sort`, `add_range` and
+   `"exact": true` (`cutpoint guide` lists them). Export it with `cutpoint clips <project>
+   --sequence` (`--force` over the clips folder: ask first). Only to assemble a clips folder as
+   it is: delete rejected clips and rename to reorder (`005_x.mp4` to `001b_x.mp4`, its `.srt`
+   too).
+5. Assemble: `cutpoint assemble projects/<project>/clips --transition fade --loudnorm`, or the
+   sequence directly with its saved joins: `cutpoint assemble <project> --sequence --loudnorm`.
    If the user wants only the final video and no clip review, skip steps 3-4:
    `cutpoint assemble <project> --top 8 --transition fade --loudnorm` exports the moments into a
    temporary folder, joins them and removes the clips.
@@ -99,7 +109,7 @@ is missing: tell the user, and with their OK run the command the ERROR line name
   `schema`, `project`, `outputs` (absolute paths and key facts), `warnings` (`code`, `message`,
   `files`) and `error` (`code`, `message`, or `null`). It works on `paths`, `cache`, `analyze`, `detect`, `clips`,
   `assemble`, `edit`, `extend`, `capabilities`, `mix`, `stage`, `setup`, `events`, `crashes`,
-  `profile`, `resume`, `rerank` and every `360` subcommand. Tell the user about the warnings
+  `profile`, `resume`, `rerank`, `sequence` and every `360` subcommand. Tell the user about the warnings
   `timeline_remuxed` (a joined `.ts` or `.mpg` recording whose timestamps jump is read through a
   stream copy in the cache, about its size) and `timeline_remux_failed` (no copy could be made, so
   the footage after its first join may be left out: tell the user what the WARNING says, to free

@@ -424,7 +424,7 @@ def test_parser_constants_match_their_modules():
 def test_assemble_project_options_come_from_its_project_group():
     args = cli.build_parser().parse_args(["assemble", "clips"])
     assert list(args.project_defaults) == [
-        "top", "ids", "segments", "max_total", "order", "vertical", "size", "force", "crop",
+        "top", "ids", "segments", "sequence", "max_total", "order", "vertical", "size", "force", "crop",
         "smart_tail", "tail_min", "tail_max", "event_tails", "event_window", "extend",
         "extend_start", "extend_end", "speech_aware", "speech_max_extend", "speech_max_lead",
         "pano_source", "pano_cmd_every", "lut", "lut_strength", "color", "color_strength",

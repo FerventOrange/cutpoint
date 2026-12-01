@@ -22,7 +22,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from cutpoint import __version__, cache, jsonout, paths, projectfiles, runstate, stage
 from cutpoint.config import (
@@ -71,6 +71,7 @@ from cutpoint.utils import (
 if TYPE_CHECKING:
     from cutpoint.clips import ExportOptions, Selection
     from cutpoint.encode import Lut
+    from cutpoint.sequence import State
 
 logger = logging.getLogger("cutpoint")
 
@@ -445,12 +446,54 @@ def _export_options(a: argparse.Namespace) -> ExportOptions:
     )
 
 
-def _selection(a: argparse.Namespace, segments: Path | None, order: str | None) -> Selection:
+def _selection(
+    a: argparse.Namespace, segments: Path | list[dict[str, Any]] | None, order: str | None
+) -> Selection:
     """The moments of ``clips`` and ``assemble <project>``: ``--top``, ``--ids`` and
-    ``--max-total``, with ``segments`` and ``order``."""
+    ``--max-total``, with ``segments`` (a file, or a sequence's rows) and ``order``."""
     from cutpoint.clips import Selection  # noqa: PLC0415 - the export stack
 
     return Selection(top=a.top, ids=a.ids, segments=segments, order=order, max_total=a.max_total)
+
+
+def _sequence(a: argparse.Namespace, project: Path) -> State | None:
+    """``--sequence``: the project's sequence (:func:`cutpoint.sequence.load`); None without it.
+
+    Raises:
+        FileNotFoundError: No project, highlights.json or saved sequence.
+        ValueError: ui/review.json cannot be read, or its sequence has no clips.
+    """
+    if not a.sequence:
+        return None
+    from cutpoint import sequence  # noqa: PLC0415
+
+    state = sequence.load(project)
+    if state.doc is None:
+        raise FileNotFoundError(
+            f"--sequence: {state.file} not found; make the sequence with "
+            "`cutpoint sequence apply` or in `cutpoint ui`"
+        )
+    if not state.segments:
+        raise ValueError(
+            f"--sequence: the sequence in {state.file} has no clips; add some with "
+            "`cutpoint sequence apply` or in `cutpoint ui` (`cutpoint sequence show` lists it)"
+        )
+    return state
+
+
+def _sequence_rows(
+    a: argparse.Namespace, state: State, options: ExportOptions
+) -> tuple[list[dict[str, Any]], ExportOptions]:
+    """``(rows, options)`` to export the sequence ``state`` as ``cutpoint ui``'s clips job
+    does, so its edges are those ``cutpoint sequence show`` plans (``EdgePlanner.plan``): smart
+    tails and speech-aware cuts on unless ``--no-smart-tail`` / ``--no-speech-aware``, which
+    turn them off on each row (a row's ``"smart_tail": false`` also turns its event tails off)."""
+    off = {"smart_tail": False} if a.smart_tail is False else {}
+    off |= {"speech_aware": False} if a.speech_aware is False else {}
+    options = replace(
+        options, smart_tail_on=a.smart_tail is not False, speech_aware=a.speech_aware is not False
+    )
+    return [{**s, **off} for s in state.segments], options
 
 
 def _cmd_clips(a: argparse.Namespace) -> None:
@@ -459,8 +502,10 @@ def _cmd_clips(a: argparse.Namespace) -> None:
     project = resolve_project_path(a.project)
     jsonout.set_project(project)
     options = _export_options(a)
-    segments = _segments_file(a, mix=a.mix)
+    segments: Path | list[dict[str, Any]] | None = _segments_file(a, mix=a.mix)
     order = a.order
+    if (state := _sequence(a, project)) is not None:
+        segments, options = _sequence_rows(a, state, options)
     if a.mix:  # cutpoint mix's selection, played in arc order
         from cutpoint.mix import run_mix  # noqa: PLC0415 - action-cam module
 
@@ -1132,11 +1177,12 @@ def _assemble_project(a: argparse.Namespace, given: Path) -> Path | None:
             folder or project.json, and no manifest.json of its own).
     """
     candidates = (given, resolve_project_path(a.clips_dir))
-    if a.segments:
+    if a.segments or a.sequence:
         project = candidates[1]
         if (project / MANIFEST).is_file():
+            flag = "--segments" if a.segments else "--sequence"
             raise jsonout.ArgumentError(
-                f"{project} is a clips folder; --segments needs the project folder"
+                f"{project} is a clips folder; {flag} needs the project folder"
             )
         return project
     for candidate in candidates:
@@ -1187,8 +1233,23 @@ def _cmd_assemble(a: argparse.Namespace) -> None:
         return
     jsonout.set_project(project)
     export = _export_options(a)
-    selection = _selection(a, _segments_file(a), a.order)
-    assemble_project(project, out, selection=selection, export=export, join=join, force=a.force)
+    segments: Path | list[dict[str, Any]] | None = _segments_file(a)
+    saved = None
+    if (state := _sequence(a, project)) is not None:
+        from cutpoint import sequence  # noqa: PLC0415
+
+        segments, export = _sequence_rows(a, state, export)
+        saved = None if a.joins else sequence.joins(state)  # as cutpoint ui's assemble
+    selection = _selection(a, segments, a.order)
+    assemble_project(
+        project,
+        out,
+        selection=selection,
+        export=export,
+        join=join,
+        force=a.force,
+        sequence_joins=saved,
+    )
 
 
 def _check_assemble(parser: argparse.ArgumentParser, a: argparse.Namespace) -> None:
@@ -1658,6 +1719,14 @@ def _add_selection_arguments(p: argparse.ArgumentParser, *, mix: bool) -> None:
         help="JSON list of {source,start,end,label} exported "
         "exactly, in the given order (no highlights.json needed; --order arc reorders "
         "a cutpoint mix file)",
+    )
+    sel.add_argument(
+        "--sequence",
+        action="store_true",
+        help="export the project's sequence (ui/review.json, as `cutpoint sequence` and "
+        "`cutpoint ui` edit it) in its order, at the edges `cutpoint sequence show` plans: "
+        "smart tails and speech-aware cuts on unless --no-smart-tail / --no-speech-aware"
+        + ("" if mix else "; with the joins saved with it unless --joins"),
     )
     if mix:
         sel.add_argument(
