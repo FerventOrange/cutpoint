@@ -7,6 +7,7 @@ The model is a :class:`FakeProvider`; every provider's HTTP is stubbed (``Wire``
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import pytest
@@ -455,6 +456,23 @@ def test_at_8192_one_small_sheet_leaves_the_budget_at_its_floor() -> None:
     # chars of the cut_range line); find_moments looks them up
     assert "120 more moments are not listed" in messages[1]["content"]
     assert messages[-1] == {"role": "user", "content": "x"}
+
+
+def listed(text: str, *, json_mode: bool = False) -> int:
+    """How many of :func:`many`'s 120 moments a turn with ``text`` lists at 8192 tokens."""
+    turn = session.Turn(OllamaProvider("http://h:1", "m", 8192), many(), text)
+    table = turn._messages(json_mode)[1]["content"]
+    more = re.search(r"(\d+) more moments are not listed", table)
+    return 120 - (int(more.group(1)) if more else 0)
+
+
+def test_at_8192_a_plain_turn_keeps_its_moments_and_an_output_turn_pays_for_its_rule() -> None:
+    """The set_output op costs a plain turn nothing (#1385): only its schema mention is sent on
+    every turn; the turn-only rule of a message that names an export setting costs it a row."""
+    assert listed("x") == 4
+    assert listed("x", json_mode=True) == 18
+    assert listed("make it vertical with captions") == 2
+    assert listed("make it vertical with captions", json_mode=True) == 16
 
 
 def test_the_fit_cap_counts_the_tools_and_sheets_as_size_counts_them() -> None:

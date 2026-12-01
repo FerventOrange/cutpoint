@@ -1050,6 +1050,16 @@ search after that message's reply. An edge that is on no `find_words` hit is mov
   did not set Color never moves them. The instructions say `underwater` only grades underwater
   footage (#495), so the assistant proposes it only when the footage is underwater. Applied
   changes that set Color list it, and Revert puts the earlier Color back.
+- A proposal can also set Export panel options (#1385): Vertical 9:16, Burn in captions,
+  Normalize loudness, Video transition (Cut or Fade), Smart tails and Speech-aware cuts. The
+  preview names each one with the panel's value now ("Output: Burn in captions off → on; Video
+  transition Cut → Fade. Applies to the next export."; "(already on)" when it is set so). When it
+  turns Smart tails or Speech-aware cuts on or off, the chat plans the clips with the new setting,
+  and the line gives the length before and after ("Smart tails on → off; 62 s → 55 s as
+  exported"). Apply sets the options as if you had changed them, so they are saved in this browser
+  for every project; turning Smart tails off turns Event tails off for the sequence, as by hand.
+  Undo, Redo and Revert put them back as with Color. These options are not part of the sequence:
+  `--sequence` exports keep their own flags.
 - "Applied changes" lists the changes applied in this project; "Revert this change" previews a
   change that puts the sequence back as it was before, applied like any other. If the sequence
   changes after that preview, Apply previews the revert again on it instead.
@@ -1058,9 +1068,12 @@ search after that message's reply. An edge that is on no `find_words` hit is mov
 Nothing is applied without Apply. API: `GET /api/projects/<id>/assistant`, `POST .../turns` and
 `GET .../turns/<turn>?after=<n>`, `POST .../turns/<turn>/cancel`,
 `POST .../proposals/<proposal>/applied` (the page sends its `color`, `{mode, strength}`, so a
-proposal's `color` op is recorded as `before` and `after`), `DELETE .../chat`, `GET .../history` and
+proposal's `color` op is recorded as `before` and `after`, and its `output`, the six options of a
+`set_output` op as the panel has them, recorded the same way for a `set_output` op), `DELETE .../chat`, `GET .../history` and
 `POST .../history/<change>/revert` (which returns a `revert-<change>` proposal with a `base_key`
-and writes nothing; applying it with another sequence or without that key is refused with 409).
+and writes nothing; applying it with another sequence or without that key is refused with 409;
+the page sends its `output`, and the revert carries the options the change set as they were before,
+unless the page has them so already).
 `POST .../turns` and `.../applied` take the export settings `POST .../edges` takes
 (`smart_tail` and `speech_aware`, on when not sent, `event_tails`, `event_window`, `tail_min`,
 `tail_max`, `speech_max_*`, `extend_*`; a wrong value is 400); a proposal records them as
@@ -1079,7 +1092,10 @@ model asked to watch without it, `tool` events named `view_moment` (`id`, `frame
 `start`, `end`, `label`, `confidence`), or `error`: why it could not search, with `reason`, a short
 sentence for the page, when there is one) and `find_words` (`query`, `found`: the places
 it is said, `hits`: the places given to the model, each `source`, `start` and `end`); a `proposal` event can carry `color`
-(`mode`, `strength` or null) and `moments` (the `look_for` moments its ops add);
+(`mode`, `strength` or null), `output` (the fields of its `set_output` op; with `smart_tail` or
+`speech_aware` that change the timing also `timing_after`, the settings it was planned with, and
+`length_before`, the sequence's length before as exported) and `moments` (the `look_for` moments
+its ops add);
 `POST /api/assistant/key` (`provider`, `key`) and `POST /api/assistant/key/clear` (`provider`)
 save or remove a keyring key for the host of the saved base URL and return only where each key
 comes from (`keys`) and the host it is for (`key_hosts`). `GET /api/assistant/models?provider=`
@@ -2338,7 +2354,9 @@ sequence row by its `id` from `sequence show`. The ops:
 - `{"op": "order", "ids"}`; `{"op": "sort", "by": "time" | "score" | "length", "desc"?}`.
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
   the times given or worked out. Positions count from 1. The `color` op of the chat is refused:
-  use `clips --color`.
+  use `clips --color`. So is its `set_output` op (#1385): the message names the flags to give
+  `clips` or `assemble <project> --sequence` instead (such as `--vertical --captions --transition
+  fade --no-smart-tail`).
 
 A wrong op is `bad_args` (exit 1) and the message names it; nothing is written. `--dry-run`
 shows the result and writes nothing. `--base KEY` (the `base_key` of `show`) applies only while

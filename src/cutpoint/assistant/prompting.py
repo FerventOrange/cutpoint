@@ -44,6 +44,20 @@ TIGHTEN_RULE = (
 )
 
 
+# The late rule of a turn that names an export setting (:attr:`intent.Intent.output`, #1385)
+OUTPUT_RULE = (
+    '\nThe user asks to change the export: add {"op": "set_output", "vertical": true} with only '
+    "the settings asked: vertical, captions, loudnorm, smart_tail, speech_aware (true/false), "
+    'transition ("cut"/"fade").'
+)
+
+
+def output_rule(read: Intent) -> str:
+    """:data:`OUTPUT_RULE` for the intent ``read`` of a turn that names an export setting and
+    asks no advice; empty for any other turn."""
+    return OUTPUT_RULE if read.output and not read.advice else ""
+
+
 def cut_rule(read: Intent) -> str:
     """The late rule for the intent ``read`` of a turn that asks to take the pauses out or time
     off and no advice (a length to cut wins over the pauses); empty for any other turn."""
@@ -135,7 +149,7 @@ class Prompting:
         else:
             late += lookfor.unindexed_rules(self.project.index_state or {})
         after = watch.RULES.replace("{cap}", watch.views(sheets)) if self._watch else ""
-        after += cut_rule(self.intent)  # last: the rule of this turn
+        after += cut_rule(self.intent) + output_rule(self.intent)  # last: the rules of this turn
 
         def build(rank_rules: str) -> list[dict[str, Any]]:
             return context.build_messages(

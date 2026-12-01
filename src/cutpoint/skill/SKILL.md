@@ -70,7 +70,8 @@ Choosing the moments yourself:
    `--dry-run`. Ops are a JSON list such as `[{"op": "add", "id": "h001"}, {"op": "remove",
    "id": "h004"}, {"op": "move", "id": "h007", "to": 1}, {"op": "trim", "id": "h002", "end":
    1219.5}]`; also `cut_range`, `keep_range`, `shorten`, `tighten` (long pauses inside clips),
-   `order`, `sort`, `add_range` and `"exact": true` (`cutpoint guide` lists them). Export it
+   `order`, `sort`, `add_range` and `"exact": true` (`cutpoint guide` lists them; the AI Chat's
+   `color` and `set_output` ops are refused: use the flags the message names). Export it
    with `cutpoint clips <project> --sequence` (`--force` over the clips folder: ask first).
    Only to assemble a clips folder as
    it is: delete rejected clips and rename to reorder (`005_x.mp4` to `001b_x.mp4`, its `.srt`

@@ -8,7 +8,7 @@ import { bindPlayer, cancelResume, clearStall, drop, els, ensureVideo, pendingSe
 import { ADV, initKindFilter, initMomentFilters, initMomentOrder, initSideTabs, initSplitters, initTheme, initVolume, KEYS, NERD, previewVolume, renderAdvInUse, setTheme, showAdvExport, syncFilterMenu, theme, VERBOSE } from './prefs.js';
 import { initStyleMenu, renderStyleMenu } from './style.js';
 // what chat.js, models.js, prefs.js, player.js and style.js use from here
-export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, shownName, showTab, srcOf, tenths };
+export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, outputChoice, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, shownName, showTab, srcOf, tenths };
 
 const MIN_CLIP = 0.1; // seconds
 const MARGIN = 10; // seconds: the least rail context around a moment; playback and trims use the whole source
@@ -2141,19 +2141,23 @@ function changed() {
 // One stack for every edit of the working sequence, by hand or applied from AI Chat (#346): a
 // snapshot of the segments, drafts and joins before each one. Ctrl+Z undoes, Ctrl+Y or Shift+Ctrl+Z redoes.
 // An applied AI Chat change that sets Color keeps the Color it replaced too ({mode, strength}, as
-// colorChoice gives it); other edits leave the Color alone, so undoing them never changes it.
+// colorChoice gives it), and one that sets export settings (set_output, #1385) keeps those
+// (outputChoice); other edits leave them alone, so undoing them never changes them.
 
 const UNDO_MAX = 50;
 const UNDO_JOIN_MS = 1000; // edits of one kind this close together (a held key, a drag) are one step
-const snapshot = (withColor = false) => ({ segments: structuredClone(S.segments), drafts: structuredClone(S.drafts), joins: structuredClone(S.joins), ...(withColor ? { color: colorChoice() } : {}) });
+const snapshot = (withColor = false, withOutput = false) => ({
+  segments: structuredClone(S.segments), drafts: structuredClone(S.drafts), joins: structuredClone(S.joins),
+  ...(withColor ? { color: colorChoice() } : {}), ...(withOutput ? { output: outputChoice() } : {}),
+});
 
-/** Keep the sequence as it is before an edit (and the Color, with ``withColor``); ``tag`` joins a quick run of the same edit (one trim point of one clip) into one step. */
-function remember(tag = null, withColor = false) {
+/** Keep the sequence as it is before an edit (and the Color, with ``withColor``, and the export settings, with ``withOutput``); ``tag`` joins a quick run of the same edit (one trim point of one clip) into one step. */
+function remember(tag = null, withColor = false, withOutput = false) {
   const now = performance.now();
   const last = S.undoTag;
   S.undoTag = tag ? { tag, at: now } : null;
   if (tag && last?.tag === tag && now - last.at < UNDO_JOIN_MS) return;
-  S.undo.push(snapshot(withColor));
+  S.undo.push(snapshot(withColor, withOutput));
   if (S.undo.length > UNDO_MAX) S.undo.shift();
   S.redo = [];
   renderUndo();
@@ -2164,11 +2168,12 @@ function restore(from, to, done) {
   if (!from.length) return;
   const s = from.pop();
   const wasCut = S.cutMode;
-  to.push(snapshot(!!s.color));
+  to.push(snapshot(!!s.color, !!s.output));
   S.segments = s.segments;
   S.drafts = s.drafts;
   S.joins = s.joins;
   if (s.color) chooseColor(s.color);
+  if (s.output) chooseOutput(s.output);
   S.undoTag = null;
   renderAfterSeqChange();
   renderUndo();
@@ -4951,6 +4956,33 @@ function chooseColor(c) {
   }
   $('#optColor').value = String(Math.max(0, COLOR_STOPS.indexOf(c.mode)));
   $('#optColor').dispatchEvent(new Event('input'));
+}
+
+// The Export panel's settings the assistant's set_output op sets (#1385), by its field names
+const OUTPUT_CHECKS = { vertical: '#optVertical', captions: '#optCaptions', loudnorm: '#optLoudnorm', smart_tail: '#optTail', speech_aware: '#optSpeech' };
+
+/** Those settings as ``{vertical, captions, loudnorm, transition, smart_tail, speech_aware}``, as the set_output op and the history have them (a control a timeline Output format turns off still has its choice). */
+function outputChoice() {
+  const out = Object.fromEntries(Object.entries(OUTPUT_CHECKS).map(([k, id]) => [k, $(id).checked]));
+  return { ...out, transition: $('#optTransition').value };
+}
+
+/**
+ * Set the export settings of ``o`` (outputChoice's shape; the fields it has) as if the user changed
+ * them, so each choice is saved and the panel follows it: Smart tails off turns Event tails off for the
+ * sequence (syncTiming), Link Transitions moves the audio transition with the video one (syncAudio).
+ */
+function chooseOutput(o) {
+  for (const [k, id] of Object.entries(OUTPUT_CHECKS)) {
+    if (typeof o[k] !== 'boolean' || $(id).checked === o[k]) continue;
+    $(id).checked = o[k];
+    $(id).dispatchEvent(new Event('change'));
+  }
+  const video = $('#optTransition');
+  if (o.transition in LINKED_AUDIO && video.value !== o.transition) {
+    video.value = o.transition;
+    video.dispatchEvent(new Event('change'));
+  }
 }
 
 /** Set Color's Strength slider to ``pct`` (0-100). */
