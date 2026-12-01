@@ -42,6 +42,11 @@ from cutpoint.utils import file_stamp
 logger = logging.getLogger(__name__)
 
 MAX_CACHED = 64  # planned sequences kept per project
+# one-row plans kept per project, apart from the sequences: the AI Chat plans each moment it
+# shows alone (#1391): up to context.budget's 200 listed, and session.MAX_ROUNDS + 1 rounds of
+# find_moments' context.MAX_FOUND (20) and look_for's few, about 380 a turn; with room to spare,
+# so they push neither the sequences' plans out of MAX_CACHED nor each other out turn after turn
+MAX_ALONE = 512
 _SPEECH = SpeechSettings()  # the pass's built-in gaps and breath
 
 Edges = dict[str, tuple[float, float]]  # row id -> exported (start, end), source seconds
@@ -92,6 +97,10 @@ class EdgePlanner:
         self.resolve = resolve
         self._lock = threading.Lock()
         self._plans: OrderedDict[tuple[Any, ...], tuple[Edges, Reasons]] = OrderedDict()
+        self._alone: OrderedDict[tuple[Any, ...], tuple[Edges, Reasons]] = OrderedDict()
+        # source -> its _version when its last probe failed: a record only (every plan probes
+        # again); its WARNING is logged once per version. Used under _lock only
+        self._unreadable: dict[str, tuple[str, int, int]] = {}
         # one entry per source file each: (_key, its phrase chains or words), replaced when the
         # transcript changes (sources.source_words reads the files each time; nothing else
         # caches them)
@@ -167,10 +176,11 @@ class EdgePlanner:
                 for r in rows
             ),
         )
+        kept, cap = (self._alone, MAX_ALONE) if len(rows) == 1 else (self._plans, MAX_CACHED)
         with self._lock:
-            if key in self._plans:
-                self._plans.move_to_end(key)
-                edges, reasons = self._plans[key]
+            if key in kept:
+                kept.move_to_end(key)
+                edges, reasons = kept[key]
                 return dict(edges), dict(reasons)
             try:
                 planned, reasons, whole, dropped = self._plan(rows, smart_tail, speech_aware, opts)
@@ -182,10 +192,17 @@ class EdgePlanner:
                 out[rid] = (raw[rid][0], raw[rid][0])
                 reasons[rid] = "inside another clip"
             if whole:  # a source that could not be read may be back at the next ask
-                self._plans[key] = (out, reasons)
-                while len(self._plans) > MAX_CACHED:
-                    self._plans.popitem(last=False)
+                kept[key] = (out, reasons)
+                while len(kept) > cap:
+                    kept.popitem(last=False)
             return dict(out), dict(reasons)
+
+    def unreadable(self, source: str) -> bool:
+        """Whether the last probe of ``source`` failed and the file is unchanged since
+        (:meth:`_version`); a plan probes it again all the same."""
+        with self._lock:
+            failed = self._unreadable.get(source)
+            return failed is not None and failed == self._version(source)
 
     def _version(self, source: str) -> tuple[str, int, int]:
         """``(resolved path, mtime_ns, size)`` of ``source``; zeros when it cannot be read."""
@@ -249,7 +266,10 @@ class EdgePlanner:
             style = STYLES[style_name({})]
             logger.warning("%s; planning the edges as %r", err, style.name)
         settings = hl.get("settings") if isinstance(hl.get("settings"), dict) else {}
-        events = self._events() if opts.event_tails is not False else None
+        # the speech pass reads the events whatever the event tails are (they keep a clip's
+        # ends off an event); grouped once here, so a plan neither reads nor groups them again
+        grouped = self._events()
+        events = grouped if opts.event_tails is not False else None
         off = {"smart_tail": False} if not smart_tail else {}
         off |= {"speech_aware": False} if not speech_aware else {}
         moments = [
@@ -270,8 +290,14 @@ class EdgePlanner:
         for src, path in io_paths.items():
             try:
                 infos[src] = probe(path)
+                self._unreadable.pop(src, None)
             except Exception as err:  # noqa: BLE001  its rows keep their raw ranges
-                logger.warning("could not read %s (%s); its clips keep their raw ranges", src, err)
+                version = self._version(src)
+                if self._unreadable.get(src) != version:  # logged once per version
+                    logger.warning(
+                        "could not read %s (%s); its clips keep their raw ranges", src, err
+                    )
+                self._unreadable[src] = version
         moments = [m for m in moments if m["source"] in infos]
         if not moments:
             return {}, {}, False, set()
@@ -298,6 +324,7 @@ class EdgePlanner:
             padding=padding if padding.active else None,
             language=settings.get("language"),
             memo=self._memo,
+            speech_events=grouped or {},
         )
         planned = {p.entry["id"]: (round(p.start, 3), round(p.end, 3)) for p in plans}
         reasons = {

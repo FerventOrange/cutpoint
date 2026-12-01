@@ -704,6 +704,7 @@ def plan_edges(
     padding: Padding | None = None,
     language: str | None = None,
     memo: PlanMemo | None = None,
+    speech_events: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[ClipPlan]:
     """The in/out points of the clips of ``ordered`` moments as they export: tails, padding
     and the speech-aware pass of :func:`plan_clips`, without the crops (``crop`` is None).
@@ -711,7 +712,10 @@ def plan_edges(
     Reads cached analysis data (transcripts, audio, read errors); writes nothing. Arguments
     as in :func:`plan_clips`; ``memo``: the tails and speech maps of earlier plans, reused
     while every input of one is the same (a row's tail: :func:`source_inputs`, its range and
-    limit, the tail and event-tail settings and its source's events).
+    limit, the tail and event-tail settings and its source's events). ``speech_events``: the
+    project's events grouped (:func:`load_events`) for the speech pass, from a caller that
+    keeps them grouped (``events`` and these then take their digests from ``memo``); None:
+    the pass reads events.json itself.
     """
     with sources.parts_memo():  # one look at each source's cached parts for every row
         return _plan_edges(
@@ -726,6 +730,7 @@ def plan_edges(
             padding=padding,
             language=language,
             memo=memo,
+            speech_events=speech_events,
         )
 
 
@@ -742,6 +747,7 @@ def _plan_edges(
     padding: Padding | None,
     language: str | None,
     memo: PlanMemo | None,
+    speech_events: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[ClipPlan]:
     words_cache: dict[Path, list[dict[str, Any]] | None] = {}
     keys: dict[Path, tuple[Any, ...]] = {}  # source_inputs and events digest, once per source
@@ -768,7 +774,11 @@ def _plan_edges(
         tkey = None
         if memo is not None:
             if src not in keys:
-                keys[src] = (source_inputs(src, language), digest(evs))
+                kept = speech_events is not None and events is not None  # a kept grouping
+                ev_digest = (
+                    memo.events_digest(events, str(Path(m["source"]))) if kept else digest(evs)
+                )
+                keys[src] = (source_inputs(src, language), ev_digest)
             tkey = (keys[src], start, end, limit, settings, evented, event_settings)
             held = memo.get("tails", tkey)
         if memo is None or held is MEMO_MISS:
@@ -812,6 +822,7 @@ def _plan_edges(
         words_cache=words_cache,
         language=language,
         memo=memo,
+        events=speech_events,
     )
     for plan in plans:
         plan.speech = speech_recs.get(plan.name)
