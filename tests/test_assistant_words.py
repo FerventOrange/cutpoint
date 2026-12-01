@@ -288,6 +288,31 @@ def test_find_words_is_offered_and_answers_with_files_times_and_context() -> Non
     assert event == {**event, "kind": "tool", "name": "find_words", "query": "a", "found": 2}
 
 
+def test_a_hit_the_sequence_plays_gives_its_first_place_in_the_edit() -> None:
+    """#1387: in_edit is where the sequence first plays the hit, in seconds of the edited video
+    (the rows' at); a hit no row plays has none, and the use line says how to cut it."""
+    seq = [
+        {"id": "r1", "source": B, "start": 0.0, "end": 3.0, "label": "b"},
+        {"id": "r2", "source": A, "start": 4.0, "end": 7.0, "label": "shot"},
+        {"id": "r3", "source": A, "start": 0.0, "end": 9.4, "label": "again"},  # 5.0 a 2nd time
+    ]
+    proj = chat_project()
+    proj.segments = seq
+    fake = FakeProvider([call("find_words", query="a"), Reply("ok")])
+    run(fake, "cut where she says a", proj=proj)
+    result = fake.requests[1]["messages"][-1]["content"]
+    hits = data_rows(result)
+    assert [(h["start"], h.get("in_edit")) for h in hits] == [(5.0, 4.0), (9.45, None)]
+    assert list(hits[0]) == ["file", "start", "end", "in_edit", "said"]
+    assert result.endswith("To cut it from the edit, cut_range with in_edit.")
+    rows = [json.loads(x) for x in fake.requests[0]["messages"][1]["content"].splitlines()[2:5]]
+    assert [r["at"] for r in rows] == [0.0, 3.0, 6.0]  # the same edit time as in_edit
+
+
+def test_the_rules_say_which_times_are_of_the_edit() -> None:
+    assert "Times are source seconds; at and in_edit are edit seconds." in context.RULES
+
+
 @pytest.mark.parametrize(
     ("args", "want"),
     [

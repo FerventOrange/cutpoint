@@ -11,7 +11,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from cutpoint.assistant import context, errtext, lookfor, ranking, watch, words
+from cutpoint.assistant import amounts, context, errtext, lookfor, ranking, watch, words
 from cutpoint.assistant.proposing import MAX_SUMMARY, _num
 from cutpoint.assistant.providers import ToolCall
 
@@ -307,15 +307,14 @@ class ToolCalls:
         if not got.hits:
             where = "in one place" if apart else "in the transcripts"
             return f"nobody says {query!r} {where}{note}{apart}", False
-        rows = [
-            {
-                "file": self.table.file(h["source"]),
-                "start": h["start"],
-                "end": h["end"],
-                "said": h["said"],
-            }
-            for h in got.hits
-        ]
+        rows = []
+        for h in got.hits:
+            row = {"file": self.table.file(h["source"]), "start": h["start"], "end": h["end"]}
+            # where the sequence plays it, in seconds of the edited video (sequence rows' at)
+            t = amounts.edit_time(self.table.segments, self.table.planned, h["source"], h["start"])
+            if t is not None:
+                row["in_edit"] = round(t, 1)
+            rows.append({**row, "said": h["said"]})
         if got.total > len(rows):
             note = f" ({len(rows)} of {got.total} shown; limit up to {words.MAX_LIMIT}){note}"
         body = chr(10).join(json.dumps(r, ensure_ascii=False) for r in rows)
@@ -325,7 +324,8 @@ class ToolCalls:
             "\nAdd a hit with an add_range op (its file, start and end); no moment id needed. "
             "Hits of different words, added in order, make a person say what they never said "
             "in one go: that is a splice, so do it when asked. To cut a moment right after a "
-            "word, use the hit's end; right before it, the hit's start."
+            "word, use the hit's end; right before it, the hit's start. To cut it from the edit, "
+            "cut_range with in_edit."
         )
         return context.data_block("words", body) + note + use, False
 

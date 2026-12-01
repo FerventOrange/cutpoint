@@ -1004,6 +1004,32 @@
    ]
   },
   {
+   "id": "sc-cut-where-said",
+   "group": "scalpel",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "cut the bit where he says that's merely a description of how elections work",
+   "expect": {
+    "outcome": "proposal",
+    "tools_required": [
+     {
+      "name": "find_words"
+     }
+    ],
+    "ops_required": [
+     "cut_range"
+    ],
+    "length_delta": {
+     "min": -8,
+     "max": -1
+    }
+   },
+   "tags": [
+    "scalpel",
+    "in_edit"
+   ]
+  },
+  {
    "id": "sc-keep-range",
    "group": "scalpel",
    "fixture": "news_commentary",
