@@ -519,3 +519,231 @@ def test_no_tighten_plans_a_source_second_twice(planner, video) -> None:
             went += 1
             assert replayed(planner, out.after) == [], (rows, op, out.after)
     assert went >= 5
+
+
+def inside(video: Path) -> list[dict[str, Any]]:
+    """A plain row r2 inside the exact r1: the layout plays 6.1-8.44 twice already (#1421)."""
+    return [row("r1", video, 5.03, 8.44, exact=True), row("r2", video, 6.39, 7.33)]
+
+
+def hiding(video: Path) -> list[dict[str, Any]]:
+    """r1 hides r2 (inside it), which lies inside the exact r3 (#1421)."""
+    return [
+        row("r1", video, 1.52, 4.37),
+        row("r2", video, 1.84, 4.0),
+        row("r3", video, 1.81, 4.32, exact=True),
+    ]
+
+
+def pair_depths(planner: edges.EdgePlanner, rows: list[dict[str, Any]]) -> dict[tuple, float]:
+    """``{(a, b): seconds}`` of footage two planned rows of a source play twice, one of them
+    exact (more than 1 ms)."""
+    plan = planner.plan(rows)
+    out = {}
+    for i, a in enumerate(rows):
+        for b in rows[i + 1 :]:
+            pa, pb = plan[a["id"]], plan[b["id"]]
+            if a["source"] != b["source"] or not (a.get("exact") or b.get("exact")):
+                continue
+            if min(pa[1] - pa[0], pb[1] - pb[0]) <= EPS:
+                continue  # hidden: plays nothing
+            depth = min(pa[1], pb[1]) - max(pa[0], pb[0])
+            if depth > 1e-3:
+                out[(a["id"], b["id"])] = depth
+    return out
+
+
+@needs_ffmpeg
+def test_a_plain_trim_into_an_exact_row_is_refused(planner, video) -> None:
+    """The repro: r2's start 0.53 s earlier would play 2.05 -> 2.34 s of r1 twice."""
+    before = inside(video)
+    out = apply(before, {"op": "trim", "id": "r2", "start_delta": -0.53}, planner, video)
+    assert out.error == f"op 1 (trim r2): {ops.REPLAYS_PLAIN}"
+    assert ops.REPLAYS_PLAIN == (
+        "the clip would play footage an exact clip next to it already plays; move its edge out "
+        "of that clip"
+    )
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "op",
+    [
+        {"op": "trim", "id": "r2", "start_delta": 0.2},  # shrinks the overlap
+        {"op": "trim", "id": "r2", "end_delta": -0.3},  # keeps it
+    ],
+)
+def test_a_plain_trim_that_keeps_or_shrinks_the_overlap_goes_through(planner, video, op) -> None:
+    before = inside(video)
+    out = apply(before, op, planner, video)
+    assert out.error is None and out.adjustments == []
+    was = pair_depths(planner, before)[("r1", "r2")]
+    assert pair_depths(planner, out.after).get(("r1", "r2"), 0.0) <= was + 1e-3
+    assert not next(r for r in out.after if r["id"] == "r2").get("exact")
+
+
+@needs_ffmpeg
+def test_a_remove_takes_the_clip_it_hid_inside_an_exact_row_with_it(planner, video) -> None:
+    """The repro: removing r1 brought r2 back at 2.1-4.0, 1.9 s of r3 twice."""
+    out = apply(hiding(video), {"op": "remove", "id": "r1"}, planner, video)
+    assert out.error is None
+    assert spans(out.after) == {"r3": (1.81, 4.32, True)}
+    assert out.adjustments == ["Also removed 1 hidden clip."]
+    assert out.range_removed == ["r2"]
+
+
+@needs_ffmpeg
+def test_a_keep_range_that_removes_the_hiding_clip_takes_the_hidden_one_too(planner, video) -> None:
+    out = apply(
+        hiding(video),
+        {"op": "keep_range", "edit_from": 3.5, "edit_to": 4.0, "exact": True},
+        planner,
+        video,
+    )
+    assert out.error is None
+    assert spans(out.after) == {"r3": (1.81, 4.32, True)}
+    assert out.adjustments[0].endswith("; removed 1 hidden clip.")
+    assert sorted(out.range_removed) == ["r1", "r2"]
+
+
+@needs_ffmpeg
+def test_a_remove_pins_a_clip_that_would_grow_into_an_exact_row(planner, video) -> None:
+    """b was cut where a's padding met it; without a it would lead back into the exact w."""
+    before = [
+        row("a", video, 0.5, 4.0),
+        row("b", video, 3.0, 7.0),
+        row("w", video, 2.0, 3.8, exact=True),
+    ]
+    plan = planner.plan(before)
+    out = apply(before, {"op": "remove", "id": "a"}, planner, video)
+    assert out.error is None
+    assert spans(out.after)["b"] == (*plan["b"], True)
+    assert out.adjustments == ["1 clip next to it keeps its edges."]
+    assert (
+        pair_depths(planner, out.after).get(("b", "w"), 0.0)
+        <= pair_depths(planner, before).get(("b", "w"), 0.0) + 1e-3
+    )
+
+
+@needs_ffmpeg
+def test_a_plain_remove_far_from_every_exact_row_plans_nothing(
+    planner, video, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = [
+        row("a", video, 0.5, 4.0),
+        row("b", video, 3.0, 7.0),
+        row("w", video, 7.0 + ops.NEAR_S + 1, 70.0 + ops.NEAR_S, exact=True),
+    ]
+    calls = counted(planner, monkeypatch)
+    out = apply(before, {"op": "remove", "id": "a"}, planner, video, length=200.0)
+    assert out.error is None and calls == [] and out.adjustments == []
+    trim = apply(
+        before, {"op": "trim", "id": "b", "start_delta": -0.5}, planner, video, length=200.0
+    )
+    assert trim.error is None and calls == [] and trim.adjustments == []
+
+
+@needs_ffmpeg
+def test_plain_ops_without_exact_rows_are_left_as_they_were(planner, video) -> None:
+    before = hiding(video)[:2]
+    out = apply(before, {"op": "remove", "id": "r1"}, planner, video)
+    assert out.error is None and out.adjustments == []
+    assert spans(out.after) == {"r2": (1.84, 4.0, False)}
+
+
+@needs_ffmpeg
+def test_sequence_apply_refuses_a_plain_trim_into_an_exact_row(
+    planner, video, tmp_path, capsys
+) -> None:
+    p = planner.project
+    hl = {"style": "action", "sources": [{"path": str(video), "duration": 10.0}], "candidates": []}
+    write(p / "highlights.json", json.dumps(hl))
+    write(p / "ui" / "review.json", json.dumps({"segments": inside(video)}))
+    items = write(
+        tmp_path / "ops.json", json.dumps([{"op": "trim", "id": "r2", "start_delta": -0.53}])
+    )
+    code, doc = run_json(capsys, ["sequence", "apply", "p", str(items)])
+    assert (code, doc["error"]["code"]) == (1, "bad_args")
+    assert doc["error"]["message"].endswith(ops.REPLAYS_PLAIN)
+    saved = json.loads((p / "ui" / "review.json").read_text(encoding="utf-8"))["segments"]
+    assert spans(saved) == spans(inside(video))
+
+
+@needs_ffmpeg
+def test_sequence_apply_removes_the_hidden_clip_with_the_one_that_hid_it(
+    planner, video, tmp_path, capsys
+) -> None:
+    p = planner.project
+    hl = {"style": "action", "sources": [{"path": str(video), "duration": 10.0}], "candidates": []}
+    write(p / "highlights.json", json.dumps(hl))
+    write(p / "ui" / "review.json", json.dumps({"segments": hiding(video)}))
+    items = write(tmp_path / "ops.json", json.dumps([{"op": "remove", "id": "r1"}]))
+    code, doc = run_json(capsys, ["sequence", "apply", "p", str(items)])
+    assert code == 0, doc["error"]
+    assert doc["outputs"]["adjustments"] == ["Also removed 1 hidden clip."]
+    saved = json.loads((p / "ui" / "review.json").read_text(encoding="utf-8"))["segments"]
+    assert spans(saved) == {"r3": (1.81, 4.32, True)}
+
+
+def any_op(rng: random.Random, rows: list[dict[str, Any]], planner: Any) -> dict[str, Any]:
+    """A plain or exact trim, remove, shorten, cut_range or keep_range of ``rows``."""
+    kind = rng.choice(["trim", "trim", "remove", "range"])
+    pick = rng.choice(rows)
+    if kind == "remove":
+        return {"op": "remove", "id": pick["id"]}
+    if kind == "trim" and rng.random() < 0.6:
+        edge = rng.choice(["start", "end"])
+        return {"op": "trim", "id": pick["id"], f"{edge}_delta": round(rng.uniform(-1.0, 0.5), 2)}
+    op = random_op(rng, rows, planner)
+    if rng.random() < 0.5 and op["op"] != "trim":
+        op.pop("exact")
+    return op
+
+
+def origin_of(rows: list[dict[str, Any]], r: dict[str, Any]) -> dict[str, Any] | None:
+    """The row of ``rows`` ``r`` is, or the one its piece came from."""
+    return next((x for x in rows if x["id"] == r["id"]), None) or next(
+        (
+            x
+            for x in rows
+            if x["source"] == r["source"]
+            and x["start"] <= r["start"] + 1e-6
+            and r["end"] <= x["end"] + 1e-6
+        ),
+        None,
+    )
+
+
+@needs_ffmpeg
+def test_no_op_deepens_an_overlap_with_an_exact_row(planner, video) -> None:
+    """Seeded: random rows with exact ones that may already overlap others; each op is refused
+    or plays no pair with an exact row more twice than their rows did before (#1421)."""
+    rng = random.Random(1421)
+    went = deep_layouts = 0
+    for _ in range(40):
+        rows = []
+        for i in range(rng.randint(2, 4)):
+            a = round(rng.uniform(0.0, 8.0), 2)
+            end = round(min(10.0, a + rng.uniform(0.6, 5.0)), 2)
+            rows.append(
+                row(f"r{i}", video, a, end, **({"exact": True} if rng.random() < 0.35 else {}))
+            )
+        was = pair_depths(planner, rows)
+        deep_layouts += bool(was)
+        plan0 = planner.plan(rows)
+        op = any_op(rng, rows, planner)
+        out = apply(rows, op, planner, video)
+        if out.error is not None:
+            continue
+        went += 1
+        for (a, b), depth in pair_depths(planner, out.after).items():
+            ra, rb = (next(r for r in out.after if r["id"] == x) for x in (a, b))
+            oa, ob = origin_of(rows, ra), origin_of(rows, rb)
+            if oa is None or ob is None or oa["id"] == ob["id"]:
+                continue
+            pa, pb = plan0[oa["id"]], plan0[ob["id"]]
+            before = min(pa[1], pb[1]) - max(pa[0], pb[0])
+            if min(pa[1] - pa[0], pb[1] - pb[0]) <= EPS:
+                before = 0.0
+            assert depth <= max(before, 0.0) + 2e-3, (rows, op, out.after, (a, b))
+    assert went >= 15 and deep_layouts >= 5
