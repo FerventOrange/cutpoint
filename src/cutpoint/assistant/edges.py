@@ -179,13 +179,14 @@ class EdgePlanner:
         kept, cap = (self._alone, MAX_ALONE) if len(rows) == 1 else (self._plans, MAX_CACHED)
         with self._lock:
             try:
+                stamp = self._stamp()  # before the files are read: a rewrite in between misses
                 hl = self._highlights()
                 grouped = self._events()
                 key = (
                     smart_tail,
                     speech_aware,
                     opts,
-                    self._stamp(),
+                    stamp,
                     self._inputs(rows, hl, grouped),
                     ranges,
                 )

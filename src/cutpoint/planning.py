@@ -324,23 +324,22 @@ class PlanMemo:
 
     tails: OrderedDict[tuple[Any, ...], Any] = field(default_factory=OrderedDict)
     maps: OrderedDict[tuple[Any, ...], Any] = field(default_factory=OrderedDict)
-    # source -> (the grouped events its digest was made from, the digest): see events_digest
-    digests: OrderedDict[str, tuple[Any, str]] = field(default_factory=OrderedDict)
+    # (the grouped events the digests were made from, source -> digest): see events_digest
+    digests: tuple[Any, dict[str, str]] | None = None
 
     def events_digest(self, grouped: Any, source: str) -> str:
         """:func:`digest` of the events of ``source`` in ``grouped`` (events.json grouped by
         source, :func:`cutpoint.events.tails.group_events`), made once per grouped object: its
         owner groups the events again whenever events.json's stamp or the event types change,
         so the same object stands for the same events.json stamp and types. The digest itself
-        stays in the keys of the tails and maps."""
-        held = self.digests.get(source)
-        if held is not None and held[0] is grouped:
-            self.digests.move_to_end(source)
-            return held[1]
-        value = digest(grouped.get(source) if grouped else None)
-        self.digests[source] = (grouped, value)
-        while len(self.digests) > MEMO_MAPS:
-            self.digests.popitem(last=False)
+        stays in the keys of the tails and maps. One grouped object is held, with the digests of
+        all its sources (no per-source limit); a different one replaces it."""
+        held = self.digests
+        if held is None or held[0] is not grouped:
+            held = self.digests = (grouped, {})  # other events: every source is hashed again
+        value = held[1].get(source)
+        if value is None:
+            value = held[1][source] = digest(grouped.get(source) if grouped else None)
         return value
 
     def get(self, kind: str, key: tuple[Any, ...]) -> Any:

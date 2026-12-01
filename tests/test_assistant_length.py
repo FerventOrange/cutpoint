@@ -8,6 +8,7 @@ The model is the scripted ``FakeProvider`` of ``test_assistant``.
 from __future__ import annotations
 
 import json
+import os
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -1808,3 +1809,31 @@ def test_the_edge_plan_of_a_deleted_user_style_reads_its_recorded_base(
         with pytest.raises(RuntimeError, match="stop"):
             plan._plan([row], True, True, edges.ExportOptions(), plan._highlights(), None)
     assert seen == ["commentary", "action", "action", "sport", "funny"]
+
+
+def test_a_file_rewritten_while_a_plan_reads_it_is_planned_again(
+    tmp_path: Path, planning, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R1 (#1390): the stamp is read before the files, so a highlights.json rewritten during a
+    plan leaves that plan under the old stamp and the next ask plans again."""
+    hl = tmp_path / "highlights.json"
+    old = hl.stat().st_mtime_ns
+    events = edges.EdgePlanner._events
+    state = {"rewrite": True}
+
+    def rewriting(self: Any) -> Any:
+        out = events(self)
+        if state["rewrite"]:
+            state["rewrite"] = False
+            cache.save_json(hl, {"style": "funny", "settings": {"language": "de"}})
+            os.utime(hl, ns=(old + 5_000_000_000, old + 5_000_000_000))
+        return out
+
+    monkeypatch.setattr(edges.EdgePlanner, "_events", rewriting)
+    planner = edges.EdgePlanner(tmp_path, lambda s: tmp_path / Path(s).name)
+    planner.plan(SEQ)  # read "en" (highlights parsed before the rewrite)
+    assert planning["calls"][-1]["language"] == "en"
+    got = planner.plan(SEQ)
+    assert len(planning["calls"]) == 2 and planning["calls"][-1]["language"] == "de"
+    fresh = edges.EdgePlanner(tmp_path, lambda s: tmp_path / Path(s).name)
+    assert got == fresh.plan(SEQ)
