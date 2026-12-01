@@ -458,9 +458,14 @@ def test_at_8192_one_small_sheet_leaves_the_budget_at_its_floor() -> None:
     assert messages[-1] == {"role": "user", "content": "x"}
 
 
-def listed(text: str, *, json_mode: bool = False) -> int:
-    """How many of :func:`many`'s 120 moments a turn with ``text`` lists at 8192 tokens."""
-    turn = session.Turn(OllamaProvider("http://h:1", "m", 8192), many(), text)
+def listed(text: str, *, json_mode: bool = False, rows: int = 0) -> int:
+    """How many of :func:`many`'s 120 moments a turn with ``text`` lists at 8192 tokens, with
+    its first ``rows`` moments in the sequence."""
+    proj = many()
+    proj.segments = [
+        {k: c[k] for k in ("id", "source", "start", "end", "label")} for c in proj.candidates[:rows]
+    ]
+    turn = session.Turn(OllamaProvider("http://h:1", "m", 8192), proj, text)
     table = turn._messages(json_mode)[1]["content"]
     more = re.search(r"(\d+) more moments are not listed", table)
     return 120 - (int(more.group(1)) if more else 0)
@@ -473,6 +478,16 @@ def test_at_8192_a_plain_turn_keeps_its_moments_and_an_output_turn_pays_for_its_
     assert listed("x", json_mode=True) == 18
     assert listed("make it vertical with captions") == 2
     assert listed("make it vertical with captions", json_mode=True) == 16
+
+
+def test_at_8192_edit_time_at_on_sequence_rows_costs_a_long_sequence_one_json_row() -> None:
+    """#1387: every sequence row carries at (its start in the edit) and the rules say what at
+    and in_edit are; a 3-row sequence keeps its JSON rows, a 12-row one lists one fewer (3
+    before), and native turns with a sequence list none either way."""
+    assert listed("x", rows=3, json_mode=True) == 14
+    assert listed("x", rows=12, json_mode=True) == 2
+    assert listed("x", rows=3) == 0
+    assert listed("x", rows=12) == 0
 
 
 def test_the_fit_cap_counts_the_tools_and_sheets_as_size_counts_them() -> None:

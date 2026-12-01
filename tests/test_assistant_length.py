@@ -92,11 +92,13 @@ def test_the_sequence_shows_each_clip_as_exported_with_its_room_and_a_total() ->
         "start": 40.0,
         "end": 50.0,
         "len": 13.5,
+        "at": 0.0,
         "room_before": 10.0,  # capped (a trim moves an edge out by 10 s at most)
         "room_after": 10.0,
         "label": "",
     }
     assert rows[1]["len"] == 4.0 and rows[1]["room_after"] == 10.0  # raw where nothing is planned
+    assert [r["at"] for r in rows[:-1]] == [0.0, 13.5, 17.5]  # after the planned lengths
     assert rows[-1] == {"total": {"clips": 3, "len": 27.5}}
     assert table.row("c2")["len"] == 13.5 and table.row("c1")["len"] == 10.0  # a moment not in it
 

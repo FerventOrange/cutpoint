@@ -36,6 +36,7 @@ from pathlib import PurePath
 from typing import Any
 
 from cutpoint import state
+from cutpoint.assistant import amounts
 from cutpoint.config import source_path
 from cutpoint.events.scoring import LAUGH_STRONG
 from cutpoint.projectfiles import EVENTS_TXT, HIGHLIGHTS, TRANSCRIPT
@@ -85,8 +86,8 @@ changing anything, reply in plain text. When the user asks to make, build, add, 
 anything in the sequence, end with propose_edit. An empty sequence is built with add ops, one per \
 moment in order. Never list chosen moments in text instead.
 
-Moments have short ids (m1, m2, ...). Times are seconds in the source video. Positions count \
-from 1. Ops:
+Moments have short ids (m1, m2, ...). Times are source seconds; row at, in_edit: edit seconds. \
+Positions count from 1. Ops:
 - {"op": "add", "id": "m4", "at": 2, "start": 1631.5, "end": 1638}  (at, start, end optional)
 - {"op": "remove", "id": "m4"}
 - {"op": "move", "id": "m4", "to": 1}
@@ -771,10 +772,13 @@ def sequence_length(table: MomentTable) -> float:
 
 
 def sequence_block(table: MomentTable) -> str:
-    """The sequence rows (``len``: as exported; ``room_before`` / ``room_after``: seconds of the
-    source around the row that a trim may use; ``exact`` for an add_range row) and a total
-    line."""
+    """The sequence rows (``len``: as exported; ``at``: where the row starts in the edited video,
+    in edit seconds as the page plans the sequence, which range ops cut (:func:`amounts.edit_map`;
+    ``cutpoint sequence show``'s ``edit_from`` at the default timing);
+    ``room_before`` / ``room_after``: seconds of the source around the row that a trim may use;
+    ``exact`` for an add_range row) and a total line."""
     rows: list[dict[str, Any]] = []
+    spans = amounts.edit_map(table.segments, table.planned)
     for i, s in enumerate(table.segments, 1):
         start, end = table.planned.get(s["id"]) or (s["start"], s["end"])  # as exported
         row = {
@@ -784,6 +788,7 @@ def sequence_block(table: MomentTable) -> str:
             "start": round(s["start"], 1),
             "end": round(s["end"], 1),
             "len": round(table.length(s["id"]), 1),
+            "at": round(spans[i - 1][0], 1),
             "room_before": round(min(MAX_ROOM_S, max(0.0, start)), 1),
         }
         duration = table.durations.get(s["source"]) if table.durations else None

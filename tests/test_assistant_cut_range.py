@@ -20,7 +20,8 @@ import numpy as np
 import pytest
 
 from assistant_helpers import CANDS, SEQ, A, B, FakeProvider, call, durations, project, run
-from cutpoint.assistant import amounts, edges, ops, prompting
+from cutpoint import sequence
+from cutpoint.assistant import amounts, context, edges, ops, prompting
 from cutpoint.assistant.amounts import WORD_EDGE_S
 from cutpoint.boundaries import EPS, FORWARD_INTO_PICK_S, Span, SpeechMap, SpeechSettings
 from cutpoint.boundaries import fit_end as fit_end
@@ -359,6 +360,56 @@ def test_a_row_inside_a_clip_that_is_cut_goes_with_it(first: bool) -> None:
     assert [r["id"] for r in out.after] == ["c3", "x9"]  # c3 is not cut to make up for b1
     assert out.adjustments == ["Cut 0:00\u20130:10 of the edit: removed 2 clips; 10 s cut."]
     assert out.range_removed == (["b1", "c2"] if first else ["c2", "b1"])
+
+
+INNER = {"id": "b1", "source": A, "start": 43.0, "end": 47.0, "label": "w", "exact": True}
+WORD = {"id": "w1", "source": B, "start": 20.0, "end": 20.6, "label": "word", "exact": True}
+LATE_TALK = {A: said(49.0, 0.6, 0.6, 0.6)}  # c2 (40-50): its sentence runs to 51.0
+
+
+@pytest.mark.parametrize("planner", [None, PurePlanner(LATE_TALK, {}), Hiding(LATE_TALK, {})])
+def test_each_row_s_at_is_where_cut_range_and_sequence_show_put_it(planner: Any) -> None:
+    """#1387: a row's at is its edit_from in ``cutpoint sequence show``, and cutting [at, at+len]
+    removes that row and nothing else (an exact row inside another clip, the export's drop with
+    Hiding, goes with that clip and shows len 0)."""
+    seq = [SEQ[0], INNER, SEQ[1], WORD, SEQ[2]]
+    table = context.MomentTable(list(CANDS), [dict(s) for s in seq])
+    table.durations = durations()
+    table.planned = planner.plan(seq) if planner is not None else {}
+    rows = [json.loads(x) for x in context.sequence_block(table).splitlines()[1:-2]]
+    shown = None
+    if planner is not None:  # what `cutpoint sequence show` gives
+        ids = sequence._Ids(CANDS, seq, durations())
+        state = sequence.State(Path("p"), {}, None, seq, CANDS, durations(), planner, ids, "")
+        shown = sequence.rows(state)
+    for i, (r, s) in enumerate(zip(rows, seq, strict=True)):
+        if shown is not None:
+            row = shown[i]
+            assert (r["at"], r["len"]) == (round(row["edit_from"], 1), round(row["len"], 1))
+        if r["len"] == 0:  # dropped by the export: inside the clip before it
+            assert s is INNER and isinstance(planner, Hiding)
+            continue
+        op = {"op": "cut_range", "edit_from": r["at"], "edit_to": round(r["at"] + r["len"], 1)}
+        out = cut(op, planner, seq=seq)
+        gone = {s["id"]} | ({INNER["id"]} if s is SEQ[0] and isinstance(planner, Hiding) else set())
+        assert out.after == [x for x in seq if x["id"] not in gone]  # the others untouched
+    if isinstance(planner, PurePlanner):
+        assert rows[0]["len"] > 10  # the planned end, not the raw one, places the next rows
+        assert rows[1]["at"] == round(rows[0]["len"], 1)
+
+
+def test_an_empty_sequence_has_no_rows_and_a_word_maps_into_the_edit_once() -> None:
+    table = context.MomentTable(list(CANDS), [])
+    assert context.sequence_block(table).splitlines()[1] == "(empty)"
+    rows = [{"id": "r", "source": A, "start": 4.0, "end": 7.0}, {**SEQ[2], "id": "s"}]
+    rows += [{"id": "t", "source": A, "start": 0.0, "end": 9.4}]
+    edges = {"r": (4.0, 7.5), "s": (60.0, 70.0)}  # t: its raw range
+    assert amounts.edit_time(rows, edges, A, 5.0) == pytest.approx(1.0)  # in r, not t's 18.5
+    assert amounts.edit_time(rows, edges, A, 7.2) == pytest.approx(3.2)  # in r's planned tail
+    assert amounts.edit_time(rows, edges, A, 9.0) == pytest.approx(22.5)  # only t plays it
+    assert amounts.edit_time(rows, edges, A, 9.45) is None  # no row plays it
+    assert amounts.edit_time(rows, edges, B, 5.0) is None  # another source
+    assert amounts.edit_time([], None, A, 5.0) is None
 
 
 def test_a_short_keep_never_moves_its_settling_edge_past_the_other() -> None:
