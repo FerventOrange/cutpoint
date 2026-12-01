@@ -735,6 +735,7 @@ _OUTPUTS = re.compile(
     r"|shorts format|tiktok|normali[sz]e (?:the )?(?:audio|loudness|volume)"
     r"|(?:fade|cut|crossfade|hard|soft)[ -]transitions?|no transitions?"
     r"|transitions? (?:to|as|into) (?:a )?(?:fades?|cuts?|crossfades?)"
+    r"|(?:add(?:ed)?|remov(?:e|ed)|drop(?:ped)?) (?:the |all )?transitions|transitions (?:as |to )?fades"
     r"|transitions? between (?:the |all (?:the )?|each )?clips"
     r"|(?:turn|switch)(?:ed)? (?:on|off) (?:the )?transitions?|fades? between)(?![\w-])",
     re.I,

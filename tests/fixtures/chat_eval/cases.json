@@ -1333,6 +1333,54 @@
    ]
   },
   {
+   "id": "out-vertical-footage",
+   "group": "output",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "keep the vertical drop",
+   "expect": {
+    "ops_forbidden": [
+     "set_output"
+    ],
+    "intent": {
+     "output": false
+    }
+   },
+   "tags": [
+    "set_output"
+   ]
+  },
+  {
+   "id": "sc-cut-where-said-later-row",
+   "group": "scalpel",
+   "fixture": "news_commentary",
+   "sequence": "reordered",
+   "message": "cut the bit where he says being easy to cheat isn't cheating itself",
+   "expect": {
+    "outcome": "proposal",
+    "tools_required": [
+     {
+      "name": "find_words"
+     }
+    ],
+    "ops_required": [
+     "cut_range"
+    ],
+    "cut_range_at": {
+     "edit_from": 101.7,
+     "tolerance": 5
+    },
+    "length_delta": {
+     "min": -8,
+     "max": -1
+    }
+   },
+   "tags": [
+    "scalpel",
+    "in_edit"
+   ]
+  },
+  {
    "id": "out-advice",
    "group": "output",
    "fixture": "podcast_talk",

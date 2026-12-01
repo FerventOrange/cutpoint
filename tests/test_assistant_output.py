@@ -215,6 +215,49 @@ def test_a_summary_claiming_a_setting_its_ops_do_not_set_is_replaced() -> None:
     assert prop["kind"] == "proposal" and prop["summary"].startswith("Changes: 1 moved")
 
 
+BACK = "The user did not ask to change the export settings: leave set_output out, or keep it only if the message asks for it."
+MOVE = {"op": "move", "id": "m3", "to": 1}
+
+
+def _proposals(*ops_lists: list) -> list:
+    return [call("propose_edit", summary="Moved the crash first.", ops=o) for o in ops_lists]
+
+
+def test_a_set_output_nobody_asked_for_is_sent_back_once_then_goes_through() -> None:
+    sets = {**OUT, "vertical": True}
+    fake = FakeProvider(_proposals([MOVE, sets], [MOVE, sets]))
+    turn = run(fake, "move the crash first")
+    rejected = [e for e in turn.events if e["kind"] == "rejected"]
+    assert [e["text"] for e in rejected] == [BACK]
+    prop = turn.events[-1]
+    assert prop["kind"] == "proposal" and prop["output"] == {"vertical": True}
+
+
+def test_a_proposal_sent_back_for_length_and_the_export_is_never_offered_later() -> None:
+    long_add = {"op": "add", "id": "m1", "start": 0, "end": 30}
+    plain = {"op": "add", "id": "m1"}
+    fake = FakeProvider(
+        _proposals([long_add, {**OUT, "vertical": True}], [plain], [plain], [plain])
+    )
+    turn = run(fake, "build about 4 minutes")
+    prop = turn.events[-1]
+    assert prop["kind"] == "proposal" and not prop.get("output"), prop
+    assert BACK in fake.requests[1]["messages"][-1]["content"]
+
+
+def test_a_proposal_without_set_output_is_not_sent_back_for_the_export() -> None:
+    turn = run(FakeProvider(_proposals([MOVE])), "move the crash first")
+    assert not [e for e in turn.events if e["kind"] == "rejected"]
+    assert turn.events[-1]["kind"] == "proposal"
+
+
+def test_a_set_output_the_message_asked_for_is_not_sent_back() -> None:
+    sets = {**OUT, "captions": True}
+    turn = run(FakeProvider(_proposals([MOVE, sets])), "move the crash first and add captions")
+    assert not [e for e in turn.events if e["kind"] == "rejected"]
+    assert turn.events[-1]["output"] == {"captions": True}
+
+
 def rules(text: str, **kw: Any) -> str:
     turn = session.Turn(FakeProvider([]), project(), text, **kw)
     return turn._messages(False)[0]["content"]
