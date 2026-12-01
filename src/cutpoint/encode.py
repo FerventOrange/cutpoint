@@ -786,7 +786,7 @@ def choose_format(
     portrait = [i for i in infos if i.height > i.width]
     share = sum(w for i, w in zip(infos, ws, strict=True) if i.height > i.width)
     rest = sum(w for i, w in zip(infos, ws, strict=True) if i.height <= i.width)
-    pool = portrait if share > rest else [i for i in infos if i.height <= i.width]
+    pool = (portrait if share > rest else [i for i in infos if i.height <= i.width]) or infos
     ref = max(pool, key=lambda i: (min(i.width, i.height), max(i.width, i.height)))
     short, long_ = min(ref.width, ref.height), max(ref.width, ref.height)
     sh = min(short, 1080)

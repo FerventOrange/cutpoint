@@ -60,6 +60,11 @@ def test_weights_default_to_durations():
     assert _size(choose_format([_src(1920, 1080, 50), _src(1080, 1920, 10)], False)) == (1920, 1080)
 
 
+def test_portrait_only_with_no_weight_still_gives_a_size():
+    assert _size(choose_format([_src(1080, 1920, 0)], False)) == (1080, 1920)
+    assert _size(choose_format([_src(1080, 1920)], False, [0.0])) == (1080, 1920)
+
+
 def test_reference_is_largest_of_the_orientation():
     infos = [_src(1280, 720, 10), _src(3840, 2160, 10), _src(2160, 3840, 1)]
     assert _size(choose_format(infos, False)) == (1920, 1080)

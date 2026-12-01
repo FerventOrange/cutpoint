@@ -478,9 +478,9 @@
               <label for="optCropBox" title="The crop box in source pixels: width:height:x:y from the top-left corner, such as 1920:800:0:140 (clips --crop W:H:X:Y)." hidden>Crop box</label>
               <input type="text" id="optCropBox" pattern="[1-9][0-9]{0,4}:[1-9][0-9]{0,4}:[0-9]{1,5}:[0-9]{1,5}" required placeholder="W:H:X:Y" autocomplete="off" spellcheck="false" aria-describedby="dCropBox" hidden>
               <span id="dCropBox" class="vh">The crop box in source pixels: width:height:x:y from the top-left corner, such as 1920:800:0:140 (clips --crop W:H:X:Y).</span>
-              <label for="optSize" class="adv" title="Each clip's resolution in even pixels, width x height, such as 1280x720, in Export clips (clips --size). Not used with Vertical 9:16. Blank: the largest source's, at most 1080p.">Output size</label>
+              <label for="optSize" class="adv" title="Each clip's resolution in even pixels, width x height, such as 1280x720, in Export clips (clips --size). Not used with Vertical 9:16. Blank: the orientation with most footage, short side at most 1080.">Output size</label>
               <input type="text" id="optSize" class="adv" pattern="([1-9][0-9]{0,3}[02468]|[2468])x([1-9][0-9]{0,3}[02468]|[2468])" placeholder="Source" autocomplete="off" spellcheck="false" aria-describedby="dSize">
-              <span id="dSize" class="vh">Each clip's resolution in even pixels, width x height, such as 1280x720, in Export clips (clips --size). Not used with Vertical 9:16. Blank: the largest source's, at most 1080p.</span>
+              <span id="dSize" class="vh">Each clip's resolution in even pixels, width x height, such as 1280x720, in Export clips (clips --size). Not used with Vertical 9:16. Blank: the orientation with most footage, short side at most 1080.</span>
               <label for="optAudioFade" class="adv" title="Seconds of audio fade in and out baked into every clip, in Export clips (clips --audio-fade; 0 = off). Blank: 0.25.">Clip audio fade (s)</label>
               <input type="number" id="optAudioFade" class="adv" min="0" max="10" step="any" inputmode="decimal" placeholder="0.25" aria-describedby="dAudioFade">
               <span id="dAudioFade" class="vh">Seconds of audio fade in and out baked into every clip, in Export clips (clips --audio-fade; 0 = off). Blank: 0.25.</span>

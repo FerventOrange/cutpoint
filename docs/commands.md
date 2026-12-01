@@ -1843,7 +1843,7 @@ Notes:
   caches the result. It only finds black borders. A project can set a per-source crop in
   `<project>\project.json`: `{"crop": {"Stream*.mp4": "auto", "Round4*.mp4": "none"}}`.
   Precedence: segment `crop`, then `--crop`, then `project.json`, then none.
-- **Mixed aspect ratios.** The output format follows the tallest source. When 16:9 and 8:7
+- **Mixed aspect ratios.** The output format follows the orientation with most footage (by moment length). When 16:9 and 8:7
   sources mix, pass `--size 1920x1080` and a `crop` on the 8:7 segments.
 - **Color.** Every clip from YUV footage (nearly all video) is BT.709 (limited range, tagged
   bt709), so clips from different sources join without a color shift; RGB footage (`gbr`) is

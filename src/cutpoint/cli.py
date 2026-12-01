@@ -1608,8 +1608,8 @@ def _add_export_arguments(
         "--size",
         type=parse_size,
         metavar="WxH",
-        help="output resolution, e.g. 1920x1080 (default: the largest source's, "
-        "capped at 1080p); ignored with --vertical",
+        help="output resolution, e.g. 1920x1080 (default: the orientation with most "
+        "footage, short side capped at 1080); ignored with --vertical",
     )
     p.add_argument("--force", action="store_true", help=force)
     p.add_argument(

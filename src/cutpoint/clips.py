@@ -613,9 +613,9 @@ class ExportOptions:
 
     Attributes:
         vertical: 9:16 output (center crop).
-        size: ``(width, height)`` forced instead of the largest source's (useful when 16:9 and
-            taller sources such as GoPro 8:7 are mixed; give the taller ones a ``crop`` so they
-            fill the frame); ignored with ``vertical``.
+        size: ``(width, height)`` forced instead of :func:`choose_format`'s (useful when 16:9
+            and taller sources such as GoPro 8:7 are mixed; give the taller ones a ``crop`` so
+            they fill the frame); ignored with ``vertical``.
         crop: ``auto``, ``none`` or ``W:H:X:Y`` for every source; None uses
             ``<project>/project.json``'s per-source ``crop`` map, else no crop.
         smart_tail_on, tail_min, tail_max: Override the style's smart-tail settings
