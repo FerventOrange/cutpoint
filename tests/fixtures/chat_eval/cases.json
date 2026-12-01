@@ -1104,6 +1104,118 @@
    "tags": [
     "scalpel"
    ]
+  },
+  {
+   "id": "sc-tighten-it",
+   "group": "scalpel",
+   "fixture": "podcast_talk",
+   "sequence": "bits",
+   "message": "tighten it",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "tightens": true
+    },
+    "ops_required": [
+     "tighten"
+    ],
+    "removed_count": {
+     "max": 0
+    },
+    "length_delta": {
+     "max": -5
+    }
+   },
+   "tags": [
+    "scalpel",
+    "tighten"
+   ]
+  },
+  {
+   "id": "sc-tighten-dead-air",
+   "group": "scalpel",
+   "fixture": "podcast_talk",
+   "sequence": "bits",
+   "message": "cut the dead air",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "tightens": true
+    },
+    "ops_required": [
+     "tighten"
+    ],
+    "removed_count": {
+     "max": 0
+    },
+    "length_delta": {
+     "max": -5
+    }
+   },
+   "tags": [
+    "scalpel",
+    "tighten"
+   ]
+  },
+  {
+   "id": "sc-tighten-clip-3",
+   "group": "scalpel",
+   "fixture": "podcast_talk",
+   "sequence": [
+    "h015",
+    "h007",
+    "h004",
+    "h002"
+   ],
+   "message": "remove long pauses in clip 3",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "tightens": true
+    },
+    "ops_required": [
+     "tighten"
+    ],
+    "unchanged": [
+     "h015",
+     "h007",
+     "h002"
+    ],
+    "removed_count": {
+     "max": 0
+    },
+    "length_delta": {
+     "max": -5
+    }
+   },
+   "tags": [
+    "scalpel",
+    "tighten"
+   ]
+  },
+  {
+   "id": "sc-tighten-control-drop",
+   "group": "scalpel",
+   "fixture": "podcast_talk",
+   "sequence": "bits",
+   "message": "keep the pauses, just drop the weakest clip",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "tightens": false
+    },
+    "ops_forbidden": [
+     "tighten"
+    ],
+    "removed_count": {
+     "min": 1,
+     "max": 1
+    }
+   },
+   "tags": [
+    "scalpel",
+    "tighten"
+   ]
   }
  ]
 }

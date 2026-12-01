@@ -897,3 +897,50 @@ def test_range_and_shorten_ops_land_in_the_eval_band(
         assert got == pytest.approx(asked, abs=amounts.tolerance(asked)), line
     if abs(got - asked) > amounts.tolerance(asked):
         assert " of the " in line and " s asked" in line, line
+
+
+def test_unchanged_names_the_moments_whose_range_moved_or_went() -> None:
+    out = outcome(["h001", "h003"])
+    assert ce.check_unchanged(["h001", "h003"], out) is None
+    assert ce.check_unchanged(["h002"], out) == "['h002'] changed"
+    assert ce.check_unchanged(["h001"], outcome(None)) == "no proposal"
+
+
+@pytest.mark.parametrize("cid", ["sc-tighten-it", "sc-tighten-dead-air", "sc-tighten-clip-3"])
+def test_a_tighten_op_lands_in_the_eval_band(work: Path, cid: str) -> None:
+    """The op the tighten cases (#1386) want, through ``apply_ops`` with the real EdgePlanner on
+    the fixture: no clip removed, the planned length in the case's band, the clips not named
+    unchanged and no exported edge of a piece inside a word."""
+    from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
+    from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
+
+    case = next(c for c in ce.load_cases() if c["id"] == cid)
+    expect = case["expect"]
+    durations: dict[str, float] = {}
+    with ce.fixture_stubs(durations):
+        p, seq, view, d = staged(work, cid, durations)
+        planner = ai_edges.EdgePlanner(p, remap_source)
+        cli = {c["id"]: c["cli_id"] for c in view}
+        real = {v: k for k, v in cli.items()}
+        named = [real[i] for i in ce.sequence_of(case, ce.fixture_meta(case["fixture"]))]
+        keep = set(expect.get("unchanged", []))
+        op: dict[str, Any] = {"op": "tighten"}
+        if keep:
+            op["ids"] = [r for r in named if cli[r] not in keep]
+        out = ops.apply_ops(seq, [op], view, d, planner=planner)
+        assert out.error is None, out.error
+        before_edges, after_edges = planner.plan(seq), planner.plan(out.after)
+        words = list(planner.words(seq[0]["source"]))
+    before = ai_edges.length(seq, before_edges)
+    after = ai_edges.length(out.after, after_edges)
+    run = {
+        "before": [{**r, "id": cli.get(r["id"], r["id"])} for r in seq],
+        "after": [{**r, "id": cli.get(r["id"], r["id"])} for r in out.after],
+    }
+    assert ce._in_range(after - before, expect["length_delta"]), (after - before, out.adjustments)
+    assert ce.check_removed_count(expect["removed_count"], run) is None
+    if keep:
+        assert ce.check_unchanged(sorted(keep), run) is None
+    for r in out.after:
+        for t in after_edges[r["id"]]:
+            assert not any(w["start"] + 0.02 < t < w["end"] - 0.02 for w in words), (r, t)
