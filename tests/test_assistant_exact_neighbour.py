@@ -293,6 +293,97 @@ def test_an_exact_row_moved_again_into_a_neighbour_is_refused(planner, video) ->
     assert later.error is None and replayed(planner, later.after) == []
 
 
+def deep(video: Path) -> list[dict[str, Any]]:
+    """Two exact rows that already overlap by 0.62 s (7.55-8.17) and a row far from them."""
+    return [
+        row("r1", video, 3.28, 8.17, exact=True),
+        row("r2", video, 7.55, 9.07, exact=True),
+        row("far", video, 0.2, 1.4),
+    ]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("op", "refused"),
+    [
+        ({"op": "trim", "id": "r2", "start_delta": -0.28}, True),  # the repro: 0.62 -> 0.9 s
+        ({"op": "trim", "id": "r1", "end_delta": 0.3}, True),  # the other row's edge
+        ({"op": "trim", "id": "r1", "end": 8.5, "exact": True}, True),
+        ({"op": "trim", "id": "r2", "start_delta": 0.2}, False),  # shrinks it
+        ({"op": "trim", "id": "r2", "end_delta": -0.5}, False),  # keeps it
+        ({"op": "trim", "id": "r1", "start_delta": 0.5}, False),  # keeps it
+        ({"op": "trim", "id": "far", "end": 1.2, "exact": True}, False),  # not the pair's
+    ],
+)
+def test_only_the_overlap_two_exact_rows_had_before_the_op_is_left(
+    planner, video, op, refused
+) -> None:
+    """The layout's own overlap is not the op's, but an op that deepens it replays (#1413)."""
+    before = deep(video)
+    out = apply(before, op, planner, video)
+    if refused:
+        assert out.error == f"op 1 (trim {op['id']}): {ops.REPLAYS_EXACT}"
+        return
+    assert out.error is None
+    was = min(before[0]["end"], before[1]["end"]) - max(before[0]["start"], before[1]["start"])
+    r1, r2 = (next(r for r in out.after if r["id"] == x) for x in ("r1", "r2"))
+    assert min(r1["end"], r2["end"]) - max(r1["start"], r2["start"]) <= was + 1e-6
+
+
+@needs_ffmpeg
+def test_a_deeper_overlap_into_a_plain_row_is_refused(planner, video) -> None:
+    """An exact row that already overlaps a plain one (exact rows are not separated) may not
+    move further into it (#1413)."""
+    before = [row("r1", video, 3.28, 8.17, exact=True), row("r2", video, 7.55, 9.07)]
+    plan = planner.plan(before)
+    assert plan["r2"][0] < 8.17  # the layout plays 7.55-8.17 twice already
+    out = apply(before, {"op": "trim", "id": "r1", "end_delta": 0.3}, planner, video)
+    assert out.error == f"op 1 (trim r1): {ops.REPLAYS_EXACT}"
+    kept = apply(before, {"op": "trim", "id": "r1", "end_delta": -0.3}, planner, video)
+    assert kept.error is None
+
+
+def deepest(planner: edges.EdgePlanner, rows: list[dict[str, Any]], src: str) -> float:
+    """The most footage of ``src`` two planned rows play twice, in seconds."""
+    shown = sorted((s, e) for x, s, e in visible(planner, rows).values() if x == src)
+    return max(
+        (min(a[1], b[1]) - b[0] for i, a in enumerate(shown) for b in shown[i + 1 :]),
+        default=0.0,
+    )
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [("t", 0.5, 6.0, False), ("r1", 5.2, 8.17, True), ("r2", 7.55, 9.07, True)],
+        [("t", 0.5, 7.9, False), ("r2", 7.55, 9.07, True)],
+    ],
+)
+def test_tighten_never_deepens_an_overlap_the_layout_had(planner, video, rows) -> None:
+    """t plans into the exact rows already; its piece after the pause keeps that depth (#1413)."""
+    before = [row(r, video, a, b, **({"exact": True} if x else {})) for r, a, b, x in rows]
+    out = apply(before, {"op": "tighten"}, planner, video)
+    assert out.error is None and out.adjustments[0].startswith("Tightened 1 clip")
+    assert deepest(planner, out.after, str(video)) <= deepest(planner, before, str(video)) + 1e-3
+
+
+@needs_ffmpeg
+def test_sequence_apply_refuses_a_deeper_overlap(planner, video, tmp_path, capsys) -> None:
+    p = planner.project
+    hl = {"style": "action", "sources": [{"path": str(video), "duration": 10.0}], "candidates": []}
+    write(p / "highlights.json", json.dumps(hl))
+    write(p / "ui" / "review.json", json.dumps({"segments": deep(video)}))
+    items = write(
+        tmp_path / "ops.json", json.dumps([{"op": "trim", "id": "r2", "start_delta": -0.28}])
+    )
+    code, doc = run_json(capsys, ["sequence", "apply", "p", str(items)])
+    assert (code, doc["error"]["code"]) == (1, "bad_args")
+    assert doc["error"]["message"].endswith(ops.REPLAYS_EXACT)
+    saved = json.loads((p / "ui" / "review.json").read_text(encoding="utf-8"))["segments"]
+    assert spans(saved) == spans(deep(video))
+
+
 @needs_ffmpeg
 def test_shorten_each_never_plays_two_overlapping_rows_it_made_exact_twice(planner, video) -> None:
     before = [row("r0", video, 0.53, 3.83), row("r1", video, 1.05, 5.55)]

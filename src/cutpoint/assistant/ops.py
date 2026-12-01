@@ -1025,7 +1025,18 @@ class _Pins:
 
 
 def _overlap(a: tuple[float, float], b: tuple[float, float]) -> bool:
-    return min(a[1], b[1]) - max(a[0], b[0]) > 1e-3
+    return _depth(a, b) > 1e-3
+
+
+def _depth(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """How far two ranges overlap (below 0: the gap between them)."""
+    return min(a[1], b[1]) - max(a[0], b[0])
+
+
+def _deeper(now: tuple[tuple[float, float], ...], was: tuple[tuple[float, float], ...]) -> bool:
+    """Whether the pair of ranges ``now`` overlaps more than the pair ``was`` did: only the
+    overlap the layout had before an op is not the op's (#1413)."""
+    return _depth(*now) > max(_depth(*was), 0.0) + 1e-3
 
 
 def _touch(a: tuple[float, float], b: tuple[float, float]) -> bool:
@@ -1144,9 +1155,8 @@ def _pin_neighbours(
                 continue
             moved = abs(now[0] - old[0]) > 1e-3 or abs(now[1] - old[1]) > 1e-3
             separated = moved and sid in held
-            if separated or any(  # an overlap the layout had before is not the op's
-                g["source"] == src and _overlap(raw(g), now) and not _overlap(before_at(g), old)
-                for g in guards
+            if separated or any(  # the overlap the layout had before is not the op's, more is
+                g["source"] == src and _deeper((raw(g), now), (before_at(g), old)) for g in guards
             ):
                 out.append({**r, "start": old[0], "end": old[1], "exact": True})
                 pins.pinned.append(sid)
@@ -1160,12 +1170,12 @@ def _pin_neighbours(
     walls = [r for r in rows if r.get("exact") and r["source"] in sources]
 
     def meets(r: dict[str, Any]) -> Iterator[dict[str, Any]]:
-        """The walls ``r`` plays footage of, but not one its row already played (the layout's
-        own overlap, not the op's)."""
+        """The walls ``r`` plays more footage of than its row did before the op (the layout's
+        own overlap is not the op's, but more of it is: #1413)."""
         for w in walls:
             same = w is not r and w["source"] == r["source"]
-            now = same and _overlap((w["start"], w["end"]), (r["start"], r["end"]))
-            if now and not _overlap(before_at(w), before_at(r)):
+            now = ((w["start"], w["end"]), (r["start"], r["end"]))
+            if same and _deeper(now, (before_at(w), before_at(r))):
                 yield w
 
     clamped = set()  # rows the clamp below made shorter (a range wrong as asked: _check's)
