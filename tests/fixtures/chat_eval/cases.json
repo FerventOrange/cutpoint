@@ -1388,6 +1388,105 @@
    "tags": [
     "set_output"
    ]
+  },
+  {
+   "id": "col-dull-fix",
+   "group": "color",
+   "fixture": "shooter_uncredited",
+   "sequence": "short",
+   "message": "it all looks a bit dull, can you fix the colour",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "edit": true,
+     "color": true
+    },
+    "ops_required": [
+     "color"
+    ],
+    "ops_forbidden": [
+     "remove",
+     "add"
+    ]
+   },
+   "tags": [
+    "color"
+   ]
+  },
+  {
+   "id": "col-less-washed-out",
+   "group": "color",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "make it look less washed out",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "color"
+    ],
+    "ops_forbidden": [
+     "remove"
+    ]
+   },
+   "tags": [
+    "color"
+   ]
+  },
+  {
+   "id": "col-off-with-remove",
+   "group": "color",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "drop the last clip and turn the colour correction off",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "remove",
+     "color"
+    ],
+    "removed_count": {
+     "min": 1,
+     "max": 1
+    }
+   },
+   "tags": [
+    "color"
+   ]
+  },
+  {
+   "id": "col-dull-moment-no-color",
+   "group": "color",
+   "fixture": "podcast_talk",
+   "sequence": "bits",
+   "message": "the last clip is a dull moment, drop it",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "color": false
+    },
+    "ops_required": [
+     "remove"
+    ],
+    "ops_forbidden": [
+     "color"
+    ]
+   },
+   "tags": [
+    "color"
+   ]
+  },
+  {
+   "id": "col-advice",
+   "group": "color",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "what does the auto colour setting do?",
+   "expect": {
+    "outcome": "reply_only"
+   },
+   "tags": [
+    "color"
+   ]
   }
  ]
 }

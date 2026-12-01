@@ -338,6 +338,55 @@ def test_the_model_reading_never_sets_or_clears_the_output_flag() -> None:
     assert intent.merge(plain, intent.Intent(output=True)).output is False
 
 
+# -- a color change of the color op (#1410) --------------------------------------------------------
+
+COLORS = [
+    ("fix the colours", True),
+    ("color grade it", True),
+    ("colour-grade the clips", True),
+    ("auto color at 70% strength", True),
+    ("no colour correction", True),  # negated: color off is a change too
+    ("turn the color off", True),
+    ("the footage looks washed out", True),
+    ("fix the washed-out look", True),
+    ("it looks a bit dull", True),
+    ("boost the saturation", True),
+    ("it's oversaturated", True),
+    ("remove the green tint", True),
+    ("fix the white balance", True),
+    ("use underwater mode", True),
+    ("grade the footage", True),
+    ("regrade it", True),
+    # no color change of the op's
+    ("add the colour commentary bit", False),
+    ("keep the color-commentator part", False),
+    ("the red team wins at 3:00", False),
+    ("a colorful montage", False),
+    ("add the clip with the coloured smoke", False),
+    ("remove the dull moments", False),
+    ("add the underwater clips", False),
+    ("the climb with the steep grade", False),
+    ("a top-grade montage", False),
+    ("the distinct moment after the jump", False),
+    ("make it brighter", False),
+    ("apply my LUT", False),
+]
+
+
+@pytest.mark.parametrize(("text", "asked"), COLORS, ids=[text for text, _ in COLORS])
+def test_a_color_change_is_found_by_its_words(text: str, asked: bool) -> None:
+    assert intent.colors(text) is asked
+    read = intent.Intent.from_regex(text)
+    assert read.color is asked and (read.edit or not asked)
+
+
+def test_the_model_reading_never_sets_or_clears_the_color_flag() -> None:
+    regex = intent.Intent.from_regex("fix the colours")
+    assert intent.merge(regex, intent.Intent()).color is True
+    plain = intent.Intent.from_regex("hello")
+    assert intent.merge(plain, intent.Intent(color=True)).color is False
+
+
 # -- a request to take time off (#1354) ------------------------------------------------------------
 
 TRIMS_TIME = [

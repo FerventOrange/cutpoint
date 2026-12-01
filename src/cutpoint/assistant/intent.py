@@ -707,6 +707,29 @@ def outputs(text: str) -> bool:
     return bool(_OUTPUTS.search(text))
 
 
+# A color change the color op makes (#1410): the color or its grade, saturation, a tint, the
+# white balance, a washed-out, dull or faded look, the underwater mode. Not "colour commentary",
+# "colorful" or "coloured smoke", nor a dull moment ("remove the dull bits"), a grade that is no
+# color ("a steep grade", "top-grade") or underwater footage ("add the underwater clips"); a LUT
+# is no op of the chat. Warmer, cooler or brighter are none either: the op only fixes or turns off
+# the color.
+_COLORS = re.compile(
+    r"(?<![\w-])(?:colou?rs?(?![\w-]|[^\S\n]+comment\w*)|colou?r(?:[ -]?grad\w*|[ -]?correct\w*)"
+    r"|grading|regrad\w*|grade (?:it|them|the (?:footage|video|clips?|shots?))"
+    r"|(?:de|over|under)?saturat\w*|tint(?:s|ed)?|white[ -]balance|washed[ -]out"
+    r"|(?:looks?|looking|too|so|bit) (?:dull|faded|flat)|dull (?:footage|look|image|picture)"
+    r"|underwater (?:mode|grad\w*|correction|look|setting))(?![\w-])",
+    re.I,
+)
+
+
+def colors(text: str) -> bool:
+    """Whether an English message asks for a color change the color op makes (:data:`_COLORS`);
+    negated too ("no color correction" turns it off). Such a turn gets a late rule for the color
+    op (``prompting.color_rule``) and counts as asking for an edit."""
+    return bool(_COLORS.search(text))
+
+
 def names_one_clip(text: str) -> bool:
     """Whether ``text`` names one clip anywhere ("m3", "clip 3", "the second clip", "the last
     clip"): a time to cut is then that clip's (:func:`cut_seconds` reads none)."""
@@ -782,8 +805,8 @@ class Intent:
     ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
     :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
     ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
-    they read them, as are ``tightens`` (:func:`tightens`) and ``output`` (:func:`outputs`,
-    which also sets ``edit``)."""
+    they read them, as are ``tightens`` (:func:`tightens`), ``output`` (:func:`outputs`) and
+    ``color`` (:func:`colors`); the last two also set ``edit``."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -799,13 +822,14 @@ class Intent:
     cut_seconds: float | None = None
     tightens: bool = False
     output: bool = False
+    color: bool = False
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
         """The intent of ``text`` read by the English regexes of this module."""
         return cls(
             target_seconds=target_seconds(text),
-            edit=edits(text) or outputs(text),
+            edit=edits(text) or outputs(text) or colors(text),
             advice=asks_advice(text),
             remove=wants_removal(text),
             clear=bool(CLEARS.search(text)),
@@ -818,6 +842,7 @@ class Intent:
             cut_seconds=cut_seconds(text),
             tightens=tightens(text),
             output=outputs(text),
+            color=colors(text),
         )
 
 
@@ -861,4 +886,5 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         cut_seconds=regex.cut_seconds,
         tightens=regex.tightens,
         output=regex.output,
+        color=regex.color,
     )

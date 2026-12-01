@@ -217,9 +217,12 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
         "clear",
         "scalpel",
         "output",
+        "color",
     }
     output = [c for c in cases if c["group"] == "output"]
     assert output and all("set_output" in c["tags"] for c in output)
+    color = [c for c in cases if c["group"] == "color"]
+    assert color and all("color" in c["tags"] for c in color)
     scalpel = [c for c in cases if c["group"] == "scalpel"]
     assert scalpel and all("scalpel" in c["tags"] for c in scalpel)
     for c in scalpel:  # a planned op's case is xfail; of the chat's ops', only a known miss
