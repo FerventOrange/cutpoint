@@ -198,11 +198,42 @@ def test_exact_rows_dropped_rows_and_rows_without_transcript_stay() -> None:
     assert "1 exact clip left whole" in line
 
 
+def test_a_clip_hidden_in_a_named_clip_goes_as_without_ids() -> None:
+    planner = Planner({A: WORDS}, edges={"in": (12.0, 12.0)})  # the export drops "in"
+    seq = [row(), row("in", 12.0, 13.0)]
+    out = tighten(seq, {"ids": ["c1"]}, planner)
+    assert out.error is None
+    assert "in" not in [r["id"] for r in out.after]  # it lay in the cut pause
+    assert out.range_removed == ["in"]
+    # one outside the cut pause stays hidden in its piece
+    planner = Planner({A: WORDS}, edges={"in": (15.5, 15.5)})
+    out = tighten([row(), row("in", 15.5, 16.5)], {"ids": ["c1"]}, planner)
+    assert out.error is None and out.range_removed == []
+    assert [r["id"] for r in out.after][-1] == "in"
+
+
 def test_nothing_to_cut_is_an_error_with_what_was_left() -> None:
     out = tighten([row("ex", exact=True), {"id": "b1", "source": B, "start": 1, "end": 9}])
     assert out.error == (
         "op 1 (tighten): no pause over 1 s inside the clips to cut; 1 clip has no transcript, "
-        "left as it was; 1 exact clip left whole; tell the user, or give a smaller max_pause"
+        "left as it was; 1 exact clip left whole; tell the user"
+    )
+    out = tighten([row(start=14.0, end=17.5)])  # its one pause is 1.1 s
+    assert out.error == (
+        "op 1 (tighten): no pause over 1 s inside the clips to cut; tell the user, or give a "
+        "smaller max_pause"
+    )
+    out = tighten([row(start=14.0, end=15.0)], {"max_pause": 0.6})  # at the lower bound
+    assert out.error == "op 1 (tighten): no pause over 0.6 s inside the clips to cut; tell the user"
+
+
+def test_tightening_twice_says_the_clips_are_exact_pieces_already() -> None:
+    once = tighten([row()])
+    assert once.error is None
+    twice = tighten(once.after, {"max_pause": 0.6})
+    assert twice.error == (
+        "op 1 (tighten): the clips are exact pieces already (tightened or cut exactly); "
+        "tell the user"
     )
 
 
@@ -250,6 +281,18 @@ def test_the_sequence_cap_is_checked() -> None:
         ("tighten it by 20 s", False),  # a length to cut: shorten
         ("trim the silence at the start of clip 2", False),  # a clip's edge: trim
         ("make it tighter", False),
+        ("remove the clip with the long silence", False),  # a clip goes
+        ("drop the clips that are mostly dead air", False),
+        ("remove clip 3 because of the long pause", False),
+        ("remove the pauses and cut 20 s off the end", False),  # a length to cut: shorten
+        ("remove the dead air and shorten it by 30 s", False),
+        ("remove pauses longer than 2 seconds", True),  # the pauses' length: max_pause
+        ("cut silences over 1.5 s", True),
+        ("tighten pauses above 2s", True),
+        ("shorten the pauses to 1 second", True),
+        ("remove the 2-second pauses", True),
+        ("remove pauses longer than 2 s and cut 20 s off the end", False),
+        ("tighten the intro to 10 s", False),
     ],
 )
 def test_the_intent_words_of_tighten(text: str, wanted: bool) -> None:
@@ -265,6 +308,11 @@ def test_a_tighten_turn_gets_its_late_rule_and_a_cut_of_seconds_wins() -> None:
     )
     assert prompting.cut_rule(Intent.from_regex("should I tighten it?")) == ""
     assert intent.merge(Intent.from_regex("cut the dead air"), Intent()).tightens
+    for text in (
+        "remove the pauses and cut 20 s off the end",
+        "remove the dead air and shorten it by 30 s",
+    ):
+        assert prompting.cut_rule(Intent.from_regex(text)) != prompting.TIGHTEN_RULE, text
 
 
 def test_the_summary_of_a_tighten_proposal_passes_the_claim_check() -> None:
@@ -276,3 +324,4 @@ def test_the_summary_of_a_tighten_proposal_passes_the_claim_check() -> None:
     ):
         assert ops.summary_gap(summary, out.diff) is None, summary
     assert ops.summary_gap("Removed clip 1.", out.diff) is not None
+    assert ops.summary_gap("Removed the long pauses and clip 2.", out.diff) is not None

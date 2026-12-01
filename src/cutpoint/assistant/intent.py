@@ -640,22 +640,34 @@ _TAKES_OUT = (
     r"|shorten(?:s|ed)?|shrink(?:s|ing)?|kill(?:s|ed)?|get rid of|take out|cut out|lose"
 )
 _TIGHTENS = re.compile(
-    rf"(?<![\w-])(?:{_TAKES_OUT})(?![\w-])[^.;,!?\n]{{0,40}}?(?<![\w-]){_PAUSE_WORDS}(?![\w-])"
+    rf"(?<![\w-])(?:{_TAKES_OUT})(?![\w-])"
+    # no clip between the verb and the pauses: "remove the clip with the long silence" drops it
+    r"(?:(?!\b(?:clips?|moments?|m\d+)\b)[^.;,!?\n]){0,40}?"
+    rf"(?<![\w-]){_PAUSE_WORDS}(?![\w-])"
     r"(?!\s+(?:at|before|after|from)\b)",  # "the silence at the start" is a clip's edge: a trim
     re.I,
 )
 _TIGHTEN_VERB = re.compile(r"(?<![\w-])tighten(?:s|ed|ing)?(?![\w-])", re.I)
+# A length of the pauses themselves, the op's max_pause, not time to cut: "pauses longer than
+# 2 seconds", "silences over 1.5 s", "the pauses to 1 second", "2-second pauses"
+_PAUSE_LENGTH = re.compile(
+    rf"(?<![\w-]){_PAUSE_WORDS}\s+(?:longer than|over|above|of (?:more than|over)|to)\s+"
+    rf"{_NUM}{_UNIT}|(?<![\w:.]){_NUM}{_UNIT}\s+(?:long\s+)?{_PAUSE_WORDS}(?![\w-])",
+    re.I,
+)
 
 
 def tightens(text: str) -> bool:
     """Whether an English message asks to take the pauses out of its clips: a verb that takes
-    out pauses, silences or dead air ("cut the dead air", "remove long pauses in clip 3"), or
-    "tighten" with no length in English units ("tighten it"; "tighten it by 20 s" takes time
-    off). Negated, it asks none ("don't remove the pauses"). Such a turn gets a late rule to use
-    ``tighten`` (``prompting.cut_rule``)."""
-    if _wanted(_TIGHTENS, text):
-        return True
-    return _wanted(_TIGHTEN_VERB, text) and not _NUM_UNIT.search(text)
+    out pauses, silences or dead air with no clip between them ("cut the dead air", "remove
+    long pauses in clip 3"; not "remove the clip with the long silence"), or "tighten"; either
+    with no length in English units but one of the pauses ("remove pauses longer than 2 s";
+    "tighten it by 20 s", "remove the pauses and cut 20 s" take time off). Negated, it asks
+    none ("don't remove the pauses"). Such a turn gets a late rule to use ``tighten``
+    (``prompting.cut_rule``)."""
+    if _NUM_UNIT.search(_PAUSE_LENGTH.sub(" ", text)):  # a length to cut: shorten
+        return False
+    return _wanted(_TIGHTENS, text) or _wanted(_TIGHTEN_VERB, text)
 
 
 def names_one_clip(text: str) -> bool:

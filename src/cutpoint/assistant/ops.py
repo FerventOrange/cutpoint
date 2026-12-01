@@ -110,7 +110,9 @@ CLAIMS = (
         # "removed 7 long pauses" (tighten) removes no clip
         r"(?:remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|drop(?:s|ped|ping)?"
         r"|cut(?:s|ting)? (?:out|down))(?!(?:\s+(?:the|all|any|some|long|longer|\d+))*"
-        r"\s+(?:pauses?|silences?|dead air)\b)",
+        r"\s+(?:pauses?|silences?|dead air)\b"
+        # ... unless the clause goes on to name a clip: "removed the pauses and clip 2"
+        r"(?![^.;!?\n]*?\band\s+(?:the\s+)?(?:clips?|moments?|m\d+)\b))",
         ("removed",),
     ),
     (
@@ -938,14 +940,14 @@ def _tighten(
     events: dict[str, list[amounts.Guard]] = {}  # per source
     out: list[dict[str, Any] | None] = []  # None: a row the export drops, decided at the end
     hidden: list[dict[str, Any]] = []
-    tightened = pauses = bare = whole = 0
+    tightened = pauses = bare = whole = looked = 0
     for row, size in zip(rows, sizes, strict=True):
-        if chosen is not None and row["id"] not in chosen:
-            out.append(row)
-            continue
-        if size <= 0:  # inside another clip: the export drops it
+        if size <= 0:  # inside another clip: the export drops it (named or not)
             out.append(None)
             hidden.append(row)
+            continue
+        if chosen is not None and row["id"] not in chosen:
+            out.append(row)
             continue
         if row.get("exact"):
             whole += 1
@@ -957,6 +959,7 @@ def _tighten(
             bare += 1
             out.append(row)
             continue
+        looked += 1
         ps, pe = (edges or {}).get(row["id"], (row["start"], row["end"]))
         ps, pe = max(0.0, ps), min(pe, durations.get(src) or math.inf)
         # only an event and its reaction keep their pauses: in a dialogue stretch the words
@@ -980,10 +983,16 @@ def _tighten(
             out.append({**_range_row(new, taken, durations, where)[1], "label": label})
     if not tightened:
         scope = "the clips" if chosen is None else "the clips named"
+        if whole and not bare and not looked:  # tightened before: a smaller max_pause cuts none
+            raise OpsError(
+                f"{where}: {scope} are exact pieces already (tightened or cut exactly); "
+                "tell the user"
+            )
+        smaller = ", or give a smaller max_pause" if looked and most > lo else ""
         raise OpsError(
             f"{where}: no pause over {most:g} s inside {scope} to cut"
             + _tighten_notes(bare, whole)
-            + "; tell the user, or give a smaller max_pause"
+            + f"; tell the user{smaller}"
         )
     left = [r for r in out if r is not None]
     behind = iter(hidden)
