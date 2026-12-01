@@ -418,6 +418,17 @@ def load_segments(path: Path) -> list[dict[str, Any]]:
     items = read_json_file(path)
     if not isinstance(items, list) or not items:
         raise ValueError(f"{path} must contain a non-empty JSON list")
+    return segment_moments(items, path.parent)
+
+
+def segment_moments(items: list[Any], base: Path) -> list[dict[str, Any]]:
+    """The moments of the segments ``items`` (:func:`load_segments`; relative sources are taken
+    against ``base``): a segments file's list, or a project's sequence (``clips --sequence``).
+
+    Raises:
+        ValueError: If a segment is invalid or two share an id.
+        FileNotFoundError: If a source video is missing.
+    """
     ids = segment_ids(items)
     moments = []
     for i, item in enumerate(items, 1):
@@ -428,7 +439,7 @@ def load_segments(path: Path) -> list[dict[str, Any]]:
             raise ValueError(f"Segment {i} needs source, start and end: {item!r}") from None
         if drive := drive_relative(str(item["source"])):  # Windows: against drive's current folder
             raise ValueError(f"Segment {i}: {drive_relative_error(item['source'], drive)}")
-        identity, io_path = segment_source(src, path.parent)
+        identity, io_path = segment_source(src, base)
         if not io_path.is_file():
             raise FileNotFoundError(f"Segment {i}: source not found: {io_path}")
         if end <= start or start < 0:
@@ -589,7 +600,8 @@ class RenderResult:
 class Selection:
     """The moments :func:`export_clips` exports: the ``segments`` file (hand-picked JSON,
     exported exactly, in its order; ``order="arc"`` reorders a ``cutpoint mix`` file, see
-    :func:`order_moments`), else the candidates ``ids``, else the top ``top`` by score, else the
+    :func:`order_moments`; or its rows, a project's sequence, always in their order), else the
+    candidates ``ids``, else the top ``top`` by score, else the
     best moments that fit the style's ``target_total`` (:func:`cutpoint.default_fit.fit_target`;
     ``suggested_top`` is their count). ``max_total`` keeps the best-scoring moments whose summed
     length fits (e.g. 60 s for a Short). Candidates marked ``must_include`` (confident crashes,
@@ -600,7 +612,7 @@ class Selection:
 
     top: int | None = None
     ids: list[str] | None = None
-    segments: Path | None = None
+    segments: Path | list[dict[str, Any]] | None = None
     order: str | None = None
     max_total: float | None = None
 
@@ -1504,7 +1516,10 @@ def _ordered_moments(
     (order ``segments``, or ``arc``), else the selected candidates in ``order`` (default: the
     ``style``'s)."""
     order = selection.order
-    if selection.segments is not None:
+    if isinstance(selection.segments, list):  # a project's sequence (clips --sequence)
+        ordered = segment_moments(selection.segments, project)
+        order = "segments"
+    elif selection.segments is not None:
         ordered = load_segments(selection.segments)
         if order == "arc":  # the file's order is the day's order
             ordered = order_moments(index_sources(ordered), "arc")

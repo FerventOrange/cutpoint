@@ -1,0 +1,191 @@
+"""``clips --sequence`` and ``assemble <project> --sequence`` (#1384): the project's sequence
+(``ui/review.json``) exported as ``cutpoint ui`` exports it, at the edges ``sequence show`` plans.
+
+The project, its moments and sources are invented; the export is stubbed except in the one
+test that cuts a generated video.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from conftest import needs_ffmpeg, run_json, write
+from cutpoint import assemble, clips, sequence, sources
+from cutpoint.assistant import edges
+from cutpoint.segments import moment_id
+
+
+def _words(_src, _lang=None):
+    return [{"word": f"w{n}", "start": n * 0.5, "end": n * 0.5 + 0.4} for n in range(20)]
+
+
+def _project(home: Path, source: str, rows: list[tuple[float, float, bool]]) -> Path:
+    """Project ``p`` of a 10 s ``source`` whose sequence is ``rows`` (start, end, exact), the
+    first two joined with a fade."""
+    p = home / "projects" / "p"
+    cands = [{"id": "h001", "source": source, "start": 1.0, "end": 3.0, "score": 90, "label": "a"}]
+    hl = {"style": "action", "sources": [{"path": source, "duration": 10.0}], "candidates": cands}
+    write(p / "highlights.json", json.dumps(hl))
+    segs = [
+        {"id": moment_id(source, s, e), "source": source, "start": s, "end": e, "label": f"m{n}"}
+        | ({"exact": True} if exact else {})
+        for n, (s, e, exact) in enumerate(rows, 1)
+    ]
+    joins = [{"a": segs[0]["id"], "b": segs[1]["id"], "transition": "fade"}]
+    write(p / "ui" / "review.json", json.dumps({"segments": segs, "joins": joins}))
+    return p
+
+
+@pytest.fixture
+def project(home: Path, tmp_path: Path) -> Path:
+    source = str(write(tmp_path / "v" / "a.mp4"))
+    return _project(home, source, [(6.0, 7.3, True), (1.0, 2.2, False)])
+
+
+def _segments(p: Path) -> list[dict[str, Any]]:
+    return json.loads((p / "ui" / "review.json").read_text(encoding="utf-8"))["segments"]
+
+
+@pytest.fixture
+def exported(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The calls of ``clips``' export (selection and options), nothing exported."""
+    calls: list[dict[str, Any]] = []
+
+    def export(project, *, selection, options, out_dir=None, force=False):
+        calls.append({"selection": selection, "options": options})
+        return project / "clips"
+
+    monkeypatch.setattr(clips, "export_clips", export)
+    return calls
+
+
+def test_clips_sequence_exports_the_rows_in_order_with_the_planner_s_settings(
+    project: Path, exported: list, capsys
+) -> None:
+    code, doc = run_json(capsys, ["clips", "p", "--sequence"])
+    assert code == 0 and doc["ok"] and doc["project"] == str(project)
+    [call] = exported
+    assert call["selection"].segments == _segments(project)  # in order, exact kept
+    opts = call["options"]  # cutpoint ui's clips job: tails and speech on, the rest default
+    assert (opts.smart_tail_on, opts.speech_aware, opts.event_tails) == (True, True, None)
+    assert not opts.extend.active
+
+
+def test_no_smart_tail_and_no_speech_aware_win_on_every_row(project: Path, exported: list) -> None:
+    from cutpoint import cli  # noqa: PLC0415
+
+    assert cli.main(["clips", "p", "--sequence", "--no-smart-tail", "--no-speech-aware"]) == 0
+    [call] = exported
+    rows = call["selection"].segments
+    assert all(r["smart_tail"] is False and r["speech_aware"] is False for r in rows)
+    assert (call["options"].smart_tail_on, call["options"].speech_aware) == (False, False)
+
+
+@pytest.mark.parametrize("cmd", ["clips", "assemble"])
+@pytest.mark.parametrize("other", [["--segments", "x.json"], ["--top", "2"], ["--ids", "h001"]])
+def test_sequence_goes_with_no_other_selection(project: Path, capsys, cmd, other) -> None:
+    from cutpoint import cli  # noqa: PLC0415
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main([cmd, "p", "--sequence", *other])
+    assert exc.value.code == 2 and "not allowed with argument" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cmd", ["clips", "assemble"])
+@pytest.mark.parametrize(
+    ("review", "code", "says"),
+    [
+        (None, "not_found", "review.json not found"),
+        ({"segments": []}, "error", "has no clips"),
+        ("{broken", "error", "fix or delete ui/review.json"),
+    ],
+)
+def test_no_sequence_to_export_is_an_error_naming_where_to_make_one(
+    project: Path, exported: list, capsys, cmd, review, code, says
+) -> None:
+    file = project / "ui" / "review.json"
+    if review is None:
+        file.unlink()
+    else:
+        file.write_text(review if isinstance(review, str) else json.dumps(review), "utf-8")
+    before = file.read_bytes() if file.exists() else None
+    got, doc = run_json(capsys, [cmd, "p", "--sequence"])
+    assert got == 1 and doc["error"]["code"] == code and says in doc["error"]["message"]
+    if review is not None and not isinstance(review, str):
+        assert "cutpoint sequence" in doc["error"]["message"]
+    assert (file.read_bytes() if file.exists() else None) == before and not exported
+
+
+def _fake_export(project, *, selection, options, out_dir, temporary=False, force=False):
+    """Writes empty clips and the manifest ``export_clips`` would, ids from the rows."""
+    entries = []
+    for n, row in enumerate(selection.segments, 1):
+        name = f"{n:03d}_{row['label']}.mp4"
+        write(out_dir / name, b"")
+        entries.append({"file": name, "id": row["id"]})
+    write(out_dir / "manifest.json", json.dumps({"clips": entries}))
+    return out_dir
+
+
+@pytest.mark.parametrize("given", [[], ["--transition", "fade"], ["--joins", "j.json"]])
+def test_assemble_sequence_uses_the_saved_joins_unless_joins_is_given(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, given: list[str]
+) -> None:
+    joined = []
+    monkeypatch.setattr(assemble, "export_clips", _fake_export)
+    monkeypatch.setattr(assemble, "assemble", lambda d, out, join: joined.append(join) or out)
+    mine = [{"from": "001_m1.mp4", "to": "002_m2.mp4", "transition": "cut"}]
+    write(project / "j.json", json.dumps({"joins": mine}))
+    given = [str(project / "j.json") if a == "j.json" else a for a in given]
+    code, doc = run_json(capsys, ["assemble", "p", "--sequence", *given])
+    assert code == 0, doc["error"]
+    [join] = joined
+    saved = [{"from": "001_m1.mp4", "to": "002_m2.mp4", "transition": "fade"}]
+    assert join.joins == (mine if "--joins" in given else saved)
+    assert join.transition == ("fade" if "fade" in given else "cut")  # the other joins'
+
+
+def test_saved_joins_of_clips_not_next_to_each_other_are_left_out(project: Path) -> None:
+    state = sequence.load(project)
+    a, b = (s["id"] for s in state.segments)
+    files = [{"id": b, "label": "x"}, {"id": a, "label": "y"}]  # the pair reversed
+    out = _fake_export(project, selection=clips.Selection(segments=files), options=None,
+                       out_dir=project / "c")  # fmt: skip
+    assert assemble.sequence_joins(out, sequence.joins(state)) == []
+
+
+@needs_ffmpeg
+def test_the_exported_edges_are_those_the_sequence_plans(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(sources, "source_words", _words)
+    # an exact row cut hard, and a row ending mid-word that the export moves
+    p = _project(home, str(video), [(6.0, 7.3, True), (1.0, 2.2, False)])
+    code, doc = run_json(capsys, ["clips", "p", "--sequence"])
+    assert code == 0, doc["error"]
+    manifest = json.loads((p / "clips" / "manifest.json").read_text(encoding="utf-8"))
+    got = {c["id"]: (c["start"], c["end"]) for c in manifest["clips"]}
+    rows = _segments(p)
+    planned = edges.EdgePlanner(p).plan(rows)
+    assert set(got) == set(planned)
+    for rid, edge in planned.items():
+        assert got[rid] == pytest.approx(edge, abs=0.01)
+    assert got[rows[0]["id"]] == pytest.approx((6.0, 7.3), abs=0.01)  # exact: its own edges
+    assert got[rows[1]["id"]] != pytest.approx((1.0, 2.2), abs=0.01)  # moved by the plan
+
+
+@pytest.mark.parametrize("bad", ["duplicate", "too_many"])
+def test_invalid_saved_joins_are_not_used(project: Path, bad: str) -> None:
+    doc = json.loads((project / "ui" / "review.json").read_text())
+    [j] = doc["joins"][:1]
+    doc["joins"] = (
+        [j, dict(j, transition="cut")]
+        if bad == "duplicate"
+        else [{"a": f"a{n}", "b": f"b{n}", "transition": "cut"} for n in range(501)]
+    )
+    write(project / "ui" / "review.json", json.dumps(doc))
+    assert sequence.joins(sequence.load(project)) == []

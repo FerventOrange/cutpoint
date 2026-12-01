@@ -38,6 +38,7 @@ what the footage is, pass their words with `--context "<the user's words>"` on `
 | Frame index for the AI Chat's visual search: `--visual-index` on `analyze` and `edit` (off by default; `"visual_index": true` in `config.json`) also writes the CLIP frame embeddings for `gaming`, `funny` and `commentary` footage; `action`, `sport` and `action-cam` always have them. Without a CUDA GPU (full install, CLIP weights present) `analyze`'s keyframes step writes a light index for the chat only instead (CLIP on the CPU, one frame every ~10 s plus a few per moment; same footage rule; `--skip keyframes` skips it); it ranks nothing, and a later GPU index replaces it. An out-of-memory stop is a WARNING and a `step_failed` warning, and `analyze` continues | |
 | VLM layer of `cutpoint events` through the shared vision model: Ollama with `qwen3.5:9b`, or a hosted Vision model the user allowed in the Models tab of `cutpoint ui` | |
 | `--json` result envelope on stdout: `paths`, `cache`, `analyze`, `detect`, `clips`, `assemble`, `edit`, `extend`, `capabilities`, `mix`, `stage`, `setup`, `crashes`, `profile`, `style ...`, `events`, `resume`, `rerank`, `sequence ...`, `360 ...` | |
+| Sequence edits: `cutpoint sequence show\|apply <project>` (the AI Chat's ops on the sequence `cutpoint ui` edits, `ui/review.json`), exported with `--sequence` on `clips` and `assemble <project>` | |
 | Custom styles: `cutpoint style list\|show\|create\|validate\|delete\|features` (weights over a built-in style, used with `--style NAME`; `applies_to` is stored only, `--style auto` ignores it) | |
 | Agent skill: `cutpoint skill install` (Claude Code), `cutpoint skill print` | |
 | Cache cleanup: `cutpoint cache --prune DAYS` removes source cache folders not used for DAYS days, `cutpoint cache --max-size SIZE` (`50GB`, `500MB`; a bare number is GB) the least recently used ones until the cache fits (`--all` also those of projects, `--dry-run` lists them); `cutpoint paths` shows the cache size. With `cache_max_size` in the user's `config.json`, `analyze`, `edit`, `events` and `360 analyze` end with that pass on their own (never project folders or folders in use) | |
@@ -222,9 +223,40 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
      ]
      ```
 
-     `uv run cutpoint clips clip-edit --segments segments.json`
+     `uv run cutpoint clips clip-edit --segments segments.json`, or
+   - build the project's sequence with ops (step 5; `{"op": "add", "id": "h001"}` per
+     moment) and export it: `uv run cutpoint clips clip-edit --sequence`.
 5. **Review.** Clips are `clips\001_<label>.mp4`, `002_...`, and `clips\manifest.json` maps each
-   to its source and times. Tell the user what was exported. Delete clips the user rejects and
+   to its source and times. Tell the user what was exported. To drop, reorder or trim clips,
+   edit the sequence, not the files. It is the one `cutpoint ui` shows (`ui/review.json`), empty
+   until `cutpoint ui` or `sequence apply` saves one; an open page with unsaved edits replaces
+   it when it saves.
+   - `uv run cutpoint sequence show clip-edit --json`: `rows` (`cli_id` `h001`, `id`, source,
+     planned start and end, `len`, `edit_from`/`edit_to` in seconds of the edited video,
+     `exact`), `length` and `base_key`.
+   - `uv run cutpoint sequence apply clip-edit ops.json --base <base_key> --json` (`-` reads
+     stdin; `--dry-run` first), ops a JSON list:
+
+     ```json
+     [{"op": "remove", "id": "h004"}, {"op": "move", "id": "h007", "to": 1},
+      {"op": "trim", "id": "h002", "end": 1219.5}, {"op": "cut_range", "edit_from": 30, "edit_to": 34.5}]
+     ```
+
+     `add` (`id`, `at`?, `start`?, `end`?), `add_range` (`file`, `start`, `end`, `at`?: an
+     exact source range), `remove` (`id`), `move` (`id`, `to`), `trim` (`id`, `start`?,
+     `end`? in source seconds, or `start_delta`/`end_delta`), `cut_range`/`keep_range`
+     (`edit_from`, `edit_to`), `shorten` (`seconds`, `from`?: `start`, `end`, `each`,
+     `evenly`), `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
+     `desc`?). Ids are `h001` or a row's `id`; positions count from 1; `"exact": true` (on
+     `add`, `trim`, the range ops and `shorten`) cuts at exactly the times given.
+     `outputs.line` is the result for the user. A wrong op is `bad_args` and `stale` means the sequence changed (`show` again);
+     either way nothing is written.
+   - Export it again: `uv run cutpoint clips clip-edit --sequence --force` (ask first, as for
+     `clips --force`), or assemble it directly (step 6). `--sequence` exports at the edges
+     `show` plans with the default timing options (`--extend*`, `--tail-*`, `--event-*`,
+     `--speech-max-*` move them); exact rows cut hard.
+
+   Only to assemble an exported clips folder as it is: delete clips the user rejects and
    rename to reorder (for example `005_x.mp4` to `001b_x.mp4`, and its `005_x.srt` to
    `001b_x.srt`, so `final.srt` keeps its subtitles).
 6. **Assemble.**
@@ -236,12 +268,15 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
    Writes `final.mp4` and `final.srt` in the project folder, and no timelines. If the user
    wants to keep editing in DaVinci Resolve or Final Cut Pro, add `--format fcpxml` (or
    `--format otio`): it writes only `final.fcpxml` (or `final.otio`) and `final.srt`,
-   referencing the clips, without making `final.mp4`.
+   referencing the clips, without making `final.mp4`. From the sequence:
+   `uv run cutpoint assemble clip-edit --sequence --transition fade --loudnorm` exports it into
+   a temporary folder and joins it with the joins saved with it (`--joins` replaces them,
+   `--transition` sets the others).
 7. **Report** the paths of `final.mp4` (or the timeline) and the clips folder.
 
 If the user wants only the final video and does not want to review clips, skip steps 4-6:
 `uv run cutpoint assemble clip-edit --top 8 --transition fade --loudnorm` (also `--ids`,
-`--segments`, `--max-total` and the `clips` export options such as `--vertical`) exports the
+`--segments`, `--sequence`, `--max-total` and the `clips` export options such as `--vertical`) exports the
 moments into a temporary folder, writes `final.mp4` and `final.srt`, and removes the temporary
 clips, also when it fails or is interrupted; an existing `clips` folder is not touched. With
 `--json` a `temporary_clips` warning says the clips were not kept.

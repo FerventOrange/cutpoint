@@ -1714,7 +1714,7 @@ run, so a layer that only read its cache leaves the key out.
 ## clips
 
 ```text
-cutpoint clips <project> [--top N | --ids h001 h004 ... | --segments FILE | --mix] [options]
+cutpoint clips <project> [--top N | --ids h001 h004 ... | --segments FILE | --sequence | --mix] [options]
 ```
 
 Exports moments as `001_<label>.mp4`, `002_<label>.mp4`, ... in playback order, plus
@@ -1777,6 +1777,7 @@ computer (a network folder) is not, so delete it by hand if no run is active.
 | `--top N` | Top N by score (default: the best moments that fit the style's target length, a moment longer than a third of it or that does not fit in the room left is skipped and the next one tried; a must-include crash is always kept, and if none fits the best one is taken). An automatic pick skips a candidate that mostly overlaps one already picked from the same source; `--ids` does not. |
 | `--ids ...` | Explicit candidate ids |
 | `--segments FILE` | Export exactly the listed segments in the listed order |
+| `--sequence` | Export the project's [sequence](#sequence) (`ui/review.json`) in its order, at the edges `sequence show` plans with the default timing options (`--extend*`, `--tail-min`, `--tail-max`, `--event-tails`, `--event-window` and `--speech-max-*` move the edges, as on any export): `--smart-tail` and `--speech-aware` are on unless `--no-smart-tail` / `--no-speech-aware` (which turn them off on every row, event tails too), exact rows cut hard. No saved sequence is `not_found`; an empty one an error |
 | `--max-total S` | Keep the best-scoring moments that fit in S seconds. An automatic pick skips a candidate that mostly overlaps one already picked from the same source; `--ids` does not. |
 | `--order` | `chronological`, `score`, `story` (default, except `commentary`: `chronological`; opens with the second-best moment, ends with the best) or `arc` (the default with `--mix`) |
 | `--vertical` | Centre-crop to 9:16, 1080x1920. Default folder `clips_vertical` |
@@ -1996,7 +1997,7 @@ cutpoint extend projects/my-edit/clips                      # speech boundaries 
 cutpoint assemble <clips_dir> [--out final.mp4] [--format mp4|fcpxml|otio] [--transition cut|fade]
                   [--fade-dur 0.25] [--audio-transition cut|crossfade] [--audio-fade S] [--joins FILE]
                   [--loudnorm] [--compress-peaks off|light|strong] [--captions] [--model MODEL] [--json]
-cutpoint assemble <project> [--top N | --ids h001 h004 ... | --segments FILE] [--max-total S]
+cutpoint assemble <project> [--top N | --ids h001 h004 ... | --segments FILE | --sequence] [--max-total S]
                   [the options above] [the export options of clips]
 ```
 
@@ -2094,11 +2095,13 @@ into a clip renamed during review are read from its manifest entry, matched by s
 
 `cutpoint assemble <project>` makes the final video without keeping clips. The positional is
 read as a project when it holds `highlights.json` (a bare name is also looked up in the
-projects folder, as for `clips`) or when `--segments` is given (then it is the project to
-write to, as for `clips --segments`). Everything else is a clips folder, as before; the
+projects folder, as for `clips`) or when `--segments` or `--sequence` is given (then it is
+the project to write to, as for `clips --segments`). Everything else is a clips folder, as before; the
 options below are then refused (`bad_args`, exit 1).
 
 - The moments are chosen as `clips` chooses them: `--top N`, `--ids`, `--segments FILE`,
+  `--sequence` (with the joins saved with it, as `cutpoint ui` joins it; `--joins` replaces
+  them and `--transition` sets the others),
   `--max-total S` and `--order` (default: the best moments that fit the style's target length, each at most a third of it, as `clips`; `suggested_top` of `highlights.json` is their count). `--mix` is
   not offered; pass `--segments <project>/mix_segments.json --order arc`.
 - They are exported with the export options of [`clips`](#clips): `--vertical`, `--size`,
@@ -2325,10 +2328,11 @@ A wrong op is `bad_args` (exit 1) and the message names it; nothing is written. 
 shows the result and writes nothing. `--base KEY` (the `base_key` of `show`) applies only while
 the sequence and `highlights.json` are unchanged, else `stale`; without it the ops apply to the
 sequence as read. `--out FILE` writes the result as a segments file for `clips --segments`
-instead (a new file; an existing one is `output_not_empty`). A file `ui/review.json` that
-cannot be read is never written over. An open `cutpoint ui` page shows the new sequence when it
-has no unsaved edits; saving its own edits replaces it. A CLI apply is not in the AI Chat's
-history.
+instead (a new file; an existing one is `output_not_empty`, a missing folder `not_found`). A
+file `ui/review.json` that cannot be read is never written over. `clips <project> --sequence`
+and `assemble <project> --sequence` export the sequence at the edges `show` plans (with the default timing options; `--extend*`, `--tail-*`, `--event-*` and `--speech-max-*` move them). An open
+`cutpoint ui` page shows the new sequence when it has no unsaved edits; saving its own edits
+replaces it. A CLI apply is not in the AI Chat's history.
 
 ## resume
 

@@ -90,6 +90,7 @@ from cutpoint.ffmpeg_utils import (
 )
 from cutpoint.planning import EXACT_AUDIO_FADE_S, manifest_entries
 from cutpoint.projectfiles import FINAL_VERTICAL, FINAL_VIDEO
+from cutpoint.segments import MAX_SEGMENTS
 from cutpoint.timeline import clip_offsets, per_join, write_timeline
 from cutpoint.transcribe import Transcriber, split_markers
 from cutpoint.utils import clip_files
@@ -1391,6 +1392,31 @@ def _report_joins(
 JOIN_TRANSITIONS = ("cut", "fade")  # what a join of ``assemble --joins`` can be
 
 
+def check_joins(raw: object) -> list[dict[str, str]]:
+    """The cleaned ``joins`` of a review (``ui/review.json``): a clip pair by segment id (``a``
+    then ``b``) and its ``transition``. The one rule set of ``cutpoint ui`` and
+    ``assemble --sequence``; a broken rule raises ``ValueError`` with the message the UI shows."""
+    if not isinstance(raw, list):
+        raise ValueError("joins must be a list")
+    if len(raw) > MAX_SEGMENTS:
+        raise ValueError(f"at most {MAX_SEGMENTS} joins")
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for i, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"join {i}: object expected")
+        a, b, kind = item.get("a"), item.get("b"), item.get("transition")
+        if not all(isinstance(s, str) and 0 < len(s) <= 64 for s in (a, b)):
+            raise ValueError(f"join {i}: a and b must be segment ids of 1-64 characters")
+        if (a, b) in seen:
+            raise ValueError(f"join {i}: the pair {a}, {b} is already set")
+        seen.add((a, b))
+        if kind not in JOIN_TRANSITIONS:
+            raise ValueError(f"join {i}: transition must be 'cut' or 'fade'")
+        out.append({"a": a, "b": b, "transition": kind})
+    return out
+
+
 def default_audio_transition(transition: str) -> str:
     """The audio transition that goes with the video ``transition``: ``cut`` with cuts,
     ``crossfade`` with fades."""
@@ -1718,6 +1744,7 @@ def assemble_project(
     export: ExportOptions | None = None,
     join: JoinOptions | None = None,
     force: bool = False,
+    sequence_joins: list[dict[str, str]] | None = None,
 ) -> Path:
     """Export the moments of ``project`` and assemble them (``cutpoint assemble <project>``).
 
@@ -1725,6 +1752,8 @@ def assemble_project(
     :func:`~cutpoint.clips.export_clips` (its ``vertical``, ``audio_fade`` and
     ``compress_peaks`` are baked into the clips; ``join`` gives the join the same ones, as in
     ``cutpoint edit``). ``join``: :func:`assemble`'s options. None: the defaults.
+    ``sequence_joins``: a sequence's saved joins (:func:`sequence_joins`), set on the exported
+    clips when ``join`` has no ``joins`` of its own.
 
     ``mp4``: the clips are exported into :func:`temporary_clips` and removed after the join, so
     the project keeps only ``out`` (default ``<project>/final.mp4``, ``final_vertical.mp4``
@@ -1746,7 +1775,7 @@ def assemble_project(
     _check_join(join)
     if join.output_format != "mp4":  # baked into the kept clips; the timeline uses them as they are
         clips_dir = export_clips(project, selection=selection, options=export, force=force)
-        return assemble(clips_dir, out, join=join)
+        return assemble(clips_dir, out, join=_with_joins(join, clips_dir, sequence_joins))
     if force:
         raise jsonout.ArgumentError(
             "--force replaces kept clips; assembling a project into an mp4 keeps none"
@@ -1754,4 +1783,28 @@ def assemble_project(
     out = out or project / (FINAL_VERTICAL if export.vertical else FINAL_VIDEO)
     with temporary_clips(project) as tmp:
         export_clips(project, selection=selection, options=export, out_dir=tmp, temporary=True)
-        return assemble(tmp, out, join=join)
+        return assemble(tmp, out, join=_with_joins(join, tmp, sequence_joins))
+
+
+def sequence_joins(clips_dir: Path, joins: list[dict[str, str]]) -> list[dict[str, str]]:
+    """A sequence's saved ``joins`` (``ui/review.json``: clip ids ``a`` then ``b`` and a
+    ``transition``) as :func:`read_joins` entries for the clips in ``clips_dir``, through its
+    manifest's ids; only pairs next to each other, as ``cutpoint ui``'s assemble passes them."""
+    files = clip_files(clips_dir)
+    ids = {name: e.get("id") for name, e in manifest_entries(clips_dir, files).items()}
+    chosen = {(j["a"], j["b"]): j["transition"] for j in joins}
+    return [
+        {"from": x.name, "to": y.name, "transition": chosen[pair]}
+        for x, y in pairwise(files)
+        if (pair := (ids.get(x.name), ids.get(y.name))) in chosen
+    ]
+
+
+def _with_joins(
+    join: JoinOptions, clips_dir: Path, saved: list[dict[str, str]] | None
+) -> JoinOptions:
+    """``join`` with the ``saved`` joins (:func:`sequence_joins`) of the clips in ``clips_dir``
+    when it has none of its own and any pair is in the clips."""
+    if join.joins is not None or not saved:
+        return join
+    return replace(join, joins=sequence_joins(clips_dir, saved) or None)

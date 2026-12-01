@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint import cache
+from cutpoint.assemble import check_joins
 from cutpoint.assistant import amounts, context, edges
 from cutpoint.assistant.ops import (
     Durations,
@@ -289,3 +290,13 @@ def check_base(state: State, base: str | None) -> None:
             f"the sequence or highlights.json changed since base key {base} (now {state.key}); "
             "run cutpoint sequence show again and apply on that; nothing was written"
         )
+
+
+def joins(state: State) -> list[dict[str, str]]:
+    """The joins saved with the sequence (``ui/review.json`` ``joins``: clip ids ``a`` then
+    ``b`` and a ``transition``), as ``cutpoint ui``'s assemble reads them: none when one is
+    invalid."""
+    try:
+        return check_joins((state.doc or {}).get("joins", []))
+    except ValueError:
+        return []
