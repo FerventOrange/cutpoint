@@ -613,9 +613,9 @@ class ExportOptions:
 
     Attributes:
         vertical: 9:16 output (center crop).
-        size: ``(width, height)`` forced instead of the largest source's (useful when 16:9 and
-            taller sources such as GoPro 8:7 are mixed; give the taller ones a ``crop`` so they
-            fill the frame); ignored with ``vertical``.
+        size: ``(width, height)`` forced instead of :func:`choose_format`'s (useful when 16:9
+            and taller sources such as GoPro 8:7 are mixed; give the taller ones a ``crop`` so
+            they fill the frame); ignored with ``vertical``.
         crop: ``auto``, ``none`` or ``W:H:X:Y`` for every source; None uses
             ``<project>/project.json``'s per-source ``crop`` map, else no crop.
         smart_tail_on, tail_min, tail_max: Override the style's smart-tail settings
@@ -1564,18 +1564,23 @@ def _export_format(
     pano: PanoExporter | None,
     vertical: bool,
     size: tuple[int, int] | None,
+    moments: list[dict[str, Any]] | None = None,
 ) -> OutputFormat:
     """The clips' output format (:func:`choose_format`, ``size``, or the 360 renders'; sets
-    ``pano.fmt`` to it).
+    ``pano.fmt`` to it). ``moments`` weigh each source by the length exported from it (default:
+    its duration).
 
     Raises:
         jsonout.ArgumentError: If ``size`` is not positive and even.
     """
-    fmt = choose_format(
-        [i for s, i in infos.items() if pano is None or not pano.handles(s)]
-        or list(infos.values()),
-        vertical,
-    )
+    used = [s for s in infos if pano is None or not pano.handles(s)] or list(infos)
+    weights = None
+    if moments is not None:
+        weights = [
+            sum(float(m["end"]) - float(m["start"]) for m in moments if m["source"] == s)
+            for s in used
+        ]
+    fmt = choose_format([infos[s] for s in used], vertical, weights)
     if size is not None and not vertical:
         w, h = size
         if w <= 0 or h <= 0 or w % 2 or h % 2:
@@ -1709,7 +1714,7 @@ def _plan_export(project: Path, setup: _Setup, options: ExportOptions, out_dir: 
         pano = None
 
     io_paths, infos = _read_sources(ordered, setup.hl)
-    fmt = _export_format(infos, pano, vertical, options.size)
+    fmt = _export_format(infos, pano, vertical, options.size, ordered)
     tail = setup.edges.tail
     logger.info(
         "Exporting %d clips at %dx%d@%d (%s order); smart tail %s",

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePath
@@ -765,20 +765,36 @@ class OutputFormat:
         return f"{pre}{geo},setsar=1,fps={self.fps},{color}format=yuv420p"
 
 
-def choose_format(infos: list[MediaInfo], vertical: bool) -> OutputFormat:
-    """Largest source resolution capped at 1080p (vertical: always 1080x1920).
+def choose_format(
+    infos: list[MediaInfo], vertical: bool, weights: Sequence[float] | None = None
+) -> OutputFormat:
+    """Output size of a non-vertical export (vertical: always 1080x1920).
+
+    The orientation is the one with most footage: ``weights`` (one per source, e.g. the
+    length of the moments exported from it; default: each source's duration) are summed per
+    orientation; portrait is height > width, a square source is landscape and a tie goes to
+    landscape. The reference is the largest source of that orientation (short side, then long
+    side); its short side is capped at 1080 and the long side follows its aspect (both even).
+    A clip of the other orientation is padded to this size by the clip filter.
 
     60 fps if any source is above 50 fps, else 30.
     """
-    ref = max(
-        infos, key=lambda i: (i.height, i.width)
-    )  # ties: the wider source (a 9:16 capture must not make a 16:9 cut vertical)
-    h = min(ref.height, 1080)
     fps = 60 if max(float(i.fps) for i in infos) > 50 else 30
     if vertical:
         return OutputFormat(width=1080, height=1920, fps=fps)
-    w = round(h * ref.width / ref.height / 2) * 2
-    return OutputFormat(width=w, height=h - h % 2, fps=fps)
+    ws = list(weights) if weights is not None else [i.duration for i in infos]
+    portrait = [i for i in infos if i.height > i.width]
+    share = sum(w for i, w in zip(infos, ws, strict=True) if i.height > i.width)
+    rest = sum(w for i, w in zip(infos, ws, strict=True) if i.height <= i.width)
+    pool = (portrait if share > rest else [i for i in infos if i.height <= i.width]) or infos
+    ref = max(pool, key=lambda i: (min(i.width, i.height), max(i.width, i.height)))
+    short, long_ = min(ref.width, ref.height), max(ref.width, ref.height)
+    sh = min(short, 1080)
+    sh -= sh % 2
+    lg = round(sh * long_ / short / 2) * 2
+    if ref.height > ref.width:
+        return OutputFormat(width=sh, height=lg, fps=fps)
+    return OutputFormat(width=lg, height=sh, fps=fps)
 
 
 def _export(

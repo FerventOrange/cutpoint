@@ -851,7 +851,8 @@ def _opt(flag: str, v: float | None) -> list[str]:
 
 def _picture_args(body: dict[str, Any]) -> list[str]:
     """``clips --crop`` and ``--size`` as the page sent them; not sent: the CLI's defaults (the
-    project's per-source crop, else none; the largest source's size, capped at 1080p)."""
+    project's per-source crop, else none; the size of the orientation with most footage, short
+    side capped at 1080)."""
     args = []
     crop, size = body.get("crop"), body.get("size")
     if crop is not None:
