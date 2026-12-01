@@ -151,6 +151,16 @@ def check_ops_forbidden(want: list[str], out: dict[str, Any]) -> str | None:
     return f"ops include {bad}" if bad else None
 
 
+def check_unchanged(want: list[str], out: dict[str, Any]) -> str | None:
+    """Each moment of ``want`` is still in the sequence with its range as it was."""
+    if out.get("after") is None:
+        return "no proposal"
+    was = {r["id"]: (r["start"], r["end"]) for r in out["before"]}
+    now = {r["id"]: (r["start"], r["end"]) for r in out["after"]}
+    changed = [i for i in want if now.get(i) != was.get(i)]
+    return f"{changed} changed" if changed else None
+
+
 def check_remove(want: list[str], out: dict[str, Any]) -> str | None:
     gone = removed(out)
     missing = [i for i in want if i not in gone]
@@ -333,6 +343,7 @@ CHECKS: dict[str, Check] = {
     "outcome": check_outcome,
     "ops_required": check_ops_required,
     "ops_forbidden": check_ops_forbidden,
+    "unchanged": check_unchanged,
     "remove": check_remove,
     "keep": check_keep,
     "removed_count": check_removed_count,

@@ -147,6 +147,37 @@ def test_cut_range_cuts_edit_time_through_the_planner(
     assert len(review(project)["segments"]) == 3  # the first clip split around the cut
 
 
+class WordsPlanner(TailPlanner):
+    """:class:`TailPlanner` with invented words: a 4 s pause after 43.0 s in h002."""
+
+    def words(self, source: str) -> list:
+        if not source.endswith("a.mp4"):
+            return []
+        return [{"word": "w", "start": s, "end": s + 0.5} for s in (41.0, 42.5, 47.0, 48.0)]
+
+
+def test_tighten_splits_a_clip_at_its_long_pause_into_exact_pieces(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(edges, "EdgePlanner", WordsPlanner)
+    items = [{"op": "tighten", "ids": ["h002", "h003"]}]
+    code, doc = run_json(capsys, ["sequence", "apply", "p", ops_file(tmp_path, items)])
+    assert code == 0, doc["error"]
+    out = doc["outputs"]
+    # 43.0-47.0 keeps 1 s: 3 s go; the pieces are exact at h002's planned edges (40-51)
+    assert (out["length_before"], out["length"]) == (16.0, 13.0)
+    assert out["adjustments"] == [
+        "Tightened 1 clip: cut 1 pause over 1 s, 3 s in all; each cut splits its clip into "
+        "exact pieces; 1 clip has no transcript, left as it was."
+    ]
+    saved = review(project)["segments"]
+    assert [(s["start"], s["end"], s.get("exact")) for s in saved[:2]] == [
+        (40.0, pytest.approx(43.85), True),
+        (pytest.approx(46.85), 51.0, True),
+    ]
+    assert saved[0]["label"] == saved[1]["label"] == "two" and len(saved) == 3
+
+
 def test_dry_run_writes_nothing(project: Path, tmp_path: Path, capsys) -> None:
     before = (project / "ui" / "review.json").read_bytes()
     argv = ["sequence", "apply", "p", ops_file(tmp_path, [{"op": "move", "id": "h003", "to": 1}])]

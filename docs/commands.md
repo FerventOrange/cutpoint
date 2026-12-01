@@ -2319,6 +2319,12 @@ sequence row by its `id` from `sequence show`. The ops:
 - `{"op": "cut_range" | "keep_range", "edit_from", "edit_to"}`: cut (or keep only) that
   stretch of the edited video, in its seconds as `show` gives them; the edges move to the nearest pause.
 - `{"op": "shorten", "seconds", "from"?}` (`start`, `end`, `each` or `evenly`, the default).
+- `{"op": "tighten", "max_pause"?, "ids"?}`: shortens every pause between words inside a clip
+  that is longer than `max_pause` (default 1 s, 0.6-10) to `max_pause`, in the clips `ids`
+  (default: all). No word is cut and the breaths before and after the words stay; pauses
+  inside an event and its reaction stay too. Each tightened clip becomes exact pieces at its planned edges (the first
+  keeps its id, all keep its label), joined with hard cuts. Exact clips and clips without a
+  transcript stay as they are; no pause to cut is an error.
 - `{"op": "order", "ids"}`; `{"op": "sort", "by": "time" | "score" | "length", "desc"?}`.
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
   the times given or worked out. Positions count from 1. The `color` op of the chat is refused:
