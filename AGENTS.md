@@ -246,7 +246,8 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
      exact source range), `remove` (`id`), `move` (`id`, `to`), `trim` (`id`, `start`?,
      `end`? in source seconds, or `start_delta`/`end_delta`), `cut_range`/`keep_range`
      (`edit_from`, `edit_to`), `shorten` (`seconds`, `from`?: `start`, `end`, `each`,
-     `evenly`), `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
+     `evenly`), `tighten` (`max_pause`? default 1 s, `ids`?: shortens pauses between words
+     inside clips; the clips become exact pieces), `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
      `desc`?). Ids are `h001` or a row's `id`; positions count from 1; `"exact": true` (on
      `add`, `trim`, the range ops and `shorten`) cuts at exactly the times given.
      `outputs.line` is the result for the user. A wrong op is `bad_args` and `stale` means the sequence changed (`show` again);

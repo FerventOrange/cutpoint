@@ -105,6 +105,29 @@ def test_a_range_cut_is_applied_as_made_but_never_rebased(
     assert same["rebased"] is False and same["after"] == prop["after"]
 
 
+def test_a_tighten_is_applied_as_made_but_never_rebased(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """A tighten's pieces were of the sequence it was made on (#1386); the op itself is stood
+    in for (the project has no transcript)."""
+    _p, seq, _ids = proj
+
+    def tighten(rows, op, where, durations, planner, name, removed):
+        return [{**rows[0], "end": rows[0]["end"] - 1.0, "exact": True}, *rows[1:]], "Tightened"
+
+    monkeypatch.setattr(ops, "_tighten", tighten)
+    edit = [{"op": "tighten"}]
+    use(monkeypatch, FakeProvider([call("propose_edit", summary="Tightened it", ops=edit)]))
+    prop = ask(ui_client, "tighten it", seq)["events"][-1]
+    assert prop["kind"] == "proposal", prop
+    url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
+    res = ui_client.post(url, json={"segments": seq[1:]})
+    assert res.status_code == 409
+    assert res.json()["detail"] == "the sequence changed since this cut was proposed: ask again"
+    same = ui_client.post(url, json={"segments": seq}).json()
+    assert same["rebased"] is False and same["after"] == prop["after"]
+
+
 def files(p: Path) -> dict[str, int]:
     return {str(f.relative_to(p)): f.stat().st_mtime_ns for f in p.rglob("*") if f.is_file()}
 

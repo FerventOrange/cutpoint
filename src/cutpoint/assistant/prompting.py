@@ -37,11 +37,21 @@ CUT_RULE_ANY = (
     "one clip; code picks the edges."
 )
 
+# The late rule of a turn that asks to take the pauses out (:attr:`intent.Intent.tightens`)
+TIGHTEN_RULE = (
+    "\nThe user asks to remove pauses: use tighten (ids: only the clips they name), not shorten "
+    "or cut_range."
+)
+
 
 def cut_rule(read: Intent) -> str:
-    """The late rule for the intent ``read`` of a turn that asks to take time off and no advice;
-    empty for any other turn."""
-    if not read.trims_time or read.advice:
+    """The late rule for the intent ``read`` of a turn that asks to take the pauses out or time
+    off and no advice (a length to cut wins over the pauses); empty for any other turn."""
+    if read.advice:
+        return ""
+    if read.tightens and read.cut_seconds is None:
+        return TIGHTEN_RULE
+    if not read.trims_time:
         return ""
     if read.cut_seconds is None:
         return CUT_RULE_ANY

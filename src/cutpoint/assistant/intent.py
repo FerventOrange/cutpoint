@@ -324,7 +324,7 @@ _ADVICE = re.compile(
 _EDIT_ASK = re.compile(
     r"\b(?:make|build|add|put|place|change|extend|lengthen|trim|shorten|remove|delete|move|reorder"
     r"|sort|create|assemble|cut|fix|longer|shorter|arrange|include|insert|swap|replace|color|grade"
-    r"|stitch|splice)\b",
+    r"|stitch|splice|tighten)\b",
     re.I,
 )
 # Edit words that are common in help questions too ("how do I use the timeline?", "can it use my
@@ -631,6 +631,50 @@ def trims_time(text: str) -> bool:
     return bool(_TRIMS.search(text)) or bool(_TAKES_OFF.search(text) and not _LONGER.search(text))
 
 
+# Pauses inside clips, after a verb that takes them out in the same clause ("cut the dead air",
+# "remove long pauses in clip 3", "get rid of the silences"), or the verb "tighten" with no
+# length ("tighten it"; "tighten it by 20 s" takes time off): the tighten op (#1386)
+_PAUSE_WORDS = r"(?:pauses?|silences?|silent (?:parts?|bits?|gaps?)|dead (?:air|time|space))"
+_TAKES_OUT = (
+    r"remov(?:e|es|ed|ing)|cut(?:s|ting)?|drop(?:s|ped|ping)?|delet(?:e|es|ed|ing)|trim(?:s|med)?"
+    r"|shorten(?:s|ed)?|shrink(?:s|ing)?|kill(?:s|ed)?|get rid of|take out|cut out|lose"
+)
+_TIGHTENS = re.compile(
+    rf"(?<![\w-])(?:{_TAKES_OUT})(?![\w-])"
+    # no clip between the verb and the pauses: "remove the clip with the long silence" drops it
+    r"(?:(?!\b(?:clips?|moments?|m\d+)\b)[^.;,!?\n]){0,40}?"
+    rf"(?<![\w-]){_PAUSE_WORDS}(?![\w-])"
+    # "the silence at the start" is a clip's edge: a trim; "from the clips" or "from clip 3"
+    # names the clips the pauses go from ("from the clip's start" is an edge again)
+    r"(?!\s+(?:at|before|after|from(?!\s+(?:(?:the|all|every|each)\s+)?"
+    r"(?:(?:clips?|moments?)(?:\s+\d+)?|it|them|m\d+)\b(?!['\u2019])))\b)",
+    re.I,
+)
+_TIGHTEN_VERB = re.compile(r"(?<![\w-])tighten(?:s|ed|ing)?(?![\w-])", re.I)
+# A length of the pauses themselves, the op's max_pause, not time to cut: "pauses longer than
+# 2 seconds", "silences that are over 1.5 s", "pauses of 2 s or more", "the pauses down to 1
+# second", "2-second pauses"
+_PAUSE_LENGTH = re.compile(
+    rf"(?<![\w-]){_PAUSE_WORDS}\s+(?:(?:that|which)\s+(?:are|is)\s+)?"
+    r"(?:(?:longer|more|greater) than|over|above|beyond|down to|to|of(?:\s+(?:more than|over))?)"
+    rf"\s+{_NUM}{_UNIT}|(?<![\w:.]){_NUM}{_UNIT}\s+(?:long\s+)?{_PAUSE_WORDS}(?![\w-])",
+    re.I,
+)
+
+
+def tightens(text: str) -> bool:
+    """Whether an English message asks to take the pauses out of its clips: a verb that takes
+    out pauses, silences or dead air with no clip between them ("cut the dead air", "remove
+    long pauses in clip 3"; not "remove the clip with the long silence"), or "tighten"; either
+    with no length in English units but one of the pauses ("remove pauses longer than 2 s";
+    "tighten it by 20 s", "remove the pauses and cut 20 s" take time off). Negated, it asks
+    none ("don't remove the pauses"). Such a turn gets a late rule to use ``tighten``
+    (``prompting.cut_rule``)."""
+    if _NUM_UNIT.search(_PAUSE_LENGTH.sub(" ", text)):  # a length to cut: shorten
+        return False
+    return _wanted(_TIGHTENS, text) or _wanted(_TIGHTEN_VERB, text)
+
+
 def names_one_clip(text: str) -> bool:
     """Whether ``text`` names one clip anywhere ("m3", "clip 3", "the second clip", "the last
     clip"): a time to cut is then that clip's (:func:`cut_seconds` reads none)."""
@@ -705,7 +749,7 @@ class Intent:
     ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
     :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
     ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
-    they read them."""
+    they read them, as is ``tightens`` (:func:`tightens`)."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -719,6 +763,7 @@ class Intent:
     trim_excluded: bool = False
     trims_time: bool = False
     cut_seconds: float | None = None
+    tightens: bool = False
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
@@ -736,6 +781,7 @@ class Intent:
             trim_excluded=excludes_removal(text),
             trims_time=trims_time(text),
             cut_seconds=cut_seconds(text),
+            tightens=tightens(text),
         )
 
 
@@ -777,4 +823,5 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         trim_excluded=regex.trim_excluded,
         trims_time=regex.trims_time,
         cut_seconds=regex.cut_seconds,
+        tightens=regex.tightens,
     )

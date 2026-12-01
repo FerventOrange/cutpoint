@@ -402,3 +402,29 @@ def test_no_exact_op_plans_a_source_second_twice(planner, video) -> None:
             went += 1
             assert replayed(planner, out.after) == [], (rows, op, out.after)
     assert went >= 10
+
+
+@needs_ffmpeg
+def test_no_tighten_plans_a_source_second_twice(planner, video) -> None:
+    """Seeded: a clip over the long pause (2.0-5.0) and clips mostly after it, whose leads and
+    tails meet it, some exact; tighten splits clips into exact pieces and replays nothing
+    (#1406 with _pin_neighbours)."""
+    rng = random.Random(1406)
+    went = 0
+    for _ in range(16):
+        rows = [row("t", video, round(rng.uniform(0.0, 1.9), 2), round(rng.uniform(5.1, 8.0), 2))]
+        for i in range(rng.randint(1, 3)):
+            a = round(rng.uniform(0.0, 8.0) if i == 0 else rng.uniform(4.5, 9.0), 2)
+            end = round(min(10.0, a + rng.uniform(0.3, 3.0)), 2)
+            exact = {"exact": True} if rng.random() < 0.15 else {}
+            rows.append(row(f"r{i}", video, a, end, **exact))
+        if replayed(planner, rows):
+            continue
+        op: dict[str, Any] = {"op": "tighten", "max_pause": round(rng.uniform(0.6, 1.05), 2)}
+        if rng.random() < 0.3:
+            op["ids"] = [rng.choice(rows)["id"]]
+        out = apply(rows, op, planner, video)
+        if out.error is None:
+            went += 1
+            assert replayed(planner, out.after) == [], (rows, op, out.after)
+    assert went >= 5

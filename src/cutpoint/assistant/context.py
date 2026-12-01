@@ -94,6 +94,7 @@ from 1. Ops:
 (seconds; negative: earlier)
 - {"op": "cut_range", "edit_from": 0, "edit_to": 300}  or keep_range; seconds of the edited video
 - {"op": "shorten", "seconds": 30, "from": "start" | "end" | "each" | "evenly"}
+- {"op": "tighten", "max_pause": 1, "ids": ["m3"]}  shortens pauses inside clips (both optional)
 - {"op": "order", "ids": ["m3", "m1", "m2"]}  (every sequence moment once)
 - {"op": "sort", "by": "time" | "score" | "length", "desc": true}
 - {"op": "color", "mode": "off" | "auto" | "underwater", "strength": 0.8}  (the project's Color \
