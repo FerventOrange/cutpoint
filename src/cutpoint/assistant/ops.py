@@ -433,6 +433,7 @@ def _apply(
                     raise OpsError(f"{where}: exact must be true or false")
                 # an exact row is not separated from its neighbours: they are pinned (#1409)
                 prior = [dict(r) for r in rows] if exact or row.get("exact") else None
+                replays = REPLAYS_EXACT if row.get("exact") else REPLAYS
                 if exact:
                     row["exact"] = True  # cut where asked, as an add_range row
                 edges = 0
@@ -476,7 +477,7 @@ def _apply(
                 if prior is not None:
                     rows, pins = _pin_neighbours(prior, rows, planner)
                     if pins.refused:
-                        raise OpsError(f"{where}: {REPLAYS}")
+                        raise OpsError(f"{where}: {replays}")
                     range_removed += pins.dropped
                     if pins.said():
                         adjustments.append(f"Trimmed: {'; '.join(pins.said())}.")
@@ -914,10 +915,12 @@ def _holds(outer: dict[str, Any], inner: dict[str, Any]) -> bool:
     )
 
 
-REPLAYS = (
+# an exact edge that runs into a clip next to it; a row exact before the op cannot leave it out
+REPLAYS_EXACT = (
     "the exact clip would play footage a clip next to it already plays; move its edge out of "
-    "that clip, or leave exact out"
+    "that clip"
 )
+REPLAYS = f"{REPLAYS_EXACT}, or leave exact out"
 
 
 @dataclass

@@ -20,7 +20,10 @@ import pytest
 from conftest import needs_ffmpeg, run_json, write
 from cutpoint import sources
 from cutpoint.assistant import edges, ops
-from cutpoint.boundaries import EPS
+from cutpoint.boundaries import EPS, SpeechSettings
+from cutpoint.events.tails import EventTailSettings
+from cutpoint.styles import STYLES
+from cutpoint.tail import TailSettings
 
 SAID = [
     {"word": "w", "start": s, "end": e}
@@ -187,6 +190,16 @@ def counted(planner: edges.EdgePlanner, monkeypatch: pytest.MonkeyPatch) -> list
     return calls
 
 
+def test_near_s_reaches_past_every_edge_move_of_the_export() -> None:
+    """A trim plans only within NEAR_S: farther than the smart tail, the event tail, the
+    speech-aware end and the lead back to speech can move edges together, by their defaults
+    and every built-in style's."""
+    tail = max(TailSettings().tail_max, *(s.tail_max for s in STYLES.values()))
+    extend = max(SpeechSettings().max_extend, *(s.speech_max_extend for s in STYLES.values()))
+    lead = max(SpeechSettings().max_lead, *(s.speech_max_lead for s in STYLES.values()))
+    assert tail + EventTailSettings().max_ext + extend + lead <= ops.NEAR_S
+
+
 @needs_ffmpeg
 def test_a_trim_far_from_every_other_row_of_its_source_plans_nothing(
     planner, video, monkeypatch: pytest.MonkeyPatch
@@ -259,6 +272,10 @@ def test_an_edge_set_into_a_neighbours_tail_is_refused(planner, video) -> None:
         before, {"op": "trim", "id": "r1", "start_delta": -0.72, "exact": True}, planner, video
     )
     assert out.error == f"op 1 (trim r1): {ops.REPLAYS}"
+    assert ops.REPLAYS_EXACT == (
+        "the exact clip would play footage a clip next to it already plays; move its edge out "
+        "of that clip"
+    )
 
 
 @needs_ffmpeg
@@ -267,10 +284,11 @@ def test_an_exact_row_moved_again_into_a_neighbour_is_refused(planner, video) ->
     before = [row("r2", video, 5.86, 7.28), row("r1", video, 7.44, 8.93)]
     first = {"op": "trim", "id": "r1", "start": 7.5, "exact": True}
     again = {"op": "trim", "id": "r1", "start": 7.0, "exact": True}
-    assert apply(before, [first, again], planner, video).error == f"op 2 (trim r1): {ops.REPLAYS}"
+    refused = f"op 2 (trim r1): {ops.REPLAYS_EXACT}"  # exact before op 2: no "leave exact out"
+    assert apply(before, [first, again], planner, video).error == refused
     done = apply(before, first, planner, video).after
     plain = {"op": "trim", "id": "r1", "start": 7.0}  # r1 is exact: no flag needed
-    assert apply(done, plain, planner, video).error == f"op 1 (trim r1): {ops.REPLAYS}"
+    assert apply(done, plain, planner, video).error == f"op 1 (trim r1): {ops.REPLAYS_EXACT}"
     later = apply(done, {"op": "trim", "id": "r1", "start": 7.8}, planner, video)
     assert later.error is None and replayed(planner, later.after) == []
 
