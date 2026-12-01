@@ -666,6 +666,160 @@ def test_a_plan_with_the_memo_is_the_plan_without_it(work: Path, cid: str, seed:
         assert cached.explain(seq) == bare.explain(seq)  # back to the start: from the memo
 
 
+def test_one_row_plans_keep_out_of_the_sequences_plans(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1391: the chat plans each moment it lists alone, up to 200 a turn; they have their own
+    cache, so they push neither the sequence's plan nor each other out turn after turn."""
+    from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
+    from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
+
+    durations: dict[str, float] = {}
+    with ce.fixture_stubs(durations):
+        p, seq, view, _d = staged(work, "tr-trim-30-seconds", durations)
+        planner = ai_edges.EdgePlanner(p, remap_source)
+        planner.plan(seq)
+        keys = ("id", "source", "start", "end", "label")
+        alone = [[{k: c[k] for k in keys}] for c in view]
+        alone += [[{**r[0], "id": f"{r[0]['id']}-{n}"}] for n in range(4) for r in alone[:16]]
+        assert ai_edges.MAX_CACHED < len(alone) <= ai_edges.MAX_ALONE
+        for rows in alone:
+            planner.plan(rows)
+        calls = []
+        monkeypatch.setattr(ai_edges, "plan_edges", lambda *a, **kw: calls.append(a))
+        assert planner.plan(seq) and calls == []  # the sequence's plan is still kept
+        for rows in alone:  # the next turn lists them again: all kept
+            planner.plan(rows)
+        assert calls == []
+
+
+def test_cold_one_row_plans_group_the_events_once(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1391 R1: the speech pass takes the planner's grouped events, so 50 cold one-row plans
+    read and group events.json at most once, and digest each source's events once."""
+    from cutpoint import clips, planning  # noqa: PLC0415
+    from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
+    from cutpoint.events import tails  # noqa: PLC0415
+    from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
+
+    calls = {"load_events": 0, "group_events": 0, "digest": 0}
+
+    def counted(module: Any, name: str) -> None:
+        real = getattr(module, name)
+
+        def wrapped(*a: Any, **kw: Any) -> Any:
+            calls[name] += 1
+            return real(*a, **kw)
+
+        monkeypatch.setattr(module, name, wrapped)
+
+    for module in (tails, planning, clips):
+        counted(module, "load_events")
+    counted(ai_edges, "group_events")
+    counted(clips, "digest")
+    counted(planning, "digest")
+    durations: dict[str, float] = {}
+    with ce.fixture_stubs(durations):
+        p, seq, _view, _d = staged(work, "tr-trim-30-seconds", durations)
+        assert (p / "events.json").is_file()
+        planner = ai_edges.EdgePlanner(p, remap_source)
+        src = seq[0]["source"]
+        rows = [
+            {"id": f"r{i}", "source": src, "start": 30.0 + 40 * i, "end": 36.0 + 40 * i}
+            for i in range(50)
+        ]
+        planned = [planner.plan([r]) for r in rows]
+    assert any(e[r["id"]] != (r["start"], r["end"]) for e, r in zip(planned, rows, strict=True))
+    assert calls["load_events"] == 0, calls
+    assert calls["group_events"] <= 1, calls
+    assert calls["digest"] <= 1, calls  # one source: its events digested once
+
+
+def test_a_missing_source_is_probed_and_logged_once(
+    work: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1391 R2, R5: three moments of one missing source in a turn cost one probe, not one
+    each; the next turn probes it again (nothing outlives the turn), and its WARNING is
+    logged once while the file is unchanged."""
+    from cutpoint.assistant import context  # noqa: PLC0415
+    from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
+    from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
+
+    durations: dict[str, float] = {}
+    with ce.fixture_stubs(durations):
+        p, _seq, _view, _d = staged(work, "tr-trim-30-seconds", durations)
+        probes: list[Path] = []
+        real = ai_edges.probe
+
+        def probe(path: Path) -> Any:
+            probes.append(Path(path))
+            return real(path)
+
+        monkeypatch.setattr(ai_edges, "probe", probe)
+        planner = ai_edges.EdgePlanner(p, remap_source)
+        gone = str(work / "media" / "gone.mp4")
+        cands = [
+            {"id": f"g{i}", "source": gone, "start": 10.0 * i, "end": 10.0 * i + 5, "score": 50}
+            for i in range(3)
+        ]
+        for _turn in range(2):
+            table = context.MomentTable(cands, [])
+            table.plan_rows = planner.plan
+            table.source_failed = planner.unreadable
+            assert [table.row(c["id"])["len"] for c in cands] == [5.0, 5.0, 5.0]
+    warned = [r for r in caplog.records if "could not read" in r.getMessage()]
+    assert len(probes) == 2 and len(warned) == 1, (probes, warned)  # 1 probe a turn
+
+
+def test_moments_not_in_the_sequence_show_the_length_they_add(work: Path) -> None:
+    """#1391, the hosted eval's tr-control-30s-longer run: the model added five moments it
+    read as about 31 s, raw, and the edit grew 60.3 s. The table it sees now gives each the
+    length it exports as, planned alone with the real EdgePlanner: the two short ones near
+    19.5 and 18.3 s, not 6.0. A moment with no clip next to it adds just that; two picks back
+    to back before a sequence clip (h009, h003, then h017) show more than they add together,
+    since alone each tail runs on into the next."""
+    from cutpoint.ui.projects import moments_view  # noqa: PLC0415
+
+    picks = ["h005", "h009", "h003", "h001", "h010"]
+    case = next(c for c in ce.load_cases() if c["id"] == "tr-control-30s-longer")
+    runner: Any = None
+    shown: dict[str, dict[str, Any]] = {}
+
+    def add_five(messages: list[dict[str, Any]]) -> Any:
+        hl = json.loads((runner.staged["podcast_talk"] / "highlights.json").read_text("utf-8"))
+        by_cli = {c["cli_id"]: c for c in moments_view(hl)["candidates"]}
+        text = messages[1]["content"]
+        block = text.split("<<<DATA moments>>>", 1)[1].split("<<<END DATA>>>", 1)[0]
+        for row in (json.loads(x) for x in block.splitlines() if x.startswith("{")):
+            for cli in picks:
+                c = by_cli[cli]
+                if (row["start"], row["end"]) == (round(c["start"], 1), round(c["end"], 1)):
+                    shown[cli] = {**row, "raw": round(c["end"] - c["start"], 1)}
+        add = [{"op": "add", "id": shown[cli]["id"]} for cli in picks if cli in shown]
+        return call("propose_edit", summary="Added five moments", ops=add)
+
+    fake = FakeProvider([add_five])
+    fake.context_tokens = 128000  # a hosted model: the moments are listed up front
+    runner = ce.Runner(fake, ce.Budget(), work)
+    run = ce.run_all(runner, [case])["cases"][case["id"]]["runs"][0]
+    assert sorted(shown) == sorted(picks), shown
+    assert [shown[c]["seq"] for c in picks] == [None] * 5  # none in the sequence yet
+    raw = {c: shown[c]["raw"] for c in picks}
+    lens = {c: shown[c]["len"] for c in picks}
+    assert raw["h005"] == raw["h010"] == 6.0 and sum(raw.values()) < 32, raw  # read as 31 s
+    assert lens["h005"] == pytest.approx(19.5, abs=0.3), lens
+    assert lens["h010"] == pytest.approx(18.3, abs=0.3), lens
+    delta = run["after_length"] - run["before_length"]
+    assert delta == pytest.approx(60.3, abs=0.5), run["after_length"]
+    placed = {c: round(e - s, 1) for c, (s, e) in run["after_edges"].items()}
+    for cli in ("h005", "h001", "h010"):  # no clip next to it: alone is what it adds
+        assert lens[cli] == pytest.approx(placed[cli], abs=0.1), (cli, lens, placed)
+    for cli in ("h009", "h003"):  # back to back: placed, each stops where the next starts
+        assert lens[cli] > placed[cli], (cli, lens, placed)
+    assert sum(lens.values()) > delta > sum(raw.values())  # 82.3 > 60.3 > 31.0
+
+
 @pytest.mark.parametrize(("cid", "op"), REPLAYS)
 def test_range_and_shorten_ops_land_in_the_eval_band(
     work: Path, cid: str, op: dict[str, Any]

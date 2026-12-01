@@ -324,6 +324,24 @@ class PlanMemo:
 
     tails: OrderedDict[tuple[Any, ...], Any] = field(default_factory=OrderedDict)
     maps: OrderedDict[tuple[Any, ...], Any] = field(default_factory=OrderedDict)
+    # source -> (the grouped events its digest was made from, the digest): see events_digest
+    digests: OrderedDict[str, tuple[Any, str]] = field(default_factory=OrderedDict)
+
+    def events_digest(self, grouped: Any, source: str) -> str:
+        """:func:`digest` of the events of ``source`` in ``grouped`` (events.json grouped by
+        source, :func:`cutpoint.events.tails.group_events`), made once per grouped object: its
+        owner groups the events again whenever events.json's stamp or the event types change,
+        so the same object stands for the same events.json stamp and types. The digest itself
+        stays in the keys of the tails and maps."""
+        held = self.digests.get(source)
+        if held is not None and held[0] is grouped:
+            self.digests.move_to_end(source)
+            return held[1]
+        value = digest(grouped.get(source) if grouped else None)
+        self.digests[source] = (grouped, value)
+        while len(self.digests) > MEMO_MAPS:
+            self.digests.popitem(last=False)
+        return value
 
     def get(self, kind: str, key: tuple[Any, ...]) -> Any:
         """The result kept under ``key`` in ``tails`` or ``maps``, else ``MEMO_MISS``."""
@@ -380,6 +398,7 @@ def speech_pass[P: SpeechPlan](
     words_cache: dict[Path, list[dict[str, Any]] | None] | None = None,
     language: str | None = None,
     memo: PlanMemo | None = None,
+    events: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Run the speech-aware boundary pass on planned clips (updates their in/out).
 
@@ -402,6 +421,9 @@ def speech_pass[P: SpeechPlan](
         memo: Speech maps of earlier passes, reused while every input of a map is the same
             (:func:`source_inputs`, :func:`cutpoint.boundaries.speech_map_stamps`, the source's
             events and ``speech``).
+        events: The project's events grouped by source (:func:`load_events`), from a caller
+            that keeps them grouped (its digests then come from ``memo``); None: read from
+            ``project``'s events.json here.
 
     Returns:
         ``{clip name: manifest record}`` for the clips the pass looked at.
@@ -416,7 +438,8 @@ def speech_pass[P: SpeechPlan](
     if not speech.enabled:
         return {}
     words = {} if words_cache is None else words_cache
-    events = load_events(project) or {}
+    given = events is not None
+    events = events if events is not None else (load_events(project) or {})
     maps: dict[str, boundaries.SpeechMap | None] = {}
     bounds = []
     for plan in plans:
@@ -431,7 +454,7 @@ def speech_pass[P: SpeechPlan](
                 mkey = (
                     source_inputs(src, language),
                     boundaries.speech_map_stamps(src),
-                    digest(evs),
+                    memo.events_digest(events, str(Path(key))) if given else digest(evs),
                     speech,
                 )
                 maps[key] = memo.get("maps", mkey)

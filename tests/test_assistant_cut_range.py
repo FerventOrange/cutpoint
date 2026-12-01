@@ -72,6 +72,9 @@ class PurePlanner:
             self._tails[key] = event_tail(start, end, w, evs, EventTailSettings(), 1e9)[0]
         return self._tails[key]
 
+    def unreadable(self, _source: str) -> bool:
+        return False
+
     def plan(self, rows, **_kw):
         out = {}
         for r in rows:

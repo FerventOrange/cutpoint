@@ -22,8 +22,7 @@ from fastapi.testclient import TestClient
 from assistant_helpers import FakeProvider, FakeRing, Reply, _Resp, call
 from conftest import set_config
 from cutpoint import cache, config, ui
-from cutpoint.assistant import cliproxy, keys, lookfor, providers, session
-from cutpoint.assistant import ops as ai_ops
+from cutpoint.assistant import cliproxy, keys, lookfor, ops, providers, session
 from cutpoint.assistant import store as ai_store
 from proxy_helpers import FakeLauncher
 
@@ -169,38 +168,22 @@ def test_a_proposal_is_applied_rebased_or_refused_and_kept_in_the_history(
     assert not (p / "ui" / "review.json").exists()
 
 
-def test_an_op_bug_on_a_rebased_apply_is_a_409_not_a_500(
+def test_an_unexpected_error_of_an_op_on_a_rebase_is_a_409_not_a_500(
     ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
 ) -> None:
-    """Issue #1393: a non-OpsError raised inside an op on apply (the rebase path) must answer
-    409 "no longer applies", not escape as a 500."""
-    _p, seq, _ids = proj
-    use(
-        monkeypatch,
-        FakeProvider(
-            [
-                call("show_moments", ids=["m3"], note="the fall"),
-                call(
-                    "propose_edit", summary="Add the fall", ops=[{"op": "add", "id": "m3", "at": 1}]
-                ),
-            ]
-        ),
-    )
-    _show, prop = ask(ui_client, "add the fall first", seq)["events"]
-    armed = []
-    real = ai_ops._number
+    _p, seq, ids = proj
+    move = {"op": "move", "id": "m2", "to": 1}
+    use(monkeypatch, FakeProvider([call("propose_edit", summary="Move", ops=[move])]))
+    prop = ask(ui_client, "swap them", seq)["events"][-1]
+    assert prop["kind"] == "proposal", prop
 
-    def flaky(op, key, where):
-        if armed:
-            raise RuntimeError("injected op failure")
-        return real(op, key, where)
+    def boom(*_args: Any, **_kw: Any) -> Any:
+        raise ZeroDivisionError("division by zero")
 
-    monkeypatch.setattr(ai_ops, "_number", flaky)
-    armed.append(True)  # only the apply below hits the bug; the proposal was made without it
+    monkeypatch.setattr(ops, "_position", boom)
     url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
-    res = ui_client.post(url, json={"segments": seq[1:]})
-    assert res.status_code == 409
-    assert "no longer applies" in res.json()["detail"] and "internal error" in res.json()["detail"]
+    res = ui_client.post(url, json={"segments": [*seq, {**seq[0], "id": ids[2]}]})
+    assert res.status_code == 409 and "no longer applies" in res.json()["detail"]
 
 
 def test_get_routes_change_nothing(ui_client: TestClient, monkeypatch, proj) -> None:

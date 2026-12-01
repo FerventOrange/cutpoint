@@ -60,6 +60,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
@@ -69,7 +70,8 @@ from cutpoint.clips import MIN_EXPORT_S, too_short
 from cutpoint.config import COLOR_MODES, source_path
 from cutpoint.segments import LABEL_MAX, MAX_SEGMENTS, check_segments
 
-_log = logging.getLogger(__name__)
+logger = logging.getLogger(__name__)
+
 MAX_OPS = 100  # ops in one proposal
 OPS = (
     *("add", "add_range", "remove", "move", "trim", "cut_range", "keep_range", "shorten"),
@@ -175,6 +177,22 @@ class Durations(Mapping[str, float | None]):
         return len(self.known)
 
 
+@contextmanager
+def _internal_errors(n: int, kind: str) -> Iterator[None]:
+    """Turn an unexpected exception of op ``n`` into an :class:`OpsError` (the model can send
+    another op); the log names the op, never its rows."""
+    try:
+        yield
+    except OpsError:
+        raise
+    except Exception as err:
+        logger.warning("op %d (%s) failed unexpectedly", n, kind, exc_info=True)
+        raise OpsError(
+            f"op {n} ({kind}): could not be applied (internal error); "
+            "try another op or other values"
+        ) from err
+
+
 def base_key(segments: list[dict[str, Any]], highlights: dict[str, Any] | None) -> str:
     """Hash of a sequence and the analysis it was made from: a proposal made on one key applies
     as is only while both are unchanged."""
@@ -240,7 +258,7 @@ def apply_ops(
     except Exception as err:  # noqa: BLE001  a bug in one op must not end the chat turn
         n, kind = trace[-1] if trace else (0, "ops")
         # the exception text can carry a row label or path: log its type and the op only
-        _log.warning("op %d (%s) failed inside apply_ops: %s", n, kind, type(err).__name__)
+        logger.warning("op %d (%s) failed inside apply_ops: %s", n, kind, type(err).__name__)
         return Outcome(
             error=f"op {n} ({kind}): could not be applied (internal error); "
             "try another op or other values"
@@ -350,145 +368,156 @@ def _apply(
             raise OpsError(f"op {n}: expected an object with op one of {', '.join(OPS)}")
         kind = op["op"]
         trace.append((n, kind))
-        sid = op.get("id")
-        where = f"op {n} ({kind} {name(sid)})" if isinstance(sid, str) else f"op {n} ({kind})"
-        if kind == "color":
-            if color:
-                raise OpsError(f"{where}: only one color op in a proposal")
-            color.update(_color_op(op, where))
-        elif kind == "add":
-            cand = cands.get(sid) if isinstance(sid, str) else None
-            if cand is None:
-                raise OpsError(f"{where}: not a moment of this project")
-            if any(row["id"] == sid for row in rows):
-                raise OpsError(f"{where}: already in the sequence; use move or trim")
-            at = _whole(op.get("at"))
-            if at is not None and (isinstance(at, bool) or not isinstance(at, int) or at < 0):
-                raise OpsError(f"{where}: {_at_error(len(rows))}")
-            at = at if at and at <= len(rows) + 1 else len(rows) + 1  # 0 or too far: append
-            start, end = _number(op, "start", where), _number(op, "end", where)
-            own = f"{cand['start']:g}-{cand['end']:g}"
-            mark = len(notes)
-            said = f"add {name(sid)}"
-            for edge, value in (("start", start), ("end", end)):
-                if value is not None and abs(value - float(cand[edge])) > ADD_SLACK_S:
-                    notes.append(
-                        f"{said}: {edge} {value:g} ignored (not near the moment's {own}); "
-                        "added as it is"
+        with _internal_errors(n, kind):
+            sid = op.get("id")
+            where = f"op {n} ({kind} {name(sid)})" if isinstance(sid, str) else f"op {n} ({kind})"
+            if kind == "color":
+                if color:
+                    raise OpsError(f"{where}: only one color op in a proposal")
+                color.update(_color_op(op, where))
+            elif kind == "add":
+                cand = cands.get(sid) if isinstance(sid, str) else None
+                if cand is None:
+                    raise OpsError(f"{where}: not a moment of this project")
+                if any(row["id"] == sid for row in rows):
+                    raise OpsError(f"{where}: already in the sequence; use move or trim")
+                at = _whole(op.get("at"))
+                if at is not None and (isinstance(at, bool) or not isinstance(at, int) or at < 0):
+                    raise OpsError(f"{where}: {_at_error(len(rows))}")
+                at = at if at and at <= len(rows) + 1 else len(rows) + 1  # 0 or too far: append
+                start, end = _number(op, "start", where), _number(op, "end", where)
+                own = f"{cand['start']:g}-{cand['end']:g}"
+                mark = len(notes)
+                said = f"add {name(sid)}"
+                for edge, value in (("start", start), ("end", end)):
+                    if value is not None and abs(value - float(cand[edge])) > ADD_SLACK_S:
+                        notes.append(
+                            f"{said}: {edge} {value:g} ignored (not near the moment's {own}); "
+                            "added as it is"
+                        )
+                        start, end = (None, end) if edge == "start" else (start, None)
+                first = float(cand["start"]) if start is None else start
+                last = float(cand["end"]) if end is None else end
+                if (start, end) != (None, None) and (first < 0 or too_short(first, last)):
+                    given = " and ".join(
+                        f"{e} {v:g}" for e, v in (("start", start), ("end", end)) if v is not None
                     )
-                    start, end = (None, end) if edge == "start" else (start, None)
-            first = float(cand["start"]) if start is None else start
-            last = float(cand["end"]) if end is None else end
-            if (start, end) != (None, None) and (first < 0 or too_short(first, last)):
-                given = " and ".join(
-                    f"{e} {v:g}" for e, v in (("start", start), ("end", end)) if v is not None
+                    notes.append(
+                        f"{said}: {given} ignored (the clip would start before 0 or be under "
+                        f"{MIN_EXPORT_S:g} s); added as it is"
+                    )
+                    start = end = None
+                if len(notes) > mark and sid not in ignored:
+                    ignored.append(sid)  # the user hears of it once per clip, not per edge
+                exact = op.get("exact")
+                if exact is not None and not isinstance(exact, bool):
+                    raise OpsError(f"{where}: exact must be true or false")
+                label = cand.get("label") if isinstance(cand.get("label"), str) else ""
+                rows.insert(
+                    at - 1,
+                    {
+                        "id": sid,
+                        "source": cand["source"],
+                        "start": float(cand["start"]) if start is None else start,
+                        "end": float(cand["end"]) if end is None else end,
+                        "label": label[:LABEL_MAX],
+                        # cut where asked, as an add_range row; not at the moment's own edges
+                        **({"exact": True} if exact and (start, end) != (None, None) else {}),
+                    },
                 )
-                notes.append(
-                    f"{said}: {given} ignored (the clip would start before 0 or be under "
-                    f"{MIN_EXPORT_S:g} s); added as it is"
-                )
-                start = end = None
-            if len(notes) > mark and sid not in ignored:
-                ignored.append(sid)  # the user hears of it once per clip, not per edge
-            exact = op.get("exact")
-            if exact is not None and not isinstance(exact, bool):
-                raise OpsError(f"{where}: exact must be true or false")
-            label = cand.get("label") if isinstance(cand.get("label"), str) else ""
-            rows.insert(
-                at - 1,
-                {
-                    "id": sid,
-                    "source": cand["source"],
-                    "start": float(cand["start"]) if start is None else start,
-                    "end": float(cand["end"]) if end is None else end,
-                    "label": label[:LABEL_MAX],
-                    # cut where asked, as an add_range row; not at the moment's own edges
-                    **({"exact": True} if exact and (start, end) != (None, None) else {}),
-                },
-            )
-        elif kind == "add_range":
-            rows.insert(*_range_row(op, rows, durations, where))
-        elif kind == "remove":
-            rows.pop(index(sid, where, kind))
-        elif kind == "move":
-            i = index(sid, where, kind)
-            to = _position(op, "to", len(rows) + 1, where)  # one past the end: last
-            to = None if to is None else min(to, len(rows))
-            if to is None:
-                raise OpsError(f"{where}: needs to, a position from 1 to {len(rows)}")
-            rows.insert(to - 1, rows.pop(i))
-        elif kind == "trim":
-            row = rows[index(sid, where, kind)]
-            exact = op.get("exact")
-            if exact is not None and not isinstance(exact, bool):
-                raise OpsError(f"{where}: exact must be true or false")
-            if exact:
-                row["exact"] = True  # cut where asked, as an add_range row
-            edges = 0
-            for edge in ("start", "end"):
-                absolute = _number(op, edge, where)
-                delta = _number(op, f"{edge}_delta", where)
-                if absolute is not None and delta is not None:
-                    raise OpsError(f"{where}: give {edge} or {edge}_delta, not both")
-                if absolute is not None or delta is not None:
-                    edges += 1
-                    was = row[edge]
-                    row[edge] = absolute if absolute is not None else was + delta
-                    first = origin.get(row["id"]) or cands.get(row["id"])  # or the moment's own
-                    limit = durations.get(row["source"]) or math.inf
-                    if first is not None and row[edge] <= limit + 0.01:  # past the end: _check
-                        grew = row[edge] - first[edge] if edge == "end" else first[edge] - row[edge]
-                        if grew > MAX_GROW_S + 1e-6:
-                            raise OpsError(
-                                f"{where}: {edge} may move outward by at most +{MAX_GROW_S:g} s "
-                                f"per edge in a proposal (asked {grew:+g} s)"
+            elif kind == "add_range":
+                rows.insert(*_range_row(op, rows, durations, where))
+            elif kind == "remove":
+                rows.pop(index(sid, where, kind))
+            elif kind == "move":
+                i = index(sid, where, kind)
+                to = _position(op, "to", len(rows) + 1, where)  # one past the end: last
+                to = None if to is None else min(to, len(rows))
+                if to is None:
+                    raise OpsError(f"{where}: needs to, a position from 1 to {len(rows)}")
+                rows.insert(to - 1, rows.pop(i))
+            elif kind == "trim":
+                row = rows[index(sid, where, kind)]
+                exact = op.get("exact")
+                if exact is not None and not isinstance(exact, bool):
+                    raise OpsError(f"{where}: exact must be true or false")
+                if exact:
+                    row["exact"] = True  # cut where asked, as an add_range row
+                edges = 0
+                for edge in ("start", "end"):
+                    absolute = _number(op, edge, where)
+                    delta = _number(op, f"{edge}_delta", where)
+                    if absolute is not None and delta is not None:
+                        raise OpsError(f"{where}: give {edge} or {edge}_delta, not both")
+                    if absolute is not None or delta is not None:
+                        edges += 1
+                        was = row[edge]
+                        row[edge] = absolute if absolute is not None else was + delta
+                        first = origin.get(row["id"]) or cands.get(row["id"])  # or the moment's own
+                        limit = durations.get(row["source"]) or math.inf
+                        if first is not None and row[edge] <= limit + 0.01:  # past the end: _check
+                            grew = (
+                                row[edge] - first[edge]
+                                if edge == "end"
+                                else first[edge] - row[edge]
                             )
-                    # an exact row ends where it was asked: a word splice is never snapped
-                    if (
-                        edge == "end"
-                        and snap is not None
-                        and row[edge] > was
-                        and not row.get("exact")
-                    ):
-                        asked = row[edge]
-                        row[edge] = _snapped(row, snap, durations)
-                        if first is not None:  # the snap stays within the cap too
-                            row[edge] = max(asked, min(row[edge], float(first["end"]) + MAX_GROW_S))
-            if not edges:
-                raise OpsError(f"{where}: needs start, end, start_delta or end_delta")
-        elif kind in ("cut_range", "keep_range"):
-            rows, line = _range(rows, op, where, durations, planner, words, range_removed)
-            adjustments.append(line)
-        elif kind == "shorten":
-            rows, line = _shorten(rows, op, where, planner, words, range_removed)
-            adjustments.append(line)
-        elif kind == "order":
-            ids = op.get("ids")
-            if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
-                raise OpsError(f"{where}: ids must be a list of moment ids")
-            have = [row["id"] for row in rows]
-            missing = [x for x in have if x not in ids]
-            unknown = [x for x in ids if x not in have]
-            if missing or unknown or len(ids) != len(set(ids)):
-                parts = [f"missing {', '.join(map(name, missing))}" if missing else ""]
-                parts += [f"not in the sequence {', '.join(map(name, unknown))}" if unknown else ""]
-                said = "; ".join(p for p in parts if p) or "an id is listed twice"
-                raise OpsError(f"{where}: ids must list every moment in the sequence once ({said})")
-            by_id = {row["id"]: row for row in rows}
-            rows = [by_id[x] for x in ids]
-        else:  # sort
-            by, desc = op.get("by"), op.get("desc")
-            if by not in SORT_KEYS:
-                raise OpsError(f"{where}: by must be one of {', '.join(SORT_KEYS)}")
-            if desc is not None and not isinstance(desc, bool):
-                raise OpsError(f"{where}: desc must be true or false")
-            keys: dict[str, Callable[[dict[str, Any]], Any]] = {
-                "time": lambda r: (order.get(r["source"], len(order)), r["start"]),
-                "score": lambda r: _score(cands.get(r["id"])),
-                "length": lambda r: r["end"] - r["start"],
-            }
-            # sort(reverse=...) keeps tied rows in their order: no false "moved" rows
-            rows.sort(key=keys[by], reverse=desc if desc is not None else by == "score")
+                            if grew > MAX_GROW_S + 1e-6:
+                                raise OpsError(
+                                    f"{where}: {edge} may move outward by at most +{MAX_GROW_S:g} s "
+                                    f"per edge in a proposal (asked {grew:+g} s)"
+                                )
+                        # an exact row ends where it was asked: a word splice is never snapped
+                        if (
+                            edge == "end"
+                            and snap is not None
+                            and row[edge] > was
+                            and not row.get("exact")
+                        ):
+                            asked = row[edge]
+                            row[edge] = _snapped(row, snap, durations)
+                            if first is not None:  # the snap stays within the cap too
+                                row[edge] = max(
+                                    asked, min(row[edge], float(first["end"]) + MAX_GROW_S)
+                                )
+                if not edges:
+                    raise OpsError(f"{where}: needs start, end, start_delta or end_delta")
+            elif kind in ("cut_range", "keep_range"):
+                rows, line = _range(rows, op, where, durations, planner, words, range_removed)
+                adjustments.append(line)
+            elif kind == "shorten":
+                rows, line = _shorten(rows, op, where, planner, words, range_removed)
+                adjustments.append(line)
+            elif kind == "order":
+                ids = op.get("ids")
+                if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
+                    raise OpsError(f"{where}: ids must be a list of moment ids")
+                have = [row["id"] for row in rows]
+                missing = [x for x in have if x not in ids]
+                unknown = [x for x in ids if x not in have]
+                if missing or unknown or len(ids) != len(set(ids)):
+                    parts = [f"missing {', '.join(map(name, missing))}" if missing else ""]
+                    parts += [
+                        f"not in the sequence {', '.join(map(name, unknown))}" if unknown else ""
+                    ]
+                    said = "; ".join(p for p in parts if p) or "an id is listed twice"
+                    raise OpsError(
+                        f"{where}: ids must list every moment in the sequence once ({said})"
+                    )
+                by_id = {row["id"]: row for row in rows}
+                rows = [by_id[x] for x in ids]
+            else:  # sort
+                by, desc = op.get("by"), op.get("desc")
+                if by not in SORT_KEYS:
+                    raise OpsError(f"{where}: by must be one of {', '.join(SORT_KEYS)}")
+                if desc is not None and not isinstance(desc, bool):
+                    raise OpsError(f"{where}: desc must be true or false")
+                keys: dict[str, Callable[[dict[str, Any]], Any]] = {
+                    "time": lambda r: (order.get(r["source"], len(order)), r["start"]),
+                    "score": lambda r: _score(cands.get(r["id"])),
+                    "length": lambda r: r["end"] - r["start"],
+                }
+                # sort(reverse=...) keeps tied rows in their order: no false "moved" rows
+                rows.sort(key=keys[by], reverse=desc if desc is not None else by == "score")
     return rows
 
 

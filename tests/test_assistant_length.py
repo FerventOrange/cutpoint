@@ -45,6 +45,9 @@ class Planner:
         self.extra = extra
         self.asked: list[list[str]] = []
 
+    def unreadable(self, _source: str) -> bool:
+        return False
+
     def plan(self, rows, **_kw):
         self.asked.append([r["id"] for r in rows])
         return {r["id"]: (r["start"], r["end"] + self.extra) for r in rows}
@@ -89,6 +92,92 @@ def test_the_sequence_shows_each_clip_as_exported_with_its_room_and_a_total() ->
     assert rows[1]["len"] == 4.0 and rows[1]["room_after"] == 10.0  # raw where nothing is planned
     assert rows[-1] == {"total": {"clips": 3, "len": 27.5}}
     assert table.row("c2")["len"] == 13.5 and table.row("c1")["len"] == 10.0  # a moment not in it
+
+
+def test_a_moment_not_in_the_sequence_shows_its_length_planned_alone_once() -> None:
+    """#1391: an unused moment's len is what it would export as, added alone (as an add op
+    makes its row); a sequence row keeps its length in the sequence's plan. Only the moments
+    shown are planned, each once."""
+    planner = Planner(extra=9.5)  # a speech tail runs on
+    table = context.MomentTable(list(CANDS), list(SEQ))
+    table.planned = {"c2": (40.0, 53.5)}
+    table.plan_rows = planner.plan
+    assert planner.asked == []  # nothing planned before a moment is shown
+    assert table.row("c1")["len"] == 19.5 and table.length("c1") == 19.5  # 10 s raw
+    assert table.row("c2")["len"] == 13.5  # a sequence row: the sequence's plan
+    assert table.row("c3")["len"] == 4.0  # in the sequence, not in planned: raw, not alone
+    assert planner.asked == [["c1"]]  # c1 once; the rows of the sequence never alone
+    assert context.sequence_length(table) == 27.5  # the sequence total is unchanged
+
+
+def test_a_moment_planned_alone_is_the_row_an_add_makes() -> None:
+    rows: list[list[dict[str, Any]]] = []
+
+    def plan(given):
+        rows.append([dict(r) for r in given])
+        return {r["id"]: (r["start"], r["end"]) for r in given}
+
+    long_label = {**CANDS[0], "label": "x" * 300, "transcript": "hello"}  # cut to LABEL_MAX
+    table = context.MomentTable([long_label], [])
+    table.plan_rows = plan
+    table.row("c1")
+    added = ops.apply_ops([], [{"op": "add", "id": "c1"}], [long_label], durations()).after
+    assert rows == [added]
+
+
+def test_a_moment_falls_back_to_its_raw_length_when_planning_fails(caplog) -> None:
+    asked = []
+
+    def broken(given):
+        asked.append(given[0]["id"])
+        raise OSError("unreadable")
+
+    table = context.MomentTable(list(CANDS), [])
+    table.plan_rows = broken
+    assert table.row("c1")["len"] == 10.0 and table.row("c3")["len"] == 4.0
+    assert table.row("c1")["len"] == 10.0
+    assert asked == ["c1", "c3"]  # a failure is not asked again in the turn
+    warned = [r for r in caplog.records if "could not plan a moment alone" in r.getMessage()]
+    assert len(warned) == 1  # once a turn, not once a moment
+    left_out = context.MomentTable(list(CANDS), [])
+    left_out.plan_rows = lambda given: {}  # a row the planner leaves out: raw too
+    assert left_out.row("c2")["len"] == 10.0
+
+
+def test_a_moment_of_a_source_known_unreadable_is_not_planned() -> None:
+    """#1391 R2: a source the turn's durations already found unreadable (None) gives its
+    moments their raw length without asking the planner; one not probed yet is asked."""
+    planner = Planner(extra=2.0)
+    probed: list[str] = []
+    found = ops.Durations({A: 100.0, B: None}, lambda p: probed.append(p))
+    table = context.MomentTable(list(CANDS), [])
+    table.durations = found
+    table.plan_rows = planner.plan
+    assert table.row("c3")["len"] == 6.0  # B not probed yet: unknown, planned
+    assert probed == []  # the table asks durations nothing
+    assert found[B] is None  # the sequence block or an op probed it: unreadable
+    again = context.MomentTable(list(CANDS), [])
+    again.durations = found
+    again.plan_rows = planner.plan
+    assert again.row("c3")["len"] == 4.0 and again.row("c1")["len"] == 12.0
+    assert planner.asked == [["c3"], ["c1"]]
+
+
+def test_only_the_moments_listed_are_planned_alone() -> None:
+    many = [
+        {"id": f"k{i}", "source": A, "start": i * 20.0, "end": i * 20.0 + 5, "score": 99 - i}
+        for i in range(60)
+    ]
+    planner = Planner(extra=1.0)
+    table = context.MomentTable(many, [])
+    table.plan_rows = planner.plan
+    plan = context.budget(8192)
+    text = context.build_messages(table, [], "hi", plan)[1]["content"]
+    block = text.split("<<<DATA moments", 1)[1].split("<<<END DATA>>>", 1)[0]
+    listed = [json.loads(x) for x in block.splitlines() if x.startswith("{")]
+    assert 0 < len(listed) <= plan.moments < len(many)
+    assert planner.asked == [[table.real(r["id"])] for r in listed]  # each listed one, alone
+    assert all(r["len"] == 6.0 for r in listed)  # 5 s raw, planned 1 s longer
 
 
 def test_the_target_is_in_the_context() -> None:
@@ -1524,6 +1613,32 @@ def test_a_failed_plan_is_not_cached_and_one_bad_source_keeps_only_its_rows_raw(
     assert planner.plan(SEQ)["c3"] == (4.5, 10.5)  # the source is back
     planner.plan(SEQ)
     assert len(planning["calls"]) == 3  # a whole plan is
+
+
+def test_a_plan_after_a_failed_probe_probes_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planning, caplog
+) -> None:
+    """#1391 R5: a failed probe is only recorded (unreadable(), one WARNING per version);
+    the next plan, right after, probes again and plans the source once the probe works."""
+    probes: list[str] = []
+    works = [False]
+
+    def probe(path: Path) -> Path:
+        probes.append(path.name)
+        if path.name == Path(B).name and not works[0]:
+            raise OSError("unreadable")
+        return path
+
+    monkeypatch.setattr(edges, "probe", probe)
+    planner = edges.EdgePlanner(tmp_path, lambda s: tmp_path / Path(s).name)
+    assert planner.plan(SEQ)["c3"] == (5.0, 9.0) and planner.unreadable(B)
+    assert planner.plan(SEQ)["c3"] == (5.0, 9.0)
+    assert probes.count(Path(B).name) == 2  # probed again, not skipped
+    warned = [r for r in caplog.records if "could not read" in r.getMessage()]
+    assert len(warned) == 1  # logged once while the file is unchanged
+    works[0] = True
+    assert planner.plan(SEQ)["c3"] == (4.5, 10.5) and not planner.unreadable(B)
+    assert probes.count(Path(B).name) == 3
 
 
 def test_a_source_that_changed_is_planned_again(tmp_path: Path, planning) -> None:
