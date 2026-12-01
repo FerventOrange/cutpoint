@@ -507,6 +507,19 @@ def test_request_cap_stops_the_run(work: Path) -> None:
     assert data["cases"]["t-remove-2"]["verdict"] == "skipped"
 
 
+def test_request_cap_is_per_run_times_runs(work: Path) -> None:
+    fake = FakeProvider([remove_at(2), remove_at(2)])
+    budget = ce.Budget(1, runs=2)
+    data = ce.run_all(ce.Runner(fake, budget, work), [CASE], runs=2)
+    assert all(r["status"] != "skipped" for r in data["cases"]["t-remove-2"]["runs"])
+    assert budget.cap == 2 and data["summary"]["requests"] == 2
+    over = FakeProvider([call("find_moments", query="a"), call("find_moments", query="b")])
+    capped = ce.Budget(1, runs=2)
+    data = ce.run_all(ce.Runner(over, capped, work), [CASE], runs=2)
+    assert len(over.requests) == 2 and capped.total == 2
+    assert {r["status"] for r in data["cases"]["t-remove-2"]["runs"]} == {"skipped"}
+
+
 def test_a_turn_cut_short_by_the_cap_is_skipped_not_failed(work: Path) -> None:
     fake = FakeProvider([call("find_moments", query="laugh"), remove_at(2)])
     data = ce.run_all(ce.Runner(fake, ce.Budget(1), work), [CASE, {**CASE, "id": "t-next"}])

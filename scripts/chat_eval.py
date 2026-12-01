@@ -16,8 +16,9 @@ Usage::
 default the AI Chat model when that is an Ollama, else ``qwen3.5:9b``), with AI Chat's
 ``context_tokens``. ``--chat`` asks the AI Chat model of config.json as it is (a hosted one
 only with the user's ``assistant-v3:`` consent there; a subscription model is refused, as
-it would start the subscription proxy). ``--max-requests`` stops the run once
-that many model requests were sent (the intent reader's count too), for a hosted budget.
+it would start the subscription proxy). ``--max-requests`` is a cap per run (x ``--runs``): the
+whole evaluation stops once that many model requests were sent for each run (the intent
+reader's count too), for a hosted budget.
 
 The fixtures (``tests/fixtures/chat_eval/<name>/``) are analysis files only: highlights.json,
 events.json, transcript.txt, the paraphrased transcript words (``words/source1.mp4.json``) and
@@ -644,10 +645,12 @@ def fixture_stubs(durations: dict[str, float]) -> contextlib.AbstractContextMana
 
 # -- providers -------------------------------------------------------------------------------
 class Budget:
-    """Counts the model requests of a run; ``cap`` (None: no cap) stops the run there."""
+    """Counts the model requests of a run; ``per_run`` (None: no cap) is the cap of one run, and
+    the evaluation stops at ``per_run`` x ``runs``."""
 
-    def __init__(self, cap: int | None = None) -> None:
-        self.cap = cap
+    def __init__(self, per_run: int | None = None, runs: int = 1) -> None:
+        self.per_run, self.runs = per_run, runs
+        self.cap = None if per_run is None else per_run * runs
         self.total = 0
         self.turn = 0
         self.refused = False  # a request was refused at the cap during the current case
@@ -666,7 +669,9 @@ def counted(provider: Any, budget: Budget) -> Any:
     def chat(*args: Any, **kwargs: Any) -> Any:
         if budget.spent():
             budget.refused = True
-            raise ProviderError(f"--max-requests {budget.cap} reached")
+            raise ProviderError(
+                f"--max-requests {budget.per_run} x {budget.runs} runs ({budget.cap}) reached"
+            )
         budget.total += 1
         budget.turn += 1
         return inner(*args, **kwargs)
@@ -1092,7 +1097,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--chat", action="store_true", help="ask the AI Chat model of config.json")
     ap.add_argument("--cases", nargs="+", help="case ids, groups or tags (globs)")
     ap.add_argument("--runs", type=int, default=1, help="play every case this many times")
-    ap.add_argument("--max-requests", type=int, help="stop after this many model requests")
+    ap.add_argument(
+        "--max-requests", type=int, help="stop after this many model requests per run (x --runs)"
+    )
     ap.add_argument("--projects-dir", type=Path, help="run against the real projects here")
     ap.add_argument("--project-map", type=Path, help="JSON {fixture: project} for --projects-dir")
     ap.add_argument("--work", type=Path, help="work folder (default: a new temporary one)")
@@ -1157,7 +1164,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("%s", err)
         return 1
     report: dict[str, Any] = {}
-    budget = Budget(args.max_requests)
+    budget = Budget(args.max_requests, args.runs)
     for provider in targets:
         name = f"{provider.name}:{provider.model}"
         runner = Runner(
