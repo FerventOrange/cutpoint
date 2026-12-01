@@ -6,7 +6,8 @@ clip finish a sentence or a reaction and the speech-aware pass moves cuts that f
 (:func:`cutpoint.clips.plan_edges`, the planning step of ``cutpoint clips``). :class:`EdgePlanner`
 runs that step for a sequence so that the page's preview and totals, and the lengths the model
 sees, are those of the export. It reads cached analysis data and writes nothing. Planning is
-cached per project, so asking again for the same rows costs nothing; ``highlights.json`` and
+cached per project, so asking again for the same rows costs nothing (a kept plan is
+keyed by every file it reads, #1390); ``highlights.json`` and
 the events of ``events.json`` are kept parsed while the files are unchanged (#1085 A759).
 
 :meth:`EdgePlanner.phrase_end` is the hook ``ops.apply_ops`` takes (``snap``): a trim that
@@ -25,15 +26,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, sources
-from cutpoint.boundaries import SpeechSettings
+from cutpoint import cache, paths, sources
+from cutpoint.boundaries import SpeechSettings, speech_map_stamps
 from cutpoint.clips import EXACT_KEYS, plan_edges
 from cutpoint.config import remap_source
 from cutpoint.events import eventtypes
 from cutpoint.events.report import is_dialogue
 from cutpoint.events.tails import EventTailSettings, group_events, is_payoff, payoff_span
 from cutpoint.ffmpeg_utils import probe
-from cutpoint.planning import Padding, PlanMemo
+from cutpoint.planning import Padding, PlanMemo, source_inputs
 from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS
 from cutpoint.styles import STYLES, analysis_style, style_name
 from cutpoint.tail import TailSettings
@@ -67,6 +68,12 @@ class ExportOptions:
     speech_max_lead: float | None = None
     extend_start: float | None = None
     extend_end: float | None = None
+
+
+def _language(hl: dict[str, Any]) -> str | None:
+    """The transcript language a plan reads: highlights.json's ``settings.language``."""
+    settings = hl.get("settings") if isinstance(hl.get("settings"), dict) else {}
+    return settings.get("language")
 
 
 def _reason(plan: Any) -> str | None:
@@ -158,32 +165,38 @@ class EdgePlanner:
         if not rows:
             return {}, {}
         opts = options or ExportOptions()
-        key = (
-            smart_tail,
-            speech_aware,
-            opts,
-            self._stamp(),
-            tuple(self._version(s) for s in sorted({r["source"] for r in rows})),
-            tuple(
-                (
-                    r["id"],
-                    r["source"],
-                    raw[r["id"]],
-                    r.get("smart_tail"),
-                    r.get("speech_aware"),
-                    r.get("exact"),
-                )
-                for r in rows
-            ),
+        ranges = tuple(
+            (
+                r["id"],
+                r["source"],
+                raw[r["id"]],
+                r.get("smart_tail"),
+                r.get("speech_aware"),
+                r.get("exact"),
+            )
+            for r in rows
         )
         kept, cap = (self._alone, MAX_ALONE) if len(rows) == 1 else (self._plans, MAX_CACHED)
         with self._lock:
-            if key in kept:
-                kept.move_to_end(key)
-                edges, reasons = kept[key]
-                return dict(edges), dict(reasons)
             try:
-                planned, reasons, whole, dropped = self._plan(rows, smart_tail, speech_aware, opts)
+                stamp = self._stamp()  # before the files are read: a rewrite in between misses
+                hl = self._highlights()
+                grouped = self._events()
+                key = (
+                    smart_tail,
+                    speech_aware,
+                    opts,
+                    stamp,
+                    self._inputs(rows, hl, grouped),
+                    ranges,
+                )
+                if key in kept:
+                    kept.move_to_end(key)
+                    edges, reasons = kept[key]
+                    return dict(edges), dict(reasons)
+                planned, reasons, whole, dropped = self._plan(
+                    rows, smart_tail, speech_aware, opts, hl, grouped
+                )
             except Exception as err:  # noqa: BLE001  the chat and preview go on with raw ranges
                 logger.warning("could not plan the exported edges (%s); using the raw ones", err)
                 return dict(raw), {}
@@ -203,6 +216,40 @@ class EdgePlanner:
         with self._lock:
             failed = self._unreadable.get(source)
             return failed is not None and failed == self._version(source)
+
+    def _inputs(
+        self,
+        rows: Sequence[dict[str, Any]],
+        hl: dict[str, Any],
+        grouped: dict[str, list[dict[str, Any]]] | None,
+    ) -> tuple[Any, ...]:
+        """What a plan of ``rows`` reads besides the rows, flags, options and the analysis
+        files' stamps (#1390), per source: the file and its cached audio, read errors and
+        transcript of the plan's language (:func:`cutpoint.planning.source_inputs`), the voice
+        grid and telemetry (:func:`cutpoint.boundaries.speech_map_stamps`) and the digest of
+        its events as grouped by their event types (HUD presets); and the file of a user style
+        the analysis recorded (its smart-tail and speech settings). Under ``_lock``."""
+        language = _language(hl)
+        per_source = []
+        for src in sorted({r["source"] for r in rows}):
+            path = self.resolve(src)
+            try:
+                files = (source_inputs(path, language), speech_map_stamps(path))
+            except OSError:  # no cache folder for a missing file: a plan probes it again
+                files = None
+            per_source.append(
+                (
+                    src,
+                    str(path),
+                    files,
+                    self._memo.events_digest(grouped, str(Path(src))) if grouped else None,
+                )
+            )
+        name = hl.get("style")
+        style = None
+        if isinstance(name, str) and name and name not in STYLES:  # a user style's file
+            style = file_stamp(paths.styles_dir() / f"{name}.json")
+        return (tuple(per_source), style)
 
     def _version(self, source: str) -> tuple[str, int, int]:
         """``(resolved path, mtime_ns, size)`` of ``source``; zeros when it cannot be read."""
@@ -232,6 +279,11 @@ class EdgePlanner:
             self._files.pop(name, None)
         return data
 
+    def _highlights(self) -> dict[str, Any]:
+        """highlights.json parsed (``{}`` without one). Under ``_lock``."""
+        hl = self._load(HIGHLIGHTS)
+        return hl if isinstance(hl, dict) else {}
+
     def _events(self) -> dict[str, list[dict[str, Any]]] | None:
         """:func:`cutpoint.events.tails.load_events` of the project: grouped again only when
         events.json or the event types its sources resolve to (their HUD presets) changed.
@@ -254,21 +306,20 @@ class EdgePlanner:
         smart_tail: bool,
         speech_aware: bool,
         opts: ExportOptions,
+        hl: dict[str, Any],
+        grouped: dict[str, list[dict[str, Any]]] | None,
     ) -> tuple[Edges, Reasons, bool, set[str]]:
         """``(edges, reasons, whole, dropped)``: the planned rows (those of the sources that
         can be read), why each moved, whether every source could be read and the ids the
-        export leaves out (inside a longer clip)."""
-        hl = self._load(HIGHLIGHTS)
-        hl = hl if isinstance(hl, dict) else {}
+        export leaves out (inside a longer clip). ``hl``: highlights.json (:meth:`_highlights`)
+        and ``grouped`` its events (:meth:`_events`), as the plan's key was made from."""
         try:  # a deleted user style degrades to its recorded base; none recorded: auto's
             style = analysis_style(hl)
         except ValueError as err:  # a deleted user style in an old file with no base
             style = STYLES[style_name({})]
             logger.warning("%s; planning the edges as %r", err, style.name)
-        settings = hl.get("settings") if isinstance(hl.get("settings"), dict) else {}
         # the speech pass reads the events whatever the event tails are (they keep a clip's
-        # ends off an event); grouped once here, so a plan neither reads nor groups them again
-        grouped = self._events()
+        # ends off an event); grouped once, so a plan neither reads nor groups them again
         events = grouped if opts.event_tails is not False else None
         off = {"smart_tail": False} if not smart_tail else {}
         off |= {"speech_aware": False} if not speech_aware else {}
@@ -322,7 +373,7 @@ class EdgePlanner:
                 max_lead=opts.speech_max_lead,
             ),
             padding=padding if padding.active else None,
-            language=settings.get("language"),
+            language=_language(hl),
             memo=self._memo,
             speech_events=grouped or {},
         )

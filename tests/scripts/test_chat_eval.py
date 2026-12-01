@@ -636,7 +636,7 @@ def test_a_shorten_from_the_end_of_14_clips_plans_within_its_ceiling(
 def test_a_plan_with_the_memo_is_the_plan_without_it(work: Path, cid: str, seed: int) -> None:
     """Over seeded sequences of the fixture's rows (moved edges, dropped and swapped rows), as
     the shorten and range ops make them, a planner with its memo plans and explains every
-    sequence as one without it."""
+    sequence as a new planner (an empty memo) does."""
     import random  # noqa: PLC0415
 
     from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
@@ -647,8 +647,10 @@ def test_a_plan_with_the_memo_is_the_plan_without_it(work: Path, cid: str, seed:
     with ce.fixture_stubs(durations):
         p, seq, _view, _d = staged(work, cid, durations)
         cached = ai_edges.EdgePlanner(p, remap_source)
-        bare = ai_edges.EdgePlanner(p, remap_source)
-        bare._memo = None  # type: ignore[assignment]  # plan_edges without a memo
+
+        def bare(rows: list[dict[str, Any]]) -> Any:  # a new planner: an empty memo each time
+            return ai_edges.EdgePlanner(p, remap_source).explain(rows)
+
         rows = [dict(r) for r in seq]
         for _ in range(8):
             i = rng.randrange(len(rows))
@@ -662,8 +664,8 @@ def test_a_plan_with_the_memo_is_the_plan_without_it(work: Path, cid: str, seed:
                 rows.pop(i)
             if move == "swap" and i + 1 < len(rows):
                 rows[i], rows[i + 1] = rows[i + 1], rows[i]
-            assert cached.explain(rows) == bare.explain(rows), (move, i)
-        assert cached.explain(seq) == bare.explain(seq)  # back to the start: from the memo
+            assert cached.explain(rows) == bare(rows), (move, i)
+        assert cached.explain(seq) == bare(seq)  # back to the start: from the memo
 
 
 def test_one_row_plans_keep_out_of_the_sequences_plans(

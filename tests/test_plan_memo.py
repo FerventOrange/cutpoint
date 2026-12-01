@@ -224,3 +224,17 @@ def test_the_memo_keeps_at_most_its_bound(monkeypatch: pytest.MonkeyPatch) -> No
     assert list(memo.tails) == [(2,), (3,), (4,)]
     assert memo.get("tails", (0,)) is planning.MEMO_MISS and memo.get("tails", (3,)) == 3
     assert list(memo.tails) == [(2,), (4,), (3,)]  # the one used last goes last
+
+
+def test_every_source_is_hashed_once_per_grouped_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    hashed: list[Any] = []
+    real = planning.digest
+    monkeypatch.setattr(planning, "digest", lambda d: hashed.append(d) or real(d))
+    memo = planning.PlanMemo()
+    sources_ = [f"s{i}.mp4" for i in range(24)]  # more than MEMO_MAPS
+    grouped = {s: [{"kind": "audio", "start": float(i)}] for i, s in enumerate(sources_)}
+    first = [memo.events_digest(grouped, s) for s in sources_]
+    assert [memo.events_digest(grouped, s) for s in sources_] == first and len(hashed) == 24
+    other = {s: list(v) for s, v in grouped.items()}  # equal events, another object
+    assert [memo.events_digest(other, s) for s in sources_] == first and len(hashed) == 48
+    assert memo.events_digest(None, "s0.mp4") == real(None)
