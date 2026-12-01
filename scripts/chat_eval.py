@@ -249,6 +249,19 @@ def check_length_delta(want: Any, out: dict[str, Any]) -> str | None:
     return None if _in_range(d, want) else f"length changed {d:+.1f}s, want {_range_text(want)}"
 
 
+def check_cut_range_at(want: dict[str, Any], out: dict[str, Any]) -> str | None:
+    """The proposal has a ``cut_range`` op whose ``edit_from`` is within ``tolerance`` (default
+    3 s) of ``want["edit_from"]``, a time of the edited video: a model that cuts at the words'
+    source time in a reordered sequence misses it."""
+    ops = (out.get("proposal") or {}).get("ops") or []
+    froms = [o.get("edit_from") for o in ops if isinstance(o, dict) and o.get("op") == "cut_range"]
+    if not froms:
+        return "no cut_range op"
+    at, tol = float(want["edit_from"]), float(want.get("tolerance", 3.0))
+    near = any(isinstance(f, (int, float)) and abs(f - at) <= tol for f in froms)
+    return None if near else f"cut_range edit_from {froms}, want {at:g} +/- {tol:g}"
+
+
 def check_changes_within(want: dict[str, Any], out: dict[str, Any]) -> str | None:
     """Every clip removed or shortened lies in the first (``from: start``) or last
     (``from: end``) ``seconds`` of the starting sequence as exported (``tolerance``, default
@@ -370,6 +383,7 @@ CHECKS: dict[str, Check] = {
     "order_is": check_order_is,
     "length_after": check_length_after,
     "length_delta": check_length_delta,
+    "cut_range_at": check_cut_range_at,
     "changes_within": check_changes_within,
     "no_mid_word": check_no_mid_word,
     "reply_match": check_reply_match,
