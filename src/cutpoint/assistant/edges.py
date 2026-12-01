@@ -3,7 +3,8 @@
 A sequence row is the user's raw range. The export moves its ends (not those of an exact row,
 ``"exact": true``, a word splice): the smart tail lets a
 clip finish a sentence or a reaction and the speech-aware pass moves cuts that fall mid-word
-(:func:`cutpoint.clips.plan_edges`, the planning step of ``cutpoint clips``). :class:`EdgePlanner`
+(:func:`cutpoint.clips.plan_edges`, the planning step of ``cutpoint clips``), never further
+into an exact row of the same source than the row's own edges already are. :class:`EdgePlanner`
 runs that step for a sequence so that the page's preview and totals, and the lengths the model
 sees, are those of the export. It reads cached analysis data and writes nothing. Planning is
 cached per project, so asking again for the same rows costs nothing (a kept plan is
@@ -410,7 +411,8 @@ class EdgePlanner:
                 "label": str(r.get("label", "segment")),
                 **{k: r[k] for k in ("smart_tail", "speech_aware") if r.get(k) is False},
                 **off,
-                **(EXACT_KEYS if r.get("exact") is True else {}),  # cut at its own edges
+                # cut at its own edges; plain rows stop at it (clips.is_exact)
+                **({"exact": True, **EXACT_KEYS} if r.get("exact") is True else {}),
             }
             for r in rows
         ]

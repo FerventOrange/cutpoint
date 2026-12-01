@@ -11,6 +11,10 @@
    "h002",
    "h001",
    "h007"
+  ],
+  "reordered": [
+   "h008",
+   "h003"
   ]
  },
  "notes": "From a TV news panel analysed in the commentary style: 5 contiguous long moments (0-454 s). The transcript is trimmed to them and paraphrased by a local model as for podcast_talk; politicians, hosts and places are replaced by roles."

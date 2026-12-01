@@ -142,6 +142,16 @@ def test_changes_within_reads_the_exported_timeline() -> None:
     assert ce.check_changes_within({"seconds": 300}, outcome(None)) == "no proposal"
 
 
+def test_cut_range_at_reads_the_edited_video_time() -> None:
+    out = outcome(["h001"])
+    out["proposal"] = {"ops": [{"op": "remove", "id": "m1"}, {"op": "cut_range", "edit_from": 101}]}
+    assert ce.check_cut_range_at({"edit_from": 102, "tolerance": 2}, out) is None
+    assert "46.8" in ce.check_cut_range_at(
+        {"edit_from": 102}, {"proposal": {"ops": [{"op": "cut_range", "edit_from": 46.8}]}}
+    )
+    assert ce.check_cut_range_at({"edit_from": 102}, outcome(None)) == "no cut_range op"
+
+
 def test_compact_reports_cli_ids() -> None:
     cli = {"aaa": "h001", "bbb": "h002"}
     prop = {

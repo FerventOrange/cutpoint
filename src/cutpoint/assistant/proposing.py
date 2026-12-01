@@ -30,6 +30,10 @@ logger = logging.getLogger(__name__)
 MAX_SUMMARY = 500
 MAX_SUGGESTIONS = 4
 TOLERANCE = 0.15  # a proposal this far over or under the asked length is sent back
+OUTPUT_NOT_ASKED = (
+    "The user did not ask to change the export settings: leave set_output out, or keep it only "
+    "if the message asks for it."
+)
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
 CUT_BY = ("shorten", "cut_range", "keep_range")  # ops where code picks the edges of a cut
 
@@ -524,7 +528,7 @@ class Proposing:
     def _send_back(self, summary: str, main: dict[str, Any], gap: str | None = None) -> str | None:
         """Why a valid proposal goes back to the model, once a turn for each problem: it makes
         less than the length the user asked for, or its summary says a change the ops do not
-        make. None: accept it."""
+        make, or sets the export without the message asking for it (#1385). None: accept it."""
         notes: list[str] = []
         have = main["length"]
         by_length = False
@@ -547,7 +551,15 @@ class Proposing:
         if by_length and gap and "summary" not in self._sent_back:
             self._sent_back.add("summary")
             notes.append(gap)
-        if by_length:  # a candidate to offer later, with a summary that says what its ops do
+        # a set_output op on a turn that did not ask to change the export: asked once, the second
+        # proposal goes through
+        unasked = bool(main.get("output")) and not self.intent.output and not self._output_sent_back
+        if unasked:
+            self._output_sent_back = True
+            notes.append(OUTPUT_NOT_ASKED)
+        # a candidate to offer later, with a summary that says what its ops do; never one with
+        # the export change nobody asked for
+        if by_length and not unasked:
             self._candidates.append((self._true_summary(main) if gap else summary, main))
         return " ".join(notes) or None
 

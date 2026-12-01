@@ -398,6 +398,34 @@ def test_plan_clips_honour_min_start_and_max_end(plan_env):
     assert 12.0 <= plans[0].end <= 13.0  # not out of the utterance to 14.4
 
 
+def test_a_plain_moment_s_bounds_stop_at_the_exact_moments_of_its_source():
+    """#1426: no further into an exact moment than the plain one already is; an exact moment
+    inside it adds no limit, a tighter bound of its own wins, other sources are left alone."""
+    x = {"exact": True}
+    ordered = [
+        _moment("a", SRC_A, 5.0, 8.0, **x),
+        _moment("in", SRC_A, 6.0, 7.0),  # inside a: its own edges
+        _moment("next", SRC_A, 8.5, 10.0, min_start=8.6),  # its own bound is tighter
+        _moment("over", SRC_A, 7.5, 12.0),  # overlaps a: the overlap stays, no deeper
+        _moment("whole", SRC_A, 1.0, 13.0),  # holds a whole: no limit from a
+        _moment("b", SRC_A, 12.5, 14.0, **x),
+        _moment("other", SRC_B, 4.0, 9.0),
+    ]
+    held = {m["id"]: m for m in clips._held_at_exact(ordered)}
+    bounds = {k: {b: m[b] for b in clips.BOUND_KEYS if b in m} for k, m in held.items()}
+    assert bounds == {
+        "a": {},
+        "in": {"min_start": 6.0, "max_end": 7.0},
+        "next": {"min_start": 8.6, "max_end": 12.5},
+        "over": {"min_start": 7.5, "max_end": 12.5},
+        "whole": {"max_end": 13.0},
+        "b": {},
+        "other": {},
+    }
+    assert held["a"] is ordered[0] and held["other"] is ordered[6]
+    assert "max_end" not in ordered[1]  # changed moments are copies
+
+
 def test_plan_clips_errors(plan_env):
     run, _ = plan_env
     with pytest.raises(ValueError, match=r"x: 60\.00-70\.00 is outside b\.mp4"):
