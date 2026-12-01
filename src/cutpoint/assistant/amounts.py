@@ -53,6 +53,21 @@ def edit_map(
     return out
 
 
+def edit_time(
+    rows: Sequence[dict[str, Any]],
+    edges: Mapping[str, tuple[float, float]] | None,
+    source: str,
+    t: float,
+) -> float | None:
+    """Edit seconds of second ``t`` of ``source``: in the first row of that source whose
+    planned range (:func:`edit_map`'s) holds it; None when no row plays it."""
+    for r, (e0, e1) in zip(rows, edit_map(rows, edges), strict=True):
+        start, _end = (edges or {}).get(r["id"], (r["start"], r["end"]))
+        if r.get("source") == source and start <= t < start + (e1 - e0):
+            return e0 + t - start
+    return None
+
+
 def tolerance(asked: float) -> float:
     """How far a planned amount may be from ``asked`` seconds."""
     return max(TOLERANCE_S, TOLERANCE * abs(asked))

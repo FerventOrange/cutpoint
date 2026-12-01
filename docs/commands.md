@@ -995,7 +995,12 @@ setup --only visual`) and a cached visual layer (`analyze` writes it for the `ac
 that analysis cached with the transcript; nothing is transcribed again. It matches the words in
 order, in any case and without punctuation, short words such as "a" included. Each hit gives the
 file, the start of the first word, the end of the last word and a few words around it. A source
-without transcript words is skipped, and the model is told when no source has them. When a
+without transcript words is skipped, and the model is told when no source has them. A hit the
+current sequence plays also gives `in_edit`, where it first plays in the edited video, in
+seconds. Each sequence row the model sees gives its start there as `at`. Both are edit seconds
+as the page plans the sequence with its timing settings, which is what `cut_range` cuts, so "cut
+where he says ..." is a `cut_range` from `in_edit`. At the default timing they equal the
+`edit_from` of `cutpoint sequence show`. When a
 phrase is not said in one place but each of its words is, the model gets the `add_range` ops
 that splice it: the first place each word is said, in order. In the moment and sequence rows,
 as in `find_words`, two sources with the same file name are shown as `folder/name` to a model on
