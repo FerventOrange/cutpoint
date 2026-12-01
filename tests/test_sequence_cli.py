@@ -211,6 +211,36 @@ def test_out_writes_a_segments_file_clips_reads(project: Path, tmp_path: Path, c
     assert code == 1 and doc["error"]["code"] == "output_not_empty"
 
 
+def test_out_in_a_missing_folder_is_not_found_and_creates_nothing(
+    project: Path, tmp_path: Path, capsys
+) -> None:
+    target = tmp_path / "nope" / "picks.json"
+    argv = ["sequence", "apply", "p", ops_file(tmp_path, [{"op": "add", "id": "h001"}])]
+    code, doc = run_json(capsys, [*argv, "--out", str(target)])
+    assert code == 1 and doc["error"]["code"] == "not_found"
+    assert f"folder {target.parent} not found" in doc["error"]["message"]
+    assert ".tmp" not in doc["error"]["message"] and not target.parent.exists()
+
+
+def test_add_range_takes_a_source_file_name_as_an_exact_row(
+    project: Path, tmp_path: Path, capsys
+) -> None:
+    op = {"op": "add_range", "file": "a.mp4", "start": 1, "end": 5}
+    code, _doc = run_json(capsys, ["sequence", "apply", "p", ops_file(tmp_path, [op])])
+    assert code == 0
+    row = review(project)["segments"][-1]
+    assert row["id"].startswith("r") and row["exact"] is True
+    assert Path(row["source"]).name == "a.mp4" and (row["start"], row["end"]) == (1, 5)
+
+
+def test_add_range_of_an_unknown_file_is_bad_args(project: Path, tmp_path: Path, capsys) -> None:
+    before = (project / "ui" / "review.json").read_bytes()
+    op = {"op": "add_range", "file": "nothing.mp4", "start": 1, "end": 5}
+    code, doc = run_json(capsys, ["sequence", "apply", "p", ops_file(tmp_path, [op])])
+    assert code == 1 and doc["error"]["code"] == "bad_args"
+    assert (project / "ui" / "review.json").read_bytes() == before
+
+
 def test_without_a_project_or_its_analysis_is_not_found(home: Path, capsys) -> None:
     code, doc = run_json(capsys, ["sequence", "show", "nothing"])
     assert code == 1 and doc["error"]["code"] == "not_found"

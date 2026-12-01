@@ -858,6 +858,8 @@ def _cmd_sequence_apply(a: argparse.Namespace) -> None:
     if not a.dry_run:
         if a.out and out.exists():
             raise FileExistsError(f"--out {out} exists; give a new file name")
+        if a.out and not out.parent.is_dir():
+            raise FileNotFoundError(f"--out {a.out}: folder {out.parent} not found")
         if a.out:
             cache.save_json(out, res.after)
         else:
