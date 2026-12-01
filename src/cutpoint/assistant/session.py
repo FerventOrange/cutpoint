@@ -232,6 +232,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._proposals = 0
         self._sent_back: set[str] = set()  # summary problem sent back already (once a turn)
         self._searches: list[list[str]] = []  # real ids each search found, in order (top-up)
+        self._output_sent_back = False  # a set_output nobody asked for sent back (once a turn)
         self._length_backs = 0  # proposals sent back for their length (up to MAX_LENGTH_BACKS)
         # the valid proposals sent back only for their length ((summary, checked)): the closest
         # to the asked length is offered when the retries do not get there

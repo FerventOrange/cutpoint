@@ -321,6 +321,13 @@ OUTPUTS = [
     ("no transitions, just hard cuts", True),
     ("crossfade between the clips", True),
     ("transitions between the clips as fades", True),
+    ("make the transitions fades", True),
+    ("add transitions", True),
+    ("remove the transitions", True),
+    ("drop all transitions", True),
+    ("make the transition fade", True),
+    ("the transitions to fades please", True),
+    ("keep the transitions as they are", False),
 ]
 
 

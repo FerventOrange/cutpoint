@@ -1307,6 +1307,24 @@
    ]
   },
   {
+   "id": "out-vertical-footage",
+   "group": "output",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "keep the vertical drop",
+   "expect": {
+    "ops_forbidden": [
+     "set_output"
+    ],
+    "intent": {
+     "output": false
+    }
+   },
+   "tags": [
+    "set_output"
+   ]
+  },
+  {
    "id": "out-advice",
    "group": "output",
    "fixture": "podcast_talk",
