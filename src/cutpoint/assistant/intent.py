@@ -411,15 +411,15 @@ def edits(text: str) -> bool:
 
 def asks_advice(text: str) -> bool:
     """Whether a message is a question that asks for advice, not for an edit: it ends in "?"
-    and opens with an advice word or has no edit word ("what would you trim?", "should I drop
-    the intro?", "how do I use the timeline?", "can it be 40 s long?"). "could we add the
-    laugh?" asks for an edit. With only a leading edit word, a last sentence that opens with an
+    and opens with an advice word or has no edit word or color change (:func:`colors`) ("what
+    would you trim?", "should I drop the intro?", "how do I use the timeline?", "can it be 40 s
+    long?"). "could we add the laugh?" and "could you boost the saturation?" ask for an edit. With only a leading edit word, a last sentence that opens with an
     advice word asks for advice too ("Let's start with the basics: what is a style?"). One rule
     for the proposal nudge and the auto-fill offer."""
     text = text.rstrip()
     if not text.endswith("?"):
         return False
-    if _ADVICE.match(text) or _EDIT_ASK.search(text):
+    if _ADVICE.match(text) or _EDIT_ASK.search(text) or colors(text):
         return bool(_ADVICE.match(text))
     if not _EDIT_LEAD.search(text):
         return True
@@ -707,17 +707,24 @@ def outputs(text: str) -> bool:
     return bool(_OUTPUTS.search(text))
 
 
-# A color change the color op makes (#1410): the color or its grade, saturation, a tint, the
-# white balance, a washed-out, dull or faded look, the underwater mode. Not "colour commentary",
-# "colorful" or "coloured smoke", nor a dull moment ("remove the dull bits"), a grade that is no
-# color ("a steep grade", "top-grade") or underwater footage ("add the underwater clips"); a LUT
-# is no op of the chat. Warmer, cooler or brighter are none either: the op only fixes or turns off
-# the color.
+# A color change the color op makes (#1410): the color or its grade, saturation, a tint or cast,
+# a picture too blue (or another hue), the white balance, a washed-out look, a dull, flat or faded
+# look of the picture ("looks dull", "flat footage", "the footage is dull"), the underwater mode.
+# Not "colour commentary", "colorful" or "coloured smoke", nor a dull or flat edit ("remove the
+# dull bits", "too flat, add more action", "this edit looks flat", "the montage is so dull"), a
+# grade that is no color ("a steep grade", "top-grade") or underwater footage ("add the
+# underwater clips"); a LUT is no op of the chat. Warmer, cooler or brighter are none either: the
+# op only fixes or turns off the color.
 _COLORS = re.compile(
     r"(?<![\w-])(?:colou?rs?(?![\w-]|[^\S\n]+comment\w*)|colou?r(?:[ -]?grad\w*|[ -]?correct\w*)"
     r"|grading|regrad\w*|grade (?:it|them|the (?:footage|video|clips?|shots?))"
     r"|(?:de|over|under)?saturat\w*|tint(?:s|ed)?|white[ -]balance|washed[ -]out"
-    r"|(?:looks?|looking|too|so|bit) (?:dull|faded|flat)|dull (?:footage|look|image|picture)"
+    r"|(?<!edit )(?<!montage )(?:looks?|looking)(?: a bit| so| too| very| really)?"
+    r" (?:dull|faded|washed)|(?:dull|flat|faded) (?:footage|look|image|picture|colou?rs?)"
+    r"|(?:footage|image|picture) (?:is|are|looks?|seems?)(?: a bit| so| too| very| really)?"
+    r" (?:dull|flat|faded)|(?:fix|redo|change|adjust|tweak|undo|remove|drop) (?:the |this )?grade"
+    r"|(?:colou?r|blue|green|yellow|orange|red|purple|pink|magenta) cast"
+    r"|too (?:blue|green|yellow|orange|red|purple|pink|magenta)"
     r"|underwater (?:mode|grad\w*|correction|look|setting))(?![\w-])",
     re.I,
 )

@@ -109,6 +109,7 @@ FIND_CREDITED = _tool(
     ["query"],
 )
 JSON_FIND_CREDITED = "find_moments {query, limit?, credited?}"
+# propose_edit names the two ops the rules have no line for on every turn (#1410)
 _JSON_TOOLS = [
     "find_moments {query, limit?}",
     lookfor.JSON_TOOL,
@@ -116,7 +117,7 @@ _JSON_TOOLS = [
     "get_moment {id}",
     "get_transcript {id, pad?}",
     "show_moments {ids, note?}",
-    "propose_edit {summary, ops, suggestions?: [{label, ops}]}",
+    "propose_edit {summary, ops (+color, set_output), suggestions?: [{label, ops}]}",
 ]
 
 

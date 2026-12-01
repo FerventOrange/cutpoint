@@ -744,7 +744,12 @@ def test_extra_moments_keeps_only_usable_entries() -> None:
     [
         ("fix the washed-out colours", True),
         ("remove m2 and turn the color off", True),
+        ("could you colour correct it?", True),  # a polite color ask is no advice
+        ("can you turn the colour off?", True),
+        ("could you boost the saturation?", True),
+        ("can it look less washed out?", True),
         ("what does auto color do?", False),  # advice: no rule
+        ("why are the colors off?", False),
         ("add the colour commentary bit", False),
         ("add the laugh", False),
     ],
@@ -753,13 +758,15 @@ def test_the_color_rule_is_sent_only_on_a_turn_that_asks_for_a_color_change(
     text: str, ruled: bool
 ) -> None:
     """#1410: the color op's line and note are a late rule of a color turn, not in the rules of
-    every turn; the propose_edit schema still names the op, for requests in other languages."""
+    every turn; the propose_edit schema still names the op, for requests in other languages,
+    in JSON mode too."""
     turn = session.Turn(FakeProvider([]), project(), text)
     sent = turn._messages(False)[0]["content"]
     assert (prompting.COLOR_RULE in sent) is ruled
     assert sent.count('"op": "color"') == int(ruled)
     assert '"op": "color"' not in context.RULES
     assert "color" in str(turn._tools())
+    assert "propose_edit {summary, ops (+color, set_output)" in turn._messages(True)[0]["content"]
 
 
 def test_a_color_only_proposal_is_a_proposal() -> None:

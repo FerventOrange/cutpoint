@@ -357,6 +357,17 @@ COLORS = [
     ("use underwater mode", True),
     ("grade the footage", True),
     ("regrade it", True),
+    ("the footage looks dull", True),
+    ("the footage is dull", True),
+    ("the footage looks flat", True),
+    ("flat footage", True),
+    ("the image is a bit faded", True),
+    ("fix the grade", True),
+    ("fix the blue cast", True),
+    ("remove the colour cast", True),
+    ("it's too blue", True),
+    ("could you colour correct it?", True),
+    ("could you boost the saturation?", True),
     # no color change of the op's
     ("add the colour commentary bit", False),
     ("keep the color-commentator part", False),
@@ -370,6 +381,14 @@ COLORS = [
     ("the distinct moment after the jump", False),
     ("make it brighter", False),
     ("apply my LUT", False),
+    # a dull or flat edit is about its pace, not its color
+    ("too flat, add more action", False),
+    ("it's a bit flat in the middle, cut some", False),
+    ("this edit looks flat", False),
+    ("this edit looks dull", False),
+    ("the montage is so dull", False),
+    ("the cast of the show", False),
+    ("it's too warm", False),
 ]
 
 
@@ -378,6 +397,26 @@ def test_a_color_change_is_found_by_its_words(text: str, asked: bool) -> None:
     assert intent.colors(text) is asked
     read = intent.Intent.from_regex(text)
     assert read.color is asked and (read.edit or not asked)
+
+
+COLOR_QUESTIONS = [
+    ("could you colour correct it?", False),
+    ("can you turn the colour off?", False),
+    ("could you boost the saturation?", False),
+    ("can it look less washed out?", False),
+    # an advice word opens them: advice, so no color rule
+    ("why are the colors off?", True),
+    ("what does auto color do?", True),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "advice"), COLOR_QUESTIONS, ids=[text for text, _ in COLOR_QUESTIONS]
+)
+def test_a_question_that_asks_for_a_color_change_is_no_advice(text: str, advice: bool) -> None:
+    assert intent.asks_advice(text) is advice
+    read = intent.Intent.from_regex(text)
+    assert read.color and read.advice is advice
 
 
 def test_the_model_reading_never_sets_or_clears_the_color_flag() -> None:

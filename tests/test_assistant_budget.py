@@ -475,9 +475,10 @@ def test_at_8192_a_plain_turn_keeps_its_moments_and_an_output_turn_pays_for_its_
     """The set_output op costs a plain turn nothing (#1385): only its schema mention is sent on
     every turn; the turn-only rule of a message that names an export setting costs it a row.
     The color op's rule is turn-only too (#1410): 3 more rows on a turn without it, and a color
-    turn lists what it did when every turn had the rule (4 and 18)."""
+    turn lists what it did when every turn had the rule (4 and 18). The JSON propose_edit line
+    names both ops, which costs a plain JSON turn a row (21 without)."""
     assert listed("x") == 7
-    assert listed("x", json_mode=True) == 21
+    assert listed("x", json_mode=True) == 20
     assert listed("make it vertical with captions") == 5
     assert listed("make it vertical with captions", json_mode=True) == 19
     assert listed("colour") == 4

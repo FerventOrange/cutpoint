@@ -61,7 +61,8 @@ def output_rule(read: Intent) -> str:
 # The late rule of a turn that asks for a color change (:attr:`intent.Intent.color`, #1410): the
 # color op's line and its note, as they were in the rules of every turn (a "The user asks ..."
 # lead would cost a color turn a JSON row at 8192 tokens); on other turns the model knows the
-# color op only from the propose_edit schema
+# color op only by name, from the propose_edit tool's ops (native tool calls) or its line in the
+# JSON-mode tool list, as it knows set_output
 COLOR_RULE = (
     '\n- {"op": "color", "mode": "off" | "auto" | "underwater", "strength": 0.8}  (the project\'s '
     "Color for the export, not a moment; strength 0-1 optional; one per proposal, alone or with "
