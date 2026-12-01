@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import re
 import threading
 from typing import Any
@@ -302,6 +303,58 @@ def test_json_mode_when_the_model_has_no_tool_calls(how: str) -> None:
     assert '{"tool": "<tool name>"' in asked[0]["messages"][0]["content"]
     assert asked[1]["messages"][-1]["content"].startswith("error: reply with one JSON object")
     assert asked[2]["messages"][-1]["content"].startswith("get_moment result:\n<<<DATA moment>>>")
+    prop = turn.view()["events"][-1]
+    assert prop["kind"] == "proposal" and [s["id"] for s in prop["after"]] == ["c2", "x9"]
+
+
+def _boom(*_args: Any, **_kw: Any) -> Any:
+    raise ZeroDivisionError("division by zero")
+
+
+INTERNAL = "op 2 (move): could not be applied (internal error); try another op or other values"
+
+
+def test_an_unexpected_error_of_an_op_is_an_op_error_and_is_logged_without_rows(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(ops, "_position", _boom)
+    todo = [{"op": "remove", "id": "c3"}, {"op": "move", "id": "c2", "to": 1}]
+    with caplog.at_level(logging.WARNING, logger=ops.logger.name):
+        out = ops.apply_ops(SEQ, todo, CANDS, durations())
+    assert out.error == INTERNAL and out.after is None
+    assert ops.rows_after(SEQ, todo, CANDS, durations()) is None
+    (rec,) = caplog.records[:1]
+    assert rec.levelno == logging.WARNING and rec.exc_info is not None
+    assert "op 2 (move)" in rec.getMessage()
+    assert not any(x in caplog.text for x in ("jump", "c2", "/v/a.mp4", "kept by hand"))
+
+
+def test_other_exceptions_than_op_errors_of_an_op_keep_their_texts_and_base_exceptions() -> None:
+    out = ops.apply_ops(SEQ, [{"op": "move", "id": "c2", "to": 9}], CANDS, durations())
+    assert out.error is not None and "position from 1 to" in out.error
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ops, "_position", lambda *_a, **_k: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            ops.apply_ops(SEQ, [{"op": "move", "id": "c2", "to": 1}], CANDS, durations())
+
+
+def test_a_turn_goes_on_after_an_unexpected_error_of_an_op(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ops, "_position", _boom)
+    fake = FakeProvider(
+        [
+            call(
+                "propose_edit",
+                summary="Move",
+                ops=[{"op": "remove", "id": "m3"}, {"op": "move", "id": "m2", "to": 1}],
+            ),
+            call("propose_edit", summary="Drop it", ops=[{"op": "remove", "id": "m3"}]),
+        ]
+    )
+    turn = run(fake)
+    assert turn.status == "done", turn.error
+    assert INTERNAL in fake.requests[1]["messages"][-1]["content"]
     prop = turn.view()["events"][-1]
     assert prop["kind"] == "proposal" and [s["id"] for s in prop["after"]] == ["c2", "x9"]
 
