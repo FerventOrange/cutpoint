@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
+from cutpoint import state
+
 _COUNTS = {
     "a": 1,
     "one": 1,
@@ -578,6 +580,7 @@ def _last_words(text: str, n: int) -> int:
 # Read up to five times per message (Intent.from_regex). Per length, the checks of the text
 # before it search only from where a match can start: from the window start, a message with many
 # lengths took a second (#1408).
+@state.register_cache
 @lru_cache(maxsize=4)
 def _set_aside(text: str) -> tuple[bool, bool]:
     """Whether any, and whether every, length in English units or clock time in ``text`` is one
