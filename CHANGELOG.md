@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- AI Chat cuts an exact amount of the edit ("trim 30 seconds", "cut the first 5 minutes") and picks the cut points at sentence ends (#1354).
+
+### Fixed
+
+- AI Chat lists unused moments at the length they would export, so "make it 30 s longer" adds about that much (#1391).
+- AI Chat lengths and the preview update after a re-transcription or a HUD preset edit, without a re-analysis (#1390).
+- AI Chat: an unexpected error in one edit no longer ends the turn (#1393).
+
 ## [0.6.0] - 2026-11-29
 
 ### Highlights
