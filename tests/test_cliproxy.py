@@ -24,8 +24,24 @@ import pytest
 from cutpoint import cache, folders, procs
 from cutpoint.assistant import _proxy_guardian, cliproxy, keys
 from cutpoint.assistant.proxy_credentials import CredentialStore
+from ui_helpers import wait_until
 
 pytestmark = pytest.mark.network  # the temp_home fixture probes a free loopback port
+
+
+def _read_pid(pid_file: Path) -> int:
+    """The pid the child wrote; waits for the file to hold a whole number, since the child
+    creates it empty before it writes (an empty read under load, #1417)."""
+
+    def written() -> bool:
+        try:
+            int(pid_file.read_text())
+        except (OSError, ValueError):
+            return False
+        return True
+
+    wait_until(written, timeout=30, what=f"the child writing its pid to {pid_file}")
+    return int(pid_file.read_text())
 
 
 def _install_child_runtime(tmp_path: Path) -> None:
@@ -1217,11 +1233,7 @@ def test_cli_proxy_interrupt_exit_130_and_child_cleanup(tmp_path: Path) -> None:
         creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0,
     )
     try:
-        deadline = time.monotonic() + 30
-        while not pid_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert pid_file.exists()
-        child_pid = int(pid_file.read_text())
+        child_pid = _read_pid(pid_file)
         parent.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
         assert parent.wait(timeout=10) == 130
         assert not procs.pid_alive(child_pid)  # the daemon was reaped with it
@@ -1270,10 +1282,7 @@ def test_parent_hardkill_leaves_no_plaintext_after_guardian_finalizes(
     )
     parent = subprocess.Popen([sys.executable, "-c", bootstrap], env=env)
     try:
-        deadline = time.monotonic() + 30
-        while not pid_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert pid_file.exists()
+        _read_pid(pid_file)
         parent.kill()
         parent.wait(timeout=10)
 
