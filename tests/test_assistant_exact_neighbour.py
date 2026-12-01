@@ -707,6 +707,7 @@ def origin_of(rows: list[dict[str, Any]], r: dict[str, Any]) -> dict[str, Any] |
             x
             for x in rows
             if x["source"] == r["source"]
+            and x["label"] == r["label"]
             and x["start"] <= r["start"] + 1e-6
             and r["end"] <= x["end"] + 1e-6
         ),
@@ -747,3 +748,9 @@ def test_no_op_deepens_an_overlap_with_an_exact_row(planner, video) -> None:
                 before = 0.0
             assert depth <= max(before, 0.0) + 2e-3, (rows, op, out.after, (a, b))
     assert went >= 15 and deep_layouts >= 5
+
+
+def test_a_remove_line_says_it_for_many_pinned_clips() -> None:
+    """After a plain remove the clips are next to the removed one, so "it", not "them" (#1421)."""
+    pins = ops._Pins(pinned=["b", "c"])
+    assert ops._removed_line(pins) == ["2 clips next to it keep their edges."]

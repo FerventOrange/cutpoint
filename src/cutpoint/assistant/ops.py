@@ -1324,7 +1324,8 @@ def _merge(pins: _Pins, more: _Pins) -> _Pins:
 def _removed_line(pins: _Pins) -> list[str]:
     """The user's lines on a ``remove`` op that pinned clips or removed hidden ones (#1421)."""
     n, h = len(pins.pinned), len(pins.dropped)
-    out = [f"{pins.said()[0][0].upper()}{pins.said()[0][1:]}."] if n else []
+    line = pins.said()[0].replace(" next to them keep", " next to it keep") if n else ""
+    out = [f"{line[0].upper()}{line[1:]}."] if n else []
     return out + ([f"Also removed {h} hidden clip{'s' * (h != 1)}."] if h else [])
 
 
