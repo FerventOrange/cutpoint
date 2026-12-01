@@ -38,12 +38,15 @@ from cutpoint import cache, paths, sources, telemetry
 from cutpoint.assistant import context, edges, intent, ops, providers, session, topup
 from cutpoint.clips import EXACT_KEYS
 from cutpoint.events import voice as VO
+from test_assistant_routes import finish, use
 from test_assistant_routes import proj as proj
 
 
 class Planner:
     """Stands in for :class:`edges.EdgePlanner`: every end is ``extra`` seconds later, and a
     phrase ends 3 s after where it is asked."""
+
+    timing = edges.Timing()
 
     def __init__(self, extra: float = 0.0) -> None:
         self.extra = extra
@@ -793,6 +796,142 @@ def test_the_edges_route_sends_the_reason_and_takes_the_export_settings(
     shown = ui_client.post("/api/projects/cli/edges", json={"segments": seq}).json()["edges"]
     reasons = {k: v.get("reason") for k, v in shown.items()}
     assert "event tail" in reasons.values()
+
+
+# -- the page's timing settings in the chat (#1385) --------------------------------------------------
+
+
+def test_a_timed_planner_plans_with_its_timing_and_shares_the_cache(
+    tmp_path: Path, planning
+) -> None:
+    """The view plans with its settings, through the planner's cache, whose key tells settings
+    apart; the words, phrase ends and protected stretches are the planner's own."""
+    planner = edges.EdgePlanner(tmp_path, lambda s: tmp_path / Path(s).name)
+    off = planner.timed(edges.Timing(smart_tail=False))
+    off.plan(SEQ)
+    assert all(m["smart_tail"] is False for m in planning["calls"][-1]["moments"])
+    off.plan(SEQ)
+    planner.timed(edges.Timing(smart_tail=False)).plan(SEQ)
+    assert len(planning["calls"]) == 1  # the same settings: planned once
+    planner.plan(SEQ)  # the defaults: planned again
+    assert all("smart_tail" not in m for m in planning["calls"][-1]["moments"])
+    planner.timed(edges.Timing()).plan(SEQ)
+    assert len(planning["calls"]) == 2
+    padded = edges.Timing(options=edges.ExportOptions(extend_end=2.0))
+    planner.timed(padded).plan(SEQ)
+    assert len(planning["calls"]) == 3 and planning["calls"][-1]["padding"].end == 2.0
+    assert (off.words, off.phrase_end, off.protected) == (
+        planner.words,
+        planner.phrase_end,
+        planner.protected,
+    )
+
+
+def test_timing_reads_back_what_it_wrote_and_a_proposal_without_one_as_the_defaults() -> None:
+    t = edges.Timing(smart_tail=False, options=edges.ExportOptions(event_tails=True, tail_max=4.0))
+    assert t.to_json() == {
+        "smart_tail": False,
+        "speech_aware": True,
+        "event_tails": "on",
+        "tail_max": 4.0,
+    }
+    assert edges.Timing.from_json(t.to_json()) == t
+    assert edges.Timing.from_json(None) == edges.Timing() == edges.Timing.from_json({})
+
+
+@pytest.fixture
+def timed_planning(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """``plan_edges`` whose ends follow the settings: 1.5 s of smart tail unless it is off,
+    plus Extend end."""
+    calls: list[dict[str, Any]] = []
+
+    def fake_plan(moments, project, **kw):
+        calls.append({"moments": moments, **kw})
+        pad = kw["padding"].end if kw["padding"] is not None else 0.0
+        return [
+            Plan(m, m["start"], m["end"] + (0.0 if m.get("smart_tail") is False else 1.5) + pad)
+            for m in moments
+        ]
+
+    monkeypatch.setattr(edges, "plan_edges", fake_plan)
+    monkeypatch.setattr(edges, "probe", lambda p: p)
+    return calls
+
+
+def ask_timed(ui_client: TestClient, segments: list, **timing: Any) -> dict[str, Any]:
+    res = ui_client.post(
+        "/api/projects/cli/assistant/turns",
+        json={"text": "add the fall", "segments": segments, **timing},
+    )
+    assert res.status_code == 200, res.text
+    return finish(ui_client, res.json()["id"])
+
+
+def test_a_turn_plans_with_the_pages_timing_and_its_length_is_the_sequences(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, timed_planning
+) -> None:
+    """The agreement (#1385): a proposal's length is what /edges plans for its result with the
+    same settings, and the proposal records them."""
+    _p, seq, _ids = proj
+    add = [{"op": "add", "id": "m3"}]
+    use(monkeypatch, FakeProvider([call("propose_edit", summary="Add the fall", ops=add)]))
+    timing = {"smart_tail": False, "extend_end": 2}
+    prop = ask_timed(ui_client, seq, **timing)["events"][-1]
+    assert prop["kind"] == "proposal", prop
+    assert all(m["smart_tail"] is False for m in timed_planning[0]["moments"])
+    assert prop["timing"] == {
+        "smart_tail": False,
+        "speech_aware": True,
+        "event_tails": "auto",
+        "extend_end": 2.0,
+    }
+    shown = ui_client.post(
+        "/api/projects/cli/edges", json={"segments": prop["after"], **timing}
+    ).json()["edges"]
+    assert prop["length"] == pytest.approx(
+        sum(e["end"] - e["start"] for e in shown.values()), abs=0.05
+    )
+    assert prop["length"] == pytest.approx(3 * (8 + 2), abs=0.05)  # not the defaults' 3 x 9.5
+
+
+def test_a_turn_without_timing_plans_with_the_defaults_and_a_wrong_value_is_400(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, timed_planning
+) -> None:
+    _p, seq, _ids = proj
+    add = [{"op": "add", "id": "m3"}]
+    use(monkeypatch, FakeProvider([call("propose_edit", summary="Add the fall", ops=add)]))
+    prop = ask_timed(ui_client, seq)["events"][-1]
+    assert prop["timing"] == edges.Timing().to_json()
+    assert all("smart_tail" not in m for m in timed_planning[0]["moments"])
+    for bad_ in ({"speech_aware": "no"}, {"tail_max": -1}, {"event_tails": "x"}):
+        res = ui_client.post(
+            "/api/projects/cli/assistant/turns",
+            json={"text": "add the fall", "segments": seq, **bad_},
+        )
+        assert res.status_code == 400, bad_
+
+
+def test_apply_after_a_timing_change_plans_the_proposal_again(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, timed_planning
+) -> None:
+    """Other settings than the proposal's count as a change: its ops are applied again
+    (``rebased``) and the entry records the settings; a proposal saved without ``timing`` is
+    of the defaults."""
+    p, seq, ids = proj
+    add = [{"op": "add", "id": "m3"}]
+    use(monkeypatch, FakeProvider([call("propose_edit", summary="Add the fall", ops=add)]))
+    prop = ask_timed(ui_client, seq)["events"][-1]
+    url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
+    same = ui_client.post(url, json={"segments": seq}).json()
+    assert same["rebased"] is False and same["timing"] == edges.Timing().to_json()
+    moved = ui_client.post(url, json={"segments": seq, "speech_aware": False}).json()
+    assert moved["rebased"] is True and [s["id"] for s in moved["after"]] == [*ids[:2], ids[2]]
+    assert moved["timing"]["speech_aware"] is False
+    assert ui_client.post(url, json={"segments": seq, "smart_tail": 1}).status_code == 400
+    turn = next(iter(ui_client.app.state.assistant.of(str(p))))
+    del turn.proposal(prop["id"])["timing"]  # made before #1385
+    old = ui_client.post(url, json={"segments": seq, "smart_tail": True}).json()
+    assert old["rebased"] is False
 
 
 # -- round 2 ----------------------------------------------------------------------------------------

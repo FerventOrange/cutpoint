@@ -12,6 +12,8 @@ const diff = (after, before = {}) => after.map((s, i) => ({
 }));
 const proposal = (over = {}) => ({ kind: 'proposal', n: 1, id: 'pr1', summary: 'Add the two best moments', after: AFTER, diff: diff(AFTER), base_key: 'bk', suggestions: [], ...over });
 const provider = { name: 'ollama', label: 'Ollama · qwen', local: true };
+// the export settings a page with the default options plans with (planTiming)
+const TIMING = { smart_tail: true, speech_aware: true, event_tails: 'auto' };
 
 async function chatPage(t, { assistant = {}, routes = {}, project } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -54,7 +56,7 @@ test('a message is sent with the working sequence, the reply is polled in, and S
   assert.equal(m.$('#chatSend').disabled, false);
   await m.send('  find jokes ');
   const [post] = m.posts('/turns');
-  assert.deepEqual(post.body, { text: 'find jokes', segments: [] });
+  assert.deepEqual(post.body, { text: 'find jokes', segments: [], ...TIMING });
   assert.equal(m.$('#chatInput').value, '');
   assert.equal(m.$('#chatSend').disabled, true, 'one turn at a time');
 
@@ -166,7 +168,7 @@ test('Apply sends the sequence and base, replaces the sequence, and is one undo 
   const m = await proposed(t, { [`POST ${A}/proposals/pr1/applied`]: entry });
   await m.click('#propApply');
   const [post] = m.posts('/proposals/pr1/applied');
-  assert.deepEqual(post.body, { segments: [], base_key: 'bk', color: { mode: 'off', strength: 1 } });
+  assert.deepEqual(post.body, { segments: [], base_key: 'bk', color: { mode: 'off', strength: 1 }, ...TIMING });
   assert.deepEqual(m.seqIds(), ['h001', 'h002']);
   assert.equal(m.$('#propPanel').hidden, true);
   assert.equal(m.$('#saveBtn').disabled, false, 'the applied change is unsaved work');
@@ -753,6 +755,93 @@ test('card Apply on a stale base previews it again instead of applying (F1)', as
   assert.equal(m.posts('/proposals/pr2/applied').length, 0, 'nothing is sent');
   assert.equal(m.$('#propPanel').hidden, false);
   assert.equal(m.$('#propSummary').textContent, 'Other');
+});
+
+test('the turn, Apply and the sequence\'s edges send the same export settings (#1385)', async (t) => {
+  const segs = [seg(1, 10, 'Big laugh')];
+  const m = await chatPage(t, {
+    project: makeProject({ review: { segments: segs } }),
+    routes: {
+      ...turnRoutes([proposal()]),
+      'POST /api/projects/p1/edges': { edges: {} },
+      [`POST ${A}/proposals/pr1/applied`]: ENTRY,
+    },
+  });
+  m.$('#optTail').checked = false;
+  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  m.$('#optExtendEnd').value = '2';
+  m.$('#optExtendEnd').dispatchEvent(new m.page.window.Event('change'));
+  m.$('#optTail').dispatchEvent(new m.page.window.Event('input'));
+  await m.tick(400);
+  const edges = m.page.requests.filter((r) => r.method === 'POST' && r.path === '/api/projects/p1/edges');
+  const { segments: _s, ...timing } = edges.at(-1).body;
+  assert.deepEqual(timing, { smart_tail: false, speech_aware: true, extend_end: 2 });
+  await m.send('add the best two');
+  await m.tick(1000);
+  const { text: _t, segments: _ts, ...sent } = m.posts('/turns')[0].body;
+  assert.deepEqual(sent, timing);
+  await m.click('#propApply');
+  const { segments: _as, base_key: _b, color: _c, ...applied } = m.posts('/proposals/pr1/applied')[0].body;
+  assert.deepEqual(applied, timing);
+});
+
+test('a timing change after a proposal is noted, and card Apply previews it instead of applying (#1385)', async (t) => {
+  const planned = { smart_tail: true, speech_aware: true, event_tails: 'auto' };
+  const m = await cardPage(t, { events: [proposal({ timing: planned })], routes: { [`POST ${A}/proposals/pr1/applied`]: ENTRY } });
+  await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
+  assert.equal(m.$('#propNote').hidden, true, 'planned with the settings in use');
+  m.$('#optTail').checked = false;
+  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  await m.page.settle();
+  assert.equal(m.$('#propNote').hidden, false);
+  assert.equal(m.$('#propNote').textContent, 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this was proposed: Apply plans it again with them.');
+  await m.click('#propDiscard');
+  m.$('#tabAssistant').click();
+  await m.click('#chatLog [data-pid="pr1"] [data-act="apply"]');
+  assert.equal(m.posts('/proposals/pr1/applied').length, 0, 'nothing is sent');
+  assert.equal(m.$('#propPanel').hidden, false, 'previewed with its note instead');
+  assert.equal(m.$('#propNote').hidden, false);
+  m.$('#optTail').checked = true;
+  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  await m.page.settle();
+  assert.equal(m.$('#propNote').hidden, true, 'back as it was planned');
+});
+
+test('a cut proposed before a timing change says to ask again, and neither Apply sends it (#1385)', async (t) => {
+  const planned = { smart_tail: true, speech_aware: true, event_tails: 'auto' };
+  const cut = proposal({ timing: planned, ops: [{ op: 'shorten', seconds: 3 }] });
+  const m = await cardPage(t, { events: [cut], routes: { [`POST ${A}/proposals/pr1/applied`]: ENTRY } });
+  m.$('#optTail').checked = false;
+  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  m.$('#tabAssistant').click();
+  await m.click('#chatLog [data-pid="pr1"] [data-act="apply"]');
+  assert.equal(m.$('#propPanel').hidden, false, 'previewed with its note instead');
+  assert.equal(m.$('#propNote').textContent, 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this cut was proposed: ask the assistant again.');
+  assert.equal(m.$('#propApply').disabled, true);
+  await m.click('#propApply');
+  assert.equal(m.posts('/proposals/pr1/applied').length, 0, 'nothing is sent');
+});
+
+test('a cut proposed before both the sequence and the timing changed shows only the ask-again note (#1385)', async (t) => {
+  const planned = { smart_tail: true, speech_aware: true, event_tails: 'auto' };
+  const cut = proposal({ timing: planned, ops: [{ op: 'cut_range', edit_from: 0, edit_to: 3 }] });
+  const m = await chatPage(t, {
+    project: makeProject({ review: { segments: [seg(3, 50, 'Other')] } }), // not the empty sequence it was made on
+    assistant: { turns: [{ id: 't0', user: 'earlier', status: 'done', events: [cut], next: 1 }] },
+    routes: { [`GET ${A}/history`]: { applied: [] }, 'POST /api/projects/p1/edges': { edges: {} } },
+  });
+  m.$('#optTail').checked = false;
+  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
+  assert.deepEqual(m.seqIds(), ['h003'], 'the sequence changed too');
+  assert.equal(m.$('#propNote').textContent, 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this cut was proposed: ask the assistant again.');
+  assert.equal(m.$('#propApply').disabled, true);
+});
+
+test('a proposal saved without its settings counts as the defaults (#1385)', async (t) => {
+  const m = await cardPage(t, { routes: { [`POST ${A}/proposals/pr1/applied`]: ENTRY } });
+  await m.click('#chatLog [data-pid="pr1"] [data-act="apply"]');
+  assert.equal(m.posts('/proposals/pr1/applied').length, 1, 'not stale: applied straight away');
 });
 
 test('a refused card Apply on a proposal that was not previewed leaves the cards right, and the focus on Apply (F2, F9)', async (t) => {

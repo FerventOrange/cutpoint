@@ -28,6 +28,10 @@ from cutpoint.moments import moments_view
 from proxy_helpers import FakeLauncher
 
 pytestmark = pytest.mark.usefixtures("no_keys")  # no real key variable or keyring
+TIMING_CHANGED = (
+    "the timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this cut "
+    "was proposed: ask again"
+)
 
 
 @pytest.fixture
@@ -87,8 +91,12 @@ def ask(ui_client: TestClient, text: str, segments: list[dict[str, Any]]) -> dic
 
 @pytest.mark.parametrize(
     "cut",
-    [{"op": "cut_range", "edit_from": 0, "edit_to": 3}, {"op": "shorten", "seconds": 3}],
-    ids=["cut_range", "shorten"],
+    [
+        {"op": "cut_range", "edit_from": 0, "edit_to": 3},
+        {"op": "keep_range", "edit_from": 3, "edit_to": 16},
+        {"op": "shorten", "seconds": 3},
+    ],
+    ids=["cut_range", "keep_range", "shorten"],
 )
 def test_a_range_cut_is_applied_as_made_but_never_rebased(
     ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, cut: dict[str, Any]
@@ -101,6 +109,8 @@ def test_a_range_cut_is_applied_as_made_but_never_rebased(
     res = ui_client.post(url, json={"segments": seq[1:]})  # its edit times were of seq
     assert res.status_code == 409
     assert res.json()["detail"] == "the sequence changed since this cut was proposed: ask again"
+    res = ui_client.post(url, json={"segments": seq, "smart_tail": False})  # #1385
+    assert res.status_code == 409 and res.json()["detail"] == TIMING_CHANGED
     same = ui_client.post(url, json={"segments": seq}).json()
     assert same["rebased"] is False and same["after"] == prop["after"]
 
@@ -124,6 +134,8 @@ def test_a_tighten_is_applied_as_made_but_never_rebased(
     res = ui_client.post(url, json={"segments": seq[1:]})
     assert res.status_code == 409
     assert res.json()["detail"] == "the sequence changed since this cut was proposed: ask again"
+    res = ui_client.post(url, json={"segments": seq, "tail_max": 2})  # #1385
+    assert res.status_code == 409 and res.json()["detail"] == TIMING_CHANGED
     same = ui_client.post(url, json={"segments": seq}).json()
     assert same["rebased"] is False and same["after"] == prop["after"]
 

@@ -80,6 +80,9 @@ def frames_given(p: Path) -> tuple[str, ...]:
         return ()
 
 
+# what a refused Apply calls the export settings a plan follows (_timing), as the page names them
+TIMING_NAMES = "the timing settings (Smart tails, Speech-aware cuts or Cut Timing)"
+
 owned = APIRouter()
 owned_revert = APIRouter()
 
@@ -94,20 +97,13 @@ def edge_planner(app: FastAPI, p: Path) -> ai_edges.EdgePlanner:
     return planner
 
 
-@owned.post("/projects/{pid}/edges")
-def planned_edges(request: Request, pid: str, body: dict[str, Any]):
-    """Where the clips of the working sequence ``segments`` start and end once exported
-    (:meth:`cutpoint.assistant.edges.EdgePlanner.plan`: Smart tails and Speech-aware cuts,
-    both on unless ``smart_tail`` / ``speech_aware`` say false) and the other export settings
-    the page sends as Export clips does (``event_tails``, ``event_window``, ``tail_min``,
-    ``tail_max``, ``speech_max_extend``, ``speech_max_lead``, ``extend_start``,
-    ``extend_end``), as ``{id: {start, end, reason}}`` (``reason`` only for a range that moved:
-    ``event tail``, ``smart tail``, ``speech-aware`` or ``extend``); the page previews and
-    totals the sequence with them. Writes nothing."""
-    app, media, sources = request.app, request.app.state.media, request.app.state.sources
-    p = project_dir(pid)
+def _timing(body: dict[str, Any]) -> ai_edges.Timing:
+    """The export settings that move a clip's ends, as the page sends them to ``/edges``, a
+    turn and ``applied``: ``smart_tail`` and ``speech_aware`` (both on when not sent),
+    ``event_tails``, ``event_window``, ``tail_min``, ``tail_max``, ``speech_max_extend``,
+    ``speech_max_lead``, ``extend_start`` and ``extend_end`` (as Export clips sends them;
+    the export's defaults when not sent); 400 for a value of the wrong kind."""
     flags = {"smart_tail": True, "speech_aware": True, **body}
-    segments = validate_segments(body.get("segments"), sources.entries(p), media)
     event_tails = body.get("event_tails", "auto")
     if not isinstance(event_tails, str) or event_tails not in EVENT_TAILS:
         raise bad("event_tails must be 'auto', 'on' or 'off'")
@@ -121,12 +117,25 @@ def planned_edges(request: Request, pid: str, body: dict[str, Any]):
         extend_start=_seconds(body, "extend_start", MAX_EXTEND_S),
         extend_end=_seconds(body, "extend_end", MAX_EXTEND_S),
     )
-    planned, reasons = edge_planner(app, p).explain(
-        segments,
+    return ai_edges.Timing(
         smart_tail=_flag(flags, "smart_tail"),
         speech_aware=_flag(flags, "speech_aware"),
         options=options,
     )
+
+
+@owned.post("/projects/{pid}/edges")
+def planned_edges(request: Request, pid: str, body: dict[str, Any]):
+    """Where the clips of the working sequence ``segments`` start and end once exported
+    (:meth:`cutpoint.assistant.edges.EdgePlanner.plan`) with the export settings the page
+    sends (:func:`_timing`), as ``{id: {start, end, reason}}`` (``reason`` only for a range
+    that moved: ``event tail``, ``smart tail``, ``speech-aware`` or ``extend``); the page
+    previews and totals the sequence with them. Writes nothing."""
+    app, media, sources = request.app, request.app.state.media, request.app.state.sources
+    p = project_dir(pid)
+    segments = validate_segments(body.get("segments"), sources.entries(p), media)
+    timing = _timing(body)
+    planned, reasons = edge_planner(app, p).timed(timing).explain(segments)
     return {
         "edges": {
             k: {"start": a, "end": b, **({"reason": reasons[k]} if k in reasons else {})}
@@ -201,8 +210,9 @@ def give_frames_consent(pid: str, body: dict[str, Any]):
 @owned.post("/projects/{pid}/assistant/turns")
 def start_turn(request: Request, pid: str, body: dict[str, Any]):
     """Ask the assistant ``text`` about the working sequence ``segments`` (default: the
-    saved review). Poll the turn for its events. A hosted provider the user has not agreed
-    to send project text to (``POST /api/assistant/consent``) gets nothing: 409."""
+    saved review), planned with the export settings the page sends (:func:`_timing`). Poll
+    the turn for its events. A hosted provider the user has not agreed to send project text
+    to (``POST /api/assistant/consent``) gets nothing: 409."""
     app, media, sources, turns = (
         request.app,
         request.app.state.media,
@@ -221,6 +231,7 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
     text = body.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > ai_session.MAX_TEXT:
         raise bad(f"text must be 1-{ai_session.MAX_TEXT} characters")
+    timing = _timing(body)
     raw = body.get("segments")
     if raw is None:
         review = _load(p, f"{UI_DIR}/review.json")
@@ -248,7 +259,7 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         transcript,
         key,
         windows,
-        edge_planner(app, p),
+        edge_planner(app, p).timed(timing),  # the lengths as the page exports them (#1385)
         frame_index=ai_lookfor.indexed(list(durations)),  # no frames, no look_for
         index_state=ai_lookfor.index_state(list(durations)),  # why not, in the rules
         words=edge_planner(app, p).words,  # find_words: the cached transcript words
@@ -296,7 +307,10 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
     ``revert-<id>`` (from ``history/<id>/revert``) puts back the "before" of applied change
     ``<id>``; ``base_key`` (from that preview) must still match ``segments``, else 409.
     ``color`` is the page's Color now (``{mode, strength}``); a proposal with a color op
-    (or a revert of one) records it as ``before`` with the Color it sets as ``after``."""
+    (or a revert of one) records it as ``before`` with the Color it sets as ``after``. The
+    export settings the page sends (:func:`_timing`) other than those the proposal was
+    planned with (its ``timing``; none: the defaults) count as a change too: its ops are
+    planned again with them."""
     app, media, sources, turns = (
         request.app,
         request.app.state.media,
@@ -305,6 +319,7 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
     )
     p = project_dir(pid)
     now = _color_state(body.get("color"))
+    timing = _timing(body)
     if prop.startswith(REVERT):
         undone, back = assistant_revert(app, p, prop.removeprefix(REVERT))
         found = (undone.get("turn"), {"summary": f"Revert: {undone.get('summary', '')}"})
@@ -328,17 +343,24 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
         if body.get("base_key") != key:
             raise bad("the sequence changed since this revert was previewed: preview it again", 409)
         after, changes = back, ai_ops.diff(before, back)
-    elif key != proposal.get("base_key"):
+    elif (moved := key != proposal.get("base_key")) or timing != ai_edges.Timing.from_json(
+        proposal.get("timing")
+    ):
         if any(
             isinstance(op, dict)
             and op.get("op") in ("cut_range", "keep_range", "shorten", "tighten")
             for op in proposal.get("ops") or []
-        ):  # its edit times and amounts were of the sequence it was made on
-            raise bad("the sequence changed since this cut was proposed: ask again", 409)
+        ):  # its edit times and amounts were of the sequence and timing it was made with
+            what = "the sequence" if moved else TIMING_NAMES
+            raise bad(f"{what} changed since this cut was proposed: ask again", 409)
         # look_for moments are not in highlights.json: the proposal carries them
         known = [*moments, *ai_ops.extra_moments(proposal.get("moments"))]
         out = ai_ops.apply_ops(
-            before, proposal.get("ops"), known, durations, planner=edge_planner(app, p)
+            before,
+            proposal.get("ops"),
+            known,
+            durations,
+            planner=edge_planner(app, p).timed(timing),
         )
         if out.error:
             raise bad(f"the proposal no longer applies to this sequence: {out.error}", 409)
@@ -351,6 +373,7 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
         "applied": datetime.now().isoformat(timespec="seconds"),
         "base_key": key,
         "rebased": rebased,
+        "timing": timing.to_json(),
         "before": before,
         "after": after,
         "diff": changes,

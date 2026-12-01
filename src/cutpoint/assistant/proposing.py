@@ -15,7 +15,7 @@ from typing import Any
 
 from cutpoint.assistant import context, intent, pacing
 from cutpoint.assistant.amounts import WORD_EDGE_S, tolerance
-from cutpoint.assistant.edges import length
+from cutpoint.assistant.edges import Timing, length
 from cutpoint.assistant.ops import apply_ops, change_counts, rows_after, summary_gap
 from cutpoint.assistant.topup import kind_groups, top_up
 
@@ -544,11 +544,14 @@ class Proposing:
 
     def _numbered(self, kind: str, summary: str, checked: dict[str, Any]) -> dict[str, Any]:
         self._proposals += 1
+        edges = self.project.edges
         return {
             "id": f"{self.id}-{kind}{self._proposals}",
             "summary": summary[:MAX_SUMMARY],
             **checked,
             "base_key": self.project.base_key,
+            # the settings it was planned with: Apply plans it again under others (#1385)
+            "timing": (edges.timing if edges is not None else Timing()).to_json(),
         }
 
 
