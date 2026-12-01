@@ -1487,6 +1487,54 @@
    "tags": [
     "color"
    ]
+  },
+  {
+   "id": "col-de-washed-out",
+   "group": "color",
+   "fixture": "shooter_uncredited",
+   "sequence": "short",
+   "message": "Die Farben sind ausgewaschen, korrigier das bitte",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "edit": true,
+     "color": true
+    },
+    "ops_required": [
+     "color"
+    ],
+    "ops_forbidden": [
+     "remove",
+     "add"
+    ]
+   },
+   "tags": [
+    "color"
+   ]
+  },
+  {
+   "id": "col-fr-dull",
+   "group": "color",
+   "fixture": "shooter_uncredited",
+   "sequence": "short",
+   "message": "les couleurs sont ternes, corrige-les",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "edit": true,
+     "color": true
+    },
+    "ops_required": [
+     "color"
+    ],
+    "ops_forbidden": [
+     "remove",
+     "add"
+    ]
+   },
+   "tags": [
+    "color"
+   ]
   }
  ]
 }

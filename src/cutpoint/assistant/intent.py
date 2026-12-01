@@ -716,6 +716,8 @@ def outputs(text: str) -> bool:
 # dull"; so "it looks dull" is missed too), a grade that is no color ("a steep grade",
 # "top-grade") or underwater footage ("add the underwater clips"); a LUT is no op of the chat.
 # Warmer, cooler or brighter are none either: the op only fixes or turns off the color.
+# The other languages (#1410, a local model needs the rule to propose the op) are only the
+# color nouns, in :data:`_COLORS_OTHER`.
 _COLORS = re.compile(
     r"(?<![\w-])(?:colou?rs?(?![\w-]|[^\S\n]+comment\w*)|colou?r(?:[ -]?grad\w*|[ -]?correct\w*)"
     r"|grading|regrad\w*|grade (?:it|them|the (?:footage|video|clips?|shots?))"
@@ -732,11 +734,27 @@ _COLORS = re.compile(
 )
 
 
+# The color nouns of other languages: German Farbe, Farben and Farb- compounds (Farbkorrektur,
+# Farbton; not farbenfroh or farbig, colorful), French couleur(s), Spanish color(es), Portuguese
+# cores (not the bare cor, a word in other languages), Dutch kleur(en), Italian colore and
+# colori. English "colour commentary" stays no color ask; "color" alone is English too.
+_COLORS_OTHER = re.compile(
+    r"(?<![\w-])(?:farben?(?![\w-])|farb(?!en\w|ig)\w+|couleurs?(?![\w-]|[^\S\n]+commentaire)"
+    r"|colores|cores|kleuren?|colore|colori)(?![\w-])",
+    re.I,
+)
+
+# Japanese color words, in their own pattern: \w holds kana and kanji, so the guards above
+# would block them. No bare 色 (景色, 色々), nor 色が after 景, 音, 顔, 特 or 出.
+_COLORS_JA = re.compile(r"カラー|色味|色合い|色調|(?<![景音顔特出])色が")
+
+
 def colors(text: str) -> bool:
-    """Whether an English message asks for a color change the color op makes (:data:`_COLORS`);
+    """Whether a message asks for a color change the color op makes (:data:`_COLORS`, English;
+    :data:`_COLORS_OTHER` and :data:`_COLORS_JA`, only the color words of other languages);
     negated too ("no color correction" turns it off). Such a turn gets a late rule for the color
     op (``prompting.color_rule``) and counts as asking for an edit."""
-    return bool(_COLORS.search(text))
+    return bool(_COLORS.search(text) or _COLORS_OTHER.search(text) or _COLORS_JA.search(text))
 
 
 def names_one_clip(text: str) -> bool:

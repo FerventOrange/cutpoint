@@ -752,6 +752,9 @@ def test_extra_moments_keeps_only_usable_entries() -> None:
         ("why are the colors off?", False),
         ("add the colour commentary bit", False),
         ("add the laugh", False),
+        ("Die Farben sind ausgewaschen, korrigier das bitte", True),
+        ("les couleurs sont ternes, corrige-les", True),
+        ("動画の色がくすんでいるので直して", True),
     ],
 )
 def test_the_color_rule_is_sent_only_on_a_turn_that_asks_for_a_color_change(

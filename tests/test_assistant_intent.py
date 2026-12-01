@@ -398,6 +398,28 @@ COLORS = [
     ("it looks a bit dull", False),  # known miss: no picture noun, read as the edit's pace
     ("the cast of the show", False),
     ("it's too warm", False),
+    # the color nouns of other languages (#1410)
+    ("Die Farben sind ausgewaschen, korrigier das bitte", True),
+    ("bitte die Farbkorrektur ausschalten", True),
+    ("der Farbton ist zu blau", True),
+    ("les couleurs sont ternes, corrige-les", True),
+    ("corrige la couleur", True),
+    ("los colores están apagados", True),
+    ("as cores estão desbotadas", True),
+    ("de kleuren zijn vlak, herstel ze", True),
+    ("i colori sono spenti", True),
+    ("動画の色がくすんでいるので直して", True),
+    ("カラーを直して", True),
+    ("色味を戻して", True),
+    ("ein farbenfrohes Video", False),
+    ("ein farbiges Intro", False),
+    ("景色がきれい", False),
+    ("色々入れて", False),
+    ("ajoute le commentaire", False),
+    ("la couleur commentaire", False),
+    ("add the core moment", False),
+    ("the corner shot", False),
+    ("the decor", False),
 ]
 
 
@@ -426,6 +448,16 @@ def test_a_question_that_asks_for_a_color_change_is_no_advice(text: str, advice:
     assert intent.asks_advice(text) is advice
     read = intent.Intent.from_regex(text)
     assert read.color and read.advice is advice
+
+
+def test_a_color_ask_in_german_or_french_is_an_edit_with_no_advice() -> None:
+    for text in (
+        "Die Farben sind ausgewaschen, korrigier das bitte",
+        "les couleurs sont ternes, corrige-les",
+    ):
+        read = intent.Intent.from_regex(text)
+        assert read.color and read.edit and not read.advice
+        assert intent.advice_by_default(text) is False
 
 
 def test_a_color_question_is_no_advice_by_default() -> None:
