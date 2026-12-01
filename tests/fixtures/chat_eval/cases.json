@@ -1242,6 +1242,152 @@
     "scalpel",
     "tighten"
    ]
+  },
+  {
+   "id": "out-vertical-captions",
+   "group": "output",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "make it a vertical reel with captions",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "set_output"
+    ],
+    "output_is": {
+     "vertical": true,
+     "captions": true
+    },
+    "added_count": {
+     "max": 0
+    }
+   },
+   "tags": [
+    "set_output"
+   ]
+  },
+  {
+   "id": "out-fade",
+   "group": "output",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "use fade transitions between the clips",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "set_output"
+    ],
+    "output_is": {
+     "transition": "fade"
+    },
+    "ops_forbidden": [
+     "move",
+     "remove"
+    ]
+   },
+   "tags": [
+    "set_output"
+   ]
+  },
+  {
+   "id": "out-loudness-off",
+   "group": "output",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "don't normalize the loudness",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "set_output"
+    ],
+    "output_is": {
+     "loudnorm": false
+    }
+   },
+   "tags": [
+    "set_output"
+   ]
+  },
+  {
+   "id": "out-with-length",
+   "group": "output",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "60 second vertical version with subtitles",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "set_output"
+    ],
+    "output_is": {
+     "vertical": true,
+     "captions": true
+    },
+    "length_after": {
+     "min": 51,
+     "max": 69
+    }
+   },
+   "tags": [
+    "set_output"
+   ]
+  },
+  {
+   "id": "out-advice",
+   "group": "output",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "what does burn in captions do?",
+   "expect": {
+    "outcome": "reply_only"
+   },
+   "tags": [
+    "set_output"
+   ]
+  },
+  {
+   "id": "out-intent",
+   "group": "output",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "turn on captions",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "edit": true,
+     "output": true
+    },
+    "output_is": {
+     "captions": true
+    }
+   },
+   "tags": [
+    "set_output"
+   ]
+  },
+  {
+   "id": "out-smart-tails-off-60s",
+   "group": "output",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "turn off smart tails and cut it to 60 s",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 60,
+     "output": true
+    },
+    "output_is": {
+     "smart_tail": false
+    },
+    "length_after": {
+     "min": 51,
+     "max": 69
+    }
+   },
+   "tags": [
+    "set_output"
+   ]
   }
  ]
 }

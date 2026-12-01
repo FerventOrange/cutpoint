@@ -250,7 +250,9 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
      inside clips; the clips become exact pieces), `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
      `desc`?). Ids are `h001` or a row's `id`; positions count from 1; `"exact": true` (on
      `add`, `trim`, the range ops and `shorten`) cuts at exactly the times given.
-     `outputs.line` is the result for the user. A wrong op is `bad_args` and `stale` means the sequence changed (`show` again);
+     `outputs.line` is the result for the user. The AI Chat's `color` and `set_output` ops are
+     refused: give their flags to `clips` or `assemble` instead (the message names them).
+     A wrong op is `bad_args` and `stale` means the sequence changed (`show` again);
      either way nothing is written.
    - Export it again: `uv run cutpoint clips clip-edit --sequence --force` (ask first, as for
      `clips --force`), or assemble it directly (step 6). `--sequence` exports at the edges

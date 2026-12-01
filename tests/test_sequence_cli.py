@@ -191,6 +191,19 @@ def test_dry_run_writes_nothing(project: Path, tmp_path: Path, capsys) -> None:
     ("items", "says"),
     [
         ([{"op": "color", "mode": "auto"}], "op 1 (color)"),
+        (
+            [
+                {"op": "remove", "id": "h002"},
+                {"op": "set_output", "loudnorm": False, "vertical": True},
+            ],
+            "op 2 (set_output): export settings are flags of clips and assemble, not the sequence; "
+            "use assemble <project> --sequence --vertical without --loudnorm instead",
+        ),
+        (
+            [{"op": "set_output", "smart_tail": False, "speech_aware": True}],
+            "use clips or assemble <project> --sequence --no-smart-tail --speech-aware instead",
+        ),
+        ([{"op": "set_output", "transition": "wipe"}], "transition must be cut or fade"),
         ([{"op": "remove", "id": "h002"}, {"op": "move", "id": "h009", "to": 1}], "op 2"),
         ("[{not json", "not valid JSON"),
     ],

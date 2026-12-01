@@ -25,9 +25,11 @@ from cutpoint.assistant.ops import (
     Durations,
     OpsError,
     _check,
+    _output_op,
     apply_ops,
     base_key,
     change_counts,
+    output_flags,
 )
 from cutpoint.assistant.proposing import _real_ops
 from cutpoint.config import remap_source
@@ -222,11 +224,35 @@ class Applied:
     removed: list[str] = field(default_factory=list)
 
 
+ASSEMBLE_ONLY = ("captions", "loudnorm", "transition")  # set_output fields clips has no flag of
+
+
+def output_refusal(n: int, op: dict[str, Any]) -> str:
+    """Why ``sequence apply`` takes no set_output op ``n`` (#1385): its settings are export
+    flags, which the message names (:func:`output_flags`; a false ``vertical``, ``captions``
+    or ``loudnorm`` is that flag left out). A wrong op gets its own error instead."""
+    where = f"op {n} (set_output)"
+    given = _output_op(op, where)
+    flags = " ".join(output_flags(given))
+    left = [f"--{k}" for k in ("vertical", "captions", "loudnorm") if given.get(k) is False]
+    command = (
+        "assemble <project> --sequence"
+        if any(k in given for k in ASSEMBLE_ONLY)
+        else "clips or assemble <project> --sequence"
+    )
+    how = " ".join(x for x in (command, flags, f"without {' or '.join(left)}" if left else "") if x)
+    return (
+        f"{where}: export settings are flags of clips and assemble, not the sequence; "
+        f"use {how} instead"
+    )
+
+
 def apply(state: State, ops: list[Any]) -> Applied:
     """Apply ``ops`` to the state's sequence as the AI Chat does; nothing is written.
 
     Raises:
-        OpsError: An op is wrong (the message names it), or it is a ``color`` op.
+        OpsError: An op is wrong (the message names it), or it is a ``color`` or
+            ``set_output`` op (:func:`output_refusal`).
     """
     for n, op in enumerate(ops, 1):
         if isinstance(op, dict) and op.get("op") == "color":
@@ -234,6 +260,8 @@ def apply(state: State, ops: list[Any]) -> Applied:
                 f"op {n} (color): the color is a project setting, not the sequence; "
                 "use clips --color instead"
             )
+        if isinstance(op, dict) and op.get("op") == "set_output":
+            raise OpsError(output_refusal(n, op))
     mapped, problem = _real_ops(ops, state.ids)  # type: ignore[arg-type]  # duck-typed table
     if mapped is None:
         raise OpsError(problem)
