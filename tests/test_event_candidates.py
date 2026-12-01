@@ -32,11 +32,11 @@ from cutpoint import (
 from cutpoint.assistant import context
 from cutpoint.events import scoring
 from cutpoint.events.eventtypes import DEFAULT_EVENT_TYPES, EventType, Matcher
+from cutpoint.moments import moments_view
 from cutpoint.sources import TRANSCRIPT_MODELS
 from cutpoint.styles import STYLES, get_style
 from cutpoint.telemetry import DT
 from cutpoint.transcribe import transcript_name
-from cutpoint.ui import moments_view
 from event_candidates_helpers import (
     SIGNALS,
     SRC,

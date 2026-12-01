@@ -162,7 +162,6 @@ from cutpoint.ui.projects import (
     clip_joins,
     export_joins,
     fresh_name,
-    moments_view,
     on_network,
     project_busy,
     project_dir,

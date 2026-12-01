@@ -24,8 +24,8 @@ from cutpoint import analyze, cache, jsonout, planning, progress, vision
 from cutpoint.assistant import providers
 from cutpoint.events import dialogue, report, scoring
 from cutpoint.events.eventtypes import DEFAULT_EVENT_TYPES
+from cutpoint.moments import moments_view
 from cutpoint.styles import get_style
-from cutpoint.ui import moments_view
 from cutpoint.utils import slugify, title_slug
 from event_candidates_helpers import (
     SRC,

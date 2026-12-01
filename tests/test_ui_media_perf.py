@@ -13,8 +13,8 @@ import pytest
 
 from conftest import media_info, patch_ui
 from cutpoint import ui
+from cutpoint.moments import bit_description, dialogue_events, moments_view
 from cutpoint.ui import media as media_module
-from cutpoint.ui.projects import bit_description, dialogue_events
 
 
 # --------------------------------------------------------------------------- dialogue events
@@ -43,7 +43,7 @@ def test_the_moments_view_walks_the_events_once_whatever_the_dialogue_moments() 
     events = Counted([talk("/v/a.mp4", 10.0 * i, 10.0 * i + 5, f"a{i}") for i in range(50)])
     hl = {"candidates": [bit("/v/a.mp4", 10.0 * i, 10.0 * i + 8) for i in range(40)]}
     Counted.walks = 0
-    view = ui.moments_view(hl, {"events": events})["candidates"]
+    view = moments_view(hl, {"events": events})["candidates"]
     assert Counted.walks == 1
     assert [c["bit_description"] for c in view] == [f"a{i}" for i in range(40)]
 

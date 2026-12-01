@@ -577,7 +577,7 @@ def staged(
     """The fixture of case ``cid`` staged in ``work``: its project folder, its sequence's rows,
     the candidates as the UI shows them and its :class:`ops.Durations`. Call it, and plan,
     inside ``ce.fixture_stubs(durations)``; it fills ``durations``."""
-    from cutpoint.ui.projects import moments_view  # noqa: PLC0415
+    from cutpoint.moments import moments_view  # noqa: PLC0415
 
     case = next(c for c in ce.load_cases() if c["id"] == cid)
     p = ce.stage_fixture(case["fixture"], work, durations=durations)
@@ -781,7 +781,7 @@ def test_moments_not_in_the_sequence_show_the_length_they_add(work: Path) -> Non
     19.5 and 18.3 s, not 6.0. A moment with no clip next to it adds just that; two picks back
     to back before a sequence clip (h009, h003, then h017) show more than they add together,
     since alone each tail runs on into the next."""
-    from cutpoint.ui.projects import moments_view  # noqa: PLC0415
+    from cutpoint.moments import moments_view  # noqa: PLC0415
 
     picks = ["h005", "h009", "h003", "h001", "h010"]
     case = next(c for c in ce.load_cases() if c["id"] == "tr-control-30s-longer")

@@ -33,6 +33,7 @@ from fastapi.testclient import TestClient
 from conftest import link_dir, media_info, patch_ui, set_config
 from cutpoint import cache, ui
 from cutpoint.assistant import cliproxy
+from cutpoint.moments import moments_view
 from proxy_helpers import FakeLauncher, not_running
 from ui_helpers import (
     CHAT,
@@ -375,7 +376,7 @@ def test_moment_cards_get_the_cli_candidate_id_that_ids_takes(tmp_path: Path) ->
     hl = {
         "candidates": [{"id": f"h00{i}", "source": src, "start": i, "end": i + 5.0} for i in (1, 2)]
     }
-    view = ui.moments_view(hl)["candidates"]
+    view = moments_view(hl)["candidates"]
     assert [c["cli_id"] for c in view] == ["h001", "h002"]
     assert all(c["id"] not in ("h001", "h002") for c in view)  # the internal id stays the hash
     shown = [c["cli_id"] for c in view][::-1]
@@ -399,7 +400,7 @@ def test_moments_view_looks_up_each_source_once_and_keeps_the_ids(
         return realpath(path)
 
     monkeypatch.setattr(os.path, "realpath", counted)
-    view = ui.moments_view(hl)["candidates"]
+    view = moments_view(hl)["candidates"]
     monkeypatch.undo()
     assert sorted(asked) == [a, b]
     assert [c["id"] for c in view] == want

@@ -793,6 +793,97 @@ def _cmd_rerank(a: argparse.Namespace) -> None:
         print(f"Earlier ranking: {res.backup}")
 
 
+def _print_sequence(table: list[dict]) -> None:
+    """The :func:`cutpoint.sequence.rows` ``table`` as text."""
+    from cutpoint.utils import clock  # noqa: PLC0415
+
+    rows = [("pos", "id", "file", "source", "planned", "len", "edit", "exact", "label")]
+    for r in table:
+        rows.append(
+            (
+                str(r["pos"]),
+                r["cli_id"] or r["id"],
+                Path(r["source"]).name,
+                f"{clock(r['start'])}-{clock(r['end'])}",
+                f"{clock(r['planned_start'])}-{clock(r['planned_end'])}",
+                f"{r['len']:.1f}",
+                f"{clock(r['edit_from'])}-{clock(r['edit_to'])}",
+                "exact" if r["exact"] else "",
+                r["label"],
+            )
+        )
+    if table:
+        _table(rows)
+
+
+def _cmd_sequence_show(a: argparse.Namespace) -> None:
+    """``cutpoint sequence show``: the project's sequence as the export plans it (#1384)."""
+    from cutpoint import sequence  # noqa: PLC0415
+
+    project = resolve_project_path(a.project)
+    jsonout.set_project(project)
+    state = sequence.load(project)
+    table = sequence.rows(state)
+    jsonout.output("sequence", state.file)
+    jsonout.output("rows", table)
+    jsonout.output("length", sequence.total(table))
+    jsonout.output("base_key", state.key)
+    if jsonout.active():
+        return
+    _print_sequence(table)
+    print(f"{len(table)} clip(s), {sequence.total(table):.1f} s planned; base key {state.key}")
+
+
+def _cmd_sequence_apply(a: argparse.Namespace) -> None:
+    """``cutpoint sequence apply``: the AI Chat's ops on the project's sequence (#1384)."""
+    from cutpoint import sequence  # noqa: PLC0415
+    from cutpoint.assistant.ops import OpsError  # noqa: PLC0415
+
+    project = resolve_project_path(a.project)
+    jsonout.set_project(project)
+    if a.ops == "-":
+        text, where = sys.stdin.read(), "standard input"
+    else:
+        path = resolve_project_path(a.ops, bare_names=False)
+        if not path.is_file():
+            raise FileNotFoundError(f"ops file not found: {path}")
+        text, where = path.read_text(encoding="utf-8-sig"), str(path)
+    state = sequence.load(project)
+    sequence.check_base(state, a.base)
+    try:
+        res = sequence.apply(state, sequence.read_ops(text, where))
+    except OpsError as err:
+        raise jsonout.ArgumentError(str(err)) from None
+    out = resolve_project_path(a.out, bare_names=False) if a.out else state.file
+    if not a.dry_run:
+        if a.out and out.exists():
+            raise FileExistsError(f"--out {out} exists; give a new file name")
+        if a.out:
+            cache.save_json(out, res.after)
+        else:
+            sequence.save(state, res.after, a.base or state.key)
+    table = sequence.rows(state, res.after)
+    jsonout.output("sequence", out)
+    jsonout.output("dry_run", a.dry_run)
+    jsonout.output("base_key_before", state.key)
+    jsonout.output("base_key", state.key_of(res.after))
+    jsonout.output("rows", table)
+    jsonout.output("diff", res.diff)
+    jsonout.output("length_before", res.length_before)
+    jsonout.output("length", res.length)
+    jsonout.output("adjustments", res.adjustments)
+    jsonout.output("line", res.line)
+    jsonout.output("notes", res.notes)
+    jsonout.output("removed", res.removed)
+    if jsonout.active():
+        return
+    _print_sequence(table)
+    for line in [*res.adjustments, *res.notes]:
+        print(line)
+    print(res.line)
+    print("dry run, nothing written" if a.dry_run else f"saved {out}")
+
+
 def _cmd_profile(a: argparse.Namespace) -> None:
     from cutpoint.activity import (  # noqa: PLC0415
         ACTIVITY_FILE,
@@ -2469,6 +2560,49 @@ def _add_rerank_parser(sub: argparse._SubParsersAction) -> None:
     rr.set_defaults(func=_cmd_rerank)
 
 
+def _add_sequence_parsers(sub: argparse._SubParsersAction) -> None:
+    """``cutpoint sequence show | apply``."""
+    sq = sub.add_parser(
+        "sequence",
+        help="show the project's sequence (the one cutpoint ui edits) or change it with the "
+        "AI Chat's edit ops",
+    )
+    verbs = sq.add_subparsers(dest="sequence_command", required=True)
+    sh = verbs.add_parser(
+        "show",
+        help="each clip with its source range, the range the export plans, its length and "
+        "its place in the edited video; the total and the base key",
+    )
+    sh.add_argument("project", help="analysed project (bare name = projects folder)")
+    _add_json_argument(sh)
+    sh.set_defaults(func=_cmd_sequence_show)
+
+    ap = verbs.add_parser(
+        "apply",
+        help="apply a JSON list of edit ops (add, remove, move, trim, cut_range, keep_range, "
+        "shorten, ...; ids h001 or span ids) and save the sequence in ui/review.json",
+    )
+    ap.add_argument("project", help="analysed project (bare name = projects folder)")
+    ap.add_argument("ops", metavar="OPS", help="the ops JSON file (- reads standard input)")
+    ap.add_argument(
+        "--dry-run", action="store_true", help="show the result only; nothing is written"
+    )
+    ap.add_argument(
+        "--base",
+        metavar="KEY",
+        help="the base key the ops were made on (sequence show); stale, nothing written, "
+        "when the sequence or highlights.json changed since",
+    )
+    ap.add_argument(
+        "--out",
+        metavar="FILE",
+        help="write the result as a segments file for clips --segments (a new file) instead "
+        "of ui/review.json",
+    )
+    _add_json_argument(ap)
+    ap.set_defaults(func=_cmd_sequence_apply)
+
+
 def _add_mix_parser(sub: argparse._SubParsersAction) -> None:
     """``cutpoint mix``."""
     mx = sub.add_parser(
@@ -2775,6 +2909,7 @@ def build_parser(profile_verbs: bool = False) -> argparse.ArgumentParser:
         _add_profile_project_parser(sub)
     _add_resume_parser(sub)
     _add_rerank_parser(sub)
+    _add_sequence_parsers(sub)
     _add_mix_parser(sub)
     _add_assemble_parser(sub)
     from cutpoint.pano.cli import add_parser as add_pano_parser  # noqa: PLC0415

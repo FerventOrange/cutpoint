@@ -781,7 +781,7 @@ class Runner:
         from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
         from cutpoint.assistant import intent_reader  # noqa: PLC0415
         from cutpoint.assistant import store as ai_store  # noqa: PLC0415
-        from cutpoint.ui.projects import moments_view  # noqa: PLC0415
+        from cutpoint.moments import moments_view  # noqa: PLC0415
         from cutpoint.ui.routes.assistant import edge_planner  # noqa: PLC0415
 
         p = self.project(case["fixture"])

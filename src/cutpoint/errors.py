@@ -63,3 +63,8 @@ class NeedsAnalyzeError(RuntimeError):
 class StaleRankingError(RuntimeError):
     """A re-rank was to replace a ``highlights.json`` that changed since it was previewed (an
     analysis or another re-rank ran meanwhile): ``cutpoint ui``'s apply, nothing written."""
+
+
+class StaleSequenceError(RuntimeError):
+    """``cutpoint sequence apply --base KEY``: the sequence or ``highlights.json`` changed since
+    ``KEY`` was read (the page or another run saved meanwhile); nothing written."""
