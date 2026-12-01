@@ -112,7 +112,8 @@ CLAIMS = (
         r"|cut(?:s|ting)? (?:out|down))(?!(?:\s+(?:the|all|any|some|long|longer|\d+))*"
         r"\s+(?:pauses?|silences?|dead air)\b"
         # ... unless the clause goes on to name a clip: "removed the pauses and clip 2"
-        r"(?![^.;!?\n]*?\band\s+(?:the\s+)?(?:clips?|moments?|m\d+)\b))",
+        # ("the clips now run 12 s shorter", "moments of dead air" name none)
+        r"(?![^.;!?\n]*?\band\s+(?:the\s+)?(?:(?:clips?|moments?)\s+\d+|m\d+)\b))",
         ("removed",),
     ),
     (
@@ -1000,8 +1001,11 @@ def _tighten(
     for r in out:
         if r is None:
             r = next(behind)
-            was = any(_holds(k, r) for k in rows)
-            if was and not any(_holds(k, r) for k in left):  # its footage was cut apart
+            # only a row that is not exact hides another in the export (an exact row skips
+            # that pass): with none left holding it, its footage is in a kept piece (it plays
+            # already) or in a cut pause, so it goes rather than play again
+            was = any(_holds(k, r) and not k.get("exact") for k in rows)
+            if was and not any(_holds(k, r) and not k.get("exact") for k in left):
                 removed.append(r["id"])
                 continue
         final.append(r)

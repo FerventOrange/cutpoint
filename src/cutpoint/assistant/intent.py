@@ -644,15 +644,20 @@ _TIGHTENS = re.compile(
     # no clip between the verb and the pauses: "remove the clip with the long silence" drops it
     r"(?:(?!\b(?:clips?|moments?|m\d+)\b)[^.;,!?\n]){0,40}?"
     rf"(?<![\w-]){_PAUSE_WORDS}(?![\w-])"
-    r"(?!\s+(?:at|before|after|from)\b)",  # "the silence at the start" is a clip's edge: a trim
+    # "the silence at the start" is a clip's edge: a trim; "from the clips" or "from clip 3"
+    # names the clips the pauses go from
+    r"(?!\s+(?:at|before|after|from(?!\s+(?:(?:the|all|every|each)\s+)?"
+    r"(?:(?:clips?|moments?)(?:\s+\d+)?|it|them|m\d+)\b))\b)",
     re.I,
 )
 _TIGHTEN_VERB = re.compile(r"(?<![\w-])tighten(?:s|ed|ing)?(?![\w-])", re.I)
 # A length of the pauses themselves, the op's max_pause, not time to cut: "pauses longer than
-# 2 seconds", "silences over 1.5 s", "the pauses to 1 second", "2-second pauses"
+# 2 seconds", "silences that are over 1.5 s", "pauses of 2 s or more", "the pauses down to 1
+# second", "2-second pauses"
 _PAUSE_LENGTH = re.compile(
-    rf"(?<![\w-]){_PAUSE_WORDS}\s+(?:longer than|over|above|of (?:more than|over)|to)\s+"
-    rf"{_NUM}{_UNIT}|(?<![\w:.]){_NUM}{_UNIT}\s+(?:long\s+)?{_PAUSE_WORDS}(?![\w-])",
+    rf"(?<![\w-]){_PAUSE_WORDS}\s+(?:(?:that|which)\s+(?:are|is)\s+)?"
+    r"(?:(?:longer|more|greater) than|over|above|beyond|down to|to|of(?:\s+(?:more than|over))?)"
+    rf"\s+{_NUM}{_UNIT}|(?<![\w:.]){_NUM}{_UNIT}\s+(?:long\s+)?{_PAUSE_WORDS}(?![\w-])",
     re.I,
 )
 

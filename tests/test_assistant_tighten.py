@@ -2,17 +2,22 @@
 breaths kept, never inside a word or an event (a dialogue stretch's pauses shrink too); the clip becomes exact pieces
 at its planned edges. Also the chat's intent words, late rule and summary claims for it.
 
-The words, spans and edges are invented.
+The words, spans and edges are invented; the clips hidden in a tightened clip are planned by the
+real EdgePlanner over a generated video.
 """
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from assistant_helpers import A, B, durations
-from cutpoint.assistant import intent, ops, prompting
+from conftest import needs_ffmpeg, write
+from cutpoint import sources
+from cutpoint.assistant import edges, intent, ops, prompting
 from cutpoint.assistant.intent import Intent
 from cutpoint.boundaries import SpeechSettings
 
@@ -35,7 +40,8 @@ WORDS = [
 
 
 class Planner:
-    """The raw ranges as planned (or ``edges``), invented ``words`` and ``spans`` per source."""
+    """The raw ranges as planned (or ``edges``; an empty one, a row the export hides, only while
+    a row that is not exact holds it, as there), invented ``words`` and ``spans`` per source."""
 
     def __init__(
         self,
@@ -46,12 +52,15 @@ class Planner:
         self.said, self.spans, self.edges = words, spans or {}, edges or {}
 
     def plan(self, rows):
-        return {
-            r["id"]: (r["start"], r["end"])
-            if r.get("exact")
-            else self.edges.get(r["id"], (r["start"], r["end"]))
-            for r in rows
-        }
+        def edge(r):
+            s, e = self.edges.get(r["id"], (r["start"], r["end"]))
+            if r.get("exact") or (
+                s >= e and not any(ops._holds(k, r) and not k.get("exact") for k in rows)
+            ):
+                return (r["start"], r["end"])
+            return (s, e)
+
+        return {r["id"]: edge(r) for r in rows}
 
     def protected(self, source):
         return list(self.spans.get(source, []))
@@ -198,18 +207,39 @@ def test_exact_rows_dropped_rows_and_rows_without_transcript_stay() -> None:
     assert "1 exact clip left whole" in line
 
 
-def test_a_clip_hidden_in_a_named_clip_goes_as_without_ids() -> None:
-    planner = Planner({A: WORDS}, edges={"in": (12.0, 12.0)})  # the export drops "in"
-    seq = [row(), row("in", 12.0, 13.0)]
-    out = tighten(seq, {"ids": ["c1"]}, planner)
+# a 3 s pause after 2.0 and a 1.1 s pause after 6.0, inside a clip 0.5-8.5 of a 10 s video
+SAID = [word(1.0, 1.5), word(1.6, 2.0), word(5.0, 5.5), word(5.6, 6.0), word(7.1, 7.6)]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("inside", [(3.2, 3.8), (6.2, 6.8)], ids=["in_the_cut", "in_a_piece"])
+@pytest.mark.parametrize("ids", [None, ["c1"]], ids=["all", "named"])
+def test_a_clip_hidden_in_a_tightened_clip_goes(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, inside, ids
+) -> None:
+    """The export hides a clip inside one that is not exact; once that one is exact pieces, the
+    hidden clip's footage is in a cut pause or plays in a piece already: it goes, never plays
+    (again), and the line counts what was cut (EdgePlanner, R1/R6)."""
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: SAID)
+    p = home / "projects" / "p"
+    write(p / "highlights.json", json.dumps({"style": "action", "candidates": []}))
+    planner = edges.EdgePlanner(p, resolve=Path)
+    src = str(video)
+    seq = [
+        {"id": "c1", "source": src, "start": 0.5, "end": 8.5, "label": "talk"},
+        {"id": "in", "source": src, "start": inside[0], "end": inside[1], "label": "x"},
+    ]
+    before = planner.plan(seq)
+    assert before["in"][0] == before["in"][1]  # hidden: the export drops it
+    op = {"op": "tighten"} | ({"ids": ids} if ids else {})
+    out = ops.apply_ops(seq, [op], [], ops.Durations({src: 10.0}, lambda _p: None), planner=planner)
     assert out.error is None
-    assert "in" not in [r["id"] for r in out.after]  # it lay in the cut pause
     assert out.range_removed == ["in"]
-    # one outside the cut pause stays hidden in its piece
-    planner = Planner({A: WORDS}, edges={"in": (15.5, 15.5)})
-    out = tighten([row(), row("in", 15.5, 16.5)], {"ids": ["c1"]}, planner)
-    assert out.error is None and out.range_removed == []
-    assert [r["id"] for r in out.after][-1] == "in"
+    assert [r.get("exact") for r in out.after] == [True, True]
+    planned = planner.plan(out.after)
+    kept = sum(e - s for s, e in planned.values())
+    assert before["c1"][1] - before["c1"][0] - kept == pytest.approx(2.0)
+    assert "cut 1 pause over 1 s, 2 s in all" in out.adjustments[0]
 
 
 def test_nothing_to_cut_is_an_error_with_what_was_left() -> None:
@@ -293,6 +323,19 @@ def test_the_sequence_cap_is_checked() -> None:
         ("remove the 2-second pauses", True),
         ("remove pauses longer than 2 s and cut 20 s off the end", False),
         ("tighten the intro to 10 s", False),
+        ("remove pauses more than 2 seconds", True),
+        ("remove pauses that are longer than 2 seconds", True),
+        ("remove pauses of 2 seconds or more", True),
+        ("remove pauses of 2 s", True),
+        ("cut pauses greater than 2 s", True),
+        ("cut silences beyond 2 s", True),
+        ("trim all pauses down to 1 second", True),
+        ("cut the dead air from the clips", True),  # "from" the clips: which clips
+        ("remove the silence from clip 3", True),
+        ("remove the pauses from all clips", True),
+        ("cut the dead air from m2", True),
+        ("remove the silence from 0:10 to 0:20", False),  # "from" a time: a cut
+        ("remove the silence from the start", False),
     ],
 )
 def test_the_intent_words_of_tighten(text: str, wanted: bool) -> None:
@@ -307,6 +350,8 @@ def test_a_tighten_turn_gets_its_late_rule_and_a_cut_of_seconds_wins() -> None:
         prompting.CUT_RULE.format(seconds=20)
     )
     assert prompting.cut_rule(Intent.from_regex("should I tighten it?")) == ""
+    rule = prompting.cut_rule(Intent.from_regex("trim all pauses down to 1 second"))
+    assert rule == prompting.TIGHTEN_RULE  # the pauses' length, not time to cut
     assert intent.merge(Intent.from_regex("cut the dead air"), Intent()).tightens
     for text in (
         "remove the pauses and cut 20 s off the end",
@@ -321,6 +366,8 @@ def test_the_summary_of_a_tighten_proposal_passes_the_claim_check() -> None:
         "Tightened clip 1: removed 1 long pause.",
         "Cut out the dead air in m1.",
         "Removed the pauses over 1 s.",
+        "Removed 7 long pauses, and the clips now run 12 s shorter.",
+        "Removed 3 pauses and moments of dead air.",
     ):
         assert ops.summary_gap(summary, out.diff) is None, summary
     assert ops.summary_gap("Removed clip 1.", out.diff) is not None
