@@ -645,9 +645,9 @@ _TIGHTENS = re.compile(
     r"(?:(?!\b(?:clips?|moments?|m\d+)\b)[^.;,!?\n]){0,40}?"
     rf"(?<![\w-]){_PAUSE_WORDS}(?![\w-])"
     # "the silence at the start" is a clip's edge: a trim; "from the clips" or "from clip 3"
-    # names the clips the pauses go from
+    # names the clips the pauses go from ("from the clip's start" is an edge again)
     r"(?!\s+(?:at|before|after|from(?!\s+(?:(?:the|all|every|each)\s+)?"
-    r"(?:(?:clips?|moments?)(?:\s+\d+)?|it|them|m\d+)\b))\b)",
+    r"(?:(?:clips?|moments?)(?:\s+\d+)?|it|them|m\d+)\b(?!['\u2019])))\b)",
     re.I,
 )
 _TIGHTEN_VERB = re.compile(r"(?<![\w-])tighten(?:s|ed|ing)?(?![\w-])", re.I)

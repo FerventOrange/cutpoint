@@ -111,9 +111,11 @@ CLAIMS = (
         r"(?:remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|drop(?:s|ped|ping)?"
         r"|cut(?:s|ting)? (?:out|down))(?!(?:\s+(?:the|all|any|some|long|longer|\d+))*"
         r"\s+(?:pauses?|silences?|dead air)\b"
-        # ... unless the clause goes on to name a clip: "removed the pauses and clip 2"
-        # ("the clips now run 12 s shorter", "moments of dead air" name none)
-        r"(?![^.;!?\n]*?\band\s+(?:the\s+)?(?:(?:clips?|moments?)\s+\d+|m\d+)\b))",
+        # ... unless the clause goes on to name a clip: "removed the pauses and clip 2", "and
+        # the clip with the dog" ("the clips now run 12 s shorter", "the clip now runs
+        # shorter", "moments of dead air" name none)
+        r"(?![^.;!?\n]*?\band\s+(?:the\s+)?"
+        r"(?:(?:clips?|moments?)\s+\d+|(?:clip|moment)\b(?!\s+now)|m\d+)\b))",
         ("removed",),
     ),
     (
@@ -694,11 +696,7 @@ def _range(
     else:
         settled = amounts.settle(attempt, asked, tol, valid=valid)
     if settled is None:
-        raise OpsError(
-            f"{where}: cutting {asked:.1f} s there makes the exported video longer (the export "
-            "keeps a tail on each piece); cut a longer stretch, remove the clip, or give "
-            '"exact": true to cut at exactly these times'
-        )
+        raise _longer(where, asked)
     (out, info, a, b, got), *_ = settled
     kept_ids = {r["id"] for r in out}
     removed += [r["id"] for r in rows if r["id"] not in kept_ids]
@@ -904,6 +902,15 @@ def _holds(outer: dict[str, Any], inner: dict[str, Any]) -> bool:
     )
 
 
+def _longer(where: str, asked: float) -> OpsError:
+    """The error of a cut of ``asked`` seconds that would make the exported video longer."""
+    return OpsError(
+        f"{where}: cutting {asked:.1f} s there makes the exported video longer (the export "
+        "keeps a tail on each piece); cut a longer stretch, remove the clip, or give "
+        '"exact": true to cut at exactly these times'
+    )
+
+
 MAX_PAUSE_S = 1.0  # a tighten op shrinks a pause inside a clip longer than this to this ...
 MAX_PAUSE_BOUNDS = (0.6, 10.0)  # ... which it takes within these bounds
 MIN_TIGHTEN_CUT_S = 0.2  # a tighten cut shorter than this is not made
@@ -939,26 +946,22 @@ def _tighten(
     places = _Places(planner, (), False)
     lead = SpeechSettings().lead_breath  # kept before the word after a pause
     events: dict[str, list[amounts.Guard]] = {}  # per source
-    out: list[dict[str, Any] | None] = []  # None: a row the export drops, decided at the end
-    hidden: list[dict[str, Any]] = []
-    tightened = pauses = bare = whole = looked = 0
+    hidden: set[str] = set()  # ids of the rows the export drops
+    found: dict[str, tuple[float, float, list[tuple[float, float]]]] = {}  # id: ps, pe, cuts
+    bare = whole = looked = 0
     for row, size in zip(rows, sizes, strict=True):
         if size <= 0:  # inside another clip: the export drops it (named or not)
-            out.append(None)
-            hidden.append(row)
+            hidden.add(row["id"])
             continue
         if chosen is not None and row["id"] not in chosen:
-            out.append(row)
             continue
         if row.get("exact"):
             whole += 1
-            out.append(row)
             continue
         src = row["source"]
         talk = places.talk(src)
         if not talk.words:
             bare += 1
-            out.append(row)
             continue
         looked += 1
         ps, pe = (edges or {}).get(row["id"], (row["start"], row["end"]))
@@ -969,53 +972,109 @@ def _tighten(
             kept = planner.protected(src) if planner is not None else []
             events[src] = amounts.guards(x for x in kept if x[2] == "event")
         cuts = _pause_cuts(talk, events[src], ps, pe, most, lead)
-        if not cuts:
-            out.append(row)
-            continue
-        tightened += 1
-        pauses += len(cuts)
-        label = row.get("label") if isinstance(row.get("label"), str) else ""
-        bounds = [ps, *(x for c in cuts for x in c), pe]
-        pieces = list(zip(bounds[::2], bounds[1::2], strict=True))
-        out.append({**row, "start": pieces[0][0], "end": pieces[0][1], "exact": True})
-        for start, end in pieces[1:]:
-            new = {"source": src, "start": start, "end": end}
-            taken = [*rows, *(r for r in out if r is not None)]
-            out.append({**_range_row(new, taken, durations, where)[1], "label": label})
-    if not tightened:
+        if cuts:
+            found[row["id"]] = (ps, pe, cuts)
+
+    def split(active: set[str]) -> tuple[list[dict[str, Any]], Any, list[str]]:
+        """The rows with those of ``active`` split into exact pieces, their plan, and the ids
+        of the hidden rows that go with them."""
+        out: list[dict[str, Any]] = []
+        spans: list[tuple[str, float, float]] = []  # (source, start, end) planned, tightened
+        for row in rows:
+            if row["id"] not in active:
+                out.append(row)
+                continue
+            ps, pe, cuts = found[row["id"]]
+            spans.append((row["source"], ps, pe))
+            label = row.get("label") if isinstance(row.get("label"), str) else ""
+            bounds = [ps, *(x for c in cuts for x in c), pe]
+            pieces = list(zip(bounds[::2], bounds[1::2], strict=True))
+            out.append({**row, "start": pieces[0][0], "end": pieces[0][1], "exact": True})
+            for start, end in pieces[1:]:
+                new = {"source": row["source"], "start": start, "end": end}
+                taken = [*rows, *out]
+                out.append({**_range_row(new, taken, durations, where)[1], "label": label})
+        plan = planner.plan(out) if planner is not None else None
+        # The export hides a row by planned edges (tails and speech included); a hidden row
+        # that plays now and lies in the planned footage of a tightened row would play it
+        # again (in a kept piece) or play a cut pause: it goes, and so does one only it hid
+        # (until none moves)
+        waiting, went = set(hidden), []
+        while waiting and planner is not None and plan is not None:
+            at = {r["id"]: plan.get(r["id"], (r["start"], r["end"])) for r in out}
+            gone = [
+                r
+                for r in out
+                if r["id"] in waiting
+                and at[r["id"]][1] > at[r["id"]][0]
+                and any(
+                    s == r["source"] and a - EPS <= r["start"] and r["end"] <= b + EPS
+                    for s, a, b in spans
+                )
+            ]
+            if not gone:
+                break
+            for r in gone:
+                went.append(r["id"])
+                waiting.discard(r["id"])
+                spans.append((r["source"], *at[r["id"]]))
+            out = [r for r in out if all(r is not g for g in gone)]
+            plan = planner.plan(out)
+        return out, plan, went
+
+    # An exact piece is not separated from a clip that overlaps it: such a clip gets its raw
+    # range back and plays the footage again. A tightened clip that another clip grows into
+    # is left as it was (until none grows)
+    active = set(found)
+    while True:
+        final, plan, went = split(active)
+        if plan is None or edges is None:
+            break
+        grown = set()
+        for r in final:
+            if r["id"] not in edges or r["id"] in active:
+                continue
+            s0, e0 = edges[r["id"]]
+            s1, e1 = plan.get(r["id"], (r["start"], r["end"]))
+            if e1 - s1 <= max(0.0, e0 - s0) + EPS:
+                continue
+            grown |= {
+                x
+                for x in active
+                if next(k for k in rows if k["id"] == x)["source"] == r["source"]
+                and s1 < found[x][1]
+                and found[x][0] < e1
+            }
+        if not grown:
+            break
+        active -= grown
+    overlap = len(found) - len(active)
+    if not active:
         scope = "the clips" if chosen is None else "the clips named"
         if whole and not bare and not looked:  # tightened before: a smaller max_pause cuts none
             raise OpsError(
                 f"{where}: {scope} are exact pieces already (tightened or cut exactly); "
                 "tell the user"
             )
-        smaller = ", or give a smaller max_pause" if looked and most > lo else ""
+        smaller = ", or give a smaller max_pause" if looked > overlap and most > lo else ""
         raise OpsError(
             f"{where}: no pause over {most:g} s inside {scope} to cut"
-            + _tighten_notes(bare, whole)
+            + _tighten_notes(bare, whole, overlap)
             + f"; tell the user{smaller}"
         )
-    left = [r for r in out if r is not None]
-    behind = iter(hidden)
-    final: list[dict[str, Any]] = []
-    for r in out:
-        if r is None:
-            r = next(behind)
-            # only a row that is not exact hides another in the export (an exact row skips
-            # that pass): with none left holding it, its footage is in a kept piece (it plays
-            # already) or in a cut pause, so it goes rather than play again
-            was = any(_holds(k, r) and not k.get("exact") for k in rows)
-            if was and not any(_holds(k, r) and not k.get("exact") for k in left):
-                removed.append(r["id"])
-                continue
-        final.append(r)
-    after = amounts.edit_map(final, planner.plan(final) if planner is not None else None)
+    tightened = len(active)
+    pauses = sum(len(found[x][2]) for x in active)
+    after = amounts.edit_map(final, plan)
     before = sum(sizes)
     cut = before - (after[-1][1] if after else 0.0)
+    if cut <= 0:  # a cut never makes the edit longer
+        asked = sum(b - a for x in active for a, b in found[x][2])
+        raise _longer(where, asked)
+    removed += went
     line = (
         f"Tightened {tightened} clip{'s' * (tightened != 1)}: cut {pauses} "
         f"pause{'s' * (pauses != 1)} over {most:g} s, {_amount(cut)} s in all; each cut "
-        f"splits its clip into exact pieces{_tighten_notes(bare, whole)}."
+        f"splits its clip into exact pieces{_tighten_notes(bare, whole, overlap)}."
     )
     return final, line
 
@@ -1062,8 +1121,9 @@ def _pause_cuts(
     return cuts
 
 
-def _tighten_notes(bare: int, whole: int) -> str:
-    """What a tighten op left as it was: clips without a transcript and exact clips."""
+def _tighten_notes(bare: int, whole: int, overlap: int = 0) -> str:
+    """What a tighten op left as it was: clips without a transcript, exact clips and clips
+    another clip overlaps."""
     notes = []
     if bare:
         notes.append(
@@ -1072,6 +1132,11 @@ def _tighten_notes(bare: int, whole: int) -> str:
         )
     if whole:
         notes.append(f"{whole} exact clip{'s' * (whole != 1)} left whole")
+    if overlap:
+        notes.append(
+            f"{overlap} clip{'s' * (overlap != 1)} {'overlaps' if overlap == 1 else 'overlap'} "
+            f"another clip, left as {'it was' if overlap == 1 else 'they were'}"
+        )
     return "".join(f"; {n}" for n in notes)
 
 

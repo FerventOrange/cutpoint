@@ -9,6 +9,7 @@ real EdgePlanner over a generated video.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,8 @@ WORDS = [
 
 class Planner:
     """The raw ranges as planned (or ``edges``; an empty one, a row the export hides, only while
-    a row that is not exact holds it, as there), invented ``words`` and ``spans`` per source."""
+    the planned edges of a row that is not exact hold it, as there), invented ``words`` and
+    ``spans`` per source. Hiding by real tails is tested on the EdgePlanner."""
 
     def __init__(
         self,
@@ -52,11 +54,19 @@ class Planner:
         self.said, self.spans, self.edges = words, spans or {}, edges or {}
 
     def plan(self, rows):
+        def holds(k, r):  # by the planned edges of ``k``, as the export hides a row
+            s, e = self.edges.get(k["id"], (k["start"], k["end"]))
+            return (
+                k is not r
+                and not k.get("exact")
+                and k["source"] == r["source"]
+                and s <= r["start"]
+                and r["end"] <= e
+            )
+
         def edge(r):
             s, e = self.edges.get(r["id"], (r["start"], r["end"]))
-            if r.get("exact") or (
-                s >= e and not any(ops._holds(k, r) and not k.get("exact") for k in rows)
-            ):
+            if r.get("exact") or (s >= e and not any(holds(k, r) for k in rows)):
                 return (r["start"], r["end"])
             return (s, e)
 
@@ -212,33 +222,111 @@ SAID = [word(1.0, 1.5), word(1.6, 2.0), word(5.0, 5.5), word(5.6, 6.0), word(7.1
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("inside", [(3.2, 3.8), (6.2, 6.8)], ids=["in_the_cut", "in_a_piece"])
+@pytest.mark.parametrize(
+    ("outer", "inside"),
+    [
+        ((0.5, 8.5), (3.2, 3.8)),
+        ((0.5, 8.5), (6.2, 6.8)),
+        ((0.5, 6.0), (5.8, 6.4)),  # past the raw end, inside the planned tail (to 6.98)
+        ((0.5, 7.3), (7.0, 7.5)),  # past the raw end, inside the planned tail (to 9.1)
+    ],
+    ids=["in_the_cut", "in_a_piece", "in_the_tail", "in_a_long_tail"],
+)
 @pytest.mark.parametrize("ids", [None, ["c1"]], ids=["all", "named"])
 def test_a_clip_hidden_in_a_tightened_clip_goes(
-    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, inside, ids
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, outer, inside, ids
 ) -> None:
-    """The export hides a clip inside one that is not exact; once that one is exact pieces, the
-    hidden clip's footage is in a cut pause or plays in a piece already: it goes, never plays
-    (again), and the line counts what was cut (EdgePlanner, R1/R6)."""
-    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: SAID)
-    p = home / "projects" / "p"
-    write(p / "highlights.json", json.dumps({"style": "action", "candidates": []}))
-    planner = edges.EdgePlanner(p, resolve=Path)
-    src = str(video)
+    """The export hides a clip inside the planned edges of one that is not exact; once that one
+    is exact pieces, the hidden clip's footage is in a cut pause or plays in a piece already: it
+    goes, never plays (again), and the line counts what was cut (EdgePlanner, R1/R6/R9)."""
+    planner, src = _real_planner(video, home, monkeypatch)
     seq = [
-        {"id": "c1", "source": src, "start": 0.5, "end": 8.5, "label": "talk"},
+        {"id": "c1", "source": src, "start": outer[0], "end": outer[1], "label": "talk"},
         {"id": "in", "source": src, "start": inside[0], "end": inside[1], "label": "x"},
     ]
     before = planner.plan(seq)
     assert before["in"][0] == before["in"][1]  # hidden: the export drops it
     op = {"op": "tighten"} | ({"ids": ids} if ids else {})
-    out = ops.apply_ops(seq, [op], [], ops.Durations({src: 10.0}, lambda _p: None), planner=planner)
+    out = ops.apply_ops(seq, [op], [], _durations(src), planner=planner)
     assert out.error is None
     assert out.range_removed == ["in"]
     assert [r.get("exact") for r in out.after] == [True, True]
     planned = planner.plan(out.after)
     kept = sum(e - s for s, e in planned.values())
     assert before["c1"][1] - before["c1"][0] - kept == pytest.approx(2.0)
+    assert "cut 1 pause over 1 s, 2 s in all" in out.adjustments[0]
+
+
+def _real_planner(video: Path, home: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: SAID)
+    p = home / "projects" / "p"
+    write(p / "highlights.json", json.dumps({"style": "action", "candidates": []}))
+    return edges.EdgePlanner(p, resolve=Path), str(video)
+
+
+def _durations(src: str) -> ops.Durations:
+    return ops.Durations({src: 10.0}, lambda _p: None)
+
+
+@needs_ffmpeg
+def test_a_clip_another_clip_overlaps_is_left_as_it_was(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The export does not separate an exact piece from a clip that overlaps it: "d" would get
+    its raw range back and play the pieces' footage again. So "c1" is left as it was, with "d"
+    and "in" (still hidden by both); the other clip is tightened and the line counts only its
+    cut. Named alone, "c1" is an error saying why (EdgePlanner, R9)."""
+    planner, src = _real_planner(video, home, monkeypatch)
+    other = str(shutil.copy(video, video.with_name("other.mp4")))
+    seq = [
+        {"id": "c1", "source": src, "start": 0.5, "end": 8.5, "label": "talk"},
+        {"id": "d", "source": src, "start": 3.0, "end": 9.6, "label": "d"},
+        {"id": "in", "source": src, "start": 3.2, "end": 3.8, "label": "x"},
+        {"id": "c2", "source": other, "start": 0.5, "end": 8.5, "label": "talk"},
+    ]
+    before = planner.plan(seq)
+    assert before["d"][1] > before["d"][0] and before["in"][0] == before["in"][1]
+    assert before["d"][0] == before["c1"][1]  # "d" overlaps "c1" raw; the plan separates them
+    times = ops.Durations({src: 10.0, other: 10.0}, lambda _p: None)
+    out = ops.apply_ops(seq, [{"op": "tighten"}], [], times, planner=planner)
+    assert out.error is None
+    assert out.after[:3] == seq[:3] and out.range_removed == []
+    assert [r.get("exact") for r in out.after[3:]] == [True, True]
+    planned = planner.plan(out.after)
+    assert {k: planned[k] for k in ("c1", "d", "in")} == {k: before[k] for k in ("c1", "d", "in")}
+    kept = sum(e - s for s, e in planned.values())
+    assert sum(e - s for s, e in before.values()) - kept == pytest.approx(2.0)
+    assert out.adjustments[0] == (
+        "Tightened 1 clip: cut 1 pause over 1 s, 2 s in all; each cut splits its clip into "
+        "exact pieces; 1 clip overlaps another clip, left as it was."
+    )
+    out = ops.apply_ops(seq, [{"op": "tighten", "ids": ["c1"]}], [], times, planner=planner)
+    assert out.error == (
+        "op 1 (tighten): no pause over 1 s inside the clips named to cut; 1 clip overlaps "
+        "another clip, left as it was; tell the user"
+    )
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ids", [None, ["c1"]], ids=["all", "named"])
+def test_a_clip_only_a_gone_hidden_clip_held_goes_too(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, ids
+) -> None:
+    """A chain: "in" hidden by "d", hidden by the tightened "c1"; "d" goes, then "in" plays
+    nothing new either and goes (EdgePlanner, R9)."""
+    planner, src = _real_planner(video, home, monkeypatch)
+    seq = [
+        {"id": "c1", "source": src, "start": 0.5, "end": 8.5, "label": "talk"},
+        {"id": "d", "source": src, "start": 2.5, "end": 4.5, "label": "d"},
+        {"id": "in", "source": src, "start": 3.2, "end": 3.8, "label": "x"},
+    ]
+    before = planner.plan(seq)
+    assert before["d"][0] == before["d"][1] and before["in"][0] == before["in"][1]
+    op = {"op": "tighten"} | ({"ids": ids} if ids else {})
+    out = ops.apply_ops(seq, [op], [], _durations(src), planner=planner)
+    assert out.error is None
+    assert sorted(out.range_removed) == ["d", "in"]
+    assert [r.get("exact") for r in out.after] == [True, True]
     assert "cut 1 pause over 1 s, 2 s in all" in out.adjustments[0]
 
 
@@ -336,6 +424,8 @@ def test_the_sequence_cap_is_checked() -> None:
         ("cut the dead air from m2", True),
         ("remove the silence from 0:10 to 0:20", False),  # "from" a time: a cut
         ("remove the silence from the start", False),
+        ("remove the silence from the clip's start", False),  # a clip's edge: a trim
+        ("remove the silence from the clip\u2019s end", False),
     ],
 )
 def test_the_intent_words_of_tighten(text: str, wanted: bool) -> None:
@@ -368,7 +458,13 @@ def test_the_summary_of_a_tighten_proposal_passes_the_claim_check() -> None:
         "Removed the pauses over 1 s.",
         "Removed 7 long pauses, and the clips now run 12 s shorter.",
         "Removed 3 pauses and moments of dead air.",
+        "Removed the pauses, and the clip now runs shorter.",
     ):
         assert ops.summary_gap(summary, out.diff) is None, summary
     assert ops.summary_gap("Removed clip 1.", out.diff) is not None
-    assert ops.summary_gap("Removed the long pauses and clip 2.", out.diff) is not None
+    for summary in (
+        "Removed the long pauses and clip 2.",
+        "Removed the pauses and the clip with the dog.",
+        "Removed the pauses and the moment after it.",
+    ):
+        assert ops.summary_gap(summary, out.diff) is not None, summary
