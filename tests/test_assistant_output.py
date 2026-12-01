@@ -142,6 +142,22 @@ def test_a_setting_claimed_with_a_set_output_op_is_no_clip_claim(summary: str) -
         # a clip claim next to a setting is still a clip claim
         ("Removed 2 clips with captions", [], {"captions": True}, "removed"),
         ("Added a fade transition and the dog clip", [], {"transition": "fade"}, "added"),
+        ("Added captions and the dog clip", [], {"captions": True}, "added"),
+        ("Added captions with m3", [], {"captions": True}, "added"),
+        # ... but not next to another setting (review of #1414, R7)
+        (
+            "Added burned-in captions and a fade transition",
+            [],
+            {"captions": True, "transition": "fade"},
+            None,
+        ),
+        (
+            "Added captions and a fade between the clips",
+            [],
+            {"captions": True, "transition": "fade"},
+            None,
+        ),
+        ("Added captions with the 9:16 crop", [], {"captions": True, "vertical": True}, None),
         ("Made it vertical", [], None, "changed an export setting"),
     ],
 )

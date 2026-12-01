@@ -170,13 +170,15 @@ _OUTPUT_WORDS = re.compile(
 # ... and, with a set_output op, a claim verb up to three words before such a setting ("Added
 # burned-in captions", "removed the loudness normalization", "added fade transitions"): no
 # claim of a clip change. The words between stop at "and", "with", "for" and "from" ("Removed 2
-# clips with captions"), and a clause going on to a clip ("Added a fade transition and the dog
-# clip") keeps its claim
+# clips with captions"), and a clause going on to a clip within two words ("Added a fade
+# transition and the dog clip", "... with m3") keeps its claim; one going on to another setting
+# ("and a fade between the clips", "with the 9:16 crop") does not
 _OUTPUT_CLAIM = re.compile(
     r"(?<![\w-])(?:" + "|".join(w for _, w, _ in CLAIMS) + r")(?![\w-])"
     r"(?:[^\S\n]+(?!(?:and|with|for|from)\b)[\w:'-]+){0,3}?[^\S\n]+"
     rf"(?:{_OUTPUT_TERMS}|transitions?|fades?)(?![\w-])"
-    r"(?![^.;!?\n]*?\b(?:and|plus|with)[^\S\n]+(?:the|a|an|\d+|m\d+)\b)",
+    r"(?![^.;!?\n]*?\b(?:and|plus|with)(?:[^\S\n]+(?!(?:between|to|into|on|in|for)\b)[\w'-]+){0,2}?"
+    r"[^\S\n]+(?:clips?|moments?|m\d+)\b)",
     re.I,
 )
 MAX_GROW_S = 10.0  # a trim moves an edge outward by at most this much per proposal

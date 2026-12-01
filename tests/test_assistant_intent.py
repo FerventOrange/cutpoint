@@ -315,6 +315,12 @@ OUTPUTS = [
     ("keep the vertical drop at the start", False),
     ("portrait of the dog", False),
     ("add the jump where he's in shorts", False),
+    ("the transition between clip 2 and 3 is awkward, remove clip 3", False),
+    ("smooth the transition into the crash", False),
+    ("use cut transitions", True),
+    ("no transitions, just hard cuts", True),
+    ("crossfade between the clips", True),
+    ("transitions between the clips as fades", True),
 ]
 
 

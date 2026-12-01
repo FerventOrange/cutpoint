@@ -686,12 +686,16 @@ OUTPUT_TERMS = r"9:16|captions?|subtitles?|loudness|crossfades?|smart[ -]?tails?
 # An export setting asked for: Vertical 9:16, captions, loudness, the transition, Smart tails or
 # Speech-aware cuts. "reel" alone is none (a length rule reads it), nor is "fade out at the end";
 # portrait and shorts need a format around them ("in portrait", "for shorts"), not "a portrait of
-# the dog" or "he's in shorts"
+# the dog" or "he's in shorts"; a transition its kind or the joins ("fade transitions", "no
+# transitions", "transitions between the clips"), not "the transition into the crash"
 _OUTPUTS = re.compile(
     rf"(?<![\w-])(?:{VERTICAL}|{OUTPUT_TERMS}|(?:in|to|as) portrait"
     r"|portrait (?:mode|format|video|version|orientation)|(?:for|as|to) (?:youtube )?shorts"
-    r"|shorts format|tiktok|normali[sz]e (?:the )?(?:audio|loudness|volume)|transitions?"
-    r"|fades? between)(?![\w-])",
+    r"|shorts format|tiktok|normali[sz]e (?:the )?(?:audio|loudness|volume)"
+    r"|(?:fade|cut|crossfade|hard|soft)[ -]transitions?|no transitions?"
+    r"|transitions? (?:to|as|into) (?:a )?(?:fades?|cuts?|crossfades?)"
+    r"|transitions? between (?:the |all (?:the )?|each )?clips"
+    r"|(?:turn|switch)(?:ed)? (?:on|off) (?:the )?transitions?|fades? between)(?![\w-])",
     re.I,
 )
 
