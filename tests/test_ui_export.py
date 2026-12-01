@@ -14,7 +14,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
 from conftest import set_config, write
-from cutpoint import cache, cli, ui
+from cutpoint import cache, cli, clips, ui
 from cutpoint.assemble import read_joins
 from ui_helpers import (
     JobSpy,
@@ -61,6 +61,24 @@ def test_clips_job_hands_the_trims_to_the_smart_flags(
     else:  # today's behaviour: exactly the user's trims
         assert seg["smart_tail"] is False and seg["speech_aware"] is False
     assert (seg["start"], seg["end"]) == (1, 4.5)
+
+
+def test_clips_job_holds_a_plain_segment_at_an_exact_one(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With Smart tails on, the segments the job hands to ``clips --segments`` keep the exact
+    row exact, so the export plans the plain row inside it at its own edges (#1426)."""
+    p, seg = cli_project(tmp_path)
+    w = {**seg, "id": "w", "start": 5.03, "end": 8.44, "label": "w", "exact": True}
+    q = {**seg, "id": "q", "start": 6.39, "end": 7.33, "label": "q"}
+    assert client.put("/api/projects/cli/review", json={"segments": [w, q]}).status_code == 200
+    JobSpy(monkeypatch)
+    body = {"action": "clips", "speech_aware": True, "smart_tail": True}
+    res = client.post("/api/projects/cli/jobs", json=body)
+    assert res.status_code == 200, res.text
+    held = clips._held_at_exact(clips.segment_moments(_segments_written(p), p))
+    assert [clips.is_exact(m) for m in held] == [True, False]
+    assert (held[1]["min_start"], held[1]["max_end"]) == (6.39, 7.33)
 
 
 @pytest.mark.parametrize(

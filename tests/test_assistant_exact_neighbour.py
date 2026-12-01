@@ -228,21 +228,24 @@ def test_a_near_row_the_export_never_cut_at_it_is_left_as_it_is(
 
 @needs_ffmpeg
 @pytest.mark.parametrize(
-    "op",
+    ("op", "pinned"),
     [
-        {"op": "trim", "id": "r1", "end": 7.61, "exact": True},
-        {"op": "trim", "id": "r1", "start": 7.5, "exact": True},
+        ({"op": "trim", "id": "r1", "end": 7.61, "exact": True}, False),
+        ({"op": "trim", "id": "r1", "start": 7.5, "exact": True}, True),
     ],
 )
-def test_a_smart_tail_cut_at_the_row_does_not_grow_back_over_it(planner, video, op) -> None:
-    """No raw overlap: r2 5.86-7.28 plans 6.1-7.44, its tail cut where r1 starts (#1411 R1)."""
+def test_a_smart_tail_cut_at_the_row_does_not_grow_back_over_it(planner, video, op, pinned) -> None:
+    """No raw overlap: r2 5.86-7.28 plans 6.1-7.44, its tail cut where r1 starts (#1411 R1).
+    r1 still starting at 7.44, the planner holds r2's tail there and r2 stays plain (#1426);
+    r1 starting later at 7.5 would leave r2's tail room to grow, so r2 is pinned."""
     before = [row("r2", video, 5.86, 7.28), row("r1", video, 7.44, 8.93)]
     plan = planner.plan(before)
     out = apply(before, op, planner, video)
     assert out.error is None
-    assert spans(out.after)["r2"] == (*plan["r2"], True)
+    assert spans(out.after)["r2"] == ((*plan["r2"], True) if pinned else (5.86, 7.28, False))
+    assert planner.plan(out.after)["r2"] == plan["r2"]
     assert replayed(planner, out.after) == []
-    assert out.adjustments == ["Trimmed: 1 clip next to it keeps its edges."]
+    assert out.adjustments == (["Trimmed: 1 clip next to it keeps its edges."] if pinned else [])
 
 
 @needs_ffmpeg
@@ -254,14 +257,16 @@ def test_a_smart_tail_cut_at_the_row_does_not_grow_back_over_it(planner, video, 
     ],
 )
 def test_a_lead_held_back_by_the_row_does_not_grow_back_over_it(planner, video, op) -> None:
-    """No raw overlap: r1 5.41-10.0 would lead back to 4.85 once r0 is exact (#1411 R1)."""
+    """No raw overlap: r1 5.41-10.0 would lead back to 4.85 once r0 is exact (#1411 R1); the
+    planner holds its lead at r0's end, so r1 stays plain and keeps its plan (#1426)."""
     before = [row("r0", video, 1.97, 5.06), row("r1", video, 5.41, 10.0)]
     plan = planner.plan(before)
     out = apply(before, op, planner, video)
     assert out.error is None
-    assert spans(out.after)["r1"] == (*plan["r1"], True)
+    assert spans(out.after)["r1"] == (5.41, 10.0, False)
+    assert planner.plan(out.after)["r1"] == plan["r1"]
     assert replayed(planner, out.after) == []
-    assert "1 clip next to it keeps its edges" in out.adjustments[-1]
+    assert not any("keeps its edges" in line for line in out.adjustments)
 
 
 @needs_ffmpeg
@@ -754,3 +759,64 @@ def test_a_remove_line_says_it_for_many_pinned_clips() -> None:
     """After a plain remove the clips are next to the removed one, so "it", not "them" (#1421)."""
     pins = ops._Pins(pinned=["b", "c"])
     assert ops._removed_line(pins) == ["2 clips next to it keep their edges."]
+
+
+# -- the planner stops a plain row at an exact row (#1426) --------------------------------
+
+
+def timed(planner: edges.EdgePlanner, smart: bool, speech: bool) -> edges.TimedPlanner:
+    return planner.timed(edges.Timing(smart_tail=smart, speech_aware=speech))
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("smart", [True, False])
+@pytest.mark.parametrize("speech", [True, False])
+def test_a_plain_row_inside_an_exact_row_plans_its_own_edges(planner, video, smart, speech) -> None:
+    """The export repro: p 6.39-7.33 inside the exact w 5.03-8.44 planned to 9.1 with Smart tails
+    (8.0 with Speech-aware cuts alone) and played 6.39-8.44 twice. Under every setting, as a
+    set_output turning Smart tails on plans it, p keeps its own edges: the overlap the layout
+    has, no deeper."""
+    rows = inside(video)
+    plan = timed(planner, smart, speech).plan(rows)
+    assert plan == {"r1": (5.03, 8.44), "r2": (6.39, 7.33)}
+
+
+@needs_ffmpeg
+def test_a_lead_stops_at_an_exact_piece_an_op_made(planner, video) -> None:
+    """#1424's seed 12: an exact cut_range leaves r1 as the exact piece 4.851-5.02; r0 5.55-6.73
+    led 0.169 s into it. Now r0 starts at 5.55 and the op replays nothing."""
+    rows = [row("r0", video, 5.55, 6.73), row("r1", video, 4.851, 5.02, exact=True)]
+    assert planner.plan(rows)["r0"][0] == 5.55
+    before = [row("r0", video, 5.55, 6.73), row("r1", video, 3.36, 5.02)]
+    out = apply(before, {"op": "cut_range", "edit_from": 1.52, "edit_to": 2.92, "exact": True},
+                planner, video)  # fmt: skip
+    assert out.error is None
+    assert replayed(planner, out.after) == []
+    assert pair_depths(planner, out.after) == {}
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("smart", [True, False])
+def test_a_speech_aware_lead_stops_at_an_exact_row(planner, video, smart) -> None:
+    """q 5.3-6.5 led back to 4.85 (into the word at 5.0-5.5) over the exact x 4.0-5.2."""
+    rows = [row("x", video, 4.0, 5.2, exact=True), row("q", video, 5.3, 6.5)]
+    assert timed(planner, smart, True).plan(rows)["q"][0] == 5.3
+    assert replayed(planner, rows) == []
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(("smart", "end"), [(True, 5.9), (False, 5.8)])
+def test_a_speech_aware_end_stops_at_an_exact_row(planner, video, smart, end) -> None:
+    """q 4.0-5.8 ended at 6.4 (past the word at 5.6-6.0) inside the exact x 5.9-8.0; it may
+    still grow up to x (its smart tail does)."""
+    rows = [row("q", video, 4.0, 5.8), row("x", video, 5.9, 8.0, exact=True)]
+    assert timed(planner, smart, True).plan(rows)["q"] == (4.0, end)
+    assert replayed(planner, rows) == []
+
+
+@needs_ffmpeg
+def test_an_exact_row_inside_a_plain_row_sets_no_limit(planner, video) -> None:
+    """Growing q does not deepen the overlap with x, which q holds whole: q plans as alone."""
+    alone = planner.plan([row("q", video, 1.0, 8.0)])["q"]
+    rows = [row("q", video, 1.0, 8.0), row("x", video, 3.0, 4.0, exact=True)]
+    assert planner.plan(rows)["q"] == alone == (1.0, 9.1)
