@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
+
+from cutpoint import state
 
 _COUNTS = {
     "a": 1,
@@ -31,7 +34,9 @@ _COUNTS = {
     "thirty": 30,
 }
 _NUM = r"(\d+(?:[.,]\d+)?|(?:" + "|".join(_COUNTS) + r")\b)"
-_UNIT = r"\s*-?\s*(minutes?|mins?|seconds?|secs?|s)\b"
+# Possessive spaces: "3", 2,000 spaces and no unit would otherwise be tried at every split of the
+# spaces around the dash, which is quadratic (#1408)
+_UNIT = r"\s*+-?\s*+(minutes?|mins?|seconds?|secs?|s)\b"
 # A length is a duration the message gives to the whole sequence: after a word that says so ("make
 # it ~4 min", "get it to 4 minutes", "total of 240 s", "under 2 minutes"), or before one ("4 minutes
 # long", "a 90 second reel"). A place or a clip in the video is none: "the clip at 3 minutes",
@@ -53,11 +58,13 @@ _LEN_CUE = (
     r"|approx\w*|roughly|nearly|almost|under|at most|up to|at least|no more than|no longer than"
     rf"|{_SEQ_CUE})"
 )
+# Between a length cue and its number ("make it be ~ 4 min"); possessive, as in _UNIT (#1408)
+_CUE_GAP = r"\s*+(?:be\s++|a\s++|an\s++)?~?\s*+"
 _LEN_NOUN = (
     r"(?:video|montage|reel|edit|cut|highlights?|compilation|sequence|film|movie|trailer|vlog"
     r"|recap|summary|version)"
 )
-_BEFORE = re.compile(rf"(?<![\w:.]){_LEN_CUE}\s*(?:be\s+|a\s+|an\s+)?~?\s*{_NUM}{_UNIT}", re.I)
+_BEFORE = re.compile(rf"(?<![\w:.]){_LEN_CUE}{_CUE_GAP}{_NUM}{_UNIT}", re.I)
 _AFTER = re.compile(
     rf"(?<![\w:.]){_NUM}{_UNIT}(?:\s+(?:long|total|in total|overall)\b|\s+{_LEN_NOUN}\b)", re.I
 )
@@ -93,7 +100,7 @@ _PER_CLIP_BEFORE = re.compile(
     re.I,
 )
 # The text before a length cue ("make the clips about 5 s long": the cue "about" ends it)
-_CUE_END = re.compile(rf"{_LEN_CUE}\s*(?:be\s+|a\s+|an\s+)?~?\s*$", re.I)
+_CUE_END = re.compile(rf"{_LEN_CUE}{_CUE_GAP}$", re.I)
 # Right after "clips": seconds are per clip, minutes the whole video ("clips around 2 minutes").
 _CLIPS_BEFORE = re.compile(
     r"\bclips?\s*(?:(?:should|must|needs? to|have to)\s+be\s+|are\s+|of\s+|be\s+)?$", re.I
@@ -103,11 +110,21 @@ _PER_CLIP_AFTER = re.compile(
 )
 # "4 min and 30 s": the seconds that follow minutes
 _AND_SECONDS = re.compile(rf"\s*(?:and\s+)?{_NUM}{_UNIT}", re.I)
+_CLIP = re.compile(r"clip", re.I)
 
 
 def _count(word: str) -> float:
     word = word.lower()
     return float(_COUNTS[word]) if word in _COUNTS else float(word.replace(",", "."))
+
+
+def _clips_before(before: str) -> bool:
+    """Whether ``before`` ends in "clips", also before a length cue ("make the clips about"):
+    seconds after it are a clip's length. The cue is stripped only where "clip" is in
+    ``before``: it runs per length, and stripping is the slow part (#1408)."""
+    return bool(_CLIP.search(before)) and any(
+        _CLIPS_BEFORE.search(s) for s in (before, _CUE_END.sub("", before))
+    )
 
 
 def target_seconds(text: str) -> float | None:
@@ -123,14 +140,13 @@ def target_seconds(text: str) -> float | None:
             ):
                 continue
             n, unit = _count(m.group(1)), m.group(2).lower()
-            stems = (before, _CUE_END.sub("", before))
             if _PER_CLIP_BEFORE.search(
                 text[max(0, m.start(1) - _LOOKBACK) : m.start(1)]
             ) and not _SEQ.search(text[m.end(2) : m.end()]):
                 continue
             if _PER_CLIP_AFTER.match(text, m.end()):
                 continue
-            if not unit.startswith("m") and any(_CLIPS_BEFORE.search(s) for s in stems):
+            if not unit.startswith("m") and _clips_before(before):
                 continue
             if not unit.startswith("m"):
                 return n
@@ -541,6 +557,31 @@ _PER_CLIP_STRICT = re.compile(
 )
 
 
+def _last_word(text: str) -> int:
+    """Where the last word of ``text`` (regex ``\\w``) starts, past the non-word characters after
+    it: a match of :data:`_CHANGE` starts there, so searching from there finds the same."""
+    end = len(text)
+    while end and not (text[end - 1].isalnum() or text[end - 1] == "_"):
+        end -= 1
+    start = end
+    while start and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        start -= 1
+    return start
+
+
+def _last_words(text: str, n: int) -> int:
+    """Where the last ``n`` words of ``text`` split at whitespace (regex ``\\s``) start, 0 with
+    fewer: a match of words and the whitespace after them (:data:`_PLACE`: up to two words)
+    that ends ``text`` starts no earlier, so searching from there finds the same."""
+    parts = text.rsplit(None, n)
+    return len(parts[0]) if len(parts) > n else 0
+
+
+# Read up to five times per message (Intent.from_regex). Per length, the checks of the text
+# before it search only from where a match can start: from the window start, a message with many
+# lengths took a second (#1408).
+@state.register_cache
+@lru_cache(maxsize=4)
 def _set_aside(text: str) -> tuple[bool, bool]:
     """Whether any, and whether every, length in English units or clock time in ``text`` is one
     an English rule of :func:`target_seconds` sets aside as no length of the video: a change
@@ -550,25 +591,25 @@ def _set_aside(text: str) -> tuple[bool, bool]:
     found: list[bool] = []
     for m in _NUM_UNIT.finditer(text):
         before = text[max(0, m.start() - _LOOKBACK) : m.start()]
-        stems = (before, _CUE_END.sub("", before))
         found.append(
             bool(
-                _CHANGE.search(before)
+                _CHANGE.search(before, _last_word(before))
                 or _CLIP_REF.search(before)
                 or _PER_CLIP_STRICT.search(before)
-                or _PLACE.search(before)
+                or _PLACE.search(before, _last_words(before, 2))
                 or _PER_CLIP_AFTER.match(text, m.end())
                 or _TAKEN_FROM.match(text, m.end())
-                or (
-                    not m.group(2).lower().startswith("m")
-                    and any(_CLIPS_BEFORE.search(x) for x in stems)
-                )
+                or (not m.group(2).lower().startswith("m") and _clips_before(before))
             )
         )
     for m in _ANY_CLOCK.finditer(text):
         before = text[max(0, m.start() - _LOOKBACK) : m.start()]
         found.append(
-            bool(_CHANGE.search(before) or _CLIP_REF.search(before) or _CLOCK_PLACE.search(before))
+            bool(
+                _CHANGE.search(before, _last_word(before))
+                or _CLIP_REF.search(before)
+                or _CLOCK_PLACE.search(before, _last_words(before, 1))
+            )
         )
     return any(found), bool(found) and all(found)
 
@@ -750,9 +791,7 @@ def cut_seconds(text: str) -> float | None:
         _CLIP_REF.search(before)
         or _AT_PLACE.search(before)
         or _PER_CLIP_AFTER.match(text, m.end())
-        or (
-            not minutes and any(_CLIPS_BEFORE.search(x) for x in (before, _CUE_END.sub("", before)))
-        )
+        or (not minutes and _clips_before(before))
     ):
         return None
     return _count(m.group(1)) * (60 if minutes else 1)
