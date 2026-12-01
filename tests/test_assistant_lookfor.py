@@ -23,6 +23,7 @@ from cutpoint.assistant import context, lookfor, ops, session
 from cutpoint.assistant import store as ai_store
 from cutpoint.assistant.providers import Capabilities, Reply
 from cutpoint.events import visual as V
+from cutpoint.moments import moments_view
 
 TEXT = np.eye(768, dtype=np.float32)[0]
 
@@ -455,7 +456,7 @@ def test_a_new_moment_has_the_id_the_page_gives_an_analysis_moment() -> None:
     hit = lookfor.Hit(B, 10.0, 15.0, 0.3)
     cand = lookfor.new_moment(hit, "  powder   spray ")
     assert cand == {
-        "id": ui.moments_view({"candidates": [{"source": B, "start": 10.0, "end": 15.0}]})[
+        "id": moments_view({"candidates": [{"source": B, "start": 10.0, "end": 15.0}]})[
             "candidates"
         ][0]["id"],
         "source": B,

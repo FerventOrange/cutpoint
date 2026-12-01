@@ -24,6 +24,7 @@ from conftest import set_config
 from cutpoint import cache, config, ui
 from cutpoint.assistant import cliproxy, keys, lookfor, ops, providers, session
 from cutpoint.assistant import store as ai_store
+from cutpoint.moments import moments_view
 from proxy_helpers import FakeLauncher
 
 pytestmark = pytest.mark.usefixtures("no_keys")  # no real key variable or keyring
@@ -47,7 +48,7 @@ def proj(tmp_path: Path) -> tuple[Path, list[dict[str, Any]], list[str]]:
         "candidates": cands,
     }
     cache.save_json(p / "highlights.json", hl)
-    ids = [c["id"] for c in ui.moments_view(hl)["candidates"]]
+    ids = [c["id"] for c in moments_view(hl)["candidates"]]
     seq = [
         {
             "id": i,

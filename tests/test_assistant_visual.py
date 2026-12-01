@@ -7,8 +7,8 @@ from __future__ import annotations
 import json
 
 from assistant_helpers import FakeProvider, call, durations
-from cutpoint import ui
 from cutpoint.assistant import context, session
+from cutpoint.moments import moments_view
 
 A, B = "/v/a.mp4", "/v/b.mp4"
 SKI = {  # an action-cam candidate's signals: the grids' maximum over the clip, 0-1
@@ -252,7 +252,7 @@ def test_generic_labels_give_way_to_what_the_vision_model_saw() -> None:
 
 def test_the_moments_list_shows_the_same_label_and_keeps_the_analysis_one() -> None:
     hl = {"candidates": [dict(c) for c in CANDS]}
-    view = ui.moments_view(hl)["candidates"]
+    view = moments_view(hl)["candidates"]
     assert [c["display_label"] for c in view] == [
         "big laugh", "smooth skiing run", "carve", "transit ride", "view",
     ]  # fmt: skip

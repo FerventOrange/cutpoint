@@ -13,9 +13,10 @@ from cutpoint.assistant import keys as ai_keys
 from cutpoint.assistant import ops as ai_ops
 from cutpoint.assistant import store as ai_store
 from cutpoint.config import remap_source
+from cutpoint.moments import moments_view
 from cutpoint.ui.common import bad
 from cutpoint.ui.files import _highlights
-from cutpoint.ui.projects import moments_view, validate_segments
+from cutpoint.ui.projects import validate_segments
 
 
 def proxy_error(app: FastAPI, *, logged_in_only: bool) -> str | None:

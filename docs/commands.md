@@ -26,6 +26,7 @@ prints tracebacks of errors.
 | [`crashes`](#crashes), [`mix`](#mix) | Action-cam module |
 | [`resume`](#resume) | Re-run an interrupted or failed run from its `progress.json` |
 | [`rerank`](#rerank) | Re-rank an analyzed project with another style from its caches |
+| [`sequence`](#sequence) | Show the project's sequence (the one `cutpoint ui` edits) or change it with the AI Chat's edit ops |
 | [`profile`](#profile) | Pick or discover the project's activity profile; list, show, create, validate and delete the profiles of your library |
 | [`style`](#style) | List, show, create, validate and delete your own scoring styles |
 | [`360 ...`](workflows/360.md) | Insta360 X3 module |
@@ -36,7 +37,7 @@ prints tracebacks of errors.
 
 `--json` makes a command write its result as exactly one JSON object on stdout. It is available
 on `paths`, `cache`, `analyze`, `detect`, `clips`, `assemble`, `edit`, `extend`, `capabilities`, `mix`, `stage`,
-`setup`, `events`, `crashes`, `profile`, `style` (every verb), `resume`, `rerank` and every `360` subcommand (`scan`, `analyze`, `status`,
+`setup`, `events`, `crashes`, `profile`, `style` (every verb), `resume`, `rerank`, `sequence` (both verbs) and every `360` subcommand (`scan`, `analyze`, `status`,
 `director`, `stitch`, `qa`, `repair`). `ui`, `guide`, `skill`, `proxy`, `login` and
 `logout` have no `--json`. Logs and errors stay on stderr, and
 output of child processes such as ffmpeg goes to stderr too, so stdout can be parsed as is. Exit
@@ -62,7 +63,7 @@ codes are unchanged.
 With a failure, `ok` is `false` and `outputs` holds whatever was recorded before it. An
 argument error (`bad_args` from the parser) also writes an envelope, then exits 2. A command that
 checks an option itself (a bad `--crop`, an odd or non-positive `--size`, `--clip-override`, `--ids`, a `--lut` file that is not `.cube`/`.3dl`, unreadable or that ffmpeg cannot load, `--lut-strength` without `--lut`, `--color` or `--color-strength` with `--lut`, `--color-strength` when no `--color` correction runs, `mix --quotas`,
-`360 director --out-name`, `stage` with no inputs, an unknown `--activity`, a `profile create` file that is not valid JSON) reports `bad_args` and exits 1.
+`360 director --out-name`, `stage` with no inputs, an unknown `--activity`, a `profile create` file that is not valid JSON, a `sequence apply` op that is wrong) reports `bad_args` and exits 1.
 So do these combinations:
 
 - `extend` with no padding and `--no-speech-aware`
@@ -84,6 +85,7 @@ So do these combinations:
 | `output_not_empty` | 1 | A file or folder is in the way; see `--force` |
 | `folder_busy` | 1 | Another cutpoint run holds the folder's lock (`.<folder>.cutpoint-lock`); wait and retry. `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` and a saving `rerank` hold `<project>/.analysis.run.cutpoint-lock` (see [Run lock](#run-lock-and-progressjson)) |
 | `needs_analyze` | 1 | `rerank`: the project's caches lack a feature the style needs, so it can only be re-ranked by analyzing again; `outputs.missing` names each one and `outputs.analyze_command` the command that does it (`rerank ... --analyze`; for a 360 project `360 analyze ... --style NAME`). See [rerank](#rerank) |
+| `stale` | 1 | `sequence apply --base KEY`: the sequence or `highlights.json` changed since `KEY` was read; nothing was written. See [sequence](#sequence) |
 | `low_memory` | 1 | Too little free memory to load a model, also after Cutpoint freed cached models and unloaded Ollama's; close other programs, then run the command the `ERROR` line names (`cutpoint resume <project>`, or the same command again when no `progress.json` was written yet). See [Memory guard](#memory-guard) |
 | `interrupted` | 130 | Ctrl+C, Ctrl+Break or SIGTERM |
 | `error` | 1 | Anything else |
@@ -165,6 +167,8 @@ So do these combinations:
 | `cache` | `cache` (the cache folder), `days` (with `--prune`) or `max_size_bytes` (with `--max-size`), `all`, `dry_run`, `removed` (least recently used first, each `path`, `bytes`, `last_used`: a local ISO time), `count`, `freed_bytes` (with `--dry-run`: what would be freed), `kept` (counts of the folders kept: `recent`, `project`, `in_use`), `failed` (the folders that could not be removed) and `cache_bytes` (the size of the cache folder before; `null` when it is missing) and, with `--max-size`, `cache_bytes_after` (estimated size after the run) |
 | `resume` | `resume` (`argv`, `status_before`, `done_before`), `resumed`, and the replayed command's outputs |
 | `rerank` | `highlights`, `backup` (`highlights.before-rerank.json` when saved, else `null`), `saved`, `analyzed` (`--analyze` ran analyze), `style`, `from` (the style before), `candidates` (count), `suggested_top`, `top` and `before` (the first `--top` moments after and before: each `rank`, `id`, `source`, `start`, `end`, `score`, `label`; `top` also `was`, the moment's rank before or `null` for a new span), `new_ids`, `dropped_ids`, `notes`, `seconds`. With `needs_analyze`: `missing` (each `feature`, `detail`, `source`) and `analyze_command` |
+| `sequence show` | `sequence` (the `ui/review.json` path), `rows` (each `pos`, `id`, `cli_id`, `source`, `start`, `end`, `planned_start`, `planned_end`, `len`, `edit_from`, `edit_to`, `exact`, `label`), `length`, `base_key` |
+| `sequence apply` | `sequence` (the file written, or that would be with `--dry-run`), `dry_run`, `base_key_before`, `base_key` (the new sequence's), `rows` (as `sequence show`, after the ops), `diff` (per row `id`, `label`, `changes`, `before`, `after`), `length_before`, `length` (planned seconds), `adjustments` (a line per range op), `line` (the result line), `notes`, `removed` (ids) |
 | `analyze` | `highlights`, `transcript`, `candidates` (count, visual candidates included), `visual_candidates` (count; action-cam, action and sport), `suggested_top` (when set; the number of moments the default `clips` edit picks), `style`; unless `--style` names a style, `detection` (the `highlights.json` block, see [detect](#detect)) |
 | `detect` | `category` (`gameplay`, `action-cam`, `action`, `talk` or `general`), `ambiguous`, `reason`, `scores` (share of the footage per category), `suggest` (`commentary` for talky gameplay, else `null`), `decided_by` (the evidence that decided the sure sources, most footage first: `telemetry`, `static HUD`, `HUD text`, `camera tags`, `360 frame`, `speech` or `vision`; empty when ambiguous), `sources` (each `path`, `duration`, `category`, `ambiguous`, `reason`, `decided_by` (`null` when ambiguous), `gameplay` (score 0-1, `null` with telemetry) and `speech` (share of the source covered by words, `null` before transcription)), `pending` (talk not checked yet: a long source has no transcript), `styles` (`analyze` and `funny-moments`: the style each would use) |
 | `clips` | `clips_dir`, `manifest`, `clips` (each `file`, `srt`, `label`, `source`, `start`, `end`, `score`), `count`, `total_seconds`, `taken_over` (finished clips taken over from a stopped export's `.<folder>.cutpoint-resume`, not encoded again; 0 when none, missing for temporary clips) |
@@ -2286,6 +2290,45 @@ names; `--analyze` refuses it. Like `events`, `--analyze` reads the footage `hig
 `sources[].path`): in a project folder from someone else these are paths on your machine. Re-ranking into
 `gaming` when the dialogue step never read the project is only an INFO note: run
 `cutpoint analyze` with `--style gaming` for its talk stretches.
+
+## sequence
+
+```text
+cutpoint sequence show <project> [--json]
+cutpoint sequence apply <project> OPS [--dry-run] [--base KEY] [--out FILE] [--json]
+```
+
+The project's sequence is the one `cutpoint ui` edits and exports (`ui/review.json`). `show`
+lists each clip: its source range, the range the export plans (Smart tails and Speech-aware
+cuts on, as the UI's preview), its planned length (`len`) and where it sits in the edited
+video (`edit_from`, `edit_to`, in seconds of the planned total), with the total and a
+`base_key`. A project with no saved sequence has an empty one.
+
+`apply` reads a JSON list of the AI Chat's edit ops (`OPS` is a file, `-` reads standard
+input), applies them as the chat does (the same checks, and the same planner that picks a
+cut's edges) and saves the result in `ui/review.json`, keeping its target length, joins and
+any other key. An op names a moment by its id (`h001`, as `clips --ids` takes it) or a
+sequence row by its `id` from `sequence show`. The ops:
+
+- `{"op": "add", "id", "at"?, "start"?, "end"?}`; `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
+  `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "trim", "id", "start"?, "end"?}`
+  (source seconds, or `start_delta`/`end_delta`).
+- `{"op": "cut_range" | "keep_range", "edit_from", "edit_to"}`: cut (or keep only) that
+  stretch of the edited video, in its seconds as `show` gives them; the edges move to the nearest pause.
+- `{"op": "shorten", "seconds", "from"?}` (`start`, `end`, `each` or `evenly`, the default).
+- `{"op": "order", "ids"}`; `{"op": "sort", "by": "time" | "score" | "length", "desc"?}`.
+- `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
+  the times given or worked out. Positions count from 1. The `color` op of the chat is refused:
+  use `clips --color`.
+
+A wrong op is `bad_args` (exit 1) and the message names it; nothing is written. `--dry-run`
+shows the result and writes nothing. `--base KEY` (the `base_key` of `show`) applies only while
+the sequence and `highlights.json` are unchanged, else `stale`; without it the ops apply to the
+sequence as read. `--out FILE` writes the result as a segments file for `clips --segments`
+instead (a new file; an existing one is `output_not_empty`). A file `ui/review.json` that
+cannot be read is never written over. An open `cutpoint ui` page shows the new sequence when it
+has no unsaved edits; saving its own edits replaces it. A CLI apply is not in the AI Chat's
+history.
 
 ## resume
 

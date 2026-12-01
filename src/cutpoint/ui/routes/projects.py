@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from cutpoint import cache, folders, insta360, projectdelete, runstate
 from cutpoint.config import projects_dir, remap_source
 from cutpoint.errors import FolderBusyError
+from cutpoint.moments import moments_view
 from cutpoint.pano import x3
 from cutpoint.pano.project import default_style as pano_style
 from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS, MANIFEST, PANO
@@ -51,7 +52,6 @@ from cutpoint.ui.projects import (
     forget_network,
     inputs_problem,
     inspect_source,
-    moments_view,
     on_network,
     output_names,
     project_busy,
