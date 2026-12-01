@@ -740,13 +740,13 @@ _COLORS = re.compile(
 # colori. English "colour commentary" stays no color ask; "color" alone is English too.
 _COLORS_OTHER = re.compile(
     r"(?<![\w-])(?:farben?(?![\w-])|farb(?!en\w|ig)\w+|couleurs?(?![\w-]|[^\S\n]+commentaire)"
-    r"|colores|cores|kleuren?|colore|colori)(?![\w-])",
+    r"|colores|cores|kleur(?:en)?|colore|colori)(?![\w-])",
     re.I,
 )
 
 # Japanese color words, in their own pattern: \w holds kana and kanji, so the guards above
-# would block them. No bare 色 (景色, 色々), nor 色が after 景, 音, 顔, 特 or 出.
-_COLORS_JA = re.compile(r"カラー|色味|色合い|色調|(?<![景音顔特出])色が")
+# would block them. No bare 色 (景色, 色々), nor 色が, 色を or 色は after 景, 音, 顔, 特 or 出.
+_COLORS_JA = re.compile(r"カラー|色味|色合い|色調|(?<![景音顔特出])色[がをは]")
 
 
 def colors(text: str) -> bool:
