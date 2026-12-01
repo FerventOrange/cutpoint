@@ -325,8 +325,13 @@ OUTPUTS = [
     ("add transitions", True),
     ("remove the transitions", True),
     ("drop all transitions", True),
-    ("make the transition fade", True),
+    ("removed the transitions", True),
+    ("dropped all transitions", True),
     ("the transitions to fades please", True),
+    ("remove the transition between clip 2 and 3", False),
+    ("drop the transition after the crash", False),
+    ("the transition fades out too early", False),
+    ("the transitions fade in nicely", False),
     ("keep the transitions as they are", False),
 ]
 

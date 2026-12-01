@@ -553,10 +553,13 @@ class Proposing:
             notes.append(gap)
         # a set_output op on a turn that did not ask to change the export: asked once, the second
         # proposal goes through
-        if main.get("output") and not self.intent.output and not self._output_sent_back:
+        unasked = bool(main.get("output")) and not self.intent.output and not self._output_sent_back
+        if unasked:
             self._output_sent_back = True
             notes.append(OUTPUT_NOT_ASKED)
-        if by_length:  # a candidate to offer later, with a summary that says what its ops do
+        # a candidate to offer later, with a summary that says what its ops do; never one with
+        # the export change nobody asked for
+        if by_length and not unasked:
             self._candidates.append((self._true_summary(main) if gap else summary, main))
         return " ".join(notes) or None
 

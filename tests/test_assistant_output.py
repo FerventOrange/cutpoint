@@ -233,6 +233,18 @@ def test_a_set_output_nobody_asked_for_is_sent_back_once_then_goes_through() -> 
     assert prop["kind"] == "proposal" and prop["output"] == {"vertical": True}
 
 
+def test_a_proposal_sent_back_for_length_and_the_export_is_never_offered_later() -> None:
+    long_add = {"op": "add", "id": "m1", "start": 0, "end": 30}
+    plain = {"op": "add", "id": "m1"}
+    fake = FakeProvider(
+        _proposals([long_add, {**OUT, "vertical": True}], [plain], [plain], [plain])
+    )
+    turn = run(fake, "build about 4 minutes")
+    prop = turn.events[-1]
+    assert prop["kind"] == "proposal" and not prop.get("output"), prop
+    assert BACK in fake.requests[1]["messages"][-1]["content"]
+
+
 def test_a_proposal_without_set_output_is_not_sent_back_for_the_export() -> None:
     turn = run(FakeProvider(_proposals([MOVE])), "move the crash first")
     assert not [e for e in turn.events if e["kind"] == "rejected"]
