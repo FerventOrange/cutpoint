@@ -13,7 +13,7 @@ import time
 import pytest
 
 from assistant_helpers import CLAIMS, TURN
-from cutpoint.assistant import intent
+from cutpoint.assistant import intent, session
 
 # -- the length the user asks for ---------------------------------------------------------------
 
@@ -117,6 +117,40 @@ def test_a_long_message_with_many_lengths_is_parsed_fast() -> None:
     assert intent.target_seconds(text) == 120
     assert intent.target_seconds("about 5 s, " * 2000) == 5
     assert time.thread_time() - start < 2.0
+
+
+def _fill(unit: str) -> str:
+    """``unit`` repeated to the longest message the chat accepts."""
+    return (unit * (session.MAX_TEXT // len(unit) + 1))[: session.MAX_TEXT]
+
+
+# The slowest kinds of message for the regexes, at the longest the chat accepts (#1408)
+WORST_MESSAGES = {
+    "many lengths, then pauses": _fill("1 s ")[:-6] + "pauses",
+    "a number, spaces, a unit": "3" + " " * (session.MAX_TEXT - 2) + "s",
+    "a number and spaces": "3" + " " * (session.MAX_TEXT - 1),
+    "a cue and spaces": "about" + " " * (session.MAX_TEXT - 6) + "x",
+    "lengths on lines": _fill("5 s\n"),
+    "lengths of a moment": _fill("trim m3 by 5 s, "),
+    "lengths of each clip": _fill("each clip about 5 s "),
+    "clips and cues": _fill("clips about 5 s "),
+    "clips and clock times": _fill("clip 3 at 1:30 "),
+    "moment ids": _fill("m3 "),
+    "digits": "1" * session.MAX_TEXT,
+    "no numbers": _fill("please remove the long pauses from the funny clips and tighten it "),
+}
+
+
+@pytest.mark.parametrize("text", WORST_MESSAGES.values(), ids=WORST_MESSAGES)
+def test_the_longest_message_is_read_well_under_a_tenth_of_a_second(text: str) -> None:
+    assert len(text) == session.MAX_TEXT
+    took = []
+    for _ in range(3):  # the best of three: this thread's CPU time, as above
+        intent._set_aside.cache_clear()  # the reads of one message share it; time them all
+        start = time.thread_time()
+        intent.Intent.from_regex(text)
+        took.append(time.thread_time() - start)
+    assert min(took) < 0.1
 
 
 # -- the length a proposal's summary claims -----------------------------------------------------
