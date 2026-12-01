@@ -284,12 +284,13 @@ export function renderProposal() {
     const note = $('#propNote');
     const moved = seqShape() !== p.seqKey;
     const timing = timingMoved(p);
+    const refused = cutMoved(p); // Apply is off: only "ask again", never "Apply makes the same edits"
     note.hidden = !moved && !timing;
-    note.textContent = [
+    note.textContent = refused ? TIMING_CUT_NOTE : [
       moved ? (isRevert(p)
         ? 'The sequence changed since this preview. Apply previews the revert again on the sequence as it is now.'
         : 'The sequence changed since this was proposed. Apply makes the same edits to the sequence as it is now, if they still fit.') : '',
-      timing ? (cutMoved(p) ? TIMING_CUT_NOTE : TIMING_NOTE) : '',
+      timing ? TIMING_NOTE : '',
     ].filter(Boolean).join(' ');
     preserveFocus(() => $('#propList').replaceChildren(...p.diff.map(propRow)));
     if (p.color) $('#propColor').textContent = `Color: ${colorText(p.color)} (now ${colorText(colorChoice())})`;

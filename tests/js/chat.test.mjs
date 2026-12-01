@@ -822,6 +822,22 @@ test('a cut proposed before a timing change says to ask again, and neither Apply
   assert.equal(m.posts('/proposals/pr1/applied').length, 0, 'nothing is sent');
 });
 
+test('a cut proposed before both the sequence and the timing changed shows only the ask-again note (#1385)', async (t) => {
+  const planned = { smart_tail: true, speech_aware: true, event_tails: 'auto' };
+  const cut = proposal({ timing: planned, ops: [{ op: 'cut_range', edit_from: 0, edit_to: 3 }] });
+  const m = await chatPage(t, {
+    project: makeProject({ review: { segments: [seg(3, 50, 'Other')] } }), // not the empty sequence it was made on
+    assistant: { turns: [{ id: 't0', user: 'earlier', status: 'done', events: [cut], next: 1 }] },
+    routes: { [`GET ${A}/history`]: { applied: [] }, 'POST /api/projects/p1/edges': { edges: {} } },
+  });
+  m.$('#optTail').checked = false;
+  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
+  assert.deepEqual(m.seqIds(), ['h003'], 'the sequence changed too');
+  assert.equal(m.$('#propNote').textContent, 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this cut was proposed: ask the assistant again.');
+  assert.equal(m.$('#propApply').disabled, true);
+});
+
 test('a proposal saved without its settings counts as the defaults (#1385)', async (t) => {
   const m = await cardPage(t, { routes: { [`POST ${A}/proposals/pr1/applied`]: ENTRY } });
   await m.click('#chatLog [data-pid="pr1"] [data-act="apply"]');
