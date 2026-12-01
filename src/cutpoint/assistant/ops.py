@@ -50,6 +50,12 @@ Ops (positions count from 1):
 * ``{"op": "color", "mode": "off" | "auto" | "underwater", "strength"?}``: the project's Color
   setting (``strength`` 0-1; left as it is when omitted), not a row of the sequence. At most one
   per proposal; :attr:`Outcome.color` has it.
+
+An exact row is not separated from the clips it overlaps, as the export separates the others:
+when a trim, cut_range, keep_range or shorten makes a row exact, a clip next to it that would
+get footage back keeps the edges it had, as an exact row, and a row the export hid that would
+play now goes; an edge the op did not set stops where it was planned, and one it set that runs
+into such a clip is an error (:func:`_pin_neighbours`, #1409). The op's line says so.
 """
 
 from __future__ import annotations
@@ -425,6 +431,8 @@ def _apply(
                 exact = op.get("exact")
                 if exact is not None and not isinstance(exact, bool):
                     raise OpsError(f"{where}: exact must be true or false")
+                # a row made exact here leaves the export's separation: its neighbours are pinned
+                prior = [dict(r) for r in rows] if exact and not row.get("exact") else None
                 if exact:
                     row["exact"] = True  # cut where asked, as an add_range row
                 edges = 0
@@ -465,6 +473,13 @@ def _apply(
                                 )
                 if not edges:
                     raise OpsError(f"{where}: needs start, end, start_delta or end_delta")
+                if prior is not None:
+                    rows, pins = _pin_neighbours(prior, rows, planner)
+                    if pins.refused:
+                        raise OpsError(f"{where}: {REPLAYS}")
+                    range_removed += pins.dropped
+                    if pins.said():
+                        adjustments.append(f"Trimmed: {'; '.join(pins.said())}.")
             elif kind in ("cut_range", "keep_range"):
                 rows, line = _range(rows, op, where, durations, planner, words, range_removed)
                 adjustments.append(line)
@@ -662,6 +677,10 @@ def _range(
             a = max(min(first + sign * shift, last - least), 0.0)
         parts = [(a, b)] if cut else [(0.0, a), (b, total)]
         out, info = _cut_rows(rows, edges, spans, parts, place, tol, durations, where, exact)
+        if exact:  # rows made exact leave the export's separation: their neighbours are pinned
+            out, info.pins = _pin_neighbours(rows, out, planner, edges, info.pieces)
+            if info.pins.refused:
+                raise OpsError(f"{where}: {REPLAYS}")
         after = amounts.edit_map(out, planner.plan(out) if planner is not None else None)
         got = total - (after[-1][1] if after else 0.0)
         return (out, info, a, b, got), got + info.held
@@ -683,6 +702,7 @@ def _range(
     (out, info, a, b, got), *_ = settled
     kept_ids = {r["id"] for r in out}
     removed += [r["id"] for r in rows if r["id"] not in kept_ids]
+    parts_said = info.pins.said()
     said, shown, whys = [], [], []
     for side, wanted, at in (("start", first, a), ("end", last, b)):
         moved, why = info.moves.get(at, (0.0, ""))
@@ -727,7 +747,9 @@ def _range(
         f"{'Cut' if cut else 'Kept'} {_clock(shown[0], fine)}\u2013{_clock(shown[1], fine)} "
         "of the edit"
         + (f" ({'; '.join(said)})" if said else "")
-        + f": {', '.join(parts) or 'no clip changed'}; {amount}."
+        + f": {', '.join(parts) or 'no clip changed'}; {amount}"
+        + "".join(f"; {x}" for x in parts_said)
+        + "."
     )
     return out, line
 
@@ -749,6 +771,8 @@ class _Cuts:
     )
     moves: dict[float, tuple[float, str]] = field(default_factory=dict)
     held: float = 0.0
+    pieces: dict[str, str] = field(default_factory=dict)  # a split piece's id -> its row's id
+    pins: _Pins = field(default_factory=lambda: _Pins())
 
 
 def _cut_rows(
@@ -858,6 +882,7 @@ def _cut_rows(
             op = {"source": row["source"], "start": start, "end": end, "label": label}
             taken = [*rows, *(r for r in out if r is not None)]
             piece = _range_row(op, taken, durations, where)[1]
+            info.pieces[piece["id"]] = row["id"]
             if not exact:
                 piece.pop("exact")  # an internal piece: the export plans its edges as the row's
             out.append(piece)
@@ -883,6 +908,148 @@ def _holds(outer: dict[str, Any], inner: dict[str, Any]) -> bool:
         and outer["start"] <= inner["start"] + 1e-6
         and inner["end"] <= outer["end"] + 1e-6
     )
+
+
+REPLAYS = (
+    "the exact clip would play footage a clip next to it already plays; move its edge out of "
+    "that clip, or leave exact out"
+)
+
+
+@dataclass
+class _Pins:
+    """What :func:`_pin_neighbours` did: the ids it ``pinned`` at their planned edges, the
+    hidden rows it ``dropped``, and whether an edge the op set reaches into a pinned clip
+    (``refused``: the op must not go through)."""
+
+    pinned: list[str] = field(default_factory=list)
+    dropped: list[str] = field(default_factory=list)
+    refused: bool = False
+
+    def said(self) -> list[str]:
+        """The parts of the op's line for the user on it (none when nothing was pinned)."""
+        n, h = len(self.pinned), len(self.dropped)
+        out = []
+        if n:
+            out.append(
+                "1 clip next to it keeps its edges"
+                if n == 1
+                else f"{n} clips next to them keep their edges"
+            )
+        if h:
+            out.append(f"removed {h} hidden clip{'s' * (h != 1)}")
+        return out
+
+
+def _overlap(a: tuple[float, float], b: tuple[float, float]) -> bool:
+    return min(a[1], b[1]) - max(a[0], b[0]) > 1e-3
+
+
+def _pin_neighbours(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    planner: Planner | None,
+    planned: Mapping[str, tuple[float, float]] | None = None,
+    parents: Mapping[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], _Pins]:
+    """``after`` (an op's rows; ``before`` the rows it was given, planned at ``planned``) with
+    no footage played twice once the op made rows exact (#1409). An exact row takes no part in
+    the export's separation of overlapping clips (``boundaries.separate``), so a clip it was
+    separated from would get its raw range back: every visible clip of its source whose planned
+    edges change and that overlapped it, or whose planned range now overlaps an exact row the
+    op made or a clip pinned here, is pinned at its planned edges before the op (exact there),
+    until none is left (pinning one frees its other neighbours); a row the export hid before
+    that would play now goes. An edge of a made row the op did not set (still its row's raw
+    edge; ``parents``: a split piece's row) that runs into a pinned clip stops at its row's
+    planned edge; one the op set sets ``refused``. Rows of other sources, and ops that make
+    nothing exact or whose made rows no other row overlaps, are left as they are, without
+    planning."""
+    pins = _Pins()
+    if planner is None:
+        return after, pins
+    was = {r["id"]: r for r in before}
+    made: dict[str, dict[str, Any]] = {}  # made exact by the op -> the row it came from
+    for r in after:
+        origin = was.get(r["id"]) or was.get((parents or {}).get(r["id"], ""))
+        if r.get("exact") and origin is not None and not origin.get("exact"):
+            made[r["id"]] = origin
+    sources = {r["source"] for r in after if r["id"] in made}
+    spans = [
+        (r["source"], s)
+        for r in after
+        if r["id"] in made
+        for s in ((r["start"], r["end"]), (made[r["id"]]["start"], made[r["id"]]["end"]))
+    ]
+    # the export moves a clip's tail only up to the next clip's start, exact or not: only a clip
+    # whose raw range overlaps a made row's, or the row's it came from, can get footage back
+    if not any(
+        src == r["source"] and _overlap(s, (r["start"], r["end"]))
+        for r in after
+        if r["id"] not in made
+        for src, s in spans
+    ):
+        return after, pins  # nothing overlaps them: no plan
+    plan0 = planned if planned is not None else planner.plan(before)
+    rows = [dict(r) for r in after]
+    for _ in range(len(rows) + 1):  # each round pins or drops a row, or stops
+        plan = planner.plan(rows)
+        guards = [
+            (r["source"], (r["start"], r["end"]))
+            for r in rows
+            if r["id"] in made or r["id"] in pins.pinned
+        ]
+        changed = False
+        out = []
+        for r in rows:
+            sid, src = r["id"], r["source"]
+            if r.get("exact") or src not in sources or sid not in plan0:
+                out.append(r)
+                continue
+            now, old = plan[sid], plan0[sid]
+            if now[1] - now[0] <= EPS:  # hidden: plays nothing
+                out.append(r)
+                continue
+            if old[1] - old[0] <= EPS:  # hidden before, it would play now
+                pins.dropped.append(sid)
+                changed = True
+                continue
+            moved = abs(now[0] - old[0]) > 1e-3 or abs(now[1] - old[1]) > 1e-3
+            separated = moved and any(
+                o["source"] == src and _overlap((o["start"], o["end"]), (r["start"], r["end"]))
+                for o in made.values()
+            )
+            if separated or any(s == src and _overlap(g, now) for s, g in guards):
+                out.append({**r, "start": old[0], "end": old[1], "exact": True})
+                pins.pinned.append(sid)
+                changed = True
+                continue
+            out.append(r)
+        rows = out
+        if not changed:
+            break
+    walls = [r for r in rows if r["id"] in made or r["id"] in pins.pinned]
+
+    def meets(r: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        """The walls ``r`` plays footage of."""
+        for w in walls:
+            same = w is not r and w["source"] == r["source"]
+            if same and _overlap((w["start"], w["end"]), (r["start"], r["end"])):
+                yield w
+
+    for r in walls:
+        origin = made.get(r["id"])
+        if origin is None:
+            continue
+        own = plan0.get(origin["id"], (origin["start"], origin["end"]))
+        for w in list(meets(r)):  # an edge the op did not set stops where it was planned
+            if r["start"] < w["start"] < r["end"] and abs(r["end"] - origin["end"]) <= 1e-6:
+                r["end"] = min(r["end"], own[1])
+            if r["start"] < w["end"] < r["end"] and abs(r["start"] - origin["start"]) <= 1e-6:
+                r["start"] = max(r["start"], own[0])
+    pins.refused = any(
+        r["id"] in made and (too_short(r["start"], r["end"]) or any(meets(r))) for r in walls
+    )
+    return rows, pins
 
 
 def _shorten(
@@ -1031,6 +1198,10 @@ def _shorten(
                 info.removed.append(r["id"])
                 continue
             kept.append(r)
+        if exact:  # rows made exact leave the export's separation: their neighbours are pinned
+            kept, info.pins = _pin_neighbours(rows, kept, planner, edges)
+            if info.pins.refused:  # a try that replays footage gives nothing
+                return [dict(r) for r in rows], info
         return kept, info
 
     def planned_total(out: list[dict[str, Any]]) -> float:
@@ -1112,7 +1283,8 @@ def _shorten(
             now += had - gave.get(i, 0.0)
         out, info = cut(fixed, caps)
         got = total - planned_total(out)
-        return (out, info, over, got) if got > 1e-6 and (info.shortened or info.removed) else None
+        ok = got > 1e-6 and (info.shortened or info.removed) and not info.pins.refused
+        return (out, info, over, got) if ok else None
 
     points: dict[int, amounts.Cut] = {}  # start/end: the first edge of the clip cut short
     shown: dict[int, amounts.Cut] = {}  # ... as the line tells it: its planned edge's move
@@ -1241,6 +1413,8 @@ def _shorten(
                 now -= gave.get(i, 0.0)
         out, info = cut(fixed, caps, points)
         got = total - planned_total(out)
+        if info.pins.refused:
+            raise OpsError(f"{where}: {REPLAYS}")
         if got <= 1e-6 or not (info.shortened or info.removed):
             raise OpsError(nothing)
     ids = [r["id"] for r in out]
@@ -1249,7 +1423,7 @@ def _shorten(
         short=[(ids.index(rows[i]["id"]) + 1, seconds - gave.get(i, 0.0)) for i in why],
         why=list(dict.fromkeys(w for i in why for w in why[i])),
     )
-    removed += info.removed
+    removed += info.removed + info.pins.dropped
     return out, _shorten_line(mode, seconds, asked, got, tol, info, capped, rows, each)
 
 
@@ -1262,6 +1436,7 @@ class _Shortened:
     shortened: int = 0
     cuts: list[amounts.Cut] = field(default_factory=list)
     sides: list[str] = field(default_factory=list)
+    pins: _Pins = field(default_factory=lambda: _Pins())  # neighbours pinned, hidden rows gone
 
 
 @dataclass
@@ -1334,7 +1509,7 @@ def _shorten_line(
     for (side, why), by in sorted(moves.items(), key=lambda m: -len(m[1]))[:3]:
         shown = ", ".join(f"{d:+.1f} s" for d in by[:3]) + (", ..." if len(by) > 3 else "")
         said.append(f"{len(by)} {side}{'s' * (len(by) != 1)} moved {why} ({shown})")
-    return line + "".join(f"; {x}" for x in said) + "."
+    return line + "".join(f"; {x}" for x in [*said, *info.pins.said()]) + "."
 
 
 def _positions(positions: Sequence[int]) -> str:
