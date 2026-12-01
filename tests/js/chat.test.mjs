@@ -14,6 +14,8 @@ const proposal = (over = {}) => ({ kind: 'proposal', n: 1, id: 'pr1', summary: '
 const provider = { name: 'ollama', label: 'Ollama · qwen', local: true };
 // the export settings a page with the default options plans with (planTiming)
 const TIMING = { smart_tail: true, speech_aware: true, event_tails: 'auto' };
+// the Export panel's set_output fields on a page with the default options (outputChoice)
+const OUTPUT = { vertical: false, captions: false, loudnorm: true, smart_tail: true, speech_aware: true, transition: 'cut' };
 
 async function chatPage(t, { assistant = {}, routes = {}, project } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -168,7 +170,7 @@ test('Apply sends the sequence and base, replaces the sequence, and is one undo 
   const m = await proposed(t, { [`POST ${A}/proposals/pr1/applied`]: entry });
   await m.click('#propApply');
   const [post] = m.posts('/proposals/pr1/applied');
-  assert.deepEqual(post.body, { segments: [], base_key: 'bk', color: { mode: 'off', strength: 1 }, ...TIMING });
+  assert.deepEqual(post.body, { segments: [], base_key: 'bk', color: { mode: 'off', strength: 1 }, output: OUTPUT, ...TIMING });
   assert.deepEqual(m.seqIds(), ['h001', 'h002']);
   assert.equal(m.$('#propPanel').hidden, true);
   assert.equal(m.$('#saveBtn').disabled, false, 'the applied change is unsaved work');
@@ -781,7 +783,7 @@ test('the turn, Apply and the sequence\'s edges send the same export settings (#
   const { text: _t, segments: _ts, ...sent } = m.posts('/turns')[0].body;
   assert.deepEqual(sent, timing);
   await m.click('#propApply');
-  const { segments: _as, base_key: _b, color: _c, ...applied } = m.posts('/proposals/pr1/applied')[0].body;
+  const { segments: _as, base_key: _b, color: _c, output: _o, ...applied } = m.posts('/proposals/pr1/applied')[0].body;
   assert.deepEqual(applied, timing);
 });
 
@@ -1157,4 +1159,63 @@ test('a proposal offers at most three suggestions; one previews like a proposal'
   await m.page.settle();
   assert.equal(m.$('#propSummary').textContent, 'Suggestion 2');
   assert.deepEqual(m.seqIds(), [], 'previewed, not applied');
+});
+
+// set_output (#1385): a proposal's export settings are previewed against the Export panel and set there by Apply
+const OUT_ROWS = AFTER.map((s, i) => ({
+  id: s.id, label: s.label, changes: [], before: { pos: i + 1, start: s.start, end: s.end, label: s.label }, after: { pos: i + 1, start: s.start, end: s.end, label: s.label },
+}));
+const outProposal = (output, over = {}) => proposal({ diff: OUT_ROWS, output, summary: 'Make it vertical', ...over });
+
+async function outputPage(t, output, entry, over = {}) {
+  const m = await chatPage(t, {
+    project: makeProject({ review: { segments: AFTER } }),
+    assistant: { turns: [{ id: 't0', user: 'make it vertical', status: 'done', events: [outProposal(output, over)], next: 1 }] },
+    routes: { [`GET ${A}/history`]: { applied: [] }, [`POST ${A}/proposals/pr1/applied`]: entry, [`POST ${A}/history/e1/revert`]: outProposal({ vertical: false }, { id: 'pr2', summary: 'Undo' }) },
+  });
+  await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
+  return m;
+}
+
+test('a set_output preview names each setting before and after, the exported length and the timeline note (#1385)', async (t) => {
+  const m = await outputPage(t, { vertical: true, captions: false, smart_tail: false }, ENTRY, { length_before: 62.4, length: 55.1 });
+  assert.equal(m.$('#propOutput').hidden, false);
+  assert.equal(m.$('#propOutput').textContent, 'Output: Vertical 9:16 off → on; Burn in captions (already off); Smart tails on → off; 62 s → 55 s as exported. Applies to the next export.');
+  m.$('#optFormat').value = 'fcpxml';
+  m.$('#optFormat').dispatchEvent(new m.page.window.Event('change'));
+  await m.page.settle();
+  await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
+  assert.match(m.$('#propOutput').textContent, /Burn in captions \(already off\) \(off with the fcpxml Output format\)/);
+});
+
+test('Apply of a set_output proposal sets the Export panel, saves it, links the audio transition and undoes as one step (#1385)', async (t) => {
+  const after = { ...OUTPUT, vertical: true, captions: true, transition: 'fade' };
+  const entry = { ...ENTRY, diff: OUT_ROWS, output: { before: OUTPUT, after } };
+  const m = await outputPage(t, { vertical: true, captions: true, transition: 'fade' }, entry);
+  await m.click('#propApply');
+  assert.deepEqual(m.posts('/proposals/pr1/applied')[0].body.output, OUTPUT, 'the panel as it was');
+  assert.equal(m.$('#optVertical').checked, true);
+  assert.equal(m.$('#optCaptions').checked, true);
+  assert.equal(m.$('#optTransition').value, 'fade');
+  assert.equal(m.$('#optAudioTransition').value, 'crossfade', 'Link Transitions moves the audio one');
+  const saved = JSON.parse(m.page.window.localStorage.getItem('cutpoint.exportOptions'));
+  assert.equal(saved.vertical, true);
+  assert.match(m.$('#chatHistory').textContent, /Vertical 9:16 on, Burn in captions on, Video transition Fade/);
+  await m.click('#undoBtn');
+  assert.equal(m.$('#optVertical').checked, false);
+  assert.equal(m.$('#optCaptions').checked, false);
+  assert.equal(m.$('#optTransition').value, 'cut');
+  await m.click('#redoBtn');
+  assert.equal(m.$('#optVertical').checked, true);
+  assert.equal(m.$('#optTransition').value, 'fade');
+});
+
+test('Revert of an applied change sends the Export panel as it is (#1385)', async (t) => {
+  const after = { ...OUTPUT, vertical: true };
+  const entry = { ...ENTRY, diff: OUT_ROWS, output: { before: OUTPUT, after } };
+  const m = await outputPage(t, { vertical: true }, entry);
+  await m.click('#propApply');
+  m.$('#chatHistory').open = true;
+  await m.click('#chatHistory [data-act="revert"]');
+  assert.deepEqual(m.posts('/history/e1/revert')[0].body.output, after);
 });

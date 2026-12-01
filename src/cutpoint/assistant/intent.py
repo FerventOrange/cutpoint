@@ -675,6 +675,24 @@ def tightens(text: str) -> bool:
     return _wanted(_TIGHTENS, text) or _wanted(_TIGHTEN_VERB, text)
 
 
+# An export setting of the set_output op (#1385): Vertical 9:16, captions, loudness, the
+# transition, Smart tails or Speech-aware cuts. "reel" alone is none (a length rule reads it);
+# neither is "fade out at the end"
+_OUTPUTS = re.compile(
+    r"(?<![\w-])(?:vertical|portrait|9:16|shorts|tiktok|captions?|subtitles?|loudness"
+    r"|normali[sz]e (?:the )?(?:audio|loudness|volume)|transitions?|crossfades?|fades? between"
+    r"|smart[ -]?tails?|speech[ -]aware(?: cuts?)?)(?![\w-])",
+    re.I,
+)
+
+
+def outputs(text: str) -> bool:
+    """Whether an English message names an export setting the set_output op sets
+    (:data:`_OUTPUTS`); negated too ("no captions" sets captions off). Such a turn gets a late
+    rule for set_output (``prompting.output_rule``) and counts as asking for an edit."""
+    return bool(_OUTPUTS.search(text))
+
+
 def names_one_clip(text: str) -> bool:
     """Whether ``text`` names one clip anywhere ("m3", "clip 3", "the second clip", "the last
     clip"): a time to cut is then that clip's (:func:`cut_seconds` reads none)."""
@@ -742,14 +760,16 @@ def advice_by_default(text: str) -> bool:
 
 @dataclass(frozen=True)
 class Intent:
-    """What a user message asks for, read once per turn. ``edit`` is the raw edit-word check:
-    an advice question cancels it where a turn uses it (``Turn._asks_edit``), not here.
+    """What a user message asks for, read once per turn. ``edit`` is the raw edit-word check
+    (an export setting named, :func:`outputs`, counts): an advice question cancels it where a
+    turn uses it (``Turn._asks_edit``), not here.
 
     ``length_excluded`` (:func:`excludes_length`), ``trim_excluded`` (:func:`excludes_removal`) and
     ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
     :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
     ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
-    they read them, as is ``tightens`` (:func:`tightens`)."""
+    they read them, as are ``tightens`` (:func:`tightens`) and ``output`` (:func:`outputs`,
+    which also sets ``edit``)."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -764,13 +784,14 @@ class Intent:
     trims_time: bool = False
     cut_seconds: float | None = None
     tightens: bool = False
+    output: bool = False
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
         """The intent of ``text`` read by the English regexes of this module."""
         return cls(
             target_seconds=target_seconds(text),
-            edit=edits(text),
+            edit=edits(text) or outputs(text),
             advice=asks_advice(text),
             remove=wants_removal(text),
             clear=bool(CLEARS.search(text)),
@@ -782,6 +803,7 @@ class Intent:
             trims_time=trims_time(text),
             cut_seconds=cut_seconds(text),
             tightens=tightens(text),
+            output=outputs(text),
         )
 
 
@@ -824,4 +846,5 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         trims_time=regex.trims_time,
         cut_seconds=regex.cut_seconds,
         tightens=regex.tightens,
+        output=regex.output,
     )

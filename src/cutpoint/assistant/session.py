@@ -296,7 +296,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                     reply = e["text"]
                 elif e["kind"] == "proposal":
                     # what the ops really change, so a later turn does not take the summary's word
-                    counts = change_counts(e["diff"], e.get("color"))
+                    counts = change_counts(e["diff"], e.get("color"), e.get("output"))
                     auto = e.get("auto")
                     if auto:
                         counts += f"; {len(auto['lengthened']) + len(auto['added'])} auto-filled"

@@ -87,6 +87,34 @@ owned = APIRouter()
 owned_revert = APIRouter()
 
 
+def _output_state(raw: Any) -> dict[str, Any] | None:
+    """The page's export settings that set_output sets (:data:`ai_ops.OUTPUT_FIELDS`), as it
+    sends them with an Apply or a revert (``output``): the fields with a value they can have;
+    None when it sent none (an older page) or nothing usable."""
+    if not isinstance(raw, dict):
+        return None
+    out = {
+        k: raw[k]
+        for k, values in ai_ops.OUTPUT_FIELDS.items()
+        if k in raw and any(raw[k] is v or (isinstance(v, str) and raw[k] == v) for v in values)
+    }
+    return out or None
+
+
+def _output_back(entry: dict[str, Any], now: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The export settings a revert of applied change ``entry`` puts back: those its set_output
+    changed, as they were before (``output.before``); None when it changed none, or the page
+    has them so already (``now``)."""
+    rec = entry.get("output") if isinstance(entry.get("output"), dict) else {}
+    before, after = _output_state(rec.get("before")), _output_state(rec.get("after"))
+    if before is None or after is None:
+        return None
+    back = {k: v for k, v in before.items() if after.get(k) != v}
+    if not back or all((now or {}).get(k) == v for k, v in back.items()):
+        return None
+    return back
+
+
 def edge_planner(app: FastAPI, p: Path) -> ai_edges.EdgePlanner:
     planners = app.state.planners
     planner = planners.get(p)
@@ -307,10 +335,11 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
     ``revert-<id>`` (from ``history/<id>/revert``) puts back the "before" of applied change
     ``<id>``; ``base_key`` (from that preview) must still match ``segments``, else 409.
     ``color`` is the page's Color now (``{mode, strength}``); a proposal with a color op
-    (or a revert of one) records it as ``before`` with the Color it sets as ``after``. The
-    export settings the page sends (:func:`_timing`) other than those the proposal was
-    planned with (its ``timing``; none: the defaults) count as a change too: its ops are
-    planned again with them."""
+    (or a revert of one) records it as ``before`` with the Color it sets as ``after``;
+    ``output`` (:func:`_output_state`) likewise for a set_output op (#1385). The export
+    settings the page sends (:func:`_timing`) other than those the proposal was planned with
+    (its ``timing``; none: the defaults) count as a change too: its ops are planned again with
+    them, and with the Smart tails and Speech-aware cuts its set_output op sets."""
     app, media, sources, turns = (
         request.app,
         request.app.state.media,
@@ -319,11 +348,13 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
     )
     p = project_dir(pid)
     now = _color_state(body.get("color"))
+    shown = _output_state(body.get("output"))
     timing = _timing(body)
     if prop.startswith(REVERT):
         undone, back = assistant_revert(app, p, prop.removeprefix(REVERT))
         found = (undone.get("turn"), {"summary": f"Revert: {undone.get('summary', '')}"})
         color = (undone.get("color") or {}).get("before")
+        output = _output_back(undone, None)
     else:
         back = None
         found = next(
@@ -333,6 +364,7 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
         if found is None and (saved := ai_store.find_proposal(p, prop)) is not None:
             found = (saved[0].get("id"), saved[1])
         color = (found[1] if found else {}).get("color")
+        output = (found[1] if found else {}).get("output")
     if found is None:
         raise bad("unknown proposal", 404)
     tid, proposal = found
@@ -360,7 +392,9 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
             proposal.get("ops"),
             known,
             durations,
-            planner=edge_planner(app, p).timed(timing),
+            planner=edge_planner(app, p).timed(
+                timing.with_output(output if isinstance(output, dict) else {})
+            ),
         )
         if out.error:
             raise bad(f"the proposal no longer applies to this sequence: {out.error}", 409)
@@ -380,6 +414,8 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
     }
     if isinstance(color, dict) and color.get("mode") in COLOR_MODES:
         entry["color"] = {"before": now, "after": _color_after(color, now)}
+    if (sets := _output_state(output)) is not None:
+        entry["output"] = {"before": shown, "after": {**(shown or {}), **sets}}
     assistant_save(p, ai_store.HISTORY)
     ai_store.add_applied(p, entry)
     return entry
@@ -415,7 +451,8 @@ def revert_change(request: Request, pid: str, hid: str, body: dict[str, Any]):
     color = (entry.get("color") or {}).get("before")
     if color is not None and color == _color_state(body.get("color")):
         color = None  # the Color is already as it was
-    if color is None and not any(row["changes"] for row in changes):
+    output = _output_back(entry, _output_state(body.get("output")))
+    if color is None and output is None and not any(row["changes"] for row in changes):
         raise bad("the sequence is already as it was before this change", 409)
     return {
         "id": f"{REVERT}{hid}",
@@ -423,5 +460,6 @@ def revert_change(request: Request, pid: str, hid: str, body: dict[str, Any]):
         "after": back,
         "diff": changes,
         **({"color": color} if color is not None else {}),
+        **({"output": output} if output is not None else {}),
         "base_key": assistant_state(app, p, now)[2],
     }

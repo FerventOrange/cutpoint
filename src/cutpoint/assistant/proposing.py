@@ -16,7 +16,13 @@ from typing import Any
 from cutpoint.assistant import context, intent, pacing
 from cutpoint.assistant.amounts import WORD_EDGE_S, tolerance
 from cutpoint.assistant.edges import Timing, length
-from cutpoint.assistant.ops import apply_ops, change_counts, rows_after, summary_gap
+from cutpoint.assistant.ops import (
+    TIMING_FIELDS,
+    apply_ops,
+    change_counts,
+    rows_after,
+    summary_gap,
+)
 from cutpoint.assistant.topup import kind_groups, top_up
 
 logger = logging.getLogger(__name__)
@@ -57,18 +63,19 @@ class Proposing:
         p = self.project
         known = [c for c in self.found if c["id"] not in blocked]
         mapped = self._at_words(mapped, [*p.candidates, *known])
+        planner = self._planner_for(mapped)  # with the Smart tails / Speech-aware it sets
         out = apply_ops(
             p.segments,
             mapped,
             [*p.candidates, *known],
             p.durations,
             name=self.table.name,
-            planner=p.edges,
+            planner=planner,
             words=self._word_edges,
         )
         if out.error:
             return None, out.error
-        if out.color is None and not any(row["changes"] for row in out.diff):
+        if out.color is None and out.output is None and not any(row["changes"] for row in out.diff):
             return None, "these ops leave the sequence as it is"
         if p.segments and not out.after and not self.intent.clear:
             return None, (
@@ -79,7 +86,7 @@ class Proposing:
         removed = sum(
             "removed" in row["changes"] and row["id"] not in out.range_removed for row in out.diff
         )
-        planned = p.edges.plan(out.after or []) if p.edges is not None else None
+        planned = planner.plan(out.after or []) if planner is not None else None
         have = length(p.segments, p.edges.plan(p.segments) if p.edges is not None else None)
         target = self.intent.target_seconds
         wants_less = bool(target) and target < have * (1 - TOLERANCE)  # asks for removal
@@ -96,6 +103,12 @@ class Proposing:
         }
         if out.color is not None:
             checked["color"] = out.color
+        if out.output is not None:
+            checked["output"] = out.output
+        if planner is not p.edges and planner is not None:
+            # the timing it plans with once applied, and the length before as exported (#1385)
+            checked["timing_after"] = planner.timing.to_json()
+            checked["length_before"] = round(have, 1)
         if out.notes:
             checked["notes"] = out.notes
             checked["ignored"] = len(out.ignored)
@@ -105,6 +118,20 @@ class Proposing:
         if moments := [c for c in known if c["id"] in used]:
             checked["moments"] = moments  # look_for finds: the page's analysis does not have them
         return checked, ""
+
+    def _planner_for(self, ops: Any) -> Any:
+        """The turn's planner (``project.edges``) or, when ``ops`` have a set_output op that
+        turns Smart tails or Speech-aware cuts on or off, one that plans with them as they will
+        be (:meth:`edges.Timing.with_output`): the ops cut, and the proposal is measured, as
+        exported after Apply (#1385)."""
+        edges = self.project.edges
+        timed = getattr(edges, "timed", None)
+        if timed is None or not isinstance(ops, list):
+            return edges
+        sets = next((op for op in ops if isinstance(op, dict) and op.get("op") == "set_output"), {})
+        given = {k: sets[k] for k in TIMING_FIELDS if isinstance(sets.get(k), bool)}
+        after = edges.timing.with_output(given)
+        return edges if not given or after == edges.timing else timed(after)
 
     def _in_minutes(self, op: Any) -> str | None:
         """Why a ``shorten`` op gives the minutes the user said as its seconds (``seconds`` x 60
@@ -162,6 +189,7 @@ class Proposing:
             return ops
         p = self.project
         snap = p.edges.phrase_end if p.edges is not None else None
+        planner = self._planner_for(ops)
         own = {m["id"]: m for m in moments}
         out: list[Any] = []
         for op in ops:
@@ -172,7 +200,7 @@ class Proposing:
                 continue
             row: dict[str, Any] = dict(own.get(sid) or {})  # an add: the moment's own range
             if kind == "trim":
-                rows = rows_after(p.segments, out, moments, p.durations, snap, p.edges)
+                rows = rows_after(p.segments, out, moments, p.durations, snap, planner)
                 row = next((r for r in rows or [] if r.get("id") == sid), {})
             source = row.get("source") or (own.get(sid) or {}).get("source")
             hits = [w for src, w in self._word_edges if src == source]
@@ -201,7 +229,7 @@ class Proposing:
             return self._rejected(
                 problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
-        gap = summary_gap(summary, main["diff"], main.get("color"))
+        gap = summary_gap(summary, main["diff"], main.get("color"), main.get("output"))
         if wrong := self._length_gap(summary, main, lambda: self._other_lengths(main)):
             gap = f"{gap} {wrong}" if gap else wrong
         if note := self._send_back(summary, main, gap):
@@ -311,13 +339,14 @@ class Proposing:
         p = self.project
         after = main["after"] or []
         was = length(p.segments, p.edges.plan(p.segments) if p.edges is not None else None)
-        planned = p.edges.plan(after) if p.edges is not None else None
+        planner = self._planner_for(main["ops"])
+        planned = planner.plan(after) if planner is not None else None
         return [abs(main["length"] - was), *(length([r], planned) for r in after)]
 
     @staticmethod
     def _true_summary(main: dict[str, Any]) -> str:
         """A summary made from the diff, for a proposal whose own summary says too much."""
-        counts = change_counts(main["diff"], main.get("color"))
+        counts = change_counts(main["diff"], main.get("color"), main.get("output"))
         return f"Changes: {counts}; {main['length']:.0f} s in all."
 
     def _kind(self, item: Mapping[str, Any]) -> str:

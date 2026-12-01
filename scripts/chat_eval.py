@@ -151,6 +151,17 @@ def check_ops_forbidden(want: list[str], out: dict[str, Any]) -> str | None:
     return f"ops include {bad}" if bad else None
 
 
+def check_output_is(want: dict[str, Any], out: dict[str, Any]) -> str | None:
+    """The proposal's set_output op sets each field of ``want`` to its value (#1385); other
+    fields may be set too."""
+    ops = (out.get("proposal") or {}).get("ops") or []
+    got = next((o for o in ops if isinstance(o, dict) and o.get("op") == "set_output"), None)
+    if got is None:
+        return "no set_output op"
+    off = [f"{k}={got.get(k)!r}" for k, v in want.items() if got.get(k) != v]
+    return f"set_output {', '.join(off)}" if off else None
+
+
 def check_unchanged(want: list[str], out: dict[str, Any]) -> str | None:
     """Each moment of ``want`` is still in the sequence with its range as it was."""
     if out.get("after") is None:
@@ -343,6 +354,7 @@ CHECKS: dict[str, Check] = {
     "outcome": check_outcome,
     "ops_required": check_ops_required,
     "ops_forbidden": check_ops_forbidden,
+    "output_is": check_output_is,
     "unchanged": check_unchanged,
     "remove": check_remove,
     "keep": check_keep,
@@ -443,6 +455,8 @@ def validate_case(case: Any, fixtures: Path = FIXTURES) -> list[str]:
             "order_is",
         ):
             errs += [f"{cid}: {k} names unknown moment {i!r}" for i in v if i not in ids]
+        elif k == "output_is" and (not isinstance(v, dict) or not v):
+            errs.append(f"{cid}: output_is must name set_output fields and their values")
         elif k in ("reply_match", "reply_forbid", "remove_label"):
             try:
                 re.compile(v)

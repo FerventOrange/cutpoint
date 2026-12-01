@@ -1,7 +1,7 @@
 // cutpoint editing workspace: AI Chat, its proposals and ranking cards (#346, #902).
 import { api } from './api.js';
 import { $, baseName, filtersOn, fmt, fmtLen, h, kindOf, markdown, momentMatches, namedFolders, NO_FILTERS, svg } from './util.js';
-import { addSeg, analyzeAgain, banner, BUSY_TEXT, cands, chooseColor, COLOR_NAMES, colorChoice, confirmAction, drawGhost, filterLabel, focusMoment, icon, keepDraft, key, planTiming, preserveFocus, refreshProject, remember, renderAfterSeqChange, renderMoments, revealFolder, revealRow, S, sentence, seqHome, shownName, showTab } from './app.js';
+import { addSeg, analyzeAgain, banner, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, drawGhost, filterLabel, focusMoment, icon, keepDraft, key, outputChoice, planTiming, preserveFocus, refreshProject, remember, renderAfterSeqChange, renderMoments, revealFolder, revealRow, S, sentence, seqHome, shownName, showTab } from './app.js';
 
 // ---------- AI Chat (#346) ----------
 // A turn is posted with the working sequence and polled like a job. The assistant only proposes: a
@@ -20,6 +20,8 @@ const CONSENT_SENDS = "this project's analysis results (moment labels, scores an
 const ANALYSIS_SENDS = 'the whole transcripts of the footage (everything said in it), in pieces of about 8 minutes, to find funny, heated or story-telling talk';
 // What view_moment sends a hosted model once allowed (watch.py): one image per watched moment
 const FRAMES_SENDS = (host) => `To answer questions about what can be seen, the assistant can watch a few moments. Each one sends ${host} one image of 6 to 9 frames from the moment's clip, with its times, transcript and detected sounds. Nothing was sent. You allow it once for this project and host; Cutpoint saves it in config.json.`;
+// set_output's fields (#1385) as the Export panel names them
+const OUTPUT_NAMES = { vertical: 'Vertical 9:16', captions: 'Burn in captions', loudnorm: 'Normalize loudness', transition: 'Video transition', smart_tail: 'Smart tails', speech_aware: 'Speech-aware cuts' };
 const CHANGE_NAMES = { added: 'added', removed: 'removed', moved: 'moved', lengthened: 'lengthened', shortened: 'shortened', trimmed: 'trimmed', relabelled: 'renamed' };
 // the Sequence tab's line when Smart tails, Speech-aware cuts or a Cut Timing field changed since a proposal was planned
 const TIMING_NOTE = 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this was proposed: Apply plans it again with them.';
@@ -61,17 +63,43 @@ function colorText(c) {
   return `${COLOR_NAMES[c.mode] ?? c.mode}${pct}`;
 }
 
-/** "2 added, 1 trimmed, color auto" for a proposal's diff and its color op. */
-function changeCounts(diff, color = null) {
-  return changeParts(diff, color).join(', ') || 'no change';
+/** An export setting's value as the panel shows it: on or off, Cut or Fade. */
+const outputValue = (v) => (typeof v === 'boolean' ? (v ? 'on' : 'off') : `${String(v)[0].toUpperCase()}${String(v).slice(1)}`);
+
+/** The fields of a set_output op ``o`` that the panel has: ``[[field, value]]``. */
+const outputFields = (o) => Object.entries(o ?? {}).filter(([k]) => k in OUTPUT_NAMES);
+
+/** The settings an applied change set (its history ``output``): those its Apply changed; all it set when the page sent none before. */
+const outputChanged = (rec) => (rec?.after ? Object.fromEntries(outputFields(rec.after).filter(([k, v]) => rec.before?.[k] !== v)) : null);
+
+/**
+ * The preview's line of a set_output op (#1385), from the panel as it is now: "Output: Vertical 9:16 off → on;
+ * Burn in captions (already on); Smart tails on → off; 62 s → 55 s as exported. Applies to the next export."
+ * Captions and loudness note that a timeline Output format turns them off.
+ */
+function outputText(p) {
+  const now = outputChoice();
+  const format = $('#optFormat').value;
+  const parts = outputFields(p.output).map(([k, v]) => {
+    const off = (k === 'captions' || k === 'loudnorm') && format !== 'mp4' ? ` (off with the ${format} Output format)` : '';
+    return now[k] === v ? `${OUTPUT_NAMES[k]} (already ${outputValue(v)})${off}` : `${OUTPUT_NAMES[k]} ${outputValue(now[k])} → ${outputValue(v)}${off}`;
+  });
+  if (Number.isFinite(p.length_before) && Number.isFinite(p.length)) parts.push(`${Math.round(p.length_before)} s → ${Math.round(p.length)} s as exported`);
+  return `Output: ${parts.join('; ')}. Applies to the next export.`;
 }
 
-/** The parts of changeCounts, one per change: ["2 added", "1 trimmed", "Color auto"]. */
-function changeParts(diff, color = null) {
+/** "2 added, 1 trimmed, color auto" for a proposal's diff, its color op and its set_output op. */
+function changeCounts(diff, color = null, output = null) {
+  return changeParts(diff, color, output).join(', ') || 'no change';
+}
+
+/** The parts of changeCounts, one per change: ["2 added", "1 trimmed", "Color auto", "Burn in captions on"]. */
+function changeParts(diff, color = null, output = null) {
   const n = {};
   for (const r of diff ?? []) for (const c of r.changes) n[c] = (n[c] ?? 0) + 1;
   const parts = Object.keys(CHANGE_NAMES).filter((c) => n[c]).map((c) => `${n[c]} ${CHANGE_NAMES[c]}`);
   if (color) parts.push(`Color ${colorText(color).toLowerCase()}`);
+  for (const [k, v] of outputFields(output)) parts.push(`${OUTPUT_NAMES[k]} ${outputValue(v)}`);
   return parts;
 }
 
@@ -261,7 +289,7 @@ function previewProposal(p) {
     return;
   }
   S.dismissed.delete(p.id);
-  S.proposal = { id: p.id, summary: p.summary, after: p.after, diff: p.diff, color: p.color ?? null, base_key: p.base_key, seqKey: baseOf(p.diff), timing: p.timing ?? null, ops: p.ops ?? [] };
+  S.proposal = { id: p.id, summary: p.summary, after: p.after, diff: p.diff, color: p.color ?? null, output: p.output ?? null, length: p.length, length_before: p.length_before, base_key: p.base_key, seqKey: baseOf(p.diff), timing: p.timing ?? null, ops: p.ops ?? [] };
   $('#propMsg').textContent = '';
   renderProposal();
 }
@@ -294,8 +322,10 @@ export function renderProposal() {
     ].filter(Boolean).join(' ');
     preserveFocus(() => $('#propList').replaceChildren(...p.diff.map(propRow)));
     if (p.color) $('#propColor').textContent = `Color: ${colorText(p.color)} (now ${colorText(colorChoice())})`;
+    if (p.output) $('#propOutput').textContent = outputText(p);
   }
   $('#propColor').hidden = !p?.color;
+  $('#propOutput').hidden = !p?.output;
   renderPropBar();
   markMoments();
   drawGhost();
@@ -376,11 +406,12 @@ async function applyProposal() {
   renderPropBar();
   try {
     // The server checks it against the sequence as it is now; a changed one gets the same edits again.
-    const entry = await api(aiUrl(`/proposals/${encodeURIComponent(p.id)}/applied`), { method: 'POST', body: { segments: JSON.parse(key()), base_key: p.base_key, color: colorChoice(), ...planTiming() } });
+    const entry = await api(aiUrl(`/proposals/${encodeURIComponent(p.id)}/applied`), { method: 'POST', body: { segments: JSON.parse(key()), base_key: p.base_key, color: colorChoice(), output: outputChoice(), ...planTiming() } });
     if (S.id !== pid || S.proposal !== p) return;
-    remember(null, !!entry.color);
+    remember(null, !!entry.color, !!entry.output);
     replaceSequence(entry.after);
     if (entry.color) chooseColor(entry.color.after);
+    if (entry.output) chooseOutput(entry.output.after); // the Export panel's settings, saved as the user's (#1385)
     S.proposal = null;
     S.history.push(entry);
     renderAfterSeqChange();
@@ -449,7 +480,7 @@ async function revertChange(entry) {
   const chat = S.chat;
   chatError('');
   try {
-    const p = await api(aiUrl(`/history/${encodeURIComponent(entry.id)}/revert`), { method: 'POST', body: { segments: JSON.parse(key()) } });
+    const p = await api(aiUrl(`/history/${encodeURIComponent(entry.id)}/revert`), { method: 'POST', body: { segments: JSON.parse(key()), output: outputChoice() } });
     if (S.chat === chat) reviewProposal(p);
     return '';
   } catch (e) {
@@ -666,13 +697,13 @@ function proposalItem(ev, id) {
     sugs.length ? h('span', { class: 'msg-acts', role: 'group', 'aria-label': 'Suggestions' },
       sugs.map((s, i) => h('button', {
         type: 'button', class: `btn small outline${S.proposal?.id === s.id ? ' on' : ''}`, 'data-act': `suggest${i}`,
-        title: changeCounts(s.diff, s.color), onclick: () => reviewProposal(s),
+        title: changeCounts(s.diff, s.color, s.output), onclick: () => reviewProposal(s),
       }, s.summary))) : null);
 }
 
 /** One chip per change count (the words of changeCounts, the screen reader hears them as a list); a dashed chip for each automatic fact the diff carries. */
 function proposalChips(ev) {
-  const parts = changeParts(ev.diff, ev.color);
+  const parts = changeParts(ev.diff, ev.color, ev.output);
   const spread = (ev.diff ?? []).filter((r) => r.auto === 'spread').length;
   const filled = (ev.diff ?? []).filter((r) => r.auto && r.auto !== 'spread').length;
   const kids = (parts.length ? parts : ['no change']).flatMap((x, i) => [i ? h('span', { class: 'vh', text: ', ' }) : null, h('span', { class: 'chip', text: x })]);
@@ -1007,7 +1038,7 @@ function historyRow(entry) {
   return h('li', { class: 'history-row', 'data-id': entry.id },
     h('span', { class: 'history-text' },
       h('span', { text: entry.summary || 'Change' }),
-      h('span', { class: 'msg-meta tc', text: `${when}, ${changeCounts(entry.diff, entry.color?.after)}` })),
+      h('span', { class: 'msg-meta tc', text: `${when}, ${changeCounts(entry.diff, entry.color?.after, outputChanged(entry.output))}` })),
     h('button', { type: 'button', class: 'btn small', 'data-act': 'revert', onclick: () => revertChange(entry) }, 'Revert this change'));
 }
 

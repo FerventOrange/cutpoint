@@ -60,6 +60,11 @@ Ops (positions count from 1):
 * ``{"op": "color", "mode": "off" | "auto" | "underwater", "strength"?}``: the project's Color
   setting (``strength`` 0-1; left as it is when omitted), not a row of the sequence. At most one
   per proposal; :attr:`Outcome.color` has it.
+* ``{"op": "set_output", "vertical"?, "captions"?, "loudnorm"?, "transition"?, "smart_tail"?,
+  "speech_aware"?}`` (#1385): the Export panel's settings, not a row of the sequence; each
+  field is a flag of ``clips`` / ``assemble`` (:func:`output_flags`): booleans, and
+  ``transition`` ``"cut"`` or ``"fade"``. At least one field; at most one per proposal;
+  :attr:`Outcome.output` has the fields given.
 
 An exact row is not separated from the clips it overlaps, as the export separates the others:
 when a trim, cut_range, keep_range or shorten makes a row exact, a clip next to it that would
@@ -91,8 +96,18 @@ logger = logging.getLogger(__name__)
 MAX_OPS = 100  # ops in one proposal
 OPS = (
     *("add", "add_range", "remove", "move", "trim", "cut_range", "keep_range", "shorten"),
-    *("tighten", "order", "sort", "color"),
+    *("tighten", "order", "sort", "color", "set_output"),
 )
+# set_output's fields (#1385), as the clips and assemble flags name them, and their values
+OUTPUT_FIELDS: dict[str, tuple[Any, ...]] = {
+    "vertical": (True, False),
+    "captions": (True, False),
+    "loudnorm": (True, False),
+    "transition": ("cut", "fade"),
+    "smart_tail": (True, False),
+    "speech_aware": (True, False),
+}
+TIMING_FIELDS = ("smart_tail", "speech_aware")  # set_output's fields that move a clip's edges
 SHORTEN_FROM = ("start", "end", "each", "evenly")  # where a shorten op takes its seconds
 SORT_KEYS = ("time", "score", "length")
 LENGTH_EPS = 0.05  # a clip's length must change by more than this to be lengthened/shortened
@@ -136,6 +151,23 @@ _CLAIM_WORDS = [(n, re.compile(rf"(?<![\w-])(?:{w})(?![\w-])", re.I), c) for n, 
 _COLOR_WORDS = re.compile(
     r"(?<![\w-])(?:colou?r(?:s|ed|ing)?|regrad(?:e|es|ed|ing)|colou?r[ -]grad\w+)(?![\w-])", re.I
 )
+# Words of a summary that claim an export setting changed (a set_output op): narrow, so "a
+# smoother transition" or "the vertical drop" claim none
+_OUTPUT_TERMS = (
+    r"9:16|vertical(?! (?:drops?|walls?|faces?|lines?|climbs?|jumps?|gains?)\b)"
+    r"|captions?|subtitles?|loudness|normali[sz]\w*|(?:fade|cut|crossfade)[ -]transitions?"
+    r"|crossfades?|smart[ -]tails?|speech[ -]aware"
+)
+_OUTPUT_WORDS = re.compile(rf"(?<![\w-])(?:{_OUTPUT_TERMS})(?![\w-])", re.I)
+# ... and, with a set_output op, a claim verb up to three words before such a setting ("Added
+# burned-in captions", "removed the loudness normalization", "added fade transitions"): no
+# claim of a clip change
+_OUTPUT_CLAIM = re.compile(
+    r"(?<![\w-])(?:" + "|".join(w for _, w, _ in CLAIMS) + r")(?![\w-])"
+    r"(?:[^\S\n]+(?!and\b)[\w:'-]+){0,3}?[^\S\n]+"
+    rf"(?:{_OUTPUT_TERMS}|transitions?|fades?)(?![\w-])",
+    re.I,
+)
 MAX_GROW_S = 10.0  # a trim moves an edge outward by at most this much per proposal
 ADD_SLACK_S = 10.0  # an add's start and end stay this close to the moment's own window
 # What a range op's edge was moved out of, in its line for the user
@@ -152,12 +184,14 @@ class OpsError(ValueError):
 @dataclass
 class Outcome:
     """What :func:`apply_ops` gives: ``after`` and its ``diff``, or the ``error``; ``color`` is
-    the ``color`` op's ``{mode, strength}`` (strength None: leave it), None without one."""
+    the ``color`` op's ``{mode, strength}`` (strength None: leave it), None without one;
+    ``output`` the ``set_output`` op's fields, None without one."""
 
     after: list[dict[str, Any]] | None = None
     diff: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
     color: dict[str, Any] | None = None
+    output: dict[str, Any] | None = None
     notes: list[str] = field(default_factory=list)  # edges of an add that were ignored
     ignored: list[str] = field(default_factory=list)  # ids of the adds that had edges ignored
     adjustments: list[str] = field(default_factory=list)  # a range op's line for the user each
@@ -254,6 +288,7 @@ def apply_ops(
         :func:`diff`, or ``error`` naming the op or row and what is wrong.
     """
     color: dict[str, Any] = {}
+    output: dict[str, Any] = {}
     notes: list[str] = []
     ignored: list[str] = []
     lines: list[str] = []
@@ -274,6 +309,7 @@ def apply_ops(
             words=words,
             adjustments=lines,
             range_removed=gone,
+            output=output,
         )
         after = _check(rows, durations, name)
     except OpsError as err:
@@ -282,6 +318,7 @@ def apply_ops(
         after,
         diff(before, after),
         color=color or None,
+        output=output or None,
         notes=notes,
         ignored=ignored,
         adjustments=lines,
@@ -350,8 +387,11 @@ def _apply(
     words: Sequence[tuple[str, float]] = (),
     adjustments: list[str] | None = None,
     range_removed: list[str] | None = None,
+    output: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     notes = [] if notes is None else notes
+    output = {} if output is None else output
+    outputs = 0
     ignored = [] if ignored is None else ignored
     adjustments = [] if adjustments is None else adjustments
     range_removed = [] if range_removed is None else range_removed
@@ -383,6 +423,11 @@ def _apply(
                 if color:
                     raise OpsError(f"{where}: only one color op in a proposal")
                 color.update(_color_op(op, where))
+            elif kind == "set_output":
+                outputs += 1
+                if outputs > 1:
+                    raise OpsError(f"{where}: only one set_output op in a proposal")
+                output.update(_output_op(op, where))
             elif kind == "add":
                 cand = cands.get(sid) if isinstance(sid, str) else None
                 if cand is None:
@@ -1923,6 +1968,42 @@ def _color_op(op: dict[str, Any], where: str) -> dict[str, Any]:
     return {"mode": mode, "strength": None if mode == "off" else strength}
 
 
+def _output_op(op: dict[str, Any], where: str) -> dict[str, Any]:
+    """The fields a set_output op gives (:data:`OUTPUT_FIELDS`), checked."""
+    allowed = ", ".join(OUTPUT_FIELDS)
+    for k in op:
+        if k != "op" and k not in OUTPUT_FIELDS:
+            raise OpsError(f"{where}: {k} is not an output setting; one of {allowed}")
+    given = {k: op[k] for k in OUTPUT_FIELDS if k in op}
+    if not given:
+        raise OpsError(f"{where}: give at least one of {allowed}")
+    for k, v in given.items():
+        if k == "transition":
+            if v not in OUTPUT_FIELDS[k]:
+                raise OpsError(f"{where}: transition must be cut or fade")
+        elif not isinstance(v, bool):
+            raise OpsError(f"{where}: {k} must be true or false")
+    return given
+
+
+def output_flags(output: Mapping[str, Any]) -> list[str]:
+    """The ``clips`` / ``assemble`` flags of a set_output op's fields (``output``): ``--vertical``,
+    ``--captions`` and ``--loudnorm`` for true (false is their default: no flag),
+    ``--transition cut|fade``, ``--smart-tail``/``--no-smart-tail`` and
+    ``--speech-aware``/``--no-speech-aware``. The flags apply to ``assemble <project>``; all but
+    ``--captions``, ``--loudnorm`` and ``--transition`` to ``clips`` too."""
+    flags: list[str] = []
+    for k in ("vertical", "captions", "loudnorm"):
+        if output.get(k) is True:
+            flags.append(f"--{k}")
+    if isinstance(output.get("transition"), str):
+        flags += ["--transition", output["transition"]]
+    for k in TIMING_FIELDS:
+        if isinstance(output.get(k), bool):
+            flags.append(f"--{'' if output[k] else 'no-'}{k.replace('_', '-')}")
+    return flags
+
+
 def extra_moments(raw: Any) -> list[dict[str, Any]]:
     """The ``moments`` a saved proposal carries (look_for finds that are not in
     highlights.json) that ``add`` can take again: dicts with an id, a source and times."""
@@ -2017,9 +2098,36 @@ def _in_order(ids: list[str], old: dict[str, tuple[int, Any]]) -> set[str]:
 CHANGE_ORDER = ("added", "removed", "moved", "lengthened", "shortened", "trimmed", "relabelled")
 
 
-def change_counts(rows: list[dict[str, Any]], color: dict[str, Any] | None = None) -> str:
-    """``"2 added, 1 lengthened, color auto"`` for a :func:`diff` and its ``color`` op: what a
-    proposal really changes (``"no change"`` when nothing)."""
+# How change_counts names set_output's fields
+OUTPUT_NAMES = {
+    "vertical": "vertical",
+    "captions": "captions",
+    "loudnorm": "loudnorm",
+    "transition": "transition",
+    "smart_tail": "smart tails",
+    "speech_aware": "speech-aware",
+}
+
+
+def output_parts(output: Mapping[str, Any] | None) -> list[str]:
+    """``["vertical on", "transition fade"]`` for a set_output op's fields."""
+    parts = []
+    for k, v in (output or {}).items():
+        if k in OUTPUT_NAMES:
+            parts.append(
+                f"{OUTPUT_NAMES[k]} {('on' if v else 'off') if isinstance(v, bool) else v}"
+            )
+    return parts
+
+
+def change_counts(
+    rows: list[dict[str, Any]],
+    color: dict[str, Any] | None = None,
+    output: Mapping[str, Any] | None = None,
+) -> str:
+    """``"2 added, 1 lengthened, color auto, captions on"`` for a :func:`diff`, its ``color``
+    op and its ``set_output`` fields: what a proposal really changes (``"no change"`` when
+    nothing)."""
     n: dict[str, int] = {}
     for row in rows:
         for c in row.get("changes", []):
@@ -2027,29 +2135,36 @@ def change_counts(rows: list[dict[str, Any]], color: dict[str, Any] | None = Non
     parts = [f"{n[c]} {c}" for c in CHANGE_ORDER if n.get(c)]
     if color:
         parts.append(f"color {color.get('mode')}")
+    parts += output_parts(output)
     return ", ".join(parts) or "no change"
 
 
 def summary_gap(
-    summary: str, rows: list[dict[str, Any]], color: dict[str, Any] | None = None
+    summary: str,
+    rows: list[dict[str, Any]],
+    color: dict[str, Any] | None = None,
+    output: Mapping[str, Any] | None = None,
 ) -> str | None:
     """A sentence for the model when ``summary`` claims a change (extended, shortened, trimmed,
-    added, removed, moved, color) that the :func:`diff` ``rows`` and ``color`` op do not make;
-    None when every claim holds."""
+    added, removed, moved, color, an export setting) that the :func:`diff` ``rows``, ``color``
+    op and ``output`` (set_output's fields) do not make; None when every claim holds. With a
+    set_output op, a claim verb that goes with an export setting ("Added captions") claims no
+    clip change."""
     made = {c for row in rows for c in row.get("changes", [])}
+    said = _OUTPUT_CLAIM.sub(" ", summary) if output else summary
     false = [
-        name
-        for name, words, needs in _CLAIM_WORDS
-        if words.search(summary) and not made & set(needs)
+        name for name, words, needs in _CLAIM_WORDS if words.search(said) and not made & set(needs)
     ]
     if _COLOR_WORDS.search(summary) and not color:
         false.append("color")
+    if _OUTPUT_WORDS.search(summary) and not output:
+        false.append("changed an export setting")
     if not false:
         return None
     return (
         f"The summary says it {', '.join(false)}, but the ops really make: "
-        f"{change_counts(rows, color)}. Make the ops do what the summary says, or fix the "
-        "summary, and propose again."
+        f"{change_counts(rows, color, output)}. Make the ops do what the summary says, or fix "
+        "the summary, and propose again."
     )
 
 

@@ -284,7 +284,46 @@ INTENTS = [
     ("add some banter", {"edit": True, "dialogue": True}),
     ("hello there", {}),
     ("ok like that?", {"advice": True, "advice_default": True}),  # only the question mark
+    ("turn on captions", {"edit": True, "output": True}),  # an export setting is an edit (#1385)
 ]
+
+
+# -- an export setting of the set_output op (#1385) -------------------------------------------------
+
+OUTPUTS = [
+    ("make it a vertical reel with captions", True),
+    ("turn on captions", True),
+    ("no subtitles please", True),  # negated: captions off is a setting too
+    ("don't normalize the loudness", True),
+    ("normalize the audio", True),
+    ("use fade transitions between the clips", True),
+    ("crossfades please", True),
+    ("fade between the clips", True),
+    ("export it 9:16 for TikTok", True),
+    ("portrait for shorts", True),
+    ("turn off smart tails", True),
+    ("turn off smart tail and cut it to 60 s", True),
+    ("no speech-aware cuts", True),
+    ("a 90 second reel", False),  # "reel" alone: a length rule reads it
+    ("fade out at the end", False),
+    ("the clip at 3:00", False),
+    ("add the laugh", False),
+    ("normalize the order", False),
+]
+
+
+@pytest.mark.parametrize(("text", "named"), OUTPUTS, ids=[text for text, _ in OUTPUTS])
+def test_an_export_setting_is_found_by_its_words(text: str, named: bool) -> None:
+    assert intent.outputs(text) is named
+    read = intent.Intent.from_regex(text)
+    assert read.output is named and (read.edit or not named)
+
+
+def test_the_model_reading_never_sets_or_clears_the_output_flag() -> None:
+    regex = intent.Intent.from_regex("turn on captions")
+    assert intent.merge(regex, intent.Intent()).output is True
+    plain = intent.Intent.from_regex("hello")
+    assert intent.merge(plain, intent.Intent(output=True)).output is False
 
 
 # -- a request to take time off (#1354) ------------------------------------------------------------

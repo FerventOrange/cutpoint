@@ -66,6 +66,18 @@ def test_outcome_and_ops() -> None:
     assert ce.check_ops_forbidden(["remove"], prop) == "ops include ['remove']"
 
 
+def test_output_is_compares_the_set_output_fields() -> None:
+    sets = {"op": "set_output", "vertical": True, "transition": "fade"}
+    prop = outcome(["h001", "h002"], ops=[{"op": "remove", "id": "h003"}, sets])
+    assert ce.check_output_is({"vertical": True}, prop) is None
+    assert ce.check_output_is({"vertical": True, "transition": "fade"}, prop) is None
+    assert ce.check_output_is({"captions": True}, prop) == "set_output captions=None"
+    assert ce.check_output_is({"vertical": False}, prop) == "set_output vertical=True"
+    plain = outcome(["h001"], ops=[{"op": "remove", "id": "h002"}])
+    assert ce.check_output_is({"vertical": True}, plain) == "no set_output op"
+    assert ce.check_output_is({"vertical": True}, outcome(None)) == "no set_output op"
+
+
 def test_removal_checks() -> None:
     out = outcome(["h001", "h003"])
     assert ce.removed(out) == ["h002"]
@@ -197,7 +209,10 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
         "mix_dialogue",
         "clear",
         "scalpel",
+        "output",
     }
+    output = [c for c in cases if c["group"] == "output"]
+    assert output and all("set_output" in c["tags"] for c in output)
     scalpel = [c for c in cases if c["group"] == "scalpel"]
     assert scalpel and all("scalpel" in c["tags"] for c in scalpel)
     for c in scalpel:  # a planned op's case is xfail; of the chat's ops', only a known miss
@@ -239,6 +254,9 @@ def test_validate_case_reports_each_problem(tmp_path: Path) -> None:
         "x: sequence names unknown moment 'h999'"
     ]
     assert ce.validate_case({**good, "expect": {"bogus": 1}}) == ["x: unknown check 'bogus'"]
+    assert ce.validate_case({**good, "expect": {"output_is": {}}}) == [
+        "x: output_is must name set_output fields and their values"
+    ]
     assert ce.validate_case({**good, "expect": {"outcome": "maybe"}})[0].startswith("x: outcome")
     assert ce.validate_case({**good, "expect": {"keep": ["h999"]}}) == [
         "x: keep names unknown moment 'h999'"
