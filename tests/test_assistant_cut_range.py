@@ -45,6 +45,8 @@ class PurePlanner:
     """Stands in for :class:`edges.EdgePlanner`: smart tail on silence, event tail, then the
     speech-aware start and end, over invented ``words`` and ``events`` per source."""
 
+    timing = edges.Timing()
+
     def __init__(self, words: dict[str, list], events: dict[str, list], length: float = 100.0):
         self.said, self.events, self.length = words, events, length
         # by the words and events they come from, as EdgePlanner's memo keeps them (F12)

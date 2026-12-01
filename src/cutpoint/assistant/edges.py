@@ -70,6 +70,58 @@ class ExportOptions:
     extend_end: float | None = None
 
 
+_EVENT_TAILS = {"auto": None, "on": True, "off": False}  # the page's choice -> event_tails
+
+
+@dataclass(frozen=True)
+class Timing:
+    """The export settings a plan of the sequence follows: the page's Smart tails, Speech-aware
+    cuts and Cut Timing fields (``options``). The defaults are the export's: both on."""
+
+    smart_tail: bool = True
+    speech_aware: bool = True
+    options: ExportOptions = ExportOptions()
+
+    def to_json(self) -> dict[str, Any]:
+        """The settings as the page sends them: ``smart_tail``, ``speech_aware``, ``event_tails``
+        (``auto``, ``on`` or ``off``) and the seconds that are set."""
+        opts = self.options
+        tails = {v: k for k, v in _EVENT_TAILS.items()}[opts.event_tails]
+        seconds = {
+            k: getattr(opts, k)
+            for k in ExportOptions.__dataclass_fields__
+            if k != "event_tails" and getattr(opts, k) is not None
+        }
+        return {
+            "smart_tail": self.smart_tail,
+            "speech_aware": self.speech_aware,
+            "event_tails": tails,
+            **seconds,
+        }
+
+    @classmethod
+    def from_json(cls, data: Any) -> Timing:
+        """:meth:`to_json`'s settings back; a missing or unreadable one is its default (a
+        proposal saved before #1385 has none: it was planned with the defaults)."""
+        d = data if isinstance(data, dict) else {}
+        tails = d.get("event_tails")
+        seconds = {
+            k: float(v)
+            for k in ExportOptions.__dataclass_fields__
+            if k != "event_tails"
+            and isinstance(v := d.get(k), int | float)
+            and not isinstance(v, bool)
+        }
+        return cls(
+            smart_tail=d.get("smart_tail") is not False,
+            speech_aware=d.get("speech_aware") is not False,
+            options=ExportOptions(
+                event_tails=_EVENT_TAILS.get(tails) if isinstance(tails, str) else None,
+                **seconds,
+            ),
+        )
+
+
 def _language(hl: dict[str, Any]) -> str | None:
     """The transcript language a plan reads: highlights.json's ``settings.language``."""
     settings = hl.get("settings") if isinstance(hl.get("settings"), dict) else {}
@@ -98,6 +150,8 @@ class EdgePlanner:
 
     ``resolve``: the file read for a recorded source path (``source_remap``).
     """
+
+    timing = Timing()  # what plan() follows unless told otherwise; timed() gives another
 
     def __init__(self, project: Path, resolve: Callable[[str], Path] = remap_source) -> None:
         self.project = project
@@ -209,6 +263,11 @@ class EdgePlanner:
                 while len(kept) > cap:
                     kept.popitem(last=False)
             return dict(out), dict(reasons)
+
+    def timed(self, timing: Timing) -> TimedPlanner:
+        """This planner planning with ``timing`` (the page's settings); it shares the caches,
+        whose keys hold the settings."""
+        return TimedPlanner(self, timing)
 
     def unreadable(self, source: str) -> bool:
         """Whether the last probe of ``source`` failed and the file is unchanged since
@@ -470,6 +529,28 @@ class EdgePlanner:
         if end - t > _SPEECH.max_extend:  # speech runs on: a cut here is not a phrase end
             return t
         return max(end, t)
+
+
+class TimedPlanner:
+    """An :class:`EdgePlanner` whose :meth:`plan` and :meth:`explain` follow ``timing``; the
+    rest (the words, phrase ends and the stretches a cut stays out of) does not depend on it."""
+
+    def __init__(self, base: EdgePlanner, timing: Timing) -> None:
+        self.base, self.timing = base, timing
+        self.protected = base.protected
+        self.words = base.words
+        self.phrase_end = base.phrase_end
+        self.unreadable = base.unreadable
+        self.events = base.events
+
+    def plan(self, rows: Sequence[dict[str, Any]]) -> Edges:
+        return self.explain(rows)[0]
+
+    def explain(self, rows: Sequence[dict[str, Any]]) -> tuple[Edges, Reasons]:
+        t = self.timing
+        return self.base.explain(
+            rows, smart_tail=t.smart_tail, speech_aware=t.speech_aware, options=t.options
+        )
 
 
 def length(rows: Sequence[dict[str, Any]], edges: Edges | None = None) -> float:

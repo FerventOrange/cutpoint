@@ -41,7 +41,7 @@ from datetime import datetime
 from typing import Any
 
 from cutpoint.assistant import context, errtext, intent, lookfor, ranking, watch
-from cutpoint.assistant.edges import EdgePlanner
+from cutpoint.assistant.edges import EdgePlanner, TimedPlanner
 from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.ops import change_counts
 from cutpoint.assistant.prompting import Prompting, _earlier_reply, _without_folder, _without_names
@@ -121,8 +121,9 @@ class Project:
     transcript: str  # transcript.txt ("" when there is none)
     base_key: str  # ops.base_key of segments and highlights.json
     windows: list[dict[str, Any]] = field(default_factory=list)  # context.vlm_windows(events.json)
-    # exported edges of rows and phrase ends; None: the raw ranges, and trims are not snapped
-    edges: EdgePlanner | None = None
+    # exported edges of rows and phrase ends, with the page's timing settings (EdgePlanner.timed);
+    # None: the raw ranges, and trims are not snapped
+    edges: EdgePlanner | TimedPlanner | None = None
     # some source has cached frame embeddings (lookfor.indexed): without any, look_for is not offered
     frame_index: bool = True
     # without them, why and what adds them (lookfor.index_state): the rules tell the model

@@ -8,7 +8,7 @@ import { bindPlayer, cancelResume, clearStall, drop, els, ensureVideo, pendingSe
 import { ADV, initKindFilter, initMomentFilters, initMomentOrder, initSideTabs, initSplitters, initTheme, initVolume, KEYS, NERD, previewVolume, renderAdvInUse, setTheme, showAdvExport, syncFilterMenu, theme, VERBOSE } from './prefs.js';
 import { initStyleMenu, renderStyleMenu } from './style.js';
 // what chat.js, models.js, prefs.js, player.js and style.js use from here
-export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, planned, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, shownName, showTab, srcOf, tenths };
+export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, shownName, showTab, srcOf, tenths };
 
 const MIN_CLIP = 0.1; // seconds
 const MARGIN = 10; // seconds: the least rail context around a moment; playback and trims use the whole source
@@ -117,7 +117,8 @@ const S = {
   redo: [],
   undoTag: null, // {tag, at}: the last edit's kind, so a held key or a drag is one undo step
   // AI Chat (#346): the change previewed in the Sequence tab, the moments list and the rail until Apply
-  // or Discard: {id, summary, after, diff, base_key, seqKey}; seqKey: the sequence it was made on (baseOf its diff)
+  // or Discard: {id, summary, after, diff, base_key, seqKey, timing, ops}; seqKey: the sequence it was made on (baseOf its diff),
+  // timing: the export settings it was planned with (planTiming's shape); ops: its ops
   proposal: null,
   chat: null, // {pid, provider, consent, turns: [{id, user, status, error, events}], error}: the open project's chat
   ai: null, // the assistant settings Settings shows (GET /api/settings' assistant); never a key
@@ -166,6 +167,20 @@ function planned(s) {
 }
 const exportedLen = (s) => { const e = planned(s); return e.end - e.start; };
 
+/**
+ * Every export setting that moves a clip's ends, as Export clips sends it (a field the browser rejects
+ * is left out: the route would answer 400). The sequence's planned ranges and the AI Chat's turns and
+ * Apply all plan with these, so the chat's lengths are the sequence's (#1385).
+ */
+function planTiming() {
+  const settings = fields('speech_max_extend', 'speech_max_lead', 'tail_min', 'tail_max', 'event_window', 'extend_start', 'extend_end');
+  for (const key of Object.keys(settings)) if (!$(OPT_FIELDS[key]).checkValidity()) delete settings[key];
+  return {
+    smart_tail: $('#optTail').checked, speech_aware: $('#optSpeech').checked, ...settings,
+    ...($('#optEventTails').disabled ? {} : { event_tails: $('#optEventTails').value }),
+  };
+}
+
 /** Ask for the planned ranges of the working sequence, a moment after the last change. */
 function askEdges() {
   clearTimeout(exportPlan.timer);
@@ -173,14 +188,7 @@ function askEdges() {
     // read when the timer fires: an input event comes before the change event that enables or
     // disables the dependent fields (syncTiming)
     const pid = S.id;
-    // every export setting that moves a clip's ends, as Export clips sends it (a field the browser
-    // rejects is left out: the route would answer 400)
-    const settings = fields('speech_max_extend', 'speech_max_lead', 'tail_min', 'tail_max', 'event_window', 'extend_start', 'extend_end');
-    for (const key of Object.keys(settings)) if (!$(OPT_FIELDS[key]).checkValidity()) delete settings[key];
-    const body = {
-      segments: S.segments.map(pick), smart_tail: $('#optTail').checked, speech_aware: $('#optSpeech').checked, ...settings,
-      ...($('#optEventTails').disabled ? {} : { event_tails: $('#optEventTails').value }),
-    };
+    const body = { segments: S.segments.map(pick), ...planTiming() };
     const asked = `${pid}|${JSON.stringify(body)}`;
     if (!pid || !body.segments.length || exportPlan.asked === asked) return;
     exportPlan.asked = asked;
@@ -4888,6 +4896,7 @@ function syncTiming() {
   able('#optCaptionModel', video && $('#optCaptions').checked);
   for (const id of ['#optLoudnorm', '#optCaptions', '#optCaptionModel', '#optFinalAudioFade']) timelineNote($(id), !video);
   renderAdvInUse();
+  if (S.proposal) renderProposal(); // its note says when the timing changed since it was proposed (#1385)
 }
 
 /** Add to or take from ``el``'s tooltip and description the reason a timeline Output format turns it off. */

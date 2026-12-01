@@ -1039,6 +1039,10 @@ search after that message's reply. An edge that is on no `find_words` hit is mov
   proposal's button reads "Review again"), Apply makes the change on the current sequence and
   says so, or tells you to discard it and ask again when it no longer fits. While Apply waits,
   Discard is off and a new proposal from the chat is previewed after it.
+- The chat plans clip lengths with your Smart tails, Speech-aware cuts and Cut Timing settings,
+  as the sequence's total does (#1385). If you change them after a proposal, a note says so and
+  Apply plans it again with them (Apply on its card opens the preview first); for a proposal that
+  cuts a range, shortens or tightens, the note says to ask the assistant again and Apply is off.
 - A proposal can also set Color (the Color slider of Export clips and One-Click Edit, #496):
   `off`, `auto` or `underwater` with an optional strength. The preview names it ("Color: Auto,
   strength 80% (now Off)"); Apply moves the sliders, which are saved for the project as if you had
@@ -1057,6 +1061,12 @@ Nothing is applied without Apply. API: `GET /api/projects/<id>/assistant`, `POST
 proposal's `color` op is recorded as `before` and `after`), `DELETE .../chat`, `GET .../history` and
 `POST .../history/<change>/revert` (which returns a `revert-<change>` proposal with a `base_key`
 and writes nothing; applying it with another sequence or without that key is refused with 409).
+`POST .../turns` and `.../applied` take the export settings `POST .../edges` takes
+(`smart_tail` and `speech_aware`, on when not sent, `event_tails`, `event_window`, `tail_min`,
+`tail_max`, `speech_max_*`, `extend_*`; a wrong value is 400); a proposal records them as
+`timing` (none: the defaults). `applied` with other settings plans the proposal again
+(`rebased`) and refuses a `cut_range`, `keep_range`, `shorten` or `tighten` with 409; the
+history entry records the `timing` it was applied with.
 `GET .../assistant` also returns `consent` (`needed`, `key`, `host`, `missing_key`: how to add a missing API key or log in to a subscription, or null, and `missing_kind`: `"login"` for a subscription provider, `"key"` otherwise, null when nothing is missing); `POST .../turns` answers
 409 while `needed` is true. `POST /api/assistant/consent` with that `key` records the consent.
 `GET .../assistant` also returns `frames` (`needed`, `key`: the `frames-v1:` key, null for a

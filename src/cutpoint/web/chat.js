@@ -1,7 +1,7 @@
 // cutpoint editing workspace: AI Chat, its proposals and ranking cards (#346, #902).
 import { api } from './api.js';
 import { $, baseName, filtersOn, fmt, fmtLen, h, kindOf, markdown, momentMatches, namedFolders, NO_FILTERS, svg } from './util.js';
-import { addSeg, analyzeAgain, banner, BUSY_TEXT, cands, chooseColor, COLOR_NAMES, colorChoice, confirmAction, drawGhost, filterLabel, focusMoment, icon, keepDraft, key, preserveFocus, refreshProject, remember, renderAfterSeqChange, renderMoments, revealFolder, revealRow, S, sentence, seqHome, shownName, showTab } from './app.js';
+import { addSeg, analyzeAgain, banner, BUSY_TEXT, cands, chooseColor, COLOR_NAMES, colorChoice, confirmAction, drawGhost, filterLabel, focusMoment, icon, keepDraft, key, planTiming, preserveFocus, refreshProject, remember, renderAfterSeqChange, renderMoments, revealFolder, revealRow, S, sentence, seqHome, shownName, showTab } from './app.js';
 
 // ---------- AI Chat (#346) ----------
 // A turn is posted with the working sequence and polled like a job. The assistant only proposes: a
@@ -21,6 +21,11 @@ const ANALYSIS_SENDS = 'the whole transcripts of the footage (everything said in
 // What view_moment sends a hosted model once allowed (watch.py): one image per watched moment
 const FRAMES_SENDS = (host) => `To answer questions about what can be seen, the assistant can watch a few moments. Each one sends ${host} one image of 6 to 9 frames from the moment's clip, with its times, transcript and detected sounds. Nothing was sent. You allow it once for this project and host; Cutpoint saves it in config.json.`;
 const CHANGE_NAMES = { added: 'added', removed: 'removed', moved: 'moved', lengthened: 'lengthened', shortened: 'shortened', trimmed: 'trimmed', relabelled: 'renamed' };
+// the Sequence tab's line when Smart tails, Speech-aware cuts or a Cut Timing field changed since a proposal was planned
+const TIMING_NOTE = 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this was proposed: Apply plans it again with them.';
+// the same for a proposal whose cut times or amounts were of the old timing: the server refuses to plan it again (routes/assistant.py)
+const TIMING_CUT_NOTE = 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this cut was proposed: ask the assistant again.';
+const CUT_OPS = new Set(['cut_range', 'keep_range', 'shorten', 'tighten']);
 const SMALL_MODEL_NOTE = 'A small local model can miss moments or misread a request. Check each change in the preview before you apply it.';
 /** The one line under the chat header when its visual search cannot run: why, and what adds it (GET assistant's ``frame_index``). */
 const indexNote = (idx) => `${sentence(idx.why || 'Visual search isn’t available for this project')} To add it: ${idx.fix || 'analyze the project again'}.`;
@@ -37,6 +42,15 @@ const baseOf = (diff) => JSON.stringify(diff.filter((r) => r.before).sort((a, b)
   .map((r) => [r.id, r.before.start, r.before.end]));
 /** The working sequence in the same shape. */
 const seqShape = () => JSON.stringify(S.segments.map((s) => [s.id, s.start, s.end]));
+/** Export settings as planTiming sends them, with the server's defaults filled in, to compare (a proposal saved without them was planned with the defaults). */
+const timingShape = (t) => {
+  const all = { smart_tail: true, speech_aware: true, event_tails: 'auto', ...(t ?? {}) };
+  return JSON.stringify(Object.keys(all).sort().map((k) => [k, all[k]]));
+};
+/** Whether the export settings changed since proposal ``p`` was planned: Apply plans it again (a revert restores rows: no plan). */
+const timingMoved = (p) => !isRevert(p) && timingShape(p.timing) !== timingShape(planTiming());
+/** Whether Apply would be refused: proposal ``p`` cuts by times or amounts planned with export settings that changed since. */
+const cutMoved = (p) => timingMoved(p) && (p.ops ?? []).some((op) => CUT_OPS.has(op?.op));
 /** A saved turn (chat.json) or a polled one, in one shape. */
 const chatTurn = (t) => ({ id: t.id, user: t.user ?? t.text ?? '', status: t.status, error: t.error, events: [...(t.events ?? [])], ranking_key: t.ranking_key ?? null });
 const arrow = () => [h('span', { 'aria-hidden': 'true', text: ' → ' }), h('span', { class: 'vh', text: ' to ' })];
@@ -124,7 +138,7 @@ async function sendChat(e) {
   chatError('');
   renderChatForm();
   try {
-    const t = await api(aiUrl('/turns'), { method: 'POST', body: { text, segments: JSON.parse(key()) } });
+    const t = await api(aiUrl('/turns'), { method: 'POST', body: { text, segments: JSON.parse(key()), ...planTiming() } });
     if (S.chat !== chat) return;
     input.value = '';
     // its events, even those already in this answer, come in through pollTurn, which acts on them
@@ -247,7 +261,7 @@ function previewProposal(p) {
     return;
   }
   S.dismissed.delete(p.id);
-  S.proposal = { id: p.id, summary: p.summary, after: p.after, diff: p.diff, color: p.color ?? null, base_key: p.base_key, seqKey: baseOf(p.diff) };
+  S.proposal = { id: p.id, summary: p.summary, after: p.after, diff: p.diff, color: p.color ?? null, base_key: p.base_key, seqKey: baseOf(p.diff), timing: p.timing ?? null, ops: p.ops ?? [] };
   $('#propMsg').textContent = '';
   renderProposal();
 }
@@ -268,10 +282,15 @@ export function renderProposal() {
   if (p) {
     $('#propSummary').textContent = p.summary;
     const note = $('#propNote');
-    note.hidden = seqShape() === p.seqKey;
-    note.textContent = isRevert(p)
-      ? 'The sequence changed since this preview. Apply previews the revert again on the sequence as it is now.'
-      : 'The sequence changed since this was proposed. Apply makes the same edits to the sequence as it is now, if they still fit.';
+    const moved = seqShape() !== p.seqKey;
+    const timing = timingMoved(p);
+    note.hidden = !moved && !timing;
+    note.textContent = [
+      moved ? (isRevert(p)
+        ? 'The sequence changed since this preview. Apply previews the revert again on the sequence as it is now.'
+        : 'The sequence changed since this was proposed. Apply makes the same edits to the sequence as it is now, if they still fit.') : '',
+      timing ? (cutMoved(p) ? TIMING_CUT_NOTE : TIMING_NOTE) : '',
+    ].filter(Boolean).join(' ');
     preserveFocus(() => $('#propList').replaceChildren(...p.diff.map(propRow)));
     if (p.color) $('#propColor').textContent = `Color: ${colorText(p.color)} (now ${colorText(colorChoice())})`;
   }
@@ -282,7 +301,7 @@ export function renderProposal() {
 }
 
 function renderPropBar() {
-  $('#propApply').disabled = !S.proposal || S.applying;
+  $('#propApply').disabled = !S.proposal || S.applying || cutMoved(S.proposal); // it would be refused: ask again
   $('#propApply').textContent = S.applying ? 'Applying…' : 'Apply';
   $('#propDiscard').disabled = !S.proposal || S.applying;
   for (const b of $('#chatLog').querySelectorAll('button[data-act="apply"]')) {
@@ -356,7 +375,7 @@ async function applyProposal() {
   renderPropBar();
   try {
     // The server checks it against the sequence as it is now; a changed one gets the same edits again.
-    const entry = await api(aiUrl(`/proposals/${encodeURIComponent(p.id)}/applied`), { method: 'POST', body: { segments: JSON.parse(key()), base_key: p.base_key, color: colorChoice() } });
+    const entry = await api(aiUrl(`/proposals/${encodeURIComponent(p.id)}/applied`), { method: 'POST', body: { segments: JSON.parse(key()), base_key: p.base_key, color: colorChoice(), ...planTiming() } });
     if (S.id !== pid || S.proposal !== p) return;
     remember(null, !!entry.color);
     replaceSequence(entry.after);
@@ -405,7 +424,8 @@ function discardProposal() {
 async function applyFromCard(ev) {
   if (S.applying) return;
   chatError('');
-  if (seqShape() !== baseOf(ev.diff)) return reviewProposal(ev); // the sequence moved on since this was proposed: look at it again before applying
+  // the sequence or the export settings moved on since this was proposed: look at it again before applying
+  if (seqShape() !== baseOf(ev.diff) || timingMoved(ev)) return reviewProposal(ev);
   if (S.proposal?.id !== ev.id) previewProposal(ev);
   await applyProposal();
   if (document.activeElement === document.body) $(`#chatLog [data-pid="${CSS.escape(ev.id)}"] [data-act="apply"]`)?.focus(); // a refused Apply: its button is back
