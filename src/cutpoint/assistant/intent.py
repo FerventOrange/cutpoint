@@ -709,20 +709,22 @@ def outputs(text: str) -> bool:
 
 # A color change the color op makes (#1410): the color or its grade, saturation, a tint or cast,
 # a picture too blue (or another hue), the white balance, a washed-out look, a dull, flat or faded
-# look of the picture ("looks dull", "flat footage", "the footage is dull"), the underwater mode.
-# Not "colour commentary", "colorful" or "coloured smoke", nor a dull or flat edit ("remove the
-# dull bits", "too flat, add more action", "this edit looks flat", "the montage is so dull"), a
-# grade that is no color ("a steep grade", "top-grade") or underwater footage ("add the
-# underwater clips"); a LUT is no op of the chat. Warmer, cooler or brighter are none either: the
-# op only fixes or turns off the color.
+# look of the picture ("flat footage", "the footage is dull", "the colours look faded": dull,
+# flat or faded only after a picture noun, washed after any "looks"), the underwater mode.
+# Not "colour commentary", "colorful" or "coloured smoke", nor a dull or flat edit or part of it
+# ("remove the dull bits", "too flat, add more action", "this clip looks dull", "the intro looks
+# dull"; so "it looks dull" is missed too), a grade that is no color ("a steep grade",
+# "top-grade") or underwater footage ("add the underwater clips"); a LUT is no op of the chat.
+# Warmer, cooler or brighter are none either: the op only fixes or turns off the color.
 _COLORS = re.compile(
     r"(?<![\w-])(?:colou?rs?(?![\w-]|[^\S\n]+comment\w*)|colou?r(?:[ -]?grad\w*|[ -]?correct\w*)"
     r"|grading|regrad\w*|grade (?:it|them|the (?:footage|video|clips?|shots?))"
     r"|(?:de|over|under)?saturat\w*|tint(?:s|ed)?|white[ -]balance|washed[ -]out"
-    r"|(?<!edit )(?<!montage )(?:looks?|looking)(?: a bit| so| too| very| really)?"
-    r" (?:dull|faded|washed)|(?:dull|flat|faded) (?:footage|look|image|picture|colou?rs?)"
-    r"|(?:footage|image|picture) (?:is|are|looks?|seems?)(?: a bit| so| too| very| really)?"
-    r" (?:dull|flat|faded)|(?:fix|redo|change|adjust|tweak|undo|remove|drop) (?:the |this )?grade"
+    r"|look(?:s|ing)?(?: a bit| so| too| very| really)? washed"
+    r"|(?:dull|flat|faded) (?:footage|look|image|picture|colou?rs?)"
+    r"|(?:footage|video|image|picture|colou?rs?|sky|water) (?:is|are|looks?|seems?)"
+    r"(?: a bit| so| too| very| really)? (?:dull|flat|faded|washed)"
+    r"|(?:fix|redo|change|adjust|tweak|undo|remove|drop) (?:the |this )?grade"
     r"|(?:colou?r|blue|green|yellow|orange|red|purple|pink|magenta) cast"
     r"|too (?:blue|green|yellow|orange|red|purple|pink|magenta)"
     r"|underwater (?:mode|grad\w*|correction|look|setting))(?![\w-])",
@@ -799,6 +801,7 @@ def advice_by_default(text: str) -> bool:
         and not _ADVICE.match(text)
         and not _EDIT_ASK.search(text)
         and not _EDIT_LEAD.search(text)
+        and not colors(text)
     )
 
 

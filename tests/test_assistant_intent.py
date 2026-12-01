@@ -349,7 +349,6 @@ COLORS = [
     ("turn the color off", True),
     ("the footage looks washed out", True),
     ("fix the washed-out look", True),
-    ("it looks a bit dull", True),
     ("boost the saturation", True),
     ("it's oversaturated", True),
     ("remove the green tint", True),
@@ -360,6 +359,9 @@ COLORS = [
     ("the footage looks dull", True),
     ("the footage is dull", True),
     ("the footage looks flat", True),
+    ("the video looks dull", True),
+    ("the colours look faded", True),
+    ("can it look less washed out?", True),
     ("flat footage", True),
     ("the image is a bit faded", True),
     ("fix the grade", True),
@@ -387,6 +389,13 @@ COLORS = [
     ("this edit looks flat", False),
     ("this edit looks dull", False),
     ("the montage is so dull", False),
+    ("this clip looks dull, drop it", False),
+    ("h004 looks dull, remove it", False),
+    ("the intro looks dull", False),
+    ("the highlights look dull", False),
+    ("the reel looks a bit dull", False),
+    ("the middle looks so dull, trim it", False),
+    ("it looks a bit dull", False),  # known miss: no picture noun, read as the edit's pace
     ("the cast of the show", False),
     ("it's too warm", False),
 ]
@@ -417,6 +426,10 @@ def test_a_question_that_asks_for_a_color_change_is_no_advice(text: str, advice:
     assert intent.asks_advice(text) is advice
     read = intent.Intent.from_regex(text)
     assert read.color and read.advice is advice
+
+
+def test_a_color_question_is_no_advice_by_default() -> None:
+    assert intent.advice_by_default("can it look less washed out?") is False
 
 
 def test_the_model_reading_never_sets_or_clears_the_color_flag() -> None:
