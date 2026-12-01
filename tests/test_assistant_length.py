@@ -8,6 +8,8 @@ The model is the scripted ``FakeProvider`` of ``test_assistant``.
 from __future__ import annotations
 
 import json
+import wave
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,9 +33,10 @@ from assistant_helpers import (
     project,
     run,
 )
-from cutpoint import cache
+from cutpoint import cache, paths, sources, telemetry
 from cutpoint.assistant import context, edges, intent, ops, providers, session, topup
 from cutpoint.clips import EXACT_KEYS
+from cutpoint.events import voice as VO
 from test_assistant_routes import proj as proj
 
 
@@ -1651,6 +1654,126 @@ def test_a_source_that_changed_is_planned_again(tmp_path: Path, planning) -> Non
     assert len(planning["calls"]) == 2
 
 
+# #1390: a kept plan misses when any file the plan reads changes, highlights.json and
+# events.json untouched; the changes rewrite a file of source A with another size
+
+
+def _cached(tmp_path: Path, name: str) -> Path:
+    path = cache.source_dir(tmp_path / Path(A).name) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _transcript(tmp_path: Path, n: int) -> None:
+    _cached(tmp_path, "transcript-small.json").write_text("[]" + " " * n)
+
+
+def _audio(tmp_path: Path, n: int) -> None:
+    with wave.open(str(_cached(tmp_path, "audio16k.wav")), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sources.SR)
+        w.writeframes(b"\0\0" * sources.SR * (n + 1))
+
+
+def _read_errors(tmp_path: Path, n: int) -> None:
+    _cached(tmp_path, sources.READ_ERRORS_FILE).write_text("{}" + " " * n)
+
+
+def _voice(tmp_path: Path, n: int) -> None:
+    path = VO.cache_path(tmp_path / Path(A).name, VO.VoiceParams())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"v" * (n + 1))
+
+
+def _speed(tmp_path: Path, n: int) -> None:
+    _cached(tmp_path, f"telemetry-{telemetry.TelemetryParams().key()}.npz").write_bytes(
+        b"s" * (n + 1)
+    )
+
+
+PLAN_INPUTS: dict[str, Callable[[Path, int], None]] = {
+    "transcript": _transcript,
+    "audio": _audio,
+    "read errors": _read_errors,
+    "voice grid": _voice,
+    "telemetry": _speed,
+}
+ROW_SETS = {"sequence": SEQ, "one row": SEQ[:1]}  # kept in _plans, and in _alone
+
+
+@pytest.fixture
+def written(tmp_path: Path) -> Path:
+    """Sources A and B as files, A with every cached file a plan reads."""
+    for src in (A, B):
+        (tmp_path / Path(src).name).write_bytes(b"x")
+    for write in PLAN_INPUTS.values():
+        write(tmp_path, 0)
+    return tmp_path
+
+
+@pytest.mark.parametrize("rows", ROW_SETS.values(), ids=ROW_SETS.keys())
+@pytest.mark.parametrize("change", PLAN_INPUTS.values(), ids=PLAN_INPUTS.keys())
+def test_a_kept_plan_misses_when_a_file_it_reads_changes(
+    written: Path, planning, rows: list[dict[str, Any]], change: Callable[[Path, int], None]
+) -> None:
+    planner = edges.EdgePlanner(written, lambda s: written / Path(s).name)
+    planner.plan(rows)
+    planner.plan(rows)
+    assert len(planning["calls"]) == 1  # nothing changed: kept
+    change(written, 1)
+    planner.plan(rows)
+    assert len(planning["calls"]) == 2
+    planner.plan(rows)
+    assert len(planning["calls"]) == 2  # kept again
+
+
+@pytest.mark.parametrize("rows", ROW_SETS.values(), ids=ROW_SETS.keys())
+def test_a_kept_plan_misses_when_the_event_types_change(
+    written: Path, planning, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]
+) -> None:
+    """A HUD preset edit changes the event types the events are grouped by (their payoff and
+    tail), not events.json."""
+    ev = {"source": A, "kind": "audio", "label": "Laughter", "start": 51.0, "end": 52.0}
+    cache.save_json(written / "events.json", {"events": [ev]})
+    payoff = SimpleNamespace(matches=lambda _e: True, payoff=True, tail_s=4.0)
+    types: list[dict[str, Any]] = [{}]
+    monkeypatch.setattr(edges.eventtypes, "resolve", lambda _p, _d: types[0])
+    planner = edges.EdgePlanner(written, lambda s: written / Path(s).name)
+    planner.plan(rows)
+    planner.plan(rows)
+    assert len(planning["calls"]) == 1
+    types[0] = {A: (payoff,)}  # the preset now makes the laugh a payoff with a 4 s tail
+    planner.plan(rows)
+    assert len(planning["calls"]) == 2
+    assert planning["calls"][-1]["events"][str(Path(A))][0]["_tail_s"] == 4.0
+    planner.plan(rows)
+    assert len(planning["calls"]) == 2
+
+
+@pytest.mark.parametrize("rows", ROW_SETS.values(), ids=ROW_SETS.keys())
+def test_a_kept_plan_misses_when_the_recorded_user_style_changes(
+    written: Path, planning, rows: list[dict[str, Any]]
+) -> None:
+    """The smart-tail and speech settings come from the style; a user style's are in its
+    file, which can change (or go) without highlights.json changing."""
+    style = paths.styles_dir() / "mine.json"
+    style.parent.mkdir(parents=True, exist_ok=True)
+    mine = {"schema": 1, "name": "mine", "base": "gaming", "source": "hand", "weights": {}}
+    style.write_text(json.dumps(mine))
+    cache.save_json(written / "highlights.json", {"style": "mine"})
+    planner = edges.EdgePlanner(written, lambda s: written / Path(s).name)
+    planner.plan(rows)
+    planner.plan(rows)
+    assert len(planning["calls"]) == 1
+    style.write_text(json.dumps({**mine, "base": "commentary"}))
+    planner.plan(rows)
+    assert len(planning["calls"]) == 2
+    style.unlink()
+    planner.plan(rows)
+    assert len(planning["calls"]) == 3
+
+
 def test_the_edge_plan_of_a_deleted_user_style_reads_its_recorded_base(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1683,5 +1806,5 @@ def test_the_edge_plan_of_a_deleted_user_style_reads_its_recorded_base(
         (tmp_path / "highlights.json").write_text(json.dumps(data), encoding="utf-8")
         plan = edges.EdgePlanner(tmp_path, lambda s: tmp_path / Path(s).name)
         with pytest.raises(RuntimeError, match="stop"):
-            plan._plan([row], True, True, edges.ExportOptions())
+            plan._plan([row], True, True, edges.ExportOptions(), plan._highlights(), None)
     assert seen == ["commentary", "action", "action", "sport", "funny"]
