@@ -49,9 +49,10 @@ def overlapping(video: Path) -> list[dict[str, Any]]:
     return [row("c1", video, 0.5, 8.5), row("d", video, 3.0, 9.6), row("in", video, 3.2, 3.8)]
 
 
-def apply(rows: list[dict[str, Any]], op: dict[str, Any], planner: Any, *paths: Path):
-    durations = ops.Durations({str(p): 10.0 for p in paths}, lambda _p: None)
-    return ops.apply_ops(rows, [op], [], durations, planner=planner)
+def apply(rows: list[dict[str, Any]], op: Any, planner: Any, *paths: Path, length: float = 10.0):
+    """``op`` (or a list of ops) applied to ``rows`` of ``paths``, each ``length`` s long."""
+    durations = ops.Durations({str(p): length for p in paths}, lambda _p: None)
+    return ops.apply_ops(rows, op if isinstance(op, list) else [op], [], durations, planner=planner)
 
 
 def visible(planner: edges.EdgePlanner, rows: list[dict[str, Any]]) -> dict[str, tuple]:
@@ -178,18 +179,131 @@ def test_an_exact_cut_range_split_goes_through_without_replaying(planner, video)
     assert spans(out.after)["d"] == (6.05, 9.6, True)
 
 
-@needs_ffmpeg
-def test_without_an_overlap_nothing_is_pinned_and_nothing_planned(
-    planner, video, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    before = [row("a", video, 0.5, 3.0), row("b", video, 6.0, 8.0)]
-    calls = []
+def counted(planner: edges.EdgePlanner, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The planner's plan calls from now on, one item each."""
+    calls: list[int] = []
     plan = planner.plan
     monkeypatch.setattr(planner, "plan", lambda rows, **kw: calls.append(1) or plan(rows, **kw))
-    out = apply(before, {"op": "trim", "id": "a", "start": 1.0, "exact": True}, planner, video)
+    return calls
+
+
+@needs_ffmpeg
+def test_a_trim_far_from_every_other_row_of_its_source_plans_nothing(
+    planner, video, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = [row("a", video, 0.5, 3.0), row("b", video, 3.0 + ops.NEAR_S + 1, 70.0 + ops.NEAR_S)]
+    calls = counted(planner, monkeypatch)
+    trim = {"op": "trim", "id": "a", "start": 1.0, "exact": True}
+    out = apply(before, trim, planner, video, length=200.0)
     assert out.error is None and calls == []
+    assert spans(out.after)["a"] == (1.0, 3.0, True) and out.adjustments == []
+
+
+@needs_ffmpeg
+def test_a_near_row_the_export_never_cut_at_it_is_left_as_it_is(
+    planner, video, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """a plans 0.5-4.88 (a smart tail) and b 6.0-9.1: they never met, so one plan of the rows
+    before is all it takes."""
+    before = [row("a", video, 0.5, 3.0), row("b", video, 6.0, 8.0)]
+    calls = counted(planner, monkeypatch)
+    out = apply(before, {"op": "trim", "id": "a", "start": 1.0, "exact": True}, planner, video)
+    assert out.error is None and len(calls) == 1
     assert spans(out.after) == {"a": (1.0, 3.0, True), "b": (6.0, 8.0, False)}
     assert out.adjustments == []
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "op",
+    [
+        {"op": "trim", "id": "r1", "end": 7.61, "exact": True},
+        {"op": "trim", "id": "r1", "start": 7.5, "exact": True},
+    ],
+)
+def test_a_smart_tail_cut_at_the_row_does_not_grow_back_over_it(planner, video, op) -> None:
+    """No raw overlap: r2 5.86-7.28 plans 6.1-7.44, its tail cut where r1 starts (#1411 R1)."""
+    before = [row("r2", video, 5.86, 7.28), row("r1", video, 7.44, 8.93)]
+    plan = planner.plan(before)
+    out = apply(before, op, planner, video)
+    assert out.error is None
+    assert spans(out.after)["r2"] == (*plan["r2"], True)
+    assert replayed(planner, out.after) == []
+    assert out.adjustments == ["Trimmed: 1 clip next to it keeps its edges."]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "op",
+    [
+        {"op": "trim", "id": "r0", "start": 2.5, "exact": True},
+        {"op": "cut_range", "edit_from": 0.7, "edit_to": 2.45, "exact": True},
+    ],
+)
+def test_a_lead_held_back_by_the_row_does_not_grow_back_over_it(planner, video, op) -> None:
+    """No raw overlap: r1 5.41-10.0 would lead back to 4.85 once r0 is exact (#1411 R1)."""
+    before = [row("r0", video, 1.97, 5.06), row("r1", video, 5.41, 10.0)]
+    plan = planner.plan(before)
+    out = apply(before, op, planner, video)
+    assert out.error is None
+    assert spans(out.after)["r1"] == (*plan["r1"], True)
+    assert replayed(planner, out.after) == []
+    assert "1 clip next to it keeps its edges" in out.adjustments[-1]
+
+
+@needs_ffmpeg
+def test_an_edge_set_into_a_neighbours_tail_is_refused(planner, video) -> None:
+    """r0 1.22-5.31 plans to 6.52 with its tail: r1's start moved 0.72 s earlier lands in it."""
+    before = [row("r0", video, 1.22, 5.31), row("r1", video, 6.52, 9.86)]
+    out = apply(
+        before, {"op": "trim", "id": "r1", "start_delta": -0.72, "exact": True}, planner, video
+    )
+    assert out.error == f"op 1 (trim r1): {ops.REPLAYS}"
+
+
+@needs_ffmpeg
+def test_an_exact_row_moved_again_into_a_neighbour_is_refused(planner, video) -> None:
+    """The second exact trim of a row in one proposal, or a trim of a row already exact."""
+    before = [row("r2", video, 5.86, 7.28), row("r1", video, 7.44, 8.93)]
+    first = {"op": "trim", "id": "r1", "start": 7.5, "exact": True}
+    again = {"op": "trim", "id": "r1", "start": 7.0, "exact": True}
+    assert apply(before, [first, again], planner, video).error == f"op 2 (trim r1): {ops.REPLAYS}"
+    done = apply(before, first, planner, video).after
+    plain = {"op": "trim", "id": "r1", "start": 7.0}  # r1 is exact: no flag needed
+    assert apply(done, plain, planner, video).error == f"op 1 (trim r1): {ops.REPLAYS}"
+    later = apply(done, {"op": "trim", "id": "r1", "start": 7.8}, planner, video)
+    assert later.error is None and replayed(planner, later.after) == []
+
+
+@needs_ffmpeg
+def test_shorten_each_never_plays_two_overlapping_rows_it_made_exact_twice(planner, video) -> None:
+    before = [row("r0", video, 0.53, 3.83), row("r1", video, 1.05, 5.55)]
+    out = apply(
+        before, {"op": "shorten", "seconds": 1.64, "from": "each", "exact": True}, planner, video
+    )
+    assert out.error is None
+    assert replayed(planner, out.after) == []
+    got = total(planner, before) - total(planner, out.after)
+    assert out.adjustments[0].startswith(f"Shortened 2 clips by {ops._amount(got)} s in all")
+
+
+@needs_ffmpeg
+def test_keep_range_never_plays_two_overlapping_rows_it_made_exact_twice(planner, video) -> None:
+    """main kept 4.5 s of the 1 s asked, 1.05 s of it twice."""
+    before = [
+        row("r0", video, 4.81, 6.87),
+        row("r1", video, 5.69, 9.65),
+        row("r2", video, 6.18, 10.0),
+    ]
+    out = apply(
+        before,
+        {"op": "keep_range", "edit_from": 2.22, "edit_to": 3.27, "exact": True},
+        planner,
+        video,
+    )
+    assert out.error is None
+    assert replayed(planner, out.after) == []
+    assert total(planner, out.after) == pytest.approx(1.05, abs=0.05)
 
 
 @needs_ffmpeg
@@ -225,40 +339,46 @@ def test_sequence_apply_saves_the_pinned_neighbour_as_an_exact_row(
     assert spans(saved) == {"c1": (1.0, 6.05, True), "d": (6.05, 9.6, True)}
 
 
+def random_op(rng: random.Random, rows: list[dict[str, Any]], planner: Any) -> dict[str, Any]:
+    """An exact trim (absolute or delta edges), shorten, cut_range or keep_range of ``rows``."""
+    pick = rng.choice(rows)
+    kind = rng.choice(["trim", "trim", "shorten", "cut_range", "keep_range"])
+    if kind == "trim":
+        op: dict[str, Any] = {"op": "trim", "id": pick["id"], "exact": True}
+        for edge in rng.sample(["start", "end"], rng.randint(1, 2)):
+            if rng.random() < 0.5:
+                op[edge] = round(rng.uniform(pick["start"], pick["end"]), 2)
+            else:
+                op[f"{edge}_delta"] = round(rng.uniform(-1.0, 0.3), 2)
+        return op
+    if kind == "shorten":
+        mode = rng.choice(["start", "end", "each", "evenly"])
+        return {
+            "op": "shorten",
+            "seconds": round(rng.uniform(0.3, 2.0), 2),
+            "from": mode,
+            "exact": True,
+        }
+    a = round(rng.uniform(0.0, total(planner, rows) - 0.5), 2)
+    return {"op": kind, "edit_from": a, "edit_to": a + 0.5 + rng.random(), "exact": True}
+
+
 @needs_ffmpeg
 def test_no_exact_op_plans_a_source_second_twice(planner, video) -> None:
-    """Seeded: random overlapping rows, one exact op each; it is refused or replays nothing."""
+    """Seeded: random rows (some exact), one exact op each; it is refused or replays nothing."""
     rng = random.Random(1409)
     went = 0
-    for _ in range(20):
+    for _ in range(24):
         rows = []
         for i in range(rng.randint(2, 4)):
             a = round(rng.uniform(0.0, 8.0), 2)
-            rows.append(row(f"r{i}", video, a, round(min(10.0, a + rng.uniform(0.8, 5.0)), 2)))
+            end = round(min(10.0, a + rng.uniform(0.6, 5.0)), 2)
+            rows.append(
+                row(f"r{i}", video, a, end, **({"exact": True} if rng.random() < 0.15 else {}))
+            )
         if replayed(planner, rows):
-            continue  # the export itself cuts them apart; only exact ops are asked here
-        pick = rng.choice(rows)
-        kind = rng.choice(["trim", "shorten", "cut_range"])
-        if kind == "trim":
-            edge = rng.choice(["start", "end"])
-            t = round(rng.uniform(pick["start"], pick["end"]), 2)
-            op = {"op": "trim", "id": pick["id"], edge: t, "exact": True}
-        elif kind == "shorten":
-            mode = rng.choice(["start", "end", "each", "evenly"])
-            op = {
-                "op": "shorten",
-                "seconds": round(rng.uniform(0.3, 2.0), 2),
-                "from": mode,
-                "exact": True,
-            }
-        else:
-            a = round(rng.uniform(0.0, total(planner, rows) - 0.5), 2)
-            op = {
-                "op": "cut_range",
-                "edit_from": a,
-                "edit_to": a + 0.5 + rng.random(),
-                "exact": True,
-            }
+            continue  # exact rows of the layout itself overlap: nothing to keep
+        op = random_op(rng, rows, planner)
         out = apply(rows, op, planner, video)
         if out.error is None:
             went += 1
