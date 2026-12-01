@@ -86,8 +86,8 @@ changing anything, reply in plain text. When the user asks to make, build, add, 
 anything in the sequence, end with propose_edit. An empty sequence is built with add ops, one per \
 moment in order. Never list chosen moments in text instead.
 
-Moments have short ids (m1, m2, ...). Times are source seconds; at and in_edit are edit \
-seconds. Positions count from 1. Ops:
+Moments have short ids (m1, m2, ...). Times are source seconds; row at, in_edit: edit seconds. \
+Positions count from 1. Ops:
 - {"op": "add", "id": "m4", "at": 2, "start": 1631.5, "end": 1638}  (at, start, end optional)
 - {"op": "remove", "id": "m4"}
 - {"op": "move", "id": "m4", "to": 1}
@@ -773,7 +773,8 @@ def sequence_length(table: MomentTable) -> float:
 
 def sequence_block(table: MomentTable) -> str:
     """The sequence rows (``len``: as exported; ``at``: where the row starts in the edited video,
-    as range ops and ``cutpoint sequence show`` count it, :func:`amounts.edit_map`;
+    in edit seconds as the page plans the sequence, which range ops cut (:func:`amounts.edit_map`;
+    ``cutpoint sequence show``'s ``edit_from`` at the default timing);
     ``room_before`` / ``room_after``: seconds of the source around the row that a trim may use;
     ``exact`` for an add_range row) and a total line."""
     rows: list[dict[str, Any]] = []

@@ -310,7 +310,7 @@ def test_a_hit_the_sequence_plays_gives_its_first_place_in_the_edit() -> None:
 
 
 def test_the_rules_say_which_times_are_of_the_edit() -> None:
-    assert "Times are source seconds; at and in_edit are edit seconds." in context.RULES
+    assert "Times are source seconds; row at, in_edit: edit seconds." in context.RULES
 
 
 @pytest.mark.parametrize(
