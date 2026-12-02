@@ -426,6 +426,91 @@ def test_a_plain_moment_s_bounds_stop_at_the_exact_moments_of_its_source():
     assert "max_end" not in ordered[1]  # changed moments are copies
 
 
+EXACT = {"exact": True, **clips.EXACT_KEYS}
+
+
+def _names(plans: list[clips.ClipPlan]) -> dict[str, tuple[float, float]]:
+    return {p.name: (p.start, p.end) for p in plans}
+
+
+@pytest.mark.parametrize("speech", [False, True])
+def test_a_plain_moment_inside_an_exact_one_of_its_source_gets_no_plan(
+    plan_env, caplog, capsys, speech
+):
+    """#1427: the exact clip shows its footage; the plan leaves it out and names both, with
+    Speech-aware cuts on or off. An exact moment's edges touching counts as inside."""
+    run, _ = plan_env
+    ordered = [
+        _moment("w", SRC_A, 5.03, 8.44, label="w", **EXACT),
+        _moment("p", SRC_A, 6.39, 7.33, label="p"),
+        _moment("edge", SRC_A, 5.03, 8.44, label="edge"),  # the same range: inside too
+    ]
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        plans = run(ordered, speech=boundaries.SpeechSettings(enabled=speech))
+    assert _names(plans) == {"001_w.mp4": (5.03, 8.44)}
+    assert "Dropped 002_p.mp4: its range lies inside the exact clip 001_w.mp4" in caplog.text
+    assert "Dropped 003_edge.mp4: its range lies inside the exact clip 001_w.mp4" in caplog.text
+    [warn] = [w for w in session.warnings if w["code"] == "nested_clip_dropped"]
+    assert warn["message"] == (
+        "2 clip(s) lie inside an exact clip of the same source and were left out: "
+        "002_p.mp4, 003_edge.mp4"
+    )
+
+
+def test_a_plain_moment_partly_over_an_exact_one_is_kept_and_held_at_it(plan_env, caplog):
+    """Only a moment wholly inside goes; one reaching out of the exact clip is kept, its padding
+    stopped at its own edge inside it (#1426), and one in another source is kept whole."""
+    run, _ = plan_env
+    ordered = [
+        _moment("w", SRC_A, 5.0, 8.0, label="w", **EXACT),
+        _moment("over", SRC_A, 7.5, 12.0, label="over"),
+        _moment("other", SRC_B, 6.0, 7.0, label="other"),  # inside w's times, another source
+    ]
+    with caplog.at_level("WARNING"):
+        plans = run(ordered, padding=Padding(1.0, 1.0))
+    assert _names(plans) == {
+        "001_w.mp4": (5.0, 8.0),
+        "002_over.mp4": (7.5, 13.0),
+        "003_other.mp4": (5.0, 8.0),
+    }
+    assert "Dropped" not in caplog.text
+
+
+def test_an_exact_moment_inside_an_exact_one_is_kept(plan_env, caplog):
+    run, _ = plan_env
+    ordered = [
+        _moment("w", SRC_A, 5.0, 8.0, label="w", **EXACT),
+        _moment("n", SRC_A, 6.0, 7.0, label="n", **EXACT),
+    ]
+    with caplog.at_level("WARNING"):
+        plans = run(ordered)
+    assert _names(plans) == {"001_w.mp4": (5.0, 8.0), "002_n.mp4": (6.0, 7.0)}
+    assert "Dropped" not in caplog.text
+
+
+def test_a_plain_moment_spanning_two_touching_exact_ones_is_kept(plan_env, caplog):
+    run, _ = plan_env
+    ordered = [
+        _moment("a", SRC_A, 5.0, 7.0, label="a", **EXACT),
+        _moment("b", SRC_A, 7.0, 9.0, label="b", **EXACT),
+        _moment("span", SRC_A, 6.0, 8.0, label="span"),
+    ]
+    with caplog.at_level("WARNING"):
+        plans = run(ordered)
+    assert sorted(_names(plans)) == ["001_a.mp4", "002_b.mp4", "003_span.mp4"]
+    assert "Dropped" not in caplog.text
+
+
+def test_a_plain_moment_inside_a_plain_one_is_still_left_to_the_speech_pass(plan_env, caplog):
+    run, _ = plan_env
+    ordered = [_moment("o", SRC_A, 5.0, 20.0, label="o"), _moment("i", SRC_A, 6.0, 7.0, label="i")]
+    with caplog.at_level("WARNING"):
+        plans = run(ordered, speech=boundaries.SpeechSettings())
+    assert list(_names(plans)) == ["001_o.mp4"]
+    assert "Dropped 002_i.mp4: its range lies inside 001_o.mp4 (a cut would split" in caplog.text
+    assert "exact clip" not in caplog.text
+
+
 def test_plan_clips_errors(plan_env):
     run, _ = plan_env
     with pytest.raises(ValueError, match=r"x: 60\.00-70\.00 is outside b\.mp4"):

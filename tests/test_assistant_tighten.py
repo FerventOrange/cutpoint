@@ -233,12 +233,13 @@ SAID = [word(1.0, 1.5), word(1.6, 2.0), word(5.0, 5.5), word(5.6, 6.0), word(7.1
     ids=["in_the_cut", "in_a_piece", "in_the_tail", "in_a_long_tail"],
 )
 @pytest.mark.parametrize("ids", [None, ["c1"]], ids=["all", "named"])
-def test_a_clip_hidden_in_a_tightened_clip_goes(
+def test_a_clip_hidden_in_a_tightened_clip_never_plays(
     video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, outer, inside, ids
 ) -> None:
     """The export hides a clip inside the planned edges of one that is not exact; once that one
-    is exact pieces, the hidden clip's footage is in a cut pause or plays in a piece already: it
-    goes, never plays (again), and the line counts what was cut (EdgePlanner, R1/R6/R9)."""
+    is exact pieces, the hidden clip's footage is in a cut pause (it goes) or lies inside an
+    exact piece (it stays, left out by the export as before: #1427). It never plays (again),
+    and the line counts what was cut (EdgePlanner, R1/R6/R9)."""
     planner, src = _real_planner(video, home, monkeypatch)
     seq = [
         {"id": "c1", "source": src, "start": outer[0], "end": outer[1], "label": "talk"},
@@ -249,9 +250,13 @@ def test_a_clip_hidden_in_a_tightened_clip_goes(
     op = {"op": "tighten"} | ({"ids": ids} if ids else {})
     out = ops.apply_ops(seq, [op], [], _durations(src), planner=planner)
     assert out.error is None
-    assert out.range_removed == ["in"]
-    assert [r.get("exact") for r in out.after] == [True, True]
+    cut = inside == (3.2, 3.8)  # in the cut pause: it would play, so it goes
+    assert out.range_removed == (["in"] if cut else [])
+    pieces = [r for r in out.after if r["id"] != "in"]
+    assert [r.get("exact") for r in pieces] == [True, True]
     planned = planner.plan(out.after)
+    if not cut:
+        assert planned["in"][0] == planned["in"][1]  # inside an exact piece: plays nothing
     kept = sum(e - s for s, e in planned.values())
     assert before["c1"][1] - before["c1"][0] - kept == pytest.approx(2.0)
     assert "cut 1 pause over 1 s, 2 s in all" in out.adjustments[0]
