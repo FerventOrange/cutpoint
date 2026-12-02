@@ -524,6 +524,28 @@ def _held_at_exact(ordered: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def inside_exact(ordered: list[dict[str, Any]]) -> dict[int, int]:
+    """``{index of a plain moment: index of an exact one}`` for each plain moment of
+    ``ordered`` whose range lies wholly inside an exact moment of its source (#1427): the exact
+    clip already shows its footage, so the export leaves it out, as :func:`boundaries.separate`
+    does a clip inside another plain one. The first such exact moment is named."""
+    exact = [(i, m) for i, m in enumerate(ordered) if is_exact(m)]
+    inside: dict[int, int] = {}
+    for i, m in enumerate(ordered):
+        if is_exact(m):
+            continue
+        s, e = float(m["start"]), float(m["end"])
+        for j, x in exact:
+            if (
+                x["source"] == m["source"]
+                and float(x["start"]) <= s + 1e-6
+                and e <= float(x["end"]) + 1e-6
+            ):
+                inside[i] = j
+                break
+    return inside
+
+
 def _tail_limits(ordered: list[dict[str, Any]]) -> list[float | None]:
     """For each moment, the start of the next selected moment in the same source.
 
@@ -759,7 +781,9 @@ def plan_edges(
     and the speech-aware pass of :func:`plan_clips`, without the crops (``crop`` is None).
     A plain moment's planned edges never go further into an exact moment (:func:`is_exact`) of
     its source than its own edges already are (:func:`_held_at_exact`; its ``min_start`` /
-    ``max_end`` are tightened, as the plan's entry and the manifest record).
+    ``max_end`` are tightened, as the plan's entry and the manifest record), and a plain moment
+    wholly inside an exact one of its source gets no plan (:func:`inside_exact`, a
+    ``nested_clip_dropped`` warning), as the speech pass leaves out one inside a longer clip.
 
     Reads cached analysis data (transcripts, audio, read errors); writes nothing. Arguments
     as in :func:`plan_clips`; ``memo``: the tails and speech maps of earlier plans, reused
@@ -802,11 +826,27 @@ def _plan_edges(
     speech_events: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[ClipPlan]:
     ordered = _held_at_exact(ordered)  # a plain moment's edges stop at an exact one
+    names = [f"{i:03d}_{slugify(m.get('label', ''), 40)}.mp4" for i, m in enumerate(ordered, 1)]
+    inside = inside_exact(ordered)
+    for i, j in inside.items():
+        logger.warning(
+            "Dropped %s: its range lies inside the exact clip %s (it shows that footage)",
+            names[i],
+            names[j],
+        )
+    if inside:
+        gone = sorted(names[i] for i in inside)
+        jsonout.warn(
+            "nested_clip_dropped",
+            f"{len(gone)} clip(s) lie inside an exact clip of the same source and were left "
+            f"out: {', '.join(gone)}",
+        )
+    kept = [(n, m) for i, (n, m) in enumerate(zip(names, ordered, strict=True)) if i not in inside]
     words_cache: dict[Path, list[dict[str, Any]] | None] = {}
     keys: dict[Path, tuple[Any, ...]] = {}  # source_inputs and events digest, once per source
     plans: list[ClipPlan] = []
-    for idx, (m, nxt) in enumerate(zip(ordered, _tail_limits(ordered), strict=True), 1):
-        name = f"{idx:03d}_{slugify(m.get('label', ''), 40)}.mp4"
+    limits = _tail_limits([m for _, m in kept])
+    for (name, m), nxt in zip(kept, limits, strict=True):
         src = io_paths[m["source"]]
         info = infos[m["source"]]
         start, end = m["start"], min(m["end"], info.duration)

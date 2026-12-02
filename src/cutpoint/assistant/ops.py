@@ -92,7 +92,7 @@ from typing import Any, Protocol
 from cutpoint.assistant import amounts
 from cutpoint.assistant.intent import OUTPUT_TERMS, VERTICAL
 from cutpoint.boundaries import EPS, SpeechSettings
-from cutpoint.clips import MIN_EXPORT_S, too_short
+from cutpoint.clips import MIN_EXPORT_S, inside_exact, too_short
 from cutpoint.config import COLOR_MODES, source_path
 from cutpoint.segments import LABEL_MAX, MAX_SEGMENTS, check_segments
 
@@ -499,6 +499,8 @@ def _apply(
                     },
                 )
                 if not rows[at - 1].get("exact"):  # a plain row next to an exact one (#1425)
+                    if at - 1 in inside_exact(rows):  # the export leaves it out (#1427)
+                        raise OpsError(f"{where}: {REPLAYS_PLAIN}")
                     rows, pins = _guard_walls(given, rows, planner, edited=frozenset((sid,)))
                     if pins.refused:
                         raise OpsError(f"{where}: {REPLAYS_PLAIN}")

@@ -180,12 +180,13 @@ def test_the_exported_edges_are_those_the_sequence_plans(
 
 
 @needs_ffmpeg
-def test_a_plain_row_inside_an_exact_row_exports_its_own_edges_with_smart_tails(
-    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys
+@pytest.mark.parametrize("off", [[], ["--no-smart-tail", "--no-speech-aware"]])
+def test_a_plain_row_inside_an_exact_row_is_left_out_of_the_export(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys, off: list[str]
 ) -> None:
-    """#1426's export repro: p 6.39-7.33 inside the exact w 5.03-8.44. With Smart tails on (the
-    default) p exported 6.39-9.1 and the final was 6.13 s, 6.39-8.44 playing twice; p now keeps
-    its own edges and the final is the two rows, 3.41 + 0.94 s."""
+    """#1427's repro: p 6.39-7.33 inside the exact w 5.03-8.44 played 0.94 s twice. The export
+    leaves p out with a nested_clip_dropped warning naming both clips, and the final is w
+    alone, the length ``sequence show`` plans."""
     said = [(1.0, 1.5), (1.6, 2.0), (5.0, 5.5), (5.6, 6.0), (7.1, 7.6)]
     monkeypatch.setattr(
         sources, "source_words", lambda _s, _l=None: [
@@ -194,15 +195,23 @@ def test_a_plain_row_inside_an_exact_row_exports_its_own_edges_with_smart_tails(
     )  # fmt: skip
     p = _project(home, str(video), [(5.03, 8.44, True), (6.39, 7.33, False)])
     w, q = (r["id"] for r in _segments(p))
-    code, doc = run_json(capsys, ["clips", "p", "--sequence"])
+    code, doc = run_json(capsys, ["clips", "p", "--sequence", *off])
     assert code == 0, doc["error"]
+    [warn] = [x for x in doc["warnings"] if x["code"] == "nested_clip_dropped"]
+    assert warn["message"].endswith("inside an exact clip of the same source and were left out: "
+                                    "002_m2.mp4")  # fmt: skip
     manifest = json.loads((p / "clips" / "manifest.json").read_text(encoding="utf-8"))
     got = {c["id"]: (c["start"], c["end"]) for c in manifest["clips"]}
-    assert got[w] == pytest.approx((5.03, 8.44), abs=0.01)
-    assert got[q] == pytest.approx((6.39, 7.33), abs=0.01)  # main: 6.39-9.1
-    code, doc = run_json(capsys, ["assemble", "p", "--sequence"])
+    assert set(got) == {w} and got[w] == pytest.approx((5.03, 8.44), abs=0.01)
+    assert q not in got
+    code, doc = run_json(capsys, ["assemble", "p", "--sequence", *off])
     assert code == 0, doc["error"]
-    assert probe(p / "final.mp4").duration == pytest.approx(3.41 + 0.94, abs=0.1)  # main: 6.13
+    final = probe(p / "final.mp4").duration
+    assert final == pytest.approx(3.41, abs=0.1)  # main: 3.41 + 0.94
+    if not off:  # the planner sequence show uses: the same length, p at zero
+        code, doc = run_json(capsys, ["sequence", "show", "p"])
+        assert code == 0, doc["error"]
+        assert doc["outputs"]["length"] == pytest.approx(final, abs=0.1)
 
 
 @pytest.mark.parametrize("bad", ["duplicate", "too_many"])

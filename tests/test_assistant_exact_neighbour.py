@@ -31,7 +31,7 @@ SAID = [
 ]
 SHORTEN_LINE = (
     "Shortened the opening of the edit by 1 s (1 s asked): shortened 1; 1 clip next to it keeps "
-    "its edges; removed 1 hidden clip."
+    "its edges."
 )
 
 
@@ -117,11 +117,16 @@ def test_exact_shorten_keeps_the_neighbour_where_the_total_alone_hid_the_replay(
         before, {"op": "shorten", "seconds": 1.0, "from": "start", "exact": True}, planner, video
     )
     assert out.error is None
-    assert spans(out.after) == {"c1": (1.5, 6.05, True), "d": (6.05, 9.6, True)}
+    # "in" stays, inside the exact c1: the export leaves it out (#1427)
+    assert spans(out.after) == {
+        "c1": (1.5, 6.05, True),
+        "d": (6.05, 9.6, True),
+        "in": (3.2, 3.8, False),
+    }
     assert replayed(planner, out.after) == []
     assert total(planner, before) - total(planner, out.after) == pytest.approx(1.0, abs=0.05)
     assert out.adjustments == [SHORTEN_LINE]
-    assert out.range_removed == ["in"]
+    assert out.range_removed == []
 
 
 @needs_ffmpeg
@@ -129,12 +134,16 @@ def test_exact_trim_stops_the_edge_it_did_not_set_at_the_pinned_neighbour(planne
     before = overlapping(video)
     out = apply(before, {"op": "trim", "id": "c1", "start": 1.0, "exact": True}, planner, video)
     assert out.error is None
-    assert spans(out.after) == {"c1": (1.0, 6.05, True), "d": (6.05, 9.6, True)}
+    # "in" stays, inside the exact c1: the export leaves it out (#1427)
+    assert spans(out.after) == {
+        "c1": (1.0, 6.05, True),
+        "d": (6.05, 9.6, True),
+        "in": (3.2, 3.8, False),
+    }
     assert replayed(planner, out.after) == []
     assert total(planner, out.after) == pytest.approx(8.6)  # 0.5 s less, as asked; main: 14.1
-    assert out.adjustments == ["Trimmed: 1 clip next to it keeps its edges; removed 1 hidden clip."]
-    assert out.range_removed == ["in"]
-    assert [d["changes"] for d in out.diff if d["id"] == "in"] == [["removed"]]
+    assert out.adjustments == ["Trimmed: 1 clip next to it keeps its edges."]
+    assert out.range_removed == []
 
 
 @needs_ffmpeg
@@ -536,12 +545,21 @@ def test_no_tighten_plans_a_source_second_twice(planner, video) -> None:
 
 
 def inside(video: Path) -> list[dict[str, Any]]:
-    """A plain row r2 inside the exact r1: the layout plays 6.1-8.44 twice already (#1421)."""
+    """A plain row r2 inside the exact r1: the export leaves r2 out (#1427)."""
     return [row("r1", video, 5.03, 8.44, exact=True), row("r2", video, 6.39, 7.33)]
 
 
 def hiding(video: Path) -> list[dict[str, Any]]:
-    """r1 hides r2 (inside it), which lies inside the exact r3 (#1421)."""
+    """r1 hides r2 (inside it), which ends past the exact r3 (#1421)."""
+    return [
+        row("r1", video, 1.52, 4.5),
+        row("r2", video, 1.84, 4.4),
+        row("r3", video, 1.81, 4.32, exact=True),
+    ]
+
+
+def buried(video: Path) -> list[dict[str, Any]]:
+    """r1 hides r2 (inside it), which lies inside the exact r3 too (#1427)."""
     return [
         row("r1", video, 1.52, 4.37),
         row("r2", video, 1.84, 4.0),
@@ -568,10 +586,10 @@ def pair_depths(planner: edges.EdgePlanner, rows: list[dict[str, Any]]) -> dict[
 
 
 @needs_ffmpeg
-def test_a_plain_trim_into_an_exact_row_is_refused(planner, video) -> None:
-    """The repro: r2's start 0.53 s earlier would play 2.05 -> 2.34 s of r1 twice."""
+def test_a_plain_trim_out_of_an_exact_row_is_refused(planner, video) -> None:
+    """r2's end at 9.0, past r1, would bring it back at 6.39-9.0: 2.05 s of r1 twice."""
     before = inside(video)
-    out = apply(before, {"op": "trim", "id": "r2", "start_delta": -0.53}, planner, video)
+    out = apply(before, {"op": "trim", "id": "r2", "end": 9.0}, planner, video)
     assert out.error == f"op 1 (trim r2): {ops.REPLAYS_PLAIN}"
     assert ops.REPLAYS_PLAIN == (
         "the clip would play footage an exact clip next to it already plays; move its edge out "
@@ -583,22 +601,26 @@ def test_a_plain_trim_into_an_exact_row_is_refused(planner, video) -> None:
 @pytest.mark.parametrize(
     "op",
     [
-        {"op": "trim", "id": "r2", "start_delta": 0.2},  # shrinks the overlap
-        {"op": "trim", "id": "r2", "end_delta": -0.3},  # keeps it
+        {"op": "trim", "id": "r2", "start_delta": 0.2},
+        {"op": "trim", "id": "r2", "end_delta": -0.3},
+        {"op": "trim", "id": "r2", "start_delta": -0.53},  # #1421's repro, still inside r1
     ],
 )
-def test_a_plain_trim_that_keeps_or_shrinks_the_overlap_goes_through(planner, video, op) -> None:
+def test_a_plain_trim_that_stays_inside_an_exact_row_goes_through_and_plays_nothing(
+    planner, video, op
+) -> None:
+    """The export leaves r2 out before and after the trim, as a clip inside a plain one."""
     before = inside(video)
     out = apply(before, op, planner, video)
     assert out.error is None and out.adjustments == []
-    was = pair_depths(planner, before)[("r1", "r2")]
-    assert pair_depths(planner, out.after).get(("r1", "r2"), 0.0) <= was + 1e-3
+    assert set(visible(planner, out.after)) == {"r1"}
+    assert pair_depths(planner, out.after) == {}
     assert not next(r for r in out.after if r["id"] == "r2").get("exact")
 
 
 @needs_ffmpeg
-def test_a_remove_takes_the_clip_it_hid_inside_an_exact_row_with_it(planner, video) -> None:
-    """The repro: removing r1 brought r2 back at 2.1-4.0, 1.9 s of r3 twice."""
+def test_a_remove_takes_the_clip_it_hid_into_an_exact_row_with_it(planner, video) -> None:
+    """#1421's repro: removing r1 brought r2 back over r3, playing r3's footage twice."""
     out = apply(hiding(video), {"op": "remove", "id": "r1"}, planner, video)
     assert out.error is None
     assert spans(out.after) == {"r3": (1.81, 4.32, True)}
@@ -607,16 +629,27 @@ def test_a_remove_takes_the_clip_it_hid_inside_an_exact_row_with_it(planner, vid
 
 
 @needs_ffmpeg
+def test_a_remove_leaves_a_clip_inside_an_exact_row_left_out(planner, video) -> None:
+    """r2 lies inside the exact r3 too: without r1 the export still leaves it out (#1427)."""
+    out = apply(buried(video), {"op": "remove", "id": "r1"}, planner, video)
+    assert out.error is None
+    assert spans(out.after) == {"r2": (1.84, 4.0, False), "r3": (1.81, 4.32, True)}
+    assert out.adjustments == [] and out.range_removed == []
+    assert set(visible(planner, out.after)) == {"r3"}
+
+
+@needs_ffmpeg
 def test_a_keep_range_that_removes_the_hiding_clip_takes_the_hidden_one_too(planner, video) -> None:
+    before = hiding(video)
+    a, b = planner.plan(before)["r1"]  # r1 plays first; keep a stretch of r3, after it
     out = apply(
-        hiding(video),
-        {"op": "keep_range", "edit_from": 3.5, "edit_to": 4.0, "exact": True},
+        before,
+        {"op": "keep_range", "edit_from": b - a + 0.5, "edit_to": b - a + 1.0, "exact": True},
         planner,
         video,
     )
     assert out.error is None
     assert spans(out.after) == {"r3": (1.81, 4.32, True)}
-    assert out.adjustments[0].endswith("; removed 1 hidden clip.")
     assert sorted(out.range_removed) == ["r1", "r2"]
 
 
@@ -662,7 +695,7 @@ def test_plain_ops_without_exact_rows_are_left_as_they_were(planner, video) -> N
     before = hiding(video)[:2]
     out = apply(before, {"op": "remove", "id": "r1"}, planner, video)
     assert out.error is None and out.adjustments == []
-    assert spans(out.after) == {"r2": (1.84, 4.0, False)}
+    assert spans(out.after) == {"r2": (1.84, 4.4, False)}
 
 
 @needs_ffmpeg
@@ -673,9 +706,7 @@ def test_sequence_apply_refuses_a_plain_trim_into_an_exact_row(
     hl = {"style": "action", "sources": [{"path": str(video), "duration": 10.0}], "candidates": []}
     write(p / "highlights.json", json.dumps(hl))
     write(p / "ui" / "review.json", json.dumps({"segments": inside(video)}))
-    items = write(
-        tmp_path / "ops.json", json.dumps([{"op": "trim", "id": "r2", "start_delta": -0.53}])
-    )
+    items = write(tmp_path / "ops.json", json.dumps([{"op": "trim", "id": "r2", "end": 9.0}]))
     code, doc = run_json(capsys, ["sequence", "apply", "p", str(items)])
     assert (code, doc["error"]["code"]) == (1, "bad_args")
     assert doc["error"]["message"].endswith(ops.REPLAYS_PLAIN)
@@ -780,14 +811,17 @@ def timed(planner: edges.EdgePlanner, smart: bool, speech: bool) -> edges.TimedP
 @needs_ffmpeg
 @pytest.mark.parametrize("smart", [True, False])
 @pytest.mark.parametrize("speech", [True, False])
-def test_a_plain_row_inside_an_exact_row_plans_its_own_edges(planner, video, smart, speech) -> None:
-    """The export repro: p 6.39-7.33 inside the exact w 5.03-8.44 planned to 9.1 with Smart tails
-    (8.0 with Speech-aware cuts alone) and played 6.39-8.44 twice. Under every setting, as a
-    set_output turning Smart tails on plans it, p keeps its own edges: the overlap the layout
-    has, no deeper."""
+def test_a_plain_row_inside_an_exact_row_is_left_out(
+    planner, video, smart, speech, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1427's repro: p 6.39-7.33 inside the exact w 5.03-8.44 played 6.39-7.33 twice. Under
+    every setting the export leaves p out, as a clip inside a plain one: zero length, with the
+    reason a dropped clip has, and a WARNING naming both clips."""
     rows = inside(video)
-    plan = timed(planner, smart, speech).plan(rows)
-    assert plan == {"r1": (5.03, 8.44), "r2": (6.39, 7.33)}
+    plan, reasons = timed(planner, smart, speech).explain(rows)
+    assert plan == {"r1": (5.03, 8.44), "r2": (6.39, 6.39)}
+    assert reasons["r2"] == "inside another clip"
+    assert "Dropped 002_r2.mp4: its range lies inside the exact clip 001_r1.mp4" in caplog.text
 
 
 @needs_ffmpeg
