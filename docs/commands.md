@@ -146,8 +146,9 @@ So do these combinations:
 | `events_not_in_highlights` | `360 analyze` | A source was not reachable, so `highlights.json` lacks the events |
 | `not_a_360_clip` | `360 director`, `360 stitch` | A selected moment is not a 360 clip and was skipped |
 | `vl_check_unavailable` | `360 director` | `--vl-check` could not run or stopped answering |
-| `stitch_failed` | `360 stitch` | A clip's stitch failed; `files` names its log |
-| `stitch_unverified` | `360 stitch` | A stitched file has another frame count than the clip or is not 2:1; it is kept and used for renders (`verify` in its record names the problem); `files` names it. Restitch it with `--force` |
+| `stitch_skipped` | `clips`, `assemble <project>` | A 360 export could not stitch its recordings first (an invalid `pano.auto_stitch`, the SDK missing or not running, no NVIDIA GPU, the free space unknown or short): it exports from the 360 preview (see [360 video](workflows/360.md#auto-stitch-on-export)) |
+| `stitch_failed` | `360 stitch`, `clips`, `assemble <project>` | A clip's stitch failed; `files` names its log. A `clips` or `assemble <project>` export of it goes on from the 360 preview |
+| `stitch_unverified` | `360 stitch`, `clips`, `assemble <project>` | A stitched file has another frame count than the clip or is not 2:1; it is kept and used for renders (`verify` in its record names the problem); `files` names it. Restitch it with `--force` |
 | `qa_clips_skipped` | `360 qa` | Clips that could not be checked |
 | `qa_clips_unmatched` | `360 qa --compare` | Clips in only one of the two `qa.json` files |
 | `qa_source_mismatch` | `360 qa --compare` | A `qa.json` was written for another folder than `<dir>` |
@@ -1827,6 +1828,7 @@ computer (a network folder) is not, so delete it by hand if no run is active.
 | `--out DIR`, `--force` | Output folder; replace the clips an earlier run made in a non-empty folder |
 | `--mix` | Action-cam: export `mix_segments.json` in arc order |
 | `--pano-source`, `--pano-cmd-every` | 360 clips only |
+| `--no-stitch` | 360 projects: export without stitching first. By default `clips` stitches the recordings of the moments that are not stitched yet with the Insta360 SDK before the export, as "Export clips" in `cutpoint ui` does, for every selection; not with `--pano-source studio` or `dfisheye`, nor with `pano.auto_stitch` false. When the stitch cannot run or fails, a WARNING (`stitch_skipped`, `stitch_failed`) says so and the clips export from the 360 preview (see [360 video](workflows/360.md#auto-stitch-on-export)) |
 | `--json` | Result as one [JSON envelope](#json-output) on stdout |
 
 Reserved slots for visual candidates. An automatic choice (`--top`, the default
@@ -2138,8 +2140,8 @@ options below are then refused (`bad_args`, exit 1).
 - They are exported with the export options of [`clips`](#clips): `--vertical`, `--size`,
   `--crop`, `--smart-tail`, `--tail-min`, `--tail-max`, `--event-tails`, `--event-window`,
   `--extend`, `--extend-start`, `--extend-end`, `--speech-aware`, `--speech-max-extend`,
-  `--speech-max-lead`, `--pano-source`, `--pano-cmd-every`, `--lut`, `--lut-strength`,
-  `--color` and `--color-strength`. `--audio-fade` and `--compress-peaks` are baked into the
+  `--speech-max-lead`, `--pano-source`, `--pano-cmd-every`, `--no-stitch`, `--lut`,
+  `--lut-strength`, `--color` and `--color-strength`. A 360 project stitches first, as `clips`. `--audio-fade` and `--compress-peaks` are baked into the
   clips (and so not applied twice in the join), as in `edit`.
 - With `--format mp4` (default) the clips go into a temporary folder in the project,
   `.assemble-tmp-<id>`, under the same per-folder [lock](#clips) `clips` takes. The join and

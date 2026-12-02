@@ -732,6 +732,32 @@ def test_a_flat_export_never_stitches(
     assert client.app.state.jobs.get(res.json()["id"]).done.wait(10)
 
 
+@pytest.mark.parametrize("body", [None, {"picks": "auto", "ids": ["h001"]}], ids=["seq", "auto"])
+def test_a_360_export_tells_clips_not_to_stitch_again(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: dict | None
+) -> None:
+    """The job stitches in its own step; ``clips`` (and a resume replaying it) does not again."""
+    run = StitchExport(client, tmp_path, monkeypatch)
+    assert run.export(body).view()["status"] == "completed"
+    assert run.seen[0][1:3] == ["360", "stitch"] and "--no-stitch" not in run.seen[0]
+    assert run.seen[1][1:3] == ["clips", str(run.p)] and "--no-stitch" in run.seen[1]
+
+
+def test_a_flat_export_does_not_pass_no_stitch(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, seg = cli_project(tmp_path)
+    assert client.put("/api/projects/cli/review", json={"segments": [seg]}).status_code == 200
+    proc, seen = FakeProc(), []
+    proc.release.set()
+    patch_ui(monkeypatch, "spawn", lambda args, **_kw: seen.append(args) or proc)
+    res = client.post("/api/projects/cli/jobs", json={"action": "clips"})
+    assert res.status_code == 200, res.text
+    assert client.app.state.jobs.get(res.json()["id"]).done.wait(10)
+    assert "clips" in seen[0]
+    assert "--no-stitch" not in seen[0]
+
+
 def test_create_project_skips_unreadable_folder_entries(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

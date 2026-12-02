@@ -32,15 +32,18 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, folders, procs
+from cutpoint import cache, folders, jsonout, procs
 from cutpoint.ffmpeg_utils import exit_code
 from cutpoint.pano.project import (
     EQUIRECT_META_VERSION,
     SDK_EXE_NAME,
+    auto_stitch,
+    clip_for,
     equirect_flowstate,
     equirect_sidecar,
     pano_config,
@@ -52,7 +55,9 @@ from cutpoint.pano.project import (
     stitched_dir,
     validate_stitch_args,
 )
+from cutpoint.pano.project import load as load_project
 from cutpoint.pano.x3 import X3Clip
+from cutpoint.projectfiles import PANO
 
 logger = logging.getLogger(__name__)
 
@@ -652,6 +657,124 @@ def _warn_system_drive(out_dir: Path, clips: list[X3Clip]) -> None:
         sum(map(_need_gb, clips)),
         len(clips),
     )
+
+
+PREVIEW_NOTE = "exporting from the 360 preview (not stitched)"
+
+
+@dataclass(frozen=True)
+class StitchPlan:
+    """What a 360 export does before it exports (:func:`plan_stitch`).
+
+    ``notes``: ``(level, message)`` pairs to tell the user, in order (``INFO`` or ``WARNING``;
+    a ``WARNING`` means the export goes on from the 360 preview). ``missing``: the recordings
+    to stitch now, by clip id; empty when there is nothing to stitch or the stitch cannot run.
+    """
+
+    notes: tuple[tuple[str, str], ...] = ()
+    missing: tuple[X3Clip, ...] = ()
+
+
+def plan_stitch(project: Path, sources: Callable[[], Iterable[str]]) -> StitchPlan:
+    """The recordings of a 360 export to stitch with the SDK first, shared by ``cutpoint ui``'s
+    clips job and the command-line ``clips`` / ``assemble <project>``.
+
+    Nothing is stitched when ``pano.auto_stitch`` is off or invalid, the SDK is missing or
+    does not run, there is no NVIDIA GPU, every recording is stitched already, or the free
+    space in ``pano.stitched_dir`` is unknown or short; ``notes`` say why. ``sources``: the
+    export's moment sources, asked for only once those checks pass.
+    """
+    try:
+        on = auto_stitch()
+    except ValueError as err:
+        return StitchPlan((("WARNING", f"{err}; {PREVIEW_NOTE}"),))
+    if not on:
+        return StitchPlan((("INFO", f"pano.auto_stitch is off: {PREVIEW_NOTE}"),))
+    sdk = sdk_status()
+    if not sdk.get("runs"):
+        why = "does not run" if sdk.get("found") else "was not found"
+        return StitchPlan(
+            (("WARNING", f"the Insta360 SDK {why} (see cutpoint 360 status): {PREVIEW_NOTE}"),)
+        )
+    from cutpoint import capabilities  # noqa: PLC0415
+
+    if not capabilities.nvidia_present():  # the SDK needs one: the stitch would likely fail
+        return StitchPlan((("WARNING", "no NVIDIA GPU; exporting the 360 preview"),))
+    recorded = load_project(project)
+    chosen = {c.clip_id: c for s in sources() if (c := clip_for(recorded, s))}
+    missing = [c for _, c in sorted(chosen.items()) if not sdk_output(c).is_file()]
+    if not missing:
+        said = f"the {len(chosen)} recording(s) of this export are stitched"
+        return StitchPlan((("INFO", said),) if chosen else ())
+    need = estimate_gb(missing)
+    out_dir = stitched_dir()
+    free = free_gb(out_dir)
+    room = "unknown" if free is None else f"{free:.0f} GB"
+    notes: list[tuple[str, str]] = [
+        (
+            "INFO",
+            f"stitching {len(missing)} recording(s) with the Insta360 SDK first: about "
+            f"{need:.0f} GB in {out_dir} ({room} free)",
+        )
+    ]
+    if free is None:
+        notes.append(("WARNING", f"cannot read the free space in {out_dir}: {PREVIEW_NOTE}"))
+        return StitchPlan(tuple(notes))
+    if free - need < MIN_FREE_GB:
+        notes.append(
+            (
+                "WARNING",
+                f"not enough free space in {out_dir} (needs about {need:.0f} GB plus "
+                f"{MIN_FREE_GB:.0f} GB to spare): {PREVIEW_NOTE}",
+            )
+        )
+        return StitchPlan(tuple(notes))
+    return StitchPlan(tuple(notes), tuple(missing))
+
+
+def stitch_for_export(project: Path, sources: Iterable[str], source_mode: str = "auto") -> None:
+    """``clips`` and ``assemble <project>`` on a 360 project: stitch the recordings of the
+    export's moment ``sources`` with the SDK first (:func:`plan_stitch`, as ``cutpoint ui``'s
+    clips job), so an ``auto`` or ``sdk`` render reads the stitch.
+
+    Nothing for a project without ``pano.json`` or a ``source_mode`` of ``studio`` or
+    ``dfisheye``. Never fails the export: a stitch that cannot run is a WARNING
+    (``stitch_skipped``), a failed one too (``stitch_failed``), and those recordings export
+    from the 360 preview. Ctrl+C stops the stitch and the run.
+    """
+    if source_mode in ("studio", "dfisheye") or not (project / PANO).is_file():
+        return
+    plan = plan_stitch(project, lambda: list(sources))
+    for level, message in plan.notes:
+        if level == "WARNING":
+            jsonout.log_warn("stitch_skipped", message, logger=logger)
+        else:
+            logger.info("%s", message)
+    if not plan.missing:
+        return
+    try:
+        recs = stitch_clips(list(plan.missing))
+    except (OSError, ValueError) as err:  # SdkNotConfigured, no room, invalid pano settings
+        jsonout.log_warn(
+            "stitch_failed", f"the stitch failed: {err}; {PREVIEW_NOTE}", logger=logger
+        )
+        return
+    for r in recs:
+        logger.info("clip %s: %s %s", r["clip"], r["status"], r["output"])
+        if r["status"] == "failed":
+            log = [Path(r["log_file"])] if r.get("log_file") else []
+            jsonout.log_warn(
+                "stitch_failed",
+                f"clip {r['clip']}: the stitch failed (see its log file); {PREVIEW_NOTE}",
+                log,
+                logger=logger,
+            )
+        elif r.get("verify"):
+            jsonout.warn(
+                "stitch_unverified",
+                f"clip {r['clip']}: the stitched file failed its check: {r['verify']}",
+                [Path(r["output"])],
+            )
 
 
 def stitch_clips(
