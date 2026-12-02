@@ -74,26 +74,26 @@ def _compiled_encoders() -> set[str]:
     return {c for c in VIDEO_CODECS.values() if re.search(rf"\s{c}\s", out)}
 
 
-# What ``capabilities`` says about a GPU of each non-NVIDIA vendor that is found.
-_NOT_USED = {
-    "amd": "AMD GPU found: not used for transcription or torch models (see #1434)",
-    "intel": "Intel GPU found: not used yet (see #1434)",
+# Lines of the text report (not JSON keys) for each non-NVIDIA vendor that is found.
+_VENDOR_NOTES = {
+    "amd": "AMD GPU found: not used for transcription; torch models use it only with a ROCm "
+    "build of torch (see #1434)",
+    "intel": "Intel GPU found: not used for transcription or torch models; VAAPI may encode "
+    "on Linux (see #1434)",
     "apple": "Apple Silicon found: not used yet (see #1434)",
 }
 
 
-def _transcription(vendors: dict[str, bool] | None = None) -> dict[str, Any]:
+def _transcription() -> dict[str, Any]:
     from cutpoint.transcribe import cuda_available  # noqa: PLC0415 - may import ctranslate2
 
     cuda = cuda_available()
-    note = (
-        "NVIDIA CUDA is used when its libraries load; AMD and other GPUs are not used "
-        "for transcription, which runs on the CPU."
-    )
-    found = [msg for name, msg in _NOT_USED.items() if (vendors or {}).get(name)]
-    if found:
-        note += " " + "; ".join(found) + "."
-    return {"engine": "faster-whisper", "device": "cuda" if cuda else "cpu", "note": note}
+    return {
+        "engine": "faster-whisper",
+        "device": "cuda" if cuda else "cpu",
+        "note": "NVIDIA CUDA is used when its libraries load; AMD and other GPUs are not used "
+        "for transcription, which runs on the CPU.",
+    }
 
 
 def _nvidia_driver_usable() -> bool:
@@ -245,7 +245,7 @@ def report() -> dict[str, Any]:
         "gpu_vendors_present": vendors,
         "video_encoders": encoders,
         "active_video_encoder": active,
-        "transcription": _transcription(vendors),
+        "transcription": _transcription(),
         "torch": torch_info,
         "insta360_sdk": _insta360_sdk(vendors["nvidia"] or nvidia_driver),
     }
@@ -274,6 +274,7 @@ def format_report(data: dict[str, Any]) -> str:
     lines.append(f"Active video encoder: {chosen} (requested: {a['requested']})")
     t = data["transcription"]
     lines.append(f"Transcription: {t['engine']} on {t['device']}. {t['note']}")
+    lines += [f"  {msg}" for name, msg in _VENDOR_NOTES.items() if v.get(name)]
     tc = data["torch"]
     if not tc["installed"]:
         lines.append(f"torch: not installed ({tc['fix']})")

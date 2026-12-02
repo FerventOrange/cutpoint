@@ -36,7 +36,7 @@ and needs contributors with that hardware.
 |---|---|---|---|---|---|
 | Transcription (faster-whisper) | GPU (CUDA, with the `gpu` extra) | CPU | CPU | CPU | CPU |
 | torch models (CLIP, Faster R-CNN, PANNs, crash check, 360 views) | GPU (CUDA) | CPU | CPU | CPU | CPU |
-| Visual layer and full frame index | yes | light index only | light index only | light index only | light index only |
+| Visual layer and full frame index | yes (the frame index for gameplay, funny and commentary footage needs `--visual-index`) | no visual layer; light frame index for action, action-cam and general footage, other footage with `--visual-index` | same as AMD, Linux | same as AMD, Linux | same as AMD, Linux |
 | Video decode | NVDEC | VAAPI (8-bit H.264 only) | CPU | CPU | CPU |
 | Video encode (`auto`) | NVENC | AMF or VAAPI, whichever works | AMF | VAAPI on Linux; Windows: CPU | CPU (libx264) |
 | Silero VAD and OCR | CPU | CPU | CPU | CPU | CPU |
@@ -45,7 +45,8 @@ and needs contributors with that hardware.
   GPU, but the installers install CUDA torch on NVIDIA machines and CPU torch otherwise.
 - `cutpoint capabilities` reports which vendors are present (`gpu_vendors_present`: `nvidia`,
   `amd`, `intel`, `apple`) and which GPU backend torch reaches (`torch.backend`). A found Intel
-  or Apple GPU is reported only: nothing uses it yet.
+  or Apple GPU is reported only: neither is used for transcription or torch models (an Intel
+  GPU may still encode through VAAPI on Linux).
 - The vision and dialogue models run in Ollama, which handles its own GPU.
 
 ## Which video encoder is used, and why not the GPU

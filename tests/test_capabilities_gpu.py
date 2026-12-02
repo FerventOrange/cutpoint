@@ -154,28 +154,34 @@ def test_adapters_on_windows_use_driver_names(monkeypatch):
     assert capabilities._adapters() == ["Intel(R) UHD Graphics"]
 
 
-def test_intel_and_apple_are_noted_as_not_used(monkeypatch):
-    monkeypatch.setattr(capabilities, "_adapters", lambda: ["0x8086", "0x106b"])
-    note = _transcription_note(capabilities.gpu_vendors())
-    assert "Intel GPU found: not used yet (see #1434)" in note
-    assert "Apple Silicon found: not used yet (see #1434)" in note
+OLD_NOTE = (
+    "NVIDIA CUDA is used when its libraries load; AMD and other GPUs are not used "
+    "for transcription, which runs on the CPU."
+)
 
 
-def _transcription_note(vendors):
-    return capabilities._transcription(vendors)["note"]
+def test_transcription_note_is_the_same_whatever_vendors_are_present(monkeypatch):
+    monkeypatch.setattr("cutpoint.transcribe.cuda_available", lambda: False)
+    assert capabilities._transcription()["note"] == OLD_NOTE
 
 
-@pytest.mark.parametrize("vendors", [None, {"nvidia": True}, ALL_OFF])
-def test_transcription_note_is_unchanged_without_other_vendors(vendors):
-    assert _transcription_note(vendors) == (
-        "NVIDIA CUDA is used when its libraries load; AMD and other GPUs are not used "
-        "for transcription, which runs on the CPU."
+def test_vendor_notes_are_text_lines_not_json_keys(sdk, torch_stub):
+    torch_stub()
+    data = _data(capabilities._torch(False), capabilities._insta360_sdk(False))
+    data["gpu_vendors_present"] = {**ALL_OFF, "intel": True, "apple": True, "amd": True}
+    text = capabilities.format_report(data)
+    assert (
+        "  Intel GPU found: not used for transcription or torch models; VAAPI may encode "
+        "on Linux (see #1434)" in text
     )
-
-
-def test_amd_gets_its_own_note(monkeypatch):
-    note = _transcription_note({**ALL_OFF, "amd": True})
-    assert "AMD GPU found: not used for transcription or torch models (see #1434)" in note
+    assert "  Apple Silicon found: not used yet (see #1434)" in text
+    assert (
+        "  AMD GPU found: not used for transcription; torch models use it only with a ROCm" in text
+    )
+    assert "not used yet" not in next(ln for ln in text.splitlines() if "Intel GPU found" in ln)
+    data["gpu_vendors_present"] = {**ALL_OFF, "nvidia": True}
+    assert "GPU found" not in capabilities.format_report(data)
+    assert data["transcription"] == {"engine": "faster-whisper", "device": "cpu", "note": "n"}
 
 
 def test_format_report_lists_every_vendor_and_tolerates_old_dicts(sdk, torch_stub):
