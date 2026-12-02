@@ -79,12 +79,14 @@ export const baseName = (p) => String(p).split(/[\\/]/).pop();
 export const round2 = (t) => Math.round(t * 100) / 100;
 /**
  * Let the player box (``.screen``, ``.cut-frames``) follow a portrait picture: ``--player-aspect`` is
- * width / height. A landscape or square picture, or no size yet, removes it and the CSS default of
+ * width / height, and ``data-portrait`` is set. A landscape or square picture, or no size yet, removes it and the CSS default of
  * 16:9 stays, so landscape projects never change their box.
  */
 export function setPlayerAspect(el, w, h) {
-  if (w > 0 && h > w) el.style.setProperty('--player-aspect', String(round2(w / h)));
+  const portrait = w > 0 && h > w;
+  if (portrait) el.style.setProperty('--player-aspect', String(Math.round((w / h) * 10000) / 10000));
   else el.style.removeProperty('--player-aspect');
+  el.toggleAttribute('data-portrait', portrait); // the height caps in app.css apply to portrait only
 }
 
 const NATURAL = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });

@@ -3235,6 +3235,13 @@ function renderCut() {
   precueCut();
 }
 
+/** The two stills share one box shape: portrait when either shows a portrait picture, else 16:9. */
+function cutAspect() {
+  const shown = [$('#cutOutFrame'), $('#cutInFrame')].filter((img) => !img.closest('.cut-frame').classList.contains('failed'));
+  const tall = shown.find((img) => img.naturalHeight > img.naturalWidth);
+  setPlayerAspect($('.cut-frames'), tall?.naturalWidth ?? 0, tall?.naturalHeight ?? 0);
+}
+
 /** Show the still of ``s`` at ``t`` in ``img``; the last one stays, dimmed, until it has loaded. */
 function cutStill(img, s, t) {
   const src = srcOf(s.source);
@@ -3246,7 +3253,10 @@ function cutStill(img, s, t) {
   frame.classList.toggle('failed', !url);
   frame.classList.toggle('loading', !!url); // the times are new at once, the 640 px still takes a while: dim the old picture
   if (url) img.src = url; // bindCut's load and error listeners clear "loading"
-  else img.removeAttribute('src');
+  else {
+    img.removeAttribute('src');
+    cutAspect();
+  }
 }
 
 /** The transition control shows the Export panel's Video transition: the default of every join with no choice of its own. */
@@ -3483,12 +3493,13 @@ function bindCut() {
     // a src replaced before it loaded fires neither event, so these are always for the latest url (cutStill sets "loading")
     img.addEventListener('load', () => {
       img.closest('.cut-frame').classList.remove('failed', 'loading');
-      setPlayerAspect($('.cut-frames'), img.naturalWidth, img.naturalHeight);
+      cutAspect();
     });
     img.addEventListener('error', () => {
       const frame = img.closest('.cut-frame');
       frame.classList.add('failed');
       frame.classList.remove('loading');
+      cutAspect();
     });
   }
   const video = $('#optTransition');

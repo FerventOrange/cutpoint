@@ -271,6 +271,29 @@ test('a still that is loading dims the old picture; a roll dims it again until t
   assert.ok(!frame.classList.contains('loading'));
 });
 
+test('the two stills share one box: portrait when either still is portrait and has loaded, else 16:9', async (t) => {
+  const m = await inCut(t, { project: withSegments('h001', 'h002') });
+  t.mock.timers.tick(1000);
+  await m.page.settle();
+  const [a, b] = [m.$('#cutOutFrame'), m.$('#cutInFrame')];
+  const frames = m.$('.cut-frames');
+  const size = (img, w, h) => {
+    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: w });
+    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: h });
+  };
+  const ev = (img, type) => img.dispatchEvent(new m.w.Event(type));
+  size(a, 1080, 1920);
+  size(b, 640, 360);
+  ev(a, 'load');
+  ev(b, 'load'); // the landscape one loads last and does not win
+  assert.equal(frames.style.getPropertyValue('--player-aspect'), '0.5625');
+  assert.ok(frames.hasAttribute('data-portrait'));
+  ev(b, 'load');
+  ev(a, 'error'); // the portrait one fails: back to 16:9
+  assert.equal(frames.style.getPropertyValue('--player-aspect'), '');
+  assert.ok(!frames.hasAttribute('data-portrait'));
+});
+
 // ---- play across the cut ----
 
 test('Play across the cut plays the last 3 s of clip 1, then the first 3 s of clip 2 from the spare player', async (t) => {

@@ -348,6 +348,26 @@ test('Play sequence: a clip only partly in the playing window plays from a windo
   assert.equal(s.d.querySelector('#seqPlayBtn').textContent, 'Play sequence', 'the whole clip played, then the sequence ended');
 });
 
+test('Play sequence: the swap to the spare player sets the player box to that clip\'s aspect', async (t) => {
+  const s = await seqPlayer(t);
+  const size = (el, w, h) => {
+    Object.defineProperty(el, 'videoWidth', { configurable: true, value: w });
+    Object.defineProperty(el, 'videoHeight', { configurable: true, value: h });
+  };
+  const screen = s.d.querySelector('.screen');
+  size(s.v, 1080, 1920); // h001 is portrait
+  s.v.__media.fire('loadedmetadata');
+  assert.equal(screen.style.getPropertyValue('--player-aspect'), '0.5625');
+  assert.ok(screen.hasAttribute('data-portrait'));
+  size(s.two, 1920, 1080); // h002, in the spare, is landscape; no loadedmetadata follows the swap
+  s.two.__media.loaded(75);
+  assert.equal(screen.style.getPropertyValue('--player-aspect'), '0.5625', 'the spare\'s metadata changes nothing');
+  await s.playTo(18);
+  assert.equal(s.active(), s.two);
+  assert.equal(screen.style.getPropertyValue('--player-aspect'), '');
+  assert.ok(!screen.hasAttribute('data-portrait'));
+});
+
 test('Play sequence: with the spare player unusable the stage loads the covering window, not a seek in the playing one', async (t) => {
   const s = await seqPlayer(t);
   s.two.__media.loaded(75);

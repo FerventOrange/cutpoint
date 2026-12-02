@@ -409,9 +409,11 @@ test('the player box follows a portrait picture and keeps 16:9 for landscape or 
     v.__media.loaded(60);
   };
   size(1080, 1920);
-  assert.equal(screen.style.getPropertyValue('--player-aspect'), '0.56');
+  assert.equal(screen.style.getPropertyValue('--player-aspect'), '0.5625');
+  assert.ok(screen.hasAttribute('data-portrait'));
   size(1920, 1080);
   assert.equal(screen.style.getPropertyValue('--player-aspect'), '', 'landscape: the CSS default 16:9');
+  assert.ok(!screen.hasAttribute('data-portrait'));
   size(1080, 1920);
   size(0, 0);
   assert.equal(screen.style.getPropertyValue('--player-aspect'), '', 'no metadata: 16:9');

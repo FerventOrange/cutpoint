@@ -15,6 +15,8 @@ let wasIn = true; // the playhead was on the rail at the last frame or view chan
 // app.js changes these through the setters (an imported binding is read-only)
 export const setV = (el) => {
   v = el;
+  // "Play sequence" swaps to the preloaded player, which fired its loadedmetadata while it was the spare
+  if (el.readyState >= HTMLMediaElement.HAVE_METADATA) setPlayerAspect($('.screen'), el.videoWidth, el.videoHeight);
 };
 export const setPendingSeek = (t) => {
   pendingSeek = t;

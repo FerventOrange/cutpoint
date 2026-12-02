@@ -1374,7 +1374,8 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   .col { overflow: visible; }
   .stage { order: 1; }
   #stageBody.cut-mode .cut-frames { flex: none; }
-  .cut-frame { aspect-ratio: var(--player-aspect); max-height: 70dvh; }
+  .cut-frame { aspect-ratio: var(--player-aspect); }
+  .cut-frames[data-portrait] .cut-frame { max-height: 70dvh; }
   .moments { order: 2; border-right: 0; border-top: 1px solid var(--divider); }
   .side { order: 3; border-left: 0; border-top: 1px solid var(--divider); }
   .splitter { display: none; }
@@ -1386,10 +1387,12 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   .proj-menu, .style-menu { position: static; }
   .proj-pop { left: var(--space-2); right: var(--space-2); width: auto; max-width: none; }
   .style-name { max-width: 20ch; }
-  .screen { flex: none; aspect-ratio: var(--player-aspect); min-height: 0; max-height: 80dvh; }
+  .screen { flex: none; aspect-ratio: var(--player-aspect); min-height: 0; }
+  .screen[data-portrait] { max-height: 80dvh; }
   /* the two-line bar would cover most of a 16:9 picture: the panel grows by the bar, the video stays above it */
   @container stage (width < 520px) {
-    .screen { aspect-ratio: auto; height: min(calc(100cqi / var(--player-aspect) + var(--bar-h)), 80dvh); }
+    .screen { aspect-ratio: auto; height: calc(100cqi / var(--player-aspect) + var(--bar-h)); }
+    .screen[data-portrait] { height: min(calc(100cqi / var(--player-aspect) + var(--bar-h)), 80dvh); }
     .screen video { height: calc(100% - var(--bar-h)); }
   }
 }
