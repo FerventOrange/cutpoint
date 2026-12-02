@@ -468,6 +468,16 @@ def fit_start(
     chain = smap.chain_at(start)
     if chain is None:
         return Move(start, start, "not in speech")
+    nxt = smap.next_phrase(start - EPS)
+    if nxt is not None and nxt.start <= start + settings.lead_breath:
+        # within the lead breath of a sentence start: already a clean edge, keep that sentence
+        pe = smap.prev_phrase_end(nxt.start - EPS) or start
+        new = nxt.start - min(settings.lead_breath, max(0.0, (nxt.start - pe) / 2))
+        if new <= start + 1e-9:
+            new = max(lo, new)
+            if new >= start - 1e-9:
+                return Move(start, start, "at a sentence start")
+            return Move(start, new, "moved back to the lead breath of the sentence start")
     floor = max(lo, start - settings.max_lead)
     back = None
     prev_end = smap.prev_phrase_end(chain.start - EPS)
