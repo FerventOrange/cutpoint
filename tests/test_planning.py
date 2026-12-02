@@ -563,7 +563,6 @@ def test_a_plain_moment_opted_out_of_speech_aware_inside_a_plain_one_is_left_out
         ((15.0, 20.0), True),  # touching the outer end: inside
         ((9.9999995, 15.0), True),  # within separate's 1e-6 of the outer start
         ((9.99, 15.0), False),  # beyond it: a partial overlap
-        ((10.0, 20.0), False),  # the same range twice is no nesting
         ((20.0, 25.0), False),  # touching edges side by side
         ((15.0, 25.0), False),  # a partial overlap stays as it is
     ],
@@ -586,6 +585,56 @@ def test_nesting_with_speech_aware_off_matches_the_speech_pass_rule(
         for n, (s, e) in (("o", (10.0, 20.0)), ("i", inner))
     ]
     assert [c.name for c in boundaries.separate(off)] == (["i"] if dropped else [])
+
+
+def test_identical_plain_moments_with_speech_aware_off_drop_the_later_one(plan_env, caplog):
+    """#1448: the same range twice played twice; the later row is left out, with the warning."""
+    run, _ = plan_env
+    ordered = [
+        _moment("a", SRC_A, 10.0, 20.0, label="a"),
+        _moment("b", SRC_A, 10.0, 20.0, label="b"),
+    ]
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        plans = run(ordered)
+    assert _names(plans) == {"001_a.mp4": (10.0, 20.0)}
+    assert caplog.text.count("Dropped 002_b.mp4") == 1
+    assert _nested_warnings(session) == [f"1 {NESTED_MSG}002_b.mp4"]
+
+
+def test_identical_plain_moments_with_speech_aware_on_are_left_to_the_pass(plan_env, caplog):
+    run, _ = plan_env
+    ordered = [
+        _moment("a", SRC_A, 10.0, 20.0, label="a"),
+        _moment("b", SRC_A, 10.0, 20.0, label="b"),
+    ]
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        plans = run(ordered, speech=boundaries.SpeechSettings())
+    assert not _nested_warnings(session)
+    assert "Dropped" not in caplog.text
+    assert len(plans) == 2
+
+
+def test_identical_plain_moments_one_opted_out_drop_the_later_one(plan_env, caplog):
+    run, _ = plan_env
+    ordered = [
+        _moment("a", SRC_A, 10.0, 20.0, label="a"),
+        _moment("b", SRC_A, 10.0, 20.0, label="b", speech_aware=False),
+    ]
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        plans = run(ordered, speech=boundaries.SpeechSettings())
+    assert [p.name for p in plans] == ["001_a.mp4"]
+    assert _nested_warnings(session) == [f"1 {NESTED_MSG}002_b.mp4"]
+
+
+def test_three_identical_plain_moments_leave_one(plan_env, caplog):
+    run, _ = plan_env
+    ordered = [_moment(n, SRC_A, 10.0, 20.0, label=n) for n in "abc"]
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        plans = run(ordered)
+    assert [p.name for p in plans] == ["001_a.mp4"]
+    assert caplog.text.count("Dropped") == 2
+    [msg] = _nested_warnings(session)
+    assert msg.startswith(f"2 {NESTED_MSG}") and "002_b.mp4" in msg and "003_c.mp4" in msg
 
 
 def test_a_plain_moment_inside_a_plain_one_of_another_source_is_kept(plan_env, caplog):
