@@ -323,7 +323,7 @@ def test_360_status_json(pano_project, no_sdk, monkeypatch, capsys):
     assert doc["project"] == str(project)
     out = doc["outputs"]
     assert out["sdk"] == {"exe": None, "origin": "none", "found": False, "runs": False,
-                          "version": None}  # fmt: skip
+                          "version": None, "timed_out": None}  # fmt: skip
     assert out["clips"] == [
         {
             "id": "001",
