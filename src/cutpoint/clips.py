@@ -1846,6 +1846,10 @@ def _plan_export(project: Path, setup: _Setup, options: ExportOptions, out_dir: 
     pano = exporter_for(project, out_dir, vertical, options.pano_source, options.pano_cmd_every)
     if pano is not None and not any(pano.handles(m["source"]) for m in ordered):
         pano = None
+    if pano is not None:
+        # a row naming a 360 recording's .insv is planned, subtitled and recorded as its
+        # proxy row: the transcript, events and speech maps are keyed by the proxy (#1450)
+        ordered = [{**m, "source": pano.recorded(m["source"])} for m in ordered]
 
     io_paths, infos = _read_sources(ordered, setup.hl)
     fmt = _export_format(infos, pano, vertical, options.size, ordered)
