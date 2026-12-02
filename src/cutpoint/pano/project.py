@@ -54,7 +54,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import re
 import sys
 from dataclasses import dataclass
@@ -62,7 +61,7 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint import cache, paths, state
-from cutpoint.config import is_absolute_any, path_key, remap_source, source_path
+from cutpoint.config import path_key, remap_source, source_path
 from cutpoint.insta360 import parse_name
 from cutpoint.pano.x3 import X3Clip, assign_ids
 from cutpoint.projectfiles import PANO
@@ -345,10 +344,10 @@ def equirect_yaw_offset() -> float:
 
 # --------------------------------------------------------------------------- pano.json
 def _folder_key(clip: X3Clip) -> str:
-    """The clip's ``_00_`` folder as a comparable key (relative paths made absolute)."""
+    """The clip's ``_00_`` folder as a comparable key. A relative path is not resolved
+    against the current folder (it may come from a scan made elsewhere): it matches only
+    an identical ``norm()`` string."""
     p = (clip.insv[0] if clip.insv else clip.source).replace("\\", "/")
-    if not is_absolute_any(p):
-        p = os.path.abspath(p).replace("\\", "/")  # noqa: PTH100 - a string, not a Path
     return norm(p.rsplit("/", 1)[0])
 
 
@@ -373,7 +372,10 @@ def _merge_recordings(
     per recording (#1342). The entry kept is the newest scan's (the last new clip: the card is
     there now), else the one whose files exist, else the last; the others' ``meta`` fills
     its missing keys. Entries are never merged unless they are one recording (same name stamp
-    and number, and the same folder or the same size and frames)."""
+    and number, and the same folder or the same size and frames). A stamp group that holds
+    two or more recordings (two cameras) is left as it is: the folder tag of their ids
+    (``x3.recording_tags``) comes from the stored copies, so dropping one would rename the
+    id and the stitch."""
     objs = [c or X3Clip.from_json(d or {}) for d, c in entries]
     groups: dict[str, list[int]] = {}
     for i, o in enumerate(objs):
@@ -386,6 +388,8 @@ def _merge_recordings(
             hit = [p for p in parts if any(_same_recording(objs[i], objs[j]) for j in p)]
             merged = [i] + [j for p in hit for j in p]
             parts = [p for p in parts if p not in hit] + [merged]
+        if len(parts) > 1:  # two cameras' recordings: a merge would move the id's folder tag
+            continue
         for part in parts:
             if len(part) < 2:
                 continue

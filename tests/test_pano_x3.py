@@ -441,16 +441,23 @@ def test_rescan_from_another_root_leaves_one_entry(tmp_path: Path) -> None:
     assert len(project.load(tmp_path)) == 1
 
 
-def test_rescan_by_relative_path_leaves_one_entry(tmp_path: Path, monkeypatch) -> None:
+def test_relative_path_is_not_resolved_against_the_current_folder(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Two cameras' same-stamp recordings stay two when the working folder changes."""
     from cutpoint.pano import project  # noqa: PLC0415
 
+    (tmp_path / "cardA").mkdir()
+    (tmp_path / "cardB").mkdir()
+    proj = tmp_path / "proj"
+    monkeypatch.chdir(tmp_path / "cardA")
+    project.save(proj, [_scanned("DCIM/Camera01", size=1000, frames=300)])
     monkeypatch.chdir(tmp_path)
-    absolute = _scanned(str(tmp_path / "card"), size=0, frames=0)
-    relative = _scanned("card", size=0, frames=0)
-    project.save(tmp_path, [absolute])
-    project.save(tmp_path, [relative])
-    (entry,) = _entries(tmp_path)
-    assert entry["insv"] == [f"card/{TWIN}"]
+    project.save(proj, [_scanned(str(tmp_path / "cardB/DCIM/Camera01"), size=2000, frames=450)])
+    monkeypatch.chdir(tmp_path / "cardB")
+    assert len(project.load(proj)) == 2
+    project.save(proj, [])
+    assert len(_entries(proj)) == 2
 
 
 def test_rescan_with_another_case_leaves_one_entry(tmp_path: Path, monkeypatch) -> None:
@@ -493,7 +500,8 @@ def test_same_stamp_recordings_of_two_cameras_stay_separate(tmp_path: Path) -> N
         "20260301_101500_029_cama", "20260301_101500_029_camb",
     ]  # fmt: skip
     project.save(tmp_path, [_scanned("/y/camA/DCIM/Camera01", size=1000, frames=300)])
-    assert len(_entries(tmp_path)) == 2  # camA seen again from another root is still one
+    ids = {e["clip_id"] for e in _entries(tmp_path)}  # camA's copies stay, as on main (R1)
+    assert ids == {"20260301_101500_029_cama", "20260301_101500_029_camb"}
 
 
 def test_merge_keeps_the_kept_entry_meta_and_the_old_one_when_new_has_none(tmp_path: Path) -> None:
@@ -505,3 +513,20 @@ def test_merge_keeps_the_kept_entry_meta_and_the_old_one_when_new_has_none(tmp_p
     project.save(tmp_path, [_scanned("E:/c")])  # a scan without metadata
     (entry,) = _entries(tmp_path)
     assert entry["meta"] == {"orientation": {"yaw": 2}, "camera": "X3"}
+
+
+def test_two_camera_rescan_keeps_the_id_and_the_stitch_name(tmp_path: Path) -> None:
+    """#1106: camera A rescanned from another drive letter keeps its id (the folder tag of
+    two cameras' ids comes from the stored copies), also on load with only the new copy."""
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    project.save(tmp_path, [_scanned("D:/DCIM/Camera01", size=1000, frames=300)])
+    project.save(tmp_path, [_scanned("F:/DCIM/Camera01", size=2000, frames=450)])
+    before = {c.insv[0][:2]: c for c in project.load(tmp_path).values()}
+    ids = {k: c.clip_id for k, c in before.items()}
+    names = {k: project.sdk_output(c).name for k, c in before.items()}
+    project.save(tmp_path, [_scanned("E:/DCIM/Camera01", size=1000, frames=300)])
+    after = {c.insv[0][:2]: c for c in project.load(tmp_path).values()}  # A stays twice, as on main
+    assert after["D:"].clip_id == ids["D:"] and after["F:"].clip_id == ids["F:"]
+    assert project.sdk_output(after["D:"]).name == names["D:"]
+    assert after["E:"].clip_id == ids["D:"]  # the rescanned copy is camera A's too
