@@ -77,6 +77,15 @@ export function parseTime(text) {
 
 export const baseName = (p) => String(p).split(/[\\/]/).pop();
 export const round2 = (t) => Math.round(t * 100) / 100;
+/**
+ * Let the player box (``.screen``, ``.cut-frames``) follow a portrait picture: ``--player-aspect`` is
+ * width / height. A landscape or square picture, or no size yet, removes it and the CSS default of
+ * 16:9 stays, so landscape projects never change their box.
+ */
+export function setPlayerAspect(el, w, h) {
+  if (w > 0 && h > w) el.style.setProperty('--player-aspect', String(round2(w / h)));
+  else el.style.removeProperty('--player-aspect');
+}
 
 const NATURAL = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 /** Natural order of names: "clip2" before "clip10", case ignored; names equal but for case keep a fixed order. */

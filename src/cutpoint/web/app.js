@@ -1,7 +1,7 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
 import { api, startSession, whenExpired } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
-import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, spanText, svg, writeStore } from './util.js';
+import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab } from './models.js';
 import { bindPlayer, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
@@ -3481,7 +3481,10 @@ function bindCut() {
   $('#nextCut').addEventListener('click', () => stepCut(1));
   for (const img of [$('#cutOutFrame'), $('#cutInFrame')]) {
     // a src replaced before it loaded fires neither event, so these are always for the latest url (cutStill sets "loading")
-    img.addEventListener('load', () => img.closest('.cut-frame').classList.remove('failed', 'loading'));
+    img.addEventListener('load', () => {
+      img.closest('.cut-frame').classList.remove('failed', 'loading');
+      setPlayerAspect($('.cut-frames'), img.naturalWidth, img.naturalHeight);
+    });
     img.addEventListener('error', () => {
       const frame = img.closest('.cut-frame');
       frame.classList.add('failed');
