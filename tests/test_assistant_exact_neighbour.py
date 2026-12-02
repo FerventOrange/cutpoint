@@ -985,3 +985,29 @@ def plain_add_layouts(seed: int, planner: Any, video: Path) -> tuple[int, int]:
 def test_no_plain_add_plays_an_exact_rows_footage(planner, video) -> None:
     went, refused = plain_add_layouts(1425, planner, video)
     assert went >= 5 and refused >= 3
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("span", "refused"),
+    [
+        ((4.0, 7.0), False),  # the edges the row had: the layout's overlap, as with a move
+        ((4.0, 6.0), False),  # shallower than it had
+        ((4.0, 7.9), True),  # deeper into x than it had
+    ],
+)
+def test_a_row_removed_and_added_back_keeps_the_overlap_it_had(
+    planner, video, span, refused
+) -> None:
+    """The overlap a row had with an exact row before the proposal is not the add's (#1425)."""
+    rows = [*walled(video), row("m", video, 4.0, 7.0)]
+    rows.insert(1, rows.pop())  # p, m, x
+    moved = apply(rows, {"op": "move", "id": "m", "to": 3}, planner, video)
+    assert moved.error is None
+    back = [{"op": "remove", "id": "m"}, {"op": "add", "id": "m", "at": 3}]
+    out = apply(rows, back, planner, video, moments=[moment("m", video, *span)])
+    if refused:
+        assert out.error == f"op 2 (add m): {ops.REPLAYS_PLAIN}"
+    else:
+        assert out.error is None
+        assert spans(out.after)["m"] == (*span, False)

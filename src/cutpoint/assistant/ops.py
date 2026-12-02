@@ -484,6 +484,8 @@ def _apply(
                     raise OpsError(f"{where}: exact must be true or false")
                 label = cand.get("label") if isinstance(cand.get("label"), str) else ""
                 given = list(rows)
+                if sid in origin:  # removed earlier in the proposal: its overlap is not the add's
+                    given.insert(min(at - 1, len(given)), dict(origin[sid]))
                 rows.insert(
                     at - 1,
                     {
