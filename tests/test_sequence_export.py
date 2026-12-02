@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from conftest import needs_ffmpeg, run_json, write
-from cutpoint import assemble, clips, sequence, sources
+from cutpoint import assemble, clips, jsonout, sequence, sources
 from cutpoint.assistant import edges
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.segments import moment_id
@@ -216,3 +216,70 @@ def test_invalid_saved_joins_are_not_used(project: Path, bad: str) -> None:
     )
     write(project / "ui" / "review.json", json.dumps(doc))
     assert sequence.joins(sequence.load(project)) == []
+
+
+def _set_joins(project: Path, joins: object) -> None:
+    doc = json.loads((project / "ui" / "review.json").read_text())
+    doc["joins"] = joins
+    write(project / "ui" / "review.json", json.dumps(doc))
+
+
+def test_valid_saved_joins_apply_without_a_warning(
+    project: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    saved = json.loads((project / "ui" / "review.json").read_text())["joins"]
+    with caplog.at_level("WARNING"):
+        assert sequence.joins(sequence.load(project)) == saved
+    assert not caplog.records
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [{"from": "001_a.mp4", "to": "002_b.mp4", "transition": "fade"}],  # the old format
+        [{"a": "x1", "b": "x2", "transition": "wipe"}],
+        "fade",
+        {"a": "x1"},
+        [7, None],
+    ],
+)
+def test_dropped_saved_joins_warn_once_in_the_log_and_json(
+    project: Path, caplog: pytest.LogCaptureFixture, bad: object
+) -> None:
+    _set_joins(project, bad)
+    state = sequence.load(project)
+    with jsonout.run("assemble") as env, caplog.at_level("WARNING"):
+        assert sequence.joins(state) == []
+    [rec] = [r for r in caplog.records if "saved joins" in r.getMessage()]
+    assert rec.levelname == "WARNING"
+    [w] = [w for w in env.warnings if w["code"] == "sequence_joins_dropped"]
+    assert w["files"] == [str(state.file)]
+    assert "dropped:" in w["message"]
+    if isinstance(bad, list) and isinstance(bad[0], dict) and "from" in bad[0]:
+        assert "001_a.mp4 \u2192 002_b.mp4" in w["message"]
+
+
+def test_a_mixed_saved_joins_list_is_dropped_whole_and_every_join_named(
+    project: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    good = json.loads((project / "ui" / "review.json").read_text())["joins"][0]
+    _set_joins(project, [good, {"from": "p.mp4", "to": "q.mp4", "transition": "cut"}])
+    with caplog.at_level("WARNING"):
+        assert sequence.joins(sequence.load(project)) == []
+    [msg] = [r.getMessage() for r in caplog.records if "saved joins" in r.getMessage()]
+    assert f"{good['a']} \u2192 {good['b']}" in msg
+    assert "p.mp4 \u2192 q.mp4" in msg
+
+
+def test_assemble_sequence_json_warns_of_dropped_joins(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    joined = []
+    monkeypatch.setattr(assemble, "export_clips", _fake_export)
+    monkeypatch.setattr(assemble, "assemble", lambda d, out, join: joined.append(join) or out)
+    _set_joins(project, [{"from": "a.mp4", "to": "b.mp4", "transition": "cut"}])
+    code, doc = run_json(capsys, ["assemble", "p", "--sequence"])
+    assert code == 0, doc["error"]
+    assert joined[0].joins is None
+    assert doc["warnings"][0]["files"] == [str(project / "ui" / "review.json")]
+    assert [w["code"] for w in doc["warnings"]].count("sequence_joins_dropped") == 1
