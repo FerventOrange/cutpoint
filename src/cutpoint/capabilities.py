@@ -9,6 +9,7 @@ it) and what *transcription* runs on. Nothing here installs or downloads anythin
 from __future__ import annotations
 
 import importlib.util
+import platform
 import re
 import sys
 from pathlib import Path
@@ -34,7 +35,10 @@ SDK_NEEDS_NVIDIA = (
 _VENDORS = {
     "nvidia": ("0x10de", re.compile(r"nvidia", re.I)),
     "amd": ("0x1002", re.compile(r"amd|radeon", re.I)),
+    "intel": ("0x8086", re.compile(r"intel", re.I)),
+    "apple": ("0x106b", re.compile(r"apple", re.I)),
 }
+# Vendors that are only reported (``capabilities``): no decoder, encoder or device choice reads them.
 
 
 def _adapters() -> list[str]:
@@ -42,6 +46,8 @@ def _adapters() -> list[str]:
     if sys.platform.startswith("linux"):
         drm = Path("/sys/class/drm")
         return [p.read_text().strip().lower() for p in drm.glob("card*/device/vendor")]
+    if sys.platform == "darwin":  # Apple Silicon: the GPU is in the SoC, there is no PCI id
+        return ["apple"] if platform.machine() == "arm64" else []
     if sys.platform != "win32":
         return []
     return [desc for desc, _ in _windows_display_adapters()]
@@ -68,16 +74,26 @@ def _compiled_encoders() -> set[str]:
     return {c for c in VIDEO_CODECS.values() if re.search(rf"\s{c}\s", out)}
 
 
-def _transcription() -> dict[str, Any]:
+# What ``capabilities`` says about a GPU of each non-NVIDIA vendor that is found.
+_NOT_USED = {
+    "amd": "AMD GPU found: not used for transcription or torch models (see #1434)",
+    "intel": "Intel GPU found: not used yet (see #1434)",
+    "apple": "Apple Silicon found: not used yet (see #1434)",
+}
+
+
+def _transcription(vendors: dict[str, bool] | None = None) -> dict[str, Any]:
     from cutpoint.transcribe import cuda_available  # noqa: PLC0415 - may import ctranslate2
 
     cuda = cuda_available()
-    return {
-        "engine": "faster-whisper",
-        "device": "cuda" if cuda else "cpu",
-        "note": "NVIDIA CUDA is used when its libraries load; AMD and other GPUs are not used "
-        "for transcription, which runs on the CPU.",
-    }
+    note = (
+        "NVIDIA CUDA is used when its libraries load; AMD and other GPUs are not used "
+        "for transcription, which runs on the CPU."
+    )
+    found = [msg for name, msg in _NOT_USED.items() if (vendors or {}).get(name)]
+    if found:
+        note += " " + "; ".join(found) + "."
+    return {"engine": "faster-whisper", "device": "cuda" if cuda else "cpu", "note": note}
 
 
 def _nvidia_driver_usable() -> bool:
@@ -91,6 +107,26 @@ def nvidia_present() -> bool:
     return gpu_vendors()["nvidia"] or _nvidia_driver_usable()
 
 
+def _gpu_backend(torch: Any, cuda_available: bool) -> tuple[str, str | None]:
+    """The GPU backend torch reaches: ``cuda`` (NVIDIA), ``rocm`` (``torch.version.hip``; HIP
+    answers ``torch.cuda.is_available()`` too), ``xpu`` (Intel), ``mps`` (Apple) or ``none``,
+    with the build version (of the CUDA or ROCm build, also for ``none``). Reporting only: no
+    device is chosen from it, and none of these checks initialises a device."""
+    hip = getattr(torch.version, "hip", None)
+    if cuda_available:
+        return ("rocm", hip) if hip else ("cuda", torch.version.cuda)
+    xpu = getattr(torch, "xpu", None)
+    try:
+        if xpu is not None and xpu.is_available():
+            return "xpu", getattr(torch.version, "xpu", None)
+        mps = getattr(getattr(torch, "backends", None), "mps", None)
+        if mps is not None and mps.is_available():
+            return "mps", None
+    except (RuntimeError, OSError):
+        pass
+    return "none", hip or torch.version.cuda
+
+
 def _torch(nvidia_driver: bool) -> dict[str, Any]:
     """Whether torch (``events`` extra) is installed, its CUDA build and whether it reaches the
     GPU; ``warning`` and ``fix`` when a usable NVIDIA driver is here but torch cannot use it."""
@@ -101,6 +137,8 @@ def _torch(nvidia_driver: bool) -> dict[str, Any]:
         "version": None,
         "cuda_build": None,
         "cuda_available": False,
+        "backend": None,
+        "backend_version": None,
         "error": None,
         "warning": None,
         "fix": None,
@@ -120,6 +158,7 @@ def _torch(nvidia_driver: bool) -> dict[str, Any]:
             "cuda_build": torch.version.cuda,
             "cuda_available": bool(torch.cuda.is_available()),
         }
+        info["backend"], info["backend_version"] = _gpu_backend(torch, info["cuda_available"])
     except (ImportError, OSError, RuntimeError) as err:  # e.g. a DLL that fails to load
         info |= {"installed": True, "error": f"{type(err).__name__}: {err}"}
         return info
@@ -206,7 +245,7 @@ def report() -> dict[str, Any]:
         "gpu_vendors_present": vendors,
         "video_encoders": encoders,
         "active_video_encoder": active,
-        "transcription": _transcription(),
+        "transcription": _transcription(vendors),
         "torch": torch_info,
         "insta360_sdk": _insta360_sdk(vendors["nvidia"] or nvidia_driver),
     }
@@ -219,7 +258,9 @@ def format_report(data: dict[str, Any]) -> str:
     lines = [
         f"Edition: {data['edition']}{lite}",
         f"GPU vendors present: NVIDIA {'yes' if v['nvidia'] else 'no'}, "
-        f"AMD {'yes' if v['amd'] else 'no'} (hardware only; says nothing about usable runtimes)",
+        f"AMD {'yes' if v['amd'] else 'no'}, Intel {'yes' if v.get('intel') else 'no'}, "
+        f"Apple {'yes' if v.get('apple') else 'no'} "
+        "(hardware only; says nothing about usable runtimes)",
         "Video encoders (a short clip was really encoded with each):",
     ]
     for kind, e in data["video_encoders"].items():
@@ -239,8 +280,14 @@ def format_report(data: dict[str, Any]) -> str:
     elif tc["error"]:
         lines.append(f"torch: installed but does not load ({tc['error']})")
     else:
+        backend = tc.get("backend")
         build = f"CUDA {tc['cuda_build']} build" if tc["cuda_build"] else "CPU-only build"
         gpu = "uses the GPU" if tc["cuda_available"] else "runs on the CPU"
+        if backend == "rocm":
+            build = f"ROCm {tc['backend_version']} build"
+        elif backend in ("xpu", "mps"):
+            build = f"{backend.upper()} backend"
+            gpu = "reaches the GPU, not used yet (see #1434)"
         lines.append(f"torch: {tc['version']}, {build}, {gpu}")
     if tc["warning"]:
         lines += [f"  WARNING: {tc['warning']}", f"  Fix: {tc['fix']}"]
