@@ -476,6 +476,31 @@ def test_a_plain_moment_partly_over_an_exact_one_is_kept_and_held_at_it(plan_env
     assert "Dropped" not in caplog.text
 
 
+def test_an_exact_moment_inside_an_exact_one_is_kept(plan_env, caplog):
+    run, _ = plan_env
+    ordered = [
+        _moment("w", SRC_A, 5.0, 8.0, label="w", **EXACT),
+        _moment("n", SRC_A, 6.0, 7.0, label="n", **EXACT),
+    ]
+    with caplog.at_level("WARNING"):
+        plans = run(ordered)
+    assert _names(plans) == {"001_w.mp4": (5.0, 8.0), "002_n.mp4": (6.0, 7.0)}
+    assert "Dropped" not in caplog.text
+
+
+def test_a_plain_moment_spanning_two_touching_exact_ones_is_kept(plan_env, caplog):
+    run, _ = plan_env
+    ordered = [
+        _moment("a", SRC_A, 5.0, 7.0, label="a", **EXACT),
+        _moment("b", SRC_A, 7.0, 9.0, label="b", **EXACT),
+        _moment("span", SRC_A, 6.0, 8.0, label="span"),
+    ]
+    with caplog.at_level("WARNING"):
+        plans = run(ordered)
+    assert sorted(_names(plans)) == ["001_a.mp4", "002_b.mp4", "003_span.mp4"]
+    assert "Dropped" not in caplog.text
+
+
 def test_a_plain_moment_inside_a_plain_one_is_still_left_to_the_speech_pass(plan_env, caplog):
     run, _ = plan_env
     ordered = [_moment("o", SRC_A, 5.0, 20.0, label="o"), _moment("i", SRC_A, 6.0, 7.0, label="i")]

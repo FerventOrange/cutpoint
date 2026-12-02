@@ -867,9 +867,9 @@ def _plan_edges(
         tkey = None
         if memo is not None:
             if src not in keys:
-                kept = speech_events is not None and events is not None  # a kept grouping
+                grouped = speech_events is not None and events is not None  # a kept grouping
                 ev_digest = (
-                    memo.events_digest(events, str(Path(m["source"]))) if kept else digest(evs)
+                    memo.events_digest(events, str(Path(m["source"]))) if grouped else digest(evs)
                 )
                 keys[src] = (source_inputs(src, language), ev_digest)
             tkey = (keys[src], start, end, limit, settings, evented, event_settings)
