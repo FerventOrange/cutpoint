@@ -1292,20 +1292,31 @@ LAYOUTS = 80
 
 @needs_ffmpeg
 def test_no_exact_cut_plays_footage_it_cut(planner, video) -> None:
-    """Seeded, as the probe of #1433: random plain rows, one exact cut_range each; no row plays
-    footage the cut took out of another row."""
-    rng = random.Random(1433)
+    """Seeded, as the probe of #1433: random rows (some exact), one exact cut_range each, half
+    of them over a whole row (an exact one where there is one) and a little of its neighbours;
+    no row plays footage the cut took out of another row."""
+    rng = random.Random(1437)
     went = 0
     for _ in range(LAYOUTS):
         rows = []
         for i in range(rng.randint(2, 4)):
             a = round(rng.uniform(0.0, 8.5), 2)
-            rows.append(row(f"r{i}", video, a, round(min(10.0, a + rng.uniform(0.4, 2.5)), 2)))
+            end = round(min(10.0, a + rng.uniform(0.4, 2.5)), 2)
+            rows.append(
+                row(f"r{i}", video, a, end, **({"exact": True} if rng.random() < 0.15 else {}))
+            )
         plan0 = planner.plan(rows)
         if replayed(planner, rows, plan0):
             continue
-        a = round(rng.uniform(0.0, total(planner, rows, plan0) - 0.5), 2)
-        b = round(a + 0.5 + rng.uniform(0.0, 2.0), 2)
+        if rng.random() < 0.5:
+            edit = ops.amounts.edit_map(rows, plan0)
+            shown = [(r, s) for r, s in zip(rows, edit, strict=True) if s[1] > s[0]]
+            e0, e1 = rng.choice([s for r, s in shown if r.get("exact")] or [s for _r, s in shown])
+            a = round(max(0.0, e0 - rng.uniform(0.0, 0.6)), 2)
+            b = round(e1 + rng.uniform(0.0, 0.6), 2)
+        else:
+            a = round(rng.uniform(0.0, total(planner, rows, plan0) - 0.5), 2)
+            b = round(a + 0.5 + rng.uniform(0.0, 2.0), 2)
         out = apply(
             rows, {"op": "cut_range", "edit_from": a, "edit_to": b, "exact": True}, planner, video
         )
@@ -1315,3 +1326,50 @@ def test_no_exact_cut_plays_footage_it_cut(planner, video) -> None:
             assert replays_cut(planner, rows, out, a, b, (plan0, plan)) == [], (rows, a, b)
             assert replayed(planner, out.after, plan) == [], (rows, a, b, out.after)
     assert went >= LAYOUTS // 2
+
+
+@needs_ffmpeg
+def test_an_exact_cut_that_removes_an_exact_row_keeps_its_footage_out(planner, video) -> None:
+    """The cut (edit 2.96-3.58) removes the exact r2 4.54-4.97 whole. r0 5.14-5.98, whose lead
+    stopped at r2, would lead back over r2's footage: it keeps its edges (#1433 R1)."""
+    before = [
+        row("r0", video, 5.14, 5.98),
+        row("r1", video, 1.7, 3.41),
+        row("r2", video, 4.54, 4.97, exact=True),
+    ]
+    plan0 = planner.plan(before)
+    op = {"op": "cut_range", "edit_from": 2.96, "edit_to": 3.58, "exact": True}
+    out = apply(before, op, planner, video)
+    assert out.error is None
+    assert "r2" not in spans(out.after)
+    plan = planner.plan(out.after)
+    assert plan["r0"][0] >= 4.97 - 1e-3 and plan["r0"] == plan0["r0"]
+    assert replays_cut(planner, before, out, 2.96, 3.58) == []
+    assert replayed(planner, out.after) == []
+
+
+@needs_ffmpeg
+def test_an_exact_shorten_that_removes_a_row_keeps_its_footage_out(
+    planner, video, tmp_path
+) -> None:
+    """Shortening 1.55 s from the start removes r0 2.42-4.36 whole; r1 1.87-2.33, whose tail
+    stopped at r0, would run on over r0's footage: it keeps its edges (#1433 R1)."""
+    other = tmp_path / "videos" / "other.mp4"
+    shutil.copy(video, other)
+    before = [
+        row("r0", video, 2.42, 4.36),
+        row("r1", video, 1.87, 2.33),
+        row("r2", video, 5.63, 7.15),
+        row("s0", other, 0.5, 2.0),
+        row("s1", other, 3.0, 4.5),
+    ]
+    plan0 = planner.plan(before)
+    op = {"op": "shorten", "seconds": 1.55, "from": "start", "exact": True}
+    out = apply(before, op, planner, video, other)
+    assert out.error is None
+    assert "r0" not in spans(out.after)
+    gone = plan0["r0"]
+    for rid, (src, s, e) in visible(planner, out.after).items():
+        if src == str(video):
+            assert min(e, gone[1]) - max(s, gone[0]) <= 2e-3, (rid, (s, e), gone)
+    assert replayed(planner, out.after) == []

@@ -1073,7 +1073,8 @@ def _removed_spans(
     parts: list[tuple[float, float]],
 ) -> list[tuple[str, float, float]]:
     """The source ranges ``(source, start, end)`` an exact range op took out of the edit: of
-    each plain row of ``before`` it removed or made exact (its pieces in ``after``: ``parents``),
+    each plain row of ``before`` it removed or made exact (its pieces in ``after``: ``parents``)
+    and each exact row it removed whole (#1433),
     the footage it played before (at ``planned``) that its rows in ``after`` no longer cover,
     only where that footage meets the source range of the edit-time ``parts`` the op asked
     (``before`` at ``spans`` in edit time), or of a row removed whole. A tail or lead an exact
@@ -1093,7 +1094,12 @@ def _removed_spans(
     for r in before:
         rid = r["id"]
         ps, pe = (planned or {}).get(rid, (r["start"], r["end"]))
-        if r.get("exact") or pe - ps <= EPS or (rid in kept and not kept[rid].get("exact")):
+        # an exact row the op left pieces of kept its footage; one removed whole did not
+        if (
+            (r.get("exact") and rid in left)
+            or pe - ps <= EPS
+            or (rid in kept and not kept[rid].get("exact"))
+        ):
             continue
         gone = []
         at = ps
@@ -1828,7 +1834,11 @@ def _shorten(
                 continue
             kept.append(r)
         if exact:  # rows made exact leave the export's separation: their neighbours are pinned
-            kept, info.pins = _pin_neighbours(rows, kept, planner, edges)
+            # the footage of the rows it removed whole stays out (#1433)
+            gone = [
+                (r["source"], *edges[r["id"]]) for r in rows if r["id"] in info.removed and edges
+            ]
+            kept, info.pins = _pin_neighbours(rows, kept, planner, edges, cut=gone)
             if info.pins.refused:  # a try that replays footage gives nothing
                 return [dict(r) for r in rows], info
         # the rows it cut or removed next to an exact row it left whole (#1421)
