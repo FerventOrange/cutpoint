@@ -332,7 +332,8 @@ def test_an_edge_set_into_a_neighbours_own_range_is_refused(planner, video) -> N
 def test_a_cut_through_a_neighbours_tail_stays_cut(planner, video) -> None:
     """r0 1.0-2.47 plans to 3.58 with its tail; the cut (edit 2.2-2.93) takes 3.2-3.58 of that
     tail and r1's start up to 3.93. Grown to r1's new start, r0 would play the cut stretch
-    again and the edit would get no shorter: r0 keeps its edges, as before #1430."""
+    again. Kept at its edges (before #1461), it played 3.2-3.58 itself: r0 is exact up to where
+    the cut starts, and the edit is the 0.73 s asked shorter (#1461)."""
     before = [
         row("r0", video, 1.0, 2.47),
         row("r1", video, 3.58, 4.85),
@@ -343,14 +344,13 @@ def test_a_cut_through_a_neighbours_tail_stays_cut(planner, video) -> None:
     out = apply(before, op, planner, video)
     assert out.error is None
     after = spans(out.after)
-    assert after["r0"] == (1.0, 3.58, True)
+    assert after["r0"] == (1.0, pytest.approx(3.2, abs=1e-3), True)
     assert after["r1"] == (pytest.approx(3.935, abs=1e-3), 4.85, True)
     assert after["r2"] == (5.39, 7.17, False) and after["r3"] == (8.33, 9.9, False)
-    assert total(planner, before) - total(planner, out.after) == pytest.approx(0.355, abs=0.01)
+    assert total(planner, before) - total(planner, out.after) == pytest.approx(0.735, abs=0.01)
+    assert plays_cut(planner, before, out, 2.2, 2.934722) == []
     assert replayed(planner, out.after) == [] and pair_depths(planner, out.after) == {}
-    assert out.adjustments == [
-        "Cut 0:02.2\u20130:02.9 of the edit: shortened 1; 0.4 s cut; 1 clip next to it keeps its edges."
-    ]
+    assert out.adjustments == ["Cut 0:02.2\u20130:02.9 of the edit: shortened 2; 0.7 s cut."]
 
 
 @needs_ffmpeg
@@ -1241,11 +1241,41 @@ def replays_cut(
     ]
 
 
+def plays_cut(
+    planner: Any,
+    before: list[dict[str, Any]],
+    out: Any,
+    first: float,
+    last: float,
+    plans: tuple[dict, dict] | None = None,
+) -> list[tuple[str, float, float]]:
+    """The rows of ``out.after`` whose planned range plays footage the exact cut of edit seconds
+    ``first``-``last`` took, the row it took it from included (a planned tail or lead it took:
+    #1461): what a row of ``before`` played there, unless it is an exact row the cut left whole;
+    as ``(id, start, end)`` of the overlap. ``plans``: the plans of ``before`` and ``out.after``
+    when already made."""
+    plan0, plan = plans or (planner.plan(before), planner.plan(out.after))
+    kept = {r["id"]: r for r in out.after}
+    taken = []
+    for r, (e0, e1) in zip(before, ops.amounts.edit_map(before, plan0), strict=True):
+        a, b = max(first, e0), min(last, e1)
+        if b - a > 1e-3 and not (r.get("exact") and kept.get(r["id"]) == r):
+            ps = plan0[r["id"]][0]
+            taken.append((r["source"], ps + a - e0, ps + b - e0))
+    return [
+        (x["id"], max(a, plan[x["id"]][0]), min(b, plan[x["id"]][1]))
+        for x in out.after
+        for src, a, b in taken
+        if x["source"] == src and min(b, plan[x["id"]][1]) - max(a, plan[x["id"]][0]) > 2e-3
+    ]
+
+
 @needs_ffmpeg
 def test_an_exact_cut_that_removes_a_row_keeps_its_footage_out(planner, video) -> None:
-    """r0 0.36-2.58 plans to 3.07, where r1 starts; the cut (edit 2.23-4.0) removes r1 whole and
-    makes r2 exact from 4.68. r0's tail, no longer held by r1, would run on to 4.68 over r1's
-    footage: r0 keeps its edges instead, and the cut footage stays out (#1433)."""
+    """r0 0.36-2.58 plans to 3.07, where r1 starts; the cut (edit 2.71-4.0, from r0's planned
+    end) removes r1 whole and makes r2 exact from 4.68. r0's tail, no longer held by r1, would
+    run on to 4.68 over r1's footage: r0 keeps its edges instead, and the cut footage stays out
+    (#1433). The cut started at edit 2.23 before #1461, in r0's tail, which r0 then kept."""
     before = [
         row("r0", video, 0.36, 2.58),
         row("r1", video, 3.07, 3.86),
@@ -1254,7 +1284,7 @@ def test_an_exact_cut_that_removes_a_row_keeps_its_footage_out(planner, video) -
     plan0 = planner.plan(before)
     out = apply(
         before,
-        {"op": "cut_range", "edit_from": 2.23, "edit_to": 4.0, "exact": True},
+        {"op": "cut_range", "edit_from": 2.71, "edit_to": 4.0, "exact": True},
         planner,
         video,
     )
@@ -1263,7 +1293,8 @@ def test_an_exact_cut_that_removes_a_row_keeps_its_footage_out(planner, video) -
     assert "r1" not in after and after["r2"][2] is True
     assert after["r0"] == (*(round(t, 3) for t in plan0["r0"]), True)
     assert planner.plan(out.after)["r0"] == plan0["r0"]
-    assert replays_cut(planner, before, out, 2.23, 4.0) == []
+    assert replays_cut(planner, before, out, 2.71, 4.0) == []
+    assert plays_cut(planner, before, out, 2.71, 4.0) == []
     assert replayed(planner, out.after) == []
     assert any("1 clip next to it keeps its edges" in line for line in out.adjustments)
 
@@ -1288,23 +1319,47 @@ def test_an_exact_cut_of_a_whole_row_alone_keeps_its_footage_out(planner, video)
 
 
 LAYOUTS = 80
+TAIL_LAYOUTS = 15
+
+
+def layout(rng: random.Random, video: Path) -> list[dict[str, Any]]:
+    """2 to 4 random rows of ``video``, about 15% of them exact."""
+    rows = []
+    for i in range(rng.randint(2, 4)):
+        a = round(rng.uniform(0.0, 8.5), 2)
+        end = round(min(10.0, a + rng.uniform(0.4, 2.5)), 2)
+        rows.append(row(f"r{i}", video, a, end, **({"exact": True} if rng.random() < 0.15 else {})))
+    return rows
+
+
+def tail_or_lead(
+    rows: list[dict[str, Any]], plan: dict[str, tuple[float, float]]
+) -> list[tuple[float, float]]:
+    """The edit seconds of each plain row's planned tail (past its end) and lead (before its
+    start) of more than 0.15 s."""
+    out = []
+    for r, (e0, e1) in zip(rows, ops.amounts.edit_map(rows, plan), strict=True):
+        ps, pe = plan[r["id"]]
+        if r.get("exact") or e1 <= e0:
+            continue
+        if pe - r["end"] > 0.15:
+            out.append((e1 - (pe - r["end"]), e1))
+        if r["start"] - ps > 0.15:
+            out.append((e0, e0 + r["start"] - ps))
+    return out
 
 
 @needs_ffmpeg
 def test_no_exact_cut_plays_footage_it_cut(planner, video) -> None:
     """Seeded, as the probe of #1433: random rows (some exact), one exact cut_range each, half
     of them over a whole row (an exact one where there is one) and a little of its neighbours;
-    no row plays footage the cut took out of another row."""
+    no row plays footage the cut took, out of another row or out of its own planned tail or
+    lead (#1461). Then cuts inside a plain row's planned tail or lead only: each goes through
+    and takes at least what it asked (#1461)."""
     rng = random.Random(1437)
     went = 0
     for _ in range(LAYOUTS):
-        rows = []
-        for i in range(rng.randint(2, 4)):
-            a = round(rng.uniform(0.0, 8.5), 2)
-            end = round(min(10.0, a + rng.uniform(0.4, 2.5)), 2)
-            rows.append(
-                row(f"r{i}", video, a, end, **({"exact": True} if rng.random() < 0.15 else {}))
-            )
+        rows = layout(rng, video)
         plan0 = planner.plan(rows)
         if replayed(planner, rows, plan0):
             continue
@@ -1324,8 +1379,30 @@ def test_no_exact_cut_plays_footage_it_cut(planner, video) -> None:
             went += 1
             plan = planner.plan(out.after)
             assert replays_cut(planner, rows, out, a, b, (plan0, plan)) == [], (rows, a, b)
+            assert plays_cut(planner, rows, out, a, b, (plan0, plan)) == [], (rows, a, b)
             assert replayed(planner, out.after, plan) == [], (rows, a, b, out.after)
     assert went >= LAYOUTS // 2
+    rng = random.Random(1461)
+    tails = 0
+    while tails < TAIL_LAYOUTS:
+        rows = layout(rng, video)
+        plan0 = planner.plan(rows)
+        found = tail_or_lead(rows, plan0)
+        if replayed(planner, rows, plan0) or not found:
+            continue
+        tails += 1
+        x0, x1 = rng.choice(found)
+        a = round(rng.uniform(x0, x1 - 0.12), 3)
+        b = round(rng.uniform(a + 0.1, x1), 3)
+        out = apply(
+            rows, {"op": "cut_range", "edit_from": a, "edit_to": b, "exact": True}, planner, video
+        )
+        assert out.error is None, (rows, a, b, out.error)
+        plan = planner.plan(out.after)
+        assert plays_cut(planner, rows, out, a, b, (plan0, plan)) == [], (rows, a, b)
+        assert replayed(planner, out.after, plan) == [], (rows, a, b, out.after)
+        cut = total(planner, rows, plan0) - total(planner, out.after, plan)
+        assert cut >= b - a - 1e-3, (rows, a, b, out.after)
 
 
 @needs_ffmpeg
@@ -1373,3 +1450,74 @@ def test_an_exact_shorten_that_removes_a_row_keeps_its_footage_out(
         if src == str(video):
             assert min(e, gone[1]) - max(s, gone[0]) <= 2e-3, (rid, (s, e), gone)
     assert replayed(planner, out.after) == []
+
+
+@needs_ffmpeg
+def test_an_exact_cut_inside_a_rows_tail_ends_the_row_where_it_starts(planner, video) -> None:
+    """r0 1.0-2.47 plans to 3.58 with its smart tail; the cut (edit 1.8-2.3) takes 2.8-3.3 of
+    that tail only. Left plain, r0 planned the tail back and the cut footage played, or the cut
+    was refused as making the edit longer: r0 is exact up to 2.8 now and the rest of its tail
+    goes with the cut (#1461)."""
+    before = [
+        row("r0", video, 1.0, 2.47),
+        row("r1", video, 3.58, 4.85),
+        row("r2", video, 5.39, 7.17),
+        row("r3", video, 8.33, 9.9),
+    ]
+    op = {"op": "cut_range", "edit_from": 1.8, "edit_to": 2.3, "exact": True}
+    out = apply(before, op, planner, video)
+    assert out.error is None
+    assert spans(out.after) == {
+        "r0": (1.0, 2.8, True),
+        "r1": (3.58, 4.85, False),
+        "r2": (5.39, 7.17, False),
+        "r3": (8.33, 9.9, False),
+    }
+    assert total(planner, before) - total(planner, out.after) == pytest.approx(0.78, abs=0.01)
+    assert plays_cut(planner, before, out, 1.8, 2.3) == []
+    assert replayed(planner, out.after) == []
+    assert out.adjustments == [
+        "Cut 0:01.8\u20130:02.6 of the edit (end moved +0.3 s to take the rest of a clip): "
+        "shortened 1; 0.8 s cut."
+    ]
+
+
+@needs_ffmpeg
+def test_an_exact_cut_inside_a_rows_lead_starts_the_row_where_it_ends(planner, video) -> None:
+    """With 1.5 s pads r1 7.0-8.0 plans from 6.1; the cut (edit 3.6-4.0) takes 6.3-6.7 of that
+    lead only. r1 is exact from 6.7 now, so the lead does not come back (the rest of it goes
+    with the cut, and an exact piece drops its padded tail, as since #1409); r0, whose padded
+    tail stopped where r1's lead began, would run on over the cut footage: it keeps its edges
+    (#1461)."""
+    padded = padded_no_tail(planner)
+    before = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
+    op = {"op": "cut_range", "edit_from": 3.6, "edit_to": 4.0, "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error is None
+    assert spans(out.after) == {"r0": (2.1, 5.5, True), "r1": (6.7, 8.0, True)}
+    assert plays_cut(padded, before, out, 3.6, 4.0) == []
+    assert replayed(padded, out.after) == []
+    assert out.adjustments == [
+        "Cut 0:03.4\u20130:04.0 of the edit (start moved -0.2 s to take the rest of a clip): "
+        "shortened 1; 2.1 s cut of the 0.4 s asked (1.5 s more, as an exact clip drops its lead or "
+        "tail); "
+        "1 clip next to it keeps its edges."
+    ]
+
+
+@needs_ffmpeg
+def test_the_line_says_an_exact_clip_drops_its_lead_or_tail(planner, video) -> None:
+    """With 1.5 s pads r0 1.0-2.0 plans 0.0-3.5; the exact cut (edit 3.0-3.4) makes r0 exact
+    1.0-3.0, so its lead (edit 0-1.0), at an edge no cut touched, goes too. The line names
+    that, not the export moving clip ends (#1461 R1)."""
+    padded = padded_no_tail(planner)
+    before = [row("r0", video, 1.0, 2.0), row("r1", video, 6.0, 7.0)]
+    op = {"op": "cut_range", "edit_from": 3.0, "edit_to": 3.4, "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error is None
+    assert spans(out.after)["r0"] == (1.0, 3.0, True)
+    assert out.adjustments == [
+        "Cut 0:03.0\u20130:03.5 of the edit (end moved +0.1 s to take the rest of a clip): "
+        "shortened 1; 1.5 s cut of the 0.4 s asked (1 s more, as an exact clip drops its lead "
+        "or tail)."
+    ]
