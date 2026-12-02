@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from conftest import needs_ffmpeg, run_json, write
-from cutpoint import assemble, clips, sequence, sources
+from cutpoint import assemble, clips, jsonout, sequence, sources
 from cutpoint.assistant import edges
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.segments import moment_id
@@ -180,12 +180,13 @@ def test_the_exported_edges_are_those_the_sequence_plans(
 
 
 @needs_ffmpeg
-def test_a_plain_row_inside_an_exact_row_exports_its_own_edges_with_smart_tails(
-    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys
+@pytest.mark.parametrize("off", [[], ["--no-smart-tail", "--no-speech-aware"]])
+def test_a_plain_row_inside_an_exact_row_is_left_out_of_the_export(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys, off: list[str]
 ) -> None:
-    """#1426's export repro: p 6.39-7.33 inside the exact w 5.03-8.44. With Smart tails on (the
-    default) p exported 6.39-9.1 and the final was 6.13 s, 6.39-8.44 playing twice; p now keeps
-    its own edges and the final is the two rows, 3.41 + 0.94 s."""
+    """#1427's repro: p 6.39-7.33 inside the exact w 5.03-8.44 played 0.94 s twice. The export
+    leaves p out with a nested_clip_dropped warning naming both clips, and the final is w
+    alone, the length ``sequence show`` plans."""
     said = [(1.0, 1.5), (1.6, 2.0), (5.0, 5.5), (5.6, 6.0), (7.1, 7.6)]
     monkeypatch.setattr(
         sources, "source_words", lambda _s, _l=None: [
@@ -194,15 +195,23 @@ def test_a_plain_row_inside_an_exact_row_exports_its_own_edges_with_smart_tails(
     )  # fmt: skip
     p = _project(home, str(video), [(5.03, 8.44, True), (6.39, 7.33, False)])
     w, q = (r["id"] for r in _segments(p))
-    code, doc = run_json(capsys, ["clips", "p", "--sequence"])
+    code, doc = run_json(capsys, ["clips", "p", "--sequence", *off])
     assert code == 0, doc["error"]
+    [warn] = [x for x in doc["warnings"] if x["code"] == "nested_clip_dropped"]
+    assert warn["message"].endswith("inside an exact clip of the same source and were left out: "
+                                    "002_m2.mp4")  # fmt: skip
     manifest = json.loads((p / "clips" / "manifest.json").read_text(encoding="utf-8"))
     got = {c["id"]: (c["start"], c["end"]) for c in manifest["clips"]}
-    assert got[w] == pytest.approx((5.03, 8.44), abs=0.01)
-    assert got[q] == pytest.approx((6.39, 7.33), abs=0.01)  # main: 6.39-9.1
-    code, doc = run_json(capsys, ["assemble", "p", "--sequence"])
+    assert set(got) == {w} and got[w] == pytest.approx((5.03, 8.44), abs=0.01)
+    assert q not in got
+    code, doc = run_json(capsys, ["assemble", "p", "--sequence", *off])
     assert code == 0, doc["error"]
-    assert probe(p / "final.mp4").duration == pytest.approx(3.41 + 0.94, abs=0.1)  # main: 6.13
+    final = probe(p / "final.mp4").duration
+    assert final == pytest.approx(3.41, abs=0.1)  # main: 3.41 + 0.94
+    if not off:  # the planner sequence show uses: the same length, p at zero
+        code, doc = run_json(capsys, ["sequence", "show", "p"])
+        assert code == 0, doc["error"]
+        assert doc["outputs"]["length"] == pytest.approx(final, abs=0.1)
 
 
 @pytest.mark.parametrize("bad", ["duplicate", "too_many"])
@@ -216,3 +225,70 @@ def test_invalid_saved_joins_are_not_used(project: Path, bad: str) -> None:
     )
     write(project / "ui" / "review.json", json.dumps(doc))
     assert sequence.joins(sequence.load(project)) == []
+
+
+def _set_joins(project: Path, joins: object) -> None:
+    doc = json.loads((project / "ui" / "review.json").read_text())
+    doc["joins"] = joins
+    write(project / "ui" / "review.json", json.dumps(doc))
+
+
+def test_valid_saved_joins_apply_without_a_warning(
+    project: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    saved = json.loads((project / "ui" / "review.json").read_text())["joins"]
+    with caplog.at_level("WARNING"):
+        assert sequence.joins(sequence.load(project)) == saved
+    assert not caplog.records
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [{"from": "001_a.mp4", "to": "002_b.mp4", "transition": "fade"}],  # the old format
+        [{"a": "x1", "b": "x2", "transition": "wipe"}],
+        "fade",
+        {"a": "x1"},
+        [7, None],
+    ],
+)
+def test_dropped_saved_joins_warn_once_in_the_log_and_json(
+    project: Path, caplog: pytest.LogCaptureFixture, bad: object
+) -> None:
+    _set_joins(project, bad)
+    state = sequence.load(project)
+    with jsonout.run("assemble") as env, caplog.at_level("WARNING"):
+        assert sequence.joins(state) == []
+    [rec] = [r for r in caplog.records if "saved joins" in r.getMessage()]
+    assert rec.levelname == "WARNING"
+    [w] = [w for w in env.warnings if w["code"] == "sequence_joins_dropped"]
+    assert w["files"] == [str(state.file)]
+    assert "dropped:" in w["message"]
+    if isinstance(bad, list) and isinstance(bad[0], dict) and "from" in bad[0]:
+        assert "001_a.mp4 \u2192 002_b.mp4" in w["message"]
+
+
+def test_a_mixed_saved_joins_list_is_dropped_whole_and_every_join_named(
+    project: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    good = json.loads((project / "ui" / "review.json").read_text())["joins"][0]
+    _set_joins(project, [good, {"from": "p.mp4", "to": "q.mp4", "transition": "cut"}])
+    with caplog.at_level("WARNING"):
+        assert sequence.joins(sequence.load(project)) == []
+    [msg] = [r.getMessage() for r in caplog.records if "saved joins" in r.getMessage()]
+    assert f"{good['a']} \u2192 {good['b']}" in msg
+    assert "p.mp4 \u2192 q.mp4" in msg
+
+
+def test_assemble_sequence_json_warns_of_dropped_joins(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    joined = []
+    monkeypatch.setattr(assemble, "export_clips", _fake_export)
+    monkeypatch.setattr(assemble, "assemble", lambda d, out, join: joined.append(join) or out)
+    _set_joins(project, [{"from": "a.mp4", "to": "b.mp4", "transition": "cut"}])
+    code, doc = run_json(capsys, ["assemble", "p", "--sequence"])
+    assert code == 0, doc["error"]
+    assert joined[0].joins is None
+    assert doc["warnings"][0]["files"] == [str(project / "ui" / "review.json")]
+    assert [w["code"] for w in doc["warnings"]].count("sequence_joins_dropped") == 1

@@ -197,7 +197,7 @@ def _scan(
     t0 = time.perf_counter()
     clips = []
     for d in folders:
-        clips += scan(Path(d))
+        clips += scan(Path(os.path.abspath(d)))  # noqa: PTH100 - as _set_folder_project
     if only:  # over the whole project: a number its pano.json has too is not unique
         scanned = {P.norm(c.source) for c in clips}
         known = [c for k, c in P.load(project).items() if k not in scanned]

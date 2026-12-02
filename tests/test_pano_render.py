@@ -488,6 +488,72 @@ def test_a_shared_studio_export_dated_like_two_cameras_goes_to_neither(
     assert project.find_studio_export(b, [shared])[0] == own
 
 
+def _twins(tmp_path, *folders):
+    clips = [
+        x3clip(clip_id="029", insv=[str(write(tmp_path / f / "VID_20260301_101500_00_029.insv"))])
+        for f in folders
+    ]
+    x3.assign_ids(clips)
+    return clips
+
+
+_PROBE = lambda p: SimpleNamespace(width=200, height=100, duration=1.0)  # noqa: E731
+
+
+@pytest.mark.parametrize(
+    ("name", "owners"),
+    [
+        ("VID_20260301_101500_cam-a.mp4", {"cam-a"}),
+        ("VID_20260301_101500_a.mp4", {"a"}),
+        ("VID_20260301_101500_a-cam.mp4", {"a-cam"}),
+        ("VID_20260301_101500_x-cam-a-y.mp4", {"cam-a"}),  # holds cam-a and a: the longer
+        ("VID_20260301_101500_a_cam-a.mp4", {"cam-a"}),  # both tags as whole parts
+        ("VID_20260301_101500_zed.mp4", set()),
+    ],
+)
+def test_a_export_with_a_longer_folder_tag_goes_to_that_camera_only(
+    tmp_path, monkeypatch, name, owners
+):
+    """#1358: tag a is a hyphen part of cam-a and a-cam; the longest matching tag wins."""
+    monkeypatch.setattr(ffmpeg_utils, "probe", _PROBE)
+    clips = _twins(tmp_path, "a", "cam-a", "a-cam")
+    shared = tmp_path / "exports"
+    export = write(shared / name)
+    found = {c.folder_tag[1:]: project.find_studio_export(c, [shared])[0] for c in clips}
+    assert found == {t: (export if t in owners else None) for t in found}
+
+
+def test_a_longer_tagged_export_in_a_camera_folder_is_not_that_cameras(tmp_path, monkeypatch):
+    """The name says whose export it is, also in the folder of the camera with the shorter tag."""
+    monkeypatch.setattr(ffmpeg_utils, "probe", _PROBE)
+    a, cam_a = _twins(tmp_path, "a", "cam-a")
+    export = write(tmp_path / "a" / "export" / "VID_20260301_101500_cam-a.mp4")
+    assert project.find_studio_export(a)[0] is None
+    assert project.find_studio_export(cam_a, [export.parent])[0] == export
+
+
+def test_the_longer_tag_wins_after_pano_json_is_saved_and_loaded(tmp_path, monkeypatch):
+    monkeypatch.setattr(ffmpeg_utils, "probe", _PROBE)
+    clips = _twins(tmp_path, "a", "cam-a")
+    for c in clips:
+        c.lrv = c.insv[0].replace("_00_", "_10_").replace(".insv", ".lrv")
+    shared = tmp_path / "exports"
+    export = write(shared / "VID_20260301_101500_cam-a.mp4")
+    project.save(tmp_path / "proj", clips)
+    loaded = sorted(project.load(tmp_path / "proj").values(), key=lambda c: c.folder_tag)
+    assert [c.rival_tags for c in loaded] == [["cam-a"], ["a"]]
+    assert [project.find_studio_export(c, [shared])[0] for c in loaded] == [None, export]
+
+
+def test_a_single_camera_ignores_tags_in_export_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(ffmpeg_utils, "probe", _PROBE)
+    (clip,) = _twins(tmp_path, "a")
+    assert clip.rival_tags == []
+    export = write(tmp_path / "exports" / "VID_20260301_101500_cam-a.mp4")
+    assert project.find_studio_export(clip, [export.parent])[0] == export
+    assert "rival_tags" not in clip.to_json()
+
+
 # --------------------------------------------------------------------------- orientation filter
 class TestQuatTrack:
     T = np.arange(0, 30.0, 0.001)  # 1 kHz IMU
