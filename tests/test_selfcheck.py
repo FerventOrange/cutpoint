@@ -470,6 +470,104 @@ def test_the_events_command_saves_the_findings_without_touching_scores(
     ]
 
 
+# --------------------------------------------------------------------------- refreshed on rewrite
+def feed_kills(src: str, credited: bool, n: int = 6) -> list[dict[str, Any]]:
+    return [
+        {
+            "source": src,
+            "start": 10.0 + 20 * i,
+            "end": 13.0 + 20 * i,
+            "kind": "ocr",
+            "type": "kill",
+            "label": "Ash > Bob",
+            "player": credited,
+            "player_kill": credited,
+            "player_death": False,
+            "teamkill": False,
+        }
+        for i in range(n)
+    ]
+
+
+def set_kills(project: Any, credited: bool) -> None:
+    path = project / "events.json"
+    ev = json.loads(path.read_text(encoding="utf-8"))
+    ev["settings"] = {**ev.get("settings", {}), "ocr": {"tags": ["me"]}}
+    ev["events"] = feed_kills(ev["sources"][0], credited)
+    path.write_text(json.dumps(ev), encoding="utf-8")
+
+
+def saved_checks(project: Any) -> list[str]:
+    hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
+    return codes(hl["settings"].get("self_checks") or [])
+
+
+def test_rerank_save_drops_a_finding_that_no_longer_holds(home, tmp_path) -> None:
+    project = make_project(home, tmp_path)
+    set_kills(project, credited=False)
+    rerank.rerank(project, get_style("gaming"))
+    assert saved_checks(project) == ["kills_uncredited"]
+    set_kills(project, credited=True)  # kill credit changed (player_tags fixed, feed re-read)
+    with jsonout.run("rerank") as res:
+        rerank.rerank(project, get_style("gaming"))
+    assert saved_checks(project) == []
+    assert "kills_uncredited" not in [w["code"] for w in res.warnings]
+    hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
+    assert "self_checks" not in hl["settings"]
+
+
+def test_rerank_save_keeps_a_finding_that_still_holds(home, tmp_path) -> None:
+    project = make_project(home, tmp_path)
+    set_kills(project, credited=False)
+    rerank.rerank(project, get_style("gaming"))
+    rerank.rerank(project, get_style("gaming"))
+    assert saved_checks(project) == ["kills_uncredited"]
+
+
+def test_rerank_dry_run_writes_nothing(home, tmp_path) -> None:
+    project = make_project(home, tmp_path)
+    set_kills(project, credited=False)
+    before = (project / "highlights.json").read_bytes()
+    rerank.rerank(project, get_style("gaming"), dry_run=True)
+    assert (project / "highlights.json").read_bytes() == before
+    assert not (project / "highlights.before-rerank.json").exists()
+
+
+def test_rerank_of_an_old_file_without_self_checks_does_not_crash(home, tmp_path) -> None:
+    project = make_project(home, tmp_path)
+    hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
+    hl["settings"].pop("self_checks", None)
+    (project / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    rerank.rerank(project, get_style("gaming"))
+    assert saved_checks(project) == []
+
+
+def test_the_events_command_drops_a_finding_that_no_longer_holds(tmp_path) -> None:
+    proj, src = project_of(tmp_path, [])
+    hl = cache.load_json(proj / "highlights.json")
+    hl["style_base"] = "gaming"
+    cache.save_json(proj / "highlights.json", hl)
+
+    def write(credited: bool) -> None:
+        events = feed_kills(str(src), credited)
+        cache.save_json(
+            proj / "events.json",
+            {
+                "settings": {"ocr": {"tags": ["me"]}},
+                "events": events,
+                "windows": [],
+                "sources": [str(src)],
+            },
+        )
+
+    write(False)
+    scoring.rescore_highlights(proj)
+    assert saved_checks(proj) == ["kills_uncredited"]
+    write(True)
+    scoring.rescore_highlights(proj)
+    assert saved_checks(proj) == []
+
+
 # --------------------------------------------------------------------------- ui
 @pytest.mark.parametrize("code", selfcheck.CODES)
 def test_every_self_check_code_is_a_refine_warning(code: str) -> None:
