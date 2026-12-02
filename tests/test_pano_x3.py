@@ -414,3 +414,119 @@ def test_one_recording_scanned_at_two_paths_is_not_two_cameras(home) -> None:
     assert [c.clip_id for c in (*moved, camb)] == [
         "20260301_101500_029_camera01", "20260301_101500_029_camera01", "20260301_101500_029_camb",
     ]  # fmt: skip
+
+
+def _scanned(folder: str, name: str = TWIN, size: int = 1000, frames: int = 300) -> x3.X3Clip:
+    c = _clip(f"{folder}/{name}")
+    c.bytes_insv, c.frames = size, frames
+    return c
+
+
+def _entries(tmp_path: Path) -> list[dict]:
+    import json  # noqa: PLC0415
+
+    return json.loads((tmp_path / "pano.json").read_text(encoding="utf-8"))["clips"]
+
+
+def test_rescan_from_another_root_leaves_one_entry(tmp_path: Path) -> None:
+    """#1342: the same recording through another drive letter (same size and frames) updates
+    its entry: one entry, the new path, the id kept."""
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    project.save(tmp_path, [_scanned("D:/DCIM/Camera01")])
+    project.save(tmp_path, [_scanned("E:/DCIM/Camera01")])
+    (entry,) = _entries(tmp_path)
+    assert entry["insv"] == [f"E:/DCIM/Camera01/{TWIN}"]
+    assert entry["clip_id"] == "029"
+    assert len(project.load(tmp_path)) == 1
+
+
+def test_relative_path_is_not_resolved_against_the_current_folder(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Two cameras' same-stamp recordings stay two when the working folder changes."""
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    (tmp_path / "cardA").mkdir()
+    (tmp_path / "cardB").mkdir()
+    proj = tmp_path / "proj"
+    monkeypatch.chdir(tmp_path / "cardA")
+    project.save(proj, [_scanned("DCIM/Camera01", size=1000, frames=300)])
+    monkeypatch.chdir(tmp_path)
+    project.save(proj, [_scanned(str(tmp_path / "cardB/DCIM/Camera01"), size=2000, frames=450)])
+    monkeypatch.chdir(tmp_path / "cardB")
+    assert len(project.load(proj)) == 2
+    project.save(proj, [])
+    assert len(_entries(proj)) == 2
+
+
+def test_rescan_with_another_case_leaves_one_entry(tmp_path: Path, monkeypatch) -> None:
+    """A case-insensitive path (Windows) is one folder; with no size to compare it still merges."""
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    monkeypatch.setattr(project, "path_key", lambda path, folder=None: path.lower())
+    project.save(tmp_path, [_scanned("/x/DCIM/Camera01", size=0, frames=0)])
+    project.save(tmp_path, [_scanned("/x/dcim/camera01", size=0, frames=0)])
+    (entry,) = _entries(tmp_path)
+    assert entry["insv"] == [f"/x/dcim/camera01/{TWIN}"]
+
+
+def test_old_pano_json_with_duplicates_merges_and_keeps_meta(tmp_path: Path) -> None:
+    import json  # noqa: PLC0415
+
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    a, b = _scanned("D:/DCIM/Camera01"), _scanned("E:/DCIM/Camera01")
+    a.meta, b.meta = {"camera": "X3", "orientation": {"yaw": 1}}, {"camera": "X3 new"}
+    a.clip_id, b.clip_id = "20260301_101500_029_d", "20260301_101500_029_e"  # an old tagged pair
+    (tmp_path / "pano.json").write_text(
+        json.dumps({"version": 1, "clips": [a.to_json(), b.to_json()]}), encoding="utf-8"
+    )
+    assert len(project.load(tmp_path)) == 1  # loading merges, as saving does
+    project.save(tmp_path, [])
+    (entry,) = _entries(tmp_path)
+    assert entry["clip_id"] == "029"
+    assert entry["meta"] == {"camera": "X3 new", "orientation": {"yaw": 1}}
+
+
+def test_same_stamp_recordings_of_two_cameras_stay_separate(tmp_path: Path) -> None:
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    a = _scanned("/x/camA/DCIM/Camera01", size=1000, frames=300)
+    b = _scanned("/x/camB/DCIM/Camera01", size=2000, frames=450)
+    project.save(tmp_path, [a])
+    project.save(tmp_path, [b])
+    assert sorted(e["clip_id"] for e in _entries(tmp_path)) == [
+        "20260301_101500_029_cama", "20260301_101500_029_camb",
+    ]  # fmt: skip
+    project.save(tmp_path, [_scanned("/y/camA/DCIM/Camera01", size=1000, frames=300)])
+    ids = {e["clip_id"] for e in _entries(tmp_path)}  # camA's copies stay, as on main (R1)
+    assert ids == {"20260301_101500_029_cama", "20260301_101500_029_camb"}
+
+
+def test_merge_keeps_the_kept_entry_meta_and_the_old_one_when_new_has_none(tmp_path: Path) -> None:
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    old = _scanned("D:/c")
+    old.meta = {"orientation": {"yaw": 2}, "camera": "X3"}
+    project.save(tmp_path, [old])
+    project.save(tmp_path, [_scanned("E:/c")])  # a scan without metadata
+    (entry,) = _entries(tmp_path)
+    assert entry["meta"] == {"orientation": {"yaw": 2}, "camera": "X3"}
+
+
+def test_two_camera_rescan_keeps_the_id_and_the_stitch_name(tmp_path: Path) -> None:
+    """#1106: camera A rescanned from another drive letter keeps its id (the folder tag of
+    two cameras' ids comes from the stored copies), also on load with only the new copy."""
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    project.save(tmp_path, [_scanned("D:/DCIM/Camera01", size=1000, frames=300)])
+    project.save(tmp_path, [_scanned("F:/DCIM/Camera01", size=2000, frames=450)])
+    before = {c.insv[0][:2]: c for c in project.load(tmp_path).values()}
+    ids = {k: c.clip_id for k, c in before.items()}
+    names = {k: project.sdk_output(c).name for k, c in before.items()}
+    project.save(tmp_path, [_scanned("E:/DCIM/Camera01", size=1000, frames=300)])
+    after = {c.insv[0][:2]: c for c in project.load(tmp_path).values()}  # A stays twice, as on main
+    assert after["D:"].clip_id == ids["D:"] and after["F:"].clip_id == ids["F:"]
+    assert project.sdk_output(after["D:"]).name == names["D:"]
+    assert after["E:"].clip_id == ids["D:"]  # the rescanned copy is camera A's too

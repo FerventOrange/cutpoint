@@ -343,31 +343,96 @@ def equirect_yaw_offset() -> float:
 
 
 # --------------------------------------------------------------------------- pano.json
+def _folder_key(clip: X3Clip) -> str:
+    """The clip's ``_00_`` folder as a comparable key. A relative path is not resolved
+    against the current folder (it may come from a scan made elsewhere): it matches only
+    an identical ``norm()`` string."""
+    p = (clip.insv[0] if clip.insv else clip.source).replace("\\", "/")
+    return norm(p.rsplit("/", 1)[0])
+
+
+def _same_recording(a: X3Clip, b: X3Clip) -> bool:
+    """``a`` and ``b`` (one date, time and number) are one recording scanned twice: their
+    ``.insv`` size and frame count match (another drive letter or a copy; a frame count of 0,
+    a failed probe, matches any, as in ``x3._same_recordings``) or they are in one folder.
+    Two cameras' recordings with one stamp differ in size or frames and in folder."""
+    if _folder_key(a) == _folder_key(b):
+        return True
+    return bool(
+        a.bytes_insv
+        and a.bytes_insv == b.bytes_insv
+        and (a.frames == b.frames or not (a.frames and b.frames))
+    )
+
+
+def _merge_recordings(
+    entries: list[tuple[dict[str, Any] | None, X3Clip | None]],
+) -> list[tuple[dict[str, Any] | None, X3Clip | None]]:
+    """``entries`` (``(old pano.json entry, None)`` then ``(None, new clip)``) with one entry
+    per recording (#1342). The entry kept is the newest scan's (the last new clip: the card is
+    there now), else the one whose files exist, else the last; the others' ``meta`` fills
+    its missing keys. Entries are never merged unless they are one recording (same name stamp
+    and number, and the same folder or the same size and frames). A stamp group that holds
+    two or more recordings (two cameras) is left as it is: the folder tag of their ids
+    (``x3.recording_tags``) comes from the stored copies, so dropping one would rename the
+    id and the stitch."""
+    objs = [c or X3Clip.from_json(d or {}) for d, c in entries]
+    groups: dict[str, list[int]] = {}
+    for i, o in enumerate(objs):
+        by = o.recording_id if o.insv and parse_name(o.insv[0]) else "path:" + norm(o.source)
+        groups.setdefault(by, []).append(i)
+    drop: set[int] = set()
+    for idx in groups.values():
+        parts: list[list[int]] = []
+        for i in idx:
+            hit = [p for p in parts if any(_same_recording(objs[i], objs[j]) for j in p)]
+            merged = [i] + [j for p in hit for j in p]
+            parts = [p for p in parts if p not in hit] + [merged]
+        if len(parts) > 1:  # two cameras' recordings: a merge would move the id's folder tag
+            continue
+        for part in parts:
+            if len(part) < 2:
+                continue
+            part.sort()
+            news = [i for i in part if entries[i][1] is not None]
+            alive = [i for i in part if Path(objs[i].source).exists()]
+            keep = (news or alive or part)[-1]
+            meta: dict[str, Any] = {}
+            for i in part:  # older entries first, the kept one last: its keys win
+                if i != keep:
+                    meta.update(objs[i].meta)
+            meta.update(objs[keep].meta)
+            objs[keep].meta = meta
+            d, c = entries[keep]
+            if c is None and d is not None:
+                d["meta"] = meta
+            drop.update(i for i in part if i != keep)
+    return [e for i, e in enumerate(entries) if i not in drop]
+
+
 def save(project: Path, clips: list[X3Clip]) -> Path:
     """Write ``<project>/pano.json`` (merging clips from earlier scans of other folders)."""
     project.mkdir(parents=True, exist_ok=True)
     path = project / PANO_FILE
     old = cache.load_json(path) or {}
-    entries: dict[str, tuple[dict[str, Any] | None, X3Clip | None]] = {
-        c["lrv"] or c["insv"][0]: (c, None) for c in old.get("clips", [])
-    }
-    for c in clips:
-        entries[c.source] = (None, c)
+    entries = _merge_recordings(
+        [(c, None) for c in old.get("clips", [])] + [(None, c) for c in clips]
+    )
     # ids over the whole project: a number two recordings have gets the long ids
-    objs = [c or X3Clip.from_json(d or {}) for d, c in entries.values()]
+    objs = [c or X3Clip.from_json(d or {}) for d, c in entries]
     assign_ids(objs)
-    by_src = {
-        src: c.to_json() if c else {**(d or {}), "clip_id": o.clip_id}
-        for (src, (d, c)), o in zip(entries.items(), objs, strict=True)
-    }
-    for entry in by_src.values():  # an older scan stored the camera's serial: not carried on
+    by_src = [
+        c.to_json() if c else {**(d or {}), "clip_id": o.clip_id}
+        for (d, c), o in zip(entries, objs, strict=True)
+    ]
+    for entry in by_src:  # an older scan stored the camera's serial: not carried on
         if isinstance(entry.get("meta"), dict):
             entry["meta"] = {k: v for k, v in entry["meta"].items() if k != "serial"}
     cache.save_json(
         path,
         {
             "version": 1,
-            "clips": sorted(by_src.values(), key=lambda c: (c["start_local"], c["clip_id"])),
+            "clips": sorted(by_src, key=lambda c: (c["start_local"], c["clip_id"])),
         },
     )
     return path
@@ -378,7 +443,9 @@ def load(project: Path) -> dict[str, X3Clip]:
     data = cache.load_json(project / PANO_FILE)
     if not data:
         return {}
-    clips = [X3Clip.from_json(d) for d in data.get("clips", [])]
+    # an older pano.json may list one recording twice (#1342)
+    kept = _merge_recordings([(d, None) for d in data.get("clips", [])])
+    clips = [X3Clip.from_json(d or {}) for d, _ in kept]
     assign_ids(clips)  # an older pano.json may give two recordings one number
     for c in clips:  # an older scan paired the files of such recordings by number alone
         lrv, lens = parse_name(c.lrv) if c.lrv else None, parse_name(c.insv[0]) if c.insv else None
