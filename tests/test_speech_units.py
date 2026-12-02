@@ -234,6 +234,23 @@ def test_fit_start_in_the_lead_breath_never_moves_before_the_previous_clip():
     assert fit_start(12.3, smap, SETTINGS, lo=12.28, hi=100).new == pytest.approx(12.28)
 
 
+def test_fit_start_in_the_lead_breath_never_moves_back_past_max_lead():
+    smap = _map((10, 12, "first sentence"), (12.4, 14, "second sentence"))
+    move = fit_start(12.3, smap, SpeechSettings(max_lead=0), lo=0, hi=100)
+    assert (move.new, move.reason) == (12.3, "at a sentence start")
+
+
+def test_fit_start_before_a_halved_lead_breath_never_moves_back_a_sentence():
+    # a 0.26 s pause halves the breath to 0.13 s: 12.12 lies before it, and hi blocks the
+    # forward move to 12.13, so the start stays rather than gaining the first sentence
+    smap = _map((10, 12, "first sentence"), (12.26, 14, "second sentence"))
+    move = fit_start(12.12, smap, SETTINGS, lo=0, hi=12.125)
+    assert (move.new, move.reason) == (12.12, "at a sentence start")
+    move = fit_start(12.12, smap, SETTINGS, lo=0, hi=100)
+    assert move.new == pytest.approx(12.13)
+    assert move.reason == "moved forward to the next sentence start"
+
+
 def test_fit_start_inside_a_sentence_still_moves_back_to_the_utterance_start():
     smap = _map((10, 12, "first sentence"), (12.4, 20, "long second sentence"))
     move = fit_start(12.6, smap, SETTINGS, lo=0, hi=100)

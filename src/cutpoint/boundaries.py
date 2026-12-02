@@ -473,11 +473,14 @@ def fit_start(
         # within the lead breath of a sentence start: already a clean edge, keep that sentence
         pe = smap.prev_phrase_end(nxt.start - EPS) or start
         new = nxt.start - min(settings.lead_breath, max(0.0, (nxt.start - pe) / 2))
-        if new <= start + 1e-9:
-            new = max(lo, new)
-            if new >= start - 1e-9:
-                return Move(start, start, "at a sentence start")
-            return Move(start, new, "moved back to the lead breath of the sentence start")
+        if new > start + 1e-9:  # before a breath halved by a short pause
+            if new <= hi:
+                return Move(start, new, "moved forward to the next sentence start")
+            return Move(start, start, "at a sentence start")
+        new = max(lo, start - settings.max_lead, new)
+        if new >= start - 1e-9:
+            return Move(start, start, "at a sentence start")
+        return Move(start, new, "moved back to the lead breath of the sentence start")
     floor = max(lo, start - settings.max_lead)
     back = None
     prev_end = smap.prev_phrase_end(chain.start - EPS)
