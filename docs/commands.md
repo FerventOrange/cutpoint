@@ -1880,7 +1880,8 @@ Notes:
   keep an exact cut (for example to exclude a word at the boundary), set `"speech_aware": false`
   on the segment. A plain clip that lies wholly inside another plain or exact clip of the same
   source is dropped with a `nested_clip_dropped` warning, not cut, with Speech-aware cuts on or
-  off.
+  off. In a sequence (`--sequence`) the Export setting or `--no-speech-aware` decides for every
+  row; exact rows cut hard.
 - **Cropping.** `--crop auto` runs ffmpeg `cropdetect` on 30 frames at each of 6 points and
   caches the result. It only finds black borders. A project can set a per-source crop in
   `<project>\project.json`: `{"crop": {"Stream*.mp4": "auto", "Round4*.mp4": "none"}}`.
