@@ -467,16 +467,22 @@ def norm(path: str | Path) -> str:
 
 
 def clip_for(clips: dict[str, X3Clip], source: str | Path) -> X3Clip | None:
-    """The X3 clip whose source identity is ``source`` (also by file name, when only one
-    clip has it)."""
+    """The X3 clip whose source identity, or one of whose ``.insv`` files, is ``source`` (also
+    by file name, when only one clip has it)."""
     hit = clips.get(norm(source))
     if hit is not None:
         return hit
-    name, key = source_path(source).name, source_path(norm(source)).name
+    key = norm(source)
+    for c in clips.values():
+        if any(norm(f) == key for f in c.insv):
+            return c
+    name, nkey = source_path(source).name, source_path(key).name
     hits = [
         c
         for c in clips.values()
-        if source_path(c.source).name == name or source_path(norm(c.source)).name == key
+        if source_path(c.source).name == name
+        or source_path(norm(c.source)).name == nkey
+        or any(source_path(f).name == name or source_path(norm(f)).name == nkey for f in c.insv)
     ]
     # two cameras' recordings can have one file name (x3.recording_tags): none is taken then
     return hits[0] if len({c.clip_id for c in hits}) == 1 else None

@@ -318,3 +318,23 @@ def test_no_stitch_needs_a_project_on_assemble(
     code, doc = run_json(capsys, ["assemble", str(folder), "--no-stitch"])
     assert code == 1 and doc["error"]["code"] == "bad_args"  # as the other project options
     assert "--no-stitch needs a project" in doc["error"]["message"]
+
+
+def test_an_insv_source_puts_its_recording_in_missing(export: Export) -> None:
+    lens = export.clip.insv[0]
+    plan = pano_stitch.plan_stitch(export.p, lambda: [lens])
+    assert [c.clip_id for c in plan.missing] == ["001"]
+
+
+def test_a_small_recording_is_sized_in_mb_not_about_0_gb(export: Export) -> None:
+    plan = pano_stitch.plan_stitch(export.p, lambda: [export.clip.source])
+    [(level, message)] = plan.notes
+    assert level == "INFO" and "about 900 MB in" in message and "(500 GB free)" in message
+
+
+@pytest.mark.parametrize(
+    ("gb", "text"),
+    [(0.394, "394 MB"), (0.9996, "1.0 GB"), (2.44, "2.4 GB"), (9.96, "10 GB"), (54.0, "54 GB")],
+)
+def test_format_gb(gb: float, text: str) -> None:
+    assert pano_stitch.format_gb(gb) == text

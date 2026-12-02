@@ -530,3 +530,32 @@ def test_two_camera_rescan_keeps_the_id_and_the_stitch_name(tmp_path: Path) -> N
     assert after["D:"].clip_id == ids["D:"] and after["F:"].clip_id == ids["F:"]
     assert project.sdk_output(after["D:"]).name == names["D:"]
     assert after["E:"].clip_id == ids["D:"]  # the rescanned copy is camera A's too
+
+
+def test_clip_for_matches_a_recordings_own_insv_files() -> None:
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    lens0, lens1 = (
+        "/x/cam/VID_20260301_101500_00_029.insv",
+        "/x/cam/VID_20260301_101500_10_029.insv",
+    )
+    a = x3.X3Clip(
+        clip_id="029", start_local="t", mode="5.7k", lrv="/x/cam/LRV_20260301_101500_11_029.lrv",
+        insv=[lens0, lens1],
+    )  # fmt: skip
+    clips = {project.norm(a.source): a}
+    assert project.clip_for(clips, a.source) is a  # the proxy, as before
+    assert project.clip_for(clips, lens0) is a  # full path
+    assert project.clip_for(clips, lens1) is a  # the second lens file
+    assert project.clip_for(clips, "/moved/VID_20260301_101500_00_029.insv") is a  # name
+    assert project.clip_for(clips, "/x/cam/VID_20260301_101500_00_030.insv") is None
+
+
+def test_clip_for_takes_no_insv_name_two_cameras_share() -> None:
+    from cutpoint.pano import project  # noqa: PLC0415
+
+    a, b = _twins("/x/camA", "/x/camB")
+    x3.assign_ids([a, b])
+    clips = {project.norm(c.source): c for c in (a, b)}
+    assert project.clip_for(clips, f"/x/camB/{TWIN}") is b  # the full path still decides
+    assert project.clip_for(clips, f"/moved/{TWIN}") is None
