@@ -452,9 +452,9 @@ def test_at_8192_one_small_sheet_leaves_the_budget_at_its_floor() -> None:
     assert plan.chars == int(8192 // 4 * context.CHARS_PER_TOKEN)  # the floor
     messages = turn._messages(False)
     assert "view_moment(id)" in messages[0]["content"]
-    # the rules fill the floor: no moment is listed (m1 was, 2 chars to spare, before the 98
-    # chars of the cut_range line); find_moments looks them up
-    assert "120 more moments are not listed" in messages[1]["content"]
+    # the rules all but fill the floor: 2 moments are listed (none while the color rule was in
+    # the rules of every turn, #1410); find_moments looks up the others
+    assert "118 more moments are not listed" in messages[1]["content"]
     assert messages[-1] == {"role": "user", "content": "x"}
 
 
@@ -473,21 +473,30 @@ def listed(text: str, *, json_mode: bool = False, rows: int = 0) -> int:
 
 def test_at_8192_a_plain_turn_keeps_its_moments_and_an_output_turn_pays_for_its_rule() -> None:
     """The set_output op costs a plain turn nothing (#1385): only its schema mention is sent on
-    every turn; the turn-only rule of a message that names an export setting costs it a row."""
-    assert listed("x") == 4
-    assert listed("x", json_mode=True) == 18
-    assert listed("make it vertical with captions") == 2
-    assert listed("make it vertical with captions", json_mode=True) == 16
+    every turn; the turn-only rule of a message that names an export setting costs it a row.
+    The color op's rule is turn-only too (#1410): 3 more rows on a turn without it, and a color
+    turn lists what it did when every turn had the rule (4 and 18). The JSON propose_edit line
+    names both ops, which costs a plain JSON turn a row (21 without)."""
+    assert listed("x") == 7
+    assert listed("x", json_mode=True) == 20
+    assert listed("make it vertical with captions") == 5
+    assert listed("make it vertical with captions", json_mode=True) == 19
+    assert listed("colour") == 4
+    assert listed("colour", json_mode=True) == 18
 
 
 def test_at_8192_edit_time_at_on_sequence_rows_costs_a_long_sequence_one_json_row() -> None:
     """#1387: every sequence row carries at (its start in the edit) and the rules say what at
-    and in_edit are; a 3-row sequence keeps its JSON rows, a 12-row one lists one fewer (3
-    before), and native turns with a sequence list none either way."""
-    assert listed("x", rows=3, json_mode=True) == 14
-    assert listed("x", rows=12, json_mode=True) == 2
-    assert listed("x", rows=3) == 0
+    and in_edit are; a 3-row sequence keeps its JSON rows, a 12-row one lists one fewer. The
+    color rule sent only on color turns (#1410) gives each 2 or 3 rows back, and a native turn
+    with 3 sequence rows lists 2 (none with it on every turn); a color turn lists what it did
+    before (13 and 2)."""
+    assert listed("x", rows=3, json_mode=True) == 16
+    assert listed("x", rows=12, json_mode=True) == 5
+    assert listed("x", rows=3) == 2
     assert listed("x", rows=12) == 0
+    assert listed("colour", rows=3, json_mode=True) == 13
+    assert listed("colour", rows=12, json_mode=True) == 2
 
 
 def test_the_fit_cap_counts_the_tools_and_sheets_as_size_counts_them() -> None:

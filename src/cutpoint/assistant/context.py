@@ -98,11 +98,6 @@ Positions count from 1. Ops:
 - {"op": "tighten", "max_pause": 1, "ids": ["m3"]}  shortens pauses inside clips (both optional)
 - {"op": "order", "ids": ["m3", "m1", "m2"]}  (every sequence moment once)
 - {"op": "sort", "by": "time" | "score" | "length", "desc": true}
-- {"op": "color", "mode": "off" | "auto" | "underwater", "strength": 0.8}  (the project's Color \
-for the export, not a moment; strength 0-1 optional; one per proposal, alone or with other ops)
-Color: auto fixes dull, washed-out or tinted footage; underwater only grades underwater footage \
-(use it only when the user or the data say the footage is underwater, else auto); off turns it \
-off.
 Every len is seconds as the clip will export, its end at the end of the phrase. Sequence rows \
 have room_before / room_after (seconds of the source before the start and after the \
 end, at most 10); the last line is the total. To lengthen a clip, trim it with end_delta > 0 (or \

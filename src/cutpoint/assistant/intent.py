@@ -427,15 +427,15 @@ def edits(text: str) -> bool:
 
 def asks_advice(text: str) -> bool:
     """Whether a message is a question that asks for advice, not for an edit: it ends in "?"
-    and opens with an advice word or has no edit word ("what would you trim?", "should I drop
-    the intro?", "how do I use the timeline?", "can it be 40 s long?"). "could we add the
-    laugh?" asks for an edit. With only a leading edit word, a last sentence that opens with an
+    and opens with an advice word or has no edit word or color change (:func:`colors`) ("what
+    would you trim?", "should I drop the intro?", "how do I use the timeline?", "can it be 40 s
+    long?"). "could we add the laugh?" and "could you boost the saturation?" ask for an edit. With only a leading edit word, a last sentence that opens with an
     advice word asks for advice too ("Let's start with the basics: what is a style?"). One rule
     for the proposal nudge and the auto-fill offer."""
     text = text.rstrip()
     if not text.endswith("?"):
         return False
-    if _ADVICE.match(text) or _EDIT_ASK.search(text):
+    if _ADVICE.match(text) or _EDIT_ASK.search(text) or colors(text):
         return bool(_ADVICE.match(text))
     if not _EDIT_LEAD.search(text):
         return True
@@ -749,6 +749,56 @@ def outputs(text: str) -> bool:
     return bool(_OUTPUTS.search(text))
 
 
+# A color change the color op makes (#1410): the color or its grade, saturation, a tint or cast,
+# a picture too blue (or another hue), the white balance, a washed-out look, a dull, flat or faded
+# look of the picture ("flat footage", "the footage is dull", "the colours look faded": dull,
+# flat or faded only after a picture noun, washed after any "looks"), the underwater mode.
+# Not "colour commentary", "colorful" or "coloured smoke", nor a dull or flat edit or part of it
+# ("remove the dull bits", "too flat, add more action", "this clip looks dull", "the intro looks
+# dull"; so "it looks dull" is missed too), a grade that is no color ("a steep grade",
+# "top-grade") or underwater footage ("add the underwater clips"); a LUT is no op of the chat.
+# Warmer, cooler or brighter are none either: the op only fixes or turns off the color.
+# The other languages (#1410, a local model needs the rule to propose the op) are only the
+# color nouns, in :data:`_COLORS_OTHER`.
+_COLORS = re.compile(
+    r"(?<![\w-])(?:colou?rs?(?![\w-]|[^\S\n]+comment\w*)|colou?r(?:[ -]?grad\w*|[ -]?correct\w*)"
+    r"|grading|regrad\w*|grade (?:it|them|the (?:footage|video|clips?|shots?))"
+    r"|(?:de|over|under)?saturat\w*|tint(?:s|ed)?|white[ -]balance|washed[ -]out"
+    r"|look(?:s|ing)?(?: a bit| so| too| very| really)? washed"
+    r"|(?:dull|flat|faded) (?:footage|look|image|picture|colou?rs?)"
+    r"|(?:footage|video|image|picture|colou?rs?|sky|water) (?:is|are|looks?|seems?)"
+    r"(?: a bit| so| too| very| really)? (?:dull|flat|faded|washed)"
+    r"|(?:fix|redo|change|adjust|tweak|undo|remove|drop) (?:the |this )?grade"
+    r"|(?:colou?r|blue|green|yellow|orange|red|purple|pink|magenta) cast"
+    r"|too (?:blue|green|yellow|orange|red|purple|pink|magenta)"
+    r"|underwater (?:mode|grad\w*|correction|look|setting))(?![\w-])",
+    re.I,
+)
+
+
+# The color nouns of other languages: German Farbe, Farben and Farb- compounds (Farbkorrektur,
+# Farbton; not farbenfroh or farbig, colorful), French couleur(s), Spanish color(es), Portuguese
+# cores (not the bare cor, a word in other languages), Dutch kleur(en), Italian colore and
+# colori. English "colour commentary" stays no color ask; "color" alone is English too.
+_COLORS_OTHER = re.compile(
+    r"(?<![\w-])(?:farben?(?![\w-])|farb(?!en\w|ig)\w+|couleurs?(?![\w-]|[^\S\n]+commentaire)"
+    r"|colores|cores|kleur(?:en)?|colore|colori)(?![\w-])",
+    re.I,
+)
+
+# Japanese color words, in their own pattern: \w holds kana and kanji, so the guards above
+# would block them. No bare 色 (景色, 色々), nor 色が, 色を or 色は after 景, 音, 顔, 特 or 出.
+_COLORS_JA = re.compile(r"カラー|色味|色合い|色調|(?<![景音顔特出])色[がをは]")
+
+
+def colors(text: str) -> bool:
+    """Whether a message asks for a color change the color op makes (:data:`_COLORS`, English;
+    :data:`_COLORS_OTHER` and :data:`_COLORS_JA`, only the color words of other languages);
+    negated too ("no color correction" turns it off). Such a turn gets a late rule for the color
+    op (``prompting.color_rule``) and counts as asking for an edit."""
+    return bool(_COLORS.search(text) or _COLORS_OTHER.search(text) or _COLORS_JA.search(text))
+
+
 def names_one_clip(text: str) -> bool:
     """Whether ``text`` names one clip anywhere ("m3", "clip 3", "the second clip", "the last
     clip"): a time to cut is then that clip's (:func:`cut_seconds` reads none)."""
@@ -809,6 +859,7 @@ def advice_by_default(text: str) -> bool:
         and not _ADVICE.match(text)
         and not _EDIT_ASK.search(text)
         and not _EDIT_LEAD.search(text)
+        and not colors(text)
     )
 
 
@@ -822,8 +873,8 @@ class Intent:
     ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
     :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
     ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
-    they read them, as are ``tightens`` (:func:`tightens`) and ``output`` (:func:`outputs`,
-    which also sets ``edit``)."""
+    they read them, as are ``tightens`` (:func:`tightens`), ``output`` (:func:`outputs`) and
+    ``color`` (:func:`colors`); the last two also set ``edit``."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -839,13 +890,14 @@ class Intent:
     cut_seconds: float | None = None
     tightens: bool = False
     output: bool = False
+    color: bool = False
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
         """The intent of ``text`` read by the English regexes of this module."""
         return cls(
             target_seconds=target_seconds(text),
-            edit=edits(text) or outputs(text),
+            edit=edits(text) or outputs(text) or colors(text),
             advice=asks_advice(text),
             remove=wants_removal(text),
             clear=bool(CLEARS.search(text)),
@@ -858,6 +910,7 @@ class Intent:
             cut_seconds=cut_seconds(text),
             tightens=tightens(text),
             output=outputs(text),
+            color=colors(text),
         )
 
 
@@ -901,4 +954,5 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         cut_seconds=regex.cut_seconds,
         tightens=regex.tightens,
         output=regex.output,
+        color=regex.color,
     )

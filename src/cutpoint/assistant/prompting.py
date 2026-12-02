@@ -58,6 +58,26 @@ def output_rule(read: Intent) -> str:
     return OUTPUT_RULE if read.output and not read.advice else ""
 
 
+# The late rule of a turn that asks for a color change (:attr:`intent.Intent.color`, #1410): the
+# color op's line and its note, as they were in the rules of every turn (a "The user asks ..."
+# lead would cost a color turn a JSON row at 8192 tokens); on other turns the model knows the
+# color op only by name, from the propose_edit tool's ops (native tool calls) or its line in the
+# JSON-mode tool list, as it knows set_output
+COLOR_RULE = (
+    '\n- {"op": "color", "mode": "off" | "auto" | "underwater", "strength": 0.8}  (the project\'s '
+    "Color for the export, not a moment; strength 0-1 optional; one per proposal, alone or with "
+    "other ops)\nColor: auto fixes dull, washed-out or tinted footage; underwater only grades "
+    "underwater footage (use it only when the user or the data say the footage is underwater, "
+    "else auto); off turns it off."
+)
+
+
+def color_rule(read: Intent) -> str:
+    """:data:`COLOR_RULE` for the intent ``read`` of a turn that asks for a color change and no
+    advice; empty for any other turn."""
+    return COLOR_RULE if read.color and not read.advice else ""
+
+
 def cut_rule(read: Intent) -> str:
     """The late rule for the intent ``read`` of a turn that asks to take the pauses out or time
     off and no advice (a length to cut wins over the pauses); empty for any other turn."""
@@ -149,7 +169,8 @@ class Prompting:
         else:
             late += lookfor.unindexed_rules(self.project.index_state or {})
         after = watch.RULES.replace("{cap}", watch.views(sheets)) if self._watch else ""
-        after += cut_rule(self.intent) + output_rule(self.intent)  # last: the rules of this turn
+        # last: the rules of this turn
+        after += cut_rule(self.intent) + output_rule(self.intent) + color_rule(self.intent)
 
         def build(rank_rules: str) -> list[dict[str, Any]]:
             return context.build_messages(

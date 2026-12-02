@@ -384,6 +384,142 @@ def test_the_model_reading_never_sets_or_clears_the_output_flag() -> None:
     assert intent.merge(plain, intent.Intent(output=True)).output is False
 
 
+# -- a color change of the color op (#1410) --------------------------------------------------------
+
+COLORS = [
+    ("fix the colours", True),
+    ("color grade it", True),
+    ("colour-grade the clips", True),
+    ("auto color at 70% strength", True),
+    ("no colour correction", True),  # negated: color off is a change too
+    ("turn the color off", True),
+    ("the footage looks washed out", True),
+    ("fix the washed-out look", True),
+    ("boost the saturation", True),
+    ("it's oversaturated", True),
+    ("remove the green tint", True),
+    ("fix the white balance", True),
+    ("use underwater mode", True),
+    ("grade the footage", True),
+    ("regrade it", True),
+    ("the footage looks dull", True),
+    ("the footage is dull", True),
+    ("the footage looks flat", True),
+    ("the video looks dull", True),
+    ("the colours look faded", True),
+    ("can it look less washed out?", True),
+    ("flat footage", True),
+    ("the image is a bit faded", True),
+    ("fix the grade", True),
+    ("fix the blue cast", True),
+    ("remove the colour cast", True),
+    ("it's too blue", True),
+    ("could you colour correct it?", True),
+    ("could you boost the saturation?", True),
+    # no color change of the op's
+    ("add the colour commentary bit", False),
+    ("keep the color-commentator part", False),
+    ("the red team wins at 3:00", False),
+    ("a colorful montage", False),
+    ("add the clip with the coloured smoke", False),
+    ("remove the dull moments", False),
+    ("add the underwater clips", False),
+    ("the climb with the steep grade", False),
+    ("a top-grade montage", False),
+    ("the distinct moment after the jump", False),
+    ("make it brighter", False),
+    ("apply my LUT", False),
+    # a dull or flat edit is about its pace, not its color
+    ("too flat, add more action", False),
+    ("it's a bit flat in the middle, cut some", False),
+    ("this edit looks flat", False),
+    ("this edit looks dull", False),
+    ("the montage is so dull", False),
+    ("this clip looks dull, drop it", False),
+    ("h004 looks dull, remove it", False),
+    ("the intro looks dull", False),
+    ("the highlights look dull", False),
+    ("the reel looks a bit dull", False),
+    ("the middle looks so dull, trim it", False),
+    ("it looks a bit dull", False),  # known miss: no picture noun, read as the edit's pace
+    ("the cast of the show", False),
+    ("it's too warm", False),
+    # the color nouns of other languages (#1410)
+    ("Die Farben sind ausgewaschen, korrigier das bitte", True),
+    ("bitte die Farbkorrektur ausschalten", True),
+    ("der Farbton ist zu blau", True),
+    ("les couleurs sont ternes, corrige-les", True),
+    ("corrige la couleur", True),
+    ("los colores están apagados", True),
+    ("as cores estão desbotadas", True),
+    ("de kleuren zijn vlak, herstel ze", True),
+    ("de kleur is vlak", True),
+    ("i colori sono spenti", True),
+    ("動画の色がくすんでいるので直して", True),
+    ("動画の色を明るくして", True),
+    ("カラーを直して", True),
+    ("色味を戻して", True),
+    ("ein farbenfrohes Video", False),
+    ("ein farbiges Intro", False),
+    ("景色がきれい", False),
+    ("景色を見せて", False),
+    ("色々入れて", False),
+    ("ajoute le commentaire", False),
+    ("la couleur commentaire", False),
+    ("add the core moment", False),
+    ("the corner shot", False),
+    ("the decor", False),
+]
+
+
+@pytest.mark.parametrize(("text", "asked"), COLORS, ids=[text for text, _ in COLORS])
+def test_a_color_change_is_found_by_its_words(text: str, asked: bool) -> None:
+    assert intent.colors(text) is asked
+    read = intent.Intent.from_regex(text)
+    assert read.color is asked and (read.edit or not asked)
+
+
+COLOR_QUESTIONS = [
+    ("could you colour correct it?", False),
+    ("can you turn the colour off?", False),
+    ("could you boost the saturation?", False),
+    ("can it look less washed out?", False),
+    # an advice word opens them: advice, so no color rule
+    ("why are the colors off?", True),
+    ("what does auto color do?", True),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "advice"), COLOR_QUESTIONS, ids=[text for text, _ in COLOR_QUESTIONS]
+)
+def test_a_question_that_asks_for_a_color_change_is_no_advice(text: str, advice: bool) -> None:
+    assert intent.asks_advice(text) is advice
+    read = intent.Intent.from_regex(text)
+    assert read.color and read.advice is advice
+
+
+def test_a_color_ask_in_german_or_french_is_an_edit_with_no_advice() -> None:
+    for text in (
+        "Die Farben sind ausgewaschen, korrigier das bitte",
+        "les couleurs sont ternes, corrige-les",
+    ):
+        read = intent.Intent.from_regex(text)
+        assert read.color and read.edit and not read.advice
+        assert intent.advice_by_default(text) is False
+
+
+def test_a_color_question_is_no_advice_by_default() -> None:
+    assert intent.advice_by_default("can it look less washed out?") is False
+
+
+def test_the_model_reading_never_sets_or_clears_the_color_flag() -> None:
+    regex = intent.Intent.from_regex("fix the colours")
+    assert intent.merge(regex, intent.Intent()).color is True
+    plain = intent.Intent.from_regex("hello")
+    assert intent.merge(plain, intent.Intent(color=True)).color is False
+
+
 # -- a request to take time off (#1354) ------------------------------------------------------------
 
 TRIMS_TIME = [
