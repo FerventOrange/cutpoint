@@ -798,7 +798,12 @@ def _range(
         # the rows it cut or removed next to an exact row it left whole (#1421)
         out, more = _guard_walls(rows, out, planner, edges, info.pieces)
         info.pins = _merge(info.pins, more)
-        after = amounts.edit_map(out, planner.plan(out) if planner is not None else None)
+        plan = planner.plan(out) if planner is not None else None
+        if exact and _plays_new(rows, edges, out, plan):  # a plain clip ran on (#1464)
+            raise OpsError(
+                f"{where}: {'cutting' if cut else 'keeping'} {last - first:.1f} s {NEW_FOOTAGE}"
+            )
+        after = amounts.edit_map(out, plan)
         got = total - (after[-1][1] if after else 0.0)
         return (out, info, a, b, got), got + info.held
 
@@ -868,6 +873,51 @@ def _range(
 
 
 GAP_SHOWN_S = 0.5  # an amount this far from the range stated says why
+# an exact range op after which a plain clip's tail or lead, no longer held back by the clip
+# the op made exact, runs on over footage the edit did not play (#1464)
+NEW_FOOTAGE = (
+    "there makes a clip next to it play footage the edit did not have (its tail or lead runs "
+    "on to the exact piece left); cut a longer stretch or remove the clip"
+)
+NEW_FOOTAGE_S = 0.01  # footage a plain clip may newly play: the planner's rounding
+
+
+def _plays_new(
+    before: list[dict[str, Any]],
+    planned: Mapping[str, tuple[float, float]] | None,
+    after: list[dict[str, Any]],
+    plan: Mapping[str, tuple[float, float]] | None,
+) -> bool:
+    """Whether a plain row of ``after`` (planned at ``plan``) plays footage no row of
+    ``before`` (planned at ``planned``) played."""
+    if planned is None or plan is None:
+        return False
+    for r in after:
+        if r.get("exact") or r["id"] not in plan:
+            continue
+        s, e = plan[r["id"]]
+        if e - s <= EPS:  # hidden: plays nothing
+            continue
+        was = sorted(
+            planned[x["id"]]
+            for x in before
+            if x["source"] == r["source"]
+            and x["id"] in planned
+            and planned[x["id"]][1] - planned[x["id"]][0] > EPS
+        )
+        new, at = 0.0, s
+        for a, b in was:
+            if a > at:
+                new += max(0.0, min(a, e) - at)
+            at = max(at, b)
+            if at >= e:
+                break
+        new += max(0.0, e - at)
+        if new > NEW_FOOTAGE_S:
+            return True
+    return False
+
+
 TAKE_REST = "to take the rest of a clip"
 EXACT_WHOLE = "as an exact clip is kept whole"
 

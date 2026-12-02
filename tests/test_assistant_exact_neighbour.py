@@ -1359,6 +1359,43 @@ def tail_or_lead(
     return out
 
 
+def lead_of(
+    rows: list[dict[str, Any]], plan: dict[str, tuple[float, float]]
+) -> list[tuple[float, float]]:
+    """Per row, the edit seconds of a plain row's planned lead (before its start) of more than
+    0.15 s; ``(0, 0)`` for the others."""
+    out = []
+    for r, (e0, e1) in zip(rows, ops.amounts.edit_map(rows, plan), strict=True):
+        ps = plan[r["id"]][0]
+        lead = r["start"] - ps
+        out.append((e0, e0 + lead) if not r.get("exact") and e1 > e0 and lead > 0.15 else (0, 0))
+    return out
+
+
+def plays_new(
+    before: list[dict[str, Any]], plan0: dict, after: list[dict[str, Any]], plan: dict
+) -> list[str]:
+    """The plain rows of ``after`` that play footage no row of ``before`` played."""
+    out = []
+    for r in after:
+        s, e = plan[r["id"]]
+        if r.get("exact") or e - s <= EPS:
+            continue
+        was = sorted(
+            plan0[x["id"]]
+            for x in before
+            if x["source"] == r["source"] and plan0[x["id"]][1] > plan0[x["id"]][0]
+        )
+        at, new = s, 0.0
+        for a, b in was:
+            new += max(0.0, min(a, e) - at) if a > at else 0.0
+            at = max(at, b)
+        new += max(0.0, e - at)
+        if new > 0.01:
+            out.append(r["id"])
+    return out
+
+
 @needs_ffmpeg
 def test_no_exact_cut_plays_footage_it_cut(planner, video) -> None:
     """Seeded, as the probe of #1433: random rows (some exact), one exact cut_range each, half
@@ -1366,7 +1403,10 @@ def test_no_exact_cut_plays_footage_it_cut(planner, video) -> None:
     no row plays footage the cut took, out of another row or out of its own planned tail or
     lead (#1461). Then cuts inside a plain row's planned tail or lead only: each goes through
     and takes at least what it asked (#1461). Either way it takes at most 0.1 s more than it
-    asked: an exact piece keeps its planned lead or tail at an edge the cut did not set (#1464)."""
+    asked: an exact piece keeps its planned lead or tail at an edge the cut did not set (#1464).
+    Last, with 1.5 s pads, cuts from inside a plain row's lead into its body: each is refused,
+    or no plain row plays footage the edit did not have and it cuts what it asked within 0.1 s
+    (#1464 R1)."""
     rng = random.Random(1437)
     went = 0
     for _ in range(LAYOUTS):
@@ -1417,6 +1457,41 @@ def test_no_exact_cut_plays_footage_it_cut(planner, video) -> None:
         assert replayed(planner, out.after, plan) == [], (rows, a, b, out.after)
         cut = total(planner, rows, plan0) - total(planner, out.after, plan)
         assert b - a - 1e-3 <= cut <= b - a + MORE_S, (rows, a, b, out.after)
+    # cuts from inside a padded lead into the clip's body: refused, or no clip plays footage
+    # the edit did not have and the cut is what it asked within 0.1 s (#1464 R1)
+    padded = padded_no_tail(planner)
+    rng = random.Random(1469)
+    leads = refused = 0
+    while leads < TAIL_LAYOUTS:
+        rows = layout(rng, video)
+        plan0 = padded.plan(rows)
+        found = [
+            (x0, x1, e1)
+            for (x0, x1), (_e0, e1) in zip(
+                lead_of(rows, plan0), ops.amounts.edit_map(rows, plan0), strict=True
+            )
+            if x1 > x0
+        ]
+        if replayed(padded, rows, plan0) or not found:
+            continue
+        leads += 1
+        x0, x1, e1 = rng.choice(found)
+        a = round(rng.uniform(x0, x1 - 0.12), 3)
+        b = round(rng.uniform(x1, e1), 3)
+        out = apply(
+            rows, {"op": "cut_range", "edit_from": a, "edit_to": b, "exact": True}, padded, video
+        )
+        if out.error is not None:
+            assert ops.NEW_FOOTAGE in out.error or ops.REPLAYS in out.error, (rows, a, b, out.error)
+            refused += 1
+            continue
+        plan = padded.plan(out.after)
+        assert plays_new(rows, plan0, out.after, plan) == [], (rows, a, b, out.after)
+        assert plays_cut(padded, rows, out, a, b, (plan0, plan)) == [], (rows, a, b)
+        assert replayed(padded, out.after, plan) == [], (rows, a, b, out.after)
+        cut = total(padded, rows, plan0) - total(padded, out.after, plan)
+        assert b - a - MORE_S <= cut <= b - a + MORE_S, (rows, a, b, out.after)
+    assert refused < leads
 
 
 @needs_ffmpeg
@@ -1504,7 +1579,7 @@ def test_an_exact_cut_inside_a_lead_that_frees_a_neighbours_tail_is_refused(plan
     """With 1.5 s pads r0 3.0-4.0 plans 2.1-5.5 and r1 7.0-8.0 plans from 6.1; the cut (edit
     3.6-4.0) takes 6.3-6.7 of r1's lead. r1 keeps the lead before it (6.1-6.3) and its padded
     tail (#1464), so r0's tail, which the export stopped at 5.5, would run on to 6.1 over
-    footage the edit never played: 0.2 s longer, refused. Before #1464 the rest of the lead and
+    footage the edit never played: refused. Before #1464 the rest of the lead and
     r1's padded tail went too (2.1 s cut of the 0.4 s asked). Cutting the whole lead (edit
     3.4-4.0) goes through: r0's tail meets the cut footage, so it keeps its edges (#1461), and
     the edit is the 0.6 s asked shorter."""
@@ -1512,7 +1587,7 @@ def test_an_exact_cut_inside_a_lead_that_frees_a_neighbours_tail_is_refused(plan
     before = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
     op = {"op": "cut_range", "edit_from": 3.6, "edit_to": 4.0, "exact": True}
     out = apply(before, op, padded, video)
-    assert out.error == str(ops._longer("op 1 (cut_range)", 0.4, exact=True))
+    assert out.error == f"op 1 (cut_range): cutting 0.4 s {ops.NEW_FOOTAGE}"
     op = {"op": "cut_range", "edit_from": 3.4, "edit_to": 4.0, "exact": True}
     out = apply(before, op, padded, video)
     assert out.error is None
@@ -1566,3 +1641,19 @@ def test_an_exact_shorten_keeps_the_planned_edge_it_did_not_set(planner, video, 
         f"Shortened the {'opening' if side == 'start' else 'close'} of the edit by 0.6 s "
         "(0.6 s asked): shortened 1."
     ]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("last", [4.5, 4.7, 5.0, 6.0])
+def test_an_exact_cut_from_a_lead_into_the_clip_is_refused_when_a_neighbour_runs_on(
+    planner, video, last
+) -> None:
+    """With 1.5 s pads r0 3.0-4.0 plays 2.1-5.5 and r1 7.0-8.0 plays 6.1-9.5. A cut from inside
+    r1's lead (edit 3.6) into its body leaves r1 an exact stub of that lead (6.1-6.3); r0's
+    tail, held at 5.5 by r1's lead before, would run on to 6.1 over footage the edit never
+    played, and the edit would lose 0.6 s less than asked: refused (#1464 R1)."""
+    padded = padded_no_tail(planner)
+    before = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
+    op = {"op": "cut_range", "edit_from": 3.6, "edit_to": last, "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error == f"op 1 (cut_range): cutting {last - 3.6:.1f} s {ops.NEW_FOOTAGE}"
