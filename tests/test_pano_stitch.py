@@ -13,6 +13,7 @@ import argparse
 import io
 import json
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -931,6 +932,105 @@ class TestSdkStatus:
         assert s["version"] is None and s["error"] == "boom"
 
 
+class TestSdkProbeCache:
+    @pytest.fixture
+    def exe(self, home):
+        return _fake_exe(home / "sdk" / "insta360", "plain")
+
+    def test_a_success_is_cached_for_the_day(self, exe, monkeypatch):
+        probe = _probe_result(version="9.9.9")
+        monkeypatch.setattr(stitch, "probe_sdk", probe)
+        first = stitch.sdk_status()
+        monkeypatch.setattr(stitch, "probe_sdk", lambda *a, **k: pytest.fail("probed again"))
+        second = stitch.sdk_status()
+        assert len(probe.calls) == 1
+        assert second["runs"] is True and second["version"] == "9.9.9"
+        assert second["help_seconds"] == first["help_seconds"] and second["timed_out"] is False
+
+    def test_the_file_sits_in_the_home_cache_folder(self, exe, home, monkeypatch):
+        monkeypatch.setattr(stitch, "probe_sdk", _probe_result())
+        stitch.sdk_status()
+        assert (paths.cache_dir() / stitch.PROBE_CACHE_NAME).is_file()
+        assert paths.cache_dir().is_relative_to(home)
+
+    def test_a_changed_mtime_probes_again(self, exe, monkeypatch):
+        probe = _probe_result()
+        monkeypatch.setattr(stitch, "probe_sdk", probe)
+        stitch.sdk_status()
+        st = exe.stat()
+        os.utime(exe, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        stitch.sdk_status()
+        assert len(probe.calls) == 2
+
+    def test_a_changed_path_probes_again(self, exe, home, monkeypatch):
+        probe = _probe_result()
+        monkeypatch.setattr(stitch, "probe_sdk", probe)
+        stitch.sdk_status()
+        _config(sdk_exe=str(_fake_exe(home / "other", "plain")))
+        stitch.sdk_status()
+        assert len(probe.calls) == 2
+
+    def test_another_day_probes_again(self, exe, monkeypatch):
+        probe = _probe_result()
+        monkeypatch.setattr(stitch, "probe_sdk", probe)
+        stitch.sdk_status()
+        key = stitch._probe_key
+        monkeypatch.setattr(stitch, "_probe_key", lambda e: {**key(e), "day": "2000-01-01"})
+        stitch.sdk_status()
+        assert len(probe.calls) == 2
+
+    def test_a_failure_is_not_cached(self, exe, monkeypatch):
+        probe = _probe_result(runs=False, error="boom")
+        monkeypatch.setattr(stitch, "probe_sdk", probe)
+        stitch.sdk_status()
+        stitch.sdk_status()
+        assert len(probe.calls) == 2
+        assert not (paths.cache_dir() / stitch.PROBE_CACHE_NAME).exists()
+
+    def test_a_timeout_is_not_cached_and_says_so(self, exe, monkeypatch):
+        probe = _probe_result(runs=False, error="timed out after 60", timed_out=True)
+        monkeypatch.setattr(stitch, "probe_sdk", probe)
+        s = stitch.sdk_status()
+        assert s["runs"] is False and s["timed_out"] is True
+        stitch.sdk_status()
+        assert len(probe.calls) == 2
+        assert not (paths.cache_dir() / stitch.PROBE_CACHE_NAME).exists()
+        plan = stitch.plan_stitch(exe.parent, list)
+        [(level, message)] = plan.notes
+        assert level == "WARNING" and "probe timed out (the GPU may be busy)" in message
+        assert "does not run" not in message
+
+    def test_a_failure_after_a_success_keeps_nothing_stale(self, exe, monkeypatch):
+        monkeypatch.setattr(stitch, "probe_sdk", _probe_result())
+        stitch.sdk_status()
+        st = exe.stat()
+        os.utime(exe, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        monkeypatch.setattr(stitch, "probe_sdk", _probe_result(runs=False, error="boom"))
+        assert stitch.sdk_status()["runs"] is False  # the stale entry is ignored
+
+    @pytest.mark.parametrize("text", ["{not json", "[1, 2]", '{"exe": 1}', ""])
+    def test_a_corrupt_cache_file_is_ignored(self, exe, monkeypatch, text):
+        probe = _probe_result()
+        monkeypatch.setattr(stitch, "probe_sdk", probe)
+        stitch.sdk_status()
+        file = paths.cache_dir() / stitch.PROBE_CACHE_NAME
+        file.write_text(text, "utf-8")
+        assert stitch.sdk_status()["runs"] is True
+        assert len(probe.calls) == 2
+        assert json.loads(file.read_text("utf-8"))["exe"]  # overwritten by the success
+
+    def test_a_bad_seconds_value_is_ignored(self, exe, monkeypatch):
+        probe = _probe_result()
+        monkeypatch.setattr(stitch, "probe_sdk", probe)
+        stitch.sdk_status()
+        file = paths.cache_dir() / stitch.PROBE_CACHE_NAME
+        file.write_text(
+            json.dumps({**json.loads(file.read_text("utf-8")), "seconds": "x"}), "utf-8"
+        )
+        stitch.sdk_status()
+        assert len(probe.calls) == 2
+
+
 class TestCliStatus:
     def _sdk_lines(self, caplog) -> list[str]:
         with caplog.at_level(logging.INFO, logger="cutpoint"):
@@ -944,6 +1044,14 @@ class TestCliStatus:
         assert line.startswith(f"SDK: {exe}")
         assert "(auto-detected)" in line and "version 3.1.5" in line and ", runs" in line
         assert len(caplog.records) == 1
+
+    def test_a_timeout_line_says_timed_out(self, home, monkeypatch, caplog):
+        _fake_exe(home / "sdk" / "insta360", "MediaSDK-3.1.5")
+        monkeypatch.setattr(
+            stitch, "probe_sdk", _probe_result(runs=False, error="timed out", timed_out=True)
+        )
+        (line,) = self._sdk_lines(caplog)
+        assert "probe TIMED OUT (the GPU may be busy)" in line and "does NOT run" not in line
 
     def test_not_found(self, caplog):
         lines = self._sdk_lines(caplog)

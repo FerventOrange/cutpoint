@@ -24,6 +24,7 @@ renders know whether it was made with FlowState.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import itertools
 import logging
 import os
@@ -37,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, folders, jsonout, procs
+from cutpoint import cache, folders, jsonout, paths, procs
 from cutpoint.errors import FolderBusyError
 from cutpoint.ffmpeg_utils import exit_code
 from cutpoint.pano.project import (
@@ -463,7 +464,7 @@ def run_sdk(cmd: list[str], label: str = "", timeout_s: float | None = None) -> 
 
 
 def probe_sdk(exe: Path, timeout_s: float = HELP_TIMEOUT_S) -> dict[str, Any]:
-    """Run ``<exe> -help``: ``{"runs", "version", "seconds", "error"}``.
+    """Run ``<exe> -help``: ``{"runs", "version", "seconds", "error", "timed_out"}``.
 
     The SDK "runs" when its ``-help`` output names a version within
     ``timeout_s``; the exit code is not used.
@@ -486,6 +487,7 @@ def probe_sdk(exe: Path, timeout_s: float = HELP_TIMEOUT_S) -> dict[str, Any]:
             "version": None,
             "seconds": round(time.perf_counter() - t0, 1),
             "error": str(err),
+            "timed_out": isinstance(err, subprocess.TimeoutExpired),
         }
     version = parse_help_version(proc.stdout + proc.stderr)
     return {
@@ -493,7 +495,59 @@ def probe_sdk(exe: Path, timeout_s: float = HELP_TIMEOUT_S) -> dict[str, Any]:
         "version": version,
         "seconds": round(time.perf_counter() - t0, 1),
         "error": None if version else "no version line in -help output",
+        "timed_out": False,
     }
+
+
+PROBE_CACHE_NAME = "sdk-probe.json"  # in the cache folder (cutpoint.paths.cache_dir)
+
+
+def _probe_key(exe: Path) -> dict[str, Any] | None:
+    """Who a cached probe belongs to: the resolved path, size and mtime of ``exe``, and
+    today's local date (a cached "runs" holds for the calendar day); None if unreadable."""
+    try:
+        st = exe.resolve().stat()
+    except OSError:
+        return None
+    return {
+        "exe": str(exe.resolve()),
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+        "day": datetime.date.today().isoformat(),
+    }
+
+
+def _cached_probe(exe: Path) -> dict[str, Any] | None:
+    """The successful probe saved for ``exe`` today, or None (missing, corrupt, stale or
+    for another SDK file)."""
+    key = _probe_key(exe)
+    saved = cache.load_json(paths.cache_dir() / PROBE_CACHE_NAME) if key else None
+    if not isinstance(saved, dict) or any(saved.get(k) != v for k, v in (key or {}).items()):
+        return None
+    version, seconds = saved.get("version"), saved.get("seconds")
+    if not isinstance(seconds, (int, float)) or not isinstance(version, (str, type(None))):
+        return None
+    return {
+        "runs": True,
+        "version": version,
+        "seconds": seconds,
+        "error": None,
+        "timed_out": False,
+    }
+
+
+def _save_probe(exe: Path, probe: dict[str, Any]) -> None:
+    """Save a successful ``probe`` of ``exe`` (:func:`_cached_probe`); a write error is only logged."""
+    key = _probe_key(exe)
+    if key is None:
+        return
+    try:
+        cache.save_json(
+            cache.cache_root() / PROBE_CACHE_NAME,
+            {**key, "version": probe["version"], "seconds": probe["seconds"]},
+        )
+    except OSError as err:
+        logger.debug("could not save the SDK probe: %s", err)
 
 
 def sdk_status() -> dict[str, Any]:
@@ -503,15 +557,20 @@ def sdk_status() -> dict[str, Any]:
     exe, origin = sdk_location()
     info: dict[str, Any] = {"exe": str(exe) if exe else None, "origin": origin}
     if exe is None or not exe.is_file():
-        info.update(found=False, runs=False, version=None)
+        info.update(found=False, runs=False, version=None, timed_out=False)
         return info
-    probe = probe_sdk(exe)
+    probe = _cached_probe(exe)
+    if probe is None:
+        probe = probe_sdk(exe)
+        if probe["runs"]:  # a failure or a timeout is never cached
+            _save_probe(exe, probe)
     info.update(
         found=True,
         runs=probe["runs"],
         version=sdk_version(exe) or probe["version"],
         help_seconds=probe["seconds"],
         error=probe["error"],
+        timed_out=bool(probe.get("timed_out")),
     )
     return info
 
@@ -700,7 +759,12 @@ def plan_stitch(project: Path, sources: Callable[[], Iterable[str]]) -> StitchPl
         return StitchPlan((("INFO", f"pano.auto_stitch is off: {PREVIEW_NOTE}"),))
     sdk = sdk_status()
     if not sdk.get("runs"):
-        why = "does not run" if sdk.get("found") else "was not found"
+        if not sdk.get("found"):
+            why = "was not found"
+        elif sdk.get("timed_out"):
+            why = "probe timed out (the GPU may be busy)"
+        else:
+            why = "does not run"
         return StitchPlan(
             (("WARNING", f"the Insta360 SDK {why} (see cutpoint 360 status): {PREVIEW_NOTE}"),)
         )

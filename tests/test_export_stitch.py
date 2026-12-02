@@ -158,8 +158,12 @@ def test_a_flat_project_never_asks_for_the_sdk(
     [
         ({"found": False, "runs": False}, "the Insta360 SDK was not found"),
         ({"found": True, "runs": False}, "the Insta360 SDK does not run"),
+        (
+            {"found": True, "runs": False, "timed_out": True},
+            "the Insta360 SDK probe timed out (the GPU may be busy)",
+        ),
     ],
-    ids=["no-sdk", "sdk-does-not-run"],
+    ids=["no-sdk", "sdk-does-not-run", "sdk-probe-timed-out"],
 )
 def test_without_a_working_sdk_the_export_goes_on_from_the_preview_with_a_warning(
     export: Export, capsys: pytest.CaptureFixture, sdk: dict, said: str

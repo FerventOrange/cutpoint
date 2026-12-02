@@ -507,6 +507,8 @@ def _log_sdk_status() -> dict[str, Any]:
             s["version"] or "unknown",
             f"runs (-help in {s['help_seconds']:.1f}s)"
             if s["runs"]
+            else f"probe TIMED OUT (the GPU may be busy): {s['error']}"
+            if s.get("timed_out")
             else f"does NOT run: {s['error']}",
         )
     return s
@@ -518,7 +520,9 @@ def cmd_status(a: argparse.Namespace) -> None:
     from cutpoint.pano.views import views_current  # noqa: PLC0415
 
     s = _log_sdk_status()
-    jsonout.output("sdk", {k: s.get(k) for k in ("exe", "origin", "found", "runs", "version")})
+    jsonout.output(
+        "sdk", {k: s.get(k) for k in ("exe", "origin", "found", "runs", "version", "timed_out")}
+    )
     if not a.project:
         return
     project = _project(a.project)
