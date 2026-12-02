@@ -511,6 +511,7 @@ def find_studio_export(
             if stamps:
                 if stem not in stamps:
                     continue  # another recording's export
+                # also in the camera's own export folder: the name says whose it is
                 if any(r.search(p.stem.lower()) for r in longer):
                     continue  # named with a longer tag: another camera's
                 if tag_re and d not in own and not tag_re.search(p.stem.lower()):

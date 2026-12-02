@@ -260,22 +260,16 @@ def assign_ids(clips: list[X3Clip]) -> None:
     shared = Counter(
         n for n, _ in {(c.number, c.recording_id + tags.get(id(c), "")) for c in clips}
     )
+    by_rec: dict[str, set[str]] = {}
+    recs = {id(c): c.recording_id for c in clips}
+    for c in clips:
+        if id(c) in tags:
+            by_rec.setdefault(recs[id(c)], set()).add(tags[id(c)][1:])
     for c in clips:
         mine = tags.get(id(c))
-        c.rival_tags = (
-            sorted(
-                {
-                    tags[id(o)][1:]
-                    for o in clips
-                    if id(o) in tags and o.recording_id == c.recording_id
-                }
-                - {mine[1:]}
-            )
-            if mine
-            else []
-        )
+        c.rival_tags = sorted(by_rec[recs[id(c)]] - {mine[1:]}) if mine else []
         if c.insv and parse_name(c.insv[0]) is not None:
-            long_id = c.recording_id + tags.get(id(c), "")
+            long_id = recs[id(c)] + tags.get(id(c), "")
             c.clip_id = long_id if shared[c.number] > 1 else c.number
 
 
