@@ -900,11 +900,13 @@ def _cut_rows(
     """``rows`` (at ``spans`` in edit time, planned at ``edges``) without the edit-time
     ``parts``. A row's pieces that are left keep its own edges; a new edge is the planned
     position ``place`` moves it to, never outside the row's raw range, and exact only with the
-    op's ``exact``. A piece under :data:`MIN_EXPORT_S` goes, unless it held more than ``tol`` or
-    is what a keep keeps:
-    then a snap's edge goes to the span's other side, or the piece keeps the least of the row
-    (the planned stretch is the export's tail or lead). The first piece keeps the
-    row's id. A row the export drops (inside another clip) stays only inside a row left."""
+    op's ``exact`` (then it may be in the row's planned tail or lead, and a row such a cut took
+    only a tail or lead of is exact too: #1461). A piece under :data:`MIN_EXPORT_S` goes, unless
+    it held more than ``tol`` or is what a keep keeps:
+    then a snap's edge goes to the span's other side, or (not with ``exact``) the piece keeps
+    the least of the row (the planned stretch is the export's tail or lead). The first piece
+    keeps the row's id. A row the export drops (inside another clip) stays only inside a row
+    left."""
     out: list[dict[str, Any] | None] = []  # None: a hidden row, decided once the others are cut
     hidden: list[dict[str, Any]] = []
     info = _Cuts()
@@ -946,15 +948,17 @@ def _cut_rows(
             continue
         ps, pe = (edges or {}).get(row["id"], (row["start"], row["end"]))
         # an exact piece plays what the edit showed of the row: not the raw range the export
-        # cut at a neighbour or moved out of speech (#1409); a tail past it is dropped
+        # cut at a neighbour or moved out of speech (#1409); a tail past it is dropped. Its cut
+        # edge stays where the cut is, also in the planned tail or lead (#1461)
         lo, hi = (max(row["start"], ps), min(row["end"], pe)) if exact else (0.0, math.inf)
         lo, hi = (row["start"], row["end"]) if too_short(lo, hi) else (lo, hi)
+        floor, ceil = (-math.inf, math.inf) if exact else (row["start"], row["end"])
         made: list[tuple[float, float]] = []
         for p0, p1, h, t in pieces:
             head = place(row["source"], ps + p0) if h is not None else None
             tail = place(row["source"], ps + p1) if t is not None else None
-            start = max(head.t, row["start"]) if head is not None else max(row["start"], lo)
-            end = min(tail.t, row["end"]) if tail is not None else min(row["end"], hi)
+            start = max(head.t, floor) if head is not None else max(row["start"], lo)
+            end = min(tail.t, ceil) if tail is not None else min(row["end"], hi)
             kept = p1 - p0 > tol or (h is not None and t is not None)  # a keep is kept
             if too_short(start, end) and kept:  # a snap took the rest: stop short
                 if head is not None and head.other is not None and head.other < head.t:
@@ -963,9 +967,11 @@ def _cut_rows(
                 if tail is not None and tail.other is not None and tail.other > tail.t:
                     tail = amounts.Cut(tail.asked, tail.other, kinds=tail.kinds)
                     end = min(tail.t, row["end"])
-            if too_short(start, end) and kept:  # it is in the export's tail or lead:
-                start = max(row["start"], min(start, row["end"] - MIN_EXPORT_S))  # the least of
-                end = min(row["end"], max(end, start + MIN_EXPORT_S))  # the row that brings it
+            # it is in the export's tail or lead: the least of the row that brings it (an exact
+            # piece has no tail: that least would play what the cut took, #1461)
+            if too_short(start, end) and kept and not exact:
+                start = max(row["start"], min(start, row["end"] - MIN_EXPORT_S))
+                end = min(row["end"], max(end, start + MIN_EXPORT_S))
             if too_short(start, end):  # the rest goes with the cut
                 info.held -= p1 - p0
                 if h is not None:
@@ -986,7 +992,9 @@ def _cut_rows(
         if not joined:
             info.counts["removed"] += 1
             continue
-        if joined == [(row["start"], row["end"])]:
+        # an exact cut that took only the planned tail or lead (#1461) makes the row exact too:
+        # left plain, the export would plan that tail or lead back
+        if joined == [(row["start"], row["end"])] and not exact:
             out.append(row)
             continue
         mark = {"exact": True} if exact else {}  # a found word moves the edge, not the row's tails
