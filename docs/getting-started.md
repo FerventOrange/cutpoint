@@ -468,9 +468,9 @@ Without `--style`, Cutpoint detects the footage and picks the style (`--style au
 2. `clips` exports `clips\001_<label>.mp4`, `002_...` and a `manifest.json`.
 3. Review the clips. To reorder, remove or trim them, edit the project's sequence in
    `cutpoint ui`, or with `cutpoint sequence show my-edit --json` and
-   `cutpoint sequence apply my-edit ops.json --base <base_key>`. Export it with
-   `cutpoint clips my-edit --sequence`, or join it directly with
-   `cutpoint assemble my-edit --sequence`.
+   `cutpoint sequence apply my-edit ops.json --base <base_key>`. Join it directly with
+   `cutpoint assemble my-edit --sequence`, or export its clips again with
+   `cutpoint clips my-edit --sequence --force` (this replaces the clips from step 2).
 4. `assemble` joins the clips into `final.mp4` with `final.srt` subtitles (`--format fcpxml`
    or `otio` writes that timeline for an editor instead). To join an exported clips folder as
    it is, delete the clips you do not want and rename to reorder (`005_x.mp4` to

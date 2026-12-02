@@ -1221,7 +1221,8 @@ Re-runs reuse the cached analysis. `edit` exits like the other commands (`130` o
 files removed) and logs the final video (or timeline), its subtitles and the clips folder (or
 `none (temporary, removed)`) last. To change the
 cut afterwards, edit the sequence (`cutpoint ui`, or `sequence show|apply` and `--sequence`),
-or delete or rename clips (rename a clip's `.srt` with it) and run `assemble`; that updates `final.mp4` and `final.srt`, not the `<name>-final` copies.
+or delete or rename clips (rename a clip's `.srt` with it) and run `assemble`; that updates
+`final.mp4` and `final.srt`, not the `<name>-final` copies.
 
 ## analyze
 
