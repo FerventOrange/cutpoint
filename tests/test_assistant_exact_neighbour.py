@@ -52,10 +52,19 @@ def overlapping(video: Path) -> list[dict[str, Any]]:
     return [row("c1", video, 0.5, 8.5), row("d", video, 3.0, 9.6), row("in", video, 3.2, 3.8)]
 
 
-def apply(rows: list[dict[str, Any]], op: Any, planner: Any, *paths: Path, length: float = 10.0):
-    """``op`` (or a list of ops) applied to ``rows`` of ``paths``, each ``length`` s long."""
+def apply(
+    rows: list[dict[str, Any]],
+    op: Any,
+    planner: Any,
+    *paths: Path,
+    length: float = 10.0,
+    moments: list[dict[str, Any]] | None = None,
+):
+    """``op`` (or a list of ops) applied to ``rows`` of ``paths``, each ``length`` s long, with
+    the analysis ``moments`` ``add`` takes."""
     durations = ops.Durations({str(p): length for p in paths}, lambda _p: None)
-    return ops.apply_ops(rows, op if isinstance(op, list) else [op], [], durations, planner=planner)
+    many = op if isinstance(op, list) else [op]
+    return ops.apply_ops(rows, many, moments or [], durations, planner=planner)
 
 
 def visible(planner: edges.EdgePlanner, rows: list[dict[str, Any]]) -> dict[str, tuple]:
@@ -820,3 +829,159 @@ def test_an_exact_row_inside_a_plain_row_sets_no_limit(planner, video) -> None:
     alone = planner.plan([row("q", video, 1.0, 8.0)])["q"]
     rows = [row("q", video, 1.0, 8.0), row("x", video, 3.0, 4.0, exact=True)]
     assert planner.plan(rows)["q"] == alone == (1.0, 9.1)
+
+
+def walled(video: Path) -> list[dict[str, Any]]:
+    """The exact x 5.0-8.4 and a plain row p far before it (#1425)."""
+    return [row("p", video, 0.5, 2.0), row("x", video, 5.0, 8.4, exact=True)]
+
+
+def moment(mid: str, src: Path, start: float, end: float) -> dict[str, Any]:
+    return {"id": mid, "source": str(src), "start": start, "end": end, "label": mid, "score": 50}
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("span", "op"),
+    [
+        ((6.0, 9.0), {"op": "add", "id": "m"}),  # the repro: 6.0-8.4 of x twice
+        ((6.0, 7.0), {"op": "add", "id": "m"}),  # wholly inside x
+        ((3.0, 6.0), {"op": "add", "id": "m", "at": 1}),  # its end into x
+        ((6.0, 9.0), {"op": "add", "id": "m", "exact": True}),  # exact without edges: plain
+        ((6.0, 9.0), {"op": "add", "id": "m", "start": 6.2}),  # its own edges, moved a little
+    ],
+)
+def test_a_plain_add_that_plays_an_exact_rows_footage_is_refused(planner, video, span, op) -> None:
+    out = apply(walled(video), op, planner, video, moments=[moment("m", video, *span)])
+    assert out.error == f"op 1 (add m): {ops.REPLAYS_PLAIN}"
+    assert out.after is None
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("span", [(8.4, 9.6), (3.0, 5.0)])
+def test_a_plain_add_that_meets_an_exact_rows_edge_goes_through(planner, video, span) -> None:
+    out = apply(
+        walled(video), {"op": "add", "id": "m"}, planner, video, moments=[moment("m", video, *span)]
+    )
+    assert out.error is None and out.adjustments == []
+    assert spans(out.after)["m"] == (*span, False)
+    assert pair_depths(planner, out.after) == {}
+
+
+@needs_ffmpeg
+def test_a_plain_add_over_an_exact_row_of_another_source_goes_through(
+    planner, video, tmp_path
+) -> None:
+    other = tmp_path / "videos" / "other.mp4"
+    shutil.copy(video, other)
+    out = apply(
+        walled(video),
+        {"op": "add", "id": "m"},
+        planner,
+        video,
+        other,
+        moments=[moment("m", other, 6.0, 9.0)],
+    )
+    assert out.error is None and out.adjustments == []
+    assert spans(out.after)["m"] == (6.0, 9.0, False)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "op",
+    [
+        {"op": "add_range", "source": "{v}", "start": 6.0, "end": 9.0},
+        {"op": "add", "id": "m", "start": 6.0, "end": 9.0, "exact": True},
+    ],
+)
+def test_an_exact_add_over_an_exact_row_is_left_to_the_exact_rules(planner, video, op) -> None:
+    """An exact add is not a plain row: the plain add's rule leaves it alone (#1425)."""
+    op = {k: (str(video) if v == "{v}" else v) for k, v in op.items()}
+    out = apply(walled(video), op, planner, video, moments=[moment("m", video, 6.0, 9.0)])
+    assert out.error is None
+    added = next(r for r in out.after if r["id"] not in ("p", "x"))
+    assert (added["start"], added["end"], added.get("exact")) == (6.0, 9.0, True)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "first",
+    [
+        {"op": "remove", "id": "x"},
+        {"op": "trim", "id": "x", "end": 5.9, "exact": True},
+    ],
+)
+def test_a_plain_add_after_an_op_that_takes_the_exact_row_away_goes_through(
+    planner, video, first
+) -> None:
+    """The ops apply in order: the add is checked against the rows the op before it left."""
+    moments = [moment("m", video, 6.0, 9.0)]
+    out = apply(walled(video), [first, {"op": "add", "id": "m"}], planner, video, moments=moments)
+    assert out.error is None
+    assert spans(out.after)["m"] == (6.0, 9.0, False)
+    assert pair_depths(planner, out.after) == {}
+    late = apply(walled(video), [{"op": "add", "id": "m"}, first], planner, video, moments=moments)
+    assert late.error == f"op 1 (add m): {ops.REPLAYS_PLAIN}"
+
+
+@needs_ffmpeg
+def test_sequence_apply_refuses_a_plain_add_into_an_exact_row(
+    planner, video, tmp_path, capsys
+) -> None:
+    p = planner.project
+    hl = {
+        "style": "action",
+        "sources": [{"path": str(video), "duration": 10.0}],
+        "candidates": [{**moment("h001", video, 6.0, 9.0), "label": "late"}],
+    }
+    write(p / "highlights.json", json.dumps(hl))
+    write(p / "ui" / "review.json", json.dumps({"segments": walled(video)}))
+    before = (p / "ui" / "review.json").read_bytes()
+    items = write(tmp_path / "ops.json", json.dumps([{"op": "add", "id": "h001"}]))
+    code, doc = run_json(capsys, ["sequence", "apply", "p", str(items)])
+    assert (code, doc["error"]["code"]) == (1, "bad_args")
+    assert doc["error"]["message"] == f"op 1 (add h001): {ops.REPLAYS_PLAIN}"
+    assert (p / "ui" / "review.json").read_bytes() == before
+
+
+def plain_add_layouts(seed: int, planner: Any, video: Path) -> tuple[int, int]:
+    """Seeded: random rows (some exact) and a moment that may overlap them; a plain add of it
+    after an optional other op is refused or plays none of an exact row's footage, and no pair
+    with an exact row plays more twice than the rows before the add did. ``(went, refused)``."""
+    rng = random.Random(seed)
+    went = refused = 0
+    for _ in range(25):
+        rows = []
+        for i in range(rng.randint(1, 4)):
+            a = round(rng.uniform(0.0, 8.0), 2)
+            end = round(min(10.0, a + rng.uniform(0.6, 5.0)), 2)
+            rows.append(
+                row(f"r{i}", video, a, end, **({"exact": True} if rng.random() < 0.4 else {}))
+            )
+        a = round(rng.uniform(0.0, 8.5), 2)
+        m = moment("m", video, a, round(min(10.0, a + rng.uniform(0.6, 4.0)), 2))
+        add: dict[str, Any] = {"op": "add", "id": "m", "at": rng.randint(1, len(rows) + 1)}
+        if rng.random() < 0.2:
+            add["exact"] = True  # without edges: still a plain row
+        many = [any_op(rng, rows, planner), add] if rng.random() < 0.3 else [add]
+        first = apply(rows, many[:-1], planner, video) if len(many) > 1 else None
+        if first is not None and first.error is not None:
+            continue
+        given = first.after if first is not None else rows
+        out = apply(rows, many, planner, video, moments=[m])
+        if out.error is not None:
+            assert out.error.endswith(ops.REPLAYS_PLAIN), (rows, many, out.error)
+            refused += 1
+            continue
+        went += 1
+        was = {frozenset(k): v for k, v in pair_depths(planner, given).items()}
+        for pair, depth in pair_depths(planner, out.after).items():
+            limit = 0.0 if "m" in pair else was.get(frozenset(pair), 0.0)
+            assert depth <= limit + 2e-3, (rows, many, out.after, pair)
+    return went, refused
+
+
+@needs_ffmpeg
+def test_no_plain_add_plays_an_exact_rows_footage(planner, video) -> None:
+    went, refused = plain_add_layouts(1425, planner, video)
+    assert went >= 5 and refused >= 3
