@@ -543,7 +543,7 @@ def test_rerank_of_an_old_file_without_self_checks_does_not_crash(home, tmp_path
 
 
 def test_the_events_command_drops_a_finding_that_no_longer_holds(tmp_path) -> None:
-    proj, src = project_of(tmp_path, [], style_base="gaming")
+    proj, src = project_of(tmp_path, [])
     hl = cache.load_json(proj / "highlights.json")
     hl["style_base"] = "gaming"
     cache.save_json(proj / "highlights.json", hl)
