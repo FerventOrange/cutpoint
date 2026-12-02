@@ -511,6 +511,121 @@ def test_a_plain_moment_inside_a_plain_one_is_still_left_to_the_speech_pass(plan
     assert "exact clip" not in caplog.text
 
 
+NESTED_MSG = "clip(s) lie inside a longer clip of the same source and were left out: "
+
+
+def _nested_warnings(session) -> list[str]:
+    return [w["message"] for w in session.warnings if w["code"] == "nested_clip_dropped"]
+
+
+@pytest.mark.parametrize("speech", [False, True])
+@pytest.mark.parametrize("inner_first", [False, True])
+def test_a_plain_moment_inside_a_plain_one_is_left_out_whatever_speech_aware(
+    plan_env, caplog, speech, inner_first
+):
+    """#1435: o 10-20 and i 12-15 of one source; with Speech-aware cuts off the speech pass
+    never ran, so i was exported and 3 s played twice. Both settings now leave i out with one
+    nested_clip_dropped warning, whatever the order; the longer clip stays."""
+    run, _ = plan_env
+    o, i = _moment("o", SRC_A, 10.0, 20.0, label="o"), _moment("i", SRC_A, 12.0, 15.0, label="i")
+    ordered = [i, o] if inner_first else [o, i]
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        plans = run(ordered, speech=boundaries.SpeechSettings(enabled=speech))
+    outer, inner = ("002_o.mp4", "001_i.mp4") if inner_first else ("001_o.mp4", "002_i.mp4")
+    assert [p.name for p in plans] == [outer]
+    why = "a cut would split the longer clip" if speech else "it shows that footage"
+    assert f"Dropped {inner}: its range lies inside {outer} ({why})" in caplog.text
+    assert caplog.text.count("Dropped") == 1
+    assert _nested_warnings(session) == [f"1 {NESTED_MSG}{inner}"]
+    if not speech:
+        assert (plans[0].start, plans[0].end) == (10.0, 20.0)
+
+
+def test_a_plain_moment_opted_out_of_speech_aware_inside_a_plain_one_is_left_out(plan_env, caplog):
+    """With the pass on, a row of ``"speech_aware": false`` is not in it; the drop still
+    applies, once."""
+    run, _ = plan_env
+    ordered = [
+        _moment("o", SRC_A, 30.0, 40.0, label="o"),
+        _moment("i", SRC_A, 32.0, 35.0, label="i", speech_aware=False),
+    ]
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        plans = run(ordered, speech=boundaries.SpeechSettings())
+    assert [p.name for p in plans] == ["001_o.mp4"]
+    assert caplog.text.count("Dropped") == 1
+    assert _nested_warnings(session) == [f"1 {NESTED_MSG}002_i.mp4"]
+
+
+@pytest.mark.parametrize(
+    ("inner", "dropped"),
+    [
+        ((10.0, 15.0), True),  # touching the outer start: inside
+        ((15.0, 20.0), True),  # touching the outer end: inside
+        ((9.9999995, 15.0), True),  # within separate's 1e-6 of the outer start
+        ((9.99, 15.0), False),  # beyond it: a partial overlap
+        ((10.0, 20.0), False),  # the same range twice is no nesting
+        ((20.0, 25.0), False),  # touching edges side by side
+        ((15.0, 25.0), False),  # a partial overlap stays as it is
+    ],
+)
+def test_nesting_with_speech_aware_off_matches_the_speech_pass_rule(
+    plan_env, caplog, inner, dropped
+):
+    run, _ = plan_env
+    ordered = [_moment("o", SRC_A, 10.0, 20.0, label="o"), _moment("i", SRC_A, *inner, label="i")]
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        plans = run(ordered)
+    if dropped:
+        assert [p.name for p in plans] == ["001_o.mp4"]
+        assert _nested_warnings(session) == [f"1 {NESTED_MSG}002_i.mp4"]
+    else:
+        assert _names(plans) == {"001_o.mp4": (10.0, 20.0), "002_i.mp4": inner}
+        assert "Dropped" not in caplog.text and not _nested_warnings(session)
+    off = [
+        boundaries.ClipBounds(n, "k", s, e, s, e, 0.0, 100.0, None)
+        for n, (s, e) in (("o", (10.0, 20.0)), ("i", inner))
+    ]
+    assert [c.name for c in boundaries.separate(off)] == (["i"] if dropped else [])
+
+
+def test_a_plain_moment_inside_a_plain_one_of_another_source_is_kept(plan_env, caplog):
+    run, _ = plan_env
+    ordered = [_moment("o", SRC_A, 10.0, 20.0, label="o"), _moment("i", SRC_B, 12.0, 15.0)]
+    with caplog.at_level("WARNING"):
+        plans = run(ordered)
+    assert len(plans) == 2 and "Dropped" not in caplog.text
+
+
+def test_padding_that_nests_a_plain_moment_drops_it_with_speech_aware_off(plan_env, caplog):
+    """As in the speech pass, the planned (padded) ranges are compared: o 9-21 holds i 11-19."""
+    run, _ = plan_env
+    ordered = [_moment("o", SRC_A, 10.0, 20.0, label="o"), _moment("i", SRC_A, 12.0, 18.0)]
+    with caplog.at_level("WARNING"):
+        plans = run(ordered, padding=Padding(1.0, 1.0))
+    assert _names(plans) == {"001_o.mp4": (9.0, 21.0)}
+
+
+def test_exact_and_plain_nesting_are_each_dropped_once_with_speech_aware_off(plan_env, caplog):
+    """p lies inside the exact w and the plain o: left out once, as inside w (#1427); i lies
+    inside o only. One warning of each kind; an exact row inside a plain one stays."""
+    run, _ = plan_env
+    ordered = [
+        _moment("o", SRC_A, 4.0, 20.0, label="o"),
+        _moment("w", SRC_A, 5.0, 8.0, label="w", **EXACT),
+        _moment("p", SRC_A, 6.0, 7.0, label="p"),
+        _moment("i", SRC_A, 12.0, 13.0, label="i"),
+    ]
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        plans = run(ordered)
+    assert [p.name for p in plans] == ["001_o.mp4", "002_w.mp4"]
+    assert caplog.text.count("Dropped 003_p.mp4") == 1
+    assert caplog.text.count("Dropped 004_i.mp4") == 1
+    assert _nested_warnings(session) == [
+        "1 clip(s) lie inside an exact clip of the same source and were left out: 003_p.mp4",
+        f"1 {NESTED_MSG}004_i.mp4",
+    ]
+
+
 def test_plan_clips_errors(plan_env):
     run, _ = plan_env
     with pytest.raises(ValueError, match=r"x: 60\.00-70\.00 is outside b\.mp4"):

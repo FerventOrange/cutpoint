@@ -84,6 +84,7 @@ from cutpoint.planning import (
     source_inputs,
     speech_pass,
     warn_kept,
+    warn_nested,
     warn_pano_sources,
 )
 from cutpoint.projectfiles import EVENTS_JSON, MANIFEST
@@ -546,6 +547,31 @@ def inside_exact(ordered: list[dict[str, Any]]) -> dict[int, int]:
     return inside
 
 
+def _drop_nested_plain(plans: list[ClipPlan], speech: boundaries.SpeechSettings) -> None:
+    """Leave out of ``plans`` (in place) each plain clip whose planned range lies wholly inside
+    another plain clip of its source, by the rule of :func:`boundaries.separate`
+    (:func:`boundaries.nested`), when the speech pass will not (#1435): with Speech-aware cuts
+    off, or either clip's ``"speech_aware": false``. A pair the pass sees is left to it, so
+    both settings leave out the same clips. Logged per clip; one ``nested_clip_dropped``
+    warning."""
+    seen = [speech.enabled and p.entry.get("speech_aware") is not False for p in plans]
+    plain = [k for k, p in enumerate(plans) if not is_exact(p.entry)]
+    spans = [
+        (plans[k].entry["source"], plans[k].start, plans[k].end, *plans[k].keep) for k in plain
+    ]
+    inner = boundaries.nested(spans, apart=lambda i, j: seen[plain[i]] and seen[plain[j]])
+    for i, j in inner.items():
+        logger.warning(
+            "Dropped %s: its range lies inside %s (it shows that footage)",
+            plans[plain[i]].name,
+            plans[plain[j]].name,
+        )
+    if inner:
+        gone = {plans[plain[i]].name for i in inner}
+        plans[:] = [p for p in plans if p.name not in gone]
+        warn_nested(gone)
+
+
 def _tail_limits(ordered: list[dict[str, Any]]) -> list[float | None]:
     """For each moment, the start of the next selected moment in the same source.
 
@@ -783,7 +809,9 @@ def plan_edges(
     its source than its own edges already are (:func:`_held_at_exact`; its ``min_start`` /
     ``max_end`` are tightened, as the plan's entry and the manifest record), and a plain moment
     wholly inside an exact one of its source gets no plan (:func:`inside_exact`, a
-    ``nested_clip_dropped`` warning), as the speech pass leaves out one inside a longer clip.
+    ``nested_clip_dropped`` warning), as the speech pass leaves out one inside a longer clip;
+    so is one wholly inside a longer plain clip of its source where that pass does not run
+    (:func:`_drop_nested_plain`).
 
     Reads cached analysis data (transcripts, audio, read errors); writes nothing. Arguments
     as in :func:`plan_clips`; ``memo``: the tails and speech maps of earlier plans, reused
@@ -907,6 +935,7 @@ def _plan_edges(
             ClipPlan(name, m, src, info, start, end, (keep_start, keep_end), res, payoffs, pad_rec)
         )
 
+    _drop_nested_plain(plans, speech)
     speech_recs = speech_pass(
         plans,
         speech,

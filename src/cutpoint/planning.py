@@ -387,6 +387,16 @@ def digest(data: Any) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def warn_nested(gone: set[str]) -> None:
+    """The ``nested_clip_dropped`` warning for clips left out inside a longer plain clip of
+    their source (:func:`cutpoint.boundaries.nested`), named in ``gone``."""
+    jsonout.warn(
+        "nested_clip_dropped",
+        f"{len(gone)} clip(s) lie inside a longer clip of the same source and were left "
+        f"out: {', '.join(sorted(gone))}",
+    )
+
+
 def speech_pass[P: SpeechPlan](
     plans: Sequence[P],
     speech: boundaries.SpeechSettings,
@@ -488,11 +498,7 @@ def speech_pass[P: SpeechPlan](
     if dropped:
         gone = {b.name for b in dropped}
         plans[:] = [p for p in plans if p.name not in gone]  # in place: the caller's list
-        jsonout.warn(
-            "nested_clip_dropped",
-            f"{len(gone)} clip(s) lie inside a longer clip of the same source and were left "
-            f"out: {', '.join(sorted(gone))}",
-        )
+        warn_nested(gone)
     boundaries.log_summary(bounds)
     by_name = {b.name: b for b in bounds}
     for plan in plans:

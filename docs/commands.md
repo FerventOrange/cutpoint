@@ -1874,9 +1874,9 @@ Notes:
 - **Speech-aware boundaries** run last, on the final in/out points, and on by default. Clips of the
   same source never overlap; overlapping padding is split in the longest pause between them. To
   keep an exact cut (for example to exclude a word at the boundary), set `"speech_aware": false`
-  on the segment. A clip that lies wholly inside another clip of the same source is dropped with
-  a `nested_clip_dropped` warning, not cut. So is a plain clip wholly inside an exact clip of its
-  source, with Speech-aware cuts on or off.
+  on the segment. A plain clip that lies wholly inside another plain or exact clip of the same
+  source is dropped with a `nested_clip_dropped` warning, not cut, with Speech-aware cuts on or
+  off.
 - **Cropping.** `--crop auto` runs ffmpeg `cropdetect` on 30 frames at each of 6 points and
   caches the result. It only finds black borders. A project can set a per-source crop in
   `<project>\project.json`: `{"crop": {"Stream*.mp4": "auto", "Round4*.mp4": "none"}}`.

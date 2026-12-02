@@ -214,6 +214,29 @@ def test_a_plain_row_inside_an_exact_row_is_left_out_of_the_export(
         assert doc["outputs"]["length"] == pytest.approx(final, abs=0.1)
 
 
+@needs_ffmpeg
+@pytest.mark.parametrize("off", [[], ["--no-smart-tail", "--no-speech-aware"]])
+def test_a_plain_row_inside_a_plain_row_is_left_out_of_the_export(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys, off: list[str]
+) -> None:
+    """#1435's repro: plain rows o 2-8 and i 3-5; with Speech-aware cuts off i was exported
+    and 2 s played twice. Both settings leave i out with a nested_clip_dropped warning."""
+    monkeypatch.setattr(sources, "source_words", lambda _s, _l=None: [])
+    p = _project(home, str(video), [(2.0, 8.0, False), (3.0, 5.0, False)])
+    o, _ = (r["id"] for r in _segments(p))
+    code, doc = run_json(capsys, ["clips", "p", "--sequence", *off])
+    assert code == 0, doc["error"]
+    [warn] = [x for x in doc["warnings"] if x["code"] == "nested_clip_dropped"]
+    assert warn["message"].endswith("inside a longer clip of the same source and were left out: "
+                                    "002_m2.mp4")  # fmt: skip
+    manifest = json.loads((p / "clips" / "manifest.json").read_text(encoding="utf-8"))
+    assert [c["id"] for c in manifest["clips"]] == [o]
+    if off:
+        code, doc = run_json(capsys, ["assemble", "p", "--sequence", *off])
+        assert code == 0, doc["error"]
+        assert probe(p / "final.mp4").duration == pytest.approx(6.0, abs=0.1)  # main: 6 + 2
+
+
 @pytest.mark.parametrize("bad", ["duplicate", "too_many"])
 def test_invalid_saved_joins_are_not_used(project: Path, bad: str) -> None:
     doc = json.loads((project / "ui" / "review.json").read_text())
