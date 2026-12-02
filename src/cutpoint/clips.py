@@ -732,8 +732,9 @@ class ExportOptions:
             :mod:`cutpoint.boundaries`; default: the style's ``speech_aware``, on for every
             built-in style) run last: an in or out point inside an utterance moves to its
             start/end (at most ``speech_max_lead`` / ``speech_max_extend`` s), and clips of the
-            same source are kept from overlapping. A moment's ``"speech_aware": false`` opts
-            out; a fixed ``"tail"`` keeps its end. Without the pass, padded clips may overlap.
+            same source are kept from overlapping. A segments-file moment's
+            ``"speech_aware": false`` (``--segments``) opts out; a fixed ``"tail"`` keeps its end.
+            Without the pass, padded clips may overlap.
         audio_fade: Seconds of audio fade-in/out baked into every clip (0 = off).
         compress_peaks: ``off``, ``light`` or ``strong`` (:data:`~cutpoint.encode.PEAK_PRESETS`):
             loud peaks are compressed and the clips leveled toward each other, then a true-peak
@@ -1379,7 +1380,7 @@ def write_manifest(
     )
     padding = options.extend or Padding()
     # The header says what was applied: off when every clip turned it off ("smart_tail": false
-    # or a fixed "tail"; "speech_aware": false), as a sequence's segments can.
+    # or a fixed "tail"; "speech_aware": false), as a segments file's or an exact row's can.
     tails_on = _smart_tail_used(tail, [p.entry for p in plans])
     speech_on = speech.enabled and any(p.entry.get("speech_aware") is not False for p in plans)
     cache.save_json(
