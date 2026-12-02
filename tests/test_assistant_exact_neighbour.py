@@ -236,25 +236,32 @@ def test_a_near_row_the_export_never_cut_at_it_is_left_as_it_is(
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize(
-    ("op", "pinned"),
-    [
-        ({"op": "trim", "id": "r1", "end": 7.61, "exact": True}, False),
-        ({"op": "trim", "id": "r1", "start": 7.5, "exact": True}, True),
-    ],
-)
-def test_a_smart_tail_cut_at_the_row_does_not_grow_back_over_it(planner, video, op, pinned) -> None:
+def test_a_smart_tail_cut_at_the_row_does_not_grow_back_over_it(planner, video) -> None:
     """No raw overlap: r2 5.86-7.28 plans 6.1-7.44, its tail cut where r1 starts (#1411 R1).
-    r1 still starting at 7.44, the planner holds r2's tail there and r2 stays plain (#1426);
-    r1 starting later at 7.5 would leave r2's tail room to grow, so r2 is pinned."""
+    r1 still starting at 7.44, the planner holds r2's tail there and r2 stays plain (#1426)."""
     before = [row("r2", video, 5.86, 7.28), row("r1", video, 7.44, 8.93)]
     plan = planner.plan(before)
-    out = apply(before, op, planner, video)
+    out = apply(before, {"op": "trim", "id": "r1", "end": 7.61, "exact": True}, planner, video)
     assert out.error is None
-    assert spans(out.after)["r2"] == ((*plan["r2"], True) if pinned else (5.86, 7.28, False))
+    assert spans(out.after)["r2"] == (5.86, 7.28, False)
     assert planner.plan(out.after)["r2"] == plan["r2"]
-    assert replayed(planner, out.after) == []
-    assert out.adjustments == (["Trimmed: 1 clip next to it keeps its edges."] if pinned else [])
+    assert replayed(planner, out.after) == [] and out.adjustments == []
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("start", [7.5, 8.0])
+def test_a_tail_only_cut_at_the_row_grows_to_its_new_start_and_stays_plain(
+    planner, video, start
+) -> None:
+    """No raw overlap: r1 starting later, r2's smart tail (6.1-7.44 before) runs on to r1's new
+    start, as after a plain trim, and stops there: r2 stays plain, no line (#1430)."""
+    before = [row("r2", video, 5.86, 7.28), row("r1", video, 7.44, 8.93)]
+    out = apply(before, {"op": "trim", "id": "r1", "start": start, "exact": True}, planner, video)
+    assert out.error is None
+    assert spans(out.after) == {"r2": (5.86, 7.28, False), "r1": (start, 8.93, True)}
+    assert planner.plan(out.after)["r2"] == (planner.plan(before)["r2"][0], start)
+    assert replayed(planner, out.after) == [] and pair_depths(planner, out.after) == {}
+    assert out.adjustments == []
 
 
 @needs_ffmpeg
@@ -279,12 +286,25 @@ def test_a_lead_held_back_by_the_row_does_not_grow_back_over_it(planner, video, 
 
 
 @needs_ffmpeg
-def test_an_edge_set_into_a_neighbours_tail_is_refused(planner, video) -> None:
-    """r0 1.22-5.31 plans to 6.52 with its tail: r1's start moved 0.72 s earlier lands in it."""
+def test_an_edge_set_into_a_neighbours_tail_goes_through(planner, video) -> None:
+    """r0 1.22-5.31 plans to 6.52 with its tail: r1's start moved 0.72 s earlier lands in that
+    tail, not in r0's own range. Refused before (r0 was pinned at 6.52); the export now stops
+    r0's tail at r1's new start, so r0 stays plain and nothing plays twice (#1430)."""
     before = [row("r0", video, 1.22, 5.31), row("r1", video, 6.52, 9.86)]
     out = apply(
         before, {"op": "trim", "id": "r1", "start_delta": -0.72, "exact": True}, planner, video
     )
+    assert out.error is None and out.adjustments == []
+    assert spans(out.after) == {"r0": (1.22, 5.31, False), "r1": (5.8, 9.86, True)}
+    assert planner.plan(out.after)["r0"][1] <= 5.8 + 1e-6
+    assert replayed(planner, out.after) == [] and pair_depths(planner, out.after) == {}
+
+
+@needs_ffmpeg
+def test_an_edge_set_into_a_neighbours_own_range_is_refused(planner, video) -> None:
+    """r1's start moved into r0's raw range (3.0-5.31 plays in r0): refused as before."""
+    before = [row("r0", video, 1.22, 5.31), row("r1", video, 6.52, 9.86)]
+    out = apply(before, {"op": "trim", "id": "r1", "start": 4.5, "exact": True}, planner, video)
     assert out.error == f"op 1 (trim r1): {ops.REPLAYS}"
     assert ops.REPLAYS_EXACT == (
         "the exact clip would play footage a clip next to it already plays; move its edge out "

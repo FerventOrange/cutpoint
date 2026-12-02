@@ -70,11 +70,13 @@ An exact row is not separated from the clips it overlaps, as the export separate
 when a trim, cut_range, keep_range or shorten makes a row exact, a clip next to it that would
 get footage back keeps the edges it had, as an exact row, and a row the export hid that would
 play now goes; an edge the op did not set stops where it was planned, and one it set that runs
-into such a clip is an error (:func:`_pin_neighbours`, #1409). The op's line says so. A trim,
-remove, range or shorten op next to an exact row it leaves as it is never makes a plain row
-play more of that row's footage either: a row the export hid that would play now goes, a clip
-next to it keeps its edges, and a plain trim's edge into it is an error (:func:`_guard_walls`,
-#1421), as is a plain ``add`` whose clip would play any of it (#1425).
+into such a clip is an error (:func:`_pin_neighbours`, #1409). A clip whose range did not
+overlap the row stays plain: the export stops its tail and lead at an exact row, as at a plain
+one (#1430). The op's line says so. A trim, remove, range or shorten op next to an exact row it
+leaves as it is never makes a plain row play more of that row's footage either: a row the
+export hid that would play now goes, a clip next to it keeps its edges, and a plain trim's edge
+into it is an error (:func:`_guard_walls`, #1421), as is a plain ``add`` whose clip would play
+any of it (#1425).
 """
 
 from __future__ import annotations
@@ -1074,11 +1076,6 @@ def _deeper(now: tuple[tuple[float, float], ...], was: tuple[tuple[float, float]
     return _depth(*now) > max(_depth(*was), 0.0) + 1e-3
 
 
-def _touch(a: tuple[float, float], b: tuple[float, float]) -> bool:
-    """Whether two ranges overlap or meet (the export cut one at the other's edge)."""
-    return min(a[1], b[1]) - max(a[0], b[0]) > -2e-3
-
-
 # How close a row must come to a trimmed exact row before the trim plans the sequence: farther
 # than the export moves an edge of the built-in styles (smart and event tails, speech-aware
 # moves); a row farther away can neither have been cut at it nor grow into it
@@ -1094,16 +1091,18 @@ def _pin_neighbours(
 ) -> tuple[list[dict[str, Any]], _Pins]:
     """``after`` (an op's rows; ``before`` the rows it was given, planned at ``planned``) with
     no footage played twice once the op made or moved exact rows (#1409). An exact row takes no
-    part in the export's separation of clips (``boundaries.separate``) or its limits on tails
-    and leads, so a clip that was cut at it, or at the row it came from (``parents``: a split
-    piece's row), would get its footage back: every visible clip of its source whose planned
-    edges change and that met that row, or whose planned range now overlaps a made or pinned
-    row, is pinned at its planned edges before the op (exact there), until none is left
-    (pinning one frees its other neighbours); a row the export hid before that would play now
-    goes. An edge of a made row the op did not set (still its row's raw edge) that runs into a
-    pinned or another made row stops at its row's planned edge; then any overlap left sets
-    ``refused``. The rows are planned only when another row of a made row's source meets it
-    or its row (raw or planned, with ``planned``; else within :data:`NEAR_S`)."""
+    part in the export's separation of clips (``boundaries.separate``), so a clip that was cut
+    at it, or at the row it came from (``parents``: a split piece's row), would get its footage
+    back: every visible clip of its source whose planned edges change and whose raw range
+    overlapped that row, or whose planned range now overlaps a made or pinned row deeper than
+    before, is pinned at its planned edges before the op (exact there), until none is left
+    (pinning one frees its other neighbours). A clip only its tail or lead met stays plain: the
+    export stops those at an exact row (``clips._held_at_exact``, #1430). A row the export hid
+    before that would play now goes. An edge of a made row the op did not set (still its row's
+    raw edge) that runs into a pinned or another made row stops at its row's planned edge; then
+    any overlap left sets ``refused``. The rows are planned only when another row of a made
+    row's source meets it or its row (raw or planned, with ``planned``; else within
+    :data:`NEAR_S`)."""
     pins = _Pins()
     if planner is None:
         return after, pins
@@ -1150,18 +1149,14 @@ def _pin_neighbours(
     plan0 = planned if planned is not None else planner.plan(before)
     if planned is None and not met(plan0, 2e-3):
         return after, pins
-    # rows that met a made row's row before: the export may have cut them at it
+    # rows whose raw range overlapped a made row's row before: the export separated them, and
+    # cut at it they would get footage back. A row only its tail or lead met is held at the
+    # made row by the planner (clips._held_at_exact, #1426), as after a plain trim (#1430)
     held = {
         x["id"]
         for x in before
         for o in made.values()
-        if x["id"] != o["id"]
-        and x["source"] == o["source"]
-        and any(
-            _touch(a, b)
-            for a in (raw(o), plan0.get(o["id"], raw(o)))
-            for b in (raw(x), plan0.get(x["id"], raw(x)))
-        )
+        if x["id"] != o["id"] and x["source"] == o["source"] and _overlap(raw(o), raw(x))
     }
 
     def before_at(x: dict[str, Any]) -> tuple[float, float]:
