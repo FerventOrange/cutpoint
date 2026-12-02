@@ -294,6 +294,8 @@ class ProjectStyle:
             resolved = reranked
         elif not picked or picked == AUTO or (fell_back and requested == picked):
             resolved = recorded or picked
+            if not recorded and (not picked or picked == AUTO) and isinstance(hl, dict) and hl:
+                resolved = style_name(hl)
         else:
             resolved = picked
         return cls(

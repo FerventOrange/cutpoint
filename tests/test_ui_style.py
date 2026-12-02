@@ -14,7 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 from cutpoint import paths, stylefiles
-from cutpoint.ui.analysis import ProjectStyle, _gaming_style, _style_crash
+from cutpoint.ui.analysis import ProjectStyle, _gaming_style, _style_crash, crash_step_runs
 
 FALLBACK = {"requested": "action-cam", "style": "action", "reason": "no telemetry"}
 RERANK = {"from": "gaming", "requested": "funny"}
@@ -42,10 +42,10 @@ CASES: list[tuple[str, dict[str, Any], Any, tuple[Any, ...]]] = [
      (["/x.mp4"], "auto", "action", None, "action", "auto", ["action", "action"], False, False)),
     ("auto without a recorded style", {"style": ""},
      {"style": "", "settings": {"style_requested": "auto"}},
-     (None, "auto", "", None, "", "auto", ["action", "action"], False, False)),
+     (None, "auto", "action", None, "", "auto", ["action", "action"], False, False)),
     ("auto without a recorded style, no meta", {},
      {"style": "", "settings": {"style_requested": "auto"}},
-     (None, "auto", None, None, None, "auto", ["action", "action"], False, False)),
+     (None, "auto", "action", None, None, "auto", ["action", "action"], False, False)),
     ("action-cam fell back", {"style": "action-cam"}, FELL_BACK,
      (["/x.mp4"], "action-cam", "action", None, "action", "action-cam", ["action", "action"],
       False, False)),
@@ -68,7 +68,7 @@ CASES: list[tuple[str, dict[str, Any], Any, tuple[Any, ...]]] = [
      (None, "funny", "funny", "funny", "funny", "funny", ["funny", "funny"], False, False)),
     ("re-rank without a style", {},
      {"style": "", "settings": {"reranked": RERANK, "rerank_backup": "k1"}},
-     (None, "", None, None, None, "", ["action", "action"], False, False)),
+     (None, "", "action", None, None, "", ["action", "action"], False, False)),
     ("deleted style with its base", {}, {"style": "gone", "style_base": "commentary"},
      (None, "gone", "gone", None, "gone", "commentary", ["commentary", "commentary"], True,
       False)),
@@ -154,3 +154,14 @@ def test_file_without_style_resolves_as_the_command_line_does(hl, name) -> None:
 def test_no_analysis_leaves_the_style_unknown() -> None:
     assert ProjectStyle.of({}, None).style(None) is None
     assert ProjectStyle.of({}, {}).style(None) is None
+
+
+def test_auto_pick_on_a_file_without_style_resolves_the_detected_style() -> None:
+    hl = {"candidates": [], "detection": {"style": "gaming"}}
+    ps = ProjectStyle.of({"style": "auto"}, hl)
+    assert ps.resolved == "gaming" and _gaming_style(ps.resolved, ps) is True
+    assert ProjectStyle.of({"style": "auto"}, None).resolved == "auto"
+
+
+def test_crash_step_runs_for_a_file_without_style(tmp_path) -> None:
+    assert crash_step_runs(tmp_path, {}, {"candidates": []}) is True
