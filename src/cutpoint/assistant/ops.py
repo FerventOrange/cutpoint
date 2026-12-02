@@ -1073,7 +1073,8 @@ def _removed_spans(
     parts: list[tuple[float, float]],
 ) -> list[tuple[str, float, float]]:
     """The source ranges ``(source, start, end)`` an exact range op took out of the edit: of
-    each plain row of ``before`` it removed or made exact (its pieces in ``after``: ``parents``),
+    each plain row of ``before`` it removed or made exact (its pieces in ``after``: ``parents``)
+    and each exact row it removed whole (#1433),
     the footage it played before (at ``planned``) that its rows in ``after`` no longer cover,
     only where that footage meets the source range of the edit-time ``parts`` the op asked
     (``before`` at ``spans`` in edit time), or of a row removed whole. A tail or lead an exact
@@ -1093,7 +1094,12 @@ def _removed_spans(
     for r in before:
         rid = r["id"]
         ps, pe = (planned or {}).get(rid, (r["start"], r["end"]))
-        if r.get("exact") or pe - ps <= EPS or (rid in kept and not kept[rid].get("exact")):
+        # an exact row the op left pieces of kept its footage; one removed whole did not
+        if (
+            (r.get("exact") and rid in left)
+            or pe - ps <= EPS
+            or (rid in kept and not kept[rid].get("exact"))
+        ):
             continue
         gone = []
         at = ps
@@ -1157,12 +1163,14 @@ def _pin_neighbours(
     export stops those at an exact row (``clips._held_at_exact``, #1430), unless its planned
     range met ``cut`` (the source ranges a range op took out, :func:`_removed_spans`: only what
     the cut asked took, or a row it removed whole, not a tail or lead dropped at an edge the op
-    did not set): grown to the row's new edge it would play the cut footage again. A row the export hid
-    before that would play now goes. An edge of a made row the op did not set (still its row's
-    raw edge) that runs into a pinned or another made row stops at its row's planned edge; then
-    any overlap left sets ``refused``. The rows are planned only when another row of a made
-    row's source meets it or its row (raw or planned, with ``planned``; else within
-    :data:`NEAR_S`)."""
+    did not set): grown to the row's new edge it would play the cut footage again. So is any
+    clip whose planned range now overlaps ``cut`` deeper than before, made row or not: a tail
+    or lead that filled the gap a removed row left (#1433). A row the export hid before that
+    would play now goes. An edge of a made row the op did not set (still its row's raw edge)
+    that runs into a pinned or another made row stops at its row's planned edge; then any
+    overlap left sets ``refused``. The rows are planned when ``cut`` has a range, else only
+    when another row of a made row's source meets it or its row (raw or planned, with
+    ``planned``; else within :data:`NEAR_S`)."""
     pins = _Pins()
     if planner is None:
         return after, pins
@@ -1179,7 +1187,9 @@ def _pin_neighbours(
             )
         ):
             made[r["id"]] = origin
-    sources = {r["source"] for r in after if r["id"] in made}
+    # the sources of the made rows and of the footage a range op took out: a removed row's
+    # neighbour can grow back over it with no row made exact (#1433)
+    sources = {r["source"] for r in after if r["id"] in made} | {s for s, _a, _b in cut}
 
     def raw(r: dict[str, Any]) -> tuple[float, float]:
         return (r["start"], r["end"])
@@ -1204,10 +1214,10 @@ def _pin_neighbours(
                     return True
         return False
 
-    if not made or not met(planned, 2e-3 if planned is not None else NEAR_S):
+    if not cut and (not made or not met(planned, 2e-3 if planned is not None else NEAR_S)):
         return after, pins  # nothing near them: no plan
     plan0 = planned if planned is not None else planner.plan(before)
-    if planned is None and not met(plan0, 2e-3):
+    if not cut and planned is None and not met(plan0, 2e-3):
         return after, pins
     # rows whose raw range overlapped a made row's row before: the export separated them, and
     # cut at it they would get footage back. A row only its tail or lead met is held at the
@@ -1260,8 +1270,15 @@ def _pin_neighbours(
                 continue
             moved = abs(now[0] - old[0]) > 1e-3 or abs(now[1] - old[1]) > 1e-3
             separated = moved and sid in held
-            if separated or any(  # the overlap the layout had before is not the op's, more is
-                g["source"] == src and _deeper((raw(g), now), (before_at(g), old)) for g in guards
+            # a tail or lead that grows over footage the cut took plays it again (#1433)
+            regrown = any(s == src and _deeper((now, (a, b)), (old, (a, b))) for s, a, b in cut)
+            if (
+                separated
+                or regrown
+                or any(  # the overlap the layout had before is not the op's, more is
+                    g["source"] == src and _deeper((raw(g), now), (before_at(g), old))
+                    for g in guards
+                )
             ):
                 out.append({**r, "start": old[0], "end": old[1], "exact": True})
                 pins.pinned.append(sid)
@@ -1817,7 +1834,11 @@ def _shorten(
                 continue
             kept.append(r)
         if exact:  # rows made exact leave the export's separation: their neighbours are pinned
-            kept, info.pins = _pin_neighbours(rows, kept, planner, edges)
+            # the footage of the rows it removed whole stays out (#1433)
+            gone = [
+                (r["source"], *edges[r["id"]]) for r in rows if r["id"] in info.removed and edges
+            ]
+            kept, info.pins = _pin_neighbours(rows, kept, planner, edges, cut=gone)
             if info.pins.refused:  # a try that replays footage gives nothing
                 return [dict(r) for r in rows], info
         # the rows it cut or removed next to an exact row it left whole (#1421)
