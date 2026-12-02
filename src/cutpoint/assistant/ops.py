@@ -802,6 +802,7 @@ def _range(
         if exact and _plays_new(rows, edges, out, plan):  # a plain clip ran on (#1464)
             raise OpsError(
                 f"{where}: {'cutting' if cut else 'keeping'} {last - first:.1f} s {NEW_FOOTAGE}"
+                + NEW_FOOTAGE_FIX[bool(cut)]
             )
         after = amounts.edit_map(out, plan)
         got = total - (after[-1][1] if after else 0.0)
@@ -877,8 +878,13 @@ GAP_SHOWN_S = 0.5  # an amount this far from the range stated says why
 # the op made exact, runs on over footage the edit did not play (#1464)
 NEW_FOOTAGE = (
     "there makes a clip next to it play footage the edit did not have (its tail or lead runs "
-    "on to the exact piece left); cut a longer stretch or remove the clip"
+    "on to the exact piece left)"
 )
+# what to do instead; a longer cut into the clip is refused the same way
+NEW_FOOTAGE_FIX = {
+    True: "; cut that clip's whole lead or tail, or remove the clip",
+    False: "; keep that clip's whole lead or tail, or none of it",
+}
 NEW_FOOTAGE_S = 0.01  # footage a plain clip may newly play: the planner's rounding
 
 

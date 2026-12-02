@@ -1587,7 +1587,9 @@ def test_an_exact_cut_inside_a_lead_that_frees_a_neighbours_tail_is_refused(plan
     before = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
     op = {"op": "cut_range", "edit_from": 3.6, "edit_to": 4.0, "exact": True}
     out = apply(before, op, padded, video)
-    assert out.error == f"op 1 (cut_range): cutting 0.4 s {ops.NEW_FOOTAGE}"
+    assert (
+        out.error == f"op 1 (cut_range): cutting 0.4 s {ops.NEW_FOOTAGE}{ops.NEW_FOOTAGE_FIX[True]}"
+    )
     op = {"op": "cut_range", "edit_from": 3.4, "edit_to": 4.0, "exact": True}
     out = apply(before, op, padded, video)
     assert out.error is None
@@ -1656,4 +1658,7 @@ def test_an_exact_cut_from_a_lead_into_the_clip_is_refused_when_a_neighbour_runs
     before = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
     op = {"op": "cut_range", "edit_from": 3.6, "edit_to": last, "exact": True}
     out = apply(before, op, padded, video)
-    assert out.error == f"op 1 (cut_range): cutting {last - 3.6:.1f} s {ops.NEW_FOOTAGE}"
+    assert (
+        out.error
+        == f"op 1 (cut_range): cutting {last - 3.6:.1f} s {ops.NEW_FOOTAGE}{ops.NEW_FOOTAGE_FIX[True]}"
+    )
