@@ -570,14 +570,18 @@ NestSpan = tuple[str, float, float, float, float]
 
 
 def nested(
-    spans: Sequence[NestSpan], *, apart: Callable[[int, int], bool] | None = None
+    spans: Sequence[NestSpan],
+    *,
+    apart: Callable[[int, int], bool] | None = None,
+    identical: bool = False,
 ) -> dict[int, int]:
     """``{index of an inner clip: index of the outer one}``: each clip of ``spans`` whose range
     (``start``-``end``) lies wholly inside another's of the same ``key``, within 1e-6 s at both
     edges, edges touching included; the same range twice is no nesting (:func:`separate` cuts
     it apart). Clips of a key are paired in ``(keep_start, keep_end)`` order; a clip already
     named inner pairs no more. ``apart(i, j)``: True leaves that pair out (the caller handles
-    it). In the order found."""
+    it). ``identical``: the same range twice names the later clip (in that order) inner, for
+    a caller whose pairs :func:`separate` does not see (#1448). In the order found."""
     inner: dict[int, int] = {}
     groups: dict[str, list[int]] = {}
     for i, span in enumerate(spans):
@@ -591,6 +595,8 @@ def nested(
                 a0, a1 = spans[i][1], spans[i][2]
                 b0, b1 = spans[j][1], spans[j][2]
                 if abs(a0 - b0) < 1e-6 and abs(a1 - b1) < 1e-6:
+                    if identical:
+                        inner[j] = i
                     continue  # the same range twice: cut apart as before
                 if a0 <= b0 + 1e-6 and b1 <= a1 + 1e-6:
                     inner[j] = i

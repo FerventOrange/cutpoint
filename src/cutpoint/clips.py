@@ -552,14 +552,16 @@ def _drop_nested_plain(plans: list[ClipPlan], speech: boundaries.SpeechSettings)
     another plain clip of its source, by the rule of :func:`boundaries.separate`
     (:func:`boundaries.nested`), when the speech pass will not (#1435): with Speech-aware cuts
     off, or either clip's ``"speech_aware": false``. A pair the pass sees is left to it, so
-    both settings leave out the same clips. Logged per clip; one ``nested_clip_dropped``
-    warning."""
+    both settings leave out the same clips. Of identical ranges the later clip goes (#1448).
+    Logged per clip; one ``nested_clip_dropped`` warning."""
     seen = [speech.enabled and p.entry.get("speech_aware") is not False for p in plans]
     plain = [k for k, p in enumerate(plans) if not is_exact(p.entry)]
     spans = [
         (plans[k].entry["source"], plans[k].start, plans[k].end, *plans[k].keep) for k in plain
     ]
-    inner = boundaries.nested(spans, apart=lambda i, j: seen[plain[i]] and seen[plain[j]])
+    inner = boundaries.nested(
+        spans, apart=lambda i, j: seen[plain[i]] and seen[plain[j]], identical=True
+    )
     for i, j in inner.items():
         logger.warning(
             "Dropped %s: its range lies inside %s (it shows that footage)",
