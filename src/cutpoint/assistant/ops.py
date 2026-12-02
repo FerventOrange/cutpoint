@@ -74,7 +74,7 @@ into such a clip is an error (:func:`_pin_neighbours`, #1409). The op's line say
 remove, range or shorten op next to an exact row it leaves as it is never makes a plain row
 play more of that row's footage either: a row the export hid that would play now goes, a clip
 next to it keeps its edges, and a plain trim's edge into it is an error (:func:`_guard_walls`,
-#1421).
+#1421), as is a plain ``add`` whose clip would play any of it (#1425).
 """
 
 from __future__ import annotations
@@ -483,6 +483,9 @@ def _apply(
                 if exact is not None and not isinstance(exact, bool):
                     raise OpsError(f"{where}: exact must be true or false")
                 label = cand.get("label") if isinstance(cand.get("label"), str) else ""
+                given = list(rows)
+                if sid in origin:  # removed earlier in the proposal: its overlap is not the add's
+                    given.insert(min(at - 1, len(given)), dict(origin[sid]))
                 rows.insert(
                     at - 1,
                     {
@@ -495,6 +498,13 @@ def _apply(
                         **({"exact": True} if exact and (start, end) != (None, None) else {}),
                     },
                 )
+                if not rows[at - 1].get("exact"):  # a plain row next to an exact one (#1425)
+                    rows, pins = _guard_walls(given, rows, planner, edited=frozenset((sid,)))
+                    if pins.refused:
+                        raise OpsError(f"{where}: {REPLAYS_PLAIN}")
+                    range_removed += pins.dropped
+                    if pins.said():
+                        adjustments.append(f"Added: {'; '.join(pins.said())}.")
             elif kind == "add_range":
                 rows.insert(*_range_row(op, rows, durations, where))
             elif kind == "remove":
@@ -1240,9 +1250,9 @@ def _guard_walls(
     exact row the op left as it is (a wall) can make one play into it: a row the export hid
     before goes, a row the op changed (or its piece, ``parents``) is pinned within its planned
     edges before the op, any other row at them (exact there), until none is left; a row in
-    ``edited`` (its edges set by the op) sets ``refused``. The overlap the layout had before
-    is not the op's, more is (#1413). Rows are planned only when a wall of a changed row's
-    source comes within :data:`NEAR_S` of it."""
+    ``edited`` (its edges set by the op, or a plain row it added: #1425) sets ``refused``. The
+    overlap the layout had before is not the op's, more is (#1413). Rows are planned only when
+    a wall of a changed row's source comes within :data:`NEAR_S` of it."""
     pins = _Pins()
     if planner is None:
         return after, pins
@@ -1283,10 +1293,12 @@ def _guard_walls(
         for r in rows:
             o = origin(r)
             now = plan.get(r["id"], raw(r))
-            if r.get("exact") or o is None or now[1] - now[0] <= EPS:
-                out.append(r)  # an exact row, a row the op added, or one the export hides
+            added = o is None and r["id"] in edited  # a plain row the op added (#1425)
+            if r.get("exact") or (o is None and not added) or now[1] - now[0] <= EPS:
+                out.append(r)  # an exact row, a range row the op made, or one the export hides
                 continue
-            old = plan0.get(o["id"], raw(o))
+            # a row the op added played nothing before: any overlap is the op's
+            old = plan0.get(o["id"], raw(o)) if o is not None else (now[0], now[0])
             if not any(
                 w["source"] == r["source"] and _deeper((raw(w), now), (raw(w), old)) for w in walls
             ):
