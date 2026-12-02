@@ -1220,8 +1220,9 @@ With `CUTPOINT_PROGRESS=1`, `edit` reports 9 [steps](#progress-output): the 7 of
 Re-runs reuse the cached analysis. `edit` exits like the other commands (`130` on Ctrl+C, partial
 files removed) and logs the final video (or timeline), its subtitles and the clips folder (or
 `none (temporary, removed)`) last. To change the
-cut afterwards, delete or rename clips (rename a clip's `.srt` with it) and run `assemble`;
-that updates `final.mp4` and `final.srt`, not the `<name>-final` copies.
+cut afterwards, edit the sequence (`cutpoint ui`, or `sequence show|apply` and `--sequence`),
+or delete or rename clips (rename a clip's `.srt` with it) and run `assemble`; that updates
+`final.mp4` and `final.srt`, not the `<name>-final` copies.
 
 ## analyze
 

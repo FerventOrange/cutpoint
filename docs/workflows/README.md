@@ -27,7 +27,10 @@ cutpoint events my-edit
 # 3. Export the best moments as 001_<label>.mp4, 002_<label>.mp4, ...
 cutpoint clips my-edit --top 8
 
-# 4. Review projects/my-edit/clips. Delete clips you do not want; rename to reorder.
+# 4. Review projects/my-edit/clips. To reorder, remove or trim, edit the sequence in
+#    `cutpoint ui` or with `cutpoint sequence show|apply my-edit`, then export it with
+#    `cutpoint clips my-edit --sequence --force`. Or delete clips you do not want and
+#    rename to reorder (rename a clip's .srt with it).
 
 # 5. Build the video from whatever is in the folder, in filename order.
 cutpoint assemble projects/my-edit/clips --transition fade --loudnorm

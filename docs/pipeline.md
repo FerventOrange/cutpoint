@@ -65,7 +65,7 @@ flowchart TD
     EDIT --> ANA
     HL --> CLIPS["cutpoint clips: choose --top, --max-total, --ids or --segments"]
     CLIPS --> CDIR[/"clips/001_label.mp4, manifest.json, .srt"/]
-    CDIR -->|"review: delete or rename"| ASM["cutpoint assemble: transition, loudnorm, captions"]
+    CDIR -->|"review: sequence, or delete or rename"| ASM["cutpoint assemble: transition, loudnorm, captions"]
     ASM --> FIN[/"final.mp4 or, with --format, final.fcpxml / final.otio; final.srt"/]
     EDIT --> CLIPS
     EDIT --> ASM
