@@ -49,6 +49,7 @@ conversation that runs 30 s past the cut). The neighbour bounds still apply.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from itertools import pairwise
 from pathlib import Path
@@ -564,40 +565,63 @@ class ClipBounds:
     record: dict[str, Any] = field(default_factory=dict)
 
 
+# (key, start, end, keep_start, keep_end) of one clip: :func:`nested`'s view of it
+NestSpan = tuple[str, float, float, float, float]
+
+
+def nested(
+    spans: Sequence[NestSpan], *, apart: Callable[[int, int], bool] | None = None
+) -> dict[int, int]:
+    """``{index of an inner clip: index of the outer one}``: each clip of ``spans`` whose range
+    (``start``-``end``) lies wholly inside another's of the same ``key``, within 1e-6 s at both
+    edges, edges touching included; the same range twice is no nesting (:func:`separate` cuts
+    it apart). Clips of a key are paired in ``(keep_start, keep_end)`` order; a clip already
+    named inner pairs no more. ``apart(i, j)``: True leaves that pair out (the caller handles
+    it). In the order found."""
+    inner: dict[int, int] = {}
+    groups: dict[str, list[int]] = {}
+    for i, span in enumerate(spans):
+        groups.setdefault(span[0], []).append(i)
+    for group in groups.values():
+        group.sort(key=lambda i: (spans[i][3], spans[i][4]))
+        for n, i in enumerate(group):
+            for j in group[n + 1 :]:
+                if i in inner or j in inner or (apart is not None and apart(i, j)):
+                    continue
+                a0, a1 = spans[i][1], spans[i][2]
+                b0, b1 = spans[j][1], spans[j][2]
+                if abs(a0 - b0) < 1e-6 and abs(a1 - b1) < 1e-6:
+                    continue  # the same range twice: cut apart as before
+                if a0 <= b0 + 1e-6 and b1 <= a1 + 1e-6:
+                    inner[j] = i
+                elif b0 <= a0 + 1e-6 and a1 <= b1 + 1e-6:
+                    inner[i] = j
+    return inner
+
+
 def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
     """Split overlapping ranges of same-source clips (no footage shown twice).
 
     The cut goes in the longest speech-free stretch between the two picks; if
     the picks themselves overlap, in the middle of the overlap. A clip inside
-    another's range is dropped instead (a cut would split the outer one): it is
-    removed from ``clips``, logged as a WARNING, and returned.
+    another's range (:func:`nested`) is dropped instead (a cut would split the outer one):
+    it is removed from ``clips``, logged as a WARNING, and returned.
     """
-    dropped: list[ClipBounds] = []
+    inner = nested([(c.key, c.start, c.end, c.keep_start, c.keep_end) for c in clips])
+    for i, j in inner.items():
+        logger.warning(
+            "Dropped %s: its range lies inside %s (a cut would split the longer clip)",
+            clips[i].name,
+            clips[j].name,
+        )
+    dropped = [clips[i] for i in inner]
+    if dropped:
+        clips[:] = [c for i, c in enumerate(clips) if i not in inner]
     groups: dict[str, list[ClipBounds]] = {}
     for c in clips:
         groups.setdefault(c.key, []).append(c)
     for group in groups.values():
         group.sort(key=lambda c: (c.keep_start, c.keep_end))
-        for i, a in enumerate(group):
-            for b in group[i + 1 :]:
-                if any(x is a or x is b for x in dropped):
-                    continue
-                if abs(a.start - b.start) < 1e-6 and abs(a.end - b.end) < 1e-6:
-                    continue  # the same range twice: cut apart as before
-                if a.start <= b.start + 1e-6 and b.end <= a.end + 1e-6:
-                    outer, inner = a, b
-                elif b.start <= a.start + 1e-6 and a.end <= b.end + 1e-6:
-                    outer, inner = b, a
-                else:
-                    continue
-                logger.warning(
-                    "Dropped %s: its range lies inside %s (a cut would split the longer clip)",
-                    inner.name,
-                    outer.name,
-                )
-                dropped.append(inner)
-        if dropped:
-            group[:] = [c for c in group if not any(c is d for d in dropped)]
         for a, b in pairwise(group):
             if a.end <= b.start + 1e-6:
                 continue
@@ -624,8 +648,6 @@ def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
                 "reason": note,
             }
             a.end, b.start = min(a.end, cut), max(b.start, cut)
-    if dropped:
-        clips[:] = [c for c in clips if not any(c is d for d in dropped)]
     return dropped
 
 
