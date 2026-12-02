@@ -708,7 +708,7 @@ def test_a_stitch_holds_the_lock_of_its_output(tmp_path, monkeypatch):
     monkeypatch.setattr(stitch, "_need_gb", lambda c: 0.0)
     monkeypatch.setattr(stitch, "MIN_FREE_GB", 0.0)
     ran: list[object] = []
-    monkeypatch.setattr(stitch, "_stitch_one", lambda *a: ran.append(a) or {"status": "ok"})
+    monkeypatch.setattr(stitch, "_stitch_one", lambda *a, **_kw: ran.append(a) or {"status": "ok"})
     with folders.swap_lock(project.sdk_output(clip)), pytest.raises(FolderBusyError):
         stitch.stitch_clips([clip])
     assert ran == []

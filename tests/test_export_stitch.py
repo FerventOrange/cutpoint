@@ -17,6 +17,7 @@ import pytest
 
 from conftest import run_json, set_config, warning_codes, write
 from cutpoint import capabilities, clips
+from cutpoint.errors import FolderBusyError
 from cutpoint.pano import project as pano_project
 from cutpoint.pano import stitch as pano_stitch
 from cutpoint.pano.x3 import X3Clip
@@ -24,6 +25,7 @@ from cutpoint.segments import moment_id
 from pano_helpers import INSV, LRV, x3clip
 
 STOP = "stopped at the export plan"
+REAL_STITCH = pano_stitch.stitch_clips
 
 
 class Export:
@@ -208,6 +210,69 @@ def test_a_failed_stitch_warns_and_the_export_goes_on_from_the_preview(
     assert warning["files"] == [str(pano_project.sdk_output(export.clip)) + ".log"]
 
 
+def test_a_failed_sdk_run_logs_no_error_line_in_an_export(
+    export: Export,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The real ``stitch_clips``, with an SDK that cannot start: a WARNING, as the run exits 0
+    (``360 stitch`` keeps its ERROR line)."""
+
+    def cannot_start(*_a: Any, **_kw: Any) -> None:
+        raise OSError("cannot run it")
+
+    monkeypatch.setattr(pano_stitch, "stitch_clips", REAL_STITCH)
+    monkeypatch.setattr(pano_stitch, "require_sdk", lambda: tmp_path / "MediaSDKTest")
+    monkeypatch.setattr(pano_stitch, "MIN_FREE_GB", -1e9)  # no disk-space check
+    monkeypatch.setattr(pano_stitch, "run_sdk", cannot_start)
+    doc = export.run(capsys, ["clips", "p", "--sequence"])
+    assert export.planned == [False]
+    assert "stitch_failed" in warning_codes(doc)
+    stitch_records = [r for r in caplog.records if r.name == pano_stitch.logger.name]
+    assert any("could not start MediaSDKTest" in r.getMessage() for r in stitch_records)
+    assert [r.levelname for r in stitch_records if r.levelno >= logging.ERROR] == []
+
+
+def test_a_stitch_another_run_holds_warns_and_the_export_goes_on(
+    export: Export, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def busy(*_a: Any, **_kw: Any) -> list:
+        raise FolderBusyError("another run stitches it")
+
+    monkeypatch.setattr(pano_stitch, "stitch_clips", busy)
+    doc = export.run(capsys, ["clips", "p", "--sequence"])
+    assert export.planned == [False]
+    [warning] = [w for w in doc["warnings"] if w["code"] == "stitch_failed"]
+    assert warning["message"].startswith("the stitch failed: another run stitches it")
+
+
+@pytest.mark.parametrize(
+    ("argv", "left"),
+    [(["clips", "p", "--sequence"], ["progress.json"]), (["assemble", "p", "--top", "1"], [])],
+    ids=["clips", "assemble"],
+)
+def test_ctrl_c_during_the_stitch_stops_the_run_and_leaves_no_folder(
+    export: Export,
+    capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    left: list[str],
+) -> None:
+    """No clips folder and no ``.assemble-tmp-<id>``; ``clips`` keeps its progress.json."""
+    before = set(export.p.rglob("*"))
+
+    def interrupt(*_a: Any, **_kw: Any) -> list:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pano_stitch, "stitch_clips", interrupt)
+    code, doc = run_json(capsys, argv)
+    assert code == 130 and doc["error"]["code"] == "interrupted", doc
+    assert export.planned == []
+    assert sorted(str(f.relative_to(export.p)) for f in set(export.p.rglob("*")) - before) == left
+
+
 def test_a_stitch_that_cannot_start_warns_and_the_export_goes_on(
     export: Export, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -221,12 +286,9 @@ def test_a_stitch_that_cannot_start_warns_and_the_export_goes_on(
     assert warning["message"] == f"the stitch failed: no MediaSDKTest; {pano_stitch.PREVIEW_NOTE}"
 
 
-def test_a_successful_360_clips_run_exits_0_after_a_skipped_stitch(
+def test_clips_turns_the_stitch_on_in_its_export_options(
     export: Export, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The real export is stubbed; the stitch never fails the command."""
-    export.sdk = {"found": False, "runs": False}
-
     def exported(project, *, selection, options, out_dir=None, force=False):
         assert options.stitch is True  # what turns the stitch on inside export_clips
         return project / "clips"
