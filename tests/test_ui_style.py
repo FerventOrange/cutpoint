@@ -14,7 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 from cutpoint import paths, stylefiles
-from cutpoint.ui.analysis import ProjectStyle, _gaming_style
+from cutpoint.ui.analysis import ProjectStyle, _gaming_style, _style_crash
 
 FALLBACK = {"requested": "action-cam", "style": "action", "reason": "no telemetry"}
 RERANK = {"from": "gaming", "requested": "funny"}
@@ -42,10 +42,10 @@ CASES: list[tuple[str, dict[str, Any], Any, tuple[Any, ...]]] = [
      (["/x.mp4"], "auto", "action", None, "action", "auto", ["action", "action"], False, False)),
     ("auto without a recorded style", {"style": ""},
      {"style": "", "settings": {"style_requested": "auto"}},
-     (None, "auto", "", None, "", "auto", None, False, False)),
+     (None, "auto", "", None, "", "auto", ["action", "action"], False, False)),
     ("auto without a recorded style, no meta", {},
      {"style": "", "settings": {"style_requested": "auto"}},
-     (None, "auto", None, None, None, "auto", None, False, False)),
+     (None, "auto", None, None, None, "auto", ["action", "action"], False, False)),
     ("action-cam fell back", {"style": "action-cam"}, FELL_BACK,
      (["/x.mp4"], "action-cam", "action", None, "action", "action-cam", ["action", "action"],
       False, False)),
@@ -68,7 +68,7 @@ CASES: list[tuple[str, dict[str, Any], Any, tuple[Any, ...]]] = [
      (None, "funny", "funny", "funny", "funny", "funny", ["funny", "funny"], False, False)),
     ("re-rank without a style", {},
      {"style": "", "settings": {"reranked": RERANK, "rerank_backup": "k1"}},
-     (None, "", None, None, None, "", None, False, False)),
+     (None, "", None, None, None, "", ["action", "action"], False, False)),
     ("deleted style with its base", {}, {"style": "gone", "style_base": "commentary"},
      (None, "gone", "gone", None, "gone", "commentary", ["commentary", "commentary"], True,
       False)),
@@ -127,3 +127,30 @@ def test_style_looks_up_the_recorded_base_only_for_the_recorded_style(library) -
     assert ps.style("other-gone") is None  # another deleted name has no recorded base
     assert ps.style("auto") is None and ps.style(None) is None
     assert ProjectStyle.of({}, None).style("gone") is None
+
+
+@pytest.mark.parametrize(
+    ("hl", "name"),
+    [
+        ({"candidates": [], "style_base": "gaming"}, "gaming"),
+        ({"candidates": [], "detection": {"style": "gaming"}}, "gaming"),
+        ({"candidates": [], "style_base": "sport", "detection": {"style": "gaming"}}, "sport"),
+        ({"candidates": []}, "action"),
+        ({"candidates": [], "detection": {"style": "nope"}}, "action"),
+        ({"candidates": [], "style": "funny", "detection": {"style": "gaming"}}, "funny"),
+    ],
+    ids=["base", "detection only", "base wins", "neither", "unknown detection", "has style"],
+)
+def test_file_without_style_resolves_as_the_command_line_does(hl, name) -> None:
+    ps = ProjectStyle.of({}, hl)
+    s = ps.style(ps.ran)
+    assert s is not None and s.name == name
+    assert _gaming_style(ps.resolved, ps) is (name == "gaming")
+    assert _style_crash(ps.ran, ps) == s.must_include_crash
+    if not hl.get("style"):
+        assert ps.recorded is None
+
+
+def test_no_analysis_leaves_the_style_unknown() -> None:
+    assert ProjectStyle.of({}, None).style(None) is None
+    assert ProjectStyle.of({}, {}).style(None) is None

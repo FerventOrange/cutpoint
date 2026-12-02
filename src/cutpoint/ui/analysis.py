@@ -37,6 +37,7 @@ from cutpoint.styles import (
     get_style,
     learned_styles,
     recorded_style,
+    style_name,
     style_names,
 )
 from cutpoint.ui.common import (
@@ -307,8 +308,11 @@ class ProjectStyle:
 
     def style(self, name: object) -> Style | None:
         """The style ``name``, else None. The recorded style, gone from the library (deleted), is
-        its recorded built-in base; None when the file records none (an older file): the page
-        then shows the style's options as unknown."""
+        its recorded built-in base. With no ``name`` and an analysis that records no style (an older
+        file), the style :func:`cutpoint.styles.style_name` gives (recorded base, detection, else
+        ``action``), as the command line resolves it; None before any analysis."""
+        if not name and isinstance(self.hl, dict) and self.hl and not self.hl.get("style"):
+            name = style_name(self.hl)
         try:
             return get_style(str(name)) if name else None
         except (ValueError, TypeError, AttributeError):
