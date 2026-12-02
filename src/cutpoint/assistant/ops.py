@@ -880,12 +880,21 @@ NEW_FOOTAGE = (
     "there makes a clip next to it play footage the edit did not have (its tail or lead runs "
     "on to the exact piece left)"
 )
-# what to do instead; a longer cut into the clip is refused the same way
+# what to do instead: a piece of the clip the op cuts that keeps a planned edge the op did not
+# set (a padded lead or tail, or a start or end moved for speech) frees the neighbour, so only
+# taking that piece too, or none of the clip, goes through
 NEW_FOOTAGE_FIX = {
-    True: "; cut that clip's whole lead or tail, or remove the clip",
-    False: "; keep that clip's whole lead or tail, or none of it",
+    True: (
+        "; cut the exact piece left too (move the cut's edge on its side to where the clip it "
+        "cuts begins or ends), remove that clip, or leave exact out"
+    ),
+    False: (
+        "; keep none of the clip it cuts (end or start the keep where that clip begins or "
+        "ends), or leave exact out"
+    ),
 }
 NEW_FOOTAGE_S = 0.01  # footage a plain clip may newly play: the planner's rounding
+EDGE_S = 0.01  # a range edge this close to a clip's edge is at it: the planner's rounding
 
 
 def _plays_new(
@@ -985,7 +994,7 @@ def _cut_rows(
                 for p0, p1, h, t in pieces
                 for q in (
                     [(p0, p1, h, t)]
-                    if c1 <= p0 or c0 >= p1
+                    if c1 <= p0 + EDGE_S or c0 >= p1 - EDGE_S  # at most at the edge: not cut
                     else [(p0, c0, h, x0)] * (c0 > p0 + 1e-6) + [(c1, p1, x1, t)] * (c1 < p1 - 1e-6)
                 )
             ]

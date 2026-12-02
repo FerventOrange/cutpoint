@@ -610,6 +610,16 @@ REPLAYS = [
     ("tr-cut-30s-off-end", {"op": "shorten", "seconds": 30, "from": "end"}),
     ("tr-trim-last-minute", {"op": "shorten", "seconds": 60, "from": "end"}),
     ("tr-trim-30-seconds", {"op": "shorten", "seconds": 30}),
+    # the exact cut of the words the case names (the find_words hit, in edit seconds): the
+    # clip is split at the words and keeps its planned lead and tail (#1464)
+    (
+        "sc-cut-words-in-tail",
+        {"op": "cut_range", "edit_from": 24.25, "edit_to": 25.81, "exact": True},
+    ),
+    (
+        "sc-cut-words-in-lead",
+        {"op": "cut_range", "edit_from": 178.82, "edit_to": 180.18, "exact": True},
+    ),
     pytest.param(
         "sc-shorten-every-clip",
         {"op": "shorten", "seconds": 2, "from": "each"},

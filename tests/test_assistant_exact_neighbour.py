@@ -17,9 +17,10 @@ from typing import Any
 
 import pytest
 
+from assistant_helpers import FakeProvider, call, run
 from conftest import needs_ffmpeg, run_json, write
 from cutpoint import sources
-from cutpoint.assistant import edges, ops
+from cutpoint.assistant import edges, ops, session
 from cutpoint.boundaries import EPS, SpeechSettings
 from cutpoint.events.tails import EventTailSettings
 from cutpoint.styles import STYLES
@@ -1662,3 +1663,128 @@ def test_an_exact_cut_from_a_lead_into_the_clip_is_refused_when_a_neighbour_runs
         out.error
         == f"op 1 (cut_range): cutting {last - 3.6:.1f} s {ops.NEW_FOOTAGE}{ops.NEW_FOOTAGE_FIX[True]}"
     )
+
+
+def refusal(op: dict[str, Any], seconds: float) -> str:
+    keep = op["op"] == "keep_range"
+    return (
+        f"op 1 ({op['op']}): {'keeping' if keep else 'cutting'} {seconds:.1f} s "
+        f"{ops.NEW_FOOTAGE}{ops.NEW_FOOTAGE_FIX[not keep]}"
+    )
+
+
+def goes_through(pl: Any, before: list[dict[str, Any]], op: dict[str, Any], *paths: Path) -> Any:
+    out = apply(before, op, pl, *paths)
+    assert out.error is None, (op, out.error)
+    assert replayed(pl, out.after) == [], op
+    if op.get("exact"):  # a plain cut may let a tail run on: the export's own edges
+        assert not ops._plays_new(before, pl.plan(before), out.after, pl.plan(out.after)), op
+    return out
+
+
+@needs_ffmpeg
+def test_each_remedy_the_new_footage_advice_names_goes_through(planner, video, tmp_path):
+    """The advice of the refusal (#1465 F4), on both layouts that refuse. With 1.5 s pads r1
+    7.0-8.0 plans 6.1-9.5 (edit 3.4-6.8) with a padded lead; by default r2 5.75-7.54 plans
+    6.1-9.1 (edit 5.12-8.12), its start moved later for speech, so it has no lead, and the
+    exact piece it keeps from 6.1 lets r4's tail run on from 5.75. A cut that starts inside the
+    clip is refused whatever its end, even one that takes the clip's whole tail; starting it
+    where the clip begins (the exact piece cut too), removing the clip or leaving exact out
+    goes through. A keep that ends inside r1 is refused the same way; one that keeps none of r1,
+    or is not exact, goes through."""
+    padded = padded_no_tail(planner)
+    f1 = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
+    cut = {"op": "cut_range", "edit_from": 3.6, "edit_to": 4.5, "exact": True}
+    assert apply(f1, cut, padded, video).error == refusal(cut, 0.9)
+    out = goes_through(padded, f1, {**cut, "edit_from": 3.4}, video)
+    assert spans(out.after) == {"r0": (2.1, 5.5, True), "r1": (7.2, 9.5, True)}
+    out = goes_through(padded, f1, {**cut, "edit_from": 3.4, "edit_to": 6.8}, video)
+    assert [r["id"] for r in out.after] == ["r0"]
+    goes_through(padded, f1, {k: v for k, v in cut.items() if k != "exact"}, video)
+    keep = {"op": "keep_range", "edit_from": 0.0, "edit_to": 4.5, "exact": True}
+    assert apply(f1, keep, padded, video).error == refusal(keep, 4.5)
+    out = goes_through(padded, f1, {**keep, "edit_to": 3.4}, video)
+    assert [r["id"] for r in out.after] == ["r0"]
+    goes_through(padded, f1, {k: v for k, v in keep.items() if k != "exact"}, video)
+
+    other = tmp_path / "other.mp4"
+    shutil.copy(video, other)
+    rows = [
+        row("r0", other, 4.06, 5.5),
+        row("r1", video, 1.64, 3.05),
+        row("r2", video, 5.75, 7.54),
+        row("r3", other, 1.71, 3.52),
+        row("r4", video, 3.74, 5.69),
+    ]
+    assert planner.plan(rows)["r2"] == pytest.approx((6.1, 9.1), abs=0.01)
+    for first in (6.54, 6.92, 7.5):  # 6.54-8.12: r2's whole tail
+        cut = {"op": "cut_range", "edit_from": first, "edit_to": 8.12, "exact": True}
+        assert apply(rows, cut, planner, video, other).error == refusal(cut, 8.12 - first)
+    out = goes_through(planner, rows, {**cut, "edit_from": 5.12, "edit_to": 7.0}, video, other)
+    assert spans(out.after)["r2"] == (7.98, 9.1, True)
+    out = goes_through(planner, rows, {**cut, "edit_from": 5.12}, video, other)
+    assert "r2" not in spans(out.after)
+    goes_through(planner, rows, {k: v for k, v in cut.items() if k != "exact"}, video, other)
+
+
+@needs_ffmpeg
+def test_a_turn_gives_the_model_the_new_footage_refusal_and_then_its_reply(planner, video):
+    """Through a chat turn (a scripted model): the exact cut that frees r0's tail is rejected
+    and the model is told why and what to do instead; its next proposal, which starts the cut
+    where r1 begins as the advice says, goes through. A model that proposes the refused cut
+    again ends the turn with the refusal as the reply the user reads."""
+    padded = padded_no_tail(planner)
+    rows = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
+
+    def project() -> session.Project:
+        durations = ops.Durations({str(video): 10.0}, lambda _p: None)
+        return session.Project(rows, list(rows), durations, "", "key0", edges=padded)
+
+    bad = {"op": "cut_range", "edit_from": 3.6, "edit_to": 4.0, "exact": True}
+    said = refusal(bad, 0.4)
+    good = {**bad, "edit_from": 3.4}
+    fake = FakeProvider([call("propose_edit", summary="Cut", ops=[op]) for op in (bad, good)])
+    turn = run(fake, "cut those words", proj=project())
+    assert turn.status == "done", turn.error
+    told = fake.requests[1]["messages"][-1]
+    assert told["role"] == "tool" and said in told["content"], told
+    assert "proposal rejected" in told["content"]
+    events = turn.view()["events"]
+    assert [e["kind"] for e in events] == ["rejected", "proposal"]
+    assert said in events[0]["text"]
+    assert spans(events[1]["after"]) == {"r0": (2.1, 5.5, True), "r1": (6.7, 9.5, True)}
+
+    fake = FakeProvider([call("propose_edit", summary="Cut", ops=[bad])] * 4)
+    turn = run(fake, "cut those words", proj=project())
+    last = turn.view()["events"][-1]
+    assert last["kind"] == "reply" and said in last["text"], last
+
+
+@needs_ffmpeg
+def test_an_exact_range_edge_on_a_clip_boundary_leaves_that_clip_as_it_is(
+    planner, video, tmp_path
+) -> None:
+    """An exact range op whose edge lands on a clip boundary (within the planner's rounding)
+    takes nothing of the clip on the other side, so it stays plain and keeps its edges. Before,
+    keeping the whole of the F1 edit (0-6.8) made r1 exact and was refused, and cutting r3's
+    start (edit 8.12-8.25 of the speech-moved layout) made r2 exact, which let r4's tail run on
+    from 5.75 to 6.1: refused."""
+    padded = padded_no_tail(planner)
+    f1 = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
+    keep = {"op": "keep_range", "edit_from": 0.0, "edit_to": 6.8, "exact": True}
+    out = goes_through(padded, f1, keep, video)
+    assert out.after == f1
+    other = tmp_path / "other.mp4"
+    shutil.copy(video, other)
+    rows = [
+        row("r0", other, 4.06, 5.5),
+        row("r1", video, 1.64, 3.05),
+        row("r2", video, 5.75, 7.54),
+        row("r3", other, 1.71, 3.52),
+        row("r4", video, 3.74, 5.69),
+    ]
+    cut = {"op": "cut_range", "edit_from": 8.12, "edit_to": 8.25, "exact": True}
+    out = goes_through(planner, rows, cut, video, other)
+    after = {r["id"]: r for r in out.after}
+    assert after["r2"] == rows[2]
+    assert after["r3"]["exact"] and after["r3"]["start"] == pytest.approx(2.23, abs=0.01)
