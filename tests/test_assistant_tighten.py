@@ -468,3 +468,21 @@ def test_the_summary_of_a_tighten_proposal_passes_the_claim_check() -> None:
         "Removed the pauses and the moment after it.",
     ):
         assert ops.summary_gap(summary, out.diff) is not None, summary
+
+
+class Padded(Planner):
+    """Plans every piece the op adds 3 s longer than its range (invented): split, the clip
+    would play longer than before."""
+
+    def plan(self, rows):
+        planned = super().plan(rows)
+        return {k: (s, e + 3.0 * (k != "c1")) for k, (s, e) in planned.items()}
+
+
+def test_a_tighten_that_makes_the_edit_longer_does_not_suggest_exact() -> None:
+    """Its pieces are always exact: the refusal names no "exact": true (#1430)."""
+    out = tighten([row()], planner=Padded({A: WORDS}))
+    assert out.error == (
+        "op 1 (tighten): cutting 2.0 s there makes the exported video longer (the export keeps "
+        "a tail on each piece); cut a longer stretch or remove the clip"
+    )

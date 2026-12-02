@@ -236,25 +236,32 @@ def test_a_near_row_the_export_never_cut_at_it_is_left_as_it_is(
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize(
-    ("op", "pinned"),
-    [
-        ({"op": "trim", "id": "r1", "end": 7.61, "exact": True}, False),
-        ({"op": "trim", "id": "r1", "start": 7.5, "exact": True}, True),
-    ],
-)
-def test_a_smart_tail_cut_at_the_row_does_not_grow_back_over_it(planner, video, op, pinned) -> None:
+def test_a_smart_tail_cut_at_the_row_does_not_grow_back_over_it(planner, video) -> None:
     """No raw overlap: r2 5.86-7.28 plans 6.1-7.44, its tail cut where r1 starts (#1411 R1).
-    r1 still starting at 7.44, the planner holds r2's tail there and r2 stays plain (#1426);
-    r1 starting later at 7.5 would leave r2's tail room to grow, so r2 is pinned."""
+    r1 still starting at 7.44, the planner holds r2's tail there and r2 stays plain (#1426)."""
     before = [row("r2", video, 5.86, 7.28), row("r1", video, 7.44, 8.93)]
     plan = planner.plan(before)
-    out = apply(before, op, planner, video)
+    out = apply(before, {"op": "trim", "id": "r1", "end": 7.61, "exact": True}, planner, video)
     assert out.error is None
-    assert spans(out.after)["r2"] == ((*plan["r2"], True) if pinned else (5.86, 7.28, False))
+    assert spans(out.after)["r2"] == (5.86, 7.28, False)
     assert planner.plan(out.after)["r2"] == plan["r2"]
-    assert replayed(planner, out.after) == []
-    assert out.adjustments == (["Trimmed: 1 clip next to it keeps its edges."] if pinned else [])
+    assert replayed(planner, out.after) == [] and out.adjustments == []
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("start", [7.5, 8.0])
+def test_a_tail_only_cut_at_the_row_grows_to_its_new_start_and_stays_plain(
+    planner, video, start
+) -> None:
+    """No raw overlap: r1 starting later, r2's smart tail (6.1-7.44 before) runs on to r1's new
+    start, as after a plain trim, and stops there: r2 stays plain, no line (#1430)."""
+    before = [row("r2", video, 5.86, 7.28), row("r1", video, 7.44, 8.93)]
+    out = apply(before, {"op": "trim", "id": "r1", "start": start, "exact": True}, planner, video)
+    assert out.error is None
+    assert spans(out.after) == {"r2": (5.86, 7.28, False), "r1": (start, 8.93, True)}
+    assert planner.plan(out.after)["r2"] == (planner.plan(before)["r2"][0], start)
+    assert replayed(planner, out.after) == [] and pair_depths(planner, out.after) == {}
+    assert out.adjustments == []
 
 
 @needs_ffmpeg
@@ -279,16 +286,145 @@ def test_a_lead_held_back_by_the_row_does_not_grow_back_over_it(planner, video, 
 
 
 @needs_ffmpeg
-def test_an_edge_set_into_a_neighbours_tail_is_refused(planner, video) -> None:
-    """r0 1.22-5.31 plans to 6.52 with its tail: r1's start moved 0.72 s earlier lands in it."""
+def test_an_edge_set_into_a_neighbours_tail_goes_through(planner, video) -> None:
+    """r0 1.22-5.31 plans to 6.52 with its tail: r1's start moved 0.72 s earlier lands in that
+    tail, not in r0's own range. Refused before (r0 was pinned at 6.52); the export now stops
+    r0's tail at r1's new start, so r0 stays plain and nothing plays twice (#1430)."""
     before = [row("r0", video, 1.22, 5.31), row("r1", video, 6.52, 9.86)]
     out = apply(
         before, {"op": "trim", "id": "r1", "start_delta": -0.72, "exact": True}, planner, video
     )
+    assert out.error is None and out.adjustments == []
+    assert spans(out.after) == {"r0": (1.22, 5.31, False), "r1": (5.8, 9.86, True)}
+    assert planner.plan(out.after)["r0"][1] <= 5.8 + 1e-6
+    assert replayed(planner, out.after) == [] and pair_depths(planner, out.after) == {}
+
+
+@needs_ffmpeg
+def test_an_edge_set_into_a_neighbours_own_range_is_refused(planner, video) -> None:
+    """r1's start moved into r0's raw range (3.0-5.31 plays in r0): refused as before."""
+    before = [row("r0", video, 1.22, 5.31), row("r1", video, 6.52, 9.86)]
+    out = apply(before, {"op": "trim", "id": "r1", "start": 4.5, "exact": True}, planner, video)
     assert out.error == f"op 1 (trim r1): {ops.REPLAYS}"
     assert ops.REPLAYS_EXACT == (
         "the exact clip would play footage a clip next to it already plays; move its edge out "
         "of that clip"
+    )
+
+
+@needs_ffmpeg
+def test_a_cut_through_a_neighbours_tail_stays_cut(planner, video) -> None:
+    """r0 1.0-2.47 plans to 3.58 with its tail; the cut (edit 2.2-2.93) takes 3.2-3.58 of that
+    tail and r1's start up to 3.93. Grown to r1's new start, r0 would play the cut stretch
+    again and the edit would get no shorter: r0 keeps its edges, as before #1430."""
+    before = [
+        row("r0", video, 1.0, 2.47),
+        row("r1", video, 3.58, 4.85),
+        row("r2", video, 5.39, 7.17),
+        row("r3", video, 8.33, 9.9),
+    ]
+    op = {"op": "cut_range", "edit_from": 2.2, "edit_to": 2.934722, "exact": True}
+    out = apply(before, op, planner, video)
+    assert out.error is None
+    after = spans(out.after)
+    assert after["r0"] == (1.0, 3.58, True)
+    assert after["r1"] == (pytest.approx(3.935, abs=1e-3), 4.85, True)
+    assert after["r2"] == (5.39, 7.17, False) and after["r3"] == (8.33, 9.9, False)
+    assert total(planner, before) - total(planner, out.after) == pytest.approx(0.355, abs=0.01)
+    assert replayed(planner, out.after) == [] and pair_depths(planner, out.after) == {}
+    assert out.adjustments == [
+        "Cut 0:02.2\u20130:02.9 of the edit: shortened 1; 0.4 s cut; 1 clip next to it keeps its edges."
+    ]
+
+
+@needs_ffmpeg
+def test_a_cut_that_takes_a_row_back_to_its_neighbours_edge_stays_cut(planner, video) -> None:
+    """With 1 s pads r1 2.56-4.45 plans to 4.725, where r2 5.21-7.56 starts. The cut's start
+    falls 0.275 s into r2 and takes the rest back to 4.725 (r2 now exact from 6.332). r1's
+    padded tail only met the cut footage: grown to 6.332 it would play it again and the edit
+    would get no shorter. r1 keeps its edges, as before #1430."""
+    padded = planner.timed(
+        edges.Timing(options=edges.ExportOptions(extend_start=1.0, extend_end=1.0))
+    )
+    before = [
+        row("r0", video, 0.17, 2.17, exact=True),
+        row("r1", video, 2.56, 4.45),
+        row("r2", video, 5.21, 7.56),
+        row("r3", video, 7.55, 8.96),
+    ]
+    op = {"op": "cut_range", "edit_from": 4.83, "edit_to": 6.162078, "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error is None
+    after = spans(out.after)
+    assert after["r1"] == (2.17, 4.725, True)
+    assert after["r2"] == (pytest.approx(6.332, abs=1e-3), 7.555, True)
+    assert total(padded, before) - total(padded, out.after) == pytest.approx(1.607, abs=0.01)
+    assert replayed(padded, out.after) == []
+
+
+def padded_no_tail(planner: edges.EdgePlanner) -> Any:
+    """``planner`` with 1.5 s pads and no smart tail: the pads overlap the rows next to them."""
+    return planner.timed(
+        edges.Timing(
+            smart_tail=False, options=edges.ExportOptions(extend_start=1.5, extend_end=1.5)
+        )
+    )
+
+
+@needs_ffmpeg
+def test_a_cut_leaves_neighbours_plain_when_only_dropped_pads_met_them(planner, video) -> None:
+    """The cut (edit 5.28-6.161) takes r1's end and r2's start; the exact pieces also drop r1's
+    lead (3.33-3.72) and r2's tail (8.17-8.4), edges the op did not set. Those are not what the
+    cut took: r0 and r3 stay plain and grow to the pieces, the edit gets 0.88 s shorter, not
+    1.5 s, and nothing plays twice (#1430 R2)."""
+    padded = padded_no_tail(planner)
+    before = [
+        row("r0", video, 1.48, 2.94),
+        row("r1", video, 3.72, 5.56),
+        row("r2", video, 5.48, 8.17),
+        row("r3", video, 8.63, 9.9),
+    ]
+    op = {"op": "cut_range", "edit_from": 5.28, "edit_to": 6.161, "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error is None
+    after = spans(out.after)
+    assert after["r0"] == (1.48, 2.94, False) and after["r3"] == (8.63, 9.9, False)
+    assert after["r1"] == (3.72, pytest.approx(5.28, abs=1e-3), True)
+    assert after["r2"] == (pytest.approx(6.161, abs=1e-3), 8.17, True)
+    assert total(padded, before) - total(padded, out.after) == pytest.approx(0.881, abs=0.01)
+    assert replayed(padded, out.after) == [] and pair_depths(padded, out.after) == {}
+    assert not any("keeps its edges" in a or "keep their edges" in a for a in out.adjustments)
+
+
+@needs_ffmpeg
+def test_a_cut_that_would_take_almost_nothing_is_refused(planner, video) -> None:
+    """The cut (edit 3.4-3.883) takes r2's padded lead up to 4.053. Once r2 is exact, r1 hides
+    in r0's pad and r0, which never met the cut, runs on to r2's new start over what the cut
+    took: the edit gets no shorter, so the cut is refused (#1430 R2)."""
+    padded = padded_no_tail(planner)
+    before = [
+        row("r0", video, 1.67, 2.57),
+        row("r1", video, 1.98, 3.33),
+        row("r2", video, 3.74, 5.97),
+        row("r3", video, 6.02, 7.42),
+    ]
+    op = {"op": "cut_range", "edit_from": 3.4, "edit_to": 3.883, "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error == str(ops._longer("op 1 (cut_range)", 0.483, exact=True))
+
+
+def test_a_longer_cut_suggests_exact_only_to_an_op_without_it() -> None:
+    """The refusal of a cut that makes the edit longer names "exact": true only when the op did
+    not give it (#1430)."""
+    head = (
+        "op 1 (cut_range): cutting 0.7 s there makes the exported video longer (the export "
+        "keeps a tail on each piece); "
+    )
+    assert str(ops._longer("op 1 (cut_range)", 0.7)) == head + (
+        'cut a longer stretch, remove the clip, or give "exact": true to cut at exactly these times'
+    )
+    assert str(ops._longer("op 1 (cut_range)", 0.7, exact=True)) == head + (
+        "cut a longer stretch or remove the clip"
     )
 
 
