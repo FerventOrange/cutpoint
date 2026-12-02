@@ -395,3 +395,27 @@ test('pressing the pressed zoom level again fits the clip', async (t) => {
   assert.equal(ten.getAttribute('aria-pressed'), 'false');
   assert.deepEqual([lo(), hi()], fit, 'back to the fit view');
 });
+
+test('the player box follows a portrait picture and keeps 16:9 for landscape or no size', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await boot({ project: makeProject() });
+  t.after(() => page.close());
+  await page.settle();
+  const screen = page.document.querySelector('.screen');
+  const v = page.document.querySelector('#video');
+  const size = (w, h) => {
+    Object.defineProperty(v, 'videoWidth', { configurable: true, value: w });
+    Object.defineProperty(v, 'videoHeight', { configurable: true, value: h });
+    v.__media.loaded(60);
+  };
+  size(1080, 1920);
+  assert.equal(screen.style.getPropertyValue('--player-aspect'), '0.5625');
+  assert.ok(screen.hasAttribute('data-portrait'));
+  size(1920, 1080);
+  assert.equal(screen.style.getPropertyValue('--player-aspect'), '', 'landscape: the CSS default 16:9');
+  assert.ok(!screen.hasAttribute('data-portrait'));
+  size(1080, 1920);
+  size(0, 0);
+  assert.equal(screen.style.getPropertyValue('--player-aspect'), '', 'no metadata: 16:9');
+  await page.settle();
+});

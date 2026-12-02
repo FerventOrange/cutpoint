@@ -681,6 +681,8 @@ body.tips-off .flag-tip { display: none; }
 .stage-prep { flex: none; min-width: 9.5em; color: var(--muted); font-size: var(--fs-small); }
 /* the panel takes the free height of the column, at least 180px; the video keeps its aspect ratio,
    letterboxed on the panel. --bar-h: the height of the controls over it */
+/* --player-aspect (width / height) follows a portrait picture (player.js, setPlayerAspect); 16:9 otherwise */
+.screen, .cut-frames { --player-aspect: calc(16 / 9); }
 .screen {
   --bar-h: 68px; position: relative; background: var(--deep); flex: 1 1 auto; min-height: min(180px, 100cqi * 9 / 16);
   width: 100%; border: 1px solid var(--card-line); border-radius: var(--radius-md); overflow: hidden;
@@ -1372,7 +1374,8 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   .col { overflow: visible; }
   .stage { order: 1; }
   #stageBody.cut-mode .cut-frames { flex: none; }
-  .cut-frame { aspect-ratio: 16 / 9; }
+  .cut-frame { aspect-ratio: var(--player-aspect); }
+  .cut-frames[data-portrait] .cut-frame { max-height: 70dvh; }
   .moments { order: 2; border-right: 0; border-top: 1px solid var(--divider); }
   .side { order: 3; border-left: 0; border-top: 1px solid var(--divider); }
   .splitter { display: none; }
@@ -1384,10 +1387,12 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   .proj-menu, .style-menu { position: static; }
   .proj-pop { left: var(--space-2); right: var(--space-2); width: auto; max-width: none; }
   .style-name { max-width: 20ch; }
-  .screen { flex: none; aspect-ratio: 16 / 9; min-height: 0; }
+  .screen { flex: none; aspect-ratio: var(--player-aspect); min-height: 0; }
+  .screen[data-portrait] { max-height: 80dvh; }
   /* the two-line bar would cover most of a 16:9 picture: the panel grows by the bar, the video stays above it */
   @container stage (width < 520px) {
-    .screen { aspect-ratio: auto; height: calc(100cqi * 9 / 16 + var(--bar-h)); }
+    .screen { aspect-ratio: auto; height: calc(100cqi / var(--player-aspect) + var(--bar-h)); }
+    .screen[data-portrait] { height: min(calc(100cqi / var(--player-aspect) + var(--bar-h)), 80dvh); }
     .screen video { height: calc(100% - var(--bar-h)); }
   }
 }

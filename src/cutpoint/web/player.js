@@ -1,6 +1,6 @@
 // cutpoint editing workspace: the stage players, the source proxies they play and the seek slider.
 import { api, startSession } from './api.js';
-import { $, baseName, fmt, round2 } from './util.js';
+import { $, baseName, fmt, round2, setPlayerAspect } from './util.js';
 import { askDirector, blend, cued, current, cutPlay, directed, directorBad, drawRail, drawSbHead, durOf, exportedLen, fail, follow, FRAME, holdsClip, icon, inLoaded, loaded, offsetOf, ofSource, planned, playable, playhead, pollSources, precueCut, readyFor, refreshProject, renderPanoNote, S, seqCheck, seqClock, seqGo, seqNow, seqSeg, seqStop, srcOf, tenths } from './app.js';
 
 // Two stage players: the visible one (``v``) plays, the other preloads the next clip of "Play sequence".
@@ -15,6 +15,8 @@ let wasIn = true; // the playhead was on the rail at the last frame or view chan
 // app.js changes these through the setters (an imported binding is read-only)
 export const setV = (el) => {
   v = el;
+  // "Play sequence" swaps to the preloaded player, which fired its loadedmetadata while it was the spare
+  if (el.readyState >= HTMLMediaElement.HAVE_METADATA) setPlayerAspect($('.screen'), el.videoWidth, el.videoHeight);
 };
 export const setPendingSeek = (t) => {
   pendingSeek = t;
@@ -527,6 +529,7 @@ const finalVideo = $('#finalVideo');
 /** The stage players' and the seek slider's listeners; app.js registers them where they always were. */
 export function bindPlayer() {
   onStage('loadedmetadata', () => {
+    setPlayerAspect($('.screen'), v.videoWidth, v.videoHeight);
     drawRail(); // the source length may only be known now
     const t = pendingSeek;
     pendingSeek = null;
