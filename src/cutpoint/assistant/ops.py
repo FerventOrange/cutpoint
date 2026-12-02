@@ -31,7 +31,8 @@ Ops (positions count from 1):
   event, ``planner``, else to a sentence end, else off a word: :func:`amounts.snap`), and the
   movable edge settles the planned amount within :func:`amounts.tolerance`. ``from``/``to`` and
   ``start``/``end`` are taken for ``edit_from``/``edit_to``; ``"exact": true``
-  cuts at exactly these times and makes the rows cut exact. Exact rows are not shortened or
+  cuts at exactly these times and makes the rows cut exact, each keeping its planned lead and
+  tail at an edge the op did not set (#1464). Exact rows are not shortened or
   split. :attr:`Outcome.adjustments` has a line for the user on each.
 * ``{"op": "shorten", "seconds", "from"?, "exact"?}``: take ``seconds`` of planned length off
   the edited video. ``from``: ``"start"`` or ``"end"`` takes them off its opening or close,
@@ -42,7 +43,8 @@ Ops (positions count from 1):
   (:func:`amounts.free_room`). Inside a clip the free tail goes first, then the free
   head, then speech at the end, cut at a pause as a range op's edge (:func:`amounts.snap`).
   The amount settles within :func:`amounts.tolerance`; exact rows are not touched, and
-  ``"exact": true`` cuts at exactly the times worked out and makes the rows cut exact.
+  ``"exact": true`` cuts at exactly the times worked out and makes the rows cut exact, at
+  their planned edges where they were not cut (#1464).
   Shortening by the whole edit or more is an error. :attr:`Outcome.adjustments` has a line for
   the user; the ids it removes join :attr:`Outcome.range_removed`.
 * ``{"op": "tighten", "max_pause"?, "ids"?}`` (#1386): shrink each pause between words inside
@@ -846,12 +848,9 @@ def _range(
         settled = (b - last if movable == 1 else first - a) * (1.0 if cut else -1.0)
         settled = settled if cut else -settled
         export = done - (shown[1] - shown[0]) - settled
-        dropped = info.dropped if cut else -info.dropped  # the share of export it makes
         why = (
             "as the settling edge moved"
             if abs(settled) >= abs(export)
-            else "as an exact clip drops its lead or tail"
-            if info.dropped > 0 and abs(dropped) >= abs(export - dropped)
             else "as the export keeps tails"
             if (export > 0) != cut
             else "as the export moves clip ends"
@@ -877,16 +876,14 @@ EXACT_WHOLE = "as an exact clip is kept whole"
 class _Cuts:
     """What :func:`_cut_rows` did: ``counts`` of rows removed, shortened, split and left whole
     (exact), ``moves``: per cut edge (edit seconds) how far the user is told it moved and why
-    (a snap, the rest of a clip taken, an exact clip kept), ``held``: the planned seconds of
-    the cut kept on purpose (less those cut beyond it), and ``dropped``: the planned lead and
-    tail seconds exact pieces drop at edges no cut touched (#1409)."""
+    (a snap, the rest of a clip taken, an exact clip kept), and ``held``: the planned seconds of
+    the cut kept on purpose (less those cut beyond it)."""
 
     counts: dict[str, int] = field(
         default_factory=lambda: dict.fromkeys(("removed", "shortened", "split", "whole"), 0)
     )
     moves: dict[float, tuple[float, str]] = field(default_factory=dict)
     held: float = 0.0
-    dropped: float = 0.0
     pieces: dict[str, str] = field(default_factory=dict)  # a split piece's id -> its row's id
     pins: _Pins = field(default_factory=lambda: _Pins())
 
@@ -906,8 +903,9 @@ def _cut_rows(
     ``parts``. A row's pieces that are left keep its own edges; a new edge is the planned
     position ``place`` moves it to, never outside the row's raw range, and exact only with the
     op's ``exact`` (then it may be in the row's planned tail or lead, and a row such a cut took
-    only a tail or lead of is exact too: #1461). A piece under :data:`MIN_EXPORT_S` goes, unless
-    it held more than ``tol`` or is what a keep keeps:
+    only a tail or lead of is exact too: #1461; an exact piece's edge no cut set is the row's
+    planned one, so it keeps its lead or tail there: #1464). A piece under
+    :data:`MIN_EXPORT_S` goes, unless it held more than ``tol`` or is what a keep keeps:
     then a snap's edge goes to the span's other side, or (not with ``exact``) the piece keeps
     the least of the row (the planned stretch is the export's tail or lead). The first piece
     keeps the row's id. A row the export drops (inside another clip) stays only inside a row
@@ -953,17 +951,17 @@ def _cut_rows(
             continue
         ps, pe = (edges or {}).get(row["id"], (row["start"], row["end"]))
         # an exact piece plays what the edit showed of the row: not the raw range the export
-        # cut at a neighbour or moved out of speech (#1409); a tail past it is dropped. Its cut
-        # edge stays where the cut is, also in the planned tail or lead (#1461)
-        lo, hi = (max(row["start"], ps), min(row["end"], pe)) if exact else (0.0, math.inf)
-        lo, hi = (row["start"], row["end"]) if too_short(lo, hi) else (lo, hi)
+        # cut at a neighbour or moved out of speech (#1409), and its planned lead and tail at an
+        # edge no cut set (#1464). Its cut edge stays where the cut is, also in the planned tail
+        # or lead (#1461)
+        lo, hi = (ps, pe) if exact else (row["start"], row["end"])
         floor, ceil = (-math.inf, math.inf) if exact else (row["start"], row["end"])
         made: list[tuple[float, float]] = []
         for p0, p1, h, t in pieces:
             head = place(row["source"], ps + p0) if h is not None else None
             tail = place(row["source"], ps + p1) if t is not None else None
-            start = max(head.t, floor) if head is not None else max(row["start"], lo)
-            end = min(tail.t, ceil) if tail is not None else min(row["end"], hi)
+            start = max(head.t, floor) if head is not None else lo
+            end = min(tail.t, ceil) if tail is not None else hi
             kept = p1 - p0 > tol or (h is not None and t is not None)  # a keep is kept
             if too_short(start, end) and kept:  # a snap took the rest: stop short
                 if head is not None and head.other is not None and head.other < head.t:
@@ -987,8 +985,6 @@ def _cut_rows(
             for c, x in ((head, h), (tail, t)):
                 if c is not None and x is not None:  # a snap is bounded: settled like a tail
                     info.moves[x] = (c.t - c.asked, _snap_why(c))
-            if exact:  # the planned lead or tail past the row's own edge goes (#1409)
-                info.dropped += max(0.0, lo - ps) * (h is None) + max(0.0, pe - hi) * (t is None)
             made.append((start, end))
         joined: list[tuple[float, float]] = []
         for piece in made:  # pieces a snap brought together are one again
@@ -1092,8 +1088,7 @@ def _removed_spans(
     and each exact row it removed whole (#1433),
     the footage it played before (at ``planned``) that its rows in ``after`` no longer cover,
     only where that footage meets the source range of the edit-time ``parts`` the op asked
-    (``before`` at ``spans`` in edit time), or of a row removed whole. A tail or lead an exact
-    piece drops at an edge the op did not set is not what the cut took (#1430)."""
+    (``before`` at ``spans`` in edit time), or of a row removed whole."""
     asked: list[tuple[str, float, float]] = []  # the asked parts, in source seconds
     for r, (e0, e1) in zip(before, spans, strict=True):
         ps = (planned or {}).get(r["id"], (r["start"], r["end"]))[0]
@@ -1177,10 +1172,9 @@ def _pin_neighbours(
     (pinning one frees its other neighbours). A clip only its tail or lead met stays plain: the
     export stops those at an exact row (``clips._held_at_exact``, #1430), unless its planned
     range met ``cut`` (the source ranges a range op took out, :func:`_removed_spans`: only what
-    the cut asked took, or a row it removed whole, not a tail or lead dropped at an edge the op
-    did not set): grown to the row's new edge it would play the cut footage again. So is any
-    clip whose planned range now overlaps ``cut`` deeper than before, made row or not: a tail
-    or lead that filled the gap a removed row left (#1433). A row the export hid before that
+    the cut asked took, or a row it removed whole): grown to the row's new edge it would play
+    the cut footage again. So is any clip whose planned range now overlaps ``cut`` deeper than
+    before, made row or not: a tail or lead that filled the gap a removed row left (#1433). A row the export hid before that
     would play now goes. An edge of a made row the op did not set (still its row's raw edge)
     that runs into a pinned or another made row stops at its row's planned edge; then any
     overlap left sets ``refused``. The rows are planned when ``cut`` has a range, else only
@@ -1738,11 +1732,12 @@ def _shorten(
     tol = amounts.tolerance(asked)
     places = _Places(planner, words, bool(exact))
     # where a clip's cuts are measured from: its raw edges, inside the planned ones (what the
-    # export adds past a raw edge it adds back: no room); exact rows export their raw edges
+    # export adds past a raw edge it adds back: no room); a clip made exact keeps its planned
+    # edges at an edge the op did not set, so they are its own (#1464)
     base: list[tuple[float, float]] = []
     for r in rows:
         ps, pe = (edges or {}).get(r["id"], (r["start"], r["end"]))
-        base.append((r["start"], r["end"]) if exact else (max(ps, r["start"]), min(pe, r["end"])))
+        base.append((ps, pe) if exact else (max(ps, r["start"]), min(pe, r["end"])))
     hidden = {r["id"] for r, size in zip(rows, sizes, strict=True) if size <= 0}
     room: dict[int, tuple[float, float, float]] = {}  # free head, free tail, the most it can lose
     for i in open_:
@@ -1750,14 +1745,6 @@ def _shorten(
         src = rows[i]["source"]
         head, tail = amounts.free_room(places.talk(src), *base[i], places.held(src))
         room[i] = (min(head, most), min(tail, most), most)
-    if exact and mode in ("each", "evenly"):  # exact rows lose the export's tails as well
-        bare = [{**r, "exact": True} if i in room else r for i, r in enumerate(rows)]
-        tails = total - amounts.edit_map(bare, planner.plan(bare) if planner else None)[-1][1]
-        if tails > asked + tol:
-            raise OpsError(
-                f"{where}: exact drops {_amount(tails)} s of tails, more than the "
-                f"{_amount(asked)} s asked; leave exact out"
-            )
 
     def takes(amount: float) -> tuple[dict[int, float], bool]:
         """Evenly: the planned seconds to take off each clip for ``amount`` in all, the free
@@ -1801,7 +1788,8 @@ def _shorten(
             if points and i in points and x <= 1e-3:
                 c = points[i]
                 side = "start" if first_head else "end"
-                new = {**row, side: c.t, **({"exact": True} if exact else {})}
+                at = dict(zip(("start", "end"), base[i], strict=True)) if exact else {}
+                new = {**row, **at, side: c.t, **({"exact": True} if exact else {})}
                 info.shortened += 1
                 info.cuts.append(shown.get(i, c))
                 info.sides.append(side)
@@ -1818,23 +1806,25 @@ def _shorten(
             off_start += speech - first
             off_end += first
             (ps, pe), src = base[i], row["source"]
-            start, end, made = row["start"], row["end"], []
+            # its edges as they are: an exact one's planned ones (#1464)
+            own = (ps, pe) if exact else (row["start"], row["end"])
+            (start, end), made = own, []
             if off_start > 1e-3:
                 c = places.place(src, ps + off_start)
-                if c.t > row["start"]:
+                if c.t > own[0]:
                     start = c.t
                     made.append(("start", c))
             if off_end > 1e-3:
                 c = places.place(src, pe - off_end)
-                if c.t < row["end"]:
+                if c.t < own[1]:
                     end = c.t
                     made.append(("end", c))
             if too_short(start, end):  # the pauses met: the opening or close clip goes whole
                 if mode in ("start", "end"):
                     info.removed.append(row["id"])
                     continue
-                made, start, end = [], row["start"], row["end"]
-            if (start, end) == (row["start"], row["end"]):
+                made, (start, end) = [], own
+            if (start, end) == own:
                 out.append(row)
                 continue
             info.shortened += 1
@@ -1959,7 +1949,9 @@ def _shorten(
         cut as the export moves it: from the planned edge ``x`` asks for to the planned one."""
         row, src = rows[i], rows[i]["source"]
         bs, be = base[i]
-        lo, hi = row["start"] + MIN_EXPORT_S, row["end"] - MIN_EXPORT_S  # a clip stays a clip
+        # a clip stays a clip (an exact one of its planned edges, #1464)
+        lo, hi = (bs, be) if exact else (row["start"], row["end"])
+        lo, hi = lo + MIN_EXPORT_S, hi - MIN_EXPORT_S
         side = 0 if first_head else 1
         held = places.held(src)
         seen: dict[float, tuple[amounts.Cut, float, float]] = {}  # cut, got, planned edge

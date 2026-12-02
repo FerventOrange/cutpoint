@@ -1381,6 +1381,60 @@
    ]
   },
   {
+   "id": "sc-cut-words-in-tail",
+   "group": "scalpel",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "cut the bit where they say until just one small error",
+   "expect": {
+    "outcome": "proposal",
+    "tools_required": [
+     {
+      "name": "find_words"
+     }
+    ],
+    "ops_required": [
+     "cut_range"
+    ],
+    "length_delta": {
+     "min": -3.5,
+     "max": -1
+    }
+   },
+   "tags": [
+    "scalpel",
+    "in_edit",
+    "exact_edge"
+   ]
+  },
+  {
+   "id": "sc-cut-words-in-lead",
+   "group": "scalpel",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "cut the bit where they say mass scale, poor standard",
+   "expect": {
+    "outcome": "proposal",
+    "tools_required": [
+     {
+      "name": "find_words"
+     }
+    ],
+    "ops_required": [
+     "cut_range"
+    ],
+    "length_delta": {
+     "min": -2.2,
+     "max": -0.8
+    }
+   },
+   "tags": [
+    "scalpel",
+    "in_edit",
+    "exact_edge"
+   ]
+  },
+  {
    "id": "out-advice",
    "group": "output",
    "fixture": "podcast_talk",

@@ -525,14 +525,20 @@ def test_shorten_from_the_start_cuts_the_opening_of_the_edit_and_from_the_end_it
     ]
 
 
-def test_shorten_exact_refuses_when_the_tails_it_drops_are_more_than_asked() -> None:
+def test_shorten_exact_keeps_the_tails_at_the_edges_it_did_not_set() -> None:
+    """c2 and x9 end 1.3 s later with their tails. Before #1464 the exact clips dropped those
+    tails (2.6 s), more than the 1 s asked, and the op was refused; now each keeps its planned
+    edge where it was not cut and loses only what it was asked."""
     planner = PurePlanner({A: said(49.0, 0.8) + said(69.0, 0.8)}, {})  # c2, x9 end 1.3 s later
     out = ops.apply_ops(SEQ, [{"op": "shorten", "seconds": 1, "exact": True}], CANDS, durations(),
                         planner=planner)  # fmt: skip
-    assert out.error == (
-        "op 1 (shorten): exact drops 2.6 s of tails, more than the 1 s asked; leave exact out"
-    )
-    out = shorten(6, planner, exact=True)  # settled with the tails counted
+    assert out.error is None
+    assert out.adjustments == ["Shortened 3 clips by 1 s in all (1 s asked)."]
+    assert [(r["id"], r["end"]) for r in out.after if r["id"] != "c3"] == [
+        ("c2", 51.3),  # the planned ends, past the raw 50 and 70
+        ("x9", 71.3),
+    ]
+    out = shorten(6, planner, exact=True)
     assert out.adjustments == ["Shortened 3 clips by 6 s in all (6 s asked)."]
     assert all(r["exact"] for r in out.after)
 
