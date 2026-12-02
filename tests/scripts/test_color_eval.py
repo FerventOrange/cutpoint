@@ -91,7 +91,7 @@ def test_color_eval_script_skips_360_sources_as_clips_does(tmp_path, capsys, mon
     assert {v["skip"] for v in window["variants"]} == {color.SKIP_360}
     # a project's 360 clip by its pano.json, whatever its name
     clip = str(tmp_path / "clip.mp4")
-    pano = {color_eval.pano_project.norm(clip): SimpleNamespace(source=clip)}
+    pano = {color_eval.pano_project.norm(clip): SimpleNamespace(source=clip, insv=[])}
     assert color_eval.is_360(clip, pano)
     assert not color_eval.is_360(clip, None)
     assert not color_eval.is_360(str(tmp_path / "b.mp4"), pano)

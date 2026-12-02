@@ -579,6 +579,13 @@ def _need_gb(clip: X3Clip) -> float:
     return clip.duration * bitrate / 8 / 1e9 * 1.2
 
 
+def format_gb(gb: float) -> str:
+    """``gb`` for a message: whole MB below 1 GB, one decimal below 10 GB, else whole GB."""
+    if round(gb * 1000) < 1000:
+        return f"{gb * 1000:.0f} MB"
+    return f"{gb:.1f} GB" if round(gb, 1) < 10 else f"{gb:.0f} GB"
+
+
 def estimate_gb(clips: list[X3Clip]) -> float:
     """Estimated size of stitching ``clips`` (GB, see :func:`_need_gb`)."""
     return sum(map(_need_gb, clips))
@@ -650,12 +657,12 @@ def _warn_system_drive(out_dir: Path, clips: list[X3Clip]) -> None:
         if not _on_root_fs(out_dir):
             return
     logger.warning(
-        "Stitching to %s on the system drive (%s): about %.0f GB for %d clip(s). "
+        "Stitching to %s on the system drive (%s): about %s for %d clip(s). "
         'Set "pano": {"stitched_dir": "<folder>"} in config.json to use '
         "another drive.",
         out_dir,
         system,
-        sum(map(_need_gb, clips)),
+        format_gb(sum(map(_need_gb, clips))),
         len(clips),
     )
 
@@ -710,12 +717,12 @@ def plan_stitch(project: Path, sources: Callable[[], Iterable[str]]) -> StitchPl
     need = estimate_gb(missing)
     out_dir = stitched_dir()
     free = free_gb(out_dir)
-    room = "unknown" if free is None else f"{free:.0f} GB"
+    room = "unknown" if free is None else format_gb(free)
     notes: list[tuple[str, str]] = [
         (
             "INFO",
             f"stitching {len(missing)} recording(s) with the Insta360 SDK first: about "
-            f"{need:.0f} GB in {out_dir} ({room} free)",
+            f"{format_gb(need)} in {out_dir} ({room} free)",
         )
     ]
     if free is None:
@@ -725,7 +732,7 @@ def plan_stitch(project: Path, sources: Callable[[], Iterable[str]]) -> StitchPl
         notes.append(
             (
                 "WARNING",
-                f"not enough free space in {out_dir} (needs about {need:.0f} GB plus "
+                f"not enough free space in {out_dir} (needs about {format_gb(need)} plus "
                 f"{MIN_FREE_GB:.0f} GB to spare): {PREVIEW_NOTE}",
             )
         )

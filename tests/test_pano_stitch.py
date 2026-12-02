@@ -946,7 +946,8 @@ class TestCliStitchFromClips:
         man.parent.mkdir(parents=True)
         man.write_text(json.dumps({"clips": [{"source": "D:/cam/VID_001.insv"}]}), "utf-8")
         clips = {
-            n: SimpleNamespace(clip_id=n, source=f"D:/cam/VID_{n}.insv") for n in ("001", "002")
+            n: SimpleNamespace(clip_id=n, source=f"D:/cam/VID_{n}.insv", insv=[])
+            for n in ("001", "002")
         }
         monkeypatch.setattr(project, "load", lambda _p: clips)
         self.stitched: list[list[str]] = []
