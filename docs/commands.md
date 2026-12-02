@@ -2368,7 +2368,7 @@ sequence row by its `id` from `sequence show`. The ops:
   transcript stay as they are; no pause to cut is an error.
 - `{"op": "order", "ids"}`; `{"op": "sort", "by": "time" | "score" | "length", "desc"?}`.
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
-  the times given or worked out. Positions count from 1. The `color` op of the chat is refused:
+  the times given or worked out; an edge the op did not set keeps its planned lead or tail. Positions count from 1. The `color` op of the chat is refused:
   use `clips --color`. So is its `set_output` op (#1385): the message names the flags to give
   `clips` or `assemble <project> --sequence` instead (such as `--vertical --captions --transition
   fade --no-smart-tail`).
