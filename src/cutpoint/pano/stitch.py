@@ -464,7 +464,7 @@ def run_sdk(cmd: list[str], label: str = "", timeout_s: float | None = None) -> 
 
 
 def probe_sdk(exe: Path, timeout_s: float = HELP_TIMEOUT_S) -> dict[str, Any]:
-    """Run ``<exe> -help``: ``{"runs", "version", "seconds", "error"}``.
+    """Run ``<exe> -help``: ``{"runs", "version", "seconds", "error", "timed_out"}``.
 
     The SDK "runs" when its ``-help`` output names a version within
     ``timeout_s``; the exit code is not used.
