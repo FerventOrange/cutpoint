@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache
+from cutpoint import cache, jsonout
 from cutpoint.assemble import check_joins
 from cutpoint.assistant import amounts, context, edges
 from cutpoint.assistant.ops import (
@@ -320,11 +320,33 @@ def check_base(state: State, base: str | None) -> None:
         )
 
 
+def _join_name(item: object, n: int) -> str:
+    """How a saved join is named in a warning: ``a \u2192 b`` (``from \u2192 to`` for the old
+    format of ``assemble --joins``), else its place in the list."""
+    if isinstance(item, dict):
+        for x, y in (("a", "b"), ("from", "to")):
+            if isinstance(item.get(x), str) and isinstance(item.get(y), str):
+                return f"{item[x]} \u2192 {item[y]}"
+    return f"join {n}"
+
+
 def joins(state: State) -> list[dict[str, str]]:
     """The joins saved with the sequence (``ui/review.json`` ``joins``: clip ids ``a`` then
     ``b`` and a ``transition``), as ``cutpoint ui``'s assemble reads them: none when one is
-    invalid."""
+    invalid, with a WARNING and the ``--json`` warning ``sequence_joins_dropped`` naming the
+    joins dropped and why."""
+    raw = (state.doc or {}).get("joins", [])
     try:
-        return check_joins((state.doc or {}).get("joins", []))
-    except ValueError:
+        return check_joins(raw)
+    except ValueError as err:
+        names = (
+            ", ".join(_join_name(item, n) for n, item in enumerate(raw, 1))
+            if isinstance(raw, list)
+            else "the joins value"
+        )
+        message = (
+            f"Ignored the saved joins in {state.file} ({err}); the sequence is exported "
+            f"without them, dropped: {names}. Set them again in cutpoint ui, or fix the file"
+        )
+        jsonout.log_warn("sequence_joins_dropped", message, [state.file], logger=logger)
         return []
