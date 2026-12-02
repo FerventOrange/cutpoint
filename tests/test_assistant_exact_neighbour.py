@@ -362,6 +362,57 @@ def test_a_cut_that_takes_a_row_back_to_its_neighbours_edge_stays_cut(planner, v
     assert replayed(padded, out.after) == []
 
 
+def padded_no_tail(planner: edges.EdgePlanner) -> Any:
+    """``planner`` with 1.5 s pads and no smart tail: the pads overlap the rows next to them."""
+    return planner.timed(
+        edges.Timing(
+            smart_tail=False, options=edges.ExportOptions(extend_start=1.5, extend_end=1.5)
+        )
+    )
+
+
+@needs_ffmpeg
+def test_a_cut_leaves_neighbours_plain_when_only_dropped_pads_met_them(planner, video) -> None:
+    """The cut (edit 5.28-6.161) takes r1's end and r2's start; the exact pieces also drop r1's
+    lead (3.33-3.72) and r2's tail (8.17-8.4), edges the op did not set. Those are not what the
+    cut took: r0 and r3 stay plain and grow to the pieces, the edit gets 0.88 s shorter, not
+    1.5 s, and nothing plays twice (#1430 R2)."""
+    padded = padded_no_tail(planner)
+    before = [
+        row("r0", video, 1.48, 2.94),
+        row("r1", video, 3.72, 5.56),
+        row("r2", video, 5.48, 8.17),
+        row("r3", video, 8.63, 9.9),
+    ]
+    op = {"op": "cut_range", "edit_from": 5.28, "edit_to": 6.161, "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error is None
+    after = spans(out.after)
+    assert after["r0"] == (1.48, 2.94, False) and after["r3"] == (8.63, 9.9, False)
+    assert after["r1"] == (3.72, pytest.approx(5.28, abs=1e-3), True)
+    assert after["r2"] == (pytest.approx(6.161, abs=1e-3), 8.17, True)
+    assert total(padded, before) - total(padded, out.after) == pytest.approx(0.881, abs=0.01)
+    assert replayed(padded, out.after) == [] and pair_depths(padded, out.after) == {}
+    assert not any("keeps its edges" in a or "keep their edges" in a for a in out.adjustments)
+
+
+@needs_ffmpeg
+def test_a_cut_that_would_take_almost_nothing_is_refused(planner, video) -> None:
+    """The cut (edit 3.4-3.883) takes r2's padded lead up to 4.053. Once r2 is exact, r1 hides
+    in r0's pad and r0, which never met the cut, runs on to r2's new start over what the cut
+    took: the edit gets no shorter, so the cut is refused (#1430 R2)."""
+    padded = padded_no_tail(planner)
+    before = [
+        row("r0", video, 1.67, 2.57),
+        row("r1", video, 1.98, 3.33),
+        row("r2", video, 3.74, 5.97),
+        row("r3", video, 6.02, 7.42),
+    ]
+    op = {"op": "cut_range", "edit_from": 3.4, "edit_to": 3.883, "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error == str(ops._longer("op 1 (cut_range)", 0.483, exact=True))
+
+
 def test_a_longer_cut_suggests_exact_only_to_an_op_without_it() -> None:
     """The refusal of a cut that makes the edit longer names "exact": true only when the op did
     not give it (#1430)."""
