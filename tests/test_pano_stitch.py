@@ -796,6 +796,20 @@ class TestSpaceEstimate:
         assert stitch.free_gb(tmp_path / "a" / "b") == pytest.approx(5.0)
         assert seen == [tmp_path]  # its nearest existing parent
 
+    def test_a_short_folder_refuses_with_sizes_and_the_margin(self, tmp_path, monkeypatch):
+        out_dir = tmp_path / "stitched"
+        _config(stitched_dir=str(out_dir))
+        monkeypatch.setattr(stitch, "require_sdk", lambda: Path("sdk.exe"))
+        monkeypatch.setattr(
+            "shutil.disk_usage", lambda p: SimpleNamespace(free=5e9, total=1e12, used=0)
+        )
+        small = x3clip(duration=40.0)  # about 600 MB
+        with pytest.raises(ValueError) as err:
+            stitch.stitch_clips([small])
+        assert str(err.value) == (
+            f"{out_dir}: 5.0 GB free, clip 001 needs about 600 MB plus 20 GB to spare"
+        )
+
     def test_free_space_unknown(self, tmp_path, monkeypatch):
         def fail(_p):
             raise OSError("offline")

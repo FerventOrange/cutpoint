@@ -850,7 +850,8 @@ def stitch_clips(
                 free = shutil.disk_usage(out_dir).free / 1e9
                 if free - need_gb < MIN_FREE_GB:
                     raise ValueError(
-                        f"{out_dir}: {free:.0f} GB free, clip {c.clip_id} needs ~{need_gb:.0f} GB"
+                        f"{out_dir}: {format_gb(free)} free, clip {c.clip_id} needs about "
+                        f"{format_gb(need_gb)} plus {MIN_FREE_GB:.0f} GB to spare"
                     )
             part = out.with_name(out.name + ".partial.mp4")
             cmd = stitch_command(exe or Path(SDK_EXE_NAME), c, part)
