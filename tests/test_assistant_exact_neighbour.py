@@ -1499,6 +1499,25 @@ def test_an_exact_cut_inside_a_rows_lead_starts_the_row_where_it_ends(planner, v
     assert replayed(padded, out.after) == []
     assert out.adjustments == [
         "Cut 0:03.4\u20130:04.0 of the edit (start moved -0.2 s to take the rest of a clip): "
-        "shortened 1; 2.1 s cut of the 0.4 s asked (1.5 s more, as the export moves clip ends); "
+        "shortened 1; 2.1 s cut of the 0.4 s asked (1.5 s more, as an exact clip drops its lead or "
+        "tail); "
         "1 clip next to it keeps its edges."
+    ]
+
+
+@needs_ffmpeg
+def test_the_line_says_an_exact_clip_drops_its_lead_or_tail(planner, video) -> None:
+    """With 1.5 s pads r0 1.0-2.0 plans 0.0-3.5; the exact cut (edit 3.0-3.4) makes r0 exact
+    1.0-3.0, so its lead (edit 0-1.0), at an edge no cut touched, goes too. The line names
+    that, not the export moving clip ends (#1461 R1)."""
+    padded = padded_no_tail(planner)
+    before = [row("r0", video, 1.0, 2.0), row("r1", video, 6.0, 7.0)]
+    op = {"op": "cut_range", "edit_from": 3.0, "edit_to": 3.4, "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error is None
+    assert spans(out.after)["r0"] == (1.0, 3.0, True)
+    assert out.adjustments == [
+        "Cut 0:03.0\u20130:03.5 of the edit (end moved +0.1 s to take the rest of a clip): "
+        "shortened 1; 1.5 s cut of the 0.4 s asked (1 s more, as an exact clip drops its lead "
+        "or tail)."
     ]

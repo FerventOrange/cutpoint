@@ -846,9 +846,12 @@ def _range(
         settled = (b - last if movable == 1 else first - a) * (1.0 if cut else -1.0)
         settled = settled if cut else -settled
         export = done - (shown[1] - shown[0]) - settled
+        dropped = info.dropped if cut else -info.dropped  # the share of export it makes
         why = (
             "as the settling edge moved"
             if abs(settled) >= abs(export)
+            else "as an exact clip drops its lead or tail"
+            if info.dropped > 0 and abs(dropped) >= abs(export - dropped)
             else "as the export keeps tails"
             if (export > 0) != cut
             else "as the export moves clip ends"
@@ -874,14 +877,16 @@ EXACT_WHOLE = "as an exact clip is kept whole"
 class _Cuts:
     """What :func:`_cut_rows` did: ``counts`` of rows removed, shortened, split and left whole
     (exact), ``moves``: per cut edge (edit seconds) how far the user is told it moved and why
-    (a snap, the rest of a clip taken, an exact clip kept), and ``held``: the planned seconds of
-    the cut kept on purpose (less those cut beyond it)."""
+    (a snap, the rest of a clip taken, an exact clip kept), ``held``: the planned seconds of
+    the cut kept on purpose (less those cut beyond it), and ``dropped``: the planned lead and
+    tail seconds exact pieces drop at edges no cut touched (#1409)."""
 
     counts: dict[str, int] = field(
         default_factory=lambda: dict.fromkeys(("removed", "shortened", "split", "whole"), 0)
     )
     moves: dict[float, tuple[float, str]] = field(default_factory=dict)
     held: float = 0.0
+    dropped: float = 0.0
     pieces: dict[str, str] = field(default_factory=dict)  # a split piece's id -> its row's id
     pins: _Pins = field(default_factory=lambda: _Pins())
 
@@ -982,6 +987,8 @@ def _cut_rows(
             for c, x in ((head, h), (tail, t)):
                 if c is not None and x is not None:  # a snap is bounded: settled like a tail
                     info.moves[x] = (c.t - c.asked, _snap_why(c))
+            if exact:  # the planned lead or tail past the row's own edge goes (#1409)
+                info.dropped += max(0.0, lo - ps) * (h is None) + max(0.0, pe - hi) * (t is None)
             made.append((start, end))
         joined: list[tuple[float, float]] = []
         for piece in made:  # pieces a snap brought together are one again
