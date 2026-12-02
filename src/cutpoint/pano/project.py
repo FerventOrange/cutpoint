@@ -22,8 +22,9 @@
 ``stitched_dir`` and ``studio_dirs`` default to ``<CUTPOINT_HOME>/360-stitched``
 and ``<CUTPOINT_HOME>/360-studio``; ``default_style`` is the ``--style`` of
 ``cutpoint 360 analyze`` when none is given (default ``action-cam``).
-``auto_stitch`` (default ``true``): ``cutpoint ui`` exports of a 360 project first stitch the recordings they need with
-the SDK, when it runs (the command-line ``clips`` never stitches).
+``auto_stitch`` (default ``true``): exports of a 360 project (``cutpoint ui``, ``clips`` and
+``assemble <project>``) first stitch the recordings they need with the SDK, when it runs
+(``--no-stitch`` skips it for one export).
 
 ``CUTPOINT_INSTA360_SDK`` (path of ``MediaSDKTest``, ``.exe`` on Windows) overrides ``sdk_exe``.
 When neither is set, the SDK is auto-detected under
@@ -121,7 +122,7 @@ def default_style() -> str:
 
 
 def auto_stitch() -> bool:
-    """``cutpoint ui`` stitches a 360 export's recordings first (``pano.auto_stitch``, default on).
+    """A 360 export stitches its recordings first (``pano.auto_stitch``, default on).
 
     Raises:
         ValueError: If ``pano.auto_stitch`` is set but is not true or false.

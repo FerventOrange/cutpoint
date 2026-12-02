@@ -729,6 +729,11 @@ class ExportOptions:
             (``auto``: SDK stitch > Studio export > raw dual fisheye) and ``pano_cmd_every`` the
             camera update interval in frames. Everything else (numbering, tails, padding,
             speech-aware boundaries, fades) is unchanged.
+        stitch: on a 360 project, stitch the recordings of the moments with the Insta360 SDK
+            before the export (:func:`cutpoint.pano.stitch.stitch_for_export`, as
+            ``cutpoint ui``'s clips job; not with a ``pano_source`` of ``studio`` or
+            ``dfisheye``). Off by default: ``clips`` and ``assemble <project>`` turn it on
+            unless ``--no-stitch``.
     """
 
     vertical: bool = False
@@ -750,6 +755,7 @@ class ExportOptions:
     color_strength: float = 1.0
     pano_source: str = "auto"
     pano_cmd_every: int | None = None
+    stitch: bool = False
 
 
 @dataclass(frozen=True)
@@ -1945,6 +1951,10 @@ def export_clips(
         folders.output_dir(out_dir.parent),
         folders.staged_dir(out_dir, direct_if_empty=True, resume=not temporary) as work,
     ):
+        if options.stitch:  # 360 recordings: stitched first, as cutpoint ui's clips job
+            from cutpoint.pano.stitch import stitch_for_export  # noqa: PLC0415
+
+            stitch_for_export(project, [m["source"] for m in setup.ordered], options.pano_source)
         planned = _plan_export(project, setup, options, out_dir)
         plans, pano = planned.plans, planned.pano
         if temporary:

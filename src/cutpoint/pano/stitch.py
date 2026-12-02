@@ -32,15 +32,19 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, folders, procs
+from cutpoint import cache, folders, jsonout, procs
+from cutpoint.errors import FolderBusyError
 from cutpoint.ffmpeg_utils import exit_code
 from cutpoint.pano.project import (
     EQUIRECT_META_VERSION,
     SDK_EXE_NAME,
+    auto_stitch,
+    clip_for,
     equirect_flowstate,
     equirect_sidecar,
     pano_config,
@@ -52,7 +56,9 @@ from cutpoint.pano.project import (
     stitched_dir,
     validate_stitch_args,
 )
+from cutpoint.pano.project import load as load_project
 from cutpoint.pano.x3 import X3Clip
+from cutpoint.projectfiles import PANO
 
 logger = logging.getLogger(__name__)
 
@@ -654,8 +660,132 @@ def _warn_system_drive(out_dir: Path, clips: list[X3Clip]) -> None:
     )
 
 
+PREVIEW_NOTE = "exporting from the 360 preview (not stitched)"
+
+
+@dataclass(frozen=True)
+class StitchPlan:
+    """What a 360 export does before it exports (:func:`plan_stitch`).
+
+    ``notes``: ``(level, message)`` pairs to tell the user, in order (``INFO`` or ``WARNING``;
+    a ``WARNING`` means the export goes on from the 360 preview). ``missing``: the recordings
+    to stitch now, by clip id; empty when there is nothing to stitch or the stitch cannot run.
+    """
+
+    notes: tuple[tuple[str, str], ...] = ()
+    missing: tuple[X3Clip, ...] = ()
+
+
+def plan_stitch(project: Path, sources: Callable[[], Iterable[str]]) -> StitchPlan:
+    """The recordings of a 360 export to stitch with the SDK first, shared by ``cutpoint ui``'s
+    clips job and the command-line ``clips`` / ``assemble <project>``.
+
+    Nothing is stitched when ``pano.auto_stitch`` is off or invalid, the SDK is missing or
+    does not run, there is no NVIDIA GPU, every recording is stitched already, or the free
+    space in ``pano.stitched_dir`` is unknown or short; ``notes`` say why. ``sources``: the
+    export's moment sources, asked for only once those checks pass.
+    """
+    try:
+        on = auto_stitch()
+    except ValueError as err:
+        return StitchPlan((("WARNING", f"{err}; {PREVIEW_NOTE}"),))
+    if not on:
+        return StitchPlan((("INFO", f"pano.auto_stitch is off: {PREVIEW_NOTE}"),))
+    sdk = sdk_status()
+    if not sdk.get("runs"):
+        why = "does not run" if sdk.get("found") else "was not found"
+        return StitchPlan(
+            (("WARNING", f"the Insta360 SDK {why} (see cutpoint 360 status): {PREVIEW_NOTE}"),)
+        )
+    from cutpoint import capabilities  # noqa: PLC0415
+
+    if not capabilities.nvidia_present():  # the SDK needs one: the stitch would likely fail
+        return StitchPlan((("WARNING", "no NVIDIA GPU; exporting the 360 preview"),))
+    recorded = load_project(project)
+    chosen = {c.clip_id: c for s in sources() if (c := clip_for(recorded, s))}
+    missing = [c for _, c in sorted(chosen.items()) if not sdk_output(c).is_file()]
+    if not missing:
+        said = f"the {len(chosen)} recording(s) of this export are stitched"
+        return StitchPlan((("INFO", said),) if chosen else ())
+    need = estimate_gb(missing)
+    out_dir = stitched_dir()
+    free = free_gb(out_dir)
+    room = "unknown" if free is None else f"{free:.0f} GB"
+    notes: list[tuple[str, str]] = [
+        (
+            "INFO",
+            f"stitching {len(missing)} recording(s) with the Insta360 SDK first: about "
+            f"{need:.0f} GB in {out_dir} ({room} free)",
+        )
+    ]
+    if free is None:
+        notes.append(("WARNING", f"cannot read the free space in {out_dir}: {PREVIEW_NOTE}"))
+        return StitchPlan(tuple(notes))
+    if free - need < MIN_FREE_GB:
+        notes.append(
+            (
+                "WARNING",
+                f"not enough free space in {out_dir} (needs about {need:.0f} GB plus "
+                f"{MIN_FREE_GB:.0f} GB to spare): {PREVIEW_NOTE}",
+            )
+        )
+        return StitchPlan(tuple(notes))
+    return StitchPlan(tuple(notes), tuple(missing))
+
+
+def stitch_for_export(project: Path, sources: Iterable[str], source_mode: str = "auto") -> None:
+    """``clips`` and ``assemble <project>`` on a 360 project: stitch the recordings of the
+    export's moment ``sources`` with the SDK first (:func:`plan_stitch`, as ``cutpoint ui``'s
+    clips job), so an ``auto`` or ``sdk`` render reads the stitch.
+
+    Nothing for a project without ``pano.json`` or a ``source_mode`` of ``studio`` or
+    ``dfisheye``. Never fails the export: a stitch that cannot run is a WARNING
+    (``stitch_skipped``), a failed one too (``stitch_failed``), and those recordings export
+    from the 360 preview. Ctrl+C stops the stitch and the run.
+    """
+    if source_mode in ("studio", "dfisheye") or not (project / PANO).is_file():
+        return
+    plan = plan_stitch(project, lambda: list(sources))
+    for level, message in plan.notes:
+        if level == "WARNING":
+            jsonout.log_warn("stitch_skipped", message, logger=logger)
+        else:
+            logger.info("%s", message)
+    if not plan.missing:
+        return
+    try:
+        # a failed stitch is a WARNING here: the export goes on and the run exits 0
+        recs = stitch_clips(list(plan.missing), fail_level=logging.WARNING)
+    except (OSError, ValueError, FolderBusyError) as err:
+        # SdkNotConfigured, no room, invalid pano settings, another run stitching it
+        jsonout.log_warn(
+            "stitch_failed", f"the stitch failed: {err}; {PREVIEW_NOTE}", logger=logger
+        )
+        return
+    for r in recs:
+        logger.info("clip %s: %s %s", r["clip"], r["status"], r["output"])
+        if r["status"] == "failed":
+            log = [Path(r["log_file"])] if r.get("log_file") else []
+            jsonout.log_warn(
+                "stitch_failed",
+                f"clip {r['clip']}: the stitch failed (see its log file); {PREVIEW_NOTE}",
+                log,
+                logger=logger,
+            )
+        elif r.get("verify"):
+            jsonout.warn(
+                "stitch_unverified",
+                f"clip {r['clip']}: the stitched file failed its check: {r['verify']}",
+                [Path(r["output"])],
+            )
+
+
 def stitch_clips(
-    clips: list[X3Clip], force: bool = False, dry_run: bool = False
+    clips: list[X3Clip],
+    force: bool = False,
+    dry_run: bool = False,
+    *,
+    fail_level: int = logging.ERROR,
 ) -> list[dict[str, Any]]:
     """Stitch each clip to ``<stitched_dir>/<stem>.equirect.mp4`` (skips existing ones).
 
@@ -663,6 +793,8 @@ def stitch_clips(
         clips: Clips to stitch (whole clips: the SDK cannot trim).
         force: Re-stitch existing outputs.
         dry_run: Only log the commands (works without the SDK).
+        fail_level: The log level of a clip whose stitch failed (an interruption is
+            always an ERROR).
 
     Returns:
         One record per clip: ``clip``, ``output``, ``status`` (``ok``,
@@ -677,6 +809,7 @@ def stitch_clips(
         ValueError: If the output folder lacks free space, or for invalid
             ``pano.stitch_args`` / ``pano.stitch_timeout_s``.
         KeyboardInterrupt: After killing the SDK and removing the partial output.
+        FolderBusyError: If another run is stitching one of the clips.
     """
     import shutil  # noqa: PLC0415
 
@@ -728,7 +861,9 @@ def stitch_clips(
                 continue
             # the stitched folder is shared by projects: one run per output (A660)
             with folders.swap_lock(out):
-                records.append(_stitch_one(c, cmd, part, out, out_dir, timeout_s))
+                records.append(
+                    _stitch_one(c, cmd, part, out, out_dir, timeout_s, fail_level=fail_level)
+                )
     return records
 
 
@@ -753,9 +888,17 @@ def _remove_partial(part: Path, attempts: int | None = None, delay_s: float | No
 
 
 def _stitch_one(
-    c: X3Clip, cmd: list[str], part: Path, out: Path, out_dir: Path, timeout_s: float | None
+    c: X3Clip,
+    cmd: list[str],
+    part: Path,
+    out: Path,
+    out_dir: Path,
+    timeout_s: float | None,
+    *,
+    fail_level: int = logging.ERROR,
 ) -> dict[str, Any]:
-    """Run, judge, log and finalise one clip (see :func:`stitch_clips`)."""
+    """Run, judge, log and finalise one clip (see :func:`stitch_clips`); a failed stitch is
+    logged at ``fail_level``."""
     log_file = out_dir / "logs" / f"{out.name.removesuffix('.equirect.mp4')}.log"
     part.unlink(missing_ok=True)
     try:
@@ -769,7 +912,7 @@ def _stitch_one(
     except OSError as err:
         _remove_partial(part)
         _write_log(log_file, cmd, None, f"could not start: {err}")
-        logger.error("clip %s: could not start MediaSDKTest: %s", c.clip_id, err)
+        logger.log(fail_level, "clip %s: could not start MediaSDKTest: %s", c.clip_id, err)
         return {
             "clip": c.clip_id,
             "output": str(out),
@@ -798,7 +941,8 @@ def _stitch_one(
         error = "; ".join(reasons)
         _write_log(log_file, cmd, run, f"FAILED: {error}")
         rec.update(status="failed", error=error, log=tail)
-        logger.error(
+        logger.log(
+            fail_level,
             "clip %s: stitch FAILED: %s (partial output removed; full log %s)\n%s",
             c.clip_id,
             error,

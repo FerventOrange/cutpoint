@@ -427,7 +427,7 @@ def test_assemble_project_options_come_from_its_project_group():
         "top", "ids", "segments", "sequence", "max_total", "order", "vertical", "size", "force", "crop",
         "smart_tail", "tail_min", "tail_max", "event_tails", "event_window", "extend",
         "extend_start", "extend_end", "speech_aware", "speech_max_extend", "speech_max_lead",
-        "pano_source", "pano_cmd_every", "lut", "lut_strength", "color", "color_strength",
+        "pano_source", "pano_cmd_every", "no_stitch", "lut", "lut_strength", "color", "color_strength",
     ]  # fmt: skip
 
 

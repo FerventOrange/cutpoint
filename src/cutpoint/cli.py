@@ -443,6 +443,7 @@ def _export_options(a: argparse.Namespace) -> ExportOptions:
         color_strength=color_strength,
         pano_source=a.pano_source,
         pano_cmd_every=a.pano_cmd_every,
+        stitch=not a.no_stitch,
     )
 
 
@@ -1835,6 +1836,13 @@ def _add_export_arguments(
     )
     _add_speech_arguments(p, "on, per style", audio_fade)
     _add_pano_arguments(p, "auto")
+    p.add_argument(
+        "--no-stitch",
+        action="store_true",
+        help="360 projects: export without stitching the moments' recordings with the "
+        "Insta360 SDK first (default: stitch the ones not stitched yet when the SDK runs, "
+        "unless pano.auto_stitch is false or --pano-source is studio or dfisheye)",
+    )
     _add_compress_peaks_argument(p, peaks)
     _add_lut_arguments(p, recorded)
     _add_color_arguments(p, recorded)

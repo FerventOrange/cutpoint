@@ -24,7 +24,6 @@ from cutpoint.config import (
     vision_assistant_settings,
     vision_detect_all_default,
 )
-from cutpoint.pano import project as pano_project
 from cutpoint.pano import stitch as pano_stitch
 from cutpoint.projectfiles import ACTIVITY, CRASHES
 from cutpoint.segments import MAX_SEGMENTS
@@ -911,70 +910,31 @@ def _auto_picks(body: dict[str, Any], hl: dict[str, Any] | None) -> list[str]:
     return args
 
 
-PREVIEW_NOTE = "exporting from the 360 preview (not stitched)"
-
-
 def stitch_first(
     job: Job, project: Path, seg_file: Path | None, picks: dict[str, Any]
 ) -> list[str] | None:
     """``cutpoint 360 stitch`` for the recordings a 360 export needs that are not stitched yet,
-    or None (``pano.auto_stitch`` off, no working SDK or NVIDIA GPU, all stitched, too little
-    free space).
+    or None (:func:`cutpoint.pano.stitch.plan_stitch` finds none to stitch now).
 
     ``seg_file``: the export's segments file; else ``picks`` (``top``, ``ids``, ``max_total``)
     choose the moments as ``clips`` will. Says why in the job log; never raises for a reason
     to skip (``Jobs.start`` turns anything else into a warning too).
     """
-    try:
-        on = pano_project.auto_stitch()
-    except ValueError as err:
-        job.note("WARNING", f"{err}; {PREVIEW_NOTE}")
-        return None
-    if not on:
-        job.note("INFO", f"pano.auto_stitch is off: {PREVIEW_NOTE}")
-        return None
-    sdk = pano_stitch.sdk_status()
-    if not sdk.get("runs"):
-        why = "does not run" if sdk.get("found") else "was not found"
-        job.note("WARNING", f"the Insta360 SDK {why} (see cutpoint 360 status): {PREVIEW_NOTE}")
-        return None
-    from cutpoint import capabilities  # noqa: PLC0415
 
-    if not capabilities.nvidia_present():  # the SDK needs one: the stitch would likely fail
-        job.note("WARNING", "no NVIDIA GPU; exporting the 360 preview")
-        return None
-    if seg_file is not None:
-        sources = [m["source"] for m in cache.read_json(seg_file)]
-    else:
+    def sources() -> list[str]:
+        if seg_file is not None:
+            return [m["source"] for m in cache.read_json(seg_file)]
         from cutpoint.planning import select_moments  # noqa: PLC0415
 
-        sources = [m["source"] for m in select_moments(project, **picks)[0]]
-    recorded = pano_project.load(project)
-    chosen = {c.clip_id: c for s in sources if (c := pano_project.clip_for(recorded, s))}
-    missing = [c for _, c in sorted(chosen.items()) if not pano_project.sdk_output(c).is_file()]
-    if not missing:
-        if chosen:
-            job.note("INFO", f"the {len(chosen)} recording(s) of this export are stitched")
-        return None
-    need = pano_stitch.estimate_gb(missing)
-    out_dir = pano_project.stitched_dir()
-    free = pano_stitch.free_gb(out_dir)
-    room = "unknown" if free is None else f"{free:.0f} GB"
-    job.note(
-        "INFO",
-        f"stitching {len(missing)} recording(s) with the Insta360 SDK first: about "
-        f"{need:.0f} GB in {out_dir} ({room} free)",
-    )
-    if free is None:
-        job.note("WARNING", f"cannot read the free space in {out_dir}: {PREVIEW_NOTE}")
-        return None
-    if free - need < pano_stitch.MIN_FREE_GB:
-        job.note(
-            "WARNING",
-            f"not enough free space in {out_dir} (needs about {need:.0f} GB plus "
-            f"{pano_stitch.MIN_FREE_GB:.0f} GB to spare): {PREVIEW_NOTE}",
-        )
+        return [m["source"] for m in select_moments(project, **picks)[0]]
+
+    plan = pano_stitch.plan_stitch(project, sources)
+    for level, message in plan.notes:
+        job.note(level, message)
+    if not plan.missing:
         return None
     if seg_file is not None:  # the stitch skips the recordings already stitched
         return cutpoint_cmd("360", "stitch", str(project), "--segments", str(seg_file))
-    return cutpoint_cmd("360", "stitch", str(project), "--clips", *(c.clip_id for c in missing))
+    return cutpoint_cmd(
+        "360", "stitch", str(project), "--clips", *(c.clip_id for c in plan.missing)
+    )

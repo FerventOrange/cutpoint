@@ -422,6 +422,7 @@ def _clips_job(r: _JobRequest) -> JobSpec:
     before: Callable[[Job], list[str] | None] | None = None
     if meta.get("kind") == "360":  # stitch the recordings first (pano.auto_stitch)
         chosen = {k: body.get(k) for k in ("top", "ids", "max_total")}
+        args.append("--no-stitch")  # the job's own step does; a resume replays it too
 
         def before(job: Job) -> list[str] | None:
             return stitch_first(job, p, seg_file if segments else None, chosen)
