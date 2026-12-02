@@ -43,7 +43,8 @@ automatic. What you ask for, such as funny moments or a length, steers the scori
    > Make a vertical montage from ~/Videos/ride.mp4.
 
 The agent runs Cutpoint, shows you the clips and writes the result into a project folder.
-Delete or rename clips to change the cut, then ask the agent to assemble again.
+To reorder, remove or trim clips, edit the sequence in `cutpoint ui`, or let the agent use
+`cutpoint sequence show|apply`, then export it with `--sequence`.
 
 Without an agent, `cutpoint edit D:\Videos\clip.mp4 --kind montage` does it in one command
 (see [commands](https://github.com/FerventOrange/cutpoint/blob/main/docs/commands.md#edit)). The agent works from

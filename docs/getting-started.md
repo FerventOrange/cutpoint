@@ -466,10 +466,15 @@ Without `--style`, Cutpoint detects the footage and picks the style (`--style au
 
 1. `analyze` writes `highlights.json` (ranked candidates) and `transcript.txt` to the project.
 2. `clips` exports `clips\001_<label>.mp4`, `002_...` and a `manifest.json`.
-3. Review the clips folder. Delete clips you do not want. Rename to reorder
-   (`005_x.mp4` to `001b_x.mp4`, and its `005_x.srt` to `001b_x.srt`).
-4. `assemble` joins what is left, in filename order, into `final.mp4` with `final.srt`
-   subtitles (`--format fcpxml` or `otio` writes that timeline for an editor instead).
+3. Review the clips. To reorder, remove or trim them, edit the project's sequence in
+   `cutpoint ui`, or with `cutpoint sequence show my-edit --json` and
+   `cutpoint sequence apply my-edit ops.json --base <base_key>`. Export it with
+   `cutpoint clips my-edit --sequence`, or join it directly with
+   `cutpoint assemble my-edit --sequence`.
+4. `assemble` joins the clips into `final.mp4` with `final.srt` subtitles (`--format fcpxml`
+   or `otio` writes that timeline for an editor instead). To join an exported clips folder as
+   it is, delete the clips you do not want and rename to reorder (`005_x.mp4` to
+   `001b_x.mp4`, and its `005_x.srt` to `001b_x.srt`); it joins them in filename order.
 
 Styles are `gaming`, `action`, `sport`, `funny`, `commentary` and `action-cam`; see
 [Configuration](configuration.md#styles). More recipes: [Workflows](workflows/README.md).
