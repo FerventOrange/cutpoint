@@ -746,6 +746,13 @@ class PanoExporter:
         """True when ``source`` is a scanned X3 clip of this project."""
         return clip_for(self.clips, source) is not None
 
+    def recorded(self, source: str) -> str:
+        """The source identity analysis recorded for ``source``: ``clip.source`` (the proxy
+        its transcript, events and subtitles are keyed by) for a scanned X3 clip, even when
+        ``source`` names its ``.insv``; any other ``source`` as it is."""
+        clip = clip_for(self.clips, source)
+        return source if clip is None else clip.source
+
     def path_for(
         self,
         clip: X3Clip,
