@@ -214,6 +214,49 @@ def test_fit_start_moves_forward_to_a_nearby_sentence_start():
     assert move.reason == "moved forward to the next sentence start"
 
 
+@pytest.mark.parametrize("start", [12.25, 12.3, 12.38, 12.42])
+def test_fit_start_in_the_lead_breath_of_a_sentence_stays_at_that_sentence(start):
+    # one utterance of two sentences 0.4 s apart; the start sits in the lead breath of the
+    # second (or within EPS after its onset): it stays there, never back to the first
+    smap = _map((10, 12, "first sentence"), (12.4, 14, "second sentence"))
+    move = fit_start(start, smap, SETTINGS, lo=0, hi=100)
+    assert move.new == pytest.approx(12.4 - SETTINGS.lead_breath)
+    assert "first" not in move.words
+
+
+def test_fit_start_lead_breath_is_at_most_half_the_pause_before_the_sentence():
+    smap = _map((10, 12, "first sentence"), (12.26, 14, "second sentence"))
+    assert fit_start(12.2, smap, SETTINGS, lo=0, hi=100).new == pytest.approx(12.13)
+
+
+def test_fit_start_in_the_lead_breath_never_moves_before_the_previous_clip():
+    smap = _map((10, 12, "first sentence"), (12.4, 14, "second sentence"))
+    assert fit_start(12.3, smap, SETTINGS, lo=12.28, hi=100).new == pytest.approx(12.28)
+
+
+def test_fit_start_in_the_lead_breath_never_moves_back_past_max_lead():
+    smap = _map((10, 12, "first sentence"), (12.4, 14, "second sentence"))
+    move = fit_start(12.3, smap, SpeechSettings(max_lead=0), lo=0, hi=100)
+    assert (move.new, move.reason) == (12.3, "at a sentence start")
+
+
+def test_fit_start_before_a_halved_lead_breath_never_moves_back_a_sentence():
+    # a 0.26 s pause halves the breath to 0.13 s: 12.12 lies before it, and hi blocks the
+    # forward move to 12.13, so the start stays rather than gaining the first sentence
+    smap = _map((10, 12, "first sentence"), (12.26, 14, "second sentence"))
+    move = fit_start(12.12, smap, SETTINGS, lo=0, hi=12.125)
+    assert (move.new, move.reason) == (12.12, "at a sentence start")
+    move = fit_start(12.12, smap, SETTINGS, lo=0, hi=100)
+    assert move.new == pytest.approx(12.13)
+    assert move.reason == "moved forward to the next sentence start"
+
+
+def test_fit_start_inside_a_sentence_still_moves_back_to_the_utterance_start():
+    smap = _map((10, 12, "first sentence"), (12.4, 20, "long second sentence"))
+    move = fit_start(12.6, smap, SETTINGS, lo=0, hi=100)
+    assert move.new == pytest.approx(10.0 - SETTINGS.lead_breath)
+
+
 # ------------------------------------------------------------------- separate
 def _clip(name: str, start: float, end: float, keep: tuple[float, float], key: str = "a.mp4",
           smap: SpeechMap | None = None) -> ClipBounds:  # fmt: skip
