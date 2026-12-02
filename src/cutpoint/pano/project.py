@@ -493,6 +493,12 @@ def find_studio_export(
     shared: bool | None = None  # _number_shared, read on the first number-only name
     tag = clip.folder_tag[1:]  # another camera's recording has this stamp (x3.recording_tags)
     tag_re = re.compile(rf"(?:^|[_\-\s]){re.escape(tag)}(?:[_\-\s.]|$)") if tag else None
+    # a longer tag of another camera holding this one as a hyphen part owns the name
+    longer = [
+        re.compile(rf"(?:^|[_\-\s]){re.escape(t)}(?:[_\-\s.]|$)")
+        for t in clip.rival_tags
+        if tag and (t.startswith(tag + "-") or t.endswith("-" + tag) or f"-{tag}-" in t)
+    ]
     own = set(_camera_dirs(clip))
     reasons = []
     for d in _studio_dirs(clip, extra_dirs or []):
@@ -505,6 +511,8 @@ def find_studio_export(
             if stamps:
                 if stem not in stamps:
                     continue  # another recording's export
+                if any(r.search(p.stem.lower()) for r in longer):
+                    continue  # named with a longer tag: another camera's
                 if tag_re and d not in own and not tag_re.search(p.stem.lower()):
                     why = (
                         f"clip {clip.clip_id}: {p.name}: dated {stem}, which another camera's "

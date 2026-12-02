@@ -488,6 +488,53 @@ def test_a_shared_studio_export_dated_like_two_cameras_goes_to_neither(
     assert project.find_studio_export(b, [shared])[0] == own
 
 
+def _twins(tmp_path, *folders):
+    clips = [
+        x3clip(clip_id="029", insv=[str(write(tmp_path / f / "VID_20260301_101500_00_029.insv"))])
+        for f in folders
+    ]
+    x3.assign_ids(clips)
+    return clips
+
+
+@pytest.mark.parametrize(
+    ("name", "owner"),
+    [
+        ("VID_20260301_101500_cam-a.mp4", "cam-a"),
+        ("VID_20260301_101500_a.mp4", "a"),
+        ("VID_20260301_101500_a-cam.mp4", "a-cam"),
+        ("VID_20260301_101500_x-cam-a-y.mp4", None),
+        ("VID_20260301_101500_zed.mp4", None),
+    ],
+)
+def test_a_export_with_a_longer_folder_tag_goes_to_that_camera_only(
+    tmp_path, monkeypatch, name, owner
+):
+    """#1358: tag a is a hyphen part of cam-a and a-cam; the longest matching tag wins."""
+    monkeypatch.setattr(
+        ffmpeg_utils, "probe", lambda p: SimpleNamespace(width=200, height=100, duration=1.0)
+    )
+    clips = _twins(tmp_path, "a", "cam-a", "a-cam")
+    shared = tmp_path / "exports"
+    export = write(shared / name)
+    found = {c.folder_tag[1:]: project.find_studio_export(c, [shared])[0] for c in clips}
+    if name.endswith("x-cam-a-y.mp4"):  # holds cam-a and a: cam-a takes it, a does not
+        assert found == {"a": None, "cam-a": export, "a-cam": None}
+    else:
+        assert found == {t: (export if t == owner else None) for t in found}
+
+
+def test_a_single_camera_ignores_tags_in_export_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        ffmpeg_utils, "probe", lambda p: SimpleNamespace(width=200, height=100, duration=1.0)
+    )
+    (clip,) = _twins(tmp_path, "a")
+    assert clip.rival_tags == []
+    export = write(tmp_path / "exports" / "VID_20260301_101500_cam-a.mp4")
+    assert project.find_studio_export(clip, [export.parent])[0] == export
+    assert "rival_tags" not in clip.to_json()
+
+
 # --------------------------------------------------------------------------- orientation filter
 class TestQuatTrack:
     T = np.arange(0, 30.0, 0.001)  # 1 kHz IMU

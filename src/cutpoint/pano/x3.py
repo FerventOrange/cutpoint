@@ -63,6 +63,8 @@ class X3Clip:
         frames: Frame count of the proxy (= ``_10_``; ``_00_`` has one more).
         duration: Proxy duration (s).
         bytes_insv: Total ``.insv`` size.
+        rival_tags: Folder tags (without ``_``) of the other cameras' recordings that share
+            this one's date, time and number (:func:`assign_ids`); not saved, set on load.
     """
 
     clip_id: str
@@ -77,6 +79,7 @@ class X3Clip:
     duration: float = 0.0
     bytes_insv: int = 0
     meta: dict[str, Any] = field(default_factory=dict)
+    rival_tags: list[str] = field(default_factory=list)
 
     @property
     def number(self) -> str:
@@ -105,7 +108,7 @@ class X3Clip:
 
     def to_json(self) -> dict[str, Any]:
         """JSON form for ``pano.json``."""
-        return asdict(self)
+        return {k: v for k, v in asdict(self).items() if k != "rival_tags"}
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> X3Clip:
@@ -258,6 +261,19 @@ def assign_ids(clips: list[X3Clip]) -> None:
         n for n, _ in {(c.number, c.recording_id + tags.get(id(c), "")) for c in clips}
     )
     for c in clips:
+        mine = tags.get(id(c))
+        c.rival_tags = (
+            sorted(
+                {
+                    tags[id(o)][1:]
+                    for o in clips
+                    if id(o) in tags and o.recording_id == c.recording_id
+                }
+                - {mine[1:]}
+            )
+            if mine
+            else []
+        )
         if c.insv and parse_name(c.insv[0]) is not None:
             long_id = c.recording_id + tags.get(id(c), "")
             c.clip_id = long_id if shared[c.number] > 1 else c.number
