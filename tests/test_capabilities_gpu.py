@@ -104,6 +104,212 @@ def test_report_probes_torch_before_transcription(monkeypatch):
     assert data["edition"] == "lite"
 
 
+# --------------------------------------------------------------------------- vendors (#1434)
+
+ALL_OFF = {"nvidia": False, "amd": False, "intel": False, "apple": False}
+
+
+@pytest.mark.parametrize(
+    ("adapters", "want"),
+    [
+        (["0x10de"], {"nvidia": True}),
+        (["0x1002"], {"amd": True}),
+        (["0x8086"], {"intel": True}),
+        (["0x106b"], {"apple": True}),
+        (["NVIDIA GeForce RTX 4090"], {"nvidia": True}),
+        (["AMD Radeon RX 7900"], {"amd": True}),
+        (["Intel(R) Arc(TM) A770 Graphics"], {"intel": True}),
+        (["apple"], {"apple": True}),
+        (["0x10de", "0x8086"], {"nvidia": True, "intel": True}),
+        ([], {}),
+    ],
+)
+def test_gpu_vendors_reads_ids_and_adapter_names(monkeypatch, adapters, want):
+    monkeypatch.setattr(capabilities, "_adapters", lambda: adapters)
+    assert capabilities.gpu_vendors() == {**ALL_OFF, **want}
+
+
+@pytest.mark.parametrize(("machine", "want"), [("arm64", ["apple"]), ("x86_64", [])])
+def test_adapters_on_macos_report_apple_silicon_only(monkeypatch, machine, want):
+    monkeypatch.setattr(capabilities.sys, "platform", "darwin")
+    monkeypatch.setattr(capabilities.platform, "machine", lambda: machine)
+    assert capabilities._adapters() == want
+
+
+def test_adapters_on_linux_read_sysfs_vendor_ids(monkeypatch, tmp_path):
+    for i, vendor in enumerate(["0x8086\n", "0x10DE\n"]):
+        dev = tmp_path / f"card{i}" / "device"
+        dev.mkdir(parents=True)
+        (dev / "vendor").write_text(vendor)
+    monkeypatch.setattr(capabilities.sys, "platform", "linux")
+    monkeypatch.setattr(capabilities, "Path", lambda _p: tmp_path)
+    assert sorted(capabilities._adapters()) == ["0x10de", "0x8086"]
+
+
+def test_adapters_on_windows_use_driver_names(monkeypatch):
+    monkeypatch.setattr(capabilities.sys, "platform", "win32")
+    monkeypatch.setattr(
+        capabilities, "_windows_display_adapters", lambda: [("Intel(R) UHD Graphics", "31.0")]
+    )
+    assert capabilities._adapters() == ["Intel(R) UHD Graphics"]
+
+
+OLD_NOTE = (
+    "NVIDIA CUDA is used when its libraries load; AMD and other GPUs are not used "
+    "for transcription, which runs on the CPU."
+)
+
+
+def test_transcription_note_is_the_same_whatever_vendors_are_present(monkeypatch):
+    monkeypatch.setattr("cutpoint.transcribe.cuda_available", lambda: False)
+    assert capabilities._transcription()["note"] == OLD_NOTE
+
+
+def test_vendor_notes_are_text_lines_not_json_keys(sdk, torch_stub):
+    torch_stub()
+    data = _data(capabilities._torch(False), capabilities._insta360_sdk(False))
+    data["gpu_vendors_present"] = {**ALL_OFF, "intel": True, "apple": True, "amd": True}
+    text = capabilities.format_report(data)
+    assert (
+        "  Intel GPU found: not used for transcription or torch models; VAAPI may encode "
+        "on Linux (see #1434)" in text
+    )
+    assert "  Apple Silicon found: not used yet (see #1434)" in text
+    assert (
+        "  AMD GPU found: not used for transcription; torch models use it only with a ROCm" in text
+    )
+    assert "not used yet" not in next(ln for ln in text.splitlines() if "Intel GPU found" in ln)
+    data["gpu_vendors_present"] = {**ALL_OFF, "nvidia": True}
+    assert "GPU found" not in capabilities.format_report(data)
+    assert data["transcription"] == {"engine": "faster-whisper", "device": "cpu", "note": "n"}
+
+
+def test_format_report_lists_every_vendor_and_tolerates_old_dicts(sdk, torch_stub):
+    torch_stub()
+    data = _data(capabilities._torch(False), capabilities._insta360_sdk(False))
+    data["gpu_vendors_present"] = {**ALL_OFF, "intel": True}
+    first = capabilities.format_report(data).splitlines()[1]
+    assert first.startswith("GPU vendors present: NVIDIA no, AMD no, Intel yes, Apple no (")
+    data["gpu_vendors_present"] = {"nvidia": True, "amd": False}  # a report without the new keys
+    assert "NVIDIA yes, AMD no, Intel no, Apple no" in capabilities.format_report(data)
+
+
+def test_vendors_that_are_only_reported_change_no_behaviour(monkeypatch):
+    """Intel and Apple present: decoders, the auto encoder order and nvidia_present stay as
+    without them."""
+    from cutpoint import ffmpeg_utils as fu  # noqa: PLC0415
+    from cutpoint.events import setup  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        capabilities, "gpu_vendors", lambda: {**ALL_OFF, "intel": True, "apple": True}
+    )
+    monkeypatch.setattr(setup, "nvidia_usable", lambda: False)
+    monkeypatch.setattr(fu, "vaapi_devices", lambda: ["/dev/dri/renderD128"])
+    monkeypatch.setattr(fu, "_is_amd_node", lambda _d: True)  # would match if amd were read
+    assert capabilities.nvidia_present() is False
+    assert fu.decoder_candidates() == []
+    # auto encoder order never reads the vendors: it probes encoders
+    monkeypatch.setattr(capabilities, "gpu_vendors", lambda: pytest.fail("vendors read"))
+    monkeypatch.setattr(fu, "find_encoder", lambda kind, **kw: (None, []))
+    monkeypatch.setattr(fu, "get_config", lambda: SimpleNamespace(video_encoder="auto"))
+    assert fu._pick_encoder("auto") == fu.VideoEncoder("cpu")
+
+
+def test_nvidia_and_amd_decoders_are_the_same_with_intel_and_apple_present(monkeypatch):
+    from cutpoint import ffmpeg_utils as fu  # noqa: PLC0415
+
+    node = "/dev/dri/renderD128"
+    monkeypatch.setattr(fu, "vaapi_devices", lambda: [node])
+    monkeypatch.setattr(fu, "_is_amd_node", lambda _d: True)
+    for extra in (False, True):
+        vendors = {"nvidia": True, "amd": True, "intel": extra, "apple": extra}
+        monkeypatch.setattr(capabilities, "gpu_vendors", lambda v=vendors: v)
+        monkeypatch.setattr(capabilities, "nvidia_present", lambda: True)
+        assert fu.decoder_candidates() == [fu.HwDecoder("cuda"), fu.HwDecoder("vaapi", node)]
+
+
+# --------------------------------------------------------------------------- torch backend kind
+
+
+def _fake_torch(monkeypatch, *, cuda=None, hip=None, available=False, xpu=None, mps=None):
+    """A fake ``torch``; ``xpu``/``mps`` are ``is_available`` results, None = no such backend."""
+    fake = SimpleNamespace(
+        __version__="2.9.0",
+        version=SimpleNamespace(cuda=cuda, hip=hip),
+        cuda=SimpleNamespace(is_available=lambda: available),
+        backends=SimpleNamespace(),
+    )
+    if xpu is not None:
+        fake.xpu = SimpleNamespace(is_available=lambda: xpu)
+    if mps is not None:
+        fake.backends.mps = SimpleNamespace(is_available=lambda: mps)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda n, *a: object() if n == "torch" else None
+    )
+
+
+@pytest.mark.parametrize(
+    ("kw", "backend", "version"),
+    [
+        ({"cuda": "12.6", "available": True}, "cuda", "12.6"),
+        ({"hip": "6.2.41", "available": True}, "rocm", "6.2.41"),
+        ({"xpu": True}, "xpu", None),
+        ({"mps": True}, "mps", None),
+        ({"xpu": False, "mps": False}, "none", None),
+        ({"cuda": "12.6"}, "none", "12.6"),  # a CUDA build that reaches no GPU
+        ({"hip": "6.2.41"}, "none", "6.2.41"),
+        ({}, "none", None),  # a torch without xpu or mps
+    ],
+)
+def test_torch_backend_kind(monkeypatch, kw, backend, version):
+    _fake_torch(monkeypatch, **kw)
+    info = capabilities._torch(False)
+    assert (info["backend"], info["backend_version"]) == (backend, version)
+
+
+def test_torch_backend_existing_keys_are_unchanged_on_cuda(monkeypatch):
+    _fake_torch(monkeypatch, cuda="12.6", available=True)
+    info = capabilities._torch(True)
+    assert info | {"backend": None, "backend_version": None} == {
+        "installed": True,
+        "version": "2.9.0",
+        "cuda_build": "12.6",
+        "cuda_available": True,
+        "backend": None,
+        "backend_version": None,
+        "error": None,
+        "warning": None,
+        "fix": None,
+    }
+
+
+def test_torch_backend_probe_failure_is_none_not_a_crash(monkeypatch):
+    _fake_torch(monkeypatch, xpu=True)
+
+    def boom():
+        raise RuntimeError("xpu runtime")
+
+    sys.modules["torch"].xpu.is_available = boom
+    assert capabilities._torch(False)["backend"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("kw", "text"),
+    [
+        ({"cuda": "12.6", "available": True}, "torch: 2.9.0, CUDA 12.6 build, uses the GPU"),
+        ({"hip": "6.2", "available": True}, "torch: 2.9.0, ROCm 6.2 build, uses the GPU"),
+        ({"xpu": True}, "torch: 2.9.0, XPU backend, reaches the GPU, not used yet (see #1434)"),
+        ({"mps": True}, "torch: 2.9.0, MPS backend, reaches the GPU, not used yet (see #1434)"),
+        ({"cuda": "12.6"}, "torch: 2.9.0, CUDA 12.6 build, runs on the CPU"),
+    ],
+)
+def test_format_report_names_the_torch_backend(sdk, monkeypatch, kw, text):
+    _fake_torch(monkeypatch, **kw)
+    data = _data(capabilities._torch(False), capabilities._insta360_sdk(False))
+    assert text in capabilities.format_report(data).splitlines()
+
+
 # --------------------------------------------------------------------------- Insta360 SDK
 
 
