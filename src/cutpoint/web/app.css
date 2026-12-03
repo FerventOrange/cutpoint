@@ -469,6 +469,8 @@ select { max-width: 100%; }
 #momentsCount:empty { display: none; }
 .moments-acts { margin-inline-start: auto; display: flex; flex-wrap: wrap; justify-content: end; gap: var(--gap); }
 .moments-acts .btn { white-space: nowrap; }
+/* a partial run adds "(incomplete: N failed)" to the label: it wraps inside the column */
+#resumeBtn { white-space: normal; max-width: 100%; text-align: start; }
 /* with no project or before analysis the band would be empty: drop it; the title stays for screen readers and as a focus target */
 .moments.bare > .col-head { margin: 0; padding: 0; min-height: 0; background: none; border: 0; }
 .moments.bare .col-head h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

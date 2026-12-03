@@ -374,6 +374,16 @@ def scratch_appdata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
 
 
+def test_the_list_gives_a_partial_run_its_failed_step_count(
+    client: TestClient, scratch_appdata: None
+) -> None:
+    steps = {"a": {"state": "failed"}, "b": {"state": "failed"}, "c": {"state": "done"}}
+    progress_record(ui.projects_dir() / "part", status="partial", steps=steps)
+    (entry,) = client.get("/api/projects").json()["projects"]
+    assert entry["interrupted"] is True  # Resume stays offered
+    assert (entry["status"], entry["failed_steps"]) == ("partial", 2)
+
+
 def test_a_project_with_only_progress_json_is_listed_as_interrupted_and_opens(
     client: TestClient, scratch_appdata: None
 ) -> None:
@@ -381,12 +391,25 @@ def test_a_project_with_only_progress_json_is_listed_as_interrupted_and_opens(
     progress_record(p)
     (ui.projects_dir() / "empty").mkdir()  # no record, no analysis: still not a project
     listed = client.get("/api/projects").json()["projects"]
-    assert listed == [{"id": "stopped", "name": "stopped", "interrupted": True}]
+    assert listed == [
+        {
+            "id": "stopped",
+            "name": "stopped",
+            "interrupted": True,
+            "status": "interrupted",
+            "failed_steps": 0,
+        }
+    ]
     res = client.get("/api/projects/stopped")
     assert res.status_code == 200, res.text
     got = res.json()
     assert got["highlights"] is None and got["sources"] == []  # progress.json grants no media
-    assert got["run"] == {"command": "analyze", "status": "interrupted", "resumable": True}
+    assert got["run"] == {
+        "command": "analyze",
+        "status": "interrupted",
+        "resumable": True,
+        "failed_steps": 0,
+    }
 
 
 @pytest.mark.parametrize(
@@ -408,8 +431,26 @@ def test_resume_is_offered_for_a_stopped_run(
         "command": "analyze",
         "status": status,
         "resumable": resumable,
+        "failed_steps": 0,
     }
     assert ui.run_state(tmp_path / "none", analyzed) is None
+
+
+@pytest.mark.parametrize("status", ["interrupted", "failed"])
+def test_only_a_partial_run_reports_failed_steps(tmp_path: Path, status: str) -> None:
+    p = tmp_path / "p"
+    progress_record(p, status=status)  # its step reads failed too: the run stopped there
+    assert ui.run_state(p, False)["failed_steps"] == 0
+
+
+@pytest.mark.parametrize("failed", [0, 1, 2])
+def test_a_partial_run_counts_its_failed_steps(tmp_path: Path, failed: int) -> None:
+    p = tmp_path / "p"
+    steps = {f"s{i}": {"state": "failed"} for i in range(failed)} | {"ok": {"state": "done"}}
+    progress_record(p, status="partial", steps=steps)
+    run = ui.run_state(p, True)
+    assert run["resumable"] is True
+    assert run["failed_steps"] == failed
 
 
 @pytest.mark.slow
