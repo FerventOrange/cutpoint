@@ -175,3 +175,34 @@ def test_a_project_without_transcripts_is_an_error(tmp_path, monkeypatch):
     (project / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
     monkeypatch.setattr(dn, "source_segments", lambda *_a, **_k: None)
     assert dn.main([str(project), "--out", str(tmp_path / "o.json")]) == 1
+
+
+def _bench_project(tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    project.mkdir()
+    hl = {"settings": {}, "sources": [{"path": str(tmp_path / "talk.mp4")}]}
+    (project / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    segments = [{"start": 0.0, "end": 8.0, "text": "line"}]
+    monkeypatch.setattr(dn, "source_segments", lambda *_a, **_k: [dict(s) for s in segments])
+    monkeypatch.setattr(
+        dn, "choose_ollama", lambda *_a: pytest.fail("asked a model before the --out check")
+    )
+    return project
+
+
+def test_a_missing_out_folder_is_refused_before_any_run(tmp_path, monkeypatch, capsys):
+    project = _bench_project(tmp_path, monkeypatch)
+    out = tmp_path / "nope" / "o.json"
+    with pytest.raises(SystemExit) as exc:
+        dn.main([str(project), "--out", str(out)])
+    assert exc.value.code == 2 and "does not exist" in capsys.readouterr().err
+
+
+def test_an_existing_out_file_is_kept_without_force(tmp_path, monkeypatch, capsys):
+    project = _bench_project(tmp_path, monkeypatch)
+    out = tmp_path / "o.json"
+    out.write_text("old", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        dn.main([str(project), "--out", str(out)])
+    assert exc.value.code == 2 and "--force" in capsys.readouterr().err
+    assert out.read_text("utf-8") == "old"

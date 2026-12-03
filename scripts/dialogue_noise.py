@@ -341,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--setting", choices=sorted(SETTINGS), default="baseline")
     ap.add_argument("--runs", type=int, default=5, help="readings of the whole project")
     ap.add_argument("--out", type=Path, metavar="FILE", help="write the runs and summary here")
+    ap.add_argument("--force", action="store_true", help="overwrite an existing --out file")
     ap.add_argument("--ollama-url", help="Ollama base URL (as analyze --ollama-url)")
     ap.add_argument("--ollama-model", help="Ollama model (as analyze --ollama-model)")
     ap.add_argument("--dry-run", action="store_true", help="list the pieces; ask no model")
@@ -367,6 +368,11 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--runs must be at least 1")
     if args.out is None and not args.dry_run:
         ap.error("give --out FILE")
+    if args.out is not None and not args.dry_run:
+        if not args.out.resolve().parent.is_dir():
+            ap.error(f"the folder of --out does not exist: {args.out.resolve().parent}")
+        if args.out.exists() and not args.force:
+            ap.error(f"{args.out} exists: give --force to overwrite it")
     return bench(args)
 
 

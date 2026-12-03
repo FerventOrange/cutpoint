@@ -49,7 +49,9 @@ logger = logging.getLogger(__name__)
 
 PIECE_S = 480.0  # seconds of transcript the model reads at once
 OVERLAP_S = 60.0  # of the next piece already read in this one, so a bit on the edge is whole
-PROMPT_VERSION = 3  # bump when PROMPT, SCHEMA, the pieces or the parsing change (the cache key)
+# bump when PROMPT, SCHEMA, the pieces or the parsing change (the cache key); also when
+# DIALOGUE_TEMPERATURE or DIALOGUE_SEED change: the key does not hold them
+PROMPT_VERSION = 3
 HOSTED_WORKERS = 4  # pieces asked of a hosted model at once
 MERGE_OVERLAP = 0.5  # stretches overlapping by more than this share of the shorter are one
 BASELINE_STRENGTH = 0.2  # of a stretch with no reaction sound (local backend), 0-1

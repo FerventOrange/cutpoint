@@ -477,6 +477,9 @@ def test_read_all_gives_the_context_to_the_backend_and_caches_it_apart(tmp_path)
 
 
 # --------------------------------------------------------------------------- the backend
+MOMENT_REPLY = '{"moments": [{"first_line": 0}]}'
+
+
 class Net:
     """Every ``requests.get`` and ``post``: a pulled Ollama model (``ollama``), the AI Chat
     provider's Anthropic API (``hosted_text`` is the model's reply); anything else fails the
@@ -485,6 +488,7 @@ class Net:
     def __init__(self, monkeypatch, *, ollama: bool = False, hosted_text: str = '{"moments": []}'):
         self.ollama, self.hosted_text = ollama, hosted_text
         self.pulled = ["qwen3.5:9b"]  # the models /api/tags lists
+        self.empty_generate = False  # /api/generate answers with no text: the reader asks /api/chat
         self.calls: list[tuple[str, str]] = []
         self.bodies: list[dict[str, Any]] = []
         monkeypatch.setattr(requests, "get", lambda url, **kw: self._go("GET", url, kw))
@@ -501,7 +505,9 @@ class Net:
                     {"models": [{"name": n, "digest": "0123456789abcdef"} for n in self.pulled]}
                 )
             if method == "POST" and url.endswith("/api/generate"):
-                return Resp({"response": '{"moments": [{"first_line": 0}]}'})
+                return Resp({"response": "" if self.empty_generate else MOMENT_REPLY})
+            if method == "POST" and url.endswith("/api/chat"):
+                return Resp({"message": {"content": MOMENT_REPLY}})
         if "api.anthropic.com" in url:
             if method == "GET" and "/v1/models/" in url:
                 return Resp({"id": "m"})
@@ -1459,13 +1465,33 @@ def test_an_ollama_model_flag_alone_uses_the_default_url(home, monkeypatch):
 
 
 # --------------------------------------------------------------------------- sampling (#1454)
-def test_the_ollama_reader_asks_with_temperature_0_and_seed_42(home, monkeypatch):
+@pytest.mark.parametrize(
+    ("url", "empty_generate", "path"),
+    [
+        ("http://127.0.0.1:11434", False, "/api/generate"),
+        (REMOTE_URL, False, "/api/generate"),
+        ("http://127.0.0.1:11434", True, "/api/chat"),
+        (REMOTE_URL, True, "/api/chat"),
+    ],
+    ids=["local", "remote", "local-chat-fallback", "remote-chat-fallback"],
+)
+def test_the_ollama_reader_asks_with_temperature_0_and_seed_42(
+    home, monkeypatch, url, empty_generate, path
+):
+    set_config(home, assistant={"provider": "ollama", "url": REMOTE_URL, "consent": [REMOTE_KEY]})
     net = Net(monkeypatch, ollama=True)
-    backend = dialogue.choose_backend("http://127.0.0.1:11434", None).backend
-    assert backend is not None and backend.name == "local"
+    net.empty_generate = empty_generate
+    backend = dialogue.choose_backend(url, None).backend
+    assert backend is not None and backend.name == ("remote" if url == REMOTE_URL else "local")
     backend.ask("read this")
-    options = [b["options"] for b in net.bodies if "options" in b]
-    assert options and all(o["temperature"] == 0.0 and o["seed"] == 42 for o in options)
+    asked = [
+        (u, b["options"])
+        for (_m, u), b in zip(net.calls, net.bodies, strict=True)
+        if "options" in b
+    ]
+    assert [u.rpartition("11434")[2] for u, _ in asked][-1] == path
+    assert len(asked) == (2 if empty_generate else 1)
+    assert all(o["temperature"] == 0.0 and o["seed"] == 42 for _, o in asked)
 
 
 def test_a_hosted_reader_keeps_its_own_sampling(hosted_chat, monkeypatch):
