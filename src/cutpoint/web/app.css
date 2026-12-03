@@ -682,7 +682,7 @@ body.tips-off .flag-tip { display: none; }
 /* the panel takes the free height of the column, at least 180px; the video keeps its aspect ratio,
    letterboxed on the panel. --bar-h: the height of the controls over it */
 /* --player-aspect (width / height) follows a portrait picture (player.js, setPlayerAspect); 16:9 otherwise */
-.screen, .cut-frames { --player-aspect: calc(16 / 9); }
+.screen, .cut-pics { --player-aspect: calc(16 / 9); --bar-h: 68px; }
 .screen {
   --bar-h: 68px; position: relative; background: var(--deep); flex: 1 1 auto; min-height: min(180px, 100cqi * 9 / 16);
   width: 100%; border: 1px solid var(--card-line); border-radius: var(--radius-md); overflow: hidden;
@@ -723,7 +723,7 @@ body.tips-off .flag-tip { display: none; }
 @container stage (width < 520px) {
   .stage-head { flex-wrap: wrap; }
   #stageTitle { flex: 1 1 calc(100% - 18px); } /* the line, less the dot and its gap */
-  .screen { --bar-h: 100px; }
+  .screen, .cut-pics { --bar-h: 100px; }
   .transport { padding-top: var(--space-3); background: linear-gradient(0deg, var(--scrim) 0 88%, transparent); }
 }
 /* the preview's progress text needs the room the title has: the title takes its own line while it shows */
@@ -1375,9 +1375,10 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   #workspace { display: flex; flex-direction: column; }
   .col { overflow: visible; }
   .stage { order: 1; }
-  #stageBody.cut-mode .cut-frames { flex: none; }
-  .cut-frame { aspect-ratio: var(--player-aspect); }
-  .cut-frames[data-portrait] .cut-frame { max-height: 70dvh; }
+  /* the pictures' box has the player's height, so the mode switch at its bottom stays where the player's bar was (#1468) */
+  #stageBody.cut-mode .cut-pics { flex: none; aspect-ratio: var(--player-aspect); }
+  .cut-pics[data-portrait] { max-height: 80dvh; }
+  #stageBody.cut-playing .cut-pics, #stageBody.cut-playing .cut-pics[data-portrait] { aspect-ratio: auto; max-height: none; }
   .moments { order: 2; border-right: 0; border-top: 1px solid var(--divider); }
   .side { order: 3; border-left: 0; border-top: 1px solid var(--divider); }
   .splitter { display: none; }
@@ -1395,6 +1396,9 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   @container stage (width < 520px) {
     .screen { aspect-ratio: auto; height: calc(100cqi / var(--player-aspect) + var(--bar-h)); }
     .screen[data-portrait] { height: min(calc(100cqi / var(--player-aspect) + var(--bar-h)), 80dvh); }
+    #stageBody.cut-mode .cut-pics { aspect-ratio: auto; height: calc(100cqi / var(--player-aspect) + var(--bar-h)); }
+    #stageBody.cut-mode .cut-pics[data-portrait] { height: min(calc(100cqi / var(--player-aspect) + var(--bar-h)), 80dvh); }
+    #stageBody.cut-playing .cut-pics, #stageBody.cut-playing .cut-pics[data-portrait] { height: auto; }
     .screen video { height: calc(100% - var(--bar-h)); }
   }
 }

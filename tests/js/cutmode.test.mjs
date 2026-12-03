@@ -287,7 +287,7 @@ test('the two stills share one box: portrait when either still is portrait and h
   t.mock.timers.tick(1000);
   await m.page.settle();
   const [a, b] = [m.$('#cutOutFrame'), m.$('#cutInFrame')];
-  const frames = m.$('.cut-frames');
+  const frames = m.$('.cut-pics'); // the box that holds the switch: narrow, its height is the player's (#1468)
   const size = (img, w, h) => {
     Object.defineProperty(img, 'naturalWidth', { configurable: true, value: w });
     Object.defineProperty(img, 'naturalHeight', { configurable: true, value: h });

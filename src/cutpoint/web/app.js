@@ -3239,7 +3239,7 @@ function renderCut() {
 function cutAspect() {
   const shown = [$('#cutOutFrame'), $('#cutInFrame')].filter((img) => !img.closest('.cut-frame').classList.contains('failed'));
   const tall = shown.find((img) => img.naturalHeight > img.naturalWidth);
-  setPlayerAspect($('.cut-frames'), tall?.naturalWidth ?? 0, tall?.naturalHeight ?? 0);
+  setPlayerAspect($('.cut-pics'), tall?.naturalWidth ?? 0, tall?.naturalHeight ?? 0);
 }
 
 /** Show the still of ``s`` at ``t`` in ``img``; the last one stays, dimmed, until it has loaded. */
