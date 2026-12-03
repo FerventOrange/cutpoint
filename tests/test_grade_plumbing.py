@@ -370,7 +370,7 @@ def test_color_mode_on_gaming_footage_warns_on_json_too(home, monkeypatch, caplo
     ((code, message),) = got
     assert code == "color_on_gaming" and message in caplog.text and "gaming" in message
     # underwater is made for footage shot underwater: a stronger warning, still graded
-    stronger = ("may look worse", "--color auto or a LUT", "not_underwater")
+    stronger = ("may look worse", "--color auto or a LUT")
     assert all((s in message) is (given == "underwater") for s in stronger)
 
 
@@ -457,11 +457,10 @@ def test_color_grades_skip_360_hint_log_and_sum_up(tmp_path, monkeypatch, caplog
 
 
 def test_color_grades_name_each_skipped_clip_with_its_code(tmp_path, monkeypatch, caplog):
-    """One INFO line per clip not graded, its skip code as recorded; ``not_underwater`` points
-    to ``--color auto``; a graded clip gets none."""
+    """One INFO line per clip not graded, its skip code as recorded; a graded clip gets none."""
     caplog.set_level(logging.INFO)
     results = {
-        0.0: AutoGrade.skipped("underwater", color.SKIP_NOT_UNDERWATER),
+        0.0: AutoGrade("underwater", black=0.05, skip=color.VETO_FADED),
         1.0: AutoGrade("underwater", black=0.05, skip=color.VETO_CLIPPING),
         2.0: AutoGrade("underwater", black=0.05),
     }
@@ -469,10 +468,9 @@ def test_color_grades_name_each_skipped_clip_with_its_code(tmp_path, monkeypatch
     clips._color_grades([plan(i, tmp_path) for i in range(3)], "underwater", 1.0, FMT, False)
     lines = [r.getMessage() for r in caplog.records if r.name == "cutpoint.clips"]
     assert lines[1:] == [
-        "Color: 000_c.mp4 not graded (not_underwater): it does not look like murky or "
-        "color-cast underwater footage; --color auto may suit it",
+        "Color: 000_c.mp4 not graded (veto_faded)",
         "Color: 001_c.mp4 not graded (veto_clipped)",
-        "Color underwater: 1 of 3 clips graded; not graded: not_underwater 1, veto_clipped 1",
+        "Color underwater: 1 of 3 clips graded; not graded: veto_faded 1, veto_clipped 1",
     ]
 
 

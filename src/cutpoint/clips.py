@@ -36,7 +36,7 @@ from cutpoint import (
 )
 from cutpoint.audio_tracks import export_tracks
 from cutpoint.clipresume import ClipResume, clip_key
-from cutpoint.color import SKIP_360, SKIP_LOG, SKIP_NOT_UNDERWATER, AutoGrade, auto_grade
+from cutpoint.color import SKIP_360, SKIP_LOG, AutoGrade, auto_grade
 from cutpoint.config import (
     COLOR_MODES,
     color_default,
@@ -1575,8 +1575,7 @@ def _color_mode(
             message = (
                 f"--color underwater on gaming footage (style {style.name}): it is made for "
                 "video shot underwater and grades game graphics too, so the clips may look "
-                "worse (clips that do not look underwater stay ungraded, not_underwater); "
-                "--color auto or a LUT (--lut) fits games better"
+                "worse; --color auto or a LUT (--lut) fits games better"
             )
         else:
             message = (
@@ -1590,9 +1589,6 @@ def _color_mode(
 # Plain words after the skip code of a clip :func:`_color_grades` does not grade.
 _SKIP_HINTS = {
     SKIP_LOG: "looks like log/flat footage; use --lut with the camera's LUT",
-    SKIP_NOT_UNDERWATER: (
-        "it does not look like murky or color-cast underwater footage; --color auto may suit it"
-    ),
 }
 
 
@@ -1602,9 +1598,8 @@ def _color_grades(
     """Each plan's automatic grade (:func:`~cutpoint.color.auto_grade`, measured through the
     plan's crop and ``vertical`` as its export), 360 clips skipped
     (:data:`~cutpoint.color.SKIP_360`). An INFO line names each clip not graded with its skip
-    code (and a hint, :data:`_SKIP_HINTS`: ``--lut`` for log/flat clips, ``--color auto`` for
-    ``not_underwater``); for ``auto`` another names the clips that look underwater, and a last
-    one sums them up."""
+    code (and a hint, :data:`_SKIP_HINTS`: ``--lut`` for log/flat clips); for ``auto`` another
+    names the clips that look underwater, and a last one sums them up."""
     logger.info(
         "Measuring the color of %d clip(s) (--color %s, strength %g)", len(plans), mode, strength
     )
