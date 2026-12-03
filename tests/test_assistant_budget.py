@@ -805,8 +805,8 @@ def test_at_8192_earlier_turns_give_way_to_the_minimum_moments_and_the_page_is_t
 
 def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192() -> None:
     """#1478: propose_edit's ops are an anyOf of the ops with their required fields only (no
-    descriptions); a suggestion's ops stay plain objects, so the tools cost 2134 tokens of an
-    8192 context (1356 with plain objects)."""
+    descriptions); a suggestion's ops stay plain objects, so the tools cost 2226 tokens of an
+    8192 context (1356 with plain objects). set_output lists its six settings as optional."""
     propose = next(t for t in toolcalls.TOOLS if t["function"]["name"] == "propose_edit")
     props = propose["function"]["parameters"]["properties"]
     schemas = {s["properties"]["op"]["enum"][0]: s for s in props["ops"]["items"]["anyOf"]}
@@ -818,4 +818,9 @@ def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192
     assert schemas["add_range"]["required"] == ["op", "source", "start", "end"]
     assert "description" not in json.dumps(props["ops"]["items"])
     assert props["suggestions"]["items"]["properties"]["ops"]["items"] == {"type": "object"}
-    assert context.budget(8192, toolcalls.TOOLS).tools == 2134
+    out = schemas["set_output"]
+    assert out["required"] == ["op"]  # every setting is optional
+    assert set(out["properties"]) == {"op", *ops.OUTPUT_FIELDS}
+    assert len(ops.OUTPUT_FIELDS) == 6
+    assert out["properties"]["transition"]["enum"] == ["cut", "fade"]
+    assert context.budget(8192, toolcalls.TOOLS).tools == 2226

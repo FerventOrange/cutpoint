@@ -11,7 +11,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from cutpoint.assistant import amounts, context, errtext, lookfor, ranking, watch, words
+from cutpoint.assistant import amounts, context, errtext, lookfor, ops, ranking, watch, words
 from cutpoint.assistant.proposing import MAX_SUMMARY, _num
 from cutpoint.assistant.providers import ToolCall
 
@@ -51,6 +51,13 @@ _REQUIRED: dict[str, dict[str, Any]] = {
     "color": {"mode": _STR},
     "set_output": {},
 }
+# set_output's fields (ops.OUTPUT_FIELDS), none required: without them the branch tells a small
+# model that set_output takes no settings (#1478)
+_OUTPUT_PROPS = {
+    k: {"type": "boolean"} if v == (True, False) else {"type": "string", "enum": list(v)}
+    for k, v in ops.OUTPUT_FIELDS.items()
+}
+_OPTIONAL: dict[str, dict[str, Any]] = {"set_output": _OUTPUT_PROPS}
 _OPS_TEXT = (
     "edits in order: add, add_range, remove, move, trim, cut_range, keep_range, shorten, "
     "tighten, order, sort, color (mode auto fixes dull, washed-out or tinted colors) or "
@@ -62,7 +69,11 @@ _OPS = {
         "anyOf": [
             {
                 "type": "object",
-                "properties": {"op": {"type": "string", "enum": [name]}, **fields},
+                "properties": {
+                    "op": {"type": "string", "enum": [name]},
+                    **fields,
+                    **_OPTIONAL.get(name, {}),
+                },
                 "required": ["op", *fields],
             }
             for name, fields in _REQUIRED.items()
