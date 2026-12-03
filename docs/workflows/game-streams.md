@@ -102,8 +102,8 @@ proposal per text size. Then the shared vision model (Ollama, or the hosted Visi
 Models tab of `cutpoint ui`) looks at up to four crops of each proposal and says what it is:
 `kill_feed`, `chat`, `notice`, `banner`, `menu`, `readout` or `other`. It does not draw a box; it
 names the rectangles discovery found. A `kill_feed` proposal becomes the feed region, a `feed`
-the model calls anything but `kill_feed` or `chat` becomes a `notice`, and `chat` stays a `feed`
-region, which the chat check below drops. The labels are saved in the preset (`discovery.labels`,
+the model calls `chat` is left out of the preset (chat is no kill feed and no HUD), and one it
+calls anything else but `kill_feed` becomes a `notice`. The labels are saved in the preset (`discovery.labels`,
 and `label` on the regions), so this runs once per game. The preset of a game with a `kill_feed` region also gets
 `"feed": {"row_notices": true}`, so icon lines in it are read as kills. It runs whenever the vision model
 answers: a local Ollama, or an Ollama on another machine or a hosted provider only with your
@@ -128,8 +128,8 @@ inside it (it is not
 asked again in the labels); one that does not becomes a region of its own (`"origin": "vision"`
 in the preset: `vision_feed`, `vision_score`, `vision_banner`, `replay`). With a vision kill feed,
 a rule `feed` region in which OCR finds no feed lines becomes a `notice`, while a feed inside a
-chat box stays a `feed`, so the chat check below drops its lines (one in a webcam or caption box
-is labelled `other` and becomes a `notice`). A replay marker counts only when the discovery OCR
+chat box is labelled `chat` and left out (one in a webcam or caption box is labelled `other` and
+becomes a `notice`). A replay marker counts only when the discovery OCR
 reads there,
 again and again (in at least 2 bursts; misreads such as "DREPLAY" for "REPLAY" count as the
 same), a text like the one the model read in it: that text is learned from the footage and saved
@@ -378,7 +378,10 @@ real.
 
 ## Stream chat in a feed region
 
-A stream overlay can put the chat where discovery finds a "feed". A chat shows far more different
+A stream overlay can put the chat where discovery finds a "feed". When the vision model answers
+during discovery, a region it labels chat is left out (see above; a preset discovered before
+this keeps the region, labelled `chat`, but it is not read). Without it, or for a chat it
+did not see, a chat shows far more different
 text lines than a kill feed, so a discovered feed region is judged by the distinct lines it read per
 hour over the whole OCR pass (text boxes read with low confidence or under 3 letters and digits are
 not counted):

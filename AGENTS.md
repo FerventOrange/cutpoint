@@ -209,7 +209,7 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
    banner's words or the analysis label), `transcript`; `suggested_top`) and, for banter and funny moments,
    `transcript.txt` (`[file.mp4 00:12:31.4-00:12:38.9] text`). `suggested_top` is how many
    moments plain `clips` takes: the best that fit the style's target length, skipping longer
-   ones and any longer than a third of it (if none fits, the best one). `--top` with that number is not the same pick (it takes
+   ones and any longer than a third of it except a dialogue stretch (if none fits, the best one). `--top` with that number is not the same pick (it takes
    the N best whatever their length), so for the default edit run `clips` without `--top`.
    Then either:
    - take the top N: `uv run cutpoint clips clip-edit --top 8` (or `--max-total 60` for a

@@ -1726,9 +1726,9 @@ def apply_labels(
 
     * ``kill_feed``: the proposal is a ``feed`` region (padded, full rate), put first; one that
       was a notice region of the outside text (``extra_regions``) leaves that list.
-    * A rule-made ``feed`` region labelled anything but ``kill_feed`` or ``chat`` becomes a
-      ``notice`` (read as text, not as kills). ``chat`` stays: reading the region tells chat
-      from a feed by how many different lines it shows, and drops its events.
+    * A rule-made ``feed`` region labelled ``chat`` is left out: chat is no kill feed and none
+      of its text is HUD (#1479). One labelled anything else but ``kill_feed`` becomes a
+      ``notice`` (read as text, not as kills).
     * Every other region stays as the rules made it. Each region keeps its model label as
       ``label`` in the preset (:func:`discover_regions`), ignored when it is read.
     """
@@ -1749,7 +1749,9 @@ def apply_labels(
         if r.name in feeds:
             continue
         got = labels.get(r.name, {}).get("label")
-        if r.kind == "feed" and got not in (None, "kill_feed", "chat"):
+        if r.kind == "feed" and got == "chat":
+            continue
+        if r.kind == "feed" and got not in (None, "kill_feed"):
             r = Region(r.name, r.x, r.y, r.w, r.h, "notice", gate=r.gate, every=3)
         out.append(r)
     return out, [e for e in extra_regions if e["name"] not in feeds]

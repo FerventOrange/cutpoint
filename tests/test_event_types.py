@@ -11,8 +11,10 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from cutpoint import cache, jsonout, paths
@@ -21,6 +23,7 @@ from cutpoint.events import vlm_windows as vw
 from cutpoint.events.common import Source
 from cutpoint.events.feed_parser import FeedParser
 from cutpoint.events.killfeed import GENERIC_VERSION, OcrParams
+from cutpoint.events.ocr_read import Interpreter
 from cutpoint.events.regions import GENERIC_BANNERS, load_preset
 from cutpoint.events.report import normalize
 from cutpoint.events.tracker import derive_streaks
@@ -475,7 +478,8 @@ REGION_FIELDS = {
 
 
 # 8c22...: the mask gate and its min_change / min_fill fields are gone (#1085 A142)
-PLAIN_KEY_SHA1 = "8c22255610f9adf35cb41dfc292c5247f4a91127"  # the preset's key without ``interp`` (its own version)
+# edb12...: the generic banner phrases are the one banner table (#1479)
+PLAIN_KEY_SHA1 = "edb12ecb0fabd24ba31fc0001af019fd79e27e05"  # the preset's key without ``interp`` (its own version)
 
 
 def test_ocr_key(home, tmp_path, monkeypatch):
@@ -735,34 +739,39 @@ def test_a_vlm_reply_object_parses_as_its_json_text():
     assert vw.parse_reply(reply) == vw.parse_reply(json.dumps(reply)) is not None
 
 
-def test_generic_banners_and_banner_payoffs_differ_on_purpose() -> None:
-    """GENERIC_BANNERS (big-text check) and BANNER_PAYOFFS (scoring, seeds, tails) differ (#1223)."""
-    generic = set(GENERIC_BANNERS)
-    payoffs = set(eventtypes.BANNER_PAYOFFS)
-    generic_only = frozenset(
-        {
-            "YOU WIN",
-            "YOU LOSE",
-            "WASTED",
-            "DESTROYED",
-            "KILLED",
-            "LEVEL UP",
-            "ACHIEVEMENT",
-            "ACHIEVEMENT UNLOCKED",
-            "KILLING SPREE",
-            "HEADSHOT",
-            "FIRST BLOOD",
-            "WINNER",
-            "GAME OVER",
-            "DRAW",
-            "CHAMPION",
-            "RANK UP",
-            "NEW RECORD",
-        }
-    )
-    payoffs_only = frozenset(
-        {"CLUTCH", "TARGET DESTROYED", "YOU HAVE BEEN DESTROYED", "CREW KNOCKED OUT"}
-    )
-    hint = "decide deliberately whether a new banner belongs in one or both lists (#1223)"
-    assert generic - payoffs == generic_only, hint
-    assert payoffs - generic == payoffs_only, hint
+def test_every_banner_has_an_explicit_role() -> None:
+    """One banner table (#1479): every phrase looked for has a role, and a payoff phrase is
+    looked for too (no preset needed) and has its own seed priority."""
+    assert tuple(regions.BANNERS) == GENERIC_BANNERS
+    for phrase, (role, seed) in regions.BANNERS.items():
+        assert role in regions.BANNER_ROLES, phrase
+        assert (seed is not None) is (role == "payoff"), phrase
+    assert set(eventtypes.PAYOFF_BANNERS) <= set(GENERIC_BANNERS)
+    assert set(eventtypes.BANNER_SEEDS) == set(GENERIC_BANNERS)
+
+
+def _bigtext_banner(text: str) -> list[dict[str, Any]]:
+    """The events of a preset without phrases of its own whose big-text region reads ``text``."""
+    interp = Interpreter(OcrParams(), 1.0, regions.preset_from_dict({"game": "g", "regions": []}))
+    box = [[0, 0], [600, 0], [600, 80], [0, 80]]
+    region = SimpleNamespace(name="bigtext", kind="bigtext", min_text_h=36)
+    interp.handle(5.0, region, np.zeros((100, 700, 3), np.uint8), [[box, text, 0.95]])
+    return [normalize("a.mp4", {"kind": "ocr", **e}) for e in interp.tracker.events]
+
+
+@pytest.mark.parametrize("label", ["chat", "kill_feed", None])
+def test_a_discovered_feed_labelled_chat_is_not_read(label: str | None) -> None:
+    feed = {"name": "f", "kind": "feed", "x": 0, "y": 0, "w": 300, "h": 200}
+    feed |= {"label": label} if label else {}
+    found = regions.preset_from_dict({"game": "g", "source": "discovered", "regions": [feed]})
+    assert [r.name for r in found.regions] == ([] if label == "chat" else ["f"])
+    hand = regions.preset_from_dict({"game": "g", "regions": [feed]})  # the user's word
+    assert [r.name for r in hand.regions] == ["f"]
+
+
+@pytest.mark.parametrize("text", ["CLUTCH", "YOU WIN", "HEADSHOT", "TARGET DESTROYED"])
+def test_a_payoff_banner_is_read_and_scored_without_a_preset_phrase(text: str) -> None:
+    (ev,) = _bigtext_banner(text)
+    assert (ev["type"], ev["label"]) == ("banner", text)  # not "DESTROYED" alone
+    boost, evidence = scoring.event_boost(CAND, [ev])
+    assert evidence["banners"] == 1 and boost > 0

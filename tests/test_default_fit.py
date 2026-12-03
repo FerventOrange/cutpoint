@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from cutpoint import default_fit, scorer
 from cutpoint.planning import select_moments
 from cutpoint.styles import get_style
@@ -65,6 +67,22 @@ def test_a_candidate_longer_than_a_third_of_the_target_is_skipped(tmp_path):
     chosen, _ = select_moments(_project(tmp_path, cands))
     assert _ids(chosen) == ["b", "c"]  # 53 s would fit the 90 s, but is over its third (30 s)
     assert default_fit.FIT_SHARE == 1 / 3
+
+
+@pytest.mark.parametrize(
+    "dialogue",
+    [
+        {"widened_from": {"start": 10, "end": 20}},
+        {"signals": {"events": {"nominated": ["dialogue-banter"]}}},
+    ],
+)
+def test_a_dialogue_stretch_is_exempt_from_the_third_while_it_fits_the_target(tmp_path, dialogue):
+    cands = [_c("talk", 9, 0, 53, **dialogue), _c("b", 8, 100, 130), _c("c", 7, 200, 208)]
+    chosen, _ = select_moments(_project(tmp_path, cands))
+    assert _ids(chosen) == ["talk", "b"]  # 53 s is over the third (30 s) but fits the 90 s
+    (tmp_path / "long").mkdir()
+    long = [_c("talk", 9, 0, 95, **dialogue), _c("b", 8, 100, 130)]
+    assert _ids(select_moments(_project(tmp_path / "long", long))[0]) == ["b"]  # over the target
 
 
 def test_must_include_is_kept_past_the_target(tmp_path):

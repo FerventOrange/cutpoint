@@ -37,6 +37,12 @@ CODES = ("feed_quiet", "feed_missing", "kills_uncredited", "signal_dominates", "
 FEED_QUIET_LINES_PER_HOUR = 100  # under the 150 of the lowest working feed, with margin
 # Less gameplay than this is too short for a rate to mean anything (a few kills at most).
 FEED_MIN_GAMEPLAY_H = 0.5
+# A source whose vision descriptions mention few kills is taken for a game without a kill feed,
+# unless the HUD read this many kill-game events outside its feed regions: payoff banners
+# (eventtypes.PAYOFF_BANNERS) and multikills. Then the game has kills and the feed region is what
+# fails (#1491: a feed region placed away from the feed read nothing while the source's banners
+# were read). Notices, score changes and announcements show in games without kills too.
+FEED_KILL_GAME_MIN_EVENTS = 5
 
 # ---- kills_uncredited ------------------------------------------------------------------------
 # The feed read this many kills, or the vision model's descriptions of the moments mention a kill
@@ -126,7 +132,12 @@ def _gameplay_hours(stat: dict[str, Any], region: dict[str, Any]) -> float | Non
 
 
 def feed_quiet(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
-    """A gameplay feed region that reads far fewer lines per gameplay hour than a working one."""
+    """A gameplay feed region that reads far fewer lines per gameplay hour than a working one.
+
+    A source the vision model described without mentioning kills is skipped (a game without a
+    kill feed), unless the HUD read :data:`FEED_KILL_GAME_MIN_EVENTS` payoff banners and multikills
+    outside its feed regions.
+    """
     if not _gaming(hl):
         return []
     found: list[str] = []
@@ -134,9 +145,14 @@ def feed_quiet(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
     paths = _key_paths(ev)
     told = _vlm_per_key(ev, paths, kills=True)
     described = _vlm_per_key(ev, paths, kills=False)
+    hud = _kill_game_reads(ev, paths)
     for key, stat in _ocr_stats(ev).items():
         name = _shown(key, paths)
-        if described.get(key, 0) and told.get(key, 0) < KILLS_MIN_VLM_MENTIONS:
+        if (
+            described.get(key, 0)
+            and told.get(key, 0) < KILLS_MIN_VLM_MENTIONS
+            and hud.get(key, 0) < FEED_KILL_GAME_MIN_EVENTS
+        ):
             continue  # the vision model described this source and saw no kills: no kill feed
         for region in _dict(stat.get("feed_regions")).values():
             lines = _dict(region).get("lines")
@@ -167,6 +183,32 @@ def feed_quiet(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
             _key_files(hl, ev, dict.fromkeys(keys), paths),
         )
     ]
+
+
+def _kill_game_reads(ev: dict[str, Any], paths: dict[str, str]) -> Counter[str]:
+    """The payoff banners (a label that starts with one of
+    :data:`~cutpoint.events.eventtypes.PAYOFF_BANNERS`) and multikills per OCR stats key of their
+    source (``paths``: :func:`_key_paths`), read outside the source's feed regions
+    (``stats.ocr.<key>.feed_regions``)."""
+    from cutpoint.events.eventtypes import PAYOFF_BANNERS  # noqa: PLC0415 - events on demand
+
+    keys = {p: k for k, p in paths.items()}
+    stats = _ocr_stats(ev)
+    out: Counter[str] = Counter()
+    for e in ev.get("events") or []:
+        if not isinstance(e, dict) or e.get("kind") != "ocr":
+            continue
+        payoff = e.get("type") == "banner" and str(e.get("label") or "").upper().startswith(
+            PAYOFF_BANNERS
+        )
+        if not payoff and e.get("type") != "multikill":
+            continue
+        src = str(e.get("source"))
+        key = keys.get(src, _name(src))
+        feeds = _dict(_dict(stats.get(key)).get("feed_regions"))
+        if _dict(e.get("details")).get("region") not in feeds:
+            out[key] += 1
+    return out
 
 
 def _key_paths(ev: dict[str, Any]) -> dict[str, str]:
