@@ -3168,8 +3168,10 @@ function setCut(on) {
   const scr = $('.screen').getBoundingClientRect();
   const was = sw.getBoundingClientRect();
   const placed = on && scr.height > 0;
-  pics.style.height = placed && window.matchMedia?.('(min-width: 961px)').matches ? `${Math.round(scr.height)}px` : '';
-  pics.classList.toggle('sized', !!pics.style.height);
+  const wide = placed && window.matchMedia?.('(min-width: 961px)').matches;
+  if (wide) pics.style.setProperty('--cut-h', `${Math.round(scr.height)}px`); // a variable, so Play across the cut can still shrink the box
+  else pics.style.removeProperty('--cut-h');
+  pics.classList.toggle('sized', !!wide);
   $('#cutRollMsg').textContent = '';
   $('#stageBody').classList.toggle('cut-mode', on);
   $('#cutView').hidden = !on;
@@ -3191,7 +3193,7 @@ function dropCutPlace() {
   clearTimeout(cutPlaceTimer);
   cutPlaceTimer = setTimeout(() => {
     if (!S.cutMode) return;
-    $('.cut-pics').style.height = '';
+    $('.cut-pics').style.removeProperty('--cut-h');
     $('.cut-pics').classList.remove('sized');
     Object.assign($('#stageMode').style, { left: '', right: '', bottom: '' });
   }, 150);

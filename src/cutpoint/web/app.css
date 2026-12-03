@@ -910,7 +910,8 @@ body.tips-off .flag-tip { display: none; }
 #stageBody.cut-playing .cut-view { flex: none; }
 .cut-view { flex: 1 1 auto; display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; font-size: var(--fs-body); overflow-anchor: none; } /* else the player opening above it stays out of view */
 .cut-pics { flex: 1 1 auto; position: relative; display: flex; flex-direction: column; min-height: 0; padding-bottom: 34px; } /* the strip under the pictures holds the mode switch, as the player's bar does */
-.cut-pics.sized { flex: none; }
+.cut-pics.sized { flex: none; height: var(--cut-h); }
+#stageBody.cut-playing .cut-pics.sized { height: auto; } /* Play across the cut: the player is above, only the switch's strip stays; Stop brings the height back */
 .cut-pics > .stage-mode { position: absolute; right: var(--space-2); bottom: var(--space-1); }
 .cut-frames { flex: 1 1 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); min-height: min(180px, 100cqi * 9 / 32); }
 /* any video can be under the tags: they use the scrim's dark tokens in every theme */

@@ -2,6 +2,7 @@
 // moves, "Play across the cut", the roll and the whole-video transition.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { boot, makeProject } from './harness.mjs';
 
 async function stage(t, { project = makeProject(), routes = {} } = {}) {
@@ -125,11 +126,11 @@ test('Cut mode puts the switch where the player bar had it, in a box of the play
   m.$('.cut-pics').getBoundingClientRect = rect(100, 50, 600, 400);
   m.w.matchMedia = (q) => ({ matches: q.includes('961') });
   await m.click(m.cutBtn());
-  assert.equal(m.$('.cut-pics').style.height, '400px', 'wide: the player\'s height');
+  assert.equal(m.$('.cut-pics').style.getPropertyValue('--cut-h'), '400px', 'wide: the player\'s height');
   assert.equal(m.$('#stageMode').style.left, '30px');
   assert.equal(m.$('#stageMode').style.bottom, '20px');
   await m.click(m.clipBtn());
-  assert.equal(m.$('.cut-pics').style.height, '');
+  assert.equal(m.$('.cut-pics').style.getPropertyValue('--cut-h'), '');
   assert.equal(m.$('#stageMode').style.left, '');
 });
 
@@ -147,7 +148,7 @@ test('a resize in Cut mode drops the measured height and place, so the switch ca
   await m.page.settle();
   assert.equal(m.$('#stageMode').style.left, '');
   assert.equal(m.$('#stageMode').style.bottom, '');
-  assert.equal(m.$('.cut-pics').style.height, '');
+  assert.equal(m.$('.cut-pics').style.getPropertyValue('--cut-h'), '');
   assert.ok(m.$('.cut-pics').contains(m.$('#stageMode')), 'still in the box');
 });
 
@@ -340,6 +341,27 @@ test('the two stills share one box: portrait when either still is portrait and h
 });
 
 // ---- play across the cut ----
+
+test('the measured box height is a variable the playing state can override, and Stop restores it (#1468)', async (t) => {
+  const m = await stage(t, { project: withOtherFile('h002', 'h001', 'h002', 'h003') });
+  const rect = (l, top, w, h) => () => ({ left: l, top, width: w, height: h, right: l + w, bottom: top + h, x: l, y: top });
+  m.$('.screen').getBoundingClientRect = rect(100, 50, 600, 400);
+  m.$('#stageMode').getBoundingClientRect = rect(130, 400, 200, 30);
+  m.$('.cut-pics').getBoundingClientRect = rect(100, 50, 600, 400);
+  m.w.matchMedia = (q) => ({ matches: q.includes('961') });
+  await m.click(m.cutBtn());
+  const pics = m.$('.cut-pics');
+  const css = readFileSync(new URL('../../src/cutpoint/web/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.cut-pics\.sized \{[^}]*height: var\(--cut-h\)/);
+  assert.match(css, /#stageBody\.cut-playing \.cut-pics\.sized \{ height: auto;/, 'playing wins over the measured height');
+  await m.click('#cutPlayBtn');
+  assert.ok(m.$('#stageBody').classList.contains('cut-playing'));
+  assert.equal(pics.style.height, '', 'no inline height that the playing rule could not override');
+  await m.click('#cutPlayBtn'); // Stop
+  assert.ok(!m.$('#stageBody').classList.contains('cut-playing'));
+  assert.equal(pics.style.getPropertyValue('--cut-h'), '400px', 'the measured height is back');
+  assert.ok(pics.classList.contains('sized'));
+});
 
 test('Play across the cut plays the last 3 s of clip 1, then the first 3 s of clip 2 from the spare player', async (t) => {
   const m = await inCut(t, { project: withOtherFile('h002', 'h001', 'h002', 'h003') }); // a.mp4, then b.mp4
