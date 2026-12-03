@@ -16,11 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Cutpoint now needs Python 3.13 (#1487).
+- An activity-profile discovery the model answered unusably is no longer cached for the footage: the next run asks the model again (#1479).
 - `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
 - When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
 
 ### Fixed
 
+- `clips --ids` and `assemble <project> --ids` no longer export an overlapping stretch twice: an id that overlaps one named before it is left out with a warning (#1479).
 - HUD regions land on the HUD of 21:9, 4:3 and vertical footage; such footage is discovered and read again once (#1265).
 - Phone clips with a rotation tag are read, analysed and exported upright at the size they play, instead of squashed or as landscape (#1032).
 - `analyze --vision` on a project whose sources are already cached rates enough moments to matter, instead of one (#1479).

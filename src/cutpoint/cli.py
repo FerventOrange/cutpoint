@@ -1127,7 +1127,7 @@ def _add_activity_arguments(p: argparse.ArgumentParser) -> None:
         "--refresh-profile",
         action="store_true",
         help="re-detect / re-synthesize the profile (ignore <project>/activity.json and the "
-        "profile discovered earlier for this footage, or its remembered failure; a new one "
+        "profile discovered earlier for this footage; a new one "
         "replaces it, also in your library; "
         "footage matching "
         "a library profile keeps it unless --context is given: cutpoint profile delete NAME)",

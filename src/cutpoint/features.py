@@ -127,9 +127,7 @@ def divisor(weights: Mapping[str, float], avail: Collection[str] | None = None) 
     """Sum of the weights of the available features, in ``weights`` order (1.0 if it is 0).
 
     Zero weights are kept in the sum; ``avail`` None counts every weight. A name that is not a
-    registered grid feature (in a hand-edited learned preset) always counts, as before the
-    registry. Summing in the same order as before the registry keeps the floating-point result
-    identical.
+    registered grid feature (in a hand-edited learned preset) always counts.
     """
     if avail is None:
         return sum(weights.values()) or 1.0
@@ -146,11 +144,11 @@ def combine(
     """Weighted sum of ``grids`` over the names in ``order`` (a missing weight is 0).
 
     The caller passes the term order: floating-point addition is not associative, so the same
-    order gives the same bytes. Zero-weight terms are added too, as before.
+    order gives the same bytes. Zero-weight terms are added too.
 
-    ``start`` is what the terms are added to. None is ``sum()``'s int 0, as the generic styles
-    summed before the registry: the sum keeps the grids' dtype. Action-cam passes float64 zeros, as it
-    did: its cached telemetry grids are float32, and each float32 term is then added in float64.
+    ``start`` is what the terms are added to. None is ``sum()``'s int 0: the sum keeps the
+    grids' dtype. Action-cam passes float64 zeros: its cached telemetry grids are float32, and
+    each float32 term is then added in float64.
     """
     total: np.ndarray = 0 if start is None else start  # type: ignore[assignment]  # 0 + array
     for k in order:
