@@ -703,7 +703,7 @@ def _target_of(review: Any) -> float | None:
 def run_state(p: Path, analyzed: bool) -> dict[str, Any] | None:
     """The project's last recorded run (``progress.json``, :func:`cutpoint.runstate.read`) as
     the page shows it: ``command``, ``status`` and whether Resume continues it (``resumable``:
-    interrupted or stopped for memory; also failed while there is no analysis, ``analyzed``
+    interrupted, stopped for memory or ``partial``; also failed while there is no analysis, ``analyzed``
     False, which only Resume can finish). None without a readable record."""
     rec = runstate.read(p) if _inside(p, runstate.FILE) else None
     command = (rec or {}).get("command")
@@ -711,7 +711,19 @@ def run_state(p: Path, analyzed: bool) -> dict[str, Any] | None:
         return None
     status = rec.get("status")
     resumable = status in runstate.RESUMABLE or (status == "failed" and not analyzed)
-    return {"command": command, "status": status, "resumable": resumable}
+    steps = rec.get("steps")
+    failed = sum(
+        1
+        for s in (steps.values() if isinstance(steps, dict) else ())
+        if isinstance(s, dict) and s.get("state") == "failed"
+    )
+    # failed_steps: the steps that ended failed while a ``partial`` run went on (0: none known)
+    return {
+        "command": command,
+        "status": status,
+        "resumable": resumable,
+        "failed_steps": failed if status == "partial" else 0,
+    }
 
 
 CLIPS_UI_RESUME = re.compile(r"\.(clips_ui_\d{8}-\d{6}(?:-\d+)?)\.cutpoint-resume")

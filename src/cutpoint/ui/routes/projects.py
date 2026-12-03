@@ -93,6 +93,9 @@ def list_projects():
                 "name": read_meta(d).get("name") or d.name,
                 # a run that stopped and Resume continues (#109): the list marks it
                 "interrupted": bool(run and run["resumable"]),
+                # the page words a partial run "incomplete: N failed" (N: its failed steps)
+                "status": run["status"] if run else None,
+                "failed_steps": run["failed_steps"] if run else 0,
             }
         )
     return {"projects": found}

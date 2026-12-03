@@ -449,14 +449,14 @@ function renderProjectMenu() {
   const busy = !!S.active || held;
   const why = S.active ? 'Another job is running.' : BUSY_TEXT;
   const facts = hl ? projectFacts(S.project) : [];
-  const sig = JSON.stringify([label, S.id, S.projects.map((p) => [p.id, p.name, !!p.interrupted]), !!hl, busy, why, S.canReveal, facts]);
+  const sig = JSON.stringify([label, S.id, S.projects.map((p) => [p.id, p.name, !!p.interrupted, p.status, p.failed_steps]), !!hl, busy, why, S.canReveal, facts]);
   if (pop.dataset.sig === sig) return; // nothing to change: leave the menu (and a click under way) alone
   pop.dataset.sig = sig;
   pop.replaceChildren(
     ...S.projects.map((p) => h('button', {
       type: 'button', role: 'menuitemradio', class: 'proj-item', tabindex: '-1', 'aria-checked': String(p.id === S.id), 'data-id': p.id,
       onclick: () => pickProject(p.id),
-    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (interrupted)` : p.name }))),
+    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (${p.status === 'partial' ? incompleteText(p) : 'interrupted'})` : p.name }))),
     ...(S.projects.length ? [h('div', { class: 'proj-sep', role: 'separator' })] : []),
     h('button', { type: 'button', role: 'menuitem', class: 'proj-item', id: 'newProjectItem', tabindex: '-1', onclick: pickNewProject },
       h('span', { text: 'New project…' })),
@@ -957,7 +957,7 @@ function keepEmptyFocus(el) {
  */
 function renderUnanalyzed(el, n, error, pano, run = null, lone = false) {
   const resume = !!run?.resumable;
-  const state = `${n}|${error}|${pano}|${resume && run.command}|${lone}`;
+  const state = `${n}|${error}|${pano}|${resume && run.command}|${resume && run.status}|${resume && run.failed_steps}|${lone}`;
   if (el.dataset.n === state) return; // polling re-renders; keep the button (and its focus)
   el.dataset.n = state;
   setEmpty(el,
@@ -968,7 +968,7 @@ function renderUnanalyzed(el, n, error, pano, run = null, lone = false) {
         pano
           ? (n ? `360 footage: ${n} recording${n === 1 ? '' : 's'} found` : 'No 360 recordings found')
           : (n ? `${n} video${n === 1 ? '' : 's'} found in the sources` : 'No videos found in the sources')),
-    h('h3', { class: 'fresh-lead', text: resume ? `The ${RUN_NAMES[run.command] ?? 'analysis'} stopped before it finished` : 'No moments analyzed yet' }),
+    h('h3', { class: 'fresh-lead', text: resume ? `The ${RUN_NAMES[run.command] ?? 'analysis'} ${run.status === 'partial' ? `is ${incompleteText(run)}` : 'stopped before it finished'}` : 'No moments analyzed yet' }),
     h('p', {
       class: 'fresh-lead', text: resume ? 'Resume continues it with the same options and keeps the work it finished.' : pano
         ? 'Analyze footage to read the 360 recordings, transcribe audio and rank the strongest moments. Clips are reframed when you export them. Vision rating is not used for 360 footage.'
@@ -1050,12 +1050,14 @@ const RUN_NAMES = {
   analyze: 'analysis', '360 analyze': '360 analysis', edit: 'one-click edit', clips: 'clip export',
   events: 'event detection', crashes: 'crash detection', profile: 'activity profile',
 };
-const RUN_ENDS = { interrupted: 'was stopped', low_memory: 'stopped because memory ran short', failed: 'failed' };
+const RUN_ENDS = { interrupted: 'was stopped', low_memory: 'stopped because memory ran short', failed: 'failed', partial: 'ended incomplete' };
 // The page's words for a project another run holds (the server's BUSY_TEXT, #109)
 const BUSY_TEXT = 'Analysis is running on this project; wait for it to finish';
 /** Another run holds the open project: one of the command line, or of another server (not this page's own job). */
 const heldElsewhere = (p) => !!p?.busy && S.active?.project_id !== p.id;
-const resumeLabel = (run) => (run.command === 'clips' ? 'Resume export' : run.command === 'edit' ? 'Resume one-click edit' : run.command === 'crashes' ? 'Resume crash detection' : run.command === 'events' ? 'Resume closer look' : 'Resume analysis');
+/** A partial run's mark (a step ended failed, the run went on): "incomplete: N failed", plain "incomplete" without a count. ``x``: a run or a project list entry. */
+const incompleteText = (x) => (x?.failed_steps > 0 ? `incomplete: ${x.failed_steps} failed` : 'incomplete');
+const resumeLabel = (run) => (run.command === 'clips' ? 'Resume export' : run.command === 'edit' ? 'Resume one-click edit' : run.command === 'crashes' ? 'Resume crash detection' : run.command === 'events' ? 'Resume closer look' : 'Resume analysis') + (run.status === 'partial' ? ` (${incompleteText(run)})` : '');
 
 /**
  * Resume the project's stopped run (#109): the server's ``cutpoint resume --dry-run`` says what it continues, a
