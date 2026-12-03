@@ -865,14 +865,19 @@ def test_underwater_levels_are_per_channel():
     under = color.estimate(stats, "underwater")
     assert isinstance(under.black, tuple) and isinstance(under.white, tuple)
     assert under == color.estimate(stats, "underwater", levels="channel")
+    assert under.levels == "channel" and under.vetoes is None
 
 
 def test_a_strong_cast_whose_grade_takes_much_colour_away_is_vetoed(lenient):
     """Neutralising a strong cast (red at a third of green) leaves the picture well below
-    VETO_SATURATION_DROP of its saturation, so it is not graded."""
-    grade = color.estimate(_stats(_underwater(red=0.35)), "underwater")
-    assert grade.skip == color.VETO_FADED and grade.filter() == ""
-    assert grade.predicted.saturation < grade.before.saturation * color.VETO_SATURATION_DROP
+    VETO_SATURATION_DROP of its saturation with either levels, so it is not graded."""
+    stats = _stats(_underwater(red=0.35))
+    channel = color.estimate(stats, "underwater", levels="channel")
+    assert channel.skip == color.VETO_FADED
+    assert channel.predicted.saturation < channel.before.saturation * color.VETO_SATURATION_DROP
+    grade = color.estimate(stats, "underwater")
+    assert grade.skip == color.VETO_BOTH and grade.filter() == ""
+    assert grade.vetoes == {"channel": color.VETO_FADED, "luma": color.VETO_FADED}
 
 
 def test_underwater_judges_clips_that_do_not_look_underwater_like_any_other():
@@ -917,7 +922,8 @@ def test_green_lake_and_blue_ocean_water_are_graded_and_a_washed_out_grade_is_ve
     water (red 0.45, blue 0.7 of green) and blue ocean water (green 0.75 of blue, which plain
     auto's underwater hint leaves out) are both graded by an explicit ``underwater`` (#1479).
     The post-grade vetoes still hold: deeper ocean water with less red loses too much
-    saturation to its grade and is skipped (``veto_faded``)."""
+    saturation to its per-channel grade (``veto_faded``) and, on these frames, clips with the
+    luma one, so it is not graded (``veto_both``)."""
     lake = _stats(_water((0.45, 1.0, 0.7)))
     assert color.looks_underwater(lake)
     graded = color.estimate(lake, "underwater")
@@ -927,7 +933,73 @@ def test_green_lake_and_blue_ocean_water_are_graded_and_a_washed_out_grade_is_ve
     graded = color.estimate(ocean, "underwater")
     assert graded.skip is None and graded.filter() != "" and graded.mix > 0
     deep = color.estimate(_stats(_water((0.3, 0.75, 1.0))), "underwater")
-    assert deep.skip == color.VETO_FADED and deep.filter() == ""
+    assert deep.skip == color.VETO_BOTH and deep.filter() == ""
+    assert deep.vetoes["channel"] == color.VETO_FADED
+
+
+# -- the luma fallback of underwater (#1539) ----------------------------------------------------
+
+
+def _deep_water() -> np.ndarray:
+    """Deep blue water with almost no red (R/G about 0.08) and no highlights: its per-channel
+    grade fades the picture (``veto_faded``), its luma grade passes every veto at the default
+    thresholds."""
+    return _cast(_flat(_scene(), 0.0, 0.6), 0.05, 0.6, 1.0)
+
+
+def test_a_faded_underwater_grade_falls_back_to_the_luma_levels():
+    stats = _stats(_deep_water())
+    channel = color.estimate(stats, "underwater", levels="channel")
+    assert channel.skip == color.VETO_FADED
+    grade = color.estimate(stats, "underwater")
+    assert grade.skip is None and grade.filter() != "" and grade.mix > 0
+    assert grade == color.estimate(stats, "underwater", levels="luma")
+    assert isinstance(grade.black, float) and isinstance(grade.white, float)
+    assert grade.levels == "luma" and grade.vetoes == {"channel": color.VETO_FADED}
+    # the luma grade passed its own vetoes, the saturation one included
+    assert grade.predicted.saturation >= grade.before.saturation * color.VETO_SATURATION_DROP
+    entry = json.loads(json.dumps({"file": "001_a.mp4", **grade.to_json()}))
+    assert entry["color"]["levels"] == "luma" and entry["color"]["skip"] is None
+    assert entry["color"]["vetoes"] == {"channel": "veto_faded"}
+    assert entry["color"]["version"] == color.COLOR_VERSION
+    back = AutoGrade.from_entry(entry)
+    assert back == grade and back.filter() == grade.filter()
+    assert (back.levels, back.vetoes) == ("luma", {"channel": "veto_faded"})
+
+
+def test_an_underwater_grade_vetoed_with_both_levels_stays_ungraded():
+    stats = _stats(_cast(_flat(_scene(), 0.15, 0.6), 0.35, 1.0, 0.95))
+    grade = color.estimate(stats, "underwater")
+    assert grade.skip == color.VETO_BOTH and grade.filter() == ""
+    assert grade.vetoes == {"channel": color.VETO_FADED, "luma": color.VETO_FADED}
+    assert grade.levels == "luma"
+    entry = grade.to_json()["color"]
+    assert entry["skip"] == "veto_both"
+    assert entry["vetoes"] == {"channel": "veto_faded", "luma": "veto_faded"}
+    assert AutoGrade.from_entry(grade.to_json()).filter() == ""
+
+
+def test_a_good_underwater_grade_keeps_its_per_channel_levels():
+    grade = color.estimate(_stats(_water((0.45, 1.0, 0.7))), "underwater")
+    assert grade.skip is None and grade.filter() != ""
+    assert isinstance(grade.black, tuple) and grade.levels == "channel"
+    assert grade.vetoes is None and "vetoes" not in grade.to_json()["color"]
+
+
+def test_auto_has_no_fallback(monkeypatch):
+    """``auto`` grades with the luma levels only: a vetoed grade keeps its own veto, is not
+    estimated again and records no fallback."""
+    stats = _stats(_deep_water())
+    seen: list[str] = []
+    inner = color._estimate
+    monkeypatch.setattr(
+        color, "_estimate", lambda st, m, s, lv: seen.append(lv) or inner(st, m, s, lv)
+    )
+    grade = color.estimate(stats, "auto")
+    assert seen == ["luma"]
+    assert grade.skip in color.VETOES and grade.levels == "luma" and grade.vetoes is None
+    assert grade == color.estimate(stats, "auto", levels="luma")
+    assert "vetoes" not in grade.to_json()["color"]
 
 
 def test_plain_auto_never_mixes_channels_even_underwater():
@@ -1177,9 +1249,10 @@ def test_manifest_entry_records_the_grade_and_reads_it_back():
     grade = color.estimate(_stats(_cast(_flat(_scene(), 0.03, 0.93), 1.1, 1.0, 0.88)), "auto", 0.7)
     entry = grade.to_json()
     assert set(entry["color"]) == {
-        "method", "version", "strength", "params", "skip", "before", "predicted",
+        "method", "version", "strength", "levels", "params", "skip", "before", "predicted",
     }  # fmt: skip
     assert entry["color"]["method"] == "auto" and entry["color"]["strength"] == 0.7
+    assert entry["color"]["levels"] == "luma"
     back = AutoGrade.from_entry(json.loads(json.dumps({"file": "001_a.mp4", **entry})))
     assert back == grade
     assert back.filter() == grade.filter()
