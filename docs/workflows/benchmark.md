@@ -238,7 +238,7 @@ one computed:
 
 Separate caches make Whisper run again for each variant, and its transcript can differ by
 hundreds of lines, which changes the dialogue cache key and so the dialogue stretches the
-variant ranks: the comparison then measures that noise (#1084). Give a variant
+variant ranks: the comparison then measures that noise. Give a variant
 `"reuse": ["transcript", "dialogue"]` to start from the baseline's results instead:
 
 ```json

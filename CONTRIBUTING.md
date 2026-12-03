@@ -76,8 +76,10 @@ ffmpeg skip themselves when Cutpoint cannot find it (`PATH`, `CUTPOINT_FFMPEG`, 
   assert the decision, not exact floats.
 - Don't test constants, dataclass defaults, one-line wrappers, log wording, or inputs
   argparse/config validation/our callers already reject.
+- A test never asserts a known defect as the right result: mark it `xfail(strict=True)` with the
+  issue id.
 - One table-driven test per rule, at most 3-4 cases: valid, a typical invalid, the boundary that
-  matters.
+  matters (more when there are several boundaries that matter).
 - Mock only at process boundaries (ffmpeg, SDK, Ollama) and assert outcomes, not just that a mock
   was called.
 - Before adding a test, check whether an existing test already covers the path; extend it instead.
