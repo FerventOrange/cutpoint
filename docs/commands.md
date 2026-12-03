@@ -1835,7 +1835,7 @@ computer (a network folder) is not, so delete it by hand if no run is active.
 | `--crop auto\|none\|W:H:X:Y` | Crop borders before scaling (`off` or `no` also mean `none`; `WxH+X+Y` also works) |
 | `--smart-tail` / `--no-smart-tail`, `--tail-min`, `--tail-max` | Extend clips that end on speech until the reaction settles |
 | `--event-tails` / `--no-event-tails`, `--event-window S` | Extend to cover a payoff event (needs `events.json`) |
-| `--extend S`, `--extend-start S`, `--extend-end S` | Padding ("handles") for trimming in an editor |
+| `--extend S`, `--extend-start S`, `--extend-end S` | Padding ("handles") for trimming in an editor; where two clips of one source meet, the gap between them is shared so no footage plays twice |
 | `--speech-aware` / `--no-speech-aware`, `--speech-max-extend`, `--speech-max-lead` | Move in/out points to utterance boundaries |
 | `--audio-fade S` | Audio fade baked into each clip (default 0.25, 0 = off) |
 | `--compress-peaks off\|light\|strong` | [Peak compression](#peak-compression) baked into each clip, then a true-peak limiter (default: `compress_peaks` in `config.json`, else off) |

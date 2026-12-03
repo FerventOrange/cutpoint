@@ -317,13 +317,56 @@ def test_plan_clips_names_tails_padding_and_crop(plan_env):
     assert [p.src for p in plans] == [Path("a.mp4"), Path("a.mp4"), Path("b.mp4")]
     first, fixed, last = plans
     assert first.tail.reason == "smart tail off" and first.keep == (30.0, 40.0)
-    assert (first.start, first.end) == (29.0, 41.0)  # padded after the tail
+    assert (first.start, first.end) == (29.0, 40.5)  # padded after the tail, shared with the next
     assert fixed.tail.reason == "fixed tail 3s" and fixed.keep == (41.0, 48.0)
+    assert fixed.start == 40.5
     assert last.keep == (20.0, 50.0) and last.end == 50.0  # clamped to the source
     assert str(first.crop) == "640:480:0:0" and first.crop_source == "cli"
     assert last.crop is None and last.crop_source == "segment"
     assert all(p.speech is None and not p.pano for p in plans)
     assert calls["words"] == [] and calls["maps"] == []  # tails off, speech off: no reads
+
+
+def test_padding_is_split_where_clips_of_one_source_touch(plan_env):
+    run, _ = plan_env
+    ordered = [
+        _moment("a", SRC_A, 10.0, 20.0),
+        _moment("b", SRC_A, 20.0, 30.0),
+        _moment("c", SRC_A, 50.0, 60.0),
+        _moment("d", SRC_A, 61.0, 70.0),
+    ]
+    a, b, c, d = run(ordered, padding=Padding(0.0, 0.5))
+    assert (a.start, a.end) == (10.0, 20.0)  # no padding where the next clip starts
+    assert (b.start, b.end) == (20.0, 30.5)
+    assert (c.start, c.end) == (50.0, 60.5)  # the gap holds both paddings: untouched
+    assert d.start == 61.0
+    assert a.pad_rec["applied"]["end"] == 0.0 and a.pad_rec["clamped"] == ["end"]
+    (solo,) = run([_moment("s", SRC_A, 80.0, 90.0)], padding=Padding(0.0, 0.5))
+    assert solo.end == 90.5  # an isolated clip still gets its padding
+    first, second = run(ordered[2:], padding=Padding(1.0, 1.0))  # a 1 s gap, 1 s each side
+    assert first.end == 60.5 and second.start == 60.5
+
+
+def test_padding_stops_at_a_neighbour_without_padding(plan_env):
+    run, _ = plan_env
+    a, b = run(
+        [
+            _moment("a", SRC_A, 10.0, 20.0, sticky_start=True, sticky_end=True),
+            _moment("b", SRC_A, 20.0, 30.0),
+        ],
+        padding=Padding(0.5, 0.5),
+    )
+    assert (a.start, a.end) == (10.0, 20.0) and b.start == 20.0
+    a, x, b = run(
+        [
+            _moment("a", SRC_A, 10.0, 20.0),
+            _moment("x", SRC_A, 20.0, 21.0, extend=0),
+            _moment("b", SRC_A, 21.0, 30.0),
+        ],
+        padding=Padding(0.5, 0.5),
+    )
+    assert (x.start, x.end) == (20.0, 21.0)
+    assert a.end == 20.0 and b.start == 21.0
 
 
 def test_plan_clips_tail_stops_at_next_moment_of_same_source(plan_env):
