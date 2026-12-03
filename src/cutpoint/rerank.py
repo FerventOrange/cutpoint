@@ -571,7 +571,6 @@ def ranked(
         )
         by_source[str(g.source)] = sorted(features.available() if g.avail is None else g.avail)
     st["features_by_source"] = by_source
-    total = (hl.get("timings") or {}).get("total_s")
     with progress.run(progress.ANALYZE_STEPS, use=False) as steps:
         steps.start("ranking")
         ev = analyze.rank_parts(
@@ -588,7 +587,7 @@ def ranked(
             ollama_model=st.get("ollama_model"),
             batch_size=0,
             vision_time_share=None,
-            earlier_total_s=float(total) if isinstance(total, int | float) else None,
+            earlier_total_s=reanalyze.earlier_total_s(hl),
             ids=ids,
             vision_cache_only=True,
         )

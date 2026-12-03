@@ -320,9 +320,9 @@ def test_the_vision_settings_carry_the_run_stats(run, monkeypatch):
     assert v["rated_by_kind"] == {"frames": 2}
     # (9 + 4 + 3 * 3.2) / 5: two frames ratings, shrunk toward the prior
     assert v["centre"] == {"speech": None, "frames": 4.52}
-    assert (v["share"], v["budget_base"]) == (1000.0, "pre_vision_s")
-    # pre_vision_s is stored to 0.01 s
-    assert v["budget_s"] == pytest.approx(1000.0 * v["pre_vision_s"], abs=1000.0 * 0.006)
+    # a fake analysis takes less than the floor (#1479)
+    assert (v["share"], v["budget_base"]) == (1000.0, "floor")
+    assert v["budget_s"] == pytest.approx(1000.0 * vision_step.BUDGET_FLOOR_S)
     assert (v["capped"], v["skipped_by_cap"], v["clamped"]) == (False, 0, 0)
     assert v["stopped"] is None
     assert (v["cached"], v["calls"]) == (1, 1)  # the hit is not a call
@@ -3370,12 +3370,40 @@ def test_a_share_of_0_still_makes_one_call(band_run):
 
 
 def test_a_rerank_takes_its_budget_from_the_first_analysis(band_run):
-    _, v = band_run.go(vision_time_share=0.5, earlier_total_s=200.0)
-    assert (v["budget_base"], v["budget_s"], v["share"]) == ("earlier_total_s", 100.0, 0.5)
+    _, v = band_run.go(vision_time_share=0.5, earlier_total_s=1000.0)
+    assert (v["budget_base"], v["budget_s"], v["share"]) == ("earlier_total_s", 500.0, 0.5)
     assert v["rerank"] is True and v["capped"] is False
 
     _, v = band_run.go(vision_time_share=0.5)
-    assert v["budget_base"] == "pre_vision_s" and "rerank" not in v
+    # the re-rank kept the first analysis's 1000 s as timings.total_s
+    assert v["budget_base"] == "recorded_total_s" and "rerank" not in v
+
+
+def test_an_analysis_takes_its_budget_from_the_project_s_recorded_total(band_run):
+    """#1479: analyze --vision over cached sources measures against the timings.total_s the
+    project recorded, not its own few seconds."""
+    band_run.go(vision_time_share=0.5)
+    hl = band_run.load()
+    hl["timings"]["total_s"] = 1200.0  # the first, uncached analysis
+    (band_run.run.proj / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    _, v = band_run.go(vision_time_share=0.5)
+    assert (v["budget_base"], v["budget_s"]) == ("recorded_total_s", 600.0)
+    assert "rerank" not in v
+    assert band_run.load()["timings"]["total_s"] < 1200.0  # this run's own time
+
+
+def test_the_longest_analysis_carries_over_cached_runs(band_run):
+    """#1479: a cached run records its own short total_s, but analysis_max_s keeps the full
+    analysis's time, so the next cached run gets it as well."""
+    band_run.go(vision_time_share=0.5)
+    hl = band_run.load()
+    hl["timings"]["total_s"] = 1200.0  # the full analysis (its own analysis_max_s is shorter)
+    (band_run.run.proj / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    for _ in range(2):  # two cached runs
+        _, v = band_run.go(vision_time_share=0.5)
+        assert (v["budget_base"], v["budget_s"]) == ("recorded_total_s", 600.0)
+        timings = band_run.load()["timings"]
+        assert timings["total_s"] < 1200.0 and timings["analysis_max_s"] == 1200.0
 
 
 def test_the_share_comes_from_config_json_when_not_given(band_run, home):

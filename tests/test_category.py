@@ -1089,14 +1089,15 @@ REAL_CLIENT = category.FootageVision.client  # conftest stubs it: no host model 
 
 
 class StubRater:
-    """A :class:`cutpoint.vision.VisionRater` that answers ``reply`` (or raises it)."""
+    """A :class:`cutpoint.vision.VisionRater` that answers ``reply`` (or raises it); a None
+    ``reply`` sets ``last_failure`` to ``failure``."""
 
     instances: ClassVar[list[StubRater]] = []
 
-    def __init__(self, consent=None, available=True, reply=None) -> None:
+    def __init__(self, consent=None, available=True, reply=None, failure="request") -> None:
         self.model, self.host, self.consent_needed = "qwen3.5:9b", "127.0.0.1:11434", consent
         self._available, self.reply, self.asks, self.unloaded = available, reply, [], 0
-        self.warned = 0
+        self.warned, self.failure, self.last_failure = 0, failure, None
 
     def warn_consent(self) -> str:
         self.warned += 1
@@ -1109,6 +1110,7 @@ class StubRater:
         self.asks.append((prompt, len(images), schema))
         if isinstance(self.reply, Exception):
             raise self.reply
+        self.last_failure = self.failure if self.reply is None else None
         return self.reply
 
     def unload(self) -> None:
@@ -1118,10 +1120,10 @@ class StubRater:
 @pytest.fixture
 def stub_rater(monkeypatch):
     """The real :meth:`FootageVision.client` with a :class:`StubRater` (``state.kw`` its
-    arguments) and frame grabs faked; full edition."""
+    arguments) and frame grabs faked."""
     from types import SimpleNamespace  # noqa: PLC0415
 
-    from cutpoint import extras, vision  # noqa: PLC0415
+    from cutpoint import vision  # noqa: PLC0415
 
     state = SimpleNamespace(kw={"reply": {"footage": "gameplay"}}, raters=[])
 
@@ -1132,7 +1134,6 @@ def stub_rater(monkeypatch):
 
     monkeypatch.setattr(category.FootageVision, "client", REAL_CLIENT)
     monkeypatch.setattr(vision, "VisionRater", make)
-    monkeypatch.setattr(extras, "edition", lambda: "full")
     monkeypatch.setattr(category, "vision_frames", lambda io, d: [b"jpg"] * category.VISION_FRAMES)
     return state
 
@@ -1152,22 +1153,16 @@ def test_the_question_is_generic_and_the_model_freed(stub_rater):
 
 
 @pytest.mark.parametrize(
-    ("kw", "edition", "logs"),
+    ("kw", "logs"),
     [
-        ({"consent": "vision-v2:openai@api.openai.com"}, "full", True),
-        ({"available": False}, "full", False),  # the rater logs why (INFO)
-        ({}, "lite", True),
-        ({"reply": category.LowMemoryError("Not enough memory")}, "full", True),
+        ({"consent": "vision-v2:openai@api.openai.com"}, True),
+        ({"available": False}, False),  # the rater logs why (INFO)
+        ({"reply": category.LowMemoryError("Not enough memory")}, True),
     ],
 )
-def test_without_a_model_the_question_is_skipped_quietly(
-    stub_rater, monkeypatch, caplog, kw, edition, logs
-):
+def test_without_a_model_the_question_is_skipped_quietly(stub_rater, caplog, kw, logs):
     """#893's quiet: one INFO line, no WARNING, no consent warning, and no more tries."""
-    from cutpoint import extras  # noqa: PLC0415
-
     stub_rater.kw = {"reply": {"footage": "gameplay"}, **kw}
-    monkeypatch.setattr(extras, "edition", lambda: edition)
     with caplog.at_level(logging.INFO), category.footage_vision() as vision:
         assert vision.ask(Path("a.mp4"), 60.0) is None
         assert vision.ask(Path("b.mp4"), 60.0) is None
@@ -1254,6 +1249,26 @@ def test_a_shared_vision_is_not_retried_by_the_second_detection(faked_probe, stu
         category.detect([faked_probe.src], shared=shared)
         category.detect([faked_probe.src], shared=shared)
     assert len(stub_rater.raters) == 1 and len(stub_rater.raters[0].asks) == 1
+
+
+@pytest.mark.parametrize(("failure", "asks"), [("reply", 2), ("request", 1)])
+def test_only_a_failed_request_stops_the_questions(stub_rater, failure, asks):
+    """#1479: an unusable reply about one source is no answer for it; the next is asked."""
+    stub_rater.kw = {"reply": None, "failure": failure}
+    with category.footage_vision() as vision:
+        assert vision.ask(Path("a.mp4"), 60.0) is None
+        assert vision.ask(Path("b.mp4"), 60.0) is None
+    assert len(stub_rater.raters[0].asks) == asks
+
+
+def test_lite_asks_an_answering_model(stub_rater, monkeypatch):
+    """#1479: the footage question needs only the model and ffmpeg, so lite asks it too.
+    Fails if an edition gate comes back."""
+    from cutpoint import extras  # noqa: PLC0415
+
+    monkeypatch.setattr(extras, "edition", lambda: "lite")
+    with category.footage_vision() as vision:
+        assert vision.ask(Path("a.mp4"), 60.0) == "gameplay"
 
 
 def test_an_odd_answer_is_no_answer(stub_rater):

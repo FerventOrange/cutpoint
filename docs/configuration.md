@@ -174,7 +174,9 @@ The time cap of the vision rating, as a share of the analyze time before it (def
 step has taken this share; moments with a cached rating still get it. The call under way
 finishes, so the step can run over by one call. `0` allows one call; there is no value that
 turns the cap off. A re-rank of an earlier analysis measures against that analysis's
-`timings.total_s`. A number, 0 or more; other values are rejected. Not in the UI. See
+`timings.total_s`, at least 300 s. An analysis measures against the longest of its own time before vision, the
+longest analysis the project recorded before it (`timings.total_s` or `timings.analysis_max_s`;
+a run over cached sources takes only seconds) and 300 s. A number, 0 or more; other values are rejected. Not in the UI. See
 [docs/commands.md](commands.md#analyze), **Vision rating**.
 
 ### visual_index
