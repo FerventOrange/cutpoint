@@ -540,18 +540,21 @@ def test_extend_gives_a_360_clip_its_peak_filter_too(tmp_path, monkeypatch, read
 
 def test_extend_never_copies_a_compressed_clip_from_the_reuse_folder(tmp_path, reads, peak_spy):
     clips = _two_clips(tmp_path)
+    proj = tmp_path / "proj"
+    pad = Padding(1.0, 1.0)
+    quiet = SpeechSettings(enabled=False)
+    earlier = extend.extend_clips(clips, pad, speech=quiet, out_dir=proj / "earlier")
+    reads.clear()
+
+    def reused(out_dir: Path) -> int:
+        out = extend.extend_clips(clips, pad, speech=quiet, out_dir=out_dir, reuse_dir=earlier)
+        return json.loads((out / "manifest.json").read_text(encoding="utf-8"))["reused"]
+
+    assert reused(proj / "control") == 2  # without peaks the unchanged clips are copied
+    assert reads == []
     _peaks_manifest(clips, "light")
-    src = tmp_path / "a.mp4"
-    reuse = tmp_path / "proj" / "earlier"
-    write(reuse / "001_a.mp4")
-    write(
-        reuse / "manifest.json",
-        json.dumps({"format": FMT, "clips": [{"file": "001_a.mp4", "source": str(src)}]}),
-    )
-    out = extend.extend_clips(
-        clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False), reuse_dir=reuse
-    )
-    assert json.loads((out / "manifest.json").read_text(encoding="utf-8"))["reused"] == 0
+    assert reused(proj / "peaks") == 0  # with peaks they are measured and encoded again
+    assert len(reads) == 2
 
 
 def test_extend_refuses_a_non_empty_folder_with_the_clips_hint(tmp_path, reads):

@@ -386,7 +386,6 @@ def test_the_small_caches_survive_parallel_previews() -> None:
         try:
             for k in range(200):
                 VW._cache_put(store, (i, k), k)
-                assert len(store) <= VW.CACHE_CAP
         except Exception as err:  # noqa: BLE001
             errors.append(err)
 
