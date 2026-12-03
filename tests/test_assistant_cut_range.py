@@ -14,6 +14,7 @@ import random
 import re
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -22,7 +23,7 @@ import pytest
 from assistant_helpers import CANDS, SEQ, A, B, FakeProvider, call, durations, project, run
 from conftest import needs_ffmpeg, write
 from cutpoint import sequence, sources
-from cutpoint.assistant import amounts, context, edges, ops, prompting, session
+from cutpoint.assistant import amounts, context, edges, ops, prompting, proposing, session
 from cutpoint.assistant.amounts import WORD_EDGE_S
 from cutpoint.assistant.providers import Reply
 from cutpoint.boundaries import EPS, FORWARD_INTO_PICK_S, Span, SpeechMap, SpeechSettings
@@ -811,6 +812,83 @@ def test_a_range_op_made_exact_at_words_gets_the_new_footage_refusal(
     assert not any(e["kind"] == "proposal" for e in events), events
     refused = next(e for e in events if e["kind"] == "rejected")
     assert ops.NEW_FOOTAGE in refused["text"] and refused["text"].endswith(ops.CUT_FIX)
+
+
+def at_words(
+    op: dict[str, Any], rows: list[dict[str, Any]], hits: list[tuple[str, float]], planner=None
+) -> dict[str, Any]:
+    """``op`` as :meth:`Proposing._range_at_words` leaves it, with ``hits`` the find_words
+    edges of the turn."""
+    turn = SimpleNamespace(_word_edges=hits)
+    return proposing.Proposing._range_at_words(turn, op, rows, planner)  # type: ignore[arg-type]
+
+
+@needs_ffmpeg
+def test_the_advised_start_at_a_clip_edge_stays_exact_and_cuts_only_what_was_asked(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1470 F1: with 1.5 s pads r0 3.0-4.0 plays 2.1-5.5 and r1 7.0-8.0 plays 6.1-9.5 (edit
+    3.4-6.8). A hit 6.3-7.2 cut without exact is made exact and refused (#1469), with the
+    advice to start the cut at edit_from 3.4, where r1 begins. Sent as advised, again without
+    exact, that clip edge counts as set and the end is on the word: the op is exact and cuts
+    r1's lead up to the word (1.1 s), keeping both clips (r0 pinned at its plan), instead of a
+    plain cut that removes r1."""
+    said = [_word("w", s, e) for s, e in [(1.0, 1.5), (1.6, 2.0), (5.0, 5.5), (5.6, 6.0)]]
+    said += [_word("w", 7.1, 7.6)]
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: said)
+    folder = home / "projects" / "p"
+    write(folder / "highlights.json", json.dumps({"style": "action", "candidates": []}))
+    planner = edges.EdgePlanner(folder, resolve=Path).timed(
+        edges.Timing(
+            smart_tail=False, options=edges.ExportOptions(extend_start=1.5, extend_end=1.5)
+        )
+    )
+    src = str(video)
+    rows = [
+        {"id": "r0", "source": src, "start": 3.0, "end": 4.0, "label": "r0"},
+        {"id": "r1", "source": src, "start": 7.0, "end": 8.0, "label": "r1"},
+    ]
+    hits = [(src, 6.3), (src, 7.2)]
+    d = ops.Durations({src: 10.0}, lambda _p: None)
+    first = at_words({"op": "cut_range", "edit_from": 3.6, "edit_to": 4.5}, rows, hits, planner)
+    assert first["exact"] is True
+    refused = ops.apply_ops(rows, [first], [], d, planner=planner).error
+    assert refused is not None and ops.CUT_FIX_START.format(at=3.4) in refused
+    advised = {"op": "cut_range", "edit_from": 3.4, "edit_to": 4.5}
+    again = at_words(advised, rows, hits, planner)
+    assert again == {**advised, "exact": True}
+    out = ops.apply_ops(rows, [again], [], d, planner=planner)
+    assert out.error is None, out.error
+    assert [(r["id"], r["start"], r["end"]) for r in out.after] == [
+        ("r0", 2.1, 5.5),  # pinned at its planned edges
+        ("r1", 7.2, 9.5),
+    ]
+    cut = edges.length(rows, planner.plan(rows)) - edges.length(out.after, planner.plan(out.after))
+    assert cut == pytest.approx(1.1, abs=0.01)
+
+
+def test_an_edge_shown_rounded_past_its_row_s_end_still_finds_the_word() -> None:
+    """#1470 F2 (a): a hit 11.5-12.06 ends where r0 ends (edit 2.06), shown as in_edit_end
+    2.1, which is in r1. r0 is within 0.1 s of it, so the edge goes onto the word."""
+    rows = [
+        {"id": "r0", "source": A, "start": 10.0, "end": 12.06, "label": "a"},
+        {"id": "r1", "source": B, "start": 0.0, "end": 5.0, "label": "b"},
+    ]
+    op = {"op": "cut_range", "edit_from": 1.5, "edit_to": 2.1}
+    got = at_words(op, rows, [(A, 11.5), (A, 12.06)])
+    assert got == {**op, "edit_to": pytest.approx(2.06), "exact": True}
+
+
+def test_an_edge_is_never_moved_onto_a_word_the_row_next_to_it_does_not_play() -> None:
+    """#1470 F2 (b): a hit edge at 29.95, 0.05 s before r1 plays from 30. An edge at edit 1.97,
+    near r0's end, would land at 1.95 in r0 (its source 11.95): no row plays that word, so the
+    op stays plain."""
+    rows = [
+        {"id": "r0", "source": A, "start": 10.0, "end": 12.0, "label": "a"},
+        {"id": "r1", "source": A, "start": 30.0, "end": 35.0, "label": "b"},
+    ]
+    op = {"op": "cut_range", "edit_from": 1.97, "edit_to": 3.0}
+    assert at_words(op, rows, [(A, 29.95), (A, 31.0)]) == op
 
 
 def rules_of(fake: FakeProvider) -> str:

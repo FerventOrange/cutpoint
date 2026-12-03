@@ -331,7 +331,30 @@ def test_a_hit_ending_at_its_row_s_end_gets_that_row_s_edit_to() -> None:
     hits = data_rows(fake.requests[1]["messages"][-1]["content"])
     assert (hits[0]["start"], hits[0]["in_edit"], hits[0]["in_edit_end"]) == (5.0, 4.0, 4.1)
     assert toolcalls._edit_end(seq, None, A, 5.0, 5.12) == pytest.approx(4.12)  # r2's edit_to
-    assert toolcalls._edit_end(seq, None, A, 4.5, 6.0) == pytest.approx(10.12)  # past r2: r3
+    # past r2: r3 plays 6.0 but does not go on from r2 (it starts at 0.0), so no end
+    assert toolcalls._edit_end(seq, None, A, 4.5, 6.0) is None
+
+
+@pytest.mark.parametrize(
+    ("rows", "want"),
+    [
+        # r4 goes on where r2 ends: the end is in it
+        ([(4.0, 5.12), (5.12, 8.0)], pytest.approx(2.0)),
+        # reordered: the row that plays the end comes before the hit's start (#1470 F3)
+        ([(5.5, 9.0), (4.0, 5.12)], None),
+        # the next row starts 0.5 s after r2 ends: not one go
+        ([(4.0, 5.12), (5.62, 8.0)], None),
+    ],
+    ids=["goes-on", "reordered", "gap"],
+)
+def test_a_hit_past_its_row_ends_only_in_the_row_that_goes_on_from_it(
+    rows: list[tuple[float, float]], want: Any
+) -> None:
+    seq = [
+        {"id": f"r{n}", "source": A, "start": a, "end": b, "label": "x"}
+        for n, (a, b) in enumerate(rows)
+    ]
+    assert toolcalls._edit_end(seq, None, A, 4.5, 6.0) == want
 
 
 def test_the_rules_say_which_times_are_of_the_edit() -> None:

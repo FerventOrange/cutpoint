@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from cutpoint.assistant import amounts, context, errtext, lookfor, ranking, watch, words
+from cutpoint.assistant.ops import EDGE_S
 from cutpoint.assistant.proposing import MAX_SUMMARY, _num
 from cutpoint.assistant.providers import ToolCall
 
@@ -528,14 +529,24 @@ def _edit_end(
 ) -> float | None:
     """Edit seconds of the end ``end`` of a hit that starts at ``start``: in the row
     :func:`amounts.edit_time` finds ``start`` in when that row plays up to ``end`` (a row's own
-    end counts: its ``edit_to``), else as :func:`amounts.edit_time` finds ``end``."""
-    for r, (e0, e1) in zip(rows, amounts.edit_map(rows, edges), strict=True):
-        s, _e = (edges or {}).get(r["id"], (r["start"], r["end"]))
-        if r.get("source") == source and s <= start < s + (e1 - e0):
-            if end <= s + (e1 - e0) + 1e-6:
-                return e0 + end - s
-            break
-    return amounts.edit_time(rows, edges, source, end)
+    end counts: its ``edit_to``), else in the row right after it when that one goes on from it
+    (same source, planned from within :data:`ops.EDGE_S` of where it ends) and plays ``end``;
+    None otherwise (a hit the edit does not play in one go)."""
+    spans = amounts.edit_map(rows, edges)
+    for n, (r, (e0, e1)) in enumerate(zip(rows, spans, strict=True)):
+        s = (edges or {}).get(r["id"], (r["start"], r["end"]))[0]
+        if r.get("source") != source or not s <= start < s + (e1 - e0):
+            continue
+        if end <= s + (e1 - e0) + 1e-6:
+            return e0 + end - s
+        if n + 1 == len(rows) or rows[n + 1].get("source") != source:
+            return None
+        (f0, f1), nxt = spans[n + 1], rows[n + 1]
+        ns = (edges or {}).get(nxt["id"], (nxt["start"], nxt["end"]))[0]
+        if abs(ns - (s + e1 - e0)) <= EDGE_S and ns <= end <= ns + (f1 - f0) + 1e-6:
+            return f0 + end - ns
+        return None
+    return None
 
 
 def _no_words(_source: str) -> None:

@@ -17,6 +17,7 @@ from cutpoint.assistant import context, intent, pacing
 from cutpoint.assistant.amounts import WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import Timing, length
 from cutpoint.assistant.ops import (
+    EDGE_S,
     TIMING_FIELDS,
     apply_ops,
     change_counts,
@@ -242,7 +243,11 @@ class Proposing:
         """The range ``op`` on ``rows`` (planned by ``planner``, as the op plans them) with each
         edge it sets (``edit_from``, ``edit_to`` or their aliases) moved onto the find_words hit
         edge within :data:`WORD_EDGE_S` of it, and ``"exact": true``; as it is when an edge is no
-        such one or it sets none (the edit's own start and end are no edge)."""
+        such one or it sets none (the edit's own start and end are no edge). An edge at a
+        played clip's edge (within :data:`ops.EDGE_S`) is kept where it is and counts as set, so
+        a cut started where a clip begins, as the #1469 advice says, is exact with the other
+        edge on a word. An edge is matched only to words a row plays, in rows within
+        :data:`WORD_EDGE_S` of it, so it is never moved into the row next to that one."""
         if not rows:
             return op
         edges = planner.plan(rows) if planner is not None else None
@@ -257,14 +262,19 @@ class Proposing:
                 return op
             if x <= 1e-6 or x >= total - 1e-6:  # the edit's own start or end
                 continue
+            # a clip's edge (where the #1469 advice starts a cut): set, not moved
+            if any(abs(x - b) <= EDGE_S for a, z in spans if z > a for b in (a, z)):
+                continue
             best: tuple[float, float] | None = None  # (distance, edit seconds on the word)
             for row, (e0, e1) in zip(rows, spans, strict=True):
-                if e1 - e0 <= 0 or not e0 - 1e-6 <= x <= e1 + 1e-6:
+                if e1 - e0 <= 0 or not e0 - WORD_EDGE_S <= x <= e1 + WORD_EDGE_S:
                     continue
                 ps = (edges or {}).get(row["id"], (row["start"], row["end"]))[0]
                 t = ps + x - e0  # in the source, as the op cuts it
                 for src, w in self._word_edges:
-                    if src == row["source"] and (best is None or abs(w - t) < best[0]):
+                    # only a word the row plays: the edge stays in that row
+                    inside = ps - 1e-6 <= w <= ps + (e1 - e0) + 1e-6
+                    if src == row["source"] and inside and (best is None or abs(w - t) < best[0]):
                         best = (abs(w - t), e0 + w - ps)
             if best is None or best[0] > WORD_EDGE_S + 1e-6:
                 return op
