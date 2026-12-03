@@ -108,7 +108,7 @@ def _without_folder(text: str, folder: str) -> str:
     it stays), then any other absolute path becomes its bare name (:func:`errtext.no_paths`)."""
     path = Path(folder)
     spellings = {folder, path.as_posix(), folder.replace("/", "\\")}
-    with contextlib.suppress(OSError, RuntimeError):
+    with contextlib.suppress(OSError):
         spellings.add(str(path.resolve()))
     bases = sorted((s.rstrip("/\\") for s in spellings if s.rstrip("/\\")), key=len, reverse=True)
     for base in bases:  # with a separator after it first: "<folder>/x.txt" leaves "x.txt"
