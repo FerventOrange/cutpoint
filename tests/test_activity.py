@@ -535,28 +535,34 @@ def test_a_changed_context_a_refresh_or_another_model_synthesizes_again(
     assert [n for n in activity.user_files() if n.startswith("pack")] == ["pack-rafting"]
 
 
-def test_a_failed_discovery_is_cached_until_a_refresh(same_footage, caplog, monkeypatch):
-    """#916: the LLM is not asked again for footage it gave nothing usable for."""
+def test_an_unusable_discovery_is_not_cached_and_asked_again(same_footage, caplog):
+    """#1479: footage the LLM gave nothing usable for is asked again on the next run."""
     broken = _stub({})
-    rec = activity.resolve(same_footage("a"), ask=broken)
+    with caplog.at_level(logging.INFO, logger="cutpoint.activity"):
+        rec = activity.resolve(same_footage("a"), ask=broken)
     assert rec["source"] == "fallback" and _synths(broken) == 2  # the retry asks for less
     assert rec["discovery"]["attempts"] == 2 and rec["discovery"]["cached"] is False
-    (entry,) = _cached_discoveries()
-    assert json.loads(entry.read_text(encoding="utf-8"))["failed"] == "no usable profile"
+    assert "failed" not in rec["discovery"] and not _cached_discoveries()
+    assert "asked again next run" in caplog.text
     good = _stub(PACK_RAFTING)
-    with caplog.at_level(logging.INFO, logger="cutpoint.activity"):
-        rec = activity.resolve(same_footage("b"), ask=good)
-    assert rec["source"] == "fallback" and rec["discovery"] == {"cached": True}
-    assert not good.calls  # not even the description
-    assert "--refresh-profile asks it again" in caplog.text
-    # another model is asked
-    monkeypatch.setattr(activity, "default_ask", lambda **kw: (good, "m2"))
-    assert activity.resolve(same_footage("c"))["source"] == "synthesized"
-    # --refresh-profile asks again, and the profile replaces the failure
-    rec = activity.resolve(same_footage("d"), ask=good, refresh=True)
-    assert rec["source"] == "synthesized" and _synths(good) == 2
-    assert activity.resolve(same_footage("e"), ask=good)["source"] == "synthesized"
+    rec = activity.resolve(same_footage("b"), ask=good)
+    assert rec["source"] == "synthesized" and _synths(good) == 1
+    assert activity.resolve(same_footage("c"), ask=good)["source"] == "synthesized"
+    assert _synths(good) == 1  # a usable one is cached
+
+
+def test_an_older_runs_cached_failure_is_asked_again(same_footage):
+    """#1479: a ``failed`` entry an earlier Cutpoint cached is ignored, not reused."""
+    good = _stub(PACK_RAFTING)
+    activity.resolve(same_footage("a"), ask=good)
+    (entry,) = _cached_discoveries()
+    cached = json.loads(entry.read_text(encoding="utf-8"))
+    failed = {k: v for k, v in cached.items() if k != "profile"} | {"failed": "no usable profile"}
+    entry.write_text(json.dumps(failed), encoding="utf-8")
+    rec = activity.resolve(same_footage("b"), ask=good)
+    assert rec["source"] == "synthesized" and rec["discovery"]["cached"] is False
     assert _synths(good) == 2
+    assert "profile" in json.loads(entry.read_text(encoding="utf-8"))  # replaced
 
 
 def test_footage_without_reachable_sources_is_not_cached(tmp_path: Path, footage, fake_clip):
@@ -655,30 +661,28 @@ def test_without_a_crash_free_detect_caption_the_name_is_one():
     assert activity.synthesize("", None, _stub(raw), [])["detect"] == ["Skiing in deep snow."]
 
 
-def test_only_unusable_replies_are_remembered(same_footage, monkeypatch):
-    """A quick None is a request error (Ollama down or loading) and a slow None a timeout:
-    the next run asks again (#1085). An unusable reply is cached."""
+def test_no_failed_discovery_is_remembered(same_footage, monkeypatch):
+    """A quick None is a request error (Ollama down or loading), a slow None a timeout and
+    ``{}`` an unusable reply: the next run asks again after each (#1085, #1479)."""
     down = _stub(None)
     rec = activity.resolve(same_footage("a"), ask=down)
     assert rec["source"] == "fallback" and _synths(down) == 2
-    assert rec["discovery"]["answered"] == [False, False] and "failed" not in rec["discovery"]
+    assert rec["discovery"]["answered"] == [False, False]
     assert not _cached_discoveries()
     activity.resolve(same_footage("b"), ask=down)
     assert _synths(down) == 4  # asked again
     assert rec["discovery"]["timed_out"] == [False, False]  # a plain function says nothing
     timeout = _Rater("timeout")  # the request ran out of its timeout
     rec = activity.resolve(same_footage("c"), ask=timeout)
-    # still the fallback, but nothing is remembered
     assert timeout.calls == 2 and rec["discovery"]["timed_out"] == [True, True]
-    assert rec["source"] == "fallback" and "failed" not in rec["discovery"]
-    assert not _cached_discoveries()
+    assert rec["source"] == "fallback" and not _cached_discoveries()
     activity.resolve(same_footage("d"), ask=timeout)
     assert timeout.calls == 4  # asked again
-    broken = _stub({})  # an unusable reply, also a slow one: remembered
+    broken = _stub({})  # an unusable reply
     rec = activity.resolve(same_footage("e"), ask=broken)
-    assert rec["source"] == "fallback" and len(_cached_discoveries()) == 1
+    assert rec["source"] == "fallback" and not _cached_discoveries()
     activity.resolve(same_footage("f"), ask=broken)
-    assert _synths(broken) == 2  # the two attempts of the first run; remembered
+    assert _synths(broken) == 4  # asked again
 
 
 class _Rater:
@@ -698,18 +702,14 @@ class _Rater:
         return self.why
 
 
-def test_a_none_reply_the_rater_calls_unusable_is_cached_a_request_failure_is_not(
-    same_footage, monkeypatch
-):
+def test_the_rater_tells_an_unusable_reply_from_a_request_failure(same_footage, monkeypatch):
     """#1085: ask_json is None for a bad reply too; ``last_failure`` tells them apart."""
     bad = _Rater("reply")
     rec = activity.resolve(same_footage("a"), ask=bad)
     assert rec["discovery"]["answered"] == [True, True] and bad.calls == 2
-    (entry,) = _cached_discoveries()
-    assert json.loads(entry.read_text(encoding="utf-8"))["failed"] == "no usable profile"
+    assert not _cached_discoveries()
     activity.resolve(same_footage("b"), ask=bad)
-    assert bad.calls == 2  # remembered
-    entry.unlink()
+    assert bad.calls == 4  # asked again
     down = _Rater("request")
     rec = activity.resolve(same_footage("c"), ask=down)
     assert rec["discovery"]["answered"] == [False, False] and not _cached_discoveries()
@@ -744,8 +744,8 @@ def test_ollama_ask_reports_why_a_call_failed(home, monkeypatch):
     assert unloads == [1]
 
 
-def test_the_last_attempt_decides_whether_a_failure_is_remembered(same_footage):
-    """#1085: an unusable first reply followed by no reply at all is asked again."""
+def test_each_attempt_records_whether_a_reply_came_back(same_footage):
+    """#1085: an unusable first reply followed by no reply at all."""
     replies = iter([{}, None])
     seen: list[str] = []
 
@@ -755,18 +755,17 @@ def test_the_last_attempt_decides_whether_a_failure_is_remembered(same_footage):
 
     stats: dict = {}
     assert activity.synthesize("kayaking", None, ask, [], stats) is None
-    assert stats["answered"] == [True, False] and "failed" not in stats
+    assert stats["answered"] == [True, False] and stats["attempts"] == 2
 
 
 def test_the_retry_is_skipped_after_a_first_attempt_near_the_timeout(monkeypatch):
     monkeypatch.setattr(activity, "PROFILE_TIMEOUT_S", 0)
     stats: dict = {}
     assert activity.synthesize("kayaking", None, _stub(None), [], stats) is None
-    assert stats["attempts"] == 1 and "failed" not in stats  # a timeout: asked again next run
+    assert stats["attempts"] == 1
     broken, stats = _stub({}), {}
     assert activity.synthesize("kayaking", None, broken, [], stats) is None
     assert len(broken.calls) == 1 and stats["attempts"] == 1 and len(stats["synth_s"]) == 1
-    assert "took" in stats["failed"]
 
 
 def test_describe_shows_the_most_different_frames(monkeypatch, fake_clip):

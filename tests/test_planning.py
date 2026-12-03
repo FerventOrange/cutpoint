@@ -106,14 +106,35 @@ def test_select_moments_skips_a_candidate_inside_a_picked_one(tmp_path):
     assert [c["id"] for c in chosen] == ["long", "far"]
 
 
-def test_select_moments_keeps_overlapping_candidates_of_other_sources_and_explicit_ids(tmp_path):
+def test_select_moments_keeps_overlapping_candidates_of_other_sources(tmp_path):
     project = _project(
         tmp_path, [_span("long", 9, 100, 400), _span("short", 8, 150, 160, source="b.mp4")]
     )
     assert [c["id"] for c in select_moments(project, top=2)[0]] == ["long", "short"]
-    (tmp_path / "x").mkdir()
-    project = _project(tmp_path / "x", [_span("long", 9, 100, 400), _span("short", 8, 150, 160)])
-    assert [c["id"] for c in select_moments(project, ids=["long", "short"])[0]] == ["long", "short"]
+    assert [c["id"] for c in select_moments(project, ids=["short", "long"])[0]] == ["short", "long"]
+
+
+def test_select_moments_ids_drop_a_later_id_overlapping_an_earlier_one(tmp_path, caplog):
+    project = _project(
+        tmp_path,
+        [_span("short", 9, 150, 160), _span("long", 8, 100, 400), _span("far", 7, 500, 510)],
+    )
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        chosen, _ = select_moments(project, ids=["long", "far", "short"])
+    assert [c["id"] for c in chosen] == ["long", "far"]  # the later-named one goes
+    [warn] = [w for w in session.warnings if w["code"] == "overlapping_ids_dropped"]
+    assert warn["message"] == (
+        "--ids: left out short (overlaps long), so no stretch is exported twice"
+    )
+    assert warn["message"] in caplog.text
+
+
+def test_select_moments_ids_keep_touching_spans_without_a_warning(tmp_path):
+    project = _project(tmp_path, [_span("a", 9, 100, 110), _span("b", 8, 110, 120)])
+    with jsonout.run("clips") as session:
+        chosen, _ = select_moments(project, ids=["b", "a"])
+    assert [c["id"] for c in chosen] == ["b", "a"]
+    assert session.warnings == []
 
 
 def test_select_moments_never_skips_an_overlapping_must_include_crash(tmp_path):

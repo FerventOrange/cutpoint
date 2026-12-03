@@ -101,6 +101,7 @@ So do these combinations:
 | `sequence_joins_dropped` | `assemble <project> --sequence` | The `joins` saved in `ui/review.json` are invalid (an old format, an unknown transition, a duplicate pair, a value that is no list), as `cutpoint ui` would refuse them: none of them is used, so every join takes `--transition`. The message gives the reason and names each join dropped (`a → b`, or `from → to`); `files` names `ui/review.json`. Set the joins again in `cutpoint ui`, or fix the file; `--joins` replaces them |
 | `sticky_edges_overlap` | `clips --sequence`, `assemble <project> --sequence` | Two fixed edges of clips of the same source overlap (dragged or rolled in `cutpoint ui`, `sticky_start` and `sticky_end`, or of a clip with `"speech_aware": false` or its smart edges off): they were split in the overlap as for two picks, so neither stays where it was dragged; the message names the clips. A dragged edge against one Cutpoint chose wins without a warning. Drag one of them out of the other clip |
 | `sticky_edge_dropped_clip` | `clips`, `assemble <project>` (with `--sequence` or `--segments`) | An edge that stays where it is (dragged or rolled in `cutpoint ui`, or of a clip with `"speech_aware": false` or its smart edges off) would leave an overlapping plain clip of the same source shorter than 1 s, so that clip was left out; the message names it and the clip beside it. `cutpoint ui` says "left out" on it. Trim it, or move the edge |
+| `overlapping_ids_dropped` | `clips`, `assemble <project>`, `360 director` with `--ids` | A named id overlaps one named before it in the same source, so it was left out; the message names it and the earlier one |
 | `join_no_room` | `assemble` with `--joins` | A Fade join has no room for one frame next to a clip (more than 45% of the shorter clip); `files` names the two clips. It becomes a cut |
 | `cache_remove_failed` | `cache`, the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | A cache folder could not be removed: a file in it is open in another program (Windows), or permission was denied. `files` names it. If it was renamed already, the next `cache --prune` or `--max-size` removes the rest |
 | `cache_over_cap` | `cache --max-size`, the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | The cache folder is still larger than the cap after every folder that may go was removed. The message says by how much and what is left: folders of projects (`cache --max-size SIZE --all` removes them; the automatic pass never does), folders in use (also the current run's sources), folders that could not be removed and other files, which are never removed. `files` names the cache folder |
@@ -1506,7 +1507,7 @@ The stretches feed the candidates:
 - A stretch no candidate overlaps (or one too long to widen them) nominates a candidate of its own that keeps the whole stretch (starting 1 s before it), not limited by the style's maximum length.
 - A candidate a stretch overlaps is widened to cover the whole stretch, but only when the result (the stretch and every candidate it overlaps) stays within 90 s. Several candidates one stretch overlaps become one, the best scoring; its id and signals stay. **The others stay in `highlights.json` under `widened_from.absorbed` but are no longer candidates, so `--ids` rejects their ids**; a moment you noted by id may be inside another candidate now. A longer stretch is a candidate of its own, over the candidates it overlaps, and those stay as they are. A widened candidate keeps only the part of the stretch that leads into its original moment: where the transcript has no speech for 8 s or more before the moment, it starts after that silence, and it ends before such a silence after the moment (the 90 s limit is checked before this). A re-run widens again from the original bounds.
 - A candidate a stretch overlaps gets up to 3 points on top of its other event points, scaled by the stretch's strength.
-- A pick skips a candidate that mostly overlaps one already picked from the same source (not with `--ids`), so a clip inside a long stretch is not picked twice.
+- A pick skips a candidate that mostly overlaps one already picked from the same source, so a clip inside a long stretch is not picked twice. With `--ids`, an id that overlaps one named before it at all is left out.
 - `--max-total` (and the `montage` kind) skips a dialogue candidate that is longer than what is left of the cap; it is not trimmed.
 - The default pick (plain `clips`, `suggested_top`) takes a dialogue candidate longer than a third of the style's target length, which it skips for other moments, while it fits in the room left of the target.
 
@@ -1838,11 +1839,11 @@ computer (a network folder) is not, so delete it by hand if no run is active.
 
 | Option | Meaning |
 |---|---|
-| `--top N` | Top N by score (default: the best moments that fit the style's target length, a moment longer than a third of it (a dialogue stretch may be longer) or that does not fit in the room left is skipped and the next one tried; a must-include crash is always kept, and if none fits the best one is taken). An automatic pick skips a candidate that mostly overlaps one already picked from the same source; `--ids` does not. |
-| `--ids ...` | Explicit candidate ids |
+| `--top N` | Top N by score (default: the best moments that fit the style's target length, a moment longer than a third of it (a dialogue stretch may be longer) or that does not fit in the room left is skipped and the next one tried; a must-include crash is always kept, and if none fits the best one is taken). An automatic pick skips a candidate that mostly overlaps one already picked from the same source. |
+| `--ids ...` | Explicit candidate ids, in this order. An id whose span overlaps one named before it in the same source is left out with a WARNING (`overlapping_ids_dropped`), so no stretch is exported twice |
 | `--segments FILE` | Export exactly the listed segments in the listed order |
 | `--sequence` | Export the project's [sequence](#sequence) (`ui/review.json`) in its order, at the edges `sequence show` plans with the default timing options (`--extend*`, `--tail-min`, `--tail-max`, `--event-tails`, `--event-window` and `--speech-max-*` move the edges, as on any export): `--smart-tail` and `--speech-aware` are on unless `--no-smart-tail` / `--no-speech-aware` (which turn them off on every row, event tails too), a row's own settings (see [sequence](#sequence)) are followed, exact rows cut hard. No saved sequence is `not_found`; an empty one an error |
-| `--max-total S` | Keep the best-scoring moments that fit in S seconds. An automatic pick skips a candidate that mostly overlaps one already picked from the same source; `--ids` does not. |
+| `--max-total S` | Keep the best-scoring moments that fit in S seconds. An automatic pick skips a candidate that mostly overlaps one already picked from the same source. |
 | `--order` | `chronological`, `score`, `story` (default, except `commentary`: `chronological`; opens with the second-best moment, ends with the best) or `arc` (the default with `--mix`) |
 | `--vertical` | Centre-crop to 9:16, 1080x1920. Default folder `clips_vertical` |
 | `--size WxH` | Output resolution (even numbers). Default: the orientation with most footage (by moment length), its largest source's size, short side capped at 1080. Ignored with `--vertical` |
@@ -2575,13 +2576,11 @@ saved to the library with `"source": "discovered"` (a file with the same content
 and renames it when the answer names a different activity),
 so the next similar video finds it. The profile is also cached per footage (the files, the
 model, `--context` and the prompts), so the same footage in a new project gets the same profile
-without asking the model again. A discovery the model answered unusably is
-remembered the same way: the model is not asked again for that footage until
-`--refresh-profile`, another model or a new Cutpoint version (an INFO line says so); a
-timeout or a connection error is not, so the next run asks again (the run that timed out still
-uses the nearest library profile, else `generic`). `activity.json` records the time it took in
+without asking the model again. A discovery that failed (an unusable answer, a timeout or a
+connection error) is not kept, so the next run asks again (the run that failed still uses the
+nearest library profile, else `generic`). `activity.json` records the time it took in
 `discovery` (`describe_s`, `attempts`, per attempt `synth_s`, `answered` (a reply came
-back, usable or not) and `timed_out`, `failed` with the reason when the failure is remembered; `cached: true` when an earlier
+back, usable or not) and `timed_out`; `cached: true` when an earlier
 result was reused), and `crashes.json` the profile step in `timings.profile_s`. The shorter
 retry is skipped when the first attempt took nearly the whole timeout. In
 `analyze` and `edit` it runs whenever a local Ollama answers, without `--vision`, and is quiet:
@@ -2594,7 +2593,7 @@ Without `--context`, `profile`, `crashes` and `events` use the `settings.context
 |---|---|
 | `--activity NAME` | Use `generic` or a profile of your library (`cutpoint profile list`). An unknown name is `bad_args`. Default: found in your library or discovered from the footage |
 | `--context TEXT` | What the video is, in the user's words. The local LLM turns it into extra crash captions and slang on top of the profile. A changed text rebuilds the profile. It is also recorded as the project's `settings.context` in `highlights.json` (as `analyze --context`), so re-analyses and `events` use the latest description. Without it, the `settings.context` of `analyze --context` is used while the project has no `activity.json` yet, or with `--refresh-profile` |
-| `--refresh-profile` | Ignore `activity.json` and the profile (or failed discovery) cached for this footage, and detect or build the profile again, and replace the cached one, also in your library. Footage that matches a library profile keeps it unless you give `--context`; to start over, run `cutpoint profile delete NAME` first |
+| `--refresh-profile` | Ignore `activity.json` and the profile cached for this footage, and detect or build the profile again, and replace the cached one, also in your library. Footage that matches a library profile keeps it unless you give `--context`; to start over, run `cutpoint profile delete NAME` first |
 | `--ollama-url`, `--ollama-model` | The Ollama server and model that build the profile, as on [`analyze`](#analyze) (a flag left out takes its default). A new profile needs no deleting of `activity.json` to use them: add `--refresh-profile` |
 | `--json` | One [result envelope](#json-output) on stdout; `outputs` holds the `activity.json` record (`name`, `source` (`flag`, `library`, `synthesized`, `context` or `fallback`), `scores`, `description`, `profile`) and `activity_file`. Output of the local model never reaches stdout |
 

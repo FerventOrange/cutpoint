@@ -69,7 +69,9 @@ def select_moments(
             when ``max_total`` is given, else the best moments that fit the
             style's ``target_total`` (:func:`~cutpoint.default_fit.fit_target`; their count is
             the analysis' ``suggested_top``), or without a target ``suggested_top`` (or 5).
-        ids: Exact candidate ids, in this order (overrides ``top``).
+        ids: Exact candidate ids, in this order (overrides ``top``). An id whose span
+            overlaps one named before it in the same source is dropped with an
+            ``overlapping_ids_dropped`` WARNING, so no stretch is exported twice.
         max_total: Keep the best-scoring chosen moments whose summed duration
             fits in this many seconds.
 
@@ -116,7 +118,7 @@ def select_moments(
         missing = [i for i in ids if i not in by_id]
         if missing:
             raise jsonout.ArgumentError(f"Unknown ids: {', '.join(missing)}")
-        chosen = [by_id[i] for i in ids]
+        chosen = _without_overlaps([by_id[i] for i in ids])
     else:
         ranked = sorted((c for c in cands if not pool_record.is_pool(c)), key=lambda c: -c["score"])
         target = (data.get("settings") or {}).get("target_total")
@@ -151,6 +153,36 @@ def select_moments(
     if not chosen:
         raise ValueError("No moments selected")
     return chosen, style_name(data)
+
+
+def _without_overlaps(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``named`` (candidates of ``--ids``, in order) without each one whose span overlaps
+    one kept before it (:func:`~cutpoint.default_fit.span_overlaps`; a candidate without a
+    span overlaps nothing), with an ``overlapping_ids_dropped`` WARNING naming them."""
+    keys = ("source", "start", "end")
+    kept: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    for c in named:
+        spanned = all(k in c for k in keys)
+        hit = next(
+            (
+                k
+                for k in kept
+                if spanned and all(x in k for x in keys) and default_fit.span_overlaps(c, k)
+            ),
+            None,
+        )
+        if hit is None:
+            kept.append(c)
+        else:
+            dropped.append(f"{c['id']} (overlaps {hit['id']})")
+    if dropped:
+        jsonout.log_warn(
+            "overlapping_ids_dropped",
+            f"--ids: left out {', '.join(dropped)}, so no stretch is exported twice",
+            logger=logger,
+        )
+    return kept
 
 
 def _reserve(
