@@ -816,6 +816,7 @@ def plan_edges(
     language: str | None = None,
     memo: PlanMemo | None = None,
     speech_events: dict[str, list[dict[str, Any]]] | None = None,
+    left_out: dict[str, str] | None = None,
 ) -> list[ClipPlan]:
     """The in/out points of the clips of ``ordered`` moments as they export: tails, padding
     and the speech-aware pass of :func:`plan_clips`, without the crops (``crop`` is None).
@@ -833,7 +834,8 @@ def plan_edges(
     limit, the tail and event-tail settings and its source's events). ``speech_events``: the
     project's events grouped (:func:`load_events`) for the speech pass, from a caller that
     keeps them grouped (``events`` and these then take their digests from ``memo``); None:
-    the pass reads events.json itself.
+    the pass reads events.json itself. ``left_out``: filled with ``{moment id: why}`` for each
+    moment left out beside a fixed edge (#1467; :func:`boundaries.separate`).
     """
     with sources.parts_memo():  # one look at each source's cached parts for every row
         return _plan_edges(
@@ -849,6 +851,7 @@ def plan_edges(
             language=language,
             memo=memo,
             speech_events=speech_events,
+            left_out=left_out,
         )
 
 
@@ -866,6 +869,7 @@ def _plan_edges(
     language: str | None,
     memo: PlanMemo | None,
     speech_events: dict[str, list[dict[str, Any]]] | None = None,
+    left_out: dict[str, str] | None = None,
 ) -> list[ClipPlan]:
     ordered = _held_at_exact(ordered)  # a plain moment's edges stop at an exact one
     names = [f"{i:03d}_{slugify(m.get('label', ''), 40)}.mp4" for i, m in enumerate(ordered, 1)]
@@ -958,6 +962,7 @@ def _plan_edges(
         )
 
     _drop_nested_plain(plans, speech)
+    ids = {plan.name: plan.entry.get("id") for plan in plans}
     speech_recs = speech_pass(
         plans,
         speech,
@@ -970,6 +975,11 @@ def _plan_edges(
     )
     for plan in plans:
         plan.speech = speech_recs.get(plan.name)
+    for name, rec in speech_recs.items():  # left out beside a fixed edge (#1467): say why
+        if "dropped_beside" in rec and left_out is not None and ids.get(name) is not None:
+            left_out[ids[name]] = (
+                f"left out: under {boundaries.MIN_BOUNDARY_CLIP_S:g} s beside a fixed edge"
+            )
     _warn_sticky_overlap(plans)
     return plans
 
@@ -989,8 +999,8 @@ def _warn_sticky_overlap(plans: list[ClipPlan]) -> None:
         named = ", ".join(f"{a} and {b}" for a, b in pairs)
         jsonout.log_warn(
             "sticky_edges_overlap",
-            f"Dragged edges overlap, so they were split in the overlap: {named}. "
-            "Drag one of them out of the other clip",
+            f"Fixed edges overlap (dragged, or of a clip with speech-aware cuts off), so they "
+            f"were split in the overlap: {named}. Move one of them out of the other clip",
             logger=logger,
         )
 

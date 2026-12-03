@@ -129,3 +129,31 @@ test('"exports as" is the plan of the row with its own settings', async (t) => {
   assert.equal(m.$('#cutOut').textContent, '8.50 s');
   assert.equal(m.$('#cutTail').textContent, '+0.50 s speech-aware');
 });
+
+test('a clip that is no analyzed moment gets "Unstick edges": it clears only the sticky flags (#1467)', async (t) => {
+  const p = makeProject();
+  const c = p.highlights.candidates.find((x) => x.id === 'h001');
+  p.review = { segments: [{ id: 'r1', source: c.source, start: 30, end: 40, label: 'added', sticky_end: true }] };
+  const m = await page(t, { project: p });
+  const btn = m.$('#resetBtn');
+  assert.equal(btn.textContent, 'Unstick edges');
+  assert.equal(btn.disabled, false);
+  await m.click('#resetBtn');
+  const row = await m.row();
+  assert.deepEqual([row.start, row.end], [30, 40], 'the trim stays');
+  assert.deepEqual(flags(row), {});
+  assert.equal(btn.disabled, true, 'nothing left to unstick');
+  await m.click('#undoBtn');
+  assert.deepEqual(flags(await m.row()), { sticky_end: true }, 'one undo step');
+});
+
+test('a clip the export leaves out says why on its Sequence row (#1467)', async (t) => {
+  const m = await page(t, {
+    project: oneRow(),
+    routes: { 'POST /api/projects/p1/edges': () => ({ edges: { h001: { start: 10, end: 10, reason: 'left out: under 1 s beside a fixed edge' } } }) },
+  });
+  t.mock.timers.tick(400);
+  await m.page.settle();
+  const row = m.$('#seqList li[data-id=h001]');
+  assert.match(row.textContent, /left out: under 1 s beside a fixed edge/);
+});

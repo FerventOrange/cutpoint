@@ -288,7 +288,7 @@ class EdgePlanner:
             out = {**raw, **planned}
             for rid in dropped:  # the export leaves a clip inside a longer one out
                 out[rid] = (raw[rid][0], raw[rid][0])
-                reasons[rid] = "inside another clip"
+                reasons.setdefault(rid, "inside another clip")  # or beside a fixed edge
             if whole:  # a source that could not be read may be back at the next ask
                 kept[key] = (out, reasons)
                 while len(kept) > cap:
@@ -447,6 +447,7 @@ class EdgePlanner:
         if not moments:
             return {}, {}, False, set()
         padding = Padding.from_args(None, opts.extend_start, opts.extend_end)
+        left_out: dict[str, str] = {}  # why a row is left out beside a fixed edge (#1467)
         plans = plan_edges(
             moments,
             self.project,
@@ -462,7 +463,9 @@ class EdgePlanner:
             ),
             speech=SpeechSettings.from_style(
                 style,
-                enabled=True,
+                # off as the export's --no-speech-aware: no pass, so rows off only through it
+                # are not held fixed against each other (planning.speech_pass)
+                enabled=speech_aware,
                 max_extend=opts.speech_max_extend,
                 max_lead=opts.speech_max_lead,
             ),
@@ -470,6 +473,7 @@ class EdgePlanner:
             language=_language(hl),
             memo=self._memo,
             speech_events=grouped or {},
+            left_out=left_out,
         )
         planned = {p.entry["id"]: (round(p.start, 3), round(p.end, 3)) for p in plans}
         reasons = {
@@ -478,7 +482,7 @@ class EdgePlanner:
             if (why := _reason(p))
             and (round(p.start, 3), round(p.end, 3))
             != (float(p.entry["start"]), float(p.entry["end"]))
-        }
+        } | left_out
         dropped = {m["id"] for m in moments} - {p.entry["id"] for p in plans}
         return planned, reasons, len(infos) == len(io_paths), dropped
 

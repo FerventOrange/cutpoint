@@ -374,3 +374,115 @@ def test_two_dragged_edges_that_overlap_are_split_with_a_warning(
     assert code == 0, doc["error"]
     [warn] = [w for w in doc["warnings"] if w["code"] == "sticky_edges_overlap"]
     assert "001_m1.mp4 and 002_m2.mp4" in warn["message"]
+
+
+# ------------------------------------------- a clip's own edges off holds them (review F1, F2)
+def _order(p: Path) -> list[tuple[float, float]]:
+    manifest = json.loads((p / "clips" / "manifest.json").read_text(encoding="utf-8"))
+    return [(c["start"], c["end"]) for c in manifest["clips"]]
+
+
+OFF = {"smart_tail": False, "speech_aware": False}
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("pad", [False, True])
+@pytest.mark.parametrize("side", ["after", "before"])
+def test_a_clip_with_its_own_smart_edges_off_holds_its_edges_and_a_plain_neighbour_gives_way(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys, side: str, pad: bool
+) -> None:
+    """A plain clip ending (or starting) mid-speech, or padded, next to a clip toggled off:
+    the plain one stops at it, the off one stays at its trim, nothing plays twice, and the
+    export cuts what the planner shows."""
+    monkeypatch.setattr(sources, "source_words", _words)  # speech 1.0-2.4 s
+    source = str(video)
+    if side == "after":  # plain 0.5-2.0 runs on into the speech; the off clip follows
+        segs = [_row(source, 0.5, 2.0, 1), _row(source, 2.0, 4.0, 2, **OFF)]
+    else:  # plain 1.2-3.0 leads back into the speech; the off clip comes before
+        segs = [_row(source, 0.0, 1.2, 1, **OFF), _row(source, 1.2, 3.0, 2)]
+    p = _project(home, source, segs)
+    opts = edges.ExportOptions(extend_start=0.5, extend_end=0.5) if pad else None
+    planned = edges.EdgePlanner(p).plan(segs, options=opts)
+    got = [planned[s["id"]] for s in segs]
+    off = 1 if side == "after" else 0
+    assert got[off] == pytest.approx((segs[off]["start"], segs[off]["end"]), abs=0.01)
+    assert got[0][1] <= got[1][0] + 0.001, "nothing plays twice"
+    argv = ["clips", "p", "--sequence"]
+    if pad:
+        argv += ["--extend-start", "0.5", "--extend-end", "0.5"]
+    code, doc = run_json(capsys, argv)
+    assert code == 0, doc["error"]
+    assert _order(p) == pytest.approx(got, abs=0.01)
+
+
+@needs_ffmpeg
+def test_rows_off_only_through_the_export_s_switch_are_cut_as_before(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """--no-speech-aware turns the pass off: two overlapping rows are not held against each
+    other, so they keep their trims, planned and exported alike, as before #1467."""
+    monkeypatch.setattr(sources, "source_words", _words)
+    source = str(video)
+    segs = [_row(source, 0.5, 2.5, 1), _row(source, 2.0, 4.0, 2)]
+    p = _project(home, source, segs)
+    planned = edges.EdgePlanner(p).plan(segs, smart_tail=False, speech_aware=False)
+    want = [(0.5, 2.5), (2.0, 4.0)]
+    assert [planned[s["id"]] for s in segs] == pytest.approx(want, abs=0.01)
+    code, doc = run_json(
+        capsys, ["clips", "p", "--sequence", "--no-speech-aware", "--no-smart-tail"]
+    )
+    assert code == 0, doc["error"]
+    assert _order(p) == pytest.approx(want, abs=0.01)
+    assert not {"sticky_edges_overlap", "sticky_edge_dropped_clip"} & {
+        w["code"] for w in doc["warnings"]
+    }
+
+
+@needs_ffmpeg
+def test_a_segments_file_row_with_speech_aware_off_holds_against_a_plain_neighbour(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(sources, "source_words", _words)
+    source = str(video)
+    p = _project(home, source, [])
+    seg_file = home / "segs.json"
+    rows = [
+        {"source": source, "start": 0.5, "end": 2.0, "label": "a"},
+        {"source": source, "start": 2.0, "end": 4.0, "label": "b", "speech_aware": False},
+    ]
+    seg_file.write_text(json.dumps(rows), encoding="utf-8")
+    code, doc = run_json(capsys, ["clips", "p", "--segments", str(seg_file)])
+    assert code == 0, doc["error"]
+    (_, a_end), b = _order(p)
+    assert a_end <= 2.001 and b == pytest.approx((2.0, 4.0), abs=0.01)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("fixed", [{"sticky_end": True}, OFF], ids=["dragged", "own_off"])
+@pytest.mark.parametrize("b_end", [5.1, 6.5], ids=["too_short", "keeps_1s"])
+def test_a_neighbour_a_fixed_edge_would_leave_under_1_s_is_left_out(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys, fixed: dict, b_end: float
+) -> None:
+    """A 2-5 s with its end fixed and plain B from 3 s: A stays 2-5 whatever, and B gives way
+    to 5 s; left with under 1 s (to 5.1) it is left out with a warning and a reason, planned
+    and exported alike; left with 1.5 s (to 6.5) it is shortened and nothing is dropped."""
+    monkeypatch.setattr(sources, "source_words", _no_words)
+    source = str(video)
+    a = _row(source, 2.0, 5.0, 1, **fixed)
+    b = _row(source, 3.0, b_end, 2)
+    p = _project(home, source, [a, b])
+    planned, reasons = edges.EdgePlanner(p).explain([a, b])
+    assert planned[a["id"]] == pytest.approx((2.0, 5.0), abs=0.01)
+    code, doc = run_json(capsys, ["clips", "p", "--sequence"])
+    assert code == 0, doc["error"]
+    codes = [w["code"] for w in doc["warnings"]]
+    if b_end < 6:
+        assert planned[b["id"]][1] - planned[b["id"]][0] == pytest.approx(0.0)
+        assert reasons[b["id"]] == "left out: under 1 s beside a fixed edge"
+        assert _order(p) == pytest.approx([(2.0, 5.0)], abs=0.01)
+        [warn] = [w for w in doc["warnings"] if w["code"] == "sticky_edge_dropped_clip"]
+        assert "002_m2.mp4 (beside 001_m1.mp4)" in warn["message"]
+    else:
+        assert planned[b["id"]] == pytest.approx((5.0, 6.5), abs=0.01)
+        assert _order(p) == pytest.approx([(2.0, 5.0), (5.0, 6.5)], abs=0.01)
+        assert "sticky_edge_dropped_clip" not in codes

@@ -1180,13 +1180,20 @@ async function outputPage(t, output, entry, over = {}) {
 test('a set_output preview names each setting before and after, the exported length and the timeline note (#1385)', async (t) => {
   const m = await outputPage(t, { vertical: true, captions: false, smart_tail: false }, ENTRY, { length_before: 62.4, length: 55.1 });
   assert.equal(m.$('#propOutput').hidden, false);
-  assert.equal(m.$('#propOutput').textContent, 'Output: Vertical 9:16 off → on; Burn in captions (already off); Smart tails on → off; 62 s → 55 s as exported. Applies to the next export.');
+  assert.equal(m.$('#propOutput').textContent, 'Output: Vertical 9:16 off → on; Burn in captions (already off); Smart edges on → off; 62 s → 55 s as exported. Applies to the next export.');
   m.$('#optFormat').value = 'fcpxml';
   m.$('#optFormat').dispatchEvent(new m.page.window.Event('change'));
   await m.page.settle();
   await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
   assert.match(m.$('#propOutput').textContent, /Burn in captions \(already off\) \(off with the fcpxml Output format\)/);
 });
+
+for (const [output, shown] of [[{ speech_aware: false }, 'Smart edges on → off'], [{ smart_tail: true, speech_aware: false }, 'Smart edges on → off'], [{ smart_tail: true, speech_aware: true }, 'Smart edges (already on)']]) {
+  test(`a set_output of ${JSON.stringify(output)} previews one Smart edges entry: ${shown} (#1467)`, async (t) => {
+    const m = await outputPage(t, output, ENTRY);
+    assert.equal(m.$('#propOutput').textContent, `Output: ${shown}. Applies to the next export.`);
+  });
+}
 
 test('Apply of a set_output proposal sets the Export panel, saves it, links the audio transition and undoes as one step (#1385)', async (t) => {
   const after = { ...OUTPUT, vertical: true, captions: true, transition: 'fade' };

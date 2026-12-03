@@ -1450,8 +1450,12 @@ function drawCut(c) {
   tail.textContent = tail.hidden ? '' : `${added > 0 ? '+' : '−'}${Math.abs(added).toFixed(2)} s ${why ?? 'tail'}`;
   const reset = $('#resetBtn');
   const had = document.activeElement === reset; // read first: disabling a focused button drops its focus
-  reset.disabled = !c.cand || (c.start === c.cand.start && c.end === c.cand.end && !c.sticky_start && !c.sticky_end);
-  reset.title = c.cand ? `Back to the analyzed ${fmt(c.cand.start)} to ${fmt(c.cand.end)}` : '';
+  const sticky = !!(c.sticky_start || c.sticky_end);
+  // a clip that is no analyzed moment (an added range, a piece) has no range to go back to: the
+  // button only unsticks its edges (#1467)
+  reset.disabled = c.cand ? c.start === c.cand.start && c.end === c.cand.end && !sticky : !sticky;
+  reset.textContent = c.cand ? 'Reset to moment' : 'Unstick edges';
+  reset.title = c.cand ? `Back to the analyzed ${fmt(c.cand.start)} to ${fmt(c.cand.end)}` : 'Let the export move the edges you dragged again; the trim stays';
   if (reset.disabled && had) $('#startHandle').focus();
   drawSmartClip(c);
 }
@@ -2843,9 +2847,12 @@ const ROW_LABELS = {
 const seqDur = (s, range) => {
   // a tail (or a speech-aware end) runs the export past the cut: say so under the exported length
   const tail = planned(s).end - s.end > 0.05;
+  // the export leaves it out (inside another clip, or under 1 s beside a fixed edge): say why
+  const out = exportedLen(s) < 0.005 && planned(s).reason;
   return h('span', { class: 'seq-dur tc', text: `${exportedLen(s).toFixed(1)} s` },
     h('span', { class: 'vh', text: `, ${range}` }),
     tail ? h('span', { class: 'seq-tail', text: `cut ${(s.end - s.start).toFixed(1)} s + tail` }) : null,
+    out ? h('span', { class: 'seq-tail', text: out }) : null,
     // a clip that is ready says nothing; one that is not gets the icon-only badge of the Moments tiles
     prepState(srcOf(s.source), s) === 'ready' ? null : prepBadge(srcOf(s.source), s, true));
 };
@@ -5097,7 +5104,16 @@ function bind() {
   showPlaying(false);
   $('#resetBtn').addEventListener('click', () => {
     const c = current();
-    if (!c?.cand) return;
+    if (!c) return;
+    if (!c.cand) { // Unstick edges: the trim stays, the export may move its edges again
+      if (!c.seg || !(c.seg.sticky_start || c.seg.sticky_end)) return;
+      remember();
+      delete c.seg.sticky_start;
+      delete c.seg.sticky_end;
+      changed();
+      renderTrim();
+      return;
+    }
     remember();
     if (c.seg) {
       c.seg.start = c.cand.start;

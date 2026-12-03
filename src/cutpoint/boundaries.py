@@ -610,13 +610,53 @@ def nested(
     return inner
 
 
+def _too_short_beside_sticky(clips: list[ClipBounds]) -> list[ClipBounds]:
+    """Remove from ``clips`` and return each clip a sticky edge of an overlapping same-source
+    neighbour would leave shorter than :data:`MIN_BOUNDARY_CLIP_S` (#1467): the sticky edge stays
+    put and the clip is left out, recorded as ``dropped_beside`` (the neighbour's name) and logged
+    as a WARNING. Two sticky edges are split instead (:func:`separate`)."""
+    gone: list[ClipBounds] = []
+    while True:
+        hit = None
+        groups: dict[str, list[ClipBounds]] = {}
+        for c in clips:
+            groups.setdefault(c.key, []).append(c)
+        for group in groups.values():
+            group.sort(key=lambda c: (c.keep_start, c.keep_end))
+            for a, b in pairwise(group):
+                if a.end <= b.start + 1e-6 or a.sticky_end == b.sticky_start:
+                    continue
+                if a.sticky_end and b.end - a.end < MIN_BOUNDARY_CLIP_S:
+                    hit = (b, a)
+                elif b.sticky_start and b.start - a.start < MIN_BOUNDARY_CLIP_S:
+                    hit = (a, b)
+                if hit:
+                    break
+            if hit:
+                break
+        if hit is None:
+            return gone
+        loser, winner = hit
+        loser.record["dropped_beside"] = winner.name
+        logger.warning(
+            "Dropped %s: the fixed edge of %s leaves it shorter than %g s",
+            loser.name,
+            winner.name,
+            MIN_BOUNDARY_CLIP_S,
+        )
+        clips.remove(loser)
+        gone.append(loser)
+
+
 def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
     """Split overlapping ranges of same-source clips (no footage shown twice).
 
     The cut goes in the longest speech-free stretch between the two picks; if
     the picks themselves overlap, in the middle of the overlap. A sticky edge (one the user
-    dragged, #1467) stays put and the neighbour's edge gives way; two sticky edges are split as
-    before, recorded as ``sticky_overlap`` on both. A clip inside
+    dragged, #1467) stays put and the neighbour's edge gives way; a neighbour that would be left
+    shorter than :data:`MIN_BOUNDARY_CLIP_S` is dropped instead (recorded as ``dropped_beside``,
+    logged and returned; :func:`_too_short_beside_sticky`). Two sticky edges are split as before,
+    recorded as ``sticky_overlap`` on both. A clip inside
     another's range (:func:`nested`) is dropped instead (a cut would split the outer one):
     it is removed from ``clips``, logged as a WARNING, and returned.
     """
@@ -630,6 +670,7 @@ def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
     dropped = [clips[i] for i in inner]
     if dropped:
         clips[:] = [c for i, c in enumerate(clips) if i not in inner]
+    dropped += _too_short_beside_sticky(clips)
     groups: dict[str, list[ClipBounds]] = {}
     for c in clips:
         groups.setdefault(c.key, []).append(c)

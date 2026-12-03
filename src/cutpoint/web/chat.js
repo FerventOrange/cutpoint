@@ -22,6 +22,8 @@ const ANALYSIS_SENDS = 'the whole transcripts of the footage (everything said in
 const FRAMES_SENDS = (host) => `To answer questions about what can be seen, the assistant can watch a few moments. Each one sends ${host} one image of 6 to 9 frames from the moment's clip, with its times, transcript and detected sounds. Nothing was sent. You allow it once for this project and host; Cutpoint saves it in config.json.`;
 // set_output's fields (#1385) as the Export panel names them
 const OUTPUT_NAMES = { vertical: 'Vertical 9:16', captions: 'Burn in captions', loudnorm: 'Normalize loudness', transition: 'Video transition', smart_tail: 'Smart tails', speech_aware: 'Speech-aware cuts' };
+// the panel's one box for smart_tail and speech_aware (#1467), as the preview names them (shownFields)
+const SHOWN_NAMES = { ...OUTPUT_NAMES, smart_edges: 'Smart edges' };
 const CHANGE_NAMES = { added: 'added', removed: 'removed', moved: 'moved', lengthened: 'lengthened', shortened: 'shortened', trimmed: 'trimmed', relabelled: 'renamed' };
 // the Sequence tab's line when Smart tails, Speech-aware cuts or a Cut Timing field changed since a proposal was planned
 const TIMING_NOTE = 'The timing settings (Smart edges or Cut Timing) changed since this was proposed: Apply plans it again with them.';
@@ -89,20 +91,35 @@ const outputValue = (v) => (typeof v === 'boolean' ? (v ? 'on' : 'off') : `${Str
 /** The fields of a set_output op ``o`` that the panel has: ``[[field, value]]``. */
 const outputFields = (o) => Object.entries(o ?? {}).filter(([k]) => k in OUTPUT_NAMES);
 
+/**
+ * outputFields as the panel shows them: smart_tail and speech_aware are its one Smart edges box (#1467),
+ * so they are one ``smart_edges`` entry, off when either is off (as withOutput applies them).
+ */
+const shownFields = (o) => {
+  const fields = outputFields(o);
+  const smart = fields.filter(([k]) => k === 'smart_tail' || k === 'speech_aware');
+  if (!smart.length) return fields;
+  const at = fields.findIndex(([k]) => k === smart[0][0]);
+  const rest = fields.filter(([k]) => k !== 'smart_tail' && k !== 'speech_aware');
+  rest.splice(at, 0, ['smart_edges', smart.every(([, v]) => v)]);
+  return rest;
+};
+
 /** The settings an applied change set (its history ``output``): those its Apply changed; all it set when the page sent none before. */
 const outputChanged = (rec) => (rec?.after ? Object.fromEntries(outputFields(rec.after).filter(([k, v]) => rec.before?.[k] !== v)) : null);
 
 /**
  * The preview's line of a set_output op (#1385), from the panel as it is now: "Output: Vertical 9:16 off → on;
- * Burn in captions (already on); Smart tails on → off; 62 s → 55 s as exported. Applies to the next export."
+ * Burn in captions (already on); Smart edges on → off; 62 s → 55 s as exported. Applies to the next export."
  * Captions and loudness note that a timeline Output format turns them off.
  */
 function outputText(p) {
-  const now = outputChoice();
+  const choice = outputChoice();
+  const now = { ...choice, smart_edges: choice.smart_tail && choice.speech_aware };
   const format = $('#optFormat').value;
-  const parts = outputFields(p.output).map(([k, v]) => {
+  const parts = shownFields(p.output).map(([k, v]) => {
     const off = (k === 'captions' || k === 'loudnorm') && format !== 'mp4' ? ` (off with the ${format} Output format)` : '';
-    return now[k] === v ? `${OUTPUT_NAMES[k]} (already ${outputValue(v)})${off}` : `${OUTPUT_NAMES[k]} ${outputValue(now[k])} → ${outputValue(v)}${off}`;
+    return now[k] === v ? `${SHOWN_NAMES[k]} (already ${outputValue(v)})${off}` : `${SHOWN_NAMES[k]} ${outputValue(now[k])} → ${outputValue(v)}${off}`;
   });
   if (Number.isFinite(p.length_before) && Number.isFinite(p.length)) parts.push(`${Math.round(p.length_before)} s → ${Math.round(p.length)} s as exported`);
   return `Output: ${parts.join('; ')}. Applies to the next export.`;
@@ -119,7 +136,7 @@ function changeParts(diff, color = null, output = null) {
   for (const r of diff ?? []) for (const c of r.changes) n[c] = (n[c] ?? 0) + 1;
   const parts = Object.keys(CHANGE_NAMES).filter((c) => n[c]).map((c) => `${n[c]} ${CHANGE_NAMES[c]}`);
   if (color) parts.push(`Color ${colorText(color).toLowerCase()}`);
-  for (const [k, v] of outputFields(output)) parts.push(`${OUTPUT_NAMES[k]} ${outputValue(v)}`);
+  for (const [k, v] of shownFields(output)) parts.push(`${SHOWN_NAMES[k]} ${outputValue(v)}`);
   return parts;
 }
 

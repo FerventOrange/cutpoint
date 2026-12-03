@@ -98,7 +98,8 @@ So do these combinations:
 | `kept_sources` | `clips`, `extend` | A file the run reads, or the clips were cut from, was not replaced |
 | `join_unmatched` | `assemble` with `--joins` | A pair in the joins file is not two clips next to each other in this order; `files` names the two clips. That join uses `--transition` |
 | `sequence_joins_dropped` | `assemble <project> --sequence` | The `joins` saved in `ui/review.json` are invalid (an old format, an unknown transition, a duplicate pair, a value that is no list), as `cutpoint ui` would refuse them: none of them is used, so every join takes `--transition`. The message gives the reason and names each join dropped (`a → b`, or `from → to`); `files` names `ui/review.json`. Set the joins again in `cutpoint ui`, or fix the file; `--joins` replaces them |
-| `sticky_edges_overlap` | `clips --sequence`, `assemble <project> --sequence` | Two edges dragged or rolled in `cutpoint ui` (`sticky_start`, `sticky_end`) of clips of the same source overlap: they were split in the overlap as for two picks, so neither stays where it was dragged; the message names the clips. A dragged edge against one Cutpoint chose wins without a warning. Drag one of them out of the other clip |
+| `sticky_edges_overlap` | `clips --sequence`, `assemble <project> --sequence` | Two fixed edges of clips of the same source overlap (dragged or rolled in `cutpoint ui`, `sticky_start` and `sticky_end`, or of a clip with `"speech_aware": false` or its smart edges off): they were split in the overlap as for two picks, so neither stays where it was dragged; the message names the clips. A dragged edge against one Cutpoint chose wins without a warning. Drag one of them out of the other clip |
+| `sticky_edge_dropped_clip` | `clips`, `assemble <project>` (with `--sequence` or `--segments`) | An edge that stays where it is (dragged or rolled in `cutpoint ui`, or of a clip with `"speech_aware": false` or its smart edges off) would leave an overlapping plain clip of the same source shorter than 1 s, so that clip was left out; the message names it and the clip beside it. `cutpoint ui` says "left out" on it. Trim it, or move the edge |
 | `join_no_room` | `assemble` with `--joins` | A Fade join has no room for one frame next to a clip (more than 45% of the shorter clip); `files` names the two clips. It becomes a cut |
 | `cache_remove_failed` | `cache`, the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | A cache folder could not be removed: a file in it is open in another program (Windows), or permission was denied. `files` names it. If it was renamed already, the next `cache --prune` or `--max-size` removes the rest |
 | `cache_over_cap` | `cache --max-size`, the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | The cache folder is still larger than the cap after every folder that may go was removed. The message says by how much and what is left: folders of projects (`cache --max-size SIZE --all` removes them; the automatic pass never does), folders in use (also the current run's sources), folders that could not be removed and other files, which are never removed. `files` names the cache folder |
@@ -699,7 +700,10 @@ length, any tail the export adds and the exported length; there are no start and
 export cuts it exactly there, with no speech-aware move, no tail at a dragged end and no Extend
 padding; the other edge still adjusts. A roll in Cut mode sticks both points it sets. If two dragged edges of one source overlap, they are split
 in between and the line says "dragged edges overlap"; against an edge Cutpoint chose, the dragged
-one wins. With Smart edges on, "Disable Tail + Speech aware" beside Reset to moment cuts that clip
+one wins, and a neighbour it would leave under 1 s is left out of the export (its line and its
+Sequence row say "left out: under 1 s beside a fixed edge"). A clip whose own smart edges are off
+holds both its edges the same way. For a clip that is no analyzed moment (an added range, or a
+piece of a cut), the button reads "Unstick edges" and only lets its edges move again. With Smart edges on, "Disable Tail + Speech aware" beside Reset to moment cuts that clip
 at its trim (no tail, no speech-aware move, no padding; not shown for an exact clip); it reads
 "Enable Tail + Speech aware" to turn them back on. A trim the clip cannot take (shorter than 0.1 s, or outside the
 source) is refused with a message under the line. Clips longer than 10 minutes get a
@@ -1065,15 +1069,15 @@ search after that message's reply. An edge that is on no `find_words` hit is mov
   footage (#495), so the assistant proposes it only when the footage is underwater. Applied
   changes that set Color list it, and Revert puts the earlier Color back.
 - A proposal can also set Export panel options (#1385): Vertical 9:16, Burn in captions,
-  Normalize loudness, Video transition (Cut or Fade), Smart tails and Speech-aware cuts. The
-  preview names each one with the panel's value now ("Output: Burn in captions off → on; Video
-  transition Cut → Fade. Applies to the next export."; "(already on)" when it is set so). When it
-  turns Smart tails or Speech-aware cuts on or off, the chat plans the clips with the new setting,
-  and the line gives the length before and after ("Smart tails on → off; 62 s → 55 s as
+  Normalize loudness, Video transition (Cut or Fade) and Smart edges (the chat's `smart_tail`
+  and `speech_aware`: the panel's one box, so a proposal that sets either sets it, off when
+  either is off). The preview names each one with the panel's value now ("Output: Burn in
+  captions off → on; Video transition Cut → Fade. Applies to the next export."; "(already on)"
+  when it is set so). When it turns Smart edges on or off, the chat plans the clips with the new
+  setting, and the line gives the length before and after ("Smart edges on → off; 62 s → 55 s as
   exported"). Apply sets the options as if you had changed them, so they are saved in this browser
-  for every project; turning Smart tails off turns Event tails off for the sequence, as by hand.
-  The page has one Smart edges box for both: a proposal that sets either sets it (off when
-  either is off). Undo, Redo and Revert put them back as with Color. These options are not part of the sequence:
+  for every project; turning Smart edges off turns Event tails off for the sequence, as by hand.
+  Undo, Redo and Revert put them back as with Color. These options are not part of the sequence:
   `--sequence` exports keep their own flags.
 - "Applied changes" lists the changes applied in this project; "Revert this change" previews a
   change that puts the sequence back as it was before, applied like any other. If the sequence
@@ -1888,7 +1892,9 @@ Notes:
 - **Speech-aware boundaries** run last, on the final in/out points, and on by default. Clips of the
   same source never overlap; overlapping padding is split in the longest pause between them. To
   keep an exact cut (for example to exclude a word at the boundary), set `"speech_aware": false`
-  on the segment. A plain clip that lies wholly inside another plain or exact clip of the same
+  on the segment: both its edges then stay, and an overlapping plain neighbour gives way to them
+  as to a sticky edge (left out with a `sticky_edge_dropped_clip` warning when that would leave
+  it under 1 s). A plain clip that lies wholly inside another plain or exact clip of the same
   source is dropped with a `nested_clip_dropped` warning, not cut, with Speech-aware cuts on or
   off. Of two plain clips with the same range, the later one is dropped the same way when
   Speech-aware cuts are off or a clip has `"speech_aware": false` (with them on, the pass cuts
