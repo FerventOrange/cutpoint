@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import socket
@@ -12,8 +13,13 @@ from types import SimpleNamespace
 import pytest
 
 import cutpoint.analyze
+import cutpoint.assemble
+import cutpoint.mix
+import cutpoint.pano.project
+import cutpoint.pano.repair
+import cutpoint.sequence
 from conftest import envelope
-from cutpoint import cache, cli, folders, procs, progress, reanalyze, runstate
+from cutpoint import cache, cli, folders, procs, progress, reanalyze, runstate, tsrepair
 from resume_helpers import fake_events, make_project, read_progress
 
 KEYS = {
@@ -486,6 +492,66 @@ def test_a_command_reads_the_files_the_heal_restored(project, monkeypatch, comma
     assert seen == [{"sources": [{"path": "/videos/a.mp4"}]}]
     assert read_progress(project)["sources"] == ["/videos/a.mp4"]
     assert sorted(f.name for f in project.iterdir()) == ["highlights.json", runstate.FILE]
+
+
+def _read_hook(monkeypatch, command, project):
+    """Patch what ``command`` calls once it has read its project; returns the list the patch
+    fills with highlights.json as it is on disk at that moment."""
+    seen: list = []
+
+    class Stop(Exception):
+        pass
+
+    def spy(*args, **kwargs):
+        seen.append(cache.load_json(project / "highlights.json"))
+        raise Stop
+
+    if command == "extend":
+        clips = project / "clips"
+        clips.mkdir()
+        fmt = {"width": 1920, "height": 1080, "fps": 30}
+        cache.save_json(clips / "manifest.json", {"format": fmt, "clips": []})
+        monkeypatch.setattr(tsrepair, "remuxed_sources", spy)
+    elif command == "assemble":
+        (project / "clips").mkdir()
+        monkeypatch.setattr(cutpoint.assemble, "assemble_project", spy)
+    elif command == "mix":
+        monkeypatch.setattr(cutpoint.mix, "run_mix", spy)
+    elif command in ("sequence show", "sequence apply"):
+        monkeypatch.setattr(cutpoint.sequence, "load", spy)
+    elif command == "360 repair":
+        monkeypatch.setattr(cutpoint.pano.repair, "repair", spy)
+    else:  # the 360 commands that load pano.json
+        monkeypatch.setattr(cutpoint.pano.project, "load", spy)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["assemble", "projects/p"],
+        ["sequence", "show", "p"],
+        ["sequence", "apply", "p", "-"],
+        ["extend", "projects/p/clips", "--seconds", "2"],
+        ["mix", "p"],
+        ["360", "status", "p"],
+        ["360", "director", "p"],
+        ["360", "stitch", "p"],
+        ["360", "repair", "p", "--segments", "s.json", "--qa", "q.json"],
+    ],
+    ids=lambda argv: " ".join(argv[:2]),
+)
+def test_a_command_without_the_run_lock_reads_the_files_the_heal_restored(
+    project, monkeypatch, argv
+):
+    """``runstate.heal`` before a read that takes no run lock (F8 of #1509)."""
+    _half_saved(project)
+    command = " ".join(argv[:2]) if argv[0] in ("sequence", "360") else argv[0]
+    seen = _read_hook(monkeypatch, command, project)
+    monkeypatch.setattr("sys.stdin", io.StringIO("[]"))
+    cli.main(argv)
+    assert seen == [{"sources": [{"path": "/videos/a.mp4"}]}]
+    assert not (project / cache.SAVING).exists()
 
 
 def test_a_read_without_the_lock_repairs_only_when_no_run_holds_it(project, monkeypatch):

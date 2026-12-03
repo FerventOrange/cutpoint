@@ -890,6 +890,7 @@ def _cmd_sequence_show(a: argparse.Namespace) -> None:
 
     project = resolve_project_path(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     state = sequence.load(project)
     table = sequence.rows(state)
     jsonout.output("sequence", state.file)
@@ -909,6 +910,7 @@ def _cmd_sequence_apply(a: argparse.Namespace) -> None:
 
     project = resolve_project_path(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     if a.ops == "-":
         text, where = sys.stdin.read(), "standard input"
     else:
@@ -1134,6 +1136,7 @@ def _cmd_mix(a: argparse.Namespace) -> None:
 
     project = resolve_project_path(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     out, excl = Path(a.out), Path(a.exclude_file)
     out = out if out.is_absolute() else project / out
     excl = excl if excl.is_absolute() else project / excl
@@ -1255,6 +1258,7 @@ def _cmd_assemble(a: argparse.Namespace) -> None:
         assemble(given, out, join=join)
         return
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     export = _export_options(a)
     segments: Path | list[dict[str, Any]] | None = _segments_file(a)
     saved = None

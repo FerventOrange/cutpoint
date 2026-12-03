@@ -527,6 +527,7 @@ def cmd_status(a: argparse.Namespace) -> None:
         return
     project = _project(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     report = []
     for c in _clips(project):
         sdk = sdk_output(c)
@@ -754,6 +755,7 @@ def cmd_director(a: argparse.Namespace) -> None:
 
     project = _project(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     clips = load(project)
     if not clips:  # before any folder is created
         raise _no_pano(project)
@@ -1067,6 +1069,7 @@ def cmd_stitch(a: argparse.Namespace) -> None:
         )
     project = _project(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     clips = load(project)
     chosen: dict[str, Any] = {}
     if a.clips:
@@ -1283,6 +1286,7 @@ def cmd_repair(a: argparse.Namespace) -> None:
 
     project = _project(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     out = Path(a.out) if a.out else None
     rep = repair(
         project,

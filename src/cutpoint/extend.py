@@ -548,6 +548,7 @@ def _plan_extend(
             clips_dir.resolve().parent,
             clips_dir.resolve().parent / "pano_paths",
         )
+    runstate.heal(project)  # a save a kill stopped midway is undone before highlights.json is read
     # joined MPEG-TS/PS recordings are read through their stream copy, the clock of the
     # analysis (#1052); one the analysis read so is never read in place
     tsrepair.prepare_sources(
