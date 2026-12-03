@@ -343,26 +343,20 @@ def fake_backend(answer, *, key="fake@h:m", workers=1) -> tuple[dialogue.Backend
     return dialogue.Backend("hosted", "m", key, ask, workers), prompts
 
 
-def test_a_piece_shows_each_line_with_its_number_and_source_time():
-    lines = [(0.0, 5.0, "first"), (59.9, 62.0, "second"), (3725.4, 3730.0, "past an hour")]
-    assert dialogue.piece_text(lines, [1, 2]) == "1 [00:59] second\n2 [62:05] past an hour"
-    assert "<number> [<start time, minutes:seconds" in dialogue.PROMPT
-
-
 def test_a_stretch_found_in_two_overlapping_pieces_is_one(tmp_path):
     src = write(tmp_path / "a.mp4")
     lines = talk_lines(100)
 
     def answer(prompt: str):
         # lines 44-46 are in pieces 0 and 1 only
-        return {"moments": [moment(44, 46)]} if "\n46 [" in prompt else {"moments": []}
+        return {"moments": [moment(44, 46)]} if "\n46: " in prompt else {"moments": []}
 
     backend, prompts = fake_backend(answer, workers=2)
     read = dialogue.read_source(src, lines, backend)
     assert len(prompts) == read.pieces == 3
     assert [(s["first_line"], s["last_line"]) for s in read.stretches] == [(44, 46)]
     assert read.failed == 0 and not read.cached
-    assert prompts[0].startswith(dialogue.PROMPT) and "\n0 [00:00] line 0\n" in prompts[0]
+    assert prompts[0].startswith(dialogue.PROMPT) and "0: line 0" in prompts[0]
 
 
 def test_a_reading_is_taken_from_the_cache_until_the_transcript_or_model_changes(tmp_path):
@@ -404,7 +398,7 @@ def test_a_failed_piece_is_skipped_and_the_reading_is_not_cached(tmp_path, caplo
     fail = [True]
 
     def answer(prompt: str):
-        if "\n80 [" in prompt and "\n40 [" not in prompt and fail[0]:  # the last piece
+        if "\n80: " in prompt and "\n40: " not in prompt and fail[0]:  # the last piece
             return None
         return {"moments": [moment(2, 4)]}
 
@@ -780,7 +774,7 @@ def test_analyze_without_event_layers_reads_the_dialogue_and_writes_the_events(
     run.segments = SPEECH
     prompts = with_model(monkeypatch, {"moments": [moment(0, 1, rating=9, what="a bit")]})
     run.go("gaming")
-    assert len(prompts) == 1 and "0 [00:01] something was said" in prompts[0]
+    assert len(prompts) == 1 and "0: something was said" in prompts[0]
     doc = json.loads((run.proj / "events.json").read_text(encoding="utf-8"))
     (ev,) = [e for e in doc["events"] if report.is_dialogue(e)]
     assert (ev["start"], ev["end"], ev["confidence"]) == (1.0, 9.0, 0.9)
