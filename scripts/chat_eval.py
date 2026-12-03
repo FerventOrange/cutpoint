@@ -35,8 +35,9 @@ stood in for. A case whose moments are missing there is skipped.
 
 A case (see the cases file) gives a fixture, a starting sequence (a name from ``fixture.json``
 or a list of moment ids such as ``h004``), the message, optional earlier turns and the checks
-in ``expect`` (:data:`CHECKS`). A case with ``xfail`` is for a feature that does not exist yet:
-it is reported as ``xfail`` or ``xpass`` and never counts as a failure or a regression.
+in ``expect`` (:data:`CHECKS`). A case with ``xfail`` is for a feature that does not exist yet;
+its reason cites the issue that tracks it (``#N``, #1478). It is reported as ``xfail`` or
+``xpass`` and never counts as a failure or a regression.
 
 It prints, per case, pass or fail with the failing checks; the pass rate per group and overall;
 with ``--runs`` over 1, the cases whose result changed between runs; the median and slowest
@@ -480,6 +481,8 @@ def validate_case(case: Any, fixtures: Path = FIXTURES) -> list[str]:
                 errs.append(f"{cid}: {k} is not a valid pattern: {err}")
     if "xfail" in case and not (isinstance(case["xfail"], str) and case["xfail"]):
         errs.append(f"{cid}: xfail must give the reason")
+    elif "xfail" in case and not re.search(r"#\d+", case["xfail"]):
+        errs.append(f"{cid}: xfail must cite the issue that tracks it (#N)")
     return errs
 
 

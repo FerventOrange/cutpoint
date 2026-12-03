@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resuming a partly failed `edit` keeps its exported clips and says how to export them again (#1480).
 - A HUD text read that fails on one source skips only that source, and `resume` re-reads it (#1480).
 - A bug in Cutpoint now prints its traceback instead of looking like a bad setting (#1480).
+- AI Chat keeps "under" and "at least" lengths, spreads clips only when asked, keeps its summary within 500 characters, shows when earlier messages were left out, and reads LM Studio's or llama.cpp's context (#1478).
 - `clips` and `assemble` on a 360 project stitch the recordings first, as the UI export does; `--no-stitch` skips it (#1405).
 - Gameplay banners such as CLUTCH, HEADSHOT, FIRST BLOOD, YOU WIN and GAME OVER are found without a preset and count as highlights (#1479).
 - A HUD region the vision model calls stream chat is no longer read as a kill feed (#1479).

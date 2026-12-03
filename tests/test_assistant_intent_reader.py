@@ -35,7 +35,7 @@ from assistant_helpers import (
 )
 from conftest import set_config
 from cutpoint.assistant import intent, intent_reader, providers, session
-from cutpoint.assistant.intent import Intent
+from cutpoint.assistant.intent import AT_LEAST, AT_MOST, Intent
 from cutpoint.assistant.intent_reader import (
     HOSTED_DEADLINE_S,
     INTENT_VERSION,
@@ -61,7 +61,13 @@ FLAGS = intent_reader.FLAGS
 
 def answer(**fields: Any) -> dict[str, Any]:
     """A valid reply: nothing asked, with ``fields`` changed."""
-    return {"v": INTENT_VERSION, "target_seconds": None, **dict.fromkeys(FLAGS, False), **fields}
+    return {
+        "v": INTENT_VERSION,
+        "target_seconds": None,
+        "length_bound": "about",
+        **dict.fromkeys(FLAGS, False),
+        **fields,
+    }
 
 
 def reply(**fields: Any) -> Reply:
@@ -78,6 +84,11 @@ PARSED = [
     (answer(target_seconds=10**6), Intent(target_seconds=36000.0)),  # clamped to 10 h
     (answer(remove=True, clear=True), Intent(remove=True, clear=True)),
     (answer(advice=True, dialogue=True), Intent(advice=True, dialogue=True)),
+    (answer(edit=True, color=True), Intent(edit=True, color=True)),  # #1478
+    # a length's bound (#1478); about without a length
+    (answer(target_seconds=60, length_bound="at_most"), Intent(60.0, length_bound=AT_MOST)),
+    (answer(target_seconds=60, length_bound="at_least"), Intent(60.0, length_bound=AT_LEAST)),
+    (answer(length_bound="at_most"), Intent()),
 ]
 INVALID = [
     None,
@@ -93,6 +104,10 @@ INVALID = [
     answer(edit=1),  # flags are true or false
     answer(edit="true"),
     answer(dialogue=None),
+    answer(color=None),
+    answer(length_bound="under"),  # not one of the bounds
+    answer(length_bound=None),
+    {k: v for k, v in answer().items() if k != "length_bound"},
     answer(target_seconds="90"),
     answer(target_seconds=True),
     answer(target_seconds=0),  # no length: null
@@ -113,21 +128,29 @@ def test_anything_else_is_no_reading(raw: Any) -> None:
 
 
 def test_the_schema_requires_every_field_and_no_other() -> None:
-    assert set(SCHEMA["required"]) == set(SCHEMA["properties"]) == {"v", "target_seconds", *FLAGS}
+    want = {"v", "target_seconds", "length_bound", *FLAGS}
+    assert set(SCHEMA["required"]) == set(SCHEMA["properties"]) == want
+    assert SCHEMA["properties"]["length_bound"]["enum"] == ["about", "at_most", "at_least"]
     assert SCHEMA["additionalProperties"] is False
 
 
-# -- the merge: a regex that fires wins, the model fills what is empty ------------------------
+# -- the merge: the model's length, a flag either sets, the regexes without a reading ---------
 
 MERGED = [
-    # no reading: the regexes' as it is
+    # no reading: the regexes' as it is, their bound too
     (Intent(target_seconds=60, edit=True), None, Intent(target_seconds=60, edit=True)),
-    # a regex length wins over the model's
-    (Intent(target_seconds=60), Intent(target_seconds=90), Intent(target_seconds=60)),
+    (Intent(60, length_bound=AT_MOST), None, Intent(60, length_bound=AT_MOST)),
+    # the model's length and bound decide (#1478)
+    (Intent(target_seconds=60), Intent(target_seconds=90), Intent(target_seconds=90)),
+    (Intent(60, length_bound=AT_MOST), Intent(60), Intent(60)),
+    (Intent(60), Intent(60, length_bound=AT_LEAST), Intent(60, length_bound=AT_LEAST)),
+    (Intent(60, length_bound=AT_MOST), Intent(edit=True), Intent(edit=True)),
     # the model fills a length the regexes did not find
     (Intent(), Intent(target_seconds=90, edit=True), Intent(target_seconds=90, edit=True)),
-    # a model's false never undoes a regex that fired
-    (Intent(mix=True, dialogue=True), Intent(), Intent(mix=True, dialogue=True)),
+    # a model's false never undoes a regex that fired; a mix is the model's alone (#1478)
+    (Intent(mix=True, dialogue=True), Intent(), Intent(dialogue=True)),
+    (Intent(color=True), Intent(), Intent(color=True)),
+    (Intent(), Intent(color=True), Intent(color=True)),
     # the model may unlock removal and clearing
     (
         Intent(edit=True),
@@ -136,8 +159,13 @@ MERGED = [
     ),
     (Intent(), Intent(mix=True, dialogue=True), Intent(mix=True, dialogue=True)),
     (Intent(), Intent(advice=True), Intent(advice=True)),
-    # a length an English rule set aside: no length from the model
+    # a length an English rule set aside: no length from the model, nor its bound
     (Intent(length_excluded=True), Intent(target_seconds=300), Intent(length_excluded=True)),
+    (
+        Intent(length_excluded=True),
+        Intent(300, length_bound=AT_MOST),
+        Intent(length_excluded=True),
+    ),
     # trims_time is the regexes' alone: kept as they read it
     (Intent(trims_time=True), Intent(remove=True), Intent(remove=True, trims_time=True)),
     # advice read only from the question mark: an edit without advice from the model ends it
@@ -158,7 +186,7 @@ MERGED = [
 
 
 @pytest.mark.parametrize(("regex", "model", "want"), MERGED)
-def test_the_merge_fills_only_what_the_regexes_left_empty(
+def test_the_merge_takes_the_models_length_and_either_readings_flags(
     regex: Intent, model: Intent | None, want: Intent
 ) -> None:
     assert intent.merge(regex, model) == want
@@ -210,9 +238,9 @@ def test_a_place_a_change_or_a_clip_length_takes_no_length_from_the_model(text: 
         ("make each clip about 5 s and the whole video 2 minutes", 120, 120, False),
         ("make the whole video 2 minutes, each clip 5 s", 120, 120, False),
         ("trim the first 5 minutes so it's 3 min", 180, 180, False),
-        # the regexes' own reading wins
+        # a place stays no length; a length the regexes read is the model's to settle (#1478)
         ("remove the clip at 3:00", 180, None, True),
-        ("start over and build a 45 second reel", 300, 45, True),
+        ("start over and build a 45 second reel", 300, 300, True),
     ],
 )
 def test_only_an_english_rule_that_fired_holds_the_model_back(
@@ -476,6 +504,15 @@ def test_ollama_reads_at_temperature_0_without_a_presence_penalty(monkeypatch) -
     assert chat["temperature"] == 1.0 and chat["presence_penalty"] == 1.5  # the chat's own
 
 
+def test_qwen_sampling_goes_only_to_a_qwen_model(monkeypatch) -> None:
+    """#1478: another Ollama model keeps its own temperature, presence penalty and top_k."""
+    wire = Wire(monkeypatch, _Resp(lines=_chunks("{}")))
+    OllamaProvider("http://127.0.0.1:11434", "llama3.1", 8192).chat(HI)
+    sent = wire.sent[0]["json"]["options"]
+    assert sent["num_ctx"] == 8192
+    assert not {"temperature", "presence_penalty", "top_k"} & set(sent)
+
+
 def test_an_openai_compatible_server_that_refuses_temperature_is_asked_without_it(
     monkeypatch,
 ) -> None:
@@ -519,3 +556,24 @@ def test_a_subscription_sends_no_temperature(monkeypatch) -> None:
     monkeypatch.setattr(providers.cliproxy, "chat", fake_chat)
     providers.SubscriptionProvider("codex", "", "gpt-5.6-sol", 0).chat(HI, deterministic=True)
     assert "temperature" not in sent[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "model", "target", "bound"),
+    [
+        # bounds stay bounds: the regexes' without a reading, the model's with one (#1478)
+        ("keep it under 2 minutes", None, 120, AT_MOST),
+        ("at least 2 minutes please", None, 120, AT_LEAST),
+        ("make it about 2 minutes", None, 120, "about"),
+        ("höchstens zwei Minuten", Intent(120, edit=True, length_bound=AT_MOST), 120, AT_MOST),
+        ("keep it under 2 minutes", Intent(120, edit=True, length_bound=AT_MOST), 120, AT_MOST),
+        # "less than" and "shorter than" name no length
+        ("make it less than 2 minutes", None, None, "about"),
+        ("make it shorter than 2 minutes", None, None, "about"),
+    ],
+)
+def test_a_length_keeps_its_bound_through_the_merge(
+    text: str, model: Intent | None, target: float | None, bound: str
+) -> None:
+    merged = intent.merge(Intent.from_regex(text), model)
+    assert (merged.target_seconds, merged.length_bound) == (target, bound)

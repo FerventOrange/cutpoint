@@ -12,13 +12,14 @@ marked ``"auto": true``, so the user reviews and applies them like any other:
    from each search in turn) that is not in the sequence and does not overlap a clip of the same
    source, and lengthen the next clip.
 
-It stops once the proposal is close enough to the target and never goes over the tolerance.
+It stops once the proposal is close enough to the target and never goes over the upper bound.
 It measures every try with ``evaluate`` (the session's own check of ops: the same apply path as
 the model's proposal), so nothing here knows how a sequence is applied.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -36,7 +37,7 @@ Evaluate = Callable[[list[dict[str, Any]]], dict[str, Any] | None]
 @dataclass
 class TopUp:
     """What :func:`top_up` did: the ``checked`` proposal with the extra ops, the ids of the
-    clips ``lengthened`` and ``added``, and whether the length is within the tolerance."""
+    clips ``lengthened`` and ``added``, and whether the length reached the lower bound."""
 
     checked: dict[str, Any]
     lengthened: list[str] = field(default_factory=list)
@@ -89,7 +90,8 @@ def top_up(
     checked: dict[str, Any],
     *,
     target: float,
-    tolerance: float,
+    low: float,
+    high: float | None,
     evaluate: Evaluate,
     before: Sequence[Mapping[str, Any]],
     candidates: Mapping[str, Mapping[str, Any]],
@@ -98,12 +100,14 @@ def top_up(
     phrase_end: Callable[[str, float], float] | None = None,
 ) -> TopUp | None:
     """Fill ``checked`` (a proposal that :func:`evaluate` made: ``ops``, ``after``, ``length``)
-    towards ``target`` seconds; None when it is not short of it or nothing could be added.
+    towards ``target`` seconds; None when it is not under ``low`` or nothing could be added.
 
     Args:
         checked: The proposal to fill.
-        target: The length the user asked for, in seconds.
-        tolerance: The share of ``target`` that is still near enough (0.15).
+        target: The length to fill towards, in seconds.
+        low: Seconds under which the proposal is short: it is filled only then, and ``reached``
+            once it is at least this long.
+        high: The most seconds a fill may make (None: no limit).
         evaluate: ``ops -> checked`` for the whole op list on the turn's sequence, or None when
             they do not apply.
         before: The sequence the proposal changes.
@@ -113,9 +117,9 @@ def top_up(
         durations: Source path -> seconds, the end a clip cannot pass.
         phrase_end: Where the speech at a time of a source ends (to find clips cut mid-speech).
     """
-    if checked["length"] >= target * (1 - tolerance):
+    if checked["length"] >= low:
         return None
-    upper = target * (1 + tolerance)
+    upper = math.inf if high is None else high
     base = list(checked["ops"])
     extra: list[dict[str, Any]] = []
     cur = checked
@@ -187,5 +191,5 @@ def top_up(
     if not result.count:
         return None
     result.checked = cur
-    result.reached = cur["length"] >= target * (1 - tolerance)
+    result.reached = cur["length"] >= low
     return result

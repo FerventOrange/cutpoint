@@ -260,6 +260,7 @@ def test_a_chat_reply_with_content_has_no_reasoning(monkeypatch) -> None:
 
 
 def test_a_local_openai_server_needs_no_key_and_serves_its_only_model(monkeypatch) -> None:
+    monkeypatch.setattr(OpenAIProvider, "_served_context", lambda _self: None)  # no context told
     wire = Wire(monkeypatch, _Resp({"data": [{"id": "qwen.gguf"}]}), oa_reply("Hello"))
     p = OpenAIProvider("http://127.0.0.1:8080", "", 0, None)
     assert p.local and p.context_tokens == providers.ON_MACHINE_CONTEXT_TOKENS

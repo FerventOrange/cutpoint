@@ -39,3 +39,16 @@ def test_every_case_names_only_known_fields() -> None:
     assert len(ie.CASES) >= 20
     for _text, fields in ie.CASES:
         assert set(fields) <= set(ie.FIELDS)
+
+
+def test_bound_and_color_cases_are_read_against_the_merge() -> None:
+    from cutpoint.assistant.intent import AT_MOST, BOUNDS  # noqa: PLC0415
+
+    assert {f.get("length_bound", "about") for _t, f in ie.CASES} == set(BOUNDS)
+    assert any(f.get("color") for _t, f in ie.CASES)
+    cases = [
+        ("keep it under 90 seconds", {"target_seconds": 90, "length_bound": AT_MOST, "edit": True})
+    ]
+    reader = Reader({cases[0][0]: Intent(90.0, edit=True, length_bound=AT_MOST)})
+    data = ie.summary(ie.read_all(reader, cases))
+    assert data["fields"]["length_bound"]["merged"] == 1.0 and data["wrong"] == []

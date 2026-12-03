@@ -172,6 +172,8 @@ class Prompting:
         # last: the rules of this turn
         after += cut_rule(self.intent) + output_rule(self.intent) + color_rule(self.intent)
 
+        counts: list[int] = []  # earlier turns not shown, per build
+
         def build(rank_rules: str) -> list[dict[str, Any]]:
             return context.build_messages(
                 self.table,
@@ -181,21 +183,30 @@ class Prompting:
                 json_tools=tools,
                 images=bool(self._watch),
                 target=self.intent.target_seconds,
+                bound=self.intent.length_bound,
                 late_rules=late + rank_rules + after,
                 files=self.project.files,
                 folder=self.folder(),
+                left_out=counts,
             )
 
         if not self._styles:
-            return build("")
-        out = build(ranking.rules(self._styles, self._current))
-        floor = int(plan.tokens // 4 * context.CHARS_PER_TOKEN) // (2 if plan.tight else 1)
-        if plan.chars > floor:
-            return out
-        # At the budget's floor (a small context) the brief rules, without the built-in styles'
-        # notes, when the full ones would cost the moment table rows: it only grows with more
-        brief = build(ranking.brief(self._styles, self._current, names=json_mode))
-        return brief if len(brief[1]["content"]) > len(out[1]["content"]) else out
+            out = build("")
+        else:
+            out = build(ranking.rules(self._styles, self._current))
+            floor = int(plan.tokens // 4 * context.CHARS_PER_TOKEN) // (2 if plan.tight else 1)
+            # At the budget's floor (a small context) the brief rules, without the built-in
+            # styles' notes, when the full ones would cost the moment table rows: it only grows
+            # with more
+            if plan.chars <= floor:
+                brief = build(ranking.brief(self._styles, self._current, names=json_mode))
+                if len(brief[1]["content"]) > len(out[1]["content"]):
+                    out = brief
+                    counts.reverse()  # the brief build's count first
+        # how many earlier messages this build left out: Turn.view's earlier_left_out, which the
+        # page shows as a muted line under the turn
+        self.earlier_left_out = counts[0]
+        return out
 
     def _on_this_machine(self) -> bool:
         """Whether nothing sent to the model leaves this machine
