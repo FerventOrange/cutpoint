@@ -618,13 +618,24 @@ async function pollStatus(cid = null) {
     const list = cands();
     const at = list.findIndex((c) => c.cli_id === cid);
     if (at < 0) return refreshProject();
-    // an unchanged view keeps the list (and the tiles drawn from it); the note polls on
-    if (JSON.stringify(list[at].pano) === JSON.stringify(st.pano)) return renderPanoNote(current());
+    // only a render's progress changed: the note shows it, the list (and the tiles drawn from it) stays
+    if (panoKey(list[at].pano) === panoKey(st.pano)) {
+      S.panoLive = { id, cid, pano: st.pano };
+      return renderPanoNote(current());
+    }
+    S.panoLive = null; // the new pano goes into the list
     const candidates = list.map((c, i) => (i === at ? { ...c, pano: st.pano } : c));
     adopt({ ...p, highlights: { ...p.highlights, candidates } }, false, true);
   } catch (e) {
     fail(e);
   }
+}
+
+/** A moment's ``pano`` without what a rendering preview changes on every poll (``elapsed``,
+ * ``progress``, ``seconds``: only the 360 note's time shows them, from ``S.panoLive``). */
+function panoKey(pano) {
+  const pv = pano?.preview;
+  return JSON.stringify(pv ? { ...pano, preview: { ...pv, elapsed: null, progress: null, seconds: null } } : pano);
 }
 
 /** Forget the per-project edit state; ``segments`` and ``joins`` become the saved sequence. */
@@ -670,6 +681,7 @@ function closeProject() {
 function adopt(p, switched, sourcesOnly = false) {
   const sig = S.project?.events_sig;
   S.project = p;
+  if (!sourcesOnly) S.panoLive = null; // a whole read's pano views are as new (pollStatus clears it itself)
   if (switched) {
     S.id = p.id;
     delete $('#momentsEmpty').dataset.refocus;
@@ -1394,7 +1406,8 @@ function renderPanoNote(c) {
     delete el.dataset.key;
     return;
   }
-  const pano = cand.pano;
+  const live = S.panoLive;
+  const pano = live?.id === S.id && live.cid === cand.cli_id ? live.pano : cand.pano;
   const pv = pano?.preview;
   const state = pv?.state ?? (pano ? 'asking' : 'none');
   // a render is followed until it is done (the request's own answer refreshes after 'asking')
