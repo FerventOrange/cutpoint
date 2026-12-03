@@ -23,6 +23,7 @@ from cutpoint.events.common import Source
 from cutpoint.events.discover import score_value
 from cutpoint.events.feed_labels import VisionCalls
 from cutpoint.events.layers import OVERLAY_STYLES, overlay_kinds
+from cutpoint.events.regions import IDENTITY
 from cutpoint.events.score_readout import ScoreTracker
 from ocr_helpers import StopAtVlm, quad, stub_ocr_layer
 
@@ -492,7 +493,9 @@ def test_the_gameplay_score_tracker_reads_down_as_well_as_up() -> None:
 
     def track(tracker: ScoreTracker) -> tuple[list, dict]:
         for t, items in reads:
-            tracker.see(t, "r", [(quad(100, 0, 30, 40), x[0], x[1]) for x in items], (0, 0, 1, 1))
+            tracker.see(
+                t, "r", [(quad(100, 0, 30, 40), x[0], x[1]) for x in items], (0, 0, IDENTITY)
+            )
         return tracker.finish(set())
 
     events, stats = track(ScoreTracker())
@@ -530,7 +533,7 @@ def test_the_gameplay_rules_keep_their_count_down_direction() -> None:
     reads = _score_reads((0, 40, "5"), (41, 80, "4"), (81, 120, "3"))
     tracker = ScoreTracker()
     for t, items in reads:
-        tracker.see(t, "r", [(quad(100, 0, 30, 40), x[0], x[1]) for x in items], (0, 0, 1, 1))
+        tracker.see(t, "r", [(quad(100, 0, 30, 40), x[0], x[1]) for x in items], (0, 0, IDENTITY))
     events, _ = tracker.finish(set())
     assert [(e["before"], e["after"]) for e in events] == [(5, 4), (4, 3)]
 

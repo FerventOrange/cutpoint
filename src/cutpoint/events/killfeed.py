@@ -40,11 +40,13 @@ from cutpoint.events.ocr_read import (
     OcrReader,
 )
 from cutpoint.events.regions import (
-    REF_H,
+    REF_VERSION,
     HudPreset,
     Region,
     game_key_for_path,
+    is_ref_aspect,
     load_preset,
+    ref_map,
     scaled,
 )
 from cutpoint.events.tracker import FUZZY, PERSIST_S
@@ -125,7 +127,8 @@ class OcrParams:
 # #1085 A137); ASCII text gives the same events, replayed from the raw OCR cache
 # 27: the default kill words are killed, eliminated, destroyed and assist only, and a feed gets
 # the vehicle groups of its names only with the preset's own ``kill_words`` (#1085 A143)
-GENERIC_VERSION = 27
+# 28: a frame that is not 16:9 maps to the reference with one scale, centred (#1265)
+GENERIC_VERSION = 28
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
@@ -276,6 +279,30 @@ def _raw_region_keys(regions: list[Region]) -> list[dict[str, Any]]:
     apart, so a read made before with it in them is read again.
     """
     return [r.key() | ({"still": False} if r.kind == "score" else {}) for r in regions]
+
+
+def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:
+    """The raw OCR read of ``src`` for ``key``, keyed with the frame mapping as well
+    (``"mapping"``: :data:`~cutpoint.events.regions.REF_VERSION`) when the frame is not 16:9
+    (#1265): such a read made with another mapping is read again, a 16:9 one is kept. The frame
+    size comes from the raw read's meta, else from a probe when the footage can be read (with
+    neither, the key without the mapping)."""
+    mapped = ocr_raw.RawStore(src.cdir, key | {"mapping": REF_VERSION})
+    if mapped.meta() is not None:
+        return mapped
+    plain = ocr_raw.RawStore(src.cdir, key)
+    meta = plain.meta()
+    if meta is not None:
+        size = meta["info"]["width"], meta["info"]["height"]
+    elif can_read:
+        try:
+            info = probe(src.io_path)
+        except (FFmpegError, OSError):
+            return plain  # the read reports it
+        size = info.width, info.height
+    else:
+        return plain
+    return plain if is_ref_aspect(*size) else mapped
 
 
 class _Report:
@@ -605,8 +632,9 @@ def detect_ocr_events(
         return [], {"skipped": "no preset", "game": game}
     avoid = sorted(avoid or [])
     newest = str(preset.feed.get("newest", "bottom")) if preset is not None else "bottom"
-    raw = ocr_raw.RawStore(
-        src.cdir,
+    can_read = engine is not None or make_engine is not None
+    raw = _raw_store(
+        src,
         ocr_raw.raw_key(
             params.fps,
             _raw_region_keys(regions),
@@ -615,11 +643,11 @@ def detect_ocr_events(
             avoid,
             [DET_SKIP_SCALE, DET_SKIP_TILE, DET_SKIP_MAX_DIFF] if params.det_skip else None,
         ),
+        can_read,
     )
     key = params.key(game, preset) | ({"avoid": avoid} if avoid else {})
     key["raw"] = cache.params_hash(raw.key)
     cpath = layer_cache_path(src.cdir, "ocr", key)
-    can_read = engine is not None or make_engine is not None
     tries = 0  # reads of this source that left a part unread
     if not force and (hit := cache.load_json(cpath)) is not None:
         tries = int(hit.get("stats", {}).get("incomplete", 0))
@@ -665,7 +693,14 @@ def detect_ocr_events(
         if engine is None:
             engine = make_engine()
         reader = OcrReader(
-            regions, rects, union, engine, params, height / REF_H, newest, (width, height)
+            regions,
+            rects,
+            union,
+            engine,
+            params,
+            ref_map(width, height).to_px_y,
+            newest,
+            (width, height),
         )
         # where the read goes on: segment, frame in it, frame number, decoder, read errors
         pos: dict[str, Any] = {

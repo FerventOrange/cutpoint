@@ -1,5 +1,6 @@
-"""HUD discovery on footage that is not 16:9 (#1085, A138): box y scales with the frame
-height, so ``regions.scaled`` reads a stored box at the pixel row it was found at."""
+"""HUD regions on footage that is not 16:9 (#1085 A138, #1265): the frame fits centred inside
+the 1920x1080 reference at one scale (``regions.ref_map``), so ``regions.scaled`` reads a stored
+box at the pixels it was found at and a 16:9 frame maps as before."""
 
 from __future__ import annotations
 
@@ -12,10 +13,11 @@ import numpy as np
 import pytest
 
 from cutpoint import paths
-from cutpoint.events import discover, feed_labels, hud_map, ocr_engine, regions
+from cutpoint.events import discover, feed_labels, hud_map, killfeed, ocr_engine, ocr_raw, regions
 from cutpoint.events.regions import Region
 
-SIZES = [(3440, 1440), (1440, 1080), (1920, 1080)]  # 21:9, 4:3, 16:9
+SIZES = [(3440, 1440), (1440, 1080), (1080, 1920), (1920, 1080)]  # 21:9, 4:3, 9:16, 16:9
+OTHER = [(2560, 1080), (1440, 1080), (1080, 1920), (1920, 1050)]  # 21:9, 4:3, 9:16, 2.9% off
 
 
 def _engine(box: list[tuple[int, int]]):
@@ -67,7 +69,8 @@ def test_the_label_crop_cuts_the_proposal_rows(w, h):
     top = int(h * 0.9)
     img[top : int(h * 0.97), int(w * 0.7) : int(w * 0.95)] = 255
     # the proposal in reference pixels: the same band
-    p = {"x": 1344, "y": 972, "w": 480, "h": 76}
+    x, y, bw, bh = hud_map.to_ref([w * 0.7, h * 0.9, w * 0.95, h * 0.97], (w, h), pixels=True)
+    p = {"x": x, "y": y, "w": bw, "h": bh}
     jpg = feed_labels.crop_jpeg(img, p)
     assert jpg is not None
     crop = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_GRAYSCALE)
@@ -96,8 +99,11 @@ def _preset(path: Path, res, mapping=None) -> None:
     [
         ([3440, 1440], None, False),  # made with the width factor: discovered again
         ([1440, 1080], None, False),
-        ([3440, 1440], 2, True),
+        ([3440, 1440], 2, False),  # x and y scaled apart (#1265): discovered again
+        ([1080, 1920], 2, False),
+        ([3440, 1440], regions.REF_VERSION, True),
         ([1920, 1080], None, True),  # 16:9 was never wrong
+        ([1920, 1080], 2, True),
         ([1366, 768], None, True),
         (None, None, True),
     ],
@@ -149,7 +155,7 @@ def test_a_stale_project_preset_does_not_hide_a_fresh_user_preset(tmp_path, monk
     project = tmp_path / "proj"
     (project / "hud_presets").mkdir(parents=True)
     _preset(project / "hud_presets" / "gx.json", [3440, 1440])
-    _preset(user / "gx.json", [3440, 1440], mapping=2)
+    _preset(user / "gx.json", [3440, 1440], mapping=regions.REF_VERSION)
     got = regions.load_preset("gx", project)
     assert got is not None and got.path == user / "gx.json"
 
@@ -241,3 +247,120 @@ def test_discovery_writes_the_mapping_version(tmp_path, monkeypatch):
     from test_hud_map import _discover  # noqa: PLC0415
 
     assert _discover(tmp_path, monkeypatch)["discovery"]["mapping"] == discover.REF_VERSION
+
+
+# --------------------------------------------------------------------------- one scale (#1265)
+
+
+def _old_scaled(r: Region, w: int, h: int) -> tuple[int, int, int, int]:
+    """``regions.scaled`` before #1265: x and y scaled apart."""
+    sx, sy = w / 1920, h / 1080
+    x, y = int(r.x * sx) // 2 * 2, int(r.y * sy) // 2 * 2
+    return x, y, min(int(r.w * sx) // 2 * 2, w - x), min(int(r.h * sy) // 2 * 2, h - y)
+
+
+def test_16x9_regions_and_scales_are_unchanged():
+    rng = np.random.default_rng(1265)
+    # 16:9, and within 2% of it (1366x768, 854x480): x and y scale apart as before
+    for w, h in ((1920, 1080), (1280, 720), (2560, 1440), (3840, 2160), (1366, 768), (854, 480)):
+        m = regions.ref_map(w, h)
+        assert (m.to_px_x, m.to_px_y, m.to_ref_x, m.to_ref_y) == (
+            w / 1920,
+            h / 1080,
+            1920 / w,
+            1080 / h,
+        )
+        assert (m.ox, m.oy) == (0.0, 0.0)
+        for _ in range(200):
+            x, y = int(rng.integers(0, 1900)), int(rng.integers(0, 1060))
+            r = Region(
+                "r", x, y, int(rng.integers(1, 1920 - x)), int(rng.integers(1, 1080 - y)), "feed"
+            )
+            assert regions.scaled(r, w, h) == _old_scaled(r, w, h)
+
+
+@pytest.mark.parametrize(("w", "h"), OTHER)
+def test_the_frame_fits_centred_at_one_scale(w, h):
+    m = regions.ref_map(w, h)
+    s = min(1920 / w, 1080 / h)
+    assert m.to_ref_x == m.to_ref_y == pytest.approx(s)
+    # the frame's corners: centred in the reference, touching two of its edges
+    x0, y0, x1, y1 = m.ref_x(0), m.ref_y(0), m.ref_x(w), m.ref_y(h)
+    assert x0 == pytest.approx(1920 - x1) and y0 == pytest.approx(1080 - y1)
+    assert min(x0, y0) == 0
+    assert x1 - x0 == pytest.approx(w * s) and y1 - y0 == pytest.approx(h * s)
+    # a square region is a square in the frame (x and y no longer scale apart)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    _, _, fw, fh = regions.scaled(
+        Region("sq", round(cx) - 50, round(cy) - 50, 100, 100, "feed"), w, h
+    )
+    assert abs(fw - fh) <= 2 and fw == pytest.approx(100 / s, abs=2)
+
+
+@pytest.mark.parametrize(("w", "h"), OTHER)
+def test_a_region_in_a_band_has_no_pixels_and_is_skipped(w, h, caplog):
+    m = regions.ref_map(w, h)
+    # a region wholly in the band left or above the frame (where a 16:9 HUD edge would be)
+    band = Region(
+        "band",
+        0,
+        0,
+        max(2, int(m.ox) - 2) if m.ox else 400,
+        max(2, int(m.oy) - 2) if m.oy else 400,
+        "feed",
+    )
+    inside = Region("in", round(m.ref_x(w * 0.4)), round(m.ref_y(h * 0.4)), 60, 30, "feed")
+    _, _, bw, bh = regions.scaled(band, w, h)
+    assert bw <= 0 or bh <= 0
+    assert killfeed.readable_regions((band, inside), w, h, "a.mp4") == (inside,)
+
+
+def test_a_16x9_picture_letterboxed_in_a_vertical_frame_is_read_where_it_is(tmp_path, monkeypatch):
+    """A landscape game in a 9:16 frame: the picture is read at its smaller reference size, and
+    a feed box found on it reads back on the picture, its shape kept."""
+    w, h, top = 1080, 1920, 656  # a 1080x608 picture in the middle of the frame
+    x0, y0, x1, y1 = 760, top + 40, 1060, top + 160  # a feed at the picture's top right
+    box = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    monkeypatch.setattr(discover, "_burst_frames", lambda *_a: [np.zeros((h, w, 3), np.uint8)] * 4)
+    monkeypatch.setattr(ocr_engine, "OcrEngine", _engine(box))
+    frames = discover._ocr_frames(
+        [(_src(tmp_path), 0.0)], discover.DiscoverParams(), tmp_path / "f", tmp_path / "o.jsonl"
+    )
+    b = frames[0]["boxes"][0]
+    bw, bh = b["x1"] - b["x0"], b["y1"] - b["y0"]
+    assert bw / bh == pytest.approx((x1 - x0) / (y1 - y0), rel=0.05)  # not stretched
+    assert bw == pytest.approx((x1 - x0) * 1080 / 1920, abs=2)  # the picture's shrunk size
+    assert 656 <= b["x0"] < b["x1"] <= 1264 and 369 <= b["y0"] < b["y1"] <= 711
+    # the vision model's box of the same feed lands on the same reference box
+    vx, vy, vw, vh = hud_map.to_ref([x0, y0, x1, y1], (w, h), pixels=True)
+    assert abs(vx - b["x0"]) <= 1 and abs(vy - b["y0"]) <= 1
+    assert abs(vw - bw) <= 1 and abs(vh - bh) <= 1
+    sx, sy, sw, sh = regions.scaled(Region("feed", b["x0"], b["y0"], bw, bh, "feed"), w, h)
+    assert abs(sx - x0) <= 4 and abs(sy - y0) <= 4
+    assert abs(sw - (x1 - x0)) <= 6 and abs(sh - (y1 - y0)) <= 6
+
+
+def _raw_meta(cdir: Path, key: dict, size: tuple[int, int]) -> None:
+    store = ocr_raw.RawStore(cdir, key)
+    store.start(0, {"width": size[0], "height": size[1], "duration": 10.0})
+
+
+@pytest.mark.parametrize(
+    ("size", "mapped"),
+    [((1920, 1080), False), ((1280, 720), False), ((1366, 768), False), ((854, 480), False)]
+    + [((1920, 1050), True)]  # just over 2% from 16:9
+    + [(s, True) for s in OTHER],
+)
+def test_the_raw_ocr_key_has_the_mapping_only_when_not_16x9(tmp_path, monkeypatch, size, mapped):
+    key = ocr_raw.raw_key(3.0, [], "bottom", 0.5, [])
+    src = SimpleNamespace(cdir=tmp_path, io_path=tmp_path / "a.mp4")
+    probed = SimpleNamespace(width=size[0], height=size[1])
+    monkeypatch.setattr(killfeed, "probe", lambda _p: probed)
+    got = killfeed._raw_store(src, key, can_read=True)  # nothing read yet: the probe
+    assert got.key == (key | {"mapping": regions.REF_VERSION} if mapped else key)
+    # a read made before: a 16:9 one is kept, another is read again under the new key
+    _raw_meta(tmp_path, key, size)
+    monkeypatch.setattr(killfeed, "probe", lambda _p: pytest.fail("probed"))
+    again = killfeed._raw_store(src, key, can_read=False)
+    assert again.key == got.key
+    assert (again.meta() is None) is mapped

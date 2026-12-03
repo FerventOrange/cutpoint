@@ -59,13 +59,15 @@ from cutpoint.events.discover import (
     score_value,
 )
 from cutpoint.events.feed_labels import STOP_AFTER, StopLabelling, model_key
-from cutpoint.events.regions import REF_H, clamp_box, letters
+from cutpoint.events.regions import IDENTITY, REF_H, clamp_box, letters, ref_map
 from cutpoint.events.score_readout import OVERLAY_SCORE_RULES, ScoreTracker
 from cutpoint.utils import context_block, context_hash
 
 logger = logging.getLogger(__name__)
 
-OVERLAY_VERSION = 2  # bump when the prompt, schema, samples or read change: caches not reused
+# bump when the prompt, schema, samples or read change: caches not reused; 3: a frame that is
+# not 16:9 maps to the reference with one scale, centred (#1265)
+OVERLAY_VERSION = 3
 FOLDER = "overlays"  # in each source's cache folder
 SAMPLES_FILE = "samples.json"  # sample frames' OCR
 VISION_FILE = "vision.json"  # the vision model's answers
@@ -257,17 +259,18 @@ def _sample_key() -> dict[str, Any]:
 
 
 def _to_boxes(items: list[tuple[list, str, float]], w: int, h: int) -> list[dict[str, Any]]:
-    """OCR items of a ``w`` x ``h`` image as boxes in reference px (x and y scale apart)."""
-    sx, sy = REF_W / w, REF_H / h
+    """OCR items of a ``w`` x ``h`` image as boxes in reference px
+    (:func:`~cutpoint.events.regions.ref_map`)."""
+    m = ref_map(w, h)
     out = []
     for box, text, score in items:
         xs, ys = [p[0] for p in box], [p[1] for p in box]
         out.append(
             {
-                "x0": round(min(xs) * sx),
-                "y0": round(min(ys) * sy),
-                "x1": round(max(xs) * sx),
-                "y1": round(max(ys) * sy),
+                "x0": round(m.ref_x(min(xs))),
+                "y0": round(m.ref_y(min(ys))),
+                "x1": round(m.ref_x(max(xs))),
+                "y1": round(m.ref_y(max(ys))),
                 "text": str(text),
                 "score": round(float(score), 3),
             }
@@ -628,12 +631,9 @@ def describe(elements: list[dict[str, Any]]) -> str:
 
 
 def _px(rect: Sequence[int], width: int, height: int) -> Rect:
-    """A reference rectangle in a ``width`` x ``height`` frame (even values, inside it)."""
-    sx, sy = width / REF_W, height / REF_H
-    x, y = int(rect[0] * sx) // 2 * 2, int(rect[1] * sy) // 2 * 2
-    w = min(max(2, int(rect[2] * sx) // 2 * 2), width - x)
-    h = min(max(2, int(rect[3] * sy) // 2 * 2), height - y)
-    return x, y, w, h
+    """A reference rectangle in a ``width`` x ``height`` frame (even values, the part inside
+    it: width or height not positive when none is; :meth:`~cutpoint.events.regions.RefMap.rect`)."""
+    return ref_map(width, height).rect(*rect[:4], width, height, min_side=2)
 
 
 def _change_image(crop: np.ndarray) -> np.ndarray:
@@ -723,14 +723,17 @@ def read_source(
     info = probe(s.io_path)
     width, height = info.width, info.height
     rects = {r["name"]: _px(r["rect"], width, height) for r in regs}
+    rects = {n: r for n, r in rects.items() if r[2] > 0 and r[3] > 0}  # outside this frame
+    reads: dict[str, list[list[Any]]] = {r["name"]: [] for r in regs}
+    if not rects:
+        return reads
     ux0 = min(x for x, _, _, _ in rects.values())
     uy0 = min(y for _, y, _, _ in rects.values())
     ux1 = max(x + w for x, _, w, _ in rects.values())
     uy1 = max(y + h for _, y, _, h in rects.values())
     cw, ch = ux1 - ux0, uy1 - uy0
-    sx, sy = REF_W / width, REF_H / height
+    m = ref_map(width, height)
     engine = make_engine()
-    reads: dict[str, list[list[Any]]] = {r["name"]: [] for r in regs}
     last: dict[str, tuple[np.ndarray, list[list[Any]]]] = {}
     next_t = -1.0
     frames = decode_raw(
@@ -755,7 +758,7 @@ def read_source(
                 if before is not None and not _changed(before[0], img):
                     items = before[1]
                 else:
-                    items = _ocr_crop(engine, crop, sx, x * sx, sy, y * sy)
+                    items = _ocr_crop(engine, crop, m.to_ref_x, m.ref_x(x), m.to_ref_y, m.ref_y(y))
                     last[name] = (img, items)
                 reads[name].append([round(float(t), 2), items])
     finally:
@@ -797,7 +800,7 @@ def score_changes(
     ``clocks``: the clock boxes inside it (:func:`judge`), never read as scores."""
     tracker = ScoreTracker(OVERLAY_SCORE_RULES)
     for t, items in reads:
-        tracker.see(float(t), name, _score_items(items, clocks), (0.0, 0.0, 1.0, 1.0))
+        tracker.see(float(t), name, _score_items(items, clocks), (0.0, 0.0, IDENTITY))
     return tracker.finish(set())
 
 

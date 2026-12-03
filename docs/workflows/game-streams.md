@@ -415,8 +415,11 @@ as usual. Cached OCR interpretation is redone once after the update.
 ## Limits
 
 - OCR samples 3 frames per second, so event times are accurate to about 0.3 s.
-- Recordings with a different aspect ratio than 16:9 (21:9, 4:3) are discovered at the right
-  height since #1085. A discovered preset of such footage made before it is discovered again.
+- Recordings that are not 16:9 (21:9, 4:3, vertical) are fitted whole and centred into the 16:9
+  frame HUD regions are measured in, at one scale, so regions keep their shape. A game shown
+  letterboxed inside a vertical recording is read where it sits, at its smaller size; the black
+  bars are not cropped. A discovered preset of such footage from an earlier version is discovered
+  again, and its HUD text is read again once.
 - Text colours are unreliable on bright backgrounds, so colour-based teamkill detection is off
   for discovered presets.
 - The vision model's window descriptions are a soft signal: they boost a candidate but never lower it.
