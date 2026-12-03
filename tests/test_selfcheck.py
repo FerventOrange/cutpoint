@@ -193,7 +193,7 @@ def test_feed_quiet_fires_on_a_silent_feed_where_the_rest_of_the_hud_is_read() -
     calm = [{"kind": "vlm", "source": "D:/v/a.mp4", "description": "The player walks."}] * 5
     hud = [
         {"kind": "ocr", "type": t, "label": x, "source": "D:/v/a.mp4", "details": {"region": "big"}}
-        for t, x in [("banner", "ROUND WON"), ("multikill", "DOUBLE KILL (Ash, Bo)")] * 3
+        for t, x in [("banner", "ROUND WON"), ("banner", "VICTORY")] * 3
     ]
     found = selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": stat(0, 1.0)}, calm + hud))
     assert codes(found) == ["feed_quiet"] and found[0]["files"] == ["D:/v/a.mp4"]
@@ -201,6 +201,21 @@ def test_feed_quiet_fires_on_a_silent_feed_where_the_rest_of_the_hud_is_read() -
     # the feed's own rows are not the rest of the HUD
     feed = [h | {"details": {"region": "r0"}} for h in hud]
     assert selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": stat(0, 1.0)}, calm + feed)) == []
+
+
+def test_feed_quiet_does_not_count_multikills_as_kill_game_evidence() -> None:
+    """Multikills are built from feed kills: only payoff banners outside the feed count."""
+    calm = [{"kind": "vlm", "source": "D:/v/a.mp4", "description": "The player walks."}] * 5
+    hud = [
+        {
+            "kind": "ocr",
+            "type": "multikill",
+            "label": "DOUBLE KILL (Ash, Bo)",
+            "source": "D:/v/a.mp4",
+            "details": {"region": "big"},
+        }
+    ] * 5
+    assert selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": stat(0, 1.0)}, calm + hud)) == []
 
 
 def test_feed_quiet_skips_a_calm_source_whose_hud_reads_no_kill_game_evidence() -> None:

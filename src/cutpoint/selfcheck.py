@@ -38,9 +38,8 @@ FEED_QUIET_LINES_PER_HOUR = 100  # under the 150 of the lowest working feed, wit
 # Less gameplay than this is too short for a rate to mean anything (a few kills at most).
 FEED_MIN_GAMEPLAY_H = 0.5
 # A source whose vision descriptions mention few kills is taken for a game without a kill feed,
-# unless the HUD read this many kill-game events outside its feed regions: payoff banners
-# (eventtypes.PAYOFF_BANNERS) and multikills. Then the game has kills and the feed region is what
-# fails (#1491: a feed region placed away from the feed read nothing while the source's banners
+# unless the HUD read this many payoff banners (eventtypes.PAYOFF_BANNERS) outside its feed
+# regions. Then the game has kills and the feed region is what fails (#1491: a feed region placed away from the feed read nothing while the source's banners
 # were read). Notices, score changes and announcements show in games without kills too.
 FEED_KILL_GAME_MIN_EVENTS = 5
 
@@ -135,8 +134,8 @@ def feed_quiet(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
     """A gameplay feed region that reads far fewer lines per gameplay hour than a working one.
 
     A source the vision model described without mentioning kills is skipped (a game without a
-    kill feed), unless the HUD read :data:`FEED_KILL_GAME_MIN_EVENTS` payoff banners and multikills
-    outside its feed regions.
+    kill feed), unless the HUD read :data:`FEED_KILL_GAME_MIN_EVENTS` payoff banners outside its feed
+    regions.
     """
     if not _gaming(hl):
         return []
@@ -187,8 +186,8 @@ def feed_quiet(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _kill_game_reads(ev: dict[str, Any], paths: dict[str, str]) -> Counter[str]:
     """The payoff banners (a label that starts with one of
-    :data:`~cutpoint.events.eventtypes.PAYOFF_BANNERS`) and multikills per OCR stats key of their
-    source (``paths``: :func:`_key_paths`), read outside the source's feed regions
+    :data:`~cutpoint.events.eventtypes.PAYOFF_BANNERS`) per OCR stats key of their source
+    (``paths``: :func:`_key_paths`), read outside the source's feed regions
     (``stats.ocr.<key>.feed_regions``)."""
     from cutpoint.events.eventtypes import PAYOFF_BANNERS  # noqa: PLC0415 - events on demand
 
@@ -198,10 +197,9 @@ def _kill_game_reads(ev: dict[str, Any], paths: dict[str, str]) -> Counter[str]:
     for e in ev.get("events") or []:
         if not isinstance(e, dict) or e.get("kind") != "ocr":
             continue
-        payoff = e.get("type") == "banner" and str(e.get("label") or "").upper().startswith(
+        if e.get("type") != "banner" or not str(e.get("label") or "").upper().startswith(
             PAYOFF_BANNERS
-        )
-        if not payoff and e.get("type") != "multikill":
+        ):
             continue
         src = str(e.get("source"))
         key = keys.get(src, _name(src))
