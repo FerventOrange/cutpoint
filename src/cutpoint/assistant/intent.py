@@ -925,6 +925,9 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     - mix: the model's alone (#1478);
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
       model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
+      when the regexes read an export or color setting and no advice, the model's advice does not
+      count ("don't normalize the loudness" asks for a change, #1478); a question the regexes
+      read as advice stays advice;
     - removal and clearing: the model may unlock them only when the message has no English trim,
       cut or shorten verb and no length an English rule set aside (``trim_excluded``): "trim the
       first 5 minutes" takes time off, it removes no clip. A removal in another language, also
@@ -937,7 +940,8 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     if regex.length_excluded or target is None:
         target, bound = None, ABOUT
     overruled = regex.advice_default and model.edit and not model.advice
-    advice = False if overruled else regex.advice or model.advice
+    setting = (regex.output or regex.color) and not regex.advice
+    advice = False if overruled else regex.advice or (model.advice and not setting)
     return Intent(
         target_seconds=target,
         edit=regex.edit or model.edit,

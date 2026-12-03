@@ -361,6 +361,21 @@ def test_the_model_reading_never_sets_or_clears_the_output_flag() -> None:
     assert intent.merge(plain, intent.Intent(output=True)).output is False
 
 
+def test_the_model_advice_does_not_count_against_a_setting_the_regexes_read() -> None:
+    model = intent.Intent(advice=True)
+    for regex in (
+        intent.Intent(output=True, edit=True),
+        intent.Intent(color=True, edit=True),
+    ):
+        merged = intent.merge(regex, model)
+        assert merged.advice is False
+        assert merged.output is regex.output and merged.color is regex.color
+    # a question the regexes read as advice stays advice, and so does a message with no setting
+    asked = intent.Intent(output=True, advice=True)
+    assert intent.merge(asked, model).advice is True
+    assert intent.merge(intent.Intent(), model).advice is True
+
+
 # -- a color change of the color op (#1410) --------------------------------------------------------
 
 COLORS = [
