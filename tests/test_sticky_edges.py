@@ -486,3 +486,59 @@ def test_a_neighbour_a_fixed_edge_would_leave_under_1_s_is_left_out(
         assert planned[b["id"]] == pytest.approx((5.0, 6.5), abs=0.01)
         assert _order(p) == pytest.approx([(2.0, 5.0), (5.0, 6.5)], abs=0.01)
         assert "sticky_edge_dropped_clip" not in codes
+
+
+@needs_ffmpeg
+@pytest.mark.usefixtures("no_nvenc", "no_keyring")
+def test_the_page_s_export_with_smart_edges_off_cuts_what_it_plans(
+    client: Any, video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Smart edges off and Extend end 0.5 on two adjacent rows: the clips job runs no speech
+    pass (as /edges plans none), so the export is the plan and no fixed edges are reported."""
+    from ui_helpers import JobSpy  # noqa: PLC0415
+
+    monkeypatch.setattr(sources, "source_words", _words)
+    source = str(video)
+    segs = [_row(source, 0.5, 2.0, 1), _row(source, 2.0, 4.0, 2)]
+    p = _project(home, source, segs)
+    hl = json.loads((p / "highlights.json").read_text(encoding="utf-8"))
+    write(p / "highlights.json", json.dumps({**hl, "settings": {"inputs": [source]}}))
+    pad = edges.ExportOptions(extend_end=0.5)
+    planned = edges.EdgePlanner(p).plan(segs, smart_tail=False, speech_aware=False, options=pad)
+    spy = JobSpy(monkeypatch)
+    body = {"action": "clips", "speech_aware": False, "smart_tail": False, "extend_end": 0.5}
+    res = client.post("/api/projects/p/jobs", json=body)
+    assert res.status_code == 200, res.text
+    args = spy.args[0]
+    assert "--no-speech-aware" in args and "--no-smart-tail" in args
+    out = Path(args[args.index("--out") + 1])
+    code, doc = run_json(capsys, args[args.index("clips") :])
+    assert code == 0, doc["error"]
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    got = [(c["start"], c["end"]) for c in manifest["clips"]]
+    assert got == pytest.approx([planned[s["id"]] for s in segs], abs=0.01)
+    assert got[0] == pytest.approx((0.5, 2.5), abs=0.01)  # padded, not held at the next row
+    codes = {w["code"] for w in doc["warnings"]}
+    assert not {"sticky_edges_overlap", "sticky_edge_dropped_clip"} & codes
+
+
+@needs_ffmpeg
+def test_a_short_neighbour_with_a_fixed_edge_of_its_own_is_split_not_dropped(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """A 2-5 s with its end dragged, B 3-5.5 s with its end dragged: B is no plain clip, so it
+    is not left out; the two are split as two fixed edges, with the warning."""
+    monkeypatch.setattr(sources, "source_words", _no_words)
+    source = str(video)
+    a = _row(source, 2.0, 5.0, 1, sticky_end=True)
+    b = _row(source, 3.0, 5.5, 2, sticky_end=True)
+    p = _project(home, source, [a, b])
+    planned, reasons = edges.EdgePlanner(p).explain([a, b])
+    assert planned[b["id"]][1] == pytest.approx(5.5, abs=0.01)
+    assert planned[a["id"]][1] == pytest.approx(planned[b["id"]][0], abs=0.01)
+    assert "dragged edges overlap" in reasons[a["id"]]
+    code, doc = run_json(capsys, ["clips", "p", "--sequence"])
+    assert code == 0, doc["error"]
+    codes = [w["code"] for w in doc["warnings"]]
+    assert "sticky_edges_overlap" in codes and "sticky_edge_dropped_clip" not in codes
+    assert _order(p) == pytest.approx([planned[a["id"]], planned[b["id"]]], abs=0.01)

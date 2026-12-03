@@ -410,12 +410,11 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         args = cutpoint_cmd("clips", str(p), *selection, "--out", str(p / out_name))
     if vertical:
         args.append("--vertical")
-    if segments:  # an exact trim is a per-segment setting, not a flag
-        args += ["--smart-tail"] if tails else []
-        args += ["--speech-aware"] if speech else []
-    else:  # explicit, so the style's defaults do not override what the page showed
-        args.append("--smart-tail" if tails else "--no-smart-tail")
-        args.append("--speech-aware" if speech else "--no-speech-aware")
+    # explicit, so the style's defaults do not override what the page showed: with Smart edges
+    # off no speech pass runs, as /edges plans it (the segments' own false marks are only the
+    # switch's, never a row's own setting: own_padding reads the row before they are added)
+    args.append("--smart-tail" if tails else "--no-smart-tail")
+    args.append("--speech-aware" if speech else "--no-speech-aware")
     args += EVENT_TAILS[event_tails] + timing
     if extend:
         args += ["--extend", f"{float(extend):g}"]

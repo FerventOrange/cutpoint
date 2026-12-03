@@ -626,9 +626,15 @@ def _too_short_beside_sticky(clips: list[ClipBounds]) -> list[ClipBounds]:
             for a, b in pairwise(group):
                 if a.end <= b.start + 1e-6 or a.sticky_end == b.sticky_start:
                     continue
-                if a.sticky_end and b.end - a.end < MIN_BOUNDARY_CLIP_S:
+                # only a plain clip is left out; one with a fixed edge of its own is split
+                # with the other as two fixed edges (separate's sticky_overlap)
+                if a.sticky_end and b.end - a.end < MIN_BOUNDARY_CLIP_S and not b.sticky_end:
                     hit = (b, a)
-                elif b.sticky_start and b.start - a.start < MIN_BOUNDARY_CLIP_S:
+                elif (
+                    b.sticky_start
+                    and b.start - a.start < MIN_BOUNDARY_CLIP_S
+                    and not a.sticky_start
+                ):
                     hit = (a, b)
                 if hit:
                     break
@@ -679,7 +685,12 @@ def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
         for a, b in pairwise(group):
             if a.end <= b.start + 1e-6:
                 continue
-            if a.sticky_end != b.sticky_start:  # the dragged edge wins (#1467)
+            # a fixed edge that would leave a neighbour with a fixed edge of its own under
+            # MIN_BOUNDARY_CLIP_S: two fixed edges, split as below (_too_short_beside_sticky)
+            short = (a.sticky_end and b.sticky_end and b.end - a.end < MIN_BOUNDARY_CLIP_S) or (
+                b.sticky_start and a.sticky_start and b.start - a.start < MIN_BOUNDARY_CLIP_S
+            )
+            if a.sticky_end != b.sticky_start and not short:  # the dragged edge wins (#1467)
                 cut = a.end if a.sticky_end else b.start
                 note = "a dragged edge overlapped"
             elif a.keep_end <= b.keep_start:
@@ -689,7 +700,7 @@ def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
             else:
                 cut = (a.keep_end + b.keep_start) / 2
                 note = "picked moments overlap"
-            if a.sticky_end and b.sticky_start:  # both dragged: split, and say so
+            if (a.sticky_end and b.sticky_start) or short:  # both fixed: split, and say so
                 a.record["sticky_overlap"] = b.name
                 b.record["sticky_overlap"] = a.name
             cut = round(
