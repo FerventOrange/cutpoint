@@ -2,7 +2,7 @@
 // select, remove, undo/redo, save), the trim handles and "Play sequence".
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { boot, makeProject, reply } from './harness.mjs';
+import { boot, bootRoutes, makeProject, reply } from './harness.mjs';
 
 async function review(t, { project = makeProject(), routes = {} } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -142,6 +142,57 @@ test('a failed save keeps the changes unsaved and shows the error', async (t) =>
   assert.equal(m.$('#saveState').textContent, 'Unsaved changes');
   assert.equal(m.$('#banner').textContent, 'disk full');
   assert.equal(m.$('#saveBtn').disabled, false);
+});
+
+/** A PUT of the review that answers only once ``open()`` is called; ``puts`` lists the bodies sent, ``done`` the answered count. */
+function heldSave() {
+  const h = { puts: [], done: 0 };
+  const gate = new Promise((r) => { h.open = r; });
+  h.route = async (req) => {
+    h.puts.push({ body: req.body, answered: h.done });
+    if (h.puts.length === 1) await gate;
+    h.done += 1;
+    return {};
+  };
+  return h;
+}
+
+test('a save asked while one is going waits for it, then saves the newest sequence', async (t) => {
+  const held = heldSave();
+  const m = await review(t, { routes: { 'PUT /api/projects/p1/review': held.route } });
+  await m.add('h001');
+  await m.click('#saveBtn');
+  assert.equal(m.$('#saveState').textContent, 'Saving…');
+  await m.add('h002');
+  await m.key(m.d.body, 's', { ctrlKey: true });
+  assert.equal(held.puts.length, 1, 'no second PUT while the first is going');
+  held.open();
+  await m.page.settle();
+  assert.deepEqual(held.puts.map((p) => [p.answered, p.body.segments.map((s) => s.id)]), [[0, ['h001']], [1, ['h001', 'h002']]]);
+  assert.equal(m.$('#saveState').textContent, 'Sequence saved');
+  assert.equal(m.$('#saveBtn').disabled, true);
+});
+
+test('a save that answers after a switch to another project leaves that project saved', async (t) => {
+  const held = heldSave();
+  const p2 = makeProject({ id: 'p2', name: 'Second trip' });
+  const m = await review(t, {
+    routes: {
+      ...bootRoutes(p2),
+      'GET /api/projects': { projects: [{ id: 'p1', name: 'Project One' }, { id: 'p2', name: 'Second trip' }] },
+      'PUT /api/projects/p1/review': held.route,
+    },
+  });
+  await m.add('h001');
+  await m.click('#saveBtn');
+  m.$('#projectBtn').click();
+  await m.click('#projectMenu [data-id=p2]');
+  assert.equal(m.$('#projectName').textContent, 'Second trip');
+  held.open();
+  await m.page.settle();
+  assert.equal(held.puts.length, 1);
+  assert.equal(m.$('#saveState').textContent, 'Sequence saved');
+  assert.equal(m.$('#saveBtn').disabled, true);
 });
 
 // ---- sequence rows ----

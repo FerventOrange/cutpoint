@@ -253,3 +253,18 @@ test('colorNote groups the reasons clips were left as is, counts each when there
   ];
   for (const [clips, want] of cases) assert.equal(u.colorNote(clips), want, JSON.stringify(clips));
 });
+
+test('oneAtATime drops a call made while one is going, and takes the next one after it', async () => {
+  let calls = 0;
+  let finish;
+  const run = u.oneAtATime(() => { calls += 1; return new Promise((r) => { finish = r; }); });
+  const first = run();
+  assert.equal(await run(), undefined, 'the second call does nothing');
+  assert.equal(calls, 1);
+  finish('done');
+  assert.equal(await first, 'done');
+  const third = run();
+  assert.equal(calls, 2);
+  finish('again');
+  assert.equal(await third, 'again');
+});
