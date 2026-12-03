@@ -3213,7 +3213,21 @@ const cutName = (s) => shownName(cands().find((c) => c.id === s.id), s.label) ||
 function setCut(on) {
   if (cutDrag && !on) dropCutDrag();
   S.cutMode = on;
-  // the stills' box takes the player's height and the switch its place in the player (#1468): wide, the player's height comes from the free room of the column, narrow, from its aspect; the bar wraps the switch to the left or keeps it right as the width allows
+  $('#cutRollMsg').textContent = '';
+  layoutCut(on);
+  renderSeqPlay();
+  if (!on) precueCut(); // releases a spare opened for a cut
+}
+
+/** The room the CSS leaves the box of Cut mode in the narrow layout (#1473): the box's place in the page (not on screen, which depends on the scroll), so the box, with the switch in it under the pictures, ends above the Jobs bar. */
+function capCut() {
+  const top = $('.cut-pics').getBoundingClientRect().top + (window.scrollY || 0);
+  document.documentElement.style.setProperty('--cut-top', `${Math.round(top)}px`);
+}
+
+/** The stage's layout of Cut mode on or off, measured from the player as it is shown now. */
+function layoutCut(on) {
+  // the stills' box takes the player's height and the switch its place in the player (#1468): wide, the player's height comes from the free room of the column and the switch keeps its place in the bar. Narrow, the box's height comes from the stills' aspect, which may change as they load, so the switch sits in the flow under the pictures (#1473) and keeps only its place across: the bar wraps it to the left or keeps it right as the width allows
   const pics = $('.cut-pics');
   const sw = $('#stageMode');
   const scr = $('.screen').getBoundingClientRect();
@@ -3223,30 +3237,41 @@ function setCut(on) {
   if (wide) pics.style.setProperty('--cut-h', `${Math.round(scr.height)}px`); // a variable, so Play across the cut can still shrink the box
   else pics.style.removeProperty('--cut-h');
   pics.classList.toggle('sized', !!wide);
-  $('#cutRollMsg').textContent = '';
   $('#stageBody').classList.toggle('cut-mode', on);
   $('#cutView').hidden = !on;
   const had = document.activeElement;
   (on ? pics : $('.transport')).append(sw);
-  if (placed) { // where the switch was on screen, measured from the box it now sits in
+  const atEnd = placed && was.left + was.width / 2 > scr.left + scr.width / 2; // the bar keeps the switch at its end, or wraps it to its start
+  sw.classList.toggle('at-end', atEnd);
+  if (placed) { // where the switch was on screen, measured from the box it now sits in, at the edge the bar holds: the pressed button's weight changes the switch's width (#1473)
     const box = pics.getBoundingClientRect();
-    const left = Math.min(was.left - box.left, box.width - was.width); // never out of the box
-    Object.assign(sw.style, { left: `${Math.max(0, Math.round(left))}px`, right: 'auto', bottom: `${Math.round(box.bottom - was.bottom)}px` });
+    const px = (n) => `${Math.max(0, Math.round(Math.min(n, box.width - was.width)))}px`; // never out of the box
+    const across = atEnd ? { left: 'auto', right: px(box.right - was.right) } : { left: px(was.left - box.left), right: 'auto' };
+    Object.assign(sw.style, across, { bottom: wide ? `${Math.round(box.bottom - was.bottom)}px` : '' });
   } else Object.assign(sw.style, { left: '', right: '', bottom: '' });
+  if (on) capCut();
   if (had?.closest?.('#stageMode')) had.focus(); // moving an element drops its focus
-  renderSeqPlay();
-  if (!on) precueCut(); // releases a spare opened for a cut
 }
 
-/** A resize or turn in Cut mode: the measured height and place no longer fit, so the CSS fallback (the strip's bottom right, the CSS heights) applies. */
+// the cap follows the Jobs bar (its log, a wrapped status), the stage's head (the cut's title comes after the layout) and the top bar (it wraps when "Unsaved changes" shows), not only the window; none of them sits inside the capped box, so the cap cannot feed back
+const capWatch = new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--jobs-h', `${Math.round($('.jobs').getBoundingClientRect().height)}px`);
+  if (S.cutMode) capCut();
+});
+capWatch.observe($('.jobs'));
+capWatch.observe($('.stage-head'));
+capWatch.observe($('.top'));
+
+/** A resize or turn in Cut mode: the measured height and place no longer fit, so the stage goes back to the player's layout and is measured again, the same as entering Cut at this width (#1473). While a cut plays the player is above and nothing is measured. */
 let cutPlaceTimer = 0;
+let cutPlaceStale = false; // a resize came while a cut played: measure when it stops
 function dropCutPlace() {
   clearTimeout(cutPlaceTimer);
   cutPlaceTimer = setTimeout(() => {
     if (!S.cutMode) return;
-    $('.cut-pics').style.removeProperty('--cut-h');
-    $('.cut-pics').classList.remove('sized');
-    Object.assign($('#stageMode').style, { left: '', right: '', bottom: '' });
+    if ($('#stageBody').classList.contains('cut-playing')) { cutPlaceStale = true; return; }
+    layoutCut(false);
+    layoutCut(true);
   }, 150);
 }
 addEventListener('resize', dropCutPlace);
@@ -3502,6 +3527,7 @@ function renderCutPlay() {
   const on = !!S.seqPlay?.across;
   const opens = on && !$('#stageBody').classList.contains('cut-playing');
   $('#stageBody').classList.toggle('cut-playing', on);
+  if (!on && cutPlaceStale && S.cutMode) { cutPlaceStale = false; layoutCut(false); layoutCut(true); }
   if (opens) $('.screen').scrollIntoView({ block: 'nearest' }); // on a scrolled narrow page it opens above the view
   const b = $('#cutPlayBtn');
   b.replaceChildren(icon(on ? 'stop' : 'play'), on ? 'Stop' : 'Play across the cut');
