@@ -655,6 +655,19 @@ test('the shown out and in move with a roll before the new plan comes in', async
   assert.equal(m.$('#cutOutTime').textContent, 'out 0:20.1 with tail', 'the tail holds until /edges answers');
 });
 
+test('a roll makes the two points it sets sticky, and nothing else (#1467)', async (t) => {
+  const asked = [];
+  const m = await inCut(t, {
+    project: withSegments('h001', 'h002'),
+    routes: { 'POST /api/projects/p1/edges': (req) => { asked.push(req.body); return { edges: {} }; } },
+  });
+  await m.key(m.$('#cutJoin'), 'ArrowRight');
+  await m.plan();
+  const FLAGS = ['smart_tail', 'speech_aware', 'sticky_start', 'sticky_end'];
+  const flags = (row) => Object.fromEntries(FLAGS.filter((k) => k in row).map((k) => [k, row[k]]));
+  assert.deepEqual(asked.at(-1).segments.map(flags), [{ sticky_end: true }, { sticky_start: true }]);
+});
+
 test('rolling while a cut plays stops the play first', async (t) => {
   const m = await inCut(t, { project: withSegments('h001', 'h002') });
   await m.click('#cutPlayBtn');

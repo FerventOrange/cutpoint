@@ -494,7 +494,9 @@ def _sequence_rows(
     options = replace(
         options, smart_tail_on=a.smart_tail is not False, speech_aware=a.speech_aware is not False
     )
-    return [{**s, **off} for s in state.segments], options
+    from cutpoint.segments import own_padding  # noqa: PLC0415
+
+    return [{**s, **own_padding(s), **off} for s in state.segments], options
 
 
 def _cmd_clips(a: argparse.Namespace) -> None:
@@ -839,11 +841,25 @@ def _cmd_rerank(a: argparse.Namespace) -> None:
         print(f"Earlier ranking: {res.backup}")
 
 
+def _edges_cell(row: dict) -> str:
+    """The ``edges`` column of ``sequence show``: ``exact``, else the row's own edge settings
+    (#1467): ``no tail``, ``no speech-aware``, ``start sticky``, ``end sticky``."""
+    if row["exact"]:
+        return "exact"
+    said = [
+        ("no tail", not row["smart_tail"]),
+        ("no speech-aware", not row["speech_aware"]),
+        ("start sticky", row["sticky_start"]),
+        ("end sticky", row["sticky_end"]),
+    ]
+    return ", ".join(text for text, on in said if on)
+
+
 def _print_sequence(table: list[dict]) -> None:
     """The :func:`cutpoint.sequence.rows` ``table`` as text."""
     from cutpoint.utils import clock  # noqa: PLC0415
 
-    rows = [("pos", "id", "file", "source", "planned", "len", "edit", "exact", "label")]
+    rows = [("pos", "id", "file", "source", "planned", "len", "edit", "edges", "label")]
     for r in table:
         rows.append(
             (
@@ -854,7 +870,7 @@ def _print_sequence(table: list[dict]) -> None:
                 f"{clock(r['planned_start'])}-{clock(r['planned_end'])}",
                 f"{r['len']:.1f}",
                 f"{clock(r['edit_from'])}-{clock(r['edit_to'])}",
-                "exact" if r["exact"] else "",
+                _edges_cell(r),
                 r["label"],
             )
         )

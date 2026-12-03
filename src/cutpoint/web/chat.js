@@ -24,9 +24,9 @@ const FRAMES_SENDS = (host) => `To answer questions about what can be seen, the 
 const OUTPUT_NAMES = { vertical: 'Vertical 9:16', captions: 'Burn in captions', loudnorm: 'Normalize loudness', transition: 'Video transition', smart_tail: 'Smart tails', speech_aware: 'Speech-aware cuts' };
 const CHANGE_NAMES = { added: 'added', removed: 'removed', moved: 'moved', lengthened: 'lengthened', shortened: 'shortened', trimmed: 'trimmed', relabelled: 'renamed' };
 // the Sequence tab's line when Smart tails, Speech-aware cuts or a Cut Timing field changed since a proposal was planned
-const TIMING_NOTE = 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this was proposed: Apply plans it again with them.';
+const TIMING_NOTE = 'The timing settings (Smart edges or Cut Timing) changed since this was proposed: Apply plans it again with them.';
 // the same for a proposal whose cut times or amounts were of the old timing: the server refuses to plan it again (routes/assistant.py)
-const TIMING_CUT_NOTE = 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this cut was proposed: ask the assistant again.';
+const TIMING_CUT_NOTE = 'The timing settings (Smart edges or Cut Timing) changed since this cut was proposed: ask the assistant again.';
 const CUT_OPS = new Set(['cut_range', 'keep_range', 'shorten', 'tighten']);
 const SMALL_MODEL_NOTE = 'A small local model can miss moments or misread a request. Check each change in the preview before you apply it.';
 /** The one line under the chat header when its visual search cannot run: why, and what adds it (GET assistant's ``frame_index``). */
@@ -52,9 +52,15 @@ const timingShape = (t) => {
 /**
  * Export settings ``t`` (planTiming's shape) after set_output fields ``o`` (#1385), as the server's
  * Timing.with_output: Smart tails or Speech-aware cuts turned off drops the fields the panel turns off with it.
+ * The panel has one Smart edges box for both (#1467): either one set sets both, off when either is off.
  */
 const withOutput = (t, o) => {
   const all = { smart_tail: true, speech_aware: true, event_tails: 'auto', ...(t ?? {}) };
+  const given = ['smart_tail', 'speech_aware'].filter((k) => typeof o?.[k] === 'boolean');
+  if (given.length) {
+    const on = given.every((k) => o[k]);
+    o = { ...o, smart_tail: on, speech_aware: on };
+  }
   if (o?.smart_tail === false && all.smart_tail) {
     for (const k of ['tail_min', 'tail_max', 'event_window']) delete all[k];
     all.event_tails = 'auto';

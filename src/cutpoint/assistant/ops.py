@@ -79,6 +79,11 @@ line says so. A trim, remove, range or shorten op next to an exact row it leaves
 makes a plain row play more of that row's footage either: a row the export hid that would play
 now goes, a clip next to it keeps its edges, and a plain trim's edge into it is an error
 (:func:`_guard_walls`, #1421), as is a plain ``add`` whose clip would play any of it (#1425).
+
+A row's own edge settings (:data:`cutpoint.segments.ROW_FLAGS`, #1467) go with it: its pieces
+keep ``"smart_tail": false`` and ``"speech_aware": false``, and a sticky edge (one the user
+dragged) stays sticky while it is where it was; an op that moves it, or a piece's new inner
+edge, is not sticky: the export plans it (:func:`_unstick`).
 """
 
 from __future__ import annotations
@@ -98,7 +103,7 @@ from cutpoint.assistant.intent import OUTPUT_TERMS, VERTICAL
 from cutpoint.boundaries import EPS, SpeechSettings
 from cutpoint.clips import MIN_EXPORT_S, inside_exact, too_short
 from cutpoint.config import COLOR_MODES, source_path
-from cutpoint.segments import LABEL_MAX, MAX_SEGMENTS, check_segments
+from cutpoint.segments import LABEL_MAX, MAX_SEGMENTS, ROW_FLAGS, check_segments
 
 logger = logging.getLogger(__name__)
 
@@ -437,6 +442,7 @@ def _apply(
         if not isinstance(op, dict) or op.get("op") not in OPS:
             raise OpsError(f"op {n}: expected an object with op one of {', '.join(OPS)}")
         kind = op["op"]
+        held = _sticky_edges(rows)
         with _internal_errors(n, kind):
             sid = op.get("id")
             where = f"op {n} ({kind} {name(sid)})" if isinstance(sid, str) else f"op {n} ({kind})"
@@ -630,7 +636,38 @@ def _apply(
                 }
                 # sort(reverse=...) keeps tied rows in their order: no false "moved" rows
                 rows.sort(key=keys[by], reverse=desc if desc is not None else by == "score")
+        rows = _unstick(rows, held)
     return rows
+
+
+StickyEdge = tuple[str, str, float]  # (source, "start" | "end", source seconds)
+
+
+def _sticky_edges(rows: list[dict[str, Any]]) -> set[StickyEdge]:
+    """The sticky edges of ``rows`` (``"sticky_start"`` / ``"sticky_end"`` true, #1467)."""
+    return {
+        (r["source"], edge, round(float(r[edge]), 6))
+        for r in rows
+        for edge in ("start", "end")
+        if r.get(f"sticky_{edge}") is True
+    }
+
+
+def _unstick(rows: list[dict[str, Any]], held: set[StickyEdge]) -> list[dict[str, Any]]:
+    """``rows`` after an op, with each sticky flag kept only on an edge that is where a sticky
+    edge of its source was before the op (``held``, :func:`_sticky_edges`): an edge the op
+    moved, and a piece's new inner edge that took the flag with ``{**row}``, are the export's
+    to plan again. Changed rows are copies."""
+    out = []
+    for r in rows:
+        drop = [
+            f"sticky_{edge}"
+            for edge in ("start", "end")
+            if r.get(f"sticky_{edge}") is True
+            and (r["source"], edge, round(float(r[edge]), 6)) not in held
+        ]
+        out.append({k: v for k, v in r.items() if k not in drop} if drop else r)
+    return out
 
 
 # What an op on a row that is not in the sequence should have been
@@ -1067,6 +1104,8 @@ def _cut_rows(
             info.pieces[piece["id"]] = row["id"]
             if not exact:
                 piece.pop("exact")  # an internal piece: the export plans its edges as the row's
+            # the row's own edge settings (#1467); _unstick keeps a sticky edge only where it was
+            piece.update({k: row[k] for k in ROW_FLAGS if k in row})
             out.append(piece)
             info.counts["split"] += 1
     left = [r for r in out if r is not None]
@@ -2386,6 +2425,8 @@ def _check(
                 return OpsError(f"{who}: label must be text of at most {LABEL_MAX} characters")
             case "exact":
                 return OpsError(f"{who}: exact must be true or false")
+            case "flag":
+                return OpsError(f"{who}: {info['key']} must be true or false")
         return OpsError(
             "the sequence must be a list of moments"
         )  # list, object: not from apply_ops

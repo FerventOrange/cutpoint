@@ -546,6 +546,9 @@ class ClipBounds:
         fit_end_on: Adjust the end.
         max_extend: This clip's end cap (None = the pass's ``max_extend``).
         max_lead: This clip's start cap (None = the pass's ``max_lead``).
+        sticky_start: The start is one the user dragged (#1467): in an overlap with a
+            neighbour whose edge is not sticky, that edge gives way (:func:`separate`).
+        sticky_end: The same for the end.
         record: Filled with the decisions (manifest ``speech`` key).
     """
 
@@ -562,6 +565,8 @@ class ClipBounds:
     fit_end_on: bool = True
     max_extend: float | None = None
     max_lead: float | None = None
+    sticky_start: bool = False
+    sticky_end: bool = False
     record: dict[str, Any] = field(default_factory=dict)
 
 
@@ -609,7 +614,9 @@ def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
     """Split overlapping ranges of same-source clips (no footage shown twice).
 
     The cut goes in the longest speech-free stretch between the two picks; if
-    the picks themselves overlap, in the middle of the overlap. A clip inside
+    the picks themselves overlap, in the middle of the overlap. A sticky edge (one the user
+    dragged, #1467) stays put and the neighbour's edge gives way; two sticky edges are split as
+    before, recorded as ``sticky_overlap`` on both. A clip inside
     another's range (:func:`nested`) is dropped instead (a cut would split the outer one):
     it is removed from ``clips``, logged as a WARNING, and returned.
     """
@@ -631,13 +638,19 @@ def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
         for a, b in pairwise(group):
             if a.end <= b.start + 1e-6:
                 continue
-            if a.keep_end <= b.keep_start:
+            if a.sticky_end != b.sticky_start:  # the dragged edge wins (#1467)
+                cut = a.end if a.sticky_end else b.start
+                note = "a dragged edge overlapped"
+            elif a.keep_end <= b.keep_start:
                 lo_t, hi_t = max(a.keep_end, b.start), min(b.keep_start, a.end)
                 cut = a.smap.quietest_cut(lo_t, hi_t) if a.smap is not None else (lo_t + hi_t) / 2
                 note = "padding overlapped"
             else:
                 cut = (a.keep_end + b.keep_start) / 2
                 note = "picked moments overlap"
+            if a.sticky_end and b.sticky_start:  # both dragged: split, and say so
+                a.record["sticky_overlap"] = b.name
+                b.record["sticky_overlap"] = a.name
             cut = round(
                 min(max(cut, a.start + MIN_BOUNDARY_CLIP_S), b.end - MIN_BOUNDARY_CLIP_S), 3
             )

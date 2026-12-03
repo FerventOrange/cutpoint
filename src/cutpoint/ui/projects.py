@@ -467,7 +467,8 @@ def validate_segments(
     raw: Any, sources: list[dict[str, Any]], media: Media
 ) -> list[dict[str, Any]]:
     """Check a review against the project's sources; return the cleaned segments (``exact``
-    kept only when true)."""
+    kept only when true, a row's edge settings, :data:`cutpoint.segments.ROW_FLAGS`, only
+    when set)."""
     by_path = {s["path"]: s for s in sources}
 
     def duration(path: str) -> float | None:
@@ -496,6 +497,8 @@ def validate_segments(
                 return bad(f"{at}end {info['end']:g}s is past the source's {info['duration']:g}s")
             case "label":
                 return bad(f"{at}label must be text of at most {ai_ops.LABEL_MAX} characters")
+            case "flag":
+                return bad(f"{at}{info['key']} must be true or false")
         return bad(f"{at}exact must be true or false")
 
     return check_segments(raw, has_source=by_path.__contains__, duration=duration, fail=fail)

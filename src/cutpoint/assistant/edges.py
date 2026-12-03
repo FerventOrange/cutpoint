@@ -1,7 +1,9 @@
 """Where the sequence's clips start and end once exported, and where a phrase ends.
 
 A sequence row is the user's raw range. The export moves its ends (not those of an exact row,
-``"exact": true``, a word splice): the smart tail lets a
+``"exact": true``, a word splice; not a sticky edge, ``"sticky_start"`` / ``"sticky_end"``
+true, one the user dragged; none of a row with ``"smart_tail"`` and ``"speech_aware"`` false,
+#1467): the smart tail lets a
 clip finish a sentence or a reaction and the speech-aware pass moves cuts that fall mid-word
 (:func:`cutpoint.clips.plan_edges`, the planning step of ``cutpoint clips``), never further
 into an exact row of the same source than the row's own edges already are. :class:`EdgePlanner`
@@ -37,6 +39,7 @@ from cutpoint.events.tails import EventTailSettings, group_events, is_payoff, pa
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.planning import Padding, PlanMemo, source_inputs
 from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS
+from cutpoint.segments import own_padding
 from cutpoint.styles import STYLES, analysis_style, style_name
 from cutpoint.tail import TailSettings
 from cutpoint.utils import file_stamp
@@ -108,6 +111,9 @@ class Timing:
         keeps its fields as sent: the page sends Event tails with Smart tails off in auto picks."""
         smart = output.get("smart_tail")
         speech = output.get("speech_aware")
+        given = [v for v in (smart, speech) if isinstance(v, bool)]
+        if given:  # the page's one Smart edges box (#1467): either sets both, off when either is
+            smart = speech = all(given)
         opts = self.options
         if smart is False and self.smart_tail:  # already off: the page sends what it has
             opts = replace(opts, tail_min=None, tail_max=None, event_tails=None, event_window=None)
@@ -159,6 +165,8 @@ def _reason(plan: Any) -> str | None:
     speech = getattr(plan, "speech", None) or {}
     if any((speech.get(side) or {}).get("moved") for side in ("start", "end")):
         why.append("speech-aware")
+    if speech.get("sticky_overlap"):  # two dragged edges overlap: split in between (#1467)
+        why.append("dragged edges overlap")
     applied = (getattr(plan, "pad_rec", None) or {}).get("applied") or {}
     if applied.get("start", 0) > 0.0005 or applied.get("end", 0) > 0.0005:
         why.append("extend")
@@ -218,7 +226,8 @@ class EdgePlanner:
     ) -> Edges:
         """``{id: (start, end)}`` of ``rows`` as ``clips`` exports them with smart tails and
         speech-aware cuts on (``smart_tail`` / ``speech_aware`` False turn one off for every
-        row; a row's own False does so for it; ``options``: the other export settings). A row
+        row; a row's own False does so for it, and its ``sticky_start`` / ``sticky_end`` keep
+        that edge where it is, #1467; ``options``: the other export settings). A row
         that cannot be planned (a source that cannot be read) keeps its raw range; so do all of
         them if planning fails. Only a plan that worked is kept for the next ask."""
         return self.explain(
@@ -246,6 +255,8 @@ class EdgePlanner:
                 raw[r["id"]],
                 r.get("smart_tail"),
                 r.get("speech_aware"),
+                r.get("sticky_start"),
+                r.get("sticky_end"),
                 r.get("exact"),
             )
             for r in rows
@@ -410,6 +421,9 @@ class EdgePlanner:
                 "end": float(r["end"]),
                 "label": str(r.get("label", "segment")),
                 **{k: r[k] for k in ("smart_tail", "speech_aware") if r.get(k) is False},
+                # an edge the user dragged stays where it is (#1467)
+                **{k: True for k in ("sticky_start", "sticky_end") if r.get(k) is True},
+                **own_padding(r),  # its own smart edges off: no padding either
                 **off,
                 # cut at its own edges; plain rows stop at it (clips.is_exact)
                 **({"exact": True, **EXACT_KEYS} if r.get("exact") is True else {}),

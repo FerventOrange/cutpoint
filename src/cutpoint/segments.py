@@ -1,4 +1,5 @@
-"""The one rule set for a review's segment list (``{id, source, start, end, label, exact?}``).
+"""The one rule set for a review's segment list (``{id, source, start, end, label, exact?}``,
+and the per-row edge settings of :data:`ROW_FLAGS`).
 
 The review UI (``cutpoint.ui.validate_segments``) and the AI Chat's ops
 (``cutpoint.assistant.ops``) both check a sequence with :func:`check_segments`, so they cannot
@@ -22,8 +23,24 @@ LABEL_MAX = 200  # characters in a segment's label
 # fail(rule, i, row, **info) -> the exception to raise. ``i`` counts from 1; ``row`` is the
 # segment (None for the list rules). The rules, in the order they are checked, and their info:
 #   list, count, object, id, source, number (key), range (start, end), unreadable,
-#   past (end, duration), label, exact
+#   past (end, duration), label, exact, flag (key)
 Fail = Callable[..., Exception]
+
+# A row's own edge settings (#1467), kept only at the value that differs from the default:
+# ``smart_tail`` / ``speech_aware`` false turn the smart tail (event tails too) or the
+# speech-aware pass off for that whole clip; ``sticky_start`` / ``sticky_end`` true keep that
+# edge where the user dragged it (neither moves it; the other edge still adjusts).
+ROW_FLAGS = {"smart_tail": False, "speech_aware": False, "sticky_start": True, "sticky_end": True}
+
+
+def own_padding(row: dict[str, Any]) -> dict[str, float]:
+    """The padding overrides of a sequence row whose own smart edges are off (its
+    ``smart_tail`` and ``speech_aware`` false, the toggle of ``cutpoint ui``): none at either
+    edge, as padding adds only to edges Cutpoint chose (#1467). Read before the export's own
+    offs are merged into the rows, which look the same; a sticky edge's is dropped in
+    :func:`cutpoint.clips.plan_edges`."""
+    off = row.get("smart_tail") is False and row.get("speech_aware") is False
+    return {"extend_start": 0.0, "extend_end": 0.0} if off else {}
 
 
 def moment_id(source: str, start: float, end: float) -> str:
@@ -47,7 +64,8 @@ def check_segments(
     duration: Callable[[str], float | None],
     fail: Fail,
 ) -> list[dict[str, Any]]:
-    """``raw`` cleaned (``exact`` kept only when true); else ``fail(rule, ...)`` is raised.
+    """``raw`` cleaned (``exact`` kept only when true, a :data:`ROW_FLAGS` key only at its
+    non-default value); else ``fail(rule, ...)`` is raised.
 
     Args:
         raw: The segment list.
@@ -91,6 +109,9 @@ def check_segments(
         exact = item.get("exact", False)
         if not isinstance(exact, bool):
             raise fail("exact", i, item)
+        for key in ROW_FLAGS:
+            if key in item and not isinstance(item[key], bool):
+                raise fail("flag", i, item, key=key)
         out.append(
             {
                 "id": sid,
@@ -100,6 +121,7 @@ def check_segments(
                 "label": "".join(c for c in label if c.isprintable()).strip() or "segment",
                 # a word splice: exported at exactly its edges and joined with hard cuts
                 **({"exact": True} if exact else {}),
+                **{k: v for k, v in ROW_FLAGS.items() if item.get(k) is v},
             }
         )
     return out

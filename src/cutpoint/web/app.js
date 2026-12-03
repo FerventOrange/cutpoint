@@ -145,7 +145,14 @@ let dip = null; // {lap}: a Fade across a cut the spare player was not ready for
 // ---------- state helpers ----------
 
 // exact: a word splice of AI Chat, exported at exactly its edges and joined with hard cuts
-const pick = (s) => ({ id: s.id, source: s.source, start: s.start, end: s.end, label: s.label, ...(s.exact ? { exact: true } : {}) });
+const pick = (s) => ({ id: s.id, source: s.source, start: s.start, end: s.end, label: s.label, ...(s.exact ? { exact: true } : {}), ...rowFlags(s) });
+// A row's own edge settings (#1467), kept only at the value that is not the default: smart_tail and
+// speech_aware false turn the smart tail and speech-aware cuts off for that clip (its toggle beside
+// Reset to moment); sticky_start / sticky_end true keep an edge the user dragged where it is.
+const ROW_FLAGS = { smart_tail: false, speech_aware: false, sticky_start: true, sticky_end: true };
+const rowFlags = (s) => Object.fromEntries(Object.entries(ROW_FLAGS).filter(([k, v]) => s?.[k] === v));
+/** Whether the row's smart tail and speech-aware cuts are off (its toggle beside Reset to moment). */
+const smartOff = (s) => s?.smart_tail === false && s?.speech_aware === false;
 const key = () => JSON.stringify(S.segments.map(pick));
 const joinKey = (j) => `${j.a}\n${j.b}`;
 /** What Save sends, as a string: the sequence and the joins, in a fixed order, so that undoing a choice is no change. */
@@ -163,7 +170,7 @@ const exportPlan = { pid: null, map: {}, asked: '', timer: 0 };
 /** The range a row is exported at: ``{start, end}``. */
 function planned(s) {
   const e = exportPlan.pid === S.id ? exportPlan.map[s.id] : null;
-  return e && e.from[0] === s.start && e.from[1] === s.end ? e : s;
+  return e && e.from[0] === s.start && e.from[1] === s.end && e.from[2] === JSON.stringify(rowFlags(s)) ? e : s;
 }
 const exportedLen = (s) => { const e = planned(s); return e.end - e.start; };
 
@@ -176,7 +183,7 @@ function planTiming() {
   const settings = fields('speech_max_extend', 'speech_max_lead', 'tail_min', 'tail_max', 'event_window', 'extend_start', 'extend_end');
   for (const key of Object.keys(settings)) if (!$(OPT_FIELDS[key]).checkValidity()) delete settings[key];
   return {
-    smart_tail: $('#optTail').checked, speech_aware: $('#optSpeech').checked, ...settings,
+    smart_tail: $('#optSmart').checked, speech_aware: $('#optSmart').checked, ...settings,
     ...($('#optEventTails').disabled ? {} : { event_tails: $('#optEventTails').value }),
   };
 }
@@ -195,7 +202,7 @@ function askEdges() {
     try {
       const r = await api(`/api/projects/${encodeURIComponent(pid)}/edges`, { method: 'POST', body });
       if (exportPlan.asked !== asked || S.id !== pid) return; // a newer question is out, or another project opened
-      const from = new Map(body.segments.map((s) => [s.id, [s.start, s.end]]));
+      const from = new Map(body.segments.map((s) => [s.id, [s.start, s.end, JSON.stringify(rowFlags(s))]]));
       exportPlan.pid = pid;
       exportPlan.map = {};
       for (const [id, e] of Object.entries(r.edges ?? {})) if (from.has(id)) exportPlan.map[id] = { start: e.start, end: e.end, reason: e.reason, from: from.get(id) };
@@ -224,7 +231,7 @@ function current() {
   const cand = cands().find((c) => c.id === id);
   const base = seg ?? (cand ? { ...cand, ...S.drafts[id] } : S.drafts[id]?.source && S.drafts[id]);
   if (!base) return null;
-  return { id, seg, cand, source: base.source, start: base.start, end: base.end, label: base.label || id };
+  return { id, seg, cand, source: base.source, start: base.start, end: base.end, label: base.label || id, ...(base.exact ? { exact: true } : {}), ...rowFlags(base) };
 }
 
 /** A window proxy ``w`` ({lo, hi}) plays source time ``t``: not in its last frame, unless it ends with the source. */
@@ -1163,13 +1170,15 @@ function setRange(which, t, widen = true) {
     setTrimMsg(err, true);
     return false;
   }
-  if (s !== c.start || e !== c.end) remember(`trim:${c.id}:${which}`);
+  const moved = s !== c.start || e !== c.end;
+  if (moved) remember(`trim:${c.id}:${which}`);
+  // an edge moved by hand sticks: the export's smart tail and speech-aware cuts leave it there (#1467)
+  const stick = moved ? { [`sticky_${which}`]: true } : {};
   if (c.seg) {
-    c.seg.start = s;
-    c.seg.end = e;
+    Object.assign(c.seg, { start: s, end: e }, stick);
     changed();
   } else {
-    S.drafts[c.id] = { ...S.drafts[c.id], start: s, end: e };
+    S.drafts[c.id] = { ...S.drafts[c.id], start: s, end: e, ...stick };
     renderRemoved();
   }
   const w = S.view?.id === c.id && S.view;
@@ -1435,13 +1444,48 @@ function drawCut(c) {
   $('#cutOut').textContent = `${out.toFixed(2)} s`;
   const added = round2(out) - round2(len); // of the rounded lengths, so the numbers on the line add up
   const tail = $('#cutTail');
-  tail.hidden = added < 0.005;
-  tail.textContent = tail.hidden ? '' : `+${added.toFixed(2)} s ${planned(c).reason ?? 'tail'}`;
+  const why = planned(c).reason;
+  // what the export adds; also a cut it makes, such as two dragged edges that overlap (#1467)
+  tail.hidden = !(added >= 0.005 || (added <= -0.005 && why));
+  tail.textContent = tail.hidden ? '' : `${added > 0 ? '+' : '−'}${Math.abs(added).toFixed(2)} s ${why ?? 'tail'}`;
   const reset = $('#resetBtn');
   const had = document.activeElement === reset; // read first: disabling a focused button drops its focus
-  reset.disabled = !c.cand || (c.start === c.cand.start && c.end === c.cand.end);
+  reset.disabled = !c.cand || (c.start === c.cand.start && c.end === c.cand.end && !c.sticky_start && !c.sticky_end);
   reset.title = c.cand ? `Back to the analyzed ${fmt(c.cand.start)} to ${fmt(c.cand.end)}` : '';
   if (reset.disabled && had) $('#startHandle').focus();
+  drawSmartClip(c);
+}
+
+/**
+ * The clip's own Smart edges toggle beside Reset to moment (#1467): turns its smart tail and
+ * speech-aware cuts off (the export then cuts at the trim) and on again. Shown only when they apply:
+ * Smart edges on in the Export panel, and not an exact clip (a word splice, cut where it is anyway).
+ */
+function drawSmartClip(c) {
+  const btn = $('#smartClipBtn');
+  const had = document.activeElement === btn;
+  btn.hidden = !$('#optSmart').checked || !!c.exact;
+  const off = smartOff(c);
+  btn.textContent = off ? 'Enable Tail + Speech aware' : 'Disable Tail + Speech aware';
+  btn.title = off
+    ? 'Let the smart tail and speech-aware cuts move this clip\'s edges again on export'
+    : 'Export this clip at exactly its trim: no smart tail, no speech-aware move';
+  if (btn.hidden && had) ($('#resetBtn').disabled ? $('#startHandle') : $('#resetBtn')).focus();
+}
+
+/** Turn the current clip's own smart tail and speech-aware cuts off, or on again (its toggle). */
+function toggleSmartClip() {
+  const c = current();
+  if (!c || c.exact) return;
+  remember();
+  const row = c.seg ?? (S.drafts[c.id] ??= {});
+  if (smartOff(c)) {
+    delete row.smart_tail;
+    delete row.speech_aware;
+  } else Object.assign(row, { smart_tail: false, speech_aware: false });
+  if (c.seg) changed();
+  else renderRemoved();
+  renderTrim();
 }
 
 /**
@@ -2082,7 +2126,7 @@ function addSeg(id) {
   // removed since then shift it, which is simpler than tracking neighbours. New clips go last.
   const at = Math.min(d?.at ?? S.segments.length, S.segments.length);
   const exact = d ? d.exact : c.exact; // a word splice stays one when it is added back
-  S.segments.splice(at, 0, { id, source: c.source, start: d?.start ?? c.start, end: d?.end ?? c.end, label: d?.label ?? c.label ?? id, ...(exact ? { exact: true } : {}) });
+  S.segments.splice(at, 0, { id, source: c.source, start: d?.start ?? c.start, end: d?.end ?? c.end, label: d?.label ?? c.label ?? id, ...(exact ? { exact: true } : {}), ...rowFlags(d) });
   delete S.drafts[id];
   renderAfterSeqChange();
   return at;
@@ -2091,7 +2135,7 @@ function addSeg(id) {
 /** Keep a removed clip's trim and index ``at`` for re-adding; a clip that is no moment is kept
  * whole, so the stage and the Removed list can still offer it after it leaves the sequence. */
 function keepDraft(seg, at) {
-  const exact = seg.exact ? { exact: true } : {};
+  const exact = { ...(seg.exact ? { exact: true } : {}), ...rowFlags(seg) }; // and its own edge settings
   S.drafts[seg.id] = cands().some((c) => c.id === seg.id)
     ? { start: seg.start, end: seg.end, label: seg.label, at, ...exact }
     : { source: seg.source, start: seg.start, end: seg.end, label: seg.label, at, ...exact };
@@ -3329,12 +3373,12 @@ function drawCutRoll() {
 }
 new ResizeObserver(() => drawCutRoll()).observe($('#cutTrack'));
 
-/** Move what the export plans for ``s`` along with its point ``which``, so tails and totals hold until the server's new plan comes in. */
+/** Move what the export plans for ``s`` along with its point ``which``, so tails and totals hold until the server's new plan comes in; the rolled point sticks (#1467). */
 function shiftPlan(s, which, t) {
   if (planned(s) === s) return;
   const e = exportPlan.map[s.id];
   e[which] = round3(e[which] + t - s[which]);
-  e.from = which === 'start' ? [t, s.end] : [s.start, t];
+  e.from = [...(which === 'start' ? [t, s.end] : [s.start, t]), JSON.stringify(rowFlags({ ...s, [`sticky_${which}`]: true }))];
 }
 
 /** The note for a roll that ran into a third clip of the same source: allowed, but the video then shows that footage twice. */
@@ -3377,6 +3421,8 @@ function rollCut(k, by, tag) {
   shiftPlan(b, 'start', into);
   a.end = out;
   b.start = into;
+  a.sticky_end = true; // a roll is a hand edit too: both points it sets stick (#1467)
+  b.sticky_start = true;
   changed();
   renderCut();
   note();
@@ -4151,7 +4197,7 @@ function renderBusy() {
   // Without Speech-aware cuts and padding, extend has nothing to do (the CLI refuses it)
   const ext = extendOptions();
   const idle = !ext.speech_aware && !(ext.extend_start > 0) && !(ext.extend_end > 0);
-  const extendWhy = busy ? why : !p?.clips ? 'Export clips first.' : 'Set Extend start or Extend end above 0, or turn Speech-aware cuts on.';
+  const extendWhy = busy ? why : !p?.clips ? 'Export clips first.' : 'Set Extend start or Extend end above 0, or turn Smart edges on.';
   set('#extendBtn', !p || busy || !p.clips || idle, extendWhy);
   const extendSay = $('#extendWhy'); // its aria-describedby hides the title from screen readers
   if (extendSay.textContent !== $('#extendBtn').title) extendSay.textContent = $('#extendBtn').title;
@@ -4440,12 +4486,12 @@ function cropOption() {
 
 /** Extend export's options (Export clips sends them too): speech-aware cuts and the padding. */
 function extendOptions() {
-  return { speech_aware: $('#optSpeech').checked, ...fields('speech_max_extend', 'speech_max_lead', 'extend_start', 'extend_end') };
+  return { speech_aware: $('#optSmart').checked, ...fields('speech_max_extend', 'speech_max_lead', 'extend_start', 'extend_end') };
 }
 
 function exportOptions() {
   const body = {
-    picks: picks(), vertical: $('#optVertical').checked, smart_tail: $('#optTail').checked, compress_peaks: peaks(),
+    picks: picks(), vertical: $('#optVertical').checked, smart_tail: $('#optSmart').checked, compress_peaks: peaks(),
     ...colorOptions(), ...extendOptions(), ...fields('tail_min', 'tail_max', 'event_window', 'size', 'audio_fade'),
     ...cropOption(),
   };
@@ -4775,7 +4821,17 @@ function initExportOptions() {
     saved[key] = value;
     writeStore(OPTS_KEY, saved); // blocked or full: the choice still applies until reload
   };
-  const checks = { vertical: '#optVertical', captions: '#optCaptions', speech_aware: '#optSpeech', smart_tail: '#optTail', loudnorm: '#optLoudnorm', link: '#optLink' };
+  const checks = { vertical: '#optVertical', captions: '#optCaptions', loudnorm: '#optLoudnorm', link: '#optLink' };
+  // Smart edges: speech-aware cuts and smart tails together, stored as both. A choice saved while they
+  // were two boxes is on only when both were on, so an opt-out the user made stays off.
+  const smart = $('#optSmart');
+  smart.checked = ['speech_aware', 'smart_tail'].every((k) => (typeof saved[k] === 'boolean' ? saved[k] : OPT_DEFAULTS[k]));
+  smart.addEventListener('change', () => {
+    saved.smart_tail = smart.checked;
+    store('speech_aware', smart.checked);
+    syncTiming();
+    renderTrim(); // the clip's own toggle shows only with Smart edges on
+  });
   for (const [key, id] of Object.entries(checks)) {
     $(id).checked = typeof saved[key] === 'boolean' ? saved[key] : OPT_DEFAULTS[key];
     $(id).addEventListener('change', (e) => {
@@ -4889,8 +4945,8 @@ function syncTiming() {
   $('#autoOpts').hidden = !auto;
   able('#optTop', auto && !$('#optIds').value.trim());
   for (const id of ['#optMaxTotal', '#optIds', '#optOrder']) able(id, auto);
-  const speech = $('#optSpeech').checked;
-  const tail = $('#optTail').checked;
+  const speech = $('#optSmart').checked; // Smart edges: speech-aware cuts and smart tails together
+  const tail = speech;
   able('#optSpeechExtend', speech);
   able('#optSpeechLead', speech);
   able('#optTailMin', tail);
@@ -4973,7 +5029,8 @@ function chooseColor(c) {
 }
 
 // The Export panel's settings the assistant's set_output op sets (#1385), by its field names
-const OUTPUT_CHECKS = { vertical: '#optVertical', captions: '#optCaptions', loudnorm: '#optLoudnorm', smart_tail: '#optTail', speech_aware: '#optSpeech' };
+// (smart_tail and speech_aware are both Smart edges: chooseOutput turns it off when either is set off)
+const OUTPUT_CHECKS = { vertical: '#optVertical', captions: '#optCaptions', loudnorm: '#optLoudnorm', smart_tail: '#optSmart', speech_aware: '#optSmart' };
 
 /** Those settings as ``{vertical, captions, loudnorm, transition, smart_tail, speech_aware}``, as the set_output op and the history have them (a control a timeline Output format turns off still has its choice). */
 function outputChoice() {
@@ -4987,6 +5044,8 @@ function outputChoice() {
  * sequence (syncTiming), Link Transitions moves the audio transition with the video one (syncAudio).
  */
 function chooseOutput(o) {
+  const smart = ['smart_tail', 'speech_aware'].filter((k) => typeof o[k] === 'boolean');
+  if (smart.length) o = { ...o, smart_tail: smart.every((k) => o[k]), speech_aware: undefined }; // one box: off wins
   for (const [k, id] of Object.entries(OUTPUT_CHECKS)) {
     if (typeof o[k] !== 'boolean' || $(id).checked === o[k]) continue;
     $(id).checked = o[k];
@@ -5043,11 +5102,14 @@ function bind() {
     if (c.seg) {
       c.seg.start = c.cand.start;
       c.seg.end = c.cand.end;
+      delete c.seg.sticky_start; // back to the analyzed range: its edges are the export's again
+      delete c.seg.sticky_end;
       changed();
     } else S.drafts[c.id] = { at: S.drafts[c.id]?.at }; // keep where a removed moment goes back
     renderTrim();
     seekTo(c.cand.start);
   });
+  $('#smartClipBtn').addEventListener('click', toggleSmartClip);
   bindCut();
   $('#prevClip').addEventListener('click', () => stepClip(-1));
   $('#nextClip').addEventListener('click', () => stepClip(1));
@@ -5130,9 +5192,9 @@ function bind() {
     const body = extendOptions();
     if (validOptions(body)) startJob('extend', body);
   });
-  for (const id of ['#optExtendStart', '#optExtendEnd', '#optSpeech']) $(id).addEventListener('input', renderBusy); // Extend export's reason
+  for (const id of ['#optExtendStart', '#optExtendEnd', '#optSmart']) $(id).addEventListener('input', renderBusy); // Extend export's reason
   // the lengths follow the export's cuts
-  for (const id of ['#optTail', '#optSpeech', '#optEventTails', '#optEventWindow', '#optTailMin', '#optTailMax', '#optSpeechExtend', '#optSpeechLead', '#optExtendStart', '#optExtendEnd']) {
+  for (const id of ['#optSmart', '#optEventTails', '#optEventWindow', '#optTailMin', '#optTailMax', '#optSpeechExtend', '#optSpeechLead', '#optExtendStart', '#optExtendEnd']) {
     $(id).addEventListener('input', askEdges);
   }
   $('#optIds').addEventListener('input', syncTiming);

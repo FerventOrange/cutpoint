@@ -411,7 +411,8 @@ def speech_pass[P: SpeechPlan](
 ) -> dict[str, dict[str, Any]]:
     """Run the speech-aware boundary pass on planned clips (updates their in/out).
 
-    Clips whose entry has ``"speech_aware": false`` are left alone; an entry's
+    Clips whose entry has ``"speech_aware": false`` are left alone, and an edge whose entry
+    has ``"sticky_start": true`` / ``"sticky_end": true`` is not moved (#1467); an entry's
     ``speech_max_extend`` / ``speech_max_lead`` replace the caps for that clip and its
     ``min_start`` / ``max_end`` bound it.
     Every clip stays inside the readable part of its source that holds its pick.
@@ -489,7 +490,11 @@ def speech_pass[P: SpeechPlan](
                 lo=max(0.0, lo),
                 hi=min(hi, info.duration),
                 smap=maps[key],
-                fit_end_on=fit_end(e),
+                # a sticky edge (#1467) stays where it is; the other still moves
+                fit_start_on=e.get("sticky_start") is not True,
+                fit_end_on=fit_end(e) and e.get("sticky_end") is not True,
+                sticky_start=e.get("sticky_start") is True,
+                sticky_end=e.get("sticky_end") is True,
                 max_extend=e.get("speech_max_extend"),
                 max_lead=e.get("speech_max_lead"),
             )

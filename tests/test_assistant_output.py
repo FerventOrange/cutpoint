@@ -326,6 +326,11 @@ def test_timing_with_output_flips_the_toggles_and_drops_what_the_panel_turns_off
     assert (off.smart_tail, off.speech_aware) == (False, False)
     assert off.options == edges.ExportOptions(extend_end=2.0)
     assert off.with_output({"smart_tail": True}).smart_tail is True
+    # the page has one Smart edges box (#1467): either switch sets both, off when either is off
+    assert (off.with_output({"smart_tail": True}).speech_aware) is True
+    one = t.with_output({"smart_tail": False})
+    assert (one.smart_tail, one.speech_aware) == (False, False)
+    assert t.with_output({"smart_tail": True, "speech_aware": False}).smart_tail is False
     assert t.with_output({"captions": True}) == t
     # a toggle already off keeps what the page sends (Event tails in auto picks): no new plan
     already = edges.Timing(smart_tail=False, speech_aware=False, options=opts)
@@ -499,8 +504,9 @@ def test_a_stale_output_only_proposal_applies_again_and_plans_with_the_timing_it
 def test_a_cut_whose_timing_the_user_already_set_as_its_op_applies_as_proposed(
     ui_client: TestClient, monkeypatch, proj
 ) -> None:
-    """Smart tails turned off by hand before Apply of a proposal that turns them off and
-    shortens: the timing after the op is the one it was planned with, so no "ask again"."""
+    """Smart edges turned off by hand before Apply of a proposal that turns Smart tails off and
+    shortens: the timing after the op is the one it was planned with, so no "ask again". The
+    page's one Smart edges box turns both off with the op (#1467)."""
     _, seq, _ids = proj
     sets = [{**OUT, "smart_tail": False}, {"op": "shorten", "seconds": 2}]
     use(monkeypatch, FakeProvider([call("propose_edit", summary="Shorter", ops=sets)]))
@@ -508,8 +514,8 @@ def test_a_cut_whose_timing_the_user_already_set_as_its_op_applies_as_proposed(
     assert prop["kind"] == "proposal", prop
     url = f"{BASE}/proposals/{prop['id']}/applied"
     body = {"segments": seq, "base_key": prop["base_key"], "output": PAGE}
-    off = ui_client.post(url, json={**body, "smart_tail": False})
-    assert off.status_code == 200, off.text
+    pad = ui_client.post(url, json={**body, "smart_tail": False, "extend_end": 2.0})
+    assert pad.status_code == 409 and "ask again" in pad.json()["detail"]
+    off = ui_client.post(url, json={**body, "smart_tail": False, "speech_aware": True})
+    assert off.status_code == 200, off.text  # the op turns the one box off: both off
     assert off.json()["rebased"] is False and off.json()["after"] == prop["after"]
-    speech = ui_client.post(url, json={**body, "smart_tail": False, "speech_aware": False})
-    assert speech.status_code == 409 and "ask again" in speech.json()["detail"]

@@ -34,6 +34,7 @@ from cutpoint.projectfiles import (
     MANIFEST,
     PANO,
 )
+from cutpoint.segments import own_padding
 from cutpoint.sources import TRANSCRIPT_MODELS
 from cutpoint.styles import AUTO
 from cutpoint.ui.analysis import (
@@ -397,7 +398,8 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         off = {} if speech else {"speech_aware": False}
         if not tails:
             off = {"smart_tail": False, **off}
-        cache.save_json(seg_file, [{**s, **off} for s in segments])
+        # a row's own smart edges off: no padding either (own_padding, #1467)
+        cache.save_json(seg_file, [{**s, **own_padding(s), **off} for s in segments])
         written.append(seg_file)
 
     if segments:
