@@ -461,3 +461,41 @@ def test_360_analyze_scan_of_a_new_project_records_the_transcribed_sources(
     assert rec["command"] == "360 analyze" and rec["status"] == "done"
     assert rec["sources"] == [str(Path("/v/a.lrv"))]
     assert not (project / LOCK).exists()
+
+
+# -- a save a kill stopped midway is repaired before the command reads ---------------------------
+def _half_saved(project: Path) -> None:
+    """A save killed midway: highlights.json has the new bytes, its backup the old ones."""
+    hl = project / "highlights.json"
+    hl.replace(project / "highlights.json.0123abcd.bak")
+    cache.save_json(hl, {"sources": [{"path": "/videos/half.mp4"}]})
+    (project / cache.SAVING).write_text('{"names": ["highlights.json"]}', encoding="utf-8")
+
+
+@pytest.mark.parametrize("command", ["events", "clips"])
+def test_a_command_reads_the_files_the_heal_restored(project, monkeypatch, command):
+    """Under the run lock, before the command (and its record) reads highlights.json."""
+    _half_saved(project)
+    seen = []
+
+    def cmd(a):
+        seen.append(cache.load_json(project / "highlights.json"))
+
+    monkeypatch.setattr(cli, f"_cmd_{command}", cmd)
+    assert cli.main([command, "p"]) == 0
+    assert seen == [{"sources": [{"path": "/videos/a.mp4"}]}]
+    assert read_progress(project)["sources"] == ["/videos/a.mp4"]
+    assert sorted(f.name for f in project.iterdir()) == ["highlights.json", runstate.FILE]
+
+
+def test_a_read_without_the_lock_repairs_only_when_no_run_holds_it(project, monkeypatch):
+    """runstate.heal: a busy project is left to the run holding it (its save may be going)."""
+    _half_saved(project)
+    lock = _other_runs_lock(project, 4242)
+    monkeypatch.setattr(procs, "pid_alive", lambda pid, not_after=None: True)
+    runstate.heal(project)
+    assert (project / cache.SAVING).is_file()
+    lock.unlink()
+    runstate.heal(project)
+    assert sorted(f.name for f in project.iterdir()) == ["highlights.json"]
+    assert cache.load_json(project / "highlights.json") == {"sources": [{"path": "/videos/a.mp4"}]}

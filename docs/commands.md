@@ -845,7 +845,10 @@ swaps `highlights.json` and `highlights.before-rerank.json`, so the moments and 
 back exactly as they were and the style is the project's again; the link then reads "Redo
 ranking (<style>)" and swaps back. There is one step only. Undo and Redo are hidden once the
 project changed after the change (analyze, edit, `events`, `rerank --analyze` or an edit of
-either file), as the earlier ranking no longer matches the analysis.
+either file), as the earlier ranking no longer matches the analysis. If a disk error stops a
+swap and the ranking before cannot be put back either, it is kept as
+`highlights.before-rerank.kept-<date>-<time>.json` (the WARNING names it): copy it over
+`highlights.json` to use it again.
 
 The AI Chat tab talks to the model set in the [`assistant`](configuration.md#assistant) section of
 `config.json`, chosen in the Models tab (Chat role) as a Provider with a model; no base

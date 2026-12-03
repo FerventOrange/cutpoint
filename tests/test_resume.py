@@ -874,3 +874,19 @@ def test_resume_replays_an_analysis_with_its_context(project, monkeypatch):
     _record(project, command="analyze", argv=argv)
     assert cli.main(["resume", "p"]) == 0
     assert got == ["downhill mtb, chest mount"]
+
+
+def test_the_replayed_run_reads_the_files_the_heal_restored(project, monkeypatch, capsys):
+    """A save a kill stopped midway: the replayed command takes the lock and repairs it
+    before it reads highlights.json."""
+    hl = project / "highlights.json"
+    old = hl.read_bytes()
+    hl.rename(project / "highlights.json.0123abcd.bak")
+    write(hl, b'{"sources": []}')
+    write(project / cache.SAVING, b'{"names": ["highlights.json"]}')
+    seen: list[bytes] = []
+    calls = fake_events(monkeypatch, lambda p: seen.append((p / "highlights.json").read_bytes()))
+    _record(project)
+    code, _ = _resume(capsys)
+    assert code == 0 and len(calls) == 1 and seen == [old]
+    assert not (project / cache.SAVING).exists()

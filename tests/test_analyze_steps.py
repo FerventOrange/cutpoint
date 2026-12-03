@@ -1361,6 +1361,57 @@ def test_a_heal_removes_the_temp_files_of_a_kill_while_staging(tmp_path):
     assert sorted(tree(tmp_path)) == ["a.download.tmp", "other.json.k3x9_q2z.tmp"]
 
 
+def test_a_heal_of_a_kill_while_staging_removes_the_folders_staging_made(tmp_path):
+    """Staging made sheets/new/ for a temp file: the heal drops the temp and the empty folders
+    up to the project folder, not a folder that still holds a file."""
+    write(tmp_path / "sheets" / "new" / "s.jpg.abcd1234.tmp", b"half")
+    write(tmp_path / "kept" / "x.jpg.abcd1234.tmp", b"half")
+    write(tmp_path / "kept" / "x.jpg", b"old")
+    with cache.hold_outputs(tmp_path, ["sheets", "kept"]):
+        pass
+    assert tree(tmp_path) == {"kept/x.jpg": b"old"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kept"]
+
+
+def test_a_marker_that_cannot_be_updated_never_stops_the_hold(tmp_path, monkeypatch, caplog):
+    """A restore fails and so does the marker's rewrite: a WARNING, and the hold goes on."""
+    write(tmp_path / "a.json", b"new a")
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    write(tmp_path / cache.SAVING, b'{"names": ["a.json"]}')
+    real_replace, real_write = cache.os.replace, Path.write_bytes
+
+    def replace(src, dst):
+        if Path(src).suffix == ".bak":
+            raise OSError("locked")
+        real_replace(src, dst)
+
+    def write_bytes(self, data):
+        if self.name == cache.SAVING:
+            raise OSError("read-only")
+        return real_write(self, data)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    with caplog.at_level("WARNING", logger="cutpoint"), cache.hold_outputs(tmp_path, ["a.json"]):
+        pass
+    monkeypatch.undo()
+    assert any("Could not update" in r.getMessage() for r in caplog.records)
+    assert (tmp_path / cache.SAVING).is_file()  # the next heal still restores a.json
+    with cache.hold_outputs(tmp_path, ["a.json"]):
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a"}
+
+
+def test_heal_project_restores_what_the_marker_names_and_is_a_no_op_without_one(tmp_path):
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")  # no marker: a finished save's leftover
+    cache.heal_project(tmp_path)
+    assert tree(tmp_path) == {"a.json.0123abcd.bak": b"old a"}
+    write(tmp_path / "a.json", b"half")
+    write(tmp_path / cache.SAVING, b'{"names": ["a.json"]}')
+    cache.heal_project(tmp_path)
+    assert tree(tmp_path) == {"a.json": b"old a"}
+
+
 def test_the_marker_is_there_for_every_rename_and_gone_after_a_good_save(tmp_path, monkeypatch):
     write(tmp_path / "a.json", b"old")
     real_replace, seen = cache.os.replace, []

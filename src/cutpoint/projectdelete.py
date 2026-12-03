@@ -93,6 +93,11 @@ HIDDEN_OWN = re.compile(
     r"\.assemble-tmp-[^/\\]+|\.[^/\\]+\.cutpoint-(?:tmp|bak|resume|lock|saving)"
     r"|\.[^/\\]+\.part\.\w+|[^/\\]+\.[0-9a-f]{8}\.bak|" + cache.HELD_TMP.pattern
 )
+# the ranking a failed Undo/Redo ranking swap keeps (cutpoint.rerank._keep_ranking): it goes to
+# the trash with the rest of the project
+KEPT_RANKING = re.compile(
+    re.escape(Path(RERANK_BACKUP).stem) + r"\.kept-\d{8}-\d{6}(?:-\d+)?\.json"
+)
 LOCK_FILE = re.compile(r"\.(.+)\.cutpoint-lock")
 RUN_LOCK = f".{runstate.LOCK_NAME}.cutpoint-lock"  # held by the delete itself, never in the plan
 # What ``360 qa`` writes into ``<clips>_qa`` (cutpoint.pano.qa, qa_compare)
@@ -249,6 +254,7 @@ def make_plan(project: Path, protected: dict[str, str] | None = None) -> Plan:
         elif (
             entry.name in OWN_FILES
             or FINAL_FILE.fullmatch(entry.name)
+            or KEPT_RANKING.fullmatch(entry.name)
             or HIDDEN_OWN.fullmatch(entry.name)
         ):
             items, left = _walk(entry)

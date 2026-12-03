@@ -340,27 +340,44 @@ def _heal_backups(folder: Path, names: Collection[str]) -> None:
                 healed = False
                 logger.warning("Could not restore %s from %s: %s", target, bak.name, err)
     for rel in leftovers:
-        gone = folder / rel
-        _drop(gone)
-        for parent in gone.parents:  # a folder the save made, if it is empty now
-            if parent == folder or not parent.is_relative_to(folder):
-                break
-            try:
-                parent.rmdir()
-            except OSError:
-                break
+        _drop_with_empty_parents(folder, folder / rel)
     for name in names:  # a kill while staging, before the marker: its temp files
         top = folder / name
         try:
             tmps = top.rglob("*.tmp") if top.is_dir() else folder.glob(f"{name}.*.tmp")
             for tmp in [t for t in tmps if HELD_TMP.fullmatch(t.name)]:
-                _drop(tmp)
+                _drop_with_empty_parents(folder, tmp)  # and the folders staging made
         except OSError:
             continue
     if marked and healed:
         _drop(marker)
     elif marked:  # not everything is back: keep what is left to restore, not the lists
-        marker.write_bytes(json.dumps({"names": sorted(names)}).encode("utf-8"))
+        try:
+            marker.write_bytes(json.dumps({"names": sorted(names)}).encode("utf-8"))
+        except OSError as err:  # the next heal deletes the lists' files again: they are gone
+            logger.warning("Could not update %s: %s", marker, err)
+
+
+def _drop_with_empty_parents(folder: Path, path: Path) -> None:
+    """Delete ``path`` (:func:`_drop`), then its parent folders inside ``folder`` that are
+    empty now (a save or its staging made them), never ``folder`` itself."""
+    _drop(path)
+    for parent in path.parents:
+        if parent == folder or not parent.is_relative_to(folder):
+            break
+        try:
+            parent.rmdir()
+        except OSError:  # not empty (or gone): the folders above are not empty either
+            break
+
+
+def heal_project(folder: Path) -> None:
+    """Undo a save that a kill stopped midway in the project ``folder`` (its :data:`SAVING`
+    marker, :func:`_heal_backups` over the names the marker lists), so a command reads the old
+    files, never a mix. Call it holding the project's run lock (another run's save in progress
+    has a marker too); without a marker it does nothing."""
+    if (folder / SAVING).is_file():
+        _heal_backups(folder, ())
 
 
 # Ctrl+C, and the stop signal the CLI raises KeyboardInterrupt for while a command runs:

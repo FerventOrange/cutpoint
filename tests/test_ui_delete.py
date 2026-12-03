@@ -695,7 +695,10 @@ def test_junctions_are_listed_and_never_followed(ui_client: TestClient, tmp_path
 
 
 # Placeholders of the AGENTS.md "Project files" table, filled in as a run would
-PLACEHOLDERS = {"<label>": "x", "<name>": "trip", "<id>": "run1", "<folder>": "clips"}
+PLACEHOLDERS = {
+    "<label>": "x", "<name>": "trip", "<id>": "run1", "<folder>": "clips",
+    "<date>": "20261203", "<time>": "101500",
+}  # fmt: skip
 
 
 def agents_project_files() -> list[str]:

@@ -199,6 +199,7 @@ def source_views(
 def get_project(request: Request, pid: str):
     app = request.app
     p = project_dir(pid)
+    runstate.heal(p)  # a save a kill stopped midway is undone before the page reads the files
     meta = read_meta(p)
     hl = _highlights(p)
     review = _load(p, f"{UI_DIR}/review.json")

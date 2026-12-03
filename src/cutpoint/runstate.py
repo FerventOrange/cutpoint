@@ -6,10 +6,11 @@ run lock.
 ``360 analyze`` running ``analyze`` and the events, record and lock once). It holds the
 project's run lock ``<project>/.analysis.run.cutpoint-lock`` (:func:`cutpoint.folders.swap_lock`,
 so a second run on the project stops with :class:`~cutpoint.errors.FolderBusyError` and one left
-by a dead process is taken over) and writes ``progress.json`` atomically
-(:func:`cutpoint.cache.save_json`) at the start, on each step state change of the run's
-:mod:`cutpoint.progress` steps, with their ``pct`` at most every :data:`PCT_INTERVAL_S`, and at
-the end. Schema (``version`` 1)::
+by a dead process is taken over; once taken, a save a kill stopped midway is undone,
+:func:`cutpoint.cache.heal_project`, before the command reads the project) and writes
+``progress.json`` atomically (:func:`cutpoint.cache.save_json`) at the start, on each step
+state change of the run's :mod:`cutpoint.progress` steps, with their ``pct`` at most every
+:data:`PCT_INTERVAL_S`, and at the end. Schema (``version`` 1)::
 
     {"version": 1, "generator": "cutpoint X.Y.Z", "command": "analyze",
      "argv": ["analyze", "clip.mp4", ...], "cwd": "/home/me", "options_key": "<params_hash of the options>",
@@ -62,7 +63,7 @@ from typing import Any
 
 from cutpoint import __version__, cache, folders, jsonout, projectfiles
 from cutpoint.config import path_key, projects_dir
-from cutpoint.errors import LowMemoryError
+from cutpoint.errors import FolderBusyError, LowMemoryError
 from cutpoint.progress import Run
 from cutpoint.projectfiles import HIGHLIGHTS, MANIFEST, PANO, PROGRESS
 from cutpoint.utils import command_line, file_stamp
@@ -256,6 +257,7 @@ class Recorder:
         if not self.locked:
             self._stack.enter_context(folders.swap_lock(self.project / LOCK_NAME, self.project))
             self.locked = True
+            cache.heal_project(self.project)  # before the command reads the project's files
 
     def unlock(self) -> None:
         self._stack.close()
@@ -371,6 +373,20 @@ def _active(project: Path) -> Recorder | None:
     if rec is None or path_key(str(rec.project.absolute())) != path_key(str(project.absolute())):
         return None
     return rec
+
+
+def heal(project: Path) -> None:
+    """:func:`cutpoint.cache.heal_project` for a read that holds no run lock (``rerank
+    --dry-run``, ``cutpoint ui`` opening a project): with a save marker in ``project`` the run
+    lock is taken just for the heal. A run holding it skips the heal quietly: that run healed
+    when it took the lock, or its save is in progress. Never raises for the lock."""
+    if not (project / cache.SAVING).is_file():
+        return
+    try:
+        with folders.swap_lock(project / LOCK_NAME, project):
+            cache.heal_project(project)
+    except (FolderBusyError, OSError) as err:
+        logger.debug("Not repairing %s now: %s", project, err)
 
 
 @contextmanager
