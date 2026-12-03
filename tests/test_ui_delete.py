@@ -82,6 +82,17 @@ def test_the_plan_names_the_size_and_what_stays(ui_client: TestClient) -> None:
     assert p.joinpath("highlights.json").is_file()  # a plan removes nothing
 
 
+def test_the_leftovers_of_a_killed_save_are_cutpoints_own(ui_client: TestClient) -> None:
+    """The save marker and the ``<name>.<8 hex>.bak`` backups go with the project; a file
+    that only looks alike stays."""
+    p = make()
+    write(p / ".held-outputs.cutpoint-saving", "[]")
+    write(p / "highlights.json.0123abcd.bak", "{}")
+    write(p / "notes.0123.bak", "mine")
+    got = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert got["kept"] == ["notes.0123.bak"]
+
+
 def test_delete_trashes_cutpoints_files_and_keeps_the_rest(
     ui_client: TestClient, bin_dir: Path
 ) -> None:

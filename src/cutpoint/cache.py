@@ -180,7 +180,7 @@ class HeldOutputs:
                 with _deferred_interrupts():
                     deleted = [path for path, data in files.items() if data is None]
                     try:
-                        _swap(staged, deleted, self.folder / SAVING)
+                        _swap(staged, deleted, self.folder / SAVING, self.names)
                     except BaseException:
                         for tmp, _ in staged:  # before created_dirs removes the empty folders
                             with contextlib.suppress(OSError):
@@ -199,7 +199,17 @@ SAVING = ".held-outputs.cutpoint-saving"
 _BACKUP = re.compile(r"^(?P<name>.+)\.[0-9a-f]{8}\.bak$")  # <name>.<hex>.bak, see _swap
 
 
-def _swap(staged: list[tuple[Path, Path]], deleted: list[Path], marker: Path) -> None:
+def _drop(path: Path) -> None:
+    """Delete ``path`` (retried while locked); a failure is a WARNING, never an error."""
+    try:
+        retry_locked(partial(path.unlink, missing_ok=True), path, "delete")
+    except OSError as err:
+        logger.warning("Could not remove %s: %s", path, err)
+
+
+def _swap(
+    staged: list[tuple[Path, Path]], deleted: list[Path], marker: Path, names: Collection[str]
+) -> None:
     """Replace each file of ``staged`` (temp file, its file) with its temp file and delete the
     files of ``deleted``, all or nothing. Every existing file first gets a backup in its
     folder (a hard link, a copy where links fail), so a file never goes missing: the temp
@@ -207,9 +217,10 @@ def _swap(staged: list[tuple[Path, Path]], deleted: list[Path], marker: Path) ->
     from their backups (new ones removed) and the error re-raised; when it all worked the
     backups are removed. ``marker`` is written before anything is touched and removed at the
     end, after a good save or a complete rollback: a marker left behind tells
-    :func:`_heal_backups` that a save stopped midway."""
+    :func:`_heal_backups` that a save stopped midway; it holds the hold's ``names`` (a JSON
+    list), which that heal covers even when it is another hold's."""
     if marker.parent.is_dir():  # not yet there: nothing to back up either
-        marker.write_bytes(b"")
+        marker.write_bytes(json.dumps(sorted(names)).encode("utf-8"))
     clean = True  # the rollback put everything back
     backups: list[tuple[Path, Path]] = []  # (backup, its file)
     changed: list[Path] = []  # replaced, created or deleted
@@ -248,14 +259,11 @@ def _swap(staged: list[tuple[Path, Path]], deleted: list[Path], marker: Path) ->
                 clean = False
                 logger.error("Could not restore %s from %s: %s", path, backup, err)
         if clean:
-            with contextlib.suppress(OSError):
-                marker.unlink(missing_ok=True)
+            _drop(marker)
         raise
     for backup, _ in backups:
-        with contextlib.suppress(OSError):
-            backup.unlink(missing_ok=True)
-    with contextlib.suppress(OSError):
-        marker.unlink(missing_ok=True)
+        _drop(backup)
+    _drop(marker)
 
 
 def _heal_backups(folder: Path, names: Collection[str]) -> None:
@@ -263,9 +271,17 @@ def _heal_backups(folder: Path, names: Collection[str]) -> None:
     :data:`SAVING` marker in ``folder`` the save stopped midway: a file of ``names`` (or in a
     folder of them) that is missing is restored from its ``<name>.<hex>.bak``, the other
     backups and the marker are deleted. Without the marker nothing is restored (a file a
-    finished save deleted on purpose stays gone) and the backups are deleted."""
+    finished save deleted on purpose stays gone) and the backups are deleted. The marker names
+    what its save held: those are covered too (another hold's heal may come first); an
+    unreadable marker leaves ``names``."""
     marker = folder / SAVING
     marked = marker.is_file()
+    if marked:
+        try:
+            listed = json.loads(marker.read_text(encoding="utf-8"))
+            names = {*names, *(n for n in listed if isinstance(n, str))}
+        except (OSError, ValueError, TypeError):
+            pass
     for name in names:
         top = folder / name
         try:
@@ -279,7 +295,7 @@ def _heal_backups(folder: Path, names: Collection[str]) -> None:
             target = bak.with_name(m["name"])
             try:
                 if not marked or os.path.lexists(target):
-                    bak.unlink(missing_ok=True)
+                    _drop(bak)
                 else:
                     bak.replace(target)
                     logger.info(
@@ -290,8 +306,7 @@ def _heal_backups(folder: Path, names: Collection[str]) -> None:
             except OSError as err:
                 logger.warning("Could not clean up %s: %s", bak, err)
     if marked:
-        with contextlib.suppress(OSError):
-            marker.unlink(missing_ok=True)
+        _drop(marker)
 
 
 # Ctrl+C, and the stop signal the CLI raises KeyboardInterrupt for while a command runs:

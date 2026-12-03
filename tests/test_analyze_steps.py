@@ -1255,6 +1255,66 @@ def test_the_next_hold_restores_a_missing_file_from_its_backup_and_deletes_stale
     assert len([r for r in caplog.records if "Restored" in r.getMessage()]) == 2
 
 
+def test_the_marker_is_there_for_every_rename_and_gone_after_a_good_save(tmp_path, monkeypatch):
+    write(tmp_path / "a.json", b"old")
+    real_replace, seen = cache.os.replace, []
+
+    def replace(src, dst):
+        seen.append((tmp_path / cache.SAVING).is_file())
+        real_replace(src, dst)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["a.json"]) as held:
+        cache.save_json(tmp_path / "a.json", {"v": "new"})
+        held.commit()
+    assert seen == [True]
+    assert sorted(tree(tmp_path)) == ["a.json"]
+
+
+def test_a_rollback_that_cannot_restore_keeps_the_marker_and_the_next_hold_restores(
+    tmp_path, monkeypatch
+):
+    write(tmp_path / "x.json", b"old x")
+    write(tmp_path / "y.json", b"old y")
+    real_unlink, real_replace = Path.unlink, cache.os.replace
+
+    def unlink(self, missing_ok=False):
+        if self.name == "y.json":
+            raise OSError("locked")
+        real_unlink(self, missing_ok=missing_ok)
+
+    def replace(src, dst):
+        if Path(src).suffix == ".bak":
+            raise OSError("cannot restore")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["x.json", "y.json"]) as held:
+        cache.remove(tmp_path / "x.json")
+        cache.remove(tmp_path / "y.json")
+        with pytest.raises(OSError, match="locked"):
+            held.commit()
+    monkeypatch.undo()
+    assert (tmp_path / cache.SAVING).is_file() and not (tmp_path / "x.json").exists()
+    with cache.hold_outputs(tmp_path, ["x.json", "y.json"]):
+        pass
+    assert tree(tmp_path) == {"x.json": b"old x", "y.json": b"old y"}
+
+
+def test_another_holds_heal_also_restores_what_the_killed_save_held(tmp_path):
+    """A killed save of a.json, then a hold of other names (a rerank): its heal restores a.json
+    too, so the marker it removes does not turn a.json's backup into a deletion."""
+    write(tmp_path / cache.SAVING, b'["a.json", "sheets"]')
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    with cache.hold_outputs(tmp_path, ["highlights.json"]):
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a"}
+    with cache.hold_outputs(tmp_path, ["a.json"]):  # the analyze run after it
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a"}
+
+
 def test_without_the_marker_a_backup_is_deleted_not_restored(tmp_path):
     """A file a finished save deleted on purpose is not brought back by a stray backup."""
     write(tmp_path / "a.json.0123abcd.bak", b"old a")
