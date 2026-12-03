@@ -20,4 +20,4 @@ jobs:
           load: true
           tags: cutpoint:events
           build-args: INSTALL_EVENTS=true
-      - run: docker run --rm --user 4242:4242 --entrypoint /app/.venv/bin/python cutpoint:events -c "import librosa.core, librosa.beat, torch"
+      - run: docker run --rm --user 4242:4242 --entrypoint /app/.venv/bin/python cutpoint:events -c "import librosa.core, librosa.beat, torch, torchvision, torchlibrosa, open_clip, rapidocr_onnxruntime, onnxruntime, scipy; from cutpoint.events.audio_events import _import_panns_models; _import_panns_models()"

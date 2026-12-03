@@ -20,12 +20,38 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-      - run: uvx ruff@0.17.1 check src tests
-      - run: uvx ruff@0.17.1 format --check src tests
+      - run: uvx ruff@0.17.1 check src tests scripts
+      - run: uvx ruff@0.17.1 format --check src tests scripts
       # The uv pin must match in the Dockerfile, install.sh and install.ps1 (Dependabot bumps only
       # the Dockerfile), and the pinned installer scripts must resolve and match the SHA256 the
       # installers check (#613, #1085).
       - run: python3 scripts/check_uv_pin.py --urls
+
+  # Non-blocking until the owner decides what to do with the findings (#1483): pyright in basic
+  # mode over src (509 findings at db8dfba), Biome's default lint over the browser workspace
+  # (172: 54 errors, 116 warnings, 2 infos). Biome runs through npx at a pinned version; it is
+  # one package with a platform binary, not a dependency tree, and nothing is added to package.json.
+  types:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --locked --no-group full
+      - run: uvx pyright@1.1.414 --pythonpath .venv/bin/python
+
+  biome:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npx --yes @biomejs/biome@2.6.9 lint src/cutpoint/web
 
   js:
     runs-on: ubuntu-latest
@@ -489,6 +515,8 @@ jobs:
             a=$(grep -m1 "^ *$v:" .github/workflows/ci.yml | sed 's/^[^:]*: *//')
             b=$(grep -m1 "^ARG $v=" Dockerfile | sed 's/^[^=]*=//')
             [ -n "$a" ] && [ "$a" = "$b" ] || { echo "::error::$v differs between ci.yml and Dockerfile"; exit 1; }
+            c=$(grep -m1 "^ *$v:" .github/workflows/events-tests.yml | sed 's/^[^:]*: *//')
+            [ "$a" = "$c" ] || { echo "::error::$v differs between ci.yml and events-tests.yml"; exit 1; }
           done
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
