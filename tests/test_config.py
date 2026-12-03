@@ -172,6 +172,17 @@ def test_vision_is_read_from_cutpoint_config(home, tmp_path, monkeypatch):
     assert config.get_config().vision is True
 
 
+def test_example_config_has_the_default_vision_setting(home):
+    """#1477: copying config.example.json must not change vision: no key, as with no config."""
+    set_config(home)
+    bare = cli._vision(SimpleNamespace(vision=None))
+    example = Path(__file__).resolve().parent.parent / "config.example.json"
+    write(home / "config.json", example.read_text(encoding="utf-8"))
+    config.get_config.cache_clear()
+    assert config.get_config().vision is None
+    assert cli._vision(SimpleNamespace(vision=None)) == bare
+
+
 # -- pano_config ----------------------------------------------------------------------
 
 

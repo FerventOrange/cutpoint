@@ -2,7 +2,8 @@
 
 ## Ollama is not reachable
 
-`analyze` uses Ollama only for the optional `--vision` rating, which is off unless you pass
+`analyze` and `edit` use Ollama for several steps (the [full list](../getting-started.md#optional-ollama-for-frame-rating-and-ai-chat)),
+among them the optional `--vision` rating, which is off unless you pass
 `--vision` (or turn it on in the Models tab in `cutpoint ui`, which sets `"vision": true` in
 `config.json`; see [configuration](../configuration.md#vision)). If the server or model is not available
 then, it logs a WARNING (a `vision_unavailable` warning with `--json`) and continues without the

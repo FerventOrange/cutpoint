@@ -1058,17 +1058,17 @@ search after that message's reply. An edge that is on no `find_words` hit is mov
   says so, or tells you to discard it and ask again when it no longer fits. While Apply waits,
   Discard is off and a new proposal from the chat is previewed after it.
 - The chat plans clip lengths with your Smart edges and Cut Timing settings,
-  as the sequence's total does (#1385). If you change them after a proposal, a note says so and
+  as the sequence's total does. If you change them after a proposal, a note says so and
   Apply plans it again with them (Apply on its card opens the preview first); for a proposal that
   cuts a range, shortens or tightens, the note says to ask the assistant again and Apply is off.
-- A proposal can also set Color (the Color slider of Export clips and One-Click Edit, #496):
+- A proposal can also set Color (the Color slider of Export clips and One-Click Edit):
   `off`, `auto` or `underwater` with an optional strength. The preview names it ("Color: Auto,
   strength 80% (now Off)"); Apply moves the sliders, which are saved for the project as if you had
   moved them; Undo and Redo put the sliders back and forward with the sequence, and a change that
   did not set Color never moves them. The instructions say `underwater` only grades underwater
-  footage (#495), so the assistant proposes it only when the footage is underwater. Applied
+  footage, so the assistant proposes it only when the footage is underwater. Applied
   changes that set Color list it, and Revert puts the earlier Color back.
-- A proposal can also set Export panel options (#1385): Vertical 9:16, Burn in captions,
+- A proposal can also set Export panel options: Vertical 9:16, Burn in captions,
   Normalize loudness, Video transition (Cut or Fade) and Smart edges (the chat's `smart_tail`
   and `speech_aware`: the panel's one box, so a proposal that sets either sets it, off when
   either is off). The preview names each one with the panel's value now ("Output: Burn in
@@ -1354,12 +1354,12 @@ on lite their `events` features (`vlm`, `voice_laughter`, `beauty`, `scenic`, `p
 `voice`) are left out, and a renormalised score is capped at 100. `social` counts on lite too:
 there it takes the laughter written in the transcript; full installs also take the laughter,
 screams and cheering heard (`events`).
-The features this install could compute are in `settings.features_available` (install level). `settings.features_by_source` maps each source path (as in the candidates' `source`) to the sorted features its scores were divided by (#960); older files lack it. In an action-cam project
+The features this install could compute are in `settings.features_available` (install level). `settings.features_by_source` maps each source path (as in the candidates' `source`) to the sorted features its scores were divided by; older files lack it. In an action-cam project
 where only some sources have camera telemetry, a source without it also leaves the telemetry
 features (`airtime`, `crash`, `speed`, `carve`, `faces`, `stopped`, `short_clip`) out of its
-divisor (#950), and a source whose telemetry has no GPS rows and no wind-meter reading (an Insta360 X3 file: IMU only) leaves out `speed`, its pick floor scaled to match (#959); `settings.features_available` stays the install's list. Action-cam candidates' `signals`
+divisor, and a source whose telemetry has no GPS rows and no wind-meter reading (an Insta360 X3 file: IMU only) leaves out `speed`, its pick floor scaled to match; `settings.features_available` stays the install's list. Action-cam candidates' `signals`
 name the action-cam features; `voice_laughter` (laughter heard over the wind noise) was `laughter`
-before #514 phase 1b.
+in older projects.
 
 Each candidate in `highlights.json` has `id`, `source`, `start`, `end`, `score` (0-100),
 `signals`, `label` and a `transcript` snippet; `transcript_unsure` lists the snippet's words
@@ -1642,7 +1642,7 @@ The project gets one category, by the share of the footage duration; a source is
 it has a transcript (`detect` uses one from an earlier `analyze`; `analyze` decides talk after
 transcribing). A category with weak evidence (no HUD, only screen-recorder tags, which re-encoded
 camera footage also has, or speech coverage between 40% and 55%) is ambiguous: `--style auto`
-then asks the vision model (below); if that does not decide, it uses `gaming` when the best guess is gameplay, else the General style (`action`), with a `style_ambiguous` warning that names the style (`funny` for `funny-moments` either way). Talk is not followed yet: an unsure talk guess gets the General style (#914). Gameplay with a lot of speech stays
+then asks the vision model (below); if that does not decide, it uses `gaming` when the best guess is gameplay, else the General style (`action`), with a `style_ambiguous` warning that names the style (`funny` for `funny-moments` either way). Talk is not followed yet: an unsure talk guess gets the General style. Gameplay with a lot of speech stays
 gameplay; an INFO line suggests `--style commentary`. An opaque box across most of the bottom
 of the picture (a news lower third or ticker) is not a HUD: its text counts for neither the
 static HUD nor the HUD text check, so camera footage with one is not called gameplay. A game whose HUD is such a panel (a
@@ -1702,7 +1702,7 @@ that keep their value over the frames, joined into word-sized boxes, count when 
 the same place in most frames at the edge of the picture (not the middle, the subtitle band or a
 lower-third box). At least 3 such boxes add less than read HUD text and never make a source sure:
 it becomes ambiguous gameplay at most, with the reason `screen text anchors in N places (no OCR)`
-and no `decided_by`. It is cached as `category-anchors-v1.json` (#904).
+and no `decided_by`. It is cached as `category-anchors-v1.json`.
 
 A 2:1 frame counts as 360 footage only at 3840 px wide or more; `decided_by` is then `360 frame`.
 
@@ -2232,7 +2232,7 @@ the speech level, and evens out loudness between clips. It is off by default, an
 | `strong` | 4 dB above it | 6:1 | all the way | 10 / 20 dB |
 
 Measured on 12 clips (an R6 montage with gunfire and shouting, voice-chat commentary and
-GoPro wind), exported and assembled with `--loudnorm` before #523 (dynamic loudnorm):
+GoPro wind), exported and assembled with `--loudnorm` before dynamic loudnorm:
 
 | | off | light | strong |
 |---|---|---|---|
@@ -2408,7 +2408,7 @@ sequence row by its `id` from `sequence show`. The ops:
   the times given or worked out; an edge the op did not set keeps its planned lead or tail. Positions count from 1.
   A row's pieces keep its `smart_tail` and `speech_aware` settings; an op that moves a sticky edge,
   and a piece's new inner edge, are not sticky (the export plans them). The `color` op of the chat is refused:
-  use `clips --color`. So is its `set_output` op (#1385): the message names the flags to give
+  use `clips --color`. So is its `set_output` op: the message names the flags to give
   `clips` or `assemble <project> --sequence` instead (such as `--vertical --captions --transition
   fade --no-smart-tail`).
 
