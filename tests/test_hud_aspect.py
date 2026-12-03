@@ -214,12 +214,32 @@ def test_a_rediscovered_stale_preset_keeps_what_the_user_set(home, monkeypatch):
     (folder / "zonewar.json").write_text(json.dumps(old), encoding="utf-8")
     stats, ran, _ = _top_up(home, monkeypatch, None, None)
     assert stats["zonewar"]["installed"] is True and len(ran) == 1
-    backup = folder / "zonewar.json.pre-1085"
+    backup = folder / "zonewar.json.mapping1"
     assert json.loads(backup.read_text(encoding="utf-8")) == old
     new = json.loads((folder / "zonewar.json").read_text(encoding="utf-8"))
     assert new["player_tags"] == ["Kip"] and new["match"] == ["zone"]
     assert new["banner_phrases"] == ["VICTORY"] and new["title"] == "Zone War"
     assert new["bigtext"] is False and new["feed"] == {"newest": "top"}
+
+
+def test_a_rediscovered_stale_preset_keeps_an_earlier_backup(home, monkeypatch):
+    from test_hud_map import _top_up  # noqa: PLC0415
+
+    folder = paths.presets_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    old = {
+        "game": "zonewar",
+        "source": "discovered",
+        "regions": [{"name": "feed", "x": 1, "y": 2, "w": 300, "h": 100, "kind": "feed"}],
+        "discovery": {"source_resolution": [3440, 1440], "mapping": 2},
+    }
+    (folder / "zonewar.json").write_text(json.dumps(old), encoding="utf-8")
+    (folder / "zonewar.json.mapping1").write_text("earlier", encoding="utf-8")
+    stats, _, _ = _top_up(home, monkeypatch, None, None)
+    assert stats["zonewar"]["installed"] is True
+    assert (folder / "zonewar.json.mapping1").read_text(encoding="utf-8") == "earlier"
+    backup = folder / "zonewar.json.mapping2"
+    assert json.loads(backup.read_text(encoding="utf-8")) == old
 
 
 def test_a_rediscovered_stale_preset_drops_the_old_row_notices(home, monkeypatch):

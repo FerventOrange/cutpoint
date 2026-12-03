@@ -23,7 +23,7 @@ from cutpoint.events.common import Source
 from cutpoint.events.discover import score_value
 from cutpoint.events.feed_labels import VisionCalls
 from cutpoint.events.layers import OVERLAY_STYLES, overlay_kinds
-from cutpoint.events.regions import IDENTITY
+from cutpoint.events.regions import IDENTITY, REF_VERSION
 from cutpoint.events.score_readout import ScoreTracker
 from ocr_helpers import StopAtVlm, quad, stub_ocr_layer
 
@@ -325,6 +325,31 @@ def test_the_prompt_names_no_game_sport_or_activity() -> None:
 # --------------------------------------------------------------------------- caches
 
 
+def _portrait_read(world, monkeypatch, rects: dict[str, list[int]]) -> dict:
+    """``read_source`` of a 1080x1920 frame (fitted whole into the reference: the reference
+    left of x 656 is a band outside it) for overlays named and placed as ``rects``."""
+    world.src.cdir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        "cutpoint.ffmpeg_utils.probe", lambda path: SimpleNamespace(width=1080, height=1920)
+    )
+    regs = [{"name": n, "kind": "scoreboard", "rect": r} for n, r in rects.items()]
+    return overlays.read_source(world.src, regs, world.make_engine)
+
+
+def test_an_overlay_rect_outside_the_frame_is_not_read(world, monkeypatch) -> None:
+    got = _portrait_read(
+        world, monkeypatch, {"band": [100, 500, 400, 100], "inside": [800, 500, 200, 100]}
+    )
+    assert world.decodes == 1
+    assert got["band"] == [] and got["inside"]
+
+
+def test_only_overlay_rects_outside_the_frame_decode_nothing(world, monkeypatch) -> None:
+    got = _portrait_read(world, monkeypatch, {"band": [100, 500, 400, 100]})
+    assert world.decodes == 0 and world.make_calls == 0
+    assert got == {"band": []}
+
+
 def test_a_second_run_is_served_from_the_caches(world) -> None:
     first, _ = world.run()
     work = (world.grabs, world.decodes, world.engines, len(world.rater.asked), world.make_calls)
@@ -418,6 +443,67 @@ def test_kept_events_of_another_overlay_version_are_not_used(world, monkeypatch)
     world.run()
     monkeypatch.setattr(overlays, "OVERLAY_VERSION", overlays.OVERLAY_VERSION + 1)
     assert world.run(calls=None)[0] == {}
+
+
+def _frame(monkeypatch, width: int, height: int) -> None:
+    monkeypatch.setattr(
+        "cutpoint.ffmpeg_utils.probe", lambda path: SimpleNamespace(width=width, height=height)
+    )
+
+
+def _keys(world) -> tuple[dict, dict, dict]:
+    frame = {"t": 1.0, "frame": Path("f.jpg"), "size": (1280, 720)}
+    regs = [{"name": "a", "kind": "scoreboard", "rect": [1, 2, 3, 4]}]
+    sample = overlays._sample_key(world.src)
+    read = overlays._read_key(world.src, regs, [])
+    return sample, read, {"k": overlays._key("m", frame, ("scoreboard",), None)}
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1366, 768)])
+def test_the_overlay_keys_of_16_9_footage_have_no_mapping(world, monkeypatch, size) -> None:
+    _frame(monkeypatch, *size)
+    sample, read, _ = _keys(world)
+    assert set(sample) == {"v", "width", "engine"} and sample["v"] == 2
+    assert "mapping" not in read and read["v"] == 2
+    assert overlays._mapping((1280, 720)) == {}
+    # the vision key of a 16:9 frame is the one without the field
+    frame = {"t": 1.0, "frame": Path("f.jpg"), "size": (1280, 720)}
+    assert overlays._key("m", frame, ("scoreboard",), None) == overlays._key(
+        "m", frame | {"size": (1280, 721)}, ("scoreboard",), None
+    )
+
+
+@pytest.mark.parametrize("size", [(2560, 1080), (1080, 1920)])
+def test_the_overlay_keys_of_other_footage_carry_the_mapping(world, monkeypatch, size) -> None:
+    _frame(monkeypatch, *size)
+    sample, read, _ = _keys(world)
+    assert sample["mapping"] == read["mapping"] == REF_VERSION
+    frame = {"t": 1.0, "frame": Path("f.jpg")}
+    plain = overlays._key("m", frame | {"size": (1280, 720)}, ("scoreboard",), None)
+    assert overlays._key("m", frame | {"size": size}, ("scoreboard",), None) != plain
+
+
+def test_kept_events_without_a_mapping_are_used_for_16_9_only(world, monkeypatch) -> None:
+    world.run()
+    path = overlays._result_path(world.src)
+    assert "mapping" not in json.loads(path.read_text(encoding="utf-8"))
+    kept = overlays.kept_events(world.src, ("scoreboard",))
+    assert kept
+    _frame(monkeypatch, 1366, 768)
+    assert overlays.kept_events(world.src, ("scoreboard",)) == kept
+    _frame(monkeypatch, 2560, 1080)
+    assert overlays.kept_events(world.src, ("scoreboard",)) is None
+
+
+def test_kept_events_of_other_footage_record_the_mapping(world, monkeypatch) -> None:
+    _frame(monkeypatch, 2560, 1080)
+    overlays._keep(world.src, ("scoreboard",), [])
+    assert (
+        json.loads(overlays._result_path(world.src).read_text(encoding="utf-8"))["mapping"]
+        == REF_VERSION
+    )
+    _frame(monkeypatch, 1920, 1080)
+    assert overlays.kept_events(world.src, ("scoreboard",)) is None
 
 
 # --------------------------------------------------------------------------- scoreboard readout

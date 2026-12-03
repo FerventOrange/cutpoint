@@ -252,7 +252,9 @@ draws them in magenta.
 
 A preset JSON has `regions` (`name`, `x`, `y`, `w`, `h`, `kind`: `feed`, `notice`, `banner` or `score` (see [Score readout](#score-readout)); optional `gate`: `det` (default: text detection, recognition only when the text layout changed) or `read` (detection and recognition every time, for `score`); an older preset's `"gate": "mask"` reads as `det`, with one WARNING; optional `every`; optional `upscale`, for `read`: read the crop enlarged to this many times its reference size),
 `banner_phrases`, `player_tags`, `match` hints and optional `feed` settings. Coordinates are in
-1920x1080 reference pixels and are scaled per axis to the video. A small example, saved as
+1920x1080 reference pixels. A 16:9 video fills the reference; any other is fitted whole and
+centred at one scale (see [Limits](#limits)), so a hand-written preset made for non-16:9 footage maps
+differently now and may need its coordinates adjusted. A small example, saved as
 `my-game.json`:
 
 ```json

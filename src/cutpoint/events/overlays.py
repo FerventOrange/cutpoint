@@ -59,15 +59,21 @@ from cutpoint.events.discover import (
     score_value,
 )
 from cutpoint.events.feed_labels import STOP_AFTER, StopLabelling, model_key
-from cutpoint.events.regions import IDENTITY, REF_H, clamp_box, letters, ref_map
+from cutpoint.events.regions import (
+    IDENTITY,
+    REF_H,
+    REF_VERSION,
+    clamp_box,
+    is_ref_aspect,
+    letters,
+    ref_map,
+)
 from cutpoint.events.score_readout import OVERLAY_SCORE_RULES, ScoreTracker
 from cutpoint.utils import context_block, context_hash
 
 logger = logging.getLogger(__name__)
 
-# bump when the prompt, schema, samples or read change: caches not reused; 3: a frame that is
-# not 16:9 maps to the reference with one scale, centred (#1265)
-OVERLAY_VERSION = 3
+OVERLAY_VERSION = 2  # bump when the prompt, schema, samples or read change: caches not reused
 FOLDER = "overlays"  # in each source's cache folder
 SAMPLES_FILE = "samples.json"  # sample frames' OCR
 VISION_FILE = "vision.json"  # the vision model's answers
@@ -252,10 +258,33 @@ def sample_plan(sources: Sequence[Any]) -> list[tuple[Any, float]]:
     return out[:SAMPLE_MAX]
 
 
-def _sample_key() -> dict[str, Any]:
+def _mapping(size: tuple[int, int] | None) -> dict[str, Any]:
+    """The frame mapping (:data:`~cutpoint.events.regions.REF_VERSION`) for a key or record of
+    a ``size`` frame that is not 16:9 (#1265): one made with another mapping is made again,
+    a 16:9 one is kept. No size (unreadable): none."""
+    return {} if size is None or is_ref_aspect(*size) else {"mapping": REF_VERSION}
+
+
+def _source_mapping(s: Any) -> dict[str, Any]:
+    """:func:`_mapping` of source ``s``'s frame size (a probe)."""
+    from cutpoint.errors import FFmpegError  # noqa: PLC0415
+    from cutpoint.ffmpeg_utils import probe  # noqa: PLC0415
+
+    try:
+        info = probe(s.io_path)
+    except (FFmpegError, OSError):
+        return {}
+    return _mapping((info.width, info.height))
+
+
+def _sample_key(s: Any) -> dict[str, Any]:
     from cutpoint.events.ocr_raw import engine_version  # noqa: PLC0415
 
-    return {"v": OVERLAY_VERSION, "width": SAMPLE_WIDTH, "engine": engine_version()}
+    return {
+        "v": OVERLAY_VERSION,
+        "width": SAMPLE_WIDTH,
+        "engine": engine_version(),
+    } | _source_mapping(s)
 
 
 def _to_boxes(items: list[tuple[list, str, float]], w: int, h: int) -> list[dict[str, Any]]:
@@ -302,12 +331,15 @@ def ocr_samples(
     from cutpoint.ffmpeg_utils import grab_images  # noqa: PLC0415
     from cutpoint.imageio import read_image  # noqa: PLC0415
 
-    key = cache.params_hash(_sample_key(), 12)
+    keys: dict[Path, str] = {}
     stores: dict[Path, dict[str, Any]] = {}
     out = []
     for s, t in plan:
         folder = Path(s.cdir) / FOLDER
         path = folder / SAMPLES_FILE
+        if path not in keys:
+            keys[path] = cache.params_hash(_sample_key(s), 12)
+        key = keys[path]
         if path not in stores:
             loaded = None if force else cache.load_json(path)
             stores[path] = loaded if isinstance(loaded, dict) and loaded.get("key") == key else {}
@@ -384,7 +416,8 @@ def _key(model: str, frame: dict[str, Any], kinds: Sequence[str], context: str |
             "frame": f"{frame['t']:.2f}|{frame['frame'].name}",
             "kinds": list(kinds),
             "context": context_hash(context),
-        },
+        }
+        | _mapping(frame["size"]),
         16,
     )
 
@@ -695,7 +728,7 @@ def _read_key(s: Any, regs: list[dict[str, Any]], avoid: Sequence[tuple[float, f
         "step": READ_STEP_S,
         "engine": engine_version(),
         "avoid": [list(a) for a in avoid],
-    }
+    } | _source_mapping(s)
 
 
 def read_source(
@@ -948,6 +981,8 @@ def kept_events(s: Any, kinds: Sequence[str]) -> list[dict[str, Any]] | None:
     data = cache.load_json(_result_path(s))
     if not isinstance(data, dict) or data.get("v") != OVERLAY_VERSION:
         return None
+    if data.get("mapping") != _source_mapping(s).get("mapping"):
+        return None  # made with another frame mapping (#1265)
     if data.get("kinds") != list(kinds) or not isinstance(data.get("events"), list):
         return None
     return [
@@ -960,7 +995,10 @@ def kept_events(s: Any, kinds: Sequence[str]) -> list[dict[str, Any]] | None:
 def _keep(s: Any, kinds: Sequence[str], events: list[dict[str, Any]]) -> None:
     path = _result_path(s)
     path.parent.mkdir(parents=True, exist_ok=True)
-    cache.save_json(path, {"v": OVERLAY_VERSION, "kinds": list(kinds), "events": events})
+    cache.save_json(
+        path,
+        {"v": OVERLAY_VERSION, "kinds": list(kinds), "events": events} | _source_mapping(s),
+    )
 
 
 def _kept_all(sources: Sequence[Any], kinds: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
