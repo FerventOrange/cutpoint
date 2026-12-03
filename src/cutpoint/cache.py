@@ -180,7 +180,7 @@ class HeldOutputs:
                 with _deferred_interrupts():
                     deleted = [path for path, data in files.items() if data is None]
                     try:
-                        _swap(staged, deleted, self.folder / SAVING, self.names)
+                        _swap(staged, deleted, self.folder, self.names)
                     except BaseException:
                         for tmp, _ in staged:  # before created_dirs removes the empty folders
                             with contextlib.suppress(OSError):
@@ -208,19 +208,25 @@ def _drop(path: Path) -> None:
 
 
 def _swap(
-    staged: list[tuple[Path, Path]], deleted: list[Path], marker: Path, names: Collection[str]
+    staged: list[tuple[Path, Path]], deleted: list[Path], folder: Path, names: Collection[str]
 ) -> None:
     """Replace each file of ``staged`` (temp file, its file) with its temp file and delete the
     files of ``deleted``, all or nothing. Every existing file first gets a backup in its
     folder (a hard link, a copy where links fail), so a file never goes missing: the temp
     file replaces it in one rename. If any step fails, the files already changed are put back
     from their backups (new ones removed) and the error re-raised; when it all worked the
-    backups are removed. ``marker`` is written before anything is touched and removed at the
-    end, after a good save or a complete rollback: a marker left behind tells
-    :func:`_heal_backups` that a save stopped midway; it holds the hold's ``names`` (a JSON
-    list), which that heal covers even when it is another hold's."""
-    if marker.parent.is_dir():  # not yet there: nothing to back up either
-        marker.write_bytes(json.dumps(sorted(names)).encode("utf-8"))
+    backups are removed. The :data:`SAVING` marker of ``folder`` is written before anything is
+    touched and removed at the end, after a good save or a complete rollback: a marker left
+    behind tells :func:`_heal_backups` that a save stopped midway, and has what it needs to
+    undo it (JSON ``{"names", "created", "temps"}``: the hold's names, which that heal covers
+    even when it is another hold's, the files this save creates and its temp files, all
+    relative to ``folder``)."""
+    marker = folder / SAVING
+    if folder.is_dir():  # not yet there: nothing to back up either
+        rel = lambda p: p.relative_to(folder).as_posix()  # noqa: E731
+        made = [rel(path) for _, path in staged if not os.path.lexists(path)]
+        doc = {"names": sorted(names), "created": made, "temps": [rel(t) for t, _ in staged]}
+        marker.write_bytes(json.dumps(doc).encode("utf-8"))
     clean = True  # the rollback put everything back
     backups: list[tuple[Path, Path]] = []  # (backup, its file)
     changed: list[Path] = []  # replaced, created or deleted
@@ -283,21 +289,31 @@ def _inside(folder: Path, name: Any) -> bool:
 
 def _heal_backups(folder: Path, names: Collection[str]) -> None:
     """Clean up after a commit that was killed in its swap (:func:`_swap`). With the
-    :data:`SAVING` marker in ``folder`` the save stopped midway: a file of ``names`` (or in a
-    folder of them) that is missing is restored from its ``<name>.<hex>.bak``, the other
-    backups and the marker are deleted. Without the marker nothing is restored (a file a
-    finished save deleted on purpose stays gone) and the backups are deleted. The marker names
-    what its save held: those are covered too (another hold's heal may come first); an
-    unreadable marker leaves ``names``."""
+    :data:`SAVING` marker in ``folder`` the save stopped midway and is undone as a whole: every
+    ``<name>.<hex>.bak`` of ``names`` (or in a folder of them) goes back over its file, the
+    files the save created and its temp files are removed, then the marker. Without the marker
+    nothing is restored (a file a finished save deleted on purpose stays gone) and the backups
+    are deleted. What the marker names is trusted only inside ``folder``; it names what its
+    save held, which is covered too (another hold's heal may come first). A marker that is not
+    readable, or that is a plain list (an older format: names only), leaves what it can."""
     marker = folder / SAVING
     marked = marker.is_file()
+    leftovers: list[str] = []  # created files and temp files of the killed save
     if marked:
         try:
-            listed = json.loads(marker.read_text(encoding="utf-8"))
-            if isinstance(listed, list):
-                names = {*names, *(n for n in listed if _inside(folder, n))}
+            doc = json.loads(marker.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            pass
+            doc = None
+
+        def valid(listed: Any) -> list[str]:
+            return [n for n in listed if _inside(folder, n)] if isinstance(listed, list) else []
+
+        if isinstance(doc, list):
+            doc = {"names": doc}
+        if isinstance(doc, dict):
+            names = {*names, *valid(doc.get("names"))}
+            leftovers = [*valid(doc.get("created")), *valid(doc.get("temps"))]
+    healed = True
     for name in names:
         top = folder / name
         try:
@@ -309,19 +325,19 @@ def _heal_backups(folder: Path, names: Collection[str]) -> None:
             if m is None or not bak.is_file():
                 continue
             target = bak.with_name(m["name"])
+            if not marked:
+                _drop(bak)
+                continue
             try:
-                if not marked or os.path.lexists(target):
-                    _drop(bak)
-                else:
-                    bak.replace(target)
-                    logger.info(
-                        "Restored %s from %s (a run ended in the middle of a save)",
-                        target,
-                        bak.name,
-                    )
+                retry_locked(partial(os.replace, bak, target), target, "replace")
+                _drop(bak)  # (still there when both were one file)
+                logger.info("Restored %s (a run ended in the middle of a save)", target)
             except OSError as err:
-                logger.warning("Could not clean up %s: %s", bak, err)
-    if marked:
+                healed = False
+                logger.warning("Could not restore %s from %s: %s", target, bak.name, err)
+    for rel in leftovers:
+        _drop(folder / rel)
+    if marked and healed:
         _drop(marker)
 
 

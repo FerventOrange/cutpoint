@@ -1235,8 +1235,8 @@ def test_a_backup_is_a_copy_where_links_fail(tmp_path, monkeypatch):
 def test_the_next_hold_restores_a_missing_file_from_its_backup_and_deletes_stale_ones(
     tmp_path, caplog
 ):
-    """A run killed in the swap left backups: the file that is missing comes back, a backup
-    next to an existing file goes (in a held folder too)."""
+    """A run killed in the swap left backups: with the marker every file goes back to its
+    backup, in a held folder too; one that is not a held name is left alone."""
     write(tmp_path / cache.SAVING, b"")  # the save stopped midway
     write(tmp_path / "a.json.0123abcd.bak", b"old a")
     write(tmp_path / "b.json", b"b")
@@ -1249,10 +1249,52 @@ def test_the_next_hold_restores_a_missing_file_from_its_backup_and_deletes_stale
     ):
         pass
     assert tree(tmp_path) == {
-        "a.json": b"old a", "b.json": b"b", "sheets/s.jpg": b"old s",
+        "a.json": b"old a", "b.json": b"older b", "sheets/s.jpg": b"old s",
         "other.json.0123abcd.bak": b"not held",
     }  # fmt: skip
-    assert len([r for r in caplog.records if "Restored" in r.getMessage()]) == 2
+    assert len([r for r in caplog.records if "Restored" in r.getMessage()]) == 3
+
+
+def test_a_save_killed_between_two_replacements_is_undone_as_a_whole(tmp_path, monkeypatch):
+    """The first file got its new bytes, the second not, and nothing could be restored: the
+    next hold puts both back to the old ones and leaves no backup, temp file or marker."""
+    write(tmp_path / "a.json", b"old a")
+    write(tmp_path / "b.json", b"old b")
+    real_replace, calls = cache.os.replace, []
+
+    def replace(src, dst):
+        calls.append(Path(dst).name)
+        if len(calls) > 1:  # the 2nd rename and every restore fail: as if the process died
+            raise OSError("killed")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["a.json", "b.json"]) as held:
+        cache.save_json(tmp_path / "a.json", {"v": "new"})
+        cache.save_json(tmp_path / "b.json", {"v": "new"})
+        with pytest.raises(OSError, match="killed"):
+            held.commit()
+    monkeypatch.undo()
+    assert (tmp_path / "a.json").read_bytes() != b"old a"  # the mixed state
+    with cache.hold_outputs(tmp_path, ["other.json"]):  # another hold's heal covers them too
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a", "b.json": b"old b"}
+
+
+def test_a_killed_save_removes_the_files_it_created_and_its_temp_files(tmp_path):
+    write(tmp_path / "a.json", b"new a")  # replaced, its backup is below
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    write(tmp_path / "sub" / "new.json", b"created by the save")
+    write(tmp_path / "b.json.k3x9_q2z.tmp", b"half")
+    doc = {
+        "names": ["a.json", "sub"],
+        "created": ["sub/new.json"],
+        "temps": ["b.json.k3x9_q2z.tmp"],
+    }
+    write(tmp_path / cache.SAVING, json.dumps(doc).encode())
+    with cache.hold_outputs(tmp_path, ["a.json", "sub"]):
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a"}
 
 
 def test_the_marker_is_there_for_every_rename_and_gone_after_a_good_save(tmp_path, monkeypatch):

@@ -88,10 +88,10 @@ FINAL_VIDEO = re.compile(r".*\.(?:mp4|fcpxml|otio)")
 # Hidden names a run leaves in the project folder: .assemble-tmp-<id>, the staging, backup,
 # resume and lock names of folders.py (.<name>.cutpoint-tmp|bak|resume|lock), the save marker of
 # cache.SAVING (.<name>.cutpoint-saving), .<stem>.part.<ext> and the <name>.<8 hex>.bak backups
-# a killed save left (cache._BACKUP)
+# a killed save left (cache._BACKUP) and its <name>.<8 random>.tmp temp files (cache.HeldOutputs)
 HIDDEN_OWN = re.compile(
     r"\.assemble-tmp-[^/\\]+|\.[^/\\]+\.cutpoint-(?:tmp|bak|resume|lock|saving)"
-    r"|\.[^/\\]+\.part\.\w+|[^/\\]+\.[0-9a-f]{8}\.bak"
+    r"|\.[^/\\]+\.part\.\w+|[^/\\]+\.[0-9a-f]{8}\.bak|[^/\\]+\.\w{8}\.tmp"
 )
 LOCK_FILE = re.compile(r"\.(.+)\.cutpoint-lock")
 RUN_LOCK = f".{runstate.LOCK_NAME}.cutpoint-lock"  # held by the delete itself, never in the plan

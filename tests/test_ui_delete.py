@@ -88,6 +88,7 @@ def test_the_leftovers_of_a_killed_save_are_cutpoints_own(ui_client: TestClient)
     p = make()
     write(p / ".held-outputs.cutpoint-saving", "[]")
     write(p / "highlights.json.0123abcd.bak", "{}")
+    write(p / "highlights.json.k3x9_q2z.tmp", "half")
     write(p / "notes.0123.bak", "mine")
     got = ui_client.get("/api/projects/trip/delete-plan").json()
     assert got["kept"] == ["notes.0123.bak"]
