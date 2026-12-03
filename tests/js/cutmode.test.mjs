@@ -2,6 +2,7 @@
 // moves, "Play across the cut", the roll and the whole-video transition.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { boot, makeProject } from './harness.mjs';
 
 async function stage(t, { project = makeProject(), routes = {} } = {}) {
@@ -103,7 +104,52 @@ test('Cut needs two clips: disabled with its reason until then, and Cut mode sho
   assert.equal(m.$('#cutInName').textContent, '2 · first frame');
   assert.equal(m.$('#cutOutTime').textContent, 'out 0:18.0');
   assert.equal(m.$('#cutInTime').textContent, 'in 1:40.0');
-  assert.ok(m.$('.stage-head').contains(m.$('#stageMode')), 'the switch stays reachable: the player bar is hidden');
+  assert.ok(!m.$('.stage-head').contains(m.$('#stageMode')), 'the switch does not jump to the title row (#1468)');
+  assert.equal(m.$('#stageMode').parentElement, m.$('.cut-pics'), 'it sits under the pictures, where the player bar was');
+  assert.ok(m.$('.cut-pics').contains(m.$('.cut-frames')), 'in the same box as the pictures');
+  const after = (a, b) => Boolean(a.compareDocumentPosition(b) & m.w.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(after(m.$('.cut-frames'), m.$('#stageMode')) && after(m.$('#stageMode'), m.$('#cutPlayBtn')), 'tab order: pictures, switch, then the cut bar');
+});
+
+test('Sequence mode leaves the switch in the player bar (#1468)', async (t) => {
+  const m = await stage(t, { project: withSegments('h001', 'h002') });
+  await m.click('#stageMode [data-mode=sequence]');
+  assert.ok(m.$('.transport').contains(m.$('#stageMode')));
+  assert.ok(!m.$('.cut-pics').contains(m.$('#stageMode')));
+});
+
+test('Cut mode puts the switch where the player bar had it, in a box of the player\'s height (#1468)', async (t) => {
+  const m = await stage(t, { project: withSegments('h001', 'h002') });
+  const rect = (l, top, w, h) => () => ({ left: l, top, width: w, height: h, right: l + w, bottom: top + h, x: l, y: top });
+  m.$('.screen').getBoundingClientRect = rect(100, 50, 600, 400);
+  m.$('#stageMode').getBoundingClientRect = rect(130, 400, 200, 30); // left in the bar, 20 px over the player's bottom edge
+  m.$('.cut-pics').getBoundingClientRect = rect(100, 50, 600, 400);
+  m.w.matchMedia = (q) => ({ matches: q.includes('961') });
+  await m.click(m.cutBtn());
+  assert.equal(m.$('.cut-pics').style.getPropertyValue('--cut-h'), '400px', 'wide: the player\'s height');
+  assert.equal(m.$('#stageMode').style.left, '30px');
+  assert.equal(m.$('#stageMode').style.bottom, '20px');
+  await m.click(m.clipBtn());
+  assert.equal(m.$('.cut-pics').style.getPropertyValue('--cut-h'), '');
+  assert.equal(m.$('#stageMode').style.left, '');
+});
+
+test('a resize in Cut mode drops the measured height and place, so the switch cannot end off screen (#1468)', async (t) => {
+  const m = await stage(t, { project: withSegments('h001', 'h002') });
+  const rect = (l, top, w, h) => () => ({ left: l, top, width: w, height: h, right: l + w, bottom: top + h, x: l, y: top });
+  m.$('.screen').getBoundingClientRect = rect(100, 50, 1500, 400);
+  m.$('#stageMode').getBoundingClientRect = rect(1043, 400, 200, 30);
+  m.$('.cut-pics').getBoundingClientRect = rect(100, 50, 1500, 400);
+  m.w.matchMedia = (q) => ({ matches: q.includes('961') });
+  await m.click(m.cutBtn());
+  assert.equal(m.$('#stageMode').style.left, '943px');
+  m.w.dispatchEvent(new m.w.Event('resize'));
+  t.mock.timers.tick(300);
+  await m.page.settle();
+  assert.equal(m.$('#stageMode').style.left, '');
+  assert.equal(m.$('#stageMode').style.bottom, '');
+  assert.equal(m.$('.cut-pics').style.getPropertyValue('--cut-h'), '');
+  assert.ok(m.$('.cut-pics').contains(m.$('#stageMode')), 'still in the box');
 });
 
 test('Clip takes the stage back: the switch returns to the player bar and the clip title to the head', async (t) => {
@@ -276,7 +322,7 @@ test('the two stills share one box: portrait when either still is portrait and h
   t.mock.timers.tick(1000);
   await m.page.settle();
   const [a, b] = [m.$('#cutOutFrame'), m.$('#cutInFrame')];
-  const frames = m.$('.cut-frames');
+  const frames = m.$('.cut-pics'); // the box that holds the switch: narrow, its height is the player's (#1468)
   const size = (img, w, h) => {
     Object.defineProperty(img, 'naturalWidth', { configurable: true, value: w });
     Object.defineProperty(img, 'naturalHeight', { configurable: true, value: h });
@@ -295,6 +341,27 @@ test('the two stills share one box: portrait when either still is portrait and h
 });
 
 // ---- play across the cut ----
+
+test('the measured box height is a variable the playing state can override, and Stop restores it (#1468)', async (t) => {
+  const m = await stage(t, { project: withOtherFile('h002', 'h001', 'h002', 'h003') });
+  const rect = (l, top, w, h) => () => ({ left: l, top, width: w, height: h, right: l + w, bottom: top + h, x: l, y: top });
+  m.$('.screen').getBoundingClientRect = rect(100, 50, 600, 400);
+  m.$('#stageMode').getBoundingClientRect = rect(130, 400, 200, 30);
+  m.$('.cut-pics').getBoundingClientRect = rect(100, 50, 600, 400);
+  m.w.matchMedia = (q) => ({ matches: q.includes('961') });
+  await m.click(m.cutBtn());
+  const pics = m.$('.cut-pics');
+  const css = readFileSync(new URL('../../src/cutpoint/web/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.cut-pics\.sized \{[^}]*height: var\(--cut-h\)/);
+  assert.match(css, /#stageBody\.cut-playing \.cut-pics\.sized \{ height: auto;/, 'playing wins over the measured height');
+  await m.click('#cutPlayBtn');
+  assert.ok(m.$('#stageBody').classList.contains('cut-playing'));
+  assert.equal(pics.style.height, '', 'no inline height that the playing rule could not override');
+  await m.click('#cutPlayBtn'); // Stop
+  assert.ok(!m.$('#stageBody').classList.contains('cut-playing'));
+  assert.equal(pics.style.getPropertyValue('--cut-h'), '400px', 'the measured height is back');
+  assert.ok(pics.classList.contains('sized'));
+});
 
 test('Play across the cut plays the last 3 s of clip 1, then the first 3 s of clip 2 from the spare player', async (t) => {
   const m = await inCut(t, { project: withOtherFile('h002', 'h001', 'h002', 'h003') }); // a.mp4, then b.mp4

@@ -3158,19 +3158,48 @@ function cutIndex() {
 
 const cutName = (s) => shownName(cands().find((c) => c.id === s.id), s.label) || s.id;
 
-/** Enter or leave Cut mode: only the stage's layout, the caller renders. The mode switch sits in the title row, as the player's bar is hidden. */
+/** Enter or leave Cut mode: only the stage's layout, the caller renders. The mode switch sits under the cut's pictures, where the player's bar was, as that bar is hidden. */
 function setCut(on) {
   if (cutDrag && !on) dropCutDrag();
   S.cutMode = on;
+  // the stills' box takes the player's height and the switch its place in the player (#1468): wide, the player's height comes from the free room of the column, narrow, from its aspect; the bar wraps the switch to the left or keeps it right as the width allows
+  const pics = $('.cut-pics');
+  const sw = $('#stageMode');
+  const scr = $('.screen').getBoundingClientRect();
+  const was = sw.getBoundingClientRect();
+  const placed = on && scr.height > 0;
+  const wide = placed && window.matchMedia?.('(min-width: 961px)').matches;
+  if (wide) pics.style.setProperty('--cut-h', `${Math.round(scr.height)}px`); // a variable, so Play across the cut can still shrink the box
+  else pics.style.removeProperty('--cut-h');
+  pics.classList.toggle('sized', !!wide);
   $('#cutRollMsg').textContent = '';
   $('#stageBody').classList.toggle('cut-mode', on);
   $('#cutView').hidden = !on;
   const had = document.activeElement;
-  (on ? $('.stage-head') : $('.transport')).append($('#stageMode'));
+  (on ? pics : $('.transport')).append(sw);
+  if (placed) { // where the switch was on screen, measured from the box it now sits in
+    const box = pics.getBoundingClientRect();
+    const left = Math.min(was.left - box.left, box.width - was.width); // never out of the box
+    Object.assign(sw.style, { left: `${Math.max(0, Math.round(left))}px`, right: 'auto', bottom: `${Math.round(box.bottom - was.bottom)}px` });
+  } else Object.assign(sw.style, { left: '', right: '', bottom: '' });
   if (had?.closest?.('#stageMode')) had.focus(); // moving an element drops its focus
   renderSeqPlay();
   if (!on) precueCut(); // releases a spare opened for a cut
 }
+
+/** A resize or turn in Cut mode: the measured height and place no longer fit, so the CSS fallback (the strip's bottom right, the CSS heights) applies. */
+let cutPlaceTimer = 0;
+function dropCutPlace() {
+  clearTimeout(cutPlaceTimer);
+  cutPlaceTimer = setTimeout(() => {
+    if (!S.cutMode) return;
+    $('.cut-pics').style.removeProperty('--cut-h');
+    $('.cut-pics').classList.remove('sized');
+    Object.assign($('#stageMode').style, { left: '', right: '', bottom: '' });
+  }, 150);
+}
+addEventListener('resize', dropCutPlace);
+addEventListener('orientationchange', dropCutPlace);
 
 function enterCut() {
   if (S.cutMode) return;
@@ -3239,7 +3268,7 @@ function renderCut() {
 function cutAspect() {
   const shown = [$('#cutOutFrame'), $('#cutInFrame')].filter((img) => !img.closest('.cut-frame').classList.contains('failed'));
   const tall = shown.find((img) => img.naturalHeight > img.naturalWidth);
-  setPlayerAspect($('.cut-frames'), tall?.naturalWidth ?? 0, tall?.naturalHeight ?? 0);
+  setPlayerAspect($('.cut-pics'), tall?.naturalWidth ?? 0, tall?.naturalHeight ?? 0);
 }
 
 /** Show the still of ``s`` at ``t`` in ``img``; the last one stays, dimmed, until it has loaded. */
