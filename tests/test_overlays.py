@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from cutpoint import jsonout, scorer, vision
-from cutpoint.errors import LowMemoryError
+from cutpoint.errors import FFmpegError, LowMemoryError
 from cutpoint.events import eventtypes, hud_map, layers, overlays, pipeline, scoring
 from cutpoint.events.common import Source
 from cutpoint.events.discover import score_value
@@ -503,6 +503,20 @@ def test_kept_events_of_other_footage_record_the_mapping(world, monkeypatch) -> 
         == REF_VERSION
     )
     _frame(monkeypatch, 1920, 1080)
+    assert overlays.kept_events(world.src, ("scoreboard",)) is None
+
+
+def test_kept_events_of_other_footage_survive_an_unreadable_source(world, monkeypatch) -> None:
+    _frame(monkeypatch, 2560, 1080)
+    events = [{"t": 1.0, "overlay": True, "kind": "ocr"}]
+    overlays._keep(world.src, ("scoreboard",), events)
+
+    def unreadable(path):
+        raise FFmpegError("offline")
+
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.probe", unreadable)
+    assert overlays.kept_events(world.src, ("scoreboard",)) == events
+    _frame(monkeypatch, 1920, 1080)  # a readable 16:9 source still ignores the record
     assert overlays.kept_events(world.src, ("scoreboard",)) is None
 
 

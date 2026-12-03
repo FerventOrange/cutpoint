@@ -265,15 +265,15 @@ def _mapping(size: tuple[int, int] | None) -> dict[str, Any]:
     return {} if size is None or is_ref_aspect(*size) else {"mapping": REF_VERSION}
 
 
-def _source_mapping(s: Any) -> dict[str, Any]:
-    """:func:`_mapping` of source ``s``'s frame size (a probe)."""
+def _source_mapping(s: Any) -> dict[str, Any] | None:
+    """:func:`_mapping` of source ``s``'s frame size (a probe); None when it cannot be read."""
     from cutpoint.errors import FFmpegError  # noqa: PLC0415
     from cutpoint.ffmpeg_utils import probe  # noqa: PLC0415
 
     try:
         info = probe(s.io_path)
     except (FFmpegError, OSError):
-        return {}
+        return None
     return _mapping((info.width, info.height))
 
 
@@ -284,7 +284,7 @@ def _sample_key(s: Any) -> dict[str, Any]:
         "v": OVERLAY_VERSION,
         "width": SAMPLE_WIDTH,
         "engine": engine_version(),
-    } | _source_mapping(s)
+    } | (_source_mapping(s) or {})
 
 
 def _to_boxes(items: list[tuple[list, str, float]], w: int, h: int) -> list[dict[str, Any]]:
@@ -728,7 +728,7 @@ def _read_key(s: Any, regs: list[dict[str, Any]], avoid: Sequence[tuple[float, f
         "step": READ_STEP_S,
         "engine": engine_version(),
         "avoid": [list(a) for a in avoid],
-    } | _source_mapping(s)
+    } | (_source_mapping(s) or {})
 
 
 def read_source(
@@ -981,7 +981,8 @@ def kept_events(s: Any, kinds: Sequence[str]) -> list[dict[str, Any]] | None:
     data = cache.load_json(_result_path(s))
     if not isinstance(data, dict) or data.get("v") != OVERLAY_VERSION:
         return None
-    if data.get("mapping") != _source_mapping(s).get("mapping"):
+    m = _source_mapping(s)
+    if m is not None and data.get("mapping") != m.get("mapping"):
         return None  # made with another frame mapping (#1265)
     if data.get("kinds") != list(kinds) or not isinstance(data.get("events"), list):
         return None
@@ -997,7 +998,7 @@ def _keep(s: Any, kinds: Sequence[str], events: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     cache.save_json(
         path,
-        {"v": OVERLAY_VERSION, "kinds": list(kinds), "events": events} | _source_mapping(s),
+        {"v": OVERLAY_VERSION, "kinds": list(kinds), "events": events} | (_source_mapping(s) or {}),
     )
 
 
