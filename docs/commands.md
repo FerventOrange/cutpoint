@@ -1573,7 +1573,7 @@ candidate, and so labels it `laughter`, only with backup within 5 s: another lau
 cheering sound, a laughter word or marker in the transcript, or loud speech. A stronger laugh
 needs none. A nominated candidate has `signals.events.nominated` (the
 event names) and keeps the score its window had from the grids as `grid_score`; its `score` is at
-least 0.6 of the best other candidate's of that source (0.75 for the best ones a dialogue stretch made: by `grid_score`, 2.5 per hour of the part, rounded half up, at least 2; the others 0.6 too), so the events decide its rank. A dialogue stretch over 90 s has exactly that share, and its laughter and on-screen events count per minute. Ids of
+least 0.6 of the best other candidate's of that source (0.75 for the best ones a dialogue stretch made: by `grid_score`, 2.5 per hour of the part, rounded half up, at least 2; the others 0.6 too), so the events decide its rank. A dialogue stretch over 90 s has exactly that share (its `grid_score` when the source has no other candidate, or only ones scored 0), and its laughter and on-screen events count per minute. Ids of
 nominees continue after the highest id ever given (`settings.last_candidate_id`). Menu time is
 left out. Run again, the
 same events give the same nominees. A source whose caches are gone gets none.
