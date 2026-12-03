@@ -4,7 +4,6 @@ Mocked unit tests first, then real-ffmpeg regressions on small low-res clips."""
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -13,6 +12,7 @@ import pytest
 from conftest import media_info, needs_ffmpeg
 from cutpoint import analyze, ffmpeg_utils, scenes
 from cutpoint.errors import FFmpegError
+from cutpoint.ffmpeg_utils import find_tool
 from scene_helpers import concat_clip, late_copy, near
 
 
@@ -353,7 +353,7 @@ def test_a_forced_split_of_a_late_video_matches_one_pass_on_the_gpu(tmp_path, mo
 @pytest.fixture
 def webm(tmp_path) -> Path:
     encoders = subprocess.run(
-        [shutil.which("ffmpeg") or "ffmpeg", "-hide_banner", "-encoders"],
+        [find_tool("ffmpeg"), "-hide_banner", "-encoders"],
         capture_output=True, text=True,
     ).stdout  # fmt: skip
     if "libvpx-vp9" not in encoders:

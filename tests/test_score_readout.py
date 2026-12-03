@@ -37,7 +37,7 @@ from cutpoint.events.discover import (
 from cutpoint.events.killfeed import OcrParams
 from cutpoint.events.ocr_read import FrameRec, OcrInterpretation, OcrReader
 from cutpoint.events.regions import Region, preset_from_dict
-from cutpoint.events.score_readout import ScoreTracker
+from cutpoint.events.score_readout import ScoreTracker, _score_jumps, _score_runs
 from hud_fixtures import verbfeed, write_preset
 from ocr_helpers import box, quad, text_frame
 
@@ -134,22 +134,45 @@ def test_each_slot_keeps_its_first_direction() -> None:
     assert _changes(down) == ["3 > 2", "3 > 2"]
 
 
-def test_a_counter_that_drops_by_several_is_no_score() -> None:
-    """Items used two at a time, then one: a count, not a score (#872)."""
-    reads = _reads((0, 30, "9"), (40, 100, "7"), (101, 160, "6"))
-    events, stats = _track(reads)
+def test_a_counter_that_jumps_back_and_forth_is_no_score() -> None:
+    """Items used two at a time and taken back again: a count, not a score (#872)."""
+    flicker = [(0, 40, "5"), (41, 80, "4")]
+    for k in range(4):
+        flicker += [(81 + 80 * k, 120 + 80 * k, "2"), (121 + 80 * k, 160 + 80 * k, "4")]
+    events, stats = _track(_reads(*flicker))
+    assert events == [] and stats["score@135"]["disabled"] is True
+
+
+def test_a_drop_of_several_is_never_a_plausible_jump() -> None:
+    """Items used two at a time (#872): the drop is no event, however long the value holds;
+    one is ignored on its own, the slot stays."""
+    events, stats = _track(_reads((0, 30, "9"), (40, 100, "7"), (101, 160, "6")))
+    assert [e["text"] for e in events] == ["7 > 6"]  # the step of one is a change as ever
+    assert stats["score@135"]["disabled"] is False
+
+
+def test_a_counter_that_keeps_dropping_by_several_is_no_score() -> None:
+    drops = [(0, 40, "11"), (41, 80, "9"), (81, 120, "8"), (121, 160, "6"), (161, 200, "4")]
+    events, stats = _track(_reads(*drops))  # drops of 2, 1, 2, 2
     assert events == [] and stats["score@135"]["disabled"] is True
 
 
 def test_a_jump_counts_without_a_long_old_value() -> None:
-    """The old value had few reads (the HUD hidden before it), the new one held: a jump."""
+    """The old value had few reads (the HUD hidden before it), the new one held: no event for
+    the jump (the old value did not hold), the slot stays."""
     events, stats = _track(_reads((0, 5, "8"), (12, 70, "6"), (71, 130, "5")))
-    assert events == [] and stats["score@135"]["disabled"] is True
+    assert [e["text"] for e in events] == ["6 > 5"]
+    assert stats["score@135"]["disabled"] is False
 
 
 def test_a_jump_to_a_value_that_does_not_hold_is_no_count() -> None:
     reads = _reads((0, 40, "5"), (41, 80, "4"), (81, 85, "2"), (86, 130, "3"), (131, 170, "2"))
     assert _changes(reads) == ["5 > 4", "3 > 2"]
+    tracker = ScoreTracker()
+    for t, items in sorted(reads, key=lambda r: r[0]):
+        tracker.see(t, "score", items, REF)
+    (slot_reads,) = tracker.reads.values()
+    assert _score_jumps(_score_runs(slot_reads))[1] == 0  # shorter than SCORE_HOLD_S: a misread
 
 
 def test_a_reset_the_other_way_keeps_the_score() -> None:
@@ -159,10 +182,11 @@ def test_a_reset_the_other_way_keeps_the_score() -> None:
     assert _changes(down) == ["3 > 2", "2 > 1", "4 > 3"]
 
 
-def test_a_jump_before_the_direction_is_known_counts() -> None:
+def test_a_jump_before_the_direction_is_known_is_an_event() -> None:
     reads = _reads((0, 40, "2"), (41, 80, "4"), (81, 120, "5"))  # +2, then +1
     events, stats = _track(reads)
-    assert events == [] and stats["score@135"]["disabled"] is True
+    assert [e["text"] for e in events] == ["2 > 4", "4 > 5"]
+    assert stats["score@135"]["disabled"] is False
 
 
 def test_a_jump_over_a_long_gap_is_a_new_match() -> None:

@@ -336,6 +336,8 @@ def test_no_readable_telemetry_is_logged_once_at_info(tmp_path, monkeypatch, cap
 
 def test_ffmpeg_not_found_on_linux_points_to_apt_and_env(plat, monkeypatch):
     plat("linux")
+    monkeypatch.delenv("CUTPOINT_FFMPEG", raising=False)
+    monkeypatch.delenv("CUTPOINT_FFPROBE", raising=False)
     monkeypatch.setattr(ffmpeg_utils.shutil, "which", lambda _n: None)
     with pytest.raises(errors.FFmpegError) as exc:
         ffmpeg_utils.find_tool("ffmpeg")

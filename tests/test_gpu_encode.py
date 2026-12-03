@@ -173,6 +173,8 @@ def test_capability_report_keeps_vendor_presence_apart_from_usable_encoders(monk
     monkeypatch.setattr(capabilities, "_compiled_encoders", lambda: {"h264_vaapi", "libx264"})
     monkeypatch.setattr("cutpoint.transcribe.cuda_available", lambda: False)
     monkeypatch.setattr(setup, "nvidia_usable", lambda: False)
+    monkeypatch.setattr(capabilities, "missing_models", lambda edition: [])  # no Ollama request
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.find_tool", lambda name: name)  # no real ffmpeg
     assert cli.main(["capabilities", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)["outputs"]
     assert data["gpu_vendors_present"] == {"nvidia": False, "amd": True}
@@ -189,6 +191,7 @@ def test_capability_report_shows_a_forced_encoder_error_instead_of_failing(monke
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "amf")
     monkeypatch.setattr(capabilities, "gpu_vendors", lambda: {"nvidia": False, "amd": True})
     monkeypatch.setattr(capabilities, "_compiled_encoders", set)
+    monkeypatch.setattr(capabilities, "missing_models", lambda edition: [])
     monkeypatch.setattr("cutpoint.transcribe.cuda_available", lambda: False)
     active = capabilities.report()["active_video_encoder"]
     assert active["kind"] is None and active["requested"] == "amf"

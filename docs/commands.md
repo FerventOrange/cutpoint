@@ -179,7 +179,7 @@ So do these combinations:
 | `extend` | As `clips` (`taken_over` included), and `seconds` (`{"start", "end"}`) |
 | `assemble` | `format` (`mp4`, `fcpxml` or `otio`); the file written: `final` (the video, `mp4`), or `fcpxml` or `otio` (the timeline); `srt` (`null` if none was written), `duration` (of the video or the timeline), `clip_count`, and `joins` with `--joins` (one `{from, to, transition}` per pair in the file that matched, with the transition used: `cut` or `fade`). From a project with `--format fcpxml\|otio`, also the outputs of `clips` for the kept clips; with `mp4`, no clip paths (warning `temporary_clips`) |
 | `edit` | `kind`, the outputs of `analyze` (`visual_candidates` only for action-cam, action and sport), `clips` (none with `--no-keep-clips`) and `assemble`, and `copy` and `copy_srt` (the `<name>-final` files: the video, or the timeline with `--format fcpxml\|otio`; `copy_srt` is `null` if none was written). One envelope holds the warnings of all steps |
-| `capabilities` | The report's own keys (as printed by `capabilities` without `--json`, including `edition`, `torch` and `insta360_sdk`) |
+| `capabilities` | The report's own keys (as printed by `capabilities` without `--json`, including `edition`, `torch`, `insta360_sdk` and `missing_models`) |
 | `mix` | `segments`, `report`, `sheet`, `moments` (each `id`, `source`, `start`, `end`, `duration`, `category`), `count`, `total_seconds`, `target_seconds`, `categories` (per category `n` and `seconds`), `content_qa_pass` |
 | `stage` | `stage_dir`. Staging: `files`, `copied`, `skipped`, `bytes`, `read_s`, `mb_per_s`. `--list`: `files` (each `source`, `staged`, `bytes`, `read_s`). `--clear`: `removed` |
 | `setup` | `components`: one key per component (all by default, or those given to `--only`): `files` (each `path`, `bytes`, `status` of `downloaded`, `found` or `missing`); for `pip`, `installed` and `missing`; for `whisper`, `model` (its name), `path` (its folder in the Hugging Face cache) and `status` (`downloaded`, `found`, or `missing` with `model` and `path` `null` when the step did not finish) |
@@ -1164,10 +1164,22 @@ Media SDK (found or not, and a warning when no NVIDIA GPU is found). `360 stitch
 warning before it runs. The JSON keys are `edition` (`"full"` or `"lite"`), `gpu_vendors_present`
 (`nvidia`, `amd`, `intel`, `apple`: hardware found; Intel and Apple are reported only: neither is
 used for transcription or torch models, and an Intel GPU may encode through VAAPI on Linux), `torch` (with `backend`: `cuda`, `rocm`, `xpu`, `mps` or `none`, and `backend_version`)
-and `insta360_sdk`; see
+`insta360_sdk` and `missing_models`; see
 [GPU troubleshooting](troubleshooting/ffmpeg-gpu.md#torch-and-the-insta360-sdk-in-capabilities).
 Encoder checks actually encode a short clip; an encoder listed by ffmpeg is not necessarily
-usable. This command downloads nothing. `--json` writes the report, one key per section, in the
+usable. Without ffmpeg or ffprobe it reports nothing and exits 1 with `ffmpeg_missing` (see
+[ffmpeg or ffprobe not found](troubleshooting/ffmpeg-gpu.md#ffmpeg-or-ffprobe-not-found)).
+`missing_models` lists the model files this install can use and does not have, so an agent or
+the UI can offer them: one object per `cutpoint setup` component (`whisper`; in a full install
+also `panns`, `visual` and `voice`) and for the Ollama vision model, with `component`, `name`,
+`path` (the first missing file; for Ollama its `host:port`), `size_bytes` (download size, about
+for most; `null` when not known), `command` (what fetches it: `cutpoint setup --only ...` or
+`ollama pull ...`) and `status` (`missing`, or `unreachable` for an Ollama that did not answer,
+which may have the model). The list is empty when nothing is missing. OCR has no entry: its models
+come with the `events` extra. The Ollama entry comes from one short request to the Ollama
+Cutpoint would use (`OLLAMA_HOST`, `config.json`); it is left out when a hosted Vision model is
+set, or the Ollama is on another machine without the Vision consent. This command downloads nothing;
+`analyze` and `edit` do not download models either. `--json` writes the report, one key per section, in the
 [result envelope](#json-output) under `outputs`.
 
 Use `video_encoder` in `config.json` or `CUTPOINT_VIDEO_ENCODER` to select `auto`, `nvenc`,
@@ -1319,7 +1331,7 @@ the spoken word "laugh" or "laughter" does not count. Laughter heard in the audi
 `signals.events.laughter`, a separate value. Whisper may write such a marker (the default token
 suppression that blocked `[`, `(` and `*` is off); the marker is taken out of the transcript, the
 subtitles and the captions and only counts here. Existing transcripts have none. Likely Whisper hallucinations
-(a short phrase repeated, very low confidence) are dropped first. Boundaries are snapped to
+(a short phrase repeated, except a one-word burst of up to 8 words such as "No! No! No!"; very low confidence) are dropped first. Boundaries are snapped to
 scene cuts (at most 1 s away) and never cut a word. A style whose `scene` weight is 0 (`funny`,
 `commentary`, or one of your styles that sets it to 0) uses scene cuts only for that snapping, so
 `analyze` does not decode the whole video for them: once the candidates are picked, it detects
@@ -1723,7 +1735,7 @@ The footage `events` reads is the one `highlights.json` names (`settings.inputs`
 | `voice` | Wind-robust speech and laughter (Silero VAD + PANNs) |
 | `visual` | CLIP frame embeddings, person detection, beauty and group scores |
 | `crash` | Runs `cutpoint crashes` (action-cam projects) |
-| `overlay` | On-screen overlays of footage that is not gameplay: the vision model points at a scoreboard (`sport`, `action`), speed or altitude gauges (`action`, `sport`, `action-cam`) or lower-thirds (`commentary` only), and OCR confirms and reads them. Confirmed changes add at most 3 points to a moment through the existing scoring: a scoreboard change 3, a gauge peak 2, a lower-third 1. It only boosts: the vision model never scores on its own. Scoreboards count increases only (a drop is a reset; steps of 1 to 6, up to 3 digits; a one-box score such as `2-1` is read as two numbers; clocks inside a scoreboard and a trailing minute mark such as `65'` are ignored); gauges accept thousands separators. Results are cached. A hosted Vision model is used only under the Vision consent and gets no file paths. For gameplay styles it reads nothing; in Cutpoint lite, with `--no-vision` or without a vision model it reads no new frames, and overlay events an earlier run found with vision are kept (cached per source) and still count. A failure gives a WARNING and a `step_failed` warning, and the run goes on without it. A summary is recorded as `settings.overlays` in `highlights.json` (`v`, `kinds`, `model`, `calls`, `events`, `confirmed`, and `skipped` with the reason when it read nothing: earlier events kept, vision off, no vision client or no vision consent) |
+| `overlay` | On-screen overlays of footage that is not gameplay: the vision model points at a scoreboard (`sport`, `action`), speed or altitude gauges (`action`, `sport`, `action-cam`) or lower-thirds (`commentary` only), and OCR confirms and reads them. Confirmed changes add at most 3 points to a moment through the existing scoring: a scoreboard change 3, a gauge peak 2, a lower-third 1. It only boosts: the vision model never scores on its own. Scoreboards count increases only (a drop is a reset; steps of 1 to 6, or a larger jump that holds such as tennis 0, 15, 30, 40; up to 3 digits; a one-box score such as `2-1` is read as two numbers; clocks inside a scoreboard and a trailing minute mark such as `65'` are ignored); gauges accept thousands separators. Results are cached. A hosted Vision model is used only under the Vision consent and gets no file paths. For gameplay styles it reads nothing; in Cutpoint lite, with `--no-vision` or without a vision model it reads no new frames, and overlay events an earlier run found with vision are kept (cached per source) and still count. A failure gives a WARNING and a `step_failed` warning, and the run goes on without it. A summary is recorded as `settings.overlays` in `highlights.json` (`v`, `kinds`, `model`, `calls`, `events`, `confirmed`, and `skipped` with the reason when it read nothing: earlier events kept, vision off, no vision client or no vision consent) |
 | `vlm` | The shared vision model describes candidate windows from frames, the transcript and the other layers' hints (no audio is sent): Ollama with `qwen3.5:9b` (`CUTPOINT_VISION_MODEL` changes it), or the hosted (API or subscription) Vision model of the Models tab in `cutpoint ui` ([`vision_assistant`](configuration.md#vision_assistant)) once you allowed vision requests there. If the model does not answer, the layer keeps its cached descriptions; without the Vision consent for the provider it uses none of them and warns (`vision_consent_needed`) |
 
 Default layers: `audio ocr overlay vlm`; action-cam projects: `audio voice visual crash overlay vlm`.
@@ -1834,7 +1846,7 @@ computer (a network folder) is not, so delete it by hand if no run is active.
 | `--crop auto\|none\|W:H:X:Y` | Crop borders before scaling (`off` or `no` also mean `none`; `WxH+X+Y` also works) |
 | `--smart-tail` / `--no-smart-tail`, `--tail-min`, `--tail-max` | Extend clips that end on speech until the reaction settles |
 | `--event-tails` / `--no-event-tails`, `--event-window S` | Extend to cover a payoff event (needs `events.json`) |
-| `--extend S`, `--extend-start S`, `--extend-end S` | Padding ("handles") for trimming in an editor |
+| `--extend S`, `--extend-start S`, `--extend-end S` | Padding ("handles") for trimming in an editor; where two clips of one source meet, the gap between them is shared so no footage plays twice |
 | `--speech-aware` / `--no-speech-aware`, `--speech-max-extend`, `--speech-max-lead` | Move in/out points to utterance boundaries |
 | `--audio-fade S` | Audio fade baked into each clip (default 0.25, 0 = off) |
 | `--compress-peaks off\|light\|strong` | [Peak compression](#peak-compression) baked into each clip, then a true-peak limiter (default: `compress_peaks` in `config.json`, else off) |

@@ -4,13 +4,12 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from fractions import Fraction
 from pathlib import Path
 
 from cutpoint import encode
-from cutpoint.ffmpeg_utils import probe
+from cutpoint.ffmpeg_utils import find_tool, probe
 
 SPANS = [(0.5, 5.5), (6.0, 10.2), (10.5, 15.5)]  # source seconds of the three clips
 SHORT = [(0.5, 4.5), (5.0, 8.5), (9.0, 12.0)]  # 4, 3.5 and 3 s
@@ -19,7 +18,7 @@ SHORT = [(0.5, 4.5), (5.0, 8.5), (9.0, 12.0)]  # 4, 3.5 and 3 s
 def export_clips(tmp_path: Path, rate: str = "30", spans=SPANS) -> Path:
     src = tmp_path / "src.mp4"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          f"testsrc2=size=320x180:rate={rate}:duration=16,"
          "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
          "-f", "lavfi", "-i", "sine=frequency=330:beep_factor=3:sample_rate=48000:duration=16",

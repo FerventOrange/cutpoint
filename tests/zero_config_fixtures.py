@@ -5,7 +5,6 @@ test modules share. Not collected as tests."""
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import tempfile
 import wave
@@ -14,6 +13,7 @@ from pathlib import Path
 
 from conftest import envelope
 from cutpoint import analyze, category, cli, edit, extras
+from cutpoint.ffmpeg_utils import find_tool
 
 SIZE = "320x180"  # the footage probe works on 320x180 frames
 RATE = 10
@@ -22,7 +22,7 @@ APPLE = "Apple Video Media Handler"
 
 
 def _ffmpeg(*args: str | Path) -> None:
-    exe = shutil.which("ffmpeg")
+    exe = find_tool("ffmpeg")
     assert exe, "ffmpeg is needed"
     subprocess.run([exe, "-v", "error", "-y", *map(str, args)], check=True)
 

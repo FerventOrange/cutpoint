@@ -54,8 +54,10 @@ pool candidates (``pool: "visual"``) are not ranked, as in :func:`select_moments
   never below the 15% one. A keep or reference range is hit when a taken candidate hits it by
   the overlap rule, or when the union covers at least ``--min-overlap`` of it. ``refsec_15``, ``refsec_30`` are the share of the reference seconds the union covers.
 - ``lift``: the value divided by the control's mean (a multiple of chance).
-- Control: the same candidates in random order, ``--runs`` times (default 1000, ``--seed``
-  default 7), for every metric above. The report gives the mean and the 95th percentile. A
+- Control: every rank keeps its candidate's length, placed at a random position in the video,
+  ``--runs`` times (default 1000, ``--seed`` default 7), for every metric above
+  (a reshuffle of the candidates alone would give a clean candidate set the same hits as the
+  ranking, whenever they all fit the budget). The report gives the mean and the 95th percentile. A
   keep or reference metric "beats noise" only when its value is above the 95th percentile.
 - Default edit: ``select_moments(project)``, what ``clips`` takes without options (the
   best moments that fit the style's ``target_total``; ``--edit-total`` gives it a ``max_total``). Edit highlights:
@@ -84,7 +86,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-SCHEMA = 2
+SCHEMA = 3  # 3: the control draws random spans of the video, not orders of the candidates
 DEFAULT_RUNS = 1000
 DEFAULT_SEED = 7
 DEFAULT_MIN_OVERLAP = 0.5
@@ -332,12 +334,13 @@ def control(
     runs: int,
     seed: int,
 ) -> dict[str, dict[str, float]]:
-    """Mean and 95th percentile of every metric over ``runs`` random orders of ``cands``."""
+    """Mean and 95th percentile of every metric over ``runs`` draws: every rank keeps its
+    candidate's length and is placed at a random position in the video (``duration``)."""
     rng = random.Random(seed)
-    order = list(cands)
+    lengths = [min(b - a, duration) for a, b in cands]
     samples: dict[str, list[float]] = {}
     for _ in range(runs):
-        rng.shuffle(order)
+        order = [(a, a + n) for n in lengths for a in (rng.uniform(0.0, duration - n),)]
         for name, v in measure(order, labels, duration, min_overlap).items():
             samples.setdefault(name, []).append(v)
     return {
@@ -462,7 +465,7 @@ def print_results(data: dict[str, Any]) -> None:
     tuned = [v for v in data["videos"] if not v["holdout"]]
     held = [v for v in data["videos"] if v["holdout"]]
     print(
-        f"moment benchmark: seed {data['seed']}, {data['runs']} random orders, "
+        f"moment benchmark: seed {data['seed']}, {data['runs']} random span draws, "
         f"overlap >= {data['min_overlap']:.0%} of the shorter of candidate and label range"
     )
     for v in tuned:
@@ -581,7 +584,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--manifest", type=Path, help="JSON listing project and labels pairs")
     ap.add_argument("--json", type=Path, metavar="FILE", help="write the results as JSON here")
     ap.add_argument("--compare", type=Path, nargs=2, metavar=("A", "B"), help="two --json files")
-    ap.add_argument("--runs", type=int, default=DEFAULT_RUNS, help="random orders (default 1000)")
+    ap.add_argument(
+        "--runs", type=int, default=DEFAULT_RUNS, help="random span draws (default 1000)"
+    )
     ap.add_argument("--seed", type=int, default=DEFAULT_SEED, help="control seed (default 7)")
     ap.add_argument(
         "--min-overlap",

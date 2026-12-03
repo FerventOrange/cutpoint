@@ -318,14 +318,15 @@ A value counts once it is read twice in a row with a confidence of 0.7 or more. 
 event when the new value is one more or one less than the old, the old one stayed at least 15 s
 and the HUD showed no number for at most 60 s in between. Each spot keeps the direction of its
 first change: a counter that counts down is fine, and a step back afterwards is no event.
-Anything else (a reset between matches, a jump) is taken as the new value without an event, a
+Anything else (a reset between matches) is taken as the new value without an event, a
 value that comes back within 15 s is a misread, and reads on menu frames are left out. A spot
 whose value changes more often than every 15 s (median) or that shows more than 12 values is no
-score (a fast-changing clock or ammo) and makes no events. Nor does a spot whose value once
-moves by two or more in its direction (the direction of its first change) to a value that then
-stays 15 s, at most 60 s after the old one: a score moves one point at a time, a count of items
-(gadgets placed, charges used) drops by several at once. A jump the other way is a reset and
-changes nothing. A slow counter that only ever steps by one (lives, grenades) still makes events. Each change is an OCR event of `type` `score` in
+score (a fast-changing clock or ammo) and makes no events. A move up of two or more (a spot whose first change was up) is an event too when the new value
+is plausible: it stays 15 s, is read at least four times, is at most 60 s after the old one and
+does not fall back to the old value within a minute. A move that is not plausible, and any drop
+of two or more in a spot that counts down, is ignored on its own; a spot with three of them is no
+score (a count of items, gadgets placed or charges used, that drops by several at a time or jumps
+back and forth). A jump up in a spot that counts down is a reset and changes nothing. A slow counter that only ever steps by one (lives, grenades) still makes events. Each change is an OCR event of `type` `score` in
 `events.json`, labelled like `4 > 3`, at the last read of the old value, with `before`,
 `after`, `seen_at` (the first read of the new value), `gap_s`, `region` and `slot` (the spot's
 centre x in reference pixels) in `details`; `events.txt` shows it as `OCR score: 4 > 3` and the

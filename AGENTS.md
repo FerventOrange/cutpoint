@@ -325,7 +325,7 @@ Variants:
 
 Read the `ERROR` line, then
 [docs/troubleshooting/README.md](https://github.com/FerventOrange/cutpoint/blob/main/docs/troubleshooting/README.md).
-The usual causes: ffmpeg not on `PATH`, a missing optional extra, Ollama not reachable (only
+The usual causes: ffmpeg not found (`PATH`, `CUTPOINT_FFMPEG`, the WinGet folders; `cutpoint capabilities` checks it), a missing optional extra, Ollama not reachable (only
 affects `--vision` and the vision check of `--style auto`), a non-empty output folder.
 
 Whisper runs on the CPU unless the `gpu` extra is installed; if the user has an NVIDIA GPU and
@@ -333,7 +333,7 @@ Whisper runs on the CPU unless the `gpu` extra is installed; if the user has an 
 for their install (next list).
 
 Cutpoint comes as full (every feature) or lite (no torch: no `events` and `gpu` extras).
-`cutpoint capabilities --json` names it in `outputs.edition`. A feature that needs a missing extra
+`cutpoint capabilities --json` names it in `outputs.edition`. `outputs.missing_models` lists the model files this install lacks (`component`, `name`, `path`, `size_bytes`, `command`, `status`); tell the user and run its `command` only after they agree (the downloads are large). A feature that needs a missing extra
 says it is "not available in Cutpoint lite" and prints the command for the install. Tell the user the
 command for theirs:
 

@@ -8,7 +8,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cutpoint.events.common import WAV_SR, AudioPart, Source, iter_audio_blocks
+from cutpoint.events.common import (
+    WAV_SR,
+    AudioPart,
+    Source,
+    iter_audio_blocks,
+    load_transcript_lines,
+    transcript_excerpt,
+)
+from cutpoint.events.report import write_outputs
 
 
 def write_ramp(path: Path, seconds: float) -> int:
@@ -110,3 +118,21 @@ def test_a_block_that_cannot_advance_is_rejected_before_decoding(
     src = Source(tmp_path / "a.mp4", 3.0, tmp_path, [AudioPart(0.0, tmp_path / "missing.wav", 3.0)])
     with pytest.raises(ValueError, match="overlap_s"):
         list(iter_audio_blocks(src, block, overlap))
+
+
+def test_two_sources_with_one_file_name_keep_their_own_transcript_lines(tmp_path):
+    a, b = str(tmp_path / "card1" / "GX010001.MP4"), str(tmp_path / "card2" / "GX010001.MP4")
+    (tmp_path / "transcript.txt").write_text(
+        f"# {a}\n[GX010001.MP4 00:00:01.0-00:00:02.0] first card\n\n"
+        f"# {b} (from 00:20:00.0)\n[GX010001.MP4@1200 00:20:01.0-00:20:02.0] second card\n",
+        encoding="utf-8",
+    )
+    lines = load_transcript_lines(tmp_path)
+    assert "first card" in transcript_excerpt(lines, a, 0.0, 5.0)
+    assert "second card" not in transcript_excerpt(lines, a, 0.0, 5.0)
+    assert "second card" in transcript_excerpt(lines, b, 1200.0, 1205.0)
+    assert "first card" not in transcript_excerpt(lines, b, 1200.0, 1205.0)
+    _, txt = write_outputs(tmp_path, [a, b], [], [], lines, {}, {}, {})
+    sections = txt.read_text(encoding="utf-8").split(f"# {b}")
+    assert "first card" in sections[0] and "second card" not in sections[0]
+    assert "second card" in sections[1] and "first card" not in sections[1]

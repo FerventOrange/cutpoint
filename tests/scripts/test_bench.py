@@ -584,7 +584,7 @@ def test_gate_tolerances_pass():
     assert bench.compare_results(a, run_result("B", small), tight)["gate"]["verdict"] == "fail"
 
 
-def test_lite_against_full_gives_deltas_but_no_gate():
+def test_lite_against_full_gives_deltas_but_no_gate(tmp_path):
     worse = [entry(s["id"], s["bucket"], ("general", False)) for s in BASE]
     cmp = bench.compare_results(
         run_result("A", BASE), run_result("B", worse, "lite"), bench.GateRules()
@@ -594,26 +594,32 @@ def test_lite_against_full_gives_deltas_but_no_gate():
     assert len(cmp["tune"]["sources"]) == len(BASE)
     text = "\n".join(bench.compare_lines(cmp))
     assert "NOT GIVEN" in text and "lite baseline" in text
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(run_result("A", BASE)))
+    b.write_text(json.dumps(run_result("B", worse, "lite")))
+    assert bench.main(["--compare", str(a), str(b)]) == 0  # refused: no gate, no exit 3
 
 
-def test_compare_files_and_strict_gate(tmp_path, capsys):
+def test_compare_files_exit_3_on_a_failed_gate_unless_advice(tmp_path, capsys):
     a, b = tmp_path / "a.json", tmp_path / "b.json"
     held = [entry("h0", holdout=True)]
     a.write_text(json.dumps(run_result("A", BASE + held, holdout=True)))
     worse = [entry(s["id"], s["bucket"], keep20=0) for s in BASE[:5]] + BASE[5:]
     worse.append(entry("h0", keep30=0, holdout=True))
     b.write_text(json.dumps(run_result("B", worse, holdout=True)))
-    assert bench.main(["--compare", str(a), str(b)]) == 0
+    assert bench.main(["--compare", str(a), str(b)]) == 3
     out = capsys.readouterr().out
     assert "## B (20261111-120000) vs A" in out
-    assert "Gate (advice, tune split only): FAIL" in out
+    assert "Gate (tune split only): FAIL" in out
     assert "| gameplay-kills | 8 -> 8" not in out and "40 -> 0 (-40)" in out
     assert "HOLDOUT" not in out and "h0" not in out  # the holdout needs --holdout
-    assert bench.main(["--compare", str(a), str(b), "--holdout"]) == 0
+    assert bench.main(["--compare", str(a), str(b), "--holdout"]) == 3
     out = capsys.readouterr().out
     assert "HOLDOUT" in out and "h0 (gameplay-kills): keep_30 -8" in out
-    assert bench.main(["--compare", str(a), str(b), "--strict-gate"]) == 3
-    assert bench.main(["--compare", str(a), str(a), "--strict-gate"]) == 0
+    assert bench.main(["--compare", str(a), str(b), "--advice"]) == 0
+    assert bench.main(["--compare", str(a), str(a)]) == 0
+    with pytest.raises(SystemExit):  # removed, not aliased
+        bench.main(["--compare", str(a), str(b), "--strict-gate"])
     other = tmp_path / "other.json"
     other.write_text(json.dumps({"schema": 2, "videos": []}))  # a moment_eval file
     assert bench.main(["--compare", str(a), str(other)]) == 2
@@ -662,7 +668,7 @@ def test_two_variants_report(tmp_path, fake_run):
         "Sure-wrong: t",
         "| gameplay-kills | 1 | 1/2 |",
         "vs base",
-        "Gate (advice, tune split only): PASS",
+        "Gate (tune split only): PASS",
         "## Resources",
     ):
         assert part in report, part
@@ -932,7 +938,7 @@ def test_score_menus_seconds_and_tolerance():
     # map lie in the tolerance
     assert m["menu_fn_s"] == 16
     assert m["menu_precision"] == pytest.approx(21 / 25)
-    assert m["menu_recall"] == pytest.approx(1 - 16 / 41)
+    assert m["menu_recall"] == pytest.approx(1 - 16 / 36)  # narrowed lobby and select
     assert m["fp_spans"] == [[41.0, 45.0]] and m["fn_spans"] == [[61.0, 70.0], [72.0, 79.0]]
     exact = bench.score_menus([(9.5, 29.0)], labels, tolerance=0)
     assert (exact["menu_fp_s"], exact["menu_fn_s"]) == (0.5, 22)
@@ -970,7 +976,7 @@ def test_menu_scores_per_source_and_bucket_from_events_json(tmp_path):
     assert (total["sources"], total["menu_s"], total["menu_tp_s"]) == (2, 80, 30)
     assert (total["menu_fp_s"], total["menu_fn_s"]) == (8, 9 + 36)
     assert total["menu_precision"] == pytest.approx(30 / 38)
-    assert total["menu_recall"] == pytest.approx(1 - 45 / 80)
+    assert total["menu_recall"] == pytest.approx(1 - 45 / 72)  # narrowed base, as fn
     result = run_result("A", entries) | {"holdout_viewed": False}
     report = "\n".join(bench._menu_table(result["summary"]["tune"]["menus"], entries))
     assert "| a | 40 | 30 | 0 | 9 | 100% |" in report
@@ -1024,11 +1030,278 @@ def test_menu_compare_lines_and_relabelled_menus(tmp_path, capsys):
     assert "Menu time (sources with menu labels scored in both; A -> B):" in out
     assert "| gameplay-kills | 200 -> 200 | 60 -> 72 | 40 -> 30 | 77% -> 74% | 83% -> 88% |" in out
     assert "g0 (gameplay-kills): menu_fp_s +12, menu_fn_s -10" in out
-    assert "Gate (advice, tune split only): PASS" in out
-    assert bench.main(["--compare", str(a), str(b), "--strict-gate"]) == 3
+    assert "Gate (tune split only): PASS" in out
+    assert bench.main(["--compare", str(a), str(b), "--gate-menu-fp-rise", "20"]) == 0
+    assert bench.main(["--compare", str(a), str(b)]) == 3
     relabelled = [{**menu_entry("g0", fp=50.0), "menus_sha256": "bb"}, MENU_BASE[1]]
     cmp = bench.compare_results(
         run_result("A", MENU_BASE), run_result("B", relabelled), bench.GateRules()
     )
     assert cmp["gate"]["verdict"] == "pass"
     assert any(w.startswith("g0: menus_sha256 differ") for w in cmp["warnings"])
+
+
+def test_a_source_dropped_from_b_is_lost_and_fails_the_gate():
+    a = run_result("A", [entry("g0")])
+    b = run_result("B", [])  # the candidate run lists no source at all
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["tune"]["lost"] == ["g0"]
+    assert cmp["gate"]["verdict"] == "fail"
+    assert any("g0: scored in A" in f for f in cmp["gate"]["failures"])
+    # a dropped holdout source is not named without --holdout, and a source A never scored
+    # does not count
+    held = run_result(
+        "A",
+        [entry("h0", holdout=True), {**entry("g1"), "detection": None, "ranking": None}],
+        holdout=True,
+    )
+    assert bench.compare_results(held, b, bench.GateRules())["gate"]["verdict"] == "no_coverage"
+
+
+def test_no_comparable_coverage_is_its_own_verdict(tmp_path):
+    unscored = {**entry("g0"), "detection": None, "ranking": None}
+    cmp = bench.compare_results(
+        run_result("A", [unscored]), run_result("B", [unscored]), bench.GateRules()
+    )
+    assert cmp["gate"]["verdict"] == "no_coverage"
+    assert "NOT GIVEN (no source scored in both runs)" in "\n".join(bench.compare_lines(cmp))
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(run_result("A", [unscored])))
+    b.write_text(json.dumps(run_result("B", [unscored])))
+    assert bench.main(["--compare", str(a), str(b)]) == 3
+    assert bench.main(["--compare", str(a), str(b), "--advice"]) == 0
+
+
+def test_menu_recall_uses_the_narrowed_base_of_fn():
+    labels = [
+        {"start": 10.0, "end": 30.0, "category": "select", "menu": True},
+    ]
+    assert bench.score_menus([], labels)["menu_recall"] == 0
+    m = bench.score_menus([(11.0, 29.0)], labels)
+    assert m["menu_fn_s"] == 0 and m["menu_recall"] == 1
+    # a label as short as the tolerance has no narrowed span: no recall to give
+    short = [{"start": 10.0, "end": 11.5, "category": "select", "menu": True}]
+    assert bench.score_menus([], short)["menu_recall"] is None
+
+
+def test_git_state_looks_at_scripts_too():
+    assert "scripts" in bench.GIT_STATE_PATHS and "src" in bench.GIT_STATE_PATHS
+
+
+def test_git_state_hashes_scripts_and_src(monkeypatch):
+    calls = []
+    out = {"rev-parse": "abc", "status": " M scripts/x.py", "diff": "d", "ls-files": ""}
+
+    def fake(*args):
+        calls.append(args)
+        return out[args[0]]
+
+    monkeypatch.setattr(bench, "_git", fake)
+    state = bench.git_state()
+    assert state.startswith("abc+dirty.")
+    for cmd in ("status", "diff", "ls-files"):
+        (args,) = [c for c in calls if c[0] == cmd]
+        assert "scripts" in args and "src" in args
+    calls.clear()
+    bench.git_state(bench.STAMP_GIT_PATHS)
+    assert all("scripts" not in c for c in calls)
+
+
+def test_reuse_stamp_ignores_scripts_but_the_identity_records_them(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(
+        bench,
+        "git_state",
+        lambda paths=bench.GIT_STATE_PATHS: seen.append(paths) or "x".join(paths),
+    )
+    ident = bench.identify(bench.Variant(name="v", args=[], cutpoint=None), {})
+    assert ident["git"] == "srcxscripts" and ident["git_src"] == "src"
+    src = bench.Source("a", tmp_path / "a.mp4", "gameplay", "gameplay-kills", False)
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    stamp = bench.job_stamp(ident, bench.Variant(name="v", args=[], cutpoint=None), src, tmp_path)
+    assert stamp["git"] == "src"
+
+
+def test_results_of_an_older_schema_are_refused_by_the_gate():
+    old = {**run_result("A", BASE), "schema": 1}
+    cmp = bench.compare_results(old, run_result("B", BASE), bench.GateRules())
+    assert cmp["gate"]["verdict"] == "refused"
+    assert any("schema differs" in r for r in cmp["refusals"])
+
+
+# -- reuse of the baseline's transcript and dialogue caches (#1084) -----------------------------
+
+
+def reuse_manifest(tmp_path, reuse=("transcript", "dialogue"), args=()):
+    return write_manifest(
+        tmp_path,
+        [source("a")],
+        variants=[
+            {"name": "base"},
+            {"name": "branch", "cache": "cache-b", "reuse": list(reuse), "args": list(args)},
+        ],
+    )
+
+
+def baseline_cache_files(manifest, names):
+    """Write ``names`` into the baseline's per-source cache folder of source ``a``."""
+    root = manifest.parent
+    src = bench.Source("a", root / "footage" / "a.mp4", "gameplay", "gameplay-kills", False)
+    (folder,) = bench._cache_folders(src, root / "cache")
+    folder.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        (folder / n).write_text(n)
+    return folder
+
+
+def branch_folder(manifest):
+    root = manifest.parent
+    src = bench.Source("a", root / "footage" / "a.mp4", "gameplay", "gameplay-kills", False)
+    return bench._cache_folders(src, root / "cache-b")[0]
+
+
+ARGV = ["--sample-interval", "0"]
+
+
+def test_reuse_copies_the_transcript_and_dialogue_files_into_the_variants_cache(tmp_path, fake_run):
+    manifest = reuse_manifest(tmp_path)
+    folder = baseline_cache_files(
+        manifest,
+        ["transcript-medium.json", "fallback-transcript-small.json", "dialogue-k1.json",
+         "loudness.json"],
+    )  # fmt: skip
+    assert bench.main([str(manifest), *ARGV]) == 0
+    mine = branch_folder(manifest)
+    assert sorted(p.name for p in mine.iterdir()) == [
+        "dialogue-k1.json", "fallback-transcript-small.json", "transcript-medium.json",
+    ]  # fmt: skip
+    assert (mine / "transcript-medium.json").read_text() == "transcript-medium.json"
+    assert (folder / "transcript-medium.json").exists()  # a copy: the baseline keeps its own
+    stamp = json.loads((manifest.parent / "runs/branch/a.stamp.json").read_text())
+    assert sorted(stamp["reuse"]) == sorted(f"{folder.name}/{p.name}" for p in mine.iterdir())
+    assert not (manifest.parent / "runs/base/a.stamp.json").read_text().count('"reuse"')
+
+
+def test_reuse_of_one_kind_copies_only_that_kind(tmp_path, fake_run):
+    manifest = reuse_manifest(tmp_path, reuse=["dialogue"])
+    baseline_cache_files(manifest, ["transcript-medium.json", "dialogue-k1.json"])
+    assert bench.main([str(manifest), *ARGV]) == 0
+    assert [p.name for p in branch_folder(manifest).iterdir()] == ["dialogue-k1.json"]
+
+
+def test_reuse_warns_when_a_transcription_option_differs(tmp_path, fake_run, caplog):
+    manifest = reuse_manifest(tmp_path, args=["--model", "small"])
+    baseline_cache_files(manifest, ["transcript-medium.json"])
+    with caplog.at_level("WARNING"):
+        assert bench.main([str(manifest), *ARGV]) == 0
+    warned = [r.getMessage() for r in caplog.records if "--model small" in r.getMessage()]
+    assert warned and "baseline's transcript is reused" in warned[0]
+    assert len(fake_run.analyzed()) == 2  # it ran anyway
+
+
+def test_reuse_does_not_warn_when_the_options_match(tmp_path):
+    base = bench.Variant("base", ["--model=small"])
+    same = bench.Variant("v", ["--model", "small"], reuse=["transcript"])
+    other = bench.Variant("w", ["--language", "de"], reuse=["transcript"])
+    assert bench.reuse_warnings(same, base) == []
+    assert any("--language de" in w for w in bench.reuse_warnings(other, base))
+    dialogue_only = bench.Variant("d", ["--model", "tiny"], reuse=["dialogue"])
+    assert bench.reuse_warnings(dialogue_only, base) == []
+
+
+def test_a_changed_baseline_file_runs_the_variant_again(tmp_path, fake_run):
+    manifest = reuse_manifest(tmp_path)
+    folder = baseline_cache_files(manifest, ["transcript-medium.json"])
+    argv = [str(manifest), *ARGV]
+    assert bench.main(argv) == 0
+    assert len(fake_run.calls) == 2
+    assert bench.main(argv) == 0
+    assert len(fake_run.calls) == 2  # same hashes: reused
+    (folder / "transcript-medium.json").write_text("a new transcript")
+    assert bench.main(argv) == 0
+    assert fake_run.analyzed() == ["a", "a", "a"]  # base reused, the branch again
+    assert len(fake_run.calls) == 3
+
+
+def test_reuse_without_baseline_files_fails_the_source_clearly(tmp_path, fake_run):
+    manifest = reuse_manifest(tmp_path)
+    assert bench.main([str(manifest), *ARGV]) == 3  # the lost source fails the gate
+    assert len(fake_run.calls) == 1  # the baseline's; the branch never started
+    res = {r["variant"]["name"]: r for r in results_files(manifest).values()}
+    run = res["branch"]["sources"][0]
+    assert run["run"]["status"] == "failed"
+    assert run["run"]["error"]["code"] == "reuse_missing"
+    assert "baseline's cache" in run["errors"][0]
+
+
+def test_reuse_is_validated():
+    with pytest.raises(ValueError, match="reuse must be a list of transcript, dialogue"):
+        bench.parse_variant({"name": "v", "reuse": ["audio"]}, "variant 1")
+    with pytest.raises(ValueError, match="reuse must be a list"):
+        bench.parse_variant({"name": "v", "reuse": "transcript"}, "variant 1")
+    assert bench.parse_variant({"name": "v", "reuse": ["dialogue", "dialogue"]}, "v").reuse == [
+        "dialogue"
+    ]
+    with pytest.raises(ValueError, match="baseline"):
+        bench.check_variants([bench.Variant("base", reuse=["transcript"])])
+
+
+def test_reuse_with_a_shared_cache_is_a_noop_with_a_warning(tmp_path, fake_run, caplog):
+    manifest = write_manifest(
+        tmp_path,
+        [source("a")],
+        variants=[{"name": "base"}, {"name": "b2", "reuse": ["transcript"]}],
+    )
+    with caplog.at_level("WARNING"):
+        assert bench.main([str(manifest), *ARGV]) == 0
+    assert any("reuse has no effect" in r.getMessage() for r in caplog.records)
+    assert len(fake_run.calls) == 2
+
+
+def folder_source(tmp_path):
+    root = tmp_path / "set"
+    (root / "sub").mkdir(parents=True)
+    (root / "a.mp4").write_bytes(b"aa")
+    (root / "sub" / "b.mp4").write_bytes(b"bbb")
+    return bench.Source("set", root, "gameplay", "gameplay-kills", False)
+
+
+def test_reuse_seeds_every_video_of_a_folder_source_and_follows_recursive(tmp_path):
+    src = folder_source(tmp_path)
+    base, mine = tmp_path / "cache", tmp_path / "cache-b"
+    for recursive in (False, True):
+        for folder in bench._cache_folders(src, base, recursive):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "transcript-medium.json").write_text(folder.name)
+    flat = bench.Variant("v", reuse=["transcript"])
+    deep = bench.Variant("v", ["--recursive"], reuse=["transcript"])
+    assert len(bench.seed_cache(flat, src, base, mine)) == 1
+    seeded = bench.seed_cache(deep, src, base, mine)
+    assert len(seeded) == 2
+    names = {k.split("/")[0] for k in seeded}
+    assert names == {f.name for f in bench._cache_folders(src, mine, True)}
+    for folder in bench._cache_folders(src, mine, True):
+        assert (folder / "transcript-medium.json").read_text() == folder.name
+
+
+def test_reuse_error_for_a_wiped_baseline_cache_says_how_to_run_it_again(tmp_path):
+    src = folder_source(tmp_path)
+    stamp = tmp_path / "runs" / "base" / "set.stamp.json"
+    with pytest.raises(ValueError) as err:
+        bench.seed_cache(
+            bench.Variant("v", reuse=["transcript", "dialogue"]),
+            src,
+            tmp_path / "cache",
+            tmp_path / "cache-b",
+            stamp,
+        )
+    msg = str(err.value)
+    assert "its run failed, or its cache was cleared after it ran" in msg
+    assert "--rerun" in msg and str(stamp) in msg and "transcript or dialogue" in msg
+    assert "did its run fail" not in msg
+
+
+@pytest.mark.parametrize("bad", [[["transcript"]], [{"a": 1}], [None], [3]])
+def test_reuse_entries_that_are_not_strings_are_a_value_error(bad):
+    with pytest.raises(ValueError, match="reuse must be a list of"):
+        bench.parse_variant({"name": "v", "reuse": bad}, "variant 1")

@@ -11,8 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - AI Chat cuts an exact amount of the edit ("trim 30 seconds", "cut the first 5 minutes") and picks the cut points at sentence ends (#1354).
 
+- The installers answer Yes on Enter to the `cutpoint setup` and `qwen3.5:9b` prompts (still No with no terminal unless `--yes`), and `cutpoint capabilities` lists the missing model files in `missing_models` (#1484).
+
 ### Fixed
 
+- The installers find ffmpeg through `CUTPOINT_FFMPEG`/`CUTPOINT_FFPROBE` (and the WinGet folders) like Cutpoint does (#1490).
+- `install.sh` no longer says "open a new terminal" when `~/.local/bin` is already on PATH, written with a trailing slash or `~` (#1484).
+- `cutpoint capabilities` and the installers report a missing ffmpeg instead of success, and `CUTPOINT_LITE=False` or `off` no longer installs lite (#1476).
 - AI Chat lists unused moments at the length they would export, so "make it 30 s longer" adds about that much (#1391).
 - AI Chat lengths and the preview update after a re-transcription or a HUD preset edit, without a re-analysis (#1390).
 - AI Chat: an unexpected error in one edit no longer ends the turn (#1393).
@@ -21,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A HUD region the vision model calls stream chat is no longer read as a kill feed (#1479).
 - The default pick keeps a whole dialogue stretch longer than a third of the target length when it fits (#1479).
 - The `feed_quiet` self-check warns when the kill feed reads nothing while the rest of the HUD is read (#1491).
+- A source replaced at the same path no longer brings back its old dialogue or crashes, and two sources with one file name keep their own transcript lines (#1479).
+- Excited repeats such as "No! No! No!" stay in the transcript (#1479).
+- A score that moves by more than one at once (tennis 15, 30, 40) keeps its score events instead of switching the readout off (#1479).
+- Banners and on-screen lines in Chinese, Cyrillic and other scripts no longer damp each other as repeats (#1479).
+- Extend padding no longer makes two clips of one source play the same footage twice: the gap between them is shared (#1475).
 
 ## [0.6.0] - 2026-11-29
 

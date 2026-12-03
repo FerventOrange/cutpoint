@@ -6,7 +6,6 @@ All data is invented: a flat loudness track with jumps, scene cuts and OCR rows.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from typing import Any
 
@@ -20,6 +19,7 @@ from cutpoint.events import eventtypes, explosions, pipeline, scoring, sheets, v
 from cutpoint.events.audio_events import DEFAULT_GROUPS
 from cutpoint.events.common import Source
 from cutpoint.events.report import _event_line, normalize
+from cutpoint.ffmpeg_utils import find_tool
 from cutpoint.sources import Part
 from events_fakes import stub_run_events
 
@@ -270,6 +270,32 @@ def test_run_events_confirms_booms_and_writes_the_settings(tmp_path, monkeypatch
     )
 
 
+def test_the_black_screen_guard_decodes_the_remapped_copy(tmp_path, monkeypatch):
+    cdir = tmp_path / "cache"
+    cdir.mkdir()
+    t, m = _loudness({20.0: 12.0})
+    (cdir / "loudness.json").write_text(json.dumps({"t": t.tolist(), "m": m.tolist()}))
+    src = Source(path=tmp_path / "a.mp4", duration=60.0, cdir=cdir, audio_parts=[])
+    copy = tmp_path / "moved" / "a.mp4"
+    monkeypatch.setattr(Source, "io_path", property(lambda self: copy))
+    project = tmp_path / "proj"
+    project.mkdir()
+    cached = [{k: v for k, v in _boom(20.0).items() if k != "kind"}]
+    stub_run_events(monkeypatch, [src], {"style": "gaming", "candidates": []})
+    monkeypatch.setattr(pipeline, "cached_audio_events", lambda s, p: cached)
+    monkeypatch.setattr(pipeline, "source_parts", lambda path: [Part(0.0, cdir, None)])
+    monkeypatch.setattr(sheets, "write_visual_sheets", lambda *a, **k: None)
+    read_from: list[Any] = []
+
+    def luma_reader(video):
+        read_from.append(video)
+        return lambda t0, t1: [0.3] * 5
+
+    monkeypatch.setattr(explosions, "luma_reader", luma_reader)
+    pipeline.run_events(project, layers=("audio",), discover=False, sheets=False)
+    assert read_from == [copy]
+
+
 # ---- loading-screen guard: a loud boom right after a black picture is not a moment
 
 
@@ -363,14 +389,14 @@ def test_luma_reader_reads_a_real_clip(tmp_path):
     for i, color in enumerate(("black", "gray")):
         part = tmp_path / f"{i}.mp4"
         subprocess.run(
-            [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+            [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
              f"color=c={color}:size=64x36:rate=10:duration=2", "-pix_fmt", "yuv420p", str(part)],
             check=True,
         )  # fmt: skip
         parts.append(part)
     (tmp_path / "list.txt").write_text("".join(f"file '{p}'\n" for p in parts))
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "concat", "-safe", "0", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "concat", "-safe", "0", "-i",
          str(tmp_path / "list.txt"), "-c", "copy", str(clip)],
         check=True,
     )  # fmt: skip

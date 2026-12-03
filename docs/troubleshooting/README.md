@@ -15,7 +15,7 @@ when interrupted).
 
 ```powershell
 cutpoint paths                  # where Cutpoint looks for data
-ffmpeg -version                 # ffmpeg is installed and on PATH
+cutpoint capabilities           # ffmpeg is found (PATH, CUTPOINT_FFMPEG, WinGet folders)
 nvidia-smi                      # driver and GPU are visible (NVIDIA)
 ```
 
@@ -40,7 +40,7 @@ nvidia-smi                      # driver and GPU are visible (NVIDIA)
 | `analyze` on `gaming` or `funny` runs out of GPU memory during `transcribe` or `reactions`, or the PC is sluggish then | The HUD OCR runs in the background during those steps ([analysis steps](../commands.md#analysis-steps)). Set `CUTPOINT_ANALYZE_OVERLAP=0` to run it in its turn; the results are the same. A background OCR read that runs out of GPU memory, or finds too little RAM free for its OCR engine, is read again after transcription. If that read again runs out of GPU memory or still finds too little RAM free, or any other HUD OCR read runs out of GPU memory, the run stops with `low_memory`: close other programs, then run `cutpoint resume <project>` |
 | Results look stale after a code or setting change | Analysis is cached per source file in `<CUTPOINT_HOME>\cache`. The cache is safe to delete, or recompute layers with `events --force LAYER` |
 | Wrong clips in `highlights.json` for silent footage | Scoring is heuristic and works best with voice or mic audio. Silent gameplay relies on loudness, scene cuts and vision only. Pick segments yourself with `clips --segments` |
-| Whisper hallucinated text such as "Yeah. Yeah. Yeah." | Obvious repeats are filtered. Delete `cache\<source>\transcript-*.json` to re-transcribe with the full filter |
+| Whisper hallucinated text such as "Yeah. Yeah. Yeah." | Long loops of one phrase are filtered; a short burst such as "No! No! No!" is kept. Delete `cache\<source>\transcript-*.json` to re-transcribe with the full filter |
 | `--vision` ratings stay the same on every rerun | Ratings are cached per source and per frame times, model and prompt, and the cache records the Ollama model's digest: a model pulled again under the same tag is rated again, and with Ollama down the cached ratings for the tag are used. Delete `cache\<source>\vision-ratings.json` to ask Ollama again |
 
 If none of this helps, open an issue with the command, the log lines around the error, your OS

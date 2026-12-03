@@ -13,7 +13,7 @@ import pytest
 from assemble_helpers import SHORT, export_clips
 from conftest import media_info, needs_ffmpeg
 from cutpoint import assemble, sources
-from cutpoint.ffmpeg_utils import probe
+from cutpoint.ffmpeg_utils import find_tool, probe
 
 # -- unit -------------------------------------------------------------------------------
 
@@ -95,7 +95,7 @@ def _make_clips(exported: Path, tmp_path: Path, audio_extra: float) -> Path:
         tmp = clip.with_name(f".{clip.name}")
         end = probe(clip).vduration + audio_extra
         subprocess.run(
-            [shutil.which("ffmpeg"), "-v", "error", "-i", str(clip), "-c:v", "copy", "-af",
+            [find_tool("ffmpeg"), "-v", "error", "-i", str(clip), "-c:v", "copy", "-af",
              f"apad,atrim=end={end:.6f}", "-c:a", "aac", "-f", "mp4", str(tmp)],
             check=True,
         )  # fmt: skip
@@ -106,14 +106,14 @@ def _make_clips(exported: Path, tmp_path: Path, audio_extra: float) -> Path:
 def _durations(path: Path) -> tuple[float, float, float, float]:
     """(video, audio, container, first video pts) in seconds."""
     out = subprocess.run(
-        [shutil.which("ffprobe"), "-v", "error", "-show_entries",
+        [find_tool("ffprobe"), "-v", "error", "-show_entries",
          "stream=codec_type,start_time,duration:format=duration", "-of", "json", str(path)],
         capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
     doc = json.loads(out)
     by = {s["codec_type"]: s for s in doc["streams"]}
     pts = subprocess.run(
-        [shutil.which("ffprobe"), "-v", "error", "-select_streams", "v:0", "-read_intervals",
+        [find_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-read_intervals",
          "%+#1", "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(path)],
         capture_output=True, text=True, check=True,
     ).stdout.split()  # fmt: skip

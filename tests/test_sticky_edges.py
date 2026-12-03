@@ -517,7 +517,9 @@ def test_the_page_s_export_with_smart_edges_off_cuts_what_it_plans(
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     got = [(c["start"], c["end"]) for c in manifest["clips"]]
     assert got == pytest.approx([planned[s["id"]] for s in segs], abs=0.01)
-    assert got[0] == pytest.approx((0.5, 2.5), abs=0.01)  # padded, not held at the next row
+    assert got[0] == pytest.approx(
+        (0.5, 2.0), abs=0.01
+    )  # touching rows share the padding: no footage twice
     codes = {w["code"] for w in doc["warnings"]}
     assert not {"sticky_edges_overlap", "sticky_edge_dropped_clip"} & codes
 

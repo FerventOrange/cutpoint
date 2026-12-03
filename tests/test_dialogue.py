@@ -736,6 +736,16 @@ def test_a_run_that_reads_no_dialogue_keeps_the_earlier_stretches_of_its_sources
     assert report.kept_dialogue(tmp_path / "nowhere", [SRC]) == []
 
 
+def test_a_replaced_source_loses_its_kept_dialogue(tmp_path):
+    video = tmp_path / "a.mp4"
+    video.write_bytes(b"old take")
+    ev = dialogue_event(10, 50, src=str(video))
+    report.replace_dialogue(tmp_path, [ev], [str(video)])
+    assert [e["source"] for e in report.kept_dialogue(tmp_path, [str(video)])] == [str(video)]
+    video.write_bytes(b"another take, other bytes")
+    assert report.kept_dialogue(tmp_path, [str(video)]) == []
+
+
 # --------------------------------------------------------------------------- the analyze step
 SPEECH = [
     {"start": 1.0, "end": 4.0, "text": "something was said"},

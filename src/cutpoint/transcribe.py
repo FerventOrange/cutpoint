@@ -744,6 +744,7 @@ NO_SPEECH_PROB = 0.6
 NO_SPEECH_LOGPROB = -0.7
 MAX_COMPRESSION = 2.4
 _SHORT_PHRASE_WORDS = 3
+_EXCITED_REPEAT_WORDS = 8  # "No! No! No! No!" is speech; a loop of more words is not
 
 
 def _norm_text(text: str) -> str:
@@ -751,9 +752,13 @@ def _norm_text(text: str) -> str:
 
 
 def _is_repeat_loop(text: str) -> bool:
-    """True for text that is one short phrase repeated, e.g. "Yeah. Yeah. Yeah."."""
+    """True for text that is one short phrase repeated; a one-word burst of
+    at most :data:`_EXCITED_REPEAT_WORDS` words such as "No! No! No! No!" or
+    "Go! Go! Go! Go!" is excited speech and stays."""
     toks = _norm_text(text).split()
     for unit in range(1, _SHORT_PHRASE_WORDS + 1):
+        if unit == 1 and len(toks) <= _EXCITED_REPEAT_WORDS:
+            continue
         reps = len(toks) // unit
         if reps >= 4 and len(toks) % unit == 0 and toks == toks[:unit] * reps:
             return True
@@ -764,7 +769,8 @@ def filter_hallucinations(segments: list[Segment]) -> tuple[list[Segment], int]:
     """Drop transcript segments that look like whisper hallucinations.
 
     A segment is dropped when it:
-      * is one short phrase (<= 3 words) repeated 4+ times inside the segment;
+      * is one short phrase (<= 3 words) repeated 4+ times inside the segment (a
+        one-word burst of up to 8 words such as "No! No! No! No!" is kept);
       * repeats the previous segment's short text for the 3rd+ time in a row
         (the first two of such a run are kept);
       * has ``avg_logprob`` below ``MIN_AVG_LOGPROB``, or ``no_speech_prob``
