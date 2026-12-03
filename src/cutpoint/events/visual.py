@@ -66,6 +66,7 @@ from cutpoint.events.common import (
     nearest_index,
     npz_cache_path,
     npz_present,
+    rotation_key,
 )
 from cutpoint.ffmpeg_utils import decode_raw, ffprobe_json, find_tool, probe
 
@@ -152,7 +153,7 @@ class VisualData:
 
 def cache_path(src: Source | Path, params: VisualParams) -> Path:
     """``cache/<source>/visual-<hash>.npz``."""
-    return npz_cache_path(src, "visual", params.key())
+    return npz_cache_path(src, "visual", params.key() | rotation_key(src))
 
 
 def load_visual(src: Source | Path, params: VisualParams | None = None) -> VisualData | None:
@@ -715,7 +716,7 @@ class LightParams:
 
 def light_cache_path(src: Source | Path, params: LightParams | None = None) -> Path:
     """``cache/<source>/visual-light-<hash>.npz``."""
-    return npz_cache_path(src, "visual-light", (params or LightParams()).key())
+    return npz_cache_path(src, "visual-light", (params or LightParams()).key() | rotation_key(src))
 
 
 def load_visual_light(src: Source | Path, params: LightParams | None = None) -> VisualData | None:

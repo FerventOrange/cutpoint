@@ -721,6 +721,7 @@ def _ocr_crop(
 
 def _read_key(s: Any, regs: list[dict[str, Any]], avoid: Sequence[tuple[float, float]]) -> dict:
     from cutpoint.events.ocr_raw import engine_version  # noqa: PLC0415
+    from cutpoint.ffmpeg_utils import rotation_key  # noqa: PLC0415
 
     return {
         "v": OVERLAY_VERSION,
@@ -728,7 +729,7 @@ def _read_key(s: Any, regs: list[dict[str, Any]], avoid: Sequence[tuple[float, f
         "step": READ_STEP_S,
         "engine": engine_version(),
         "avoid": [list(a) for a in avoid],
-    } | (_source_mapping(s) or {})
+    } | (_source_mapping(s) or {}) | rotation_key(s.io_path)
 
 
 def read_source(

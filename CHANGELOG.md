@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - HUD regions land on the HUD of 21:9, 4:3 and vertical footage; such footage is discovered and read again once (#1265).
+- Phone clips with a rotation tag are read, analysed and exported upright at the size they play, instead of squashed or as landscape (#1032).
 - The project list and the open project call a run that ended with failed steps "incomplete: N failed" instead of "interrupted"; Resume still runs it again (#1520).
 - `config.example.json` no longer sets `"vision": false`, which turned off the footage check of `--style auto`; its notes say what `false` does (#1477).
 - The dialogue step on Ollama finds the same talk stretches each time it reads the same transcript (#1454).

@@ -54,6 +54,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
+import re
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -1089,8 +1090,19 @@ def plan_clip(inp: SourceInputs, c: dict[str, Any], p: CrashParams) -> dict[str,
 
 
 # --------------------------------------------------------------------------- dense step
+def _rot_tag(src: Path) -> str:
+    """``-rot90`` (and so on) for a source with a display rotation, else ""."""
+    from cutpoint.config import remap_source  # noqa: PLC0415
+    from cutpoint.ffmpeg_utils import rotation_key  # noqa: PLC0415
+
+    rot = rotation_key(remap_source(src)).get("rot")
+    return f"-rot{rot}" if rot else ""
+
+
 def _dense_cache(src: Path, p: CrashParams) -> Path:
-    return cache.source_dir(src) / f"crashdense-{p.dense_key()}.json"
+    """The dense store's file; a rotated source's has its rotation in the name (its windows
+    before the probe read rotation were squashed)."""
+    return cache.source_dir(src) / f"crashdense-{p.dense_key()}{_rot_tag(src)}.json"
 
 
 def _portrait(src: Path) -> bool | None:
@@ -1136,9 +1148,13 @@ def dense_needs_run(srcs: list[Path]) -> bool:
             cdir = cache.source_dir(src)
         except OSError:
             continue
-        if not any(cdir.glob("crashdense-*.json")):
+        tag = _rot_tag(src)  # only the stores of this source's rotation (or of none)
+        if not any(_DENSE_NAME.fullmatch(f.name)[1] == tag for f in cdir.glob("crashdense-*.json")):
             return True
     return False
+
+
+_DENSE_NAME = re.compile(r"crashdense-[^-]*(.*)\.json")
 
 
 def dense_window(c: dict[str, Any], p: CrashParams) -> tuple[float, float]:

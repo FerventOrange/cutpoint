@@ -102,7 +102,12 @@ def detect(src: Path, info: MediaInfo, readable_until: float | None = None) -> C
     """
     cfile = cache.source_dir(src) / CROP_CACHE
     cached = cache.load_json(cfile)
-    if cached and cached.get("version") == CROP_CACHE_VERSION:
+    rot = {"rot": info.rotation} if info.rotation else {}  # its frames are turned upright
+    if (
+        cached
+        and cached.get("version") == CROP_CACHE_VERSION
+        and cached.get("rot") == rot.get("rot")
+    ):
         return Crop(*cached["crop"]) if cached.get("crop") else None
     span = min(info.duration, readable_until or info.duration)
     boxes = []
@@ -135,6 +140,7 @@ def detect(src: Path, info: MediaInfo, readable_until: float | None = None) -> C
             "version": CROP_CACHE_VERSION,
             "crop": [crop.w, crop.h, crop.x, crop.y] if crop else None,
             "samples": [list(b) for b in boxes],
+            **rot,
         },
     )
     return crop

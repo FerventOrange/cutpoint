@@ -37,7 +37,7 @@ def _dump(x) -> str:
 @pytest.fixture(autouse=True)
 def cpu_render(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
-    monkeypatch.setattr(R, "decoder_for", lambda _path: None)
+    monkeypatch.setattr(R, "gpu_pass_for", lambda _path: None)
 
 
 # --------------------------------------------------------------------------- upright

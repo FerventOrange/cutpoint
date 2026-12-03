@@ -118,7 +118,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr("cutpoint.ffmpeg_utils.decode_raw", decode_raw)
     monkeypatch.setattr("cutpoint.ffmpeg_utils.find_tool", lambda name: name)
     monkeypatch.setattr(
-        "cutpoint.ffmpeg_utils.probe", lambda path: SimpleNamespace(width=1920, height=1080)
+        "cutpoint.ffmpeg_utils.probe",
+        lambda path: SimpleNamespace(width=1920, height=1080, rotation=0),
     )
 
     def run(kinds: tuple[str, ...] = ("scoreboard",), calls: Any = "default", **kw: Any) -> Any:
@@ -330,7 +331,8 @@ def _portrait_read(world, monkeypatch, rects: dict[str, list[int]]) -> dict:
     left of x 656 is a band outside it) for overlays named and placed as ``rects``."""
     world.src.cdir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(
-        "cutpoint.ffmpeg_utils.probe", lambda path: SimpleNamespace(width=1080, height=1920)
+        "cutpoint.ffmpeg_utils.probe",
+        lambda path: SimpleNamespace(width=1080, height=1920, rotation=0),
     )
     regs = [{"name": n, "kind": "scoreboard", "rect": r} for n, r in rects.items()]
     return overlays.read_source(world.src, regs, world.make_engine)
@@ -447,7 +449,8 @@ def test_kept_events_of_another_overlay_version_are_not_used(world, monkeypatch)
 
 def _frame(monkeypatch, width: int, height: int) -> None:
     monkeypatch.setattr(
-        "cutpoint.ffmpeg_utils.probe", lambda path: SimpleNamespace(width=width, height=height)
+        "cutpoint.ffmpeg_utils.probe",
+        lambda path: SimpleNamespace(width=width, height=height, rotation=0),
     )
 
 

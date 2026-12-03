@@ -1924,6 +1924,9 @@ Notes:
   Precedence: segment `crop`, then `--crop`, then `project.json`, then none.
 - **Mixed aspect ratios.** The output format follows the orientation with most footage (by moment length). When 16:9 and 8:7
   sources mix, pass `--size 1920x1080` and a `crop` on the 8:7 segments.
+- **Phone footage.** A phone clip stored landscape with a rotation tag counts at the size it
+  plays (portrait), and its clips come out upright, without the tag. Give a `crop` in the
+  pixels of the upright picture.
 - **Color.** Every clip from YUV footage (nearly all video) is BT.709 (limited range, tagged
   bt709), so clips from different sources join without a color shift; RGB footage (`gbr`) is
   exported as before. HDR (HLG, PQ) and BT.2020 footage is tone-mapped to SDR (needs `zscale`
