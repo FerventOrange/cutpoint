@@ -66,8 +66,8 @@ def output_rule(read: Intent) -> str:
 COLOR_RULE = (
     '\n- {"op": "color", "mode": "off" | "auto" | "underwater", "strength": 0.8}  (the project\'s '
     "Color for the export, not a moment; strength 0-1 optional; one per proposal, alone or with "
-    "other ops)\nColor: auto fixes dull, washed-out or tinted footage; underwater only grades "
-    "underwater footage (use it only when the user or the data say the footage is underwater, "
+    "other ops)\nColor: auto fixes dull, washed-out or tinted footage; underwater is made for "
+    "footage shot underwater (use it only when the user or the data say the footage is underwater, "
     "else auto); off turns it off."
 )
 

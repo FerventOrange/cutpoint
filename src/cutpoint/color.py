@@ -11,8 +11,8 @@ RGB), so the export needs nothing new.
 Before a grade is used, :func:`simulate` applies it to the sampled frames in numpy and
 :func:`metrics` compares them before and after: a grade that clips more than its levels
 intend, leaves a worse cast, or adds or takes away too much colour is vetoed. Clips that
-already look good, log or flat footage from a 10-bit source (which needs the camera's LUT,
-``--lut``) and, for ``underwater``, clips that do not look underwater get no grade.
+already look good and log or flat footage from a 10-bit source (which needs the camera's LUT,
+``--lut``) get no grade.
 :func:`auto_grade` caches each result in the source's cache folder (``color/<hash>.json``).
 """
 
@@ -44,7 +44,8 @@ logger = logging.getLogger(__name__)
 # 2: per-channel levels for ``underwater``, the M3 drop veto and the relative cast veto.
 # 3: ``underwater`` grades only clips that look underwater, vetoes a washed-out result by its
 # saturation instead of its M3 and allows red-only highlight clipping (#494).
-COLOR_VERSION = 3
+# 4: ``underwater`` grades every clip it is asked for, whether it looks underwater or not.
+COLOR_VERSION = 4
 MODES = ("auto", "underwater")
 # Black and white points: from the luma, the same for every channel, or per channel. Each
 # mode uses its own (MODE_LEVELS): ``auto`` the luma's, so a clip's overall balance is left to
@@ -88,12 +89,14 @@ M3_FULL = 33.0
 # least M3_FULL.
 GOOD_GAIN = 0.03
 GOOD_LEVELS = 0.03
-# A clip that looks underwater (the gate of ``underwater``, and plain ``auto``'s hint): the
+# A clip that looks underwater (plain ``auto``'s hint; it never changes a grade): the
 # frames' mean red below UNDERWATER_RG of their mean green and UNDERWATER_RB of their mean blue,
 # and the green above UNDERWATER_GB of the blue. On the #489 windows the six scuba clips had
 # R/G 0.60-0.73, the others 0.80 and up but for a blue-sky snow clip (R/G 0.66), which the G/B
 # rule leaves out (G/B 0.72; scuba 0.86 and up). Water bluer than that (open ocean) does not
-# pass either.
+# pass either. To re-measure these thresholds and the vetoes below, run scripts/color_eval.py
+# (``--modes auto underwater``) on the clip set "color-eval-set-2026-12-03" (underwater, snow,
+# bright water, outdoor and a gameplay control) at the windows 10-20, 40-50 and 70-80 s.
 UNDERWATER_RG = 0.77
 UNDERWATER_RB = 0.85
 UNDERWATER_GB = 0.79
@@ -147,7 +150,6 @@ SKIP_GOOD = "good"
 SKIP_LOG = "log"
 SKIP_360 = "360"
 SKIP_NO_FRAMES = "no_frames"
-SKIP_NOT_UNDERWATER = "not_underwater"
 VETO_CLIPPING = "veto_clipped"
 VETO_CAST = "veto_cast"
 VETO_COLOURFUL = "veto_m3"
@@ -567,8 +569,7 @@ def is_log(stats: ColorStats) -> bool:
 def looks_underwater(stats: ColorStats) -> bool:
     """True when the frames' mean red is below :data:`UNDERWATER_RG` of their mean green and
     :data:`UNDERWATER_RB` of their mean blue, and the green above :data:`UNDERWATER_GB` of the
-    blue: the clips ``underwater`` grades (:data:`SKIP_NOT_UNDERWATER` for the others) and
-    plain ``auto`` names in its hint (where it never changes the grade)."""
+    blue: the clips plain ``auto`` names in its hint (it never changes the grade)."""
     r, g, b = _float(stats.frames).reshape(-1, 3).mean(axis=0)
     return bool(r < UNDERWATER_RG * g and r < UNDERWATER_RB * b and g > UNDERWATER_GB * b)
 
@@ -801,8 +802,7 @@ def estimate(
     Log or flat footage of a high-bit source is skipped (:data:`SKIP_LOG`, see
     :func:`is_log`). Otherwise, in order: the red-from-green
     mix (``underwater``), the levels on the mixed frames, the white balance on those levels,
-    the vibrance on the result. ``underwater`` skips a clip that does not look underwater
-    (:data:`SKIP_NOT_UNDERWATER`, :func:`looks_underwater`). A clip that would hardly change is
+    the vibrance on the result. A clip that would hardly change is
     skipped (:data:`SKIP_GOOD`); a grade the simulation at ``strength`` vetoes (:func:`_veto`) is
     skipped with the veto's name. Every result records the metrics before and predicted;
     plain ``auto`` also whether the frames look underwater (``underwater_hint``).
@@ -823,8 +823,7 @@ def estimate(
         raise ValueError(f"unknown levels {levels!r} (expected one of {list(LEVELS)})")
     before = metrics(stats.frames)
     underwater = mode == "underwater"
-    looks = looks_underwater(stats)
-    hint = not underwater and looks
+    hint = not underwater and looks_underwater(stats)
     if is_log(stats):
         skipped = AutoGrade.skipped(mode, SKIP_LOG, strength)
         return replace(skipped, before=before, underwater_hint=hint)
@@ -840,10 +839,6 @@ def estimate(
         gains = _gains(mixed, black, underwater)
     grade = AutoGrade(mode, black=black, white=white, gains=gains, mix=mix, underwater_hint=hint)
     grade = _round(replace(grade, vibrance=_vibrance(rgb, grade, before)))
-    if underwater and not looks:  # the grade is kept for the record, as a veto's
-        grade = replace(grade, strength=strength)
-        predicted = metrics(simulate(rgb, grade))
-        return replace(grade, skip=SKIP_NOT_UNDERWATER, before=before, predicted=predicted)
     if _is_good(grade):
         return replace(grade, strength=strength, skip=SKIP_GOOD, before=before)
     grade = replace(grade, strength=strength)
