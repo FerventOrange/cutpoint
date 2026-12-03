@@ -354,7 +354,8 @@ asks again; see [AI Chat](commands.md#ai-chat)), and Other model… takes any ot
   refused, and redirects are not followed (by Ollama either) (set the
   address the server redirects to instead).
 - `context_tokens`: the model's context size, a whole number of at least 2048. Default 50000 for
-  Ollama, 8192 for another server on this machine (LM Studio, llama.cpp), 32768 for a hosted one; more lets the model see more
+  Ollama; for another server on this machine, the context it reports for the loaded model (LM
+  Studio's loaded instance, llama.cpp's `/props`), else 24576; 32768 for a hosted one; more lets the model see more
   moments and turns. Ollama is asked for that much context (`num_ctx`), which takes memory: set
   a smaller number if the model does not fit. A reply cut off at the end of the context is
   asked again with less in the conversation once, then the chat shows an error naming the size.

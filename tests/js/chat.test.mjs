@@ -73,6 +73,44 @@ test('a message is sent with the working sequence, the reply is polled in, and S
   m.page.assertNoUnhandled();
 });
 
+test('a turn that left earlier messages out of the model says so under the reply', async (t) => {
+  const m = await chatPage(t, { routes: turnRoutes([{ kind: 'reply', n: 1, text: 'Done.' }], 'done', { earlier_left_out: 3 }) });
+  await m.send('hello');
+  await m.tick(1000);
+  const log = m.log();
+  assert.equal(log.at(-1), '3 earlier messages were not sent to the model (context size).');
+  assert.ok(log.indexOf('Done.') < log.length - 1);
+  m.page.assertNoUnhandled();
+});
+
+test('one earlier message left out is named in the singular', async (t) => {
+  const one = await chatPage(t, { routes: turnRoutes([{ kind: 'reply', n: 1, text: 'Done.' }], 'done', { earlier_left_out: 1 }) });
+  await one.send('hello');
+  await one.tick(1000);
+  assert.equal(one.log().at(-1), '1 earlier message was not sent to the model (context size).');
+});
+
+test('no earlier message left out shows no line', async (t) => {
+  const none = await chatPage(t, { routes: turnRoutes([{ kind: 'reply', n: 1, text: 'Done.' }], 'done', { earlier_left_out: 0 }) });
+  await none.send('hello');
+  await none.tick(1000);
+  assert.ok(none.log().some((l) => l.includes('Done.')));
+  assert.ok(!none.log().some((l) => /not sent to the model/.test(l)));
+});
+
+test('a saved turn keeps its left-out note after a reload', async (t) => {
+  const saved = { id: 's1', user: 'hi', status: 'done', error: null, events: [{ kind: 'reply', n: 1, text: 'Saved.' }], earlier_left_out: 2 };
+  const m = await chatPage(t, { assistant: { turns: [saved] } });
+  assert.equal(m.log().at(-1), '2 earlier messages were not sent to the model (context size).');
+});
+
+test('a saved turn from an older chat.json without the count shows no line', async (t) => {
+  const saved = { id: 's1', user: 'hi', status: 'done', error: null, events: [{ kind: 'reply', n: 1, text: 'Saved.' }] };
+  const old = await chatPage(t, { assistant: { turns: [saved] } });
+  assert.ok(old.log().some((l) => l.includes('Saved.')));
+  assert.ok(!old.log().some((l) => /not sent to the model/.test(l)));
+});
+
 test('a turn the server no longer has ends as failed instead of polling forever', async (t) => {
   const m = await chatPage(t, {
     routes: { ...turnRoutes([]), [`GET ${A}/turns/t1`]: () => reply(404, { detail: 'gone' }) },

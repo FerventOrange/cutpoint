@@ -157,7 +157,8 @@ def test_a_cue_word_matches_parts_of_cue_names_by_prefix() -> None:
     assert t.find("transit") == ["lift"]
     assert t.find("tran") == ["lift"]
     assert t.find("lift") == ["lift"]
-    assert t.find("chair") == ["lift"]
+    assert t.find("shuttle") == ["lift"]  # a generic word of the cue (#1478)
+    assert t.find("gondola") == [] and t.find("chair") == []  # no sport's own word
     assert not context._names("air", "transit")
     assert not context._names("side", "indoor_break") and not context._names("hair", "transit")
     assert context._names("crash", "crash_fall") and not context._names("air", "transit")

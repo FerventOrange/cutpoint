@@ -76,7 +76,7 @@ const timingMoved = (p) => !isRevert(p) && timingShape(withOutput(p.timing, p.ou
 /** Whether Apply would be refused: proposal ``p`` cuts by times or amounts planned with export settings that changed since. */
 const cutMoved = (p) => timingMoved(p) && (p.ops ?? []).some((op) => CUT_OPS.has(op?.op));
 /** A saved turn (chat.json) or a polled one, in one shape. */
-const chatTurn = (t) => ({ id: t.id, user: t.user ?? t.text ?? '', status: t.status, error: t.error, events: [...(t.events ?? [])], ranking_key: t.ranking_key ?? null });
+const chatTurn = (t) => ({ id: t.id, user: t.user ?? t.text ?? '', status: t.status, error: t.error, events: [...(t.events ?? [])], ranking_key: t.ranking_key ?? null, earlier_left_out: t.earlier_left_out ?? 0 });
 const arrow = () => [h('span', { 'aria-hidden': 'true', text: ' → ' }), h('span', { class: 'vh', text: ' to ' })];
 
 /** "Auto, strength 80%" for a Color ({mode, strength}); Off has no strength, a strength the op left out is not named. */
@@ -236,6 +236,7 @@ async function pollTurn() {
     t.status = v.status;
     t.error = v.error;
     t.ranking_key = v.ranking_key ?? t.ranking_key;
+    t.earlier_left_out = v.earlier_left_out ?? t.earlier_left_out;
     run.next = v.next;
     if (v.provider) chat.provider = v.provider;
     if (v.files) chat.files = v.files; // the files this turn's model was told of
@@ -633,6 +634,9 @@ function turnItems(t) {
       h('button', { type: 'button', class: 'btn small', 'data-act': 'cancel', onclick: cancelTurn, text: 'Cancel' })));
   else if (t.status === 'cancelled') items.push(h('li', { class: 'msg step', 'data-id': `${t.id}-x`, text: 'Cancelled.' }));
   else if (t.error && !t.events.some((e) => e.kind === 'error')) items.push(h('li', { class: 'msg ai bad', 'data-id': `${t.id}-x`, text: t.error }));
+  const left = t.earlier_left_out ?? 0;
+  if (left > 0 && t.status !== 'running')
+    items.push(h('li', { class: 'msg step', 'data-id': `${t.id}-left`, text: `${left} earlier message${left === 1 ? ' was' : 's were'} not sent to the model (context size).` }));
   return items;
 }
 
@@ -1125,7 +1129,7 @@ function chatItems(turns) {
   return turns.flatMap((t) => {
     if (t.status === 'running') return turnItems(t);
     const key = JSON.stringify([t.events.length, t.status, t.error ?? null, t.ranking_key ?? null,
-      t.user]);
+      t.earlier_left_out ?? 0, t.user]);
     const hit = old.get(t.id);
     const items = hit?.key === key ? hit.items : turnItems(t);
     turnCache.set(t.id, { key, items });
