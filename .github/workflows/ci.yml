@@ -55,7 +55,7 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
-      # The real-ffmpeg tests skip when ffmpeg/ffprobe are not on PATH, so install them.
+      # The real-ffmpeg tests skip when ffmpeg/ffprobe are not found, so install them.
       # Linux: pinned static GPL build (BtbN/FFmpeg-Builds n9.0.2; libx264, xfade, acrossfade,
       # loudnorm, zscale, tonemap), verified by SHA256. BtbN prunes old autobuild tags, so the
       # exact tarball is mirrored as an asset of this repo's `ffmpeg-n9.0.2` release, and the

@@ -68,6 +68,8 @@ def test_no_localappdata_searches_no_winget_folder_below_the_current_one(
 ):
     monkeypatch.chdir(tmp_path)
     write(tmp_path / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe")
+    monkeypatch.delenv("CUTPOINT_FFMPEG", raising=False)
+    monkeypatch.delenv("CUTPOINT_FFPROBE", raising=False)
     monkeypatch.setenv("PATH", "")
     monkeypatch.setenv("LOCALAPPDATA", "")
     monkeypatch.setattr(fu.sys, "platform", "win32")

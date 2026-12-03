@@ -325,7 +325,7 @@ Variants:
 
 Read the `ERROR` line, then
 [docs/troubleshooting/README.md](https://github.com/FerventOrange/cutpoint/blob/main/docs/troubleshooting/README.md).
-The usual causes: ffmpeg not on `PATH`, a missing optional extra, Ollama not reachable (only
+The usual causes: ffmpeg not found (`PATH`, `CUTPOINT_FFMPEG`, the WinGet folders; `cutpoint capabilities` checks it), a missing optional extra, Ollama not reachable (only
 affects `--vision` and the vision check of `--style auto`), a non-empty output folder.
 
 Whisper runs on the CPU unless the `gpu` extra is installed; if the user has an NVIDIA GPU and

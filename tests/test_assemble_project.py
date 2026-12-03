@@ -12,6 +12,7 @@ import pytest
 
 from conftest import needs_ffmpeg, run_json
 from cutpoint import assemble, cli, clips, folders, sources
+from cutpoint.ffmpeg_utils import find_tool
 from cutpoint.pano import stitch
 
 
@@ -21,7 +22,7 @@ def _words(_src, _lang=None):
 
 def _clip(out: Path, seconds: float = 2.0) -> None:
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          f"testsrc=size=64x48:rate=25:duration={seconds}", "-f", "lavfi", "-i",
          f"sine=frequency=440:sample_rate=48000:duration={seconds}", "-c:v", "libx264",
          "-pix_fmt", "yuv420p", "-c:a", "aac", str(out)],

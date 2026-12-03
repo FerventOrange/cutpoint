@@ -13,7 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from cutpoint import capabilities, extras
+from conftest import run_json
+from cutpoint import capabilities, extras, ffmpeg_utils
 from cutpoint.pano import cli as pano_cli
 from cutpoint.pano import project, stitch
 
@@ -513,3 +514,27 @@ def test_stitch_warns_only_without_nvidia(monkeypatch, caplog, tmp_path, nvidia)
     assert bool(warned) is (not nvidia)
     if warned:
         assert warned[0].levelno == logging.WARNING
+
+
+# --------------------------------------------------------------------------- no ffmpeg
+
+
+@pytest.mark.parametrize("tool", ["CUTPOINT_FFMPEG", "CUTPOINT_FFPROBE"])
+def test_capabilities_without_ffmpeg_is_an_ffmpeg_missing_error(
+    monkeypatch, capsys, tmp_path, tool
+):
+    """`capabilities` said ok, exit 0 and "encoding with libx264" with no ffmpeg (#1476)."""
+    monkeypatch.setenv("CUTPOINT_FFMPEG", str(tmp_path / "ffmpeg"))
+    monkeypatch.setenv("CUTPOINT_FFPROBE", str(tmp_path / "ffprobe"))
+    (tmp_path / "ffmpeg").touch()
+    (tmp_path / "ffprobe").touch()
+    monkeypatch.setenv(tool, str(tmp_path / "missing"))
+    ffmpeg_utils.find_tool.cache_clear()
+
+    def probed(*_a, **_k):
+        raise AssertionError("no encoder probe without ffmpeg")
+
+    monkeypatch.setattr(capabilities, "report", probed)
+    code, doc = run_json(capsys, ["capabilities"])
+    assert code == 1 and doc["ok"] is False
+    assert doc["error"]["code"] == "ffmpeg_missing" and tool in doc["error"]["message"]

@@ -173,6 +173,7 @@ def test_capability_report_keeps_vendor_presence_apart_from_usable_encoders(monk
     monkeypatch.setattr(capabilities, "_compiled_encoders", lambda: {"h264_vaapi", "libx264"})
     monkeypatch.setattr("cutpoint.transcribe.cuda_available", lambda: False)
     monkeypatch.setattr(setup, "nvidia_usable", lambda: False)
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.find_tool", lambda name: name)  # no real ffmpeg
     assert cli.main(["capabilities", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)["outputs"]
     assert data["gpu_vendors_present"] == {"nvidia": False, "amd": True}

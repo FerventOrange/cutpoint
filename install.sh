@@ -58,7 +58,7 @@ Options:
   --no-ffmpeg       Do not install ffmpeg.
   --help, -h        Show this help.
 
-Environment (a flag wins over its variable; empty, 0, no, NO, false and FALSE count as off;
+Environment (a flag wins over its variable; empty, 0, no, false and off, in any case, count as off;
 any other value counts as on):
   CUTPOINT_LITE=1          same as --lite
   CUTPOINT_YES=1           same as --yes
@@ -100,7 +100,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 is_on() {
   case "${1:-}" in
-    '' | 0 | no | NO | false | FALSE) return 1 ;;
+    '' | 0 | [Nn][Oo] | [Ff][Aa][Ll][Ss][Ee] | [Oo][Ff][Ff]) return 1 ;;
     *) return 0 ;;
   esac
 }
@@ -796,8 +796,15 @@ verify() {
     *'"ok": true'*) ;;
     *) CAPS_OK=0 ;;
   esac
+  # Installed is not the same as ready to edit: without ffmpeg and ffprobe nothing can be cut.
+  case "$caps" in
+    *'"ffmpeg_missing"'*) FFMPEG_MISSING=1 ;;
+  esac
   if [ "$CAPS_OK" = 1 ]; then
     say "capabilities: ok"
+    FFMPEG_MISSING=0 # found off PATH too (CUTPOINT_FFMPEG)
+  elif [ "$FFMPEG_MISSING" = 1 ]; then
+    warn "ffmpeg or ffprobe was not found, so Cutpoint cannot edit yet (cutpoint capabilities says where it looks)."
   else
     warn "cutpoint capabilities --json did not report ok; run 'cutpoint capabilities' to see why."
   fi
@@ -858,6 +865,11 @@ summary() {
   say "  Source:    $SOURCE"
   say "  Installed: $tools/cutpoint (command in $BIN_DIR)"
   say "  Ollama:    $OLLAMA_STATUS"
+  if [ "${FFMPEG_MISSING:-0}" = 1 ]; then
+    say "  Editing:   not ready (ffmpeg and ffprobe not found)"
+  else
+    say "  Editing:   ready"
+  fi
   say ""
   say "Next steps:"
   if [ "$BIN_ON_PATH" = 0 ]; then
@@ -915,6 +927,10 @@ main() {
   verify
   optional_downloads
   summary
+  # Package installed but nothing can be edited: fail, unless ffmpeg was opted out of.
+  if [ "$DRY_RUN" = 0 ] && [ "$FFMPEG_MISSING" = 1 ] && [ "$NO_FFMPEG" = 0 ]; then
+    exit 1
+  fi
 }
 
 # Everything is defined above; this last line is what runs, so a truncated download does nothing.

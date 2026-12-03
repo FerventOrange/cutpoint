@@ -16,10 +16,10 @@ it: it is the full reference.
 
 1. Check the CLI: `cutpoint paths`. From a clone of the repository, use `uv run cutpoint paths`
    and put `uv run` before every command below.
-2. Check that ffmpeg is present: `ffmpeg -version`. If it is not on `PATH`, stop and tell the
-   user to install it.
-3. Run `cutpoint capabilities` once (GPU, working encoders, what transcription runs on).
-4. Tell the user where projects are written: the `projects` line of `cutpoint paths`. They can
+2. Run `cutpoint capabilities --json` once (GPU, working encoders, what transcription runs
+   on). If it fails with `ffmpeg_missing`, ffmpeg or ffprobe was not found (`PATH`,
+   `CUTPOINT_FFMPEG`, the WinGet folders): tell the user to install it and stop.
+3. Tell the user where projects are written: the `projects` line of `cutpoint paths`. They can
    change it in the `cutpoint ui` settings, with the `CUTPOINT_PROJECTS_DIR` environment
    variable or with `projects_dir` in config.json.
 

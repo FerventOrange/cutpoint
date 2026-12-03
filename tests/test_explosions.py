@@ -6,7 +6,6 @@ All data is invented: a flat loudness track with jumps, scene cuts and OCR rows.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from typing import Any
 
@@ -20,6 +19,7 @@ from cutpoint.events import eventtypes, explosions, pipeline, scoring, sheets, v
 from cutpoint.events.audio_events import DEFAULT_GROUPS
 from cutpoint.events.common import Source
 from cutpoint.events.report import _event_line, normalize
+from cutpoint.ffmpeg_utils import find_tool
 from cutpoint.sources import Part
 from events_fakes import stub_run_events
 
@@ -363,14 +363,14 @@ def test_luma_reader_reads_a_real_clip(tmp_path):
     for i, color in enumerate(("black", "gray")):
         part = tmp_path / f"{i}.mp4"
         subprocess.run(
-            [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+            [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
              f"color=c={color}:size=64x36:rate=10:duration=2", "-pix_fmt", "yuv420p", str(part)],
             check=True,
         )  # fmt: skip
         parts.append(part)
     (tmp_path / "list.txt").write_text("".join(f"file '{p}'\n" for p in parts))
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "concat", "-safe", "0", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "concat", "-safe", "0", "-i",
          str(tmp_path / "list.txt"), "-c", "copy", str(clip)],
         check=True,
     )  # fmt: skip

@@ -64,7 +64,7 @@ harness is in `tests/js`). Older Node, such as 20, is not supported, even where 
 
 Add tests only for cases that deserve them: logic that is valuable and easy to get wrong. Tests
 must not need models, a GPU or real footage; build small synthetic inputs instead. Tests that need
-ffmpeg skip themselves when it is not on `PATH`.
+ffmpeg skip themselves when Cutpoint cannot find it (`PATH`, `CUTPOINT_FFMPEG`, the WinGet folders).
 
 - Test behaviour the pipeline (analyze -> clips -> assemble, mix -> director -> qa -> repair ->
   render, stitch) or an agent depends on: outputs, `--json` shapes, exit codes, file layout. Not

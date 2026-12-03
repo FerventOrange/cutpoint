@@ -168,3 +168,11 @@ def test_every_option_in_skill_exists_in_parser():
     mentioned = set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", _skill_text()))
     assert mentioned
     assert mentioned <= known, f"unknown options: {sorted(mentioned - known)}"
+
+
+def test_skill_does_not_gate_on_ffmpeg_on_path():
+    """Cutpoint also finds ffmpeg through CUTPOINT_FFMPEG and the WinGet folders: the skill
+    relies on `cutpoint capabilities --json` and its `ffmpeg_missing` error (#1476)."""
+    text = _skill_text()
+    assert "ffmpeg -version" not in text
+    assert "ffmpeg_missing" in text

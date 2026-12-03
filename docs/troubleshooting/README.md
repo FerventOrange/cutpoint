@@ -15,7 +15,7 @@ when interrupted).
 
 ```powershell
 cutpoint paths                  # where Cutpoint looks for data
-ffmpeg -version                 # ffmpeg is installed and on PATH
+cutpoint capabilities           # ffmpeg is found (PATH, CUTPOINT_FFMPEG, WinGet folders)
 nvidia-smi                      # driver and GPU are visible (NVIDIA)
 ```
 

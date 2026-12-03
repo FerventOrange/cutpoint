@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
+
+from cutpoint.ffmpeg_utils import find_tool
 
 PART_S = 4  # length of one part (s)
 
@@ -21,7 +22,7 @@ def make_part(
     """One short part; ``off`` shifts its timestamps (``-output_ts_offset``); ``tracks``
     audio tracks, each a sine of its own pitch."""
     out = d / name
-    cmd = [shutil.which("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+    cmd = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
            f"testsrc=size=128x96:rate=10:duration={PART_S}"]  # fmt: skip
     for i in range(tracks if audio else 0):
         cmd += ["-f", "lavfi", "-i",

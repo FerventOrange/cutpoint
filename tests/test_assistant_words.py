@@ -5,7 +5,6 @@ through validate_segments to the clips manifest."""
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -17,7 +16,7 @@ from conftest import media_info, needs_ffmpeg, write
 from cutpoint import clips, planning, sources, ui
 from cutpoint.assistant import context, ops, prompting, proposing, session, toolcalls, words
 from cutpoint.assistant.providers import Capabilities, Reply
-from cutpoint.ffmpeg_utils import probe
+from cutpoint.ffmpeg_utils import find_tool, probe
 
 
 def said(*items: tuple[str, float, float]) -> list[dict[str, Any]]:
@@ -921,7 +920,7 @@ def test_a_real_export_of_a_short_word_keeps_it(home, monkeypatch) -> None:
     project.mkdir(parents=True)
     src = project / "src.mp4"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          "testsrc2=size=320x180:rate=30:duration=3", "-f", "lavfi", "-i",
          "sine=frequency=330:sample_rate=48000:duration=3", "-c:v", "libx264",
          "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(src)],
