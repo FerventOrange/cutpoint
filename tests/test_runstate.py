@@ -521,6 +521,11 @@ def _read_hook(monkeypatch, command, project):
         monkeypatch.setattr(cutpoint.sequence, "load", spy)
     elif command == "360 repair":
         monkeypatch.setattr(cutpoint.pano.repair, "repair", spy)
+    elif command == "360 qa":  # rendered mode: the project's activity.json is read after this
+        from cutpoint.pano import cli as pano_cli  # noqa: PLC0415
+
+        (project / "clips").mkdir()
+        monkeypatch.setattr(pano_cli, "_require_detector", spy)
     else:  # the 360 commands that load pano.json
         monkeypatch.setattr(cutpoint.pano.project, "load", spy)
     return seen
@@ -537,6 +542,7 @@ def _read_hook(monkeypatch, command, project):
         ["360", "status", "p"],
         ["360", "director", "p"],
         ["360", "stitch", "p"],
+        ["360", "qa", "projects/p/clips"],
         ["360", "repair", "p", "--segments", "s.json", "--qa", "q.json"],
     ],
     ids=lambda argv: " ".join(argv[:2]),

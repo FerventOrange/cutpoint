@@ -1186,6 +1186,9 @@ def cmd_qa(a: argparse.Namespace) -> None:
 
         report = run_paths_qa(qa_dir, fps=fps)
     else:
+        from cutpoint.pano.qa import _project_of  # noqa: PLC0415
+
+        runstate.heal(_project_of(qa_dir))  # activity.json is read: undo a half-done save first
         _require_detector()  # before the CLIP load and the qa folder
         size = parse_size(QA_SIZE) if a.size is None else a.size
         report = run_qa(qa_dir, fps=fps, size=size, json_only=a.json_only)
