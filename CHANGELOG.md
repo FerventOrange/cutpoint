@@ -16,11 +16,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Cutpoint now needs Python 3.13 (#1487).
+- An activity-profile discovery the model answered unusably is no longer cached for the footage: the next run asks the model again (#1479).
+- `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
+- When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
 
 ### Fixed
 
+- In `cutpoint ui`, "Assemble again to apply the joins" no longer stays after assembling a sequence with a word splice and Fade (#1481).
+- Reverting an AI Chat color change whose color is already back says there is nothing to revert, instead of offering it again (#1481).
+- Saving the sequence just before switching projects no longer marks the new project as changed, and a save during another save keeps the newest edit (#1481).
+- A double click on Make, the settings button or Delete this project sends one request (#1481).
+- A job in `cutpoint ui` stopped by another run on the project names that run (an analysis, an export, or an export or join of its clips) instead of always saying an analysis is running (#1481).
+- A re-analysis such as `rerank --analyze` records the time of its new analysis, so the vision time cap of a later run over cached sources follows it (#1543).
+- `clips --ids` and `assemble <project> --ids` no longer export an overlapping stretch twice: an id that overlaps one named before it is left out with a warning (#1479).
 - HUD regions land on the HUD of 21:9, 4:3 and vertical footage; such footage is discovered and read again once (#1265).
 - Phone clips with a rotation tag are read, analysed and exported upright at the size they play, instead of squashed or as landscape (#1032).
+- `analyze --vision` on a project whose sources are already cached rates enough moments to matter, instead of one (#1479).
+- The footage check of `--style auto` runs in Cutpoint lite when a vision model answers, and one unusable answer no longer stops it for the other sources (#1479).
 - The project list and the open project call a run that ended with failed steps "incomplete: N failed" instead of "interrupted"; Resume still runs it again (#1520).
 - `config.example.json` no longer sets `"vision": false`, which turned off the footage check of `--style auto`; its notes say what `false` does (#1477).
 - The dialogue step on Ollama finds the same talk stretches each time it reads the same transcript (#1454).
@@ -47,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A discovered kill feed whose new rows appear at the top gets every kill read, not only those that change its bottom row (#1479).
 - A second kill by the same player within a few seconds is counted as its own kill when the victim differs (#1479).
 - A HUD event whose last reads were on a menu screen now ends at its last read before the menu (#1479).
+- A dialogue stretch over 90 s in a source with no other moment no longer scores 0 (#1479).
 - Extend padding no longer makes two clips of one source play the same footage twice: the gap between them is shared (#1475).
 - Cut mode on a narrow window keeps the Clip/Cut/Sequence switch under the pictures and above the Jobs bar, and measures again after a resize (#1473).
 

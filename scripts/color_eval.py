@@ -5,13 +5,13 @@ cache or to any project.
 For every window it samples the frames an export would measure (:func:`cutpoint.color.sample_stats`,
 timed: all-intra sources decode every frame), runs :func:`cutpoint.color.estimate` for each mode
 (``auto``, ``underwater``) and levels variant (``luma`` and the per-channel ``channel``; the
-one each mode exports with, :data:`cutpoint.color.MODE_LEVELS`, is marked ``*``) and prints one
-table per window:
+one each mode exports with, :data:`cutpoint.color.MODE_LEVELS`, is marked ``*``; an
+``underwater`` export falls back to ``luma`` when ``channel`` is vetoed) and prints one table
+per window:
 
 - mode, levels, skip reason (``-`` when graded; ``good``, ``log``, ``360``,
-  ``not_underwater`` (``underwater`` only), ``veto_clipped``, ``veto_cast``, ``veto_m3`` for
-  too much colour, ``veto_m3_drop`` (``auto``) or ``veto_faded`` (``underwater``) for too
-  little)
+  ``veto_clipped``, ``veto_cast``, ``veto_m3`` for too much colour, ``veto_m3_drop``
+  (``auto``) or ``veto_faded`` (``underwater``) for too little)
 - gains (r g b), black and white point(s), red-from-green mix, vibrance
 - M3 colourfulness and gray-world residual, before -> predicted
 - predicted clipped share against the share the levels intend, by the variant's own rule and
@@ -23,7 +23,7 @@ table per window:
 - median R/G before -> after (scuba target 0.8-0.9)
 - mean CIE76 delta E between the sampled frames and their simulated grade
 
-The window header gives the frames' mean R/G, R/B and G/B (the gate of ``underwater``,
+The window header gives the frames' mean R/G, R/B and G/B (plain ``auto``'s underwater hint,
 :func:`cutpoint.color.looks_underwater`: below 0.77, below 0.85, above 0.79) and
 ``looks underwater`` when they pass.
 

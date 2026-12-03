@@ -20,6 +20,8 @@ from fastapi.testclient import TestClient
 
 from conftest import needs_ffmpeg, patch_ui
 from cutpoint import cache, cli, folders, procs, runstate, ui
+from cutpoint.ui.common import CLIPS_BUSY_TEXT, EXPORT_BUSY_TEXT, OTHER_BUSY_TEXT
+from cutpoint.ui.jobs import busy_text
 from ui_helpers import (
     PROC_WAIT_S,
     JobSpy,
@@ -508,8 +510,75 @@ def test_resume_preview_turns_cli_errors_into_plain_answers(
     assert seen[0]["cwd"] == p.parent  # the projects folder, not the server's own
 
 
+def _held(lock_of: Path) -> None:
+    """A lock of ``lock_of`` that a run on another computer holds (it always counts as held)."""
+    lock = folders.lock_path(lock_of)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(json.dumps({"pid": 1, "host": "another-host"}))
+
+
+@pytest.mark.parametrize(
+    ("action", "run_lock", "record", "clips_lock", "expected"),
+    [
+        ("clips", False, None, True, CLIPS_BUSY_TEXT),
+        ("assemble", False, None, True, CLIPS_BUSY_TEXT),
+        # assemble and extend take no run lock: a clips folder's lock stopped them
+        ("assemble", True, "analyze", True, CLIPS_BUSY_TEXT),
+        ("clips", True, "analyze", False, ui.BUSY_TEXT),
+        ("edit", True, "360 analyze", False, ui.BUSY_TEXT),
+        ("analyze", True, "events", False, ui.BUSY_TEXT),
+        ("analyze", True, "clips", False, EXPORT_BUSY_TEXT),
+        ("clips", True, None, False, OTHER_BUSY_TEXT),  # rerank keeps no progress.json
+        ("clips", True, "done", False, OTHER_BUSY_TEXT),  # the record is of an earlier run
+        ("analyze", False, None, False, OTHER_BUSY_TEXT),  # the holder is gone by now
+    ],
+    ids=[
+        "clips-folder",
+        "assemble-clips-folder",
+        "assemble-ignores-run-lock",
+        "run-lock-analyze",
+        "run-lock-360",
+        "run-lock-events",
+        "run-lock-clips",
+        "run-lock-no-record",
+        "run-lock-finished-record",
+        "nothing-held",
+    ],
+)
+def test_a_folder_busy_job_names_the_run_that_holds_the_lock(
+    tmp_path: Path,
+    action: str,
+    run_lock: bool,
+    record: str | None,
+    clips_lock: bool,
+    expected: str,
+) -> None:
+    p = tmp_path / "proj"
+    p.mkdir()
+    if run_lock:
+        _held(p / runstate.LOCK_NAME)
+    if record == "done":
+        progress_record(p, status="completed")
+    elif record is not None:
+        progress_record(p, command=record, status="running")
+    if clips_lock:
+        _held(p / "clips_ui_20260101-101010")
+    assert busy_text(p, action) == expected
+
+
 @pytest.mark.slow
-def test_a_folder_busy_job_shows_the_plain_state_without_the_delete_advice() -> None:
+@pytest.mark.parametrize(
+    ("action", "holder", "expected"),
+    [("analyze", "analysis", ui.BUSY_TEXT), ("assemble", "clips", CLIPS_BUSY_TEXT)],
+)
+def test_a_folder_busy_job_shows_the_plain_state_without_the_delete_advice(
+    tmp_path: Path, action: str, holder: str, expected: str
+) -> None:
+    if holder == "analysis":
+        _held(tmp_path / "p" / runstate.LOCK_NAME)
+        progress_record(tmp_path / "p", status="running")
+    else:
+        _held(tmp_path / "p" / "clips_ui_20260101-101010")
     message = "Another cutpoint run (process 9) is using X. If no other run is active, delete L"
     envelope = {"ok": False, "command": "analyze", "schema": 1, "project": None, "outputs": {}}
     envelope |= {"warnings": [], "error": {"code": "folder_busy", "message": message}}
@@ -520,12 +589,12 @@ def test_a_folder_busy_job_shows_the_plain_state_without_the_delete_advice() -> 
         f"print({json.dumps(envelope)!r}, flush=True)\n"
         "raise SystemExit(1)\n"
     )
-    job = ui.Jobs().start("p", "analyze", [sys.executable, "-c", script])
+    job = ui.Jobs().start("p", action, [sys.executable, "-c", script], cwd=tmp_path)
     assert job.done.wait(30)
     view = job.view()
     assert (view["status"], view["error"], view["error_code"]) == (
         "failed",
-        ui.BUSY_TEXT,
+        expected,
         "folder_busy",
     )
     assert not any("delete" in ln or '"schema"' in ln for ln in view["logs"]), view["logs"]

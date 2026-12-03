@@ -78,9 +78,9 @@ Action-cam footage goes through discovery like any other:
    `<CUTPOINT_HOME>\profiles\` with `"source": "discovered"` (a library file with the same
    content is reused), so the next video of that kind matches it in step 3. The result is also
    cached per footage: a new project over the same files, with the same model, `--context` and
-   example profiles, gets the same profile without asking the model again. A discovery the
-   model answered unusably is remembered too: that footage is not sent to the
-   model again until `--refresh-profile`; a timeout or a connection error is not, so the next run asks again. In `analyze` and
+   example profiles, gets the same profile without asking the model again. A discovery that
+   failed (an unusable answer, a timeout or a connection error) is not kept, so the next run
+   asks again. In `analyze` and
    `edit` this runs whenever a local Ollama answers, without `--vision`, and is quiet (one INFO
    line when it is skipped).
 5. If no model answers, the nearest library profile is used, else `generic` (`source:
@@ -94,7 +94,7 @@ LLM adds crash captions, normal-riding captions and slang on top of the chosen p
 the profile already has keep their weights, and generated words are capped (0.6 for single
 words and prefixes, 0.75 for phrases, below the 0.8 a spoken cue needs to be a crash candidate
 on its own). A different `--context` rebuilds the profile once;
-`--refresh-profile` ignores `activity.json` and the profile (or failed discovery) cached for the footage and writes
+`--refresh-profile` ignores `activity.json` and the profile cached for the footage and writes
 it again, with `--context` or while the footage matches no library profile (otherwise delete
 that profile first: `cutpoint profile delete NAME`).
 

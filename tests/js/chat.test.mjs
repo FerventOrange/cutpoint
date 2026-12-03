@@ -299,6 +299,24 @@ test('Revert of a color change previews the Color it puts back and applying sets
   assert.equal(m.$('#optColor').value, '0');
 });
 
+test('Revert of a color change whose Color the page already has back is refused: the page sends its Color', async (t) => {
+  const entry = COLOR_ENTRY();
+  const m = await chatPage(t, {
+    routes: {
+      [`GET ${A}/history`]: { applied: [entry] },
+      // as the server: nothing to revert when the rows and the Color are as before the change
+      [`POST ${A}/history/e2/revert`]: (req) => (JSON.stringify(req.body.color) === JSON.stringify(entry.color.before)
+        ? reply(409, { detail: 'the sequence is already as it was before this change' })
+        : { id: 'revert-e2', summary: 'Revert: Grade the dull footage', after: [], diff: [], color: entry.color.before, base_key: 'k1' }),
+    },
+  });
+  assert.deepEqual(sliders(m), ['0', '100'], 'Color is Off, as before the change');
+  await m.click('#historyList button[data-act=revert]');
+  assert.deepEqual(m.posts('/history/e2/revert')[0].body.color, { mode: 'off', strength: 1 });
+  assert.equal(m.$('#chatError').textContent, 'the sequence is already as it was before this change');
+  assert.equal(m.$('#propColor').textContent, '', 'no proposal to apply');
+});
+
 test('look_for is a step, with the new moments it made', async (t) => {
   const m = await chatPage(t, {
     routes: turnRoutes([

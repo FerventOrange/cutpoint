@@ -8,6 +8,7 @@ tests hold in Cutpoint full and lite alike.
 from __future__ import annotations
 
 import json
+import math
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -742,6 +743,16 @@ def test_the_new_style_replaces_the_style_fields(home, tmp_path):
     assert {c["source_index"] for c in after["candidates"]} <= {0, 1}
 
 
+def test_a_rerank_keeps_the_longest_analysis_time(home, tmp_path):
+    """#1479: the vision budget of a later analysis over cached sources reads it."""
+    project = make_project(home, tmp_path)
+    hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
+    hl["timings"]["analysis_max_s"] = 1500.0
+    (project / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    after = rerank.rerank(project, get_style("commentary")).after
+    assert after["timings"]["analysis_max_s"] == 1500.0
+
+
 def test_an_auto_project_keeps_its_detection_and_records_the_choice(home, tmp_path):
     detection = {"category": "gameplay", "emphasis": "hype", "style": "gaming"}
     project = make_project(home, tmp_path, style_requested="auto")
@@ -866,6 +877,31 @@ def _captured_analyze(monkeypatch) -> dict[str, Any]:
 
     monkeypatch.setattr(analyze, "analyze", fake)
     return got
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), True])
+def test_an_unusable_earlier_total_gives_no_unlimited_vision_budget(
+    home, tmp_path, monkeypatch, bad
+):
+    """#1479: a re-rank and a re-analysis measure the vision budget against the earlier
+    timings.total_s only when it is a finite time above 0; else the floor or this run."""
+    from cutpoint import vision_step  # noqa: PLC0415
+
+    project = make_project(home, tmp_path)
+    hl = read(project)
+    hl["timings"]["total_s"] = bad
+    (project / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    seen: list[Any] = []
+    real = analyze.rank_parts
+    monkeypatch.setattr(
+        analyze, "rank_parts", lambda *a, **k: seen.append(k["earlier_total_s"]) or real(*a, **k)
+    )
+    rerank.rerank(project, get_style("commentary"), dry_run=True)
+    got = _captured_analyze(monkeypatch)
+    reanalyze.reanalyze(project)
+    for earlier in (seen[0], got["earlier_total_s"]):
+        assert earlier is None
+        assert math.isfinite(vision_step.vision_budget(0.3, 1.0, earlier)[0])
 
 
 def test_reanalyze_with_a_style_runs_its_layers_and_records_the_choice(home, tmp_path, monkeypatch):
@@ -1564,3 +1600,32 @@ def test_a_ranking_the_swap_cannot_put_back_is_kept_where_no_heal_removes_it(
         pass
     assert kept.read_bytes() == b"kept ranking"
     assert kept in projectdelete.make_plan(project).items
+
+
+@pytest.mark.parametrize(("took", "earlier_max", "want"), [(137.0, 3.05, 137.0), (2.0, 50.0, 50.0)])
+def test_an_analysis_again_raises_the_longest_analysis_time(
+    home, tmp_path, monkeypatch, took, earlier_max, want
+):
+    """#1543: rerank --analyze runs analyze with the earlier total_s; its own time counts too."""
+    project = make_project(home, tmp_path)
+    hl = read(project)
+    hl["timings"].update(total_s=3.0, analysis_max_s=earlier_max)
+    (project / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    monkeypatch.setattr(analyze.time, "perf_counter", lambda: took)
+    monkeypatch.setattr(analyze, "report_highlights", lambda *a, **k: None)
+    held = SimpleNamespace(commit=lambda: None)
+    analyze._write_outputs(
+        hl,
+        None,
+        [],
+        "",
+        hl["timings"],
+        0.0,
+        3.0,
+        None,
+        held,
+        project,  # type: ignore[arg-type]
+    )
+    saved = read(project)["timings"]
+    assert saved["analysis_max_s"] == want
+    assert saved["total_s"] == 3.0 and saved["rerank_s"] == took

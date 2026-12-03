@@ -1736,14 +1736,25 @@ def test_a_short_dialogue_nominee_and_a_kill_nominee_keep_the_peak_over_the_floo
         assert nom["score"] == nom["grid_score"]  # max(peak, floor), as before
 
 
-def test_a_long_dialogue_nominee_with_no_other_candidate_scores_zero(tmp_path):
+def test_a_long_dialogue_nominee_with_no_other_candidate_keeps_its_grid_score(tmp_path):
     from event_candidates_helpers import quiet_grid  # noqa: PLC0415
 
-    hl = highlights([])
+    hl = highlights([])  # the source's only moment is the stretch: no floor to take a share of
     events = events_of([talk_event(100.0, 400.0, conf=0.0)])
     scoring.nominate(hl, events, tmp_path, [quiet_grid(600.0, bumps=[(250.0, 1.0)])])
     (nom,) = nominees(hl)
-    assert nom["score"] == 0.0 and nom["grid_score"] > 0.0
+    assert scoring.is_long_dialogue(nom)
+    assert nom["score"] == nom["grid_score"] > 0.0
+
+
+def test_a_long_dialogue_nominee_over_own_candidates_scored_0_keeps_its_grid_score(tmp_path):
+    from event_candidates_helpers import quiet_grid  # noqa: PLC0415
+
+    hl = highlights([own("h001", 20.0, 0.0)])  # a moment of its own, scored 0: no floor either
+    events = events_of([talk_event(100.0, 400.0, conf=0.0)])
+    scoring.nominate(hl, events, tmp_path, [quiet_grid(600.0, bumps=[(250.0, 1.0)])])
+    (nom,) = [c for c in nominees(hl) if scoring.is_long_dialogue(c)]
+    assert nom["score"] == nom["grid_score"] > 0.0
 
 
 @pytest.mark.parametrize("count", [0, 6, 40])

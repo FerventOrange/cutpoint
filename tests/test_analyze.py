@@ -427,6 +427,24 @@ def test_reanalyze_keeps_the_analysis_time_and_records_the_rerank_time(home, tmp
         assert 0 <= timings["rerank_s"] < 1234.5
 
 
+def test_reanalyze_raises_the_longest_analysis_time_to_its_own(home, tmp_path, monkeypatch):
+    """#1543: a re-analysis keeps total_s, but its own time counts for analysis_max_s."""
+    write(tmp_path / "a.mp4")
+    _stub_probe_and_transcriber(monkeypatch)
+    proj = tmp_path / "proj"
+    analyze.analyze(tmp_path / "a.mp4", get_style("funny"), proj, vision=False, use_scenes=False)
+    path = proj / "highlights.json"
+    hl = json.loads(path.read_text(encoding="utf-8"))
+    hl["timings"].update(total_s=1.0, analysis_max_s=1.0)
+    path.write_text(json.dumps(hl), encoding="utf-8")
+    ticks = iter(range(0, 10**6, 1000))  # every reading of the clock is 1000 s later
+    monkeypatch.setattr(analyze.time, "perf_counter", lambda: float(next(ticks)))
+    reanalyze.reanalyze(proj)
+    timings = json.loads(path.read_text(encoding="utf-8"))["timings"]
+    assert timings["total_s"] == 1.0 and timings["rerank_s"] >= 1000.0
+    assert timings["analysis_max_s"] == timings["rerank_s"]
+
+
 def test_reanalyze_of_an_analysis_without_a_total_passes_no_earlier_total(tmp_path, monkeypatch):
     proj = tmp_path / "proj"
     write(proj / "highlights.json", json.dumps({"style": "funny", "sources": [], "settings": {
