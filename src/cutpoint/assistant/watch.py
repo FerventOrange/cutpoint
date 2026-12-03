@@ -474,5 +474,5 @@ class Viewer:
 def _inside(project: Path, path: Path) -> bool:
     try:
         return path.resolve().is_relative_to(project.resolve())
-    except (OSError, RuntimeError):  # RuntimeError: a symlink loop
+    except OSError:  # unreadable path; a symlink loop resolves in place (3.13) and fails on read
         return False

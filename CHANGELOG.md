@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The installers answer Yes on Enter to the `cutpoint setup` and `qwen3.5:9b` prompts (still No with no terminal unless `--yes`), and `cutpoint capabilities` lists the missing model files in `missing_models` (#1484).
 
+### Changed
+
+- Cutpoint now needs Python 3.13 (#1487).
+
 ### Fixed
 
 - `config.example.json` no longer sets `"vision": false`, which turned off the footage check of `--style auto`; its notes say what `false` does (#1477).

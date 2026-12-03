@@ -44,7 +44,7 @@ function Invoke-CutpointInstaller {
     $UV_MIN_MINOR = 13
 
     $GIT_URL = "https://github.com/FerventOrange/cutpoint.git"
-    $PYTHON_VERSION = "3.12"
+    $PYTHON_VERSION = "3.13"
     $CUDA_BACKEND = "cu126"
     $OLLAMA_MODEL = "qwen3.5:9b"
     $OLLAMA_URL = "http://127.0.0.1:11434"

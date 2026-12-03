@@ -5,10 +5,10 @@ description = "Local AI clip creator: finds the best moments in any footage, cut
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.13,<3.14"
 classifiers = [
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Topic :: Multimedia :: Video",
@@ -28,7 +28,7 @@ dependencies = [
     "keyring>=25,<26",  # `cutpoint ui`: save an AI Chat API key in the system keyring (small; Linux adds SecretStorage)
     # No upper bound: cryptography takes a new major for each feature release (security fixes too).
     "cryptography>=46",  # local proxy TLS identity and encrypted credential recovery
-    "telemetry-parser>=0.3.0,<1",  # action-cam telemetry (GoPro GPS/IMU) and the 360 (Insta360) module
+    "telemetry-parser>=0.4.0,<0.5",  # action-cam telemetry (GoPro GPS/IMU) and the 360 (Insta360) module
     "send2trash>=2.1,<3",  # `cutpoint ui`: delete a project to the Recycle Bin / Trash (BSD-3-Clause)
 ]
 
@@ -123,11 +123,11 @@ markers = [
 [tool.pyright]
 # Basic mode, run by the non-blocking `types` job of ci.yml (#1483).
 include = ["src"]
-pythonVersion = "3.12"
+pythonVersion = "3.13"
 typeCheckingMode = "basic"
 
 [tool.ruff]
-target-version = "py312"
+target-version = "py313"
 src = ["src", "tests"]
 line-length = 100
 
