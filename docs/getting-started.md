@@ -82,18 +82,19 @@ combined with `--cpu` or `--cuda`. `cutpoint capabilities` shows the edition.
 
 ### Prompts
 
-In full mode the installer asks up to three optional questions. The default answer is No. They
+In full mode the installer asks up to three optional questions. They
 read from the terminal, so they also work under `curl | sh`; with no terminal the answer is No.
 
 1. Install Ollama, when it is not found (`winget` on Windows, `brew` on macOS; on Linux the
    installer does not ask and prints Ollama's install command). A declined or failed Ollama
    install never fails the Cutpoint install.
-2. Run `cutpoint setup` (model weights, about 2.5 GB, 3.5 GB with an NVIDIA GPU).
-3. Pull the `qwen3.5:9b` model (about 6.6 GB), when Ollama is running.
+2. Run `cutpoint setup` (model weights, about 2.5 GB, 3.5 GB with an NVIDIA GPU). Enter means yes.
+3. Pull the `qwen3.5:9b` model (about 6.6 GB), when Ollama is running. Enter means yes.
 
 Lite asks none of them. To skip the prompts: `--yes` (`-Yes`, `CUTPOINT_YES=1`) answers yes to
 all; `--ollama` / `--no-ollama` (`-Ollama` / `-NoOllama`, `CUTPOINT_OLLAMA=1|0`) decide only the
-Ollama question. If you answer No, run `cutpoint setup` later.
+Ollama question. The Ollama question defaults to No; the other two default to Yes. If you answer No,
+run `cutpoint setup` later; `cutpoint capabilities` lists the model files still missing.
 
 ### Upgrade
 

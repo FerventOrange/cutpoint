@@ -72,7 +72,8 @@ any other value counts as on):
   UV_TOOL_DIR, UV_TOOL_BIN_DIR, XDG_BIN_HOME   where uv puts tools and their commands
                            (default: ~/.local/share/uv/tools and ~/.local/bin)
 
-Optional prompts (default No; they read from /dev/tty, so they also work under `curl | sh`;
+Optional prompts (they read from /dev/tty, so they also work under `curl | sh`; the Ollama
+install defaults to No, "cutpoint setup" and the model pull default to Yes: Enter accepts them;
 with no terminal the answer is No unless --yes is given):
   - Install Ollama (full mode only; lite skips this step), when it is not found. Ollama runs the
     local AI models for --vision rating and the AI assistant. macOS: `brew install ollama`, or the
@@ -140,25 +141,38 @@ run() {
 # True when a terminal can be opened for prompts (also under `curl | sh`).
 has_tty() { (: </dev/tty) 2>/dev/null; }
 
-# ask "question": prints the question and returns 0 for yes. Default No.
+# Reads one line from the terminal into $reply (a function so tests can fake the terminal).
+read_tty_reply() {
+  reply=""
+  # EOF or an error with nothing typed is not Enter: it is No
+  read -r reply </dev/tty || { [ -n "$reply" ] || reply=n; }
+}
+
+# ask "question" [yes]: prints the question and returns 0 for yes. Default No; with a second
+# argument "yes" the default is Yes (Enter accepts). With --yes it is always yes; with no terminal
+# (or a dry run) it is always no, whatever the default.
 ask() {
   if [ "$ASSUME_YES" = 1 ]; then
     say "$1 yes (--yes)"
     return 0
   fi
   if [ "$DRY_RUN" = 1 ]; then
-    say "$1 no (dry run does not prompt; default No)"
+    say "$1 no (dry run does not prompt)"
     return 1
   fi
   if ! has_tty; then
     say "$1 no (no terminal to ask; use --yes to accept)"
     return 1
   fi
-  printf '%s [y/N] ' "$1" >&2
-  reply=""
-  read -r reply </dev/tty || reply=""
+  if [ "${2:-}" = yes ]; then
+    printf '%s [Y/n] ' "$1" >&2
+  else
+    printf '%s [y/N] ' "$1" >&2
+  fi
+  read_tty_reply
   case "$reply" in
     y | Y | yes | YES | Yes) return 0 ;;
+    "") [ "${2:-}" = yes ] ;;
     *) return 1 ;;
   esac
 }
@@ -373,12 +387,30 @@ default_bin_dir() {
   BIN_DIR=$(norm_dir "$BIN_DIR")
 }
 
+# True when directory $1 is an entry of the PATH-style list $2. Entries are compared as
+# directories: a trailing slash, "//", "/./" or a leading "~" (an unexpanded home) do not hide it.
+dir_in_path() {
+  dip_want=$(printf '%s' "$1" | sed 's|/\./|/|g; s|//*|/|g; s|/\.$||; s|\(.\)/$|\1|')
+  dip_rest=$2:
+  while [ -n "$dip_rest" ]; do
+    dip_entry=${dip_rest%%:*}
+    dip_rest=${dip_rest#*:}
+    case "$dip_entry" in
+      "~" | "~/"*) dip_entry=${HOME:-}${dip_entry#"~"} ;;
+    esac
+    dip_entry=$(printf '%s' "$dip_entry" | sed 's|/\./|/|g; s|//*|/|g; s|/\.$||; s|\(.\)/$|\1|')
+    [ "$dip_entry" = "$dip_want" ] && return 0
+  done
+  return 1
+}
+
 # Put BIN_DIR first on PATH; BIN_ON_PATH records whether the user's own PATH had it.
 use_bin_dir() {
-  case ":$ORIG_PATH:" in
-    *":$BIN_DIR:"*) BIN_ON_PATH=1 ;;
-    *) BIN_ON_PATH=0 ;;
-  esac
+  if dir_in_path "$BIN_DIR" "$ORIG_PATH"; then
+    BIN_ON_PATH=1
+  else
+    BIN_ON_PATH=0
+  fi
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *)
@@ -424,9 +456,27 @@ priv_run() {
   fi
 }
 
+# Where Cutpoint finds ffmpeg or ffprobe (ffmpeg_utils.find_tool, which also looks in the WinGet
+# folders on Windows only): the file CUTPOINT_FFMPEG / CUTPOINT_FFPROBE names when it is set (set
+# and not a file: not found, as there), else the one on PATH. Prints the path; returns 1 if none.
+find_media_tool() {
+  case "$1" in
+    ffmpeg) fm_env=${CUTPOINT_FFMPEG:-} ;;
+    *) fm_env=${CUTPOINT_FFPROBE:-} ;;
+  esac
+  if [ -n "$fm_env" ]; then
+    [ -f "$fm_env" ] || return 1
+    printf '%s\n' "$fm_env"
+    return 0
+  fi
+  command -v "$1" 2>/dev/null
+}
+
+have_ffmpeg() { find_media_tool ffmpeg >/dev/null && find_media_tool ffprobe >/dev/null; }
+
 install_ffmpeg() {
-  if have ffmpeg && have ffprobe; then
-    say "ffmpeg: found ($(command -v ffmpeg))"
+  if have_ffmpeg; then
+    say "ffmpeg: found ($(find_media_tool ffmpeg))"
     return 0
   fi
   if [ "$NO_FFMPEG" = 1 ]; then
@@ -458,7 +508,7 @@ install_ffmpeg() {
   else
     warn "No supported package manager (apt-get, dnf, pacman, zypper) found: install ffmpeg yourself."
   fi
-  if [ "$DRY_RUN" != 1 ] && have ffmpeg && have ffprobe; then
+  if [ "$DRY_RUN" != 1 ] && have_ffmpeg; then
     FFMPEG_MISSING=0
   fi
 }
@@ -825,7 +875,7 @@ optional_downloads() {
     offer_ollama
   fi
   if [ "$LITE" = 0 ]; then
-    if ask "Download models now with 'cutpoint setup' (about 2.5 GB, 3.5 GB with an NVIDIA GPU)?"; then
+    if ask "Download models now with 'cutpoint setup' (about 2.5 GB, 3.5 GB with an NVIDIA GPU)?" yes; then
       if run cutpoint setup; then
         SETUP_DONE=yes
       else
@@ -835,7 +885,7 @@ optional_downloads() {
     fi
   fi
   if [ "$OLLAMA_UP" = 1 ]; then
-    if ask "Pull $OLLAMA_MODEL with Ollama (about 6.6 GB)?"; then
+    if ask "Pull $OLLAMA_MODEL with Ollama (about 6.6 GB)?" yes; then
       if run ollama pull "$OLLAMA_MODEL"; then
         OLLAMA_DONE=yes
       else

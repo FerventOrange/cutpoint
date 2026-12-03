@@ -1,5 +1,5 @@
 """What this machine can use: GPU vendors present, working video encoders, transcription,
-torch and the Insta360 Media SDK.
+torch, the Insta360 Media SDK and the model files it is missing.
 
 ``cutpoint capabilities`` prints it. Three facts are kept apart on purpose: a vendor's
 GPU being *present*, an encoder being *usable* (ffmpeg really encoded a short clip with
@@ -14,6 +14,8 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+
+import requests
 
 from cutpoint.config import get_config
 from cutpoint.errors import EncoderUnavailableError, FFmpegError
@@ -212,6 +214,132 @@ def _insta360_sdk(nvidia: bool) -> dict[str, Any]:
     return info
 
 
+# Download sizes (bytes) of the model files ``cutpoint setup`` fetches, for ``missing_models``:
+# exact where setup checks a size, else the approximate size its docstring or the installer names.
+_CLIP_SIZE = 1_700_000_000
+_DETECTOR_SIZE = 167_000_000
+_OLLAMA_MODEL_SIZE = 6_600_000_000  # qwen3.5:9b, as the installers say
+_WHISPER_SIZES = {"MB": 10**6, "GB": 10**9}
+_MODEL_TITLES = {
+    "panns": "PANNs audio model",
+    "visual": "CLIP and visual models",
+    "voice": "Silero VAD",
+}
+
+
+def _model_entry(
+    component: str, name: str, path: str | Path | None, size: int | None, command: str
+) -> dict[str, Any]:
+    return {
+        "component": component,
+        "name": name,
+        "path": str(path) if path is not None else None,
+        "size_bytes": size,
+        "command": command,
+        "status": "missing",
+    }
+
+
+def _whisper_missing() -> dict[str, Any] | None:
+    """The whisper model ``analyze`` picks here, when it is not in the Hugging Face cache."""
+    from cutpoint import transcribe  # noqa: PLC0415 - imports faster-whisper
+
+    try:
+        name = transcribe.default_model()
+        if transcribe.cached_model(name) is not None:
+            return None
+        from faster_whisper.utils import _MODELS  # noqa: PLC0415
+        from huggingface_hub.constants import HF_HUB_CACHE  # noqa: PLC0415
+
+        repo = name if "/" in name else _MODELS.get(name, name)
+        path = Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--"))
+    except (ImportError, OSError):  # no faster-whisper or an unreadable cache: nothing to say
+        return None
+    size = None
+    amount, _, unit = transcribe.MODEL_SIZES.get(name, "").partition(" ")
+    if unit in _WHISPER_SIZES:
+        size = int(float(amount) * _WHISPER_SIZES[unit])
+    return _model_entry("whisper", f"Whisper {name}", path, size, transcribe.setup_command(name))
+
+
+def _torch_models_missing() -> list[dict[str, Any]]:
+    """One entry per ``cutpoint setup`` component (panns, visual, voice) with a model file
+    missing: its first missing file, the missing files' sizes added. Full installs only."""
+    from cutpoint.events import paths as event_paths  # noqa: PLC0415
+    from cutpoint.events import setup  # noqa: PLC0415
+
+    sizes = {
+        event_paths.panns_ckpt(): setup.PANNS_CKPT_SIZE,
+        event_paths.panns_labels(): setup.PANNS_LABELS_SIZE,
+        event_paths.clip_weights(): _CLIP_SIZE,
+        event_paths.detector_weights(): _DETECTOR_SIZE,
+        event_paths.aesthetic_head(): setup.AESTHETIC_SIZE,
+        event_paths.silero_vad(): event_paths.SILERO_SIZE,
+    }
+    by_component: dict[str, list[Path]] = {}
+    for comp, path in event_paths.missing_files(["audio", "voice", "visual"]):
+        by_component.setdefault(comp, []).append(path)
+    return [
+        _model_entry(
+            comp,
+            _MODEL_TITLES[comp],
+            files[0],
+            sum(sizes.get(f, 0) for f in files) or None,
+            f"cutpoint setup --only {comp}",
+        )
+        for comp, files in by_component.items()
+    ]
+
+
+def _ollama_model() -> dict[str, Any] | None:
+    """The Ollama vision model, when it is not pulled (``status`` ``missing``) or Ollama does not
+    answer (``unreachable``). One short ``/api/tags`` request to the Ollama Cutpoint would use
+    (``--ollama-url`` is not an option here; ``OLLAMA_HOST``, ``config.json``); None when a hosted
+    Vision model is set, or the Ollama is on another machine without the Vision consent."""
+    from cutpoint.backends import ollama_get, same_model  # noqa: PLC0415
+    from cutpoint.vision import VisionRater  # noqa: PLC0415
+
+    try:
+        # a hosted Vision role: nothing to check here (building the rater would read its key)
+        if get_config().vision_assistant.provider != "ollama":
+            return None
+        rater = VisionRater()
+    except ValueError:  # a malformed setting, such as an Ollama URL
+        return None
+    if rater.via or rater.consent_needed:
+        return None
+    size = _OLLAMA_MODEL_SIZE if rater.model == "qwen3.5:9b" else None
+    entry = _model_entry("ollama", rater.model, rater.host, size, f"ollama pull {rater.model}")
+    try:
+        models = ollama_get(rater.url, "/api/tags", timeout=(1, 1)).get("models")
+    except (requests.RequestException, ValueError):
+        entry["status"] = "unreachable"
+        return entry
+    names = (
+        [m.get("name") for m in models if isinstance(m, dict)] if isinstance(models, list) else []
+    )
+    return None if any(same_model(n, rater.model) for n in names) else entry
+
+
+def missing_models(edition: str) -> list[dict[str, Any]]:
+    """The model files this install can use and does not have, for ``missing_models``.
+
+    One object per ``cutpoint setup`` component (``whisper``, and in a full install ``panns``,
+    ``visual``, ``voice``) and for the Ollama vision model: ``component``, ``name``, ``path``
+    (the first missing file; for Ollama its ``host:port``), ``size_bytes`` (download size,
+    approximate unless setup checks it; None when not known), ``command`` (what fetches it) and
+    ``status``: ``missing``, or ``unreachable`` for an Ollama that did not answer (it may have the
+    model). OCR has no entry: its models ship in the ``events`` extra. Nothing is loaded or
+    downloaded; the only network request is the short Ollama one.
+    """
+    out = [e for e in [_whisper_missing()] if e]
+    if edition == "full":
+        out += _torch_models_missing()
+    if (ollama := _ollama_model()) is not None:
+        out.append(ollama)
+    return out
+
+
 def report() -> dict[str, Any]:
     """The capability report ``cutpoint capabilities`` prints (JSON-serialisable)."""
     from cutpoint import extras  # noqa: PLC0415
@@ -248,6 +376,7 @@ def report() -> dict[str, Any]:
         "transcription": _transcription(),
         "torch": torch_info,
         "insta360_sdk": _insta360_sdk(vendors["nvidia"] or nvidia_driver),
+        "missing_models": missing_models(extras.edition()),
     }
 
 
@@ -305,4 +434,16 @@ def format_report(data: dict[str, Any]) -> str:
     lines.append(f"Insta360 Media SDK: {state}; NVIDIA GPU (needed): {gpu}")
     if sdk["warning"]:
         lines.append(f"  WARNING: {sdk['warning']}")
+    missing = data.get("missing_models") or []
+    if not missing:
+        lines.append("Models: none missing")
+    for m in missing:
+        n = m.get("size_bytes") or 0
+        size = (
+            (f", about {n / 1e9:.1f} GB" if n >= 10**9 else f", about {n / 1e6:.0f} MB")
+            if n
+            else ""
+        )
+        note = " (Ollama did not answer: it may have it)" if m["status"] == "unreachable" else ""
+        lines.append(f"Model missing: {m['name']}{size}{note}; get it with: {m['command']}")
     return "\n".join(lines)

@@ -11,8 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - AI Chat cuts an exact amount of the edit ("trim 30 seconds", "cut the first 5 minutes") and picks the cut points at sentence ends (#1354).
 
+- The installers answer Yes on Enter to the `cutpoint setup` and `qwen3.5:9b` prompts (still No with no terminal unless `--yes`), and `cutpoint capabilities` lists the missing model files in `missing_models` (#1484).
+
 ### Fixed
 
+- The installers find ffmpeg through `CUTPOINT_FFMPEG`/`CUTPOINT_FFPROBE` (and the WinGet folders) like Cutpoint does (#1490).
+- `install.sh` no longer says "open a new terminal" when `~/.local/bin` is already on PATH, written with a trailing slash or `~` (#1484).
 - `cutpoint capabilities` and the installers report a missing ffmpeg instead of success, and `CUTPOINT_LITE=False` or `off` no longer installs lite (#1476).
 - AI Chat lists unused moments at the length they would export, so "make it 30 s longer" adds about that much (#1391).
 - AI Chat lengths and the preview update after a re-transcription or a HUD preset edit, without a re-analysis (#1390).

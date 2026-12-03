@@ -100,7 +100,9 @@ def test_report_probes_torch_before_transcription(monkeypatch):
     monkeypatch.setattr(capabilities, "gpu_vendors", lambda: {"nvidia": False, "amd": False})
     monkeypatch.setattr(capabilities, "_nvidia_driver_usable", lambda: False)
     monkeypatch.setattr(extras, "edition", lambda: "lite")
+    monkeypatch.setattr(capabilities, "missing_models", lambda edition: [])
     data = capabilities.report()
+    assert data["missing_models"] == []
     assert calls.index("_torch") < calls.index("_transcription")
     assert data["edition"] == "lite"
 

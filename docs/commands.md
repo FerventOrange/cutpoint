@@ -179,7 +179,7 @@ So do these combinations:
 | `extend` | As `clips` (`taken_over` included), and `seconds` (`{"start", "end"}`) |
 | `assemble` | `format` (`mp4`, `fcpxml` or `otio`); the file written: `final` (the video, `mp4`), or `fcpxml` or `otio` (the timeline); `srt` (`null` if none was written), `duration` (of the video or the timeline), `clip_count`, and `joins` with `--joins` (one `{from, to, transition}` per pair in the file that matched, with the transition used: `cut` or `fade`). From a project with `--format fcpxml\|otio`, also the outputs of `clips` for the kept clips; with `mp4`, no clip paths (warning `temporary_clips`) |
 | `edit` | `kind`, the outputs of `analyze` (`visual_candidates` only for action-cam, action and sport), `clips` (none with `--no-keep-clips`) and `assemble`, and `copy` and `copy_srt` (the `<name>-final` files: the video, or the timeline with `--format fcpxml\|otio`; `copy_srt` is `null` if none was written). One envelope holds the warnings of all steps |
-| `capabilities` | The report's own keys (as printed by `capabilities` without `--json`, including `edition`, `torch` and `insta360_sdk`) |
+| `capabilities` | The report's own keys (as printed by `capabilities` without `--json`, including `edition`, `torch`, `insta360_sdk` and `missing_models`) |
 | `mix` | `segments`, `report`, `sheet`, `moments` (each `id`, `source`, `start`, `end`, `duration`, `category`), `count`, `total_seconds`, `target_seconds`, `categories` (per category `n` and `seconds`), `content_qa_pass` |
 | `stage` | `stage_dir`. Staging: `files`, `copied`, `skipped`, `bytes`, `read_s`, `mb_per_s`. `--list`: `files` (each `source`, `staged`, `bytes`, `read_s`). `--clear`: `removed` |
 | `setup` | `components`: one key per component (all by default, or those given to `--only`): `files` (each `path`, `bytes`, `status` of `downloaded`, `found` or `missing`); for `pip`, `installed` and `missing`; for `whisper`, `model` (its name), `path` (its folder in the Hugging Face cache) and `status` (`downloaded`, `found`, or `missing` with `model` and `path` `null` when the step did not finish) |
@@ -1164,12 +1164,22 @@ Media SDK (found or not, and a warning when no NVIDIA GPU is found). `360 stitch
 warning before it runs. The JSON keys are `edition` (`"full"` or `"lite"`), `gpu_vendors_present`
 (`nvidia`, `amd`, `intel`, `apple`: hardware found; Intel and Apple are reported only: neither is
 used for transcription or torch models, and an Intel GPU may encode through VAAPI on Linux), `torch` (with `backend`: `cuda`, `rocm`, `xpu`, `mps` or `none`, and `backend_version`)
-and `insta360_sdk`; see
+`insta360_sdk` and `missing_models`; see
 [GPU troubleshooting](troubleshooting/ffmpeg-gpu.md#torch-and-the-insta360-sdk-in-capabilities).
 Encoder checks actually encode a short clip; an encoder listed by ffmpeg is not necessarily
 usable. Without ffmpeg or ffprobe it reports nothing and exits 1 with `ffmpeg_missing` (see
 [ffmpeg or ffprobe not found](troubleshooting/ffmpeg-gpu.md#ffmpeg-or-ffprobe-not-found)).
-This command downloads nothing. `--json` writes the report, one key per section, in the
+`missing_models` lists the model files this install can use and does not have, so an agent or
+the UI can offer them: one object per `cutpoint setup` component (`whisper`; in a full install
+also `panns`, `visual` and `voice`) and for the Ollama vision model, with `component`, `name`,
+`path` (the first missing file; for Ollama its `host:port`), `size_bytes` (download size, about
+for most; `null` when not known), `command` (what fetches it: `cutpoint setup --only ...` or
+`ollama pull ...`) and `status` (`missing`, or `unreachable` for an Ollama that did not answer,
+which may have the model). The list is empty when nothing is missing. OCR has no entry: its models
+come with the `events` extra. The Ollama entry comes from one short request to the Ollama
+Cutpoint would use (`OLLAMA_HOST`, `config.json`); it is left out when a hosted Vision model is
+set, or the Ollama is on another machine without the Vision consent. This command downloads nothing;
+`analyze` and `edit` do not download models either. `--json` writes the report, one key per section, in the
 [result envelope](#json-output) under `outputs`.
 
 Use `video_encoder` in `config.json` or `CUTPOINT_VIDEO_ENCODER` to select `auto`, `nvenc`,
