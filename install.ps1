@@ -100,8 +100,8 @@ Modes:
   (default)         Full: every feature. With an NVIDIA GPU: CUDA torch and GPU libraries
                     ("cutpoint[all]", several GB). Without: CPU torch ("cutpoint[events]").
   -Lite             Lite: no torch, no events/GPU extras ("cutpoint"). Analyze, clips,
-                    assemble and edit work on the CPU. Lite has no Ollama: it does not offer, install
-                    or start it (the AI assistant can use a third-party provider instead).
+                    assemble and edit work on the CPU. The lite installer does not offer, install
+                    or start Ollama; one you install yourself still works with lite.
 
 Options:
   -Yes              Answer yes to the optional steps (install Ollama, cutpoint setup, Ollama model).
@@ -132,7 +132,7 @@ except empty, 0, no, false or off counts as on, in any letter case):
 
 Optional prompts (the Ollama install defaults to No, "cutpoint setup" and the model pull default
 to Yes: Enter accepts them; with no interactive console the answer is No unless -Yes is given):
-  - Install Ollama (full mode only; lite skips this step), when it is not found. Ollama runs the
+  - Install Ollama (full mode only; the lite installer skips this step), when it is not found. Ollama runs the
     local AI models for --vision rating and the AI assistant. It uses
     `winget install --id Ollama.Ollama -e`, or prints the download link (https://ollama.com/download)
     when winget is missing or fails. Afterwards it waits for the server; it starts `ollama serve`
@@ -199,7 +199,7 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
         }
         $hint = if ($DefaultYes) { "[Y/n]" } else { "[y/N]" }
         $reply = ""
-        try { $reply = [string](Read-Host "$Question $hint") } catch {
+        try { $raw = Read-Host "$Question $hint"; if ($null -ne $raw) { $reply = [string]$raw } } catch {
             Say "$Question no (cannot read the console; use -Yes to accept)"
             return $false
         }
@@ -781,11 +781,11 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
         $S.OllamaDone = "no"
         $S.OllamaStatus = "not checked"
         $S.OllamaUp = $false
-        # Lite has no Ollama (the AI assistant can use a third-party provider); setup is full-only too.
+        # The lite installer does not offer or install Ollama (one the user installs still works); setup is full-only too.
         if ($S.Lite) {
-            $S.OllamaStatus = "not part of lite"
+            $S.OllamaStatus = "not installed by lite"
             if ($S.OllamaChoice -eq "1") {
-                Warn "Ollama is not part of lite, so -Ollama / CUTPOINT_OLLAMA=1 is ignored (the AI assistant can use a third-party provider)."
+                Warn "The lite installer does not install Ollama, so -Ollama / CUTPOINT_OLLAMA=1 is ignored (an Ollama you install yourself still works)."
             }
             return
         }

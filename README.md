@@ -84,7 +84,7 @@ Windows (PowerShell):
 irm https://github.com/FerventOrange/cutpoint/releases/latest/download/install.ps1 | iex
 ```
 
-- For lite mode (no torch, no Ollama), end the Linux and macOS command with `| sh -s -- --lite`,
+- For lite mode (no torch; the lite installer does not install Ollama), end the Linux and macOS command with `| sh -s -- --lite`,
   or run `$env:CUTPOINT_LITE = 1` before `irm` on Windows.
 - To upgrade, run the installer again. Do not use `uv tool upgrade`: it drops the torch build.
 - Pinned releases, checksums, sources, prompts and installing from a clone are in

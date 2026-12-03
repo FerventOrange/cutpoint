@@ -54,7 +54,7 @@ work in `install.sh` too. A flag wins over its variable, and an empty value or
 | Edition | What you get | How to ask for it |
 |---|---|---|
 | Full (default) | Every feature. With an NVIDIA GPU: CUDA torch and the GPU libraries (several GB). Without: CPU torch | No option |
-| Lite | No torch, no `events` or `gpu` extras, no Ollama. `analyze`, `clips`, `assemble`, `edit` and `cutpoint ui` still run on the CPU | `sh -s -- --lite`, `curl ... \| CUTPOINT_LITE=1 sh`, `.\install.ps1 -Lite`, or `$env:CUTPOINT_LITE = 1` before `irm \| iex` |
+| Lite | No torch, no `events` or `gpu` extras; the lite installer does not install Ollama (one you install yourself still works for vision and the AI Chat). `analyze`, `clips`, `assemble`, `edit` and `cutpoint ui` still run on the CPU | `sh -s -- --lite`, `curl ... \| CUTPOINT_LITE=1 sh`, `.\install.ps1 -Lite`, or `$env:CUTPOINT_LITE = 1` before `irm \| iex` |
 
 ```bash
 curl -LsSf https://github.com/FerventOrange/cutpoint/releases/latest/download/install.sh | sh -s -- --lite
@@ -159,8 +159,9 @@ In a clone, `uv sync` installs everything, including the `events` and `gpu` extr
 dependency group, about 7 GB or more with torch). For a lite environment without them, use
 `uv sync --no-group full` (and `uv run --no-group full ...`, or set `UV_NO_GROUP=full`). The lite
 install is enough for `analyze`, `clips`, `extend`, `assemble`, `stage`, `cutpoint ui` and the
-subscription proxy. The lite installer does not offer Ollama; hosted API providers and
-subscription providers work without the full edition or a local model download.
+subscription proxy. The lite installer does not offer or install Ollama; one you install yourself still works for
+vision and the AI Chat, and hosted API providers and subscription providers work without the full
+edition or a local model download.
 
 ### Browser workspace
 
@@ -405,7 +406,7 @@ answers yes. They install it with `brew` on macOS and
 or fails), make sure the server is running and then offer the `qwen3.5:9b` pull. On Linux
 `install.sh` does not install Ollama: Ollama's script needs sudo and has no published checksum, so
 the installer prints its command (below) for you to run instead. Lite mode
-(`--lite` / `-Lite`) has no Ollama: it skips this step, and `--lite --ollama` / `-Lite -Ollama`
+(`--lite` / `-Lite`) does not install Ollama: it skips this step (an Ollama you install yourself still works), and `--lite --ollama` / `-Lite -Ollama`
 prints a warning and installs nothing. To do it by hand:
 
 | System | Install |

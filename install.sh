@@ -41,8 +41,8 @@ Modes:
   (default)         Full: every feature. With an NVIDIA GPU: CUDA torch and GPU libraries
                     ("cutpoint[all]", several GB). Without: CPU torch ("cutpoint[events]").
   --lite            Lite: no torch, no events/GPU extras ("cutpoint"). Analyze, clips,
-                    assemble and edit work on the CPU. Lite has no Ollama: it does not offer, install
-                    or start it (the AI assistant can use a third-party provider instead).
+                    assemble and edit work on the CPU. The lite installer does not offer, install
+                    or start Ollama; one you install yourself still works with lite.
 
 Options:
   --yes, -y         Answer yes to the optional steps (install Ollama on macOS, cutpoint setup, Ollama model).
@@ -75,7 +75,7 @@ any other value counts as on):
 Optional prompts (they read from /dev/tty, so they also work under `curl | sh`; the Ollama
 install defaults to No, "cutpoint setup" and the model pull default to Yes: Enter accepts them;
 with no terminal the answer is No unless --yes is given):
-  - Install Ollama (full mode only; lite skips this step), when it is not found. Ollama runs the
+  - Install Ollama (full mode only; the lite installer skips this step), when it is not found. Ollama runs the
     local AI models for --vision rating and the AI assistant. macOS: `brew install ollama`, or the
     download link when Homebrew is missing; afterwards it runs `brew services start ollama` and,
     only when that fails, starts `ollama serve` in the background (log:
@@ -866,11 +866,11 @@ optional_downloads() {
   OLLAMA_DONE="no"
   OLLAMA_STATUS="not checked"
   OLLAMA_UP=0
-  # Lite has no Ollama (the AI assistant can use a third-party provider); setup is full-only too.
+  # The lite installer does not offer or install Ollama (one the user installs still works); setup is full-only too.
   if [ "$LITE" = 1 ]; then
-    OLLAMA_STATUS="not part of lite"
+    OLLAMA_STATUS="not installed by lite"
     if [ "$OLLAMA_CHOICE" = 1 ]; then
-      warn "Ollama is not part of lite, so --ollama / CUTPOINT_OLLAMA=1 is ignored (the AI assistant can use a third-party provider)."
+      warn "The lite installer does not install Ollama, so --ollama / CUTPOINT_OLLAMA=1 is ignored (an Ollama you install yourself still works)."
     fi
   else
     offer_ollama
