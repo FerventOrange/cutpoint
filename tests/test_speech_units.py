@@ -55,7 +55,7 @@ def _words(*items: tuple[float, float, str]) -> list[dict]:
     ("seg", "kept"),
     [
         (_seg(0, 2, "We should go left here."), True),  # an older transcript stored no scores
-        (_seg(0, 2, "Yeah. Yeah. Yeah. Yeah."), False),  # one short phrase looping
+        (_seg(0, 2, "Yeah. " * 12), False),  # one short phrase looping
         (_seg(0, 2, "no no no"), True),  # three repeats are still speech
         (_seg(0, 2, "Real words.", avg_logprob=-1.5), False),
         (_seg(0, 2, "Real words.", avg_logprob=-0.9, no_speech_prob=0.8), False),
@@ -481,3 +481,19 @@ def test_settings_language_reads_a_forced_language_only():
     assert settings_language({"settings": None}) is None
     assert settings_language({}) is None
     assert settings_language(None) is None
+
+
+@pytest.mark.parametrize("text", ["No! No! No! No!", "Go! Go! Go! Go!", "Haha haha haha haha!"])
+def test_filter_hallucinations_keeps_short_exclamation_repeats(text):
+    seg = _seg(0, 2, text)
+    assert filter_hallucinations([seg]) == ([seg], 0)
+
+
+def test_filter_hallucinations_drops_a_repeated_phrase_of_several_words():
+    seg = _seg(0, 4, "Thank you. Thank you. Thank you. Thank you.")
+    assert filter_hallucinations([seg]) == ([], 1)
+
+
+def test_filter_hallucinations_drops_a_long_repeat_loop():
+    seg = _seg(0, 20, " ".join(["Thank you."] * 20))
+    assert filter_hallucinations([seg]) == ([], 1)

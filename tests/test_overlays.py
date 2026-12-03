@@ -438,7 +438,12 @@ def _changes(*parts: tuple[int, int, str]) -> list[tuple[int, int]]:
         ([(0, 40, "2"), (41, 80, "3")], [(2, 3)]),  # +1
         ([(0, 40, "2"), (41, 80, "5")], [(2, 5)]),  # +3
         ([(0, 40, "2"), (41, 80, "8")], [(2, 8)]),  # +6
-        ([(0, 40, "2"), (41, 80, "9")], []),  # +7: a count or a reset, no score
+        ([(0, 40, "2"), (41, 80, "9")], [(2, 9)]),  # +7: a touchdown and its conversion
+        (
+            [(0, 40, "0"), (41, 80, "15"), (81, 120, "30"), (121, 160, "40")],
+            [(0, 15), (15, 30), (30, 40)],
+        ),
+        ([(0, 40, "0"), (41, 80, "7")], [(0, 7)]),
         ([(0, 40, "98"), (41, 80, "101")], [(98, 101)]),  # 3 digits
         ([(0, 40, "2"), (41, 80, "3"), (81, 120, "2")], [(2, 3)]),  # a step back is none
         ([(0, 60, "2"), (61, 66, "5"), (67, 120, "2")], []),  # flicker
@@ -450,10 +455,19 @@ def test_score_steps_of_one_to_six_count(parts, expected) -> None:
     assert _changes(*parts) == expected
 
 
-def test_a_jump_of_seven_switches_the_slot_off_even_after_a_real_step() -> None:
+def test_a_jump_of_seven_after_a_real_step_keeps_the_slot() -> None:
     events, stats = overlays.score_changes(
         "sb", _score_reads((0, 40, "2"), (41, 80, "3"), (81, 120, "10"))
     )
+    assert [(e["before"], e["after"]) for e in events] == [(2, 3), (3, 10)]
+    assert next(iter(stats.values()))["disabled"] is False
+
+
+def test_a_counter_that_flickers_between_implausible_values_is_switched_off() -> None:
+    parts = [(0, 40, "2")]
+    for k in range(4):  # up by 8 and back, again and again: a count of items, no score
+        parts += [(41 + 80 * k, 80 + 80 * k, "10"), (81 + 80 * k, 120 + 80 * k, "2")]
+    events, stats = overlays.score_changes("sb", _score_reads(*parts))
     assert events == [] and next(iter(stats.values()))["disabled"] is True
 
 
@@ -471,9 +485,10 @@ def test_two_numbers_of_a_scoreboard_are_two_slots() -> None:
     assert [(e["before"], e["after"]) for e in events] == [(2, 3)] and len(stats) == 2
 
 
-def test_the_gameplay_score_tracker_is_unchanged_without_rules() -> None:
-    """A move of 2 still marks a count of items, no score: the slot is off with the defaults."""
-    reads = _score_reads((0, 40, "0"), (41, 80, "1"), (81, 120, "3"))
+def test_the_gameplay_score_tracker_reads_down_as_well_as_up() -> None:
+    """With the defaults a drop counts once the direction is down; the overlay rules count
+    increases only: a drop (5 to 2) is a reset there."""
+    reads = _score_reads((0, 40, "9"), (41, 80, "8"), (81, 120, "7"))
 
     def track(tracker: ScoreTracker) -> tuple[list, dict]:
         for t, items in reads:
@@ -481,9 +496,10 @@ def test_the_gameplay_score_tracker_is_unchanged_without_rules() -> None:
         return tracker.finish(set())
 
     events, stats = track(ScoreTracker())
-    assert events == [] and next(iter(stats.values()))["disabled"] is True
+    assert [(e["before"], e["after"]) for e in events] == [(9, 8), (8, 7)]
+    assert next(iter(stats.values()))["disabled"] is False
     events, _ = track(ScoreTracker(overlays.OVERLAY_SCORE_RULES))
-    assert [(e["before"], e["after"]) for e in events] == [(0, 1), (1, 3)]
+    assert events == []
 
 
 def test_a_three_digit_number_is_a_score_only_under_the_overlay_rules() -> None:

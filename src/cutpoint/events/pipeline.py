@@ -877,7 +877,7 @@ def _confirm_explosions(run: _Run, boom: explosions.ExplosionParams) -> None:
         if not explosions.has_booms(run.layer1[str(s.path)]):
             continue
         # --recover parts share the file and its time; decoded frames are cached per source
-        luma = explosions.CachedLuma(s.path, s.cdir, explosions.luma_reader(s.path))
+        luma = explosions.CachedLuma(s.path, s.cdir, explosions.luma_reader(s.io_path))
         booms += explosions.confirm(
             run.layer1[str(s.path)],
             [(p.offset, p.cdir) for p in source_parts(s.path)],

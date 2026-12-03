@@ -762,7 +762,7 @@ def _media_content(
         content.append({"type": "text", "text": f"Frame {i + 1} @ {i * step:.1f}s:"})
         content.append({"type": "image", "jpeg": jpg})
     if params.transcript:
-        ex = transcript_excerpt(transcript_lines, src.name, win.start, win.end)
+        ex = transcript_excerpt(transcript_lines, src.path, win.start, win.end)
         content.append(
             {
                 "type": "text",

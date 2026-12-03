@@ -21,6 +21,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from typing import Any
 
 from cutpoint import cache, paths, state, winvol
 from cutpoint.utils import file_stamp, matches_glob
@@ -877,6 +878,26 @@ def _remap_excluded(path: str) -> bool:
         return False
     globs = list(dict.fromkeys(g for pat in patterns for g in (pat, unc_path(pat))))
     return any(matches_glob(norm_path(text), globs) for text in {path, unc_path(path)})
+
+
+def source_fingerprint(path: str | Path) -> str | None:
+    """``<size>-<mtime_ns>`` of the file read for the source ``path`` (its ``source_remap``
+    copy, see :func:`remap_source`), None when it cannot be read. Stored with results made
+    from the file (dialogue, crashes), so a file replaced at the same path does not reuse
+    them."""
+    try:
+        st = remap_source(path).stat()
+    except OSError:
+        return None
+    return f"{st.st_size}-{st.st_mtime_ns}"
+
+
+def fingerprint_matches(entry: dict[str, Any]) -> bool:
+    """Whether a stored result (an events.json dialogue event, a crashes.json crash: its
+    ``source`` and ``fingerprint``, :func:`source_fingerprint`) is of the file as it is now.
+    An entry without a fingerprint (none could be read then) is kept."""
+    stored = entry.get("fingerprint")
+    return stored is None or stored == source_fingerprint(str(entry.get("source")))
 
 
 def remap_source(path: str | Path) -> Path:
