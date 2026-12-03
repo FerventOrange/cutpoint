@@ -229,12 +229,60 @@ def test_the_cap_stops_calls_only_after_one_was_made_and_the_deadline_passed(
 
 
 def test_the_budget_is_a_share_of_the_time_before_vision():
-    assert vision_step.vision_budget(0.3, 100.0, None) == (pytest.approx(30.0), "pre_vision_s")
+    assert vision_step.vision_budget(0.3, 1000.0, None) == (pytest.approx(300.0), "pre_vision_s")
+    # sources added since: this run's own time is longer than the one recorded
+    assert vision_step.vision_budget(0.3, 1000.0, None, 600.0)[1] == "pre_vision_s"
+
+
+def test_a_rerank_of_a_short_analysis_gets_the_floor():
+    budget, base = vision_step.vision_budget(0.3, 1.0, 20.0)
+    assert (budget, base) == (pytest.approx(0.3 * vision_step.BUDGET_FLOOR_S), "floor")
+
+
+def test_an_analysis_over_cached_sources_measures_against_the_recorded_total():
+    """#1479: a cached run's second before vision would give one call; the project's recorded
+    timings.total_s gives several (about 5 s a call)."""
+    budget, base = vision_step.vision_budget(0.3, 1.0, None, 600.0)
+    assert (budget, base) == (pytest.approx(180.0), "recorded_total_s")
+    assert budget >= 10 * 5.0
+
+
+def test_without_a_recorded_total_the_floor_applies():
+    budget, base = vision_step.vision_budget(0.3, 1.0, None)
+    assert (budget, base) == (pytest.approx(0.3 * vision_step.BUDGET_FLOOR_S), "floor")
+    assert budget >= 10 * 5.0
 
 
 def test_a_rerank_measures_against_the_first_analysis():
-    budget, base = vision_step.vision_budget(0.3, 5.0, 200.0)  # this run's own 5 s is mostly cached
-    assert (budget, base) == (pytest.approx(60.0), "earlier_total_s")
+    budget, base = vision_step.vision_budget(0.3, 5.0, 1000.0)  # this run's 5 s is mostly cached
+    assert (budget, base) == (pytest.approx(300.0), "earlier_total_s")
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        (None, None),  # no highlights.json
+        ("{not json", None),
+        ('{"timings": [600]}', None),
+        ('{"timings": {"total_s": true}}', None),
+        ('{"timings": {"total_s": "600"}}', None),
+        ('{"timings": {"total_s": NaN}}', None),
+        ('{"timings": {"total_s": Infinity}}', None),
+        ('{"timings": {"total_s": 0}}', None),
+        ('{"timings": {"total_s": -5}}', None),
+        ('{"timings": {"total_s": 600}}', 600.0),
+        ('{"timings": {"total_s": 5, "analysis_max_s": 1200}}', 1200.0),
+        ('{"timings": {"total_s": 600, "analysis_max_s": NaN}}', 600.0),
+        ('{"timings": {"analysis_max_s": 1200}}', 1200.0),
+    ],
+)
+def test_the_recorded_total_is_a_finite_time_above_0(tmp_path, text, want):
+    from cutpoint import reanalyze  # noqa: PLC0415
+
+    if text is not None:
+        (tmp_path / "highlights.json").write_text(text, encoding="utf-8")
+    got = reanalyze.project_total_s(tmp_path)
+    assert got == want and (want is None or type(got) is float)
 
 
 def test_a_share_of_0_is_a_budget_of_0():

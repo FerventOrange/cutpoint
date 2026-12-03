@@ -1307,7 +1307,10 @@ first unrated moment under the band. A skipped moment is marked `vision_skipped`
 and `end` then) and counts as a neighbour again once `events` widens or trims it, or once a
 re-rank puts it in the default edit of the ranking without vision (the mark is then removed). The step stops
 asking the model once it has taken [`vision_time_share`](configuration.md#vision_time_share)
-of the analyze time before it (default 30%; a re-rank measures against the first analysis).
+of the analyze time before it (default 30%; a re-rank measures against the first analysis or at least 300 s, and
+an analysis against at least the longest analysis the project recorded (`timings.total_s` or
+`timings.analysis_max_s`) and at least 300 s,
+so a run over cached sources still rates several moments).
 It makes at least one call, the call under way finishes (so it can run over by one call), and
 moments with a cached rating are still taken; one INFO line says how many moments near the cut
 were not rated.
@@ -1383,6 +1386,9 @@ snippet could be rebuilt for its new span; where the reader ran, `signals.events
 the strength of the stretch that boosted it. `timings` holds the seconds each step took and `total_s`, the whole
 analysis; a re-rank of an earlier analysis (`events` on action-cam projects, `360 analyze`,
 `crashes --reanalyze`) keeps that `total_s` and records its own time as `rerank_s`.
+`analysis_max_s` is the longest analysis of the project so far (the largest `total_s` any
+analysis recorded); a re-rank keeps it, and a later `--vision` run over cached sources measures
+its vision time cap against it.
 `timings.sources` breaks the same run down per source (one entry per recovered part, with its
 `offset`): `source` (the path as in `sources[].path`), `probe_s`, `audio_extract_s`,
 `loudness_s`, `transcribe_s`, `scenes_s`, `ocr_wait_s` (seconds the analysis waited for the
@@ -1418,8 +1424,9 @@ timings of model load, prompt reading and reply), `prompt_tokens`, `reply_tokens
 the cached re-run, not the full analysis. The band and the cap add `cut` (the default edit's
 cut, 1 + the rank of its last pick before vision), `band_k` (moments below the cut),
 `rated_by_kind` (`speech` and `frames` counts), `centre` (`speech` and `frames`, `null` for a
-kind not rated), `share` (`vision_time_share`), `budget_s`, `budget_base` (`pre_vision_s`, or
-`earlier_total_s` for a re-rank), `capped` (the cap stopped the calls), `skipped_by_cap`
+kind not rated), `share` (`vision_time_share`), `budget_s`, `budget_base` (`pre_vision_s`,
+`recorded_total_s` (the project's earlier `timings.total_s` or `analysis_max_s`), `floor` (300 s, when it is
+larger), or `earlier_total_s` for a re-rank), `capped` (the cap stopped the calls), `skipped_by_cap`
 (moments it left unrated), `stopped` (why fewer than `requested` were tried: `"time_cap"`, or
 `"unavailable"` when Ollama was down and only cached ratings were used; `null` for a run that
 asked for every moment of the band; `rated` below `requested` with `stopped` `null` means
@@ -1658,8 +1665,9 @@ Vision provider the user allowed in the Models tab of `cutpoint ui` (a hosted pr
 Ollama on another machine, needs the Vision consent). It is on by default and runs for these
 sources only; `--no-vision` or `"vision": false` in `config.json` skips it, and `--vision` (also
 on `analyze` and `edit`) asks for it explicitly (a missing consent is then a `vision_consent_needed` warning). `--ollama-url` and `--ollama-model` choose the Ollama and win
-over a hosted Vision provider, as for other vision use. It is skipped in Cutpoint lite, without
-Ollama running, and without consent: by default quietly (one INFO line), and the source stays
+over a hosted Vision provider, as for other vision use. It also runs in Cutpoint lite. A
+request that fails ends it for the rest of the detection; an unusable answer is no answer for
+that source only. It is skipped without Ollama running and without consent: by default quietly (one INFO line), and the source stays
 unsure; with `--vision` or `"vision": true` given explicitly, a skip for lack of consent is a
 `vision_consent_needed` warning. An `other` answer leaves the source unsure; a `camera` answer is General, an `action` answer is Action. For a camera-tagged
 source only `action` counts: any other answer leaves it General by its camera tags, as re-exports and phone clips carry them

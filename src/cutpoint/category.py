@@ -925,8 +925,8 @@ class FootageVision:
     :func:`needs_text`); the answers share the cache of the unsure-only question (the same
     prompt). Without a model it changes nothing.
 
-    Quiet: in Cutpoint lite, when no model answers or memory is short, one INFO line, and the
-    sources stay as the rest decided them. Without the user's Vision consent the same, unless
+    Quiet: when no model answers or memory is short, one INFO line, and the sources stay as
+    the rest decided them. Without the user's Vision consent the same, unless
     ``explicit``: then the ``vision_consent_needed`` WARNING (once per run).
     """
 
@@ -950,16 +950,12 @@ class FootageVision:
         logger.info("Footage category: the vision model is not asked (%s)", why)
 
     def client(self) -> Any:
-        """The :class:`~cutpoint.vision.VisionRater`, not checked yet (None in Cutpoint lite
-        or with a bad Ollama URL; the reason is logged once)."""
+        """The :class:`~cutpoint.vision.VisionRater`, not checked yet (None with a bad Ollama
+        URL; the reason is logged once)."""
         if not self._made:
             self._made = True
-            from cutpoint.extras import edition  # noqa: PLC0415
             from cutpoint.vision import VisionRater  # noqa: PLC0415
 
-            if edition() == "lite":
-                self._skip("not in Cutpoint lite")
-                return None
             try:
                 self._client = VisionRater(self._url, self._model)
             except ValueError as err:  # a bad port in OLLAMA_HOST / config.json
@@ -998,7 +994,9 @@ class FootageVision:
 
     def ask(self, io: Path, duration: float) -> str | None:
         """The model's answer (one of :data:`VISION_ANSWERS`) about :func:`vision_frames` of
-        ``io``; None when it is not asked, fails or answers something else."""
+        ``io``; None when it is not asked, fails or answers something else. A failed request
+        stops the questions of this detection; an unusable reply is no answer for ``io``
+        only."""
         rater = self._rater()
         if rater is None:
             return None
@@ -1016,8 +1014,9 @@ class FootageVision:
         except LowMemoryError as err:
             self._skip(str(err))
             return None
-        if reply is None:  # the request failed (logged): no more requests in this detection
-            self._ready = False
+        if reply is None:  # logged; a failed request: no more requests in this detection
+            if rater.last_failure != "reply":
+                self._ready = False
             return None
         answer = reply.get("footage")
         return answer if answer in VISION_ANSWERS else None
