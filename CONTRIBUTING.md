@@ -23,8 +23,8 @@ A plain `uv sync` also installs the `full` group (events and gpu extras: torch a
 
 ```powershell
 uv run pytest
-uvx ruff@0.17.1 check src tests
-uvx ruff@0.17.1 format --check src tests
+uvx ruff@0.17.1 check src tests scripts
+uvx ruff@0.17.1 format --check src tests scripts
 ```
 
 `uv run pytest` is the full suite as CI runs it, but it also syncs the `full` group; for a
