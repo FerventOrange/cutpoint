@@ -36,7 +36,7 @@ def _boxes(v: list[float], n: int = 20) -> np.ndarray:
     return np.tile(np.asarray(row, np.float32), (n, 1))
 
 
-UPRIGHT_META = {"forward_axis": "+z", "det_frame": VW.DET_FRAME}
+UPRIGHT_META = {"forward_axis": "+z"}
 
 
 # --------------------------------------------------------------------------- geometry
@@ -297,7 +297,7 @@ def _plan_twice(
             "cuts": [],
         }
         if axis != G.axis_name(G.FORWARD_V):  # as compute_path writes an upright path
-            path |= {"forward_axis": axis, "det_frame": VW.DET_FRAME}
+            path |= {"forward_axis": axis}
         return path
 
     monkeypatch.setattr(D, "compute_path", compute)
@@ -359,3 +359,54 @@ def test_upright_paths_of_a_clip_without_a_proxy_stay_reused(tmp_path, monkeypat
     assert saved["wearer_model"] == G.UPRIGHT_WEARER
     assert plans == 0
     assert not any("360 analyze" in r.getMessage() for r in caplog.records)
+
+
+def test_a_tall_box_outside_the_wearer_cone_is_not_the_wearer() -> None:
+    """E34: the selection features no longer call a big close friend (a box over 70 deg
+    tall) the wearer; only the cone around the wearer axis does."""
+    tall_friend = _boxes([1.0, 0.0, 0.0], 1)  # 60 deg tall; make it 80, off the wearer axis
+    tall_friend[:, 6] = 80.0
+    wearer = _boxes(list(G.WEARER_V), 1)
+    both = np.concatenate([tall_friend, wearer])
+    assert VW.is_wearer(both).tolist() == [False, True]
+    assert VW.PeopleRules360().wearer_max_height_deg == float("inf")
+    assert VW.is_wearer(both, max_height_deg=70.0).tolist() == [True, True]  # the old rule
+
+
+def test_the_small_caches_survive_parallel_previews() -> None:
+    """The caches are bounded LRUs under a lock: threads never corrupt one, and two clips
+    previewed alternately both stay cached."""
+    import threading  # noqa: PLC0415
+    from collections import OrderedDict  # noqa: PLC0415
+
+    store: OrderedDict = OrderedDict()
+    errors: list[Exception] = []
+
+    def work(i: int) -> None:
+        try:
+            for k in range(200):
+                VW._cache_put(store, (i, k), k)
+                assert len(store) <= VW.CACHE_CAP
+        except Exception as err:  # noqa: BLE001
+            errors.append(err)
+
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors and len(store) == VW.CACHE_CAP
+
+
+def test_two_clips_used_alternately_both_stay_cached() -> None:
+    from collections import OrderedDict  # noqa: PLC0415
+
+    store: OrderedDict = OrderedDict()
+    VW._cache_put(store, ("a",), 1)
+    VW._cache_put(store, ("b",), 2)
+    for _ in range(5):  # alternating previews: every lookup hits
+        assert VW._cache_get(store, ("a",)) == 1
+        assert VW._cache_get(store, ("b",)) == 2
+    for i in range(VW.CACHE_CAP):  # the least recently used one goes first
+        VW._cache_put(store, ("x", i), i)
+    assert VW._cache_get(store, ("a",)) is None and len(store) == VW.CACHE_CAP

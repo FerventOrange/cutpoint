@@ -446,6 +446,9 @@ def paths_(tmp_path: Path):
     return out_dir, out, part
 
 
+_REAL_VERIFY = stitch._verify
+
+
 @pytest.fixture(autouse=True)
 def no_ffprobe(monkeypatch: pytest.MonkeyPatch):
     """Replace the ffprobe-based verification (no ffmpeg needed in tests)."""
@@ -1194,3 +1197,23 @@ class TestSidecarOnRestitch:
         assert "--clips 001 --force" in warned[0]
         assert "clip 002" in warned[1] and "FlowState" in warned[1]
         assert "--clips 002 --force" in warned[1]
+
+
+@pytest.mark.parametrize(
+    ("stream", "frames", "want"),
+    [
+        ({"width": 400, "height": 200, "nb_frames": "30"}, 30, []),
+        ({}, 30, ["unreadable"]),  # ffprobe failed: 0x0 passed the 2:1 test
+        ({"width": 0, "height": 0, "nb_frames": "30"}, 30, ["unreadable"]),
+        ({"width": 400, "height": 300, "nb_frames": "30"}, 30, ["not 2:1"]),
+    ],
+)
+def test_stitch_check_fails_an_unreadable_file_and_a_wrong_shape(
+    monkeypatch, tmp_path, stream, frames, want
+) -> None:
+    from cutpoint.pano import x3  # noqa: PLC0415
+
+    monkeypatch.setattr(x3, "probe_video_stream", lambda path: stream)
+    clip = SimpleNamespace(frames=frames)
+    notes = _REAL_VERIFY(clip, tmp_path / "s.mp4")
+    assert [n.split(" (")[0] for n in notes if "frames" not in n] == want

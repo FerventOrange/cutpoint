@@ -111,7 +111,6 @@ class DirectorParams:
     vertical_fov_wide: float = 62.0
     vertical_fov_friend: float = 56.0
     vertical_fov_selfie: float = 75.0
-    vertical_occlude_fov: float = 86.0  # 9:16: view FOV of the occlusion scores
     subject_max_vfrac: float = 0.62  # fitted FOV: subject height <= this share of the frame
     subject_max_wfrac: float = 0.5  # ... and width
     safe_margin: float = 0.05  # subject kept this far from the left / right edges
@@ -448,7 +447,8 @@ def score_grid(
             pv,
             nb,
             view_pitch=p.pitch_default,
-            view_fov=p.vertical_occlude_fov if vertical else p.fov_friend,
+            view_fov=p.vertical_fov_friend if vertical else p.fov_friend,
+            size=(1080, 1920) if vertical else (1920, 1080),  # the frame the QA projects into
             occlude=bool(p.w_occlude),
         )
         if pv is not None
@@ -510,19 +510,10 @@ def score_grid(
     }
 
 
-def _viterbi(
-    sg: dict[str, Any], p: DirectorParams, start_state: int | None = None, roll: int = 0
-) -> np.ndarray:
-    """Best state per step (``n_bins`` = selfie).
-
-    ``roll``: solved with bin ``k`` at index ``k - roll``, so exact ties break as in that
-    frame (an upright clip: ``n_bins / 2``, the ties of its views' ``-z`` frame)."""
+def _viterbi(sg: dict[str, Any], p: DirectorParams, start_state: int | None = None) -> np.ndarray:
+    """Best state per step (``n_bins`` = selfie); exact ties go to the lowest display bin."""
     ys, sf = sg["yaw_score"], sg["selfie"]
     n, nb = ys.shape
-    if roll:
-        ys = np.roll(ys, -roll, 1)
-        if start_state is not None and start_state < nb:
-            start_state = (start_state - roll) % nb
     s = np.concatenate([ys, sf[:, None]], 1)
     ns = nb + 1
     c = sg["centres"]
@@ -544,8 +535,6 @@ def _viterbi(
     path[-1] = int(acc.argmax())
     for i in range(n - 1, 0, -1):
         path[i - 1] = back[i, path[i]]
-    if roll:
-        path = np.where(path < nb, (path + roll) % nb, path)
     return path
 
 
@@ -1871,8 +1860,7 @@ def _plan_states(
     # upright: planned in the held frame (hold_offset); the keys get display yaws below
     hold = hold_offset(orient, sg["times"], p)
     hg = sg if hold is None else _held_grid(sg, hold, p, pv)
-    # upright: ties break as in the views' -z frame (its bin k is bin k + n_bins / 2 here)
-    states = _viterbi(hg, p, roll=nb // 2 if orient.forward_axis == G.axis_name(G.LENS_V) else 0)
+    states = _viterbi(hg, p)
     if grid is not None:  # display bins, as the grid's
         shift = 0 if hold is None else np.round(hold / (360.0 / nb)).astype(int)
         grid.update(sg, states=np.where(states < nb, (states + shift) % nb, states))
@@ -2119,10 +2107,7 @@ def compute_path(
         "keys": keys,
     }
     if orient.forward_axis != G.axis_name(G.FORWARD_V):  # upright clip: its yaw 0 axis
-        from cutpoint.pano.views import DET_FRAME  # noqa: PLC0415
-
         path["forward_axis"] = orient.forward_axis
-        path["det_frame"] = DET_FRAME  # planned on views sampled in that frame (cli._plan_key)
     if suspects and pv is not None:
         path["vl_suspect"] = [round(float(times[i]), 2) for i in sorted(sus)]
     if pv is not None and len(pv.t):
