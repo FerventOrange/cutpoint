@@ -1458,6 +1458,36 @@ def test_an_ollama_model_flag_alone_uses_the_default_url(home, monkeypatch):
     assert [c for c in net.calls if "11434" not in c[1]] == []
 
 
+# --------------------------------------------------------------------------- sampling (#1454)
+def test_the_ollama_reader_asks_with_temperature_0_and_seed_42(home, monkeypatch):
+    net = Net(monkeypatch, ollama=True)
+    backend = dialogue.choose_backend("http://127.0.0.1:11434", None).backend
+    assert backend is not None and backend.name == "local"
+    backend.ask("read this")
+    options = [b["options"] for b in net.bodies if "options" in b]
+    assert options and all(o["temperature"] == 0.0 and o["seed"] == 42 for o in options)
+
+
+def test_a_hosted_reader_keeps_its_own_sampling(hosted_chat, monkeypatch):
+    hosted_chat([f"assistant-v3:{ANTHROPIC}"])
+    net = Net(monkeypatch)
+    backend = dialogue.choose_backend().backend
+    assert backend is not None and backend.name == "hosted"
+    backend.ask("read this")
+    body = net.bodies[-1]
+    assert "temperature" not in body and "seed" not in json.dumps(body)
+
+
+def test_the_shared_sampling_defaults_stay_as_they_were():
+    """The dialogue values are per call: the vision rating, ``ask_json`` and AI Chat keep theirs."""
+    import inspect  # noqa: PLC0415
+
+    params = inspect.signature(vision.VisionRater.ask_json).parameters
+    assert params["temperature"].default == 0.2 and params["seed"].default is None
+    assert vision._TEMPERATURES == (0.2, 0.4)
+    assert providers.CHAT_TEMPERATURE == 1.0
+
+
 # --------------------------------------------------------------------------- the hosted model (F5)
 class FakeHosted:
     """An OpenAI-compatible provider whose model is the server's only one, until resolved."""
