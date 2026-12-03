@@ -473,6 +473,15 @@ def for_each_source(
     return done
 
 
+def rotation_key(src: Source | Path) -> dict[str, int]:
+    """``{"rot": N}`` for the cache key of a layer read from the frames of ``src`` when it has
+    a display rotation (:func:`~cutpoint.ffmpeg_utils.rotation_key`); empty otherwise."""
+    from cutpoint.config import remap_source  # noqa: PLC0415
+    from cutpoint.ffmpeg_utils import rotation_key as file_rotation_key  # noqa: PLC0415
+
+    return file_rotation_key(src.io_path if isinstance(src, Source) else remap_source(src))
+
+
 def npz_cache_path(src: Source | Path, layer: str, params: dict[str, Any]) -> Path:
     """``cache/<source>/<layer>-<hash>.npz``: the array cache of one layer on one source."""
     cdir = src.cdir if isinstance(src, Source) else cache.source_dir(src)

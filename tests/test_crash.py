@@ -902,11 +902,28 @@ def test_old_dense_windows_of_a_portrait_source_are_computed_again(tmp_path, mon
     monkeypatch.setattr(
         "cutpoint.ffmpeg_utils.probe", lambda path: probes.append(path) or media_info(path, **size)
     )
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.rotation_key", lambda path: {})  # counts no probe
     store = crash._load_dense(src, p)
     want = {"20.0-30.0": new} if portrait else {"1.0-11.0": new, "20.0-30.0": new}
     assert store == want and len(probes) == 1
     crash.cache.save_json(crash._dense_cache(src, p), store)
     assert crash._load_dense(src, p) == want and len(probes) == 1  # all marked: no probe
+
+
+@pytest.mark.parametrize(
+    ("rotation", "store", "needed"),
+    [(90, "crashdense-0123.json", True), (90, "crashdense-0123-rot90.json", False),
+     (0, "crashdense-0123-rot90.json", True), (0, "crashdense-0123.json", False)],
+)  # fmt: skip
+def test_only_a_dense_store_of_the_source_s_rotation_counts(
+    tmp_path, monkeypatch, rotation, store, needed
+):
+    """#1032: a rotated source's store from before the probe read rotation is not its store."""
+    src = tmp_path / "s.mp4"
+    src.write_bytes(b"x")
+    (crash.cache.source_dir(src) / store).write_text("{}")
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.display_rotation", lambda path: rotation)
+    assert crash.dense_needs_run([src]) is needed
 
 
 def test_a_dense_store_of_a_source_that_cannot_be_probed_is_kept(tmp_path, monkeypatch):

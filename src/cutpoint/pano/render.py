@@ -83,9 +83,9 @@ from cutpoint.ffmpeg_utils import (
     READ_ERROR_RE,
     HwDecoder,
     VideoEncoder,
-    decoder_for,
     encode_with_fallback,
     gpu_chain,
+    gpu_pass_for,
     probe,
     run,
 )
@@ -574,8 +574,8 @@ def _ffmpeg_runs(
         f"setsar=1,fps={fmt.fps}:round=down,{chain + ',' if chain else ''}format=yuv420p"
     )
     # One GPU decoder for every input, or the CPU: the probed one fits the GPU found here, and
-    # only 8-bit H.264 (see decoder_for) is decoded on a VAAPI GPU.
-    decs = {decoder_for(remap_source(inp)) for inp in src.inputs}
+    # only 8-bit H.264 without a display rotation (see gpu_pass_for) is decoded on a VAAPI GPU.
+    decs = {gpu_pass_for(remap_source(inp)) for inp in src.inputs}
     return _Runs(
         clip=clip,
         src=src,

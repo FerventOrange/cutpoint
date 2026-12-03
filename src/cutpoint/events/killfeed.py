@@ -27,7 +27,7 @@ import numpy as np
 from cutpoint import cache
 from cutpoint.errors import FFmpegError, is_out_of_memory
 from cutpoint.events import ocr_raw
-from cutpoint.events.common import Source, layer_cache_path
+from cutpoint.events.common import Source, layer_cache_path, rotation_key
 from cutpoint.events.menu_rules import _union
 from cutpoint.events.ocr_engine import OcrEngine
 from cutpoint.events.ocr_read import (
@@ -48,7 +48,7 @@ from cutpoint.events.regions import (
     scaled,
 )
 from cutpoint.events.tracker import FUZZY, PERSIST_S
-from cutpoint.ffmpeg_utils import READ_ERROR_RE, decode_raw, decoder_for, probe
+from cutpoint.ffmpeg_utils import READ_ERROR_RE, decode_raw, gpu_pass_for, probe
 from cutpoint.imageio import write_png
 
 logger = logging.getLogger(__name__)
@@ -396,7 +396,7 @@ class _LiveRead:
             k = k0
             # "auto" decodes on the CPU when no GPU decoder fits this source: a failed CPU
             # pass is no GPU failure, and a plain retry would only repeat it
-            gpu = self.hw and decoder_for(src.io_path) is not None
+            gpu = self.hw and gpu_pass_for(src.io_path) is not None
             try:
                 for t, frame in iter_frames(
                     src.io_path,
@@ -614,7 +614,8 @@ def detect_ocr_events(
             MIN_TEXT_SCORE,
             avoid,
             [DET_SKIP_SCALE, DET_SKIP_TILE, DET_SKIP_MAX_DIFF] if params.det_skip else None,
-        ),
+        )
+        | rotation_key(src),
     )
     key = params.key(game, preset) | ({"avoid": avoid} if avoid else {})
     key["raw"] = cache.params_hash(raw.key)
