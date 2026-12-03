@@ -495,8 +495,8 @@ def resumable(project: Path) -> dict[str, Any]:
 def partial_clips_notice(rec: dict[str, Any], project: Path) -> str | None:
     """What ``cutpoint resume`` says about a ``partial`` ``edit`` whose clips step finished: the
     resumed run keeps those clips, made from the ranking before the failed step. None otherwise."""
-    steps = rec.get("steps") if isinstance(rec.get("steps"), dict) else {}
-    clips = steps.get("clips")
+    steps = rec.get("steps")
+    clips = steps.get("clips") if isinstance(steps, dict) else None
     if rec.get("status") != "partial" or rec.get("command") != "edit":
         return None
     if not isinstance(clips, dict) or clips.get("state") != "done":
