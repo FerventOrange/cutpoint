@@ -24,7 +24,7 @@ prints tracebacks of errors.
 | [`assemble`](#assemble) | Join clips into one video |
 | [`stage`](#stage) | Copy slow-storage sources to a local disk |
 | [`crashes`](#crashes), [`mix`](#mix) | Action-cam module |
-| [`resume`](#resume) | Re-run an interrupted or failed run from its `progress.json` |
+| [`resume`](#resume) | Re-run an interrupted, failed or partial run from its `progress.json` |
 | [`rerank`](#rerank) | Re-rank an analyzed project with another style from its caches |
 | [`sequence`](#sequence) | Show the project's sequence (the one `cutpoint ui` edits) or change it with the AI Chat's edit ops |
 | [`profile`](#profile) | Pick or discover the project's activity profile; list, show, create, validate and delete the profiles of your library |
@@ -93,6 +93,7 @@ So do these combinations:
 | `warnings[].code` | Command | Meaning |
 |---|---|---|
 | `resume_sources_changed` | `resume` | Sources of the recorded run are missing now; `files` names them |
+| `resume_clips_kept` | `resume` | The record is a `partial` `edit` whose clips were already exported: they are kept and come from the ranking before the failed step; to export them again run `clips <project> --force` (or `assemble <project>`); `files` names the project |
 | `resume_args_changed` | `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` | The run replaced the `progress.json` of an interrupted or `low_memory` run with a different command or options; `files` names `<project>/progress.json` |
 | `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files the old manifest does not list stayed in the folder (the message names clips renamed during review); `assemble` includes them |
 | `kept_sources` | `clips`, `extend` | A file the run reads, or the clips were cut from, was not replaced |
@@ -2435,9 +2436,13 @@ vision with a WARNING.
 
 An `analyze` or `edit` run recorded without `--style` before the default changed (it then meant `gaming` for `analyze`, `action` for `edit`) now runs `--style auto` (`funny` for `edit --kind funny-moments`, as before); an interrupted one warns `resume_args_changed`. Such an `edit` keeps none of its earlier clips: if its clips folder already has clips, the resume stops with `output_not_empty`, and its message names the recorded command with `--force` (`resume` takes no `--force`); run the `edit` again with `--force` (and `--style action` for the earlier result, except for funny-moments).
 
-Statuses that are resumed: `interrupted` (also `running` with a dead process), `failed` and
-`low_memory`. Status `done` logs `nothing to resume` and exits 0. Sources of the record that
-are missing now log a WARNING (`resume_sources_changed`); the run continues. A project folder
+Statuses that are resumed: `interrupted` (also `running` with a dead process), `failed`,
+`low_memory` and `partial` (the run finished, but a step failed or a source was skipped, for
+example one source's HUD text could not be read; the others are cached, so the re-run is
+fast). Status `done` logs `nothing to resume` and exits 0. Sources of the record that
+are missing now log a WARNING (`resume_sources_changed`); the run continues. Resuming a
+`partial` `edit` keeps the clips it already exported and says so (`resume_clips_kept`, also in
+`--dry-run`). A project folder
 from someone else replays their recorded command, whose inputs are paths on your machine that
 the run reads: check them with `--dry-run` first.
 
@@ -2518,7 +2523,7 @@ process is gone on this computer, as `interrupted`.
 | `version`, `generator` | Format version and the writer |
 | `command`, `argv`, `cwd` | The command, its full argument list and its working directory |
 | `options_key` | Identifies the command and options |
-| `status` | `running`, `done`, `interrupted`, `failed` or `low_memory` |
+| `status` | `running`, `done`, `partial`, `interrupted`, `failed` or `low_memory` |
 | `pid`, `host`, `started`, `updated` | The process, its computer and times |
 | `exit_code`, `error` | Exit code and `{code, message}` of a finished run |
 | `sources` | The sources of the run |

@@ -14,7 +14,7 @@ import pytest
 
 import cutpoint.analyze
 from conftest import envelope, write
-from cutpoint import cache, cli, folders, memguard, procs, runstate
+from cutpoint import cache, cli, folders, jsonout, memguard, procs, progress, runstate
 from cutpoint.errors import FolderBusyError
 from cutpoint.ffmpeg_utils import MediaInfo
 from cutpoint.utils import command_line
@@ -122,6 +122,85 @@ def test_a_finished_run_is_not_resumed(project, monkeypatch, capsys):
     assert doc["outputs"]["resumed"] is False
     assert doc["outputs"]["resume"]["status_before"] == "done"
     assert calls == []
+
+
+def test_a_run_with_a_failed_step_ends_partial_and_resume_replays_it(
+    project, monkeypatch, capsys, caplog
+):
+    """#1480: a step that failed while the run went on (one source's HUD text) leaves no
+    ``done`` record: ``resume`` does not say there is nothing to resume."""
+
+    def cmd(a):
+        with progress.run(("ocr", "vlm")) as run:
+            with run.step("ocr"):
+                run.fail("OCR failed: skipped for a.mp4")
+            with run.step("vlm"):
+                pass
+
+    monkeypatch.setattr(cli, "_cmd_events", cmd)
+    assert cli.main(["events", "p"]) == 0
+    rec = read_progress(project)
+    assert rec["status"] == "partial" and rec["exit_code"] == 0 and rec["error"] is None
+    assert rec["steps"]["ocr"]["state"] == "failed"
+    caplog.clear()
+    code, doc = _resume(capsys, "--dry-run")
+    assert code == 0 and doc["outputs"]["resume"]["status_before"] == "partial"
+    assert "nothing to resume" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("command", "status", "clips", "shown"),
+    [("edit", "partial", "done", True), ("edit", "partial", "failed", False),
+     ("edit", "interrupted", "done", False), ("events", "partial", "done", False)],
+)  # fmt: skip
+def test_resume_says_the_clips_of_a_partial_edit_are_kept(
+    project, monkeypatch, capsys, command, status, clips, shown
+):
+    """The dry run and the envelope tell that the exported clips come from the earlier ranking
+    and how to export them again; only for a partial edit whose clips step finished."""
+    fake_events(monkeypatch)
+    _record(
+        project, command=command, status=status, argv=["events", "p"],
+        steps={"clips": {"state": clips, "done": 3, "total": 3, "pct": 100}},
+    )  # fmt: skip
+    code, doc = _resume(capsys, "--dry-run")
+    assert code == 0
+    got = [w for w in doc["warnings"] if w["code"] == "resume_clips_kept"]
+    assert bool(got) is shown
+    if shown:
+        assert "clips p --force" in got[0]["message"] and "assemble p" in got[0]["message"]
+
+
+def test_the_kept_clips_hint_gives_the_full_path_of_a_project_outside_the_projects_folder(
+    home, tmp_path, monkeypatch, capsys
+):
+    elsewhere = tmp_path / "work" / "p2"
+    elsewhere.mkdir(parents=True)
+    cache.save_json(elsewhere / "highlights.json", {"sources": []})
+    monkeypatch.chdir(tmp_path)
+    rec = runstate.Recorder("edit", ["edit", "x"], elsewhere, {})
+    rec.data.update(status="partial", cwd=str(tmp_path), steps={"clips": {"state": "done"}})
+    cache.save_json(elsewhere / runstate.FILE, rec.data)
+    assert cli.main(["resume", str(elsewhere), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert f"cutpoint clips {elsewhere} --force" in out
+    assert f"cutpoint assemble {elsewhere}` " in out
+
+
+def test_the_dry_run_prints_the_kept_clips_notice(project, capsys):
+    _record(
+        project, command="edit", status="partial", argv=["events", "p"],
+        steps={"clips": {"state": "done", "done": 3, "total": 3, "pct": 100}},
+    )  # fmt: skip
+    assert cli.main(["resume", "p", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "the clips already exported are kept" in out and "clips p --force" in out
+
+
+def test_a_run_without_a_failed_step_ends_done(project, monkeypatch):
+    fake_events(monkeypatch)
+    assert cli.main(["events", "p"]) == 0
+    assert read_progress(project)["status"] == "done"
 
 
 @pytest.mark.parametrize("content", [None, "not json"], ids=["missing", "unreadable"])
@@ -329,6 +408,18 @@ def test_no_resume_args_changed_otherwise(project, monkeypatch, capsys, status, 
     assert "resume_args_changed" not in [
         w["code"] for w in envelope(capsys.readouterr().out)["warnings"]
     ]
+
+
+@pytest.mark.parametrize(
+    ("status", "keeps"), [("partial", False), ("interrupted", True)], ids=["partial", "interrupted"]
+)
+def test_a_clips_run_after_a_partial_analysis_writes_its_own_record(project, status, keeps):
+    """Only an unfinished run keeps its record against an export; a partial one does not, and
+    replacing it is no ``resume_args_changed``."""
+    _record(project, command="analyze", argv=["analyze", "videos/a.mp4"], status=status)
+    with jsonout.run("clips") as res, runstate.record("clips", ["clips", "p"], project):
+        assert (read_progress(project)["command"] == "analyze") is keeps
+    assert "resume_args_changed" not in [w["code"] for w in res.warnings]
 
 
 # -- Windows review of #702 -------------------------------------------------------------------

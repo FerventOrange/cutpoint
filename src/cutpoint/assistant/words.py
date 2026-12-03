@@ -17,10 +17,15 @@ in different places can be joined into a sentence ("make her say ...").
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from cutpoint.errors import FFmpegError
+
+logger = logging.getLogger(__name__)
 
 NAME = "find_words"
 JSON_TOOL = f"{NAME} {{query, limit?}}"
@@ -131,7 +136,12 @@ def find(
     for source in sources:
         try:
             words = words_of(source) or []
-        except Exception:  # noqa: BLE001  a source whose words cannot be read has none
+        except (OSError, ValueError, FFmpegError):  # JSONDecodeError is a ValueError
+            logger.debug("cannot read the words of %s", source, exc_info=True)
+            words = []
+        except Exception:
+            logger.warning("Unexpected error reading the words of %s", source)
+            logger.debug("words failed", exc_info=True)
             words = []
         words = [w for w in words if isinstance(w, Mapping) and _times(w)]
         if not words:

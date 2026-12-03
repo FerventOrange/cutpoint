@@ -314,7 +314,7 @@ def test_a_worker_error_fails_only_the_keyframes_step(ocr_run, capsys) -> None:
     ocr_run.run(pre, stage=analyze._StepHook)
     got = [(g["step"], g["state"]) for g in progress_lines(capsys, drop=("elapsed_s",))]
     assert ("keyframes", "failed") in got
-    assert ocr_run.reads == ["a.mp4"]
+    assert ocr_run.reads == ["a.mp4", "b.mp4"]  # b.mp4 is read in its turn, and fails too
 
 
 def _ocr_warnings(caplog) -> list[tuple[int, str]]:
@@ -518,7 +518,7 @@ def test_a_non_memory_worker_error_still_only_warns(ocr_run, caplog) -> None:
     ("err", "reason"),
     [(RuntimeError("decoder broke\nmore detail"), "decoder broke"), (ValueError(), "ValueError")],
 )
-def test_an_inline_ocr_failure_names_every_source_not_read(ocr_run, caplog, err, reason) -> None:
+def test_an_inline_ocr_failure_names_every_source_that_failed(ocr_run, caplog, err, reason) -> None:
     def read(src, cancel):
         raise err
 
@@ -527,13 +527,36 @@ def test_an_inline_ocr_failure_names_every_source_not_read(ocr_run, caplog, err,
         ocr_run.run(stage=analyze._StepHook)
     want = (
         f"OCR failed ({reason}): menu filtering and HUD events (kill feed, banners, notices) "
-        "skipped for a.mp4 and 1 later source"
+        "skipped for a.mp4 and 1 other source"
     )
     assert _ocr_warnings(caplog) == [(logging.WARNING, want)]
     assert [(w["code"], w["message"], len(w["files"])) for w in res.warnings] == [
         ("step_failed", want, 2)
     ]
-    assert ocr_run.reads == ["a.mp4"]  # the layer stops at its first failure
+    assert ocr_run.reads == ["a.mp4", "b.mp4"]  # each source is read, whatever the others do
+
+
+def test_one_source_that_fails_is_skipped_and_the_others_are_read(ocr_run, caplog) -> None:
+    """#1480: a source whose OCR read raises does not stop the others; the layer still fails
+    at the end, naming it; its keyframes step is failed, so the run ends ``partial``
+    (tests/test_resume.py)."""
+
+    def read(src, cancel):
+        if src.name == "a.mp4":
+            raise RuntimeError("decoder broke")
+        return [{"t": 1.0, "type": "kill", "src": src.name}], {"menu_spans": [[1.0, 2.0]]}
+
+    ocr_run.read = read
+    with jsonout.run("analyze") as res:
+        ocr_run.run(stage=analyze._StepHook)
+    want = (
+        "OCR failed (decoder broke): menu filtering and HUD events (kill feed, banners, "
+        "notices) skipped for a.mp4"
+    )
+    assert _ocr_warnings(caplog) == [(logging.WARNING, want)]
+    assert [w["files"] for w in res.warnings] == [[str(ocr_run.paths[0])]]
+    assert ocr_run.reads == ["a.mp4", "b.mp4"]
+    assert ocr_run.seen == [[{"t": 1.0, "type": "kill", "src": "b.mp4"}]]  # b.mp4 is ranked
 
 
 @pytest.mark.parametrize("err", [_oom(), MemoryError()])

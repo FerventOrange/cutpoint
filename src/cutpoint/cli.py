@@ -734,9 +734,15 @@ def _cmd_resume(a: argparse.Namespace) -> int:
         logger.warning("%s: %s", message, ", ".join(missing))
         jsonout.warn("resume_sources_changed", message, missing)
     join = command_line
+    kept = runstate.partial_clips_notice(rec, project)
+    if kept:
+        logger.info("%s", kept)
+        jsonout.warn("resume_clips_kept", kept, [project])
     if a.dry_run:
         print(f"cutpoint {join(argv)}")
         print(f"  in {rec['cwd']}, last run {status}")
+        if kept:
+            print(f"  {kept}")
         for name, c in counts.items():
             done = f"{c['done']}/{c['total']} done" if c["total"] is not None else ""
             print(f"  {name}: {c['state']}{', ' + done if done else ''}")
@@ -3182,22 +3188,16 @@ def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         FFmpegError,
         OSError,
         ValueError,
-        TypeError,
-        LookupError,
-        AttributeError,
         RuntimeError,
         ImportError,
         subprocess.CalledProcessError,
         shutil.Error,
         urllib.error.URLError,
     ) as err:
-        # FileNotFoundError / FileExistsError are OSErrors; URLError too. TypeError, LookupError
-        # and AttributeError are fallbacks for a wrongly typed or shaped setting or file.
+        # FileNotFoundError / FileExistsError are OSErrors; URLError too. A wrongly typed or
+        # shaped setting or file is a ValueError, raised where it is read.
         logger.debug("command failed", exc_info=True)
         message = str(err)
-        if isinstance(err, (LookupError, AttributeError)):
-            detail = err.args[0] if isinstance(err, KeyError) and len(err.args) == 1 else message
-            message = f"{type(err).__name__}: {detail}" if detail else type(err).__name__
         logger.error("%s", message)
         jsonout.fail(jsonout.error_code(err), message)
         return 1
@@ -3205,6 +3205,16 @@ def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         logger.error("interrupted")
         jsonout.fail(jsonout.INTERRUPTED, "interrupted")
         return 130
+    except Exception as err:
+        logger.error(
+            "Unexpected error, this is a bug in Cutpoint; please report it with this output",
+            exc_info=True,
+        )
+        jsonout.fail(
+            jsonout.ERROR,
+            f"{type(err).__name__}: {err}; this is a bug in Cutpoint, please report it",
+        )
+        return 1
     return code if isinstance(code, int) else 0
 
 

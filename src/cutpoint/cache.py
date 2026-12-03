@@ -9,10 +9,13 @@ import io
 import json
 import logging
 import os
+import re
+import shutil
 import signal
 import socket
 import tempfile
 import time
+import uuid
 import zipfile
 import zlib
 from collections.abc import Callable, Collection, Iterator
@@ -133,11 +136,17 @@ class HeldOutputs:
         """Stop holding and apply the held changes in two phases: every file is staged
         first (a temp file in its folder, missing folders created, the mode of
         :func:`match_mode`); if any of that fails, the temp files and the new folders are
-        removed and the project is left untouched. Only then are the deletions made and the
-        temp files renamed onto their files (retried while locked, as :func:`save_bytes`), with
-        Ctrl+C, Ctrl+Break and SIGTERM deferred (:func:`_deferred_interrupts`). A file in
-        ``durable`` is flushed to disk (``fsync``) when staged and, on POSIX, its folder after
-        the renames, as :func:`save_bytes` does with ``durable``."""
+        removed and the project is left untouched. Only then, with Ctrl+C, Ctrl+Break and
+        SIGTERM deferred (:func:`_deferred_interrupts`), each file to replace or delete gets a
+        backup (``<name>.<hex>.bak``, a hard link) and the temp files are renamed onto their
+        files (retried while locked, as :func:`save_bytes`), so a file never goes missing. If a
+        rename fails, the files already changed are put back from their backups and the new
+        folders removed: the project has all the old files or all the new ones. A power cut or
+        a kill in the swap itself leaves ``*.bak`` files and the :data:`SAVING` marker,
+        which the next :func:`hold_outputs` on the folder restores from (marker present) or
+        deletes (no marker). A file in ``durable`` is flushed to disk
+        (``fsync``) when staged and, on POSIX, its folder after the renames, as
+        :func:`save_bytes` does with ``durable``."""
         with contextlib.suppress(ValueError):
             _HOLDS.remove(self)
         files, self.files = self.files, {}
@@ -166,21 +175,123 @@ class HeldOutputs:
                         tmp.unlink(missing_ok=True)
                     staged = []
                     raise
-            # A cancel in here takes effect once every file is in place: the project gets the
-            # whole new set, never part of it next to the old files.
-            with _deferred_interrupts():
-                for path, data in files.items():
-                    if data is None:
-                        path.unlink(missing_ok=True)
-                for tmp, path in staged:
-                    # os.replace, not Path.replace: tests patch cache.os.replace
-                    retry_locked(partial(os.replace, tmp, path), path, "replace")
+                # A cancel in here takes effect once the swap is done (or undone): the
+                # project never keeps part of the new set next to the old files.
+                with _deferred_interrupts():
+                    deleted = [path for path, data in files.items() if data is None]
+                    try:
+                        _swap(staged, deleted, self.folder / SAVING)
+                    except BaseException:
+                        for tmp, _ in staged:  # before created_dirs removes the empty folders
+                            with contextlib.suppress(OSError):
+                                tmp.unlink(missing_ok=True)
+                        raise
             for folder in dict.fromkeys(path.parent for _, path in staged if path in durable):
                 _fsync_dir(folder)
         finally:
             for tmp, _ in staged:  # those not renamed (a rename failed or was interrupted)
                 with contextlib.suppress(OSError):
                     tmp.unlink(missing_ok=True)
+
+
+# Cutpoint's marker of a save in progress in the held folder (not a lock: no ``.cutpoint-lock``)
+SAVING = ".held-outputs.cutpoint-saving"
+_BACKUP = re.compile(r"^(?P<name>.+)\.[0-9a-f]{8}\.bak$")  # <name>.<hex>.bak, see _swap
+
+
+def _swap(staged: list[tuple[Path, Path]], deleted: list[Path], marker: Path) -> None:
+    """Replace each file of ``staged`` (temp file, its file) with its temp file and delete the
+    files of ``deleted``, all or nothing. Every existing file first gets a backup in its
+    folder (a hard link, a copy where links fail), so a file never goes missing: the temp
+    file replaces it in one rename. If any step fails, the files already changed are put back
+    from their backups (new ones removed) and the error re-raised; when it all worked the
+    backups are removed. ``marker`` is written before anything is touched and removed at the
+    end, after a good save or a complete rollback: a marker left behind tells
+    :func:`_heal_backups` that a save stopped midway."""
+    if marker.parent.is_dir():  # not yet there: nothing to back up either
+        marker.write_bytes(b"")
+    clean = True  # the rollback put everything back
+    backups: list[tuple[Path, Path]] = []  # (backup, its file)
+    changed: list[Path] = []  # replaced, created or deleted
+    try:
+        for path in [*deleted, *(path for _, path in staged)]:
+            if not os.path.lexists(path):
+                continue
+            backup = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.bak")
+            try:
+                os.link(path, backup)
+            except OSError:  # no links here (another filesystem, FAT, exFAT): a copy
+                shutil.copy2(path, backup)
+            backups.append((backup, path))
+        for tmp, path in staged:
+            # os.replace, not Path.replace: tests patch cache.os.replace
+            retry_locked(partial(os.replace, tmp, path), path, "replace")
+            changed.append(path)
+        for path in deleted:
+            retry_locked(partial(path.unlink, missing_ok=True), path, "delete")
+            changed.append(path)
+    except BaseException:
+        backed = {path for _, path in backups}
+        for path in changed:
+            if path in backed:
+                continue  # the restore below replaces it
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as err:  # a new file stays; the old ones are still put back
+                logger.error("Could not remove %s: %s", path, err)
+        for backup, path in reversed(backups):
+            try:
+                if path in changed:
+                    retry_locked(partial(os.replace, backup, path), path, "replace")
+                backup.unlink(missing_ok=True)  # (gone after the replace)
+            except OSError as err:  # the old file stays under its backup name
+                clean = False
+                logger.error("Could not restore %s from %s: %s", path, backup, err)
+        if clean:
+            with contextlib.suppress(OSError):
+                marker.unlink(missing_ok=True)
+        raise
+    for backup, _ in backups:
+        with contextlib.suppress(OSError):
+            backup.unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        marker.unlink(missing_ok=True)
+
+
+def _heal_backups(folder: Path, names: Collection[str]) -> None:
+    """Clean up after a commit that was killed in its swap (:func:`_swap`). With the
+    :data:`SAVING` marker in ``folder`` the save stopped midway: a file of ``names`` (or in a
+    folder of them) that is missing is restored from its ``<name>.<hex>.bak``, the other
+    backups and the marker are deleted. Without the marker nothing is restored (a file a
+    finished save deleted on purpose stays gone) and the backups are deleted."""
+    marker = folder / SAVING
+    marked = marker.is_file()
+    for name in names:
+        top = folder / name
+        try:
+            found = list(top.rglob("*.bak")) if top.is_dir() else list(folder.glob(f"{name}.*.bak"))
+        except OSError:
+            continue
+        for bak in sorted(found):
+            m = _BACKUP.match(bak.name)
+            if m is None or not bak.is_file():
+                continue
+            target = bak.with_name(m["name"])
+            try:
+                if not marked or os.path.lexists(target):
+                    bak.unlink(missing_ok=True)
+                else:
+                    bak.replace(target)
+                    logger.info(
+                        "Restored %s from %s (a run ended in the middle of a save)",
+                        target,
+                        bak.name,
+                    )
+            except OSError as err:
+                logger.warning("Could not clean up %s: %s", bak, err)
+    if marked:
+        with contextlib.suppress(OSError):
+            marker.unlink(missing_ok=True)
 
 
 # Ctrl+C, and the stop signal the CLI raises KeyboardInterrupt for while a command runs:
@@ -261,6 +372,7 @@ def hold_outputs(folder: Path, names: Collection[str]) -> Iterator[HeldOutputs]:
     disk until :meth:`HeldOutputs.commit` (the yielded object). Leaving the block without a
     commit drops them.
     """
+    _heal_backups(folder, names)
     hold = HeldOutputs(folder, names)
     _HOLDS.append(hold)
     try:
