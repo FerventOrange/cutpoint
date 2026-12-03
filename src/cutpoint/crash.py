@@ -89,7 +89,9 @@ DT = 0.1
 G = 9.80665
 # 2: CLIP built with QuickGELU (dense scores and crash keys changed); 3: the crash share is
 # at least generic's (floor prompts), a profile without negatives takes generic's (#932)
-CRASH_VERSION = 3
+# 4: without an IMU the confidence is fused over the signals that exist, not 0.4 short
+CRASH_VERSION = 4
+DENSE_VERSION = 3  # the dense cache's own version: the crash confidence change did not touch it
 IMU_VERSION = 1
 # Crops of a dense window's frames, kept in each window of the store; 2: portrait frames are
 # cropped along the height (#1085 A182)
@@ -194,7 +196,7 @@ class CrashParams:
                 "pos": self.pos,
                 "neg": self.neg,
                 "floor": (self.floor_pos, self.floor_neg),
-                "v": CRASH_VERSION,
+                "v": DENSE_VERSION,
             }
         )
 
@@ -895,6 +897,16 @@ def _fuse(scores: dict[str, float], weights: dict[str, float], use: tuple[str, .
     return sum(weights[k] * scores.get(k, 0.0) for k in use) / max(tot, 1e-9)
 
 
+def _fused(
+    scores: dict[str, float], tel: dict[str, Any] | None, use: tuple[str, ...]
+) -> tuple[str, ...]:
+    """The signals of ``use`` that exist (``scores`` has them): without an IMU
+    (``tel["absent"]``) telemetry is left out, so the weights of the others are renormalised
+    instead of keeping its share of the denominator at 0."""
+    absent = bool((tel or {}).get("absent"))
+    return tuple(k for k in use if k in scores and not (k == "telemetry" and absent))
+
+
 # --------------------------------------------------------------------------- candidates
 def candidate_events(inp: SourceInputs, p: CrashParams) -> list[dict[str, Any]]:
     """Event spans of one source: telemetry shocks, plus strong spoken cues with
@@ -965,7 +977,11 @@ def score_candidate(inp: SourceInputs, c: dict[str, Any], p: CrashParams) -> dic
     from cutpoint.config import source_fingerprint  # noqa: PLC0415
 
     t0, t1 = c["t0"], c["t1"]
-    tel = telemetry_features(inp, t0, t1, p) if inp.imu is not None else {"score": 0.0}
+    tel = (
+        telemetry_features(inp, t0, t1, p)
+        if inp.imu is not None
+        else {"score": 0.0, "absent": True}  # no IMU: not a weak signal, no signal
+    )
     vis = visual_feature(inp, t0, t1)
     aud = audio_feature(inp, t0, t1)
     wrd = words_feature(inp, t0, t1)
@@ -976,7 +992,7 @@ def score_candidate(inp: SourceInputs, c: dict[str, Any], p: CrashParams) -> dic
         "audio": aud["score"],
         "words": wrd["score"],
     }
-    pre = _fuse(scores, w, ("telemetry", "visual", "audio", "words"))
+    pre = _fuse(scores, w, _fused(scores, tel, ("telemetry", "visual", "audio", "words")))
     return {
         **c,
         "source": str(inp.path),
@@ -1237,7 +1253,7 @@ def _confidence(c: dict[str, Any], w: dict[str, float]) -> float:
             if k in s:
                 s[k] *= 0.5 + 0.5 * moving
     use = tuple(k for k in ("telemetry", "visual", "dense", "audio", "words") if k in s)
-    return _fuse(s, w, use)
+    return _fuse(s, w, _fused(s, c.get("telemetry"), use))
 
 
 def _absorb(cands: list[dict[str, Any]]) -> list[dict[str, Any]]:

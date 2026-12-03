@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The default pick keeps a whole dialogue stretch longer than a third of the target length when it fits (#1479).
 - The `feed_quiet` self-check warns when the kill feed reads nothing while the rest of the HUD is read (#1491).
 - A source replaced at the same path no longer brings back its old dialogue or crashes, and two sources with one file name keep their own transcript lines (#1479).
+- Crashes in footage without telemetry are no longer held to a confidence of 0.60 (#1479).
 - Excited repeats such as "No! No! No!" stay in the transcript (#1479).
 - A score that moves by more than one at once (tennis 15, 30, 40) keeps its score events instead of switching the readout off (#1479).
 - Banners and on-screen lines in Chinese, Cyrillic and other scripts no longer damp each other as repeats (#1479).

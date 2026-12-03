@@ -726,7 +726,7 @@ def test_an_llm_crash_phrase_alone_makes_no_crash_candidate():
 
 
 def test_stale_dense_caches_are_not_read_and_do_not_break_the_check(tmp_path):
-    """CRASH_VERSION 3: the dense store is a new file; an old one stays harmless."""
+    """DENSE_VERSION 3 (CRASH_VERSION 3 before #1479): the dense store is a new file; an old one stays harmless."""
     src = tmp_path / "s.mp4"
     src.write_bytes(b"x")
     p = _generic_params()
@@ -1378,3 +1378,26 @@ def test_normal_view_reads_the_median_of_the_keyframes_in_the_window():
     assert crash._normal_view(edge, 0.0, 1.0) is False
     below = _hits_inputs([], kf=[0.59, 0.59], kf_t=[0, 1])
     assert crash._normal_view(below, 0.0, 1.0) is True
+
+
+def test_confidence_without_telemetry_is_fused_over_the_signals_that_exist():
+    """No IMU: telemetry is no signal, not a zero that holds 0.4 of the weight (the cap was 0.6)."""
+    w = dict(crash.CrashParams().weights)
+    scores = {"telemetry": 0.0, "visual": 0.9, "audio": 0.9, "words": 0.9}
+    assert crash._confidence(
+        {"scores": scores, "telemetry": {"score": 0.0, "absent": True}}, w
+    ) == (pytest.approx(0.9))
+    assert crash._confidence({"scores": scores, "telemetry": {"score": 0.0}}, w) < 0.6  # IMU read
+
+
+def test_a_candidate_scored_without_an_imu_is_marked_and_not_capped():
+    p = crash.CrashParams()
+    inp = replace(_inputs(spike=True), imu=None)
+    cand = {"t0": 30.0, "t1": 31.0, "origin": "words"}
+    scored = crash.score_candidate(inp, cand, p)
+    assert scored["telemetry"] == {"score": 0.0, "absent": True}
+    only = {k: v for k, v in scored["scores"].items() if k != "telemetry"}
+    w = dict(p.weights)
+    assert scored["pre_score"] == pytest.approx(
+        sum(w[k] * v for k, v in only.items()) / sum(w[k] for k in only), abs=1e-3
+    )
