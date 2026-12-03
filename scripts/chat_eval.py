@@ -40,7 +40,8 @@ it is reported as ``xfail`` or ``xpass`` and never counts as a failure or a regr
 
 It prints, per case, pass or fail with the failing checks; the pass rate per group and overall;
 with ``--runs`` over 1, the cases whose result changed between runs; the median and slowest
-turn; and the requests sent. ``--json`` also writes every turn's events, ops and lengths.
+turn; and the requests sent. ``--json`` also writes every turn's events, ops and lengths, and
+per exact op whether the model sent ``exact`` or code added it (``exact_by``).
 ``--compare old.json new.json`` lists the cases that regressed and those fixed.
 """
 
@@ -263,6 +264,14 @@ def check_cut_range_at(want: dict[str, Any], out: dict[str, Any]) -> str | None:
     return None if near else f"cut_range edit_from {froms}, want {at:g} +/- {tol:g}"
 
 
+def check_exact_ops(want: list[str], out: dict[str, Any]) -> str | None:
+    """The proposal has each op of ``want`` with ``"exact": true`` (sent by the model or set by
+    code on a find_words edge): a cut at the words that the export would move fails."""
+    ops = [o for o in (out.get("proposal") or {}).get("ops") or [] if isinstance(o, dict)]
+    plain = [w for w in want if not any(o.get("op") == w and o.get("exact") is True for o in ops)]
+    return f"no exact {plain} in ops {ops_of(out)}" if plain else None
+
+
 def check_changes_within(want: dict[str, Any], out: dict[str, Any]) -> str | None:
     """Every clip removed or shortened lies in the first (``from: start``) or last
     (``from: end``) ``seconds`` of the starting sequence as exported (``tolerance``, default
@@ -385,6 +394,7 @@ CHECKS: dict[str, Check] = {
     "length_after": check_length_after,
     "length_delta": check_length_delta,
     "cut_range_at": check_cut_range_at,
+    "exact_ops": check_exact_ops,
     "changes_within": check_changes_within,
     "no_mid_word": check_no_mid_word,
     "reply_match": check_reply_match,
@@ -668,6 +678,7 @@ class Budget:
         self.total = 0
         self.turn = 0
         self.refused = False  # a request was refused at the cap during the current case
+        self.sent: list[Any] = []  # the ops of each propose_edit call of the current case
 
     def spent(self) -> bool:
         return self.cap is not None and self.total >= self.cap
@@ -688,7 +699,11 @@ def counted(provider: Any, budget: Budget) -> Any:
             )
         budget.total += 1
         budget.turn += 1
-        return inner(*args, **kwargs)
+        reply = inner(*args, **kwargs)
+        for c in getattr(reply, "tool_calls", None) or []:
+            if c.name == "propose_edit":
+                budget.sent.append(c.arguments.get("ops"))
+        return reply
 
     provider.chat = chat
     return provider
@@ -872,6 +887,7 @@ class Runner:
         planner = edge_planner(self.app, p)
         before_edges = planner.plan(segments)
         self.budget.turn = 0
+        self.budget.sent = []
         t0 = time.perf_counter()
         r = self.client.post(
             f"/api/projects/{p.name}/assistant/turns",
@@ -915,6 +931,7 @@ class Runner:
             "after_length": round(ai_edges.length(segments, before_edges), 2),
         }
         if prop is not None:
+            out["exact_by"] = exact_by(prop.get("ops"), self.budget.sent)
             after_edges = planner.plan(prop["after"])
             out["after"] = [_row(s, cli) for s in prop["after"]]
             out["after_edges"] = {cli.get(k, k): v for k, v in after_edges.items()}
@@ -922,6 +939,35 @@ class Runner:
         rows = out["after"] if out["after"] is not None else before
         out["words"] = {s: planner.words(s) for s in {r["source"] for r in rows}}
         return out
+
+
+def exact_by(ops: Any, sent: list[Any]) -> list[dict[str, Any]]:
+    """Who made each exact op of the proposal ``ops`` exact: ``model`` when the model's
+    propose_edit call (``sent``, the last one with the same ops in the same order) has
+    ``"exact": true`` on it, ``code`` when code set it on a find_words edge, ``unknown`` when no
+    call matches (a proposal code offered)."""
+    ops = ops if isinstance(ops, list) else []
+    names = [o.get("op") if isinstance(o, dict) else None for o in ops]
+    raw: list[Any] | None = None
+    for s in reversed(sent):
+        if isinstance(s, str):  # some models send the list as a JSON string
+            try:
+                s = json.loads(s)
+            except ValueError:
+                continue
+        if (
+            isinstance(s, list)
+            and [o.get("op") if isinstance(o, dict) else None for o in s] == names
+        ):
+            raw = s
+            break
+    out = []
+    for n, op in enumerate(ops):
+        if not isinstance(op, dict) or op.get("exact") is not True:
+            continue
+        by = "unknown" if raw is None else "model" if raw[n].get("exact") is True else "code"
+        out.append({"pos": n + 1, "op": op.get("op"), "by": by})
+    return out
 
 
 def verdict(results: list[dict[str, Any]], xfail: bool) -> str:

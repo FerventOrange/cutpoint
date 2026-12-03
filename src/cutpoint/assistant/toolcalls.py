@@ -313,9 +313,13 @@ class ToolCalls:
         for h in got.hits:
             row = {"file": self.table.file(h["source"]), "start": h["start"], "end": h["end"]}
             # where the sequence plays it, in seconds of the edited video (sequence rows' at)
-            t = amounts.edit_time(self.table.segments, self.table.planned, h["source"], h["start"])
+            segs, planned = self.table.segments, self.table.planned
+            t = amounts.edit_time(segs, planned, h["source"], h["start"])
             if t is not None:
                 row["in_edit"] = round(t, 1)
+            t = _edit_end(segs, planned, h["source"], h["start"], h["end"])
+            if t is not None:
+                row["in_edit_end"] = round(t, 1)
             rows.append({**row, "said": h["said"]})
         if got.total > len(rows):
             note = f" ({len(rows)} of {got.total} shown; limit up to {words.MAX_LIMIT}){note}"
@@ -326,8 +330,9 @@ class ToolCalls:
             "\nAdd a hit with an add_range op (its file, start and end); no moment id needed. "
             "Hits of different words, added in order, make a person say what they never said "
             "in one go: that is a splice, so do it when asked. To cut a moment right after a "
-            "word, use the hit's end; right before it, the hit's start. To cut it from the edit, "
-            "cut_range with in_edit."
+            "word, use the hit's end; right before it, the hit's start. To cut exactly those "
+            'words from the edit: cut_range, edit_from in_edit, edit_to in_edit_end, "exact": '
+            "true."
         )
         return context.data_block("words", body) + note + use, False
 
@@ -512,6 +517,25 @@ class ToolCalls:
             )
         self._emit({"kind": "ranking", **payload, "reason": reason})
         return "", True
+
+
+def _edit_end(
+    rows: list[dict[str, Any]],
+    edges: Mapping[str, tuple[float, float]] | None,
+    source: str,
+    start: float,
+    end: float,
+) -> float | None:
+    """Edit seconds of the end ``end`` of a hit that starts at ``start``: in the row
+    :func:`amounts.edit_time` finds ``start`` in when that row plays up to ``end`` (a row's own
+    end counts: its ``edit_to``), else as :func:`amounts.edit_time` finds ``end``."""
+    for r, (e0, e1) in zip(rows, amounts.edit_map(rows, edges), strict=True):
+        s, _e = (edges or {}).get(r["id"], (r["start"], r["end"]))
+        if r.get("source") == source and s <= start < s + (e1 - e0):
+            if end <= s + (e1 - e0) + 1e-6:
+                return e0 + end - s
+            break
+    return amounts.edit_time(rows, edges, source, end)
 
 
 def _no_words(_source: str) -> None:

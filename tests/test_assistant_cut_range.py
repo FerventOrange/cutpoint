@@ -20,9 +20,11 @@ import numpy as np
 import pytest
 
 from assistant_helpers import CANDS, SEQ, A, B, FakeProvider, call, durations, project, run
-from cutpoint import sequence
-from cutpoint.assistant import amounts, context, edges, ops, prompting
+from conftest import needs_ffmpeg, write
+from cutpoint import sequence, sources
+from cutpoint.assistant import amounts, context, edges, ops, prompting, session
 from cutpoint.assistant.amounts import WORD_EDGE_S
+from cutpoint.assistant.providers import Reply
 from cutpoint.boundaries import EPS, FORWARD_INTO_PICK_S, Span, SpeechMap, SpeechSettings
 from cutpoint.boundaries import fit_end as fit_end
 from cutpoint.boundaries import fit_start as fit_start
@@ -654,6 +656,161 @@ def test_a_turn_cuts_the_first_seconds_and_says_what_code_cut() -> None:
     assert turn.view()["events"][0]["text"] == (
         "op 1 (keep_range): edit_from 99 is past the end of the edit (24.0 s)"
     )
+
+
+# -- range ops at find_words edges (#1470) ---------------------------------------------------------
+
+
+def _word(text: str, start: float, end: float) -> dict[str, Any]:
+    return {"word": f" {text}", "start": start, "end": end}
+
+
+# c2 (40-50) plans 38.85-53.1: "so we go" runs into its start (a lead from 38.85) and "went up
+# the big hill." past its end (a tail to 53.1)
+SPOKEN = {
+    A: [
+        _word("so", 39.0, 39.4),
+        _word("we", 39.5, 39.8),
+        _word("go", 39.9, 40.6),
+        _word("went", 49.0, 49.5),
+        _word("up", 49.6, 50.1),
+        _word("the", 50.2, 50.5),
+        _word("big", 50.6, 51.0),
+        _word("hill.", 51.1, 51.6),
+    ]
+}
+
+
+def spoken_project(planner: Any = None, segments=SEQ, said=SPOKEN, length=100.0) -> Any:
+    p = project(segments)
+    p.edges = planner if planner is not None else PurePlanner(said, {}, length)
+    p.words = said.get
+    return p
+
+
+def hit_row(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """The first find_words hit of the last tool result."""
+    body = messages[-1]["content"].split("<<<DATA words>>>\n", 1)[1]
+    return json.loads(body.split("\n", 1)[0])
+
+
+def range_at_hit(op: str, query: str, shift=(0.0, 0.0), **extra: Any) -> FakeProvider:
+    """A model that finds ``query``, then sends ``op`` from the hit's in_edit to its
+    in_edit_end (each moved by ``shift``), with ``extra`` fields."""
+
+    def propose(messages: list[dict[str, Any]]) -> Any:
+        h = hit_row(messages)
+        edges_ = {"edit_from": h["in_edit"] + shift[0], "edit_to": h["in_edit_end"] + shift[1]}
+        return call("propose_edit", summary="Cut", ops=[{"op": op, **edges_, **extra}])
+
+    return FakeProvider([call("find_words", query=query), propose, Reply("Done.")])
+
+
+def planned_length(p: Any, rows: list[dict[str, Any]]) -> float:
+    return edges.length(rows, p.edges.plan(rows))
+
+
+@pytest.mark.parametrize(
+    ("op", "query", "want", "kept"),
+    [
+        # in c2's planned tail: c2 ends at "the" and an exact piece plays from after "big"
+        ("cut_range", "the big", [(38.85, 50.2), (51.0, 53.1)], None),
+        # in c2's planned lead: before "we" and from after it
+        ("cut_range", "we", [(38.85, 39.5), (39.8, 53.1)], None),
+        # keep only the words: the other clips go
+        ("keep_range", "went up the big hill", [(49.0, 51.6)], 2.6),
+    ],
+    ids=["tail", "lead", "keep"],
+)
+def test_a_range_op_at_find_words_edges_cuts_exactly_at_the_words(
+    op: str, query: str, want: list[tuple[float, float]], kept: float | None
+) -> None:
+    """#1470: find_words, then a cut_range (keep_range) from in_edit to in_edit_end without
+    exact: code puts both edges on the words and makes the op exact, so the cut is at the words
+    also in the clip's planned tail or lead, and the edit loses exactly the words' span."""
+    p = spoken_project()
+    turn = run(range_at_hit(op, query), "cut those words", proj=p)
+    prop = turn.view()["events"][-1]
+    assert prop["kind"] == "proposal", turn.view()["events"]
+    assert prop["ops"][0]["exact"] is True  # kept for the rebase on save
+    got = [(r["start"], r["end"]) for r in prop["after"] if r["source"] == A and r.get("exact")]
+    assert got == pytest.approx(want)
+    before = planned_length(p, SEQ)
+    if kept is None:
+        span = next(h for h in turn.view()["events"] if h.get("name") == "find_words")["hits"][0]
+        expected = before - (span["end"] - span["start"])
+    else:
+        expected = kept
+    assert planned_length(p, prop["after"]) == pytest.approx(expected, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    ("shift", "extra"),
+    [
+        ((0.0, 0.0), {"exact": False}),  # the model said no
+        ((-0.3, -0.3), {}),  # both edges 0.3 s off the words
+        ((0.0, 1.0), {}),  # one edge on a word, the other 1 s past it
+    ],
+    ids=["exact-false", "off-by-0.3", "one-edge-off"],
+)
+def test_a_range_op_not_wholly_at_find_words_edges_stays_plain(
+    shift: tuple[float, float], extra: dict[str, Any]
+) -> None:
+    p = spoken_project()
+    turn = run(range_at_hit("cut_range", "the big", shift, **extra), "cut those words", proj=p)
+    prop = turn.view()["events"][-1]
+    assert prop["kind"] == "proposal", turn.view()["events"]
+    assert prop["ops"][0].get("exact", False) is False
+    assert not any(r.get("exact") for r in prop["after"])
+
+
+def test_the_edit_s_own_start_is_no_edge_and_the_other_edge_decides() -> None:
+    """A cut from the edit's start to the end of "we" (in c2's lead): only that edge counts."""
+    p = spoken_project()
+    fake = range_at_hit("cut_range", "so we")
+    fake.script[1] = lambda messages: call(
+        "propose_edit",
+        summary="Cut",
+        ops=[{"op": "cut_range", "edit_from": 0, "edit_to": hit_row(messages)["in_edit_end"]}],
+    )
+    turn = run(fake, "cut the start", proj=p)
+    prop = turn.view()["events"][-1]
+    assert prop["kind"] == "proposal", turn.view()["events"]
+    assert prop["ops"][0]["exact"] is True
+    assert (prop["after"][0]["start"], prop["after"][0]["exact"]) == (39.8, True)
+
+
+@needs_ffmpeg
+def test_a_range_op_made_exact_at_words_gets_the_new_footage_refusal(
+    video: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1464 through #1470: with 1.5 s pads r0 3.0-4.0 plays 2.1-5.5 and r1 7.0-8.0 plays
+    6.45-9.5 (its lead starts a breath before "hey"); that lead held r0's tail at 5.5. A cut of
+    "hey" in r1's lead that code made exact leaves r1 an exact stub of that lead, and r0's tail
+    would run on over footage the edit did not play: the op is refused, not cut plain."""
+    said = [_word("w", s, e) for s, e in [(1.0, 1.5), (1.6, 2.0), (5.0, 5.5), (5.6, 6.0)]]
+    said += [_word("hey", 6.6, 6.9), _word("w", 7.1, 7.6)]
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: said)
+    folder = home / "projects" / "p"
+    write(folder / "highlights.json", json.dumps({"style": "action", "candidates": []}))
+    planner = edges.EdgePlanner(folder, resolve=Path).timed(
+        edges.Timing(
+            smart_tail=False, options=edges.ExportOptions(extend_start=1.5, extend_end=1.5)
+        )
+    )
+    src = str(video)
+    rows = [
+        {"id": "r0", "source": src, "start": 3.0, "end": 4.0, "label": "r0"},
+        {"id": "r1", "source": src, "start": 7.0, "end": 8.0, "label": "r1"},
+    ]
+    assert planner.plan(rows) == {"r0": pytest.approx((2.1, 5.5)), "r1": pytest.approx((6.45, 9.5))}
+    p = session.Project([], rows, ops.Durations({src: 10.0}, lambda _p: None), "", "k")
+    p.edges, p.words = planner, {src: said}.get
+    turn = run(range_at_hit("cut_range", "hey"), "cut where he says hey", proj=p)
+    events = turn.view()["events"]
+    assert not any(e["kind"] == "proposal" for e in events), events
+    refused = next(e for e in events if e["kind"] == "rejected")
+    assert ops.NEW_FOOTAGE in refused["text"] and refused["text"].endswith(ops.CUT_FIX)
 
 
 def rules_of(fake: FakeProvider) -> str:

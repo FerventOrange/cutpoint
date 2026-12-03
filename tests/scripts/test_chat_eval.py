@@ -152,6 +152,44 @@ def test_cut_range_at_reads_the_edited_video_time() -> None:
     assert ce.check_cut_range_at({"edit_from": 102}, outcome(None)) == "no cut_range op"
 
 
+def test_exact_ops_wants_each_op_with_exact_true() -> None:
+    cut = {"op": "cut_range", "edit_from": 10.2, "edit_to": 11.0}
+    out = outcome(["h001"])
+    out["proposal"] = {"ops": [{"op": "remove", "id": "h002"}, {**cut, "exact": True}]}
+    assert ce.check_exact_ops(["cut_range"], out) is None
+    out["proposal"] = {"ops": [cut, {**cut, "exact": False}]}
+    assert ce.check_exact_ops(["cut_range"], out) == (
+        "no exact ['cut_range'] in ops ['cut_range', 'cut_range']"
+    )
+    assert ce.check_exact_ops(["cut_range"], outcome(None)) == "no exact ['cut_range'] in ops []"
+
+
+def test_exact_by_tells_the_model_s_exact_from_the_one_code_added() -> None:
+    final = [
+        {"op": "remove", "id": "h002"},
+        {"op": "cut_range", "edit_from": 10.2, "edit_to": 11.0, "exact": True},
+        {"op": "trim", "id": "h001", "end": 5.0, "exact": True},
+    ]
+    sent = [
+        [{"op": "remove", "id": "m2"}],  # an earlier call, sent back
+        [
+            {"op": "remove", "id": "m2"},
+            {"op": "cut_range", "edit_from": 10.25, "edit_to": 11.0},
+            {"op": "trim", "id": "m1", "end": 5.0, "exact": True},
+        ],
+    ]
+    assert ce.exact_by(final, sent) == [
+        {"pos": 2, "op": "cut_range", "by": "code"},
+        {"pos": 3, "op": "trim", "by": "model"},
+    ]
+    assert ce.exact_by(final, [json.dumps(sent[1])]) == ce.exact_by(final, sent)  # as a string
+    assert ce.exact_by(final, sent[:1]) == [
+        {"pos": 2, "op": "cut_range", "by": "unknown"},  # no call sent these ops
+        {"pos": 3, "op": "trim", "by": "unknown"},
+    ]
+    assert ce.exact_by(final[:1], sent) == []
+
+
 def test_compact_reports_cli_ids() -> None:
     cli = {"aaa": "h001", "bbb": "h002"}
     prop = {
@@ -461,6 +499,9 @@ def test_runner_plays_a_case_through_the_turn_routes(work: Path, home: Path) -> 
     }
     assert case["verdict"] == "pass" and run["requests"] == 1 == len(fake.requests)
     assert run["proposal"]["ops"] == [{"op": "remove", "id": "h015"}]
+    assert run["exact_by"] == []  # no exact op
+    # the model's own propose_edit ops, as sent (short ids)
+    assert [[op["op"] for op in ops_] for ops_ in runner.budget.sent] == [["remove"]]
     assert run["before_length"] > run["after_length"] > 0
     assert "words" not in run  # not in the report
     # the edges were planned from the fixture words: the export moved past the raw ranges
