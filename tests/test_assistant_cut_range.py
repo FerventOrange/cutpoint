@@ -765,6 +765,23 @@ def test_a_range_op_not_wholly_at_find_words_edges_stays_plain(
     assert not any(r.get("exact") for r in prop["after"])
 
 
+def test_a_range_op_with_both_edges_at_clip_edges_stays_plain() -> None:
+    """#1470 F4: edges at a clip's edges are set but on no word; with no edge on a word the op
+    is not made exact, even after a find_words search."""
+    p = spoken_project()
+    spans_ = amounts.edit_map(SEQ, p.edges.plan(SEQ))
+    e0, e1 = spans_[[r["id"] for r in SEQ].index("c3")]
+    op = {"op": "cut_range", "edit_from": e0, "edit_to": e1}
+    fake = FakeProvider(
+        [call("find_words", query="the big"), call("propose_edit", summary="Cut", ops=[op])]
+    )
+    turn = run(fake, "cut the crash", proj=p)
+    prop = turn.view()["events"][-1]
+    assert prop["kind"] == "proposal", turn.view()["events"]
+    assert prop["ops"][0].get("exact", False) is False
+    assert not any(r.get("exact") for r in prop["after"])
+
+
 def test_the_edit_s_own_start_is_no_edge_and_the_other_edge_decides() -> None:
     """A cut from the edit's start to the end of "we" (in c2's lead): only that edge counts."""
     p = spoken_project()
