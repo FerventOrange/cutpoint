@@ -1315,6 +1315,24 @@ def test_another_holds_heal_also_restores_what_the_killed_save_held(tmp_path):
     assert tree(tmp_path) == {"a.json": b"old a"}
 
 
+@pytest.mark.parametrize(
+    "listed", ['["../outside", "/abs", "C:\\\\x", "../outside/y.json", 5, ""]', '"abc"', "{}"]
+)
+def test_a_marker_never_sends_the_heal_outside_the_folder(tmp_path, listed):
+    """The names in a marker are not trusted: nothing outside the held folder is touched and
+    the hold does not raise; a marker that is no list leaves the hold's own names."""
+    folder = tmp_path / "proj"
+    write(folder / cache.SAVING, listed)
+    write(tmp_path / "outside" / "y.json.0123abcd.bak", b"outside")
+    write(tmp_path / "outside.0123abcd.bak", b"sibling")
+    write(folder / "a.json.0123abcd.bak", b"old a")
+    before = tree(tmp_path / "outside"), (tmp_path / "outside.0123abcd.bak").read_bytes()
+    with cache.hold_outputs(folder, ["a.json"]):
+        pass
+    assert (tree(tmp_path / "outside"), (tmp_path / "outside.0123abcd.bak").read_bytes()) == before
+    assert tree(folder) == {"a.json": b"old a"}
+
+
 def test_without_the_marker_a_backup_is_deleted_not_restored(tmp_path):
     """A file a finished save deleted on purpose is not brought back by a stray backup."""
     write(tmp_path / "a.json.0123abcd.bak", b"old a")

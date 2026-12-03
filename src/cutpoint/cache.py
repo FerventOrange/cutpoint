@@ -20,7 +20,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Collection, Iterator
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
 from cutpoint import paths, procs, state
@@ -266,6 +266,21 @@ def _swap(
     _drop(marker)
 
 
+def _inside(folder: Path, name: Any) -> bool:
+    """Whether ``name`` (read from a marker, so not trusted) is a relative name of a file or
+    folder inside ``folder``: no absolute path of either OS, no ``..``."""
+    if not isinstance(name, str) or not name:
+        return False
+    if PurePosixPath(name).is_absolute() or PureWindowsPath(name).is_absolute():
+        return False
+    if ".." in PurePosixPath(name).parts or ".." in PureWindowsPath(name).parts:
+        return False
+    try:
+        return (folder / name).resolve().is_relative_to(folder.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _heal_backups(folder: Path, names: Collection[str]) -> None:
     """Clean up after a commit that was killed in its swap (:func:`_swap`). With the
     :data:`SAVING` marker in ``folder`` the save stopped midway: a file of ``names`` (or in a
@@ -279,8 +294,9 @@ def _heal_backups(folder: Path, names: Collection[str]) -> None:
     if marked:
         try:
             listed = json.loads(marker.read_text(encoding="utf-8"))
-            names = {*names, *(n for n in listed if isinstance(n, str))}
-        except (OSError, ValueError, TypeError):
+            if isinstance(listed, list):
+                names = {*names, *(n for n in listed if _inside(folder, n))}
+        except (OSError, ValueError):
             pass
     for name in names:
         top = folder / name
