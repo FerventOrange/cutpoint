@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A re-analysis such as `rerank --analyze` records the time of its new analysis, so the vision time cap of a later run over cached sources follows it (#1543).
 - `clips --ids` and `assemble <project> --ids` no longer export an overlapping stretch twice: an id that overlaps one named before it is left out with a warning (#1479).
 - HUD regions land on the HUD of 21:9, 4:3 and vertical footage; such footage is discovered and read again once (#1265).
 - Phone clips with a rotation tag are read, analysed and exported upright at the size they play, instead of squashed or as landscape (#1032).

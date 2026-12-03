@@ -1600,3 +1600,32 @@ def test_a_ranking_the_swap_cannot_put_back_is_kept_where_no_heal_removes_it(
         pass
     assert kept.read_bytes() == b"kept ranking"
     assert kept in projectdelete.make_plan(project).items
+
+
+@pytest.mark.parametrize(("took", "earlier_max", "want"), [(137.0, 3.05, 137.0), (2.0, 50.0, 50.0)])
+def test_an_analysis_again_raises_the_longest_analysis_time(
+    home, tmp_path, monkeypatch, took, earlier_max, want
+):
+    """#1543: rerank --analyze runs analyze with the earlier total_s; its own time counts too."""
+    project = make_project(home, tmp_path)
+    hl = read(project)
+    hl["timings"].update(total_s=3.0, analysis_max_s=earlier_max)
+    (project / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    monkeypatch.setattr(analyze.time, "perf_counter", lambda: took)
+    monkeypatch.setattr(analyze, "report_highlights", lambda *a, **k: None)
+    held = SimpleNamespace(commit=lambda: None)
+    analyze._write_outputs(
+        hl,
+        None,
+        [],
+        "",
+        hl["timings"],
+        0.0,
+        3.0,
+        None,
+        held,
+        project,  # type: ignore[arg-type]
+    )
+    saved = read(project)["timings"]
+    assert saved["analysis_max_s"] == want
+    assert saved["total_s"] == 3.0 and saved["rerank_s"] == took

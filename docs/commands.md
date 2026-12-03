@@ -1388,7 +1388,8 @@ the strength of the stretch that boosted it. `timings` holds the seconds each st
 analysis; a re-rank of an earlier analysis (`events` on action-cam projects, `360 analyze`,
 `crashes --reanalyze`) keeps that `total_s` and records its own time as `rerank_s`.
 `analysis_max_s` is the longest analysis of the project so far (the largest `total_s` any
-analysis recorded); a re-rank keeps it, and a later `--vision` run over cached sources measures
+analysis recorded, or the time of a re-analysis (`rerank --analyze`, `events` on action-cam,
+`360 analyze`, `crashes --reanalyze`) when longer); a plain re-rank, with no new analysis, keeps it, and a later `--vision` run over cached sources measures
 its vision time cap against it.
 `timings.sources` breaks the same run down per source (one entry per recovered part, with its
 `offset`): `source` (the path as in `sources[].path`), `probe_s`, `audio_extract_s`,

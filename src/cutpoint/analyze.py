@@ -3444,9 +3444,10 @@ def _write_outputs(
         timings["total_s"] = earlier_total_s
         timings["rerank_s"] = took
     # the longest analysis time of the project so far (#1479), for the vision budget of a later
-    # run over cached sources; read before highlights.json is replaced
+    # run over cached sources; read before highlights.json is replaced. A re-analysis
+    # ran an analysis of ``took`` too, whatever total_s keeps.
     earlier = reanalyze.project_total_s(out_dir)
-    timings["analysis_max_s"] = max(timings["total_s"], earlier or 0.0)
+    timings["analysis_max_s"] = max(timings["total_s"], took, earlier or 0.0)
     # Text mode's line endings, as a plain write_text gave them; highlights.json last, so
     # the commit renames it last.
     cache.save_bytes(out_dir / TRANSCRIPT, transcript.replace("\n", os.linesep).encode("utf-8"))
