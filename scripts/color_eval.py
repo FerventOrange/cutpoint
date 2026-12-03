@@ -5,8 +5,9 @@ cache or to any project.
 For every window it samples the frames an export would measure (:func:`cutpoint.color.sample_stats`,
 timed: all-intra sources decode every frame), runs :func:`cutpoint.color.estimate` for each mode
 (``auto``, ``underwater``) and levels variant (``luma`` and the per-channel ``channel``; the
-one each mode exports with, :data:`cutpoint.color.MODE_LEVELS`, is marked ``*``) and prints one
-table per window:
+one each mode exports with, :data:`cutpoint.color.MODE_LEVELS`, is marked ``*``; an
+``underwater`` export falls back to ``luma`` when ``channel`` is vetoed) and prints one table
+per window:
 
 - mode, levels, skip reason (``-`` when graded; ``good``, ``log``, ``360``,
   ``veto_clipped``, ``veto_cast``, ``veto_m3`` for too much colour, ``veto_m3_drop``

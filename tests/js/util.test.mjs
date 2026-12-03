@@ -240,6 +240,7 @@ test('colorNote groups the reasons clips were left as is, counts each when there
       ' Color: no clips graded (360 footage: 1, log footage: 1, frames could not be read: 1, would add a color cast: 1,'
       + ' would oversaturate: 1, veto_new: 1, would wash out the color: 1, already looked good: 1).'],
     [auto('veto_faded', 'veto_m3_drop', null), ' Color: 1 of 3 clips graded; 2 left as is (would wash out the color).'], // PR #495: one reason
+    [['veto_both', null].map((s) => graded('underwater', s)), ' Color: 1 of 2 clips graded; 1 left as is (no underwater grade passed the checks).'],
     [auto(null, null), ' Color: all 2 clips graded.'],
     [auto(null), ' Color: 1 clip graded.'],
     [[{ file: 'a.mp4', color: null }, { file: 'b.mp4' }], ''], // Color Off, or an export from before --color
