@@ -19,7 +19,7 @@ import pytest
 from conftest import StubTranscriber, media_info, needs_ffmpeg, write
 from cutpoint import analyze, cache, ffmpeg_utils, scenes
 from cutpoint.errors import FFmpegError, LowMemoryError
-from cutpoint.ffmpeg_utils import RunCancelled
+from cutpoint.ffmpeg_utils import RunCancelled, find_tool
 from cutpoint.styles import get_style
 from cutpoint.transcribe import transcript_name
 from scene_helpers import scene_world
@@ -414,7 +414,7 @@ def cut_clip(tmp_path) -> Path:
     """A 4 s 64x48 clip with one hard cut at 2 s (a test pattern, then flat white)."""
     out = tmp_path / "cut.mp4"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          "testsrc2=size=64x48:rate=10:duration=2", "-f", "lavfi", "-i",
          "color=c=white:size=64x48:rate=10:duration=2", "-filter_complex",
          "[0][1]concat=n=2:v=1[v]", "-map", "[v]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
@@ -555,7 +555,7 @@ def test_a_cancel_stops_a_real_scan_long_before_it_would_finish(tmp_path, monkey
 
     clip = tmp_path / "gray.mp4"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          "color=c=gray:s=320x180:r=30:d=120", "-c:v", "libx264", "-pix_fmt", "yuv420p",
          str(clip)],
         check=True,

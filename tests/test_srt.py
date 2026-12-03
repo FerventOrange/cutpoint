@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -15,7 +14,7 @@ import pytest
 from conftest import media_info, needs_ffmpeg, transcribed_both
 from cutpoint import assemble, cache, clips, jsonout, planning, sources, srt, timeline
 from cutpoint.config import path_key
-from cutpoint.ffmpeg_utils import MediaInfo
+from cutpoint.ffmpeg_utils import MediaInfo, find_tool
 from export_helpers import install_fake_export
 
 
@@ -282,7 +281,7 @@ def test_renamed_clip_uses_its_own_srt_in_the_final(tmp_path):
 def _lavfi_clip(out: Path, seconds: float, audio: float | None = None) -> None:
     """A 64x48 clip of ``seconds``; its audio runs ``audio`` s (default: as long)."""
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          f"testsrc=size=64x48:rate=10:duration={seconds}", "-f", "lavfi", "-i",
          f"sine=frequency=440:sample_rate=48000:duration={audio or seconds}", "-c:v", "libx264",
          "-pix_fmt", "yuv420p", "-c:a", "aac", *([] if audio else ["-shortest"]), str(out)],
@@ -334,7 +333,7 @@ def test_assemble_cut_srt_follows_where_concat_starts_each_clip(tmp_path, monkey
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: words)
     assemble.assemble(clips_dir)
     keyframes = subprocess.run(
-        [shutil.which("ffprobe"), "-v", "error", "-select_streams", "v", "-skip_frame", "nokey",
+        [find_tool("ffprobe"), "-v", "error", "-select_streams", "v", "-skip_frame", "nokey",
          "-show_entries", "frame=pts_time", "-of", "csv=p=0", str(tmp_path / "final.mp4")],
         capture_output=True, text=True, check=True,
     ).stdout.replace(",", " ").split()  # fmt: skip

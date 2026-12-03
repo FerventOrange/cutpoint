@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -23,7 +22,7 @@ import pytest
 import pano_helpers as helpers
 from conftest import media_info, needs_ffmpeg, remap
 from cutpoint import cache, config
-from cutpoint.ffmpeg_utils import probe
+from cutpoint.ffmpeg_utils import find_tool, probe
 from cutpoint.pano import candidates as C
 from cutpoint.pano import director as D
 from cutpoint.pano import geometry as G
@@ -436,7 +435,7 @@ def test_level_forward_preview_renders_a_synthetic_dfisheye(home, tmp_path) -> N
     cam.mkdir()
     src = cam / "fisheye.mp4"  # not an X3 name: no _00_.insv, no IMU
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          "testsrc2=size=640x320:rate=30:duration=3", "-f", "lavfi", "-i",
          "sine=frequency=440:sample_rate=48000:duration=3", "-c:v", "libx264",
          "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(src)],

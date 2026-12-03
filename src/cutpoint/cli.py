@@ -1475,7 +1475,10 @@ def _cmd_cache(a: argparse.Namespace) -> None:
 
 def _cmd_capabilities(a: argparse.Namespace) -> None:
     from cutpoint import capabilities  # noqa: PLC0415 - probes ffmpeg, only when asked
+    from cutpoint.ffmpeg_utils import find_tool  # noqa: PLC0415
 
+    for tool in ("ffmpeg", "ffprobe"):  # no ffmpeg: nothing below can say what it encodes with
+        find_tool(tool)  # raises FFmpegNotFoundError: ffmpeg_missing, exit 1
     data = capabilities.report()
     if not jsonout.active():
         print(capabilities.format_report(data))

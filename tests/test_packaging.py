@@ -291,6 +291,50 @@ echo "hint=$OLLAMA_HINT"
     assert "curl -fsSL https://ollama.com/install.sh | sh" in done.stdout
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("sh") is None,
+    reason="install.sh is POSIX-only (Git Bash mangles the sh -c script on Windows)",
+)
+@pytest.mark.parametrize(
+    ("value", "on"),
+    [("", 0), ("0", 0), ("no", 0), ("No", 0), ("NO", 0), ("false", 0), ("False", 0),
+     ("FALSE", 0), ("off", 0), ("Off", 0), ("OFF", 0), ("1", 1), ("yes", 1), ("true", 1),
+     ("cuda", 1)],
+)  # fmt: skip
+def test_install_sh_is_on_reads_off_values_in_any_case(value, on):
+    """`CUTPOINT_LITE=False` or `Off` installed lite: only some spellings counted as off (#1476)."""
+    harness = _install_sh_functions() + f"is_on '{value}'\n"
+    done = subprocess.run(
+        ["sh", "-c", harness], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert done.returncode == (0 if on else 1), done.stderr
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("sh") is None,
+    reason="install.sh is POSIX-only (Git Bash mangles the sh -c script on Windows)",
+)
+@pytest.mark.parametrize(("no_ffmpeg", "code"), [(0, 1), (1, 0)])
+def test_install_sh_exits_non_zero_when_ffmpeg_is_missing_after_the_install(no_ffmpeg, code):
+    """A failed ffmpeg install ended with exit 0 and "Cutpoint is installed" (#1476); only
+    --no-ffmpeg makes it a success."""
+    harness = (
+        _install_sh_functions()
+        + f"""
+parse_args() {{ NO_FFMPEG={no_ffmpeg}; DRY_RUN=0; }}; detect_os() {{ :; }}; setup_path() {{ :; }}; choose_backend() {{ :; }}
+resolve_source() {{ :; }}; install_ffmpeg() {{ FFMPEG_MISSING=1; }}; ensure_uv() {{ :; }}; sync_bin_dir() {{ :; }}
+install_cutpoint() {{ :; }}; update_shell() {{ :; }}; verify() {{ :; }}
+optional_downloads() {{ :; }}; summary() {{ :; }}
+LITE=0; BACKEND=cpu; BACKEND_WHY=x; SOURCE=x
+main
+"""
+    )
+    done = subprocess.run(
+        ["sh", "-c", harness], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert done.returncode == code, done.stderr
+
+
 @pytest.mark.slow
 def test_the_wheel_ships_the_web_page_skill_guide_and_activity_profiles(tmp_path):
     """The UI, ``cutpoint skill``, ``cutpoint guide`` and the activity profiles read files

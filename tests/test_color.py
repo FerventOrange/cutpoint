@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 import struct
 import subprocess
 from dataclasses import replace
@@ -20,7 +19,7 @@ from cutpoint.boundaries import SpeechSettings
 from cutpoint.color import AutoGrade, ColorStats, Metrics
 from cutpoint.crop import Crop
 from cutpoint.errors import FFmpegError
-from cutpoint.ffmpeg_utils import VideoEncoder
+from cutpoint.ffmpeg_utils import VideoEncoder, find_tool
 from cutpoint.planning import Padding
 
 BOTH = frozenset({"zscale", "tonemap", "scale"})
@@ -1449,7 +1448,7 @@ def _pipe(data: np.ndarray, vf: str, in_fmt: str, out_fmt: str = "rgb24") -> np.
     h, w = data.shape[:2]
     out = subprocess.run(
         [
-            *(shutil.which("ffmpeg"), "-v", "error", "-f", "rawvideo", "-pix_fmt", in_fmt),
+            *(find_tool("ffmpeg"), "-v", "error", "-f", "rawvideo", "-pix_fmt", in_fmt),
             *("-s", f"{w}x{h}", "-i", "-", "-vf", vf, "-f", "rawvideo", "-pix_fmt", out_fmt, "-"),
         ],
         input=data.tobytes(),
@@ -1495,7 +1494,7 @@ def _cast_source(path: Path) -> Path:
     tags = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
     subprocess.run(
         [
-            *(shutil.which("ffmpeg"), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24"),
+            *(find_tool("ffmpeg"), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24"),
             *("-s", "128x72", "-r", "10", "-i", "-"),
             *("-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv444p"),
             *("-c:v", "ffv1", "-color_range", "tv", *tags, str(path)),
@@ -1529,7 +1528,7 @@ def _underwater_source(path: Path) -> Path:
     tags = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
     subprocess.run(
         [
-            *(shutil.which("ffmpeg"), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24"),
+            *(find_tool("ffmpeg"), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24"),
             *("-s", "128x72", "-r", "10", "-i", "-"),
             *("-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv444p"),
             *("-c:v", "ffv1", "-color_range", "tv", *tags, str(path)),

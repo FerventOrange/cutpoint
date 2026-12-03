@@ -3,7 +3,6 @@ timestamps is silence in them, not cut out (#1056)."""
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import wave
 from pathlib import Path
@@ -12,16 +11,14 @@ import numpy as np
 import pytest
 
 from _tsmedia import PART_S, join_parts, make_part
-from conftest import media_info
+from conftest import ffmpeg_found, media_info
 from cutpoint import analyze, cache, envelope, tsrepair
-from cutpoint.ffmpeg_utils import AUDIO_CLOCK, extract_audio, probe, wav_duration
+from cutpoint.ffmpeg_utils import AUDIO_CLOCK, extract_audio, find_tool, probe, wav_duration
 from cutpoint.sources import READ_ERRORS_FILE
 
 pytestmark = [
     pytest.mark.ffmpeg,
-    pytest.mark.skipif(
-        not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg not on PATH"
-    ),
+    pytest.mark.skipif(not ffmpeg_found(), reason="ffmpeg not found"),
 ]
 
 GAP = (PART_S + 0.5, 9 - 0.5)  # inside the silent stretch of gap5/gap5_2tr (s): 4 to 9
@@ -34,7 +31,7 @@ def media(tmp_path_factory) -> dict[str, Path]:
     a2 = make_part(d, "a2.ts", tracks=2)
     mkv = d / "delayed.mkv"  # the audio starts 0.5 s after the video
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-itsoffset", "0.5",
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-itsoffset", "0.5",
          "-i", str(a), "-map", "0:v", "-map", "1:a", "-c", "copy", str(mkv)],
         check=True,
     )  # fmt: skip
@@ -117,7 +114,7 @@ def test_the_waveform_follows_the_clock_too(media):
     graph = two[two.index("-filter_complex") + 1]
     assert graph.endswith(f"normalize=0:duration=longest,{AUDIO_CLOCK}[a]")
     done = subprocess.run(
-        [shutil.which("ffmpeg"), *envelope.ffmpeg_args(str(media["gap5"]))[1:]],
+        [find_tool("ffmpeg"), *envelope.ffmpeg_args(str(media["gap5"]))[1:]],
         capture_output=True, check=True,
     )  # fmt: skip
     seconds = len(done.stdout) / 2 / envelope.RATE

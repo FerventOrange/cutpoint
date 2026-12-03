@@ -17,20 +17,18 @@ from pathlib import Path
 import pytest
 
 from _tsmedia import PART_S, join_parts, make_part
-from conftest import StubTranscriber
+from conftest import StubTranscriber, ffmpeg_found
 from cutpoint import analyze, cache, cli, clips, extend, jsonout, stage, tsrepair, ui
 from cutpoint.boundaries import SpeechSettings
 from cutpoint.errors import FFmpegError
-from cutpoint.ffmpeg_utils import probe
+from cutpoint.ffmpeg_utils import find_tool, probe
 from cutpoint.planning import Padding
 from cutpoint.styles import get_style
 from cutpoint.utils import find_videos
 
 pytestmark = [
     pytest.mark.ffmpeg,
-    pytest.mark.skipif(
-        not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg not on PATH"
-    ),
+    pytest.mark.skipif(not ffmpeg_found(), reason="ffmpeg not found"),
 ]
 
 
@@ -42,12 +40,12 @@ def media(tmp_path_factory) -> dict[str, Path]:
     mpg = [make_part(d, "pa.mpg", fmt="mpeg"), make_part(d, "pb.mpg", fmt="mpeg")]
     mp4 = d / "plain.mp4"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-c", "copy", str(mp4)],
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-c", "copy", str(mp4)],
         check=True,
     )
     mkv = d / "plain.mkv"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-c", "copy", str(mkv)],
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-c", "copy", str(mkv)],
         check=True,
     )
     return {

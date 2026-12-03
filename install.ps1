@@ -79,7 +79,7 @@ function Invoke-CutpointInstaller {
 
     function Test-On([string]$Value) {
         if ([string]::IsNullOrEmpty($Value)) { return $false }
-        return -not ($Value -in @("0", "no", "NO", "false", "FALSE"))
+        return -not ($Value -in @("0", "no", "false", "off"))
     }
 
     function Have([string]$Name) {
@@ -117,7 +117,7 @@ Options:
   -Help             Show this help.
 
 Environment (`irm | iex` cannot pass parameters; a parameter wins over its variable; any value
-except empty, 0, no or false counts as on, in any letter case):
+except empty, 0, no, false or off counts as on, in any letter case):
   CUTPOINT_LITE=1          same as -Lite
   CUTPOINT_YES=1           same as -Yes
   CUTPOINT_DRY_RUN=1       same as -DryRun
@@ -319,7 +319,7 @@ Optional prompts (default No; with no interactive console the answer is No unles
                         $S.BackendWhy = "NVIDIA GPU found"
                     } else {
                         $S.Backend = "cpu"
-                        $S.BackendWhy = "NVIDIA GPU found, but $arch has no $CUDA_BACKEND wheels (use -Cuda to try)"
+                        $S.BackendWhy = "NVIDIA GPU found, but $arch has no $CUDA_BACKEND wheels"
                     }
                 } else {
                     $S.Backend = "cpu"
@@ -614,8 +614,13 @@ Optional prompts (default No; with no interactive console the answer is No unles
         Say $S.InstalledVersion
         Show-Cmd @("cutpoint", "capabilities", "--json")
         $caps = ((& cutpoint capabilities --json 2>$null | ForEach-Object { "$_" }) -join "`n")
+        # Installed is not the same as ready to edit: without ffmpeg and ffprobe nothing can be cut.
+        if ($caps -match '"ffmpeg_missing"') { $S.FfmpegMissing = $true }
         if ($LASTEXITCODE -eq 0 -and $caps -match '"ok":\s*true') {
             Say "capabilities: ok"
+            $S.FfmpegMissing = $false  # found off PATH too (WinGet folders, CUTPOINT_FFMPEG)
+        } elseif ($S.FfmpegMissing) {
+            Warn "ffmpeg or ffprobe was not found, so Cutpoint cannot edit yet (cutpoint capabilities says where it looks)."
         } else {
             Warn "cutpoint capabilities --json did not report ok; run 'cutpoint capabilities' to see why."
         }
@@ -782,6 +787,7 @@ Optional prompts (default No; with no interactive console the answer is No unles
         Say "  Source:    $($S.Source)"
         Say "  Installed: $tools\cutpoint (command in $($S.BinDir))"
         Say "  Ollama:    $($S.OllamaStatus)"
+        if ($S.FfmpegMissing) { Say "  Editing:   not ready (ffmpeg and ffprobe not found)" } else { Say "  Editing:   ready" }
         Say ""
         Say "Next steps:"
         if (-not $S.BinOnPath) {
@@ -843,6 +849,8 @@ Optional prompts (default No; with no interactive console the answer is No unles
         Test-Install
         Invoke-OptionalDownloads
         Write-Summary
+        # Package installed but nothing can be edited: fail, unless ffmpeg was opted out of.
+        if ((-not $S.DryRun) -and $S.FfmpegMissing -and (-not $S.NoFfmpeg)) { return 1 }
         return 0
     } catch {
         $m = "$($_.Exception.Message)"
