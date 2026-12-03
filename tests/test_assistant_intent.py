@@ -287,14 +287,23 @@ INTENTS = [
     ),  # a clip's, not the video's
     (
         "what would you trim?",
-        {"advice": True, "edit": True, "trim_excluded": True, "trims_time": True},
+        {
+            "advice": True,
+            "edit": True,
+            "question": True,
+            "trim_excluded": True,
+            "trims_time": True,
+        },
     ),
     ("remove the intro", {"edit": True, "remove": True}),
     ("start over", {"remove": True, "clear": True}),
     ("add an occasional funny moment to break up the action", {"edit": True}),  # mix: model
     ("add some banter", {"edit": True, "dialogue": True}),
     ("hello there", {}),
-    ("ok like that?", {"advice": True, "advice_default": True}),  # only the question mark
+    (
+        "ok like that?",
+        {"advice": True, "advice_default": True, "question": True},
+    ),  # only the question mark
     ("turn on captions", {"edit": True, "output": True}),  # an export setting is an edit (#1385)
 ]
 
@@ -374,6 +383,15 @@ def test_the_model_advice_does_not_count_against_a_setting_the_regexes_read() ->
     asked = intent.Intent(output=True, advice=True)
     assert intent.merge(asked, model).advice is True
     assert intent.merge(intent.Intent(), model).advice is True
+    # a color or export question in another language, or without an advice word, is the model's
+    for msg in (
+        "Ist die Farbe ok?",
+        "would the colors look better graded?",
+        "the footage looks washed out, thoughts?",
+    ):
+        assert intent.merge(intent.Intent.from_regex(msg), model).advice is True, msg
+    plain = intent.Intent.from_regex("don't normalize the loudness")
+    assert intent.merge(plain, model).advice is False
 
 
 # -- a color change of the color op (#1410) --------------------------------------------------------

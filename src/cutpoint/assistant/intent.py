@@ -864,8 +864,8 @@ class Intent:
     turn uses it (``Turn._asks_edit``), not here.
 
     ``length_excluded`` (:func:`excludes_length`), ``trim_excluded`` (:func:`excludes_removal`) and
-    ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
-    :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
+    ``advice_default`` (:func:`advice_by_default`) and ``question`` (the message ends in "?")
+    record how the regexes read the message, for :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
     ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
     they read them, as are ``tightens`` (:func:`tightens`) and ``output`` (:func:`outputs`);
     ``output`` and the regexes' ``color`` (:func:`colors`) also set ``edit``. ``mix`` comes from
@@ -881,6 +881,7 @@ class Intent:
     dialogue: bool = False
     length_excluded: bool = False
     advice_default: bool = False
+    question: bool = False
     trim_excluded: bool = False
     trims_time: bool = False
     cut_seconds: float | None = None
@@ -903,6 +904,7 @@ class Intent:
             dialogue=names_dialogue(text),
             length_excluded=excludes_length(text),
             advice_default=advice_by_default(text),
+            question=text.rstrip().endswith("?"),
             trim_excluded=excludes_removal(text),
             trims_time=trims_time(text),
             cut_seconds=cut_seconds(text),
@@ -926,7 +928,8 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
       model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
       when the regexes read an export or color setting and no advice, the model's advice does not
-      count ("don't normalize the loudness" asks for a change, #1478); a question the regexes
+      count ("don't normalize the loudness" asks for a change, #1478), but a message that ends in
+      a question mark is left to the model's reading ("Ist die Farbe ok?"); a question the regexes
       read as advice stays advice;
     - removal and clearing: the model may unlock them only when the message has no English trim,
       cut or shorten verb and no length an English rule set aside (``trim_excluded``): "trim the
@@ -940,7 +943,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     if regex.length_excluded or target is None:
         target, bound = None, ABOUT
     overruled = regex.advice_default and model.edit and not model.advice
-    setting = (regex.output or regex.color) and not regex.advice
+    setting = (regex.output or regex.color) and not regex.advice and not regex.question
     advice = False if overruled else regex.advice or (model.advice and not setting)
     return Intent(
         target_seconds=target,
@@ -952,6 +955,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         dialogue=regex.dialogue or model.dialogue,
         length_excluded=regex.length_excluded,
         advice_default=regex.advice_default and not overruled,
+        question=regex.question,
         trim_excluded=regex.trim_excluded,
         trims_time=regex.trims_time,
         cut_seconds=regex.cut_seconds,
