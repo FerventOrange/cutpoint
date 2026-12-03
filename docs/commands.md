@@ -1068,8 +1068,8 @@ search after that message's reply. An edge that is on no `find_words` hit is mov
   `off`, `auto` or `underwater` with an optional strength. The preview names it ("Color: Auto,
   strength 80% (now Off)"); Apply moves the sliders, which are saved for the project as if you had
   moved them; Undo and Redo put the sliders back and forward with the sequence, and a change that
-  did not set Color never moves them. The instructions say `underwater` is made for footage shot
-  underwater, so the assistant proposes it only when the footage is underwater. Applied
+  did not set Color never moves them. The instructions say `underwater` is for underwater footage,
+  so the assistant proposes it only when the footage is underwater. Applied
   changes that set Color list it, and Revert puts the earlier Color back.
 - A proposal can also set Export panel options: Vertical 9:16, Burn in captions,
   Normalize loudness, Video transition (Cut or Fade) and Smart edges (the chat's `smart_tail`
