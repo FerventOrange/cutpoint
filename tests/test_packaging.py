@@ -568,6 +568,22 @@ function Read-Host($p) { throw 'no console' }
 
 
 @_PWSH
+def test_install_ps1_the_end_of_input_is_no_not_enter():
+    # Read-Host at Ctrl+Z / Ctrl+D returns no output at all, not an empty string.
+    done = _run_ps1(
+        ["Ask"],
+        """
+$S = @{ Yes = $false; DryRun = $false }
+function Say($m) { }
+function Test-Interactive { return $true }
+function Read-Host($p) { }
+(Ask "q" $true)
+""",
+    )
+    assert (done.returncode, done.stdout.strip(), done.stderr) == (0, "False", "")
+
+
+@_PWSH
 def test_install_ps1_finds_ffmpeg_through_cutpoint_ffmpeg_off_path(tmp_path):
     for name in ("ffmpeg", "ffprobe"):
         (tmp_path / f"my-{name}.exe").write_text("x")

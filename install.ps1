@@ -198,11 +198,17 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
             return $false
         }
         $hint = if ($DefaultYes) { "[Y/n]" } else { "[y/N]" }
-        $reply = ""
-        try { $raw = Read-Host "$Question $hint"; if ($null -ne $raw) { $reply = [string]$raw } } catch {
+        $raw = $null
+        try { $raw = Read-Host "$Question $hint" } catch {
             Say "$Question no (cannot read the console; use -Yes to accept)"
             return $false
         }
+        # Read-Host at the end of input (Ctrl+Z / Ctrl+D) returns nothing: that is no answer, so No.
+        if ($null -eq $raw) {
+            Say "$Question no (no answer; use -Yes to accept)"
+            return $false
+        }
+        $reply = [string]$raw
         if ($reply.Trim() -eq "") { return $DefaultYes }
         return ($reply.Trim() -match '^(y|yes)$')
     }
