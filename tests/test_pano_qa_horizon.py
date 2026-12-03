@@ -289,3 +289,14 @@ def test_render_rotations_from_the_commands_match_the_renderer_model(rendered) -
         for a, b in zip(measured, model, strict=True)
     ]
     assert max(ang) < 0.5
+
+
+@pytest.mark.parametrize("yaw", [90.0, -90.0])
+def test_decompose_ryp_at_gimbal_lock_still_rebuilds_the_rotation(yaw: float) -> None:
+    """At |yaw| = 90 only pitch + roll is determined: the pitch takes it all, the roll is 0."""
+    for pitch in (-40.0, 0.0, 25.0):
+        for roll in (-20.0, 0.0, 15.0):
+            r = G.rot_r(roll) @ G.rot_y(yaw) @ G.rot_p(pitch)
+            y, p, rr = G.decompose_ryp(r)
+            assert y == pytest.approx(yaw) and rr == 0.0
+            assert np.allclose(G.rot_r(rr) @ G.rot_y(y) @ G.rot_p(p), r, atol=1e-9)

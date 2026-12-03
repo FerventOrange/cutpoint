@@ -51,6 +51,13 @@ def exporter(tmp_path: Path, monkeypatch):
     return ex, clip, calls
 
 
+def test_export_hands_the_renderer_the_peak_filter(tmp_path: Path, exporter) -> None:
+    ex, clip, calls = exporter
+    ex.export(clip.source, 1.0, 5.0, tmp_path / "clips" / "001_a.mp4", audio_fade=0.3,
+              peaks=",acompressor=x")  # fmt: skip
+    assert calls["render"][0]["peaks"] == ",acompressor=x"
+
+
 def test_export_plans_a_path_renders_it_and_returns_the_manifest_record(
     tmp_path: Path, exporter
 ) -> None:

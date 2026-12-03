@@ -265,7 +265,7 @@ def test_slivers_are_recorded_per_frame_with_score_filter_and_is_self() -> None:
 
 
 def test_tall_box_outside_the_wearer_cone_is_a_close_friend_not_self() -> None:
-    tall = (0.99, 0.0, -20.0, 80.0, 80.0, FWD_V)  # >70 deg tall: views.is_wearer would say wearer
+    tall = (0.99, 0.0, -20.0, 80.0, 80.0, FWD_V)  # >70 deg tall: still a friend
     r = flags_of(make_views({2: [tall]}, source="h.lrv"), fixed_path())
     assert r["self"] == []
     assert r["subj"] is not None

@@ -10,7 +10,8 @@ only the rendered QA flags to one cause, checked in this order:
     the geometric QA has no frame at that time (other ``--fps``, or a shorter clip);
 ``wearer_overlap``
     a cut box of the rendered frame shares ``edge_self_overlap`` of the smaller
-    box with a self box the geometric QA projected there, also one it dropped as
+    box (and is at most ``boxes.SELF_DUPLICATE_MAX_RATIO`` times its area,
+    ``boxes.duplicates``) with a self box the geometric QA projected there, also one it dropped as
     mostly outside the view (the wearer, not tagged as self in the rendered frame);
 ``yaw_offset``
     the projected box matching the cut box touches the edge once shifted by the
@@ -50,8 +51,9 @@ only the rendered QA flags to one cause, checked in this order:
         subject but under ``size_min_h``, or the cut box counted as the rendered
         subject and it is under ``size_min_h``;
     ``paths_self``
-        it shares ``edge_self_overlap`` with a paths self box (the wearer detected
-        twice, :func:`~cutpoint.pano.qa.edge_candidates`), the cut box does not;
+        it shares ``edge_self_overlap`` with a paths self box and is at most
+        ``boxes.SELF_DUPLICATE_MAX_RATIO`` times its area (``boxes.duplicates``: the wearer
+        detected twice, :func:`~cutpoint.pano.qa.edge_candidates`), the cut box does not;
     ``paths_below_area``
         it is not the paths subject and under the paths report's ``edge_min_area``
         (``edge_side_min_area`` at the left / right edge), while the cut box has the
@@ -329,7 +331,7 @@ def other_detail_of(
     if sliver and area >= side_area and side:
         return "unexplained"  # sliver_edge_frames counts it, a self box or not
     own = _boxes(p, tp, own=True)
-    if len(own) and B.overlap(np.asarray([match], float), own).max() >= tp.edge_self_overlap:
+    if len(own) and B.duplicates(np.asarray([match], float), own, tp.edge_self_overlap).any():
         return "paths_self"  # edge_candidates: the wearer detected twice
     kept = _boxes(p, tp, own=False)
     kept = kept[(kept[:, 3] - kept[:, 1]) >= tp.subject_min_h]
@@ -427,8 +429,9 @@ def explain(
             match = (others[j], "box" if j < len(oth_b) else "sliver", int(i))
     if len(cut) and len(own_b) + len(own_s):
         own = np.concatenate([own_b, own_s])
-        ov = B.overlap(cut, own)
-        if (ov >= th.edge_self_overlap).any():
+        dup = B.duplicates(cut, own, th.edge_self_overlap)
+        if dup.any():
+            ov = np.where(dup, B.overlap(cut, own), -1.0)
             i, j = np.unravel_index(int(ov.argmax()), ov.shape)
             kind = "wearer" if j < len(own_b) else "wearer_sliver"
             return done("wearer_overlap", own[j], kind, int(i))
