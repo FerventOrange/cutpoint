@@ -84,6 +84,22 @@ def test_sources_without_words_or_with_broken_words_are_skipped() -> None:
     assert spans(got) == [(A, 3.0, 3.1)] and (got.sources, got.with_words) == (2, 1)
 
 
+def test_an_unexpected_error_reading_words_is_warned_not_hidden(caplog) -> None:
+    """#1480: an expected read failure (OSError) is quiet, anything else is a WARNING."""
+
+    def words_of(src: str) -> list[dict[str, Any]] | None:
+        if src == B:
+            raise KeyError("segments")
+        return said(("a", 3.0, 3.1))
+
+    with caplog.at_level("WARNING", logger="cutpoint"):
+        got = words.find([A, B], words_of, "a")
+    assert spans(got) == [(A, 3.0, 3.1)] and got.with_words == 1
+    assert [r.getMessage() for r in caplog.records] == [
+        f"Unexpected error reading the words of {B}"
+    ]
+
+
 def test_unspaced_scripts_match_the_letters_run_together() -> None:
     zh = said(("我", 1.0, 1.2), ("们", 1.2, 1.4), ("走", 1.5, 1.7), ("吧", 1.7, 1.9))
     got = words.find([A], lambda _s: zh, "我们走")

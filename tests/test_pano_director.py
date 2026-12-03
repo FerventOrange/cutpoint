@@ -463,7 +463,7 @@ def test_path_for_replans_a_reused_path_of_another_forward_axis(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """An upright clip's path planned before the fix (no ``forward_axis``) is re-planned and
-    backed up; one with the clip's axis (and the views' ``det_frame``) is reused."""
+    backed up; one with the clip's axis is reused."""
     from cutpoint.pano import render as R  # noqa: PLC0415
 
     monkeypatch.setattr(R, "load", lambda project: {})
@@ -481,13 +481,10 @@ def test_path_for_replans_a_reused_path_of_another_forward_axis(
         got, _ = ex.path_for(clip, "001_a.mp4", 1.0, 5.0, None, reuse=old)
     assert got["keys"] == ["new"] and "another forward axis" in caplog.text
     assert json.loads(old.with_name("001_a.json.bak").read_text())["keys"] == ["old"]
-    upright = {"forward_axis": "+z", "det_frame": "-z"}
+    upright = {"forward_axis": "+z"}
     old.write_text(json.dumps(path | upright), encoding="utf-8")
     got, _ = ex.path_for(clip, "001_a.mp4", 1.0, 5.0, None, reuse=old)
     assert got["keys"] == ["old"]
-    old.write_text(json.dumps(path | {"forward_axis": "+z"}), encoding="utf-8")  # d10b5c0 views
-    got, _ = ex.path_for(clip, "001_a.mp4", 1.0, 5.0, None, reuse=old)
-    assert got["keys"] == ["new"]
     old.write_text(json.dumps(path | {"forward_axis": "-z"}), encoding="utf-8")  # first sign
     got, _ = ex.path_for(clip, "001_a.mp4", 1.0, 5.0, None, reuse=old)
     assert got["keys"] == ["new"]
@@ -1574,3 +1571,24 @@ def test_a_reused_hand_edited_path_without_keys_is_a_clear_error(
     clip = SimpleNamespace(clip_id="001", source="x.lrv")
     with pytest.raises(ValueError, match=r"old\.json: not a usable camera path .*delete it"):
         ex.path_for(clip, "001_a.mp4", 1.0, 5.0, None, reuse=old)
+
+
+def test_vertical_occlusion_is_scored_in_the_portrait_frame_at_the_vertical_friend_fov(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 9:16 render is scored for occlusion in a 1080x1920 frame at ``vertical_fov_friend``
+    (as the QA projects it), not in a 16:9 frame at an unrelated 86 deg."""
+    seen: list[dict] = []
+
+    def spy(pv, nb, **kw):
+        seen.append(kw)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(VW, "direction_scores", spy)
+    p = D.DirectorParams()
+    clip = SimpleNamespace(source="v.lrv")
+    for vertical in (True, False):
+        with pytest.raises(RuntimeError):
+            D.score_grid(clip, 1.0, 3.0, p, make_views({}, "v.lrv"), vertical=vertical)
+    assert (seen[0]["view_fov"], seen[0]["size"]) == (p.vertical_fov_friend, (1080, 1920))
+    assert (seen[1]["view_fov"], seen[1]["size"]) == (p.fov_friend, (1920, 1080))

@@ -1066,7 +1066,9 @@ def _verify(clip: X3Clip, path: Path) -> list[str]:
     s = probe_video_stream(path)
     w, h, n = int(s.get("width") or 0), int(s.get("height") or 0), int(s.get("nb_frames") or 0)
     notes = []
-    if w != 2 * h:
+    if w <= 0 or h <= 0:
+        notes.append("unreadable (no video size)")
+    elif w != 2 * h:
         notes.append(f"not 2:1 ({w}x{h})")
     if clip.frames and abs(n - clip.frames) > 1:
         notes.append(f"{n} frames vs {clip.frames} in the proxy: time mapping is off")

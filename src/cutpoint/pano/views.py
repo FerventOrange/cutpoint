@@ -40,7 +40,9 @@ import hashlib
 import io
 import logging
 import math
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -58,7 +60,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-VIEWS_VERSION = 1
+VIEWS_VERSION = 2  # 2: views, detector and standard crops in the clip's own display frame
 HORIZON_YAWS = tuple(float(y) for y in range(0, 360, 45))
 SELFIE = len(HORIZON_YAWS)  # index of the selfie view
 VIEW_NAMES = (*(f"yaw{int(y)}" for y in HORIZON_YAWS), "selfie")
@@ -76,14 +78,6 @@ DET_COLS = (
     "vy",
     "vz",
 )
-# Upright ("+z") clips: the detector equirect, the 9 views and the selfie view are sampled in
-# the "-z" display frame (yaw 0 on the _00_ lens, the frame of 4b3894b), whose equirect seam
-# and wrap margins lie at the _10_ lens horizon. Exact: R_VW(+z) = R_VW(-z) @ DET_FLIP. The
-# rows are relabelled to the "+z" frame (yaw + 180), the views permuted (+z view k = -z view
-# k + 4), so the detections and embeddings are those of 4b3894b (meta ``det_frame``).
-DET_FRAME = "-z"
-DET_FLIP = np.diag([-1.0, 1.0, -1.0])
-DET_PERM = [4, 5, 6, 7, 0, 1, 2, 3, SELFIE]
 
 
 @dataclass(frozen=True)
@@ -190,10 +184,7 @@ def _current_meta(src: Path, params: ViewParams | None) -> tuple[Path, dict[str,
     meta = cache.load_json(path.with_suffix(".json")) or {}
     fwd = G.cached_forward_axis(Path(src))
     upright = fwd == G.axis_name(G.LENS_V)
-    if fwd is not None and (
-        meta.get("forward_axis", G.axis_name(G.FORWARD_V)) != fwd
-        or (upright and meta.get("det_frame") != DET_FRAME)
-    ):
+    if fwd is not None and meta.get("forward_axis", G.axis_name(G.FORWARD_V)) != fwd:
         if str(src) not in _STALE_AXIS:
             _STALE_AXIS.add(str(src))
             logger.info(
@@ -359,8 +350,6 @@ def _views_meta(
     }
     if orient.forward_axis != G.axis_name(G.FORWARD_V):  # load_views checks it
         meta["forward_axis"] = orient.forward_axis
-    if vp.flip:
-        meta["det_frame"] = DET_FRAME
     return meta
 
 
@@ -385,7 +374,6 @@ class _ViewPass:
     wear: np.ndarray
     person_lab: Any
     coco_person: int
-    flip: bool  # sampled in the DET_FRAME frame
     ts: list[float] = field(default_factory=list)
     embs: list[np.ndarray] = field(default_factory=list)
     dets: list[np.ndarray] = field(default_factory=list)
@@ -443,7 +431,6 @@ class _ViewPass:
             wear=wearer_v / np.linalg.norm(wearer_v),
             person_lab=torch.tensor(det_labels, device=dev),
             coco_person=coco_person,
-            flip=orient.forward_axis == G.axis_name(G.LENS_V),
         )
 
     def flush(self) -> None:
@@ -454,8 +441,6 @@ class _ViewPass:
         x = torch.from_numpy(np.stack(self.batch_f)).to(self.models.device)
         x = x.permute(0, 3, 1, 2).float() / 255
         rv = np.stack([self.orient.r_vw(t) for t in self.batch_t])
-        if self.flip:
-            rv = rv @ DET_FLIP
         self._embed_views(x, rv)
         if self.reuse is None:  # detections and crops do not depend on the wearer axis
             self._detect(x, rv)
@@ -474,8 +459,6 @@ class _ViewPass:
             )  # (B, 3, S, S)
             allv = torch.cat([views, sel[:, None]], 1).reshape(b * 9, 3, p.view_px, p.view_px)
             e = self.models.embed_crops(allv).view(b, 9, -1)
-        if self.flip:
-            e = e[:, DET_PERM]
         self.embs.append(e.cpu().numpy().astype(np.float16))
 
     def _detect(self, x: Any, rv: np.ndarray) -> None:
@@ -528,7 +511,7 @@ class _ViewPass:
                     len(self.ts) + i,
                     float(lab[j]),
                     float(sc[j]),
-                    float(G.wrap_deg(yaw + 180.0)) if self.flip else yaw,
+                    yaw,
                     pitch,
                     wdeg,
                     hdeg,
@@ -594,10 +577,39 @@ def save_views(src: Path, data: PanoViews, params: ViewParams) -> Path:
         pair=np.array(pair),
     )
     cache.save_json(path.with_suffix(".json"), data.meta | {"pair": pair})
-    _SCORES.clear()  # keyed without emb or axis: drop scores of the clip's old views
-    _OCCL.clear()
+    # keyed without emb or axis: drop the scores of the clip's old views
+    _drop_all(_SCORES, _OCCL, _OBINS)
     write_standard_visual(src, data)
     return path
+
+
+_KEEP_LOCK = threading.Lock()  # the small caches below are read and written under it
+CACHE_CAP = 4  # clips each keeps: parallel UI previews of a few clips do not evict each other
+
+
+def _cache_get(store: OrderedDict, key: tuple) -> Any:
+    """``store[key]`` (marked most recently used), or None."""
+    with _KEEP_LOCK:
+        if key not in store:
+            return None
+        store.move_to_end(key)
+        return store[key]
+
+
+def _cache_put(store: OrderedDict, key: tuple, value: Any) -> None:
+    """Add ``key`` to the bounded cache ``store``; the least recently used entry beyond
+    :data:`CACHE_CAP` goes."""
+    with _KEEP_LOCK:
+        store[key] = value
+        store.move_to_end(key)
+        while len(store) > CACHE_CAP:
+            store.popitem(last=False)
+
+
+def _drop_all(*stores: OrderedDict) -> None:
+    with _KEEP_LOCK:
+        for s in stores:
+            s.clear()
 
 
 _AXES: dict[tuple, np.ndarray] = state.register_container(__name__, "_AXES", {})
@@ -692,18 +704,12 @@ def forward_yaw(pv: PanoViews) -> float:
 def is_wearer(
     det: np.ndarray,
     cone_deg: float = G.WEARER_CONE_DEG,
-    max_height_deg: float = 70.0,
+    max_height_deg: float = math.inf,
     axis: np.ndarray | None = None,
 ) -> np.ndarray:
     """Boolean per det row: the wearer (centre within the cone around ``axis``,
     default ``geometry.WEARER_V``, in camera coordinates, or a box taller than
-    ``max_height_deg``).
-
-    The height rule mislabels big close friends as the wearer; it is kept
-    (default 70 deg) for the cached selection features (:func:`frame_people`,
-    :func:`layer_grids`, :func:`write_standard_visual`). Director scoring and the
-    geometric QA pass ``max_height_deg=inf``: the wearer is the cone only.
-    """
+    ``max_height_deg``, default none: a tall box is a close friend, not the wearer)."""
     if not len(det):
         return np.zeros(0, bool)
     v = det[:, 8:11].astype(np.float64)
@@ -722,7 +728,7 @@ class PeopleRules360:
     wearer_cone_deg: float = G.WEARER_CONE_DEG
     min_height_deg: float = 5.0
     close_height_deg: float = 0.55 * 90.0  # same as 0.55 of a 90-deg view
-    wearer_max_height_deg: float = 70.0  # is_wearer's height rule (inf: the cone only)
+    wearer_max_height_deg: float = math.inf  # is_wearer's height rule (inf: the cone only)
 
 
 def _prompts(prompts: Prompts | None) -> Prompts:
@@ -762,7 +768,9 @@ def other_people(
     return keep
 
 
-_SCORES: dict[tuple, dict[str, np.ndarray]] = state.register_container(__name__, "_SCORES", {})
+_SCORES: OrderedDict[tuple, dict[str, np.ndarray]] = state.register_container(
+    __name__, "_SCORES", OrderedDict()
+)
 WEARER_VIEW_DEG = 60.0  # horizon views this close to the wearer's yaw see the wearer
 WEARER_VIEW_DAMP = 0.25  # ... so their group / beauty prompts are scaled down
 
@@ -795,7 +803,7 @@ def view_scores(pv: PanoViews, prompts: Prompts | None = None) -> dict[str, np.n
         p,
         *_memo_stamp(pv),
     )
-    cached = _SCORES.get(key)
+    cached = _cache_get(_SCORES, key)
     if cached is not None:
         return cached
     from cutpoint.events.visual import (  # noqa: PLC0415
@@ -820,8 +828,7 @@ def view_scores(pv: PanoViews, prompts: Prompts | None = None) -> dict[str, np.n
         damp = np.where(mask, WEARER_VIEW_DAMP, 1.0).astype(np.float32)
         for k in ("group_zs", "beauty"):
             sc[k][:, :SELFIE] *= damp
-    _SCORES.clear()  # keep one clip
-    _SCORES[key] = sc
+    _cache_put(_SCORES, key, sc)
     return sc
 
 
@@ -951,8 +958,10 @@ OCCLUDE_MIN_SCORE = 0.5  # person boxes (the wearer too) this confident can occl
 OCCLUDE_MIN_DEG2 = 300.0  # ... if their angular area could cover ~7 % of an 86-deg view
 OCCLUDE_RAMP = 0.65  # occlude rises from this share of the QA limit to 1 at the limit
 OCCL_ZS_FROM = 0.8  # the occluder prompts count above the rendered QA's occl_zs only
-_OCCL: dict[tuple, dict[str, np.ndarray]] = state.register_container(__name__, "_OCCL", {})
-_OBINS: dict[tuple, np.ndarray] = state.register_container(__name__, "_OBINS", {})
+_OCCL: OrderedDict[tuple, dict[str, np.ndarray]] = state.register_container(
+    __name__, "_OCCL", OrderedDict()
+)
+_OBINS: OrderedDict[tuple, np.ndarray] = state.register_container(__name__, "_OBINS", OrderedDict())
 
 
 def occlusion_scores(pv: PanoViews, prompts: Prompts | None = None) -> dict[str, np.ndarray]:
@@ -973,7 +982,7 @@ def occlusion_scores(pv: PanoViews, prompts: Prompts | None = None) -> dict[str,
         p,
         *_memo_stamp(pv),
     )
-    cached = _OCCL.get(key)
+    cached = _cache_get(_OCCL, key)
     if cached is not None:
         return cached
     from cutpoint.events.visual import prompt_score  # noqa: PLC0415
@@ -985,8 +994,7 @@ def occlusion_scores(pv: PanoViews, prompts: Prompts | None = None) -> dict[str,
             np.float32
         ),
     }
-    _OCCL.clear()  # keep one clip
-    _OCCL[key] = sc
+    _cache_put(_OCCL, key, sc)
     return sc
 
 
@@ -1028,7 +1036,7 @@ def occlusion_bins(
         view_fov,
         size,
     )
-    cached = _OBINS.get(key)
+    cached = _cache_get(_OBINS, key)
     if cached is not None:
         return cached
     person, is_self = QP.person_rows(pv)
@@ -1061,8 +1069,7 @@ def occlusion_bins(
                 v = float(np.clip((w * h / lim - OCCLUDE_RAMP) / (1 - OCCLUDE_RAMP), 0, 1))
             f = int(row[0])
             out[f, b] = max(out[f, b], v)
-    _OBINS.clear()  # keep one clip
-    _OBINS[key] = out
+    _cache_put(_OBINS, key, out)
     return out
 
 
@@ -1073,6 +1080,7 @@ def direction_scores(
     view_pitch: float = -8.0,
     view_fov: float = 86.0,
     occlude: bool = True,
+    size: tuple[int, int] = (1920, 1080),
 ) -> dict[str, np.ndarray]:
     """Per-frame scores over ``n_bins`` display-yaw bins (bin k centred on k*360/n_bins).
 
@@ -1083,14 +1091,14 @@ def direction_scores(
     ``pitch``: pitch of the strongest person per bin; ``subject`` ``(N, nb, 4)``:
     its yaw, pitch, width, height (NaN where nobody). ``group`` / ``beauty``: the
     8 view scores interpolated around the circle. ``occlude`` (0-1):
-    :func:`occlusion_bins` for a view at ``view_pitch`` / ``view_fov``, max with
+    :func:`occlusion_bins` for a ``size`` frame (portrait for 9:16) at ``view_pitch`` /
+    ``view_fov``, max with
     the horizon views' occluder prompts above :data:`OCCL_ZS_FROM`.
     ``selfie``: the selfie view's group score; ``selfie_ok``: its usable-selfie
     score (:func:`occlusion_scores`). ``occlude=False`` leaves ``occlude`` 0
     (skips the projections when the director does not use it).
     """
     r = rules or PeopleRules360()
-    r = replace(r, wearer_max_height_deg=math.inf)
     vs = view_scores(pv)
     oc = occlusion_scores(pv)
     n = len(pv.t)
@@ -1123,7 +1131,7 @@ def direction_scores(
             pitch[f] = np.where(won, row[4], pitch[f])
             subject[f, won] = row[[3, 4, 5, 6]]
         if occlude:
-            occl = occlusion_bins(pv, centres, view_pitch, view_fov)
+            occl = occlusion_bins(pv, centres, view_pitch, view_fov, size)
     if n and occlude:
         zs = np.clip((oc["occl_zs"] - OCCL_ZS_FROM) / (1 - OCCL_ZS_FROM), 0, 1)
         occl = np.maximum(occl, circ_interp(zs))
@@ -1172,8 +1180,7 @@ def write_standard_visual(src: Path, pv: PanoViews) -> Path:
     sel = [i for i, row in enumerate(pv.box_idx) if int(row) in remap]
     box_idx = np.asarray([remap[int(pv.box_idx[i])] for i in sel], np.int64)
     box_emb = pv.box_emb[sel] if sel else np.zeros((0, 768), np.float16)
-    # the camera directions of 4b3894b's crops (-z yaw 270 / 0 / 90) on an upright clip
-    emb = pv.emb[:, [2, 4, 6] if pv.meta.get("det_frame") == DET_FRAME else [6, 0, 2]]
+    emb = pv.emb[:, [6, 0, 2]]  # the left (yaw 270), forward (0) and right (90) views
     cache.save_npz(path, t=pv.t, emb=emb, det=std, box_emb=box_emb, box_idx=box_idx)
     cache.save_json(
         path.with_suffix(".json"),

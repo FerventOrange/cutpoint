@@ -916,3 +916,28 @@ def test_overview_tiles_give_the_path_yaw_and_pitch() -> None:
     frames = [{"t": 0.0}, {"t": 4.0}]
     assert qa._views({"keys": keys}, 10.0, frames) == [" y-170 p-10"] * 2  # yaw wrapped
     assert qa._views(None, 10.0, frames) == ["", ""]
+
+
+def test_score_penalises_tilt_and_dark_like_the_other_flags() -> None:
+    """The pass rule fails a dark frame; the score used to ignore tilt and dark."""
+    clean = [rec(i / 2, []) for i in range(40)]
+    base = qa.aggregate_clip(clean, 2.0, PAN_OK, None, TH)["score"]
+    for flag, weight in (("tilt", TH.w_tilt), ("dark", TH.w_dark)):
+        frames = [rec(i / 2, [flag] if i < 10 else []) for i in range(40)]
+        score = qa.aggregate_clip(frames, 2.0, PAN_OK, None, TH)["score"]
+        assert score == pytest.approx(base - 100 * weight * 0.25, abs=0.1) or score == 0.0, flag
+    assert (TH.w_tilt, TH.w_dark) == (1.0, 2.0)
+
+
+def test_a_friends_edge_cut_is_not_hidden_by_a_small_self_box_inside_it() -> None:
+    """E36: only the wearer's duplicate box (about the size of the self box) is left out."""
+    rows = np.array(
+        [
+            [0, 1, 0.9, 0.00, 0.00, 0.40, 1.00, 0, 0, 0, 0],  # a friend at the left edge
+            [0, 1, 0.9, 0.05, 0.50, 0.15, 0.80, 0, 0, 0, 0],  # a small self box inside it
+        ]
+    )
+    sel = np.array([False, True])
+    assert qa.edge_candidates(rows, sel, TH).tolist() == [True, False]
+    rows[0, 3:7] = [0.04, 0.45, 0.17, 0.85]  # a box the size of the self box: its duplicate
+    assert qa.edge_candidates(rows, sel, TH).tolist() == [False, False]

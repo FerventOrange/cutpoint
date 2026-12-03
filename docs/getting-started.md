@@ -8,7 +8,7 @@
 | [uv](https://docs.astral.sh/uv/) | Manages the virtual environment and dependencies. |
 | ffmpeg and ffprobe 5.1 or newer | Decoding, loudness, encoding. Working NVIDIA/AMD encoders are probed; libx264 is the software fallback. |
 | NVIDIA GPU (recommended) | Whisper transcription uses CUDA when the `gpu` extra is installed and falls back to the CPU otherwise. The optional `events` layers pick the GPU automatically and run on the CPU otherwise, much more slowly. |
-| Ollama (optional) | Only for `analyze --vision`, `edit --vision`, `360 director --vl-check`, discovering activity profiles (also without `--vision`) and the local AI Chat ([setup](#optional-ollama-for-frame-rating-and-ai-chat)). |
+| Ollama (optional) | Several optional steps use it, some of them on by default ([the full list](#optional-ollama-for-frame-rating-and-ai-chat)); everything works without it. |
 | Disk space | Caches and models live under the data folder. Models for `cutpoint setup` are large (see [Download models](#download-models-only-for-cutpoint-events)). Clips and finals are re-encoded, so budget for them in the project folder. |
 
 Windows and Linux are tested (CI runs the tests on both). Lite
@@ -178,7 +178,7 @@ to the sequence. Reorder and save the sequence, export clips, then assemble a fi
 The final preview includes download links for the final video or, with a timeline output format,
 the FCPXML or OTIO file, plus the `.srt` subtitles.
 
-If a run stopped (interrupted, `low_memory`, or failed before `highlights.json` was written), the
+If a run stopped (interrupted, `low_memory`, partial, or failed before `highlights.json` was written), the
 project page offers **Resume analysis**, **Resume export**, **Resume one-click edit**, **Resume crash detection** or **Resume closer look**, matching
 the stopped run. It first shows a dialog with what `cutpoint resume --dry-run` reports: the
 status, the steps done so far, any warnings and the command it will replay (check it before
@@ -377,8 +377,16 @@ packages; the `pip` step only checks them and prints the install command. The VL
 
 ### Optional: Ollama for frame rating and AI Chat
 
-Ollama runs local models. Cutpoint works without it. Only these features use it:
+Ollama runs local models. Cutpoint works without it. These features use it:
 
+- The vision check of `--style auto` (on by default, `--no-vision` skips it): footage the
+  detection is unsure about, and camera footage without telemetry, is shown to the vision model.
+  `--vision-detect-all` shows it every source.
+- `analyze` and `edit` steps that read frames or text with a model: the HUD map, the overlay
+  layer and the gameplay feed labels (vision model), and the dialogue reader of `gaming` footage
+  (a text model: an Ollama you name with `--ollama-url` or `--ollama-model`, else the AI Chat
+  model (a hosted one needs your chat consent), else the vision model; see
+  [Dialogue reader](commands.md#dialogue-reader)). Each is skipped when no model answers.
 - `analyze --vision` and `edit --vision`: a vision model rates the default edit's moments and a few just below its cut. It is off
   unless you ask for it per run or turn it on by default with "Rate frames with vision
   model" in the UI's Models tab, which saves [`"vision": true`](configuration.md#vision)

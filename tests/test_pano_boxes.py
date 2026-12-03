@@ -34,3 +34,15 @@ def test_nms_suppresses_within_each_frame_only() -> None:
         lo = rng.uniform(0, 0.6, (n, 2))
         boxes = np.c_[lo, lo + rng.uniform(0.05, 0.4, (n, 2))]
         assert B.nms(frames, scores, boxes, 0.45).tolist() == _greedy(frames, scores, boxes, 0.45)
+
+
+def test_a_friends_box_around_a_small_self_box_is_not_the_wearers_duplicate() -> None:
+    """E36: the wearer's duplicate (a head and shoulders box about twice the self-tagged lower
+    half) is suppressed; a friend's much larger box that merely holds a small self box is not."""
+    selfb = np.array([[0.40, 0.50, 0.60, 0.98]])
+    dup = np.array([[0.39, 0.03, 0.60, 0.98]])  # 0.21 x 0.95 around 0.20 x 0.48
+    friend = np.array([[0.30, 0.00, 0.99, 1.00]])  # a big box holding the small self box
+    inside = np.array([[0.45, 0.60, 0.55, 0.90]])  # smaller than the self box, inside it
+    for box, want in ((dup, True), (friend, False), (inside, True)):
+        assert B.duplicates(box, selfb, 0.5)[0, 0] == want
+    assert B.SELF_DUPLICATE_MAX_RATIO == 3.0

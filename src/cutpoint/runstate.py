@@ -6,10 +6,11 @@ run lock.
 ``360 analyze`` running ``analyze`` and the events, record and lock once). It holds the
 project's run lock ``<project>/.analysis.run.cutpoint-lock`` (:func:`cutpoint.folders.swap_lock`,
 so a second run on the project stops with :class:`~cutpoint.errors.FolderBusyError` and one left
-by a dead process is taken over) and writes ``progress.json`` atomically
-(:func:`cutpoint.cache.save_json`) at the start, on each step state change of the run's
-:mod:`cutpoint.progress` steps, with their ``pct`` at most every :data:`PCT_INTERVAL_S`, and at
-the end. Schema (``version`` 1)::
+by a dead process is taken over; once taken, a save a kill stopped midway is undone,
+:func:`cutpoint.cache.heal_project`, before the command reads the project) and writes
+``progress.json`` atomically (:func:`cutpoint.cache.save_json`) at the start, on each step
+state change of the run's :mod:`cutpoint.progress` steps, with their ``pct`` at most every
+:data:`PCT_INTERVAL_S`, and at the end. Schema (``version`` 1)::
 
     {"version": 1, "generator": "cutpoint X.Y.Z", "command": "analyze",
      "argv": ["analyze", "clip.mp4", ...], "cwd": "/home/me", "options_key": "<params_hash of the options>",
@@ -17,7 +18,8 @@ the end. Schema (``version`` 1)::
      "exit_code": null, "error": null, "sources": ["/videos/clip.mp4"],
      "steps": {"transcribe": {"state": "running", "done": 1, "total": 3, "pct": 40}}}
 
-``status`` is ``running``, then ``done`` (exit 0), ``interrupted`` (130), ``low_memory`` (1:
+``status`` is ``running``, then ``done`` (exit 0), ``partial`` (exit 0, but a step failed or a
+source was skipped and the run went on: ``resume`` re-runs it), ``interrupted`` (130), ``low_memory`` (1:
 the memory guard stopped it, :mod:`cutpoint.memguard`) or ``failed`` (1); the last three with
 ``error`` ``{"code", "message"}`` as the ``--json`` envelope's. The step a stopped run was in
 reads ``failed`` (the step states are those of the ``PROGRESS`` lines); ``status`` says why.
@@ -60,8 +62,8 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint import __version__, cache, folders, jsonout, projectfiles
-from cutpoint.config import path_key
-from cutpoint.errors import LowMemoryError
+from cutpoint.config import path_key, projects_dir
+from cutpoint.errors import FolderBusyError, LowMemoryError
 from cutpoint.progress import Run
 from cutpoint.projectfiles import HIGHLIGHTS, MANIFEST, PANO, PROGRESS
 from cutpoint.utils import command_line, file_stamp
@@ -79,7 +81,10 @@ PCT_INTERVAL_S = 5.0
 # changes no result, so a re-run with it (to use less memory) continues the record.
 _NOT_OPTIONS = frozenset({"json_command", "json_result", "verbose", "batch_size"})
 
-RESUMABLE = frozenset({"interrupted", "low_memory"})  # a record that resume continues
+# a record that resume continues; ``partial``: the run ended, but a step failed (or a source
+# was skipped) and the others went on, so a re-run reads what is missing
+UNFINISHED = frozenset({"interrupted", "low_memory"})  # a run that stopped before its end
+RESUMABLE = UNFINISHED | {"partial"}
 _ACTIVE: Recorder | None = None
 _RESUMING: dict[str, Any] | None = None  # the record cutpoint resume replays
 
@@ -203,7 +208,7 @@ class Recorder:
         prev = self.previous or {}
         if (
             self.command == "clips"
-            and prev.get("status") in RESUMABLE
+            and prev.get("status") in UNFINISHED
             and prev.get("command") not in (None, "clips")
         ):
             # an export never replaces the record of an interrupted analysis (or edit)
@@ -234,7 +239,7 @@ class Recorder:
         """INFO and ``resume_args_changed``: this run replaces an interrupted record of
         another command or other options, which ``cutpoint resume`` can no longer continue."""
         prev = self.previous
-        if not prev or prev.get("status") not in RESUMABLE or self.same_run():
+        if not prev or prev.get("status") not in UNFINISHED or self.same_run():
             return
         this = (
             "this run with other options"
@@ -252,6 +257,7 @@ class Recorder:
         if not self.locked:
             self._stack.enter_context(folders.swap_lock(self.project / LOCK_NAME, self.project))
             self.locked = True
+            cache.heal_project(self.project)  # before the command reads the project's files
 
     def unlock(self) -> None:
         self._stack.close()
@@ -298,12 +304,18 @@ class Recorder:
                 self._write()
 
     def end(self, err: BaseException | None) -> None:
-        """Write the final status (once): done, interrupted, low_memory or failed."""
+        """Write the final status (once): done, partial (no error, but a step failed),
+        interrupted, low_memory or failed."""
         if self.ended:
             return
         self.ended = True
         if err is None:
             status, code, error = "done", 0, None
+            if any(
+                isinstance(s, dict) and s.get("state") == "failed"
+                for s in self.data["steps"].values()
+            ):
+                status = "partial"
         elif isinstance(err, KeyboardInterrupt):
             status, code = "interrupted", 130
             error = {"code": jsonout.INTERRUPTED, "message": "interrupted"}  # as the envelope
@@ -361,6 +373,20 @@ def _active(project: Path) -> Recorder | None:
     if rec is None or path_key(str(rec.project.absolute())) != path_key(str(project.absolute())):
         return None
     return rec
+
+
+def heal(project: Path) -> None:
+    """:func:`cutpoint.cache.heal_project` for a read that holds no run lock (``rerank
+    --dry-run``, ``cutpoint ui`` opening a project): with a save marker in ``project`` the run
+    lock is taken just for the heal. A run holding it skips the heal quietly: that run healed
+    when it took the lock, or its save is in progress. Never raises for the lock."""
+    if not (project / cache.SAVING).is_file():
+        return
+    try:
+        with folders.swap_lock(project / LOCK_NAME, project):
+            cache.heal_project(project)
+    except (FolderBusyError, OSError) as err:
+        logger.debug("Not repairing %s now: %s", project, err)
 
 
 @contextmanager
@@ -480,6 +506,25 @@ def resumable(project: Path) -> dict[str, Any]:
     ):
         raise ValueError(f"{project / FILE} names no command to resume")
     return rec
+
+
+def partial_clips_notice(rec: dict[str, Any], project: Path) -> str | None:
+    """What ``cutpoint resume`` says about a ``partial`` ``edit`` whose clips step finished: the
+    resumed run keeps those clips, made from the ranking before the failed step. None otherwise."""
+    steps = rec.get("steps")
+    clips = steps.get("clips") if isinstance(steps, dict) else None
+    if rec.get("status") != "partial" or rec.get("command") != "edit":
+        return None
+    if not isinstance(clips, dict) or clips.get("state") != "done":
+        return None
+    # a bare name means <projects>/<name>: the full path for a project elsewhere
+    here = path_key(str(project.parent)) == path_key(str(projects_dir()))
+    name = command_line([project.name if here else str(project)])
+    return (
+        "the clips already exported are kept: they come from the ranking before the step that "
+        f"failed; to export them again run `cutpoint clips {name} --force`, or "
+        f"`cutpoint assemble {name}` to join them"
+    )
 
 
 def missing_sources(rec: dict[str, Any]) -> list[str]:

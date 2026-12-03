@@ -82,6 +82,20 @@ def test_the_plan_names_the_size_and_what_stays(ui_client: TestClient) -> None:
     assert p.joinpath("highlights.json").is_file()  # a plan removes nothing
 
 
+def test_the_leftovers_of_a_killed_save_are_cutpoints_own(ui_client: TestClient) -> None:
+    """The save marker and the ``<name>.<8 hex>.bak`` backups go with the project; a file
+    that only looks alike stays."""
+    p = make()
+    write(p / ".held-outputs.cutpoint-saving", "[]")
+    write(p / "highlights.json.0123abcd.bak", "{}")
+    write(p / "highlights.json.k3x9_q2z.tmp", "half")
+    write(p / "notes.0123.bak", "mine")
+    write(p / "render.download.tmp", "mine")
+    write(p / "notes.20261203.tmp", "mine")
+    got = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert sorted(got["kept"]) == ["notes.0123.bak", "notes.20261203.tmp", "render.download.tmp"]
+
+
 def test_delete_trashes_cutpoints_files_and_keeps_the_rest(
     ui_client: TestClient, bin_dir: Path
 ) -> None:
@@ -681,7 +695,10 @@ def test_junctions_are_listed_and_never_followed(ui_client: TestClient, tmp_path
 
 
 # Placeholders of the AGENTS.md "Project files" table, filled in as a run would
-PLACEHOLDERS = {"<label>": "x", "<name>": "trip", "<id>": "run1", "<folder>": "clips"}
+PLACEHOLDERS = {
+    "<label>": "x", "<name>": "trip", "<id>": "run1", "<folder>": "clips",
+    "<date>": "20261203", "<time>": "101500",
+}  # fmt: skip
 
 
 def agents_project_files() -> list[str]:

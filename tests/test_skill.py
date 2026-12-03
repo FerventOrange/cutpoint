@@ -158,7 +158,7 @@ def test_skill_lists_every_kind():
 
 def test_skill_style_list_matches_styles():
     text = " ".join(_skill_text().split())
-    m = re.search(r"Style \(`--style`.*?Pick (.*?)\.", text)
+    m = re.search(r"Style \(`--style`.*?asks for one: (.*?)\.", text)
     assert m, "the skill's style sentence is missing"
     assert set(re.findall(r"`([^`]+)`", m.group(1))) == set(STYLES)
 
@@ -176,3 +176,11 @@ def test_skill_does_not_gate_on_ffmpeg_on_path():
     text = _skill_text()
     assert "ffmpeg -version" not in text
     assert "ffmpeg_missing" in text
+
+
+def test_skill_does_not_turn_a_footage_description_into_a_style():
+    """A description of the footage goes to ``--context``; a style is named only on request."""
+    text = " ".join(_skill_text().split()).lower()
+    assert "name a style only when the user says what the footage is" not in text
+    assert "name a style only when the user asks for one" in text
+    assert '--context "<words>"' in text

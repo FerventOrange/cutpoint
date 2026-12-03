@@ -16,12 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - HUD regions land on the HUD of 21:9, 4:3 and vertical footage; such footage is discovered and read again once (#1265).
+- `config.example.json` no longer sets `"vision": false`, which turned off the footage check of `--style auto`; its notes say what `false` does (#1477).
 - The installers find ffmpeg through `CUTPOINT_FFMPEG`/`CUTPOINT_FFPROBE` (and the WinGet folders) like Cutpoint does (#1490).
 - `install.sh` no longer says "open a new terminal" when `~/.local/bin` is already on PATH, written with a trailing slash or `~` (#1484).
 - `cutpoint capabilities` and the installers report a missing ffmpeg instead of success, and `CUTPOINT_LITE=False` or `off` no longer installs lite (#1476).
 - AI Chat lists unused moments at the length they would export, so "make it 30 s longer" adds about that much (#1391).
 - AI Chat lengths and the preview update after a re-transcription or a HUD preset edit, without a re-analysis (#1390).
 - AI Chat: an unexpected error in one edit no longer ends the turn (#1393).
+- A result file that cannot be written, or a run killed while saving, no longer leaves a project half-updated: the old files are put back (#1480).
+- Resuming a partly failed `edit` keeps its exported clips and says how to export them again (#1480).
+- A HUD text read that fails on one source skips only that source, and `resume` re-reads it (#1480).
+- A bug in Cutpoint now prints its traceback instead of looking like a bad setting (#1480).
 - `clips` and `assemble` on a 360 project stitch the recordings first, as the UI export does; `--no-stitch` skips it (#1405).
 - Gameplay banners such as CLUTCH, HEADSHOT, FIRST BLOOD, YOU WIN and GAME OVER are found without a preset and count as highlights (#1479).
 - A HUD region the vision model calls stream chat is no longer read as a kill feed (#1479).

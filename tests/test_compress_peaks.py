@@ -324,10 +324,16 @@ def test_clips_peak_filters_measure_each_span_with_the_export_tracks(monkeypatch
             )
 
     got, makeup = clips.peak_filters([Plan(10.0), Plan(50.0, pano=True)], "light")
-    # the 360 clip is not measured; the other again through its compressor for the makeup
-    assert seen == [("s.mp4", 2, 10.0, 5.0, False), ("s.mp4", 2, 10.0, 5.0, True)]
-    assert "acompressor" in got[0] and got[1] == ""
-    assert makeup[0] == pytest.approx(3.0, abs=0.25) and makeup[1] is None
+    # the 360 clip is measured on its first track only (all the 360 exporter maps); each clip
+    # again through its compressor for the makeup
+    assert sorted(seen) == [
+        ("s.mp4", 1, 50.0, 5.0, False),
+        ("s.mp4", 1, 50.0, 5.0, True),
+        ("s.mp4", 2, 10.0, 5.0, False),
+        ("s.mp4", 2, 10.0, 5.0, True),
+    ]
+    assert all("acompressor" in g for g in got)
+    assert makeup[0] == pytest.approx(3.0, abs=0.25) and makeup[1] == pytest.approx(3.0, abs=0.25)
     assert got[0].endswith(f",volume={makeup[0]:.2f}dB")
     assert clips.peak_filters([Plan(10.0)], "off") == ([""], [None])
 

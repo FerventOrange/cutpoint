@@ -31,6 +31,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -233,8 +234,8 @@ def _swap_files(project: Path, restored: bytes, kept: bytes, current: bytes) -> 
     and :data:`RERANK_BACKUP` ``kept`` (:func:`backup_bytes` of ``current``, highlights.json's
     bytes now). Both are staged as temp files first, then renamed: highlights.json first, while the
     backup still holds the ranking it gets. A failed second rename puts ``current`` back into
-    highlights.json; should that fail too, the temp file holding ``kept`` is kept (its path
-    logged), as one a hard kill leaves.
+    highlights.json; should that fail too, the temp file holding ``kept`` is kept under a name
+    no heal removes (:func:`_keep_ranking`, its path logged).
     Durable as ``cache.save_bytes(..., durable=True)`` (A667): each temp file is flushed to
     disk before its rename and, on POSIX, the folder after the renames."""
     hl_path, back_path = project / HIGHLIGHTS, project / RERANK_BACKUP
@@ -257,7 +258,7 @@ def _swap_files(project: Path, restored: bytes, kept: bytes, current: bytes) -> 
                 cache.save_bytes(hl_path, current, durable=True)  # as it was: all or nothing
             except BaseException:
                 keep = True  # the only copy of the current ranking now
-                logger.error("The ranking before the swap is kept in %s", staged[1])
+                _keep_ranking(project, staged[1])
                 raise
             raise
         cache._fsync_dir(project)
@@ -265,6 +266,28 @@ def _swap_files(project: Path, restored: bytes, kept: bytes, current: bytes) -> 
         for tmp in staged if not keep else ():
             with contextlib.suppress(OSError):
                 tmp.unlink(missing_ok=True)
+
+
+def _keep_ranking(project: Path, tmp: Path) -> Path:
+    """Rename ``tmp``, the only copy of a ranking :func:`_swap_files` could not put back, to
+    ``highlights.before-rerank.kept-<UTC time>.json`` in ``project``: a name no heal of a held
+    save sweeps (:data:`cutpoint.cache.HELD_TMP`); project delete trashes it with the project
+    (:data:`cutpoint.projectdelete.KEPT_RANKING`). Returns the path
+    it is kept at (``tmp`` when the rename fails too), named in a WARNING."""
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    stem = Path(RERANK_BACKUP).stem
+    kept = project / f"{stem}.kept-{stamp}.json"
+    n = 1
+    while os.path.lexists(kept):  # never over an earlier kept ranking
+        n += 1
+        kept = project / f"{stem}.kept-{stamp}-{n}.json"
+    try:
+        tmp.rename(kept)
+    except OSError as err:
+        logger.debug("Could not rename %s: %s", tmp, err)
+        kept = tmp
+    logger.warning("The ranking before the swap is kept in %s", kept)
+    return kept
 
 
 def swap(project: Path, base: str) -> tuple[dict[str, Any], dict[str, Any], bool] | None:
@@ -284,6 +307,7 @@ def swap(project: Path, base: str) -> tuple[dict[str, Any], dict[str, Any], bool
     from cutpoint import backends  # noqa: PLC0415 (requests: off the CLI import)
 
     with folders.swap_lock(project / runstate.LOCK_NAME, project):
+        cache.heal_project(project)  # a save a kill stopped midway is undone first
         raw, hl = load(project)
         if reanalyze.backup_digest(raw) != base:
             raise StaleRankingError(f"{project / HIGHLIGHTS} changed since the page loaded")
@@ -614,6 +638,11 @@ def rerank(
         else folders.swap_lock(project / runstate.LOCK_NAME, project)
     )
     with lock:
+        # a save a kill stopped midway is undone first; a dry run takes the lock just for that
+        if dry_run:
+            runstate.heal(project)
+        else:
+            cache.heal_project(project)
         raw, hl = load(project)
         if expect is not None and reanalyze.backup_digest(raw) != expect:
             raise StaleRankingError(

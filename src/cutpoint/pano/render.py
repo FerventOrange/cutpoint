@@ -62,9 +62,22 @@ from typing import Any
 
 import numpy as np
 
-from cutpoint import cache, folders
+from cutpoint import cache, folders, jsonout
 from cutpoint.dsp import gauss_smooth
-from cutpoint.encode import A_FMT, BT709_TAGS, Grade, audio_fade_filter, bt709_filter
+from cutpoint.encode import (
+    A_FMT,
+    BT709_TAGS,
+    CLIP_LIMIT_DB,
+    CLIP_SHORT_S,
+    PEAK_TAG,
+    SILENCE,
+    Grade,
+    audio_fade_filter,
+    bt709_filter,
+    edge_keyframes,
+    has_soxr,
+    limiter_chain,
+)
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
     READ_ERROR_RE,
@@ -148,8 +161,9 @@ def stabilised_r_vw(
     """
     fps = float(orient.meta["fps"])
     sigma = float(orient.meta.get("heading_smooth_s", 1.5)) * fps
-    lo = max(0, int(idx[0]) - int(3 * sigma) - 1)
-    hi = min(len(orient.q), int(idx[-1]) + int(3 * sigma) + 2)
+    pad = int(3 * max(sigma, tilt_follow_s * fps))  # both low-passes see their whole kernel
+    lo = max(0, int(idx[0]) - pad - 1)
+    hi = min(len(orient.q), int(idx[-1]) + pad + 2)
     rel = np.clip(idx - lo, 0, hi - lo - 1)
     rw = orient.cam_to_world(np.arange(lo, hi))  # camera -> world
     fw = rw @ orient.fwd
@@ -410,9 +424,12 @@ def render_segment(
     work_dir: Path | None = None,
     grade: Grade | None = None,
     progress: Callable[[float], object] | None = None,
+    peaks: str = "",
 ) -> dict[str, Any]:
     """Render ``[start, end]`` of ``clip`` along ``path`` into ``out``; ``grade`` grades it
-    after the BT.709 conversion, as in a flat export.
+    after the BT.709 conversion, and ``peaks`` (:meth:`~cutpoint.encode.PeakPlan.filter`)
+    compresses and levels the audio before the fade, as in a flat export. A source without
+    audio gets silence.
 
     Unlevelled sources are levelled with :func:`clip_orientation`, or with
     :func:`upright_orientation` when the path's ``level`` is :data:`UPRIGHT` (a
@@ -447,7 +464,9 @@ def render_segment(
     work.mkdir(parents=True, exist_ok=True)
     rot = f"rorder=ryp:yaw={init['yaw']:.3f}:pitch={init['pitch']:.3f}:roll={init['roll']:.3f}"
     cmd_file = _write_commands(work / (out.stem + ".cmd"), lines, src, rot, start, fps)
-    runs = _ffmpeg_runs(clip, src, start, end, fmt, init, rot, cmd_file, audio_fade, grade, work)
+    runs = _ffmpeg_runs(
+        clip, src, start, end, fmt, init, rot, cmd_file, audio_fade, grade, work, peaks
+    )
     runs.name = out.name  # for the decoder fallback's WARNING
     runs.prog = _Progress(progress, dur, out.name) if progress is not None else None
     t0 = time.perf_counter()
@@ -456,7 +475,7 @@ def render_segment(
         text = encode_with_fallback(lambda enc: runs.encode(enc, part), out.name)
         got = probe(part).duration
     el = time.perf_counter() - t0
-    read_err = _read_error(text, got, start, dur, out.name)
+    read_err = _read_error(text, got, start, end, out.name, [clip.source, *src.inputs])
     if runs.prog is not None:
         runs.prog.done()
     return {
@@ -517,6 +536,7 @@ def _ffmpeg_runs(
     audio_fade: float,
     grade: Grade | None,
     work: Path,
+    peaks: str = "",
 ) -> _Runs:
     """The filter graph pieces and the decoder of :func:`render_segment`'s ffmpeg runs."""
     from cutpoint.config import remap_source  # noqa: PLC0415
@@ -531,19 +551,26 @@ def _ffmpeg_runs(
     info = probe(remap_source(clip.source))
     audio_end = info.audio_duration
     audio = None if audio_end is None else min(end, audio_end) - start
-    a_fmt = A_FMT + audio_fade_filter(dur, audio_fade, audio)
+    a_fmt = A_FMT + peaks + audio_fade_filter(dur, audio_fade, audio)
+    if peaks:
+        a_fmt += "," + limiter_chain(CLIP_LIMIT_DB, has_soxr())
+    silent = info.audio_streams == 0
     # HDR / BT.2020 footage is converted to SDR Rec.709 before the 8-bit format (#289), BT.601
     # to BT.709 and untagged HD tagged bt709 (#290), as in a flat export. Insta360 X3 files are
     # tagged BT.709 (full range), so for them nothing changes.
     same = Path(src.inputs[0]) == Path(clip.source)
-    color = bt709_filter(info if same else probe(remap_source(src.inputs[0])))
+    vinfo = info if same else probe(remap_source(src.inputs[0]))
+    color = bt709_filter(vinfo)
+    # Full range in (the X3 originals, tagged so), unless the input says it is limited: an
+    # SDK stitch or Studio export may be, and would lose its contrast as full range.
+    in_range = "" if vinfo.color_range in ("tv", "mpeg") else "in_range=pc:"
     chain = ",".join(f for f in (color, grade.filter() if grade else "") if f)
     v360 = (
         f"v360@cam={v360_in}:output=flat:{rot}:h_fov={init['h_fov']:.3f}:"
         f"v_fov={init['v_fov']:.3f}:w={fmt.width}:h={fmt.height}:interp=line"
     )
     body = (
-        f"{sendcmd}{v360},setpts=PTS-STARTPTS,scale=in_range=pc:out_range=tv,"
+        f"{sendcmd}{v360},setpts=PTS-STARTPTS,scale={in_range}out_range=tv,"
         f"setsar=1,fps={fmt.fps}:round=down,{chain + ',' if chain else ''}format=yuv420p"
     )
     # One GPU decoder for every input, or the CPU: the probed one fits the GPU found here, and
@@ -554,7 +581,9 @@ def _ffmpeg_runs(
         src=src,
         seek=["-ss", f"{start:.6f}", "-t", f"{dur:.3f}"],
         body=body,
-        af=f"[{audio_idx}:a:0]{a_fmt}[a]",
+        af=f"[{audio_idx}:a{'' if silent else ':0'}]{a_fmt}[a]",
+        silent=silent,
+        peaked=bool(peaks),
         bt709=bool(color),
         dur=dur,
         work=work,
@@ -574,6 +603,8 @@ class _Runs:
     seek: list[str]
     body: str
     af: str
+    silent: bool
+    peaked: bool
     bt709: bool
     dur: float
     work: Path
@@ -602,7 +633,10 @@ class _Runs:
         # Read moved footage through source_remap; the record keeps the original inputs.
         for inp in self.src.inputs:
             args += (dec.input_args() if dec else []) + self.seek + ["-i", str(remap_source(inp))]
-        args += [*self.seek, "-i", str(remap_source(self.clip.source))]
+        if self.silent:
+            args += ["-f", "lavfi", "-t", f"{self.dur:.3f}", "-i", SILENCE]
+        else:
+            args += [*self.seek, "-i", str(remap_source(self.clip.source))]
         return [
             *args,
             "-filter_complex",
@@ -612,6 +646,7 @@ class _Runs:
             "-map",
             "[a]",
             *enc.args(19),
+            *edge_keyframes(enc, self.dur),
             "-color_range",
             "tv",
             *(BT709_TAGS if self.bt709 else []),
@@ -629,6 +664,7 @@ class _Runs:
             f"{self.dur:.3f}",
             "-video_track_timescale",
             "90000",
+            *(["-metadata", f"comment={PEAK_TAG}"] if self.peaked else []),
             "-movflags",
             "+faststart",
             str(dst),
@@ -657,13 +693,25 @@ class _Runs:
 
 
 def _read_error(
-    text: str, got: float, start: float, dur: float, name: str
+    text: str, got: float, start: float, end: float, name: str, files: list[str | Path]
 ) -> dict[str, Any] | None:
     """The ``read_error`` record of a render that logged read errors or came out short
-    (logged), else None."""
+    (logged), else None. A render of full length that logged read errors is kept whole
+    (``failure_time`` None, a ``read_errors_in_clip`` warning), as in a flat export."""
     found = [m.strip() for m in READ_ERROR_RE.findall(text)]
-    if not (found or got < dur - 0.3):
-        return None
+    dur = end - start
+    if got >= dur - CLIP_SHORT_S:
+        if not found:
+            return None
+        messages = list(dict.fromkeys(found))[:5]
+        jsonout.log_warn(
+            "read_errors_in_clip",
+            f"{name} from {Path(files[0]).name} is complete but ffmpeg reported read errors "
+            f"inside it: {'; '.join(messages)}",
+            files,
+            logger=logger,
+        )
+        return {"failure_time": None, "messages": messages, "retried": False, "end": end}
     logger.warning("READ ERROR rendering %s: got %.2f of %.2f s", name, got, dur)
     return {
         "failure_time": round(start + got, 3),
@@ -807,8 +855,6 @@ class PanoExporter:
             version = path.get("version", 1)
             pl = path.get("fixed") or path.get("planned") or {}
             axis = G.cached_forward_axis(Path(clip.source))  # None: no track cached, no check
-            from cutpoint.pano.views import DET_FRAME  # noqa: PLC0415
-
             if version < D.MIN_REUSE_VERSION:
                 logger.warning(
                     "  %s: version %s director path predates the current framing (version %d); "
@@ -817,10 +863,7 @@ class PanoExporter:
                     version,
                     D.PATH_VERSION,
                 )
-            elif axis is not None and (
-                path.get("forward_axis", G.axis_name(G.FORWARD_V)) != axis
-                or (axis == G.axis_name(G.LENS_V) and path.get("det_frame") != DET_FRAME)
-            ):
+            elif axis is not None and path.get("forward_axis", G.axis_name(G.FORWARD_V)) != axis:
                 logger.warning(
                     "  %s: planned for another forward axis (upright clip); re-directing", reuse
                 )
@@ -948,6 +991,7 @@ class PanoExporter:
         source_mode: str | None = None,
         grade: Grade | None = None,
         selected: tuple[float, float] | None = None,
+        peaks: str = "",
     ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
         """Render one clip. Returns ``(read_error record or None, manifest pano record)``.
 
@@ -956,6 +1000,7 @@ class PanoExporter:
         ``source_mode`` (the mode recorded for this clip by an earlier run)
         replaces the exporter's ``source_mode``; if it is no longer available
         the best available source (``auto``) is used. ``grade``: the clip's grade (``--lut``).
+        ``peaks``: the clip's peak compression filter (``--compress-peaks``).
         """
         clip = clip_for(self.clips, source)
         if clip is None:
@@ -981,6 +1026,7 @@ class PanoExporter:
             cmd_every=self.cmd_every,
             work_dir=self.paths_dir,
             grade=grade,
+            peaks=peaks,
         )
         logger.info(
             "  %s: 360 %s, %s; rendered %.1fs at %.2fx realtime",

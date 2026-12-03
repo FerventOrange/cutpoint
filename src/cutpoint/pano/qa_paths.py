@@ -230,7 +230,8 @@ def sliver_subject_frames(
     is larger than every kept box of ``det`` (``is_self`` per row) in its frame, at
     least ``size_min_h`` tall, touches the left / right edge (or the top, by
     :func:`qa.frame_flags`' rule) and is not the wearer detected twice
-    (``edge_self_overlap`` with a self box).
+    (``edge_self_overlap`` with a self box and at most ``boxes.SELF_DUPLICATE_MAX_RATIO``
+    times its area, ``boxes.duplicates``).
     """
     if not len(slivers):
         return set()
@@ -254,7 +255,7 @@ def sliver_subject_frames(
             continue
         selfb = good & sel
         box = slivers[k : k + 1, 3:7]
-        if selfb.any() and B.overlap(box, rows[selfb, 3:7]).max() >= th.edge_self_overlap:
+        if selfb.any() and B.duplicates(box, rows[selfb, 3:7], th.edge_self_overlap).any():
             continue
         top = y1[k] <= m and h[k] > th.edge_top_h and y2[k] < th.edge_top_max_y2
         if x1[k] <= m or x2[k] >= 1 - m or top:
