@@ -136,6 +136,21 @@ def test_render_clips_hands_a_360_clip_its_grade(seen, tmp_path):
     assert got["grade"] is g and "lut" not in got
 
 
+def test_render_clips_hands_a_360_clip_its_peak_filter(seen, tmp_path):
+    """``--compress-peaks``: the 360 exporter gets the clip's filter like a flat export."""
+    got: dict[str, Any] = {}
+
+    class Pano:
+        def export(self, source, start, end, out, **kw):
+            got.update(kw)
+            out.write_bytes(b"x")
+            return None, {}
+
+    plans = [replace(plan(0, tmp_path, pano=True), peak=",acompressor=x")]
+    clips.render_clips(plans, tmp_path, fmt=FMT, options=NO_FADE, pano=Pano())
+    assert got["peaks"] == ",acompressor=x"
+
+
 def test_render_clips_hands_a_360_clip_its_picked_moment(seen, tmp_path):
     """#11: the 360 exporter gets the moment as picked (``selected``) while it renders the
     tail-extended, padded span."""

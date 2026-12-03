@@ -559,7 +559,10 @@ def _cmd_extend(a: argparse.Namespace) -> None:
         clip_overrides=_clip_overrides(a.clip_override),
         reuse_dir=resolve_project_path(a.reuse, bare_names=False) if a.reuse else None,
         parallel=ParallelExport(
-            clips.parallel_workers, clips.warm_source_checks, clips.export_pool
+            clips.parallel_workers,
+            clips.warm_source_checks,
+            clips.export_pool,
+            clips.peak_filters,
         ),
     )
 

@@ -104,6 +104,11 @@ class ExtendPlan:
     rec: dict[str, Any]
     keep: tuple[float, float]
 
+    @property
+    def pano(self) -> bool:
+        """Whether the clip is a 360 clip (what :func:`cutpoint.clips.peak_filters` reads)."""
+        return bool(self.entry.get("pano"))
+
 
 def _seconds_tag(x: float) -> str:
     return f"{x:g}".replace(".", "p") if x != int(x) else str(int(x))
@@ -132,7 +137,7 @@ def _pick(e: dict[str, Any]) -> tuple[float, float]:
 
 
 PEAK_KEYS = ("compress_peaks", "compress_peaks_makeup_db")
-"""Manifest entry keys of ``clips --compress-peaks``; extend re-exports without them."""
+"""Manifest entry keys of ``clips --compress-peaks``; extend measures them again."""
 
 PAD_KEYS = ("extend", "extend_start", "extend_end")
 """``--clip-override`` keys that set a clip's total padding (s) per side."""
@@ -276,11 +281,14 @@ def _reusable(
 class ParallelExport:
     """The parallel export of :mod:`cutpoint.clips`, handed in by the caller (this module does
     not import ``clips``): ``workers(count, has_pano)`` clips at once, ``warm(plans)`` the
-    once-per-source checks, ``pool(jobs, workers)`` the pool whose ``result(i)`` is job ``i``."""
+    once-per-source checks, ``pool(jobs, workers)`` the pool whose ``result(i)`` is job ``i``,
+    ``peak_filters(plans, preset)`` :func:`cutpoint.clips.peak_filters` (a manifest with
+    ``compress_peaks`` needs it)."""
 
     workers: Callable[[int, bool], int]
     warm: Callable[[list[Any]], None]
     pool: Callable[[list[Callable[[], Any]], int], Any]
+    peak_filters: Callable[[list[Any], str], tuple[list[str], list[float | None]]] | None = None
 
 
 def extend_clips(
@@ -368,7 +376,7 @@ def extend_clips(
                 language=language,
             )
             pano = _pano_exporter(job, clips_dir, out_dir, pano_source, pano_cmd_every)
-            _warn_dropped_peaks(job.plans, clips_dir)
+            peaks = _peak_plan(manifest, job.plans, parallel)
             replaced = _replace_set(job, out_dir, pano, pano_source)
             entries, reused = _render(
                 job,
@@ -383,6 +391,7 @@ def extend_clips(
                 audio_fade=audio_fade,
                 reuse=reuse,
                 parallel=parallel,
+                peaks=peaks,
             )
             if not entries:
                 raise ValueError(f"No clips with manifest entries in {clips_dir}")
@@ -666,20 +675,28 @@ def _pano_exporter(
     return pano
 
 
-def _warn_dropped_peaks(plans: list[ExtendPlan], clips_dir: Path) -> None:
-    """WARNING for the clips exported with ``--compress-peaks``: re-exported without it."""
-    compressed = sum(1 for p in plans if p.entry.get("compress_peaks"))
-    if compressed:
-        message = (
-            f"{compressed} clip(s) were exported with --compress-peaks; extend re-exports "
-            "them without it (assemble --compress-peaks can apply it)"
-        )
-        jsonout.log_warn(
-            "compress_peaks_dropped",
-            message,
-            [clips_dir / p.name for p in plans if p.entry.get("compress_peaks")],
-            logger=logger,
-        )
+def _peak_plan(
+    manifest: dict[str, Any], plans: list[ExtendPlan], parallel: ParallelExport | None
+) -> dict[str, tuple[str, float | None, str]]:
+    """``{clip name: (peak filter, makeup gain dB, preset)}`` for the clips re-exported with the
+    ``--compress-peaks`` preset the manifest records (its own, else the first clip's), measured
+    on their new spans as :func:`cutpoint.clips.peak_filters` does (360 clips included). Empty
+    for a manifest without one: its clips are not compressed.
+
+    Raises:
+        ValueError: If the manifest has a preset and ``parallel`` gives no ``peak_filters``.
+    """
+    from cutpoint.encode import PEAK_PRESETS  # noqa: PLC0415
+
+    preset = manifest.get("compress_peaks") or next(
+        (e["compress_peaks"] for e in manifest.get("clips", []) if e.get("compress_peaks")), None
+    )
+    if preset not in PEAK_PRESETS:
+        return {}
+    if parallel is None or parallel.peak_filters is None:
+        raise ValueError(f"manifest has compress_peaks {preset!r}: extend needs peak_filters")
+    filters, makeup = parallel.peak_filters(plans, preset)
+    return {p.name: (f, m, preset) for p, f, m in zip(plans, filters, makeup, strict=True)}
 
 
 def _replace_set(
@@ -719,6 +736,7 @@ def _render(
     audio_fade: float,
     reuse: _Reuse | None,
     parallel: ParallelExport | None = None,
+    peaks: dict[str, tuple[str, float | None, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Re-export ``job.plans`` into ``work`` (``out_dir`` itself, or its staging folder) with
     their ``.srt`` subtitles.
@@ -726,6 +744,7 @@ def _render(
     Returns:
         ``(manifest entries, clips copied from the reuse folder)``.
     """
+    peaks = peaks or {}
     subs = srt.ClipSubtitles(replaced.protected_srts, language, out_dir)
     # A staged run takes over the finished clips of an interrupted one with the same plan
     # and keeps its own when interrupted (cutpoint.clipresume); 360 clips are redone.
@@ -744,7 +763,7 @@ def _render(
                     job.vertical,
                     _crop_box(p.entry),
                     exact_fade(p.entry, audio_fade),
-                    "",
+                    peaks.get(p.name, ("", None, ""))[0],
                     grades[p.name],
                 )
                 for p in job.plans
@@ -768,6 +787,7 @@ def _render(
             pano_source=pano_source,
             audio_fade=audio_fade,
             reuse=reuse,
+            peak=peaks.get(plan.name, ("", None, ""))[0],
         )
 
     # As in render_clips: GPU encoders take two clips at once (never with a 360 clip); results,
@@ -791,7 +811,17 @@ def _render(
                 end = read_err["end"]
             sub = subs.write(work / plan.name, plan.entry["source"], plan.start, end)
             entries.append(
-                _clip_entry(plan, work, end, speech_recs, audio_fade, pano_rec, read_err, sub)
+                _clip_entry(
+                    plan,
+                    work,
+                    end,
+                    speech_recs,
+                    audio_fade,
+                    pano_rec,
+                    read_err,
+                    sub,
+                    peaks.get(plan.name, ("", None, "")),
+                )
             )
     subs.report(len(job.plans))
     warn_pano_sources(pano_recs, out_dir)
@@ -809,6 +839,7 @@ def _export_one(
     pano_source: str | None,
     audio_fade: float,
     reuse: _Reuse | None,
+    peak: str = "",
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
     """Write one clip of :func:`_render` into ``work``: copied unchanged from ``reuse``,
     taken over from an interrupted run (``resume``), rendered as a 360 clip, or exported.
@@ -821,6 +852,7 @@ def _export_one(
     pano_rec = e.get("pano")
     if (
         reuse is not None
+        and not peak  # compression depends on the whole set: never copied
         and (reuse.dir / name).is_file()
         and _reusable(
             reuse.by_file.get(name),
@@ -849,6 +881,7 @@ def _export_one(
             reuse_path=old,
             source_mode=None if pano_source else pano_rec.get("mode"),
             grade=grade,
+            peaks=peak,
         )
         return read_err, pano_rec, False
     read_err = export_clip_checked(
@@ -861,7 +894,7 @@ def _export_one(
         job.vertical,
         _crop_box(e),
         exact_fade(e, audio_fade),
-        "",  # extend does not compress peaks (warned before)
+        peak,
         grade,
     )
     if resume is not None:
@@ -878,9 +911,10 @@ def _clip_entry(
     pano_rec: dict[str, Any] | None,
     read_err: dict[str, Any] | None,
     sub: str | None,
+    peak: tuple[str, float | None, str] = ("", None, ""),
 ) -> dict[str, Any]:
     """Log the re-exported clip and return its new manifest entry (``end``: its out point,
-    before a read error)."""
+    before a read error; ``peak``: its peak filter, makeup gain and preset, as :func:`_peak_plan`)."""
     name, e, src, start, rec = plan.name, plan.entry, plan.src, plan.start, plan.rec
     moved = any((speech_recs.get(name) or {}).get(k, {}).get("moved") for k in ("start", "end"))
     logger.info(
@@ -906,6 +940,11 @@ def _clip_entry(
         "extend": rec,
         **({"speech": speech_recs[name]} if name in speech_recs else {}),
         "audio_fade": exact_fade(e, audio_fade),
+        **(
+            {"compress_peaks": peak[2], "compress_peaks_makeup_db": peak[1] or 0.0}
+            if peak[0]
+            else {}
+        ),
         **({"pano": pano_rec} if pano_rec else {}),
         **({"read_error": read_err} if read_err else {}),
         **({"srt": sub} if sub else {}),
@@ -933,7 +972,7 @@ def _write_extend_manifest(
     speech_on = speech.enabled and any(p.entry.get("speech_aware") is not False for p in plans)
     cache.save_json(
         work / MANIFEST,
-        {k: v for k, v in manifest.items() if k != "compress_peaks"}
+        manifest
         | {
             "generator": MANIFEST_GENERATOR,
             "created": datetime.now().isoformat(timespec="seconds"),

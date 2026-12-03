@@ -1202,8 +1202,8 @@ def render_clips(
     resume: ClipResume | None = None,
 ) -> list[RenderResult]:
     """Encode every planned clip into ``out_dir`` at ``fmt`` (360 clips through ``pano``), each
-    with its plan's peak filter and grade (:attr:`ClipPlan.peak`, :attr:`ClipPlan.grade`; 360
-    clips get no peak filter), ``options.vertical`` and ``options.audio_fade``, and with its
+    with its plan's peak filter and grade (:attr:`ClipPlan.peak`, :attr:`ClipPlan.grade`; the
+    360 exporter gets them too), ``options.vertical`` and ``options.audio_fade``, and with its
     ``.srt`` subtitles from the cached source transcript (none, with one INFO line, for sources
     without one; see :mod:`cutpoint.srt`).
 
@@ -1269,6 +1269,7 @@ def render_clips(
                     kind=m.get("kind"),
                     grade=plan.grade,
                     selected=(plan.keep[0], min(float(m["end"]), plan.keep[1])),
+                    peaks=plan.peak,
                 )
             else:
                 read_err = pool.result(i) if pool is not None else encode(plan)
@@ -1311,24 +1312,23 @@ def peak_filters(plans: list[ClipPlan], preset: str) -> tuple[list[str], list[fl
 
     Each clip's span of its source is measured with the tracks the export mixes, then again
     through its gain and compressor for the makeup (:func:`~cutpoint.encode.plan_makeup`).
-    360 clips are rendered by the 360 exporter and are not compressed (one INFO line says so).
+    360 clips are rendered by the 360 exporter, which maps the first audio track only: that
+    track is measured and filtered like a flat clip's.
     """
     none: list[float | None] = [None] * len(plans)
     if preset == "off":
         return [""] * len(plans), none
-    flat = [not p.pano for p in plans]
-    if not all(flat):
-        logger.info("Compress peaks: %d 360 clip(s) are not compressed", flat.count(False))
 
-    def measure(i: int, chain: str) -> list[float]:  # a 360 clip: not measured
+    def tracks(p: ClipPlan) -> int:  # the 360 exporter maps the first track only
+        return min(p.info.audio_streams, 1) if p.pano else p.info.audio_streams
+
+    def measure(i: int, chain: str) -> list[float]:
         p = plans[i]
-        if not flat[i]:
-            return []
-        return clip_momentary(p.src, p.info.audio_streams, p.start, p.end - p.start, chain)
+        return clip_momentary(p.src, tracks(p), p.start, p.end - p.start, chain)
 
-    for p in {(q.src, q.info.audio_streams) for q, f in zip(plans, flat, strict=True) if f}:
+    for p in {(q.src, q.info.audio_streams) for q in plans if not q.pano}:
         export_tracks(*p)  # compared once here, not by the measuring threads
-    plan = plan_set(preset, measure, [p.end - p.start for p in plans], flat)
+    plan = plan_set(preset, measure, [p.end - p.start for p in plans], [True] * len(plans))
     if plan is None:
         return [""] * len(plans), none
     return [plan.filter(i) for i in range(len(plans))], list(plan.makeup)

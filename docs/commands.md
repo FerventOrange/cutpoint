@@ -123,7 +123,6 @@ So do these combinations:
 | `preset_unreadable` | `analyze`, `events`, `rerank`, `clips` (so `edit`) | A source's HUD preset could not be read when the events were scored, so its events were scored with the default event types instead of the preset's; `files` names the source. Given once per game and error. Fix or remove the preset of the game the message names (`<presets>/<game>.json` or the project's `hud_presets/<game>.json`) and run `cutpoint events <project>` again |
 | `kept_srt` | `clips`, `extend` (so `edit`) | `.srt` files the old manifest does not list were not replaced, so those clips got no new subtitles; `files` names them |
 | `event_tails_no_events` | `clips` (so `edit`, `assemble <project>`) | `--event-tails` was given but the project has no `events.json`; the clips were exported without event tails |
-| `compress_peaks_dropped` | `extend` | Clips exported with `--compress-peaks` were re-exported without it (`assemble --compress-peaks` can apply it); `files` names them |
 | `read_error_trimmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A source could not be read to the end of a clip, so the clip ends before the unreadable spot; `files` names the source, the message the clip |
 | `log_footage` | `clips`, `extend` (so `edit`, `assemble <project>`) | A 10-bit source looks like log/flat footage (low saturation, compressed luma); the clips keep that look. Give the camera's LUT with `--lut FILE` or apply it in an editor; `files` names the source |
 | `read_errors_in_clip` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is complete but ffmpeg reported read errors inside it (a damaged spot in the source); it was kept as exported. `files` names the source, the message the clip and the errors |
@@ -2251,8 +2250,8 @@ toward -14 LUFS.
 -1.8 dBTP), records `compress_peaks` and the clip's makeup (`compress_peaks_makeup_db`, dB) in
 `manifest.json` and tags the file (container comment
 `cutpoint:compress_peaks`). `assemble` does not compress those clips again, also after they
-are renamed. `extend` re-exports clips without compression (one WARNING). 360 clips are not
-compressed.
+are renamed. `extend` applies the same preset to the re-exported clips, measured again on their new spans
+(360 clips too, on their first audio track); a manifest without it re-exports them uncompressed.
 
 ## stage
 
