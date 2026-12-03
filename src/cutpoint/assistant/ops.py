@@ -802,7 +802,11 @@ def _range(
         if exact and _plays_new(rows, edges, out, plan):  # a plain clip ran on (#1464)
             raise OpsError(
                 f"{where}: {'cutting' if cut else 'keeping'} {last - first:.1f} s {NEW_FOOTAGE}"
-                + NEW_FOOTAGE_FIX[bool(cut)]
+                + (
+                    _cut_fix(rows, op, spans, first, where, durations, planner, words)
+                    if cut
+                    else KEEP_FIX
+                )
             )
         after = amounts.edit_map(out, plan)
         got = total - (after[-1][1] if after else 0.0)
@@ -878,23 +882,45 @@ GAP_SHOWN_S = 0.5  # an amount this far from the range stated says why
 # the op made exact, runs on over footage the edit did not play (#1464)
 NEW_FOOTAGE = (
     "there makes a clip next to it play footage the edit did not have (its tail or lead runs "
-    "on to the exact piece left)"
+    "on to a clip the op left exact)"
 )
-# what to do instead: a piece of the clip the op cuts that keeps a planned edge the op did not
-# set (a padded lead or tail, or a start or end moved for speech) frees the neighbour, so only
-# taking that piece too, or none of the clip, goes through
-NEW_FOOTAGE_FIX = {
-    True: (
-        "; cut the exact piece left too (move the cut's edge on its side to where the clip it "
-        "cuts begins or ends), remove that clip, or leave exact out"
-    ),
-    False: (
-        "; keep none of the clip it cuts (end or start the keep where that clip begins or "
-        "ends), or leave exact out"
-    ),
-}
+# what to do instead. The clip left exact is a piece of the clip the op cuts that keeps a planned
+# edge the op did not set (a padded lead, or a start moved for speech), or a clip next to the
+# cut that the op pinned. A remove op always goes through; a cut that starts where the clip it
+# starts in begins only when that piece freed the neighbour, so it is named only when it was
+# tried. Leaving exact out is not offered: a plain cut of a planned lead is refused, advising
+# exact (#1469 F3)
+CUT_FIX = "; remove the clip it cuts with a remove op"
+CUT_FIX_START = (
+    "; start the cut at edit_from {at:g}, where the clip it cuts begins, or remove that clip "
+    "with a remove op"
+)
+KEEP_FIX = "; keep none of the clip it cuts (end or start the keep where that clip begins or ends)"
 NEW_FOOTAGE_S = 0.01  # footage a plain clip may newly play: the planner's rounding
 EDGE_S = 0.01  # a range edge this close to a clip's edge is at it: the planner's rounding
+
+
+def _cut_fix(
+    rows: list[dict[str, Any]],
+    op: dict[str, Any],
+    spans: list[tuple[float, float]],
+    first: float,
+    where: str,
+    durations: Mapping[str, float | None],
+    planner: Planner | None,
+    words: Sequence[tuple[str, float]],
+) -> str:
+    """The advice of an exact cut refused as :data:`NEW_FOOTAGE`: the cut started where the clip
+    it starts in begins when that goes through, else a remove op."""
+    e0 = next((a for a, b in spans if a + EDGE_S < first < b), None)
+    if e0 is None:
+        return CUT_FIX
+    at = round(e0, 2)
+    try:
+        _range(rows, {**op, "edit_from": at}, where, durations, planner, words, [])
+    except OpsError:
+        return CUT_FIX
+    return CUT_FIX_START.format(at=at)
 
 
 def _plays_new(

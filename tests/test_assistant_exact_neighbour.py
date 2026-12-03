@@ -1588,9 +1588,7 @@ def test_an_exact_cut_inside_a_lead_that_frees_a_neighbours_tail_is_refused(plan
     before = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
     op = {"op": "cut_range", "edit_from": 3.6, "edit_to": 4.0, "exact": True}
     out = apply(before, op, padded, video)
-    assert (
-        out.error == f"op 1 (cut_range): cutting 0.4 s {ops.NEW_FOOTAGE}{ops.NEW_FOOTAGE_FIX[True]}"
-    )
+    assert out.error == refusal(op, 0.4, 3.4)
     op = {"op": "cut_range", "edit_from": 3.4, "edit_to": 4.0, "exact": True}
     out = apply(before, op, padded, video)
     assert out.error is None
@@ -1659,18 +1657,21 @@ def test_an_exact_cut_from_a_lead_into_the_clip_is_refused_when_a_neighbour_runs
     before = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
     op = {"op": "cut_range", "edit_from": 3.6, "edit_to": last, "exact": True}
     out = apply(before, op, padded, video)
-    assert (
-        out.error
-        == f"op 1 (cut_range): cutting {last - 3.6:.1f} s {ops.NEW_FOOTAGE}{ops.NEW_FOOTAGE_FIX[True]}"
-    )
+    assert out.error == refusal(op, last - 3.6, 3.4)
 
 
-def refusal(op: dict[str, Any], seconds: float) -> str:
+def refusal(op: dict[str, Any], seconds: float, start: float | None = None) -> str:
+    """The NEW_FOOTAGE refusal of ``op``; ``start``: the edit second a cut is told to start at
+    (None: only a remove op)."""
     keep = op["op"] == "keep_range"
-    return (
-        f"op 1 ({op['op']}): {'keeping' if keep else 'cutting'} {seconds:.1f} s "
-        f"{ops.NEW_FOOTAGE}{ops.NEW_FOOTAGE_FIX[not keep]}"
+    fix = (
+        ops.KEEP_FIX
+        if keep
+        else ops.CUT_FIX
+        if start is None
+        else ops.CUT_FIX_START.format(at=start)
     )
+    return f"op 1 ({op['op']}): {'keeping' if keep else 'cutting'} {seconds:.1f} s {ops.NEW_FOOTAGE}{fix}"
 
 
 def goes_through(pl: Any, before: list[dict[str, Any]], op: dict[str, Any], *paths: Path) -> Any:
@@ -1684,28 +1685,30 @@ def goes_through(pl: Any, before: list[dict[str, Any]], op: dict[str, Any], *pat
 
 @needs_ffmpeg
 def test_each_remedy_the_new_footage_advice_names_goes_through(planner, video, tmp_path):
-    """The advice of the refusal (#1465 F4), on both layouts that refuse. With 1.5 s pads r1
-    7.0-8.0 plans 6.1-9.5 (edit 3.4-6.8) with a padded lead; by default r2 5.75-7.54 plans
-    6.1-9.1 (edit 5.12-8.12), its start moved later for speech, so it has no lead, and the
-    exact piece it keeps from 6.1 lets r4's tail run on from 5.75. A cut that starts inside the
-    clip is refused whatever its end, even one that takes the clip's whole tail; starting it
-    where the clip begins (the exact piece cut too), removing the clip or leaving exact out
-    goes through. A keep that ends inside r1 is refused the same way; one that keeps none of r1,
-    or is not exact, goes through."""
+    """The advice of the refusal (#1465 F4, #1469), on the three layouts that refuse.
+
+    - F1, 1.5 s pads: r1 7.0-8.0 plans 6.1-9.5 (edit 3.4-6.8) with a padded lead; the exact
+      piece of that lead a cut from inside it leaves lets r0's tail run on from 5.5.
+    - Default timing: r2 5.75-7.54 plans 6.1-9.1 (edit 5.12-8.12), its start moved later for
+      speech; the exact piece from 6.1 lets r4's tail run on from 5.75.
+    - Default timing: a cut over r1 and r2 pins r0 exact at its planned 6.1-8.18, and r3's tail
+      runs on from 5.48 to 6.1; no start helps there, so only a remove op is named.
+
+    Moving only edit_to (to the clip's end) is still refused; each remedy named goes through.
+    A keep that ends inside r1 is refused the same way; keeping none of r1 goes through."""
     padded = padded_no_tail(planner)
     f1 = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
     cut = {"op": "cut_range", "edit_from": 3.6, "edit_to": 4.5, "exact": True}
-    assert apply(f1, cut, padded, video).error == refusal(cut, 0.9)
+    assert apply(f1, cut, padded, video).error == refusal(cut, 0.9, 3.4)
+    assert apply(f1, {**cut, "edit_to": 6.8}, padded, video).error == refusal(cut, 3.2, 3.4)
     out = goes_through(padded, f1, {**cut, "edit_from": 3.4}, video)
     assert spans(out.after) == {"r0": (2.1, 5.5, True), "r1": (7.2, 9.5, True)}
-    out = goes_through(padded, f1, {**cut, "edit_from": 3.4, "edit_to": 6.8}, video)
+    out = goes_through(padded, f1, {"op": "remove", "id": "r1"}, video)
     assert [r["id"] for r in out.after] == ["r0"]
-    goes_through(padded, f1, {k: v for k, v in cut.items() if k != "exact"}, video)
     keep = {"op": "keep_range", "edit_from": 0.0, "edit_to": 4.5, "exact": True}
     assert apply(f1, keep, padded, video).error == refusal(keep, 4.5)
     out = goes_through(padded, f1, {**keep, "edit_to": 3.4}, video)
     assert [r["id"] for r in out.after] == ["r0"]
-    goes_through(padded, f1, {k: v for k, v in keep.items() if k != "exact"}, video)
 
     other = tmp_path / "other.mp4"
     shutil.copy(video, other)
@@ -1717,14 +1720,29 @@ def test_each_remedy_the_new_footage_advice_names_goes_through(planner, video, t
         row("r4", video, 3.74, 5.69),
     ]
     assert planner.plan(rows)["r2"] == pytest.approx((6.1, 9.1), abs=0.01)
-    for first in (6.54, 6.92, 7.5):  # 6.54-8.12: r2's whole tail
+    for first in (6.54, 6.92, 7.5):  # each to r2's end: 6.54-8.12 is its whole tail
         cut = {"op": "cut_range", "edit_from": first, "edit_to": 8.12, "exact": True}
-        assert apply(rows, cut, planner, video, other).error == refusal(cut, 8.12 - first)
-    out = goes_through(planner, rows, {**cut, "edit_from": 5.12, "edit_to": 7.0}, video, other)
-    assert spans(out.after)["r2"] == (7.98, 9.1, True)
+        assert apply(rows, cut, planner, video, other).error == refusal(cut, 8.12 - first, 5.12)
     out = goes_through(planner, rows, {**cut, "edit_from": 5.12}, video, other)
     assert "r2" not in spans(out.after)
-    goes_through(planner, rows, {k: v for k, v in cut.items() if k != "exact"}, video, other)
+    out = goes_through(planner, rows, {**cut, "edit_from": 5.12, "edit_to": 7.0}, video, other)
+    assert spans(out.after)["r2"] == (7.98, 9.1, True)
+    out = goes_through(planner, rows, {"op": "remove", "id": "r2"}, video, other)
+    assert "r2" not in spans(out.after)
+
+    rows = [
+        row("r0", video, 5.8, 7.98),
+        row("r1", other, 1.0, 2.84),
+        row("r2", video, 8.18, 10.0),
+        row("r3", video, 4.84, 5.36),
+        row("r4", other, 1.26, 2.99),
+    ]
+    for first, last in ((3.926, 6.67), (2.08, 6.67), (2.08, 7.78)):
+        cut = {"op": "cut_range", "edit_from": first, "edit_to": last, "exact": True}
+        assert apply(rows, cut, planner, video, other).error == refusal(cut, last - first), cut
+    for rid in ("r1", "r2"):
+        out = goes_through(planner, rows, {"op": "remove", "id": rid}, video, other)
+        assert rid not in spans(out.after)
 
 
 @needs_ffmpeg
@@ -1741,7 +1759,7 @@ def test_a_turn_gives_the_model_the_new_footage_refusal_and_then_its_reply(plann
         return session.Project(rows, list(rows), durations, "", "key0", edges=padded)
 
     bad = {"op": "cut_range", "edit_from": 3.6, "edit_to": 4.0, "exact": True}
-    said = refusal(bad, 0.4)
+    said = refusal(bad, 0.4, 3.4)
     good = {**bad, "edit_from": 3.4}
     fake = FakeProvider([call("propose_edit", summary="Cut", ops=[op]) for op in (bad, good)])
     turn = run(fake, "cut those words", proj=project())
