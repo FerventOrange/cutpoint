@@ -401,7 +401,10 @@ def load_segments(path: Path) -> list[dict[str, Any]]:
     ``arc`` order), ``"tail"`` (seconds: extend the end by exactly this much, no
     detection), ``"smart_tail": false``
     (no smart/event tail), ``"speech_aware": false`` (keep both boundaries out
-    of the speech-aware pass), ``"crop"`` (``auto``, ``none`` or ``W:H:X:Y``), ``"extend"`` /
+    of the speech-aware pass; a segments file's or a sequence row's, #1467),
+    ``"sticky_start": true`` / ``"sticky_end": true`` (that edge stays where given: no
+    speech-aware move, and a sticky end no smart or event tail; the other edge still adjusts;
+    a hand-dragged edge of ``cutpoint ui``), ``"crop"`` (``auto``, ``none`` or ``W:H:X:Y``), ``"extend"`` /
     ``"extend_start"`` / ``"extend_end"`` (padding in seconds, overriding
     ``--extend*``) and ``"speech_max_extend"`` / ``"speech_max_lead"``
     (this segment's speech-aware caps, overriding ``--speech-max-*``),
@@ -462,7 +465,7 @@ def segment_moments(items: list[Any], base: Path) -> list[dict[str, Any]]:
         if item.get("opener") is True:
             moment["opener"] = True
         moment.update(seconds_keys(item, ("tail",), f"Segment {i}"))
-        for key in ("smart_tail", "speech_aware"):
+        for key in ("smart_tail", "speech_aware", "sticky_start", "sticky_end"):
             if key in item:
                 if not isinstance(item[key], bool):
                     raise ValueError(f"Segment {i}: {key} must be true or false")
@@ -724,8 +727,8 @@ class ExportOptions:
             ``<project>/events.json`` exists (or ``event_tails`` is True), a clip whose speech
             is followed within ``event_window`` s (default 10) by a payoff event (player kill,
             teamkill, round banner, laughter, strong VLM moment) is extended to cover it plus
-            1.5 s. ``event_tails=False`` disables this; a moment's ``"tail"`` or
-            ``"smart_tail": false`` also does.
+            1.5 s. ``event_tails=False`` disables this; a moment's ``"tail"``,
+            ``"smart_tail": false`` or ``"sticky_end": true`` also does.
         extend: Padding added to both ends of every clip *after* the tails (see
             :mod:`cutpoint.extend`), clamped to the source and its readable range; a moment's
             ``extend`` / ``extend_start`` / ``extend_end`` override it. The pre-pad in/out
@@ -734,8 +737,10 @@ class ExportOptions:
             :mod:`cutpoint.boundaries`; default: the style's ``speech_aware``, on for every
             built-in style) run last: an in or out point inside an utterance moves to its
             start/end (at most ``speech_max_lead`` / ``speech_max_extend`` s), and clips of the
-            same source are kept from overlapping. A segments-file moment's
-            ``"speech_aware": false`` (``--segments``) opts out; a fixed ``"tail"`` keeps its end.
+            same source are kept from overlapping. A moment's ``"speech_aware": false`` opts
+            out, from a segments file (``--segments``) or a sequence row (``--sequence``, which
+            ``sequence.load`` keeps, #1467); a fixed ``"tail"`` or ``"sticky_end": true`` keeps
+            its end and ``"sticky_start": true`` its start.
             Without the pass, padded clips may overlap.
         audio_fade: Seconds of audio fade-in/out baked into every clip (0 = off).
         compress_peaks: ``off``, ``light`` or ``strong`` (:data:`~cutpoint.encode.PEAK_PRESETS`):
@@ -811,6 +816,7 @@ def plan_edges(
     language: str | None = None,
     memo: PlanMemo | None = None,
     speech_events: dict[str, list[dict[str, Any]]] | None = None,
+    left_out: dict[str, str] | None = None,
 ) -> list[ClipPlan]:
     """The in/out points of the clips of ``ordered`` moments as they export: tails, padding
     and the speech-aware pass of :func:`plan_clips`, without the crops (``crop`` is None).
@@ -828,7 +834,8 @@ def plan_edges(
     limit, the tail and event-tail settings and its source's events). ``speech_events``: the
     project's events grouped (:func:`load_events`) for the speech pass, from a caller that
     keeps them grouped (``events`` and these then take their digests from ``memo``); None:
-    the pass reads events.json itself.
+    the pass reads events.json itself. ``left_out``: filled with ``{moment id: why}`` for each
+    moment left out beside a fixed edge (#1467; :func:`boundaries.separate`).
     """
     with sources.parts_memo():  # one look at each source's cached parts for every row
         return _plan_edges(
@@ -844,6 +851,7 @@ def plan_edges(
             language=language,
             memo=memo,
             speech_events=speech_events,
+            left_out=left_out,
         )
 
 
@@ -861,6 +869,7 @@ def _plan_edges(
     language: str | None,
     memo: PlanMemo | None,
     speech_events: dict[str, list[dict[str, Any]]] | None = None,
+    left_out: dict[str, str] | None = None,
 ) -> list[ClipPlan]:
     ordered = _held_at_exact(ordered)  # a plain moment's edges stop at an exact one
     names = [f"{i:03d}_{slugify(m.get('label', ''), 40)}.mp4" for i, m in enumerate(ordered, 1)]
@@ -895,11 +904,12 @@ def _plan_edges(
         limit = min(limit, m.get("max_end", limit))
 
         settings = tail
-        if m.get("smart_tail") is False:
+        no_tail = m.get("smart_tail") is False or m.get("sticky_end") is True  # #1467
+        if no_tail:
             settings = TailSettings(enabled=False)
         if "tail" in m:
             settings = TailSettings(fixed=m["tail"])
-        evented = event_settings.enabled and m.get("smart_tail") is not False and "tail" not in m
+        evented = event_settings.enabled and not no_tail and "tail" not in m
         evs = events.get(str(Path(m["source"]))) if events else None
         tkey = None
         if memo is not None:
@@ -937,6 +947,13 @@ def _plan_edges(
 
         keep_start, keep_end = start, end
         seg_pad = (padding or Padding()).override(m)
+        if m.get("sticky_start") is True or m.get("sticky_end") is True:  # #1467
+            # padding adds only to edges Cutpoint chose: a dragged edge stays where it is
+            seg_pad = replace(
+                seg_pad,
+                start=0.0 if m.get("sticky_start") is True else seg_pad.start,
+                end=0.0 if m.get("sticky_end") is True else seg_pad.end,
+            )
         pad_rec = None
         if seg_pad.active:
             start, end, pad_rec = pad(src, info, start, end, seg_pad, m)
@@ -945,6 +962,7 @@ def _plan_edges(
         )
 
     _drop_nested_plain(plans, speech)
+    ids = {plan.name: plan.entry.get("id") for plan in plans}
     speech_recs = speech_pass(
         plans,
         speech,
@@ -957,7 +975,34 @@ def _plan_edges(
     )
     for plan in plans:
         plan.speech = speech_recs.get(plan.name)
+    for name, rec in speech_recs.items():  # left out beside a fixed edge (#1467): say why
+        if "dropped_beside" in rec and left_out is not None and ids.get(name) is not None:
+            left_out[ids[name]] = (
+                f"left out: under {boundaries.MIN_BOUNDARY_CLIP_S:g} s beside a fixed edge"
+            )
+    _warn_sticky_overlap(plans)
     return plans
+
+
+def _warn_sticky_overlap(plans: list[ClipPlan]) -> None:
+    """One ``sticky_edges_overlap`` warning when two dragged edges of the same source overlapped
+    (#1467): the speech pass split them in the overlap as before, so neither stayed where it was
+    dragged (:func:`boundaries.separate`; a dragged edge against one Cutpoint chose wins)."""
+    pairs = sorted(
+        {
+            tuple(sorted((p.name, p.speech["sticky_overlap"])))
+            for p in plans
+            if p.speech and p.speech.get("sticky_overlap")
+        }
+    )
+    if pairs:
+        named = ", ".join(f"{a} and {b}" for a, b in pairs)
+        jsonout.log_warn(
+            "sticky_edges_overlap",
+            f"Fixed edges overlap (dragged, or of a clip with speech-aware cuts off), so they "
+            f"were split in the overlap: {named}. Move one of them out of the other clip",
+            logger=logger,
+        )
 
 
 def plan_clips(
@@ -1325,6 +1370,8 @@ def _entry(
         **({"extend": plan.pad_rec} if plan.pad_rec else {}),
         **({"speech": plan.speech} if plan.speech is not None else {}),
         **({"speech_aware": False} if m.get("speech_aware") is False else {}),
+        # a sticky edge stays where it is when extend runs the speech pass again (#1467)
+        **{k: True for k in ("sticky_start", "sticky_end") if m.get(k) is True},
         **{k: m[k] for k in (*boundaries.LIMIT_KEYS, *BOUND_KEYS) if m.get(k) is not None},
         "audio_fade": exact_fade(m, audio_fade),
         **({"exact": True} if m.get("exact") is True else {}),
@@ -1340,9 +1387,11 @@ def _entry(
 
 def _smart_tail_used(tail: TailSettings, moments: list[dict[str, Any]]) -> bool:
     """Whether any of ``moments`` gets a smart tail: the run's setting is on and at least one
-    moment did not turn it off (``"smart_tail": false`` or a fixed ``"tail"``)."""
+    moment did not turn it off (``"smart_tail": false``, a fixed ``"tail"`` or
+    ``"sticky_end": true``)."""
     return tail.enabled and any(
-        m.get("smart_tail") is not False and "tail" not in m for m in moments
+        m.get("smart_tail") is not False and m.get("sticky_end") is not True and "tail" not in m
+        for m in moments
     )
 
 
@@ -1381,8 +1430,9 @@ def write_manifest(
         len(entries),
     )
     padding = options.extend or Padding()
-    # The header says what was applied: off when every clip turned it off ("smart_tail": false
-    # or a fixed "tail"; "speech_aware": false), as a segments file's or an exact row's can.
+    # The header says what was applied: off when every clip turned it off ("smart_tail": false,
+    # a fixed "tail" or a sticky end; "speech_aware": false), as a segments file's, a sequence
+    # row's (kept through sequence.load, #1467) or an exact row's can.
     tails_on = _smart_tail_used(tail, [p.entry for p in plans])
     speech_on = speech.enabled and any(p.entry.get("speech_aware") is not False for p in plans)
     cache.save_json(

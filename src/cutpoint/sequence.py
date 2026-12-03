@@ -163,8 +163,9 @@ def load(project: Path, planner: edges.EdgePlanner | None = None) -> State:
 
 def rows(state: State, segments: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Per row of ``segments`` (default: the state's): its place, ids, source range, the range
-    the export plans, its planned length and where it sits in the edited video (edit seconds,
-    :func:`amounts.edit_map`)."""
+    the export plans, its planned length, where it sits in the edited video (edit seconds,
+    :func:`amounts.edit_map`) and its own edge settings (``smart_tail``, ``speech_aware``,
+    ``sticky_start``, ``sticky_end``, #1467)."""
     segs = state.segments if segments is None else segments
     planned = state.planner.plan(segs) if segs else {}
     out = []
@@ -184,6 +185,11 @@ def rows(state: State, segments: list[dict[str, Any]] | None = None) -> list[dic
                 "edit_from": round(a, 3),
                 "edit_to": round(b, 3),
                 "exact": s.get("exact") is True,
+                # the row's own edge settings (#1467): False turns that off for this clip
+                "smart_tail": s.get("smart_tail") is not False,
+                "speech_aware": s.get("speech_aware") is not False,
+                "sticky_start": s.get("sticky_start") is True,  # kept where it was dragged
+                "sticky_end": s.get("sticky_end") is True,
                 "label": s.get("label", ""),
             }
         )

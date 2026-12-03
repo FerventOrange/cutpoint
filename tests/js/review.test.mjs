@@ -561,7 +561,7 @@ test('Play sequence cues a clip of another file in the spare player at its plann
   await m.click('#seqPlayBtn'); // Stop
 });
 
-test('re-ticking Smart tails sends the tail fields again, once their change event enabled them', async (t) => {
+test('re-ticking Smart edges sends the tail fields again, once their change event enabled them', async (t) => {
   const asked = [];
   const m = await review(t, { project: withSegments('h001'), routes: edgesRoute({}, asked) });
   const fire = (id, type) => m.$(id).dispatchEvent(new m.w.Event(type, { bubbles: true }));
@@ -570,9 +570,9 @@ test('re-ticking Smart tails sends the tail fields again, once their change even
   t.mock.timers.tick(400);
   await m.page.settle();
   for (const on of [false, true]) {
-    m.$('#optTail').checked = on;
-    fire('#optTail', 'input'); // fires before the change that enables the fields
-    fire('#optTail', 'change');
+    m.$('#optSmart').checked = on;
+    fire('#optSmart', 'input'); // fires before the change that enables the fields
+    fire('#optSmart', 'change');
     t.mock.timers.tick(400);
     await m.page.settle();
   }

@@ -98,6 +98,8 @@ So do these combinations:
 | `kept_sources` | `clips`, `extend` | A file the run reads, or the clips were cut from, was not replaced |
 | `join_unmatched` | `assemble` with `--joins` | A pair in the joins file is not two clips next to each other in this order; `files` names the two clips. That join uses `--transition` |
 | `sequence_joins_dropped` | `assemble <project> --sequence` | The `joins` saved in `ui/review.json` are invalid (an old format, an unknown transition, a duplicate pair, a value that is no list), as `cutpoint ui` would refuse them: none of them is used, so every join takes `--transition`. The message gives the reason and names each join dropped (`a → b`, or `from → to`); `files` names `ui/review.json`. Set the joins again in `cutpoint ui`, or fix the file; `--joins` replaces them |
+| `sticky_edges_overlap` | `clips --sequence`, `assemble <project> --sequence` | Two fixed edges of clips of the same source overlap (dragged or rolled in `cutpoint ui`, `sticky_start` and `sticky_end`, or of a clip with `"speech_aware": false` or its smart edges off): they were split in the overlap as for two picks, so neither stays where it was dragged; the message names the clips. A dragged edge against one Cutpoint chose wins without a warning. Drag one of them out of the other clip |
+| `sticky_edge_dropped_clip` | `clips`, `assemble <project>` (with `--sequence` or `--segments`) | An edge that stays where it is (dragged or rolled in `cutpoint ui`, or of a clip with `"speech_aware": false` or its smart edges off) would leave an overlapping plain clip of the same source shorter than 1 s, so that clip was left out; the message names it and the clip beside it. `cutpoint ui` says "left out" on it. Trim it, or move the edge |
 | `join_no_room` | `assemble` with `--joins` | A Fade join has no room for one frame next to a clip (more than 45% of the shorter clip); `files` names the two clips. It becomes a cut |
 | `cache_remove_failed` | `cache`, the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | A cache folder could not be removed: a file in it is open in another program (Windows), or permission was denied. `files` names it. If it was renamed already, the next `cache --prune` or `--max-size` removes the rest |
 | `cache_over_cap` | `cache --max-size`, the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | The cache folder is still larger than the cap after every folder that may go was removed. The message says by how much and what is left: folders of projects (`cache --max-size SIZE --all` removes them; the automatic pass never does), folders in use (also the current run's sources), folders that could not be removed and other files, which are never removed. `files` names the cache folder |
@@ -169,7 +171,7 @@ So do these combinations:
 | `cache` | `cache` (the cache folder), `days` (with `--prune`) or `max_size_bytes` (with `--max-size`), `all`, `dry_run`, `removed` (least recently used first, each `path`, `bytes`, `last_used`: a local ISO time), `count`, `freed_bytes` (with `--dry-run`: what would be freed), `kept` (counts of the folders kept: `recent`, `project`, `in_use`), `failed` (the folders that could not be removed) and `cache_bytes` (the size of the cache folder before; `null` when it is missing) and, with `--max-size`, `cache_bytes_after` (estimated size after the run) |
 | `resume` | `resume` (`argv`, `status_before`, `done_before`), `resumed`, and the replayed command's outputs |
 | `rerank` | `highlights`, `backup` (`highlights.before-rerank.json` when saved, else `null`), `saved`, `analyzed` (`--analyze` ran analyze), `style`, `from` (the style before), `candidates` (count), `suggested_top`, `top` and `before` (the first `--top` moments after and before: each `rank`, `id`, `source`, `start`, `end`, `score`, `label`; `top` also `was`, the moment's rank before or `null` for a new span), `new_ids`, `dropped_ids`, `notes`, `seconds`. With `needs_analyze`: `missing` (each `feature`, `detail`, `source`) and `analyze_command` |
-| `sequence show` | `sequence` (the `ui/review.json` path), `rows` (each `pos`, `id`, `cli_id`, `source`, `start`, `end`, `planned_start`, `planned_end`, `len`, `edit_from`, `edit_to`, `exact`, `label`), `length`, `base_key` |
+| `sequence show` | `sequence` (the `ui/review.json` path), `rows` (each `pos`, `id`, `cli_id`, `source`, `start`, `end`, `planned_start`, `planned_end`, `len`, `edit_from`, `edit_to`, `exact`, `smart_tail`, `speech_aware`, `sticky_start`, `sticky_end`, `label`), `length`, `base_key` |
 | `sequence apply` | `sequence` (the file written, or that would be with `--dry-run`), `dry_run`, `base_key_before`, `base_key` (the new sequence's), `rows` (as `sequence show`, after the ops), `diff` (per row `id`, `label`, `changes`, `before`, `after`), `length_before`, `length` (planned seconds), `adjustments` (a line per range op), `line` (the result line), `notes`, `removed` (ids) |
 | `analyze` | `highlights`, `transcript`, `candidates` (count, visual candidates included), `visual_candidates` (count; action-cam, action and sport), `suggested_top` (when set; the number of moments the default `clips` edit picks), `style`; unless `--style` names a style, `detection` (the `highlights.json` block, see [detect](#detect)) |
 | `detect` | `category` (`gameplay`, `action-cam`, `action`, `talk` or `general`), `ambiguous`, `reason`, `scores` (share of the footage per category), `suggest` (`commentary` for talky gameplay, else `null`), `decided_by` (the evidence that decided the sure sources, most footage first: `telemetry`, `static HUD`, `HUD text`, `camera tags`, `360 frame`, `speech` or `vision`; empty when ambiguous), `sources` (each `path`, `duration`, `category`, `ambiguous`, `reason`, `decided_by` (`null` when ambiguous), `gameplay` (score 0-1, `null` with telemetry) and `speech` (share of the source covered by words, `null` before transcription)), `pending` (talk not checked yet: a long source has no transcript), `styles` (`analyze` and `funny-moments`: the style each would use) |
@@ -472,8 +474,7 @@ browser:
 |---|---|---|
 | Vertical 9:16 | Exports and assembles vertical clips | off |
 | Burn in captions | `assemble --captions`; off with a timeline Output format | off |
-| Speech-aware cuts | `--speech-aware` | on |
-| Smart tails | `--smart-tail` | on |
+| Smart edges | `--speech-aware` and `--smart-tail` together (the CLI, segments files and the AI Chat keep the two) | on |
 | Normalize loudness | `--loudnorm`; off with a timeline Output format | on |
 | Output format | What Assemble writes (`assemble --format`): Video (mp4), Final Cut (fcpxml) or OpenTimelineIO (otio). A timeline uses the current export's clips in their reviewed order and is written in about a second, with no audio processing or burned-in captions: Normalize loudness, Burn in captions, Captions model and Assembly audio fade are off with it (the server refuses the first two) | Video (mp4) |
 | Link Transitions | On: the audio transition follows the video (Cut gives Cut, Fade gives Crossfade) and the audio select is disabled. A join set to Fade in Cut mode still crossfades its audio under a Cut video transition | on |
@@ -483,8 +484,9 @@ browser:
 | Color | Off, Auto or Underwater (`--color`), in Export clips and One-Click Edit; Extend export keeps each clip's grade | `color` in `config.json`, else Off; Off for gaming projects |
 | Strength | 0-100% of the Color correction (`--color-strength`, left out at 100%); shown with Auto or Underwater | 100% |
 
-The padding field is gone from the UI; `clips --extend` and [`extend`](#extend) still work. A saved
-"Smart edges" choice from an earlier version carries over to both Speech-aware cuts and Smart tails.
+The padding field is gone from the UI; `clips --extend` and [`extend`](#extend) still work. Smart
+edges sits at the top of Cut Timing, whose fields tune it. A saved choice of an earlier version
+with Speech-aware cuts and Smart tails set apart loads Smart edges on only when both were on.
 
 The Export panel has more controls above and below that panel. A blank Cut Timing field keeps the
 CLI default.
@@ -531,7 +533,7 @@ joins are not known (a One-Click Edit's, or one assembled by an earlier version)
 
 **Extend export** (advanced) runs [`extend`](#extend) on the latest export into a new `clips_ui_<stamp>`
 folder. The result becomes the current export. It is disabled while Extend start and Extend end
-are blank or 0 and Speech-aware cuts is off (extend would have nothing to do); the tooltip says so.
+are blank or 0 and Smart edges is off (extend would have nothing to do); the tooltip says so.
 
 **One-Click Edit** (marked Experimental: it picks and joins moments without your review) has the presets Highlights, Montage, Clips and Funny moments. Make runs
 `cutpoint edit --kind <preset>` in the project's own style, with the Vertical and Compress Audio
@@ -694,7 +696,16 @@ the difference as a shaded, dashed strip beyond the markers, and the line under 
 example "Cut 0:10.0 → 0:16.0 | 6.00 s +10.22 s event tail exports as 16.22 s". That line shows the cut in, the cut out, the
 length, any tail the export adds and the exported length; there are no start and end fields, so the handles and
 `I` and `O` are the way to trim. "Reset to moment" on the line puts the in and out back to the analyzed times
-(it is off when they already match). A trim the clip cannot take (shorter than 0.1 s, or outside the
+(it is off when they already match and no edge is sticky). An edge you drag or nudge sticks: the
+export cuts it exactly there, with no speech-aware move, no tail at a dragged end and no Extend
+padding; the other edge still adjusts. A roll in Cut mode sticks both points it sets. If two dragged edges of one source overlap, they are split
+in between and the line says "dragged edges overlap"; against an edge Cutpoint chose, the dragged
+one wins, and a neighbour it would leave under 1 s is left out of the export (its line and its
+Sequence row say "left out: under 1 s beside a fixed edge"). A clip whose own smart edges are off
+holds both its edges the same way. For a clip that is no analyzed moment (an added range, or a
+piece of a cut), the button reads "Unstick edges" and only lets its edges move again. With Smart edges on, "Disable Tail + Speech aware" beside Reset to moment cuts that clip
+at its trim (no tail, no speech-aware move, no padding; not shown for an exact clip); it reads
+"Enable Tail + Speech aware" to turn them back on. A trim the clip cannot take (shorter than 0.1 s, or outside the
 source) is refused with a message under the line. Clips longer than 10 minutes get a
 note there too.
 "Play sequence" in the Sequence header previews the cut without exporting: it plays each clip
@@ -1046,7 +1057,7 @@ search after that message's reply. An edge that is on no `find_words` hit is mov
   proposal's button reads "Review again"), Apply makes the change on the current sequence and
   says so, or tells you to discard it and ask again when it no longer fits. While Apply waits,
   Discard is off and a new proposal from the chat is previewed after it.
-- The chat plans clip lengths with your Smart tails, Speech-aware cuts and Cut Timing settings,
+- The chat plans clip lengths with your Smart edges and Cut Timing settings,
   as the sequence's total does (#1385). If you change them after a proposal, a note says so and
   Apply plans it again with them (Apply on its card opens the preview first); for a proposal that
   cuts a range, shortens or tightens, the note says to ask the assistant again and Apply is off.
@@ -1058,13 +1069,14 @@ search after that message's reply. An edge that is on no `find_words` hit is mov
   footage (#495), so the assistant proposes it only when the footage is underwater. Applied
   changes that set Color list it, and Revert puts the earlier Color back.
 - A proposal can also set Export panel options (#1385): Vertical 9:16, Burn in captions,
-  Normalize loudness, Video transition (Cut or Fade), Smart tails and Speech-aware cuts. The
-  preview names each one with the panel's value now ("Output: Burn in captions off → on; Video
-  transition Cut → Fade. Applies to the next export."; "(already on)" when it is set so). When it
-  turns Smart tails or Speech-aware cuts on or off, the chat plans the clips with the new setting,
-  and the line gives the length before and after ("Smart tails on → off; 62 s → 55 s as
+  Normalize loudness, Video transition (Cut or Fade) and Smart edges (the chat's `smart_tail`
+  and `speech_aware`: the panel's one box, so a proposal that sets either sets it, off when
+  either is off). The preview names each one with the panel's value now ("Output: Burn in
+  captions off → on; Video transition Cut → Fade. Applies to the next export."; "(already on)"
+  when it is set so). When it turns Smart edges on or off, the chat plans the clips with the new
+  setting, and the line gives the length before and after ("Smart edges on → off; 62 s → 55 s as
   exported"). Apply sets the options as if you had changed them, so they are saved in this browser
-  for every project; turning Smart tails off turns Event tails off for the sequence, as by hand.
+  for every project; turning Smart edges off turns Event tails off for the sequence, as by hand.
   Undo, Redo and Revert put them back as with Color. These options are not part of the sequence:
   `--sequence` exports keep their own flags.
 - "Applied changes" lists the changes applied in this project; "Revert this change" previews a
@@ -1813,7 +1825,7 @@ computer (a network folder) is not, so delete it by hand if no run is active.
 | `--top N` | Top N by score (default: the best moments that fit the style's target length, a moment longer than a third of it or that does not fit in the room left is skipped and the next one tried; a must-include crash is always kept, and if none fits the best one is taken). An automatic pick skips a candidate that mostly overlaps one already picked from the same source; `--ids` does not. |
 | `--ids ...` | Explicit candidate ids |
 | `--segments FILE` | Export exactly the listed segments in the listed order |
-| `--sequence` | Export the project's [sequence](#sequence) (`ui/review.json`) in its order, at the edges `sequence show` plans with the default timing options (`--extend*`, `--tail-min`, `--tail-max`, `--event-tails`, `--event-window` and `--speech-max-*` move the edges, as on any export): `--smart-tail` and `--speech-aware` are on unless `--no-smart-tail` / `--no-speech-aware` (which turn them off on every row, event tails too), exact rows cut hard. No saved sequence is `not_found`; an empty one an error |
+| `--sequence` | Export the project's [sequence](#sequence) (`ui/review.json`) in its order, at the edges `sequence show` plans with the default timing options (`--extend*`, `--tail-min`, `--tail-max`, `--event-tails`, `--event-window` and `--speech-max-*` move the edges, as on any export): `--smart-tail` and `--speech-aware` are on unless `--no-smart-tail` / `--no-speech-aware` (which turn them off on every row, event tails too), a row's own settings (see [sequence](#sequence)) are followed, exact rows cut hard. No saved sequence is `not_found`; an empty one an error |
 | `--max-total S` | Keep the best-scoring moments that fit in S seconds. An automatic pick skips a candidate that mostly overlaps one already picked from the same source; `--ids` does not. |
 | `--order` | `chronological`, `score`, `story` (default, except `commentary`: `chronological`; opens with the second-best moment, ends with the best) or `arc` (the default with `--mix`) |
 | `--vertical` | Centre-crop to 9:16, 1080x1920. Default folder `clips_vertical` |
@@ -1864,6 +1876,7 @@ Optional per-segment keys:
 | `tail` | Extend the end by exactly this many seconds (no detection) |
 | `smart_tail` | `false` disables smart and event tails for the segment |
 | `speech_aware` | `false` keeps both boundaries exactly as given |
+| `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll |
 | `crop` | `auto`, `none` or `W:H:X:Y`; overrides `--crop` |
 | `extend`, `extend_start`, `extend_end` | Padding for this segment |
 | `speech_max_extend`, `speech_max_lead` | Speech-aware caps for this segment |
@@ -1879,12 +1892,16 @@ Notes:
 - **Speech-aware boundaries** run last, on the final in/out points, and on by default. Clips of the
   same source never overlap; overlapping padding is split in the longest pause between them. To
   keep an exact cut (for example to exclude a word at the boundary), set `"speech_aware": false`
-  on the segment. A plain clip that lies wholly inside another plain or exact clip of the same
+  on the segment: both its edges then stay, and an overlapping plain neighbour gives way to them
+  as to a sticky edge (left out with a `sticky_edge_dropped_clip` warning when that would leave
+  it under 1 s). A plain clip that lies wholly inside another plain or exact clip of the same
   source is dropped with a `nested_clip_dropped` warning, not cut, with Speech-aware cuts on or
   off. Of two plain clips with the same range, the later one is dropped the same way when
   Speech-aware cuts are off or a clip has `"speech_aware": false` (with them on, the pass cuts
   them apart). In a sequence (`--sequence`) the Export setting or `--no-speech-aware` decides for every
-  row; exact rows cut hard.
+  row, and a row's own `"smart_tail": false`, `"speech_aware": false`, `"sticky_start": true` or
+  `"sticky_end": true` (the keys above, kept in `ui/review.json`) turns it off for that row or edge;
+  exact rows cut hard.
 - **Cropping.** `--crop auto` runs ffmpeg `cropdetect` on 30 frames at each of 6 points and
   caches the result. It only finds black borders. A project can set a per-source crop in
   `<project>\project.json`: `{"crop": {"Stream*.mp4": "auto", "Round4*.mp4": "none"}}`.
@@ -2344,9 +2361,16 @@ cutpoint sequence apply <project> OPS [--dry-run] [--base KEY] [--out FILE] [--j
 
 The project's sequence is the one `cutpoint ui` edits and exports (`ui/review.json`). `show`
 lists each clip: its source range, the range the export plans (Smart tails and Speech-aware
-cuts on, as the UI's preview), its planned length (`len`) and where it sits in the edited
-video (`edit_from`, `edit_to`, in seconds of the planned total), with the total and a
-`base_key`. A project with no saved sequence has an empty one.
+cuts on, as the UI's preview), its planned length (`len`), where it sits in the edited
+video (`edit_from`, `edit_to`, in seconds of the planned total) and its own edge settings,
+with the total and a `base_key`. A row's settings, saved in `ui/review.json` and followed by
+the export, `show` and the AI Chat: `smart_tail` and `speech_aware` (`false`: off for that clip;
+`true` otherwise), and `sticky_start` and `sticky_end` (`true`: that edge stays where it was
+dragged or rolled in `cutpoint ui`, with no speech-aware move, no Extend padding and, at the end, no smart
+tail; the other edge still adjusts, and in an overlap with a neighbour's edge it stays and the
+neighbour's gives way). A row with both `smart_tail` and `speech_aware` false gets no padding
+either. The text table's `edges` column names them (`exact`, `no tail`,
+`no speech-aware`, `start sticky`, `end sticky`). A project with no saved sequence has an empty one.
 
 `apply` reads a JSON list of the AI Chat's edit ops (`OPS` is a file, `-` reads standard
 input), applies them as the chat does (the same checks, and the same planner that picks a
@@ -2368,7 +2392,9 @@ sequence row by its `id` from `sequence show`. The ops:
   transcript stay as they are; no pause to cut is an error.
 - `{"op": "order", "ids"}`; `{"op": "sort", "by": "time" | "score" | "length", "desc"?}`.
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
-  the times given or worked out; an edge the op did not set keeps its planned lead or tail. Positions count from 1. The `color` op of the chat is refused:
+  the times given or worked out; an edge the op did not set keeps its planned lead or tail. Positions count from 1.
+  A row's pieces keep its `smart_tail` and `speech_aware` settings; an op that moves a sticky edge,
+  and a piece's new inner edge, are not sticky (the export plans them). The `color` op of the chat is refused:
   use `clips --color`. So is its `set_output` op (#1385): the message names the flags to give
   `clips` or `assemble <project> --sequence` instead (such as `--vertical --captions --transition
   fade --no-smart-tail`).

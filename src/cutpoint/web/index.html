@@ -212,6 +212,7 @@
           <span id="cutTail" class="cut-tail" hidden></span>
           <span class="muted">exports as <b id="cutOut" class="cut-num tc"></b></span>
           <span class="spacer"></span>
+          <button type="button" id="smartClipBtn" class="btn small" hidden>Disable Tail + Speech aware</button>
           <button type="button" id="resetBtn" class="btn small" disabled>Reset to moment</button>
           <div id="zoomPresets" class="seg rail-presets" role="group" aria-label="Zoom level" title="Press the pressed level again to fit the clip">
             <button type="button" class="seg-btn" data-span="10" aria-pressed="false">10 s</button>
@@ -414,10 +415,6 @@
           <span id="dVertical" class="vh">Exports the clips as 9:16 vertical video (1080x1920, center crop) for Shorts, Reels and TikTok.</span>
           <label class="check" title="Transcribes the final video and burns its words onto the picture as captions."><input type="checkbox" id="optCaptions" aria-describedby="dCaptions"> Burn in captions</label>
           <span id="dCaptions" class="vh">Transcribes the final video and burns its words onto the picture as captions.</span>
-          <label class="check" title="Moves in and out points that fall mid-word to the start or end of the sentence instead of using your exact trims (--speech-aware), in Export clips and Extend export."><input type="checkbox" id="optSpeech" aria-describedby="dSpeech" checked> Speech-aware cuts</label>
-          <span id="dSpeech" class="vh">Moves in and out points that fall mid-word to the start or end of the sentence instead of using your exact trims (--speech-aware), in Export clips and Extend export.</span>
-          <label class="check" title="Lets a clip that ends on speech run on until the reaction settles (--smart-tail)."><input type="checkbox" id="optTail" aria-describedby="dTail" checked> Smart tails</label>
-          <span id="dTail" class="vh">Lets a clip that ends on speech run on until the reaction settles (--smart-tail).</span>
           <label class="check" title="Evens the final video to a standard streaming loudness (-14 LUFS)."><input type="checkbox" id="optLoudnorm" aria-describedby="dLoudnorm" checked> Normalize loudness</label>
           <span id="dLoudnorm" class="vh">Evens the final video to a standard streaming loudness (-14 LUFS).</span>
           <label class="check" title="Keeps the audio transition matched to the video transition: Cut with Cut, Crossfade with Fade."><input type="checkbox" id="optLink" aria-describedby="dLink" checked> Link Transitions</label>
@@ -445,6 +442,8 @@
           </div>
           <fieldset class="panel timing">
             <legend>Cut Timing</legend>
+            <label class="check" title="Moves in and out points that fall mid-word to the start or end of the sentence, and lets a clip that ends on speech run on until the reaction settles (--speech-aware and --smart-tail), in Export clips and Extend export. An edge you dragged or rolled stays where you put it; a clip's own toggle beside Reset to moment turns them off for it."><input type="checkbox" id="optSmart" aria-describedby="dSmart" checked> Smart edges</label>
+            <span id="dSmart" class="vh">Moves in and out points that fall mid-word to the start or end of the sentence, and lets a clip that ends on speech run on until the reaction settles (--speech-aware and --smart-tail), in Export clips and Extend export. An edge you dragged or rolled stays where you put it; a clip's own toggle beside Reset to moment turns them off for it.</span>
             <div class="opt-grid">
               <label for="optSpeechExtend" class="adv" title="The most seconds Speech-aware cuts may move an end later to finish a sentence (--speech-max-extend). Blank: 8.">Max end move (s)</label>
               <input type="number" id="optSpeechExtend" class="adv" min="0" max="60" step="any" inputmode="decimal" placeholder="8" aria-describedby="dSpeechExtend">
@@ -458,9 +457,9 @@
               <label for="optTailMax" class="adv" title="The most seconds a smart tail adds after the last word (--tail-max). Blank: the style's, 5 for most.">Tail max (s)</label>
               <input type="number" id="optTailMax" class="adv" min="0" max="60" step="any" inputmode="decimal" placeholder="Style" aria-describedby="dTailMax">
               <span id="dTailMax" class="vh">The most seconds a smart tail adds after the last word (--tail-max). Blank: the style's, 5 for most.</span>
-              <label for="optEventTails" title="Extends a clip to cover a payoff such as a kill, banner or laughter that starts soon after the speech (--event-tails). Auto: on when the project has events.json. Needs Smart tails for the sequence's moments.">Event tails</label>
+              <label for="optEventTails" title="Extends a clip to cover a payoff such as a kill, banner or laughter that starts soon after the speech (--event-tails). Auto: on when the project has events.json. Needs Smart edges for the sequence's moments.">Event tails</label>
               <select id="optEventTails" aria-describedby="dEventTails"><option value="auto">Auto</option><option value="on">On</option><option value="off">Off</option></select>
-              <span id="dEventTails" class="vh">Extends a clip to cover a payoff such as a kill, banner or laughter that starts soon after the speech (--event-tails). Auto: on when the project has events.json. Needs Smart tails for the sequence's moments.</span>
+              <span id="dEventTails" class="vh">Extends a clip to cover a payoff such as a kill, banner or laughter that starts soon after the speech (--event-tails). Auto: on when the project has events.json. Needs Smart edges for the sequence's moments.</span>
               <label for="optEventWindow" class="adv" title="A payoff must start within this many seconds after the speech (--event-window). Blank: 10.">Event window (s)</label>
               <input type="number" id="optEventWindow" class="adv" min="0.1" max="60" step="any" inputmode="decimal" placeholder="10" aria-describedby="dEventWindow">
               <span id="dEventWindow" class="vh">A payoff must start within this many seconds after the speech (--event-window). Blank: 10.</span>

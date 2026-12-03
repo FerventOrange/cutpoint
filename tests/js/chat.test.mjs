@@ -769,15 +769,15 @@ test('the turn, Apply and the sequence\'s edges send the same export settings (#
       [`POST ${A}/proposals/pr1/applied`]: ENTRY,
     },
   });
-  m.$('#optTail').checked = false;
-  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  m.$('#optSmart').checked = false;
+  m.$('#optSmart').dispatchEvent(new m.page.window.Event('change'));
   m.$('#optExtendEnd').value = '2';
   m.$('#optExtendEnd').dispatchEvent(new m.page.window.Event('change'));
-  m.$('#optTail').dispatchEvent(new m.page.window.Event('input'));
+  m.$('#optSmart').dispatchEvent(new m.page.window.Event('input'));
   await m.tick(400);
   const edges = m.page.requests.filter((r) => r.method === 'POST' && r.path === '/api/projects/p1/edges');
   const { segments: _s, ...timing } = edges.at(-1).body;
-  assert.deepEqual(timing, { smart_tail: false, speech_aware: true, extend_end: 2 });
+  assert.deepEqual(timing, { smart_tail: false, speech_aware: false, extend_end: 2 }); // one Smart edges box
   await m.send('add the best two');
   await m.tick(1000);
   const { text: _t, segments: _ts, ...sent } = m.posts('/turns')[0].body;
@@ -792,19 +792,19 @@ test('a timing change after a proposal is noted, and card Apply previews it inst
   const m = await cardPage(t, { events: [proposal({ timing: planned })], routes: { [`POST ${A}/proposals/pr1/applied`]: ENTRY } });
   await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
   assert.equal(m.$('#propNote').hidden, true, 'planned with the settings in use');
-  m.$('#optTail').checked = false;
-  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  m.$('#optSmart').checked = false;
+  m.$('#optSmart').dispatchEvent(new m.page.window.Event('change'));
   await m.page.settle();
   assert.equal(m.$('#propNote').hidden, false);
-  assert.equal(m.$('#propNote').textContent, 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this was proposed: Apply plans it again with them.');
+  assert.equal(m.$('#propNote').textContent, 'The timing settings (Smart edges or Cut Timing) changed since this was proposed: Apply plans it again with them.');
   await m.click('#propDiscard');
   m.$('#tabAssistant').click();
   await m.click('#chatLog [data-pid="pr1"] [data-act="apply"]');
   assert.equal(m.posts('/proposals/pr1/applied').length, 0, 'nothing is sent');
   assert.equal(m.$('#propPanel').hidden, false, 'previewed with its note instead');
   assert.equal(m.$('#propNote').hidden, false);
-  m.$('#optTail').checked = true;
-  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  m.$('#optSmart').checked = true;
+  m.$('#optSmart').dispatchEvent(new m.page.window.Event('change'));
   await m.page.settle();
   assert.equal(m.$('#propNote').hidden, true, 'back as it was planned');
 });
@@ -813,12 +813,12 @@ test('a cut proposed before a timing change says to ask again, and neither Apply
   const planned = { smart_tail: true, speech_aware: true, event_tails: 'auto' };
   const cut = proposal({ timing: planned, ops: [{ op: 'shorten', seconds: 3 }] });
   const m = await cardPage(t, { events: [cut], routes: { [`POST ${A}/proposals/pr1/applied`]: ENTRY } });
-  m.$('#optTail').checked = false;
-  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  m.$('#optSmart').checked = false;
+  m.$('#optSmart').dispatchEvent(new m.page.window.Event('change'));
   m.$('#tabAssistant').click();
   await m.click('#chatLog [data-pid="pr1"] [data-act="apply"]');
   assert.equal(m.$('#propPanel').hidden, false, 'previewed with its note instead');
-  assert.equal(m.$('#propNote').textContent, 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this cut was proposed: ask the assistant again.');
+  assert.equal(m.$('#propNote').textContent, 'The timing settings (Smart edges or Cut Timing) changed since this cut was proposed: ask the assistant again.');
   assert.equal(m.$('#propApply').disabled, true);
   await m.click('#propApply');
   assert.equal(m.posts('/proposals/pr1/applied').length, 0, 'nothing is sent');
@@ -832,11 +832,11 @@ test('a cut proposed before both the sequence and the timing changed shows only 
     assistant: { turns: [{ id: 't0', user: 'earlier', status: 'done', events: [cut], next: 1 }] },
     routes: { [`GET ${A}/history`]: { applied: [] }, 'POST /api/projects/p1/edges': { edges: {} } },
   });
-  m.$('#optTail').checked = false;
-  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  m.$('#optSmart').checked = false;
+  m.$('#optSmart').dispatchEvent(new m.page.window.Event('change'));
   await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
   assert.deepEqual(m.seqIds(), ['h003'], 'the sequence changed too');
-  assert.equal(m.$('#propNote').textContent, 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this cut was proposed: ask the assistant again.');
+  assert.equal(m.$('#propNote').textContent, 'The timing settings (Smart edges or Cut Timing) changed since this cut was proposed: ask the assistant again.');
   assert.equal(m.$('#propApply').disabled, true);
 });
 
@@ -1180,13 +1180,20 @@ async function outputPage(t, output, entry, over = {}) {
 test('a set_output preview names each setting before and after, the exported length and the timeline note (#1385)', async (t) => {
   const m = await outputPage(t, { vertical: true, captions: false, smart_tail: false }, ENTRY, { length_before: 62.4, length: 55.1 });
   assert.equal(m.$('#propOutput').hidden, false);
-  assert.equal(m.$('#propOutput').textContent, 'Output: Vertical 9:16 off → on; Burn in captions (already off); Smart tails on → off; 62 s → 55 s as exported. Applies to the next export.');
+  assert.equal(m.$('#propOutput').textContent, 'Output: Vertical 9:16 off → on; Burn in captions (already off); Smart edges on → off; 62 s → 55 s as exported. Applies to the next export.');
   m.$('#optFormat').value = 'fcpxml';
   m.$('#optFormat').dispatchEvent(new m.page.window.Event('change'));
   await m.page.settle();
   await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
   assert.match(m.$('#propOutput').textContent, /Burn in captions \(already off\) \(off with the fcpxml Output format\)/);
 });
+
+for (const [output, shown] of [[{ speech_aware: false }, 'Smart edges on → off'], [{ smart_tail: true, speech_aware: false }, 'Smart edges on → off'], [{ smart_tail: true, speech_aware: true }, 'Smart edges (already on)']]) {
+  test(`a set_output of ${JSON.stringify(output)} previews one Smart edges entry: ${shown} (#1467)`, async (t) => {
+    const m = await outputPage(t, output, ENTRY);
+    assert.equal(m.$('#propOutput').textContent, `Output: ${shown}. Applies to the next export.`);
+  });
+}
 
 test('Apply of a set_output proposal sets the Export panel, saves it, links the audio transition and undoes as one step (#1385)', async (t) => {
   const after = { ...OUTPUT, vertical: true, captions: true, transition: 'fade' };
@@ -1225,13 +1232,13 @@ test('a toggle the user already set as the proposal\'s set_output sets is no tim
   const ops = [{ op: 'set_output', smart_tail: false }, { op: 'shorten', seconds: 2 }];
   const m = await cardPage(t, { events: [proposal({ timing: planned, output: { smart_tail: false }, ops })] });
   await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
-  m.$('#optTail').checked = false;
-  m.$('#optTail').dispatchEvent(new m.page.window.Event('change'));
+  m.$('#optSmart').checked = false;
+  m.$('#optSmart').dispatchEvent(new m.page.window.Event('change'));
   await m.page.settle();
   assert.equal(m.$('#propNote').hidden, true, 'the timing after the op is the one it was planned with');
   assert.equal(m.$('#propApply').disabled, false);
-  m.$('#optSpeech').checked = false;
-  m.$('#optSpeech').dispatchEvent(new m.page.window.Event('change'));
+  m.$('#optExtendEnd').value = '2'; // a Cut Timing field the op does not set
+  m.$('#optExtendEnd').dispatchEvent(new m.page.window.Event('change'));
   await m.page.settle();
   assert.equal(m.$('#propNote').hidden, false);
   assert.equal(m.$('#propApply').disabled, true, 'a cut of the old timing: ask again');

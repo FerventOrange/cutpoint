@@ -33,21 +33,45 @@ test('stored options come back on a new visit; anything unreadable or unknown fa
   assert.equal(x.$('#optTransition').value, 'fade');
   assert.equal(x.$('#optSize').value, '1280x720');
   assert.equal(x.$('#optOrder').value, '', 'a value the select does not offer is dropped');
-  assert.equal(x.$('#optSpeech').checked, true, 'a non-boolean is ignored');
+  assert.equal(x.$('#optSmart').checked, true, 'a non-boolean is ignored');
 });
 
 test('corrupt storage gives the defaults instead of breaking the page', async (t) => {
   const x = await exportTab(t, { raw: '{not json' });
   assert.equal(x.$('#optVertical').checked, false);
   assert.equal(x.$('#optTransition').value, 'cut');
-  assert.equal(x.$('#optSpeech').checked, true);
+  assert.equal(x.$('#optSmart').checked, true);
   assert.equal(x.$('#candList').children.length, 3, 'the workspace still booted');
 });
 
 test('a stored smart_edges (the removed Smart edges box) is ignored', async (t) => {
   const x = await exportTab(t, { stored: { smart_edges: false } });
-  assert.equal(x.$('#optSpeech').checked, true);
-  assert.equal(x.$('#optTail').checked, true);
+  assert.equal(x.$('#optSmart').checked, true);
+});
+
+for (const [stored, on] of [[{ speech_aware: false }, false], [{ smart_tail: false }, false], [{ speech_aware: false, smart_tail: false }, false], [{ speech_aware: true, smart_tail: true }, true], [{}, true]]) {
+  test(`a saved ${JSON.stringify(stored)} loads Smart edges ${on ? 'on' : 'off'}: on only when both were on (#1467)`, async (t) => {
+    const x = await exportTab(t, { stored });
+    assert.equal(x.$('#optSmart').checked, on);
+  });
+}
+
+test('the one Smart edges box sends and stores both switches (#1467)', async (t) => {
+  const jobs = [];
+  const x = await exportTab(t, { routes: { 'PUT /api/projects/p1/review': {}, 'POST /api/projects/p1/jobs': (req) => { jobs.push(req.body); return { id: 'j1', status: 'running' }; } } });
+  assert.equal(x.$('#optSpeech'), null, 'no separate boxes');
+  assert.equal(x.$('#optTail'), null);
+  assert.ok(x.$('#optSmart').closest('fieldset.timing'), 'the Cut Timing fields come under it');
+  await x.change('#optSmart', false);
+  assert.deepEqual(x.stored(), { speech_aware: false, smart_tail: false });
+  assert.equal(x.$('#optTailMin').disabled, true);
+  assert.equal(x.$('#optSpeechExtend').disabled, true);
+  x.$('#candList li[data-id=h001] [data-act=toggle]').click();
+  await x.page.settle();
+  x.$('#clipsBtn').click();
+  await x.page.settle();
+  assert.equal(jobs.at(-1).smart_tail, false);
+  assert.equal(jobs.at(-1).speech_aware, false);
 });
 
 test('a change is stored on its own: only changed options are kept, so the other defaults can follow', async (t) => {
@@ -267,8 +291,8 @@ test('Extend export is off, with its reason, until there is something to extend;
   const x = await exportTab(t, { project: withClips(), routes: { 'POST /api/projects/p1/jobs': (req) => { jobs.push(req.body); return { id: 'j1', status: 'running' }; } } });
   const btn = x.$('#extendBtn');
   assert.equal(btn.getAttribute('aria-describedby').split(' ').includes('extendWhy'), true);
-  await type(x, '#optSpeech', false);
-  const reason = 'Set Extend start or Extend end above 0, or turn Speech-aware cuts on.';
+  await type(x, '#optSmart', false);
+  const reason = 'Set Extend start or Extend end above 0, or turn Smart edges on.';
   assert.equal(btn.disabled, true);
   assert.equal(btn.title, reason);
   assert.equal(x.$('#extendWhy').textContent, reason, 'screen readers get the reason too');
@@ -328,11 +352,11 @@ test('every "Latest export" sentence carries the Color note of the exported clip
   assert.ok(x.$('#exportState').textContent.includes(note.trim()), x.$('#exportState').textContent);
 });
 
-test('a viewer who changed nothing exports with Speech-aware cuts, Smart tails, Light peaks and the sequence; loudness and Link on', async (t) => {
+test('a viewer who changed nothing exports with Smart edges, Light peaks and the sequence; loudness and Link on', async (t) => {
   const jobs = [];
   const x = await exportTab(t, { routes: { 'PUT /api/projects/p1/review': {}, 'POST /api/projects/p1/jobs': (req) => { jobs.push(req.body); return { id: 'j1', status: 'running' }; } } });
   const on = (sel) => x.$(sel).checked;
-  assert.deepEqual(['#optSpeech', '#optTail', '#optLoudnorm', '#optLink', '#optPicksSeq'].map(on), [true, true, true, true, true]);
+  assert.deepEqual(['#optSmart', '#optLoudnorm', '#optLink', '#optPicksSeq'].map(on), [true, true, true, true]);
   assert.deepEqual(['#optVertical', '#optCaptions', '#optPicksAuto'].map(on), [false, false, false]);
   assert.equal(x.$('#optPeaks').value, '1', 'Light, the middle of None, Light, Max');
   assert.equal(x.$('#optEventTails').value, 'auto');

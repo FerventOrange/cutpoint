@@ -229,16 +229,16 @@ def test_speech_pass_moves_end_out_of_an_utterance(speech_env):
 
 def test_speech_pass_respects_opt_outs_and_fixed_ends(speech_env):
     project, _ = speech_env
-    plans = [
-        _plan("off.mp4", 5.0, 12.0, speech_aware=False),
-        _plan("fixed.mp4", 5.0, 12.5, tail=1.0),
-    ]
+    # apart: a clip inside another of its source is left out (the opt-out one too, #1467)
+    plans = [_plan("off.mp4", 5.0, 12.0, speech_aware=False)]
     recs = speech_pass(
         plans, boundaries.SpeechSettings(), project, fit_end=lambda e: "tail" not in e
     )
     assert (plans[0].start, plans[0].end) == (5.0, 12.0)
     assert "off.mp4" not in recs
-    assert plans[1].end == 12.5  # fit_end False: the out point stays
+    plans = [_plan("fixed.mp4", 5.0, 12.5, tail=1.0)]
+    speech_pass(plans, boundaries.SpeechSettings(), project, fit_end=lambda e: "tail" not in e)
+    assert plans[0].end == 12.5  # fit_end False: the out point stays
 
 
 def test_speech_pass_per_clip_cap_and_hi_clamp(speech_env):

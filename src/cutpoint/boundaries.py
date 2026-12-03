@@ -546,6 +546,9 @@ class ClipBounds:
         fit_end_on: Adjust the end.
         max_extend: This clip's end cap (None = the pass's ``max_extend``).
         max_lead: This clip's start cap (None = the pass's ``max_lead``).
+        sticky_start: The start is one the user dragged (#1467): in an overlap with a
+            neighbour whose edge is not sticky, that edge gives way (:func:`separate`).
+        sticky_end: The same for the end.
         record: Filled with the decisions (manifest ``speech`` key).
     """
 
@@ -562,6 +565,8 @@ class ClipBounds:
     fit_end_on: bool = True
     max_extend: float | None = None
     max_lead: float | None = None
+    sticky_start: bool = False
+    sticky_end: bool = False
     record: dict[str, Any] = field(default_factory=dict)
 
 
@@ -605,11 +610,59 @@ def nested(
     return inner
 
 
+def _too_short_beside_sticky(clips: list[ClipBounds]) -> list[ClipBounds]:
+    """Remove from ``clips`` and return each clip a sticky edge of an overlapping same-source
+    neighbour would leave shorter than :data:`MIN_BOUNDARY_CLIP_S` (#1467): the sticky edge stays
+    put and the clip is left out, recorded as ``dropped_beside`` (the neighbour's name) and logged
+    as a WARNING. Two sticky edges are split instead (:func:`separate`)."""
+    gone: list[ClipBounds] = []
+    while True:
+        hit = None
+        groups: dict[str, list[ClipBounds]] = {}
+        for c in clips:
+            groups.setdefault(c.key, []).append(c)
+        for group in groups.values():
+            group.sort(key=lambda c: (c.keep_start, c.keep_end))
+            for a, b in pairwise(group):
+                if a.end <= b.start + 1e-6 or a.sticky_end == b.sticky_start:
+                    continue
+                # only a plain clip is left out; one with a fixed edge of its own is split
+                # with the other as two fixed edges (separate's sticky_overlap)
+                if a.sticky_end and b.end - a.end < MIN_BOUNDARY_CLIP_S and not b.sticky_end:
+                    hit = (b, a)
+                elif (
+                    b.sticky_start
+                    and b.start - a.start < MIN_BOUNDARY_CLIP_S
+                    and not a.sticky_start
+                ):
+                    hit = (a, b)
+                if hit:
+                    break
+            if hit:
+                break
+        if hit is None:
+            return gone
+        loser, winner = hit
+        loser.record["dropped_beside"] = winner.name
+        logger.warning(
+            "Dropped %s: the fixed edge of %s leaves it shorter than %g s",
+            loser.name,
+            winner.name,
+            MIN_BOUNDARY_CLIP_S,
+        )
+        clips.remove(loser)
+        gone.append(loser)
+
+
 def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
     """Split overlapping ranges of same-source clips (no footage shown twice).
 
     The cut goes in the longest speech-free stretch between the two picks; if
-    the picks themselves overlap, in the middle of the overlap. A clip inside
+    the picks themselves overlap, in the middle of the overlap. A sticky edge (one the user
+    dragged, #1467) stays put and the neighbour's edge gives way; a neighbour that would be left
+    shorter than :data:`MIN_BOUNDARY_CLIP_S` is dropped instead (recorded as ``dropped_beside``,
+    logged and returned; :func:`_too_short_beside_sticky`). Two sticky edges are split as before,
+    recorded as ``sticky_overlap`` on both. A clip inside
     another's range (:func:`nested`) is dropped instead (a cut would split the outer one):
     it is removed from ``clips``, logged as a WARNING, and returned.
     """
@@ -623,6 +676,7 @@ def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
     dropped = [clips[i] for i in inner]
     if dropped:
         clips[:] = [c for i, c in enumerate(clips) if i not in inner]
+    dropped += _too_short_beside_sticky(clips)
     groups: dict[str, list[ClipBounds]] = {}
     for c in clips:
         groups.setdefault(c.key, []).append(c)
@@ -631,13 +685,24 @@ def separate(clips: list[ClipBounds]) -> list[ClipBounds]:
         for a, b in pairwise(group):
             if a.end <= b.start + 1e-6:
                 continue
-            if a.keep_end <= b.keep_start:
+            # a fixed edge that would leave a neighbour with a fixed edge of its own under
+            # MIN_BOUNDARY_CLIP_S: two fixed edges, split as below (_too_short_beside_sticky)
+            short = (a.sticky_end and b.sticky_end and b.end - a.end < MIN_BOUNDARY_CLIP_S) or (
+                b.sticky_start and a.sticky_start and b.start - a.start < MIN_BOUNDARY_CLIP_S
+            )
+            if a.sticky_end != b.sticky_start and not short:  # the dragged edge wins (#1467)
+                cut = a.end if a.sticky_end else b.start
+                note = "a dragged edge overlapped"
+            elif a.keep_end <= b.keep_start:
                 lo_t, hi_t = max(a.keep_end, b.start), min(b.keep_start, a.end)
                 cut = a.smap.quietest_cut(lo_t, hi_t) if a.smap is not None else (lo_t + hi_t) / 2
                 note = "padding overlapped"
             else:
                 cut = (a.keep_end + b.keep_start) / 2
                 note = "picked moments overlap"
+            if (a.sticky_end and b.sticky_start) or short:  # both fixed: split, and say so
+                a.record["sticky_overlap"] = b.name
+                b.record["sticky_overlap"] = a.name
             cut = round(
                 min(max(cut, a.start + MIN_BOUNDARY_CLIP_S), b.end - MIN_BOUNDARY_CLIP_S), 3
             )
