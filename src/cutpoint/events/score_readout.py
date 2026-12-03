@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from cutpoint.events.discover import SCORE_SLOT_PX, score_value
+from cutpoint.events.regions import RefMap
 
 # Score readout (:class:`ScoreTracker`): the number in a "score" region (a round score, a
 # counter; :func:`~cutpoint.events.discover.score_value`) is read per slot (boxes whose centres
@@ -123,17 +124,18 @@ class ScoreTracker:
         t: float,
         region: str,
         items: list[tuple[list, str, float]],
-        ref: tuple[float, float, float, float],
+        ref: tuple[float, float, RefMap],
     ) -> None:
         """Record the numbers of one read of ``region`` at ``t`` (``ref``: the crop's left and
-        top in frame px and the frame-to-reference factors): per slot the surest one."""
-        rx, _, sx, _ = ref
+        top in frame px and the frame's :class:`~cutpoint.events.regions.RefMap`): per slot the
+        surest one."""
+        rx, _, m = ref
         best: dict[int, tuple[int, float]] = {}
         for box, text, score in items:
             v = score_value(text, self.rules.digits)
             if v is None or score < SCORE_MIN_CONF:
                 continue
-            cx = (rx + (min(p[0] for p in box) + max(p[0] for p in box)) / 2) * sx
+            cx = m.ref_x(rx + (min(p[0] for p in box) + max(p[0] for p in box)) / 2)
             slot = self._slot(region, cx)
             if slot not in best or score > best[slot][1]:
                 best[slot] = (v, float(score))

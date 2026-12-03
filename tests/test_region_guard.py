@@ -80,11 +80,11 @@ def test_preset_with_a_bad_region_loads_the_rest():
 
 
 def test_region_without_pixels_in_the_frame_is_skipped(caplog):
-    # a 606x1080 frame: a sliver of 4 reference px scales to no pixel
+    # a 640x360 frame: a sliver of 4 reference px scales to no pixel
     ok = _region("ok", 0, 0, 400, 300)
     off = _region("off", 1800, 0, 4, 100)
     with caplog.at_level(logging.WARNING):
-        out = readable_regions((ok, off), 606, 1080, "clip.mp4")
+        out = readable_regions((ok, off), 640, 360, "clip.mp4")
     assert out == (ok,)
     assert "off" in caplog.text
 

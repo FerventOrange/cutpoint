@@ -36,12 +36,12 @@ from cutpoint.events.discover import (
 )
 from cutpoint.events.killfeed import OcrParams
 from cutpoint.events.ocr_read import FrameRec, OcrInterpretation, OcrReader
-from cutpoint.events.regions import Region, preset_from_dict
+from cutpoint.events.regions import IDENTITY, Region, preset_from_dict
 from cutpoint.events.score_readout import ScoreTracker, _score_jumps, _score_runs
 from hud_fixtures import verbfeed, write_preset
 from ocr_helpers import box, quad, text_frame
 
-REF = (100.0, 0.0, 1.0, 1.0)  # a crop at x 100 of a 1920x1080 frame
+REF = (100.0, 0.0, IDENTITY)  # a crop at x 100 of a 1920x1080 frame
 
 
 def _box(x: float, w: float = 30.0) -> list[list[float]]:
