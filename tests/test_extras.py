@@ -90,7 +90,7 @@ _NO_LITE = " without --lite / -Lite and with CUTPOINT_LITE unset"
 _REINSTALL = "--reinstall-package torch --reinstall-package torchvision"
 _CUDA_TORCH = "2.14.1+cu126"
 _CPU_TORCH = "2.14.1+cpu"
-_TAIL = "--python 3.12 --reinstall --no-sources"
+_TAIL = "--python 3.13 --reinstall --no-sources"
 
 
 class _Dist:

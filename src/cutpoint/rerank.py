@@ -178,7 +178,7 @@ def _inside(project: Path, name: str) -> bool:
     """``project / name`` still lies inside ``project`` once links are resolved."""
     try:
         return (project / name).resolve().is_relative_to(project.resolve())
-    except (OSError, RuntimeError):  # RuntimeError: a symlink loop (Python 3.12)
+    except OSError:  # unreadable path; a symlink loop resolves in place (3.13) and fails on read
         return False
 
 
