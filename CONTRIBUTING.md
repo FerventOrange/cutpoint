@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, fixes, docs and focused features are welcome.
 
 ## Set up
 
-Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), ffmpeg. A GPU is not needed for the
+Requirements: Python 3.13 (a uv-managed one, not the Microsoft Store build), [uv](https://docs.astral.sh/uv/), ffmpeg. A GPU is not needed for the
 tests.
 
 ```powershell

@@ -49,7 +49,9 @@ logger = logging.getLogger(__name__)
 
 PIECE_S = 480.0  # seconds of transcript the model reads at once
 OVERLAP_S = 60.0  # of the next piece already read in this one, so a bit on the edge is whole
-PROMPT_VERSION = 2  # bump when PROMPT, SCHEMA, the pieces or the parsing change (the cache key)
+# bump when PROMPT, SCHEMA, the pieces or the parsing change (the cache key); also when
+# DIALOGUE_TEMPERATURE or DIALOGUE_SEED change: the key does not hold them
+PROMPT_VERSION = 3
 HOSTED_WORKERS = 4  # pieces asked of a hosted model at once
 MERGE_OVERLAP = 0.5  # stretches overlapping by more than this share of the shorter are one
 BASELINE_STRENGTH = 0.2  # of a stretch with no reaction sound (local backend), 0-1
@@ -62,6 +64,10 @@ CACHE_PREFIX = "dialogue-"
 LOCAL_NUM_CTX = 16384  # a piece of talk, the prompt and the reply
 LOCAL_NUM_PREDICT = 3000
 LOCAL_TIMEOUT_S = 900.0
+# Ollama's sampling for the dialogue reader (#1454): greedy and seeded, so the same transcript
+# gives the same stretches run after run. Ollama only; a hosted model keeps its own sampling.
+DIALOGUE_TEMPERATURE = 0.0
+DIALOGUE_SEED = 42
 
 KINDS = ("funny", "out_of_pocket", "ragebait", "back_and_forth", "story")
 SCHEMA: dict[str, Any] = {
@@ -510,7 +516,8 @@ def _local_backend(rater: Any) -> Backend | None:
     the rater) when Ollama or the model is not there. The caller has checked the consent of an
     Ollama on another machine (:func:`ollama_consent_key`); the rater, made with
     ``consent="chat"``, guards its requests with that same consent (never the Vision one). The backend is ``local`` for an Ollama on this machine, ``remote`` for an agreed
-    one elsewhere; both rank by reactions (their ratings are ignored)."""
+    one elsewhere; both rank by reactions (their ratings are ignored). Each piece is asked
+    with :data:`DIALOGUE_TEMPERATURE` and :data:`DIALOGUE_SEED` (read at each request)."""
     from cutpoint.assistant import providers  # noqa: PLC0415
 
     if not rater.available():
@@ -523,6 +530,8 @@ def _local_backend(rater: Any) -> Backend | None:
             num_predict=LOCAL_NUM_PREDICT,
             timeout=LOCAL_TIMEOUT_S,
             num_ctx=LOCAL_NUM_CTX,
+            temperature=DIALOGUE_TEMPERATURE,
+            seed=DIALOGUE_SEED,
         )
 
     digest = f"@{rater.digest[:12]}" if rater.digest else ""

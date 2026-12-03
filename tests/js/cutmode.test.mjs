@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { boot, makeProject } from './harness.mjs';
 
-async function stage(t, { project = makeProject(), routes = {} } = {}) {
+async function stage(t, { project = makeProject(), routes = {}, setup = null } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const page = await boot({ project, routes });
+  const page = await boot({ project, routes, setup });
   t.after(() => page.close());
   const d = page.document;
   const w = page.window;
@@ -134,22 +134,31 @@ test('Cut mode puts the switch where the player bar had it, in a box of the play
   assert.equal(m.$('#stageMode').style.left, '');
 });
 
-test('a resize in Cut mode drops the measured height and place, so the switch cannot end off screen (#1468)', async (t) => {
+test('a resize in Cut mode measures the stage again, as entering Cut at that width does (#1473)', async (t) => {
   const m = await stage(t, { project: withSegments('h001', 'h002') });
   const rect = (l, top, w, h) => () => ({ left: l, top, width: w, height: h, right: l + w, bottom: top + h, x: l, y: top });
-  m.$('.screen').getBoundingClientRect = rect(100, 50, 1500, 400);
+  const screen = m.$('.screen');
+  screen.getBoundingClientRect = rect(100, 50, 1500, 400);
   m.$('#stageMode').getBoundingClientRect = rect(1043, 400, 200, 30);
   m.$('.cut-pics').getBoundingClientRect = rect(100, 50, 1500, 400);
   m.w.matchMedia = (q) => ({ matches: q.includes('961') });
   await m.click(m.cutBtn());
-  assert.equal(m.$('#stageMode').style.left, '943px');
+  assert.equal(m.$('#stageMode').style.right, '357px', 'at the bar\'s end: from the right edge');
+  screen.getBoundingClientRect = rect(100, 50, 1200, 300); // the player's box after the resize
   m.w.dispatchEvent(new m.w.Event('resize'));
   t.mock.timers.tick(300);
   await m.page.settle();
-  assert.equal(m.$('#stageMode').style.left, '');
-  assert.equal(m.$('#stageMode').style.bottom, '');
-  assert.equal(m.$('.cut-pics').style.getPropertyValue('--cut-h'), '');
+  assert.equal(m.$('.cut-pics').style.getPropertyValue('--cut-h'), '300px', 'the new player height');
+  assert.ok(m.$('.cut-pics').classList.contains('sized'));
+  assert.equal(m.$('#stageMode').style.right, '357px');
   assert.ok(m.$('.cut-pics').contains(m.$('#stageMode')), 'still in the box');
+  assert.ok(m.$('#stageBody').classList.contains('cut-mode'));
+  m.w.matchMedia = (q) => ({ matches: false }); // narrow: the CSS heights apply
+  m.w.dispatchEvent(new m.w.Event('resize'));
+  t.mock.timers.tick(300);
+  await m.page.settle();
+  assert.equal(m.$('.cut-pics').style.getPropertyValue('--cut-h'), '');
+  assert.ok(!m.$('.cut-pics').classList.contains('sized'));
 });
 
 test('Clip takes the stage back: the switch returns to the player bar and the clip title to the head', async (t) => {
@@ -361,6 +370,106 @@ test('the measured box height is a variable the playing state can override, and 
   assert.ok(!m.$('#stageBody').classList.contains('cut-playing'));
   assert.equal(pics.style.getPropertyValue('--cut-h'), '400px', 'the measured height is back');
   assert.ok(pics.classList.contains('sized'));
+});
+
+test('a resize while a cut plays is measured when it stops (#1473)', async (t) => {
+  const m = await stage(t, { project: withOtherFile('h002', 'h001', 'h002', 'h003') });
+  const rect = (l, top, w, h) => () => ({ left: l, top, width: w, height: h, right: l + w, bottom: top + h, x: l, y: top });
+  const screen = m.$('.screen');
+  screen.getBoundingClientRect = rect(100, 50, 600, 400);
+  m.$('#stageMode').getBoundingClientRect = rect(130, 400, 200, 30);
+  m.$('.cut-pics').getBoundingClientRect = rect(100, 50, 600, 400);
+  m.w.matchMedia = (q) => ({ matches: q.includes('961') });
+  await m.click(m.cutBtn());
+  await m.click('#cutPlayBtn');
+  screen.getBoundingClientRect = rect(100, 50, 600, 300);
+  m.w.dispatchEvent(new m.w.Event('resize'));
+  t.mock.timers.tick(300);
+  await m.page.settle();
+  await m.click('#cutPlayBtn'); // Stop
+  assert.equal(m.$('.cut-pics').style.getPropertyValue('--cut-h'), '300px');
+});
+
+test('at the bar\'s end the switch keeps its right edge: the pressed button\'s weight changes its width, so a resize ends where a fresh entry does (#1473)', async (t) => {
+  const m = await stage(t, { project: withSegments('h001', 'h002') });
+  const rect = (l, top, w, h) => () => ({ left: l, top, width: w, height: h, right: l + w, bottom: top + h, x: l, y: top });
+  m.$('.screen').getBoundingClientRect = rect(100, 50, 1500, 400);
+  m.$('.cut-pics').getBoundingClientRect = rect(100, 50, 1500, 400);
+  const sw = m.$('#stageMode');
+  sw.getBoundingClientRect = rect(1043, 420, 200, 30); // Clip pressed
+  m.w.matchMedia = (q) => ({ matches: q.includes('961') });
+  await m.click(m.cutBtn());
+  const fresh = [sw.style.left, sw.style.right];
+  sw.getBoundingClientRect = rect(1044, 420, 199, 30); // Cut pressed: narrower, the same right edge
+  m.w.dispatchEvent(new m.w.Event('resize'));
+  t.mock.timers.tick(300);
+  await m.page.settle();
+  assert.deepEqual([sw.style.left, sw.style.right], fresh);
+  assert.deepEqual(fresh, ['auto', '357px']);
+});
+
+test('narrow, the switch sits in the flow under the pictures: no place measured from the player\'s height, only its side and place across (#1473)', async (t) => {
+  const m = await stage(t, { project: withSegments('h001', 'h002') });
+  const rect = (l, top, w, h) => () => ({ left: l, top, width: w, height: h, right: l + w, bottom: top + h, x: l, y: top });
+  const sw = m.$('#stageMode');
+  m.w.matchMedia = () => ({ matches: false });
+  m.$('.screen').getBoundingClientRect = rect(16, 250, 388, 720); // a portrait player, taller than the box will be
+  m.$('.cut-pics').getBoundingClientRect = rect(16, 210, 388, 320); // 16:9 until the stills load
+  sw.getBoundingClientRect = rect(31, 930, 165, 30); // wrapped to the bar's start
+  await m.click(m.cutBtn());
+  assert.equal(sw.style.bottom, '', 'a bottom measured now would be wrong once the portrait stills load');
+  assert.equal(sw.style.left, '15px');
+  assert.ok(!sw.classList.contains('at-end'));
+  await m.click(m.clipBtn());
+  assert.equal(sw.style.left, '');
+  m.$('.screen').getBoundingClientRect = rect(16, 170, 508, 720); // 540 wide
+  m.$('.cut-pics').getBoundingClientRect = rect(16, 166, 508, 320);
+  sw.getBoundingClientRect = rect(343, 850, 166, 30); // at the bar's end
+  await m.click(m.cutBtn());
+  assert.equal(sw.style.bottom, '');
+  assert.equal(sw.style.right, '15px');
+  assert.ok(sw.classList.contains('at-end'));
+  await m.click(m.clipBtn());
+  assert.ok(!sw.classList.contains('at-end'), 'the player bar places it itself');
+  const css = readFileSync(new URL('../../src/cutpoint/web/app.css', import.meta.url), 'utf8');
+  const narrow = css.slice(css.indexOf('@media (max-width: 960px)'));
+  assert.match(narrow, /\.cut-pics > \.stage-mode \{ position: relative;/, 'in the flow, not over the pictures');
+  assert.match(narrow, /\.cut-pics > \.stage-mode\.at-end \{ align-self: flex-end; \}/);
+});
+
+test('narrow, the box is capped from its place in the page and the Jobs bar; the cap follows the bar, the stage\'s head and the top bar (#1473)', async (t) => {
+  const watchers = [];
+  const m = await stage(t, {
+    project: withSegments('h001', 'h002'),
+    setup: (w) => { w.ResizeObserver = class { constructor(f) { this.f = f; } observe(el) { watchers.push({ el, f: this.f }); } unobserve() {} disconnect() {} }; },
+  });
+  const css = readFileSync(new URL('../../src/cutpoint/web/app.css', import.meta.url), 'utf8');
+  const narrow = css.slice(css.indexOf('@media (max-width: 960px)'));
+  assert.match(narrow, /\.cut-pics \{ max-height: max\(var\(--cut-cap\), var\(--cut-floor\)\); \}/, 'the cap has a floor');
+  assert.match(narrow, /\.cut-pics\[data-portrait\] \{ max-height: max\(min\(80dvh, var\(--cut-cap\)\), var\(--cut-floor\)\); \}/, 'a portrait clip too');
+  assert.match(narrow, /--cut-cap: calc\(100dvh - var\(--cut-top, 0px\) - var\(--jobs-h, 0px\)/);
+  const floor = narrow.match(/--cut-floor: calc\(([^;]+)\);/)[1];
+  assert.ok(floor.includes(css.match(/\.cut-frames \{[^}]*min-height: ([^;]+);/)[1]), 'the stills\' own minimum, as .cut-frames has it');
+  const rect = (top, h) => () => ({ left: 0, top, width: 420, height: h, right: 420, bottom: top + h, x: 0, y: top });
+  const root = () => m.d.documentElement.style;
+  const fire = (sel) => watchers.find((x) => x.el === m.$(sel)).f();
+  m.$('.jobs').getBoundingClientRect = rect(800, 96);
+  fire('.jobs');
+  assert.equal(root().getPropertyValue('--jobs-h'), '96px');
+  m.w.matchMedia = () => ({ matches: false });
+  m.w.scrollY = 40; // scrolled: the box's place is its place in the page
+  m.$('.cut-pics').getBoundingClientRect = rect(110, 720); // 110 on screen + 40 scrolled
+  await m.click(m.cutBtn());
+  assert.equal(root().getPropertyValue('--cut-top'), '150px');
+  m.$('.cut-pics').getBoundingClientRect = rect(130, 720); // the cut's title wraps the head after the layout
+  fire('.stage-head');
+  assert.equal(root().getPropertyValue('--cut-top'), '170px');
+  m.$('.cut-pics').getBoundingClientRect = rect(160, 720); // the top bar wraps to a third row
+  fire('.top');
+  assert.equal(root().getPropertyValue('--cut-top'), '200px');
+  m.$('.jobs').getBoundingClientRect = rect(700, 196); // Show log
+  fire('.jobs');
+  assert.equal(root().getPropertyValue('--jobs-h'), '196px');
 });
 
 test('Play across the cut plays the last 3 s of clip 1, then the first 3 s of clip 2 from the spare player', async (t) => {

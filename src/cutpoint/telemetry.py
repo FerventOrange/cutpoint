@@ -156,6 +156,29 @@ def _flat(raw: list[Any] | tuple[Any, ...]) -> list[Any]:
     return out
 
 
+def _num(x: Any) -> Any:
+    """A typed item of telemetry-parser 0.4 (``{'u8': 1}``) as its value; anything else as is."""
+    return next(iter(x.values()), 0) if isinstance(x, dict) else x
+
+
+def _typed_values(raw: Any) -> list[Any] | None:
+    """The values of a stream telemetry-parser 0.4 decoded into typed items, flattened; None
+    when ``raw`` holds no typed item (raw bytes or a list of ints)."""
+    if not isinstance(raw, list | tuple):
+        return None
+    out: list[Any] = []
+    typed = False
+    stack = list(reversed(raw))
+    while stack:
+        item = stack.pop()
+        if isinstance(item, list | tuple):
+            stack.extend(reversed(item))
+        else:
+            typed = typed or isinstance(item, dict)
+            out.append(_num(item))
+    return out if typed else None
+
+
 def _raw_bytes(raw: Any, key: str) -> bytes | None:
     """A raw GPMF payload of telemetry-parser as bytes; None when it is missing or unusable
     (logged at DEBUG).
@@ -259,7 +282,11 @@ def _series(
     pays = [(t, v.get("Data") or []) for t, v in _payload_times(groups, key)]
     times = _spread([p[0] for p in pays], [len(p[1]) for p in pays], default_dt)
     t_all = np.concatenate(times) if times else np.zeros(0)
-    data = [d for _, items in pays for d in items]
+    data = [
+        [_num(x) for x in d] if isinstance(d, list | tuple) else _num(d)
+        for _, items in pays
+        for d in items
+    ]
     return t_all, data
 
 
@@ -267,7 +294,17 @@ def _scen_indoor(groups: list[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray]:
     """SCEN classifier: times and the INDO (indoor) probability."""
     ts, vals = [], []
     for t, v in _payload_times(groups, "SCEN"):
-        raw = _raw_bytes(v.get("0x5343454e"), "SCEN")
+        raw = v.get("0x5343454e")
+        typed = _typed_values(raw)
+        if typed is not None:  # (fourcc as f32, probability) pairs
+            probs = {
+                struct.pack(">f", a).decode("latin1"): b
+                for a, b in zip(typed[0::2], typed[1::2], strict=False)
+            }
+            ts.append(t)
+            vals.append(probs.get("INDO", 0.0))
+            continue
+        raw = _raw_bytes(raw, "SCEN")
         if raw is None:
             continue
         for block in _klv_records(raw, "SCEN", 8, "SCEN") or []:
@@ -281,15 +318,21 @@ def _faces(groups: list[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray]:
     """FACE detections: times and the largest box area (fraction of the frame)."""
     ts, area = [], []
     for t, v in _payload_times(groups, "FACE"):
-        raw = _raw_bytes(v.get("0x46414345"), "FACE")
-        blocks = None if raw is None else _klv_records(raw, "FACE", 14, "FACE")
-        if blocks is None:
-            continue
+        raw = v.get("0x46414345")
+        typed = _typed_values(raw)
         best = 0.0
-        for block in blocks:
-            for rec in block:  # BBSSSSSBB: ver, conf, id, x, y, w, h, ...
-                _, _, _, _, _, w, h, _, _ = struct.unpack(">BBHHHHHBB", rec)
-                best = max(best, (w / 65535) * (h / 65535))
+        if typed is not None:  # 9 values per record: ver, conf, id, x, y, w, h, ...
+            for i in range(0, len(typed) - 8, 9):
+                best = max(best, (typed[i + 5] / 65535) * (typed[i + 6] / 65535))
+        else:
+            raw = _raw_bytes(raw, "FACE")
+            blocks = None if raw is None else _klv_records(raw, "FACE", 14, "FACE")
+            if blocks is None:
+                continue
+            for block in blocks:
+                for rec in block:  # BBSSSSSBB: ver, conf, id, x, y, w, h, ...
+                    _, _, _, _, _, w, h, _, _ = struct.unpack(">BBHHHHHBB", rec)
+                    best = max(best, (w / 65535) * (h / 65535))
         ts.append(t)
         area.append(best)
     return np.asarray(ts), np.asarray(area)

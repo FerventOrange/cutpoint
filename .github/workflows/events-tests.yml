@@ -26,7 +26,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-          python-version: "3.12"
+          python-version: "3.13"
       - name: Restore ffmpeg cache (Linux)
         id: ffmpeg-cache
         if: runner.os == 'Linux'

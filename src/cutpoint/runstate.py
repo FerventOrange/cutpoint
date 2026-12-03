@@ -18,8 +18,8 @@ state change of the run's :mod:`cutpoint.progress` steps, with their ``pct`` at 
      "exit_code": null, "error": null, "sources": ["/videos/clip.mp4"],
      "steps": {"transcribe": {"state": "running", "done": 1, "total": 3, "pct": 40}}}
 
-``status`` is ``running``, then ``done`` (exit 0), ``partial`` (exit 0, but a step failed or a
-source was skipped and the run went on: ``resume`` re-runs it), ``interrupted`` (130), ``low_memory`` (1:
+``status`` is ``running``, then ``done`` (exit 0), ``partial`` (exit 0, but a step ended
+``failed`` while the run went on: ``resume`` re-runs it), ``interrupted`` (130), ``low_memory`` (1:
 the memory guard stopped it, :mod:`cutpoint.memguard`) or ``failed`` (1); the last three with
 ``error`` ``{"code", "message"}`` as the ``--json`` envelope's. The step a stopped run was in
 reads ``failed`` (the step states are those of the ``PROGRESS`` lines); ``status`` says why.
@@ -81,8 +81,8 @@ PCT_INTERVAL_S = 5.0
 # changes no result, so a re-run with it (to use less memory) continues the record.
 _NOT_OPTIONS = frozenset({"json_command", "json_result", "verbose", "batch_size"})
 
-# a record that resume continues; ``partial``: the run ended, but a step failed (or a source
-# was skipped) and the others went on, so a re-run reads what is missing
+# a record that resume continues; ``partial``: the run ended, but a step failed while the
+# others went on, so a re-run reads what is missing
 UNFINISHED = frozenset({"interrupted", "low_memory"})  # a run that stopped before its end
 RESUMABLE = UNFINISHED | {"partial"}
 _ACTIVE: Recorder | None = None

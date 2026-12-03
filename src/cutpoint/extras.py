@@ -217,7 +217,7 @@ def _url_hint(req: dict[str, Any], extra: str, backend: str | None) -> str:
     note = "" if backend else " (cu126 instead of cpu with an NVIDIA GPU)"
     return (
         f'{why} install run: uv tool install "cutpoint{spec} @ {url}" '
-        f"--torch-backend {backend or 'cpu'} --python 3.12 --reinstall --no-sources{note}"
+        f"--torch-backend {backend or 'cpu'} --python 3.13 --reinstall --no-sources{note}"
     )
 
 

@@ -37,7 +37,7 @@ def _inside(p: Path, name: str) -> bool:
     """``p / name`` still lies inside ``p`` once symlinks and junctions are resolved."""
     try:
         return (p / name).resolve().is_relative_to(p.resolve())
-    except (OSError, RuntimeError):  # RuntimeError: a symlink loop (Python 3.12)
+    except OSError:  # unreadable path; a symlink loop resolves in place (3.13) and fails on read
         return False
 
 

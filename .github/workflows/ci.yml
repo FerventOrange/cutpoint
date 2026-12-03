@@ -39,7 +39,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-          python-version: "3.12"
+          python-version: "3.13"
       - run: uv sync --locked --no-group full
       - run: uvx pyright@1.1.414 --pythonpath .venv/bin/python
 
@@ -80,7 +80,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-          python-version: "3.12"
+          python-version: "3.13"
       # The real-ffmpeg tests skip when ffmpeg/ffprobe are not found, so install them.
       # Linux: pinned static GPL build (BtbN/FFmpeg-Builds n9.0.2; libx264, xfade, acrossfade,
       # loudnorm, zscale, tonemap), verified by SHA256. BtbN prunes old autobuild tags, so the
@@ -221,7 +221,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-          python-version: "3.12"
+          python-version: "3.13"
       - name: Lint install.sh
         if: runner.os == 'Linux'
         run: |
@@ -235,7 +235,7 @@ jobs:
           out=$(sh install.sh --dry-run --no-ffmpeg < /dev/null)
           expect "$out" 'uv tool install "cutpoint[events]=='
           expect "$out" '--torch-backend cpu'
-          expect "$out" '--python 3.12 --reinstall'
+          expect "$out" '--python 3.13 --reinstall'
           # A release before 0.4.0 is refused at once (exit 1), before anything runs.
           rc=0; out=$(CUTPOINT_VERSION=0.3.0 sh install.sh --dry-run --no-ffmpeg < /dev/null 2>&1) || rc=$?
           [ "$rc" = 1 ] || { echo "::error::CUTPOINT_VERSION=0.3.0 must exit 1, got $rc"; exit 1; }
@@ -398,7 +398,7 @@ jobs:
             $r = Invoke-Installer $sh @('-DryRun', '-NoFfmpeg', '-Cpu'); Expect-Rc $r 0 'dry run'
             Expect $r 'uv tool install "cutpoint[events]=='
             Expect $r '--torch-backend cpu'
-            Expect $r '--python 3.12 --reinstall'
+            Expect $r '--python 3.13 --reinstall'
             $r = Invoke-Installer $sh @('-DryRun', '-NoFfmpeg') @{ CUTPOINT_VERSION = '0.3.0' }; Expect-Rc $r 1 'CUTPOINT_VERSION=0.3.0'
             Expect $r 'Cutpoint 0.3.0 is older than 0.4.0, the oldest release this installer can install'
             $r = Invoke-Installer $sh @('-DryRun', '-Lite', '-NoFfmpeg')

@@ -449,14 +449,14 @@ function renderProjectMenu() {
   const busy = !!S.active || held;
   const why = S.active ? 'Another job is running.' : BUSY_TEXT;
   const facts = hl ? projectFacts(S.project) : [];
-  const sig = JSON.stringify([label, S.id, S.projects.map((p) => [p.id, p.name, !!p.interrupted]), !!hl, busy, why, S.canReveal, facts]);
+  const sig = JSON.stringify([label, S.id, S.projects.map((p) => [p.id, p.name, !!p.interrupted, p.status, p.failed_steps]), !!hl, busy, why, S.canReveal, facts]);
   if (pop.dataset.sig === sig) return; // nothing to change: leave the menu (and a click under way) alone
   pop.dataset.sig = sig;
   pop.replaceChildren(
     ...S.projects.map((p) => h('button', {
       type: 'button', role: 'menuitemradio', class: 'proj-item', tabindex: '-1', 'aria-checked': String(p.id === S.id), 'data-id': p.id,
       onclick: () => pickProject(p.id),
-    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (interrupted)` : p.name }))),
+    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (${p.status === 'partial' ? incompleteText(p) : 'interrupted'})` : p.name }))),
     ...(S.projects.length ? [h('div', { class: 'proj-sep', role: 'separator' })] : []),
     h('button', { type: 'button', role: 'menuitem', class: 'proj-item', id: 'newProjectItem', tabindex: '-1', onclick: pickNewProject },
       h('span', { text: 'New project…' })),
@@ -957,7 +957,7 @@ function keepEmptyFocus(el) {
  */
 function renderUnanalyzed(el, n, error, pano, run = null, lone = false) {
   const resume = !!run?.resumable;
-  const state = `${n}|${error}|${pano}|${resume && run.command}|${lone}`;
+  const state = `${n}|${error}|${pano}|${resume && run.command}|${resume && run.status}|${resume && run.failed_steps}|${lone}`;
   if (el.dataset.n === state) return; // polling re-renders; keep the button (and its focus)
   el.dataset.n = state;
   setEmpty(el,
@@ -968,7 +968,7 @@ function renderUnanalyzed(el, n, error, pano, run = null, lone = false) {
         pano
           ? (n ? `360 footage: ${n} recording${n === 1 ? '' : 's'} found` : 'No 360 recordings found')
           : (n ? `${n} video${n === 1 ? '' : 's'} found in the sources` : 'No videos found in the sources')),
-    h('h3', { class: 'fresh-lead', text: resume ? `The ${RUN_NAMES[run.command] ?? 'analysis'} stopped before it finished` : 'No moments analyzed yet' }),
+    h('h3', { class: 'fresh-lead', text: resume ? `The ${RUN_NAMES[run.command] ?? 'analysis'} ${run.status === 'partial' ? `is ${incompleteText(run)}` : 'stopped before it finished'}` : 'No moments analyzed yet' }),
     h('p', {
       class: 'fresh-lead', text: resume ? 'Resume continues it with the same options and keeps the work it finished.' : pano
         ? 'Analyze footage to read the 360 recordings, transcribe audio and rank the strongest moments. Clips are reframed when you export them. Vision rating is not used for 360 footage.'
@@ -1050,12 +1050,14 @@ const RUN_NAMES = {
   analyze: 'analysis', '360 analyze': '360 analysis', edit: 'one-click edit', clips: 'clip export',
   events: 'event detection', crashes: 'crash detection', profile: 'activity profile',
 };
-const RUN_ENDS = { interrupted: 'was stopped', low_memory: 'stopped because memory ran short', failed: 'failed' };
+const RUN_ENDS = { interrupted: 'was stopped', low_memory: 'stopped because memory ran short', failed: 'failed', partial: 'ended incomplete' };
 // The page's words for a project another run holds (the server's BUSY_TEXT, #109)
 const BUSY_TEXT = 'Analysis is running on this project; wait for it to finish';
 /** Another run holds the open project: one of the command line, or of another server (not this page's own job). */
 const heldElsewhere = (p) => !!p?.busy && S.active?.project_id !== p.id;
-const resumeLabel = (run) => (run.command === 'clips' ? 'Resume export' : run.command === 'edit' ? 'Resume one-click edit' : run.command === 'crashes' ? 'Resume crash detection' : run.command === 'events' ? 'Resume closer look' : 'Resume analysis');
+/** A partial run's mark (a step ended failed, the run went on): "incomplete: N failed", plain "incomplete" without a count. ``x``: a run or a project list entry. */
+const incompleteText = (x) => (x?.failed_steps > 0 ? `incomplete: ${x.failed_steps} failed` : 'incomplete');
+const resumeLabel = (run) => (run.command === 'clips' ? 'Resume export' : run.command === 'edit' ? 'Resume one-click edit' : run.command === 'crashes' ? 'Resume crash detection' : run.command === 'events' ? 'Resume closer look' : 'Resume analysis') + (run.status === 'partial' ? ` (${incompleteText(run)})` : '');
 
 /**
  * Resume the project's stopped run (#109): the server's ``cutpoint resume --dry-run`` says what it continues, a
@@ -3213,7 +3215,21 @@ const cutName = (s) => shownName(cands().find((c) => c.id === s.id), s.label) ||
 function setCut(on) {
   if (cutDrag && !on) dropCutDrag();
   S.cutMode = on;
-  // the stills' box takes the player's height and the switch its place in the player (#1468): wide, the player's height comes from the free room of the column, narrow, from its aspect; the bar wraps the switch to the left or keeps it right as the width allows
+  $('#cutRollMsg').textContent = '';
+  layoutCut(on);
+  renderSeqPlay();
+  if (!on) precueCut(); // releases a spare opened for a cut
+}
+
+/** The room the CSS leaves the box of Cut mode in the narrow layout (#1473): the box's place in the page (not on screen, which depends on the scroll), so the box, with the switch in it under the pictures, ends above the Jobs bar. */
+function capCut() {
+  const top = $('.cut-pics').getBoundingClientRect().top + (window.scrollY || 0);
+  document.documentElement.style.setProperty('--cut-top', `${Math.round(top)}px`);
+}
+
+/** The stage's layout of Cut mode on or off, measured from the player as it is shown now. */
+function layoutCut(on) {
+  // the stills' box takes the player's height and the switch its place in the player (#1468): wide, the player's height comes from the free room of the column and the switch keeps its place in the bar. Narrow, the box's height comes from the stills' aspect, which may change as they load, so the switch sits in the flow under the pictures (#1473) and keeps only its place across: the bar wraps it to the left or keeps it right as the width allows
   const pics = $('.cut-pics');
   const sw = $('#stageMode');
   const scr = $('.screen').getBoundingClientRect();
@@ -3223,30 +3239,41 @@ function setCut(on) {
   if (wide) pics.style.setProperty('--cut-h', `${Math.round(scr.height)}px`); // a variable, so Play across the cut can still shrink the box
   else pics.style.removeProperty('--cut-h');
   pics.classList.toggle('sized', !!wide);
-  $('#cutRollMsg').textContent = '';
   $('#stageBody').classList.toggle('cut-mode', on);
   $('#cutView').hidden = !on;
   const had = document.activeElement;
   (on ? pics : $('.transport')).append(sw);
-  if (placed) { // where the switch was on screen, measured from the box it now sits in
+  const atEnd = placed && was.left + was.width / 2 > scr.left + scr.width / 2; // the bar keeps the switch at its end, or wraps it to its start
+  sw.classList.toggle('at-end', atEnd);
+  if (placed) { // where the switch was on screen, measured from the box it now sits in, at the edge the bar holds: the pressed button's weight changes the switch's width (#1473)
     const box = pics.getBoundingClientRect();
-    const left = Math.min(was.left - box.left, box.width - was.width); // never out of the box
-    Object.assign(sw.style, { left: `${Math.max(0, Math.round(left))}px`, right: 'auto', bottom: `${Math.round(box.bottom - was.bottom)}px` });
+    const px = (n) => `${Math.max(0, Math.round(Math.min(n, box.width - was.width)))}px`; // never out of the box
+    const across = atEnd ? { left: 'auto', right: px(box.right - was.right) } : { left: px(was.left - box.left), right: 'auto' };
+    Object.assign(sw.style, across, { bottom: wide ? `${Math.round(box.bottom - was.bottom)}px` : '' });
   } else Object.assign(sw.style, { left: '', right: '', bottom: '' });
+  if (on) capCut();
   if (had?.closest?.('#stageMode')) had.focus(); // moving an element drops its focus
-  renderSeqPlay();
-  if (!on) precueCut(); // releases a spare opened for a cut
 }
 
-/** A resize or turn in Cut mode: the measured height and place no longer fit, so the CSS fallback (the strip's bottom right, the CSS heights) applies. */
+// the cap follows the Jobs bar (its log, a wrapped status), the stage's head (the cut's title comes after the layout) and the top bar (it wraps when "Unsaved changes" shows), not only the window; none of them sits inside the capped box, so the cap cannot feed back
+const capWatch = new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--jobs-h', `${Math.round($('.jobs').getBoundingClientRect().height)}px`);
+  if (S.cutMode) capCut();
+});
+capWatch.observe($('.jobs'));
+capWatch.observe($('.stage-head'));
+capWatch.observe($('.top'));
+
+/** A resize or turn in Cut mode: the measured height and place no longer fit, so the stage goes back to the player's layout and is measured again, the same as entering Cut at this width (#1473). While a cut plays the player is above and nothing is measured. */
 let cutPlaceTimer = 0;
+let cutPlaceStale = false; // a resize came while a cut played: measure when it stops
 function dropCutPlace() {
   clearTimeout(cutPlaceTimer);
   cutPlaceTimer = setTimeout(() => {
     if (!S.cutMode) return;
-    $('.cut-pics').style.removeProperty('--cut-h');
-    $('.cut-pics').classList.remove('sized');
-    Object.assign($('#stageMode').style, { left: '', right: '', bottom: '' });
+    if ($('#stageBody').classList.contains('cut-playing')) { cutPlaceStale = true; return; }
+    layoutCut(false);
+    layoutCut(true);
   }, 150);
 }
 addEventListener('resize', dropCutPlace);
@@ -3502,6 +3529,7 @@ function renderCutPlay() {
   const on = !!S.seqPlay?.across;
   const opens = on && !$('#stageBody').classList.contains('cut-playing');
   $('#stageBody').classList.toggle('cut-playing', on);
+  if (!on && cutPlaceStale && S.cutMode) { cutPlaceStale = false; layoutCut(false); layoutCut(true); }
   if (opens) $('.screen').scrollIntoView({ block: 'nearest' }); // on a scrolled narrow page it opens above the view
   const b = $('#cutPlayBtn');
   b.replaceChildren(icon(on ? 'stop' : 'play'), on ? 'Stop' : 'Play across the cut');

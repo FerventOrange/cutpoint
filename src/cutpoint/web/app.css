@@ -469,6 +469,8 @@ select { max-width: 100%; }
 #momentsCount:empty { display: none; }
 .moments-acts { margin-inline-start: auto; display: flex; flex-wrap: wrap; justify-content: end; gap: var(--gap); }
 .moments-acts .btn { white-space: nowrap; }
+/* a partial run adds "(incomplete: N failed)" to the label: it wraps inside the column */
+#resumeBtn { white-space: normal; max-width: 100%; text-align: start; }
 /* with no project or before analysis the band would be empty: drop it; the title stays for screen readers and as a focus target */
 .moments.bare > .col-head { margin: 0; padding: 0; min-height: 0; background: none; border: 0; }
 .moments.bare .col-head h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -1377,10 +1379,17 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   #workspace { display: flex; flex-direction: column; }
   .col { overflow: visible; }
   .stage { order: 1; }
-  /* the pictures' box has the player's height, so the mode switch at its bottom stays where the player's bar was (#1468) */
-  #stageBody.cut-mode .cut-pics { flex: none; aspect-ratio: var(--player-aspect); }
+  /* the pictures' box has the player's aspect (#1468), capped below */
+  #stageBody.cut-mode .cut-pics { flex: none; aspect-ratio: var(--player-aspect); padding-bottom: 0; }
   .cut-pics[data-portrait] { max-height: 80dvh; }
   #stageBody.cut-playing .cut-pics, #stageBody.cut-playing .cut-pics[data-portrait] { aspect-ratio: auto; max-height: none; }
+  /* the switch sits in the flow under the pictures, where the box's height cannot leave it behind; JS sets only its place across, from the start or the end (#1473) */
+  .cut-pics > .stage-mode { position: relative; right: auto; bottom: auto; align-self: flex-start; margin-top: var(--space-1); }
+  .cut-pics > .stage-mode.at-end { align-self: flex-end; }
+  /* the box, its switch included, fits between what is above it and the sticky Jobs bar, but never under the stills' own minimum (as .cut-frames has it) plus the switch (24px buttons in 3px padding) and its gap: a window too short for that scrolls to the switch instead of laying it over the Play bar (#1473) */
+  .cut-pics { --cut-floor: calc(min(180px, 100cqi * 9 / 32) + 30px + var(--space-1)); --cut-cap: calc(100dvh - var(--cut-top, 0px) - var(--jobs-h, 0px) - var(--space-1)); }
+  #stageBody.cut-mode:not(.cut-playing) .cut-pics { max-height: max(var(--cut-cap), var(--cut-floor)); }
+  #stageBody.cut-mode:not(.cut-playing) .cut-pics[data-portrait] { max-height: max(min(80dvh, var(--cut-cap)), var(--cut-floor)); }
   .moments { order: 2; border-right: 0; border-top: 1px solid var(--divider); }
   .side { order: 3; border-left: 0; border-top: 1px solid var(--divider); }
   .splitter { display: none; }

@@ -4,7 +4,7 @@
 
 | Requirement | Notes |
 |---|---|
-| Python 3.12 | `pyproject.toml` pins `>=3.12,<3.13`. uv installs it for you. |
+| Python 3.13 | `pyproject.toml` pins `>=3.13,<3.14`. uv installs it for you; use that uv-managed Python, not the Microsoft Store build. |
 | [uv](https://docs.astral.sh/uv/) | Manages the virtual environment and dependencies. |
 | ffmpeg and ffprobe 5.1 or newer | Decoding, loudness, encoding. Working NVIDIA/AMD encoders are probed; libx264 is the software fallback. |
 | NVIDIA GPU (recommended) | Whisper transcription uses CUDA when the `gpu` extra is installed and falls back to the CPU otherwise. The optional `events` layers pick the GPU automatically and run on the CPU otherwise, much more slowly. |
@@ -111,7 +111,7 @@ or from a local path. For a fork, or a wheel or sdist URL, install the tool with
 torch build yourself. Use `cpu`, or `cu126` with an NVIDIA GPU:
 
 ```bash
-uv tool install "cutpoint[events,gpu] @ URL" --torch-backend cu126 --python 3.12 --reinstall --no-sources
+uv tool install "cutpoint[events,gpu] @ URL" --torch-backend cu126 --python 3.13 --reinstall --no-sources
 ```
 
 Without `--torch-backend`, uv picks a torch build that may not match the machine. The `--lite`
@@ -184,7 +184,7 @@ the stopped run. It first shows a dialog with what `cutpoint resume --dry-run` r
 status, the steps done so far, any warnings and the command it will replay (check it before
 confirming: a recorded `--force` is replayed too). Confirm to replay the run with the same options,
 keeping the work it finished. A project with only a `progress.json` (a first command-line
-analysis that stopped) is listed as "(interrupted)" in the project menu. While another run holds
+analysis that stopped) is listed as "(interrupted)" in the project menu, and a run that finished with failed steps as "(incomplete: N failed)"; its Resume runs it again. While another run holds
 the project, the page says "Analysis is running on this project; wait for it to finish" and
 checks again every 5 seconds. Export always writes a fresh clips folder; **Resume export** is
 how a cancelled export continues, and the page then shows "N clips taken over from the stopped
