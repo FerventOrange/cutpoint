@@ -509,8 +509,7 @@ def test_a_three_digit_number_is_a_score_only_under_the_overlay_rules() -> None:
 
 
 def test_an_overlay_scoreboard_counts_increases_only() -> None:
-    """F1: the first change a drop (5 to 2) is a reset, no event and no direction; the rise
-    after it counts."""
+    """A drop (5 to 2) is a reset that gives no event; the rise after it (2 to 3) counts."""
     assert _changes((0, 40, "5"), (41, 80, "2"), (81, 120, "3")) == [(2, 3)]
 
 

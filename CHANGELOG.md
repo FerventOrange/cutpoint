@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat: an unexpected error in one edit no longer ends the turn (#1393).
 - `clips` and `assemble` on a 360 project stitch the recordings first, as the UI export does; `--no-stitch` skips it (#1405).
 - A source replaced at the same path no longer brings back its old dialogue or crashes, and two sources with one file name keep their own transcript lines (#1479).
+- Crashes in footage without telemetry are no longer held to a confidence of 0.60 (#1479).
 - Excited repeats such as "No! No! No!" stay in the transcript (#1479).
 - A score that moves by more than one at once (tennis 15, 30, 40) keeps its score events instead of switching the readout off (#1479).
 - Banners and on-screen lines in Chinese, Cyrillic and other scripts no longer damp each other as repeats (#1479).
