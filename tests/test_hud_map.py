@@ -19,6 +19,7 @@ from cutpoint.events import discover, feed_labels, hud_map
 from cutpoint.events.feed_labels import StopLabelling, VisionCalls
 from cutpoint.events.regions import Region
 from ocr_helpers import box as _box
+from ocr_helpers import stacked_feed_frames
 
 NAMES = ["Alder", "Boxer", "Kip", "Nova", "Quill", "Orrin", "Sable", "Tarn", "Vex", "Wren"]
 FEED = (1500, 100, 380, 140)  # a kill feed's rectangle in reference px
@@ -401,6 +402,19 @@ def test_top_up_keeps_the_kill_words_of_a_preset_instead_of_row_notices() -> Non
     data = _preset(feed={"kill_words": {"zapped": "kill"}})
     new, _ = hud_map.top_up(data, _hud(_el("kill_feed", FEED)), FEED_FRAMES)
     assert new["feed"] == {"kill_words": {"zapped": "kill"}}
+
+
+def test_top_up_sets_newest_top_for_a_feed_whose_new_rows_show_at_the_top() -> None:
+    frames = stacked_feed_frames("top", x=1520, y=120)  # inside FEED
+    new, _ = hud_map.top_up(_preset(), _hud(_el("kill_feed", FEED)), frames)
+    assert new["feed"] == {"row_notices": True, "newest": "top"}
+    # a newest the preset sets stays; new rows at the bottom need none
+    data = _preset(feed={"newest": "bottom"})
+    new, _ = hud_map.top_up(data, _hud(_el("kill_feed", FEED)), frames)
+    assert new["feed"] == {"newest": "bottom", "row_notices": True}
+    bottom = stacked_feed_frames("bottom", x=1520, y=120)
+    new, _ = hud_map.top_up(_preset(), _hud(_el("kill_feed", FEED)), bottom)
+    assert new["feed"] == {"row_notices": True}
 
 
 def test_top_up_lets_the_feed_take_over_a_notice_region_it_lies_on() -> None:

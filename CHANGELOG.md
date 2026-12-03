@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Excited repeats such as "No! No! No!" stay in the transcript (#1479).
 - A score that moves by more than one at once (tennis 15, 30, 40) keeps its score events instead of switching the readout off (#1479).
 - Banners and on-screen lines in Chinese, Cyrillic and other scripts no longer damp each other as repeats (#1479).
+- A discovered kill feed whose new rows appear at the top gets every kill read, not only those that change its bottom row (#1479).
+- A second kill by the same player within a few seconds is counted as its own kill when the victim differs (#1479).
+- A HUD event whose last reads were on a menu screen now ends at its last read before the menu (#1479).
 - Extend padding no longer makes two clips of one source play the same footage twice: the gap between them is shared (#1475).
 - Cut mode on a narrow window keeps the Clip/Cut/Sequence switch under the pictures and above the Jobs bar, and measures again after a resize (#1473).
 
