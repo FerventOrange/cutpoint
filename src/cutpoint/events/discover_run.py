@@ -80,6 +80,7 @@ class DiscoverRun:
         self.started = 0  # discoveries started
         self.total = 1  # discoveries planned (a misfit adds one)
         self.shown = 0.0  # the discovery part's pct never goes back
+        self.keep_pct = False  # a discovery inside the OCR step (#1491): its detail only
         self.out: dict[str, Any] = {}
 
     def run(self) -> dict[str, Any]:
@@ -98,6 +99,90 @@ class DiscoverRun:
         finally:
             self.make_ocr.release()
         return self.out
+
+    def rediscover_feed(self, game: str) -> str | None:
+        """Give the one source of this run (``sources``), read with the preset ``game`` whose
+        feed region read almost nothing while kill-game events read elsewhere
+        (:func:`cutpoint.selfcheck.feed_misplaced`, #1491), a key and a discovery of its own, as
+        a misfit of the HUD fit check gets (:meth:`_place_misfits`): recorded in
+        ``game_keys.json`` with ``feed_from`` (the key it had), so later runs read it with that
+        preset and it is not moved again. The preset ``game`` stays as it is. A discovery that
+        fails or makes no preset restores the source's entry (the attempt does not count); Ctrl+C
+        and too little memory keep it, as for a misfit. Returns the new key; None when the
+        source is not moved: its key comes from ``--game`` or a preset ``match`` hint (the fit
+        check does not decide it either), it was moved so before, ``game`` was discovered from
+        it alone (the same frames give the same regions), or the discovery made no preset."""
+        (s,) = self.sources
+        path = str(s.path)
+        named = bool(self.ocr.game and self.ocr.game != "auto")
+        if named or hud.preset_for_path(path, None, self.project) is not None:
+            logger.debug("%s: its HUD preset %r is named, not discovered again", s.name, game)
+            return None
+        entries = hud.load_game_keys(self.project)
+        if (entries.get(hud.source_id(path)) or {}).get("feed_from"):
+            return None
+        if self._made_only_from(game, s):
+            logger.debug("%s: the HUD preset %r was discovered from it alone", s.name, game)
+            return None
+        new = hud.misfit_key(
+            path,
+            lambda k: (
+                k == game
+                or (self.load_preset(k, self.project) is not None and not self._made_from(k, s))
+            ),
+        )
+        logger.info(
+            "%s: the kill feed region of the HUD preset '%s' reads almost nothing while kill "
+            "events read elsewhere on screen; discovering the HUD of this source alone as '%s'",
+            s.name,
+            game,
+            new,
+        )
+        sid = hud.source_id(path)
+        prior = entries.get(sid)
+        entries[sid] = {
+            "tag": hud.source_tag(path),
+            "guess": hud.first_guess(path, self.project),
+            "key": new,
+            "fit": None,
+            "feed_from": game,
+        }
+        # before its discovery, as for a misfit: an interrupted one (Ctrl+C, too little
+        # memory) keeps the key and the attempt
+        hud.save_game_keys(self.project, entries)
+        self.keep_pct = True
+        try:
+            if self.load_preset(new, self.project) is None:
+                self._discover(new, [s], None)
+        except LowMemoryError:
+            raise
+        except Exception:
+            self._undo_move(sid, prior)
+            raise
+        finally:
+            self.make_ocr.release()
+        if self.load_preset(new, self.project) is None:
+            logger.info("%s: the discovery made no HUD preset; it keeps '%s'", s.name, game)
+            self._undo_move(sid, prior)
+            return None
+        return new
+
+    def _undo_move(self, sid: str, prior: dict[str, Any] | None) -> None:
+        """A failed :meth:`rediscover_feed`: the source's entry in ``game_keys.json`` as it was
+        (none: removed). The attempt does not count; a later run may try again."""
+        entries = hud.load_game_keys(self.project)
+        if prior is None:
+            entries.pop(sid, None)
+        else:
+            entries[sid] = prior
+        hud.save_game_keys(self.project, entries)
+
+    def _made_only_from(self, key: str, s: Any) -> bool:
+        """Whether this project's discovery of ``key`` read frames of source ``s`` only
+        (:meth:`_made_from`); False when that is not known."""
+        ids = discover.proposal_frames(self.project / "discovery" / key / "proposal.json")
+        prefix = f"{discover.src_key(s)}@"
+        return bool(ids) and all(str(i).startswith(prefix) for i in ids)
 
     # ---- grouping
 
@@ -402,9 +487,13 @@ class DiscoverRun:
     def _on_frame(self, gi: int, first: str, done: int, total: int) -> None:
         """The first DISCOVERY_PCT of the step, an equal part per discovery (``gi``: its
         index)."""
+        detail = f"{first}discovering HUD: {done}/{total} frames"
+        if self.keep_pct:
+            progress.update(detail=detail)
+            return
         share = (gi + progress.fraction(done, total) / 100) / self.total
         self.shown = max(self.shown, DISCOVERY_PCT * share)
-        progress.update(self.shown, f"{first}discovering HUD: {done}/{total} frames")
+        progress.update(self.shown, detail)
 
     @staticmethod
     def _covered(existing: Any) -> dict[str, Any]:
@@ -676,15 +765,19 @@ class DiscoverRun:
 
     def _persist(self) -> None:
         """Save the decisions made so far (each as soon as it is made: an interrupted run
-        keeps them), with the date groups of their folders."""
+        keeps them), with the date groups of their folders. A source's ``feed_from`` mark
+        (:meth:`rediscover_feed`) is kept."""
         entries, groups = hud.load_game_keys(self.project), hud.load_game_groups(self.project)
         for path, (key, fit) in self.decided.items():
+            old = entries.get(hud.source_id(path)) or {}
             entries[hud.source_id(path)] = {
                 "tag": hud.source_tag(path),
                 "guess": self.guesses[path],
                 "key": key,
                 "fit": fit.record() if fit is not None else None,
             }
+            if old.get("feed_from"):  # moved once for a misplaced feed: never again (#1491)
+                entries[hud.source_id(path)]["feed_from"] = old["feed_from"]
             folder, stem = hud.date_group(path, self.project)
             if stem is not None:
                 groups[folder] = stem

@@ -24,10 +24,11 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from cutpoint import cache, jsonout, memguard, progress, projectfiles, tsrepair
+from cutpoint import cache, jsonout, memguard, progress, projectfiles, selfcheck, tsrepair
 from cutpoint import paths as cutpoint_paths
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import explosions, paths
+from cutpoint.events import regions as hud
 from cutpoint.events.audio_events import (
     AudioParams,
     PannsDetector,
@@ -413,6 +414,12 @@ class _Run:
     # the OCR engine's maker; a stage that suppresses the OCR layer's error keeps the current one
     make_engine: Callable[[], OcrEngine] | None = None
     vision_off: bool = False  # --no-vision: no HUD map, top-up or overlays (:func:`vision_off`)
+    # (source, game) -> the source's new key: its HUD discovered again for a misplaced feed
+    # (:func:`_rediscover_feed`); None without discovery or a vision model (#1491)
+    rediscover: Callable[[Any, str], str | None] | None = None
+    # settings.feed_rediscovered of events.json: {source, from, to} per source read with a key
+    # of its own for a misplaced feed (:func:`_feed_moved`)
+    feed_moved: list[dict[str, str]] = field(default_factory=list)
 
 
 def vision_off(vision: bool | None, hl: dict[str, Any]) -> bool:
@@ -704,6 +711,12 @@ def _ocr_discovery(
     words = footage_context(
         context if context is not None else (run.hl.get("settings") or {}).get("context")
     )
+    labeler = make_labeler(vision_rater, calls) if vision_rater is not None and calls else None
+    mapper = make_mapper(vision_rater, words, calls) if vision_rater is not None and calls else None
+    if labeler is not None and mapper is not None:  # no new frames with vision off (#1491)
+        run.rediscover = functools.partial(
+            _rediscover_feed, run.project, ocr, bursts, scope, hint, labeler, mapper
+        )
     try:
         run.stats["discovery"] = _discover(
             run.project,
@@ -713,8 +726,8 @@ def _ocr_discovery(
             bursts,
             scope,
             hint,
-            make_labeler(vision_rater, calls) if vision_rater is not None and calls else None,
-            make_mapper(vision_rater, words, calls) if vision_rater is not None and calls else None,
+            labeler,
+            mapper,
             # a top-up changes the preset the background OCR reads with: stopped first
             before_top_up=prefetch.close if prefetch is not None else None,
         )
@@ -802,6 +815,22 @@ def _ocr_layer(
                     on_progress=on_progress,
                     make_engine=run.make_engine,
                 )
+                if "ocr" in layers and _move_feed(run, s, ocr, evs, st, prefetch):
+                    # read again with the source's own preset (a new raw OCR cache key)
+                    if base:
+                        progress.update(
+                            detail=f"reading HUD text again: source {i + 1}/{len(ocr_sources)}"
+                        )
+                    evs, st = detect_ocr_events(
+                        s,
+                        ocr,
+                        None,
+                        force="ocr" in force,
+                        debug_dir=debug,
+                        avoid=run.bad.get(str(s.path)),
+                        on_progress=on_progress,
+                        make_engine=run.make_engine,
+                    )
                 game = game_key_for_path(str(s.path), ocr.game, run.project)
                 preset = load_preset(game, run.project)
                 teamkills = bool(preset and preset.feed.get("teamkills"))
@@ -816,7 +845,101 @@ def _ocr_layer(
             run.layer1[str(s.path)] += evs
             ocr_stats[ocr_stats_key(s.path, [t.path for t in sources])] = st
     run.vram["ocr"] = vm.summary()
+    run.feed_moved = [m for s in ocr_sources if (m := _feed_moved(s, ocr, run.project))]
     run.stats["ocr"] = ocr_stats
+
+
+def _move_feed(
+    run: _Run,
+    s: Any,
+    ocr: OcrParams,
+    evs: list[dict[str, Any]],
+    st: dict[str, Any],
+    prefetch: OcrPrefetch | None,
+) -> bool:
+    """Whether source ``s``, just read (``evs``, ``st``), was given a key and a HUD discovery
+    of its own because its gameplay feed reads almost nothing while kill-game events read
+    elsewhere (:func:`cutpoint.selfcheck.feed_misplaced`, #1491): once per source, only with
+    discovery and a vision model (``run.rediscover``). The background reader is stopped and
+    the OCR engine freed first (one OCR engine at a time); a failed discovery keeps the read
+    (WARNING)."""
+    if run.rediscover is None or selfcheck.base_style(run.hl) != "gaming":
+        return False
+    if not selfcheck.feed_misplaced(st, [normalize(str(s.path), e) for e in evs], str(s.path)):
+        return False
+    path = str(s.path)
+    if (ocr.game and ocr.game != "auto") or hud.preset_for_path(path, None, run.project):
+        return False  # a named key: the fit check does not move it either
+    if (hud.load_game_keys(run.project).get(hud.source_id(path)) or {}).get("feed_from"):
+        return False  # moved before: feed_quiet warns if its own preset reads nothing too
+    if prefetch is not None:
+        prefetch.close()
+    if prefetch is not None and prefetch.stuck and run.make_engine is prefetch.make_engine:
+        run.make_engine = functools.cache(OcrEngine)  # the stuck worker keeps its engine
+    elif run.make_engine is not None:
+        _release_engine(run.make_engine)
+    game = game_key_for_path(str(s.path), ocr.game, run.project)
+    try:
+        new = run.rediscover(s, game)
+    except LowMemoryError:
+        raise
+    except Exception as err:
+        memguard.raise_if_out_of_memory(err, "HUD region discovery", s.name)
+        logger.warning("%s: discovering its HUD again failed (%s); keeping its read", s.name, err)
+        logger.debug("feed re-discovery failed", exc_info=True)
+        return False
+    return new is not None and load_preset(new, run.project) is not None
+
+
+def _rediscover_feed(
+    project: Path,
+    ocr: OcrParams,
+    bursts: int,
+    scope: str,
+    hint: str,
+    labeler: Callable[..., dict[str, Any]],
+    mapper: Any,
+    source: Any,
+    game: str,
+) -> str | None:
+    """:meth:`~cutpoint.events.discover_run.DiscoverRun.rediscover_feed` of ``source``, read
+    with the preset ``game``; None when the vision model does not answer (no new frames)."""
+    from cutpoint.events.discover_run import DiscoverRun  # noqa: PLC0415 - imports this module
+
+    if not mapper.usable():
+        logger.debug("%s: no vision model answers; its HUD is not discovered again", source.name)
+        return None
+    try:
+        return DiscoverRun(
+            project,
+            [source],
+            ocr,
+            None,
+            bursts,
+            scope,
+            hint,
+            labeler,
+            mapper,
+            None,
+            load_preset=load_preset,
+            game_key_for_path=game_key_for_path,
+        ).rediscover_feed(game)
+    finally:
+        mapper.release()
+
+
+def _feed_moved(s: Any, ocr: OcrParams, project: Path) -> dict[str, str] | None:
+    """``{source, from, to}`` when source ``s`` is read with the key a misplaced feed gave it
+    (``feed_from`` in ``game_keys.json``, :func:`_move_feed`), in this run or an earlier one."""
+    path = str(s.path)
+    if (ocr.game and ocr.game != "auto") or hud.preset_for_path(path, None, project):
+        return None
+    entry = hud.decided_entry(path, project)
+    if entry is None or not isinstance(entry.get("feed_from"), str):
+        return None
+    if entry["feed_from"] == entry["key"]:  # the fit check gave it the game's key back
+        return None
+    return {"source": path, "from": entry["feed_from"], "to": str(entry["key"])}
 
 
 def _overlay_layer(
@@ -1166,6 +1289,8 @@ def _write_events(
         "ocr": ocr.key(None) | {"game": ocr.game},
         "vlm": vlm_settings,
     }
+    if run.feed_moved:  # sources whose HUD was discovered again for a misplaced feed (#1491)
+        settings["feed_rediscovered"] = run.feed_moved
     return write_outputs(
         run.project,
         [str(s.path) for s in run.sources],

@@ -153,21 +153,10 @@ def feed_quiet(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
             and hud.get(key, 0) < FEED_KILL_GAME_MIN_EVENTS
         ):
             continue  # the vision model described this source and saw no kills: no kill feed
-        for region in _dict(stat.get("feed_regions")).values():
-            lines = _dict(region).get("lines")
-            gameplay = _gameplay_hours(stat, region)
-            if (
-                _dict(region).get("label") != "feed"
-                or not isinstance(lines, int)
-                or gameplay is None
-                or gameplay < FEED_MIN_GAMEPLAY_H
-            ):
-                continue
-            rate = lines / gameplay
-            if rate < FEED_QUIET_LINES_PER_HOUR:
-                found.append(f"{name}: {lines} lines in {gameplay:.1f} h of gameplay")
-                keys.append(key)
-                logger.debug("%s: feed %.0f lines/h of gameplay", name, rate)
+        for lines, gameplay in quiet_feeds(stat):
+            found.append(f"{name}: {lines} lines in {gameplay:.1f} h of gameplay")
+            keys.append(key)
+            logger.debug("%s: feed %.0f lines/h of gameplay", name, lines / gameplay)
     if not found:
         return []
     return [
@@ -182,6 +171,40 @@ def feed_quiet(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
             _key_files(hl, ev, dict.fromkeys(keys), paths),
         )
     ]
+
+
+def quiet_feeds(stat: dict[str, Any]) -> list[tuple[int, float]]:
+    """The feed regions of one source's OCR stats (``stats.ocr.<key>`` of events.json, or the
+    stats :func:`cutpoint.events.killfeed.detect_ocr_events` returns) that read under
+    :data:`FEED_QUIET_LINES_PER_HOUR` over at least :data:`FEED_MIN_GAMEPLAY_H` of gameplay:
+    ``(lines, gameplay hours)`` each."""
+    out = []
+    for region in _dict(stat.get("feed_regions")).values():
+        lines = _dict(region).get("lines")
+        gameplay = _gameplay_hours(stat, _dict(region))
+        if (
+            _dict(region).get("label") != "feed"
+            or not isinstance(lines, int)
+            or gameplay is None
+            or gameplay < FEED_MIN_GAMEPLAY_H
+        ):
+            continue
+        if lines / gameplay < FEED_QUIET_LINES_PER_HOUR:
+            out.append((lines, gameplay))
+    return out
+
+
+def feed_misplaced(stat: dict[str, Any], events: list[dict[str, Any]], source: str) -> bool:
+    """One source's feed reads almost nothing (:func:`quiet_feeds` of its OCR stats ``stat``)
+    while the HUD read at least :data:`FEED_KILL_GAME_MIN_EVENTS` kill-game events outside it
+    (:func:`_kill_game_reads` of its OCR ``events``, as events.json has them): the game has
+    kills, so the feed region is in the wrong place. The rule :func:`feed_quiet` warns by when
+    the vision model saw no kills; the OCR layer discovers such a source's HUD again (#1491)."""
+    if not quiet_feeds(stat):
+        return False
+    key = _name(source)
+    ev = {"events": events, "stats": {"ocr": {key: stat}}}
+    return _kill_game_reads(ev, {key: source})[key] >= FEED_KILL_GAME_MIN_EVENTS
 
 
 def _kill_game_reads(ev: dict[str, Any], paths: dict[str, str]) -> Counter[str]:
@@ -492,10 +515,18 @@ def run(hl: dict[str, Any], ev: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 def apply(hl: dict[str, Any], ev: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Run :func:`run` and report it: ``hl["settings"]["self_checks"]`` (in place; the caller
-    saves it), one WARNING per finding and a ``--json`` warning each. Changes nothing else."""
+    saves it), one WARNING per finding and a ``--json`` warning each. Also copies the sources
+    whose HUD the OCR layer discovered again for a misplaced feed (:func:`feed_misplaced`;
+    events.json ``settings.feed_rediscovered``) into ``hl["settings"]["feed_rediscovered"]``
+    (absent when none). Changes nothing else."""
     found = run(hl, ev)
     jsonout.drop_warnings(CODES)  # edit: the events step's findings replace the analysis's
     settings = hl.setdefault("settings", {})
+    moved = _dict(_dict(ev).get("settings")).get("feed_rediscovered")
+    if isinstance(moved, list) and moved:
+        settings["feed_rediscovered"] = moved
+    else:
+        settings.pop("feed_rediscovered", None)
     if found:
         settings["self_checks"] = found
     else:  # a finding of an earlier run is stale

@@ -408,6 +408,19 @@ def test_apply_records_findings_and_clears_them_when_none() -> None:
     assert "self_checks" not in hl["settings"]
 
 
+def test_apply_copies_the_feed_rediscovered_sources_of_events_json() -> None:
+    """#1491: the sources the OCR layer gave a HUD of their own for a misplaced feed reach
+    highlights.json, and a later events.json without any clears them."""
+    moved = [{"source": "D:/v/a.mp4", "from": "neon-drift", "to": "a"}]
+    ev = ev_of({"a.mp4": stat(400, 1.0)})
+    ev["settings"]["feed_rediscovered"] = moved
+    hl = hl_of()
+    selfcheck.apply(hl, ev)
+    assert hl["settings"]["feed_rediscovered"] == moved
+    selfcheck.apply(hl, ev_of({"a.mp4": stat(400, 1.0)}))
+    assert "feed_rediscovered" not in hl["settings"]
+
+
 def test_apply_changes_no_ranking(caplog: pytest.LogCaptureFixture) -> None:
     hl = failing_hl()
     before = copy.deepcopy(hl["candidates"]), hl["suggested_top"]
