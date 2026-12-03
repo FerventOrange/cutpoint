@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In `cutpoint ui`, "Assemble again to apply the joins" no longer stays after assembling a sequence with a word splice and Fade (#1481).
+- Reverting an AI Chat color change whose color is already back says there is nothing to revert, instead of offering it again (#1481).
+- Saving the sequence just before switching projects no longer marks the new project as changed, and a save during another save keeps the newest edit (#1481).
+- A double click on Make, the settings button or Delete this project sends one request (#1481).
+- A job in `cutpoint ui` stopped by another run on the project names that run (an analysis, an export, or an export or join of its clips) instead of always saying an analysis is running (#1481).
 - A re-analysis such as `rerank --analyze` records the time of its new analysis, so the vision time cap of a later run over cached sources follows it (#1543).
 - `clips --ids` and `assemble <project> --ids` no longer export an overlapping stretch twice: an id that overlaps one named before it is left out with a warning (#1479).
 - HUD regions land on the HUD of 21:9, 4:3 and vertical footage; such footage is discovered and read again once (#1265).

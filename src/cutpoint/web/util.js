@@ -77,6 +77,19 @@ export function parseTime(text) {
 
 export const baseName = (p) => String(p).split(/[\\/]/).pop();
 export const round2 = (t) => Math.round(t * 100) / 100;
+/** ``fn`` (async) that does nothing while an earlier call is still going: a double click sends one request. */
+export function oneAtATime(fn) {
+  let going = false;
+  return async (...args) => {
+    if (going) return;
+    going = true;
+    try {
+      return await fn(...args);
+    } finally {
+      going = false;
+    }
+  };
+}
 /**
  * Let the player box (``.screen``, ``.cut-pics``) follow a portrait picture: ``--player-aspect`` is
  * width / height, and ``data-portrait`` is set. A landscape or square picture, or no size yet, removes it and the CSS default of

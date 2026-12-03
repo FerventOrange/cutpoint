@@ -517,7 +517,7 @@ async function revertChange(entry) {
   const chat = S.chat;
   chatError('');
   try {
-    const p = await api(aiUrl(`/history/${encodeURIComponent(entry.id)}/revert`), { method: 'POST', body: { segments: JSON.parse(key()), output: outputChoice() } });
+    const p = await api(aiUrl(`/history/${encodeURIComponent(entry.id)}/revert`), { method: 'POST', body: { segments: JSON.parse(key()), color: colorChoice(), output: outputChoice() } });
     if (S.chat === chat) reviewProposal(p);
     return '';
   } catch (e) {

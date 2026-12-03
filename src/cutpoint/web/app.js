@@ -1,7 +1,7 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
 import { api, startSession, whenExpired } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
-import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, spanText, svg, writeStore } from './util.js';
+import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab } from './models.js';
 import { bindPlayer, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
@@ -4127,16 +4127,25 @@ function renderSave() {
   $('#saveBtn').disabled = !S.project || !d || S.saving;
 }
 
+let saveRun = null; // the review PUT in flight: a save asked meanwhile waits for it, then saves what the page has then
+
+/** Save the sequence; one PUT at a time, so the newest edit is the last one saved. A save that
+ * answers after the page left its project leaves the new project's saved state alone. */
 async function saveReview() {
+  while (saveRun) await saveRun.catch(() => {}); // its own caller reports its failure
   if (!dirty()) return;
+  const id = S.id;
   const sent = reviewKey();
   S.saving = true;
   renderSave();
+  saveRun = api(`/api/projects/${encodeURIComponent(id)}/review`, { method: 'PUT', body: JSON.parse(sent) });
   try {
-    await api(`/api/projects/${encodeURIComponent(S.id)}/review`, { method: 'PUT', body: JSON.parse(sent) });
+    await saveRun;
+    if (S.id !== id) return;
     S.savedKey = sent;
     banner('');
   } finally {
+    saveRun = null;
     S.saving = false;
     renderSave();
   }
@@ -4153,8 +4162,10 @@ function exportMatches() {
   });
 }
 
-/** A join would now come out other than in the current export's final: by its own choice or the Video transition. Never for a final whose joins are not known (``final_joins`` null). */
-const joinsOutdated = () => !!S.project?.final_current && !!S.project.final_joins?.some((f) => (S.joins.find((j) => j.a === f.a && j.b === f.b)?.transition ?? $('#optTransition').value) !== f.transition);
+/** The sequence's row ``id``, or a bare ``{id}`` for one it no longer has (joinTransition reads only its id then). */
+const rowOrId = (id) => S.segments.find((s) => s.id === id) ?? { id };
+/** A join would now come out other than in the current export's final: by its own choice, the Video transition or a word splice next to it (joinTransition). Never for a final whose joins are not known (``final_joins`` null). */
+const joinsOutdated = () => !!S.project?.final_current && !!S.project.final_joins?.some((f) => joinTransition(rowOrId(f.a), rowOrId(f.b)) !== f.transition);
 /** The note for ``#sideLive`` after a change in Cut mode: an open Export panel's ``#joinsNote`` says it itself. */
 const joinsLive = () => (joinsOutdated() && $('#panelExport').hidden ? `. ${JOINS_NOTE}` : '');
 
@@ -4578,7 +4589,7 @@ async function makePreset() {
     if (!(await confirmAction('Replace the clips of the earlier preset run?', text, 'Replace'))) return;
     body.force = true;
   }
-  startJob('edit', body);
+  await startJob('edit', body);
 }
 
 /** Assemble's number fields, by their OPT_FIELDS names (validOptions checks them). */
@@ -4823,10 +4834,10 @@ function bindSettings() {
   const d = $('#settingsDialog');
   const gear = $('#settingsBtn');
   gear.append(icon('gear'));
-  gear.addEventListener('click', openSettings);
+  gear.addEventListener('click', oneAtATime(openSettings));
   d.addEventListener('close', () => gear.focus());
   $('#setTheme').addEventListener('change', (e) => setTheme(e.target.value));
-  $('#setDelete').addEventListener('click', deleteProject);
+  $('#setDelete').addEventListener('click', oneAtATime(deleteProject));
   const undo = () => {
     NERD.set(S.nerdStatsWas);
     // a field revealed for an out-of-range value (showAdvExport(true)) stays unless the box changed
@@ -5271,7 +5282,7 @@ function bind() {
     $(id).addEventListener('input', askEdges);
   }
   $('#optIds').addEventListener('input', syncTiming);
-  $('#makeBtn').addEventListener('click', makePreset);
+  $('#makeBtn').addEventListener('click', oneAtATime(makePreset));
   $('#cancelBtn').addEventListener('click', async () => {
     if (!S.active) return;
     $('#cancelBtn').disabled = true;
