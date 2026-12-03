@@ -5,8 +5,8 @@ timeline, :mod:`cutpoint.assistant.lookfor`), ``find_words`` (where words are sa
 word, :mod:`cutpoint.assistant.words`), ``get_moment``, ``get_transcript``,
 ``show_moments``, and ``view_moment`` for a model that takes images, :mod:`cutpoint.assistant.watch`)
 and the final ``propose_edit`` (or ``preview_ranking``, the whole list ranked in another style,
-:mod:`cutpoint.assistant.ranking`, for a project the page gives a ranking hook), for at most :data:`MAX_ROUNDS` model replies. The last of them,
-and the one after ``view_moment`` hit its limit, is the closing round: it offers only
+:mod:`cutpoint.assistant.ranking`, for a project the page gives a ranking hook), for at most :data:`MAX_ROUNDS` model replies. The last of them
+is the closing round: it offers only
 ``propose_edit`` and asks for the answer (:data:`CLOSING`); a model that still looks something up
 gets that round once more, then the turn ends with the best it has (an earlier proposal, its
 first answer, or a short answer of the code's), never without one.
@@ -219,6 +219,8 @@ class Turn(Prompting, ToolCalls, Proposing):
             for i, t in enumerate(earlier)
         ]
         self.intent = intent.Intent.from_regex(text)  # read once; the readers use it
+        # earlier turns the last request did not show the model (window or room), for the page
+        self.earlier_left_out = 0
         # the model's reading of the message, merged in when the turn starts (_read_intent)
         self.reader = reader
         self._kinds: dict[str, str] = {}  # id -> pacing kind (memo of :meth:`_pace_kind`)
@@ -234,9 +236,10 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._searches: list[list[str]] = []  # real ids each search found, in order (top-up)
         self._output_sent_back = False  # a set_output nobody asked for sent back (once a turn)
         self._length_backs = 0  # proposals sent back for their length (up to MAX_LENGTH_BACKS)
-        # the valid proposals sent back only for their length ((summary, checked)): the closest
-        # to the asked length is offered when the retries do not get there
-        self._candidates: list[tuple[str, dict[str, Any]]] = []
+        # the valid proposals sent back only for their length ((summary, checked, whether the
+        # summary says a change the ops do not make)): the closest to the asked length is
+        # offered when the retries do not get there
+        self._candidates: list[tuple[str, dict[str, Any], bool]] = []
         self._nudged: str | None = None  # the text-only reply that got the nudge (this turn's one)
         self._splice: str | None = None  # the add_range ops of a phrase said apart (_apart)
         # find_words found the words, this turn or an earlier one the model is shown
@@ -249,7 +252,6 @@ class Turn(Prompting, ToolCalls, Proposing):
         self.viewer = viewer
         self._watch = False
         self._viewed: set[str] = set()
-        self._spent = False  # a view was refused for the limit: the next round is the closing one
         self._sheets: list[dict[str, Any]] = []
         self._images: list[dict[str, Any]] = []
         # look_for: the finder (reads each source's cached embeddings once) and the new moments
@@ -284,6 +286,8 @@ class Turn(Prompting, ToolCalls, Proposing):
                 "next": len(self.events),
                 "error": self.error,
                 "ranking_key": self.project.ranking_key,
+                # earlier turns the model was not shown in its last request (0: all of them)
+                "earlier_left_out": self.earlier_left_out,
                 # the files the model was told of: the page links a reply naming one
                 "files": [{"name": f["name"], "target": f["target"]} for f in self.project.files],
             }
@@ -318,6 +322,8 @@ class Turn(Prompting, ToolCalls, Proposing):
             }
             if self.project.ranking_key is not None:  # the ranking its short ids are of
                 out["ranking_key"] = self.project.ranking_key
+            if self.earlier_left_out:  # earlier turns the model was not shown, for the page's note
+                out["earlier_left_out"] = self.earlier_left_out
             return out
 
     def proposal(self, pid: str) -> dict[str, Any] | None:
@@ -390,8 +396,8 @@ class Turn(Prompting, ToolCalls, Proposing):
             self.done.set()
 
     def _read_intent(self) -> None:
-        """Fill what the regexes left empty in :attr:`intent` from the model's reading of the
-        message (:class:`IntentReader`), before the chat loop. No reader, or no reading (an
+        """Join the model's reading of the message (:class:`IntentReader`) to the regexes' in
+        :attr:`intent` (:func:`intent.merge`), before the chat loop. No reader, or no reading (an
         error, the deadline, an invalid reply, a cancel): the regexes' reading stands."""
         if self.reader is None:
             return
@@ -457,7 +463,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         for rnd in itertools.count():
             if rnd >= rounds or self.status != "running":
                 break
-            closing = closing or self._spent or rnd >= MAX_ROUNDS - 1
+            closing = closing or rnd >= MAX_ROUNDS - 1
             if closing and not noted:
                 messages.append({"role": "user", "content": CLOSING_JSON if json_mode else CLOSING})
                 noted = True

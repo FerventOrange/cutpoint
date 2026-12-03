@@ -128,7 +128,9 @@ class OcrParams:
 # 27: the default kill words are killed, eliminated, destroyed and assist only, and a feed gets
 # the vehicle groups of its names only with the preset's own ``kill_words`` (#1085 A143)
 # 28: a frame that is not 16:9 maps to the reference with one scale, centred (#1265)
-GENERIC_VERSION = 28
+# 29: a killer's second kill with a clearly different victim is a kill of its own, and an event
+# whose last sightings were on menu frames ends at its last sighting kept (#1479)
+GENERIC_VERSION = 29
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 

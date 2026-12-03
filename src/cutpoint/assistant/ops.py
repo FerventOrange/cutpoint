@@ -142,8 +142,11 @@ CLAIMS = (
     ("added", r"add(?:s|ed|ing)?|insert(?:s|ed|ing)?", ("added",)),
     (
         "removed",
-        # "removed 7 long pauses" (tighten) removes no clip
-        r"(?:remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|drop(?:s|ped|ping)?"
+        # "removed 7 long pauses" (tighten) removes no clip; "drop" is a noun ("the sick drop",
+        # #1478): "drops" claims only after it, this, that or which, "dropped" and "dropping"
+        # always
+        r"(?:remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|dropp(?:ed|ing)"
+        r"|(?:(?<=\bit )|(?<=\bthis )|(?<=\bthat )|(?<=\bwhich ))drops"
         r"|cut(?:s|ting)? (?:out|down))(?!(?:\s+(?:the|all|any|some|long|longer|\d+))*"
         r"\s+(?:pauses?|silences?|dead air)\b"
         # ... unless the clause goes on to name a clip: "removed the pauses and clip 2", "and

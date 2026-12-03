@@ -138,6 +138,31 @@ def text_frame(source: str, b: int, k: int, boxes: list[dict[str, Any]]) -> dict
     }
 
 
+FEED_ROW_NAMES = [*FEED_NAMES, "Yarrow", "Zeb", "Pell", "Ulric", "Dace", "Fenn"]
+
+
+def stacked_feed_frames(
+    newest: str, rows: int = 3, x: int = 1500, y: int = 40, pitch: int = 30
+) -> list[dict[str, Any]]:
+    """40 bursts x 4 frames of a full ``rows``-row feed at ``(x, y)`` that gets a new kill row
+    between every two frames: at the top (``newest`` "top", the older rows move down) or at
+    the bottom ("bottom", they move up). Kill ``i`` is "<name> downed <name>", invented names,
+    a killer of its own among the rows on screen."""
+    names = FEED_ROW_NAMES
+
+    def kill(i: int) -> str:
+        return f"{names[i % 16]} downed {names[(7 * i + i // 16 + 3) % 16]}"
+
+    out = []
+    for b in range(40):
+        for k in range(4):
+            newest_first = [kill(b * 10 + k + rows - 1 - r) for r in range(rows)]
+            texts = newest_first if newest == "top" else newest_first[::-1]
+            boxes = [box(t, x, y + r * pitch) for r, t in enumerate(texts)]
+            out.append(text_frame("rec.mp4", b, k, boxes))
+    return out
+
+
 def stub_ocr_run(
     monkeypatch: Any, sources: list[Any], highlights: dict[str, Any] | None = None
 ) -> None:

@@ -11,7 +11,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from cutpoint.assistant import amounts, context, errtext, lookfor, ranking, watch, words
+from cutpoint.assistant import amounts, context, errtext, lookfor, ops, ranking, watch, words
 from cutpoint.assistant.proposing import MAX_SUMMARY, _num
 from cutpoint.assistant.providers import ToolCall
 
@@ -33,15 +33,56 @@ def _tool(name: str, description: str, props: dict[str, Any], required: list[str
 
 
 _ID = {"type": "string", "description": "short moment id such as m3"}
+_STR, _NUM = {"type": "string"}, {"type": "number"}
+# each op (cutpoint.assistant.ops) with its required fields only and no descriptions: the
+# optional ones are in the rules (#1478, kept small for an 8k context)
+_REQUIRED: dict[str, dict[str, Any]] = {
+    "add": {"id": _STR},
+    "add_range": {"source": _STR, "start": _NUM, "end": _NUM},
+    "remove": {"id": _STR},
+    "move": {"id": _STR, "to": {"type": "integer"}},
+    "trim": {"id": _STR},
+    "cut_range": {"edit_from": _NUM, "edit_to": _NUM},
+    "keep_range": {"edit_from": _NUM, "edit_to": _NUM},
+    "shorten": {"seconds": _NUM},
+    "tighten": {},
+    "order": {"ids": {"type": "array", "items": _STR}},
+    "sort": {"by": _STR},
+    "color": {"mode": _STR},
+    "set_output": {},
+}
+# set_output's fields (ops.OUTPUT_FIELDS), none required: without them the branch tells a small
+# model that set_output takes no settings (#1478)
+_OUTPUT_PROPS = {
+    k: {"type": "boolean"} if v == (True, False) else {"type": "string", "enum": list(v)}
+    for k, v in ops.OUTPUT_FIELDS.items()
+}
+_OPTIONAL: dict[str, dict[str, Any]] = {"set_output": _OUTPUT_PROPS}
+_OPS_TEXT = (
+    "edits in order: add, add_range, remove, move, trim, cut_range, keep_range, shorten, "
+    "tighten, order, sort, color (mode auto fixes dull, washed-out or tinted colors) or "
+    "set_output ops"
+)
 _OPS = {
     "type": "array",
-    "items": {"type": "object"},
-    "description": (
-        "edits in order: add, add_range, remove, move, trim, cut_range, keep_range, shorten, "
-        "tighten, order, sort, color (mode auto fixes dull, washed-out or tinted colors) or "
-        "set_output ops"
-    ),
+    "items": {
+        "anyOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string", "enum": [name]},
+                    **fields,
+                    **_OPTIONAL.get(name, {}),
+                },
+                "required": ["op", *fields],
+            }
+            for name, fields in _REQUIRED.items()
+        ]
+    },
+    "description": _OPS_TEXT,
 }
+# a suggestion's ops: the same ops, not spelled out again (#1478: anyOf on ops only)
+_SUGGESTED_OPS = {"type": "array", "items": {"type": "object"}, "description": _OPS_TEXT}
 TOOLS = [
     _tool(
         "find_moments",
@@ -76,7 +117,7 @@ TOOLS = [
                 "type": "array",
                 "items": {
                     "type": "object",
-                    "properties": {"label": {"type": "string"}, "ops": _OPS},
+                    "properties": {"label": {"type": "string"}, "ops": _SUGGESTED_OPS},
                     "required": ["label", "ops"],
                 },
             },
@@ -440,10 +481,9 @@ class ToolCalls:
         cap = watch.view_cap(self.provider)
         if len(self._viewed) >= cap:
             self._emit({"kind": "tool", "name": watch.NAME, "id": real, "error": "limit"})
-            self._spent = True  # the next round is the closing one
             return (
                 f"error: at most {watch.views(cap)} can be viewed per message and the limit is "
-                "reached; answer the user now with what you have seen",
+                "reached; use the other tools or answer with what you have seen",
                 False,
             )
         item = next((s for s in self.project.segments if s["id"] == real), None)

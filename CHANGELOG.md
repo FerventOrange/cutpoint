@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resuming a partly failed `edit` keeps its exported clips and says how to export them again (#1480).
 - A HUD text read that fails on one source skips only that source, and `resume` re-reads it (#1480).
 - A bug in Cutpoint now prints its traceback instead of looking like a bad setting (#1480).
+- AI Chat keeps "under" and "at least" lengths, spreads clips only when asked, keeps its summary within 500 characters, shows when earlier messages were left out, and reads LM Studio's or llama.cpp's context (#1478).
 - `clips` and `assemble` on a 360 project stitch the recordings first, as the UI export does; `--no-stitch` skips it (#1405).
 - Gameplay banners such as CLUTCH, HEADSHOT, FIRST BLOOD, YOU WIN and GAME OVER are found without a preset and count as highlights (#1479).
 - A HUD region the vision model calls stream chat is no longer read as a kill feed (#1479).
@@ -57,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Excited repeats such as "No! No! No!" stay in the transcript (#1479).
 - A score that moves by more than one at once (tennis 15, 30, 40) keeps its score events instead of switching the readout off (#1479).
 - Banners and on-screen lines in Chinese, Cyrillic and other scripts no longer damp each other as repeats (#1479).
+- A discovered kill feed whose new rows appear at the top gets every kill read, not only those that change its bottom row (#1479).
+- A second kill by the same player within a few seconds is counted as its own kill when the victim differs (#1479).
+- A HUD event whose last reads were on a menu screen now ends at its last read before the menu (#1479).
 - A dialogue stretch over 90 s in a source with no other moment no longer scores 0 (#1479).
 - Extend padding no longer makes two clips of one source play the same footage twice: the gap between them is shared (#1475).
 - Cut mode on a narrow window keeps the Clip/Cut/Sequence switch under the pictures and above the Jobs bar, and measures again after a resize (#1473).

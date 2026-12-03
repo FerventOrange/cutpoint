@@ -601,7 +601,8 @@ class FeedParser:
         )
         # key: actor + vehicle + verb. The target's OCR varies too much ("Churchill
         # VIl" / "M61 shot Churchill Vll" when the colour split fails); repeated
-        # kills by one actor are kept apart by exclusive per-frame matching.
+        # kills by one actor are kept apart by exclusive per-frame matching and, when
+        # the first row is gone, by a clearly different victim (EventTracker._other_victim).
         key = norm(f"{a_name} {a_veh or ''}:{verb}") if a_name else norm(f"{t_name}:{verb}")
         return {
             "type": etype,
