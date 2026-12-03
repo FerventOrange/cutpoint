@@ -6,6 +6,7 @@ import importlib.util
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -54,12 +55,28 @@ def pytest_configure(config: pytest.Config) -> None:
             )
 
 
+def _resolve_ffmpeg() -> dict[str, str]:
+    """ffmpeg and ffprobe as Cutpoint finds them, resolved once before ``isolated_env`` clears
+    ``CUTPOINT_*`` and moves ``LOCALAPPDATA``; empty when either is missing."""
+    try:
+        return {name: find_tool(name) for name in ("ffmpeg", "ffprobe")}
+    except FFmpegNotFoundError:
+        return {}
+
+
+_FFMPEG = _resolve_ffmpeg()
+
+
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Point CUTPOINT_HOME and every platform default at ``tmp_path``; yields the home."""
     for name in list(os.environ):
         if name.startswith("CUTPOINT_"):
             monkeypatch.delenv(name)
+    # ffmpeg found off PATH (CUTPOINT_FFMPEG, WinGet folders) stays found once those are cleared.
+    for name, exe in _FFMPEG.items():
+        if shutil.which(name) != exe:
+            monkeypatch.setenv(f"CUTPOINT_{name.upper()}", exe)
     # A user's TORCH_HOME would point paths.detector_weights() at their real checkpoint. The
     # setenv records its value (or its absence), so a TORCH_HOME apply_torch_home sets during
     # the test is undone too.
@@ -348,11 +365,7 @@ def media_info(path: Path = Path("v.mp4"), duration: float = 100.0, **over) -> M
 def ffmpeg_found() -> bool:
     """True when ffmpeg and ffprobe resolve as Cutpoint finds them (PATH, ``CUTPOINT_FFMPEG``,
     the WinGet folders), not only on ``PATH``."""
-    try:
-        find_tool("ffmpeg"), find_tool("ffprobe")
-    except FFmpegNotFoundError:
-        return False
-    return True
+    return bool(_FFMPEG)
 
 
 _skip_without_ffmpeg = pytest.mark.skipif(not ffmpeg_found(), reason="ffmpeg not found")

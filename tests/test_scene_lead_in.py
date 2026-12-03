@@ -353,7 +353,7 @@ def test_a_forced_split_of_a_late_video_matches_one_pass_on_the_gpu(tmp_path, mo
 @pytest.fixture
 def webm(tmp_path) -> Path:
     encoders = subprocess.run(
-        [find_tool("ffmpeg") or "ffmpeg", "-hide_banner", "-encoders"],
+        [find_tool("ffmpeg"), "-hide_banner", "-encoders"],
         capture_output=True, text=True,
     ).stdout  # fmt: skip
     if "libvpx-vp9" not in encoders:

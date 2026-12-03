@@ -1167,7 +1167,9 @@ used for transcription or torch models, and an Intel GPU may encode through VAAP
 and `insta360_sdk`; see
 [GPU troubleshooting](troubleshooting/ffmpeg-gpu.md#torch-and-the-insta360-sdk-in-capabilities).
 Encoder checks actually encode a short clip; an encoder listed by ffmpeg is not necessarily
-usable. This command downloads nothing. `--json` writes the report, one key per section, in the
+usable. Without ffmpeg or ffprobe it reports nothing and exits 1 with `ffmpeg_missing` (see
+[ffmpeg or ffprobe not found](troubleshooting/ffmpeg-gpu.md#ffmpeg-or-ffprobe-not-found)).
+This command downloads nothing. `--json` writes the report, one key per section, in the
 [result envelope](#json-output) under `outputs`.
 
 Use `video_encoder` in `config.json` or `CUTPOINT_VIDEO_ENCODER` to select `auto`, `nvenc`,
