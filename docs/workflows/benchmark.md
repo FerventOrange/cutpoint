@@ -116,7 +116,8 @@ each label edge given 1 s of tolerance (labels are about 1 s accurate):
 | `menu_fp_s` | Detected menu time outside every label (widened by 1 s): gameplay flagged as menu, which costs moments |
 | `menu_fn_s` | Menu label time (narrowed by 1 s) the detector missed |
 | `menu_precision` | tp / (tp + fp) |
-| `menu_recall` | 1 - fn / menu label time |
+| `menu_narrow_s` | Menu label time narrowed by 1 s: the base of recall |
+| `menu_recall` | 1 - fn / menu label time narrowed by 1 s (the same base as fn) |
 
 Seconds rather than matched spans: an error costs time (a moment is dropped at half menu time
 and trimmed at menu edges), and the detector's spans are split by its read rate. Buckets sum the
@@ -267,13 +268,15 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 
 ## The gate
 
-The gate is advice: it prints PASS or FAIL with the reasons, and the bench exits 0 either way.
-`--strict-gate` makes a FAIL exit 3. It checks the tune split only; the holdout is checked by
-hand at release. B fails when, over the sources both runs scored:
+A FAIL, or a comparison where no source was scored in both runs (the gate is then "not given"),
+makes the bench exit 3, so a scoring change can be gated in a script or CI. `--advice` prints the
+verdict and exits 0 either way. A comparison that is refused (different editions, schema or
+overlap rule) gives deltas only, no gate, and exits 0. The gate checks the tune split only; the
+holdout is checked by hand at release. B fails when, over the sources both runs scored:
 
 | Rule | Threshold flag (default) |
 |---|---|
-| A source that A scored failed or has no result in B | - |
+| A source that A scored failed, has no result in B or is missing from B | - |
 | A source is sure-wrong in B and was not in A | - |
 | A bucket's ambiguous rate rose more than the limit | `--gate-ambiguous-pp` (5 points) |
 | A bucket's summed `keep_top20` or `keep_30` fell by more than the larger of N ranges and a share of A's sum | `--gate-keep-drop` (1), `--gate-keep-drop-share` (0.10) |

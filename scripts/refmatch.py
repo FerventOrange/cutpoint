@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import io
 import logging
 import sys
 import time
@@ -102,6 +103,14 @@ def _decode_thumbs(path: Path, hwaccel: str | None, fallback_cpu: bool = True) -
     return np.frombuffer(data, np.uint8).reshape(-1, W * H)
 
 
+def _save_npy(path: Path, arr: np.ndarray) -> None:
+    """``np.save`` through a temp file and a rename, so a stopped run leaves no half-written
+    cache that the next run would load."""
+    buf = io.BytesIO()
+    np.save(buf, arr)
+    cache.save_bytes(path, buf.getvalue())
+
+
 def thumbnails(path: Path) -> np.ndarray:
     """``(N, H*W)`` uint8 grey frames at ``FPS`` (cached per file).
 
@@ -148,7 +157,7 @@ def thumbnails(path: Path) -> np.ndarray:
             expected,
         )
         return frames
-    np.save(cpath, frames)
+    _save_npy(cpath, frames)
     logger.info(
         "Thumbnails %s: %d frames in %.1fs", path.name, len(frames), time.perf_counter() - t0
     )
@@ -182,12 +191,12 @@ def audio_8k(path: Path) -> np.ndarray:
             no_audio = False
         if no_audio:  # permanent: no audio evidence for this source
             logger.info("%s has no audio stream; audio tie-breaks skipped", path.name)
-            np.save(cpath, x)
+            _save_npy(cpath, x)
         else:
             logger.warning("%s", err)
             _AUDIO_FAILED.add(str(cdir))
         return x
-    np.save(cpath, x)
+    _save_npy(cpath, x)
     return x
 
 
@@ -790,8 +799,9 @@ def fit_weights(
     weights are fitted on the bins that mode leaves eligible, and the pair
     with the best in-sample precision + recall at the edits' durations is
     kept. Cross-validation (whole clips held out, across all projects) then
-    re-fits the weights for that mode on each training fold. With two or more projects, each project is also
-    predicted by a model trained on the others alone (cross-project).
+    re-chooses the mode and re-fits the weights on each training fold alone. With two or more
+    projects, each project is also predicted by a model trained on one other project (every
+    ordered pair; cross-project).
 
     Args:
         project: A project folder (with ``result``), or loaded :class:`FitData`.
@@ -848,7 +858,7 @@ def fit_weights(
             "mean_neg": _r(float(Xe[~ye, j].mean()) if (~ye).any() else None),
         }
 
-    # Grouped cross-validation (hold out whole clips) at the chosen threshold.
+    # Grouped cross-validation (hold out whole clips); the mask is chosen per training fold.
     uniq = sorted(set(groups.values()))
     perm = np.random.default_rng(0).permutation(uniq)
     fold_of = {g: i % folds for i, g in enumerate(perm)}
@@ -859,12 +869,15 @@ def fit_weights(
         train = [k for k in all_keys if fold_of[groups[k]] != f]
         if not test or not train:
             continue
-        tr = _train(ctx, train, (th,), th_default, seed=f + 1)
+        # mask_friends is chosen on the training fold alone: choosing it on all keys first
+        # would leak the held-out clips into the CV figures
+        tr = _train(ctx, train, modes, th_default, seed=f + 1)
         if not tr["data"]["y"][tr["data"]["elig"]].any():
             continue
-        cv_eval["learned"].append(_evaluate_keys(ctx, test, fmap, tr["weights"], th))
+        fold_th = tr["mask_friends"]
+        cv_eval["learned"].append(_evaluate_keys(ctx, test, fmap, tr["weights"], fold_th))
         cv_eval["default"].append(_evaluate_keys(ctx, test, fmap, default, th_default))
-        dt = _bins(datasets, test, fmap, keys_w, groups, th)
+        dt = _bins(datasets, test, fmap, keys_w, groups, fold_th)
         e = dt["elig"]
         cv_scores.append(dt["X"][e] @ np.array([tr["weights"][k] for k in keys_w]))
         cv_y.append(dt["y"][e])
@@ -1108,7 +1121,7 @@ def run_fit(
     """``fit``: fit one preset on several projects' ``refmatch.json`` at once.
 
     Reports in-sample, cross-validated (clips held out across all projects) and
-    cross-project numbers (train on all but one project, test on that one),
+    cross-project numbers (train on one project, test on another, every ordered pair),
     optionally with feature ablations, and writes ``<first project>/fit_report.json``.
     """
     datasets = [load_fit_data(p) for p in projects]

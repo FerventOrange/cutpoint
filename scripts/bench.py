@@ -46,8 +46,9 @@ version, git state, edition, variant args, input sizes and times) matches is reu
 (``--rerun`` forces it). A background thread samples Ollama's ``/api/ps`` and ``nvidia-smi``
 while each run goes. Results go to ``<bench>/results/<timestamp>-<variant>.json`` and
 ``<timestamp>-report.md`` (also printed). One bench runs at a time on the machine (a lock in the
-temporary folder). Exit codes: 0 done (the gate is advice), 1 error, 2 bad arguments, a refused
-manifest or a file ``--compare`` cannot read, 3 a failed gate with ``--strict-gate``, 130
+temporary folder). Exit codes: 0 done (or any gate with ``--advice``), 1 error, 2 bad arguments, a refused
+manifest or a file ``--compare`` cannot read, 3 a failed gate (or no source scored in both
+runs), 130
 interrupted (Ctrl+C, Ctrl+Break or SIGTERM).
 """
 
@@ -102,7 +103,9 @@ def _load_moment_eval() -> Any:
 
 me = _load_moment_eval()
 
-SCHEMA = 1
+# 2: menu_recall divides by the narrowed menu time, and the moment-eval control draws random
+# spans; results of schema 1 are not comparable with them (compare_issues refuses the gate)
+SCHEMA = 2
 KIND = "cutpoint-bench"
 REPO = Path(__file__).resolve().parents[1]
 BUCKETS = (
@@ -736,17 +739,24 @@ def _git(*args: str) -> str | None:
         return None
 
 
-def git_state() -> str | None:
-    """HEAD of this checkout, with ``+dirty.<hash>`` of the uncommitted changes under ``src``
-    (the status, the diff and the bytes of the untracked files)."""
+GATE_EXIT = ("fail", "no_coverage")  # verdicts that exit 3 unless --advice
+
+
+GIT_STATE_PATHS = ("src", "scripts")  # the results identity
+STAMP_GIT_PATHS = ("src",)  # a run's reuse stamp: scripts do not change what analyze writes
+
+
+def git_state(paths: Sequence[str] = GIT_STATE_PATHS) -> str | None:
+    """HEAD of this checkout, with ``+dirty.<hash>`` of the uncommitted changes under ``paths``
+    (default ``src`` and ``scripts``; the status, the diff and the bytes of the untracked files)."""
     head = _git("rev-parse", "HEAD")
     if not head:
         return None
-    status = _git("status", "--porcelain", "--", "src") or ""
+    status = _git("status", "--porcelain", "--", *paths) or ""
     if not status.strip():
         return head.strip()
-    h = hashlib.sha256((status + (_git("diff", "HEAD", "--", "src") or "")).encode("utf-8"))
-    untracked = _git("ls-files", "--others", "--exclude-standard", "-z", "--", "src") or ""
+    h = hashlib.sha256((status + (_git("diff", "HEAD", "--", *paths) or "")).encode("utf-8"))
+    untracked = _git("ls-files", "--others", "--exclude-standard", "-z", "--", *paths) or ""
     for name in sorted(n for n in untracked.split("\0") if n):
         h.update(name.encode("utf-8") + b"\0")
         with contextlib.suppress(OSError):
@@ -762,6 +772,7 @@ def identify(variant: Variant, env: dict[str, str]) -> dict[str, Any]:
             "cutpoint": variant.command(),
             "version": __version__,
             "git": git_state(),
+            "git_src": git_state(STAMP_GIT_PATHS),
             "edition": extras.edition(),
         }
     cmd = variant.command()
@@ -781,7 +792,7 @@ def identify(variant: Variant, env: dict[str, str]) -> dict[str, Any]:
             check=True,
         ).stdout
         edition = json.loads(out)["outputs"]["edition"]
-    return {"cutpoint": cmd, "version": version, "git": None, "edition": edition}
+    return {"cutpoint": cmd, "version": version, "git": None, "git_src": None, "edition": edition}
 
 
 def input_fingerprint(path: Path) -> list[dict[str, Any]]:
@@ -811,7 +822,7 @@ def job_stamp(
     return {
         "cutpoint": identity["cutpoint"],
         "version": identity["version"],
-        "git": identity["git"],
+        "git": identity["git_src"],
         "edition": identity["edition"],
         "args": variant.args,
         "cache": str(cache),
@@ -1017,8 +1028,8 @@ def score_menus(
     ``labels`` (:func:`load_menu_file`), in seconds. With D the detected time, M the menu labels
     and N the neutral ones: ``menu_tp_s`` = |D and M|, ``menu_fp_s`` = |D outside M and N, each
     label widened by ``tolerance``|, ``menu_fn_s`` = |M narrowed by ``tolerance``, outside D|,
-    ``menu_precision`` = tp / (tp + fp) and ``menu_recall`` = 1 - fn / |M| (None when they divide
-    by 0), with the false (``fp_spans``) and missed (``fn_spans``) spans of
+    ``menu_precision`` = tp / (tp + fp) and ``menu_recall`` = 1 - fn / |M narrowed by
+    ``tolerance``|, the same base as fn (None when they divide by 0), with the false (``fp_spans``) and missed (``fn_spans``) spans of
     :data:`MENU_SPAN_MIN_S` or longer."""
     d = merge(detected)
     menu = merge((s["start"], s["end"]) for s in labels if s["menu"])
@@ -1027,16 +1038,18 @@ def score_menus(
     narrow = [(a + tolerance, b - tolerance) for a, b in menu if b - a > 2 * tolerance]
     fp, fn = _subtract(d, wide), _subtract(narrow, d)
     menu_s = _length(menu)
+    narrow_s = _length(narrow)
     tp_s, fp_s, fn_s = _length(d) - _length(_subtract(d, menu)), _length(fp), _length(fn)
     return {
         "menu_s": round(menu_s, 2),
+        "menu_narrow_s": round(narrow_s, 2),
         "neutral_s": round(_length(every) - menu_s, 2),
         "detected_s": round(_length(d), 2),
         "menu_tp_s": round(tp_s, 2),
         "menu_fp_s": round(fp_s, 2),
         "menu_fn_s": round(fn_s, 2),
         "menu_precision": tp_s / (tp_s + fp_s) if tp_s + fp_s > 0 else None,
-        "menu_recall": 1 - fn_s / menu_s if menu_s > 0 else None,
+        "menu_recall": 1 - fn_s / narrow_s if narrow_s > 0 else None,
         "tolerance_s": tolerance,
         "fp_spans": _listed(fp),
         "fn_spans": _listed(fn),
@@ -1182,15 +1195,24 @@ def menu_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]
             continue
         for key in (s["bucket"], ALL):
             b = out.setdefault(
-                key, {"sources": 0, "menu_s": 0.0, **dict.fromkeys(MENU_METRICS, 0.0)}
+                key,
+                {
+                    "sources": 0,
+                    "menu_s": 0.0,
+                    "menu_narrow_s": 0.0,
+                    **dict.fromkeys(MENU_METRICS, 0.0),
+                },
             )
             b["sources"] += 1
             for name in ("menu_s", *MENU_METRICS):
                 b[name] = round(b[name] + m[name], 2)
+            # results files from before menu_narrow_s have only menu_s
+            b["menu_narrow_s"] = round(b["menu_narrow_s"] + m.get("menu_narrow_s", m["menu_s"]), 2)
     for b in out.values():
         tp, fp = b["menu_tp_s"], b["menu_fp_s"]
         b["menu_precision"] = tp / (tp + fp) if tp + fp > 0 else None
-        b["menu_recall"] = 1 - b["menu_fn_s"] / b["menu_s"] if b["menu_s"] > 0 else None
+        narrow = b["menu_narrow_s"]
+        b["menu_recall"] = 1 - b["menu_fn_s"] / narrow if narrow > 0 else None
     return out
 
 
@@ -1272,6 +1294,28 @@ def _split_pairs(
         for s in b["sources"]
         if s["id"] in by_id and s["id"] not in skip and s["holdout"] == holdout
     ]
+
+
+def _scored(s: dict[str, Any]) -> bool:
+    return bool(s.get("detection") or s.get("ranking") or s.get("menus"))
+
+
+def _dropped(
+    a: dict[str, Any], b: dict[str, Any], holdout: bool, skip: Sequence[str] = ()
+) -> list[str]:
+    """Ids A scored that B does not list at all (a dropped source; a listed one that failed
+    is in ``lost`` through its pair)."""
+    in_b = {s["id"] for s in b["sources"]}
+    return [
+        s["id"]
+        for s in a["sources"]
+        if s["id"] not in in_b and s["id"] not in skip and s["holdout"] == holdout and _scored(s)
+    ]
+
+
+def _covered(delta: dict[str, Any]) -> bool:
+    """Whether any source was scored in both runs, for detection, ranking or menus."""
+    return any(delta[k]["b"] for k in ("detection", "ranking", "menus"))
 
 
 def split_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
@@ -1416,6 +1460,7 @@ def compare_results(
         if holdout or sid not in held
     ]
     tune = split_delta(_split_pairs(a, b, False, list(skip)))
+    tune["lost"] += _dropped(a, b, False, list(skip))
     out: dict[str, Any] = {
         "a": _run_name(a),
         "b": _run_name(b),
@@ -1425,11 +1470,20 @@ def compare_results(
     }
     if holdout and a.get("holdout_viewed") and b.get("holdout_viewed"):
         out["holdout"] = split_delta(_split_pairs(a, b, True, list(skip)))
+        out["holdout"]["lost"] += _dropped(a, b, True, list(skip))
     if refusals:
         out["gate"] = {"verdict": "refused", "failures": []}
     else:
         fails = gate(tune, rules)
-        out["gate"] = {"verdict": "fail" if fails else "pass", "failures": fails}
+        if fails:
+            out["gate"] = {"verdict": "fail", "failures": fails}
+        elif not _covered(tune):
+            out["gate"] = {
+                "verdict": "no_coverage",
+                "failures": ["no source was scored in both runs: nothing was compared"],
+            }
+        else:
+            out["gate"] = {"verdict": "pass", "failures": []}
     return out
 
 
@@ -1601,8 +1655,13 @@ def compare_lines(cmp: dict[str, Any]) -> list[str]:
             "",
         ]
     g = cmp["gate"]
-    verdict = {"pass": "PASS", "fail": "FAIL", "refused": "NOT GIVEN (runs not comparable)"}
-    lines += [f"### Gate (advice, tune split only): {verdict[g['verdict']]}", ""]
+    verdict = {
+        "pass": "PASS",
+        "fail": "FAIL",
+        "refused": "NOT GIVEN (runs not comparable)",
+        "no_coverage": "NOT GIVEN (no source scored in both runs)",
+    }
+    lines += [f"### Gate (tune split only): {verdict[g['verdict']]}", ""]
     lines += [f"- {f}" for f in g["failures"]]
     return lines
 
@@ -1830,7 +1889,7 @@ def main(argv: list[str] | None = None) -> int:
         help="seconds between resource samples (0: none; default 5)",
     )
     ap.add_argument("--compare", type=Path, nargs=2, metavar=("A", "B"), help="two results files")
-    ap.add_argument("--runs", type=int, default=me.DEFAULT_RUNS, help="random orders (1000)")
+    ap.add_argument("--runs", type=int, default=me.DEFAULT_RUNS, help="random span draws (1000)")
     ap.add_argument("--seed", type=int, default=me.DEFAULT_SEED, help="control seed (7)")
     ap.add_argument("--min-overlap", type=float, default=me.DEFAULT_MIN_OVERLAP)
     rules = GateRules()
@@ -1841,7 +1900,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gate-menu-fp-rise", type=float, default=rules.menu_fp_rise)
     ap.add_argument("--gate-menu-fp-rise-share", type=float, default=rules.menu_fp_rise_share)
     ap.add_argument("--gate-menu-recall-drop", type=float, default=rules.menu_recall_drop)
-    ap.add_argument("--strict-gate", action="store_true", help="exit 3 when a gate fails")
+    ap.add_argument(
+        "--advice",
+        action="store_true",
+        help="exit 0 whatever the gate says (default: exit 3 on a FAIL or a gate not given "
+        "for lack of coverage)",
+    )
     ap.add_argument("-v", "--verbose", action="store_true", help="debug output")
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -1868,7 +1932,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         cmp = compare_results(a, b, rules, args.holdout)
         print("\n".join(compare_lines(cmp)))
-        return 3 if args.strict_gate and cmp["gate"]["verdict"] == "fail" else 0
+        return 3 if not args.advice and cmp["gate"]["verdict"] in GATE_EXIT else 0
     if not args.manifest:
         ap.error("give a manifest or --compare A B")
     if args.runs < 1:
@@ -1936,8 +2000,8 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("%s: %s", type(err).__name__, err)
         return 1
     print(report)
-    failed = any(c["gate"]["verdict"] == "fail" for c in comparisons)
-    return 3 if args.strict_gate and failed else 0
+    failed = any(c["gate"]["verdict"] in GATE_EXIT for c in comparisons)
+    return 3 if not args.advice and failed else 0
 
 
 if __name__ == "__main__":

@@ -95,3 +95,8 @@ def test_color_eval_script_skips_360_sources_as_clips_does(tmp_path, capsys, mon
     assert color_eval.is_360(clip, pano)
     assert not color_eval.is_360(clip, None)
     assert not color_eval.is_360(str(tmp_path / "b.mp4"), pano)
+
+
+def test_gate_ratios_of_black_frames_do_not_divide_by_zero():
+    out = color_eval.gate_ratios(np.zeros((2, 4, 4, 3)))
+    assert out == {"rg": 1.0, "rb": 1.0, "gb": 1.0}

@@ -169,7 +169,7 @@ def _rg(rgb: np.ndarray) -> float:
 def gate_ratios(rgb: np.ndarray) -> dict[str, float]:
     """The frames' mean R/G, R/B and G/B, as :func:`cutpoint.color.looks_underwater` takes
     them."""
-    r, g, b = (float(v) for v in rgb.reshape(-1, 3).mean(axis=0))
+    r, g, b = (max(float(v), 1e-4) for v in rgb.reshape(-1, 3).mean(axis=0))  # black frames
     return {"rg": round(r / g, 3), "rb": round(r / b, 3), "gb": round(g / b, 3)}
 
 

@@ -297,3 +297,32 @@ def test_fit_weights_saves_a_schema_1_style_file(home: Path) -> None:
     assert doc["schema"] == 1 and doc["source"] == "fitted" and doc["mask_friends"] is False
     assert stylefiles.check(doc, path.stem).ok
     assert get_style("fitted").mask_friends is False
+
+
+def test_cross_validation_chooses_the_mask_on_each_training_fold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mask is picked on the training fold alone, not once on all keys and reused."""
+    seen = []
+    real = refmatch._train
+
+    def spy(ctx, keys, thresholds, *a, **k):
+        seen.append((len(keys), thresholds))
+        return real(ctx, keys, thresholds, *a, **k)
+
+    monkeypatch.setattr(refmatch, "_train", spy)
+    two = [*syn_feats(), {**syn_feats()[0], "source": "syn2.mp4"}]
+    data = [refmatch.FitData(Path("p"), SYN_RESULT, two)]
+    refmatch.fit_weights(
+        data, features=["airtime", "carve"], thresholds=(0, 5), folds=2, save=False, cross=False
+    )
+    folds = [t for n, t in seen[1:]]  # the first call is the final fit on every key
+    assert folds, seen
+    assert all(t == (False, True) for t in folds), seen
+
+
+def test_npy_cache_write_is_atomic(tmp_path: Path) -> None:
+    path = tmp_path / "x.npy"
+    refmatch._save_npy(path, np.arange(5, dtype=np.uint8))
+    assert np.load(path).tolist() == [0, 1, 2, 3, 4]
+    assert [p.name for p in tmp_path.iterdir()] == ["x.npy"]  # no temp file left
