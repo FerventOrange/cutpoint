@@ -12,9 +12,11 @@ from pathlib import Path
 import pytest
 
 from conftest import media_info, patch_ui
-from cutpoint import ui
+from cutpoint import cache, projectfiles, reanalyze, ui
 from cutpoint.moments import bit_description, dialogue_events, moments_view
 from cutpoint.ui import media as media_module
+from test_ui_ranking import hold_lock
+from ui_helpers import cli_project
 
 
 # --------------------------------------------------------------------------- dialogue events
@@ -330,3 +332,73 @@ def test_the_sources_route_needs_the_session_token(ui_client, tmp_path: Path) ->
     pid = ui_client.post("/api/projects", json={"name": "Tok", "source": str(folder)}).json()["id"]
     res = ui_client.get(f"/api/projects/{pid}/sources", headers={"X-Cutpoint-Token": "wrong"})
     assert res.status_code == 403
+
+
+# --------------------------------------------------------------------------- status poll
+def test_the_status_route_follows_the_project_views_busy_and_highlights_version(
+    ui_client, tmp_path: Path
+) -> None:
+    """#1481: the page polls the status while another run holds the project; it holds the
+    view's ``busy`` and ``highlights_version`` alone, and the version changes once
+    highlights.json is rewritten."""
+    p, _ = cli_project(tmp_path)
+
+    def both() -> tuple[dict, dict]:
+        res = ui_client.get("/api/projects/cli/status")
+        assert res.status_code == 200, res.text
+        return res.json(), ui_client.get("/api/projects/cli").json()
+
+    status, view = both()
+    assert status == {"busy": False, "highlights_version": view["highlights_version"], "pano": None}
+    assert isinstance(view["highlights_version"], str)
+    before = view["highlights_version"]
+
+    hl = cache.load_json(p / "highlights.json")
+    cache.save_json(p / "highlights.json", {**hl, "style": "funny"})
+    status, view = both()
+    assert status["highlights_version"] != before
+    assert status["highlights_version"] == view["highlights_version"]
+
+    hold_lock(p)
+    status, view = both()
+    assert status["busy"] is True and view["busy"] is True
+    assert ui_client.get("/api/projects/cli/status?pano=h001").json()["pano"] is None  # not 360
+
+
+def test_the_status_route_has_no_version_without_highlights(ui_client, tmp_path: Path) -> None:
+    folder = tmp_path / "footage"
+    folder.mkdir()
+    (folder / "a.mp4").write_bytes(b"x")
+    pid = ui_client.post("/api/projects", json={"name": "New", "source": str(folder)}).json()["id"]
+    assert ui_client.get(f"/api/projects/{pid}/status").json()["highlights_version"] is None
+    assert ui_client.get(f"/api/projects/{pid}").json()["highlights_version"] is None
+
+
+@pytest.mark.parametrize("pid", ["nope", ".hidden", " trip", "a\\b"])
+def test_the_status_route_refuses_what_the_project_route_refuses(ui_client, pid: str) -> None:
+    assert ui_client.get(f"/api/projects/{pid}/status").status_code == 404
+
+
+def test_the_project_view_reads_highlights_once(
+    ui_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1481: the moments, the ranking key and the ranking's Undo come from one read of
+    highlights.json (the source list is kept from the request before)."""
+    p, _ = cli_project(tmp_path)
+    cache.save_bytes(p / projectfiles.RERANK_BACKUP, b"{}")  # the Undo view reads on
+    assert ui_client.get("/api/projects/cli").status_code == 200
+    key = reanalyze.backup_digest((p / projectfiles.HIGHLIGHTS).read_bytes())
+    reads: list[str] = []
+    for name in ("read_bytes", "read_text"):
+        real = getattr(Path, name)
+
+        def counted(self: Path, *a, _real=real, _name=name, **kw):
+            if self.name == projectfiles.HIGHLIGHTS:
+                reads.append(_name)
+            return _real(self, *a, **kw)
+
+        monkeypatch.setattr(Path, name, counted)
+    view = ui_client.get("/api/projects/cli").json()
+    assert len(reads) == 1, reads
+    assert view["ranking_key"] == key
+    assert view["highlights"]["sources"] == cache.load_json(p / projectfiles.HIGHLIGHTS)["sources"]

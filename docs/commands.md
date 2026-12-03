@@ -654,6 +654,10 @@ clip as soon as a short proxy covers all of it. HDR and BT.2020 sources are prev
 to SDR, as in exports. Meanwhile the page asks every 2 s for `GET /api/projects/<id>/sources`
 (`{"sources": [...]}`, the `sources` of `GET /api/projects/<id>` without the moments) and reads
 the whole project again once a source's status changes.
+While another run holds the project, or a 360 director preview renders, the page asks
+`GET /api/projects/<id>/status` instead (`{"busy", "highlights_version", "pano"}`; `?pano=<CLI id>`
+adds that 360 moment's `pano`) and reads the whole project again once `busy` or the
+`highlights_version` of `highlights.json` changes.
 The preview transport has a mute button and a volume slider next to Play. One setting covers every
 preview (moments, clips and final) and is remembered per browser; the default is unmuted at 100%.
 `M` toggles mute (unless Single-key shortcuts is off in Settings > Keyboard), and Space plays or pauses even when the volume controls have focus.
