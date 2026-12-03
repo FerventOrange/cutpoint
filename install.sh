@@ -396,6 +396,7 @@ dir_in_path() {
     dip_entry=${dip_rest%%:*}
     dip_rest=${dip_rest#*:}
     case "$dip_entry" in
+      # shellcheck disable=SC2088 # matching a literal ~ in a PATH entry, not expanding it
       "~" | "~/"*) dip_entry=${HOME:-}${dip_entry#"~"} ;;
     esac
     dip_entry=$(printf '%s' "$dip_entry" | sed 's|/\./|/|g; s|//*|/|g; s|/\.$||; s|\(.\)/$|\1|')
