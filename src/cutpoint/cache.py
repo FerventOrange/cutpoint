@@ -196,6 +196,8 @@ class HeldOutputs:
 
 # Cutpoint's marker of a save in progress in the held folder (not a lock: no ``.cutpoint-lock``)
 SAVING = ".held-outputs.cutpoint-saving"
+# the temp files of a held save: <held name>.<8 characters of tempfile's alphabet>.tmp
+HELD_TMP = re.compile(r"[^/\\]+\.(?:json|txt|jpg|npz)\.[a-z0-9_]{8}\.tmp")
 _BACKUP = re.compile(r"^(?P<name>.+)\.[0-9a-f]{8}\.bak$")  # <name>.<hex>.bak, see _swap
 
 
@@ -267,9 +269,11 @@ def _swap(
         if clean:
             _drop(marker)
         raise
+    _drop(marker)  # the save is done: from here a kill must not undo it
+    if os.path.lexists(marker):
+        return  # could not be removed: keep the backups, a heal then undoes the save whole
     for backup, _ in backups:
         _drop(backup)
-    _drop(marker)
 
 
 def _inside(folder: Path, name: Any) -> bool:
@@ -336,9 +340,27 @@ def _heal_backups(folder: Path, names: Collection[str]) -> None:
                 healed = False
                 logger.warning("Could not restore %s from %s: %s", target, bak.name, err)
     for rel in leftovers:
-        _drop(folder / rel)
+        gone = folder / rel
+        _drop(gone)
+        for parent in gone.parents:  # a folder the save made, if it is empty now
+            if parent == folder or not parent.is_relative_to(folder):
+                break
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+    for name in names:  # a kill while staging, before the marker: its temp files
+        top = folder / name
+        try:
+            tmps = top.rglob("*.tmp") if top.is_dir() else folder.glob(f"{name}.*.tmp")
+            for tmp in [t for t in tmps if HELD_TMP.fullmatch(t.name)]:
+                _drop(tmp)
+        except OSError:
+            continue
     if marked and healed:
         _drop(marker)
+    elif marked:  # not everything is back: keep what is left to restore, not the lists
+        marker.write_bytes(json.dumps({"names": sorted(names)}).encode("utf-8"))
 
 
 # Ctrl+C, and the stop signal the CLI raises KeyboardInterrupt for while a command runs:

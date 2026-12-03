@@ -90,8 +90,10 @@ def test_the_leftovers_of_a_killed_save_are_cutpoints_own(ui_client: TestClient)
     write(p / "highlights.json.0123abcd.bak", "{}")
     write(p / "highlights.json.k3x9_q2z.tmp", "half")
     write(p / "notes.0123.bak", "mine")
+    write(p / "render.download.tmp", "mine")
+    write(p / "notes.20261203.tmp", "mine")
     got = ui_client.get("/api/projects/trip/delete-plan").json()
-    assert got["kept"] == ["notes.0123.bak"]
+    assert sorted(got["kept"]) == ["notes.0123.bak", "notes.20261203.tmp", "render.download.tmp"]
 
 
 def test_delete_trashes_cutpoints_files_and_keeps_the_rest(

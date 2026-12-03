@@ -91,7 +91,7 @@ FINAL_VIDEO = re.compile(r".*\.(?:mp4|fcpxml|otio)")
 # a killed save left (cache._BACKUP) and its <name>.<8 random>.tmp temp files (cache.HeldOutputs)
 HIDDEN_OWN = re.compile(
     r"\.assemble-tmp-[^/\\]+|\.[^/\\]+\.cutpoint-(?:tmp|bak|resume|lock|saving)"
-    r"|\.[^/\\]+\.part\.\w+|[^/\\]+\.[0-9a-f]{8}\.bak|[^/\\]+\.\w{8}\.tmp"
+    r"|\.[^/\\]+\.part\.\w+|[^/\\]+\.[0-9a-f]{8}\.bak|" + cache.HELD_TMP.pattern
 )
 LOCK_FILE = re.compile(r"\.(.+)\.cutpoint-lock")
 RUN_LOCK = f".{runstate.LOCK_NAME}.cutpoint-lock"  # held by the delete itself, never in the plan

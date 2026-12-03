@@ -1297,6 +1297,70 @@ def test_a_killed_save_removes_the_files_it_created_and_its_temp_files(tmp_path)
     assert tree(tmp_path) == {"a.json": b"old a"}
 
 
+def test_a_kill_while_a_good_save_drops_its_backups_leaves_the_new_files(tmp_path, monkeypatch):
+    """The marker goes first: a kill after it (at the first backup) is no half-done save."""
+    write(tmp_path / "a.json", b"old a")
+    write(tmp_path / "b.json", b"old b")
+    real_drop = cache._drop
+
+    def drop(path):
+        if path.suffix == ".bak":
+            raise SystemExit
+        real_drop(path)
+
+    monkeypatch.setattr(cache, "_drop", drop)
+    with cache.hold_outputs(tmp_path, ["a.json", "b.json"]) as held:
+        cache.save_json(tmp_path / "a.json", {"v": "new"})
+        cache.save_json(tmp_path / "b.json", {"v": "new"})
+        with pytest.raises(SystemExit):
+            held.commit()
+    monkeypatch.undo()
+    with cache.hold_outputs(tmp_path, ["a.json", "b.json"]):
+        pass
+    assert sorted(tree(tmp_path)) == ["a.json", "b.json"]
+    assert all(json.loads(v) == {"v": "new"} for v in tree(tmp_path).values())
+
+
+def test_a_heal_that_cannot_restore_keeps_only_the_names_and_removes_empty_new_folders(
+    tmp_path, monkeypatch
+):
+    write(tmp_path / "a.json", b"new a")
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    write(tmp_path / "crash_check" / "c001.jpg", b"made by the save")
+    doc = {"names": ["a.json", "crash_check"], "created": ["crash_check/c001.jpg"], "temps": []}
+    write(tmp_path / cache.SAVING, json.dumps(doc).encode())
+    real_replace = cache.os.replace
+
+    def replace(src, dst):
+        if Path(src).suffix == ".bak":
+            raise OSError("locked")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["a.json"]):
+        pass
+    monkeypatch.undo()
+    assert not (tmp_path / "crash_check").exists()  # the empty folder of a created file went
+    assert json.loads((tmp_path / cache.SAVING).read_text("utf-8")) == {
+        "names": ["a.json", "crash_check"]
+    }
+    write(tmp_path / "crash_check" / "c002.jpg", b"newer, not the save's")
+    with cache.hold_outputs(tmp_path, ["a.json"]):
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a", "crash_check/c002.jpg": b"newer, not the save's"}
+
+
+def test_a_heal_removes_the_temp_files_of_a_kill_while_staging(tmp_path):
+    """No marker yet: the temp files of its own names (exact naming) go, other files stay."""
+    write(tmp_path / "a.json.k3x9_q2z.tmp", b"half")
+    write(tmp_path / "sheets" / "s.jpg.abcd1234.tmp", b"half")
+    write(tmp_path / "a.download.tmp", b"mine")
+    write(tmp_path / "other.json.k3x9_q2z.tmp", b"not held")
+    with cache.hold_outputs(tmp_path, ["a.json", "sheets"]):
+        pass
+    assert sorted(tree(tmp_path)) == ["a.download.tmp", "other.json.k3x9_q2z.tmp"]
+
+
 def test_the_marker_is_there_for_every_rename_and_gone_after_a_good_save(tmp_path, monkeypatch):
     write(tmp_path / "a.json", b"old")
     real_replace, seen = cache.os.replace, []
