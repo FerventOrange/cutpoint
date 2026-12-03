@@ -1069,8 +1069,8 @@ search after that message's reply. An edge that is on no `find_words` hit is mov
   `off`, `auto` or `underwater` with an optional strength. The preview names it ("Color: Auto,
   strength 80% (now Off)"); Apply moves the sliders, which are saved for the project as if you had
   moved them; Undo and Redo put the sliders back and forward with the sequence, and a change that
-  did not set Color never moves them. The instructions say `underwater` only grades underwater
-  footage, so the assistant proposes it only when the footage is underwater. Applied
+  did not set Color never moves them. The instructions say `underwater` is for underwater footage,
+  so the assistant proposes it only when the footage is underwater. Applied
   changes that set Color list it, and Revert puts the earlier Color back.
 - A proposal can also set Export panel options: Vertical 9:16, Burn in captions,
   Normalize loudness, Video transition (Cut or Fade) and Smart edges (the chat's `smart_tail`
@@ -1955,10 +1955,11 @@ Notes:
   from the near-neutral mid-tones (60 % of the cast, at most ±12 % per channel) and a vibrance
   boost for dull clips. `--color underwater` also borrows red from green, takes the black and
   white points per channel (stretching the red the water took) and lets the red gain reach
-  +60 %; it is only used when asked for, and only grades clips that look underwater: mean red
-  below 0.77 of the mean green and 0.85 of the mean blue, and green above 0.79 of the blue
-  (`not_underwater` for the others; water bluer than that, such as open ocean, does not pass
-  either). `--color-strength` below 1 makes every
+  +60 %; it is only used when asked for, and then grades clips whatever their colors, blue water
+  too, under the checks below. When those checks veto its per-channel grade, it tries the
+  black and white points from the luma instead (the levels `auto` uses), under the same checks;
+  a clip whose two grades are both vetoed, such as very deep blue water whose grade would wash
+  it out, is left as it is (`veto_both`). `--color-strength` below 1 makes every
   correction milder. A clip gets no grade, with the reason in its manifest entry, when it
   already looks good (`good`), is log or flat 10-bit footage (`log`: use `--lut` with the
   camera's LUT; an INFO line says so), is a `360` clip (`360`), or when a simulation on the
@@ -1970,14 +1971,18 @@ Notes:
   a washed-out one: with `auto`, one that loses more than 15 % of its colorfulness
   (`veto_m3_drop`); underwater, one whose median saturation falls below 0.63 of its value, such
   as flat sand turned grey (`veto_faded`), or when its frames could not be decoded
-  (`no_frames`). An INFO line names each clip not graded with its reason, as recorded
-  (`not_underwater` adds that `--color auto` may suit it; `log` that `--lut` fits it). Plain
-  `auto` logs an INFO line naming clips that look underwater (by the same rule); it does not
-  change them. `gaming` footage is graded
+  (`no_frames`). An INFO line names each clip not graded with its reason,
+  as recorded (`log` adds that `--lut` fits it; `veto_both` names both vetoes, and any other
+  reason after a vetoed per-channel grade names that veto), and each clip
+  graded with the luma points after its per-channel grade was vetoed. Plain `auto` logs an INFO line naming clips that look
+  underwater (mean red below 0.77 of the mean green and 0.85 of the mean blue, and green above
+  0.79 of the blue); it does not change them. `gaming` footage is graded
   only with an explicit `--color` (with a WARNING, a stronger one for `underwater`, and a
   `color_on_gaming` `--json` warning): `color` in `config.json` never applies to
   it. `--color` cannot be combined with `--lut`. Each clip records a `color` entry (method,
-  version, strength, parameters, skip reason, metrics before and predicted), and `extend`
+  version, strength, `levels` (`luma` or `channel`: the black and white points of its
+  parameters), parameters, skip reason, metrics before and predicted, and, after an underwater
+  fallback, `vetoes`: the veto of each grade tried, such as `{"channel": "veto_faded"}`), and `extend`
   grades its re-exports with those parameters without measuring again. Measurements are cached
   per source (`color/` in its cache folder).
 - `manifest.json` records each clip's source, start, end, score, label, tail, crop, grade (`lut` or `color`), padding,
