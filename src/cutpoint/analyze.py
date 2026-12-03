@@ -187,9 +187,10 @@ RESUME_MARGIN_S = 1.0  # start the recovered part a little after the first good 
 MAX_RECOVERED_PARTS = 5  # per source
 # Result files of the project written only when analyze completes, all in one commit
 # (cache.hold_outputs): a failed or cancelled run leaves the previous ones as they were and a
-# first one none (#408). The steps read them from memory meanwhile. Kept as written on
-# purpose: discovery/ (HUD discovery's proposal, for the preset it installs in the user's
-# preset folder at once) and the caches outside the project.
+# first one none (#408); a commit that fails midway puts the old files back. The steps read
+# them from memory meanwhile. Kept as written on purpose: discovery/ (HUD discovery's
+# proposal, for the preset it installs in the user's preset folder at once) and the caches
+# outside the project.
 HELD_OUTPUTS = (
     TRANSCRIPT,
     HIGHLIGHTS,
@@ -2112,8 +2113,9 @@ REASON_CHARS = 120  # the reason of a failed OCR layer is cut to this
 
 def _ocr_failed(err: BaseException) -> tuple[str, list[str]]:
     """The WARNING (and ``step_failed`` message) of an OCR layer that failed with ``err``,
-    naming what it costs, and the paths of the sources it did not read (none when the
-    failure is not tagged with them, :func:`~cutpoint.events.pipeline.ocr_failure`). An
+    naming what it costs, and the paths of the sources it did not read (those that failed:
+    the others are read; none when the failure is not tagged with them,
+    :func:`~cutpoint.events.pipeline.ocr_failure`). An
     out-of-memory error never gets here: it stops the run (:class:`_StepHook`)."""
     from cutpoint.events.pipeline import ocr_failure  # noqa: PLC0415
 
@@ -2139,8 +2141,8 @@ def _ocr_failed(err: BaseException) -> tuple[str, list[str]]:
     elif not paths:
         message = f"OCR failed ({reason}): {effect} every source"
     else:
-        later = len(paths) - 1
-        rest = f" and {later} later source{'s' if later != 1 else ''}" if later else ""
+        others = len(paths) - 1
+        rest = f" and {others} other source{'s' if others != 1 else ''}" if others else ""
         message = f"OCR failed ({reason}): {effect} {Path(paths[0]).name}{rest}"
     return message, paths
 
@@ -3441,7 +3443,7 @@ def _write_outputs(
     cache.save_json(out, backends.saved_settings(hl), durable=True)
     if ev:  # ranked with the events: a pre-events copy of an older analysis is stale
         cache.remove(out_dir / PRE_EVENTS)
-    held.commit()  # every HELD_OUTPUTS file at once (a cancel in it waits for the last)
+    held.commit()  # every HELD_OUTPUTS file: all new, or all old if a rename fails
     logger.info("Wrote %d candidates to %s (%.1fs)", len(hl["candidates"]), out, took)
     report_highlights(out_dir, out)
     return out

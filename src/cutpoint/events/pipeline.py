@@ -96,7 +96,7 @@ def check_game_key(key: str) -> str:
 class OcrFailure(NamedTuple):
     """Where the OCR layer failed (:func:`ocr_failure`)."""
 
-    not_read: list[str]  # the paths of the sources it did not read, the failing one first
+    not_read: list[str]  # the paths of the sources it did not read (those whose read failed)
     discovery: bool  # in HUD region discovery: it read none
     games: int  # discovery: the games it was to discover (0: not known yet)
     fit: bool = False  # in the HUD fit check after discovery (not a discovery one; reads none)
@@ -754,6 +754,7 @@ def _ocr_layer(
         )
     ocr_stats: dict[str, Any] = {}
     run.stats["ocr"] = ocr_stats  # the sources read before a failure keep their menu spans
+    failed: list[tuple[Any, Exception]] = []  # sources whose read failed, skipped
     with VramMonitor() as vm:
         ocr_sources = sources if "ocr" in layers or cached_ocr else []  # action-cam: no HUD
         shown = [base]  # the step's pct never goes back
@@ -811,12 +812,17 @@ def _ocr_layer(
                 raise
             except Exception as err:
                 memguard.raise_if_out_of_memory(err, "the HUD OCR", s.name)
-                _mark_ocr_failure(err, ocr_sources[i:], discovery=False)
-                raise
+                # this source is skipped, the others are still read; the layer fails at the end
+                logger.debug("HUD OCR of %s failed", s.name, exc_info=True)
+                failed.append((s, err))
+                continue
             run.layer1[str(s.path)] += evs
             ocr_stats[ocr_stats_key(s.path, [t.path for t in sources])] = st
     run.vram["ocr"] = vm.summary()
     run.stats["ocr"] = ocr_stats
+    if failed:  # the first error, naming every source that was skipped
+        _mark_ocr_failure(failed[0][1], [s for s, _ in failed], discovery=False)
+        raise failed[0][1]
 
 
 def _overlay_layer(

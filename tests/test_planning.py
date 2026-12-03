@@ -36,7 +36,10 @@ def _project(tmp_path: Path, cands: list[dict[str, Any]], **extra: Any) -> Path:
 
 
 def _cand(cid: str, score: float, duration: float = 10.0, **extra: Any) -> dict[str, Any]:
-    return {"id": cid, "score": score, "duration": duration, **extra}
+    return {
+        "id": cid, "source": f"{cid}.mp4", "start": 0.0, "end": duration, "score": score,
+        "duration": duration, **extra,
+    }  # fmt: skip
 
 
 def test_select_moments_rejects_non_object_candidates(tmp_path: Path) -> None:
@@ -965,8 +968,8 @@ def test_clips_of_a_deleted_user_style_without_a_recorded_base_is_a_clear_error(
 def test_select_moments_max_total_takes_a_candidate_without_duration(tmp_path):
     """A101: the span gives the length, as without --max-total."""
     cands = [
-        {"id": "a", "score": 2, "start": 0.0, "end": 10.0},
-        {"id": "b", "score": 1, "start": 20.0, "end": 45.0},
+        {"id": "a", "source": "a.mp4", "score": 2, "start": 0.0, "end": 10.0},
+        {"id": "b", "source": "a.mp4", "score": 1, "start": 20.0, "end": 45.0},
     ]
     chosen, _ = select_moments(_project(tmp_path, cands), top=2, max_total=30)
     assert [c["id"] for c in chosen] == ["a"]

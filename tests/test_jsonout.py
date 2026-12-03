@@ -234,9 +234,10 @@ def test_cli_error_without_json_prints_nothing_on_stdout(monkeypatch, capsys):
 
 def test_cli_unexpected_exception_still_writes_envelope(monkeypatch, capsys):
     _paths_raising(monkeypatch, ZeroDivisionError("bug"))
-    with pytest.raises(ZeroDivisionError):
-        cli.main(["paths", "--json"])
-    assert envelope(capsys.readouterr().out)["error"]["code"] == "error"
+    assert cli.main(["paths", "--json"]) == 1
+    doc = envelope(capsys.readouterr().out)
+    assert doc["ok"] is False and doc["error"]["code"] == "error"
+    assert doc["error"]["message"].startswith("ZeroDivisionError: bug")
 
 
 def test_cli_nonzero_return_is_not_ok(monkeypatch, capsys):

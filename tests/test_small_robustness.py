@@ -71,25 +71,65 @@ def test_decode_window_without_any_frame_returns_empty_arrays(tmp_path, monkeypa
     assert again[0].shape == (0,) and again[1].shape == frames.shape
 
 
-@pytest.mark.parametrize("err", [KeyError("k"), IndexError("i"), AttributeError("a"), KeyError()])
-def test_lookup_and_attribute_errors_are_a_one_line_error_with_a_json_envelope(
+@pytest.mark.parametrize(
+    "err", [KeyError("k"), IndexError("i"), AttributeError("a"), TypeError("t"), KeyError()]
+)
+def test_lookup_attribute_and_type_errors_are_reported_as_bugs_with_a_traceback(
     monkeypatch, capsys, caplog, err
 ):
-    """A230: these used to escape as a raw traceback with no ``--json`` envelope."""
+    """#1480: a programming error is no "wrongly typed setting": it exits 1 with the traceback
+    at ERROR level (no ``-v``), a line that says it is a bug, and the ``--json`` envelope."""
 
     def boom(a):
         raise err
 
     monkeypatch.setattr(cli, "_cmd_paths", boom)
     assert cli.main(["paths", "--json"]) == 1
-    out, stderr = capsys.readouterr()
+    out, _ = capsys.readouterr()
     doc = json.loads(out[out.index("{") :])
     assert doc["ok"] is False and doc["error"]["code"] == "error"
     assert doc["error"]["message"].startswith(type(err).__name__)
-    if not err.args:
-        assert doc["error"]["message"] == "KeyError"
-    assert "Traceback" not in stderr
-    assert [r.levelname for r in caplog.records if r.name == "cutpoint"] == ["ERROR"]
+    assert "this is a bug" in doc["error"]["message"]
+    (record,) = [r for r in caplog.records if r.name == "cutpoint" and r.levelname == "ERROR"]
+    assert "bug" in record.getMessage() and record.exc_info and record.exc_info[1] is err
+
+
+@pytest.mark.parametrize(
+    ("bad", "key"),
+    [({"id": "h001", "source": "a.mp4", "start": 1.0, "end": 2.0}, "score"),
+     ({"id": "h001", "source": 3, "start": 1.0, "end": 2.0, "score": 5}, "source"),
+     ({"id": "h001", "source": "a.mp4", "start": True, "end": 2.0, "score": 5}, "start")],
+)  # fmt: skip
+def test_a_candidate_without_its_fields_is_a_one_line_error_not_a_bug(
+    home, tmp_path, capsys, caplog, bad, key
+):
+    """#1480: a broken highlights.json is refused where it is read, naming the field."""
+    project = home / "projects" / "p"
+    project.mkdir(parents=True)
+    (project / "highlights.json").write_text(
+        json.dumps({"sources": [], "candidates": [bad]}), encoding="utf-8"
+    )
+    assert cli.main(["clips", "p", "--json"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert (
+        doc["error"]["code"] == "error"
+        and f"candidate 1 has no valid {key}" in doc["error"]["message"]
+    )
+    (record,) = [r for r in caplog.records if r.name == "cutpoint" and r.levelname == "ERROR"]
+    assert record.exc_info is None
+
+
+def test_a_bad_setting_is_still_a_one_line_error_without_a_traceback(monkeypatch, capsys, caplog):
+    """A setting that is validated where it is read raises ValueError: one ERROR line."""
+
+    def boom(a):
+        raise ValueError("config.json: 'player_tags' must be a list of names")
+
+    monkeypatch.setattr(cli, "_cmd_paths", boom)
+    assert cli.main(["paths", "--json"]) == 1
+    capsys.readouterr()
+    (record,) = [r for r in caplog.records if r.name == "cutpoint" and r.levelname == "ERROR"]
+    assert record.exc_info is None and "bug" not in record.getMessage()
 
 
 def test_captions_filter_escapes_the_ass_file_name(tmp_path, monkeypatch):
