@@ -100,8 +100,8 @@ Modes:
   (default)         Full: every feature. With an NVIDIA GPU: CUDA torch and GPU libraries
                     ("cutpoint[all]", several GB). Without: CPU torch ("cutpoint[events]").
   -Lite             Lite: no torch, no events/GPU extras ("cutpoint"). Analyze, clips,
-                    assemble and edit work on the CPU. Lite has no Ollama: it does not offer, install
-                    or start it (the AI assistant can use a third-party provider instead).
+                    assemble and edit work on the CPU. The lite installer does not offer, install
+                    or start Ollama; one you install yourself still works with lite.
 
 Options:
   -Yes              Answer yes to the optional steps (install Ollama, cutpoint setup, Ollama model).
@@ -130,8 +130,9 @@ except empty, 0, no, false or off counts as on, in any letter case):
   UV_TOOL_DIR, UV_TOOL_BIN_DIR, XDG_BIN_HOME   where uv puts tools and their commands
                            (default: %APPDATA%\uv\tools and ~\.local\bin)
 
-Optional prompts (default No; with no interactive console the answer is No unless -Yes is given):
-  - Install Ollama (full mode only; lite skips this step), when it is not found. Ollama runs the
+Optional prompts (the Ollama install defaults to No, "cutpoint setup" and the model pull default
+to Yes: Enter accepts them; with no interactive console the answer is No unless -Yes is given):
+  - Install Ollama (full mode only; the lite installer skips this step), when it is not found. Ollama runs the
     local AI models for --vision rating and the AI assistant. It uses
     `winget install --id Ollama.Ollama -e`, or prints the download link (https://ollama.com/download)
     when winget is missing or fails. Afterwards it waits for the server; it starts `ollama serve`
@@ -180,23 +181,36 @@ Optional prompts (default No; with no interactive console the answer is No unles
         return $true
     }
 
-    # Ask "question": returns $true for yes. Default No.
-    function Ask([string]$Question) {
+    # Ask "question" [$true]: returns $true for yes. Default No; with $true as the second argument
+    # the default is Yes (Enter accepts). With -Yes it is always yes; with no interactive console
+    # (or a dry run) it is always no, whatever the default.
+    function Ask([string]$Question, [bool]$DefaultYes = $false) {
         if ($S.Yes) {
             Say "$Question yes (-Yes)"
             return $true
         }
         if ($S.DryRun) {
-            Say "$Question no (dry run does not prompt; default No)"
+            Say "$Question no (dry run does not prompt)"
             return $false
         }
         if (-not (Test-Interactive)) {
             Say "$Question no (no terminal to ask; use -Yes to accept)"
             return $false
         }
-        $reply = ""
-        try { $reply = Read-Host "$Question [y/N]" } catch { $reply = "" }
-        return ($reply -match '^(y|yes)$')
+        $hint = if ($DefaultYes) { "[Y/n]" } else { "[y/N]" }
+        $raw = $null
+        try { $raw = Read-Host "$Question $hint" } catch {
+            Say "$Question no (cannot read the console; use -Yes to accept)"
+            return $false
+        }
+        # Read-Host at the end of input (Ctrl+Z / Ctrl+D) returns nothing: that is no answer, so No.
+        if ($null -eq $raw) {
+            Say "$Question no (no answer; use -Yes to accept)"
+            return $false
+        }
+        $reply = [string]$raw
+        if ($reply.Trim() -eq "") { return $DefaultYes }
+        return ($reply.Trim() -match '^(y|yes)$')
     }
 
     # ------------------------------------------------------------ arguments
@@ -404,9 +418,40 @@ Optional prompts (default No; with no interactive console the answer is No unles
 
     # ------------------------------------------------------------ ffmpeg
 
+    # Where Cutpoint finds ffmpeg or ffprobe (ffmpeg_utils.find_tool): the file CUTPOINT_FFMPEG /
+    # CUTPOINT_FFPROBE names when it is set (set and not a file: not found, as there), else PATH,
+    # else the WinGet Links and Packages folders and the usual ffmpeg folders. Returns the path, or "".
+    function Find-MediaTool([string]$Name) {
+        $envValue = [Environment]::GetEnvironmentVariable("CUTPOINT_$($Name.ToUpper())")
+        if ($envValue) {
+            if (Test-Path -LiteralPath $envValue -PathType Leaf) { return $envValue }
+            return ""
+        }
+        $cmd = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { return [string]$cmd.Source }
+        $roots = @()
+        if ($env:LOCALAPPDATA) {
+            $roots += (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links")
+            $roots += (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages")
+        }
+        $roots += "C:\ffmpeg\bin"
+        if ($env:ProgramFiles) { $roots += (Join-Path $env:ProgramFiles "ffmpeg\bin") }
+        foreach ($root in $roots) {
+            if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+            $hit = Get-ChildItem -LiteralPath $root -Recurse -Filter "$Name.exe" -File -ErrorAction SilentlyContinue |
+                Sort-Object { $_.FullName.Length } | Select-Object -First 1
+            if ($hit) { return $hit.FullName }
+        }
+        return ""
+    }
+
+    function Test-Ffmpeg {
+        return ((Find-MediaTool "ffmpeg") -and (Find-MediaTool "ffprobe")) -as [bool]
+    }
+
     function Install-Ffmpeg {
-        if ((Have "ffmpeg") -and (Have "ffprobe")) {
-            Say "ffmpeg: found ($((Get-Command ffmpeg).Source))"
+        if (Test-Ffmpeg) {
+            Say "ffmpeg: found ($(Find-MediaTool 'ffmpeg'))"
             return
         }
         $S.FfmpegMissing = $true
@@ -426,7 +471,7 @@ Optional prompts (default No; with no interactive console the answer is No unles
         }
         if (-not $S.DryRun) {
             Update-SessionPath
-            if ((Have "ffmpeg") -and (Have "ffprobe")) { $S.FfmpegMissing = $false }
+            if (Test-Ffmpeg) { $S.FfmpegMissing = $false }
         }
     }
 
@@ -742,16 +787,16 @@ Optional prompts (default No; with no interactive console the answer is No unles
         $S.OllamaDone = "no"
         $S.OllamaStatus = "not checked"
         $S.OllamaUp = $false
-        # Lite has no Ollama (the AI assistant can use a third-party provider); setup is full-only too.
+        # The lite installer does not offer or install Ollama (one the user installs still works); setup is full-only too.
         if ($S.Lite) {
-            $S.OllamaStatus = "not part of lite"
+            $S.OllamaStatus = "not installed by lite"
             if ($S.OllamaChoice -eq "1") {
-                Warn "Ollama is not part of lite, so -Ollama / CUTPOINT_OLLAMA=1 is ignored (the AI assistant can use a third-party provider)."
+                Warn "The lite installer does not install Ollama, so -Ollama / CUTPOINT_OLLAMA=1 is ignored (an Ollama you install yourself still works)."
             }
             return
         }
         Invoke-OllamaOffer
-        if (Ask "Download models now with 'cutpoint setup' (about 2.5 GB, 3.5 GB with an NVIDIA GPU)?") {
+        if (Ask "Download models now with 'cutpoint setup' (about 2.5 GB, 3.5 GB with an NVIDIA GPU)?" $true) {
             if (Invoke-Run @("cutpoint", "setup")) {
                 $S.SetupDone = "yes"
             } else {
@@ -760,7 +805,7 @@ Optional prompts (default No; with no interactive console the answer is No unles
             }
         }
         if ($S.OllamaUp) {
-            if (Ask "Pull $OLLAMA_MODEL with Ollama (about 6.6 GB)?") {
+            if (Ask "Pull $OLLAMA_MODEL with Ollama (about 6.6 GB)?" $true) {
                 if (Invoke-Run @("ollama", "pull", $OLLAMA_MODEL)) {
                     $S.OllamaDone = "yes"
                 } else {

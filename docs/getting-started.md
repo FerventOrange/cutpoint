@@ -54,7 +54,7 @@ work in `install.sh` too. A flag wins over its variable, and an empty value or
 | Edition | What you get | How to ask for it |
 |---|---|---|
 | Full (default) | Every feature. With an NVIDIA GPU: CUDA torch and the GPU libraries (several GB). Without: CPU torch | No option |
-| Lite | No torch, no `events` or `gpu` extras, no Ollama. `analyze`, `clips`, `assemble`, `edit` and `cutpoint ui` still run on the CPU | `sh -s -- --lite`, `curl ... \| CUTPOINT_LITE=1 sh`, `.\install.ps1 -Lite`, or `$env:CUTPOINT_LITE = 1` before `irm \| iex` |
+| Lite | No torch, no `events` or `gpu` extras; the lite installer does not install Ollama (one you install yourself still works for vision and the AI Chat). `analyze`, `clips`, `assemble`, `edit` and `cutpoint ui` still run on the CPU | `sh -s -- --lite`, `curl ... \| CUTPOINT_LITE=1 sh`, `.\install.ps1 -Lite`, or `$env:CUTPOINT_LITE = 1` before `irm \| iex` |
 
 ```bash
 curl -LsSf https://github.com/FerventOrange/cutpoint/releases/latest/download/install.sh | sh -s -- --lite
@@ -82,18 +82,19 @@ combined with `--cpu` or `--cuda`. `cutpoint capabilities` shows the edition.
 
 ### Prompts
 
-In full mode the installer asks up to three optional questions. The default answer is No. They
+In full mode the installer asks up to three optional questions. They
 read from the terminal, so they also work under `curl | sh`; with no terminal the answer is No.
 
 1. Install Ollama, when it is not found (`winget` on Windows, `brew` on macOS; on Linux the
    installer does not ask and prints Ollama's install command). A declined or failed Ollama
    install never fails the Cutpoint install.
-2. Run `cutpoint setup` (model weights, about 2.5 GB, 3.5 GB with an NVIDIA GPU).
-3. Pull the `qwen3.5:9b` model (about 6.6 GB), when Ollama is running.
+2. Run `cutpoint setup` (model weights, about 2.5 GB, 3.5 GB with an NVIDIA GPU). Enter means yes.
+3. Pull the `qwen3.5:9b` model (about 6.6 GB), when Ollama is running. Enter means yes.
 
 Lite asks none of them. To skip the prompts: `--yes` (`-Yes`, `CUTPOINT_YES=1`) answers yes to
 all; `--ollama` / `--no-ollama` (`-Ollama` / `-NoOllama`, `CUTPOINT_OLLAMA=1|0`) decide only the
-Ollama question. If you answer No, run `cutpoint setup` later.
+Ollama question. The Ollama question defaults to No; the other two default to Yes. If you answer No,
+run `cutpoint setup` later; `cutpoint capabilities` lists the model files still missing.
 
 ### Upgrade
 
@@ -158,8 +159,9 @@ In a clone, `uv sync` installs everything, including the `events` and `gpu` extr
 dependency group, about 7 GB or more with torch). For a lite environment without them, use
 `uv sync --no-group full` (and `uv run --no-group full ...`, or set `UV_NO_GROUP=full`). The lite
 install is enough for `analyze`, `clips`, `extend`, `assemble`, `stage`, `cutpoint ui` and the
-subscription proxy. The lite installer does not offer Ollama; hosted API providers and
-subscription providers work without the full edition or a local model download.
+subscription proxy. The lite installer does not offer or install Ollama; one you install yourself still works for
+vision and the AI Chat, and hosted API providers and subscription providers work without the full
+edition or a local model download.
 
 ### Browser workspace
 
@@ -404,7 +406,7 @@ answers yes. They install it with `brew` on macOS and
 or fails), make sure the server is running and then offer the `qwen3.5:9b` pull. On Linux
 `install.sh` does not install Ollama: Ollama's script needs sudo and has no published checksum, so
 the installer prints its command (below) for you to run instead. Lite mode
-(`--lite` / `-Lite`) has no Ollama: it skips this step, and `--lite --ollama` / `-Lite -Ollama`
+(`--lite` / `-Lite`) does not install Ollama: it skips this step (an Ollama you install yourself still works), and `--lite --ollama` / `-Lite -Ollama`
 prints a warning and installs nothing. To do it by hand:
 
 | System | Install |

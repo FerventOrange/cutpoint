@@ -278,7 +278,7 @@ jobs:
           rc=0; sh install.sh --source --dry-run > /dev/null 2>&1 || rc=$?; [ "$rc" = 2 ] || { echo "::error::--source --dry-run must exit 2, got $rc"; exit 1; }
           rc=0; sh install.sh --dry-run --no-ffmpeg --source /does/not/exist > /dev/null 2>&1 || rc=$?; [ "$rc" = 1 ] || { echo "::error::missing --source path must exit 1, got $rc"; exit 1; }
           # Ollama on Linux: never asked or run; the command is printed (its script has no published
-          # checksum). --no-ollama / CUTPOINT_OLLAMA=0 print nothing. Lite has no Ollama.
+          # checksum). --no-ollama / CUTPOINT_OLLAMA=0 print nothing. The lite installer does not install Ollama.
           mkdir -p "$RUNNER_TEMP/no-ollama-bin"
           for t in sh cat uname sed awk grep id curl env dirname basename mktemp rm sleep uv; do p=$(command -v "$t") && ln -sf "$p" "$RUNNER_TEMP/no-ollama-bin/$t"; done
           ollama_printed() {
@@ -312,8 +312,8 @@ jobs:
               out=$(CUTPOINT_OLLAMA=1 PATH="$RUNNER_TEMP/no-ollama-bin" sh install.sh --dry-run --lite --no-ffmpeg --yes < /dev/null 2>&1) || rc=$?
             fi
             [ "$rc" = 0 ] || { echo "::error::lite with Ollama ($mode) must exit 0, got $rc"; exit 1; }
-            expect "$out" 'Ollama is not part of lite'
-            [ "$(printf '%s\n' "$out" | grep -c 'Ollama is not part of lite')" = 1 ] || { echo "::error::lite Ollama warning must print once"; exit 1; }
+            expect "$out" 'The lite installer does not install Ollama'
+            [ "$(printf '%s\n' "$out" | grep -c 'The lite installer does not install Ollama')" = 1 ] || { echo "::error::lite Ollama warning must print once"; exit 1; }
             if printf '%s\n' "$out" | grep -q 'ollama.com/install.sh\|ollama pull\|ollama serve'; then echo "::error::lite must not install, start or pull Ollama"; exit 1; fi
           done
           # macOS path: fake uname (Darwin) and a no-op brew.
@@ -429,7 +429,7 @@ jobs:
             $r = Invoke-Installer $sh @() @{ CUTPOINT_DRY_RUN = '1'; CUTPOINT_LITE = '1'; CUTPOINT_NO_FFMPEG = '1' }
             Expect $r 'uv tool install cutpoint=='
             # Ollama: asked in full mode when missing; the winget install only runs on a yes (prompt, -Ollama,
-            # CUTPOINT_OLLAMA=1 or -Yes). Lite has no Ollama. Nothing is installed in a dry run.
+            # CUTPOINT_OLLAMA=1 or -Yes). The lite installer does not install Ollama. Nothing is installed in a dry run.
             $noOl = @{ LOCALAPPDATA = "$tmp\no-localappdata" }
             $wingetOl = 'winget install --id Ollama.Ollama -e'
             New-Item -ItemType Directory -Force "$tmp\fake-winget" | Out-Null
@@ -471,8 +471,8 @@ jobs:
             )
             foreach ($c in $lite) {
               $r = Invoke-Installer $sh $c.Words $c.Env; Expect-Rc $r 0 'lite with Ollama'
-              Expect $r 'Ollama is not part of lite'
-              if (([regex]::Matches($r.Out, 'Ollama is not part of lite')).Count -ne 1) { Write-Host $r.Out; throw 'lite Ollama warning must print once' }
+              Expect $r 'The lite installer does not install Ollama'
+              if (([regex]::Matches($r.Out, 'The lite installer does not install Ollama')).Count -ne 1) { Write-Host $r.Out; throw 'lite Ollama warning must print once' }
               Refuse $r $wingetOl
               Refuse $r 'ollama pull'
               Refuse $r 'ollama serve'
