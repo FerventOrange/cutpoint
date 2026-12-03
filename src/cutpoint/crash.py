@@ -962,6 +962,8 @@ def _speed_drop(c: dict[str, Any], p: CrashParams) -> bool:
 
 def score_candidate(inp: SourceInputs, c: dict[str, Any], p: CrashParams) -> dict[str, Any]:
     """Telemetry, visual, audio and transcript sub-scores plus the pre-score."""
+    from cutpoint.config import source_fingerprint  # noqa: PLC0415
+
     t0, t1 = c["t0"], c["t1"]
     tel = telemetry_features(inp, t0, t1, p) if inp.imu is not None else {"score": 0.0}
     vis = visual_feature(inp, t0, t1)
@@ -978,6 +980,7 @@ def score_candidate(inp: SourceInputs, c: dict[str, Any], p: CrashParams) -> dic
     return {
         **c,
         "source": str(inp.path),
+        "fingerprint": source_fingerprint(inp.path),
         "name": inp.name,
         "scores": scores,
         "pre_score": round(pre, 3),

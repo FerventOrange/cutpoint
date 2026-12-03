@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint import cache
-from cutpoint.config import source_path
-from cutpoint.events.common import load_transcript_lines
+from cutpoint.config import fingerprint_matches, source_path
+from cutpoint.events.common import is_line_of, load_transcript_lines
 from cutpoint.events.scoring import DIALOGUE_TYPE
 from cutpoint.projectfiles import EVENTS_JSON, EVENTS_TXT
 from cutpoint.utils import clock
@@ -192,7 +192,7 @@ def write_outputs(
         name = source_path(src).name
         rows: list[tuple[float, int, str]] = []
         for ln in transcript:
-            if ln["name"] == name:
+            if is_line_of(ln, src):
                 rows.append((ln["start"], 1, ln["line"]))
         for e in events:
             if e["source"] == src:
@@ -232,14 +232,18 @@ def is_dialogue(e: dict[str, Any]) -> bool:
 def kept_dialogue(project: Path, sources: list[str]) -> list[dict[str, Any]]:
     """The dialogue events of the events.json already in ``project`` for ``sources``: a run
     that does not read dialogue (``cutpoint events``, ``analyze --skip dialogue``) rewrites
-    events.json and keeps them."""
+    events.json and keeps them, except those read from a file since replaced (another size or
+    modification time than the ``fingerprint`` they carry)."""
     doc = cache.load_json(project / EVENTS_JSON)
     found = doc.get("events") if isinstance(doc, dict) else None
     wanted = set(sources)
     return [
         e
         for e in found or []
-        if isinstance(e, dict) and is_dialogue(e) and e.get("source") in wanted
+        if isinstance(e, dict)
+        and is_dialogue(e)
+        and e.get("source") in wanted
+        and fingerprint_matches(e)
     ]
 
 

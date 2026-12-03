@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from cutpoint import backends, cache, projectfiles, scorer
-from cutpoint.config import path_key
+from cutpoint.config import fingerprint_matches, path_key
 from cutpoint.events.menu_spans import drop_menu_time
 from cutpoint.events.scoring import is_nominated, number_candidates, restore_widened
 from cutpoint.pool_record import is_pool
@@ -45,7 +45,9 @@ def _crash_event(c: dict[str, Any]) -> dict[str, Any]:
 
 def _crash_entries(crashes: dict[str, Any] | None) -> list[dict[str, Any]]:
     """The usable crashes of a crashes.json object: a source, a finite confidence, ``t0`` and
-    ``t1``, and a planned clip (with a reaction that has a start and end, or none)."""
+    ``t1``, and a planned clip (with a reaction that has a start and end, or none), of the
+    file as it is now (:func:`~cutpoint.config.fingerprint_matches`: a source replaced at its
+    path since the crash step leaves its crashes unused)."""
 
     def num(x: Any) -> bool:
         return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
@@ -57,6 +59,7 @@ def _crash_entries(crashes: dict[str, Any] | None) -> list[dict[str, Any]]:
         if isinstance(c, dict)
         and isinstance(c.get("source"), str)
         and all(num(c.get(k)) for k in ("confidence", "t0", "t1"))
+        and fingerprint_matches(c)
         and isinstance(c.get("clip"), dict)
         and num(c["clip"].get("start"))
         and num(c["clip"].get("end"))

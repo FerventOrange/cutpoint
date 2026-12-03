@@ -270,6 +270,32 @@ def test_run_events_confirms_booms_and_writes_the_settings(tmp_path, monkeypatch
     )
 
 
+def test_the_black_screen_guard_decodes_the_remapped_copy(tmp_path, monkeypatch):
+    cdir = tmp_path / "cache"
+    cdir.mkdir()
+    t, m = _loudness({20.0: 12.0})
+    (cdir / "loudness.json").write_text(json.dumps({"t": t.tolist(), "m": m.tolist()}))
+    src = Source(path=tmp_path / "a.mp4", duration=60.0, cdir=cdir, audio_parts=[])
+    copy = tmp_path / "moved" / "a.mp4"
+    monkeypatch.setattr(Source, "io_path", property(lambda self: copy))
+    project = tmp_path / "proj"
+    project.mkdir()
+    cached = [{k: v for k, v in _boom(20.0).items() if k != "kind"}]
+    stub_run_events(monkeypatch, [src], {"style": "gaming", "candidates": []})
+    monkeypatch.setattr(pipeline, "cached_audio_events", lambda s, p: cached)
+    monkeypatch.setattr(pipeline, "source_parts", lambda path: [Part(0.0, cdir, None)])
+    monkeypatch.setattr(sheets, "write_visual_sheets", lambda *a, **k: None)
+    read_from: list[Any] = []
+
+    def luma_reader(video):
+        read_from.append(video)
+        return lambda t0, t1: [0.3] * 5
+
+    monkeypatch.setattr(explosions, "luma_reader", luma_reader)
+    pipeline.run_events(project, layers=("audio",), discover=False, sheets=False)
+    assert read_from == [copy]
+
+
 # ---- loading-screen guard: a loud boom right after a black picture is not a moment
 
 

@@ -322,6 +322,8 @@ def to_events(
     Strength (``confidence``): the model's rating for the ``hosted`` backend, else the reaction
     density (:func:`reaction_strength`, ``sounds`` None: no audio events, every stretch at the
     baseline)."""
+    from cutpoint.config import source_fingerprint  # noqa: PLC0415
+
     out = []
     for s in stretches:
         if backend == "hosted":
@@ -331,6 +333,7 @@ def to_events(
         out.append(
             {
                 "source": source,
+                "fingerprint": source_fingerprint(source),
                 "start": round(s["start"], 3),
                 "end": round(s["end"], 3),
                 "kind": "text",

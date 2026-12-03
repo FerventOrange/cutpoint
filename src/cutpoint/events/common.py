@@ -20,6 +20,7 @@ import requests
 
 from cutpoint import cache, jsonout, memguard, projectfiles
 from cutpoint.backends import ollama_post, ollama_ps, ollama_url
+from cutpoint.config import path_key, source_path
 from cutpoint.errors import LowMemoryError
 from cutpoint.projectfiles import TRANSCRIPT
 
@@ -163,6 +164,20 @@ def parse_clock(s: str) -> float:
     return -t if neg else t
 
 
+_PART_FROM_RE = re.compile(r" \(from [\d:.]+\)$")  # a recovered part's heading suffix
+
+
+def is_line_of(line: dict[str, Any], source: str | Path) -> bool:
+    """Whether the transcript ``line`` (:func:`load_transcript_lines`) is of ``source``: the
+    file name matches and, when the line sits under a ``# <path>`` heading, so does the
+    path (two cards with a ``GX010001.MP4`` each keep their own lines)."""
+    path = str(source)
+    if line["name"].split("@")[0] != source_path(path).name:
+        return False
+    head = line.get("source")
+    return head is None or path_key(head) == path_key(path)
+
+
 def load_transcript_lines(project: Path) -> list[dict[str, Any]]:
     """Parse ``transcript.txt`` into ``{source_name, start, end, text, line}`` dicts (the
     text of the analysis in progress, see :func:`pending_highlights`)."""
@@ -173,12 +188,17 @@ def load_transcript_lines(project: Path) -> list[dict[str, Any]]:
             return []
         text = path.read_text(encoding="utf-8")
     out = []
+    head: str | None = None  # the "# <path>" heading the lines below belong to
     for line in text.splitlines():
+        if line.startswith("# "):
+            head = _PART_FROM_RE.sub("", line[2:])
+            continue
         m = _TRANSCRIPT_RE.match(line)
         if m:
             out.append(
                 {
                     "name": m["name"],
+                    "source": head,
                     "start": parse_clock(m["a"]),
                     "end": parse_clock(m["b"]),
                     "text": m["text"],
@@ -189,13 +209,13 @@ def load_transcript_lines(project: Path) -> list[dict[str, Any]]:
 
 
 def transcript_excerpt(
-    lines: list[dict[str, Any]], name: str, t0: float, t1: float, max_chars: int = 900
+    lines: list[dict[str, Any]], source: str | Path, t0: float, t1: float, max_chars: int = 900
 ) -> str:
     """Transcript text overlapping ``[t0, t1]``, with times relative to ``t0``."""
     parts = [
         f"[{max(0.0, ln['start'] - t0):.1f}s] {ln['text']}"
         for ln in lines
-        if ln["name"] == name and ln["end"] >= t0 and ln["start"] <= t1
+        if is_line_of(ln, source) and ln["end"] >= t0 and ln["start"] <= t1
     ]
     return "\n".join(parts)[:max_chars]
 
