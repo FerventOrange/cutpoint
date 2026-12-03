@@ -117,6 +117,40 @@ test('Sequence mode leaves the switch in the player bar (#1468)', async (t) => {
   assert.ok(!m.$('.cut-pics').contains(m.$('#stageMode')));
 });
 
+test('Cut mode puts the switch where the player bar had it, in a box of the player\'s height (#1468)', async (t) => {
+  const m = await stage(t, { project: withSegments('h001', 'h002') });
+  const rect = (l, top, w, h) => () => ({ left: l, top, width: w, height: h, right: l + w, bottom: top + h, x: l, y: top });
+  m.$('.screen').getBoundingClientRect = rect(100, 50, 600, 400);
+  m.$('#stageMode').getBoundingClientRect = rect(130, 400, 200, 30); // left in the bar, 20 px over the player's bottom edge
+  m.$('.cut-pics').getBoundingClientRect = rect(100, 50, 600, 400);
+  m.w.matchMedia = (q) => ({ matches: q.includes('961') });
+  await m.click(m.cutBtn());
+  assert.equal(m.$('.cut-pics').style.height, '400px', 'wide: the player\'s height');
+  assert.equal(m.$('#stageMode').style.left, '30px');
+  assert.equal(m.$('#stageMode').style.bottom, '20px');
+  await m.click(m.clipBtn());
+  assert.equal(m.$('.cut-pics').style.height, '');
+  assert.equal(m.$('#stageMode').style.left, '');
+});
+
+test('a resize in Cut mode drops the measured height and place, so the switch cannot end off screen (#1468)', async (t) => {
+  const m = await stage(t, { project: withSegments('h001', 'h002') });
+  const rect = (l, top, w, h) => () => ({ left: l, top, width: w, height: h, right: l + w, bottom: top + h, x: l, y: top });
+  m.$('.screen').getBoundingClientRect = rect(100, 50, 1500, 400);
+  m.$('#stageMode').getBoundingClientRect = rect(1043, 400, 200, 30);
+  m.$('.cut-pics').getBoundingClientRect = rect(100, 50, 1500, 400);
+  m.w.matchMedia = (q) => ({ matches: q.includes('961') });
+  await m.click(m.cutBtn());
+  assert.equal(m.$('#stageMode').style.left, '943px');
+  m.w.dispatchEvent(new m.w.Event('resize'));
+  t.mock.timers.tick(300);
+  await m.page.settle();
+  assert.equal(m.$('#stageMode').style.left, '');
+  assert.equal(m.$('#stageMode').style.bottom, '');
+  assert.equal(m.$('.cut-pics').style.height, '');
+  assert.ok(m.$('.cut-pics').contains(m.$('#stageMode')), 'still in the box');
+});
+
 test('Clip takes the stage back: the switch returns to the player bar and the clip title to the head', async (t) => {
   const m = await inCut(t, { project: withSegments('h001', 'h002') });
   await m.click(m.clipBtn());
