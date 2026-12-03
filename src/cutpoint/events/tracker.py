@@ -39,6 +39,9 @@ ICON_EDIT_CHARS = 4
 KILL_ROW_S = 6.0
 KILL_REREAD_GAP_S = 2.0
 SAME_NAME = 0.9  # a side this similar is the same name, so a mismatch on the other side is a kill
+# ... and a side this little similar (difflib ratio of the folded names) that is neither nested
+# nor misread is clearly another name: a killer's second kill, not an OCR variant of the first
+OTHER_NAME = 0.5
 # A banner phrase that comes back BANNER_BURST_MIN times running, each time within
 # BANNER_BURST_GAP_S of the last, on the same longer line of text, is text that stays on a
 # screen (a scoreboard with player names, a tournament table), not announcements. Such banners
@@ -131,6 +134,15 @@ class EventTracker:
                 row.append(min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (ch != c)))
         return min(row) <= max(1, len(short) // ICON_EDIT_CHARS)
 
+    @staticmethod
+    def _other_victim(e: dict[str, Any], fields: dict[str, Any]) -> bool:
+        """Whether a kill event and a kill sighting of one killer (the key) name clearly
+        different victims (:func:`_other_name`): a second kill by the same killer, not a
+        misread of the first (an OCR variant of the victim stays one kill)."""
+        if e["type"] != "kill" or fields.get("verb") != "kill":
+            return False
+        return _other_name(e.get("victim") or "", fields.get("victim") or "")
+
     def _same_line(self, e: dict[str, Any], fields: dict[str, Any]) -> bool:
         """Whether an icon kill event and a sighting are one line: per side the names are
         nested (:meth:`_nested`), misread (:meth:`_misread`) or similar. Two lines of one
@@ -188,10 +200,9 @@ class EventTracker:
                 )
             else:
                 match = (
-                    e["_key"] == key
-                    or (not dup and similar(e["_key"], key) >= self.fuzzy)
-                    or (exclusive and self._same_victim(e, fields))
-                )
+                    e["_key"] == key or (not dup and similar(e["_key"], key) >= self.fuzzy)
+                ) and not self._other_victim(e, fields)
+                match = match or (exclusive and self._same_victim(e, fields))
             if e["type"] == etype and match:
                 e["end"] = round(t, 2)
                 e["sightings"] += 1
@@ -240,7 +251,8 @@ class EventTracker:
         events ``keep`` accepts (feed sightings and kills).
 
         An event seen only then is dropped; the others start at their first
-        remaining sighting and count only the remaining ones.
+        remaining sighting and count only the remaining ones, and one whose last
+        sighting was dropped ends at its last remaining one.
         """
         kept = []
         for e in self.events:
@@ -249,9 +261,10 @@ class EventTracker:
                 continue
             seen = [t for t in e["_times"] if t not in times]
             if seen:
+                if e["_times"][-1] in times:  # its last sightings were dropped: it ends earlier
+                    e["end"] = round(seen[-1], 2)
                 e["_times"], e["sightings"] = seen, len(seen)
                 e["t"] = round(seen[0], 2)
-                e["end"] = max(e["end"], e["t"])
                 kept.append(e)
         ids = {id(e) for e in kept}
         self.events = kept
@@ -269,6 +282,21 @@ class EventTracker:
             if e["sightings"] >= min_sightings or e["type"] == "banner":
                 out.append({k: v for k, v in e.items() if not k.startswith("_")})
         return out
+
+
+def _other_name(a: str, b: str) -> bool:
+    """Whether two reads of a name are clearly two names: both read, their folded forms
+    (:func:`~cutpoint.events.feed_parser._fold`, look-alikes such as "8" and "B" as one) similar
+    by less than :data:`OTHER_NAME` and neither nested nor misread
+    (:meth:`EventTracker._nested`, :meth:`EventTracker._misread`)."""
+    x, y = _fold(a), _fold(b)
+    if not (x and y):
+        return False
+    return (
+        difflib.SequenceMatcher(None, x, y).ratio() < OTHER_NAME
+        and not EventTracker._nested(x, y)
+        and not EventTracker._misread(x, y)
+    )
 
 
 def _same_kill_read(a: dict[str, Any], b: dict[str, Any]) -> bool:
