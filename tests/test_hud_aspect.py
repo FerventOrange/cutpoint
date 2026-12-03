@@ -14,6 +14,7 @@ import pytest
 
 from cutpoint import paths
 from cutpoint.events import discover, feed_labels, hud_map, killfeed, ocr_engine, ocr_raw, regions
+from cutpoint.events.common import Source
 from cutpoint.events.regions import Region
 
 SIZES = [(3440, 1440), (1440, 1080), (1080, 1920), (1920, 1080)]  # 21:9, 4:3, 9:16, 16:9
@@ -384,3 +385,54 @@ def test_the_raw_ocr_key_has_the_mapping_only_when_not_16x9(tmp_path, monkeypatc
     again = killfeed._raw_store(src, key, can_read=False)
     assert again.key == got.key
     assert (again.meta() is None) is mapped
+
+
+class _Stop(BaseException):
+    """Ends a read at its first decode."""
+
+
+def _killfeed_read(tmp_path, monkeypatch, probed: SimpleNamespace, rot: int) -> tuple[tuple, dict]:
+    """The crop rectangle the OCR read decodes and its raw cache key, for a source probed as
+    ``probed`` whose display rotation is ``rot``."""
+    seen: dict = {}
+    preset = regions.preset_from_dict({"game": "g", "bigtext": False, "regions": []})
+    feed = Region("feed", 800, 300, 300, 300, "feed")
+    monkeypatch.setattr(killfeed, "game_key_for_path", lambda *_a, **_k: "g")
+    monkeypatch.setattr(killfeed, "load_preset", lambda *_a, **_k: preset)
+    monkeypatch.setattr(regions.HudPreset, "all_regions", lambda self: (feed,))
+    monkeypatch.setattr(killfeed, "probe", lambda _p: probed)
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.display_rotation", lambda _p: rot)
+    real = killfeed._raw_store
+
+    def raw_store(*a, **k):
+        seen["key"] = (store := real(*a, **k)).key
+        return store
+
+    def iter_frames(path, fps, rect, *a, **k):
+        seen["rect"] = rect
+        raise _Stop
+
+    monkeypatch.setattr(killfeed, "_raw_store", raw_store)
+    monkeypatch.setattr(killfeed, "iter_frames", iter_frames)
+    src = Source(tmp_path / "clip.mp4", 5.0, tmp_path / f"c{rot}{probed.width}", [])
+    with pytest.raises(_Stop):
+        killfeed.detect_ocr_events(src, killfeed.OcrParams(), object())
+    return seen["rect"], seen["key"]
+
+
+def test_a_rotated_portrait_source_reads_its_hud_on_the_upright_frame(tmp_path, monkeypatch):
+    """Coded 1920x1080 with a rotation of 90, shown 1080x1920 (#1265, #1032): the regions land
+    where they do on an upright portrait file, not on the stored landscape frame."""
+    turned = SimpleNamespace(
+        width=1080, height=1920, duration=5.0, rotation=90, stored_width=1920, stored_height=1080
+    )
+    upright = SimpleNamespace(width=1080, height=1920, duration=5.0, rotation=0)
+    landscape = SimpleNamespace(width=1920, height=1080, duration=5.0, rotation=0)
+    rect, key = _killfeed_read(tmp_path, monkeypatch, turned, 90)
+    plain, plain_key = _killfeed_read(tmp_path, monkeypatch, upright, 0)
+    flat, flat_key = _killfeed_read(tmp_path, monkeypatch, landscape, 0)
+    assert rect == plain != flat
+    assert rect == regions.scaled(Region("feed", 800, 300, 300, 300, "feed"), 1080, 1920)
+    assert key["mapping"] == plain_key["mapping"] == regions.REF_VERSION
+    assert "mapping" not in flat_key
+    assert key["rot"] == 90 and "rot" not in plain_key and "rot" not in flat_key

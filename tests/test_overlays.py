@@ -338,6 +338,43 @@ def _portrait_read(world, monkeypatch, rects: dict[str, list[int]]) -> dict:
     return overlays.read_source(world.src, regs, world.make_engine)
 
 
+def _spy_read(world, monkeypatch, probed: SimpleNamespace, rot: int) -> tuple[dict, dict]:
+    """The decode ``read_source`` asks for (crop size and filter) and the mapping of its cache
+    key, for a source probed as ``probed`` whose display rotation is ``rot``."""
+    world.src.cdir.mkdir(parents=True, exist_ok=True)
+    asked: dict[str, Any] = {}
+
+    def decode_raw(path: Any, *, size: tuple[int, int], vf: str, **k: Any) -> Any:
+        asked.update(size=size, vf=vf)
+        yield from ()
+
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.probe", lambda path: probed)
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.display_rotation", lambda path: rot)
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.decode_raw", decode_raw)
+    regs = [{"name": "board", "kind": "scoreboard", "rect": [800, 300, 300, 300]}]
+    overlays.read_source(world.src, regs, world.make_engine, force=True)
+    return asked, overlays._read_key(world.src, regs, [])
+
+
+def test_a_rotated_portrait_source_maps_its_overlays_on_the_upright_frame(
+    world, monkeypatch
+) -> None:
+    """Coded 1920x1080 with a rotation of 90, shown 1080x1920 (#1265, #1032): the crop and the
+    mapping are those of an upright portrait file, not of the stored landscape one."""
+    turned = SimpleNamespace(
+        width=1080, height=1920, rotation=90, stored_width=1920, stored_height=1080
+    )
+    upright = SimpleNamespace(width=1080, height=1920, rotation=0)
+    landscape = SimpleNamespace(width=1920, height=1080, rotation=0)
+    got, key = _spy_read(world, monkeypatch, turned, 90)
+    plain, plain_key = _spy_read(world, monkeypatch, upright, 0)
+    flat, flat_key = _spy_read(world, monkeypatch, landscape, 0)
+    assert got == plain and got["vf"].startswith("crop=") and got != flat
+    # the mapping of the displayed frame; the rotation only splits the cache of the frames
+    assert key["mapping"] == plain_key["mapping"] == REF_VERSION and "mapping" not in flat_key
+    assert key["rot"] == 90 and "rot" not in plain_key and "rot" not in flat_key
+
+
 def test_an_overlay_rect_outside_the_frame_is_not_read(world, monkeypatch) -> None:
     got = _portrait_read(
         world, monkeypatch, {"band": [100, 500, 400, 100], "inside": [800, 500, 200, 100]}
