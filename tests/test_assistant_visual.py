@@ -281,13 +281,18 @@ def test_the_rules_name_only_the_cues_the_project_has() -> None:
 
 def test_a_turn_searches_the_windows_of_its_project() -> None:
     proj = session.Project(list(CANDS), [], durations(), "", "k", context.vlm_windows(EVENTS))
-    provider = FakeProvider([call("find_moments", query="valley view")])
-    # the fixture's moment table plus the tools (propose_edit's ops, #1524) leave no room for the
-    # result at 8192, so it would be left out for space; this test is about the search, not that
-    provider.context_tokens = 16384
+    seen: list[str] = []
+
+    def step(msgs):
+        # the search result is sent whole; only a later round may leave it out for space, and
+        # the request log shares the message dicts, so read it now
+        seen.append(msgs[-1]["content"])
+        return call("find_moments", query="laugh")
+
+    provider = FakeProvider([call("find_moments", query="valley view"), step])
     turn = session.Turn(provider, proj, "find the valley view")
     turn.start()
     assert turn.done.wait(10)
-    result = provider.requests[1]["messages"][-1]["content"]
+    result = seen[0]
     assert '"label": "view"' in result and "valley" in result
     assert "scenic_vista" in result
