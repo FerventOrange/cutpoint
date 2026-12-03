@@ -370,7 +370,7 @@ def test_color_mode_on_gaming_footage_warns_on_json_too(home, monkeypatch, caplo
     ((code, message),) = got
     assert code == "color_on_gaming" and message in caplog.text and "gaming" in message
     # underwater is made for footage shot underwater: a stronger warning, still graded
-    stronger = ("may look worse", "--color auto or a LUT", "not_underwater")
+    stronger = ("may look worse", "--color auto or a LUT")
     assert all((s in message) is (given == "underwater") for s in stronger)
 
 
@@ -457,11 +457,10 @@ def test_color_grades_skip_360_hint_log_and_sum_up(tmp_path, monkeypatch, caplog
 
 
 def test_color_grades_name_each_skipped_clip_with_its_code(tmp_path, monkeypatch, caplog):
-    """One INFO line per clip not graded, its skip code as recorded; ``not_underwater`` points
-    to ``--color auto``; a graded clip gets none."""
+    """One INFO line per clip not graded, its skip code as recorded; a graded clip gets none."""
     caplog.set_level(logging.INFO)
     results = {
-        0.0: AutoGrade.skipped("underwater", color.SKIP_NOT_UNDERWATER),
+        0.0: AutoGrade("underwater", black=0.05, skip=color.VETO_FADED),
         1.0: AutoGrade("underwater", black=0.05, skip=color.VETO_CLIPPING),
         2.0: AutoGrade("underwater", black=0.05),
     }
@@ -469,10 +468,40 @@ def test_color_grades_name_each_skipped_clip_with_its_code(tmp_path, monkeypatch
     clips._color_grades([plan(i, tmp_path) for i in range(3)], "underwater", 1.0, FMT, False)
     lines = [r.getMessage() for r in caplog.records if r.name == "cutpoint.clips"]
     assert lines[1:] == [
-        "Color: 000_c.mp4 not graded (not_underwater): it does not look like murky or "
-        "color-cast underwater footage; --color auto may suit it",
+        "Color: 000_c.mp4 not graded (veto_faded)",
         "Color: 001_c.mp4 not graded (veto_clipped)",
-        "Color underwater: 1 of 3 clips graded; not graded: not_underwater 1, veto_clipped 1",
+        "Color underwater: 1 of 3 clips graded; not graded: veto_faded 1, veto_clipped 1",
+    ]
+
+
+def test_color_grades_name_the_luma_fallback_and_both_vetoes(tmp_path, monkeypatch, caplog):
+    """A clip graded with the luma levels after its per-channel grade was vetoed gets an INFO
+    line saying so; one vetoed with both levels names both vetoes, and one whose luma grade
+    found nothing to change names the per-channel veto."""
+    caplog.set_level(logging.INFO)
+    fell = {"channel": color.VETO_FADED}
+    results = {
+        0.0: AutoGrade("underwater", black=0.05, levels="luma", vetoes=fell),
+        1.0: AutoGrade(
+            "underwater",
+            black=0.05,
+            skip=color.VETO_BOTH,
+            levels="luma",
+            vetoes=fell | {"luma": color.VETO_CLIPPING},
+        ),
+        2.0: AutoGrade("underwater", black=(0.05, 0.04, 0.03), levels="channel"),
+        3.0: AutoGrade("underwater", skip=color.SKIP_GOOD, levels="luma", vetoes=fell),
+    }
+    monkeypatch.setattr(clips, "auto_grade", lambda src, info, start, *a, **kw: results[start])
+    clips._color_grades([plan(i, tmp_path) for i in range(4)], "underwater", 1.0, FMT, False)
+    lines = [r.getMessage() for r in caplog.records if r.name == "cutpoint.clips"]
+    assert lines[1:] == [
+        "Color: 000_c.mp4 graded with the luma levels: the per-channel grade was vetoed "
+        "(veto_faded)",
+        "Color: 001_c.mp4 not graded (veto_both): the per-channel grade (veto_faded) and its "
+        "luma fallback (veto_clipped) were both vetoed",
+        "Color: 003_c.mp4 not graded (good): its per-channel grade was vetoed (veto_faded)",
+        "Color underwater: 2 of 4 clips graded; not graded: veto_both 1, good 1",
     ]
 
 

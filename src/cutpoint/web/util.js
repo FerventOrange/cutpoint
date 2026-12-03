@@ -255,8 +255,8 @@ const COLOR_SKIPS = {
   veto_cast: 'would add a color cast',
   veto_m3: 'would oversaturate',
   veto_m3_drop: 'would wash out the color',
-  not_underwater: 'did not look underwater',
   veto_faded: 'would wash out the color',
+  veto_both: 'no underwater grade passed the checks',
 };
 
 /**

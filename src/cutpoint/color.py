@@ -10,9 +10,10 @@ RGB), so the export needs nothing new.
 
 Before a grade is used, :func:`simulate` applies it to the sampled frames in numpy and
 :func:`metrics` compares them before and after: a grade that clips more than its levels
-intend, leaves a worse cast, or adds or takes away too much colour is vetoed. Clips that
-already look good, log or flat footage from a 10-bit source (which needs the camera's LUT,
-``--lut``) and, for ``underwater``, clips that do not look underwater get no grade.
+intend, leaves a worse cast, or adds or takes away too much colour is vetoed; a vetoed
+``underwater`` grade falls back to the luma levels, under the same vetoes. Clips that
+already look good and log or flat footage from a 10-bit source (which needs the camera's LUT,
+``--lut``) get no grade.
 :func:`auto_grade` caches each result in the source's cache folder (``color/<hash>.json``).
 """
 
@@ -44,12 +45,15 @@ logger = logging.getLogger(__name__)
 # 2: per-channel levels for ``underwater``, the M3 drop veto and the relative cast veto.
 # 3: ``underwater`` grades only clips that look underwater, vetoes a washed-out result by its
 # saturation instead of its M3 and allows red-only highlight clipping (#494).
-COLOR_VERSION = 3
+# 4: ``underwater`` grades every clip it is asked for, whether it looks underwater or not.
+# 5: a vetoed ``underwater`` grade falls back to the luma levels (``levels``, ``vetoes``).
+COLOR_VERSION = 5
 MODES = ("auto", "underwater")
 # Black and white points: from the luma, the same for every channel, or per channel. Each
 # mode uses its own (MODE_LEVELS): ``auto`` the luma's, so a clip's overall balance is left to
 # the white balance; ``underwater`` each channel's, which stretches the red the water took
-# (``levels=`` of :func:`estimate` overrides it, for scripts/color_eval.py).
+# (``levels=`` of :func:`estimate` overrides it, for scripts/color_eval.py). A vetoed
+# ``underwater`` grade falls back to the luma's (:func:`estimate`).
 LEVELS = ("luma", "channel")
 MODE_LEVELS = {"auto": "luma", "underwater": "channel"}
 
@@ -88,12 +92,14 @@ M3_FULL = 33.0
 # least M3_FULL.
 GOOD_GAIN = 0.03
 GOOD_LEVELS = 0.03
-# A clip that looks underwater (the gate of ``underwater``, and plain ``auto``'s hint): the
+# A clip that looks underwater (plain ``auto``'s hint; it never changes a grade): the
 # frames' mean red below UNDERWATER_RG of their mean green and UNDERWATER_RB of their mean blue,
 # and the green above UNDERWATER_GB of the blue. On the #489 windows the six scuba clips had
 # R/G 0.60-0.73, the others 0.80 and up but for a blue-sky snow clip (R/G 0.66), which the G/B
 # rule leaves out (G/B 0.72; scuba 0.86 and up). Water bluer than that (open ocean) does not
-# pass either.
+# pass either. To re-measure these thresholds and the vetoes below, run scripts/color_eval.py
+# (``--modes auto underwater``) on the clip set "color-eval-set-2026-12-03" (underwater, snow,
+# bright water, outdoor and a gameplay control) at the windows 10-20, 40-50 and 70-80 s.
 UNDERWATER_RG = 0.77
 UNDERWATER_RB = 0.85
 UNDERWATER_GB = 0.79
@@ -147,12 +153,14 @@ SKIP_GOOD = "good"
 SKIP_LOG = "log"
 SKIP_360 = "360"
 SKIP_NO_FRAMES = "no_frames"
-SKIP_NOT_UNDERWATER = "not_underwater"
 VETO_CLIPPING = "veto_clipped"
 VETO_CAST = "veto_cast"
 VETO_COLOURFUL = "veto_m3"
 VETO_M3_LOSS = "veto_m3_drop"  # auto
 VETO_FADED = "veto_faded"  # underwater
+# Underwater: the per-channel grade and its luma fallback are both vetoed (``vetoes``).
+VETO_BOTH = "veto_both"
+VETOES = (VETO_CLIPPING, VETO_CAST, VETO_COLOURFUL, VETO_M3_LOSS, VETO_FADED)
 
 
 @dataclass(frozen=True)
@@ -206,7 +214,11 @@ class AutoGrade:
     ``skip`` names why the clip gets no grade (:data:`SKIP_GOOD`, a veto, ...); a skipped
     grade keeps the parameters it would have had, for the record. ``before`` and
     ``predicted`` (the :func:`metrics` of the sampled frames and of their simulated grade)
-    are recorded only: two grades with the same parameters are equal.
+    are recorded only: two grades with the same parameters are equal. So are ``levels`` (the
+    :data:`LEVELS` of the parameters, None for a grade with none, such as a log clip) and
+    ``vetoes``: set when a vetoed ``underwater`` grade fell back to the luma levels, the veto
+    of each levels tried (``{"channel": ..., "luma": ...}``; ``luma`` only when that was
+    vetoed too).
     """
 
     mode: str
@@ -222,6 +234,8 @@ class AutoGrade:
     # Plain ``auto`` only: the sampled frames look underwater (:func:`looks_underwater`), for
     # an INFO hint; it never changes the grade and is not recorded in manifest.json.
     underwater_hint: bool = field(default=False, compare=False)
+    levels: str | None = field(default=None, compare=False)
+    vetoes: dict[str, str] | None = field(default=None, compare=False)
 
     def applied(self) -> AutoGrade:
         """This grade with the strength folded into the parameters (and strength 1)."""
@@ -277,11 +291,13 @@ class AutoGrade:
                 "method": self.mode,
                 "version": COLOR_VERSION,
                 "strength": self.strength,
+                "levels": self.levels,
                 "params": self.params(),
                 "skip": self.skip,
                 "before": self.before.to_json() if self.before else None,
                 "predicted": self.predicted.to_json() if self.predicted else None,
             }
+            | ({"vetoes": dict(self.vetoes)} if self.vetoes else {})
         }
 
     @classmethod
@@ -293,6 +309,9 @@ class AutoGrade:
             return None
         p = color.get("params") or {}
         gains = p.get("gains") or (1.0, 1.0, 1.0)
+        levels, vetoes = color.get("levels"), color.get("vetoes")
+        if isinstance(vetoes, dict):
+            vetoes = {str(k): str(v) for k, v in vetoes.items()}
         return cls(
             mode=color["method"],
             strength=float(color.get("strength", 1.0)),
@@ -304,6 +323,8 @@ class AutoGrade:
             skip=color.get("skip"),
             before=Metrics.from_json(color.get("before")),
             predicted=Metrics.from_json(color.get("predicted")),
+            levels=levels if levels in LEVELS else None,
+            vetoes=vetoes if isinstance(vetoes, dict) else None,
         )
 
     @classmethod
@@ -567,8 +588,7 @@ def is_log(stats: ColorStats) -> bool:
 def looks_underwater(stats: ColorStats) -> bool:
     """True when the frames' mean red is below :data:`UNDERWATER_RG` of their mean green and
     :data:`UNDERWATER_RB` of their mean blue, and the green above :data:`UNDERWATER_GB` of the
-    blue: the clips ``underwater`` grades (:data:`SKIP_NOT_UNDERWATER` for the others) and
-    plain ``auto`` names in its hint (where it never changes the grade)."""
+    blue: the clips plain ``auto`` names in its hint (it never changes the grade)."""
     r, g, b = _float(stats.frames).reshape(-1, 3).mean(axis=0)
     return bool(r < UNDERWATER_RG * g and r < UNDERWATER_RB * b and g > UNDERWATER_GB * b)
 
@@ -801,16 +821,19 @@ def estimate(
     Log or flat footage of a high-bit source is skipped (:data:`SKIP_LOG`, see
     :func:`is_log`). Otherwise, in order: the red-from-green
     mix (``underwater``), the levels on the mixed frames, the white balance on those levels,
-    the vibrance on the result. ``underwater`` skips a clip that does not look underwater
-    (:data:`SKIP_NOT_UNDERWATER`, :func:`looks_underwater`). A clip that would hardly change is
+    the vibrance on the result. A clip that would hardly change is
     skipped (:data:`SKIP_GOOD`); a grade the simulation at ``strength`` vetoes (:func:`_veto`) is
-    skipped with the veto's name. Every result records the metrics before and predicted;
-    plain ``auto`` also whether the frames look underwater (``underwater_hint``).
+    skipped with the veto's name. Every result records the metrics before and predicted and,
+    but for log footage, its ``levels``; plain ``auto`` also whether the frames look underwater
+    (``underwater_hint``).
 
     ``levels`` (:data:`LEVELS`; None: the mode's, :data:`MODE_LEVELS`, what exports use):
     ``"luma"`` takes one black and white point from the luma; ``"channel"`` one per channel,
     with the white balance measured on the levelled frames. The veto's intended clipping
     follows the points (:func:`_intended_clipping`: per channel for per-channel points).
+    With ``levels`` None, a vetoed ``underwater`` grade falls back to the luma levels, under
+    the same vetoes; ``vetoes`` records the veto of each levels tried, and a luma grade vetoed
+    too is skipped as :data:`VETO_BOTH` (with the luma grade's parameters and metrics).
 
     Raises:
         ValueError: For a ``mode`` other than :data:`MODES` or ``levels`` other than
@@ -818,13 +841,23 @@ def estimate(
     """
     if mode not in MODES:
         raise ValueError(f"unknown color mode {mode!r} (expected one of {list(MODES)})")
-    levels = MODE_LEVELS[mode] if levels is None else levels
-    if levels not in LEVELS:
+    if levels is not None and levels not in LEVELS:
         raise ValueError(f"unknown levels {levels!r} (expected one of {list(LEVELS)})")
+    grade = _estimate(stats, mode, strength, MODE_LEVELS[mode] if levels is None else levels)
+    if levels is not None or mode != "underwater" or grade.skip not in VETOES:
+        return grade
+    luma = _estimate(stats, mode, strength, "luma")
+    vetoes = {"channel": str(grade.skip)}
+    if luma.skip in VETOES:
+        return replace(luma, skip=VETO_BOTH, vetoes=vetoes | {"luma": str(luma.skip)})
+    return replace(luma, vetoes=vetoes)
+
+
+def _estimate(stats: ColorStats, mode: str, strength: float, levels: str) -> AutoGrade:
+    """:func:`estimate` at the given ``levels``, without the luma fallback."""
     before = metrics(stats.frames)
     underwater = mode == "underwater"
-    looks = looks_underwater(stats)
-    hint = not underwater and looks
+    hint = not underwater and looks_underwater(stats)
     if is_log(stats):
         skipped = AutoGrade.skipped(mode, SKIP_LOG, strength)
         return replace(skipped, before=before, underwater_hint=hint)
@@ -838,12 +871,10 @@ def estimate(
     else:
         black, white = _levels_points(mixed)
         gains = _gains(mixed, black, underwater)
-    grade = AutoGrade(mode, black=black, white=white, gains=gains, mix=mix, underwater_hint=hint)
+    grade = AutoGrade(
+        mode, black=black, white=white, gains=gains, mix=mix, underwater_hint=hint, levels=levels
+    )
     grade = _round(replace(grade, vibrance=_vibrance(rgb, grade, before)))
-    if underwater and not looks:  # the grade is kept for the record, as a veto's
-        grade = replace(grade, strength=strength)
-        predicted = metrics(simulate(rgb, grade))
-        return replace(grade, skip=SKIP_NOT_UNDERWATER, before=before, predicted=predicted)
     if _is_good(grade):
         return replace(grade, strength=strength, skip=SKIP_GOOD, before=before)
     grade = replace(grade, strength=strength)

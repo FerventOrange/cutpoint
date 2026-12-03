@@ -85,11 +85,14 @@ from cutpoint.errors import FFmpegError
 from cutpoint.events.common import Source
 from cutpoint.events.regions import (
     REF_H,
+    REF_VERSION,
     REF_W,
     Region,
     bigtext_region,
     guard_entry,
     guard_regions,
+    is_ref_aspect,
+    ref_map,
     source_tag,
 )
 from cutpoint.events.text import alnum_words, notice_letters
@@ -98,9 +101,6 @@ from cutpoint.imageio import read_image, write_jpeg
 
 logger = logging.getLogger(__name__)
 
-# 2: box y scales with the frame height, not the width (#1085); records without it from
-# frames that are not 16:9 are read again
-REF_VERSION = 2
 CELL = 24  # reference pixels per grid cell
 GW, GH = REF_W // CELL, REF_H // CELL
 MENU_CELL_W, MENU_CELL_H = REF_W // 8, REF_H // 6  # coarse 8 x 6 grid for the menu test
@@ -379,10 +379,10 @@ def _frame_name(source: str, t: float) -> str:
 
 
 def other_aspect(path: Path) -> bool:
-    """Whether the saved frame at ``path`` is not 16:9 (off by over 2%); an unreadable one
-    counts as 16:9."""
+    """Whether the saved frame at ``path`` is not 16:9
+    (:func:`~cutpoint.events.regions.is_ref_aspect`); an unreadable one counts as 16:9."""
     img = read_image(path)
-    return img is not None and abs(img.shape[1] / img.shape[0] / (REF_W / REF_H) - 1) > 0.02
+    return img is not None and not is_ref_aspect(img.shape[1], img.shape[0])
 
 
 def _ocr_frames(
@@ -436,7 +436,7 @@ def _ocr_frames(
         if not isinstance(name, str) or not (frame_dir / name).is_file():
             return None
         if rec.get("ref_v") != REF_VERSION and other_aspect(frame_dir / name):
-            return None  # boxes from before y scaled with the height (#1085): read again
+            return None  # boxes of another frame mapping (REF_VERSION): read again
         return rec | {"src_key": src_keys[bi], "burst": bi, "k": k}
 
     # failed before the first frame is saved: no empty frames/ (or empty ocr.jsonl) left
@@ -463,12 +463,12 @@ def _ocr_frames(
                     # padded to the widest of a batch, which made first-run discovery about
                     # 22% faster on 5 test clips (#443)
                     engine = make_engine() if make_engine else OcrEngine(lanes=1, rec_batch=1)
-                sx, sy = REF_W / img.shape[1], REF_H / img.shape[0]
+                m = ref_map(img.shape[1], img.shape[0])
                 items = engine(img, params.min_score)
                 boxes = []
                 for box, text, score in items:
-                    xs = [p[0] * sx for p in box]
-                    ys = [p[1] * sy for p in box]
+                    xs = [m.ref_x(p[0]) for p in box]
+                    ys = [m.ref_y(p[1]) for p in box]
                     boxes.append(
                         {
                             "x0": round(min(xs)),
@@ -1757,6 +1757,20 @@ def apply_labels(
     return out, [e for e in extra_regions if e["name"] not in feeds]
 
 
+def _on_reference(img: np.ndarray) -> np.ndarray:
+    """A frame drawn where it sits in the reference (:func:`~cutpoint.events.regions.ref_map`),
+    black around it."""
+    import cv2  # noqa: PLC0415
+
+    m = ref_map(img.shape[1], img.shape[0])
+    x, y = round(m.ox), round(m.oy)
+    w = min(REF_W - x, round(img.shape[1] * m.to_ref_x))
+    h = min(REF_H - y, round(img.shape[0] * m.to_ref_y))
+    out = np.zeros((REF_H, REF_W, 3), np.uint8)
+    out[y : y + h, x : x + w] = cv2.resize(img, (w, h))
+    return out
+
+
 def write_overlay(
     frames: list[dict[str, Any]],
     frame_dir: Path,
@@ -1772,7 +1786,7 @@ def write_overlay(
         img = read_image(frame_dir / f["frame"])
         if img is None:
             continue
-        img = cv2.resize(img, (REF_W, REF_H)).astype(np.float32)
+        img = _on_reference(img).astype(np.float32)
         acc = img if acc is None else acc + img
         n += 1
     base = (

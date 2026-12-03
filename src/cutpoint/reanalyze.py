@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from dataclasses import replace
@@ -97,6 +98,35 @@ def project_ids(
             "the earlier highlights.json's ids cannot be read; numbering anew", exc_info=True
         )
         return None, 0
+
+
+def _seconds(value: object) -> float | None:
+    """``value`` as seconds when it is a finite number above 0 (no bool), else None."""
+    ok = isinstance(value, int | float) and not isinstance(value, bool)
+    return float(value) if ok and math.isfinite(value) and value > 0 else None
+
+
+def earlier_total_s(hl: dict[str, Any]) -> float | None:
+    """The ``timings.total_s`` of the analysis ``hl`` (a re-rank keeps it as its own), or None
+    without a finite one above 0 (#1479: an Infinity would lift the vision time cap)."""
+    timings = hl.get("timings")
+    return _seconds(timings.get("total_s")) if isinstance(timings, dict) else None
+
+
+def project_total_s(project: Path) -> float | None:
+    """The longest analysis time ``project``'s highlights.json records: the larger of its
+    ``timings.total_s`` and ``timings.analysis_max_s`` (#1479: the vision budget of a fresh
+    analysis over cached sources), each only when finite and above 0; None without either."""
+    hl = cache.load_json(project / HIGHLIGHTS)
+    timings = hl.get("timings") if isinstance(hl, dict) else None
+    if not isinstance(timings, dict):
+        return None
+    found = [
+        t
+        for t in (_seconds(timings.get("total_s")), _seconds(timings.get("analysis_max_s")))
+        if t is not None
+    ]
+    return max(found) if found else None
 
 
 def project_backup_link(project: Path) -> str | None:
@@ -222,7 +252,6 @@ def reanalyze(
             logger.info(
                 "Style %r is not in the style library (deleted?); using %r", requested, style.name
             )
-    total = (hl.get("timings") or {}).get("total_s")
     # --style auto: the style it chose, and its decision kept (never detected again); for a
     # re-ranked project the block only, as recorded
     auto = st.get("style_requested") == AUTO
@@ -251,7 +280,7 @@ def reanalyze(
         recursive=bool(st.get("recursive")),
         recover=bool(st.get("recover")),
         # the analysis time stays the first run's; this re-rank's is timings.rerank_s
-        earlier_total_s=float(total) if isinstance(total, int | float) else None,
+        earlier_total_s=earlier_total_s(hl),
         detection=detection if isinstance(detection, dict) else None,
         ocr_det_skip=st.get("ocr_det_skip") is True,
         # off for 360 projects (pano.json: also one analysed before crash_moments was recorded)

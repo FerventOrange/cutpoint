@@ -29,6 +29,11 @@ logger = logging.getLogger(__name__)
 # the vision band (#909): the default edit plus k below its cut, k = this share of the edit's
 # moments, at least VISION_BAND_MIN and at most VISION_BAND_MAX
 VISION_BAND_SHARE, VISION_BAND_MIN, VISION_BAND_MAX = 0.3, 2, 24
+# the least analysis time the vision budget measures against (#1479): an analysis over cached
+# sources takes seconds before vision, and a share of that is one call. At the default
+# vision_time_share (0.3) this is 90 s, about 18 calls of qwen3.5:9b at the ~5 s per call
+# measured in #909, enough for the default edit of a highlights kind and the band below its cut
+BUDGET_FLOOR_S = 300.0
 
 
 def prior_group(base: str) -> str:
@@ -99,15 +104,30 @@ def vision_band(
 
 
 def vision_budget(
-    share: float, pre_vision_s: float, earlier_total_s: float | None
+    share: float,
+    pre_vision_s: float,
+    earlier_total_s: float | None,
+    recorded_total_s: float | None = None,
 ) -> tuple[float, str]:
     """The vision step's time budget (#909): ``share`` (``vision_time_share``) of the analysis
     before it. A re-rank measures against the first analysis (``earlier_total_s``, its
-    ``timings.total_s``), as its own run before vision is mostly cached. Returns
-    ``(budget_s, the name of the base)``."""
+    ``timings.total_s``), as its own run before vision is mostly cached, or against
+    :data:`BUDGET_FLOOR_S` when that is larger. An analysis measures
+    against the largest of its own time before vision, ``recorded_total_s`` (the longest
+    analysis the project recorded, ``timings.total_s`` or ``timings.analysis_max_s``,
+    :func:`~cutpoint.reanalyze.project_total_s`; its sources' caches make this run's own time
+    short) and :data:`BUDGET_FLOOR_S` (#1479). Returns ``(budget_s, the name of
+    the base)``: ``"earlier_total_s"``, ``"pre_vision_s"``, ``"recorded_total_s"`` or
+    ``"floor"``."""
     if earlier_total_s is not None:
-        return share * earlier_total_s, "earlier_total_s"
-    return share * pre_vision_s, "pre_vision_s"
+        if earlier_total_s >= BUDGET_FLOOR_S:
+            return share * earlier_total_s, "earlier_total_s"
+        return share * BUDGET_FLOOR_S, "floor"
+    bases = [(pre_vision_s, "pre_vision_s"), (BUDGET_FLOOR_S, "floor")]
+    if recorded_total_s is not None:
+        bases.insert(1, (recorded_total_s, "recorded_total_s"))
+    base_s, name = max(bases, key=lambda b: b[0])  # the first of equal ones
+    return share * base_s, name
 
 
 def cap_reached(now: float, deadline: float, calls: int) -> bool:
@@ -327,10 +347,12 @@ def vision_step(
     vision_time_share: float | None,
     earlier_total_s: float | None,
     vision_cache_only: bool,
+    recorded_total_s: float | None = None,
 ) -> None:
     """:func:`~cutpoint.analyze.rank_parts`'s vision step, in place: the rating of the default edit
     and the band below its cut (:func:`vision_band`), blended in and clamped; ``hl["timings"]`` gets
-    ``vision_s`` and ``hl["settings"]`` the ``vision`` record."""
+    ``vision_s`` and ``hl["settings"]`` the ``vision`` record. ``earlier_total_s`` and
+    ``recorded_total_s``: see :func:`vision_budget`."""
     timings = hl["timings"]
     cands = hl["candidates"]
     rater: VisionRater | None = None
@@ -421,7 +443,9 @@ def vision_step(
                 share = (
                     config.vision_time_share() if vision_time_share is None else vision_time_share
                 )
-                budget_s, budget_base = vision_budget(share, pre_vision_s, earlier_total_s)
+                budget_s, budget_base = vision_budget(
+                    share, pre_vision_s, earlier_total_s, recorded_total_s
+                )
                 n_edit = sum(id(c) in in_edit for c in order)
                 logger.info(
                     "Vision: rating %d moments (%d of the default edit, %d below the cut at "
@@ -453,7 +477,12 @@ def vision_step(
                         timings["vision_s"],
                         budget_s,
                         round(100 * share),
-                        pre_vision_s if earlier_total_s is None else earlier_total_s,
+                        {
+                            "earlier_total_s": earlier_total_s,
+                            "pre_vision_s": pre_vision_s,
+                            "recorded_total_s": recorded_total_s,
+                            "floor": BUDGET_FLOOR_S,
+                        }[budget_base],
                         outcome.skipped_by_cap,
                     )
                 hl["settings"]["vision_used"] = outcome.used

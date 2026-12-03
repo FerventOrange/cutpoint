@@ -16,10 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Cutpoint now needs Python 3.13 (#1487).
+- An activity-profile discovery the model answered unusably is no longer cached for the footage: the next run asks the model again (#1479).
+- `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
+- When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
 
 ### Fixed
 
+- `clips --ids` and `assemble <project> --ids` no longer export an overlapping stretch twice: an id that overlaps one named before it is left out with a warning (#1479).
+- HUD regions land on the HUD of 21:9, 4:3 and vertical footage; such footage is discovered and read again once (#1265).
 - Phone clips with a rotation tag are read, analysed and exported upright at the size they play, instead of squashed or as landscape (#1032).
+- `analyze --vision` on a project whose sources are already cached rates enough moments to matter, instead of one (#1479).
+- The footage check of `--style auto` runs in Cutpoint lite when a vision model answers, and one unusable answer no longer stops it for the other sources (#1479).
 - The project list and the open project call a run that ended with failed steps "incomplete: N failed" instead of "interrupted"; Resume still runs it again (#1520).
 - `config.example.json` no longer sets `"vision": false`, which turned off the footage check of `--style auto`; its notes say what `false` does (#1477).
 - The dialogue step on Ollama finds the same talk stretches each time it reads the same transcript (#1454).
