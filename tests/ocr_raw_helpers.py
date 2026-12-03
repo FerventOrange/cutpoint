@@ -137,7 +137,7 @@ def _run(
     exit_after: int | None = None,
     fail_hw_at: float | None = None,
     on_cut: Any = None,
-    gpu: bool = True,
+    gpu: bool | None = True,
     det_skip: bool = False,
     **kwargs: Any,
 ) -> tuple[list[dict], dict]:
@@ -150,15 +150,17 @@ def _run(
     ``exit_after`` frames ffmpeg exits with code 255 that the decode did not cause; a CUDA
     pass starting at ``fail_hw_at`` gives no frames (the CPU pass does); ``on_cut`` is
     called when a pass ends after ``cut_after`` frames. ``gpu`` False: no GPU decoder fits the
-    source, so a ``hw`` pass is a CPU pass. ``det_skip``: ``OcrParams.det_skip``."""
+    source, so a ``hw`` pass is a CPU pass; None: :func:`~cutpoint.ffmpeg_utils.gpu_pass_for`
+    decides (not faked). ``det_skip``: ``OcrParams.det_skip``."""
     data = preset or _preset()
     monkeypatch.setattr(killfeed, "load_preset", lambda *_a, **_k: preset_from_dict(data))
     monkeypatch.setattr(
         killfeed, "probe", lambda _p: SimpleNamespace(width=1920, height=1080, duration=60.0)
     )
-    monkeypatch.setattr(
-        killfeed, "decoder_for", lambda _p: ffmpeg_utils.HwDecoder("cuda") if gpu else None
-    )
+    if gpu is not None:
+        monkeypatch.setattr(
+            killfeed, "gpu_pass_for", lambda _p: ffmpeg_utils.HwDecoder("cuda") if gpu else None
+        )
     made = [0]
 
     def frames(path, fps, rect, hw, errors, start=0.0, dur=None, cancel=None, exit_codes=None):

@@ -365,6 +365,31 @@ def test_a_failed_cpu_decode_is_not_retried_as_a_gpu_failure(
     assert ("hwaccel decode failed" in caplog.text) is gpu
 
 
+def test_a_rotated_source_on_vaapi_is_read_on_the_cpu_and_not_retried(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """#1032: VAAPI does not turn a rotated picture upright, so its read is the CPU's: a failed
+    pass is not retried as a GPU failure and the stats name no hwaccel."""
+    from cutpoint import ffmpeg_utils  # noqa: PLC0415
+
+    va = ffmpeg_utils.HwDecoder("vaapi", "/dev/dri/renderD128")
+    monkeypatch.setattr(ffmpeg_utils, "decoder_for", lambda _p: va)
+    monkeypatch.setattr(ffmpeg_utils, "display_rotation", lambda _p: 90)
+    starts: list[float] = []
+    with caplog.at_level(logging.WARNING):
+        _, stats = _run(
+            tmp_path,
+            monkeypatch,
+            _Engine(),
+            avoid=[(25.0, 27.0)],
+            fail_at=29.0,
+            starts=starts,
+            gpu=None,
+        )
+    assert starts.count(29.0) == 1
+    assert "hwaccel decode failed" not in caplog.text and not stats["hwaccel"]
+
+
 def test_failed_pass_after_a_cancel_is_not_retried(tmp_path: Path, monkeypatch) -> None:
     cancel = threading.Event()
     cancel.set()

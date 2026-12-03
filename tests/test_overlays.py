@@ -117,7 +117,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr("cutpoint.ffmpeg_utils.decode_raw", decode_raw)
     monkeypatch.setattr("cutpoint.ffmpeg_utils.find_tool", lambda name: name)
     monkeypatch.setattr(
-        "cutpoint.ffmpeg_utils.probe", lambda path: SimpleNamespace(width=1920, height=1080)
+        "cutpoint.ffmpeg_utils.probe",
+        lambda path: SimpleNamespace(width=1920, height=1080, rotation=0),
     )
 
     def run(kinds: tuple[str, ...] = ("scoreboard",), calls: Any = "default", **kw: Any) -> Any:

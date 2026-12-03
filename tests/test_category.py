@@ -432,7 +432,9 @@ def faked_probe(home, tmp_path, monkeypatch):
     state.src.parent.mkdir()
     state.src.write_bytes(b"x")
     monkeypatch.setattr(
-        ffmpeg_utils, "probe", lambda p: SimpleNamespace(duration=60.0, width=640, height=360)
+        ffmpeg_utils,
+        "probe",
+        lambda p: SimpleNamespace(duration=60.0, width=640, height=360, rotation=0),
     )
     monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", lambda *a, **k: {})
     monkeypatch.setattr(category, "has_telemetry", lambda p: False)
@@ -658,7 +660,7 @@ def test_cached_check_reads_a_fresh_record_probes_a_stale_one_and_fails_once(tmp
     remembered for the folder and not retried."""
     from cutpoint import cache, ffmpeg_utils  # noqa: PLC0415
 
-    info = type("Info", (), {"duration": 60.0, "width": 64, "height": 36})()
+    info = type("Info", (), {"duration": 60.0, "width": 64, "height": 36, "rotation": 0})()
     monkeypatch.setattr(ffmpeg_utils, "probe", lambda io: info)
     runs: list[tuple] = []
     answer: list[dict | None] = [{"v": 2, "anchors": []}]
@@ -1075,7 +1077,7 @@ def test_sure_footage_is_never_shown_to_the_vision_model(faked_probe, monkeypatc
 
     from cutpoint import ffmpeg_utils  # noqa: PLC0415
 
-    size = SimpleNamespace(duration=60.0, width=5760, height=2880)
+    size = SimpleNamespace(duration=60.0, width=5760, height=2880, rotation=0)
     monkeypatch.setattr(ffmpeg_utils, "probe", lambda p: size)
     vision = FakeVision()
     found = category.probe_source(faked_probe.src, vision)

@@ -37,7 +37,7 @@ def fresh_warnings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(project, "_flowstate_warned", set())
     # the commands asserted below are the CPU ones, whatever GPU this machine has
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
-    monkeypatch.setattr(render, "decoder_for", lambda _path: None)
+    monkeypatch.setattr(render, "gpu_pass_for", lambda _path: None)
 
 
 def _stitched(tmp_path: Path) -> Path:
@@ -418,7 +418,7 @@ class TestRenderSegmentSendcmd:
     ):
         """AMD: both fisheye inputs are VAAPI-decoded, then come down to the CPU separately."""
         va = ffmpeg_utils.HwDecoder("vaapi", "/dev/dri/renderD128")
-        monkeypatch.setattr(render, "decoder_for", lambda _path: va)
+        monkeypatch.setattr(render, "gpu_pass_for", lambda _path: va)
         src = project.RenderSource("dfisheye", ("a.mp4", "b.mp4"), "dfisheye", True, True, "t")
         path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
         render.render_segment(clip, path, 3.0, 4.0, tmp_path / "v.mp4", src=src, work_dir=tmp_path)
@@ -427,6 +427,20 @@ class TestRenderSegmentSendcmd:
         dl = "hwdownload,format=nv12,format=yuv420p"
         graph = self._filter(args)
         assert graph.startswith(f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]hstack=inputs=2,v360")
+
+    @pytest.mark.parametrize(("rotation", "vaapi_inputs"), [(0, 2), (90, 0)])
+    def test_rotated_inputs_are_not_decoded_on_vaapi(
+        self, clip, tmp_path, ffmpeg, monkeypatch, rotation, vaapi_inputs
+    ):
+        """#1032: VAAPI does not turn a rotated picture upright, so such inputs decode on the CPU."""
+        va = ffmpeg_utils.HwDecoder("vaapi", "/dev/dri/renderD128")
+        monkeypatch.setattr(ffmpeg_utils, "decoder_for", lambda _path: va)
+        monkeypatch.setattr(ffmpeg_utils, "display_rotation", lambda _path: rotation)
+        monkeypatch.setattr(render, "gpu_pass_for", ffmpeg_utils.gpu_pass_for)  # the real rule
+        src = project.RenderSource("dfisheye", ("a.mp4", "b.mp4"), "dfisheye", True, True, "t")
+        path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
+        render.render_segment(clip, path, 3.0, 4.0, tmp_path / "v.mp4", src=src, work_dir=tmp_path)
+        assert ffmpeg[0].count("-hwaccel_device") == vaapi_inputs
 
 
 class TestRenderSegmentGuards:

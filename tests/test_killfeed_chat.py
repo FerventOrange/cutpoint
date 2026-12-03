@@ -334,7 +334,7 @@ def _detect(
     path.write_text(json.dumps(data), encoding="utf-8")
     mp.setattr(killfeed, "load_preset", lambda *_a, **_k: preset_from_dict(data, path))
     mp.setattr(killfeed, "probe", lambda _p: SimpleNamespace(width=1920, height=1080, duration=DUR))
-    mp.setattr(killfeed, "decoder_for", lambda _p: None)
+    mp.setattr(killfeed, "gpu_pass_for", lambda _p: None)
     made = [0]
 
     def frames(
