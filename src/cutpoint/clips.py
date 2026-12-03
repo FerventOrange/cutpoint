@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import ntpath
 import os
@@ -732,7 +733,8 @@ class ExportOptions:
         extend: Padding added to both ends of every clip *after* the tails (see
             :mod:`cutpoint.extend`), clamped to the source and its readable range; a moment's
             ``extend`` / ``extend_start`` / ``extend_end`` override it. The pre-pad in/out
-            points are recorded.
+            points are recorded. Without the speech pass, padding stops where two clips of one
+            source meet (the gap is shared); overlapping picked moments still overlap.
         speech_aware, speech_max_extend, speech_max_lead: Speech-aware boundaries (see
             :mod:`cutpoint.boundaries`; default: the style's ``speech_aware``, on for every
             built-in style) run last: an in or out point inside an utterance moves to its
@@ -981,7 +983,37 @@ def _plan_edges(
                 f"left out: under {boundaries.MIN_BOUNDARY_CLIP_S:g} s beside a fixed edge"
             )
     _warn_sticky_overlap(plans)
+    _split_padding(plans)
     return plans
+
+
+def _split_padding(plans: list[ClipPlan]) -> None:
+    """Padding never makes two clips of one source play the same footage (#1475): where the
+    padded ends of two clips whose picked moments do not overlap meet, the gap between the
+    moments is shared, each side getting half (what one side cannot use goes to the other).
+    Only padding is taken back, never footage of a picked moment."""
+    by_source: dict[str, list[ClipPlan]] = {}
+    for p in plans:
+        if not is_exact(p.entry):
+            by_source.setdefault(p.entry["source"], []).append(p)
+    for group in by_source.values():
+        group.sort(key=lambda p: p.keep)
+        for a, b in itertools.pairwise(group):
+            gap = b.keep[0] - a.keep[1]
+            if gap < 0 or a.end <= b.start:
+                continue
+            pa = max(0.0, a.end - a.keep[1])
+            pb = max(0.0, b.keep[0] - b.start)
+            ta = min(pa, max(gap / 2, gap - pb))
+            tb = min(pb, gap - ta)
+            a.end, b.start = round(a.keep[1] + ta, 3), round(b.keep[0] - tb, 3)
+            for plan, side, got in ((a, "end", ta), (b, "start", tb)):
+                rec = plan.pad_rec
+                if rec is None:
+                    continue
+                rec["applied"][side] = round(got, 3)
+                if got < rec["requested"][side] - 0.001 and side not in rec.get("clamped", []):
+                    rec.setdefault("clamped", []).append(side)
 
 
 def _warn_sticky_overlap(plans: list[ClipPlan]) -> None:
