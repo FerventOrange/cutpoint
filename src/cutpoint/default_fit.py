@@ -18,10 +18,10 @@ from cutpoint.intervals import overlaps
 CLASH_SHARE = (
     0.5  # an automatic pick skips a candidate overlapping a pick by this share of the shorter
 )
-# An automatic pick skips a candidate longer than this share of the target (#1071): a whole
-# stretch of talk of a minute would otherwise fill most of a 90 s edit. Every built-in style's
-# max_len is within it (gaming 12 s of 90, funny 20 of 60, commentary 120 of 750), so it only
-# bites the long moments events make (dialogue stretches).
+# An automatic pick skips a candidate longer than this share of the target (#1071), so one long
+# moment does not fill most of the edit. Every built-in style's max_len is within it (gaming 12 s
+# of 90, funny 20 of 60, commentary 120 of 750). A dialogue stretch (:func:`is_dialogue`) is
+# exempt: analyze keeps it whole on purpose, so it is taken while it fits the target (#1479).
 FIT_SHARE = 1 / 3
 
 
@@ -53,6 +53,13 @@ def length(c: dict[str, Any]) -> float:
     return float(c["duration"])
 
 
+def is_dialogue(c: dict[str, Any]) -> bool:
+    """Whether ``c`` is a dialogue stretch: a candidate a talk stretch widened
+    (``widened_from``) or nominated (a ``dialogue-`` entry in ``signals.events.nominated``)."""
+    nominated = ((c.get("signals") or {}).get("events") or {}).get("nominated") or []
+    return bool(c.get("widened_from")) or any(str(n).startswith("dialogue-") for n in nominated)
+
+
 def pick_best(
     ordered: Iterable[dict[str, Any]],
     *,
@@ -62,7 +69,8 @@ def pick_best(
     clash: bool = True,
 ) -> list[dict[str, Any]]:
     """The candidates of ``ordered`` (best first) that are taken, in that order: a candidate is
-    skipped when it is longer than ``max_len``, does not fit in the room left of ``total``
+    skipped when it is longer than ``max_len`` (not a dialogue stretch, :func:`is_dialogue`),
+    does not fit in the room left of ``total``
     seconds, or (``clash``) mostly overlaps a pick (:func:`clashes`); picking stops at
     ``count`` picks. A ``must_include`` candidate is always taken, past ``total`` too (but not
     past ``count``). A limit that is None does not apply."""
@@ -72,7 +80,7 @@ def pick_best(
         if count is not None and len(picked) >= count:
             break
         if not c.get("must_include") and (
-            (max_len is not None and length(c) > max_len)
+            (max_len is not None and length(c) > max_len and not is_dialogue(c))
             or (total is not None and used + length(c) > total)
             or (clash and clashes(c, picked))
         ):
@@ -88,7 +96,8 @@ def fit_target(candidates: Iterable[dict[str, Any]], target: float) -> list[dict
 
     ``candidates`` are the scored (not visual pool) moments. They are taken must-include first,
     then best score first (a tie keeps the given order). A candidate longer than
-    :data:`FIT_SHARE` of ``target``, that does not fit in the room left, or that mostly overlaps
+    :data:`FIT_SHARE` of ``target`` (unless it is a dialogue stretch, :func:`is_dialogue`), that
+    does not fit in the room left, or that mostly overlaps
     a pick from the same source, is skipped and the next one is tried. A ``must_include`` candidate is always kept, even past ``target``. When nothing is
     picked, the best candidate is, so the edit is never empty. Returns the picks in that order.
     """

@@ -32,7 +32,7 @@ marks the extra notice regions it adds where text shows outside every other
 region with ``"origin": "outside"``, the regions the vision HUD map added
 (:mod:`cutpoint.events.hud_map`) with ``"origin": "vision"`` and the vision model's name for a
 discovered region as ``"label"`` (``kill_feed``, ``chat``, ...); none of them changes the region
-or its cache key.
+or its cache key, but a discovered preset's ``feed`` region labelled ``chat`` is not read.
 """
 
 from __future__ import annotations
@@ -212,49 +212,63 @@ def _regions(data: dict[str, Any], where: str = "preset") -> tuple[Region, ...]:
     return tuple(guard_regions(built, where))
 
 
-# Game-agnostic banner vocabulary for the generic big-text check, merged into
-# every JSON preset's phrases. Matching is fuzzy.
-# Not derived from eventtypes.BANNER_PAYOFFS (#1223): eventtypes imports this module, and the
-# lists differ on purpose. This one is what the big-text check looks for on screen (broad);
-# BANNER_PAYOFFS is what scores, seeds the VLM windows and tails a clip. Changing either list
-# changes detection or ranking; tests/test_event_types.py pins how they differ.
-GENERIC_BANNERS: tuple[str, ...] = (
-    "VICTORY",
-    "DEFEAT",
-    "MISSION COMPLETE",
-    "MISSION ACCOMPLISHED",
-    "MISSION FAILED",
-    "YOU DIED",
-    "YOU WIN",
-    "YOU LOSE",
-    "WASTED",
-    "ELIMINATED",
-    "DESTROYED",
-    "KILLED",
-    "ACE",
-    "ROUND WON",
-    "ROUND LOST",
-    "WON ROUND",
-    "LOST ROUND",
-    "LEVEL UP",
-    "ACHIEVEMENT",
-    "ACHIEVEMENT UNLOCKED",
-    "DOUBLE KILL",
-    "TRIPLE KILL",
-    "MULTI KILL",
-    "KILLING SPREE",
-    "HEADSHOT",
-    "FIRST BLOOD",
-    "WINNER",
-    "GAME OVER",
-    "MATCH POINT",
-    "OVERTIME",
-    "DRAW",
-    "SHOT DOWN",
-    "CHAMPION",
-    "RANK UP",
-    "NEW RECORD",
-)
+# The one banner table (#1479): every generic banner phrase, what it does and its VLM window
+# seed priority. Each phrase is looked for on screen (merged into every JSON preset's phrases;
+# matching is fuzzy, and of nested matches only the longest counts, so "TARGET DESTROYED" is not
+# also "DESTROYED"). Its role says what a banner whose text starts with it does
+# (:mod:`cutpoint.events.eventtypes` derives its lists from here):
+#
+# * ``payoff``: scored (the ``banners`` event type), tails a clip and seeds a VLM window with the
+#   priority given: an outcome, a feat or the player's own death;
+# * ``seed``: seeds a VLM window (``eventtypes.BANNER_SEED``), no points: progress, or a word
+#   too common in other text to score on its own;
+# * ``detect``: recorded only, no seed and no points: shown while a round or match is still open.
+BANNER_ROLES = ("payoff", "seed", "detect")
+BANNERS: dict[str, tuple[str, float | None]] = {
+    # outcomes of a round or match
+    "WON ROUND": ("payoff", 1.3),
+    "ROUND WON": ("payoff", 1.3),
+    "LOST ROUND": ("payoff", 1.3),
+    "ROUND LOST": ("payoff", 1.3),
+    "VICTORY": ("payoff", 1.3),
+    "DEFEAT": ("payoff", 1.3),
+    "YOU WIN": ("payoff", 1.3),
+    "YOU LOSE": ("payoff", 1.3),
+    "WINNER": ("payoff", 1.3),
+    "CHAMPION": ("payoff", 1.3),
+    "GAME OVER": ("payoff", 1.3),
+    # feats
+    "ACE": ("payoff", 2.0),
+    "CLUTCH": ("payoff", 2.0),
+    "DOUBLE KILL": ("payoff", 0.6),
+    "TRIPLE KILL": ("payoff", 0.6),
+    "MULTI KILL": ("payoff", 0.6),
+    "KILLING SPREE": ("payoff", 0.6),
+    "FIRST BLOOD": ("payoff", 0.6),
+    "HEADSHOT": ("payoff", 0.6),
+    "TARGET DESTROYED": ("payoff", 0.6),
+    "SHOT DOWN": ("payoff", 0.6),
+    "MISSION ACCOMPLISHED": ("payoff", 0.6),
+    "MISSION COMPLETE": ("payoff", 0.6),
+    # the player's own end
+    "MISSION FAILED": ("payoff", 0.6),
+    "YOU DIED": ("payoff", 0.6),
+    "WASTED": ("payoff", 0.6),
+    # progress, and words other text uses too ("DRAW YOUR WEAPON", "KILLED BY ...")
+    "LEVEL UP": ("seed", None),
+    "RANK UP": ("seed", None),
+    "ACHIEVEMENT": ("seed", None),
+    "ACHIEVEMENT UNLOCKED": ("seed", None),
+    "NEW RECORD": ("seed", None),
+    "DRAW": ("seed", None),
+    "DESTROYED": ("seed", None),
+    "KILLED": ("seed", None),
+    # shown while a round or match is still open
+    "MATCH POINT": ("detect", None),
+    "OVERTIME": ("detect", None),
+    "ELIMINATED": ("detect", None),
+}
+GENERIC_BANNERS: tuple[str, ...] = tuple(BANNERS)
 
 
 @dataclass
@@ -403,7 +417,19 @@ def is_installed_path(path: Path | None) -> bool:
 
 
 def preset_from_dict(data: dict[str, Any], path: Path | None = None) -> HudPreset:
-    """Build a :class:`HudPreset` from preset JSON (unknown keys are ignored)."""
+    """Build a :class:`HudPreset` from preset JSON (unknown keys are ignored). In a discovered
+    preset, a ``feed`` region the vision model labelled ``chat`` is left out: chat is no kill
+    feed (#1479; discovery leaves it out now, an older preset still has it)."""
+    if data.get("source") == "discovered":
+        data = data | {
+            "regions": [
+                r
+                for r in as_list(data.get("regions"))
+                if not (
+                    isinstance(r, dict) and r.get("kind") == "feed" and r.get("label") == "chat"
+                )
+            ]
+        }
     phrases = tuple(map(str, data.get("banner_phrases", [])))
     events = tuple(e for e in data.get("events") or [] if isinstance(e, dict))
     phrases = tuple(dict.fromkeys([*phrases, *GENERIC_BANNERS, *_event_phrases(events)]))

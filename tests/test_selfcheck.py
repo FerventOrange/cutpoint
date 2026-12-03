@@ -187,6 +187,47 @@ def test_feed_quiet_stays_quiet_when_the_vlm_described_a_source_without_kills() 
     assert selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": stat(22, 1.0)}, calm)) == []
 
 
+def test_feed_quiet_fires_on_a_silent_feed_where_the_rest_of_the_hud_is_read() -> None:
+    """#1491: the feed region reads nothing, the source's banners and score are read, and the
+    vision model's descriptions mention few kills: the feed region failed, not the game."""
+    calm = [{"kind": "vlm", "source": "D:/v/a.mp4", "description": "The player walks."}] * 5
+    hud = [
+        {"kind": "ocr", "type": t, "label": x, "source": "D:/v/a.mp4", "details": {"region": "big"}}
+        for t, x in [("banner", "ROUND WON"), ("banner", "VICTORY")] * 3
+    ]
+    found = selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": stat(0, 1.0)}, calm + hud))
+    assert codes(found) == ["feed_quiet"] and found[0]["files"] == ["D:/v/a.mp4"]
+    assert "a.mp4: 0 lines" in found[0]["message"]
+    # the feed's own rows are not the rest of the HUD
+    feed = [h | {"details": {"region": "r0"}} for h in hud]
+    assert selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": stat(0, 1.0)}, calm + feed)) == []
+
+
+def test_feed_quiet_does_not_count_multikills_as_kill_game_evidence() -> None:
+    """Multikills are built from feed kills: only payoff banners outside the feed count."""
+    calm = [{"kind": "vlm", "source": "D:/v/a.mp4", "description": "The player walks."}] * 5
+    hud = [
+        {
+            "kind": "ocr",
+            "type": "multikill",
+            "label": "DOUBLE KILL (Ash, Bo)",
+            "source": "D:/v/a.mp4",
+            "details": {"region": "big"},
+        }
+    ] * 5
+    assert selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": stat(0, 1.0)}, calm + hud)) == []
+
+
+def test_feed_quiet_skips_a_calm_source_whose_hud_reads_no_kill_game_evidence() -> None:
+    """Notices and score changes show in games without kills too: no reason to doubt the VLM."""
+    calm = [{"kind": "vlm", "source": "D:/v/a.mp4", "description": "The player walks."}] * 5
+    hud = [
+        {"kind": "ocr", "type": t, "label": x, "source": "D:/v/a.mp4", "details": {"region": r}}
+        for t, x, r in [("notice", "LAP 2", "n0"), ("score", "1 > 2", "score")] * 5
+    ]
+    assert selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": stat(0, 1.0)}, calm + hud)) == []
+
+
 def test_feed_quiet_still_fires_when_kills_are_described() -> None:
     siege = with_vlm(ev_of({"a.mp4": stat(22, 1.0)}, vlm_kills(72)))
     assert codes(selfcheck.feed_quiet(hl_of(), siege)) == ["feed_quiet"]

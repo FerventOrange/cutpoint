@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat lengths and the preview update after a re-transcription or a HUD preset edit, without a re-analysis (#1390).
 - AI Chat: an unexpected error in one edit no longer ends the turn (#1393).
 - `clips` and `assemble` on a 360 project stitch the recordings first, as the UI export does; `--no-stitch` skips it (#1405).
+- Gameplay banners such as CLUTCH, HEADSHOT, FIRST BLOOD, YOU WIN and GAME OVER are found without a preset and count as highlights (#1479).
+- A HUD region the vision model calls stream chat is no longer read as a kill feed (#1479).
+- The default pick keeps a whole dialogue stretch longer than a third of the target length when it fits (#1479).
+- The `feed_quiet` self-check warns when the kill feed reads nothing while the rest of the HUD is read (#1491).
 - A source replaced at the same path no longer brings back its old dialogue or crashes, and two sources with one file name keep their own transcript lines (#1479).
 - Excited repeats such as "No! No! No!" stay in the transcript (#1479).
 - A score that moves by more than one at once (tennis 15, 30, 40) keeps its score events instead of switching the readout off (#1479).
