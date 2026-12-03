@@ -236,6 +236,27 @@ one computed:
 ]
 ```
 
+Separate caches make Whisper run again for each variant, and its transcript can differ by
+hundreds of lines, which changes the dialogue cache key and so the dialogue stretches the
+variant ranks: the comparison then measures that noise (#1084). Give a variant
+`"reuse": ["transcript", "dialogue"]` to start from the baseline's results instead:
+
+```json
+{"name": "branch", "cache": "cache-branch", "reuse": ["transcript", "dialogue"]}
+```
+
+Before the variant runs a source, the baseline's `transcript-*.json` and
+`fallback-transcript-*.json` (`transcript`) and `dialogue-*.json` (`dialogue`) of that source
+are copied into the variant's cache; everything else runs as usual. The baseline (the first
+variant) runs all its sources first, and a variant that reuses fails a source whose baseline
+cache has none of these files (the error names the baseline's cache and says how to run it again) instead of running
+without them. The copied files' hashes are part of the variant's reuse stamp, so a changed
+baseline transcript runs the variant again. `reuse` needs a `cache` of its own for the variant
+(with a shared cache it has no effect, and the bench says so), is not allowed on the baseline and
+is a manifest field only (not in `--variant`). A variant that reuses the transcript but has a
+different `--model` or `--language` than the baseline gets a WARNING naming the option: the
+baseline's transcript is used anyway.
+
 The first variant is the baseline; each other one is compared against it. Without variants
 there is one, `base`. `--compare A.json B.json` compares two earlier results files the same way
 and prints the comparison (it writes no file); a file that is not a bench results file is an

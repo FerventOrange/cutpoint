@@ -1127,3 +1127,181 @@ def test_results_of_an_older_schema_are_refused_by_the_gate():
     cmp = bench.compare_results(old, run_result("B", BASE), bench.GateRules())
     assert cmp["gate"]["verdict"] == "refused"
     assert any("schema differs" in r for r in cmp["refusals"])
+
+
+# -- reuse of the baseline's transcript and dialogue caches (#1084) -----------------------------
+
+
+def reuse_manifest(tmp_path, reuse=("transcript", "dialogue"), args=()):
+    return write_manifest(
+        tmp_path,
+        [source("a")],
+        variants=[
+            {"name": "base"},
+            {"name": "branch", "cache": "cache-b", "reuse": list(reuse), "args": list(args)},
+        ],
+    )
+
+
+def baseline_cache_files(manifest, names):
+    """Write ``names`` into the baseline's per-source cache folder of source ``a``."""
+    root = manifest.parent
+    src = bench.Source("a", root / "footage" / "a.mp4", "gameplay", "gameplay-kills", False)
+    (folder,) = bench._cache_folders(src, root / "cache")
+    folder.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        (folder / n).write_text(n)
+    return folder
+
+
+def branch_folder(manifest):
+    root = manifest.parent
+    src = bench.Source("a", root / "footage" / "a.mp4", "gameplay", "gameplay-kills", False)
+    return bench._cache_folders(src, root / "cache-b")[0]
+
+
+ARGV = ["--sample-interval", "0"]
+
+
+def test_reuse_copies_the_transcript_and_dialogue_files_into_the_variants_cache(tmp_path, fake_run):
+    manifest = reuse_manifest(tmp_path)
+    folder = baseline_cache_files(
+        manifest,
+        ["transcript-medium.json", "fallback-transcript-small.json", "dialogue-k1.json",
+         "loudness.json"],
+    )  # fmt: skip
+    assert bench.main([str(manifest), *ARGV]) == 0
+    mine = branch_folder(manifest)
+    assert sorted(p.name for p in mine.iterdir()) == [
+        "dialogue-k1.json", "fallback-transcript-small.json", "transcript-medium.json",
+    ]  # fmt: skip
+    assert (mine / "transcript-medium.json").read_text() == "transcript-medium.json"
+    assert (folder / "transcript-medium.json").exists()  # a copy: the baseline keeps its own
+    stamp = json.loads((manifest.parent / "runs/branch/a.stamp.json").read_text())
+    assert sorted(stamp["reuse"]) == sorted(f"{folder.name}/{p.name}" for p in mine.iterdir())
+    assert not (manifest.parent / "runs/base/a.stamp.json").read_text().count('"reuse"')
+
+
+def test_reuse_of_one_kind_copies_only_that_kind(tmp_path, fake_run):
+    manifest = reuse_manifest(tmp_path, reuse=["dialogue"])
+    baseline_cache_files(manifest, ["transcript-medium.json", "dialogue-k1.json"])
+    assert bench.main([str(manifest), *ARGV]) == 0
+    assert [p.name for p in branch_folder(manifest).iterdir()] == ["dialogue-k1.json"]
+
+
+def test_reuse_warns_when_a_transcription_option_differs(tmp_path, fake_run, caplog):
+    manifest = reuse_manifest(tmp_path, args=["--model", "small"])
+    baseline_cache_files(manifest, ["transcript-medium.json"])
+    with caplog.at_level("WARNING"):
+        assert bench.main([str(manifest), *ARGV]) == 0
+    warned = [r.getMessage() for r in caplog.records if "--model small" in r.getMessage()]
+    assert warned and "baseline's transcript is reused" in warned[0]
+    assert len(fake_run.analyzed()) == 2  # it ran anyway
+
+
+def test_reuse_does_not_warn_when_the_options_match(tmp_path):
+    base = bench.Variant("base", ["--model=small"])
+    same = bench.Variant("v", ["--model", "small"], reuse=["transcript"])
+    other = bench.Variant("w", ["--language", "de"], reuse=["transcript"])
+    assert bench.reuse_warnings(same, base) == []
+    assert any("--language de" in w for w in bench.reuse_warnings(other, base))
+    dialogue_only = bench.Variant("d", ["--model", "tiny"], reuse=["dialogue"])
+    assert bench.reuse_warnings(dialogue_only, base) == []
+
+
+def test_a_changed_baseline_file_runs_the_variant_again(tmp_path, fake_run):
+    manifest = reuse_manifest(tmp_path)
+    folder = baseline_cache_files(manifest, ["transcript-medium.json"])
+    argv = [str(manifest), *ARGV]
+    assert bench.main(argv) == 0
+    assert len(fake_run.calls) == 2
+    assert bench.main(argv) == 0
+    assert len(fake_run.calls) == 2  # same hashes: reused
+    (folder / "transcript-medium.json").write_text("a new transcript")
+    assert bench.main(argv) == 0
+    assert fake_run.analyzed() == ["a", "a", "a"]  # base reused, the branch again
+    assert len(fake_run.calls) == 3
+
+
+def test_reuse_without_baseline_files_fails_the_source_clearly(tmp_path, fake_run):
+    manifest = reuse_manifest(tmp_path)
+    assert bench.main([str(manifest), *ARGV]) == 3  # the lost source fails the gate
+    assert len(fake_run.calls) == 1  # the baseline's; the branch never started
+    res = {r["variant"]["name"]: r for r in results_files(manifest).values()}
+    run = res["branch"]["sources"][0]
+    assert run["run"]["status"] == "failed"
+    assert run["run"]["error"]["code"] == "reuse_missing"
+    assert "baseline's cache" in run["errors"][0]
+
+
+def test_reuse_is_validated():
+    with pytest.raises(ValueError, match="reuse must be a list of transcript, dialogue"):
+        bench.parse_variant({"name": "v", "reuse": ["audio"]}, "variant 1")
+    with pytest.raises(ValueError, match="reuse must be a list"):
+        bench.parse_variant({"name": "v", "reuse": "transcript"}, "variant 1")
+    assert bench.parse_variant({"name": "v", "reuse": ["dialogue", "dialogue"]}, "v").reuse == [
+        "dialogue"
+    ]
+    with pytest.raises(ValueError, match="baseline"):
+        bench.check_variants([bench.Variant("base", reuse=["transcript"])])
+
+
+def test_reuse_with_a_shared_cache_is_a_noop_with_a_warning(tmp_path, fake_run, caplog):
+    manifest = write_manifest(
+        tmp_path,
+        [source("a")],
+        variants=[{"name": "base"}, {"name": "b2", "reuse": ["transcript"]}],
+    )
+    with caplog.at_level("WARNING"):
+        assert bench.main([str(manifest), *ARGV]) == 0
+    assert any("reuse has no effect" in r.getMessage() for r in caplog.records)
+    assert len(fake_run.calls) == 2
+
+
+def folder_source(tmp_path):
+    root = tmp_path / "set"
+    (root / "sub").mkdir(parents=True)
+    (root / "a.mp4").write_bytes(b"aa")
+    (root / "sub" / "b.mp4").write_bytes(b"bbb")
+    return bench.Source("set", root, "gameplay", "gameplay-kills", False)
+
+
+def test_reuse_seeds_every_video_of_a_folder_source_and_follows_recursive(tmp_path):
+    src = folder_source(tmp_path)
+    base, mine = tmp_path / "cache", tmp_path / "cache-b"
+    for recursive in (False, True):
+        for folder in bench._cache_folders(src, base, recursive):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "transcript-medium.json").write_text(folder.name)
+    flat = bench.Variant("v", reuse=["transcript"])
+    deep = bench.Variant("v", ["--recursive"], reuse=["transcript"])
+    assert len(bench.seed_cache(flat, src, base, mine)) == 1
+    seeded = bench.seed_cache(deep, src, base, mine)
+    assert len(seeded) == 2
+    names = {k.split("/")[0] for k in seeded}
+    assert names == {f.name for f in bench._cache_folders(src, mine, True)}
+    for folder in bench._cache_folders(src, mine, True):
+        assert (folder / "transcript-medium.json").read_text() == folder.name
+
+
+def test_reuse_error_for_a_wiped_baseline_cache_says_how_to_run_it_again(tmp_path):
+    src = folder_source(tmp_path)
+    stamp = tmp_path / "runs" / "base" / "set.stamp.json"
+    with pytest.raises(ValueError) as err:
+        bench.seed_cache(
+            bench.Variant("v", reuse=["transcript", "dialogue"]),
+            src,
+            tmp_path / "cache",
+            tmp_path / "cache-b",
+            stamp,
+        )
+    msg = str(err.value)
+    assert "its run failed, or its cache was cleared after it ran" in msg
+    assert "--rerun" in msg and str(stamp) in msg and "transcript or dialogue" in msg
+    assert "did its run fail" not in msg
+
+
+@pytest.mark.parametrize("bad", [[["transcript"]], [{"a": 1}], [None], [3]])
+def test_reuse_entries_that_are_not_strings_are_a_value_error(bad):
+    with pytest.raises(ValueError, match="reuse must be a list of"):
+        bench.parse_variant({"name": "v", "reuse": bad}, "variant 1")

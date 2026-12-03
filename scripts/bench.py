@@ -21,6 +21,12 @@ The manifest (keep it and the label files out of the repository; paths are relat
                   "bucket": "gameplay-nokills", "labels": "labels/race-1.json",
                   "holdout": false, "note": "free text"}]}
 
+- ``variants[].reuse`` (optional, not for the first variant, which is the baseline): a list of
+  ``transcript`` and ``dialogue``. Before a variant runs a source, the baseline's cached
+  ``transcript-*.json``, ``fallback-transcript-*.json`` (``transcript``) and ``dialogue-*.json``
+  (``dialogue``) of that source are copied into the variant's own ``cache``, so Whisper and the
+  dialogue reader do not run again with another result (#1084). The hashes of the copied files
+  are part of the variant's reuse stamp. Needs a ``cache`` of its own for the variant.
 - ``category``: the true footage category (``cutpoint.category.CATEGORIES``); for ``mixed`` the
   category of most of the footage by duration, set by the labeller.
 - ``also`` (optional): further categories a detection may give and still count right, for
@@ -63,6 +69,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import statistics
@@ -80,9 +87,11 @@ from typing import Any
 import requests
 
 from cutpoint import __version__, extras, folders, paths, reset_state
+from cutpoint import cache as source_cache
 from cutpoint.category import CATEGORIES
 from cutpoint.events.menu_spans import source_menu_spans
 from cutpoint.intervals import merge
+from cutpoint.utils import find_videos
 
 logger = logging.getLogger(__name__)
 
@@ -286,6 +295,7 @@ class Variant:
     args: list[str] = field(default_factory=list)
     cutpoint: list[str] | None = None  # None: ``python -m cutpoint`` of this interpreter
     cache: Path | None = None  # None: the bench's shared cache
+    reuse: list[str] = field(default_factory=list)  # REUSE_KINDS seeded from the baseline's cache
 
     def command(self) -> list[str]:
         return list(self.cutpoint) if self.cutpoint else [sys.executable, "-m", "cutpoint"]
@@ -296,6 +306,7 @@ class Variant:
             "args": self.args,
             "cutpoint": self.command(),
             "cache": str(self.cache) if self.cache else None,
+            "reuse": self.reuse,
         }
 
 
@@ -332,6 +343,17 @@ def _argv(value: Any, where: str) -> list[str]:
     raise ValueError(f"{where} must be a string or a list of strings")
 
 
+#: What a variant's ``reuse`` can name -> the per-source cache files copied from the
+#: baseline's cache before the variant runs (#1084).
+REUSE_KINDS = {
+    "transcript": ("transcript-*.json", "fallback-transcript-*.json"),
+    "dialogue": ("dialogue-*.json",),
+}
+#: ``analyze`` options that change the transcript; a seeded variant that differs from the
+#: baseline in one gets a warning (the baseline's transcript is used anyway).
+TRANSCRIPTION_OPTIONS = ("--model", "--language")
+
+
 def parse_variant(raw: Any, where: str, base: Path | None = None) -> Variant:
     """A variant; its ``cache`` is relative to ``base`` (the manifest's folder)."""
     if not isinstance(raw, dict) or not isinstance(raw.get("name"), str):
@@ -342,11 +364,17 @@ def parse_variant(raw: Any, where: str, base: Path | None = None) -> Variant:
     cutpoint, cache = raw.get("cutpoint"), raw.get("cache")
     if cache is not None and (not isinstance(cache, str) or not cache):
         raise ValueError(f"{where}: cache must be a folder path")
+    reuse = raw.get("reuse") or []
+    if not isinstance(reuse, list) or any(
+        not isinstance(r, str) or r not in REUSE_KINDS for r in reuse
+    ):
+        raise ValueError(f"{where}: reuse must be a list of {', '.join(REUSE_KINDS)}")
     return Variant(
         name,
         _argv(raw.get("args") or [], f"{where}: args"),
         _argv(cutpoint, f"{where}: cutpoint") if cutpoint else None,
         paths.absolute((base or Path()) / cache) if cache else None,
+        list(dict.fromkeys(reuse)),
     )
 
 
@@ -363,6 +391,8 @@ def check_variants(variants: list[Variant]) -> list[Variant]:
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
         raise ValueError(f"variant names must be unique: {', '.join(dup)}")
+    if variants and variants[0].reuse:
+        raise ValueError(f"{variants[0].name}: the baseline (first variant) cannot reuse a cache")
     return variants or [Variant("base")]
 
 
@@ -814,12 +844,98 @@ def file_sha256(path: Path) -> str | None:
         return None
 
 
+def _option_value(args: Sequence[str], option: str) -> str | None:
+    """The value of ``option`` (``--model X`` or ``--model=X``) in ``args``, the last one."""
+    value = None
+    for i, a in enumerate(args):
+        if a == option and i + 1 < len(args):
+            value = args[i + 1]
+        elif a.startswith(option + "="):
+            value = a.partition("=")[2]
+    return value
+
+
+def reuse_warnings(variant: Variant, baseline: Variant) -> list[str]:
+    """The transcription options that differ between a variant that reuses the baseline's
+    transcript and the baseline."""
+    if "transcript" not in variant.reuse:
+        return []
+    out = []
+    for opt in TRANSCRIPTION_OPTIONS:
+        mine, theirs = _option_value(variant.args, opt), _option_value(baseline.args, opt)
+        if mine != theirs:
+            out.append(
+                f"{variant.name}: {opt} {mine or '(default)'} differs from the baseline's "
+                f"{theirs or '(default)'}, but the baseline's transcript is reused"
+            )
+    return out
+
+
+def _cache_folders(source: Source, root: Path, recursive: bool = False) -> list[Path]:
+    """The per-source cache folder of every video of ``source`` under the cache ``root``
+    (cutpoint's own naming, :func:`cutpoint.cache.source_folder`); ``recursive``: the videos
+    of sub-folders too, as ``analyze --recursive`` finds them."""
+    videos = find_videos(source.input, recursive=recursive)
+    previous = os.environ.get("CUTPOINT_CACHE_DIR")
+    os.environ["CUTPOINT_CACHE_DIR"] = str(root)
+    try:
+        return [source_cache.source_folder(v) for v in videos]
+    finally:
+        if previous is None:
+            os.environ.pop("CUTPOINT_CACHE_DIR", None)
+        else:
+            os.environ["CUTPOINT_CACHE_DIR"] = previous
+
+
+def seed_cache(
+    variant: Variant,
+    source: Source,
+    baseline_cache: Path,
+    cache: Path,
+    baseline_stamp: Path | None = None,
+) -> dict:
+    """Copy the baseline's transcript and dialogue files of ``source`` (the kinds in
+    ``variant.reuse``) into the variant's cache; returns ``{folder name/file: sha256}`` of the
+    files copied, for the reuse stamp.
+
+    Raises:
+        ValueError: The baseline's cache has none of them for this source (its run failed, or
+            its cache was cleared after it ran).
+    """
+    seeded: dict[str, str] = {}
+    recursive = "--recursive" in variant.args
+    pairs = zip(
+        _cache_folders(source, baseline_cache, recursive),
+        _cache_folders(source, cache, recursive),
+        strict=True,
+    )
+    for src_dir, dst_dir in pairs:
+        for kind in variant.reuse:
+            for pattern in REUSE_KINDS[kind]:
+                for f in sorted(src_dir.glob(pattern)) if src_dir.is_dir() else []:
+                    dst_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(f, dst_dir / f.name)
+                    seeded[f"{src_dir.name}/{f.name}"] = file_sha256(f) or ""
+    if not seeded:
+        raise ValueError(
+            f"{variant.name} / {source.id}: the baseline's cache {baseline_cache} has no "
+            f"{' or '.join(variant.reuse)} files for this source: its run failed, or its cache "
+            f"was cleared after it ran (run the bench with --rerun, or delete {baseline_stamp})"
+        )
+    return seeded
+
+
 def job_stamp(
-    identity: dict[str, Any], variant: Variant, source: Source, cache: Path
+    identity: dict[str, Any],
+    variant: Variant,
+    source: Source,
+    cache: Path,
+    seeded: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """What makes a run reusable: the cutpoint, its settings (the config file the run reads,
-    the cache) and the input."""
+    the cache), the input and the hashes of the files seeded from the baseline's cache."""
     return {
+        **({"reuse": seeded} if seeded else {}),
         "cutpoint": identity["cutpoint"],
         "version": identity["version"],
         "git": identity["git_src"],
@@ -868,12 +984,13 @@ def run_job(
     rerun: bool,
     interval: float,
     ollama_url: str | None,
+    seeded: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Analyze one source for one variant with ``cache`` as its cache (or reuse the matching
     earlier run). A command that cannot start is a failed job; a Ctrl+C (or any other
     exception) stops analyze (:func:`stop_analyze`) and is raised again."""
     stamp_path = project.with_name(project.name + STAMP_SUFFIX)
-    stamp = job_stamp(identity, variant, source, cache)
+    stamp = job_stamp(identity, variant, source, cache, seeded)
     if not rerun and (project / "highlights.json").is_file():
         with contextlib.suppress(OSError, ValueError):
             if json.loads(stamp_path.read_text(encoding="utf-8")) == stamp:
@@ -1758,8 +1875,15 @@ def run_bench(
     chosen = [s for s in m.sources if holdout or not s.holdout]
     created = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = []
+    base_cache = variants[0].cache or cache
     for variant in variants:
         vcache = variant.cache or cache
+        for w in reuse_warnings(variant, variants[0]):
+            logger.warning("%s", w)
+        if variant.reuse and vcache.resolve() == base_cache.resolve():
+            logger.warning(
+                "%s: reuse has no effect, the variant shares the baseline's cache", variant.name
+            )
         identity = identify(variant, {**os.environ, "CUTPOINT_CACHE_DIR": str(vcache)})
         entries = []
         for source in chosen:
@@ -1768,7 +1892,29 @@ def run_bench(
                 run = {"status": "given", "project": str(project), "samples": None}
             else:
                 project = bench / "runs" / variant.name / source.id
-                run = run_job(
+                seeded = None
+                failed = None
+                if variant.reuse and vcache.resolve() != base_cache.resolve():
+                    try:
+                        seeded = seed_cache(
+                            variant,
+                            source,
+                            base_cache,
+                            vcache,
+                            bench / "runs" / variants[0].name / f"{source.id}{STAMP_SUFFIX}",
+                        )
+                    except (OSError, ValueError) as err:
+                        logger.error("%s", err)
+                        failed = {
+                            "status": "failed",
+                            "project": str(project),
+                            "returncode": None,
+                            "seconds": 0.0,
+                            "error": {"code": "reuse_missing", "message": str(err)},
+                            "warnings": [],
+                            "samples": None,
+                        }
+                run = failed or run_job(
                     variant,
                     source,
                     project,
@@ -1777,6 +1923,7 @@ def run_bench(
                     rerun=rerun,
                     interval=interval,
                     ollama_url=ollama_url,
+                    seeded=seeded,
                 )
             entry = source_entry(source) | {"run": run}
             if run["status"] == "failed":
