@@ -6,7 +6,6 @@ import importlib.util
 import json
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -18,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cutpoint import analyze, cache, clips, config, paths, reset_state
+from cutpoint import analyze, cache, clips, config, ffmpeg_utils, paths, reset_state
 from cutpoint.errors import FFmpegNotFoundError
 from cutpoint.ffmpeg_utils import MediaInfo, find_tool
 
@@ -75,7 +74,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             monkeypatch.delenv(name)
     # ffmpeg found off PATH (CUTPOINT_FFMPEG, WinGet folders) stays found once those are cleared.
     for name, exe in _FFMPEG.items():
-        if shutil.which(name) != exe:
+        if ffmpeg_utils._on_path(name) != exe:
             monkeypatch.setenv(f"CUTPOINT_{name.upper()}", exe)
     # A user's TORCH_HOME would point paths.detector_weights() at their real checkpoint. The
     # setenv records its value (or its absence), so a TORCH_HOME apply_torch_home sets during
