@@ -3158,7 +3158,7 @@ function cutIndex() {
 
 const cutName = (s) => shownName(cands().find((c) => c.id === s.id), s.label) || s.id;
 
-/** Enter or leave Cut mode: only the stage's layout, the caller renders. The mode switch sits in the title row, as the player's bar is hidden. */
+/** Enter or leave Cut mode: only the stage's layout, the caller renders. The mode switch sits under the cut's pictures, where the player's bar was, as that bar is hidden. */
 function setCut(on) {
   if (cutDrag && !on) dropCutDrag();
   S.cutMode = on;
@@ -3166,7 +3166,7 @@ function setCut(on) {
   $('#stageBody').classList.toggle('cut-mode', on);
   $('#cutView').hidden = !on;
   const had = document.activeElement;
-  (on ? $('.stage-head') : $('.transport')).append($('#stageMode'));
+  (on ? $('.cut-pics') : $('.transport')).append($('#stageMode'));
   if (had?.closest?.('#stageMode')) had.focus(); // moving an element drops its focus
   renderSeqPlay();
   if (!on) precueCut(); // releases a spare opened for a cut

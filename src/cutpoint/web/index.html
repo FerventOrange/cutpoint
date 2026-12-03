@@ -141,7 +141,7 @@
             <button type="button" id="retryBtn" class="btn small" hidden>Retry preview</button>
             <span class="spacer"></span>
             <div class="transport-end"></div>
-            <!-- what the stage shows: the selected clip (with its trim), the cut after it or the whole sequence. Cut mode moves the switch to the title row -->
+            <!-- what the stage shows: the selected clip (with its trim), the cut after it or the whole sequence. Cut mode moves the switch under the cut's pictures -->
             <div id="stageMode" class="seg stage-mode" role="group" aria-label="Stage mode">
               <button type="button" class="seg-btn" data-mode="clip" aria-pressed="true">Clip</button>
               <button type="button" class="seg-btn" data-mode="cut" aria-pressed="false" aria-disabled="true" title="Cut mode needs a sequence of at least two clips.">Cut</button>
@@ -151,17 +151,20 @@
         </div>
         <!-- Cut mode: the join of two neighbouring sequence clips, in place of the player while it does not play -->
         <section id="cutView" class="cut-view" aria-label="Cut between two clips" hidden>
-          <div class="cut-frames">
-            <figure class="cut-frame">
-              <img id="cutOutFrame" alt="" draggable="false">
-              <figcaption id="cutOutName" class="cut-tag"></figcaption>
-              <span id="cutOutTime" class="cut-tag cut-time tc"></span>
-            </figure>
-            <figure class="cut-frame">
-              <img id="cutInFrame" alt="" draggable="false">
-              <figcaption id="cutInName" class="cut-tag"></figcaption>
-              <span id="cutInTime" class="cut-tag cut-time tc"></span>
-            </figure>
+          <!-- the pictures and, under them, the mode switch: it sits where the player's bar was, so choosing Cut does not move it -->
+          <div class="cut-pics">
+            <div class="cut-frames">
+              <figure class="cut-frame">
+                <img id="cutOutFrame" alt="" draggable="false">
+                <figcaption id="cutOutName" class="cut-tag"></figcaption>
+                <span id="cutOutTime" class="cut-tag cut-time tc"></span>
+              </figure>
+              <figure class="cut-frame">
+                <img id="cutInFrame" alt="" draggable="false">
+                <figcaption id="cutInName" class="cut-tag"></figcaption>
+                <span id="cutInTime" class="cut-tag cut-time tc"></span>
+              </figure>
+            </div>
           </div>
           <div class="cut-bar">
             <button type="button" id="cutPlayBtn" class="btn primary"></button>

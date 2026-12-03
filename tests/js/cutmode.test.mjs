@@ -103,7 +103,18 @@ test('Cut needs two clips: disabled with its reason until then, and Cut mode sho
   assert.equal(m.$('#cutInName').textContent, '2 · first frame');
   assert.equal(m.$('#cutOutTime').textContent, 'out 0:18.0');
   assert.equal(m.$('#cutInTime').textContent, 'in 1:40.0');
-  assert.ok(m.$('.stage-head').contains(m.$('#stageMode')), 'the switch stays reachable: the player bar is hidden');
+  assert.ok(!m.$('.stage-head').contains(m.$('#stageMode')), 'the switch does not jump to the title row (#1468)');
+  assert.equal(m.$('#stageMode').parentElement, m.$('.cut-pics'), 'it sits under the pictures, where the player bar was');
+  assert.ok(m.$('.cut-pics').contains(m.$('.cut-frames')), 'in the same box as the pictures');
+  const after = (a, b) => Boolean(a.compareDocumentPosition(b) & m.w.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(after(m.$('.cut-frames'), m.$('#stageMode')) && after(m.$('#stageMode'), m.$('#cutPlayBtn')), 'tab order: pictures, switch, then the cut bar');
+});
+
+test('Sequence mode leaves the switch in the player bar (#1468)', async (t) => {
+  const m = await stage(t, { project: withSegments('h001', 'h002') });
+  await m.click('#stageMode [data-mode=sequence]');
+  assert.ok(m.$('.transport').contains(m.$('#stageMode')));
+  assert.ok(!m.$('.cut-pics').contains(m.$('#stageMode')));
 });
 
 test('Clip takes the stage back: the switch returns to the player bar and the clip title to the head', async (t) => {
