@@ -291,6 +291,50 @@ echo "hint=$OLLAMA_HINT"
     assert "curl -fsSL https://ollama.com/install.sh | sh" in done.stdout
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("sh") is None,
+    reason="install.sh is POSIX-only (Git Bash mangles the sh -c script on Windows)",
+)
+@pytest.mark.parametrize(
+    ("value", "on"),
+    [("", 0), ("0", 0), ("no", 0), ("No", 0), ("NO", 0), ("false", 0), ("False", 0),
+     ("FALSE", 0), ("off", 0), ("Off", 0), ("OFF", 0), ("1", 1), ("yes", 1), ("true", 1),
+     ("cuda", 1)],
+)  # fmt: skip
+def test_install_sh_is_on_reads_off_values_in_any_case(value, on):
+    """`CUTPOINT_LITE=False` or `Off` installed lite: only some spellings counted as off (#1476)."""
+    harness = _install_sh_functions() + f"is_on '{value}'\n"
+    done = subprocess.run(
+        ["sh", "-c", harness], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert done.returncode == (0 if on else 1), done.stderr
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("sh") is None,
+    reason="install.sh is POSIX-only (Git Bash mangles the sh -c script on Windows)",
+)
+@pytest.mark.parametrize(("no_ffmpeg", "code"), [(0, 1), (1, 0)])
+def test_install_sh_exits_non_zero_when_ffmpeg_is_missing_after_the_install(no_ffmpeg, code):
+    """A failed ffmpeg install ended with exit 0 and "Cutpoint is installed" (#1476); only
+    --no-ffmpeg makes it a success."""
+    harness = (
+        _install_sh_functions()
+        + f"""
+parse_args() {{ NO_FFMPEG={no_ffmpeg}; DRY_RUN=0; }}; detect_os() {{ :; }}; setup_path() {{ :; }}; choose_backend() {{ :; }}
+resolve_source() {{ :; }}; install_ffmpeg() {{ FFMPEG_MISSING=1; }}; ensure_uv() {{ :; }}; sync_bin_dir() {{ :; }}
+install_cutpoint() {{ :; }}; update_shell() {{ :; }}; verify() {{ :; }}
+optional_downloads() {{ :; }}; summary() {{ :; }}
+LITE=0; BACKEND=cpu; BACKEND_WHY=x; SOURCE=x
+main
+"""
+    )
+    done = subprocess.run(
+        ["sh", "-c", harness], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert done.returncode == code, done.stderr
+
+
 @pytest.mark.slow
 def test_the_wheel_ships_the_web_page_skill_guide_and_activity_profiles(tmp_path):
     """The UI, ``cutpoint skill``, ``cutpoint guide`` and the activity profiles read files
@@ -321,3 +365,235 @@ def test_the_wheel_ships_the_web_page_skill_guide_and_activity_profiles(tmp_path
     assert {"events", "gpu"} <= set(meta.get_all("Provides-Extra"))
     assert {"ui", "keyring"}.isdisjoint(meta.get_all("Provides-Extra"))
     assert "ski" not in set(meta.get_all("Provides-Extra"))
+
+
+# --------------------------------------------------------------------------- installer defaults
+
+_POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("sh") is None,
+    reason="install.sh is POSIX-only (Git Bash mangles the sh -c script on Windows)",
+)
+
+
+def _run_install_sh(snippet: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["sh", "-c", _install_sh_functions() + snippet],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+_FAKE_TERMINAL = """
+ASSUME_YES={yes}; DRY_RUN=0; LITE=0; OLLAMA_CHOICE=0
+has_tty() {{ {tty}; }}
+read_tty_reply() {{ reply='{reply}'; }}
+offer_ollama() {{ OLLAMA_UP=1; }}
+run() {{ echo "RAN $*"; }}
+optional_downloads
+echo "setup=$SETUP_DONE pull=$OLLAMA_DONE"
+"""
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("tty", "reply", "yes", "ran"),
+    [
+        ("true", "", 0, True),  # Enter on a terminal: Yes
+        ("true", "y", 0, True),
+        ("true", "n", 0, False),
+        ("false", "", 0, False),  # no terminal, no --yes: No
+        ("false", "", 1, True),  # no terminal, --yes: Yes
+    ],
+)
+def test_install_sh_model_prompts_default_to_yes_on_a_terminal(tty, reply, yes, ran):
+    done = _run_install_sh(_FAKE_TERMINAL.format(tty=tty, reply=reply, yes=yes))
+    assert done.returncode == 0, done.stderr
+    assert ("RAN cutpoint setup" in done.stdout) is ran
+    assert ("RAN ollama pull qwen3.5:9b" in done.stdout) is ran
+    if tty == "true" and yes == 0:
+        assert "[Y/n]" in done.stderr
+
+
+@_POSIX_ONLY
+def test_install_sh_a_closed_terminal_is_no_not_enter():
+    """EOF on the terminal (an agent's shell, a closed pty) never means Enter: No."""
+    script = _install_sh_functions().replace("</dev/tty", "</dev/null")  # EOF, whatever the host
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            script + "ASSUME_YES=0; DRY_RUN=0; has_tty() { true; }\n"
+            "ask 'Pull?' yes && echo yes || echo no\n",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.stdout.strip().endswith("no")
+
+
+@_POSIX_ONLY
+def test_install_sh_ollama_install_prompt_still_defaults_to_no():
+    done = _run_install_sh(
+        "ASSUME_YES=0; DRY_RUN=0; has_tty() { true; }; read_tty_reply() { reply=''; }\n"
+        "ask 'Install Ollama?' && echo yes || echo no\n"
+    )
+    assert done.stdout.strip().endswith("no") and "[y/N]" in done.stderr
+
+
+@_POSIX_ONLY
+def test_install_sh_finds_ffmpeg_through_cutpoint_ffmpeg_off_path(tmp_path):
+    """CUTPOINT_FFMPEG/CUTPOINT_FFPROBE count as found: no package manager runs (#1490)."""
+    for name in ("ffmpeg", "ffprobe"):
+        tool = tmp_path / f"my-{name}"
+        tool.write_text("#!/bin/sh\n")
+        tool.chmod(0o755)
+    done = _run_install_sh(
+        f"""
+CUTPOINT_FFMPEG={tmp_path}/my-ffmpeg; CUTPOINT_FFPROBE={tmp_path}/my-ffprobe
+OS=Linux; DRY_RUN=0; NO_FFMPEG=0; FFMPEG_MISSING=0
+have() {{ return 1; }}
+run() {{ echo "RAN $*"; }}
+priv_run() {{ echo "PRIV $*"; }}
+install_ffmpeg
+echo "missing=$FFMPEG_MISSING"
+"""
+    )
+    assert done.returncode == 0, done.stderr
+    assert "RAN" not in done.stdout and "PRIV" not in done.stdout
+    assert f"ffmpeg: found ({tmp_path}/my-ffmpeg)" in done.stdout
+    assert "missing=0" in done.stdout
+
+
+@_POSIX_ONLY
+def test_install_sh_bin_dir_under_a_home_with_a_trailing_slash_is_on_path():
+    done = _run_install_sh(
+        "HOME=/h/; unset XDG_BIN_HOME XDG_DATA_HOME UV_TOOL_BIN_DIR\n"
+        'PATH="/h/.local/bin:$PATH"; setup_path; echo "on_path=$BIN_ON_PATH"\n'
+    )
+    assert "on_path=1" in done.stdout
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("entry", "on_path"),
+    [
+        ("/h/.local/bin", 1),
+        ("/h/.local/bin/", 1),
+        ("/h//.local/bin", 1),
+        ("/h/./.local/bin", 1),
+        ("~/.local/bin", 1),
+        ("/h/.local/binx", 0),
+        ("/other", 0),
+    ],
+)
+def test_install_sh_knows_the_bin_dir_is_on_path_however_it_is_written(entry, on_path):
+    """The "open a new terminal" step shows only when BIN_ON_PATH is 0."""
+    done = _run_install_sh(
+        f"HOME=/h; unset XDG_BIN_HOME XDG_DATA_HOME UV_TOOL_BIN_DIR\n"
+        f'PATH=\'{entry}:\'"$PATH"; setup_path; echo "on_path=$BIN_ON_PATH"\n'
+    )
+    assert done.returncode == 0, done.stderr
+    assert f"on_path={on_path}" in done.stdout
+
+
+def test_install_ps1_has_the_same_installer_defaults():
+    text = (_ROOT / "install.ps1").read_text(encoding="utf-8")
+    assert text.count('(about 2.5 GB, 3.5 GB with an NVIDIA GPU)?" $true)') == 1
+    assert text.count('(about 6.6 GB)?" $true)') == 1
+    assert "Find-MediaTool" in text and "CUTPOINT_$(" in text and "WinGet" in text
+
+
+_PWSH = pytest.mark.skipif(
+    shutil.which("pwsh") is None and shutil.which("powershell") is None,
+    reason="PowerShell not on PATH",
+)
+
+
+def _run_ps1(functions: list[str], body: str) -> subprocess.CompletedProcess[str]:
+    text = (_ROOT / "install.ps1").read_text(encoding="utf-8")
+    parts = [re.search(rf"^    function {n}\b.*?^    \}}", text, re.S | re.M) for n in functions]
+    assert all(parts)
+    script = "\n".join(m.group(0) for m in parts if m) + "\n" + body
+    exe = shutil.which("pwsh") or shutil.which("powershell")
+    return subprocess.run(
+        [exe, "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+@_PWSH
+@pytest.mark.parametrize(
+    ("interactive", "reply", "yes", "want"),
+    [
+        ("$true", "", "$false", "True"),  # Enter on a console: Yes
+        ("$true", "n", "$false", "False"),
+        ("$false", "", "$false", "False"),  # no console, no -Yes: No
+        ("$false", "", "$true", "True"),
+    ],
+)
+def test_install_ps1_model_prompts_default_to_yes_on_a_console(interactive, reply, yes, want):
+    done = _run_ps1(
+        ["Ask"],
+        f"""
+$S = @{{ Yes = {yes}; DryRun = $false }}
+function Say($m) {{ }}
+function Test-Interactive {{ return {interactive} }}
+function Read-Host($p) {{ return '{reply}' }}
+(Ask "q" $true)
+""",
+    )
+    assert (done.returncode, done.stdout.strip(), done.stderr) == (0, want, "")
+
+
+@_PWSH
+def test_install_ps1_a_console_that_cannot_be_read_is_no_not_enter():
+    done = _run_ps1(
+        ["Ask"],
+        """
+$S = @{ Yes = $false; DryRun = $false }
+function Say($m) { }
+function Test-Interactive { return $true }
+function Read-Host($p) { throw 'no console' }
+(Ask "q" $true)
+""",
+    )
+    assert (done.returncode, done.stdout.strip(), done.stderr) == (0, "False", "")
+
+
+@_PWSH
+def test_install_ps1_the_end_of_input_is_no_not_enter():
+    # Read-Host at Ctrl+Z / Ctrl+D returns no output at all, not an empty string.
+    done = _run_ps1(
+        ["Ask"],
+        """
+$S = @{ Yes = $false; DryRun = $false }
+function Say($m) { }
+function Test-Interactive { return $true }
+function Read-Host($p) { }
+(Ask "q" $true)
+""",
+    )
+    assert (done.returncode, done.stdout.strip(), done.stderr) == (0, "False", "")
+
+
+@_PWSH
+def test_install_ps1_finds_ffmpeg_through_cutpoint_ffmpeg_off_path(tmp_path):
+    for name in ("ffmpeg", "ffprobe"):
+        (tmp_path / f"my-{name}.exe").write_text("x")
+    done = _run_ps1(
+        ["Find-MediaTool", "Test-Ffmpeg"],
+        f"""
+$env:CUTPOINT_FFMPEG = '{tmp_path / "my-ffmpeg.exe"}'
+$env:CUTPOINT_FFPROBE = '{tmp_path / "my-ffprobe.exe"}'
+$env:PATH = ''
+Test-Ffmpeg
+""",
+    )
+    assert (done.returncode, done.stdout.strip(), done.stderr) == (0, "True", "")

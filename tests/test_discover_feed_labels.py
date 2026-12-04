@@ -99,14 +99,14 @@ def test_labels_make_the_regions() -> None:
     by = {r.name: r for r in out}
     assert out[0].name == "extra_notice" and out[0].kind == "feed" and out[0].every == 1
     assert by["feed"].kind == "notice"  # a feed the model calls a menu is read as text
-    assert by["feed2"].kind == "feed"  # chat stays: reading it tells chat from a feed
+    assert "feed2" not in by  # chat is no kill feed (#1479): left out, not read at 3 fps
     assert by["notice"].kind == "notice"
     assert extra_out == []
     # a second kill_feed proposal on the same rectangle is not read twice
     labels["feed3"] = {"label": "kill_feed", "model": "m"}
     proposals.append(_prop("feed3", "feed", 0.2, y=910))
     out, _ = apply_labels(proposals, labels, regions, extra)
-    assert [r.name for r in out if r.kind == "feed" and r.name != "feed2"] == ["extra_notice"]
+    assert [r.name for r in out if r.kind == "feed"] == ["extra_notice"]
 
 
 def test_a_large_separate_feed_is_kept_beside_two_small_ones() -> None:
@@ -292,12 +292,27 @@ def test_labelled_discovery_saves_the_labels_in_the_preset(
 ) -> None:
     def labeler(proposals: list[dict[str, Any]], frames: list[Any], folder: Path) -> dict[str, Any]:
         top = min((p for p in proposals if p["kind"] == "feed"), key=lambda p: p["y"])
-        return {top["name"]: {"label": "chat", "model": "ollama@h:m"}}
+        return {top["name"]: {"label": "menu", "model": "ollama@h:m"}}
 
     preset = _discover(tmp_path, monkeypatch, labeler=labeler)
     assert preset["source"] == "discovered"
     assert len(preset["discovery"]["labels"]) == 1
-    assert [r["label"] for r in preset["regions"] if "label" in r] == ["chat"]
+    assert [(r["label"], r["kind"]) for r in preset["regions"] if "label" in r] == [
+        ("menu", "notice")
+    ]
+
+
+def test_a_feed_labelled_chat_is_no_region_of_the_preset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def labeler(proposals: list[dict[str, Any]], frames: list[Any], folder: Path) -> dict[str, Any]:
+        top = min((p for p in proposals if p["kind"] == "feed"), key=lambda p: p["y"])
+        return {top["name"]: {"label": "chat", "model": "ollama@h:m"}}
+
+    preset = _discover(tmp_path, monkeypatch, labeler=labeler)
+    (chat,) = preset["discovery"]["labels"]  # the label is kept, the region is not
+    assert chat not in {r["name"] for r in preset["regions"]}
+    assert [r["y"] >= 300 for r in preset["regions"] if r["kind"] == "feed"] == [True]  # the log
 
 
 def test_a_named_feed_reads_icon_lines_as_kills(

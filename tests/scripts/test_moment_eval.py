@@ -157,20 +157,54 @@ def test_control_is_deterministic_with_a_fixed_seed():
     labels = {"keep": [(0, 10), (50, 60)], "skip": [], "reference": []}
     a = me.control(cands, labels, 1000, 0.5, 200, seed=3)
     assert a == me.control(cands, labels, 1000, 0.5, 200, seed=3)
-    # each keep is in the 10 of 20 candidates a random top 10 holds: the mean is 1 of 2 keeps
-    assert a["keep_top10"]["mean"] == pytest.approx(1.0, abs=0.15)
-    assert a["keep_top10"]["p95"] == 2
-    assert a["keep_top20"] == {"mean": 2.0, "p95": 2.0}
+    assert a != me.control(cands, labels, 1000, 0.5, 200, seed=4)
+    # 10 random 10 s spans of 1000 s hit a given keep about 10 x 1% of the time
+    assert a["keep_top10"]["mean"] == pytest.approx(0.2, abs=0.1)
+    assert a["keep_top20"]["mean"] > a["keep_top10"]["mean"]
 
 
-def test_beats_noise_only_above_the_p95(tmp_path):
+def test_control_draws_random_spans_not_the_candidates():
+    # all candidates fit the 15% budget and hold every keep: a reshuffle of them would hit all
+    # keeps every time, so no ranking could beat it
+    cands = [(0.0, 10.0), (50.0, 60.0)]
+    labels = {"keep": [(0, 10), (50, 60)], "skip": [], "reference": []}
+    assert me.measure(cands, labels, 1000, 0.5)["keep_15"] == 2
+    ctl = me.control(cands, labels, 1000, 0.5, 300, seed=1)
+    assert ctl["keep_15"]["p95"] < 2
+    assert ctl["keep_15"]["mean"] < 0.5
+
+
+def test_a_clean_candidate_set_beats_noise(tmp_path):
+    # candidates cover well under 30% of the video and every one is correct
+    project = write_project(tmp_path, grid(4))
+    keeps = [[i * 50, i * 50 + 10] for i in range(4)]
+    labels = me.load_labels(write_labels(tmp_path, keep=keeps))
+    v = me.evaluate_video(project, labels, 300, 1, 0.5, None)
+    assert v["metrics"]["keep_30"]["value"] == 4
+    assert v["metrics"]["keep_30"]["beats_noise"] is True
+
+
+def test_beats_noise_only_above_the_p95(tmp_path, monkeypatch):
     project = write_project(tmp_path, grid())
-    # both keeps are in the top 2; the control reaches 2 of 2 at its 95th percentile
+    # both keeps are in the top 2 of 20; a control of random spans almost never hits them
     labels = me.load_labels(write_labels(tmp_path, keep=[[0, 10], [50, 60]], skip=[[0, 10]]))
     v = me.evaluate_video(project, labels, 300, 1, 0.5, None)
     k10 = v["metrics"]["keep_top10"]
-    assert k10["value"] == 2 and k10["control_p95"] == 2
-    assert k10["beats_noise"] is False  # equal to the p95 is not above it
+    assert k10["value"] == 2 and k10["control_p95"] < 2
+    assert k10["beats_noise"] is True
+    # a value equal to the p95 is not above it
+    real = me.control
+
+    def tied(*a, **k):
+        out = real(*a, **k)
+        out["keep_top10"]["p95"] = 2.0
+        return out
+
+    monkeypatch.setattr(me, "control", tied)
+    k10 = me.evaluate_video(project, labels, 300, 1, 0.5, None)["metrics"]["keep_top10"]
+    assert k10["value"] == k10["control_p95"] == 2
+    assert k10["beats_noise"] is False
+    monkeypatch.setattr(me, "control", real)
     assert v["metrics"]["skip_top10"]["value"] == 1
     assert v["metrics"]["skip_top10"]["beats_noise"] is False  # a skip is never flagged
     # ten keeps, all in the top 10: far above the p95 of a random order

@@ -469,6 +469,8 @@ select { max-width: 100%; }
 #momentsCount:empty { display: none; }
 .moments-acts { margin-inline-start: auto; display: flex; flex-wrap: wrap; justify-content: end; gap: var(--gap); }
 .moments-acts .btn { white-space: nowrap; }
+/* a partial run adds "(incomplete: N failed)" to the label: it wraps inside the column */
+#resumeBtn { white-space: normal; max-width: 100%; text-align: start; }
 /* with no project or before analysis the band would be empty: drop it; the title stays for screen readers and as a focus target */
 .moments.bare > .col-head { margin: 0; padding: 0; min-height: 0; background: none; border: 0; }
 .moments.bare .col-head h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -682,7 +684,7 @@ body.tips-off .flag-tip { display: none; }
 /* the panel takes the free height of the column, at least 180px; the video keeps its aspect ratio,
    letterboxed on the panel. --bar-h: the height of the controls over it */
 /* --player-aspect (width / height) follows a portrait picture (player.js, setPlayerAspect); 16:9 otherwise */
-.screen, .cut-frames { --player-aspect: calc(16 / 9); }
+.screen, .cut-pics { --player-aspect: calc(16 / 9); --bar-h: 68px; }
 .screen {
   --bar-h: 68px; position: relative; background: var(--deep); flex: 1 1 auto; min-height: min(180px, 100cqi * 9 / 16);
   width: 100%; border: 1px solid var(--card-line); border-radius: var(--radius-md); overflow: hidden;
@@ -723,7 +725,7 @@ body.tips-off .flag-tip { display: none; }
 @container stage (width < 520px) {
   .stage-head { flex-wrap: wrap; }
   #stageTitle { flex: 1 1 calc(100% - 18px); } /* the line, less the dot and its gap */
-  .screen { --bar-h: 100px; }
+  .screen, .cut-pics { --bar-h: 100px; }
   .transport { padding-top: var(--space-3); background: linear-gradient(0deg, var(--scrim) 0 88%, transparent); }
 }
 /* the preview's progress text needs the room the title has: the title takes its own line while it shows */
@@ -909,6 +911,10 @@ body.tips-off .flag-tip { display: none; }
 #stageBody.cut-playing .cut-frames { display: none; }
 #stageBody.cut-playing .cut-view { flex: none; }
 .cut-view { flex: 1 1 auto; display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; font-size: var(--fs-body); overflow-anchor: none; } /* else the player opening above it stays out of view */
+.cut-pics { flex: 1 1 auto; position: relative; display: flex; flex-direction: column; min-height: 0; padding-bottom: 34px; } /* the strip under the pictures holds the mode switch, as the player's bar does */
+.cut-pics.sized { flex: none; height: var(--cut-h); }
+#stageBody.cut-playing .cut-pics.sized { height: auto; } /* Play across the cut: the player is above, only the switch's strip stays; Stop brings the height back */
+.cut-pics > .stage-mode { position: absolute; right: var(--space-2); bottom: var(--space-1); }
 .cut-frames { flex: 1 1 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); min-height: min(180px, 100cqi * 9 / 32); }
 /* any video can be under the tags: they use the scrim's dark tokens in every theme */
 .cut-frame { position: relative; margin: 0; min-height: 0; overflow: hidden; background: var(--deep); border: 1px solid var(--card-line); border-radius: var(--radius-md); }
@@ -1373,9 +1379,17 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   #workspace { display: flex; flex-direction: column; }
   .col { overflow: visible; }
   .stage { order: 1; }
-  #stageBody.cut-mode .cut-frames { flex: none; }
-  .cut-frame { aspect-ratio: var(--player-aspect); }
-  .cut-frames[data-portrait] .cut-frame { max-height: 70dvh; }
+  /* the pictures' box has the player's aspect (#1468), capped below */
+  #stageBody.cut-mode .cut-pics { flex: none; aspect-ratio: var(--player-aspect); padding-bottom: 0; }
+  .cut-pics[data-portrait] { max-height: 80dvh; }
+  #stageBody.cut-playing .cut-pics, #stageBody.cut-playing .cut-pics[data-portrait] { aspect-ratio: auto; max-height: none; }
+  /* the switch sits in the flow under the pictures, where the box's height cannot leave it behind; JS sets only its place across, from the start or the end (#1473) */
+  .cut-pics > .stage-mode { position: relative; right: auto; bottom: auto; align-self: flex-start; margin-top: var(--space-1); }
+  .cut-pics > .stage-mode.at-end { align-self: flex-end; }
+  /* the box, its switch included, fits between what is above it and the sticky Jobs bar, but never under the stills' own minimum (as .cut-frames has it) plus the switch (24px buttons in 3px padding) and its gap: a window too short for that scrolls to the switch instead of laying it over the Play bar (#1473) */
+  .cut-pics { --cut-floor: calc(min(180px, 100cqi * 9 / 32) + 30px + var(--space-1)); --cut-cap: calc(100dvh - var(--cut-top, 0px) - var(--jobs-h, 0px) - var(--space-1)); }
+  #stageBody.cut-mode:not(.cut-playing) .cut-pics { max-height: max(var(--cut-cap), var(--cut-floor)); }
+  #stageBody.cut-mode:not(.cut-playing) .cut-pics[data-portrait] { max-height: max(min(80dvh, var(--cut-cap)), var(--cut-floor)); }
   .moments { order: 2; border-right: 0; border-top: 1px solid var(--divider); }
   .side { order: 3; border-left: 0; border-top: 1px solid var(--divider); }
   .splitter { display: none; }
@@ -1393,6 +1407,9 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   @container stage (width < 520px) {
     .screen { aspect-ratio: auto; height: calc(100cqi / var(--player-aspect) + var(--bar-h)); }
     .screen[data-portrait] { height: min(calc(100cqi / var(--player-aspect) + var(--bar-h)), 80dvh); }
+    #stageBody.cut-mode .cut-pics { aspect-ratio: auto; height: calc(100cqi / var(--player-aspect) + var(--bar-h)); }
+    #stageBody.cut-mode .cut-pics[data-portrait] { height: min(calc(100cqi / var(--player-aspect) + var(--bar-h)), 80dvh); }
+    #stageBody.cut-playing .cut-pics, #stageBody.cut-playing .cut-pics[data-portrait] { height: auto; }
     .screen video { height: calc(100% - var(--bar-h)); }
   }
 }

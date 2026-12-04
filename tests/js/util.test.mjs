@@ -236,10 +236,11 @@ test('colorNote groups the reasons clips were left as is, counts each when there
     [auto(null, 'good', null, null), ' Color: 3 of 4 clips graded; 1 left as is (already looked good).'],
     [['veto_m3_drop', 'veto_clipped', 'veto_m3_drop', null].map((s) => graded('underwater', s)),
       ' Color: 1 of 4 clips graded; 3 left as is (would wash out the color: 2, too much highlight clipping: 1).'],
-    [auto('360', 'log', 'no_frames', 'veto_cast', 'veto_m3', 'veto_new', 'not_underwater', 'veto_faded', 'good'),
+    [auto('360', 'log', 'no_frames', 'veto_cast', 'veto_m3', 'veto_new', 'veto_faded', 'good'),
       ' Color: no clips graded (360 footage: 1, log footage: 1, frames could not be read: 1, would add a color cast: 1,'
-      + ' would oversaturate: 1, veto_new: 1, did not look underwater: 1, would wash out the color: 1, already looked good: 1).'],
+      + ' would oversaturate: 1, veto_new: 1, would wash out the color: 1, already looked good: 1).'],
     [auto('veto_faded', 'veto_m3_drop', null), ' Color: 1 of 3 clips graded; 2 left as is (would wash out the color).'], // PR #495: one reason
+    [['veto_both', null].map((s) => graded('underwater', s)), ' Color: 1 of 2 clips graded; 1 left as is (no underwater grade passed the checks).'],
     [auto(null, null), ' Color: all 2 clips graded.'],
     [auto(null), ' Color: 1 clip graded.'],
     [[{ file: 'a.mp4', color: null }, { file: 'b.mp4' }], ''], // Color Off, or an export from before --color
@@ -251,4 +252,19 @@ test('colorNote groups the reasons clips were left as is, counts each when there
     [[{ file: 'a.mp4', color: { method: 'auto' } }], ' Color: 1 clip graded.'], // no strength: full strength
   ];
   for (const [clips, want] of cases) assert.equal(u.colorNote(clips), want, JSON.stringify(clips));
+});
+
+test('oneAtATime drops a call made while one is going, and takes the next one after it', async () => {
+  let calls = 0;
+  let finish;
+  const run = u.oneAtATime(() => { calls += 1; return new Promise((r) => { finish = r; }); });
+  const first = run();
+  assert.equal(await run(), undefined, 'the second call does nothing');
+  assert.equal(calls, 1);
+  finish('done');
+  assert.equal(await first, 'done');
+  const third = run();
+  assert.equal(calls, 2);
+  finish('again');
+  assert.equal(await third, 'again');
 });

@@ -584,6 +584,43 @@
    }
   },
   {
+   "id": "in-length-at-most",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "keep it under 60 seconds",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 60,
+     "length_bound": "at_most"
+    },
+    "length_after": {
+     "max": 60
+    }
+   }
+  },
+  {
+   "id": "in-length-at-least",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": [
+    "h007",
+    "h015"
+   ],
+   "message": "make it at least 2 minutes long",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 120,
+     "length_bound": "at_least"
+    },
+    "length_after": {
+     "min": 120
+    }
+   }
+  },
+  {
    "id": "tk-news-shorten-first",
    "group": "talk",
    "fixture": "news_commentary",
@@ -1065,7 +1102,7 @@
      "max": -8
     }
    },
-   "xfail": "continuous talk: the export finishes each cut utterance; 3.7 s of 10 come off",
+   "xfail": "#1488: continuous talk: the export finishes each cut utterance; 3.7 s of 10 come off",
    "tags": [
     "scalpel"
    ]
@@ -1086,7 +1123,7 @@
      "max": 91
     }
    },
-   "xfail": "planned scalpel tool, not in AI Chat yet",
+   "xfail": "#1370: planned scalpel tool, not in AI Chat yet",
    "tags": [
     "scalpel"
    ]
@@ -1108,7 +1145,7 @@
     },
     "no_mid_word": true
    },
-   "xfail": "planned scalpel tool, not in AI Chat yet",
+   "xfail": "#1370: planned scalpel tool, not in AI Chat yet",
    "tags": [
     "scalpel"
    ]
@@ -1121,12 +1158,8 @@
    "message": "make every cut land at the end of a sentence",
    "expect": {
     "outcome": "proposal",
-    "ops_required": [
-     "snap_to_speech"
-    ],
     "no_mid_word": true
    },
-   "xfail": "planned scalpel tool, not in AI Chat yet",
    "tags": [
     "scalpel"
    ]

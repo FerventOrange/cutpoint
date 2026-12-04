@@ -69,7 +69,9 @@ def select_moments(
             when ``max_total`` is given, else the best moments that fit the
             style's ``target_total`` (:func:`~cutpoint.default_fit.fit_target`; their count is
             the analysis' ``suggested_top``), or without a target ``suggested_top`` (or 5).
-        ids: Exact candidate ids, in this order (overrides ``top``).
+        ids: Exact candidate ids, in this order (overrides ``top``). An id whose span
+            overlaps one named before it in the same source is dropped with an
+            ``overlapping_ids_dropped`` WARNING, so no stretch is exported twice.
         max_total: Keep the best-scoring chosen moments whose summed duration
             fits in this many seconds.
 
@@ -116,7 +118,7 @@ def select_moments(
         missing = [i for i in ids if i not in by_id]
         if missing:
             raise jsonout.ArgumentError(f"Unknown ids: {', '.join(missing)}")
-        chosen = [by_id[i] for i in ids]
+        chosen = _without_overlaps([by_id[i] for i in ids])
     else:
         ranked = sorted((c for c in cands if not pool_record.is_pool(c)), key=lambda c: -c["score"])
         target = (data.get("settings") or {}).get("target_total")
@@ -151,6 +153,36 @@ def select_moments(
     if not chosen:
         raise ValueError("No moments selected")
     return chosen, style_name(data)
+
+
+def _without_overlaps(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``named`` (candidates of ``--ids``, in order) without each one whose span overlaps
+    one kept before it (:func:`~cutpoint.default_fit.span_overlaps`; a candidate without a
+    span overlaps nothing), with an ``overlapping_ids_dropped`` WARNING naming them."""
+    keys = ("source", "start", "end")
+    kept: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    for c in named:
+        spanned = all(k in c for k in keys)
+        hit = next(
+            (
+                k
+                for k in kept
+                if spanned and all(x in k for x in keys) and default_fit.span_overlaps(c, k)
+            ),
+            None,
+        )
+        if hit is None:
+            kept.append(c)
+        else:
+            dropped.append(f"{c['id']} (overlaps {hit['id']})")
+    if dropped:
+        jsonout.log_warn(
+            "overlapping_ids_dropped",
+            f"--ids: left out {', '.join(dropped)}, so no stretch is exported twice",
+            logger=logger,
+        )
+    return kept
 
 
 def _reserve(
@@ -411,7 +443,11 @@ def speech_pass[P: SpeechPlan](
 ) -> dict[str, dict[str, Any]]:
     """Run the speech-aware boundary pass on planned clips (updates their in/out).
 
-    Clips whose entry has ``"speech_aware": false`` are left alone; an entry's
+    Clips whose entry has ``"speech_aware": false`` keep both edges (an exact one,
+    ``"exact": true``, is left out: plain neighbours already stop at it), and an edge whose entry
+    has ``"sticky_start": true`` / ``"sticky_end": true`` is not moved (#1467). Both count as
+    fixed: in an overlap a neighbour's edge that may move gives way to them (they used to be
+    left out of the pass, so a plain neighbour played into them); an entry's
     ``speech_max_extend`` / ``speech_max_lead`` replace the caps for that clip and its
     ``min_start`` / ``max_end`` bound it.
     Every clip stays inside the readable part of its source that holds its pick.
@@ -451,12 +487,20 @@ def speech_pass[P: SpeechPlan](
     events = events if events is not None else (load_events(project) or {})
     maps: dict[str, boundaries.SpeechMap | None] = {}
     bounds = []
+    # a source whose clips all keep their edges needs no speech map (no transcript read)
+    moving = {p.entry["source"] for p in plans if p.entry.get("speech_aware") is not False}
+    held: set[str] = set()
     for plan in plans:
         e, src, info = plan.entry, plan.src, plan.info
-        if e.get("speech_aware") is False:
+        if e.get("exact") is True:  # a word splice: its neighbours stop at it before the pass
             continue
+        fixed = e.get("speech_aware") is False  # cut where it is, yet seen by its neighbours
         key = e["source"]
-        if key not in maps:
+        if fixed:
+            held.add(plan.name)
+        if key not in moving:
+            maps.setdefault(key, None)
+        elif key not in maps:
             evs = events.get(str(Path(key)))
             mkey = None
             if memo is not None:
@@ -489,7 +533,11 @@ def speech_pass[P: SpeechPlan](
                 lo=max(0.0, lo),
                 hi=min(hi, info.duration),
                 smap=maps[key],
-                fit_end_on=fit_end(e),
+                # a sticky edge (#1467) stays where it is; the other still moves
+                fit_start_on=not fixed and e.get("sticky_start") is not True,
+                fit_end_on=not fixed and fit_end(e) and e.get("sticky_end") is not True,
+                sticky_start=fixed or e.get("sticky_start") is True,
+                sticky_end=fixed or e.get("sticky_end") is True,
                 max_extend=e.get("speech_max_extend"),
                 max_lead=e.get("speech_max_lead"),
             )
@@ -498,14 +546,27 @@ def speech_pass[P: SpeechPlan](
     if dropped:
         gone = {b.name for b in dropped}
         plans[:] = [p for p in plans if p.name not in gone]  # in place: the caller's list
-        warn_nested(gone)
+        beside = {
+            b.name: b.record["dropped_beside"] for b in dropped if "dropped_beside" in b.record
+        }
+        if gone - set(beside):
+            warn_nested(gone - set(beside))
+        if beside:
+            named = ", ".join(f"{a} (beside {b})" for a, b in sorted(beside.items()))
+            jsonout.warn(
+                "sticky_edge_dropped_clip",
+                f"{len(beside)} clip(s) would be shorter than {boundaries.MIN_BOUNDARY_CLIP_S:g} s "
+                f"next to a fixed edge (dragged, or of a clip with speech-aware cuts off) and were "
+                f"left out: {named}",
+            )
     boundaries.log_summary(bounds)
     by_name = {b.name: b for b in bounds}
     for plan in plans:
         b = by_name.get(plan.name)
         if b is not None:
             plan.start, plan.end = b.start, b.end
-    return {b.name: b.record for b in bounds}
+    # a dropped clip's record says why; a held clip has one only when a neighbour met it
+    return {b.name: b.record for b in [*bounds, *dropped] if b.name not in held or b.record}
 
 
 def report_clips(out_dir: Path) -> None:

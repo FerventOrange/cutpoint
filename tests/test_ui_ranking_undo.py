@@ -16,7 +16,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
 from conftest import patch_ui
-from cutpoint import analyze, projectfiles, reanalyze, rerank, ui
+from cutpoint import analyze, cache, projectfiles, reanalyze, rerank, ui
 from cutpoint.styles import get_style
 from test_rerank import lite_layers, make_project, read  # noqa: F401 (lite_layers: a fixture)
 from test_ui_ranking import (  # noqa: F401 (torch_imports: a fixture)
@@ -404,3 +404,16 @@ def test_the_ui_process_never_imports_torch_to_undo(
     assert swap(client).status_code == 200
     assert torch_imports == []
     assert read(project)["style"] == "funny"
+
+
+# --------------------------------------------------------------------------- a killed save
+def test_opening_the_project_repairs_a_save_a_kill_stopped_midway(home, tmp_path, client):
+    """The page reads the ranking the heal restored, and its key matches the file."""
+    project = make_project(home, tmp_path)
+    hl = project / "highlights.json"
+    old = hl.read_bytes()
+    hl.rename(project / "highlights.json.0123abcd.bak")
+    hl.write_bytes(old.replace(b'"gaming"', b'"halfway"', 1))
+    (project / cache.SAVING).write_text('{"names": ["highlights.json"]}', encoding="utf-8")
+    assert page(client)["ranking_key"] == reanalyze.backup_digest(old)
+    assert hl.read_bytes() == old and not (project / cache.SAVING).exists()

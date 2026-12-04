@@ -2,18 +2,20 @@
 dialogue and scenic clips between the action clips (labelled auto ops), and adds dialogue moments
 when the message names dialogue and the proposal has none.
 
-The model is the scripted ``FakeProvider`` of ``test_assistant``.
+The model is the scripted ``FakeProvider`` of ``test_assistant``; a mix is the intent reader's
+alone (#1478), so the turns read the messages with :class:`MixReader`.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from assistant_helpers import TURN, A, FakeProvider, call
-from cutpoint.assistant import ops, pacing, proposing, session
+from cutpoint.assistant import intent, ops, pacing, proposing, session
 
 FAST, LAUGH, VIEW = "fast", "laugh", "stunning-mountain-views"
 
@@ -79,8 +81,22 @@ def proposal(turn: session.Turn) -> dict[str, Any]:
     return next(e for e in turn.view()["events"] if e["kind"] == "proposal")
 
 
+class MixReader:
+    """The intent reader of these turns: the regexes' reading, with a mix for every message
+    that asks for one (the negated one and the plain sequence request ask for none)."""
+
+    NO_MIX = (
+        "Create a ~4 minute sequence of skiing and funny moments",
+        "Make it ~4 minutes; don't break up the skiing with dialogue, keep the runs together",
+    )
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent:
+        return replace(intent.Intent.from_regex(text), mix=text not in self.NO_MIX)
+
+
 def play(text: str, proj: session.Project, *script: Any) -> session.Turn:
-    turn = session.Turn(FakeProvider(list(script) or [add_all(proj.candidates)] * 4), proj, text)
+    fake = FakeProvider(list(script) or [add_all(proj.candidates)] * 4)
+    turn = session.Turn(fake, proj, text, reader=MixReader())
     turn.start()
     assert turn.done.wait(10)
     return turn
@@ -500,6 +516,7 @@ def test_past_the_op_cap_the_spread_is_one_order_op() -> None:
 def test_the_pace_note_survives_a_long_summary_and_fill_note() -> None:
     proj = real_project()
     turn = session.Turn(FakeProvider([]), proj, TURN)
+    turn.intent = MixReader().read(TURN)  # as the turn's start merges it
     main = turn._checked_real([{"op": "add", "id": c["id"]} for c in proj.candidates])[0]
     main["auto"] = {"target": 240.0, "lengthened": [], "added": [], "reached": True}
     summary, _ = turn._paced("Long summary. " * 40, main)

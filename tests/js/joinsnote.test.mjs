@@ -105,7 +105,8 @@ async function serving(t, project) {
   m.hidden = () => m.note().hidden;
   m.finish = async () => { // the assemble job ends; the server has recorded the transitions it used
     status = 'completed';
-    server.final_joins = server.final_joins.map((f) => ({ ...f, transition: (server.review.joins ?? []).find((j) => j.a === f.a && j.b === f.b)?.transition ?? m.sent.transition }));
+    const exact = (id) => server.review.segments.find((s) => s.id === id)?.exact; // a join next to a word splice is a cut
+    server.final_joins = server.final_joins.map((f) => ({ ...f, transition: exact(f.a) || exact(f.b) ? 'cut' : (server.review.joins ?? []).find((j) => j.a === f.a && j.b === f.b)?.transition ?? m.sent.transition }));
     t.mock.timers.tick(5000);
     await m.page.settle();
   };
@@ -234,4 +235,18 @@ test('the note does not show for a final that is not the current export\'s', asy
   await m.click(m.joins()[0]);
   await m.click(m.joins()[0]); // Fade
   assert.equal(m.hidden(), true);
+});
+
+test('a join next to a word splice is a cut in the final: after Assemble under Fade the note stays away', async (t) => {
+  const p = withFinal();
+  p.review.segments[2].exact = true; // h003 is an exact piece: h002 -> h003 is a cut whatever the transition
+  p.clips.clips[2].exact = true;
+  const m = await serving(t, p);
+  await m.global('fade');
+  assert.equal(m.hidden(), false, 'h001 -> h002 now fades');
+  await m.click('#assembleBtn');
+  await m.finish();
+  assert.deepEqual(m.server.final_joins, [{ a: 'h001', b: 'h002', transition: 'fade' }, { a: 'h002', b: 'h003', transition: 'cut' }]);
+  assert.equal(m.hidden(), true);
+  assert.equal(m.note().textContent, '');
 });

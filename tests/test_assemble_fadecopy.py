@@ -17,7 +17,7 @@ from assemble_helpers import SHORT, export_clips
 from conftest import media_info, needs_ffmpeg
 from cutpoint import assemble, encode, jsonout, sources, timeline
 from cutpoint.assemble import Body, Run, VideoPackets
-from cutpoint.ffmpeg_utils import VideoEncoder, probe
+from cutpoint.ffmpeg_utils import VideoEncoder, find_tool, probe
 
 
 def _packets(frames: int, keys: tuple[int, ...]) -> VideoPackets:
@@ -68,12 +68,12 @@ def test_edge_keyframes_lie_inside_the_clip_and_are_idr_on_nvenc():
 
 def _frames_and_audio(path: Path) -> tuple[str, str]:
     frames = subprocess.run(
-        [shutil.which("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_packets",
+        [find_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_packets",
          "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(path)],
         capture_output=True, text=True, check=True,
     ).stdout.strip()  # fmt: skip
     pcm = subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:a:0", "-f", "s16le",
+        [find_tool("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:a:0", "-f", "s16le",
          "-"], capture_output=True, check=True,
     ).stdout  # fmt: skip
     return frames, hashlib.md5(pcm).hexdigest()
@@ -207,7 +207,7 @@ def test_many_windows_of_no_whole_microseconds_join_on_the_frame_grid(tmp_path, 
     # summed in whole microseconds, the 24th started a tick early (frame 748 at 60 fps).
     window = tmp_path / "window.mp4"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-y", "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-y", "-v", "error", "-f", "lavfi", "-i",
          f"testsrc2=size=64x36:rate={rate}", "-frames:v", str(frames), "-an", "-c:v", "libx264",
          "-pix_fmt", "yuv420p", "-video_track_timescale", "90000", "-movie_timescale", "90000",
          str(window)],
@@ -216,7 +216,7 @@ def test_many_windows_of_no_whole_microseconds_join_on_the_frame_grid(tmp_path, 
     listing, joined = tmp_path / "pieces.txt", tmp_path / "joined.mp4"
     assemble._write_pieces(listing, [(window, frames)] * 24, Fraction(rate))
     subprocess.run(
-        [shutil.which("ffmpeg"), "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i",
+        [find_tool("ffmpeg"), "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i",
          str(listing), "-c", "copy", str(joined)],
         check=True,
     )  # fmt: skip
@@ -385,7 +385,7 @@ def test_the_fade_copy_switch_forces_the_old_join(tmp_path, monkeypatch):
 # ------------------------------------------------------------------ ffmpeg tests
 def _frame_hashes(path: Path) -> list[str]:
     out = subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:v:0", "-f", "framemd5",
+        [find_tool("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:v:0", "-f", "framemd5",
          "-"], capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
     return [ln.split(",")[-1].strip() for ln in out.splitlines() if ln and not ln.startswith("#")]
@@ -398,7 +398,7 @@ def _make_clip(path: Path, *, size="320x180", rate="30", tagged=True, preset="me
     setp = (",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
             if tagged else "")  # fmt: skip
     subprocess.run(
-        [shutil.which("ffmpeg"), "-y", "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-y", "-v", "error", "-f", "lavfi", "-i",
          f"testsrc2=size={size}:rate={rate}:duration={dur}{setp}", "-f", "lavfi", "-i",
          f"sine=frequency=440:sample_rate=48000:duration={dur}", "-c:v", "libx264", "-preset",
          preset, "-pix_fmt", "yuv420p", *tags, "-c:a", "aac", "-video_track_timescale", "90000", str(path)],

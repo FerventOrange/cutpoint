@@ -33,7 +33,7 @@ from cutpoint.assistant.ops import (
 )
 from cutpoint.assistant.proposing import _real_ops
 from cutpoint.config import remap_source
-from cutpoint.errors import StaleSequenceError
+from cutpoint.errors import FFmpegError, StaleSequenceError
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.moments import moments_view
 from cutpoint.projectfiles import UI_DIR, load_highlights
@@ -51,7 +51,12 @@ def _duration(path: str) -> float | None:
     """Seconds of the source ``path`` (read where ``source_remap`` puts it), None if unreadable."""
     try:
         return probe(remap_source(path)).duration
-    except Exception:  # noqa: BLE001  any failure: the source cannot be read
+    except (OSError, ValueError, FFmpegError):  # JSONDecodeError is a ValueError
+        logger.debug("cannot read the duration of %s", path, exc_info=True)
+        return None
+    except Exception:
+        logger.warning("Unexpected error reading the duration of %s", path)
+        logger.debug("duration failed", exc_info=True)
         return None
 
 
@@ -163,8 +168,9 @@ def load(project: Path, planner: edges.EdgePlanner | None = None) -> State:
 
 def rows(state: State, segments: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Per row of ``segments`` (default: the state's): its place, ids, source range, the range
-    the export plans, its planned length and where it sits in the edited video (edit seconds,
-    :func:`amounts.edit_map`)."""
+    the export plans, its planned length, where it sits in the edited video (edit seconds,
+    :func:`amounts.edit_map`) and its own edge settings (``smart_tail``, ``speech_aware``,
+    ``sticky_start``, ``sticky_end``, #1467)."""
     segs = state.segments if segments is None else segments
     planned = state.planner.plan(segs) if segs else {}
     out = []
@@ -184,6 +190,11 @@ def rows(state: State, segments: list[dict[str, Any]] | None = None) -> list[dic
                 "edit_from": round(a, 3),
                 "edit_to": round(b, 3),
                 "exact": s.get("exact") is True,
+                # the row's own edge settings (#1467): False turns that off for this clip
+                "smart_tail": s.get("smart_tail") is not False,
+                "speech_aware": s.get("speech_aware") is not False,
+                "sticky_start": s.get("sticky_start") is True,  # kept where it was dragged
+                "sticky_end": s.get("sticky_end") is True,
                 "label": s.get("label", ""),
             }
         )

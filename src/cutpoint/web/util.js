@@ -77,8 +77,21 @@ export function parseTime(text) {
 
 export const baseName = (p) => String(p).split(/[\\/]/).pop();
 export const round2 = (t) => Math.round(t * 100) / 100;
+/** ``fn`` (async) that does nothing while an earlier call is still going: a double click sends one request. */
+export function oneAtATime(fn) {
+  let going = false;
+  return async (...args) => {
+    if (going) return;
+    going = true;
+    try {
+      return await fn(...args);
+    } finally {
+      going = false;
+    }
+  };
+}
 /**
- * Let the player box (``.screen``, ``.cut-frames``) follow a portrait picture: ``--player-aspect`` is
+ * Let the player box (``.screen``, ``.cut-pics``) follow a portrait picture: ``--player-aspect`` is
  * width / height, and ``data-portrait`` is set. A landscape or square picture, or no size yet, removes it and the CSS default of
  * 16:9 stays, so landscape projects never change their box.
  */
@@ -255,8 +268,8 @@ const COLOR_SKIPS = {
   veto_cast: 'would add a color cast',
   veto_m3: 'would oversaturate',
   veto_m3_drop: 'would wash out the color',
-  not_underwater: 'did not look underwater',
   veto_faded: 'would wash out the color',
+  veto_both: 'no underwater grade passed the checks',
 };
 
 /**

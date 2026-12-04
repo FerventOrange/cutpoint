@@ -308,6 +308,20 @@ export async function boot({ routes = {}, project = makeProject(), hash = '', to
       return { sources: (out?.__reply ? out.body : out)?.sources ?? [] };
     };
   }
+  // the status poll's GET /api/projects/<id>/status (#1481) answers from the project route's reply
+  // at the time too: its busy, highlights_version and, with ?pano=<cli id>, that moment's pano
+  for (const key of Object.keys(all)) {
+    if (!/^GET \/api\/projects\/[^/]+$/.test(key) || Object.hasOwn(all, `${key}/status`)) continue;
+    all[`${key}/status`] = async (req) => {
+      let out = all[key];
+      if (typeof out === 'function') out = await out(req);
+      if (out?.__reply && out.status !== 200) return out;
+      const p = out?.__reply ? out.body : out;
+      const cid = new URLSearchParams(req.query).get('pano');
+      const pano = cid === null ? null : p?.highlights?.candidates?.find((c) => c.cli_id === cid)?.pano ?? null;
+      return { busy: p?.busy, highlights_version: p?.highlights_version, pano };
+    };
+  }
   const requests = [];
   const unhandled = [];
   const fetchMock = makeFetch(all, requests, unhandled);

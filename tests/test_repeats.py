@@ -49,6 +49,12 @@ def test_text_key_ignores_digits_spacing_and_case(a, b):
     assert repeats.text_key(a) == repeats.text_key(b)
 
 
+def test_text_key_keeps_letters_of_any_script():
+    assert repeats.text_key("进攻开始") != repeats.text_key("防守开始") != ""
+    assert repeats.text_key("Привет мир") != repeats.text_key("Пока") != ""
+    assert repeats.text_key("第 2 回合") == repeats.text_key("第3回合")
+
+
 def test_text_key_keeps_different_words_apart():
     assert repeats.text_key("ACTION PHASE") != repeats.text_key("PREP PHASE")
     assert repeats.text_key("Round 2") == "ROUND#"

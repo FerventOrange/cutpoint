@@ -36,7 +36,10 @@ def _project(tmp_path: Path, cands: list[dict[str, Any]], **extra: Any) -> Path:
 
 
 def _cand(cid: str, score: float, duration: float = 10.0, **extra: Any) -> dict[str, Any]:
-    return {"id": cid, "score": score, "duration": duration, **extra}
+    return {
+        "id": cid, "source": f"{cid}.mp4", "start": 0.0, "end": duration, "score": score,
+        "duration": duration, **extra,
+    }  # fmt: skip
 
 
 def test_select_moments_rejects_non_object_candidates(tmp_path: Path) -> None:
@@ -103,14 +106,35 @@ def test_select_moments_skips_a_candidate_inside_a_picked_one(tmp_path):
     assert [c["id"] for c in chosen] == ["long", "far"]
 
 
-def test_select_moments_keeps_overlapping_candidates_of_other_sources_and_explicit_ids(tmp_path):
+def test_select_moments_keeps_overlapping_candidates_of_other_sources(tmp_path):
     project = _project(
         tmp_path, [_span("long", 9, 100, 400), _span("short", 8, 150, 160, source="b.mp4")]
     )
     assert [c["id"] for c in select_moments(project, top=2)[0]] == ["long", "short"]
-    (tmp_path / "x").mkdir()
-    project = _project(tmp_path / "x", [_span("long", 9, 100, 400), _span("short", 8, 150, 160)])
-    assert [c["id"] for c in select_moments(project, ids=["long", "short"])[0]] == ["long", "short"]
+    assert [c["id"] for c in select_moments(project, ids=["short", "long"])[0]] == ["short", "long"]
+
+
+def test_select_moments_ids_drop_a_later_id_overlapping_an_earlier_one(tmp_path, caplog):
+    project = _project(
+        tmp_path,
+        [_span("short", 9, 150, 160), _span("long", 8, 100, 400), _span("far", 7, 500, 510)],
+    )
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        chosen, _ = select_moments(project, ids=["long", "far", "short"])
+    assert [c["id"] for c in chosen] == ["long", "far"]  # the later-named one goes
+    [warn] = [w for w in session.warnings if w["code"] == "overlapping_ids_dropped"]
+    assert warn["message"] == (
+        "--ids: left out short (overlaps long), so no stretch is exported twice"
+    )
+    assert warn["message"] in caplog.text
+
+
+def test_select_moments_ids_keep_touching_spans_without_a_warning(tmp_path):
+    project = _project(tmp_path, [_span("a", 9, 100, 110), _span("b", 8, 110, 120)])
+    with jsonout.run("clips") as session:
+        chosen, _ = select_moments(project, ids=["b", "a"])
+    assert [c["id"] for c in chosen] == ["b", "a"]
+    assert session.warnings == []
 
 
 def test_select_moments_never_skips_an_overlapping_must_include_crash(tmp_path):
@@ -229,16 +253,16 @@ def test_speech_pass_moves_end_out_of_an_utterance(speech_env):
 
 def test_speech_pass_respects_opt_outs_and_fixed_ends(speech_env):
     project, _ = speech_env
-    plans = [
-        _plan("off.mp4", 5.0, 12.0, speech_aware=False),
-        _plan("fixed.mp4", 5.0, 12.5, tail=1.0),
-    ]
+    # apart: a clip inside another of its source is left out (the opt-out one too, #1467)
+    plans = [_plan("off.mp4", 5.0, 12.0, speech_aware=False)]
     recs = speech_pass(
         plans, boundaries.SpeechSettings(), project, fit_end=lambda e: "tail" not in e
     )
     assert (plans[0].start, plans[0].end) == (5.0, 12.0)
     assert "off.mp4" not in recs
-    assert plans[1].end == 12.5  # fit_end False: the out point stays
+    plans = [_plan("fixed.mp4", 5.0, 12.5, tail=1.0)]
+    speech_pass(plans, boundaries.SpeechSettings(), project, fit_end=lambda e: "tail" not in e)
+    assert plans[0].end == 12.5  # fit_end False: the out point stays
 
 
 def test_speech_pass_per_clip_cap_and_hi_clamp(speech_env):
@@ -317,13 +341,56 @@ def test_plan_clips_names_tails_padding_and_crop(plan_env):
     assert [p.src for p in plans] == [Path("a.mp4"), Path("a.mp4"), Path("b.mp4")]
     first, fixed, last = plans
     assert first.tail.reason == "smart tail off" and first.keep == (30.0, 40.0)
-    assert (first.start, first.end) == (29.0, 41.0)  # padded after the tail
+    assert (first.start, first.end) == (29.0, 40.5)  # padded after the tail, shared with the next
     assert fixed.tail.reason == "fixed tail 3s" and fixed.keep == (41.0, 48.0)
+    assert fixed.start == 40.5
     assert last.keep == (20.0, 50.0) and last.end == 50.0  # clamped to the source
     assert str(first.crop) == "640:480:0:0" and first.crop_source == "cli"
     assert last.crop is None and last.crop_source == "segment"
     assert all(p.speech is None and not p.pano for p in plans)
     assert calls["words"] == [] and calls["maps"] == []  # tails off, speech off: no reads
+
+
+def test_padding_is_split_where_clips_of_one_source_touch(plan_env):
+    run, _ = plan_env
+    ordered = [
+        _moment("a", SRC_A, 10.0, 20.0),
+        _moment("b", SRC_A, 20.0, 30.0),
+        _moment("c", SRC_A, 50.0, 60.0),
+        _moment("d", SRC_A, 61.0, 70.0),
+    ]
+    a, b, c, d = run(ordered, padding=Padding(0.0, 0.5))
+    assert (a.start, a.end) == (10.0, 20.0)  # no padding where the next clip starts
+    assert (b.start, b.end) == (20.0, 30.5)
+    assert (c.start, c.end) == (50.0, 60.5)  # the gap holds both paddings: untouched
+    assert d.start == 61.0
+    assert a.pad_rec["applied"]["end"] == 0.0 and a.pad_rec["clamped"] == ["end"]
+    (solo,) = run([_moment("s", SRC_A, 80.0, 90.0)], padding=Padding(0.0, 0.5))
+    assert solo.end == 90.5  # an isolated clip still gets its padding
+    first, second = run(ordered[2:], padding=Padding(1.0, 1.0))  # a 1 s gap, 1 s each side
+    assert first.end == 60.5 and second.start == 60.5
+
+
+def test_padding_stops_at_a_neighbour_without_padding(plan_env):
+    run, _ = plan_env
+    a, b = run(
+        [
+            _moment("a", SRC_A, 10.0, 20.0, sticky_start=True, sticky_end=True),
+            _moment("b", SRC_A, 20.0, 30.0),
+        ],
+        padding=Padding(0.5, 0.5),
+    )
+    assert (a.start, a.end) == (10.0, 20.0) and b.start == 20.0
+    a, x, b = run(
+        [
+            _moment("a", SRC_A, 10.0, 20.0),
+            _moment("x", SRC_A, 20.0, 21.0, extend=0),
+            _moment("b", SRC_A, 21.0, 30.0),
+        ],
+        padding=Padding(0.5, 0.5),
+    )
+    assert (x.start, x.end) == (20.0, 21.0)
+    assert a.end == 20.0 and b.start == 21.0
 
 
 def test_plan_clips_tail_stops_at_next_moment_of_same_source(plan_env):
@@ -922,8 +989,8 @@ def test_clips_of_a_deleted_user_style_without_a_recorded_base_is_a_clear_error(
 def test_select_moments_max_total_takes_a_candidate_without_duration(tmp_path):
     """A101: the span gives the length, as without --max-total."""
     cands = [
-        {"id": "a", "score": 2, "start": 0.0, "end": 10.0},
-        {"id": "b", "score": 1, "start": 20.0, "end": 45.0},
+        {"id": "a", "source": "a.mp4", "score": 2, "start": 0.0, "end": 10.0},
+        {"id": "b", "source": "a.mp4", "score": 1, "start": 20.0, "end": 45.0},
     ]
     chosen, _ = select_moments(_project(tmp_path, cands), top=2, max_total=30)
     assert [c["id"] for c in chosen] == ["a"]

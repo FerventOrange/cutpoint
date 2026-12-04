@@ -563,23 +563,43 @@ def test_extend_stops_before_any_export_on_a_color_record_it_cannot_redo(
     assert exports == []
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
 def test_extend_redoes_an_older_color_version_from_its_recorded_parameters(
     tmp_path, exports, loads, version
 ):
     """A grade an earlier Cutpoint estimated (version 1: luma levels underwater; 2: before the
-    underwater gate of #494) is redone with the parameters it recorded, and keeps its version:
-    nothing is measured again."""
+    underwater gate of #494; 3: before #1479; 4: before the luma fallback) is redone with the parameters it recorded, and
+    keeps its version: nothing is measured again."""
     assert version < color.COLOR_VERSION
     grade = AutoGrade("underwater", black=0.05, white=0.9, gains=(1.3, 0.95, 0.9), mix=0.2)
     old = grade.to_json()["color"] | {"version": version}
-    for m in ("before", "predicted"):  # metrics without the saturation of version 3
+    for m in ("before", "predicted"):  # metrics without the saturation (none before version 3)
         old[m] = {"m3": 30.0, "residual": 0.1, "clipped": 0.0, "black": 0.05, "white": 0.9}
     clips = _graded_clips(tmp_path, None, color=old)
     out = extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
     assert exports[0][-1] == grade and exports[0][-1].filter() == grade.filter() != ""
     entry = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"][0]
     assert entry["color"] == old
+
+
+def test_extend_redoes_an_underwater_luma_fallback_from_its_record(tmp_path, exports, loads):
+    """An underwater clip graded with the luma levels after its per-channel grade was vetoed
+    is redone with those parameters, and its record (levels, vetoes) is kept."""
+    grade = AutoGrade(
+        "underwater",
+        black=0.05,
+        white=0.9,
+        gains=(1.3, 0.95, 0.9),
+        mix=0.2,
+        levels="luma",
+        vetoes={"channel": color.VETO_FADED},
+    )
+    clips = _graded_clips(tmp_path, None, **grade.to_json())
+    out = extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+    assert exports[0][-1] == grade and exports[0][-1].filter() == grade.filter() != ""
+    assert exports[0][-1].vetoes == {"channel": "veto_faded"}
+    entry = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"][0]
+    assert entry["color"] == grade.to_json()["color"]
 
 
 def test_extend_redoes_a_skipped_color_record_ungraded(tmp_path, exports, loads):

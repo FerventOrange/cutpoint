@@ -41,8 +41,8 @@ def repeat_factors(keys: Iterable[str], span_s: float) -> dict[str, float]:
 
 
 def text_key(text: str) -> str:
-    """The repeat key of an on-screen text: upper case, letters only, every run of digits one
-    ``#`` (``Round 2`` and ``ROUND3`` are ``ROUND#``, ``4VS4`` is ``#VS#``) and no spaces or
+    """The repeat key of an on-screen text: upper case, letters of any script only, every run
+    of digits one ``#`` (``Round 2`` and ``ROUND3`` are ``ROUND#``, ``4VS4`` is ``#VS#``) and no spaces or
     punctuation, so the OCR's spacing variants (``Attackersafeguardsactive``, ``Attacker
     safeguards active``) are one key."""
-    return re.sub(r"[^A-Z#]", "", re.sub(r"\d+", "#", text.upper()))
+    return re.sub(r"[^\w#]|[\d_]", "", re.sub(r"\d+", "#", text.upper()))

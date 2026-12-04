@@ -11,12 +11,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - AI Chat cuts an exact amount of the edit ("trim 30 seconds", "cut the first 5 minutes") and picks the cut points at sentence ends (#1354).
 
+- The installers answer Yes on Enter to the `cutpoint setup` and `qwen3.5:9b` prompts (still No with no terminal unless `--yes`), and `cutpoint capabilities` lists the missing model files in `missing_models` (#1484).
+
+### Changed
+
+- Cutpoint now needs Python 3.13 (#1487).
+- An activity-profile discovery the model answered unusably is no longer cached for the footage: the next run asks the model again (#1479).
+- `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
+- When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
+
 ### Fixed
 
+- AI Chat reads a message ending in a full-width "？" or Arabic "؟" as a question, so a colour question in those languages stays advice (#1549).
+- In `cutpoint ui`, "Assemble again to apply the joins" no longer stays after assembling a sequence with a word splice and Fade (#1481).
+- Reverting an AI Chat color change whose color is already back says there is nothing to revert, instead of offering it again (#1481).
+- Saving the sequence just before switching projects no longer marks the new project as changed, and a save during another save keeps the newest edit (#1481).
+- A double click on Make, the settings button or Delete this project sends one request (#1481).
+- A job in `cutpoint ui` stopped by another run on the project names that run (an analysis, an export, or an export or join of its clips) instead of always saying an analysis is running (#1481).
+- The browser workspace stays lighter on long projects: it no longer reads the whole project every second while another run holds it or a 360 director preview renders, filters the Moments list faster and loads each model list once when the Models tab opens (#1481).
+- A re-analysis such as `rerank --analyze` records the time of its new analysis, so the vision time cap of a later run over cached sources follows it (#1543).
+- `clips --ids` and `assemble <project> --ids` no longer export an overlapping stretch twice: an id that overlaps one named before it is left out with a warning (#1479).
+- HUD regions land on the HUD of 21:9, 4:3 and vertical footage; such footage is discovered and read again once (#1265).
+- Phone clips with a rotation tag are read, analysed and exported upright at the size they play, instead of squashed or as landscape (#1032).
+- `analyze --vision` on a project whose sources are already cached rates enough moments to matter, instead of one (#1479).
+- The footage check of `--style auto` runs in Cutpoint lite when a vision model answers, and one unusable answer no longer stops it for the other sources (#1479).
+- The project list and the open project call a run that ended with failed steps "incomplete: N failed" instead of "interrupted"; Resume still runs it again (#1520).
+- `config.example.json` no longer sets `"vision": false`, which turned off the footage check of `--style auto`; its notes say what `false` does (#1477).
+- The dialogue step on Ollama finds the same talk stretches each time it reads the same transcript (#1454).
+- The installers find ffmpeg through `CUTPOINT_FFMPEG`/`CUTPOINT_FFPROBE` (and the WinGet folders) like Cutpoint does (#1490).
+- `install.sh` no longer says "open a new terminal" when `~/.local/bin` is already on PATH, written with a trailing slash or `~` (#1484).
+- `cutpoint capabilities` and the installers report a missing ffmpeg instead of success, and `CUTPOINT_LITE=False` or `off` no longer installs lite (#1476).
 - AI Chat lists unused moments at the length they would export, so "make it 30 s longer" adds about that much (#1391).
 - AI Chat lengths and the preview update after a re-transcription or a HUD preset edit, without a re-analysis (#1390).
 - AI Chat: an unexpected error in one edit no longer ends the turn (#1393).
+- A result file that cannot be written, or a run killed while saving, no longer leaves a project half-updated: the old files are put back (#1480).
+- Resuming a partly failed `edit` keeps its exported clips and says how to export them again (#1480).
+- A HUD text read that fails on one source skips only that source, and `resume` re-reads it (#1480).
+- A bug in Cutpoint now prints its traceback instead of looking like a bad setting (#1480).
+- AI Chat keeps "under" and "at least" lengths, spreads clips only when asked, keeps its summary within 500 characters, shows when earlier messages were left out, and reads LM Studio's or llama.cpp's context (#1478).
 - `clips` and `assemble` on a 360 project stitch the recordings first, as the UI export does; `--no-stitch` skips it (#1405).
+- Gameplay banners such as CLUTCH, HEADSHOT, FIRST BLOOD, YOU WIN and GAME OVER are found without a preset and count as highlights (#1479).
+- A HUD region the vision model calls stream chat is no longer read as a kill feed (#1479).
+- The default pick keeps a whole dialogue stretch longer than a third of the target length when it fits (#1479).
+- The `feed_quiet` self-check warns when the kill feed reads nothing while the rest of the HUD is read (#1491).
+- A source replaced at the same path no longer brings back its old dialogue or crashes, and two sources with one file name keep their own transcript lines (#1479).
+- Crashes in footage without telemetry are no longer held to a confidence of 0.60 (#1479).
+- Excited repeats such as "No! No! No!" stay in the transcript (#1479).
+- A score that moves by more than one at once (tennis 15, 30, 40) keeps its score events instead of switching the readout off (#1479).
+- Banners and on-screen lines in Chinese, Cyrillic and other scripts no longer damp each other as repeats (#1479).
+- A discovered kill feed whose new rows appear at the top gets every kill read, not only those that change its bottom row (#1479).
+- A second kill by the same player within a few seconds is counted as its own kill when the victim differs (#1479).
+- A HUD event whose last reads were on a menu screen now ends at its last read before the menu (#1479).
+- A dialogue stretch over 90 s in a source with no other moment no longer scores 0 (#1479).
+- Extend padding no longer makes two clips of one source play the same footage twice: the gap between them is shared (#1475).
+- Cut mode on a narrow window keeps the Clip/Cut/Sequence switch under the pictures and above the Jobs bar, and measures again after a resize (#1473).
 
 ## [0.6.0] - 2026-11-29
 

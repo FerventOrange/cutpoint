@@ -16,10 +16,10 @@ it: it is the full reference.
 
 1. Check the CLI: `cutpoint paths`. From a clone of the repository, use `uv run cutpoint paths`
    and put `uv run` before every command below.
-2. Check that ffmpeg is present: `ffmpeg -version`. If it is not on `PATH`, stop and tell the
-   user to install it.
-3. Run `cutpoint capabilities` once (GPU, working encoders, what transcription runs on).
-4. Tell the user where projects are written: the `projects` line of `cutpoint paths`. They can
+2. Run `cutpoint capabilities --json` once (GPU, working encoders, what transcription runs
+   on). If it fails with `ffmpeg_missing`, ffmpeg or ffprobe was not found (`PATH`,
+   `CUTPOINT_FFMPEG`, the WinGet folders): tell the user to install it and stop.
+3. Tell the user where projects are written: the `projects` line of `cutpoint paths`. They can
    change it in the `cutpoint ui` settings, with the `CUTPOINT_PROJECTS_DIR` environment
    variable or with `projects_dir` in config.json.
 
@@ -27,8 +27,8 @@ it: it is the full reference.
 
 Style (`--style` on `cutpoint edit` and `cutpoint analyze`): `--style auto` is the default, so
 give none and it picks from the footage. `cutpoint detect <video> --json` shows its pick (`outputs.styles`); a
-`style_ambiguous` warning means it could not tell and used `gaming` (best guess gameplay) or `action`; the warning names the style, and `detect` shows `decided_by`. Unsure footage, and camera footage without telemetry, is shown to the vision model first (`--no-vision` skips it); `--vision-detect-all` shows it every source (about one vision call each), only when the user asks for a closer footage check. Name a style only when the user says
-what the footage is. Pick `funny`, `gaming`, `action`, `sport`, `commentary` (long talk) or
+`style_ambiguous` warning means it could not tell and used `gaming` (best guess gameplay) or `action`; the warning names the style, and `detect` shows `decided_by`. Unsure footage, and camera footage without telemetry, is shown to the vision model first (`--no-vision` skips it); `--vision-detect-all` shows it every source (about one vision call each), only when the user asks for a closer footage check. Name a style only when the user asks for one:
+`funny`, `gaming`, `action`, `sport`, `commentary` (long talk) or
 `action-cam` (action-cam footage with GoPro or Insta360 X3 telemetry). Without any telemetry
 `action-cam` runs as `action` (also when no telemetry could be read from any source) with an `action_cam_no_telemetry` warning: tell the user.
 

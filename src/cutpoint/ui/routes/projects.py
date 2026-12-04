@@ -33,7 +33,16 @@ from cutpoint.ui.analysis import (
     ui_styles,
 )
 from cutpoint.ui.common import BUSY_TEXT, MAX_KEPT_NAMES, UI_DIR, bad, logger
-from cutpoint.ui.files import _highlights, _load, _own, _read_locked, _ui_folder, read_meta
+from cutpoint.ui.files import (
+    _load,
+    _own,
+    _read_locked,
+    _ui_folder,
+    highlights_bytes,
+    highlights_of,
+    highlights_version,
+    read_meta,
+)
 from cutpoint.ui.picker import folder_opener
 from cutpoint.ui.projects import (
     DELETING,
@@ -64,7 +73,7 @@ from cutpoint.ui.projects import (
     validate_joins,
     validate_segments,
 )
-from cutpoint.ui.ranking import PlainJSON, forget_undo_view, ranking_key, ranking_undo_view
+from cutpoint.ui.ranking import PlainJSON, forget_undo_view, ranking_key_of, ranking_undo_view
 from cutpoint.ui.routes.shared import pano_views, url, window_url
 
 owned = APIRouter()
@@ -93,6 +102,9 @@ def list_projects():
                 "name": read_meta(d).get("name") or d.name,
                 # a run that stopped and Resume continues (#109): the list marks it
                 "interrupted": bool(run and run["resumable"]),
+                # the page words a partial run "incomplete: N failed" (N: its failed steps)
+                "status": run["status"] if run else None,
+                "failed_steps": run["failed_steps"] if run else 0,
             }
         )
     return {"projects": found}
@@ -199,8 +211,11 @@ def source_views(
 def get_project(request: Request, pid: str):
     app = request.app
     p = project_dir(pid)
+    runstate.heal(p)  # a save a kill stopped midway is undone before the page reads the files
     meta = read_meta(p)
-    hl = _highlights(p)
+    version = highlights_version(p)  # stamped before the read: a change meanwhile shows next poll
+    raw = highlights_bytes(p)  # read once: the moments, the ranking key and its Undo
+    hl = highlights_of(p, raw)
     review = _load(p, f"{UI_DIR}/review.json")
     exp = current_export(p)
     manifest = cache.load_json(p / exp["dir"] / MANIFEST) if exp else None
@@ -226,6 +241,8 @@ def get_project(request: Request, pid: str):
         "kind": "360" if meta.get("kind") == "360" else "video",
         "source": meta.get("source"),
         "highlights": highlights,
+        # what the status poll compares (get_status): the page reads the view again on a change
+        "highlights_version": version,
         # the project menu's "Analyzed X of video in Y"
         "analysis": analysis_stats(hl, analysis_took(p, meta, hl)),
         "events_sig": _events_sig(p),
@@ -262,10 +279,10 @@ def get_project(request: Request, pid: str):
         # a run holds the project now (this server's own job too): the page says to wait
         "busy": project_busy(p, last_run),
         # the key of highlights.json a ranking preview is applied against (#902)
-        "ranking_key": ranking_key(p),
+        "ranking_key": ranking_key_of(raw),
         # Undo (or Redo) of the last ranking change: {action, style}, null when the backup
         # does not match the current analysis (ranking_undo_view)
-        "ranking_undo": ranking_undo_view(p, meta),
+        "ranking_undo": ranking_undo_view(p, meta, raw),
     }
     return PlainJSON(view)
 
@@ -276,6 +293,31 @@ def get_sources(request: Request, pid: str):
     view carries every moment and its transcript."""
     _, found, _ = source_views(request, pid, project_dir(pid))
     return PlainJSON({"sources": found})
+
+
+@owned.get("/projects/{pid}/status")
+def get_status(request: Request, pid: str, pano: str | None = None):
+    """What the page polls while another run holds the project or a 360 director preview
+    renders, instead of the whole view (#1481)::
+
+        {"busy": bool, "highlights_version": str | null, "pano": {...} | null}
+
+    ``busy`` and ``highlights_version`` are the view's own (a run holds the project; what
+    changes when highlights.json is rewritten, null without one): the page reads the whole
+    view again when either differs from the view it shows. ``pano``: with ``?pano=<CLI id>``
+    on a 360 project, that moment's ``pano`` as in the view (camera path flags and director
+    preview, with its state and progress); else null."""
+    p = project_dir(pid)
+    version = highlights_version(p)
+    view = None
+    if pano is not None and read_meta(p).get("kind") == "360":
+        listing = request.app.state.sources.entries(p)
+        view = pano_views(request.app, pid, p, listing, pano).get(pano)
+    return {
+        "busy": project_busy(p, run_state(p, version is not None)),
+        "highlights_version": version,
+        "pano": view,
+    }
 
 
 @owned.get("/projects/{pid}/resume")

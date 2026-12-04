@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from cutpoint.events.discover import SCORE_SLOT_PX, score_value
+from cutpoint.events.regions import RefMap
 
 # Score readout (:class:`ScoreTracker`): the number in a "score" region (a round score, a
 # counter; :func:`~cutpoint.events.discover.score_value`) is read per slot (boxes whose centres
@@ -22,16 +23,21 @@ from cutpoint.events.discover import SCORE_SLOT_PX, score_value
 # new value silently (a reset between matches). A value that comes back within SCORE_HOLD_S is
 # a misread. A slot whose value changes more often than every SCORE_HOLD_S (median) or that
 # shows more than SCORE_MAX_VALUES values is no score (a clock, ammo): no events from it.
-# Nor is a slot that once moved by two or more in its direction to a value that held
-# SCORE_HOLD_S, with at most SCORE_MAX_GAP_S between them (:func:`_score_jumps`): a
-# score goes up or down one point at a time, a count of items (gadgets placed, charges used)
-# drops by several at once; on a 60 min recording a gadget counter beside the team badge
-# was taken for a round score that way (#872). A jump the other way is a reset and stays fine.
+# A move up of more than the rule's step (a try and its conversion, tennis 0 to 15,
+# :func:`_score_jumps`) is an event too when the number is plausible: the new value
+# held SCORE_HOLD_S, was read SCORE_JUMP_READS times or more and did not fall back within
+# SCORE_MAX_GAP_S. A score never drops by several points: a drop of more than the step in the
+# slot's direction is always implausible, as is a move up that does not hold or falls back. One
+# odd move (a misread that held, a skipped change) is ignored on its own; a slot is no score once
+# SCORE_MAX_ODD_JUMPS such moves are seen: a count of items (gadgets placed, charges used) that
+# drops by several at a time or jumps back and forth is no round score (#872).
 SCORE_CONFIRM = 2
 SCORE_MIN_CONF = 0.7
 SCORE_HOLD_S = 15.0
 SCORE_MAX_GAP_S = 60.0
 SCORE_MAX_VALUES = 12
+SCORE_JUMP_READS = 4
+SCORE_MAX_ODD_JUMPS = 3
 
 
 @dataclass(frozen=True)
@@ -41,7 +47,8 @@ class ScoreRules:
     scoreboard (#1069, :data:`OVERLAY_SCORE_RULES`) counts a change of 1 to ``max_step``
     points at once (a try, a three-pointer), reads up to ``digits`` digits and has no value
     cap (``max_values`` None: a basketball score shows a hundred values); a move by more
-    than ``max_step`` in the slot's direction still marks a count of items, no score
+    than ``max_step`` in the slot's direction is an event when it is plausible (a try and its
+    conversion, tennis 0 to 15), and repeated implausible ones mark a count of items, no score
     (:func:`_score_jumps`). With ``increase_only`` the direction is up from the start: a
     drop (21 to 0 at a new match or period) is a reset, never an event nor a jump."""
 
@@ -117,17 +124,18 @@ class ScoreTracker:
         t: float,
         region: str,
         items: list[tuple[list, str, float]],
-        ref: tuple[float, float, float, float],
+        ref: tuple[float, float, RefMap],
     ) -> None:
         """Record the numbers of one read of ``region`` at ``t`` (``ref``: the crop's left and
-        top in frame px and the frame-to-reference factors): per slot the surest one."""
-        rx, _, sx, _ = ref
+        top in frame px and the frame's :class:`~cutpoint.events.regions.RefMap`): per slot the
+        surest one."""
+        rx, _, m = ref
         best: dict[int, tuple[int, float]] = {}
         for box, text, score in items:
             v = score_value(text, self.rules.digits)
             if v is None or score < SCORE_MIN_CONF:
                 continue
-            cx = (rx + (min(p[0] for p in box) + max(p[0] for p in box)) / 2) * sx
+            cx = m.ref_x(rx + (min(p[0] for p in box) + max(p[0] for p in box)) / 2)
             slot = self._slot(region, cx)
             if slot not in best or score > best[slot][1]:
                 best[slot] = (v, float(score))
@@ -147,8 +155,8 @@ class ScoreTracker:
     def finish(self, menu: set[float]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """The ``score`` events of the pass, reads at the ``menu`` frame times left out,
         and per slot (``<region>@<x>``) its ``reads``, ``values``, ``changes`` and whether it
-        was ``disabled`` (no score: it changes too often, shows too many values or jumped in
-        its direction, :func:`_score_jumps`)."""
+        was ``disabled`` (no score: it changes too often, shows too many values or jumped
+        implausibly, :func:`_score_jumps`)."""
         events: list[dict[str, Any]] = []
         stats: dict[str, Any] = {}
         rules = self.rules
@@ -159,7 +167,7 @@ class ScoreTracker:
             disabled = (
                 (cap is not None and len({r.value for r in runs}) > cap)
                 or (len(spans) >= 2 and float(np.median(spans)) < SCORE_HOLD_S)
-                or _score_jumps(runs, rules) > 0
+                or _score_jumps(runs, rules)[1] >= SCORE_MAX_ODD_JUMPS
             )
             found = [] if disabled else _score_changes(runs, region, slot, rules)
             events += found
@@ -178,34 +186,50 @@ def _in_play(a: _ScoreRun, b: _ScoreRun) -> bool:
     return a.held() >= SCORE_HOLD_S and b.first - a.last <= SCORE_MAX_GAP_S
 
 
-def _score_jumps(runs: list[_ScoreRun], rules: ScoreRules = GAMEPLAY_SCORE_RULES) -> int:
-    """How often one slot's value moved by more than ``rules.max_step`` (:class:`ScoreRules`;
-    two or more for the gameplay HUD) in its direction (up with ``increase_only``, else the
-    sign of its first in-play change of 1 to ``max_step``, :func:`_in_play`) to a value that
-    then held
-    :data:`SCORE_HOLD_S`, at most :data:`SCORE_MAX_GAP_S` after the old one: a count of
-    items, no score (:data:`SCORE_MAX_VALUES`). The old value need not have held: menus
-    and the HUD hidden between rounds leave it few reads. None without a direction."""
-    pairs = list(pairwise(runs))
-    max_step = rules.max_step
-    step = (
-        1
-        if rules.increase_only
-        else next(
-            (
-                1 if b.value > a.value else -1
-                for a, b in pairs
-                if 1 <= abs(b.value - a.value) <= max_step and _in_play(a, b)
-            ),
-            0,
+def _direction(runs: list[_ScoreRun], rules: ScoreRules) -> int:
+    """The slot's direction: +1 with ``increase_only``, else the sign of its first in-play
+    change of 1 to ``rules.max_step`` (:func:`_in_play`); 0 while unknown."""
+    if rules.increase_only:
+        return 1
+    return next(
+        (
+            1 if b.value > a.value else -1
+            for a, b in pairwise(runs)
+            if 1 <= abs(b.value - a.value) <= rules.max_step and _in_play(a, b)
+        ),
+        0,
+    )
+
+
+def _score_jumps(
+    runs: list[_ScoreRun], rules: ScoreRules = GAMEPLAY_SCORE_RULES
+) -> tuple[set[int], int]:
+    """``(plausible, odd)``: the moves of one slot's value by more than ``rules.max_step``
+    (:class:`ScoreRules`) in its direction (:func:`_direction`, none while unknown), at most
+    :data:`SCORE_MAX_GAP_S` after the old value; ``plausible`` holds the indices of the new
+    values of those that are plausible, ``odd`` counts the others that held
+    :data:`SCORE_HOLD_S` (a shorter one is a misread). Only a move up can be plausible: a score
+    that drops by more than ``max_step`` is always an odd jump. A move up is plausible when
+    the new value held :data:`SCORE_HOLD_S`, was read :data:`SCORE_JUMP_READS` times or more
+    and did not fall back to the old value (within ``max_step``) within :data:`SCORE_MAX_GAP_S`.
+    The old value need not have held here: menus and the HUD hidden between rounds leave it
+    few reads."""
+    step = _direction(runs, rules)
+    plausible: set[int] = set()
+    odd = 0
+    for i, (a, b) in enumerate(pairwise(runs), 1):
+        if (b.value - a.value) * step <= rules.max_step or b.first - a.last > SCORE_MAX_GAP_S:
+            continue
+        back = (
+            i + 1 < len(runs)
+            and abs(runs[i + 1].value - a.value) <= rules.max_step
+            and runs[i + 1].first - b.first <= SCORE_MAX_GAP_S
         )
-    )
-    return sum(
-        (b.value - a.value) * step > max_step
-        and b.held() >= SCORE_HOLD_S
-        and b.first - a.last <= SCORE_MAX_GAP_S
-        for a, b in pairs
-    )
+        if step > 0 and b.held() >= SCORE_HOLD_S and b.n >= SCORE_JUMP_READS and not back:
+            plausible.add(i)
+        elif b.held() >= SCORE_HOLD_S:  # a shorter one is a misread, ignored
+            odd += 1
+    return plausible, odd
 
 
 def _score_changes(
@@ -213,14 +237,16 @@ def _score_changes(
 ) -> list[dict[str, Any]]:
     """The ``score`` events of one slot's confirmed values (:data:`SCORE_SLOT_PX`): at the last
     read of the old value, ending at the first read of the new one; a change is 1 to
-    ``rules.max_step`` points (:class:`ScoreRules`), up only with ``increase_only``."""
+    ``rules.max_step`` points (:class:`ScoreRules`), or a plausible jump (:func:`_score_jumps`);
+    up only with ``increase_only``."""
     out = []
     max_step = rules.max_step
     step = 1 if rules.increase_only else 0  # the slot's direction (+1 or -1), once set
-    for a, b in pairwise(runs):
+    jumps = _score_jumps(runs, rules)[0]
+    for i, (a, b) in enumerate(pairwise(runs), 1):
         d = b.value - a.value
         gap = b.first - a.last
-        if not 1 <= abs(d) <= max_step or not _in_play(a, b):
+        if not _in_play(a, b) or not (1 <= abs(d) <= max_step or i in jumps):
             continue  # a reset or a misread: the new value counts from here
         if step and (d > 0) != (step > 0):
             continue  # a step back

@@ -118,6 +118,14 @@ def ranking_key(p: Path) -> str | None:
         return None
 
 
+def ranking_key_of(raw: bytes | None) -> str | None:
+    """:func:`ranking_key` of the bytes ``raw`` of a ``highlights.json`` read already (None:
+    no readable file)."""
+    from cutpoint import reanalyze  # noqa: PLC0415
+
+    return None if raw is None else reanalyze.backup_digest(raw)
+
+
 def _ranking_style(name: object) -> Style:
     """The library style (built in or saved) ``name`` a ranking takes, else 400 (auto too:
     a ranking needs a style, not a detection)."""
@@ -259,19 +267,20 @@ def ranking_preview(p: Path, style_name: object) -> dict[str, Any]:
 _UNDO_SEEN: dict[Path, tuple[tuple[str, int, int], dict[str, Any] | None]] = {}
 
 
-def ranking_undo_view(p: Path, meta: dict[str, Any]) -> dict[str, Any] | None:
+def ranking_undo_view(p: Path, meta: dict[str, Any], raw: bytes | None) -> dict[str, Any] | None:
     """What the page's Undo ranking offers (:func:`cutpoint.rerank.undo_target`): ``action``
     ``undo`` or ``redo`` and ``style``, the style of the ranking it swaps in; None when there is
-    none to swap in, and for 360 projects. Remembered per project until either file changes."""
+    none to swap in, and for 360 projects. ``raw``: the bytes of the project's
+    ``highlights.json`` (:func:`cutpoint.ui.files.highlights_bytes`), None without one.
+    Remembered per project until either file changes."""
     from cutpoint import reanalyze, rerank  # noqa: PLC0415
 
     if meta.get("kind") == "360" or (p / pano_project.PANO_FILE).is_file():
         return None
-    if not _inside(p, RERANK_BACKUP) or not _inside(p, HIGHLIGHTS):
+    if raw is None or not _inside(p, RERANK_BACKUP):
         return None
     try:
         st = (p / RERANK_BACKUP).stat()
-        raw = (p / HIGHLIGHTS).read_bytes()
     except OSError:
         return None
     seen = (reanalyze.backup_digest(raw), st.st_size, st.st_mtime_ns)

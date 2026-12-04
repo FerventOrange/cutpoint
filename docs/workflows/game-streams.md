@@ -83,7 +83,10 @@ and installs it as a preset. A stack of score popups (30% or more of its rows a 
 such as "+10" over a label) gets no region, and no extra notice is proposed inside it;
 `proposal.json` lists it as a `popup` proposal with `score_rows` evidence. Check `overlay.jpg`, then edit the preset JSON to calibrate.
 A discovered kill feed grows by the oldest rows that show only when the feed is full (up to
-twice its height). Kill feeds without kill words: when at least 30% of the frames with text in a
+twice its height). Discovery also notes where new rows appear: when, between frames of a burst,
+new rows show at the top, in the top row's place, and push the rows already there down (at least 3 times and in three quarters of the changes
+seen), the preset gets `"feed": {"newest": "top"}`, so a full feed's new kills are read; otherwise
+the bottom row is read as the newest. Kill feeds without kill words: when at least 30% of the frames with text in a
 region at a screen edge show two names split by an icon gap (in at least 3 bursts, with at least 4 different names, at least one of them on both sides of an icon gap somewhere in the region),
 discovery proposes it as a `feed` even if names repeat or it shows one row at a time. A short clip
 in which no player both kills and dies is therefore not found as a feed. The written
@@ -102,8 +105,8 @@ proposal per text size. Then the shared vision model (Ollama, or the hosted Visi
 Models tab of `cutpoint ui`) looks at up to four crops of each proposal and says what it is:
 `kill_feed`, `chat`, `notice`, `banner`, `menu`, `readout` or `other`. It does not draw a box; it
 names the rectangles discovery found. A `kill_feed` proposal becomes the feed region, a `feed`
-the model calls anything but `kill_feed` or `chat` becomes a `notice`, and `chat` stays a `feed`
-region, which the chat check below drops. The labels are saved in the preset (`discovery.labels`,
+the model calls `chat` is left out of the preset (chat is no kill feed and no HUD), and one it
+calls anything else but `kill_feed` becomes a `notice`. The labels are saved in the preset (`discovery.labels`,
 and `label` on the regions), so this runs once per game. The preset of a game with a `kill_feed` region also gets
 `"feed": {"row_notices": true}`, so icon lines in it are read as kills. It runs whenever the vision model
 answers: a local Ollama, or an Ollama on another machine or a hosted provider only with your
@@ -128,8 +131,8 @@ inside it (it is not
 asked again in the labels); one that does not becomes a region of its own (`"origin": "vision"`
 in the preset: `vision_feed`, `vision_score`, `vision_banner`, `replay`). With a vision kill feed,
 a rule `feed` region in which OCR finds no feed lines becomes a `notice`, while a feed inside a
-chat box stays a `feed`, so the chat check below drops its lines (one in a webcam or caption box
-is labelled `other` and becomes a `notice`). A replay marker counts only when the discovery OCR
+chat box is labelled `chat` and left out (one in a webcam or caption box is labelled `other` and
+becomes a `notice`). A replay marker counts only when the discovery OCR
 reads there,
 again and again (in at least 2 bursts; misreads such as "DREPLAY" for "REPLAY" count as the
 same), a text like the one the model read in it: that text is learned from the footage and saved
@@ -252,7 +255,9 @@ draws them in magenta.
 
 A preset JSON has `regions` (`name`, `x`, `y`, `w`, `h`, `kind`: `feed`, `notice`, `banner` or `score` (see [Score readout](#score-readout)); optional `gate`: `det` (default: text detection, recognition only when the text layout changed) or `read` (detection and recognition every time, for `score`); an older preset's `"gate": "mask"` reads as `det`, with one WARNING; optional `every`; optional `upscale`, for `read`: read the crop enlarged to this many times its reference size),
 `banner_phrases`, `player_tags`, `match` hints and optional `feed` settings. Coordinates are in
-1920x1080 reference pixels and are scaled per axis to the video. A small example, saved as
+1920x1080 reference pixels. A 16:9 video fills the reference; any other is fitted whole and
+centred at one scale (see [Limits](#limits)), so a hand-written preset made for non-16:9 footage maps
+differently now and may need its coordinates adjusted. A small example, saved as
 `my-game.json`:
 
 ```json
@@ -318,14 +323,15 @@ A value counts once it is read twice in a row with a confidence of 0.7 or more. 
 event when the new value is one more or one less than the old, the old one stayed at least 15 s
 and the HUD showed no number for at most 60 s in between. Each spot keeps the direction of its
 first change: a counter that counts down is fine, and a step back afterwards is no event.
-Anything else (a reset between matches, a jump) is taken as the new value without an event, a
+Anything else (a reset between matches) is taken as the new value without an event, a
 value that comes back within 15 s is a misread, and reads on menu frames are left out. A spot
 whose value changes more often than every 15 s (median) or that shows more than 12 values is no
-score (a fast-changing clock or ammo) and makes no events. Nor does a spot whose value once
-moves by two or more in its direction (the direction of its first change) to a value that then
-stays 15 s, at most 60 s after the old one: a score moves one point at a time, a count of items
-(gadgets placed, charges used) drops by several at once. A jump the other way is a reset and
-changes nothing. A slow counter that only ever steps by one (lives, grenades) still makes events. Each change is an OCR event of `type` `score` in
+score (a fast-changing clock or ammo) and makes no events. A move up of two or more (a spot whose first change was up) is an event too when the new value
+is plausible: it stays 15 s, is read at least four times, is at most 60 s after the old one and
+does not fall back to the old value within a minute. A move that is not plausible, and any drop
+of two or more in a spot that counts down, is ignored on its own; a spot with three of them is no
+score (a count of items, gadgets placed or charges used, that drops by several at a time or jumps
+back and forth). A jump up in a spot that counts down is a reset and changes nothing. A slow counter that only ever steps by one (lives, grenades) still makes events. Each change is an OCR event of `type` `score` in
 `events.json`, labelled like `4 > 3`, at the last read of the old value, with `before`,
 `after`, `seen_at` (the first read of the new value), `gap_s`, `region` and `slot` (the spot's
 centre x in reference pixels) in `details`; `events.txt` shows it as `OCR score: 4 > 3` and the
@@ -362,6 +368,8 @@ three (16 or more) letters wrong, and one read as another counts only from 12 le
 `Emberfall` matches `Emberfal`, not `Emberwall`. A row cut at the wrong place between the names
 (`Stonhar,QQ` and `uillmerefox7`) is credited to the side that holds most of the tag, and to
 neither when the halves are equal; this is done for a tag of 7 letters or more only. A name that only has your tag inside it matches, as before; a name that needs an edit to hold a shorter tag (under 12 letters) matches only as a whole name or word (`Dunmorrow` is no `Dunmore`).
+Two kills by one killer within a few seconds are two kills when the victims' names clearly differ;
+the same victim read with an OCR error (`8oxer` for `Boxer`) stays one kill.
 A recurring system line that was read as a kill row (a notice that comes back five times in the
 feed region, 10 s or more apart) gives no kill; a notice that is a kill's own row does not count towards that.
 
@@ -378,7 +386,10 @@ real.
 
 ## Stream chat in a feed region
 
-A stream overlay can put the chat where discovery finds a "feed". A chat shows far more different
+A stream overlay can put the chat where discovery finds a "feed". When the vision model answers
+during discovery, a region it labels chat is left out (see above; a preset discovered before
+this keeps the region, labelled `chat`, but it is not read). Without it, or for a chat it
+did not see, a chat shows far more different
 text lines than a kill feed, so a discovered feed region is judged by the distinct lines it read per
 hour over the whole OCR pass (text boxes read with low confidence or under 3 letters and digits are
 not counted):
@@ -411,8 +422,11 @@ as usual. Cached OCR interpretation is redone once after the update.
 ## Limits
 
 - OCR samples 3 frames per second, so event times are accurate to about 0.3 s.
-- Recordings with a different aspect ratio than 16:9 (21:9, 4:3) are discovered at the right
-  height since #1085. A discovered preset of such footage made before it is discovered again.
+- Recordings that are not 16:9 (21:9, 4:3, vertical) are fitted whole and centred into the 16:9
+  frame HUD regions are measured in, at one scale, so regions keep their shape. A game shown
+  letterboxed inside a vertical recording is read where it sits, at its smaller size; the black
+  bars are not cropped. A discovered preset of such footage from an earlier version is discovered
+  again, and its HUD text is read again once.
 - Text colours are unreliable on bright backgrounds, so colour-based teamkill detection is off
   for discovered presets.
 - The vision model's window descriptions are a soft signal: they boost a candidate but never lower it.

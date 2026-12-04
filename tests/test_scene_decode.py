@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -20,7 +19,7 @@ from conftest import StubTranscriber, media_info, needs_ffmpeg, write
 from cutpoint import analyze, cache, ffmpeg_utils, scenes
 from cutpoint.errors import FFmpegError
 from cutpoint.events.ocr_prefetch import OcrPrefetch
-from cutpoint.ffmpeg_utils import RunCancelled
+from cutpoint.ffmpeg_utils import RunCancelled, find_tool
 from cutpoint.styles import get_style
 from scene_helpers import (
     CUDA,
@@ -564,7 +563,7 @@ def late_and_ts(cuts_clip, tmp_path) -> tuple[Path, Path]:
     late = late_copy(cuts_clip, tmp_path / "late.mp4", "aac")
     ts = tmp_path / "cuts.ts"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-i", str(late), "-c", "copy", "-f", "mpegts",
+        [find_tool("ffmpeg"), "-v", "error", "-i", str(late), "-c", "copy", "-f", "mpegts",
          str(ts)],
         check=True,
     )  # fmt: skip
@@ -641,7 +640,7 @@ def mid_gop_ts(cuts_clip, tmp_path) -> tuple[Path, float]:
     """``cuts_clip`` with audio as MPEG-TS (3 s GOPs, no B-frames) with its first 8% of 188-byte
     packets cut off, so the video starts in the middle of a GOP and decodes from the next
     keyframe; and where the clip's time 0 lies on that file's container clock."""
-    ff = shutil.which("ffmpeg")
+    ff = find_tool("ffmpeg")
     whole, cut = tmp_path / "whole.ts", tmp_path / "mid.ts"
     subprocess.run(
         [ff, "-v", "error", "-i", str(cuts_clip), "-f", "lavfi", "-i",
@@ -675,7 +674,7 @@ def joined_ts(cuts_clip, tmp_path) -> Path:
     """``cuts_clip`` as two 12 s MPEG-TS files with audio joined byte for byte, as camera clips
     or DVR captures are: the second one's timestamps start again where the first one's did, and
     its color parameters differ, so ffmpeg rebuilds the filter graph at the join."""
-    ff = shutil.which("ffmpeg")
+    ff = find_tool("ffmpeg")
     halves = []
     for i, start in enumerate(("0", "12")):
         color = ["-colorspace", "bt470bg", "-color_primaries", "bt470bg", "-color_trc", "gamma28"]
@@ -716,7 +715,7 @@ def test_a_picture_that_widens_mid_file_reaches_the_encoder_in_one_size(tmp_path
     for i, size in enumerate(("320x240", "640x360")):
         half = tmp_path / f"w{i}.ts"
         subprocess.run(
-            [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+            [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
              f"testsrc2=size={size}:rate=10:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
              "-f", "mpegts", str(half)],
             check=True,
@@ -728,7 +727,7 @@ def test_a_picture_that_widens_mid_file_reaches_the_encoder_in_one_size(tmp_path
     vf = scenes._fixed_scale(vf, joined)
     assert vf.endswith("scale=320:240")
     raw = subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", *pre, "-i", str(joined), "-an", "-vf", vf,
+        [find_tool("ffmpeg"), "-v", "error", *pre, "-i", str(joined), "-an", "-vf", vf,
          "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"],
         check=True, capture_output=True,
     ).stdout  # fmt: skip
@@ -761,7 +760,7 @@ def test_a_picture_that_changes_size_mid_file_keeps_its_cuts_on_the_gpu(
     dec = ffmpeg_utils.gpu_decoder()
     if dec is None:
         pytest.skip("no GPU decoder works here")
-    ff = shutil.which("ffmpeg")
+    ff = find_tool("ffmpeg")
     first, second = tmp_path / "a.ts", tmp_path / "b.ts"
     subprocess.run(
         [ff, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:duration=6", "-c:v",
@@ -825,7 +824,7 @@ def test_a_high_timestamp_ts_puts_its_first_frame_at_the_video_start(
     monkeypatch.setattr(scenes, "probe", ffmpeg_utils.probe)
     ts = tmp_path / "high.ts"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-i", str(cuts_clip), "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-i", str(cuts_clip), "-f", "lavfi", "-i",
          "sine=frequency=440:sample_rate=48000:duration=24", "-map", "0:v", "-map", "1:a",
          "-c:v", "copy", "-c:a", "aac", "-output_ts_offset", "54321.0437", "-f", "mpegts",
          str(ts)],
@@ -845,7 +844,7 @@ def test_the_first_frame_is_of_the_video_stream_the_pass_decodes(cuts_clip, tmp_
     monkeypatch.setattr(scenes, "decoder_for", lambda src: None)
     ts = tmp_path / "two.ts"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-i", str(cuts_clip), "-itsoffset", "2",
+        [find_tool("ffmpeg"), "-v", "error", "-i", str(cuts_clip), "-itsoffset", "2",
          "-i", str(cuts_clip), "-filter_complex", "[0:v]scale=64:48[s]", "-map", "[s]",
          "-map", "1:v", "-c:v", "libx264", "-f", "mpegts", str(ts)],
         check=True,

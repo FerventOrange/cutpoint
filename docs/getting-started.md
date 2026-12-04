@@ -4,11 +4,11 @@
 
 | Requirement | Notes |
 |---|---|
-| Python 3.12 | `pyproject.toml` pins `>=3.12,<3.13`. uv installs it for you. |
+| Python 3.13 | `pyproject.toml` pins `>=3.13,<3.14`. uv installs it for you; use that uv-managed Python, not the Microsoft Store build. |
 | [uv](https://docs.astral.sh/uv/) | Manages the virtual environment and dependencies. |
 | ffmpeg and ffprobe 5.1 or newer | Decoding, loudness, encoding. Working NVIDIA/AMD encoders are probed; libx264 is the software fallback. |
 | NVIDIA GPU (recommended) | Whisper transcription uses CUDA when the `gpu` extra is installed and falls back to the CPU otherwise. The optional `events` layers pick the GPU automatically and run on the CPU otherwise, much more slowly. |
-| Ollama (optional) | Only for `analyze --vision`, `edit --vision`, `360 director --vl-check`, discovering activity profiles (also without `--vision`) and the local AI Chat ([setup](#optional-ollama-for-frame-rating-and-ai-chat)). |
+| Ollama (optional) | Several optional steps use it, some of them on by default ([the full list](#optional-ollama-for-frame-rating-and-ai-chat)); everything works without it. |
 | Disk space | Caches and models live under the data folder. Models for `cutpoint setup` are large (see [Download models](#download-models-only-for-cutpoint-events)). Clips and finals are re-encoded, so budget for them in the project folder. |
 
 Windows and Linux are tested (CI runs the tests on both). Lite
@@ -54,7 +54,7 @@ work in `install.sh` too. A flag wins over its variable, and an empty value or
 | Edition | What you get | How to ask for it |
 |---|---|---|
 | Full (default) | Every feature. With an NVIDIA GPU: CUDA torch and the GPU libraries (several GB). Without: CPU torch | No option |
-| Lite | No torch, no `events` or `gpu` extras, no Ollama. `analyze`, `clips`, `assemble`, `edit` and `cutpoint ui` still run on the CPU | `sh -s -- --lite`, `curl ... \| CUTPOINT_LITE=1 sh`, `.\install.ps1 -Lite`, or `$env:CUTPOINT_LITE = 1` before `irm \| iex` |
+| Lite | No torch, no `events` or `gpu` extras; the lite installer does not install Ollama (one you install yourself still works for vision and the AI Chat). `analyze`, `clips`, `assemble`, `edit` and `cutpoint ui` still run on the CPU | `sh -s -- --lite`, `curl ... \| CUTPOINT_LITE=1 sh`, `.\install.ps1 -Lite`, or `$env:CUTPOINT_LITE = 1` before `irm \| iex` |
 
 ```bash
 curl -LsSf https://github.com/FerventOrange/cutpoint/releases/latest/download/install.sh | sh -s -- --lite
@@ -82,18 +82,19 @@ combined with `--cpu` or `--cuda`. `cutpoint capabilities` shows the edition.
 
 ### Prompts
 
-In full mode the installer asks up to three optional questions. The default answer is No. They
+In full mode the installer asks up to three optional questions. They
 read from the terminal, so they also work under `curl | sh`; with no terminal the answer is No.
 
 1. Install Ollama, when it is not found (`winget` on Windows, `brew` on macOS; on Linux the
    installer does not ask and prints Ollama's install command). A declined or failed Ollama
    install never fails the Cutpoint install.
-2. Run `cutpoint setup` (model weights, about 2.5 GB, 3.5 GB with an NVIDIA GPU).
-3. Pull the `qwen3.5:9b` model (about 6.6 GB), when Ollama is running.
+2. Run `cutpoint setup` (model weights, about 2.5 GB, 3.5 GB with an NVIDIA GPU). Enter means yes.
+3. Pull the `qwen3.5:9b` model (about 6.6 GB), when Ollama is running. Enter means yes.
 
 Lite asks none of them. To skip the prompts: `--yes` (`-Yes`, `CUTPOINT_YES=1`) answers yes to
 all; `--ollama` / `--no-ollama` (`-Ollama` / `-NoOllama`, `CUTPOINT_OLLAMA=1|0`) decide only the
-Ollama question. If you answer No, run `cutpoint setup` later.
+Ollama question. The Ollama question defaults to No; the other two default to Yes. If you answer No,
+run `cutpoint setup` later; `cutpoint capabilities` lists the model files still missing.
 
 ### Upgrade
 
@@ -110,7 +111,7 @@ or from a local path. For a fork, or a wheel or sdist URL, install the tool with
 torch build yourself. Use `cpu`, or `cu126` with an NVIDIA GPU:
 
 ```bash
-uv tool install "cutpoint[events,gpu] @ URL" --torch-backend cu126 --python 3.12 --reinstall --no-sources
+uv tool install "cutpoint[events,gpu] @ URL" --torch-backend cu126 --python 3.13 --reinstall --no-sources
 ```
 
 Without `--torch-backend`, uv picks a torch build that may not match the machine. The `--lite`
@@ -158,8 +159,9 @@ In a clone, `uv sync` installs everything, including the `events` and `gpu` extr
 dependency group, about 7 GB or more with torch). For a lite environment without them, use
 `uv sync --no-group full` (and `uv run --no-group full ...`, or set `UV_NO_GROUP=full`). The lite
 install is enough for `analyze`, `clips`, `extend`, `assemble`, `stage`, `cutpoint ui` and the
-subscription proxy. The lite installer does not offer Ollama; hosted API providers and
-subscription providers work without the full edition or a local model download.
+subscription proxy. The lite installer does not offer or install Ollama; one you install yourself still works for
+vision and the AI Chat, and hosted API providers and subscription providers work without the full
+edition or a local model download.
 
 ### Browser workspace
 
@@ -176,13 +178,13 @@ to the sequence. Reorder and save the sequence, export clips, then assemble a fi
 The final preview includes download links for the final video or, with a timeline output format,
 the FCPXML or OTIO file, plus the `.srt` subtitles.
 
-If a run stopped (interrupted, `low_memory`, or failed before `highlights.json` was written), the
+If a run stopped (interrupted, `low_memory`, partial, or failed before `highlights.json` was written), the
 project page offers **Resume analysis**, **Resume export**, **Resume one-click edit**, **Resume crash detection** or **Resume closer look**, matching
 the stopped run. It first shows a dialog with what `cutpoint resume --dry-run` reports: the
 status, the steps done so far, any warnings and the command it will replay (check it before
 confirming: a recorded `--force` is replayed too). Confirm to replay the run with the same options,
 keeping the work it finished. A project with only a `progress.json` (a first command-line
-analysis that stopped) is listed as "(interrupted)" in the project menu. While another run holds
+analysis that stopped) is listed as "(interrupted)" in the project menu, and a run that finished with failed steps as "(incomplete: N failed)"; its Resume runs it again. While another run holds
 the project, the page says "Analysis is running on this project; wait for it to finish" and
 checks again every 5 seconds. Export always writes a fresh clips folder; **Resume export** is
 how a cancelled export continues, and the page then shows "N clips taken over from the stopped
@@ -375,8 +377,16 @@ packages; the `pip` step only checks them and prints the install command. The VL
 
 ### Optional: Ollama for frame rating and AI Chat
 
-Ollama runs local models. Cutpoint works without it. Only these features use it:
+Ollama runs local models. Cutpoint works without it. These features use it:
 
+- The vision check of `--style auto` (on by default, `--no-vision` skips it): footage the
+  detection is unsure about, and camera footage without telemetry, is shown to the vision model.
+  `--vision-detect-all` shows it every source.
+- `analyze` and `edit` steps that read frames or text with a model: the HUD map, the overlay
+  layer and the gameplay feed labels (vision model), and the dialogue reader of `gaming` footage
+  (a text model: an Ollama you name with `--ollama-url` or `--ollama-model`, else the AI Chat
+  model (a hosted one needs your chat consent), else the vision model; see
+  [Dialogue reader](commands.md#dialogue-reader)). Each is skipped when no model answers.
 - `analyze --vision` and `edit --vision`: a vision model rates the default edit's moments and a few just below its cut. It is off
   unless you ask for it per run or turn it on by default with "Rate frames with vision
   model" in the UI's Models tab, which saves [`"vision": true`](configuration.md#vision)
@@ -404,7 +414,7 @@ answers yes. They install it with `brew` on macOS and
 or fails), make sure the server is running and then offer the `qwen3.5:9b` pull. On Linux
 `install.sh` does not install Ollama: Ollama's script needs sudo and has no published checksum, so
 the installer prints its command (below) for you to run instead. Lite mode
-(`--lite` / `-Lite`) has no Ollama: it skips this step, and `--lite --ollama` / `-Lite -Ollama`
+(`--lite` / `-Lite`) does not install Ollama: it skips this step (an Ollama you install yourself still works), and `--lite --ollama` / `-Lite -Ollama`
 prints a warning and installs nothing. To do it by hand:
 
 | System | Install |

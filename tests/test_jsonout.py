@@ -92,6 +92,8 @@ def test_first_error_wins_and_exception_is_reraised(capsys):
 
 
 def test_find_tool_raises_ffmpeg_not_found(monkeypatch):
+    monkeypatch.delenv("CUTPOINT_FFMPEG", raising=False)
+    monkeypatch.delenv("CUTPOINT_FFPROBE", raising=False)
     monkeypatch.setattr(ffmpeg_utils.shutil, "which", lambda name: None)
     monkeypatch.setattr(ffmpeg_utils.sys, "platform", "linux")  # no WinGet folder search
     ffmpeg_utils.find_tool.cache_clear()
@@ -210,6 +212,8 @@ def test_ffmpeg_off_path_gives_ffmpeg_missing(home, tmp_path, monkeypatch, capsy
     segments = tmp_path / "seg.json"
     segments.write_text(json.dumps([{"source": str(video), "start": 0, "end": 2}]), "utf-8")
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CUTPOINT_FFMPEG", raising=False)
+    monkeypatch.delenv("CUTPOINT_FFPROBE", raising=False)
     monkeypatch.setenv("PATH", "")
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "programs"))
     reset_state()  # forget any ffmpeg found earlier in this process
@@ -230,9 +234,10 @@ def test_cli_error_without_json_prints_nothing_on_stdout(monkeypatch, capsys):
 
 def test_cli_unexpected_exception_still_writes_envelope(monkeypatch, capsys):
     _paths_raising(monkeypatch, ZeroDivisionError("bug"))
-    with pytest.raises(ZeroDivisionError):
-        cli.main(["paths", "--json"])
-    assert envelope(capsys.readouterr().out)["error"]["code"] == "error"
+    assert cli.main(["paths", "--json"]) == 1
+    doc = envelope(capsys.readouterr().out)
+    assert doc["ok"] is False and doc["error"]["code"] == "error"
+    assert doc["error"]["message"].startswith("ZeroDivisionError: bug")
 
 
 def test_cli_nonzero_return_is_not_ok(monkeypatch, capsys):

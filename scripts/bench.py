@@ -21,6 +21,12 @@ The manifest (keep it and the label files out of the repository; paths are relat
                   "bucket": "gameplay-nokills", "labels": "labels/race-1.json",
                   "holdout": false, "note": "free text"}]}
 
+- ``variants[].reuse`` (optional, not for the first variant, which is the baseline): a list of
+  ``transcript`` and ``dialogue``. Before a variant runs a source, the baseline's cached
+  ``transcript-*.json``, ``fallback-transcript-*.json`` (``transcript``) and ``dialogue-*.json``
+  (``dialogue``) of that source are copied into the variant's own ``cache``, so Whisper and the
+  dialogue reader do not run again with another result (#1084). The hashes of the copied files
+  are part of the variant's reuse stamp. Needs a ``cache`` of its own for the variant.
 - ``category``: the true footage category (``cutpoint.category.CATEGORIES``); for ``mixed`` the
   category of most of the footage by duration, set by the labeller.
 - ``also`` (optional): further categories a detection may give and still count right, for
@@ -46,8 +52,9 @@ version, git state, edition, variant args, input sizes and times) matches is reu
 (``--rerun`` forces it). A background thread samples Ollama's ``/api/ps`` and ``nvidia-smi``
 while each run goes. Results go to ``<bench>/results/<timestamp>-<variant>.json`` and
 ``<timestamp>-report.md`` (also printed). One bench runs at a time on the machine (a lock in the
-temporary folder). Exit codes: 0 done (the gate is advice), 1 error, 2 bad arguments, a refused
-manifest or a file ``--compare`` cannot read, 3 a failed gate with ``--strict-gate``, 130
+temporary folder). Exit codes: 0 done (or any gate with ``--advice``), 1 error, 2 bad arguments, a refused
+manifest or a file ``--compare`` cannot read, 3 a failed gate (or no source scored in both
+runs), 130
 interrupted (Ctrl+C, Ctrl+Break or SIGTERM).
 """
 
@@ -62,6 +69,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import statistics
@@ -79,9 +87,11 @@ from typing import Any
 import requests
 
 from cutpoint import __version__, extras, folders, paths, reset_state
+from cutpoint import cache as source_cache
 from cutpoint.category import CATEGORIES
 from cutpoint.events.menu_spans import source_menu_spans
 from cutpoint.intervals import merge
+from cutpoint.utils import find_videos
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +112,9 @@ def _load_moment_eval() -> Any:
 
 me = _load_moment_eval()
 
-SCHEMA = 1
+# 2: menu_recall divides by the narrowed menu time, and the moment-eval control draws random
+# spans; results of schema 1 are not comparable with them (compare_issues refuses the gate)
+SCHEMA = 2
 KIND = "cutpoint-bench"
 REPO = Path(__file__).resolve().parents[1]
 BUCKETS = (
@@ -283,6 +295,7 @@ class Variant:
     args: list[str] = field(default_factory=list)
     cutpoint: list[str] | None = None  # None: ``python -m cutpoint`` of this interpreter
     cache: Path | None = None  # None: the bench's shared cache
+    reuse: list[str] = field(default_factory=list)  # REUSE_KINDS seeded from the baseline's cache
 
     def command(self) -> list[str]:
         return list(self.cutpoint) if self.cutpoint else [sys.executable, "-m", "cutpoint"]
@@ -293,6 +306,7 @@ class Variant:
             "args": self.args,
             "cutpoint": self.command(),
             "cache": str(self.cache) if self.cache else None,
+            "reuse": self.reuse,
         }
 
 
@@ -329,6 +343,17 @@ def _argv(value: Any, where: str) -> list[str]:
     raise ValueError(f"{where} must be a string or a list of strings")
 
 
+#: What a variant's ``reuse`` can name -> the per-source cache files copied from the
+#: baseline's cache before the variant runs (#1084).
+REUSE_KINDS = {
+    "transcript": ("transcript-*.json", "fallback-transcript-*.json"),
+    "dialogue": ("dialogue-*.json",),
+}
+#: ``analyze`` options that change the transcript; a seeded variant that differs from the
+#: baseline in one gets a warning (the baseline's transcript is used anyway).
+TRANSCRIPTION_OPTIONS = ("--model", "--language")
+
+
 def parse_variant(raw: Any, where: str, base: Path | None = None) -> Variant:
     """A variant; its ``cache`` is relative to ``base`` (the manifest's folder)."""
     if not isinstance(raw, dict) or not isinstance(raw.get("name"), str):
@@ -339,11 +364,17 @@ def parse_variant(raw: Any, where: str, base: Path | None = None) -> Variant:
     cutpoint, cache = raw.get("cutpoint"), raw.get("cache")
     if cache is not None and (not isinstance(cache, str) or not cache):
         raise ValueError(f"{where}: cache must be a folder path")
+    reuse = raw.get("reuse") or []
+    if not isinstance(reuse, list) or any(
+        not isinstance(r, str) or r not in REUSE_KINDS for r in reuse
+    ):
+        raise ValueError(f"{where}: reuse must be a list of {', '.join(REUSE_KINDS)}")
     return Variant(
         name,
         _argv(raw.get("args") or [], f"{where}: args"),
         _argv(cutpoint, f"{where}: cutpoint") if cutpoint else None,
         paths.absolute((base or Path()) / cache) if cache else None,
+        list(dict.fromkeys(reuse)),
     )
 
 
@@ -360,6 +391,8 @@ def check_variants(variants: list[Variant]) -> list[Variant]:
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
         raise ValueError(f"variant names must be unique: {', '.join(dup)}")
+    if variants and variants[0].reuse:
+        raise ValueError(f"{variants[0].name}: the baseline (first variant) cannot reuse a cache")
     return variants or [Variant("base")]
 
 
@@ -736,17 +769,24 @@ def _git(*args: str) -> str | None:
         return None
 
 
-def git_state() -> str | None:
-    """HEAD of this checkout, with ``+dirty.<hash>`` of the uncommitted changes under ``src``
-    (the status, the diff and the bytes of the untracked files)."""
+GATE_EXIT = ("fail", "no_coverage")  # verdicts that exit 3 unless --advice
+
+
+GIT_STATE_PATHS = ("src", "scripts")  # the results identity
+STAMP_GIT_PATHS = ("src",)  # a run's reuse stamp: scripts do not change what analyze writes
+
+
+def git_state(paths: Sequence[str] = GIT_STATE_PATHS) -> str | None:
+    """HEAD of this checkout, with ``+dirty.<hash>`` of the uncommitted changes under ``paths``
+    (default ``src`` and ``scripts``; the status, the diff and the bytes of the untracked files)."""
     head = _git("rev-parse", "HEAD")
     if not head:
         return None
-    status = _git("status", "--porcelain", "--", "src") or ""
+    status = _git("status", "--porcelain", "--", *paths) or ""
     if not status.strip():
         return head.strip()
-    h = hashlib.sha256((status + (_git("diff", "HEAD", "--", "src") or "")).encode("utf-8"))
-    untracked = _git("ls-files", "--others", "--exclude-standard", "-z", "--", "src") or ""
+    h = hashlib.sha256((status + (_git("diff", "HEAD", "--", *paths) or "")).encode("utf-8"))
+    untracked = _git("ls-files", "--others", "--exclude-standard", "-z", "--", *paths) or ""
     for name in sorted(n for n in untracked.split("\0") if n):
         h.update(name.encode("utf-8") + b"\0")
         with contextlib.suppress(OSError):
@@ -762,6 +802,7 @@ def identify(variant: Variant, env: dict[str, str]) -> dict[str, Any]:
             "cutpoint": variant.command(),
             "version": __version__,
             "git": git_state(),
+            "git_src": git_state(STAMP_GIT_PATHS),
             "edition": extras.edition(),
         }
     cmd = variant.command()
@@ -781,7 +822,7 @@ def identify(variant: Variant, env: dict[str, str]) -> dict[str, Any]:
             check=True,
         ).stdout
         edition = json.loads(out)["outputs"]["edition"]
-    return {"cutpoint": cmd, "version": version, "git": None, "edition": edition}
+    return {"cutpoint": cmd, "version": version, "git": None, "git_src": None, "edition": edition}
 
 
 def input_fingerprint(path: Path) -> list[dict[str, Any]]:
@@ -803,15 +844,101 @@ def file_sha256(path: Path) -> str | None:
         return None
 
 
+def _option_value(args: Sequence[str], option: str) -> str | None:
+    """The value of ``option`` (``--model X`` or ``--model=X``) in ``args``, the last one."""
+    value = None
+    for i, a in enumerate(args):
+        if a == option and i + 1 < len(args):
+            value = args[i + 1]
+        elif a.startswith(option + "="):
+            value = a.partition("=")[2]
+    return value
+
+
+def reuse_warnings(variant: Variant, baseline: Variant) -> list[str]:
+    """The transcription options that differ between a variant that reuses the baseline's
+    transcript and the baseline."""
+    if "transcript" not in variant.reuse:
+        return []
+    out = []
+    for opt in TRANSCRIPTION_OPTIONS:
+        mine, theirs = _option_value(variant.args, opt), _option_value(baseline.args, opt)
+        if mine != theirs:
+            out.append(
+                f"{variant.name}: {opt} {mine or '(default)'} differs from the baseline's "
+                f"{theirs or '(default)'}, but the baseline's transcript is reused"
+            )
+    return out
+
+
+def _cache_folders(source: Source, root: Path, recursive: bool = False) -> list[Path]:
+    """The per-source cache folder of every video of ``source`` under the cache ``root``
+    (cutpoint's own naming, :func:`cutpoint.cache.source_folder`); ``recursive``: the videos
+    of sub-folders too, as ``analyze --recursive`` finds them."""
+    videos = find_videos(source.input, recursive=recursive)
+    previous = os.environ.get("CUTPOINT_CACHE_DIR")
+    os.environ["CUTPOINT_CACHE_DIR"] = str(root)
+    try:
+        return [source_cache.source_folder(v) for v in videos]
+    finally:
+        if previous is None:
+            os.environ.pop("CUTPOINT_CACHE_DIR", None)
+        else:
+            os.environ["CUTPOINT_CACHE_DIR"] = previous
+
+
+def seed_cache(
+    variant: Variant,
+    source: Source,
+    baseline_cache: Path,
+    cache: Path,
+    baseline_stamp: Path | None = None,
+) -> dict:
+    """Copy the baseline's transcript and dialogue files of ``source`` (the kinds in
+    ``variant.reuse``) into the variant's cache; returns ``{folder name/file: sha256}`` of the
+    files copied, for the reuse stamp.
+
+    Raises:
+        ValueError: The baseline's cache has none of them for this source (its run failed, or
+            its cache was cleared after it ran).
+    """
+    seeded: dict[str, str] = {}
+    recursive = "--recursive" in variant.args
+    pairs = zip(
+        _cache_folders(source, baseline_cache, recursive),
+        _cache_folders(source, cache, recursive),
+        strict=True,
+    )
+    for src_dir, dst_dir in pairs:
+        for kind in variant.reuse:
+            for pattern in REUSE_KINDS[kind]:
+                for f in sorted(src_dir.glob(pattern)) if src_dir.is_dir() else []:
+                    dst_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(f, dst_dir / f.name)
+                    seeded[f"{src_dir.name}/{f.name}"] = file_sha256(f) or ""
+    if not seeded:
+        raise ValueError(
+            f"{variant.name} / {source.id}: the baseline's cache {baseline_cache} has no "
+            f"{' or '.join(variant.reuse)} files for this source: its run failed, or its cache "
+            f"was cleared after it ran (run the bench with --rerun, or delete {baseline_stamp})"
+        )
+    return seeded
+
+
 def job_stamp(
-    identity: dict[str, Any], variant: Variant, source: Source, cache: Path
+    identity: dict[str, Any],
+    variant: Variant,
+    source: Source,
+    cache: Path,
+    seeded: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """What makes a run reusable: the cutpoint, its settings (the config file the run reads,
-    the cache) and the input."""
+    the cache), the input and the hashes of the files seeded from the baseline's cache."""
     return {
+        **({"reuse": seeded} if seeded else {}),
         "cutpoint": identity["cutpoint"],
         "version": identity["version"],
-        "git": identity["git"],
+        "git": identity["git_src"],
         "edition": identity["edition"],
         "args": variant.args,
         "cache": str(cache),
@@ -857,12 +984,13 @@ def run_job(
     rerun: bool,
     interval: float,
     ollama_url: str | None,
+    seeded: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Analyze one source for one variant with ``cache`` as its cache (or reuse the matching
     earlier run). A command that cannot start is a failed job; a Ctrl+C (or any other
     exception) stops analyze (:func:`stop_analyze`) and is raised again."""
     stamp_path = project.with_name(project.name + STAMP_SUFFIX)
-    stamp = job_stamp(identity, variant, source, cache)
+    stamp = job_stamp(identity, variant, source, cache, seeded)
     if not rerun and (project / "highlights.json").is_file():
         with contextlib.suppress(OSError, ValueError):
             if json.loads(stamp_path.read_text(encoding="utf-8")) == stamp:
@@ -1017,8 +1145,8 @@ def score_menus(
     ``labels`` (:func:`load_menu_file`), in seconds. With D the detected time, M the menu labels
     and N the neutral ones: ``menu_tp_s`` = |D and M|, ``menu_fp_s`` = |D outside M and N, each
     label widened by ``tolerance``|, ``menu_fn_s`` = |M narrowed by ``tolerance``, outside D|,
-    ``menu_precision`` = tp / (tp + fp) and ``menu_recall`` = 1 - fn / |M| (None when they divide
-    by 0), with the false (``fp_spans``) and missed (``fn_spans``) spans of
+    ``menu_precision`` = tp / (tp + fp) and ``menu_recall`` = 1 - fn / |M narrowed by
+    ``tolerance``|, the same base as fn (None when they divide by 0), with the false (``fp_spans``) and missed (``fn_spans``) spans of
     :data:`MENU_SPAN_MIN_S` or longer."""
     d = merge(detected)
     menu = merge((s["start"], s["end"]) for s in labels if s["menu"])
@@ -1027,16 +1155,18 @@ def score_menus(
     narrow = [(a + tolerance, b - tolerance) for a, b in menu if b - a > 2 * tolerance]
     fp, fn = _subtract(d, wide), _subtract(narrow, d)
     menu_s = _length(menu)
+    narrow_s = _length(narrow)
     tp_s, fp_s, fn_s = _length(d) - _length(_subtract(d, menu)), _length(fp), _length(fn)
     return {
         "menu_s": round(menu_s, 2),
+        "menu_narrow_s": round(narrow_s, 2),
         "neutral_s": round(_length(every) - menu_s, 2),
         "detected_s": round(_length(d), 2),
         "menu_tp_s": round(tp_s, 2),
         "menu_fp_s": round(fp_s, 2),
         "menu_fn_s": round(fn_s, 2),
         "menu_precision": tp_s / (tp_s + fp_s) if tp_s + fp_s > 0 else None,
-        "menu_recall": 1 - fn_s / menu_s if menu_s > 0 else None,
+        "menu_recall": 1 - fn_s / narrow_s if narrow_s > 0 else None,
         "tolerance_s": tolerance,
         "fp_spans": _listed(fp),
         "fn_spans": _listed(fn),
@@ -1182,15 +1312,24 @@ def menu_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]
             continue
         for key in (s["bucket"], ALL):
             b = out.setdefault(
-                key, {"sources": 0, "menu_s": 0.0, **dict.fromkeys(MENU_METRICS, 0.0)}
+                key,
+                {
+                    "sources": 0,
+                    "menu_s": 0.0,
+                    "menu_narrow_s": 0.0,
+                    **dict.fromkeys(MENU_METRICS, 0.0),
+                },
             )
             b["sources"] += 1
             for name in ("menu_s", *MENU_METRICS):
                 b[name] = round(b[name] + m[name], 2)
+            # results files from before menu_narrow_s have only menu_s
+            b["menu_narrow_s"] = round(b["menu_narrow_s"] + m.get("menu_narrow_s", m["menu_s"]), 2)
     for b in out.values():
         tp, fp = b["menu_tp_s"], b["menu_fp_s"]
         b["menu_precision"] = tp / (tp + fp) if tp + fp > 0 else None
-        b["menu_recall"] = 1 - b["menu_fn_s"] / b["menu_s"] if b["menu_s"] > 0 else None
+        narrow = b["menu_narrow_s"]
+        b["menu_recall"] = 1 - b["menu_fn_s"] / narrow if narrow > 0 else None
     return out
 
 
@@ -1272,6 +1411,28 @@ def _split_pairs(
         for s in b["sources"]
         if s["id"] in by_id and s["id"] not in skip and s["holdout"] == holdout
     ]
+
+
+def _scored(s: dict[str, Any]) -> bool:
+    return bool(s.get("detection") or s.get("ranking") or s.get("menus"))
+
+
+def _dropped(
+    a: dict[str, Any], b: dict[str, Any], holdout: bool, skip: Sequence[str] = ()
+) -> list[str]:
+    """Ids A scored that B does not list at all (a dropped source; a listed one that failed
+    is in ``lost`` through its pair)."""
+    in_b = {s["id"] for s in b["sources"]}
+    return [
+        s["id"]
+        for s in a["sources"]
+        if s["id"] not in in_b and s["id"] not in skip and s["holdout"] == holdout and _scored(s)
+    ]
+
+
+def _covered(delta: dict[str, Any]) -> bool:
+    """Whether any source was scored in both runs, for detection, ranking or menus."""
+    return any(delta[k]["b"] for k in ("detection", "ranking", "menus"))
 
 
 def split_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
@@ -1416,6 +1577,7 @@ def compare_results(
         if holdout or sid not in held
     ]
     tune = split_delta(_split_pairs(a, b, False, list(skip)))
+    tune["lost"] += _dropped(a, b, False, list(skip))
     out: dict[str, Any] = {
         "a": _run_name(a),
         "b": _run_name(b),
@@ -1425,11 +1587,20 @@ def compare_results(
     }
     if holdout and a.get("holdout_viewed") and b.get("holdout_viewed"):
         out["holdout"] = split_delta(_split_pairs(a, b, True, list(skip)))
+        out["holdout"]["lost"] += _dropped(a, b, True, list(skip))
     if refusals:
         out["gate"] = {"verdict": "refused", "failures": []}
     else:
         fails = gate(tune, rules)
-        out["gate"] = {"verdict": "fail" if fails else "pass", "failures": fails}
+        if fails:
+            out["gate"] = {"verdict": "fail", "failures": fails}
+        elif not _covered(tune):
+            out["gate"] = {
+                "verdict": "no_coverage",
+                "failures": ["no source was scored in both runs: nothing was compared"],
+            }
+        else:
+            out["gate"] = {"verdict": "pass", "failures": []}
     return out
 
 
@@ -1601,8 +1772,13 @@ def compare_lines(cmp: dict[str, Any]) -> list[str]:
             "",
         ]
     g = cmp["gate"]
-    verdict = {"pass": "PASS", "fail": "FAIL", "refused": "NOT GIVEN (runs not comparable)"}
-    lines += [f"### Gate (advice, tune split only): {verdict[g['verdict']]}", ""]
+    verdict = {
+        "pass": "PASS",
+        "fail": "FAIL",
+        "refused": "NOT GIVEN (runs not comparable)",
+        "no_coverage": "NOT GIVEN (no source scored in both runs)",
+    }
+    lines += [f"### Gate (tune split only): {verdict[g['verdict']]}", ""]
     lines += [f"- {f}" for f in g["failures"]]
     return lines
 
@@ -1699,8 +1875,15 @@ def run_bench(
     chosen = [s for s in m.sources if holdout or not s.holdout]
     created = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = []
+    base_cache = variants[0].cache or cache
     for variant in variants:
         vcache = variant.cache or cache
+        for w in reuse_warnings(variant, variants[0]):
+            logger.warning("%s", w)
+        if variant.reuse and vcache.resolve() == base_cache.resolve():
+            logger.warning(
+                "%s: reuse has no effect, the variant shares the baseline's cache", variant.name
+            )
         identity = identify(variant, {**os.environ, "CUTPOINT_CACHE_DIR": str(vcache)})
         entries = []
         for source in chosen:
@@ -1709,7 +1892,29 @@ def run_bench(
                 run = {"status": "given", "project": str(project), "samples": None}
             else:
                 project = bench / "runs" / variant.name / source.id
-                run = run_job(
+                seeded = None
+                failed = None
+                if variant.reuse and vcache.resolve() != base_cache.resolve():
+                    try:
+                        seeded = seed_cache(
+                            variant,
+                            source,
+                            base_cache,
+                            vcache,
+                            bench / "runs" / variants[0].name / f"{source.id}{STAMP_SUFFIX}",
+                        )
+                    except (OSError, ValueError) as err:
+                        logger.error("%s", err)
+                        failed = {
+                            "status": "failed",
+                            "project": str(project),
+                            "returncode": None,
+                            "seconds": 0.0,
+                            "error": {"code": "reuse_missing", "message": str(err)},
+                            "warnings": [],
+                            "samples": None,
+                        }
+                run = failed or run_job(
                     variant,
                     source,
                     project,
@@ -1718,6 +1923,7 @@ def run_bench(
                     rerun=rerun,
                     interval=interval,
                     ollama_url=ollama_url,
+                    seeded=seeded,
                 )
             entry = source_entry(source) | {"run": run}
             if run["status"] == "failed":
@@ -1830,7 +2036,7 @@ def main(argv: list[str] | None = None) -> int:
         help="seconds between resource samples (0: none; default 5)",
     )
     ap.add_argument("--compare", type=Path, nargs=2, metavar=("A", "B"), help="two results files")
-    ap.add_argument("--runs", type=int, default=me.DEFAULT_RUNS, help="random orders (1000)")
+    ap.add_argument("--runs", type=int, default=me.DEFAULT_RUNS, help="random span draws (1000)")
     ap.add_argument("--seed", type=int, default=me.DEFAULT_SEED, help="control seed (7)")
     ap.add_argument("--min-overlap", type=float, default=me.DEFAULT_MIN_OVERLAP)
     rules = GateRules()
@@ -1841,7 +2047,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gate-menu-fp-rise", type=float, default=rules.menu_fp_rise)
     ap.add_argument("--gate-menu-fp-rise-share", type=float, default=rules.menu_fp_rise_share)
     ap.add_argument("--gate-menu-recall-drop", type=float, default=rules.menu_recall_drop)
-    ap.add_argument("--strict-gate", action="store_true", help="exit 3 when a gate fails")
+    ap.add_argument(
+        "--advice",
+        action="store_true",
+        help="exit 0 whatever the gate says (default: exit 3 on a FAIL or a gate not given "
+        "for lack of coverage)",
+    )
     ap.add_argument("-v", "--verbose", action="store_true", help="debug output")
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -1868,7 +2079,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         cmp = compare_results(a, b, rules, args.holdout)
         print("\n".join(compare_lines(cmp)))
-        return 3 if args.strict_gate and cmp["gate"]["verdict"] == "fail" else 0
+        return 3 if not args.advice and cmp["gate"]["verdict"] in GATE_EXIT else 0
     if not args.manifest:
         ap.error("give a manifest or --compare A B")
     if args.runs < 1:
@@ -1936,8 +2147,8 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("%s: %s", type(err).__name__, err)
         return 1
     print(report)
-    failed = any(c["gate"]["verdict"] == "fail" for c in comparisons)
-    return 3 if args.strict_gate and failed else 0
+    failed = any(c["gate"]["verdict"] in GATE_EXIT for c in comparisons)
+    return 3 if not args.advice and failed else 0
 
 
 if __name__ == "__main__":

@@ -726,7 +726,7 @@ def test_an_llm_crash_phrase_alone_makes_no_crash_candidate():
 
 
 def test_stale_dense_caches_are_not_read_and_do_not_break_the_check(tmp_path):
-    """CRASH_VERSION 3: the dense store is a new file; an old one stays harmless."""
+    """DENSE_VERSION 3 (CRASH_VERSION 3 before #1479): the dense store is a new file; an old one stays harmless."""
     src = tmp_path / "s.mp4"
     src.write_bytes(b"x")
     p = _generic_params()
@@ -831,36 +831,48 @@ def _pooling_encoder() -> crash.ClipEncoder:
     return enc
 
 
-def _embed_before_a182(enc, frames: np.ndarray, batch: int, centre: bool) -> np.ndarray:
-    """ClipEncoder.embed as it was before #1085 A182 (crops along the width only)."""
-    torch = enc.torch
-    crops = 1 if centre else 3
-    out = []
-    for i in range(0, len(frames), batch):
-        x = torch.from_numpy(frames[i : i + batch]).permute(0, 3, 1, 2).float() / 255
-        b, _, h, w = x.shape
-        s = min(h, w)
-        if centre:
-            y0, x0 = (h - s) // 2, (w - s) // 2
-            c = x[:, :, y0 : y0 + s, x0 : x0 + s]
-        else:
-            c = torch.cat([x[:, :, :, o : o + s] for o in (0, (w - s) // 2, w - s)], 0)
-        c = torch.nn.functional.interpolate(
-            c, size=(224, 224), mode="bicubic", antialias=True, align_corners=False
-        )
-        c = ((c.clamp(0, 1) - enc.mean) / enc.std).to(enc.dtype)
-        e = enc.model.encode_image(c).float()
-        e = e / e.norm(dim=-1, keepdim=True)
-        out.append(e.view(crops, b, -1).permute(1, 0, 2).numpy())
-    return np.concatenate(out)
+def _channel_means_encoder() -> crash.ClipEncoder:
+    """A ClipEncoder whose fake model embeds a crop as ``[mean red, mean green, 1]`` and checks
+    that it gets 224x224 RGB crops; mean 0.5 and std 0.25 normalise them."""
+    torch = pytest.importorskip("torch")
+
+    class Model:
+        def encode_image(self, x):
+            assert tuple(x.shape[1:]) == (3, 224, 224)
+            means = x.mean(dim=(2, 3))[:, :2]
+            return torch.cat([means, torch.ones(len(x), 1)], 1)
+
+    enc = crash.ClipEncoder.__new__(crash.ClipEncoder)
+    enc.torch, enc.device, enc.dtype, enc.model = torch, "cpu", torch.float32, Model()
+    enc.mean, enc.std = torch.full((1, 3, 1, 1), 0.5), torch.full((1, 3, 1, 1), 0.25)
+    enc.on_device = True
+    return enc
 
 
-@pytest.mark.parametrize("centre", [False, True], ids=["three-crops", "centre"])
-def test_landscape_embeddings_are_byte_identical_to_before(centre):
-    enc = _pooling_encoder()
-    frames = np.random.default_rng(7).integers(0, 256, (5, 36, 64, 3), dtype=np.uint8)
-    got = enc.embed(frames, batch=2, centre=centre)
-    assert got.tobytes() == _embed_before_a182(enc, frames, 2, centre).tobytes()
+def _crop_means(emb: np.ndarray) -> np.ndarray:
+    """The 0-1 ``[red, green]`` means each crop had, from ``_channel_means_encoder``'s
+    embeddings (the third value is the scale the L2 norm divided by)."""
+    return emb[..., :2] / emb[..., 2:] * 0.25 + 0.5
+
+
+@pytest.mark.parametrize("batch", [2, 5])
+def test_landscape_frames_embed_left_centre_right_square_crops(batch):
+    enc = _channel_means_encoder()
+    frames = np.zeros((5, 36, 64, 3), np.uint8)
+    frames[..., 0] = np.arange(64) * 4  # red: 4 per column
+    frames[..., 1] = (np.arange(5) * 40)[:, None, None]  # green: 40 per frame
+    emb = enc.embed(frames, batch=batch)
+    assert emb.shape == (5, 3, 3)
+    assert np.allclose(np.linalg.norm(emb, axis=-1), 1.0, atol=1e-6)
+    # 36 x 36 crops at columns 0-35, 14-49 and 28-63: their mean columns are 17.5, 31.5, 45.5
+    red, green = _crop_means(emb)[..., 0], _crop_means(emb)[..., 1]
+    want_red = np.array([17.5, 31.5, 45.5]) * 4 / 255
+    assert np.allclose(red, np.broadcast_to(want_red, (5, 3)), atol=2e-3)
+    assert np.allclose(green, np.arange(5)[:, None] * 40 / 255, atol=1e-5)  # frame order kept
+    centre = enc.embed(frames, batch=batch, centre=True)
+    assert centre.shape == (5, 1, 3)
+    assert np.allclose(centre[:, 0], emb[:, 1], atol=1e-6)
+    assert enc.embed(frames[:0]).shape == (0, 3, 768)
 
 
 def test_portrait_frames_are_cropped_top_centre_bottom_like_the_visual_layer():
@@ -902,11 +914,28 @@ def test_old_dense_windows_of_a_portrait_source_are_computed_again(tmp_path, mon
     monkeypatch.setattr(
         "cutpoint.ffmpeg_utils.probe", lambda path: probes.append(path) or media_info(path, **size)
     )
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.rotation_key", lambda path: {})  # counts no probe
     store = crash._load_dense(src, p)
     want = {"20.0-30.0": new} if portrait else {"1.0-11.0": new, "20.0-30.0": new}
     assert store == want and len(probes) == 1
     crash.cache.save_json(crash._dense_cache(src, p), store)
     assert crash._load_dense(src, p) == want and len(probes) == 1  # all marked: no probe
+
+
+@pytest.mark.parametrize(
+    ("rotation", "store", "needed"),
+    [(90, "crashdense-0123.json", True), (90, "crashdense-0123-rot90.json", False),
+     (0, "crashdense-0123-rot90.json", True), (0, "crashdense-0123.json", False)],
+)  # fmt: skip
+def test_only_a_dense_store_of_the_source_s_rotation_counts(
+    tmp_path, monkeypatch, rotation, store, needed
+):
+    """#1032: a rotated source's store from before the probe read rotation is not its store."""
+    src = tmp_path / "s.mp4"
+    src.write_bytes(b"x")
+    (crash.cache.source_dir(src) / store).write_text("{}")
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.display_rotation", lambda path: rotation)
+    assert crash.dense_needs_run([src]) is needed
 
 
 def test_a_dense_store_of_a_source_that_cannot_be_probed_is_kept(tmp_path, monkeypatch):
@@ -1378,3 +1407,26 @@ def test_normal_view_reads_the_median_of_the_keyframes_in_the_window():
     assert crash._normal_view(edge, 0.0, 1.0) is False
     below = _hits_inputs([], kf=[0.59, 0.59], kf_t=[0, 1])
     assert crash._normal_view(below, 0.0, 1.0) is True
+
+
+def test_confidence_without_telemetry_is_fused_over_the_signals_that_exist():
+    """No IMU: telemetry is no signal, not a zero that holds 0.4 of the weight (the cap was 0.6)."""
+    w = dict(crash.CrashParams().weights)
+    scores = {"telemetry": 0.0, "visual": 0.9, "audio": 0.9, "words": 0.9}
+    assert crash._confidence(
+        {"scores": scores, "telemetry": {"score": 0.0, "absent": True}}, w
+    ) == (pytest.approx(0.9))
+    assert crash._confidence({"scores": scores, "telemetry": {"score": 0.0}}, w) < 0.6  # IMU read
+
+
+def test_a_candidate_scored_without_an_imu_is_marked_and_not_capped():
+    p = crash.CrashParams()
+    inp = replace(_inputs(spike=True), imu=None)
+    cand = {"t0": 30.0, "t1": 31.0, "origin": "words"}
+    scored = crash.score_candidate(inp, cand, p)
+    assert scored["telemetry"] == {"score": 0.0, "absent": True}
+    only = {k: v for k, v in scored["scores"].items() if k != "telemetry"}
+    w = dict(p.weights)
+    assert scored["pre_score"] == pytest.approx(
+        sum(w[k] * v for k, v in only.items()) / sum(w[k] for k in only), abs=1e-3
+    )

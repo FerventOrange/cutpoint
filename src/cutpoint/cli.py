@@ -494,7 +494,9 @@ def _sequence_rows(
     options = replace(
         options, smart_tail_on=a.smart_tail is not False, speech_aware=a.speech_aware is not False
     )
-    return [{**s, **off} for s in state.segments], options
+    from cutpoint.segments import own_padding  # noqa: PLC0415
+
+    return [{**s, **own_padding(s), **off} for s in state.segments], options
 
 
 def _cmd_clips(a: argparse.Namespace) -> None:
@@ -557,7 +559,10 @@ def _cmd_extend(a: argparse.Namespace) -> None:
         clip_overrides=_clip_overrides(a.clip_override),
         reuse_dir=resolve_project_path(a.reuse, bare_names=False) if a.reuse else None,
         parallel=ParallelExport(
-            clips.parallel_workers, clips.warm_source_checks, clips.export_pool
+            clips.parallel_workers,
+            clips.warm_source_checks,
+            clips.export_pool,
+            clips.peak_filters,
         ),
     )
 
@@ -732,9 +737,15 @@ def _cmd_resume(a: argparse.Namespace) -> int:
         logger.warning("%s: %s", message, ", ".join(missing))
         jsonout.warn("resume_sources_changed", message, missing)
     join = command_line
+    kept = runstate.partial_clips_notice(rec, project)
+    if kept:
+        logger.info("%s", kept)
+        jsonout.warn("resume_clips_kept", kept, [project])
     if a.dry_run:
         print(f"cutpoint {join(argv)}")
         print(f"  in {rec['cwd']}, last run {status}")
+        if kept:
+            print(f"  {kept}")
         for name, c in counts.items():
             done = f"{c['done']}/{c['total']} done" if c["total"] is not None else ""
             print(f"  {name}: {c['state']}{', ' + done if done else ''}")
@@ -839,11 +850,25 @@ def _cmd_rerank(a: argparse.Namespace) -> None:
         print(f"Earlier ranking: {res.backup}")
 
 
+def _edges_cell(row: dict) -> str:
+    """The ``edges`` column of ``sequence show``: ``exact``, else the row's own edge settings
+    (#1467): ``no tail``, ``no speech-aware``, ``start sticky``, ``end sticky``."""
+    if row["exact"]:
+        return "exact"
+    said = [
+        ("no tail", not row["smart_tail"]),
+        ("no speech-aware", not row["speech_aware"]),
+        ("start sticky", row["sticky_start"]),
+        ("end sticky", row["sticky_end"]),
+    ]
+    return ", ".join(text for text, on in said if on)
+
+
 def _print_sequence(table: list[dict]) -> None:
     """The :func:`cutpoint.sequence.rows` ``table`` as text."""
     from cutpoint.utils import clock  # noqa: PLC0415
 
-    rows = [("pos", "id", "file", "source", "planned", "len", "edit", "exact", "label")]
+    rows = [("pos", "id", "file", "source", "planned", "len", "edit", "edges", "label")]
     for r in table:
         rows.append(
             (
@@ -854,7 +879,7 @@ def _print_sequence(table: list[dict]) -> None:
                 f"{clock(r['planned_start'])}-{clock(r['planned_end'])}",
                 f"{r['len']:.1f}",
                 f"{clock(r['edit_from'])}-{clock(r['edit_to'])}",
-                "exact" if r["exact"] else "",
+                _edges_cell(r),
                 r["label"],
             )
         )
@@ -868,6 +893,7 @@ def _cmd_sequence_show(a: argparse.Namespace) -> None:
 
     project = resolve_project_path(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     state = sequence.load(project)
     table = sequence.rows(state)
     jsonout.output("sequence", state.file)
@@ -887,6 +913,7 @@ def _cmd_sequence_apply(a: argparse.Namespace) -> None:
 
     project = resolve_project_path(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     if a.ops == "-":
         text, where = sys.stdin.read(), "standard input"
     else:
@@ -1100,7 +1127,7 @@ def _add_activity_arguments(p: argparse.ArgumentParser) -> None:
         "--refresh-profile",
         action="store_true",
         help="re-detect / re-synthesize the profile (ignore <project>/activity.json and the "
-        "profile discovered earlier for this footage, or its remembered failure; a new one "
+        "profile discovered earlier for this footage; a new one "
         "replaces it, also in your library; "
         "footage matching "
         "a library profile keeps it unless --context is given: cutpoint profile delete NAME)",
@@ -1112,6 +1139,7 @@ def _cmd_mix(a: argparse.Namespace) -> None:
 
     project = resolve_project_path(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     out, excl = Path(a.out), Path(a.exclude_file)
     out = out if out.is_absolute() else project / out
     excl = excl if excl.is_absolute() else project / excl
@@ -1233,6 +1261,7 @@ def _cmd_assemble(a: argparse.Namespace) -> None:
         assemble(given, out, join=join)
         return
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     export = _export_options(a)
     segments: Path | list[dict[str, Any]] | None = _segments_file(a)
     saved = None
@@ -1459,7 +1488,10 @@ def _cmd_cache(a: argparse.Namespace) -> None:
 
 def _cmd_capabilities(a: argparse.Namespace) -> None:
     from cutpoint import capabilities  # noqa: PLC0415 - probes ffmpeg, only when asked
+    from cutpoint.ffmpeg_utils import find_tool  # noqa: PLC0415
 
+    for tool in ("ffmpeg", "ffprobe"):  # no ffmpeg: nothing below can say what it encodes with
+        find_tool(tool)  # raises FFmpegNotFoundError: ffmpeg_missing, exit 1
     data = capabilities.report()
     if not jsonout.active():
         print(capabilities.format_report(data))
@@ -3163,22 +3195,16 @@ def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         FFmpegError,
         OSError,
         ValueError,
-        TypeError,
-        LookupError,
-        AttributeError,
         RuntimeError,
         ImportError,
         subprocess.CalledProcessError,
         shutil.Error,
         urllib.error.URLError,
     ) as err:
-        # FileNotFoundError / FileExistsError are OSErrors; URLError too. TypeError, LookupError
-        # and AttributeError are fallbacks for a wrongly typed or shaped setting or file.
+        # FileNotFoundError / FileExistsError are OSErrors; URLError too. A wrongly typed or
+        # shaped setting or file is a ValueError, raised where it is read.
         logger.debug("command failed", exc_info=True)
         message = str(err)
-        if isinstance(err, (LookupError, AttributeError)):
-            detail = err.args[0] if isinstance(err, KeyError) and len(err.args) == 1 else message
-            message = f"{type(err).__name__}: {detail}" if detail else type(err).__name__
         logger.error("%s", message)
         jsonout.fail(jsonout.error_code(err), message)
         return 1
@@ -3186,6 +3212,16 @@ def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         logger.error("interrupted")
         jsonout.fail(jsonout.INTERRUPTED, "interrupted")
         return 130
+    except Exception as err:
+        logger.error(
+            "Unexpected error, this is a bug in Cutpoint; please report it with this output",
+            exc_info=True,
+        )
+        jsonout.fail(
+            jsonout.ERROR,
+            f"{type(err).__name__}: {err}; this is a bug in Cutpoint, please report it",
+        )
+        return 1
     return code if isinstance(code, int) else 0
 
 

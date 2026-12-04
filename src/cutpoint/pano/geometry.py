@@ -125,8 +125,13 @@ lens in the clip metadata) and our 200 deg equidistant fisheye model.
 def decompose_ryp(r: np.ndarray) -> tuple[float, float, float]:
     """``(yaw, pitch, roll)`` in degrees with ``r == Rr(roll) @ Ry(yaw) @ Rp(pitch)``.
 
-    This is ``v360``'s ``rorder=ryp``. Singular only when ``|yaw|`` = 90.
+    This is ``v360``'s ``rorder=ryp``. Singular only when ``|yaw|`` = 90 (gimbal lock: pitch
+    and roll only give their sum or difference there): then the roll is taken as 0 and the
+    pitch carries the whole rotation, so the result still rebuilds ``r``.
     """
+    if abs(r[2, 0]) > 1.0 - 1e-9:
+        yaw = math.copysign(90.0, -r[2, 0])
+        return yaw, math.degrees(math.atan2(-r[1, 2], r[1, 1])), 0.0
     yaw = math.degrees(math.asin(max(-1.0, min(1.0, -r[2, 0]))))
     pitch = math.degrees(math.atan2(r[2, 1], r[2, 2]))
     roll = math.degrees(math.atan2(r[1, 0], r[0, 0]))

@@ -273,6 +273,24 @@ function renderRoleModelList(role, model) {
   otherField.hidden = value !== AI_OTHER;
 }
 
+// The answers of /api/assistant/models by provider and role, shared by the role lists and
+// Connected accounts (#1481): one request each per tab open, until a list is refreshed or a key,
+// login or saved choice changes the answer (forgetModelLists). An error is not kept: the next
+// list asks again.
+const modelLists = new Map();
+
+function fetchModels(provider, role, refresh) {
+  const query = `provider=${encodeURIComponent(provider)}&role=${role}`;
+  if (!refresh && modelLists.has(query)) return modelLists.get(query);
+  const got = api(`/api/assistant/models?${query}${refresh ? '&refresh=1' : ''}`);
+  modelLists.set(query, got);
+  const drop = () => modelLists.get(query) === got && modelLists.delete(query);
+  got.then((r) => r?.state === 'error' && drop(), drop);
+  return got;
+}
+
+const forgetModelLists = () => modelLists.clear();
+
 async function loadRoleModels(role, refresh) {
   const isChat = role === 'chat';
   const sel = $(isChat ? '#chatRoleProvider' : '#visionRoleProvider');
@@ -303,7 +321,7 @@ async function loadRoleModels(role, refresh) {
     const isCustomVision = !isChat && Boolean(S.visionAi?.custom && choice === (S.visionAi?.provider || 'ollama'));
     const queryProvider = isCustomVision ? AI_CUSTOM : choice;
     const roleParam = isChat ? 'assistant' : 'vision';
-    r = await api(`/api/assistant/models?provider=${encodeURIComponent(queryProvider)}&role=${roleParam}${refresh ? '&refresh=1' : ''}`);
+    r = await fetchModels(queryProvider, roleParam, refresh);
   } catch (e) {
     r = { state: 'error', models: [], message: e.message };
   }
@@ -383,7 +401,7 @@ async function enumerateSubCatalogs(refresh) {
   const seq = (S.subCatalogSeq = (S.subCatalogSeq ?? 0) + 1);
   await Promise.all(subs.map(async (l) => {
     try {
-      const r = await api(`/api/assistant/models?provider=${encodeURIComponent(l.provider)}${refresh ? '&refresh=1' : ''}`);
+      const r = await fetchModels(l.provider, 'assistant', refresh);
       if (seq !== S.subCatalogSeq) return;
       if (r.state === 'ok') {
         S.aiModels ??= {};
@@ -423,6 +441,7 @@ async function startSubProxy() {
   } catch (e) {
     S.proxyError = e.message;
   }
+  forgetModelLists(); // a subscription's list asked before the proxy ran
   S.proxyStarting = false;
   await loadLogins({ started: true });
 }
@@ -602,6 +621,7 @@ async function subLogin(provider) {
     S.loginPending.delete(provider);
     renderLogins();
   }
+  forgetModelLists();
   await loadLogins();
   await refreshVisionConsent();
   for (const statusId of ['#chatRoleModelsStatus', '#visionRoleModelsStatus']) {
@@ -624,6 +644,7 @@ async function subLogout(provider) {
   delete S.aiModels?.[provider];
   delete S.visionModels?.[provider];
   delete S.subCatalogs?.[provider];
+  forgetModelLists();
   await loadLogins();
   await refreshVisionConsent();
 
@@ -664,6 +685,7 @@ async function saveAiKey(clear, role = 'chat') {
     S.ai.keys = r.keys;
     S.ai.key_hosts = r.key_hosts;
     shareKeyStatus(S.visionAi, r, p.name);
+    forgetModelLists();
   } catch (e) {
     err.textContent = e.message;
     return;
@@ -707,6 +729,7 @@ async function saveVisionKey(clear) {
     S.visionAi.keys = r.keys;
     S.visionAi.key_hosts = r.key_hosts;
     shareKeyStatus(S.ai, r, p.name);
+    forgetModelLists();
   } catch (e) {
     err.textContent = e.message;
     return;
@@ -851,6 +874,7 @@ async function saveModels() {
   } finally {
     btn.disabled = false;
   }
+  forgetModelLists(); // the saved provider and model are part of the answer
 
   if (st.assistant) fillChatRoleSettings(st.assistant);
   if (st.vision_assistant) {
@@ -871,6 +895,7 @@ export async function openModelsTab() {
   if (S.modelsTabLoading) return;
   $('#modelsError').textContent = '';
   $('#modelsSaveStatus').textContent = '';
+  forgetModelLists();
 
   if (!S.modelsTabInitialized) {
     S.modelsTabLoading = true;

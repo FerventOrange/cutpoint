@@ -34,6 +34,7 @@ def test_capabilities_json_keeps_the_report_keys_and_warns(monkeypatch, capsys):
         "torch": {"warning": "torch is a CPU-only build", "fix": "reinstall"},
         "insta360_sdk": {"found": False, "warning": capabilities.SDK_NEEDS_NVIDIA},
     }
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.find_tool", lambda name: name)  # no real ffmpeg
     monkeypatch.setattr(capabilities, "report", lambda: data)
     code, doc = run_json(capsys, ["capabilities"])
     assert code == 0 and doc["ok"] is True and doc["command"] == "capabilities"

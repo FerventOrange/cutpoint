@@ -32,7 +32,7 @@ marks the extra notice regions it adds where text shows outside every other
 region with ``"origin": "outside"``, the regions the vision HUD map added
 (:mod:`cutpoint.events.hud_map`) with ``"origin": "vision"`` and the vision model's name for a
 discovered region as ``"label"`` (``kill_feed``, ``chat``, ...); none of them changes the region
-or its cache key.
+or its cache key, but a discovered preset's ``feed`` region labelled ``chat`` is not read.
 """
 
 from __future__ import annotations
@@ -132,9 +132,87 @@ REF_W, REF_H = 1920, 1080  # the reference frame the region rectangles are in
 _WARNED: set[tuple[Any, ...]] = set()  # region warnings given, one per region and place
 
 
-def ref_factors(width: float, height: float) -> tuple[float, float]:
-    """The factors from a ``width`` x ``height`` frame to reference px (#1085 A340)."""
-    return REF_W / width, REF_H / height
+# the frame mapping (:class:`RefMap`); 3: one scale for x and y, the frame centred in the
+# reference (#1265). Discovered records, presets and HUD maps of frames that are not 16:9 made
+# with another one are made again; a raw OCR read of such a frame is keyed with it
+REF_VERSION = 3
+
+
+@dataclass(frozen=True)
+class RefMap:
+    """Where a frame sits in the 1920x1080 reference (#1265). A frame within
+    :data:`ASPECT_TOL` of 16:9 (:func:`is_ref_aspect`) fills it, x and y scaled on their own;
+    any other is scaled by one factor for x and y so that the whole frame fits inside it,
+    centred: a wider one (21:9) touches its left and right edges with bands above and below, a
+    narrower one (4:3, 9:16) its top and bottom with bands left and right. A picture
+    letterboxed inside the frame is read where it is, at its smaller reference size.
+
+    Attributes:
+        to_ref_x, to_ref_y: Reference px per frame px (equal unless the frame is 16:9-ish).
+        to_px_x, to_px_y: Frame px per reference px.
+        ox, oy: The frame's left and top edge in reference px (0 on the side it touches).
+    """
+
+    to_ref_x: float
+    to_ref_y: float
+    to_px_x: float
+    to_px_y: float
+    ox: float = 0.0
+    oy: float = 0.0
+
+    def ref_x(self, x: float) -> float:
+        """Frame x to reference x."""
+        return x * self.to_ref_x + self.ox
+
+    def ref_y(self, y: float) -> float:
+        """Frame y to reference y."""
+        return y * self.to_ref_y + self.oy
+
+    def px_x(self, x: float) -> float:
+        """Reference x to frame x."""
+        return (x - self.ox) * self.to_px_x
+
+    def px_y(self, y: float) -> float:
+        """Reference y to frame y."""
+        return (y - self.oy) * self.to_px_y
+
+    def rect(
+        self, x: float, y: float, w: float, h: float, width: int, height: int, min_side: int = 0
+    ) -> tuple[int, int, int, int]:
+        """A reference rectangle in the ``width`` x ``height`` frame: even values, the part
+        inside the frame (width or height not positive when none of it is); a side at least
+        ``min_side`` px before it is cut to the frame."""
+        fx, fy = int(self.px_x(x)) // 2 * 2, int(self.px_y(y)) // 2 * 2
+        fw = max(min_side, int(w * self.to_px_x) // 2 * 2)
+        fh = max(min_side, int(h * self.to_px_y) // 2 * 2)
+        if fx < 0:  # in the band left of the frame
+            fx, fw = 0, fw + fx
+        if fy < 0:
+            fy, fh = 0, fh + fy
+        return fx, fy, min(fw, width - fx), min(fh, height - fy)
+
+
+IDENTITY = RefMap(1.0, 1.0, 1.0, 1.0)  # values that are reference px already
+# a frame whose aspect is within this share of 16:9 (1366x768, 854x480) fills the reference
+ASPECT_TOL = 0.02
+
+
+def is_ref_aspect(width: float, height: float) -> bool:
+    """Whether a ``width`` x ``height`` frame is 16:9 within :data:`ASPECT_TOL`: it fills the
+    reference, x and y scaled on their own, as every frame did before #1265."""
+    return height > 0 and abs(width / height / (REF_W / REF_H) - 1) <= ASPECT_TOL
+
+
+def ref_map(width: float, height: float) -> RefMap:
+    """How a ``width`` x ``height`` frame maps to the reference (:class:`RefMap`). The one place
+    a frame size becomes reference px: every reader, discovery and the vision boxes use it."""
+    if is_ref_aspect(width, height):
+        return RefMap(REF_W / width, REF_H / height, width / REF_W, height / REF_H)
+    if width * REF_H > height * REF_W:  # wider than 16:9: touches left and right
+        s, k = REF_W / width, width / REF_W
+        return RefMap(s, s, k, k, 0.0, (REF_H * width - height * REF_W) / (2 * width))
+    s, k = REF_H / height, height / REF_H
+    return RefMap(s, s, k, k, (REF_W * height - width * REF_H) / (2 * height))
 
 
 def clamp_box(x: int, y: int, w: int, h: int) -> tuple[int, int, int, int] | None:
@@ -212,49 +290,63 @@ def _regions(data: dict[str, Any], where: str = "preset") -> tuple[Region, ...]:
     return tuple(guard_regions(built, where))
 
 
-# Game-agnostic banner vocabulary for the generic big-text check, merged into
-# every JSON preset's phrases. Matching is fuzzy.
-# Not derived from eventtypes.BANNER_PAYOFFS (#1223): eventtypes imports this module, and the
-# lists differ on purpose. This one is what the big-text check looks for on screen (broad);
-# BANNER_PAYOFFS is what scores, seeds the VLM windows and tails a clip. Changing either list
-# changes detection or ranking; tests/test_event_types.py pins how they differ.
-GENERIC_BANNERS: tuple[str, ...] = (
-    "VICTORY",
-    "DEFEAT",
-    "MISSION COMPLETE",
-    "MISSION ACCOMPLISHED",
-    "MISSION FAILED",
-    "YOU DIED",
-    "YOU WIN",
-    "YOU LOSE",
-    "WASTED",
-    "ELIMINATED",
-    "DESTROYED",
-    "KILLED",
-    "ACE",
-    "ROUND WON",
-    "ROUND LOST",
-    "WON ROUND",
-    "LOST ROUND",
-    "LEVEL UP",
-    "ACHIEVEMENT",
-    "ACHIEVEMENT UNLOCKED",
-    "DOUBLE KILL",
-    "TRIPLE KILL",
-    "MULTI KILL",
-    "KILLING SPREE",
-    "HEADSHOT",
-    "FIRST BLOOD",
-    "WINNER",
-    "GAME OVER",
-    "MATCH POINT",
-    "OVERTIME",
-    "DRAW",
-    "SHOT DOWN",
-    "CHAMPION",
-    "RANK UP",
-    "NEW RECORD",
-)
+# The one banner table (#1479): every generic banner phrase, what it does and its VLM window
+# seed priority. Each phrase is looked for on screen (merged into every JSON preset's phrases;
+# matching is fuzzy, and of nested matches only the longest counts, so "TARGET DESTROYED" is not
+# also "DESTROYED"). Its role says what a banner whose text starts with it does
+# (:mod:`cutpoint.events.eventtypes` derives its lists from here):
+#
+# * ``payoff``: scored (the ``banners`` event type), tails a clip and seeds a VLM window with the
+#   priority given: an outcome, a feat or the player's own death;
+# * ``seed``: seeds a VLM window (``eventtypes.BANNER_SEED``), no points: progress, or a word
+#   too common in other text to score on its own;
+# * ``detect``: recorded only, no seed and no points: shown while a round or match is still open.
+BANNER_ROLES = ("payoff", "seed", "detect")
+BANNERS: dict[str, tuple[str, float | None]] = {
+    # outcomes of a round or match
+    "WON ROUND": ("payoff", 1.3),
+    "ROUND WON": ("payoff", 1.3),
+    "LOST ROUND": ("payoff", 1.3),
+    "ROUND LOST": ("payoff", 1.3),
+    "VICTORY": ("payoff", 1.3),
+    "DEFEAT": ("payoff", 1.3),
+    "YOU WIN": ("payoff", 1.3),
+    "YOU LOSE": ("payoff", 1.3),
+    "WINNER": ("payoff", 1.3),
+    "CHAMPION": ("payoff", 1.3),
+    "GAME OVER": ("payoff", 1.3),
+    # feats
+    "ACE": ("payoff", 2.0),
+    "CLUTCH": ("payoff", 2.0),
+    "DOUBLE KILL": ("payoff", 0.6),
+    "TRIPLE KILL": ("payoff", 0.6),
+    "MULTI KILL": ("payoff", 0.6),
+    "KILLING SPREE": ("payoff", 0.6),
+    "FIRST BLOOD": ("payoff", 0.6),
+    "HEADSHOT": ("payoff", 0.6),
+    "TARGET DESTROYED": ("payoff", 0.6),
+    "SHOT DOWN": ("payoff", 0.6),
+    "MISSION ACCOMPLISHED": ("payoff", 0.6),
+    "MISSION COMPLETE": ("payoff", 0.6),
+    # the player's own end
+    "MISSION FAILED": ("payoff", 0.6),
+    "YOU DIED": ("payoff", 0.6),
+    "WASTED": ("payoff", 0.6),
+    # progress, and words other text uses too ("DRAW YOUR WEAPON", "KILLED BY ...")
+    "LEVEL UP": ("seed", None),
+    "RANK UP": ("seed", None),
+    "ACHIEVEMENT": ("seed", None),
+    "ACHIEVEMENT UNLOCKED": ("seed", None),
+    "NEW RECORD": ("seed", None),
+    "DRAW": ("seed", None),
+    "DESTROYED": ("seed", None),
+    "KILLED": ("seed", None),
+    # shown while a round or match is still open
+    "MATCH POINT": ("detect", None),
+    "OVERTIME": ("detect", None),
+    "ELIMINATED": ("detect", None),
+}
+GENERIC_BANNERS: tuple[str, ...] = tuple(BANNERS)
 
 
 @dataclass
@@ -403,7 +495,19 @@ def is_installed_path(path: Path | None) -> bool:
 
 
 def preset_from_dict(data: dict[str, Any], path: Path | None = None) -> HudPreset:
-    """Build a :class:`HudPreset` from preset JSON (unknown keys are ignored)."""
+    """Build a :class:`HudPreset` from preset JSON (unknown keys are ignored). In a discovered
+    preset, a ``feed`` region the vision model labelled ``chat`` is left out: chat is no kill
+    feed (#1479; discovery leaves it out now, an older preset still has it)."""
+    if data.get("source") == "discovered":
+        data = data | {
+            "regions": [
+                r
+                for r in as_list(data.get("regions"))
+                if not (
+                    isinstance(r, dict) and r.get("kind") == "feed" and r.get("label") == "chat"
+                )
+            ]
+        }
     phrases = tuple(map(str, data.get("banner_phrases", [])))
     events = tuple(e for e in data.get("events") or [] if isinstance(e, dict))
     phrases = tuple(dict.fromkeys([*phrases, *GENERIC_BANNERS, *_event_phrases(events)]))
@@ -441,27 +545,27 @@ def _event_phrases(events: tuple[dict[str, Any], ...]) -> list[str]:
 
 
 def stale_mapping(data: dict[str, Any]) -> bool:
-    """Whether ``data`` is a discovered preset of footage that is not 16:9, made before
-    discovery scaled y with the frame height (``discovery.mapping`` 2, #1085): its
-    rectangles sit at the wrong height."""
+    """Whether ``data`` is a discovered preset of footage that is not 16:9, made with another
+    frame mapping than :data:`REF_VERSION` (``discovery.mapping``): its rectangles sit in the
+    wrong place."""
     disc = data.get("discovery")
     if data.get("source") != "discovered" or not isinstance(disc, dict):
         return False
     res = disc.get("source_resolution")
-    if disc.get("mapping") or not isinstance(res, list) or len(res) != 2:
+    if disc.get("mapping") == REF_VERSION or not isinstance(res, list) or len(res) != 2:
         return False
     try:
         w, h = float(res[0]), float(res[1])
     except (TypeError, ValueError):
         return False
-    return h > 0 and abs(w / h - REF_W / REF_H) > 0.02 * REF_W / REF_H
+    return h > 0 and not is_ref_aspect(w, h)
 
 
 def load_preset(game: str | None, project: Path | None = None) -> HudPreset | None:
     """The HUD preset for ``game``.
 
     Lookup order: project, then user (``<CUTPOINT_HOME>/presets``). A discovered
-    preset of footage that is not 16:9 from before the height fix is skipped
+    preset of footage that is not 16:9 made with an older frame mapping is skipped
     (:func:`stale_mapping`), so discovery makes it again.
 
     Returns:
@@ -475,7 +579,7 @@ def load_preset(game: str | None, project: Path | None = None) -> HudPreset | No
             if stale_mapping(data):
                 if path not in _warned_stale:
                     _warned_stale.add(path)
-                    logger.info("Ignoring HUD preset %s: made with a wrong y scale (#1085)", path)
+                    logger.info("Ignoring HUD preset %s: made with an older frame mapping", path)
                 continue  # a fresh preset of the same game further on still counts
             return preset_from_dict(data, path)
     return None
@@ -743,9 +847,5 @@ def _game_slug(name: str) -> str:
 
 
 def scaled(region: Region, width: int, height: int) -> tuple[int, int, int, int]:
-    """Region rectangle scaled to a ``width`` x ``height`` frame (even values)."""
-    sx, sy = width / REF_W, height / REF_H
-    x, y = int(region.x * sx) // 2 * 2, int(region.y * sy) // 2 * 2
-    w = min(int(region.w * sx) // 2 * 2, width - x)
-    h = min(int(region.h * sy) // 2 * 2, height - y)
-    return x, y, w, h
+    """Region rectangle in a ``width`` x ``height`` frame (even values, :meth:`RefMap.rect`)."""
+    return ref_map(width, height).rect(region.x, region.y, region.w, region.h, width, height)

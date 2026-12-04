@@ -477,6 +477,9 @@ def test_read_all_gives_the_context_to_the_backend_and_caches_it_apart(tmp_path)
 
 
 # --------------------------------------------------------------------------- the backend
+MOMENT_REPLY = '{"moments": [{"first_line": 0}]}'
+
+
 class Net:
     """Every ``requests.get`` and ``post``: a pulled Ollama model (``ollama``), the AI Chat
     provider's Anthropic API (``hosted_text`` is the model's reply); anything else fails the
@@ -485,6 +488,7 @@ class Net:
     def __init__(self, monkeypatch, *, ollama: bool = False, hosted_text: str = '{"moments": []}'):
         self.ollama, self.hosted_text = ollama, hosted_text
         self.pulled = ["qwen3.5:9b"]  # the models /api/tags lists
+        self.empty_generate = False  # /api/generate answers with no text: the reader asks /api/chat
         self.calls: list[tuple[str, str]] = []
         self.bodies: list[dict[str, Any]] = []
         monkeypatch.setattr(requests, "get", lambda url, **kw: self._go("GET", url, kw))
@@ -501,7 +505,9 @@ class Net:
                     {"models": [{"name": n, "digest": "0123456789abcdef"} for n in self.pulled]}
                 )
             if method == "POST" and url.endswith("/api/generate"):
-                return Resp({"response": '{"moments": [{"first_line": 0}]}'})
+                return Resp({"response": "" if self.empty_generate else MOMENT_REPLY})
+            if method == "POST" and url.endswith("/api/chat"):
+                return Resp({"message": {"content": MOMENT_REPLY}})
         if "api.anthropic.com" in url:
             if method == "GET" and "/v1/models/" in url:
                 return Resp({"id": "m"})
@@ -734,6 +740,16 @@ def test_a_run_that_reads_no_dialogue_keeps_the_earlier_stretches_of_its_sources
     kept = report.kept_dialogue(tmp_path, [SRC])
     assert [e["source"] for e in kept] == [SRC]
     assert report.kept_dialogue(tmp_path / "nowhere", [SRC]) == []
+
+
+def test_a_replaced_source_loses_its_kept_dialogue(tmp_path):
+    video = tmp_path / "a.mp4"
+    video.write_bytes(b"old take")
+    ev = dialogue_event(10, 50, src=str(video))
+    report.replace_dialogue(tmp_path, [ev], [str(video)])
+    assert [e["source"] for e in report.kept_dialogue(tmp_path, [str(video)])] == [str(video)]
+    video.write_bytes(b"another take, other bytes")
+    assert report.kept_dialogue(tmp_path, [str(video)]) == []
 
 
 # --------------------------------------------------------------------------- the analyze step
@@ -1448,6 +1464,56 @@ def test_an_ollama_model_flag_alone_uses_the_default_url(home, monkeypatch):
     assert [c for c in net.calls if "11434" not in c[1]] == []
 
 
+# --------------------------------------------------------------------------- sampling (#1454)
+@pytest.mark.parametrize(
+    ("url", "empty_generate", "path"),
+    [
+        ("http://127.0.0.1:11434", False, "/api/generate"),
+        (REMOTE_URL, False, "/api/generate"),
+        ("http://127.0.0.1:11434", True, "/api/chat"),
+        (REMOTE_URL, True, "/api/chat"),
+    ],
+    ids=["local", "remote", "local-chat-fallback", "remote-chat-fallback"],
+)
+def test_the_ollama_reader_asks_with_temperature_0_and_seed_42(
+    home, monkeypatch, url, empty_generate, path
+):
+    set_config(home, assistant={"provider": "ollama", "url": REMOTE_URL, "consent": [REMOTE_KEY]})
+    net = Net(monkeypatch, ollama=True)
+    net.empty_generate = empty_generate
+    backend = dialogue.choose_backend(url, None).backend
+    assert backend is not None and backend.name == ("remote" if url == REMOTE_URL else "local")
+    backend.ask("read this")
+    asked = [
+        (u, b["options"])
+        for (_m, u), b in zip(net.calls, net.bodies, strict=True)
+        if "options" in b
+    ]
+    assert [u.rpartition("11434")[2] for u, _ in asked][-1] == path
+    assert len(asked) == (2 if empty_generate else 1)
+    assert all(o["temperature"] == 0.0 and o["seed"] == 42 for _, o in asked)
+
+
+def test_a_hosted_reader_keeps_its_own_sampling(hosted_chat, monkeypatch):
+    hosted_chat([f"assistant-v3:{ANTHROPIC}"])
+    net = Net(monkeypatch)
+    backend = dialogue.choose_backend().backend
+    assert backend is not None and backend.name == "hosted"
+    backend.ask("read this")
+    body = net.bodies[-1]
+    assert "temperature" not in body and "seed" not in json.dumps(body)
+
+
+def test_the_shared_sampling_defaults_stay_as_they_were():
+    """The dialogue values are per call: the vision rating, ``ask_json`` and AI Chat keep theirs."""
+    import inspect  # noqa: PLC0415
+
+    params = inspect.signature(vision.VisionRater.ask_json).parameters
+    assert params["temperature"].default == 0.2 and params["seed"].default is None
+    assert vision._TEMPERATURES == (0.2, 0.4)
+    assert providers.CHAT_TEMPERATURE == 1.0
+
+
 # --------------------------------------------------------------------------- the hosted model (F5)
 class FakeHosted:
     """An OpenAI-compatible provider whose model is the server's only one, until resolved."""
@@ -1670,14 +1736,25 @@ def test_a_short_dialogue_nominee_and_a_kill_nominee_keep_the_peak_over_the_floo
         assert nom["score"] == nom["grid_score"]  # max(peak, floor), as before
 
 
-def test_a_long_dialogue_nominee_with_no_other_candidate_scores_zero(tmp_path):
+def test_a_long_dialogue_nominee_with_no_other_candidate_keeps_its_grid_score(tmp_path):
     from event_candidates_helpers import quiet_grid  # noqa: PLC0415
 
-    hl = highlights([])
+    hl = highlights([])  # the source's only moment is the stretch: no floor to take a share of
     events = events_of([talk_event(100.0, 400.0, conf=0.0)])
     scoring.nominate(hl, events, tmp_path, [quiet_grid(600.0, bumps=[(250.0, 1.0)])])
     (nom,) = nominees(hl)
-    assert nom["score"] == 0.0 and nom["grid_score"] > 0.0
+    assert scoring.is_long_dialogue(nom)
+    assert nom["score"] == nom["grid_score"] > 0.0
+
+
+def test_a_long_dialogue_nominee_over_own_candidates_scored_0_keeps_its_grid_score(tmp_path):
+    from event_candidates_helpers import quiet_grid  # noqa: PLC0415
+
+    hl = highlights([own("h001", 20.0, 0.0)])  # a moment of its own, scored 0: no floor either
+    events = events_of([talk_event(100.0, 400.0, conf=0.0)])
+    scoring.nominate(hl, events, tmp_path, [quiet_grid(600.0, bumps=[(250.0, 1.0)])])
+    (nom,) = [c for c in nominees(hl) if scoring.is_long_dialogue(c)]
+    assert nom["score"] == nom["grid_score"] > 0.0
 
 
 @pytest.mark.parametrize("count", [0, 6, 40])

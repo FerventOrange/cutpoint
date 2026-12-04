@@ -114,13 +114,15 @@ def test_good_counts_and_rates_pass() -> None:
 
 def test_one_banner_list_feeds_seeds_and_payoffs() -> None:
     assert set(eventtypes.PAYOFF_BANNERS) == {
-        k for k, v in eventtypes.BANNER_PAYOFFS.items() if v is not None
+        k for k, (role, _) in rg.BANNERS.items() if role == "payoff"
     }
-    for phrase, seed in eventtypes.BANNER_PAYOFFS.items():
+    for phrase, (role, seed) in rg.BANNERS.items():
+        seed = {"payoff": seed, "seed": eventtypes.BANNER_SEED}.get(role)
         ev = {"kind": "ocr", "type": "banner", "text": phrase}
         assert vw._seed_priority(ev) == seed, phrase
         payoff = {"kind": "ocr", "type": "banner", "label": phrase}
-        assert tails.is_payoff(payoff, tails.EventTailSettings()) is (seed is not None), phrase
+        is_payoff = tails.is_payoff(payoff, tails.EventTailSettings())
+        assert is_payoff is (role == "payoff"), phrase
 
 
 @pytest.mark.parametrize(

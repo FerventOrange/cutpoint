@@ -26,6 +26,9 @@ changes*:
           time and few names that repeat (no readout either); the preset then gets
           ``"feed": {"row_notices": true}``, so its rows that are no kills are read as
           notices;
+        - the end new rows appear at: when a burst's new lines show above the lines read
+          before it (:func:`feed_newest`), the preset gets ``"feed": {"newest": "top"}``;
+          else the bottom row is read as the newest;
     - ``popup``: such lines, but :data:`FEED_SCORE_ROWS` of them a "+" number
       alone (score popups: a value over a label, "+10" / "CRATE OPENED"); not read, and
       no extra notice comes from inside them;
@@ -85,11 +88,14 @@ from cutpoint.errors import FFmpegError
 from cutpoint.events.common import Source
 from cutpoint.events.regions import (
     REF_H,
+    REF_VERSION,
     REF_W,
     Region,
     bigtext_region,
     guard_entry,
     guard_regions,
+    is_ref_aspect,
+    ref_map,
     source_tag,
 )
 from cutpoint.events.text import alnum_words, notice_letters
@@ -98,9 +104,6 @@ from cutpoint.imageio import read_image, write_jpeg
 
 logger = logging.getLogger(__name__)
 
-# 2: box y scales with the frame height, not the width (#1085); records without it from
-# frames that are not 16:9 are read again
-REF_VERSION = 2
 CELL = 24  # reference pixels per grid cell
 GW, GH = REF_W // CELL, REF_H // CELL
 MENU_CELL_W, MENU_CELL_H = REF_W // 8, REF_H // 6  # coarse 8 x 6 grid for the menu test
@@ -159,6 +162,20 @@ FEED_ICON_BURSTS = 3
 FEED_ICON_NAMES = 4
 FEED_ICON_BOTH = 1
 _NAME_RE = re.compile(r"[^\s:%/]+")
+# The feed end new rows appear at (feed_newest, the preset's ``feed.newest``): in two frames of
+# a burst, the lines of the later one that no line of the earlier one reads as (_same_text) are
+# new. When every new line lies above every line read before, the pair votes "top"; below them,
+# "bottom"; else (a line read anew in the middle, nothing read before) it does not vote. OCR
+# noise reads a row anew at either end alike, so "top" needs FEED_NEWEST_VOTES votes and
+# FEED_NEWEST_SHARE of them; else the feed is newest-at-bottom, as without the test. A "top"
+# vote also needs the new top line no more than FEED_NEWEST_SLOT row pitches (a line height,
+# for one line) above the earlier frame's top line: a new row takes the top row's place and
+# pushes the others down, while the oldest row of a newest-at-bottom feed that OCR missed in
+# one frame comes back a row above them. A row missed at the bottom gives "bottom" votes,
+# which can only keep the default.
+FEED_NEWEST_VOTES = 3
+FEED_NEWEST_SHARE = 0.75
+FEED_NEWEST_SLOT = 0.5
 # Outside notices (notice_proposals): text that keeps appearing outside every covered region.
 # A left-over box is NOTICE_MIN_H px to NOTICE_MAX_H of the frame height tall; text in
 # NOTICE_STATIC_SHARE of its source's frames, or on NOTICE_STATIC_CELLS static cells, is a
@@ -379,10 +396,10 @@ def _frame_name(source: str, t: float) -> str:
 
 
 def other_aspect(path: Path) -> bool:
-    """Whether the saved frame at ``path`` is not 16:9 (off by over 2%); an unreadable one
-    counts as 16:9."""
+    """Whether the saved frame at ``path`` is not 16:9
+    (:func:`~cutpoint.events.regions.is_ref_aspect`); an unreadable one counts as 16:9."""
     img = read_image(path)
-    return img is not None and abs(img.shape[1] / img.shape[0] / (REF_W / REF_H) - 1) > 0.02
+    return img is not None and not is_ref_aspect(img.shape[1], img.shape[0])
 
 
 def _ocr_frames(
@@ -436,7 +453,7 @@ def _ocr_frames(
         if not isinstance(name, str) or not (frame_dir / name).is_file():
             return None
         if rec.get("ref_v") != REF_VERSION and other_aspect(frame_dir / name):
-            return None  # boxes from before y scaled with the height (#1085): read again
+            return None  # boxes of another frame mapping (REF_VERSION): read again
         return rec | {"src_key": src_keys[bi], "burst": bi, "k": k}
 
     # failed before the first frame is saved: no empty frames/ (or empty ocr.jsonl) left
@@ -463,12 +480,12 @@ def _ocr_frames(
                     # padded to the widest of a batch, which made first-run discovery about
                     # 22% faster on 5 test clips (#443)
                     engine = make_engine() if make_engine else OcrEngine(lanes=1, rec_batch=1)
-                sx, sy = REF_W / img.shape[1], REF_H / img.shape[0]
+                m = ref_map(img.shape[1], img.shape[0])
                 items = engine(img, params.min_score)
                 boxes = []
                 for box, text, score in items:
-                    xs = [p[0] * sx for p in box]
-                    ys = [p[1] * sy for p in box]
+                    xs = [m.ref_x(p[0]) for p in box]
+                    ys = [m.ref_y(p[1]) for p in box]
                     boxes.append(
                         {
                             "x0": round(min(xs)),
@@ -901,6 +918,57 @@ def _outer_row(inner: list[tuple[float, str]], pitch: float, need: float, d: int
             hi = bisect.bisect_right(cys, c + pitch / 3)
             return float(np.median(cys[lo:hi]))
     return cys[0] if d == -1 else cys[-1]
+
+
+def feed_newest(
+    frames: list[dict[str, Any]], rects: list[tuple[int, int, int, int]]
+) -> tuple[str, dict[str, int]]:
+    """The end of the feeds at ``rects`` (``x, y, w, h``, reference px) that new rows appear
+    at, from the OCR'd burst ``frames``: ``("top" or "bottom", votes)``. Per pair of
+    consecutive frames of a burst, per feed, the new lines of the later frame vote where they
+    lie against the lines read before (a new top line only where the top line was,
+    :data:`FEED_NEWEST_SLOT`); ``"top"`` needs a clear majority
+    (:data:`FEED_NEWEST_VOTES`, :data:`FEED_NEWEST_SHARE`), else ``"bottom"`` (also with no
+    votes: a feed of one row at a time)."""
+    votes = {"top": 0, "bottom": 0}
+    by_burst: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for f in frames:
+        by_burst.setdefault((_src(f), f["burst"]), []).append(f)
+    for burst in by_burst.values():
+        burst.sort(key=lambda f: f["k"])
+        for rect in rects:
+            # per frame its lines, top to bottom: (text, centre y, height)
+            lines = [
+                [
+                    (
+                        _norm_text("".join(b["text"] for b in ln)),
+                        (min(b["y0"] for b in ln) + max(b["y1"] for b in ln)) / 2,
+                        max(b["y1"] for b in ln) - min(b["y0"] for b in ln),
+                    )
+                    for ln in _lines(boxes_in(f, *rect))
+                ]
+                for f in burst
+            ]
+            for before, now in pairwise(lines):
+                was = [p for p, _, _ in before]
+                old = [
+                    i for i, (t, _, _) in enumerate(now) if t and any(_same_text(t, p) for p in was)
+                ]
+                new = [i for i, (t, _, _) in enumerate(now) if t and i not in old]
+                if not (old and new):
+                    continue
+                if max(new) < min(old):
+                    # a new top row takes the place of the top row before (the rows move down);
+                    # a row above them all is the oldest row read again after a miss
+                    cys = [cy for _, cy, _ in before]
+                    gaps = [b - a for a, b in pairwise(cys)]
+                    pitch = float(np.median(gaps)) if gaps else before[0][2]
+                    if now[min(new)][1] >= min(cys) - FEED_NEWEST_SLOT * pitch:
+                        votes["top"] += 1
+                elif min(new) > max(old):
+                    votes["bottom"] += 1
+    top = votes["top"] >= max(FEED_NEWEST_VOTES, FEED_NEWEST_SHARE * sum(votes.values()))
+    return ("top" if top else "bottom"), votes
 
 
 def _banner_proposal(frames: list[dict[str, Any]], min_h: float) -> dict[str, Any] | None:
@@ -1726,9 +1794,9 @@ def apply_labels(
 
     * ``kill_feed``: the proposal is a ``feed`` region (padded, full rate), put first; one that
       was a notice region of the outside text (``extra_regions``) leaves that list.
-    * A rule-made ``feed`` region labelled anything but ``kill_feed`` or ``chat`` becomes a
-      ``notice`` (read as text, not as kills). ``chat`` stays: reading the region tells chat
-      from a feed by how many different lines it shows, and drops its events.
+    * A rule-made ``feed`` region labelled ``chat`` is left out: chat is no kill feed and none
+      of its text is HUD (#1479). One labelled anything else but ``kill_feed`` becomes a
+      ``notice`` (read as text, not as kills).
     * Every other region stays as the rules made it. Each region keeps its model label as
       ``label`` in the preset (:func:`discover_regions`), ignored when it is read.
     """
@@ -1749,10 +1817,26 @@ def apply_labels(
         if r.name in feeds:
             continue
         got = labels.get(r.name, {}).get("label")
-        if r.kind == "feed" and got not in (None, "kill_feed", "chat"):
+        if r.kind == "feed" and got == "chat":
+            continue
+        if r.kind == "feed" and got not in (None, "kill_feed"):
             r = Region(r.name, r.x, r.y, r.w, r.h, "notice", gate=r.gate, every=3)
         out.append(r)
     return out, [e for e in extra_regions if e["name"] not in feeds]
+
+
+def _on_reference(img: np.ndarray) -> np.ndarray:
+    """A frame drawn where it sits in the reference (:func:`~cutpoint.events.regions.ref_map`),
+    black around it."""
+    import cv2  # noqa: PLC0415
+
+    m = ref_map(img.shape[1], img.shape[0])
+    x, y = round(m.ox), round(m.oy)
+    w = min(REF_W - x, round(img.shape[1] * m.to_ref_x))
+    h = min(REF_H - y, round(img.shape[0] * m.to_ref_y))
+    out = np.zeros((REF_H, REF_W, 3), np.uint8)
+    out[y : y + h, x : x + w] = cv2.resize(img, (w, h))
+    return out
 
 
 def write_overlay(
@@ -1770,7 +1854,7 @@ def write_overlay(
         img = read_image(frame_dir / f["frame"])
         if img is None:
             continue
-        img = cv2.resize(img, (REF_W, REF_H)).astype(np.float32)
+        img = _on_reference(img).astype(np.float32)
         acc = img if acc is None else acc + img
         n += 1
     base = (
@@ -1958,6 +2042,11 @@ def discover_regions(
     # a feed the model named has no kill words to learn: its icon lines are the kills
     icon = icon or any(labels.get(n, {}).get("label") == "kill_feed" for n in names)
     icon = icon or bool(names & vision_names)  # ...and so has one the HUD map pointed at
+    feed_cfg: dict[str, Any] = {"row_notices": True} if icon else {}
+    rects = [(r.x, r.y, r.w, r.h) for r in regions if r.kind == "feed"]
+    newest, votes = feed_newest(game_frames, rects)
+    if newest == "top":  # the feed parser reads the bottom row as the newest by default
+        feed_cfg["newest"] = "top"
     preset = {
         "game": game,
         "source": "discovered",
@@ -1971,9 +2060,10 @@ def discover_regions(
         + (extra_labelled if covered is None else []),
         "banner_phrases": [],
         # an icon feed's other rows ("Kip has left the game") are notices
-        **({"feed": {"row_notices": True}} if icon else {}),
+        **({"feed": feed_cfg} if feed_cfg else {}),
         "discovery": {
             **maps["stats"],
+            **({"feed_newest": votes} if rects else {}),
             **({"labels": labels} if labels else {}),
             **({"hud_map": hud} if hud else {}),
             "params": asdict(params),

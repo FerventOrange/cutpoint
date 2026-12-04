@@ -320,9 +320,9 @@ def test_the_vision_settings_carry_the_run_stats(run, monkeypatch):
     assert v["rated_by_kind"] == {"frames": 2}
     # (9 + 4 + 3 * 3.2) / 5: two frames ratings, shrunk toward the prior
     assert v["centre"] == {"speech": None, "frames": 4.52}
-    assert (v["share"], v["budget_base"]) == (1000.0, "pre_vision_s")
-    # pre_vision_s is stored to 0.01 s
-    assert v["budget_s"] == pytest.approx(1000.0 * v["pre_vision_s"], abs=1000.0 * 0.006)
+    # a fake analysis takes less than the floor (#1479)
+    assert (v["share"], v["budget_base"]) == (1000.0, "floor")
+    assert v["budget_s"] == pytest.approx(1000.0 * vision_step.BUDGET_FLOOR_S)
     assert (v["capped"], v["skipped_by_cap"], v["clamped"]) == (False, 0, 0)
     assert v["stopped"] is None
     assert (v["cached"], v["calls"]) == (1, 1)  # the hit is not a call
@@ -1118,7 +1118,7 @@ def test_hold_outputs_keeps_writes_and_deletions_in_memory_until_commit(tmp_path
 def test_a_failed_commit_leaves_the_project_untouched(tmp_path, monkeypatch, fail):
     """F1: every file is staged before anything is deleted or renamed; a failure while
     staging (the second file) leaves the old tree byte-identical, with no temp file or new
-    folder. A failed rename removes the temp files that were not renamed; with a Ctrl+C
+    folder. A failed rename restores every old file and removes the temp files; with a Ctrl+C
     before it, the KeyboardInterrupt follows the error. The signal handlers are put back."""
     write(tmp_path / "a.json", b'{"v": "old"}')
     write(tmp_path / "sheets" / "old.jpg", b"jpg")
@@ -1160,9 +1160,401 @@ def test_a_failed_commit_leaves_the_project_untouched(tmp_path, monkeypatch, fai
     assert leftovers == []
     if fail == "stage":
         assert calls == ["a.json", "x.bin"]
-        assert tree(tmp_path) == old and not (tmp_path / "sub").exists()
-    else:  # deletions and the renames before the failed one are made
-        assert json.loads((tmp_path / "a.json").read_text(encoding="utf-8")) == {"v": "new"}
+    assert tree(tmp_path) == old and not (tmp_path / "sub").exists()  # all old, new folder gone
+
+
+def test_a_rename_that_fails_in_the_commit_puts_every_old_file_back(tmp_path, monkeypatch):
+    """#1480: the third rename fails: every file has its old bytes, the deleted one still
+    exists and no temp or backup file is left."""
+    for name in ["a.json", "b.json", "c.json"]:
+        write(tmp_path / name, b'{"v": "old"}')
+    write(tmp_path / "sheets" / "old.jpg", b"jpg")
+    old = tree(tmp_path)
+    real_replace, renames = cache.os.replace, []
+
+    def replace(src, dst):
+        renames.append(Path(dst).name)
+        if len(renames) == 3:
+            raise OSError("disk error")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["a.json", "b.json", "c.json", "sheets"]) as held:
+        for name in ["a.json", "b.json", "c.json"]:
+            cache.save_json(tmp_path / name, {"v": "new"})
+        cache.remove(tmp_path / "sheets" / "old.jpg")
+        with pytest.raises(OSError, match="disk error"):
+            held.commit()
+    assert renames[:3] == ["a.json", "b.json", "c.json"]  # then the restores
+    assert tree(tmp_path) == old
+    assert [p.name for p in tmp_path.rglob("*") if p.suffix in {".tmp", ".bak"}] == []
+
+
+def test_the_target_exists_at_every_rename_of_the_swap(tmp_path, monkeypatch):
+    """Each file is backed up by a link and replaced in one rename: it never goes missing."""
+    write(tmp_path / "a.json", b'{"v": "old"}')
+    write(tmp_path / "b.json", b'{"v": "old"}')
+    real_replace, missing = cache.os.replace, []
+
+    def replace(src, dst):
+        if Path(dst).name in {"a.json", "b.json"} and not Path(dst).exists():
+            missing.append(Path(dst).name)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["a.json", "b.json"]) as held:
+        cache.save_json(tmp_path / "a.json", {"v": "new"})
+        cache.save_json(tmp_path / "b.json", {"v": "new"})
+        held.commit()
+    assert missing == []
+    assert sorted(tree(tmp_path)) == ["a.json", "b.json"]  # no backup left
+
+
+def test_a_backup_is_a_copy_where_links_fail(tmp_path, monkeypatch):
+    write(tmp_path / "a.json", b'{"v": "old"}')
+
+    def no_link(src, dst):
+        raise OSError("no links on this filesystem")
+
+    monkeypatch.setattr(cache.os, "link", no_link)
+    real_replace = cache.os.replace
+
+    def replace(src, dst):
+        if Path(dst).name == "a.json":
+            raise OSError("disk error")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["a.json"]) as held:
+        cache.save_json(tmp_path / "a.json", {"v": "new"})
+        with pytest.raises(OSError, match="disk error"):
+            held.commit()
+    assert tree(tmp_path) == {"a.json": b'{"v": "old"}'}
+
+
+def test_the_next_hold_restores_a_missing_file_from_its_backup_and_deletes_stale_ones(
+    tmp_path, caplog
+):
+    """A run killed in the swap left backups: with the marker every file goes back to its
+    backup, in a held folder too; one that is not a held name is left alone."""
+    write(tmp_path / cache.SAVING, b"")  # the save stopped midway
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    write(tmp_path / "b.json", b"b")
+    write(tmp_path / "b.json.89abcdef.bak", b"older b")
+    write(tmp_path / "sheets" / "s.jpg.01234567.bak", b"old s")
+    write(tmp_path / "other.json.0123abcd.bak", b"not held")
+    with (
+        caplog.at_level("INFO", logger="cutpoint"),
+        cache.hold_outputs(tmp_path, ["a.json", "b.json", "sheets"]),
+    ):
+        pass
+    assert tree(tmp_path) == {
+        "a.json": b"old a", "b.json": b"older b", "sheets/s.jpg": b"old s",
+        "other.json.0123abcd.bak": b"not held",
+    }  # fmt: skip
+    assert len([r for r in caplog.records if "Restored" in r.getMessage()]) == 3
+
+
+def test_a_save_killed_between_two_replacements_is_undone_as_a_whole(tmp_path, monkeypatch):
+    """The first file got its new bytes, the second not, and nothing could be restored: the
+    next hold puts both back to the old ones and leaves no backup, temp file or marker."""
+    write(tmp_path / "a.json", b"old a")
+    write(tmp_path / "b.json", b"old b")
+    real_replace, calls = cache.os.replace, []
+
+    def replace(src, dst):
+        calls.append(Path(dst).name)
+        if len(calls) > 1:  # the 2nd rename and every restore fail: as if the process died
+            raise OSError("killed")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["a.json", "b.json"]) as held:
+        cache.save_json(tmp_path / "a.json", {"v": "new"})
+        cache.save_json(tmp_path / "b.json", {"v": "new"})
+        with pytest.raises(OSError, match="killed"):
+            held.commit()
+    monkeypatch.undo()
+    assert (tmp_path / "a.json").read_bytes() != b"old a"  # the mixed state
+    with cache.hold_outputs(tmp_path, ["other.json"]):  # another hold's heal covers them too
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a", "b.json": b"old b"}
+
+
+def test_a_killed_save_removes_the_files_it_created_and_its_temp_files(tmp_path):
+    write(tmp_path / "a.json", b"new a")  # replaced, its backup is below
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    write(tmp_path / "sub" / "new.json", b"created by the save")
+    write(tmp_path / "b.json.k3x9_q2z.tmp", b"half")
+    doc = {
+        "names": ["a.json", "sub"],
+        "created": ["sub/new.json"],
+        "temps": ["b.json.k3x9_q2z.tmp"],
+    }
+    write(tmp_path / cache.SAVING, json.dumps(doc).encode())
+    with cache.hold_outputs(tmp_path, ["a.json", "sub"]):
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a"}
+
+
+def test_a_kill_while_a_good_save_drops_its_backups_leaves_the_new_files(tmp_path, monkeypatch):
+    """The marker goes first: a kill after it (at the first backup) is no half-done save."""
+    write(tmp_path / "a.json", b"old a")
+    write(tmp_path / "b.json", b"old b")
+    real_drop = cache._drop
+
+    def drop(path):
+        if path.suffix == ".bak":
+            raise SystemExit
+        real_drop(path)
+
+    monkeypatch.setattr(cache, "_drop", drop)
+    with cache.hold_outputs(tmp_path, ["a.json", "b.json"]) as held:
+        cache.save_json(tmp_path / "a.json", {"v": "new"})
+        cache.save_json(tmp_path / "b.json", {"v": "new"})
+        with pytest.raises(SystemExit):
+            held.commit()
+    monkeypatch.undo()
+    with cache.hold_outputs(tmp_path, ["a.json", "b.json"]):
+        pass
+    assert sorted(tree(tmp_path)) == ["a.json", "b.json"]
+    assert all(json.loads(v) == {"v": "new"} for v in tree(tmp_path).values())
+
+
+def test_a_heal_that_cannot_restore_keeps_only_the_names_and_removes_empty_new_folders(
+    tmp_path, monkeypatch
+):
+    write(tmp_path / "a.json", b"new a")
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    write(tmp_path / "crash_check" / "c001.jpg", b"made by the save")
+    doc = {"names": ["a.json", "crash_check"], "created": ["crash_check/c001.jpg"], "temps": []}
+    write(tmp_path / cache.SAVING, json.dumps(doc).encode())
+    real_replace = cache.os.replace
+
+    def replace(src, dst):
+        if Path(src).suffix == ".bak":
+            raise OSError("locked")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["a.json"]):
+        pass
+    monkeypatch.undo()
+    assert not (tmp_path / "crash_check").exists()  # the empty folder of a created file went
+    assert json.loads((tmp_path / cache.SAVING).read_text("utf-8")) == {
+        "names": ["a.json", "crash_check"]
+    }
+    write(tmp_path / "crash_check" / "c002.jpg", b"newer, not the save's")
+    with cache.hold_outputs(tmp_path, ["a.json"]):
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a", "crash_check/c002.jpg": b"newer, not the save's"}
+
+
+def test_a_heal_removes_the_temp_files_of_a_kill_while_staging(tmp_path):
+    """No marker yet: the temp files of its own names (exact naming) go, other files stay."""
+    write(tmp_path / "a.json.k3x9_q2z.tmp", b"half")
+    write(tmp_path / "sheets" / "s.jpg.abcd1234.tmp", b"half")
+    write(tmp_path / "a.download.tmp", b"mine")
+    write(tmp_path / "other.json.k3x9_q2z.tmp", b"not held")
+    with cache.hold_outputs(tmp_path, ["a.json", "sheets"]):
+        pass
+    assert sorted(tree(tmp_path)) == ["a.download.tmp", "other.json.k3x9_q2z.tmp"]
+
+
+def test_a_heal_of_a_kill_while_staging_removes_the_folders_staging_made(tmp_path):
+    """Staging made sheets/new/ for a temp file: the heal drops the temp and the empty folders
+    up to the project folder, not a folder that still holds a file."""
+    write(tmp_path / "sheets" / "new" / "s.jpg.abcd1234.tmp", b"half")
+    write(tmp_path / "kept" / "x.jpg.abcd1234.tmp", b"half")
+    write(tmp_path / "kept" / "x.jpg", b"old")
+    with cache.hold_outputs(tmp_path, ["sheets", "kept"]):
+        pass
+    assert tree(tmp_path) == {"kept/x.jpg": b"old"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kept"]
+
+
+def test_a_marker_that_cannot_be_updated_never_stops_the_hold(tmp_path, monkeypatch, caplog):
+    """A restore fails and so does the marker's rewrite: a WARNING, and the hold goes on."""
+    write(tmp_path / "a.json", b"new a")
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    write(tmp_path / cache.SAVING, b'{"names": ["a.json"]}')
+    real_replace, real_write = cache.os.replace, Path.write_bytes
+
+    def replace(src, dst):
+        if Path(src).suffix == ".bak":
+            raise OSError("locked")
+        real_replace(src, dst)
+
+    def write_bytes(self, data):
+        if self.name == cache.SAVING:
+            raise OSError("read-only")
+        return real_write(self, data)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    with caplog.at_level("WARNING", logger="cutpoint"), cache.hold_outputs(tmp_path, ["a.json"]):
+        pass
+    monkeypatch.undo()
+    assert any("Could not update" in r.getMessage() for r in caplog.records)
+    assert (tmp_path / cache.SAVING).is_file()  # the next heal still restores a.json
+    with cache.hold_outputs(tmp_path, ["a.json"]):
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a"}
+
+
+def test_heal_project_restores_what_the_marker_names_and_is_a_no_op_without_one(tmp_path):
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")  # no marker: a finished save's leftover
+    cache.heal_project(tmp_path)
+    assert tree(tmp_path) == {"a.json.0123abcd.bak": b"old a"}
+    write(tmp_path / "a.json", b"half")
+    write(tmp_path / cache.SAVING, b'{"names": ["a.json"]}')
+    cache.heal_project(tmp_path)
+    assert tree(tmp_path) == {"a.json": b"old a"}
+
+
+def test_the_marker_is_there_for_every_rename_and_gone_after_a_good_save(tmp_path, monkeypatch):
+    write(tmp_path / "a.json", b"old")
+    real_replace, seen = cache.os.replace, []
+
+    def replace(src, dst):
+        seen.append((tmp_path / cache.SAVING).is_file())
+        real_replace(src, dst)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["a.json"]) as held:
+        cache.save_json(tmp_path / "a.json", {"v": "new"})
+        held.commit()
+    assert seen == [True]
+    assert sorted(tree(tmp_path)) == ["a.json"]
+
+
+def test_a_rollback_that_cannot_restore_keeps_the_marker_and_the_next_hold_restores(
+    tmp_path, monkeypatch
+):
+    write(tmp_path / "x.json", b"old x")
+    write(tmp_path / "y.json", b"old y")
+    real_unlink, real_replace = Path.unlink, cache.os.replace
+
+    def unlink(self, missing_ok=False):
+        if self.name == "y.json":
+            raise OSError("locked")
+        real_unlink(self, missing_ok=missing_ok)
+
+    def replace(src, dst):
+        if Path(src).suffix == ".bak":
+            raise OSError("cannot restore")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["x.json", "y.json"]) as held:
+        cache.remove(tmp_path / "x.json")
+        cache.remove(tmp_path / "y.json")
+        with pytest.raises(OSError, match="locked"):
+            held.commit()
+    monkeypatch.undo()
+    assert (tmp_path / cache.SAVING).is_file() and not (tmp_path / "x.json").exists()
+    with cache.hold_outputs(tmp_path, ["x.json", "y.json"]):
+        pass
+    assert tree(tmp_path) == {"x.json": b"old x", "y.json": b"old y"}
+
+
+def test_another_holds_heal_also_restores_what_the_killed_save_held(tmp_path):
+    """A killed save of a.json, then a hold of other names (a rerank): its heal restores a.json
+    too, so the marker it removes does not turn a.json's backup into a deletion."""
+    write(tmp_path / cache.SAVING, b'["a.json", "sheets"]')
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    with cache.hold_outputs(tmp_path, ["highlights.json"]):
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a"}
+    with cache.hold_outputs(tmp_path, ["a.json"]):  # the analyze run after it
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a"}
+
+
+@pytest.mark.parametrize(
+    "listed", ['["../outside", "/abs", "C:\\\\x", "../outside/y.json", 5, ""]', '"abc"', "{}"]
+)
+def test_a_marker_never_sends_the_heal_outside_the_folder(tmp_path, listed):
+    """The names in a marker are not trusted: nothing outside the held folder is touched and
+    the hold does not raise; a marker that is no list leaves the hold's own names."""
+    folder = tmp_path / "proj"
+    write(folder / cache.SAVING, listed)
+    write(tmp_path / "outside" / "y.json.0123abcd.bak", b"outside")
+    write(tmp_path / "outside.0123abcd.bak", b"sibling")
+    write(folder / "a.json.0123abcd.bak", b"old a")
+    before = tree(tmp_path / "outside"), (tmp_path / "outside.0123abcd.bak").read_bytes()
+    with cache.hold_outputs(folder, ["a.json"]):
+        pass
+    assert (tree(tmp_path / "outside"), (tmp_path / "outside.0123abcd.bak").read_bytes()) == before
+    assert tree(folder) == {"a.json": b"old a"}
+
+
+def test_without_the_marker_a_backup_is_deleted_not_restored(tmp_path):
+    """A file a finished save deleted on purpose is not brought back by a stray backup."""
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    with cache.hold_outputs(tmp_path, ["a.json"]):
+        pass
+    assert tree(tmp_path) == {}
+
+
+def test_a_file_a_save_deletes_stays_deleted_and_no_marker_is_left(tmp_path):
+    write(tmp_path / "a.json", b"old")
+    write(tmp_path / "b.json", b"old")
+    with cache.hold_outputs(tmp_path, ["a.json", "b.json"]) as held:
+        cache.remove(tmp_path / "a.json")
+        cache.save_json(tmp_path / "b.json", {"v": "new"})
+        held.commit()
+    assert sorted(tree(tmp_path)) == ["b.json"]
+    with cache.hold_outputs(tmp_path, ["a.json", "b.json"]):  # the next run's heal
+        pass
+    assert sorted(tree(tmp_path)) == ["b.json"]
+
+
+def test_a_failed_save_removes_the_marker_after_the_rollback(tmp_path, monkeypatch):
+    write(tmp_path / "a.json", b"old")
+
+    def replace(src, dst):
+        raise OSError("disk error")
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    with cache.hold_outputs(tmp_path, ["a.json"]) as held:
+        cache.save_json(tmp_path / "a.json", {"v": "new"})
+        with pytest.raises(OSError, match="disk error"):
+            held.commit()
+    assert tree(tmp_path) == {"a.json": b"old"}
+
+
+def test_a_rollback_goes_on_when_a_new_file_cannot_be_removed(tmp_path, monkeypatch):
+    """The 3rd rename fails and removing an installed new file raises PermissionError: every
+    old file is still put back."""
+    for name in ["a.json", "b.json"]:
+        write(tmp_path / name, b'{"v": "old"}')
+    old = tree(tmp_path)
+    real_replace, real_unlink, renames = cache.os.replace, Path.unlink, []
+
+    def replace(src, dst):
+        renames.append(Path(dst).name)
+        if len(renames) == 3:
+            raise OSError("disk error")
+        real_replace(src, dst)
+
+    def unlink(self, missing_ok=False):
+        if self.name == "n1.json":
+            raise PermissionError("locked")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with cache.hold_outputs(tmp_path, ["a.json", "n1.json", "b.json"]) as held:
+        for name in ["a.json", "n1.json", "b.json"]:
+            cache.save_json(tmp_path / name, {"v": "new"})
+        with pytest.raises(OSError, match="disk error"):
+            held.commit()
+    monkeypatch.undo()
+    got = tree(tmp_path)
+    assert {k: got[k] for k in old} == old
+    assert sorted(got) == ["a.json", "b.json", "n1.json"]  # n1.json could not be removed
 
 
 @pytest.mark.parametrize("sig", ["SIGINT", "SIGBREAK", "SIGTERM"])
@@ -2978,12 +3370,40 @@ def test_a_share_of_0_still_makes_one_call(band_run):
 
 
 def test_a_rerank_takes_its_budget_from_the_first_analysis(band_run):
-    _, v = band_run.go(vision_time_share=0.5, earlier_total_s=200.0)
-    assert (v["budget_base"], v["budget_s"], v["share"]) == ("earlier_total_s", 100.0, 0.5)
+    _, v = band_run.go(vision_time_share=0.5, earlier_total_s=1000.0)
+    assert (v["budget_base"], v["budget_s"], v["share"]) == ("earlier_total_s", 500.0, 0.5)
     assert v["rerank"] is True and v["capped"] is False
 
     _, v = band_run.go(vision_time_share=0.5)
-    assert v["budget_base"] == "pre_vision_s" and "rerank" not in v
+    # the re-rank kept the first analysis's 1000 s as timings.total_s
+    assert v["budget_base"] == "recorded_total_s" and "rerank" not in v
+
+
+def test_an_analysis_takes_its_budget_from_the_project_s_recorded_total(band_run):
+    """#1479: analyze --vision over cached sources measures against the timings.total_s the
+    project recorded, not its own few seconds."""
+    band_run.go(vision_time_share=0.5)
+    hl = band_run.load()
+    hl["timings"]["total_s"] = 1200.0  # the first, uncached analysis
+    (band_run.run.proj / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    _, v = band_run.go(vision_time_share=0.5)
+    assert (v["budget_base"], v["budget_s"]) == ("recorded_total_s", 600.0)
+    assert "rerank" not in v
+    assert band_run.load()["timings"]["total_s"] < 1200.0  # this run's own time
+
+
+def test_the_longest_analysis_carries_over_cached_runs(band_run):
+    """#1479: a cached run records its own short total_s, but analysis_max_s keeps the full
+    analysis's time, so the next cached run gets it as well."""
+    band_run.go(vision_time_share=0.5)
+    hl = band_run.load()
+    hl["timings"]["total_s"] = 1200.0  # the full analysis (its own analysis_max_s is shorter)
+    (band_run.run.proj / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    for _ in range(2):  # two cached runs
+        _, v = band_run.go(vision_time_share=0.5)
+        assert (v["budget_base"], v["budget_s"]) == ("recorded_total_s", 600.0)
+        timings = band_run.load()["timings"]
+        assert timings["total_s"] < 1200.0 and timings["analysis_max_s"] == 1200.0
 
 
 def test_the_share_comes_from_config_json_when_not_given(band_run, home):

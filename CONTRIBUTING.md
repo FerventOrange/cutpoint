@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, fixes, docs and focused features are welcome.
 
 ## Set up
 
-Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), ffmpeg. A GPU is not needed for the
+Requirements: Python 3.13 (a uv-managed one, not the Microsoft Store build), [uv](https://docs.astral.sh/uv/), ffmpeg. A GPU is not needed for the
 tests.
 
 ```powershell
@@ -23,8 +23,8 @@ A plain `uv sync` also installs the `full` group (events and gpu extras: torch a
 
 ```powershell
 uv run pytest
-uvx ruff@0.17.1 check src tests
-uvx ruff@0.17.1 format --check src tests
+uvx ruff@0.17.1 check src tests scripts
+uvx ruff@0.17.1 format --check src tests scripts
 ```
 
 `uv run pytest` is the full suite as CI runs it, but it also syncs the `full` group; for a
@@ -64,7 +64,7 @@ harness is in `tests/js`). Older Node, such as 20, is not supported, even where 
 
 Add tests only for cases that deserve them: logic that is valuable and easy to get wrong. Tests
 must not need models, a GPU or real footage; build small synthetic inputs instead. Tests that need
-ffmpeg skip themselves when it is not on `PATH`.
+ffmpeg skip themselves when Cutpoint cannot find it (`PATH`, `CUTPOINT_FFMPEG`, the WinGet folders).
 
 - Test behaviour the pipeline (analyze -> clips -> assemble, mix -> director -> qa -> repair ->
   render, stitch) or an agent depends on: outputs, `--json` shapes, exit codes, file layout. Not
@@ -76,8 +76,10 @@ ffmpeg skip themselves when it is not on `PATH`.
   assert the decision, not exact floats.
 - Don't test constants, dataclass defaults, one-line wrappers, log wording, or inputs
   argparse/config validation/our callers already reject.
+- A test never asserts a known defect as the right result: mark it `xfail(strict=True)` with the
+  issue id.
 - One table-driven test per rule, at most 3-4 cases: valid, a typical invalid, the boundary that
-  matters.
+  matters (more when there are several boundaries that matter).
 - Mock only at process boundaries (ffmpeg, SDK, Ollama) and assert outcomes, not just that a mock
   was called.
 - Before adding a test, check whether an existing test already covers the path; extend it instead.

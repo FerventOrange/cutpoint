@@ -34,6 +34,7 @@ from cutpoint.projectfiles import (
     MANIFEST,
     PANO,
 )
+from cutpoint.segments import own_padding
 from cutpoint.sources import TRANSCRIPT_MODELS
 from cutpoint.styles import AUTO
 from cutpoint.ui.analysis import (
@@ -397,7 +398,8 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         off = {} if speech else {"speech_aware": False}
         if not tails:
             off = {"smart_tail": False, **off}
-        cache.save_json(seg_file, [{**s, **off} for s in segments])
+        # a row's own smart edges off: no padding either (own_padding, #1467)
+        cache.save_json(seg_file, [{**s, **own_padding(s), **off} for s in segments])
         written.append(seg_file)
 
     if segments:
@@ -408,12 +410,11 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         args = cutpoint_cmd("clips", str(p), *selection, "--out", str(p / out_name))
     if vertical:
         args.append("--vertical")
-    if segments:  # an exact trim is a per-segment setting, not a flag
-        args += ["--smart-tail"] if tails else []
-        args += ["--speech-aware"] if speech else []
-    else:  # explicit, so the style's defaults do not override what the page showed
-        args.append("--smart-tail" if tails else "--no-smart-tail")
-        args.append("--speech-aware" if speech else "--no-speech-aware")
+    # explicit, so the style's defaults do not override what the page showed: with Smart edges
+    # off no speech pass runs, as /edges plans it (the segments' own false marks are only the
+    # switch's, never a row's own setting: own_padding reads the row before they are added)
+    args.append("--smart-tail" if tails else "--no-smart-tail")
+    args.append("--speech-aware" if speech else "--no-speech-aware")
     args += EVENT_TAILS[event_tails] + timing
     if extend:
         args += ["--extend", f"{float(extend):g}"]

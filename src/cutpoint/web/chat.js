@@ -22,11 +22,13 @@ const ANALYSIS_SENDS = 'the whole transcripts of the footage (everything said in
 const FRAMES_SENDS = (host) => `To answer questions about what can be seen, the assistant can watch a few moments. Each one sends ${host} one image of 6 to 9 frames from the moment's clip, with its times, transcript and detected sounds. Nothing was sent. You allow it once for this project and host; Cutpoint saves it in config.json.`;
 // set_output's fields (#1385) as the Export panel names them
 const OUTPUT_NAMES = { vertical: 'Vertical 9:16', captions: 'Burn in captions', loudnorm: 'Normalize loudness', transition: 'Video transition', smart_tail: 'Smart tails', speech_aware: 'Speech-aware cuts' };
+// the panel's one box for smart_tail and speech_aware (#1467), as the preview names them (shownFields)
+const SHOWN_NAMES = { ...OUTPUT_NAMES, smart_edges: 'Smart edges' };
 const CHANGE_NAMES = { added: 'added', removed: 'removed', moved: 'moved', lengthened: 'lengthened', shortened: 'shortened', trimmed: 'trimmed', relabelled: 'renamed' };
 // the Sequence tab's line when Smart tails, Speech-aware cuts or a Cut Timing field changed since a proposal was planned
-const TIMING_NOTE = 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this was proposed: Apply plans it again with them.';
+const TIMING_NOTE = 'The timing settings (Smart edges or Cut Timing) changed since this was proposed: Apply plans it again with them.';
 // the same for a proposal whose cut times or amounts were of the old timing: the server refuses to plan it again (routes/assistant.py)
-const TIMING_CUT_NOTE = 'The timing settings (Smart tails, Speech-aware cuts or Cut Timing) changed since this cut was proposed: ask the assistant again.';
+const TIMING_CUT_NOTE = 'The timing settings (Smart edges or Cut Timing) changed since this cut was proposed: ask the assistant again.';
 const CUT_OPS = new Set(['cut_range', 'keep_range', 'shorten', 'tighten']);
 const SMALL_MODEL_NOTE = 'A small local model can miss moments or misread a request. Check each change in the preview before you apply it.';
 /** The one line under the chat header when its visual search cannot run: why, and what adds it (GET assistant's ``frame_index``). */
@@ -52,9 +54,15 @@ const timingShape = (t) => {
 /**
  * Export settings ``t`` (planTiming's shape) after set_output fields ``o`` (#1385), as the server's
  * Timing.with_output: Smart tails or Speech-aware cuts turned off drops the fields the panel turns off with it.
+ * The panel has one Smart edges box for both (#1467): either one set sets both, off when either is off.
  */
 const withOutput = (t, o) => {
   const all = { smart_tail: true, speech_aware: true, event_tails: 'auto', ...(t ?? {}) };
+  const given = ['smart_tail', 'speech_aware'].filter((k) => typeof o?.[k] === 'boolean');
+  if (given.length) {
+    const on = given.every((k) => o[k]);
+    o = { ...o, smart_tail: on, speech_aware: on };
+  }
   if (o?.smart_tail === false && all.smart_tail) {
     for (const k of ['tail_min', 'tail_max', 'event_window']) delete all[k];
     all.event_tails = 'auto';
@@ -68,7 +76,7 @@ const timingMoved = (p) => !isRevert(p) && timingShape(withOutput(p.timing, p.ou
 /** Whether Apply would be refused: proposal ``p`` cuts by times or amounts planned with export settings that changed since. */
 const cutMoved = (p) => timingMoved(p) && (p.ops ?? []).some((op) => CUT_OPS.has(op?.op));
 /** A saved turn (chat.json) or a polled one, in one shape. */
-const chatTurn = (t) => ({ id: t.id, user: t.user ?? t.text ?? '', status: t.status, error: t.error, events: [...(t.events ?? [])], ranking_key: t.ranking_key ?? null });
+const chatTurn = (t) => ({ id: t.id, user: t.user ?? t.text ?? '', status: t.status, error: t.error, events: [...(t.events ?? [])], ranking_key: t.ranking_key ?? null, earlier_left_out: t.earlier_left_out ?? 0 });
 const arrow = () => [h('span', { 'aria-hidden': 'true', text: ' → ' }), h('span', { class: 'vh', text: ' to ' })];
 
 /** "Auto, strength 80%" for a Color ({mode, strength}); Off has no strength, a strength the op left out is not named. */
@@ -83,20 +91,35 @@ const outputValue = (v) => (typeof v === 'boolean' ? (v ? 'on' : 'off') : `${Str
 /** The fields of a set_output op ``o`` that the panel has: ``[[field, value]]``. */
 const outputFields = (o) => Object.entries(o ?? {}).filter(([k]) => k in OUTPUT_NAMES);
 
+/**
+ * outputFields as the panel shows them: smart_tail and speech_aware are its one Smart edges box (#1467),
+ * so they are one ``smart_edges`` entry, off when either is off (as withOutput applies them).
+ */
+const shownFields = (o) => {
+  const fields = outputFields(o);
+  const smart = fields.filter(([k]) => k === 'smart_tail' || k === 'speech_aware');
+  if (!smart.length) return fields;
+  const at = fields.findIndex(([k]) => k === smart[0][0]);
+  const rest = fields.filter(([k]) => k !== 'smart_tail' && k !== 'speech_aware');
+  rest.splice(at, 0, ['smart_edges', smart.every(([, v]) => v)]);
+  return rest;
+};
+
 /** The settings an applied change set (its history ``output``): those its Apply changed; all it set when the page sent none before. */
 const outputChanged = (rec) => (rec?.after ? Object.fromEntries(outputFields(rec.after).filter(([k, v]) => rec.before?.[k] !== v)) : null);
 
 /**
  * The preview's line of a set_output op (#1385), from the panel as it is now: "Output: Vertical 9:16 off → on;
- * Burn in captions (already on); Smart tails on → off; 62 s → 55 s as exported. Applies to the next export."
+ * Burn in captions (already on); Smart edges on → off; 62 s → 55 s as exported. Applies to the next export."
  * Captions and loudness note that a timeline Output format turns them off.
  */
 function outputText(p) {
-  const now = outputChoice();
+  const choice = outputChoice();
+  const now = { ...choice, smart_edges: choice.smart_tail && choice.speech_aware };
   const format = $('#optFormat').value;
-  const parts = outputFields(p.output).map(([k, v]) => {
+  const parts = shownFields(p.output).map(([k, v]) => {
     const off = (k === 'captions' || k === 'loudnorm') && format !== 'mp4' ? ` (off with the ${format} Output format)` : '';
-    return now[k] === v ? `${OUTPUT_NAMES[k]} (already ${outputValue(v)})${off}` : `${OUTPUT_NAMES[k]} ${outputValue(now[k])} → ${outputValue(v)}${off}`;
+    return now[k] === v ? `${SHOWN_NAMES[k]} (already ${outputValue(v)})${off}` : `${SHOWN_NAMES[k]} ${outputValue(now[k])} → ${outputValue(v)}${off}`;
   });
   if (Number.isFinite(p.length_before) && Number.isFinite(p.length)) parts.push(`${Math.round(p.length_before)} s → ${Math.round(p.length)} s as exported`);
   return `Output: ${parts.join('; ')}. Applies to the next export.`;
@@ -113,7 +136,7 @@ function changeParts(diff, color = null, output = null) {
   for (const r of diff ?? []) for (const c of r.changes) n[c] = (n[c] ?? 0) + 1;
   const parts = Object.keys(CHANGE_NAMES).filter((c) => n[c]).map((c) => `${n[c]} ${CHANGE_NAMES[c]}`);
   if (color) parts.push(`Color ${colorText(color).toLowerCase()}`);
-  for (const [k, v] of outputFields(output)) parts.push(`${OUTPUT_NAMES[k]} ${outputValue(v)}`);
+  for (const [k, v] of shownFields(output)) parts.push(`${SHOWN_NAMES[k]} ${outputValue(v)}`);
   return parts;
 }
 
@@ -213,6 +236,7 @@ async function pollTurn() {
     t.status = v.status;
     t.error = v.error;
     t.ranking_key = v.ranking_key ?? t.ranking_key;
+    t.earlier_left_out = v.earlier_left_out ?? t.earlier_left_out;
     run.next = v.next;
     if (v.provider) chat.provider = v.provider;
     if (v.files) chat.files = v.files; // the files this turn's model was told of
@@ -494,7 +518,7 @@ async function revertChange(entry) {
   const chat = S.chat;
   chatError('');
   try {
-    const p = await api(aiUrl(`/history/${encodeURIComponent(entry.id)}/revert`), { method: 'POST', body: { segments: JSON.parse(key()), output: outputChoice() } });
+    const p = await api(aiUrl(`/history/${encodeURIComponent(entry.id)}/revert`), { method: 'POST', body: { segments: JSON.parse(key()), color: colorChoice(), output: outputChoice() } });
     if (S.chat === chat) reviewProposal(p);
     return '';
   } catch (e) {
@@ -610,6 +634,9 @@ function turnItems(t) {
       h('button', { type: 'button', class: 'btn small', 'data-act': 'cancel', onclick: cancelTurn, text: 'Cancel' })));
   else if (t.status === 'cancelled') items.push(h('li', { class: 'msg step', 'data-id': `${t.id}-x`, text: 'Cancelled.' }));
   else if (t.error && !t.events.some((e) => e.kind === 'error')) items.push(h('li', { class: 'msg ai bad', 'data-id': `${t.id}-x`, text: t.error }));
+  const left = t.earlier_left_out ?? 0;
+  if (left > 0 && t.status !== 'running')
+    items.push(h('li', { class: 'msg step', 'data-id': `${t.id}-left`, text: `${left} earlier message${left === 1 ? ' was' : 's were'} not sent to the model (context size).` }));
   return items;
 }
 
@@ -1102,7 +1129,7 @@ function chatItems(turns) {
   return turns.flatMap((t) => {
     if (t.status === 'running') return turnItems(t);
     const key = JSON.stringify([t.events.length, t.status, t.error ?? null, t.ranking_key ?? null,
-      t.user]);
+      t.earlier_left_out ?? 0, t.user]);
     const hit = old.get(t.id);
     const items = hit?.key === key ? hit.items : turnItems(t);
     turnCache.set(t.id, { key, items });

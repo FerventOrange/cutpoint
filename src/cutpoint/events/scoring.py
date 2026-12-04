@@ -22,7 +22,7 @@ A whole dialogue stretch longer than :data:`DIALOGUE_WIDEN_MAX_S` (:func:`is_lon
 has more room for events than a short moment, so its laughter and on-screen events count per
 minute (see :func:`event_boost`). It also does not take the score of the best moment inside it: its analysis score is the :data:`DIALOGUE_FLOOR` share of the source's best (for the best few per
 hour of the part, else :data:`NOMINEE_FLOOR`; see
-:func:`nominate`).
+:func:`nominate`); on a source with no other scored candidate, its grid score.
 
 This module collects the evidence; the points are combined by the scorer's bonus stage
 (:func:`cutpoint.scorer.rescore_events`, the ``bonus`` features of :mod:`cutpoint.features`).
@@ -84,8 +84,8 @@ REACTION_PAUSE_S = 1.5  # speech is a reaction only after this much silence up t
 # audio events that are a reaction after an event (:func:`has_reaction`); cheering is not one
 AFTER_EVENT_SOUNDS = (LAUGHTER, SCREAM)
 # A nominee's analysis score is at least this share of its source's best (a dialogue stretch's:
-# DIALOGUE_FLOOR). A whole dialogue stretch over DIALOGUE_WIDEN_MAX_S has exactly its share,
-# whatever its grids say.
+# DIALOGUE_FLOOR). A whole dialogue stretch over DIALOGUE_WIDEN_MAX_S has exactly its share (its
+# grid score when the source has no other scored candidate).
 NOMINEE_FLOOR = 0.6
 # The DIALOGUE_FLOOR_PER_H best dialogue nominees per hour of a part (at least DIALOGUE_FLOOR_MIN),
 # by their grid score, have this share instead (#1071): once flat hype words stopped lifting the
@@ -864,7 +864,8 @@ def nominate(
     candidate's of its source (an event is evidence enough that a quiet window is a moment); the grid score it had stays as ``grid_score``,
     for ties. A whole dialogue stretch over :data:`DIALOGUE_WIDEN_MAX_S` (:func:`is_long_dialogue`)
     has exactly that floor as its analysis score, not the peak of the grids inside it: the best
-    short moment in minutes of talk would otherwise rank the whole stretch first. The geometry is :func:`cutpoint.analyze.nominate_candidates`'s. Menu time is
+    short moment in minutes of talk would otherwise rank the whole stretch first. A source with no
+    other candidate (or only ones scored 0) has no floor: such a stretch keeps its grid score. The geometry is :func:`cutpoint.analyze.nominate_candidates`'s. Menu time is
     dropped: the events in it, and the windows mostly in it
     (:func:`~cutpoint.events.menu_spans.drop_menu_time`). A part gets at most as many
     candidates in all as its cap (``max_candidates``, else the style's, see
@@ -1027,8 +1028,9 @@ def nominate(
             for i, r in enumerate(recs):
                 r["grid_score"] = r["score"]
                 floor = (DIALOGUE_FLOOR if i in raised else NOMINEE_FLOOR) * best
-                # a long stretch has the floor itself, not the best moment inside it
-                r["score"] = floor if is_long_dialogue(r) else max(r["score"], floor)
+                # a long stretch has the floor itself, not the best moment inside it; with no
+                # scored moment of its own on the source there is no floor: its grid score
+                r["score"] = floor if is_long_dialogue(r) and best > 0 else max(r["score"], floor)
             room = analyze.candidate_cap(style, explicit) - sum(
                 c["source"] == src and lo <= c["start"] < hi for c in own
             )

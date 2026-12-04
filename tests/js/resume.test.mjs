@@ -141,3 +141,25 @@ test('the fresh-project empty state prints no "null" for the Resume button it do
   assert.ok(!/null|undefined|false/.test(el.textContent), el.textContent);
   assert.deepEqual([...el.childNodes].filter((n) => n.nodeType === 3), [], 'no stray text nodes');
 });
+
+const listed = (run) => ({ id: 'p1', name: 'Project One', interrupted: true, status: run.status, failed_steps: run.failed_steps });
+
+for (const [n, text] of [[2, 'incomplete: 2 failed'], [1, 'incomplete: 1 failed'], [undefined, 'incomplete']]) {
+  test(`a partial run with ${n ?? 'an unknown number of'} failed steps reads "${text}", not "stopped before it finished"`, async (t) => {
+    const run = { command: 'analyze', status: 'partial', resumable: true, failed_steps: n };
+    const { $ } = await open(t, lone({ run }), { 'GET /api/projects': { projects: [listed(run)] } });
+    assert.equal($('#projectMenu [data-id=p1]').textContent, `Project One (${text})`);
+    assert.equal($('#momentsEmpty h3').textContent, `The analysis is ${text}`);
+    assert.ok(!/stopped before it finished/.test($('#momentsEmpty').textContent));
+    assert.equal($('#resumeBig').textContent, `Resume analysis (${text})`);
+    assert.ok(!$('#resumeBig').disabled, 'Resume still works');
+  });
+}
+
+test('the Resume dialog of a partial run says it ended incomplete', async (t) => {
+  const run = { command: 'analyze', status: 'partial', resumable: true, failed_steps: 2 };
+  const { page, $ } = await open(t, lone({ run }), { 'GET /api/projects/p1/resume': { ...PREVIEW, status: 'partial' } });
+  $('#resumeBig').click();
+  await page.settle();
+  assert.match($('#confirmText').textContent, /The last analysis ended incomplete\./);
+});

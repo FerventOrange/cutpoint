@@ -44,12 +44,12 @@ from cutpoint.events.menu_rules import logger as menu_logger
 from cutpoint.events.menu_spans import merge_menu_frames
 from cutpoint.events.ocr_engine import OcrEngine
 from cutpoint.events.regions import (
-    REF_H,
     HudPreset,
+    RefMap,
     Region,
     letters,
     marker_seen,
-    ref_factors,
+    ref_map,
     scaled,
 )
 from cutpoint.events.score_readout import ScoreTracker
@@ -227,7 +227,7 @@ class Interpreter:
 
     def _phrases(self, t: float, region: Region, text: str, conf: float) -> bool:
         """Phrase matches, keeping only the longest of nested matches
-        ("YOU HAVE BEEN DESTROYED", not also "DESTROYED"); the text after the
+        ("TARGET DESTROYED", not also "DESTROYED"); the text after the
         phrase is kept as ``detail`` ("by -XMPL- Pinecone4711 (Strv m/40L)")."""
         hits = [ph for ph in self.phrases if fuzzy_contains(text, ph, FUZZY)]
         hits = [ph for ph in hits if not any(ph != o and norm(ph) in norm(o) for o in hits)]
@@ -429,15 +429,15 @@ def _plain(v: Any) -> Any:
     return v.item() if hasattr(v, "item") else v
 
 
-def ref_box(box: list, ref: tuple[float, float, float, float]) -> list[Any]:
+def ref_box(box: list, ref: tuple[float, float, RefMap]) -> list[Any]:
     """An OCR box of a crop as ``[x0, y0, x1, y1]`` in reference px (#1085 A341); ``ref``:
-    the crop's left and top in frame px and the frame-to-reference factors."""
-    rx, ry, sx, sy = ref
+    the crop's left and top in frame px and the frame's :class:`RefMap`."""
+    rx, ry, m = ref
     return [
-        _plain((rx + min(p[0] for p in box)) * sx),
-        _plain((ry + min(p[1] for p in box)) * sy),
-        _plain((rx + max(p[0] for p in box)) * sx),
-        _plain((ry + max(p[1] for p in box)) * sy),
+        _plain(m.ref_x(rx + min(p[0] for p in box))),
+        _plain(m.ref_y(ry + min(p[1] for p in box))),
+        _plain(m.ref_x(rx + max(p[0] for p in box))),
+        _plain(m.ref_y(ry + max(p[1] for p in box))),
     ]
 
 
@@ -504,7 +504,7 @@ class OcrReader:
         self.params = params
         self.scale = scale
         self.newest = -1 if newest == "bottom" else 0
-        self.sx, self.sy = ref_factors(*size)
+        self.map = ref_map(*size)
         self.thumbs = any(r.gate == "det" for r in regions)  # the static-screen test
         x, y, w, h = _still_rect(regions, rects)
         self.still = (slice(y - union[1], y - union[1] + h), slice(x - union[0], x - union[0] + w))
@@ -527,7 +527,7 @@ class OcrReader:
         boxes = self.engine.detect(crop, r.det_scale)
         if r.kind != "feed":  # a full feed is no menu
             rx, ry, _, _ = self.rects[r.name]
-            ref = (rx, ry, self.sx, self.sy)
+            ref = (rx, ry, self.map)
             rec["boxes"] = [ref_box(b, ref) for b in boxes]
         rows = group_rows(boxes, r.min_text_h * self.scale, 10 * self.scale)
         q = 8 * self.scale
@@ -716,7 +716,7 @@ class OcrInterpretation:
         width, height = size
         self.src_name = src_name
         self.regions = regions
-        self.interp = Interpreter(params, height / REF_H, preset)
+        self.interp = Interpreter(params, ref_map(width, height).to_px_y, preset)
         rects = {r.name: scaled(r, width, height) for r in regions}
         union = _union(list(rects.values()))
         self.shapes = {name: _crop_shape(rect, union) for name, rect in rects.items()}
@@ -756,10 +756,11 @@ class OcrInterpretation:
         # a "row_notices" feed's notice rows count in the menu test (a menu or loading
         # screen's text there), in reference px
         self.feed_notices = bool(preset and preset.feed.get("row_notices"))
-        self.ref = {n: (x, y, *ref_factors(width, height)) for n, (x, y, _, _) in rects.items()}
+        m = ref_map(width, height)
+        self.ref = {n: (x, y, m) for n, (x, y, _, _) in rects.items()}
 
     def _outside_scores(
-        self, items: list[tuple[list, str, float]], ref: tuple[float, float, float, float]
+        self, items: list[tuple[list, str, float]], ref: tuple[float, float, RefMap]
     ) -> list[tuple[list, str, float]]:
         """``items`` of a text region (crop at ``ref``) without the lines whose box centre lies
         in a "score" region."""

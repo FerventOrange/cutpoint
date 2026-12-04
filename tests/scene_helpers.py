@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +11,7 @@ import pytest
 
 from conftest import media_info, write
 from cutpoint import analyze, cache, ffmpeg_utils, scenes
+from cutpoint.ffmpeg_utils import find_tool
 
 CUDA = ffmpeg_utils.HwDecoder("cuda")
 
@@ -76,7 +76,7 @@ def concat_clip(
     graph = "".join(f"[{i}]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=1[v]"
     fmt_args = ["-f", fmt] if fmt else []
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", *args, "-filter_complex", graph, "-map", "[v]",
+        [find_tool("ffmpeg"), "-v", "error", *args, "-filter_complex", graph, "-map", "[v]",
          *codec, *fmt_args, str(out)],
         check=True,
     )  # fmt: skip
@@ -86,7 +86,7 @@ def concat_clip(
 def late_copy(src: Path, out: Path, acodec: str) -> Path:
     """``src`` (24 s) plus a sine audio track, its video 0.25 s late."""
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-itsoffset", "0.25", "-i", str(src), "-f",
+        [find_tool("ffmpeg"), "-v", "error", "-itsoffset", "0.25", "-i", str(src), "-f",
          "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=24", "-map", "0:v",
          "-map", "1:a", "-c:v", "copy", "-c:a", acodec, str(out)],
         check=True,

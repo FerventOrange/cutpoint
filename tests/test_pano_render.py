@@ -37,7 +37,7 @@ def fresh_warnings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(project, "_flowstate_warned", set())
     # the commands asserted below are the CPU ones, whatever GPU this machine has
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
-    monkeypatch.setattr(render, "decoder_for", lambda _path: None)
+    monkeypatch.setattr(render, "gpu_pass_for", lambda _path: None)
 
 
 def _stitched(tmp_path: Path) -> Path:
@@ -418,7 +418,7 @@ class TestRenderSegmentSendcmd:
     ):
         """AMD: both fisheye inputs are VAAPI-decoded, then come down to the CPU separately."""
         va = ffmpeg_utils.HwDecoder("vaapi", "/dev/dri/renderD128")
-        monkeypatch.setattr(render, "decoder_for", lambda _path: va)
+        monkeypatch.setattr(render, "gpu_pass_for", lambda _path: va)
         src = project.RenderSource("dfisheye", ("a.mp4", "b.mp4"), "dfisheye", True, True, "t")
         path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
         render.render_segment(clip, path, 3.0, 4.0, tmp_path / "v.mp4", src=src, work_dir=tmp_path)
@@ -427,6 +427,127 @@ class TestRenderSegmentSendcmd:
         dl = "hwdownload,format=nv12,format=yuv420p"
         graph = self._filter(args)
         assert graph.startswith(f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]hstack=inputs=2,v360")
+
+    @pytest.mark.parametrize(("rotation", "vaapi_inputs"), [(0, 2), (90, 0)])
+    def test_rotated_inputs_are_not_decoded_on_vaapi(
+        self, clip, tmp_path, ffmpeg, monkeypatch, rotation, vaapi_inputs
+    ):
+        """#1032: VAAPI does not turn a rotated picture upright, so such inputs decode on the CPU."""
+        va = ffmpeg_utils.HwDecoder("vaapi", "/dev/dri/renderD128")
+        monkeypatch.setattr(ffmpeg_utils, "decoder_for", lambda _path: va)
+        monkeypatch.setattr(ffmpeg_utils, "display_rotation", lambda _path: rotation)
+        monkeypatch.setattr(render, "gpu_pass_for", ffmpeg_utils.gpu_pass_for)  # the real rule
+        src = project.RenderSource("dfisheye", ("a.mp4", "b.mp4"), "dfisheye", True, True, "t")
+        path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
+        render.render_segment(clip, path, 3.0, 4.0, tmp_path / "v.mp4", src=src, work_dir=tmp_path)
+        assert ffmpeg[0].count("-hwaccel_device") == vaapi_inputs
+
+
+class TestRenderSegmentGuards:
+    """The flat-clip export guards in the 360 renderer: silent sources, ``--compress-peaks``,
+    edge keyframes, the input's colour range and read errors."""
+
+    def _render(self, clip, tmp_path, name="g.mp4", **kw):
+        path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
+        return render.render_segment(
+            clip, path, 3.0, 4.0, tmp_path / name, src=_src("equirect", True),
+            work_dir=tmp_path, **kw,
+        )  # fmt: skip
+
+    def test_a_source_without_audio_gets_silence_and_no_audio_map(
+        self, clip, tmp_path, ffmpeg, monkeypatch
+    ):
+        monkeypatch.setattr(
+            render, "probe", lambda p: media_info(duration=1.0, audio_streams=0, acodec=None)
+        )
+        self._render(clip, tmp_path)
+        args = ffmpeg[0]
+        graph = args[args.index("-filter_complex") + 1]
+        assert "[1:a:0]" not in graph and "[1:a]" in graph
+        i = args.index("lavfi")
+        assert args[i - 1] == "-f" and args[i + 4] == encode.SILENCE
+        assert args.count("-i") == 2  # the equirect and the silence, not the clip's audio
+
+    def test_a_source_with_audio_still_maps_its_first_track(self, clip, tmp_path, ffmpeg):
+        self._render(clip, tmp_path)
+        args = ffmpeg[0]
+        assert "[1:a:0]" in args[args.index("-filter_complex") + 1]
+        assert "lavfi" not in args
+
+    def test_compress_peaks_reaches_the_audio_graph_and_tags_the_clip(self, clip, tmp_path, ffmpeg):
+        self._render(clip, tmp_path, peaks=",acompressor=x")
+        args = ffmpeg[0]
+        graph = args[args.index("-filter_complex") + 1]
+        limiter = encode.limiter_chain(encode.CLIP_LIMIT_DB, encode.has_soxr())
+        assert f"{encode.A_FMT},acompressor=x" in graph
+        assert limiter in graph and graph.index("acompressor") < graph.index(limiter)
+        assert f"comment={encode.PEAK_TAG}" in args
+
+    def test_no_peaks_no_limiter_and_no_tag(self, clip, tmp_path, ffmpeg):
+        self._render(clip, tmp_path)
+        args = ffmpeg[0]
+        assert "acompressor" not in args[args.index("-filter_complex") + 1]
+        assert not any(a.startswith("comment=") for a in args)
+
+    def test_the_clip_gets_the_edge_keyframes_of_a_flat_export(self, clip, tmp_path, ffmpeg):
+        self._render(clip, tmp_path)
+        args = ffmpeg[0]
+        assert "-force_key_frames" in args
+
+    @pytest.mark.parametrize(
+        ("tag", "in_range"),
+        [("tv", ""), ("mpeg", ""), ("pc", "in_range=pc:"), (None, "in_range=pc:")],
+    )
+    def test_the_input_colour_range_is_read_not_assumed(
+        self, clip, tmp_path, ffmpeg, monkeypatch, tag, in_range
+    ):
+        """An X3 original (full range, or untagged) is read as full range; a limited-range
+        SDK stitch is not stretched."""
+        monkeypatch.setattr(render, "probe", lambda p: media_info(duration=1.0, color_range=tag))
+        self._render(clip, tmp_path)
+        graph = ffmpeg[0][ffmpeg[0].index("-filter_complex") + 1]
+        assert f"setpts=PTS-STARTPTS,scale={in_range}out_range=tv,setsar=1" in graph
+
+    def test_a_complete_render_with_read_errors_is_kept_whole_and_warned(
+        self, clip, tmp_path, monkeypatch
+    ):
+        from cutpoint import jsonout  # noqa: PLC0415
+
+        got: list[tuple[str, list]] = []
+        monkeypatch.setattr(jsonout, "warn", lambda code, msg, files=(): got.append((code, files)))
+        rec = render._read_error(
+            "Input/output error\n", 1.0, 3.0, 4.0, "a.mp4", ["/v/x.insv", "/v/a_00_.insv"]
+        )
+        assert rec == {"failure_time": None, "messages": ["Input/output error"],
+                       "retried": False, "end": 4.0}  # fmt: skip
+        assert got and got[0][0] == "read_errors_in_clip"
+        assert [str(f) for f in got[0][1]] == ["/v/x.insv", "/v/a_00_.insv"]
+
+    def test_a_clean_complete_render_has_no_read_error(self):
+        assert render._read_error("", 1.0, 3.0, 4.0, "a.mp4", ["x.insv"]) is None
+
+    def test_a_short_render_is_trimmed_to_what_was_read(self):
+        rec = render._read_error("", 0.5, 3.0, 4.0, "a.mp4", ["x.insv"])
+        assert rec["failure_time"] == 3.5 and rec["end"] == 3.5
+
+
+class TestTiltLowPassPadding:
+    def test_the_tilt_low_pass_sees_its_whole_kernel_at_the_segment_edges(self, monkeypatch):
+        """Padding by the heading sigma alone cut the (longer) tilt kernel at the ends."""
+        n = 8000
+        orient = dataclasses.replace(turning(n, FPS), q=np.tile(SKY_MOUNT, (n, 1)))
+        seen = []
+        real = render.gauss_smooth
+        monkeypatch.setattr(
+            render,
+            "gauss_smooth",
+            lambda a, s, **kw: (seen.append((len(a), s)), real(a, s, **kw))[1],
+        )
+        idx = np.arange(4000, 4030)
+        render.stabilised_r_vw(orient, idx, 0.7, 20.0)
+        tilt_sigma = 20.0 * FPS
+        length = next(ln for ln, s in seen if s == tilt_sigma)
+        assert length >= len(idx) + 2 * int(3 * tilt_sigma)
 
 
 # --------------------------------------------------------------------------- moved footage

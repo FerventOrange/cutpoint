@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import ntpath
 import os
@@ -35,7 +36,7 @@ from cutpoint import (
 )
 from cutpoint.audio_tracks import export_tracks
 from cutpoint.clipresume import ClipResume, clip_key
-from cutpoint.color import SKIP_360, SKIP_LOG, SKIP_NOT_UNDERWATER, AutoGrade, auto_grade
+from cutpoint.color import SKIP_360, SKIP_LOG, VETO_BOTH, AutoGrade, auto_grade
 from cutpoint.config import (
     COLOR_MODES,
     color_default,
@@ -401,7 +402,10 @@ def load_segments(path: Path) -> list[dict[str, Any]]:
     ``arc`` order), ``"tail"`` (seconds: extend the end by exactly this much, no
     detection), ``"smart_tail": false``
     (no smart/event tail), ``"speech_aware": false`` (keep both boundaries out
-    of the speech-aware pass), ``"crop"`` (``auto``, ``none`` or ``W:H:X:Y``), ``"extend"`` /
+    of the speech-aware pass; a segments file's or a sequence row's, #1467),
+    ``"sticky_start": true`` / ``"sticky_end": true`` (that edge stays where given: no
+    speech-aware move, and a sticky end no smart or event tail; the other edge still adjusts;
+    a hand-dragged edge of ``cutpoint ui``), ``"crop"`` (``auto``, ``none`` or ``W:H:X:Y``), ``"extend"`` /
     ``"extend_start"`` / ``"extend_end"`` (padding in seconds, overriding
     ``--extend*``) and ``"speech_max_extend"`` / ``"speech_max_lead"``
     (this segment's speech-aware caps, overriding ``--speech-max-*``),
@@ -462,7 +466,7 @@ def segment_moments(items: list[Any], base: Path) -> list[dict[str, Any]]:
         if item.get("opener") is True:
             moment["opener"] = True
         moment.update(seconds_keys(item, ("tail",), f"Segment {i}"))
-        for key in ("smart_tail", "speech_aware"):
+        for key in ("smart_tail", "speech_aware", "sticky_start", "sticky_end"):
             if key in item:
                 if not isinstance(item[key], bool):
                     raise ValueError(f"Segment {i}: {key} must be true or false")
@@ -724,18 +728,21 @@ class ExportOptions:
             ``<project>/events.json`` exists (or ``event_tails`` is True), a clip whose speech
             is followed within ``event_window`` s (default 10) by a payoff event (player kill,
             teamkill, round banner, laughter, strong VLM moment) is extended to cover it plus
-            1.5 s. ``event_tails=False`` disables this; a moment's ``"tail"`` or
-            ``"smart_tail": false`` also does.
+            1.5 s. ``event_tails=False`` disables this; a moment's ``"tail"``,
+            ``"smart_tail": false`` or ``"sticky_end": true`` also does.
         extend: Padding added to both ends of every clip *after* the tails (see
             :mod:`cutpoint.extend`), clamped to the source and its readable range; a moment's
             ``extend`` / ``extend_start`` / ``extend_end`` override it. The pre-pad in/out
-            points are recorded.
+            points are recorded. Without the speech pass, padding stops where two clips of one
+            source meet (the gap is shared); overlapping picked moments still overlap.
         speech_aware, speech_max_extend, speech_max_lead: Speech-aware boundaries (see
             :mod:`cutpoint.boundaries`; default: the style's ``speech_aware``, on for every
             built-in style) run last: an in or out point inside an utterance moves to its
             start/end (at most ``speech_max_lead`` / ``speech_max_extend`` s), and clips of the
-            same source are kept from overlapping. A segments-file moment's
-            ``"speech_aware": false`` (``--segments``) opts out; a fixed ``"tail"`` keeps its end.
+            same source are kept from overlapping. A moment's ``"speech_aware": false`` opts
+            out, from a segments file (``--segments``) or a sequence row (``--sequence``, which
+            ``sequence.load`` keeps, #1467); a fixed ``"tail"`` or ``"sticky_end": true`` keeps
+            its end and ``"sticky_start": true`` its start.
             Without the pass, padded clips may overlap.
         audio_fade: Seconds of audio fade-in/out baked into every clip (0 = off).
         compress_peaks: ``off``, ``light`` or ``strong`` (:data:`~cutpoint.encode.PEAK_PRESETS`):
@@ -811,6 +818,7 @@ def plan_edges(
     language: str | None = None,
     memo: PlanMemo | None = None,
     speech_events: dict[str, list[dict[str, Any]]] | None = None,
+    left_out: dict[str, str] | None = None,
 ) -> list[ClipPlan]:
     """The in/out points of the clips of ``ordered`` moments as they export: tails, padding
     and the speech-aware pass of :func:`plan_clips`, without the crops (``crop`` is None).
@@ -828,7 +836,8 @@ def plan_edges(
     limit, the tail and event-tail settings and its source's events). ``speech_events``: the
     project's events grouped (:func:`load_events`) for the speech pass, from a caller that
     keeps them grouped (``events`` and these then take their digests from ``memo``); None:
-    the pass reads events.json itself.
+    the pass reads events.json itself. ``left_out``: filled with ``{moment id: why}`` for each
+    moment left out beside a fixed edge (#1467; :func:`boundaries.separate`).
     """
     with sources.parts_memo():  # one look at each source's cached parts for every row
         return _plan_edges(
@@ -844,6 +853,7 @@ def plan_edges(
             language=language,
             memo=memo,
             speech_events=speech_events,
+            left_out=left_out,
         )
 
 
@@ -861,6 +871,7 @@ def _plan_edges(
     language: str | None,
     memo: PlanMemo | None,
     speech_events: dict[str, list[dict[str, Any]]] | None = None,
+    left_out: dict[str, str] | None = None,
 ) -> list[ClipPlan]:
     ordered = _held_at_exact(ordered)  # a plain moment's edges stop at an exact one
     names = [f"{i:03d}_{slugify(m.get('label', ''), 40)}.mp4" for i, m in enumerate(ordered, 1)]
@@ -895,11 +906,12 @@ def _plan_edges(
         limit = min(limit, m.get("max_end", limit))
 
         settings = tail
-        if m.get("smart_tail") is False:
+        no_tail = m.get("smart_tail") is False or m.get("sticky_end") is True  # #1467
+        if no_tail:
             settings = TailSettings(enabled=False)
         if "tail" in m:
             settings = TailSettings(fixed=m["tail"])
-        evented = event_settings.enabled and m.get("smart_tail") is not False and "tail" not in m
+        evented = event_settings.enabled and not no_tail and "tail" not in m
         evs = events.get(str(Path(m["source"]))) if events else None
         tkey = None
         if memo is not None:
@@ -937,6 +949,13 @@ def _plan_edges(
 
         keep_start, keep_end = start, end
         seg_pad = (padding or Padding()).override(m)
+        if m.get("sticky_start") is True or m.get("sticky_end") is True:  # #1467
+            # padding adds only to edges Cutpoint chose: a dragged edge stays where it is
+            seg_pad = replace(
+                seg_pad,
+                start=0.0 if m.get("sticky_start") is True else seg_pad.start,
+                end=0.0 if m.get("sticky_end") is True else seg_pad.end,
+            )
         pad_rec = None
         if seg_pad.active:
             start, end, pad_rec = pad(src, info, start, end, seg_pad, m)
@@ -945,6 +964,7 @@ def _plan_edges(
         )
 
     _drop_nested_plain(plans, speech)
+    ids = {plan.name: plan.entry.get("id") for plan in plans}
     speech_recs = speech_pass(
         plans,
         speech,
@@ -957,7 +977,64 @@ def _plan_edges(
     )
     for plan in plans:
         plan.speech = speech_recs.get(plan.name)
+    for name, rec in speech_recs.items():  # left out beside a fixed edge (#1467): say why
+        if "dropped_beside" in rec and left_out is not None and ids.get(name) is not None:
+            left_out[ids[name]] = (
+                f"left out: under {boundaries.MIN_BOUNDARY_CLIP_S:g} s beside a fixed edge"
+            )
+    _warn_sticky_overlap(plans)
+    _split_padding(plans)
     return plans
+
+
+def _split_padding(plans: list[ClipPlan]) -> None:
+    """Padding never makes two clips of one source play the same footage (#1475): where the
+    padded ends of two clips whose picked moments do not overlap meet, the gap between the
+    moments is shared, each side getting half (what one side cannot use goes to the other).
+    Only padding is taken back, never footage of a picked moment."""
+    by_source: dict[str, list[ClipPlan]] = {}
+    for p in plans:
+        if not is_exact(p.entry):
+            by_source.setdefault(p.entry["source"], []).append(p)
+    for group in by_source.values():
+        group.sort(key=lambda p: p.keep)
+        for a, b in itertools.pairwise(group):
+            gap = b.keep[0] - a.keep[1]
+            if gap < 0 or a.end <= b.start:
+                continue
+            pa = max(0.0, a.end - a.keep[1])
+            pb = max(0.0, b.keep[0] - b.start)
+            ta = min(pa, max(gap / 2, gap - pb))
+            tb = min(pb, gap - ta)
+            a.end, b.start = round(a.keep[1] + ta, 3), round(b.keep[0] - tb, 3)
+            for plan, side, got in ((a, "end", ta), (b, "start", tb)):
+                rec = plan.pad_rec
+                if rec is None:
+                    continue
+                rec["applied"][side] = round(got, 3)
+                if got < rec["requested"][side] - 0.001 and side not in rec.get("clamped", []):
+                    rec.setdefault("clamped", []).append(side)
+
+
+def _warn_sticky_overlap(plans: list[ClipPlan]) -> None:
+    """One ``sticky_edges_overlap`` warning when two dragged edges of the same source overlapped
+    (#1467): the speech pass split them in the overlap as before, so neither stayed where it was
+    dragged (:func:`boundaries.separate`; a dragged edge against one Cutpoint chose wins)."""
+    pairs = sorted(
+        {
+            tuple(sorted((p.name, p.speech["sticky_overlap"])))
+            for p in plans
+            if p.speech and p.speech.get("sticky_overlap")
+        }
+    )
+    if pairs:
+        named = ", ".join(f"{a} and {b}" for a, b in pairs)
+        jsonout.log_warn(
+            "sticky_edges_overlap",
+            f"Fixed edges overlap (dragged, or of a clip with speech-aware cuts off), so they "
+            f"were split in the overlap: {named}. Move one of them out of the other clip",
+            logger=logger,
+        )
 
 
 def plan_clips(
@@ -1157,8 +1234,8 @@ def render_clips(
     resume: ClipResume | None = None,
 ) -> list[RenderResult]:
     """Encode every planned clip into ``out_dir`` at ``fmt`` (360 clips through ``pano``), each
-    with its plan's peak filter and grade (:attr:`ClipPlan.peak`, :attr:`ClipPlan.grade`; 360
-    clips get no peak filter), ``options.vertical`` and ``options.audio_fade``, and with its
+    with its plan's peak filter and grade (:attr:`ClipPlan.peak`, :attr:`ClipPlan.grade`; the
+    360 exporter gets them too), ``options.vertical`` and ``options.audio_fade``, and with its
     ``.srt`` subtitles from the cached source transcript (none, with one INFO line, for sources
     without one; see :mod:`cutpoint.srt`).
 
@@ -1224,6 +1301,7 @@ def render_clips(
                     kind=m.get("kind"),
                     grade=plan.grade,
                     selected=(plan.keep[0], min(float(m["end"]), plan.keep[1])),
+                    peaks=plan.peak,
                 )
             else:
                 read_err = pool.result(i) if pool is not None else encode(plan)
@@ -1266,24 +1344,23 @@ def peak_filters(plans: list[ClipPlan], preset: str) -> tuple[list[str], list[fl
 
     Each clip's span of its source is measured with the tracks the export mixes, then again
     through its gain and compressor for the makeup (:func:`~cutpoint.encode.plan_makeup`).
-    360 clips are rendered by the 360 exporter and are not compressed (one INFO line says so).
+    360 clips are rendered by the 360 exporter, which maps the first audio track only: that
+    track is measured and filtered like a flat clip's.
     """
     none: list[float | None] = [None] * len(plans)
     if preset == "off":
         return [""] * len(plans), none
-    flat = [not p.pano for p in plans]
-    if not all(flat):
-        logger.info("Compress peaks: %d 360 clip(s) are not compressed", flat.count(False))
 
-    def measure(i: int, chain: str) -> list[float]:  # a 360 clip: not measured
+    def tracks(p: ClipPlan) -> int:  # the 360 exporter maps the first track only
+        return min(p.info.audio_streams, 1) if p.pano else p.info.audio_streams
+
+    def measure(i: int, chain: str) -> list[float]:
         p = plans[i]
-        if not flat[i]:
-            return []
-        return clip_momentary(p.src, p.info.audio_streams, p.start, p.end - p.start, chain)
+        return clip_momentary(p.src, tracks(p), p.start, p.end - p.start, chain)
 
-    for p in {(q.src, q.info.audio_streams) for q, f in zip(plans, flat, strict=True) if f}:
+    for p in {(q.src, q.info.audio_streams) for q in plans if not q.pano}:
         export_tracks(*p)  # compared once here, not by the measuring threads
-    plan = plan_set(preset, measure, [p.end - p.start for p in plans], flat)
+    plan = plan_set(preset, measure, [p.end - p.start for p in plans], [True] * len(plans))
     if plan is None:
         return [""] * len(plans), none
     return [plan.filter(i) for i in range(len(plans))], list(plan.makeup)
@@ -1325,6 +1402,8 @@ def _entry(
         **({"extend": plan.pad_rec} if plan.pad_rec else {}),
         **({"speech": plan.speech} if plan.speech is not None else {}),
         **({"speech_aware": False} if m.get("speech_aware") is False else {}),
+        # a sticky edge stays where it is when extend runs the speech pass again (#1467)
+        **{k: True for k in ("sticky_start", "sticky_end") if m.get(k) is True},
         **{k: m[k] for k in (*boundaries.LIMIT_KEYS, *BOUND_KEYS) if m.get(k) is not None},
         "audio_fade": exact_fade(m, audio_fade),
         **({"exact": True} if m.get("exact") is True else {}),
@@ -1340,9 +1419,11 @@ def _entry(
 
 def _smart_tail_used(tail: TailSettings, moments: list[dict[str, Any]]) -> bool:
     """Whether any of ``moments`` gets a smart tail: the run's setting is on and at least one
-    moment did not turn it off (``"smart_tail": false`` or a fixed ``"tail"``)."""
+    moment did not turn it off (``"smart_tail": false``, a fixed ``"tail"`` or
+    ``"sticky_end": true``)."""
     return tail.enabled and any(
-        m.get("smart_tail") is not False and "tail" not in m for m in moments
+        m.get("smart_tail") is not False and m.get("sticky_end") is not True and "tail" not in m
+        for m in moments
     )
 
 
@@ -1381,8 +1462,9 @@ def write_manifest(
         len(entries),
     )
     padding = options.extend or Padding()
-    # The header says what was applied: off when every clip turned it off ("smart_tail": false
-    # or a fixed "tail"; "speech_aware": false), as a segments file's or an exact row's can.
+    # The header says what was applied: off when every clip turned it off ("smart_tail": false,
+    # a fixed "tail" or a sticky end; "speech_aware": false), as a segments file's, a sequence
+    # row's (kept through sequence.load, #1467) or an exact row's can.
     tails_on = _smart_tail_used(tail, [p.entry for p in plans])
     speech_on = speech.enabled and any(p.entry.get("speech_aware") is not False for p in plans)
     cache.save_json(
@@ -1493,8 +1575,7 @@ def _color_mode(
             message = (
                 f"--color underwater on gaming footage (style {style.name}): it is made for "
                 "video shot underwater and grades game graphics too, so the clips may look "
-                "worse (clips that do not look underwater stay ungraded, not_underwater); "
-                "--color auto or a LUT (--lut) fits games better"
+                "worse; --color auto or a LUT (--lut) fits games better"
             )
         else:
             message = (
@@ -1508,9 +1589,6 @@ def _color_mode(
 # Plain words after the skip code of a clip :func:`_color_grades` does not grade.
 _SKIP_HINTS = {
     SKIP_LOG: "looks like log/flat footage; use --lut with the camera's LUT",
-    SKIP_NOT_UNDERWATER: (
-        "it does not look like murky or color-cast underwater footage; --color auto may suit it"
-    ),
 }
 
 
@@ -1520,9 +1598,11 @@ def _color_grades(
     """Each plan's automatic grade (:func:`~cutpoint.color.auto_grade`, measured through the
     plan's crop and ``vertical`` as its export), 360 clips skipped
     (:data:`~cutpoint.color.SKIP_360`). An INFO line names each clip not graded with its skip
-    code (and a hint, :data:`_SKIP_HINTS`: ``--lut`` for log/flat clips, ``--color auto`` for
-    ``not_underwater``); for ``auto`` another names the clips that look underwater, and a last
-    one sums them up."""
+    code (and a hint, :data:`_SKIP_HINTS`: ``--lut`` for log/flat clips; for
+    :data:`~cutpoint.color.VETO_BOTH` the vetoes of both levels, after a vetoed per-channel
+    grade its veto), and one each clip graded with
+    the luma levels after its ``underwater`` per-channel grade was vetoed; for ``auto`` another
+    names the clips that look underwater, and a last one sums them up."""
     logger.info(
         "Measuring the color of %d clip(s) (--color %s, strength %g)", len(plans), mode, strength
     )
@@ -1546,9 +1626,24 @@ def _color_grades(
         grades.append(grade)
     names = [p.name for p in plans]
     for name, g in zip(names, grades, strict=True):
-        if g.skip:
+        vetoes = g.vetoes or {}
+        if g.skip == VETO_BOTH:
+            why = (
+                f"the per-channel grade ({vetoes.get('channel')}) and its luma fallback "
+                f"({vetoes.get('luma')}) were both vetoed"
+            )
+            logger.info("Color: %s not graded (%s): %s", name, g.skip, why)
+        elif g.skip:
             why = _SKIP_HINTS.get(g.skip)
+            if vetoes:
+                why = f"its per-channel grade was vetoed ({vetoes.get('channel')})"
             logger.info("Color: %s not graded (%s)%s", name, g.skip, f": {why}" if why else "")
+        elif vetoes:
+            logger.info(
+                "Color: %s graded with the luma levels: the per-channel grade was vetoed (%s)",
+                name,
+                vetoes.get("channel"),
+            )
     if hint := [n for n, g in zip(names, grades, strict=True) if g.underwater_hint]:
         logger.info(
             "Color: %s look underwater; --color underwater corrects underwater colors "

@@ -4,7 +4,6 @@ detection, cache, filter graphs."""
 from __future__ import annotations
 
 import logging
-import shutil
 import subprocess
 import wave
 from fractions import Fraction
@@ -15,7 +14,7 @@ import pytest
 
 from conftest import media_info, needs_ffmpeg, write
 from cutpoint import analyze, audio_tracks, cache, encode, errors, ffmpeg_utils, scenes
-from cutpoint.ffmpeg_utils import MediaInfo, VideoEncoder, measure_loudness
+from cutpoint.ffmpeg_utils import MediaInfo, VideoEncoder, find_tool, measure_loudness
 from cutpoint.styles import get_style
 
 RNG = np.random.default_rng(365)
@@ -556,7 +555,7 @@ def _source(path: Path, *tracks: str) -> Path:
         ins += ["-f", "lavfi", "-i", t]
         maps += ["-map", f"{i}:a"]
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-y", *ins, *maps, "-t", "4", "-c:v", "libx264",
+        [find_tool("ffmpeg"), "-v", "error", "-y", *ins, *maps, "-t", "4", "-c:v", "libx264",
          "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)],
         check=True,
     )  # fmt: skip
@@ -595,7 +594,7 @@ def test_real_mic_between_the_windows_is_kept_for_its_clip(tmp_path):
     talk = "volume=enable='between(t,4.2,5.8)':volume=1,volume=enable='not(between(t,4.2,5.8))':volume=0"
     src = tmp_path / "talk.mov"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
          "testsrc=size=64x48:rate=25:duration=30", "-f", "lavfi", "-i",
          GAME_SRC.replace("duration=4", "duration=30"), "-f", "lavfi", "-i",
          MIC_SRC.replace("duration=4", "duration=30"), "-filter_complex",

@@ -187,9 +187,10 @@ RESUME_MARGIN_S = 1.0  # start the recovered part a little after the first good 
 MAX_RECOVERED_PARTS = 5  # per source
 # Result files of the project written only when analyze completes, all in one commit
 # (cache.hold_outputs): a failed or cancelled run leaves the previous ones as they were and a
-# first one none (#408). The steps read them from memory meanwhile. Kept as written on
-# purpose: discovery/ (HUD discovery's proposal, for the preset it installs in the user's
-# preset folder at once) and the caches outside the project.
+# first one none (#408); a commit that fails midway puts the old files back. The steps read
+# them from memory meanwhile. Kept as written on purpose: discovery/ (HUD discovery's
+# proposal, for the preset it installs in the user's preset folder at once) and the caches
+# outside the project.
 HELD_OUTPUTS = (
     TRANSCRIPT,
     HIGHLIGHTS,
@@ -2112,8 +2113,9 @@ REASON_CHARS = 120  # the reason of a failed OCR layer is cut to this
 
 def _ocr_failed(err: BaseException) -> tuple[str, list[str]]:
     """The WARNING (and ``step_failed`` message) of an OCR layer that failed with ``err``,
-    naming what it costs, and the paths of the sources it did not read (none when the
-    failure is not tagged with them, :func:`~cutpoint.events.pipeline.ocr_failure`). An
+    naming what it costs, and the paths of the sources it did not read (those that failed:
+    the others are read; none when the failure is not tagged with them,
+    :func:`~cutpoint.events.pipeline.ocr_failure`). An
     out-of-memory error never gets here: it stops the run (:class:`_StepHook`)."""
     from cutpoint.events.pipeline import ocr_failure  # noqa: PLC0415
 
@@ -2139,8 +2141,8 @@ def _ocr_failed(err: BaseException) -> tuple[str, list[str]]:
     elif not paths:
         message = f"OCR failed ({reason}): {effect} every source"
     else:
-        later = len(paths) - 1
-        rest = f" and {later} later source{'s' if later != 1 else ''}" if later else ""
+        others = len(paths) - 1
+        rest = f" and {others} other source{'s' if others != 1 else ''}" if others else ""
         message = f"OCR failed ({reason}): {effect} {Path(paths[0]).name}{rest}"
     return message, paths
 
@@ -2721,6 +2723,9 @@ def analyze(
             layers=layers,
             skip=skip,
             earlier_total_s=earlier_total_s,
+            recorded_total_s=reanalyze.project_total_s(out_dir)
+            if earlier_total_s is None
+            else None,
             detection=detection,
             batch_size=batch_size,
             visual_index=bool(visual_index),
@@ -2764,6 +2769,9 @@ class AnalyzeOptions:
     layers: bool
     skip: Collection[str]
     earlier_total_s: float | None
+    # the longest analysis the project recorded (``timings.total_s`` or
+    # ``timings.analysis_max_s``, :func:`~cutpoint.reanalyze.project_total_s`; vision budget)
+    recorded_total_s: float | None
     detection: dict[str, Any] | None
     batch_size: int
     visual_index: bool
@@ -3404,6 +3412,7 @@ def _rank_results(
         batch_size=opts.batch_size,
         vision_time_share=opts.vision_time_share,
         earlier_total_s=opts.earlier_total_s,
+        recorded_total_s=opts.recorded_total_s,
         ids=opts.ids,
     )
 
@@ -3434,6 +3443,11 @@ def _write_outputs(
     else:  # a re-rank: the analysis itself took what it took the first time
         timings["total_s"] = earlier_total_s
         timings["rerank_s"] = took
+    # the longest analysis time of the project so far (#1479), for the vision budget of a later
+    # run over cached sources; read before highlights.json is replaced. A re-analysis
+    # ran an analysis of ``took`` too, whatever total_s keeps.
+    earlier = reanalyze.project_total_s(out_dir)
+    timings["analysis_max_s"] = max(timings["total_s"], took, earlier or 0.0)
     # Text mode's line endings, as a plain write_text gave them; highlights.json last, so
     # the commit renames it last.
     cache.save_bytes(out_dir / TRANSCRIPT, transcript.replace("\n", os.linesep).encode("utf-8"))
@@ -3441,7 +3455,7 @@ def _write_outputs(
     cache.save_json(out, backends.saved_settings(hl), durable=True)
     if ev:  # ranked with the events: a pre-events copy of an older analysis is stale
         cache.remove(out_dir / PRE_EVENTS)
-    held.commit()  # every HELD_OUTPUTS file at once (a cancel in it waits for the last)
+    held.commit()  # every HELD_OUTPUTS file: all new, or all old if a rename fails
     logger.info("Wrote %d candidates to %s (%.1fs)", len(hl["candidates"]), out, took)
     report_highlights(out_dir, out)
     return out
@@ -3472,6 +3486,7 @@ def rank_parts(
     earlier_total_s: float | None,
     ids: Mapping[tuple[str, float, float], str] | None = None,
     vision_cache_only: bool = False,
+    recorded_total_s: float | None = None,
 ) -> Any:
     """The ranking tail of an analysis: the candidates of ``parts`` (picked already) ranked
     into ``hl`` (a highlights.json object with its ``settings`` and ``timings``), in place.
@@ -3481,7 +3496,10 @@ def rank_parts(
     bonus stage of the project's events.json (menu time, then :func:`rescore`: nominees,
     widening, bonus), the ``vision`` step (the rating of the default edit and the band
     below its cut, blended in and clamped; its time budget counts from ``t_start``, or
-    ``earlier_total_s`` for a re-rank), the final order with the ids ``h001``... and
+    ``earlier_total_s`` for a re-rank (at least the floor); an analysis at least
+    ``recorded_total_s``, the longest analysis the project recorded (``timings.total_s`` or
+    ``timings.analysis_max_s``, :func:`~cutpoint.reanalyze.project_total_s`), and the floor,
+    :func:`~cutpoint.vision_step.vision_budget`), the final order with the ids ``h001``... and
     ``settings.last_candidate_id``, and the visual pool. It writes no file.
 
     ``parts`` are one per entry of ``hl["sources"]``, in that order (a candidate's
@@ -3534,6 +3552,7 @@ def rank_parts(
         vision_time_share=vision_time_share,
         earlier_total_s=earlier_total_s,
         vision_cache_only=vision_cache_only,
+        recorded_total_s=recorded_total_s,
     )
 
     cands = hl["candidates"]

@@ -79,9 +79,15 @@ FRAGMENT_SCAN_BOXES = 16  # top-level MP4 boxes read to tell a fragmented file (
 MAX_INPUTS = 50  # files and folders one New project takes (analyze's positional inputs)
 MAX_EXCLUDES = 20  # analyze --exclude patterns one New project takes
 MAX_GLOB = 200  # characters of one --exclude pattern
-# What the page says when a job stops with folder_busy (#109): another run holds the project's run
-# lock or the clips folder's; never the CLI's message, which tells the user to delete the lock.
+# What the page says while an analysis holds the project's run lock (#109): the resume and ranking
+# refusals, and a job that analysis stopped (ui.jobs.busy_text); never the CLI's message, which
+# tells the user to delete the lock.
 BUSY_TEXT = "Analysis is running on this project; wait for it to finish"
+# A job's folder_busy names the run that holds the lock, as far as the project's files tell
+# (ui.jobs.busy_text): its run lock and progress.json, or a lock of one of its clips folders
+EXPORT_BUSY_TEXT = "An export is running on this project; wait for it to finish"
+CLIPS_BUSY_TEXT = "An export or join is using these clips; wait for it to finish"
+OTHER_BUSY_TEXT = "Another run is using this project; wait for it to finish"
 RESUME_CHECK_S = 60.0  # seconds ``cutpoint resume --dry-run`` may take (it starts the CLI)
 
 

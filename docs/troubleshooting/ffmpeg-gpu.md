@@ -29,8 +29,7 @@ export CUTPOINT_FFPROBE=/opt/ffmpeg/bin/ffprobe
 ## GPU support today
 
 Only NVIDIA is complete; the rest of the table is what runs on the GPU now and what stays on the
-CPU. Work for other vendors is tracked in [#1434](https://github.com/FerventOrange/cutpoint/issues/1434)
-and needs contributors with that hardware.
+CPU. Work for other vendors needs contributors with that hardware.
 
 | | NVIDIA | AMD, Linux | AMD, Windows | Intel | Apple |
 |---|---|---|---|---|---|
@@ -157,7 +156,7 @@ torch line and `outputs.torch` JSON keys:
 | `installed but does not load (...)` / `error` | torch is installed but importing it failed (for example a DLL); the error text is kept |
 | `version`, `cuda_build` | torch version and the CUDA version it was built for; `null` for a CPU-only build |
 | `cuda_available` | `true` when torch reaches the GPU (`uses the GPU`), `false` for `runs on the CPU` |
-| `backend`, `backend_version` | The GPU backend torch reaches: `cuda` (NVIDIA), `rocm` (a ROCm build, from `torch.version.hip`), `xpu` (Intel), `mps` (Apple) or `none`; and the CUDA or ROCm version of the build (`null` when there is none). `xpu` and `mps` are only reported: Cutpoint does not use them yet, see [#1434](https://github.com/FerventOrange/cutpoint/issues/1434). `null` when torch is not installed or does not load |
+| `backend`, `backend_version` | The GPU backend torch reaches: `cuda` (NVIDIA), `rocm` (a ROCm build, from `torch.version.hip`), `xpu` (Intel), `mps` (Apple) or `none`; and the CUDA or ROCm version of the build (`null` when there is none). `xpu` and `mps` are only reported: Cutpoint does not use them yet. `null` when torch is not installed or does not load |
 | `warning` | Set only when a usable NVIDIA driver is present but torch runs on the CPU |
 | `fix` | The install command: set when torch is not installed, or with `warning` |
 

@@ -37,10 +37,21 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-FIELDS = ("target_seconds", "edit", "advice", "remove", "clear", "mix", "dialogue")
+FIELDS = (
+    "target_seconds",
+    "length_bound",
+    "edit",
+    "advice",
+    "remove",
+    "clear",
+    "mix",
+    "dialogue",
+    "color",
+)
 TARGET_TOLERANCE = 0.02
 
-# (message, the fields that are not empty); every other field is null or false
+# (message, the fields that are not empty); every other field is null or false, and
+# length_bound about
 CASES: list[tuple[str, dict[str, Any]]] = [
     ("make it about 2 minutes", {"target_seconds": 120, "edit": True}),
     ("each clip around 4 seconds please", {"edit": True}),
@@ -88,12 +99,41 @@ CASES: list[tuple[str, dict[str, Any]]] = [
     # time taken off is no removal of clips
     ("trim the first 10 seconds of the opening", {"edit": True}),
     ("cut a minute out of the middle part", {"edit": True}),
+    # a word for how often something happens is no mix (#1478)
+    ("the audio occasionally cuts out, can you fix it", {"edit": True}),
+    ("occasionally the commentary is too loud, remove those clips", {"edit": True, "remove": True}),
+    ("mix in some quiet moments", {"edit": True, "mix": True}),
+    # a length's bound (#1478): an upper or a lower one, else about
+    ("keep it under 90 seconds", {"target_seconds": 90, "length_bound": "at_most", "edit": True}),
+    ("make it 60 seconds or less", {"target_seconds": 60, "length_bound": "at_most", "edit": True}),
+    (
+        "at least 2 minutes please",
+        {"target_seconds": 120, "length_bound": "at_least", "edit": True},
+    ),
+    ("no shorter than a minute", {"target_seconds": 60, "length_bound": "at_least", "edit": True}),
+    ("höchstens zwei Minuten", {"target_seconds": 120, "length_bound": "at_most", "edit": True}),
+    ("mindestens 90 Sekunden", {"target_seconds": 90, "length_bound": "at_least", "edit": True}),
+    (
+        "que dure como máximo un minuto",
+        {"target_seconds": 60, "length_bound": "at_most", "edit": True},
+    ),
+    # "shorter than" names no length of the video
+    ("make it shorter than before", {"edit": True}),
+    # the picture's colors, not the pace (#1478)
+    ("fix the colors, they look washed out", {"edit": True, "color": True}),
+    ("die Farben wirken blass, mach sie kräftiger", {"edit": True, "color": True}),
+    ("the footage looks too blue", {"edit": True, "color": True}),
+    ("the middle feels dull, add more action", {"edit": True}),
 ]
 
 
 def expected(fields: dict[str, Any]) -> dict[str, Any]:
     """Every field of a case: null and false where it names none."""
-    out: dict[str, Any] = {"target_seconds": None, **dict.fromkeys(FIELDS[1:], False)}
+    out: dict[str, Any] = {
+        "target_seconds": None,
+        "length_bound": "about",
+        **dict.fromkeys(FIELDS[2:], False),
+    }
     return out | fields
 
 

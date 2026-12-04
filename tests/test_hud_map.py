@@ -19,6 +19,7 @@ from cutpoint.events import discover, feed_labels, hud_map
 from cutpoint.events.feed_labels import StopLabelling, VisionCalls
 from cutpoint.events.regions import Region
 from ocr_helpers import box as _box
+from ocr_helpers import stacked_feed_frames
 
 NAMES = ["Alder", "Boxer", "Kip", "Nova", "Quill", "Orrin", "Sable", "Tarn", "Vex", "Wren"]
 FEED = (1500, 100, 380, 140)  # a kill feed's rectangle in reference px
@@ -305,11 +306,9 @@ def test_settle_leaves_out_an_oversized_banner_and_keeps_a_normal_one() -> None:
 
 
 @pytest.mark.parametrize(
-    ("element", "kind"), [("chat", "feed"), ("webcam", "notice"), ("caption", "notice")]
+    ("element", "kinds"), [("chat", []), ("webcam", ["notice"]), ("caption", ["notice"])]
 )
-def test_a_rule_made_feed_in_an_ignored_box_is_a_feed_only_in_a_chat_box(
-    element: str, kind: str
-) -> None:
+def test_a_rule_made_feed_in_an_ignored_box_is_no_feed(element: str, kinds: list[str]) -> None:
     props = [_prop("feed", "feed", 32, 332, 276, 176)]
     hud = {
         "model": "m",
@@ -319,16 +318,16 @@ def test_a_rule_made_feed_in_an_ignored_box_is_a_feed_only_in_a_chat_box(
     regions = discover.proposals_to_regions(props)
     regions, extra = discover.apply_labels(props, labels, regions, [])
     got, _ = hud_map.apply(regions, extra, new, excl, labels, [])
-    assert [(r.name, r.kind) for r in got] == [("feed", kind)]
+    assert [r.kind for r in got] == kinds  # chat (#1479): left out
 
 
-def test_apply_does_not_turn_an_ignored_area_feed_into_a_bogus_notice_when_judged() -> None:
+def test_apply_leaves_out_a_feed_in_an_ignored_area_when_judged() -> None:
     regions = [Region("feed", 20, 320, 300, 200, "feed", gate="det")]
     labels = {"feed": {"label": "chat", "from": "hud_map", "model": "m"}}
     frames = _frames(4, 2, lambda _b, n: _feed_rows(n))
     vision = Region("vision_feed", 800, 500, 380, 140, "feed", gate="det")
     got, _ = hud_map.apply(regions, [], [vision], [(0, 300, 400, 300)], labels, frames)
-    assert [(r.name, r.kind) for r in got] == [("vision_feed", "feed"), ("feed", "feed")]
+    assert [(r.name, r.kind) for r in got] == [("vision_feed", "feed")]
 
 
 def test_apply_keeps_a_feed_in_ocr_reads_feed_lines_and_demotes_one_that_it_does_not() -> None:
@@ -403,6 +402,19 @@ def test_top_up_keeps_the_kill_words_of_a_preset_instead_of_row_notices() -> Non
     data = _preset(feed={"kill_words": {"zapped": "kill"}})
     new, _ = hud_map.top_up(data, _hud(_el("kill_feed", FEED)), FEED_FRAMES)
     assert new["feed"] == {"kill_words": {"zapped": "kill"}}
+
+
+def test_top_up_sets_newest_top_for_a_feed_whose_new_rows_show_at_the_top() -> None:
+    frames = stacked_feed_frames("top", x=1520, y=120)  # inside FEED
+    new, _ = hud_map.top_up(_preset(), _hud(_el("kill_feed", FEED)), frames)
+    assert new["feed"] == {"row_notices": True, "newest": "top"}
+    # a newest the preset sets stays; new rows at the bottom need none
+    data = _preset(feed={"newest": "bottom"})
+    new, _ = hud_map.top_up(data, _hud(_el("kill_feed", FEED)), frames)
+    assert new["feed"] == {"newest": "bottom", "row_notices": True}
+    bottom = stacked_feed_frames("bottom", x=1520, y=120)
+    new, _ = hud_map.top_up(_preset(), _hud(_el("kill_feed", FEED)), bottom)
+    assert new["feed"] == {"row_notices": True}
 
 
 def test_top_up_lets_the_feed_take_over_a_notice_region_it_lies_on() -> None:

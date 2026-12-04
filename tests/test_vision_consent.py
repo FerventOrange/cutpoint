@@ -126,12 +126,13 @@ def test_only_the_proxy_port_of_this_machine_needs_consent(url: str, exempt: boo
 
 
 def test_the_proxy_port_is_still_on_this_machine() -> None:
-    """Timeouts, context and key rules keep reading is_local: the proxy runs here."""
+    """Timeouts and key rules keep reading is_local: the proxy runs here. Its context is the
+    hosted model's it fronts (#1478)."""
     assert providers.is_local(PROXY)
     p = providers.OpenAIProvider(PROXY, "m", 0, None)
     assert p.on_machine and not p.local
     assert p.timeout == providers.CHAT_TIMEOUT_S
-    assert p.context_tokens == providers.ON_MACHINE_CONTEXT_TOKENS
+    assert p.context_tokens == providers.HOSTED_CONTEXT_TOKENS
     assert providers.missing_key(p) is None  # a server on this machine may take no key
     assert providers.consent_key(p, "vision") == PROXY_VISION_KEY
     assert providers.consent_key(p) == f"assistant-v3:openai@127.0.0.1:{cliproxy.DEFAULT_PORT}"

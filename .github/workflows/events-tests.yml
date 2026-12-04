@@ -1,0 +1,88 @@
+name: Events extra tests
+
+# The test job of ci.yml syncs without torch (`--no-group full`), so every test that needs the
+# `events` extra skips there. This weekly job (Linux only) installs the extra (no GPU needed; no
+# model weights, so a test that needs a downloaded model still skips) and runs the whole suite,
+# to catch a break in the events code or a torch / torchvision / open_clip pin bump (#1483).
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  events-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # The same pinned ffmpeg as the test job of ci.yml (the docker job checks they match).
+      FFMPEG_LINUX_URL: https://github.com/FerventOrange/cutpoint/releases/download/ffmpeg-n9.0.2/ffmpeg-n9.0.2-48-gd4070a14ce-linux64-gpl-9.0.tar.xz
+      FFMPEG_LINUX_SHA256: bf5e935a51afb65ddd14bf67104361508bcc7c77026a66d7e193a05a56ab8d77
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - name: Restore ffmpeg cache (Linux)
+        id: ffmpeg-cache
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ffmpeg-cache
+          key: ffmpeg-linux-${{ env.FFMPEG_LINUX_SHA256 }}
+      - name: Install ffmpeg (Linux)
+        id: ffmpeg-linux
+        if: runner.os == 'Linux'
+        timeout-minutes: 25
+        run: |
+          install_static() {
+            local dir="$RUNNER_TEMP/ffmpeg-cache" tarball
+            tarball="$dir/ffmpeg.tar.xz"
+            mkdir -p "$dir" || return 1
+            if ! echo "$FFMPEG_LINUX_SHA256  $tarball" | sha256sum -c --status 2>/dev/null; then
+              rm -f "$tarball"
+              curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --retry-max-time 420 --connect-timeout 30 --max-time 300 \
+                -o "$tarball" "$FFMPEG_LINUX_URL" || { rm -f "$tarball"; return 1; }
+              echo "$FFMPEG_LINUX_SHA256  $tarball" | sha256sum -c --status || { echo "ffmpeg checksum mismatch" >&2; rm -f "$tarball"; return 1; }
+            fi
+            rm -rf "$RUNNER_TEMP/ffmpeg"
+            mkdir -p "$RUNNER_TEMP/ffmpeg"
+            tar -xJf "$tarball" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1 || return 1
+            test -x "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" && test -x "$RUNNER_TEMP/ffmpeg/bin/ffprobe" || return 1
+            "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" -version >/dev/null || return 1
+            "$RUNNER_TEMP/ffmpeg/bin/ffprobe" -version >/dev/null || return 1
+            echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
+            "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" -version | head -1
+          }
+          if install_static; then
+            echo "static=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rm -rf "$RUNNER_TEMP/ffmpeg-cache"
+          echo "::warning title=ffmpeg static build unavailable::Download of $FFMPEG_LINUX_URL failed; falling back to apt ffmpeg (not the pinned n9.0.2 build). Check the ffmpeg-n9.0.2 release asset."
+          # apt hung on the runner twice (no output, no timeout): bound every call and retry.
+          apt_opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          for attempt in 1 2 3; do
+            if sudo timeout 90 apt-get $apt_opts update \
+              && sudo timeout 120 apt-get $apt_opts install -y --no-install-recommends ffmpeg; then
+              ffmpeg -version | head -1
+              exit 0
+            fi
+            echo "apt attempt $attempt failed" >&2
+            sudo timeout 60 dpkg --configure -a || true
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
+          done
+          echo "::error::Installing ffmpeg failed after 3 attempts"
+          exit 1
+      - name: Save ffmpeg cache (Linux)
+        if: runner.os == 'Linux' && steps.ffmpeg-linux.outputs.static == 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ffmpeg-cache
+          key: ffmpeg-linux-${{ env.FFMPEG_LINUX_SHA256 }}
+      - run: uv sync --locked --no-group full --extra events --group ocr-test
+      - run: uv run --no-sync pytest -q -rs

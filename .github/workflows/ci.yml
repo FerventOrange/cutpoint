@@ -20,12 +20,38 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-      - run: uvx ruff@0.17.1 check src tests
-      - run: uvx ruff@0.17.1 format --check src tests
+      - run: uvx ruff@0.17.1 check src tests scripts
+      - run: uvx ruff@0.17.1 format --check src tests scripts
       # The uv pin must match in the Dockerfile, install.sh and install.ps1 (Dependabot bumps only
       # the Dockerfile), and the pinned installer scripts must resolve and match the SHA256 the
       # installers check (#613, #1085).
       - run: python3 scripts/check_uv_pin.py --urls
+
+  # Non-blocking until the owner decides what to do with the findings (#1483): pyright in basic
+  # mode over src (509 findings at db8dfba), Biome's default lint over the browser workspace
+  # (172: 54 errors, 116 warnings, 2 infos). Biome runs through npx at a pinned version; it is
+  # one package with a platform binary, not a dependency tree, and nothing is added to package.json.
+  types:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - run: uv sync --locked --no-group full
+      - run: uvx pyright@1.1.414 --pythonpath .venv/bin/python
+
+  biome:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npx --yes @biomejs/biome@2.6.9 lint src/cutpoint/web
 
   js:
     runs-on: ubuntu-latest
@@ -54,8 +80,8 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-          python-version: "3.12"
-      # The real-ffmpeg tests skip when ffmpeg/ffprobe are not on PATH, so install them.
+          python-version: "3.13"
+      # The real-ffmpeg tests skip when ffmpeg/ffprobe are not found, so install them.
       # Linux: pinned static GPL build (BtbN/FFmpeg-Builds n9.0.2; libx264, xfade, acrossfade,
       # loudnorm, zscale, tonemap), verified by SHA256. BtbN prunes old autobuild tags, so the
       # exact tarball is mirrored as an asset of this repo's `ffmpeg-n9.0.2` release, and the
@@ -195,7 +221,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-          python-version: "3.12"
+          python-version: "3.13"
       - name: Lint install.sh
         if: runner.os == 'Linux'
         run: |
@@ -209,7 +235,7 @@ jobs:
           out=$(sh install.sh --dry-run --no-ffmpeg < /dev/null)
           expect "$out" 'uv tool install "cutpoint[events]=='
           expect "$out" '--torch-backend cpu'
-          expect "$out" '--python 3.12 --reinstall'
+          expect "$out" '--python 3.13 --reinstall'
           # A release before 0.4.0 is refused at once (exit 1), before anything runs.
           rc=0; out=$(CUTPOINT_VERSION=0.3.0 sh install.sh --dry-run --no-ffmpeg < /dev/null 2>&1) || rc=$?
           [ "$rc" = 1 ] || { echo "::error::CUTPOINT_VERSION=0.3.0 must exit 1, got $rc"; exit 1; }
@@ -252,7 +278,7 @@ jobs:
           rc=0; sh install.sh --source --dry-run > /dev/null 2>&1 || rc=$?; [ "$rc" = 2 ] || { echo "::error::--source --dry-run must exit 2, got $rc"; exit 1; }
           rc=0; sh install.sh --dry-run --no-ffmpeg --source /does/not/exist > /dev/null 2>&1 || rc=$?; [ "$rc" = 1 ] || { echo "::error::missing --source path must exit 1, got $rc"; exit 1; }
           # Ollama on Linux: never asked or run; the command is printed (its script has no published
-          # checksum). --no-ollama / CUTPOINT_OLLAMA=0 print nothing. Lite has no Ollama.
+          # checksum). --no-ollama / CUTPOINT_OLLAMA=0 print nothing. The lite installer does not install Ollama.
           mkdir -p "$RUNNER_TEMP/no-ollama-bin"
           for t in sh cat uname sed awk grep id curl env dirname basename mktemp rm sleep uv; do p=$(command -v "$t") && ln -sf "$p" "$RUNNER_TEMP/no-ollama-bin/$t"; done
           ollama_printed() {
@@ -286,8 +312,8 @@ jobs:
               out=$(CUTPOINT_OLLAMA=1 PATH="$RUNNER_TEMP/no-ollama-bin" sh install.sh --dry-run --lite --no-ffmpeg --yes < /dev/null 2>&1) || rc=$?
             fi
             [ "$rc" = 0 ] || { echo "::error::lite with Ollama ($mode) must exit 0, got $rc"; exit 1; }
-            expect "$out" 'Ollama is not part of lite'
-            [ "$(printf '%s\n' "$out" | grep -c 'Ollama is not part of lite')" = 1 ] || { echo "::error::lite Ollama warning must print once"; exit 1; }
+            expect "$out" 'The lite installer does not install Ollama'
+            [ "$(printf '%s\n' "$out" | grep -c 'The lite installer does not install Ollama')" = 1 ] || { echo "::error::lite Ollama warning must print once"; exit 1; }
             if printf '%s\n' "$out" | grep -q 'ollama.com/install.sh\|ollama pull\|ollama serve'; then echo "::error::lite must not install, start or pull Ollama"; exit 1; fi
           done
           # macOS path: fake uname (Darwin) and a no-op brew.
@@ -372,7 +398,7 @@ jobs:
             $r = Invoke-Installer $sh @('-DryRun', '-NoFfmpeg', '-Cpu'); Expect-Rc $r 0 'dry run'
             Expect $r 'uv tool install "cutpoint[events]=='
             Expect $r '--torch-backend cpu'
-            Expect $r '--python 3.12 --reinstall'
+            Expect $r '--python 3.13 --reinstall'
             $r = Invoke-Installer $sh @('-DryRun', '-NoFfmpeg') @{ CUTPOINT_VERSION = '0.3.0' }; Expect-Rc $r 1 'CUTPOINT_VERSION=0.3.0'
             Expect $r 'Cutpoint 0.3.0 is older than 0.4.0, the oldest release this installer can install'
             $r = Invoke-Installer $sh @('-DryRun', '-Lite', '-NoFfmpeg')
@@ -403,7 +429,7 @@ jobs:
             $r = Invoke-Installer $sh @() @{ CUTPOINT_DRY_RUN = '1'; CUTPOINT_LITE = '1'; CUTPOINT_NO_FFMPEG = '1' }
             Expect $r 'uv tool install cutpoint=='
             # Ollama: asked in full mode when missing; the winget install only runs on a yes (prompt, -Ollama,
-            # CUTPOINT_OLLAMA=1 or -Yes). Lite has no Ollama. Nothing is installed in a dry run.
+            # CUTPOINT_OLLAMA=1 or -Yes). The lite installer does not install Ollama. Nothing is installed in a dry run.
             $noOl = @{ LOCALAPPDATA = "$tmp\no-localappdata" }
             $wingetOl = 'winget install --id Ollama.Ollama -e'
             New-Item -ItemType Directory -Force "$tmp\fake-winget" | Out-Null
@@ -445,8 +471,8 @@ jobs:
             )
             foreach ($c in $lite) {
               $r = Invoke-Installer $sh $c.Words $c.Env; Expect-Rc $r 0 'lite with Ollama'
-              Expect $r 'Ollama is not part of lite'
-              if (([regex]::Matches($r.Out, 'Ollama is not part of lite')).Count -ne 1) { Write-Host $r.Out; throw 'lite Ollama warning must print once' }
+              Expect $r 'The lite installer does not install Ollama'
+              if (([regex]::Matches($r.Out, 'The lite installer does not install Ollama')).Count -ne 1) { Write-Host $r.Out; throw 'lite Ollama warning must print once' }
               Refuse $r $wingetOl
               Refuse $r 'ollama pull'
               Refuse $r 'ollama serve'
@@ -489,6 +515,8 @@ jobs:
             a=$(grep -m1 "^ *$v:" .github/workflows/ci.yml | sed 's/^[^:]*: *//')
             b=$(grep -m1 "^ARG $v=" Dockerfile | sed 's/^[^=]*=//')
             [ -n "$a" ] && [ "$a" = "$b" ] || { echo "::error::$v differs between ci.yml and Dockerfile"; exit 1; }
+            c=$(grep -m1 "^ *$v:" .github/workflows/events-tests.yml | sed 's/^[^:]*: *//')
+            [ "$a" = "$c" ] || { echo "::error::$v differs between ci.yml and events-tests.yml"; exit 1; }
           done
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

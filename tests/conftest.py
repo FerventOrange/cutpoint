@@ -6,7 +6,6 @@ import importlib.util
 import json
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -18,8 +17,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from cutpoint import analyze, cache, clips, config, paths, reset_state
-from cutpoint.ffmpeg_utils import MediaInfo
+from cutpoint import analyze, cache, clips, config, ffmpeg_utils, paths, reset_state
+from cutpoint.errors import FFmpegNotFoundError
+from cutpoint.ffmpeg_utils import MediaInfo, find_tool
 
 # Fixtures moved out of test_analyze_steps, test_batch_size, test_event_candidates, test_planning
 # and test_ui, registered here so no test module imports them from those files.
@@ -54,12 +54,28 @@ def pytest_configure(config: pytest.Config) -> None:
             )
 
 
+def _resolve_ffmpeg() -> dict[str, str]:
+    """ffmpeg and ffprobe as Cutpoint finds them, resolved once before ``isolated_env`` clears
+    ``CUTPOINT_*`` and moves ``LOCALAPPDATA``; empty when either is missing."""
+    try:
+        return {name: find_tool(name) for name in ("ffmpeg", "ffprobe")}
+    except FFmpegNotFoundError:
+        return {}
+
+
+_FFMPEG = _resolve_ffmpeg()
+
+
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Point CUTPOINT_HOME and every platform default at ``tmp_path``; yields the home."""
     for name in list(os.environ):
         if name.startswith("CUTPOINT_"):
             monkeypatch.delenv(name)
+    # ffmpeg found off PATH (CUTPOINT_FFMPEG, WinGet folders) stays found once those are cleared.
+    for name, exe in _FFMPEG.items():
+        if ffmpeg_utils._on_path(name) != exe:
+            monkeypatch.setenv(f"CUTPOINT_{name.upper()}", exe)
     # A user's TORCH_HOME would point paths.detector_weights() at their real checkpoint. The
     # setenv records its value (or its absence), so a TORCH_HOME apply_torch_home sets during
     # the test is undone too.
@@ -345,9 +361,13 @@ def media_info(path: Path = Path("v.mp4"), duration: float = 100.0, **over) -> M
     return MediaInfo(**(fields | over))
 
 
-_skip_without_ffmpeg = pytest.mark.skipif(
-    not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg not on PATH"
-)
+def ffmpeg_found() -> bool:
+    """True when ffmpeg and ffprobe resolve as Cutpoint finds them (PATH, ``CUTPOINT_FFMPEG``,
+    the WinGet folders), not only on ``PATH``."""
+    return bool(_FFMPEG)
+
+
+_skip_without_ffmpeg = pytest.mark.skipif(not ffmpeg_found(), reason="ffmpeg not found")
 
 
 def needs_ffmpeg(test):
@@ -505,7 +525,7 @@ def video(home, tmp_path, monkeypatch) -> Path:
     out.parent.mkdir()
     loud = "volume=enable='between(t,2,4.5)+between(t,7,8.5)':volume=30"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          "testsrc=size=160x120:rate=10:duration=10", "-f", "lavfi", "-i",
          "sine=frequency=440:sample_rate=48000:duration=10", "-af", f"volume=0.02,{loud}",
          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(out)],

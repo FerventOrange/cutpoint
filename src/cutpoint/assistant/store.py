@@ -51,7 +51,7 @@ def _file(p: Path, name: str) -> Path:
     f = p / FOLDER / name
     try:
         inside = f.resolve().is_relative_to(p.resolve())
-    except (OSError, RuntimeError):  # RuntimeError: a symlink loop
+    except OSError:  # unreadable path; a symlink loop resolves in place (3.13) and fails on read
         inside = False
     if not inside:
         raise StoreError(f"{FOLDER}/{name} resolves outside the project folder; remove the link")

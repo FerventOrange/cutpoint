@@ -13,7 +13,18 @@ import numpy as np
 import pytest
 
 from conftest import StubTranscriber, media_info, write
-from cutpoint import analyze, cache, crash, crash_moments, mix, reanalyze, scenes, scorer, ui
+from cutpoint import (
+    analyze,
+    cache,
+    config,
+    crash,
+    crash_moments,
+    mix,
+    reanalyze,
+    scenes,
+    scorer,
+    ui,
+)
 from cutpoint.events import scoring
 from cutpoint.events.menu_spans import drop_menu_time
 from cutpoint.styles import ACTION_CAM, STYLES, get_style, load_learned
@@ -156,6 +167,21 @@ def test_the_rail_leaves_out_crashes_below_the_shared_floor(tmp_path):
     cache.save_json(tmp_path / "crashes.json", {"crashes": crashes})
     out = ui._crash_events(tmp_path, [])
     assert [e["start"] for e in out] == [50.0, 200.0]  # 0.5 < max(0.2, 0.6 x 0.9)
+
+
+def test_a_crash_of_a_replaced_source_is_not_used(tmp_path):
+    video = tmp_path / "a.mp4"
+    video.write_bytes(b"old take")
+    stored = {**record("c1", 50.0, 0.9, video), "fingerprint": config.source_fingerprint(video)}
+    r = result()
+    r.source = video
+    crash_moments.add_crash_candidates([r], get_style("action"), {"crashes": [stored]})
+    assert {c.event["id"] for c in r.candidates} == {"c1"}
+    video.write_bytes(b"another take, other bytes")
+    r = result()
+    r.source = video
+    crash_moments.add_crash_candidates([r], get_style("action"), {"crashes": [stored]})
+    assert r.candidates == []
 
 
 def test_a_crash_without_a_usable_reaction_is_skipped():

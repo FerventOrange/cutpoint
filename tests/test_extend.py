@@ -431,13 +431,130 @@ def _two_clips(tmp_path: Path, **entry) -> Path:
     return clips
 
 
-def test_extend_dropping_compress_peaks_is_a_json_warning(tmp_path, reads):
-    clips = _two_clips(tmp_path, compress_peaks="light")
+@pytest.fixture
+def peak_spy(monkeypatch) -> list[tuple[list[str], str]]:
+    """``clips.peak_filters`` recorded: ``(names of the plans, preset)`` per call; each plan
+    gets ``,acompressor=x`` and a 1.5 dB makeup."""
+    calls: list[tuple[list[str], str]] = []
+
+    def spy(plans, preset):
+        calls.append(([p.name for p in plans], preset))
+        return [",acompressor=x"] * len(plans), [1.5] * len(plans)
+
+    real = extend.extend_clips
+
+    def with_spy(*a, **kw):
+        kw.setdefault("parallel", extend.ParallelExport(lambda n, p: 1, lambda p: None, None, spy))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(extend, "extend_clips", with_spy)
+    return calls
+
+
+def _peaks_manifest(clips: Path, preset: str | None, per_clip: bool = True) -> None:
+    doc = json.loads((clips / "manifest.json").read_text(encoding="utf-8"))
+    if preset:
+        doc["compress_peaks"] = preset
+    for e in doc["clips"]:
+        if preset and per_clip:
+            e["compress_peaks"], e["compress_peaks_makeup_db"] = preset, 6.5
+    write(clips / "manifest.json", json.dumps(doc))
+
+
+def test_extend_applies_the_manifests_compress_peaks_again(tmp_path, reads, fake_export, peak_spy):
+    clips = _two_clips(tmp_path)
+    _peaks_manifest(clips, "light")
+    got: list = []
+    fake_export.on_call = lambda c: got.append((c.arguments["out"].name, c.arguments["peaks"]))
     with jsonout.run("extend") as res:
-        _run(clips)
-    assert [(w["code"], w["files"]) for w in res.warnings] == [
-        ("compress_peaks_dropped", [str(clips / "001_a.mp4"), str(clips / "002_b.mp4")])
-    ]  # the clips exported with it, not the new ones
+        out = extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+    assert peak_spy == [(["001_a.mp4", "002_b.mp4"], "light")]  # measured on the new spans
+    assert sorted(got) == [("001_a.mp4", ",acompressor=x"), ("002_b.mp4", ",acompressor=x")]
+    doc = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert doc["compress_peaks"] == "light"
+    assert [(e["compress_peaks"], e["compress_peaks_makeup_db"]) for e in doc["clips"]] == [
+        ("light", 1.5)
+    ] * 2  # the new makeup, not the old 6.5
+    assert res.warnings == []  # no "dropped" warning any more
+
+
+def test_extend_reads_the_preset_of_a_manifest_that_records_it_per_clip_only(
+    tmp_path, reads, peak_spy
+):
+    clips = _two_clips(tmp_path, compress_peaks="strong")
+    _run(clips)
+    assert [c[1] for c in peak_spy] == ["strong"]
+
+
+def test_extend_with_a_peaks_manifest_needs_the_peak_filters_hook(tmp_path, reads, monkeypatch):
+    clips = _two_clips(tmp_path)
+    _peaks_manifest(clips, "light")
+    with pytest.raises(ValueError, match="needs peak_filters"):
+        extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+
+
+@pytest.mark.parametrize("preset", [None, "off"])
+def test_extend_keeps_a_manifest_without_peaks_uncompressed(
+    tmp_path, reads, fake_export, peak_spy, preset
+):
+    clips = _two_clips(tmp_path)
+    if preset:
+        _peaks_manifest(clips, preset, per_clip=False)
+    got: list = []
+    fake_export.on_call = lambda c: got.append(c.arguments["peaks"])
+    out = extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+    assert peak_spy == [] and got == ["", ""]
+    entries = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"]
+    assert not any("compress_peaks" in e or "compress_peaks_makeup_db" in e for e in entries)
+
+
+def test_extend_gives_a_360_clip_its_peak_filter_too(tmp_path, monkeypatch, reads, peak_spy):
+    from cutpoint.pano import render  # noqa: PLC0415
+
+    got: list = []
+
+    class FakePano:  # the PanoExporter parts extend uses
+        def __init__(self, *_a, **_kw) -> None:
+            self.fmt = self.paths_dir = None
+
+        def inputs(self, _source, _mode):
+            return []
+
+        def export(self, _source, _start, _end, out, **kw):
+            got.append(kw["peaks"])
+            out.write_bytes(b"360")
+            return None, {"mode": "sdk", "path_file": None}
+
+    monkeypatch.setattr(render, "PanoExporter", FakePano)
+    monkeypatch.setattr(extend, "warn_pano_sources", lambda recs, out: None)
+    clips = _two_clips(tmp_path)
+    _peaks_manifest(clips, "light")
+    doc = json.loads((clips / "manifest.json").read_text(encoding="utf-8"))
+    doc["clips"][0]["pano"] = {"mode": "sdk", "path_file": None}
+    write(clips / "manifest.json", json.dumps(doc))
+    out = extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+    assert got == [",acompressor=x"]  # the 360 clip; the flat one went through the encoder
+    entries = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"]
+    assert all(e["compress_peaks"] == "light" for e in entries)
+
+
+def test_extend_never_copies_a_compressed_clip_from_the_reuse_folder(tmp_path, reads, peak_spy):
+    clips = _two_clips(tmp_path)
+    proj = tmp_path / "proj"
+    pad = Padding(1.0, 1.0)
+    quiet = SpeechSettings(enabled=False)
+    earlier = extend.extend_clips(clips, pad, speech=quiet, out_dir=proj / "earlier")
+    reads.clear()
+
+    def reused(out_dir: Path) -> int:
+        out = extend.extend_clips(clips, pad, speech=quiet, out_dir=out_dir, reuse_dir=earlier)
+        return json.loads((out / "manifest.json").read_text(encoding="utf-8"))["reused"]
+
+    assert reused(proj / "control") == 2  # without peaks the unchanged clips are copied
+    assert reads == []
+    _peaks_manifest(clips, "light")
+    assert reused(proj / "peaks") == 0  # with peaks they are measured and encoded again
+    assert len(reads) == 2
 
 
 def test_extend_refuses_a_non_empty_folder_with_the_clips_hint(tmp_path, reads):

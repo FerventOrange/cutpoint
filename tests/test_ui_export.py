@@ -303,7 +303,8 @@ def test_clips_job_speech_aware_and_smart_tail_are_separate_choices(
     assert res.status_code == 200, res.text
     args = _cli_args(captured[0])
     assert ("--speech-aware" in args, "--smart-tail" in args) == (speech, tail)
-    assert "--no-speech-aware" not in args and "--no-smart-tail" not in args
+    # explicit when off too, so the style's default never runs a pass the page did not plan
+    assert ("--no-speech-aware" in args, "--no-smart-tail" in args) == (not speech, not tail)
     (seg,) = _segments_written(p)
     # an exact trim is the segment's own setting; the flag decides otherwise
     assert seg.get("speech_aware", True) is speech and seg.get("smart_tail", True) is tail

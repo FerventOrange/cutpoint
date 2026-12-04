@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 import subprocess
 from dataclasses import replace
 from fractions import Fraction
@@ -16,7 +15,7 @@ import pytest
 from conftest import media_info, needs_ffmpeg
 from cutpoint import assemble, encode, ffmpeg_utils, jsonout, sources, timeline
 from cutpoint.errors import FFmpegError
-from cutpoint.ffmpeg_utils import MediaInfo, VideoEncoder
+from cutpoint.ffmpeg_utils import MediaInfo, VideoEncoder, find_tool
 
 
 def _info(duration: float, vduration: float) -> MediaInfo:
@@ -40,7 +39,7 @@ def _clip(
     sound = ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={sr}:duration={audio}",
              "-ac", str(channels), "-c:a", "aac"] if audio else []  # fmt: skip
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          f"testsrc=size=64x48:rate={rate}:duration={video}", *sound, "-c:v", "libx264",
          "-pix_fmt", "yuv420p", str(out)],
         check=True,
@@ -49,7 +48,7 @@ def _clip(
 
 def _stream_durations(path: Path) -> dict[str, float]:
     out = subprocess.run(
-        [shutil.which("ffprobe"), "-v", "error", "-show_entries",
+        [find_tool("ffprobe"), "-v", "error", "-show_entries",
          "stream=codec_type,duration", "-of", "csv=p=0", str(path)],
         capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
@@ -199,7 +198,7 @@ def test_assemble_cut_stream_copies_clips_that_differ_only_in_audio(tmp_path, mo
 
 def _frames(path: Path) -> int:
     out = subprocess.run(
-        [shutil.which("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_packets",
+        [find_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_packets",
          "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(path)],
         capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
@@ -416,7 +415,7 @@ def test_clip_export_keeps_late_starting_audio_audible_to_its_end(tmp_path):
     second's audio went silent at 0.72 s when the delay was ignored."""
     src = tmp_path / "late.mp4"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          "testsrc=size=64x48:rate=25:duration=5", "-itsoffset", "0.3", "-f", "lavfi", "-i",
          "sine=frequency=440:sample_rate=48000:duration=5", "-t", "5", "-c:v", "libx264",
          "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)],
@@ -437,7 +436,7 @@ def _gap_clip(out: Path) -> None:
     """A 2.5 s 64x48 clip whose audio timestamps skip 1.0-1.5 s (a game capture's gap): 2.5 s
     of timestamps, 2.0 s of samples."""
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          "testsrc=size=64x48:rate=25:duration=2.5", "-f", "lavfi", "-i",
          "sine=frequency=440:sample_rate=48000:samples_per_frame=1024:duration=2.5",
          "-filter_complex", "[1:a]aselect='not(between(t,1,1.5))'[a]", "-map", "0:v",
@@ -493,7 +492,7 @@ def test_concat_copy_keeps_the_audio_of_clips_that_start_after_zero(tmp_path):
     files = [tmp_path / "001_a.mp4", tmp_path / "002_b.mp4"]
     for f in files:
         subprocess.run(
-            [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+            [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
              "testsrc=size=64x48:rate=25:duration=2", "-f", "lavfi", "-i",
              "sine=frequency=440:sample_rate=48000:duration=2", "-c:v", "libx264",
              "-pix_fmt", "yuv420p", "-c:a", "aac", "-output_ts_offset", "2", str(f)],
@@ -663,7 +662,7 @@ def test_assemble_fade_with_audio_cut_keeps_audio_as_long_as_the_video(tmp_path,
 
 def _mean_db(path: Path, start: float, dur: float) -> float:
     out = subprocess.run(
-        [shutil.which("ffmpeg"), "-hide_banner", "-nostats", "-ss", str(start), "-t", str(dur),
+        [find_tool("ffmpeg"), "-hide_banner", "-nostats", "-ss", str(start), "-t", str(dur),
          "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
         capture_output=True, text=True, check=True,
     ).stderr  # fmt: skip
@@ -677,7 +676,7 @@ def test_loudnorm_gain_is_linear_when_the_peaks_do_not_fit(tmp_path):
     and re-levelled the two parts (#523). The gain stays linear; the limiter takes the burst."""
     src, out = tmp_path / "src.wav", tmp_path / "out.wav"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          "aevalsrc=if(lt(t\\,4)\\,0.03\\,if(lt(t\\,4.3)\\,0.8\\,0.06))*sin(2*PI*440*t)"
          ":s=48000:d=8", str(src)],
         check=True,
@@ -685,7 +684,7 @@ def test_loudnorm_gain_is_linear_when_the_peaks_do_not_fit(tmp_path):
     limiter = encode.limiter_chain(assemble.LIMIT_START_DB, ffmpeg_utils.has_soxr())
     af = f"{assemble.loudnorm_filter(src)},{limiter}"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-i", str(src), "-af", af, str(out)], check=True
+        [find_tool("ffmpeg"), "-v", "error", "-i", str(src), "-af", af, str(out)], check=True
     )
     gap_in = _mean_db(src, 5, 3) - _mean_db(src, 0.5, 3)
     gap_out = _mean_db(out, 5, 3) - _mean_db(out, 0.5, 3)

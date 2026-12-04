@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -18,7 +17,7 @@ from conftest import media_info, needs_ffmpeg, write
 from cutpoint import clips, planning, sources, ui
 from cutpoint.assistant import context, ops, prompting, proposing, session, toolcalls, words
 from cutpoint.assistant.providers import Capabilities, Reply
-from cutpoint.ffmpeg_utils import probe
+from cutpoint.ffmpeg_utils import find_tool, probe
 
 
 def said(*items: tuple[str, float, float]) -> list[dict[str, Any]]:
@@ -84,6 +83,22 @@ def test_sources_without_words_or_with_broken_words_are_skipped() -> None:
 
     got = words.find([A, B], words_of, "a")
     assert spans(got) == [(A, 3.0, 3.1)] and (got.sources, got.with_words) == (2, 1)
+
+
+def test_an_unexpected_error_reading_words_is_warned_not_hidden(caplog) -> None:
+    """#1480: an expected read failure (OSError) is quiet, anything else is a WARNING."""
+
+    def words_of(src: str) -> list[dict[str, Any]] | None:
+        if src == B:
+            raise KeyError("segments")
+        return said(("a", 3.0, 3.1))
+
+    with caplog.at_level("WARNING", logger="cutpoint"):
+        got = words.find([A, B], words_of, "a")
+    assert spans(got) == [(A, 3.0, 3.1)] and got.with_words == 1
+    assert [r.getMessage() for r in caplog.records] == [
+        f"Unexpected error reading the words of {B}"
+    ]
 
 
 def test_unspaced_scripts_match_the_letters_run_together() -> None:
@@ -980,7 +995,7 @@ def test_a_real_export_of_a_short_word_keeps_it(home, monkeypatch) -> None:
     project.mkdir(parents=True)
     src = project / "src.mp4"
     subprocess.run(
-        [shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          "testsrc2=size=320x180:rate=30:duration=3", "-f", "lavfi", "-i",
          "sine=frequency=330:sample_rate=48000:duration=3", "-c:v", "libx264",
          "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(src)],

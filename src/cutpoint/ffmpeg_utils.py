@@ -519,13 +519,36 @@ class MediaInfo:
     container: str = ""
     # Index of the video stream among the file's streams: the concat demuxer joins by index.
     vindex: int = 0
+    # Display rotation of the video stream (degrees counter-clockwise, as ffprobe's display
+    # matrix: 0, 90, 180 or 270). ffmpeg turns decoded frames upright, so ``width`` and
+    # ``height`` are the displayed size: a phone clip stored 1920x1080 at 90 is 1080x1920.
+    rotation: int = 0
+
+    @property
+    def stored_width(self) -> int:
+        """Width of the picture as stored in the file, before the rotation."""
+        return self.height if self.rotation in (90, 270) else self.width
+
+    @property
+    def stored_height(self) -> int:
+        """Height of the picture as stored in the file, before the rotation."""
+        return self.width if self.rotation in (90, 270) else self.height
 
     def concat_key(self) -> tuple:
         """Parameters that must match to join the video losslessly with the concat demuxer,
         colour tags included (the copy keeps the first clip's); the audio is decoded and
         encoded again anyway (:func:`~cutpoint.assemble.concat_copy`)."""
         colour = (self.color_space, self.color_primaries, self.color_transfer, self.color_range)
-        return (self.vcodec, self.width, self.height, self.fps, self.pix_fmt, self.vindex, *colour)
+        return (
+            self.vcodec,
+            self.width,
+            self.height,
+            self.fps,
+            self.pix_fmt,
+            self.vindex,
+            self.rotation,
+            *colour,
+        )
 
 
 _STANDARD_FPS = [
@@ -613,12 +636,16 @@ def _probe(path: Path) -> MediaInfo:
         if s.get("duration")
     ]
     audio_duration = max(a_ends) if audios and len(a_ends) == len(audios) else None
+    rotation = stream_rotation(video)
+    width, height = int(video["width"]), int(video["height"])
+    if rotation in (90, 270):  # decoded frames come out turned: the displayed size
+        width, height = height, width
     return MediaInfo(
         path=Path(path),
         duration=duration,
         vduration=float(video.get("duration") or duration),
-        width=int(video["width"]),
-        height=int(video["height"]),
+        width=width,
+        height=height,
         fps=snap_fps(Fraction(rate)),
         pix_fmt=video.get("pix_fmt", ""),
         vcodec=video.get("codec_name", ""),
@@ -635,7 +662,51 @@ def _probe(path: Path) -> MediaInfo:
         fstart=f_start,
         container=str(data.get("format", {}).get("format_name") or ""),
         vindex=int(video.get("index") or 0),
+        rotation=rotation,
     )
+
+
+def stream_rotation(stream: dict[str, Any]) -> int:
+    """Display rotation of an ffprobe video ``stream``: 0, 90, 180 or 270 degrees
+    counter-clockwise. Read from the display matrix (``side_data_list``), else from the
+    ``rotate`` tag of older ffmpeg (clockwise). An angle more than 1 degree from a right angle
+    counts as 0: ffmpeg does not turn such frames by quarter turns."""
+    angle: float | None = None
+    for side in stream.get("side_data_list") or []:
+        if isinstance(side, dict) and side.get("rotation") is not None:
+            angle = _number(side["rotation"])
+            break
+    if angle is None:
+        tag = _number((stream.get("tags") or {}).get("rotate"))
+        angle = None if tag is None else -tag
+    if angle is None:
+        return 0
+    quarter = round(angle / 90)
+    return quarter % 4 * 90 if abs(angle - quarter * 90) <= 1 else 0
+
+
+def _number(value: Any) -> float | None:
+    """``value`` as a float, or None when it is missing or not a number."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def display_rotation(path: Path | str) -> int:
+    """:attr:`MediaInfo.rotation` of ``path`` (memoised :func:`probe`); 0 when it cannot be
+    probed."""
+    try:
+        return probe(Path(path)).rotation
+    except (OSError, FFmpegError):
+        return 0
+
+
+def rotation_key(path: Path | str) -> dict[str, int]:
+    """``{"rot": N}`` for a cache key of results read from the frames of a rotated ``path``;
+    empty for a file without rotation, so its keys stay as they were."""
+    rot = display_rotation(path)
+    return {"rot": rot} if rot else {}
 
 
 # showinfo's time base and the integer pts of its first frame: its pts_time has 6 significant
@@ -1873,7 +1944,17 @@ def _hw_passes(
     dec = decoder_for(path)
     if dec is None:
         return (None,)
+    # VAAPI frames stay on the GPU, where ffmpeg does not turn a rotated picture upright
+    if dec.kind == "vaapi" and display_rotation(path):
+        return (None,)
     return (dec, None) if fallback_cpu else (dec,)
+
+
+def gpu_pass_for(path: Path | str) -> HwDecoder | None:
+    """The GPU decoder a decode of ``path`` with ``hwaccel="auto"`` uses (:func:`decode_raw`,
+    :func:`grab_images`): :func:`decoder_for`, but never VAAPI for a source with a display
+    rotation. None: the CPU."""
+    return _hw_passes("auto", False, path)[0]
 
 
 # ----------------------------------------------------------------- ffprobe
@@ -2139,7 +2220,8 @@ def decode_raw(
         vf_cuda: Filter chain for the CUDA pass with frames kept on the GPU
             (``-hwaccel_output_format cuda``), e.g.
             ``"scale_cuda=W:H:format=nv12,hwdownload,format=nv12,..."``. ``None`` uses ``vf``
-            on the CUDA pass too (ffmpeg downloads the frames).
+            on the CUDA pass too (ffmpeg downloads the frames), as does a source with a display
+            rotation: ffmpeg turns only frames in memory upright (VAAPI is then not used).
         pix_fmt: Output pixel format (``-pix_fmt``): ``rgb24``, ``bgr24`` or ``gray``.
         start: Input seek (``-ss`` before ``-i``) in seconds; ``None`` = no seek.
         duration: Decode this many seconds (``-t``); ``None`` = to the end.
@@ -2182,6 +2264,8 @@ def decode_raw(
     if pix_fmt not in PIX_CHANNELS:
         raise ValueError(f"unsupported pix_fmt {pix_fmt!r} (expected one of {list(PIX_CHANNELS)})")
     passes = _hw_passes(hwaccel, fallback_cpu, path)
+    if vf_cuda is not None and passes[0] is not None and display_rotation(path):
+        vf_cuda = None  # frames kept on the GPU are not turned upright: download them
     width, height = size
     channels = PIX_CHANNELS[pix_fmt]
     shape = (height, width, channels) if channels > 1 else (height, width)
@@ -2355,7 +2439,8 @@ def grab_images(
             Give exactly one of ``width`` / ``height``.
         fmt: ``"jpeg"`` (mjpeg) or ``"png"`` (``count`` must be 1).
         quality: JPEG ``-q:v`` (2 = best .. 31); ``None`` = encoder default.
-        hwaccel: ``"auto"`` (the probed GPU decoder first) or ``None`` = CPU only.
+        hwaccel: ``"auto"`` (the probed GPU decoder first) or ``None`` = CPU only. VAAPI is
+            not used for a source with a display rotation (its frames would stay unturned).
         fallback_cpu: Retry on the CPU when the GPU pass returns no image.
         timeout: Seconds per pass before ffmpeg is killed.
         color: Filters placed after the scale, e.g. :func:`~cutpoint.encode.sdr_filter`'s

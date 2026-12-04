@@ -47,7 +47,6 @@ import numpy as np
 from cutpoint import cache, progress
 from cutpoint.errors import LowMemoryError
 from cutpoint.events.discover import (
-    REF_VERSION,
     REF_W,
     _alpha_share,
     _icon_lines,
@@ -55,6 +54,7 @@ from cutpoint.events.discover import (
     _norm_text,
     _src,
     boxes_in,
+    feed_newest,
     other_aspect,
     score_region,
     score_value,
@@ -66,7 +66,15 @@ from cutpoint.events.feed_labels import (
     VisionCalls,
     model_key,
 )
-from cutpoint.events.regions import REF_H, Region, clamp_box, letters, marker_seen
+from cutpoint.events.regions import (
+    REF_H,
+    REF_VERSION,
+    Region,
+    clamp_box,
+    letters,
+    marker_seen,
+    ref_map,
+)
 from cutpoint.imageio import read_image
 from cutpoint.utils import context_block, context_hash, file_stamp
 
@@ -234,8 +242,8 @@ def to_ref(box: Any, size: tuple[int, int], pixels: bool | None = None) -> Rect 
     """A model box ``[x0, y0, x1, y1]`` in reference px, clamped to the frame (None when it is
     no box or nothing of it is inside). Values on a 0-1000 scale of the image (Qwen-VL's
     grounding) unless one is over 1000: then pixels of the image sent (``size``: width,
-    height); ``pixels`` decides it instead (:func:`parse`: once per reply). Discovery's frames keep the source's aspect; x and y scale on their
-    own (:func:`cutpoint.events.discover._ocr_frames`), so the boxes land where OCR's do."""
+    height); ``pixels`` decides it instead (:func:`parse`: once per reply). Discovery's frames keep the source's aspect and
+    map to the reference as OCR's boxes do (:func:`~cutpoint.events.regions.ref_map`)."""
     vals = _numbers(box)
     if vals is None:
         return None
@@ -248,8 +256,13 @@ def to_ref(box: Any, size: tuple[int, int], pixels: bool | None = None) -> Rect 
         px = [vals[0] / 1000 * w, vals[1] / 1000 * h, vals[2] / 1000 * w, vals[3] / 1000 * h]
     x0, x1 = sorted((px[0], px[2]))
     y0, y1 = sorted((px[1], px[3]))
-    sx, sy = REF_W / w, REF_H / h
-    return clamp_box(round(x0 * sx), round(y0 * sy), round((x1 - x0) * sx), round((y1 - y0) * sy))
+    m = ref_map(w, h)
+    return clamp_box(
+        round(m.ref_x(x0)),
+        round(m.ref_y(y0)),
+        round((x1 - x0) * m.to_ref_x),
+        round((y1 - y0) * m.to_ref_y),
+    )
 
 
 def parse(
@@ -666,7 +679,7 @@ def map_hud(
             and hit.get("ref_v") != REF_VERSION
             and other_aspect(frame_dir / f["frame"])
         ):
-            els = None  # boxes made before y scaled with the height (#1085): ask again
+            els = None  # boxes of another frame mapping (REF_VERSION): ask again
         if els is None:
             img = read_image(frame_dir / f["frame"])
             if img is None:
@@ -835,11 +848,12 @@ def apply(
     labels: dict[str, dict[str, str]],
     frames: list[dict[str, Any]],
 ) -> tuple[list[Region], list[dict[str, Any]]]:
-    """Discovery's regions after the map (:func:`settle`): a rule-made feed in a chat box stays
-    a ``feed`` (its lines are filtered when it is read); with a kill feed the map confirmed, a
-    rule-made feed elsewhere that no model named a kill feed stays a feed only when OCR reads
-    feed-like lines in it (:func:`feed_like`; else a ``notice``); the new regions are added
-    (feeds first) and an outside notice region on a new feed leaves ``extra``."""
+    """Discovery's regions after the map (:func:`settle`): a rule-made feed in a chat, webcam or
+    caption box that no model named a kill feed is left out (no kill feed, no HUD); with a kill
+    feed the map confirmed, a rule-made feed elsewhere that no model named a kill feed stays a
+    feed only when OCR reads feed-like lines in it (:func:`feed_like`; else a ``notice``); the
+    new regions are added (feeds first) and an outside notice region on a new feed leaves
+    ``extra``."""
     named = {n for n, v in labels.items() if v.get("label") == "kill_feed"}
     vision_feeds = [r for r in new if r.kind == "feed"]
     judged = bool(frames) and (
@@ -859,15 +873,14 @@ def apply(
                 and not feed_like(frames, _rect(r))[0]
             )
             if excluded:
-                # stays a feed: reading it tells chat from a feed by lines per hour and drops
-                # the events of a chat (ocr_read._drop_chat), as with a feed labelled chat
                 logger.info(
-                    "HUD map: rule-made feed %s@%d,%d %dx%d is no kill feed (a chat "
-                    "box there); kept as a feed so its lines are filtered",
+                    "HUD map: rule-made feed %s@%d,%d %dx%d is no kill feed (a chat, webcam or "
+                    "caption box there); left out",
                     r.name,
                     *_rect(r),
                 )
-            elif bogus:
+                continue
+            if bogus:
                 logger.info(
                     "HUD map: rule-made feed %s@%d,%d %dx%d is no kill feed (OCR reads no feed "
                     "lines); read as a notice",
@@ -893,7 +906,8 @@ def top_up(
       lines in it (:func:`feed_like`; a loadout box becomes a ``notice``, ``"was": "feed"``),
       and the feed is added, taking over a notice or banner region it lies on (hand edits
       included: the rewritten entries are kept as they were in ``top_up.originals``); the preset gets ``"feed": {"row_notices": true}``
-      unless its ``feed`` lists ``kill_words``.
+      unless its ``feed`` lists ``kill_words``, and ``"newest": "top"`` when its feeds' new rows
+      show at the top (:func:`~cutpoint.events.discover.feed_newest`) and it sets no ``newest``.
     * A score readout, an objective banner or a replay marker is added where the preset has no
       region (and no score or replay region of its kind yet).
     * ``discovery.hud_map`` records the map and what changed, so it runs once per game.
@@ -976,7 +990,13 @@ def top_up(
     data["regions"] = regs
     feed_cfg = dict(data.get("feed") or {}) if isinstance(data.get("feed"), dict) else {}
     if feed_added and not feed_cfg.get("kill_words"):
-        data["feed"] = feed_cfg | {"row_notices": True}
+        feed_cfg["row_notices"] = True
+    if feed_added and "newest" not in feed_cfg:  # the end new rows appear at, as discovery
+        rects = [q for r in regs if r.get("kind") == "feed" and (q := rect_of(r)) is not None]
+        if feed_newest(frames, rects)[0] == "top":
+            feed_cfg["newest"] = "top"
+    if feed_cfg:
+        data["feed"] = feed_cfg
     disc = dict(data.get("discovery") or {}) if isinstance(data.get("discovery"), dict) else {}
     data["discovery"] = disc | {"hud_map": hud | {"top_up": changes | {"originals": originals}}}
     return data, changes

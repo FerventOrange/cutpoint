@@ -76,20 +76,32 @@ def test_notice_letters_identical(line: str) -> None:
     assert notice_letters(line) == _old_notice(line)
 
 
-def test_ref_factors_and_box() -> None:
-    for w, h in ((1920, 1080), (1280, 720), (1440, 1080), (2560, 1080), (853, 480)):
-        assert regions.ref_factors(w, h) == (1920 / w, 1080 / h)
+def test_ref_map_of_16x9_and_box() -> None:
+    """A 16:9 frame, and one within 2% of it, maps as the per-axis factors did (#1265), to the
+    bit."""
+    for w, h in ((1920, 1080), (1280, 720), (2560, 1440), (3840, 2160), (1366, 768), (854, 480)):
+        m = regions.ref_map(w, h)
+        assert (m.to_ref_x, m.to_ref_y, m.ox, m.oy) == (1920 / w, 1080 / h, 0.0, 0.0)
+        assert (m.to_px_x, m.to_px_y) == (w / 1920, h / 1080)
     box = [[np.float32(3.5), 7], [40, np.float32(7.25)], [40, 30], [3.5, 30]]
-    ref = (100, 50, 1920 / 1280, 1080 / 720)
-    rx, ry, sx, sy = ref
+    rx, ry, sx, sy = 100, 50, 1920 / 1280, 1080 / 720
     old = [
         ocr_read._plain((rx + min(p[0] for p in box)) * sx),
         ocr_read._plain((ry + min(p[1] for p in box)) * sy),
         ocr_read._plain((rx + max(p[0] for p in box)) * sx),
         ocr_read._plain((ry + max(p[1] for p in box)) * sy),
     ]
-    assert ocr_read.ref_box(box, ref) == old
-    assert all(type(a) is type(b) for a, b in zip(ocr_read.ref_box(box, ref), old, strict=True))
+    new = ocr_read.ref_box(box, (rx, ry, regions.ref_map(1280, 720)))
+    assert new == old
+    assert all(type(a) is type(b) for a, b in zip(new, old, strict=True))
+    sx, sy = 1920 / 1366, 1080 / 768  # within 2% of 16:9: x and y still scale apart
+    old = [
+        ocr_read._plain((rx + min(p[0] for p in box)) * sx),
+        ocr_read._plain((ry + min(p[1] for p in box)) * sy),
+        ocr_read._plain((rx + max(p[0] for p in box)) * sx),
+        ocr_read._plain((ry + max(p[1] for p in box)) * sy),
+    ]
+    assert ocr_read.ref_box(box, (rx, ry, regions.ref_map(1366, 768))) == old
 
 
 def _old_staying_lines(frames, text_spans, text_keys, max_gap):

@@ -501,6 +501,41 @@ def test_a_misread_killer_of_a_vehicle_victim_is_one_line() -> None:
     assert len(tr.events) == 2
 
 
+def _word_feed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shows: list) -> list[tuple]:
+    """The kills of a kill-word feed (no ``row_notices``) showing ``shows``."""
+    from ocr_menus_helpers import FEED, NOTICE, _Engine, _feed_preset, _run  # noqa: PLC0415
+
+    events, _ = _run(
+        tmp_path, monkeypatch, _Engine(_screen_of(shows), (NOTICE, FEED)), _feed_preset()
+    )
+    return _kills(events)
+
+
+def test_a_second_kill_by_one_killer_after_the_first_row_left_is_a_kill_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Within the tracker's 8 s, the same killer key with a clearly different victim."""
+    shows = [
+        ("Alder killed Boxer", 1410, 100, 10.0, 13.0),
+        ("Alder killed Crane", 1410, 100, 15.0, 18.0),  # 5 s later, the first row gone
+    ]
+    assert _word_feed(tmp_path, monkeypatch, shows) == [
+        ("Alder", "Boxer", 10.0),
+        ("Alder", "Crane", 15.0),
+    ]
+
+
+def test_a_victim_read_with_ocr_noise_stays_one_kill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shows = [
+        ("Alder killed Boxer", 1410, 100, 10.0, 12.0),
+        ("Alder killed 8oxer", 1410, 100, 12.5, 14.0),  # the row missed, then misread
+    ]
+    kills = _word_feed(tmp_path, monkeypatch, shows)
+    assert [(k, t) for k, _, t in kills] == [("Alder", 10.0)]
+
+
 # ------------------------------------------------------------------------ labels
 
 

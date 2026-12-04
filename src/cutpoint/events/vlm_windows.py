@@ -35,7 +35,7 @@ from cutpoint.config import source_path
 from cutpoint.errors import FFmpegError
 from cutpoint.events.audio_events import CHEERING, LAUGHTER, REACTION_GROUPS, SCREAM
 from cutpoint.events.common import Source, layer_cache_path, transcript_excerpt
-from cutpoint.events.eventtypes import BANNER_PAYOFFS, BANNER_SEED, EventType, first_match
+from cutpoint.events.eventtypes import BANNER_SEED, BANNER_SEEDS, EventType, first_match
 from cutpoint.events.regions import HudPreset, is_installed_path, load_preset
 from cutpoint.ffmpeg_utils import grab_images
 from cutpoint.utils import clock, context_block, context_hash, json_object
@@ -420,14 +420,14 @@ def resolve_counts(
 
 def _banner_seed(text: str) -> float | None:
     """VLM seed of a banner whose upper-case text is ``text``, from the one banner list
-    (:data:`~cutpoint.events.eventtypes.BANNER_PAYOFFS`): None when the text is a no-seed
+    (:data:`~cutpoint.events.eventtypes.BANNER_SEEDS`): None when the text is a no-seed
     phrase, else the highest seed of the phrases it holds as whole words, else
     :data:`~cutpoint.events.eventtypes.BANNER_SEED`."""
-    if BANNER_PAYOFFS.get(text, 0.0) is None:
+    if BANNER_SEEDS.get(text, 0.0) is None:
         return None
     seeds = [
         v
-        for k, v in BANNER_PAYOFFS.items()
+        for k, v in BANNER_SEEDS.items()
         if v is not None and re.search(rf"(?<![A-Z0-9]){re.escape(k)}(?![A-Z0-9])", text)
     ]
     return max(seeds, default=BANNER_SEED)
@@ -762,7 +762,7 @@ def _media_content(
         content.append({"type": "text", "text": f"Frame {i + 1} @ {i * step:.1f}s:"})
         content.append({"type": "image", "jpeg": jpg})
     if params.transcript:
-        ex = transcript_excerpt(transcript_lines, src.name, win.start, win.end)
+        ex = transcript_excerpt(transcript_lines, src.path, win.start, win.end)
         content.append(
             {
                 "type": "text",

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import functools
 import io
-import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -24,6 +23,7 @@ from cutpoint import assemble as asm
 from cutpoint import cache, capabilities, crash, srt, stage
 from cutpoint import ffmpeg_utils as fu
 from cutpoint.errors import FFmpegError
+from cutpoint.ffmpeg_utils import find_tool
 from cutpoint.pano import x3
 
 
@@ -533,14 +533,14 @@ def test_x3_failed_probe_is_not_cached(monkeypatch, tmp_path):
 def clip(tmp_path) -> Path:
     """2 s, 64x48, 10 fps test pattern with a 440 Hz tone (skips without libx264)."""
     encoders = subprocess.run(
-        [shutil.which("ffmpeg"), "-hide_banner", "-encoders"], capture_output=True, text=True
+        [find_tool("ffmpeg"), "-hide_banner", "-encoders"], capture_output=True, text=True
     ).stdout
     if "libx264" not in encoders:
         pytest.skip("ffmpeg has no libx264 encoder")
     out = tmp_path / "clip.mp4"
     subprocess.run(
         [
-            shutil.which("ffmpeg"),
+            find_tool("ffmpeg"),
             "-v",
             "error",
             "-f",

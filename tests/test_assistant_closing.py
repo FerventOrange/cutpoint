@@ -177,7 +177,7 @@ def test_a_cut_off_closing_round_still_names_the_cut_off() -> None:
     assert turn.status == "failed" and "cut off" in (turn.error or "")
 
 
-# -- the view limit closes the turn ---------------------------------------------------------------
+# -- the view limit refuses a view, not the lookups ---------------------------------------------------------------
 
 
 @pytest.fixture
@@ -205,27 +205,28 @@ def run_viewing(fake: FakeProvider, sheets: Any) -> session.Turn:
     return turn
 
 
-@pytest.mark.parametrize("then", ["answers", "keeps viewing"])
-def test_a_view_refused_for_the_limit_makes_the_next_round_the_closing_one(
-    sheets: Any, then: str
+def test_a_view_refused_for_the_limit_keeps_the_other_tools(
+    sheets: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    views = [call("view_moment", id="m1"), call("view_moment", id="m2")]  # the cap is 1 here
-    more = [answer(FOUND_NONE)] if then == "answers" else lookups(5, "view_moment")
-    fake = FakeProvider([*views, *more])
+    """#1478: a second view at a cap of 1 is refused with a message; the next round still
+    offers find_words and the other lookups, and is no closing round. A 16k context with the
+    cap of 1, so the refusal is not left out for room (at 8k with a sheet it may be)."""
+    monkeypatch.setattr(watch, "view_cap", lambda _p: 1)
+    views = [call("view_moment", id="m1"), call("view_moment", id="m2")]
+    fake = FakeProvider([*views, call("find_moments", query="jump"), answer(FOUND_NONE)])
+    fake.context_tokens = 16384
     turn = run_viewing(fake, sheets)
     assert watch.view_cap(fake) == 1
     assert turn.status == "done" and turn.error is None
     refused = results(fake.requests[2])[-1]
-    assert "limit is reached; answer the user now" in refused
-    assert tool_names(fake.requests[2]) == [toolcalls.FINAL_TOOL] and closing_noted(
-        fake.requests[2]
+    assert "limit is reached; use the other tools" in refused
+    offered = tool_names(fake.requests[2])
+    assert (
+        "find_words" in offered
+        and "find_moments" in offered
+        and not closing_noted(fake.requests[2])
     )
-    if then == "answers":
-        assert len(fake.requests) == 3 and replies(turn) == [FOUND_NONE]
-    else:  # well before the rounds run out
-        assert len(fake.requests) == 4
-        (text,) = replies(turn)
-        assert "viewed m1" in text
+    assert not results(fake.requests[3])[-1].startswith("error")  # the lookup ran
 
 
 # -- hosted adapters ------------------------------------------------------------------------------

@@ -29,11 +29,30 @@ def overlap(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
     The smaller, not ``a``'s own: in the 360 QA the wearer's duplicate box is the larger
     one (a head and shoulders box around the self-tagged lower half, e.g. 0.21 x 0.95
-    around 0.20 x 0.48), which a share of ``a`` misses. The cost: a small self box inside
-    a friend's box at the edge hides that friend's edge cut too.
+    around 0.20 x 0.48), which a share of ``a`` misses. That alone also matches a small
+    self box inside a friend's box: use :func:`duplicates` to tell the wearer's duplicate.
     """
     inter, aa, ab = _inter_areas(a, b)
     return inter / np.maximum(np.minimum(aa[:, None], ab[None, :]), 1e-9)
+
+
+# A duplicate of the wearer's self box is at most this many times its area. PROVISIONAL: 3 is
+# from one example (the 0.21 x 0.95 head and shoulders box around the 0.20 x 0.48 self-tagged
+# lower half, a ratio of about 2); to be settled on real 360 footage (see the 360 QA notes).
+SELF_DUPLICATE_MAX_RATIO = 3.0
+
+
+def duplicates(
+    a: np.ndarray, b: np.ndarray, thr: float, max_ratio: float = SELF_DUPLICATE_MAX_RATIO
+) -> np.ndarray:
+    """``(N, M)``: each box in ``a`` ``(N, 4)`` is a duplicate of each self box in ``b``
+    ``(M, 4)``: :func:`overlap` of at least ``thr`` and not more than ``max_ratio`` times
+    the area of the self box. A friend's box that merely contains a small self box (the
+    wearer's arm or gear at the edge) is far larger than it, so it is not suppressed and
+    its edge cut still counts."""
+    inter, aa, ab = _inter_areas(a, b)
+    share = inter / np.maximum(np.minimum(aa[:, None], ab[None, :]), 1e-9)
+    return (share >= thr) & (aa[:, None] <= max_ratio * ab[None, :])
 
 
 def nms(frames: np.ndarray, scores: np.ndarray, boxes: np.ndarray, thr: float) -> np.ndarray:

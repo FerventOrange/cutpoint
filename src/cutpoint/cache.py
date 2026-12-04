@@ -9,15 +9,18 @@ import io
 import json
 import logging
 import os
+import re
+import shutil
 import signal
 import socket
 import tempfile
 import time
+import uuid
 import zipfile
 import zlib
 from collections.abc import Callable, Collection, Iterator
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
 from cutpoint import paths, procs, state
@@ -133,11 +136,17 @@ class HeldOutputs:
         """Stop holding and apply the held changes in two phases: every file is staged
         first (a temp file in its folder, missing folders created, the mode of
         :func:`match_mode`); if any of that fails, the temp files and the new folders are
-        removed and the project is left untouched. Only then are the deletions made and the
-        temp files renamed onto their files (retried while locked, as :func:`save_bytes`), with
-        Ctrl+C, Ctrl+Break and SIGTERM deferred (:func:`_deferred_interrupts`). A file in
-        ``durable`` is flushed to disk (``fsync``) when staged and, on POSIX, its folder after
-        the renames, as :func:`save_bytes` does with ``durable``."""
+        removed and the project is left untouched. Only then, with Ctrl+C, Ctrl+Break and
+        SIGTERM deferred (:func:`_deferred_interrupts`), each file to replace or delete gets a
+        backup (``<name>.<hex>.bak``, a hard link) and the temp files are renamed onto their
+        files (retried while locked, as :func:`save_bytes`), so a file never goes missing. If a
+        rename fails, the files already changed are put back from their backups and the new
+        folders removed: the project has all the old files or all the new ones. A power cut or
+        a kill in the swap itself leaves ``*.bak`` files and the :data:`SAVING` marker,
+        which the next :func:`hold_outputs` on the folder restores from (marker present) or
+        deletes (no marker). A file in ``durable`` is flushed to disk
+        (``fsync``) when staged and, on POSIX, its folder after the renames, as
+        :func:`save_bytes` does with ``durable``."""
         with contextlib.suppress(ValueError):
             _HOLDS.remove(self)
         files, self.files = self.files, {}
@@ -166,21 +175,209 @@ class HeldOutputs:
                         tmp.unlink(missing_ok=True)
                     staged = []
                     raise
-            # A cancel in here takes effect once every file is in place: the project gets the
-            # whole new set, never part of it next to the old files.
-            with _deferred_interrupts():
-                for path, data in files.items():
-                    if data is None:
-                        path.unlink(missing_ok=True)
-                for tmp, path in staged:
-                    # os.replace, not Path.replace: tests patch cache.os.replace
-                    retry_locked(partial(os.replace, tmp, path), path, "replace")
+                # A cancel in here takes effect once the swap is done (or undone): the
+                # project never keeps part of the new set next to the old files.
+                with _deferred_interrupts():
+                    deleted = [path for path, data in files.items() if data is None]
+                    try:
+                        _swap(staged, deleted, self.folder, self.names)
+                    except BaseException:
+                        for tmp, _ in staged:  # before created_dirs removes the empty folders
+                            with contextlib.suppress(OSError):
+                                tmp.unlink(missing_ok=True)
+                        raise
             for folder in dict.fromkeys(path.parent for _, path in staged if path in durable):
                 _fsync_dir(folder)
         finally:
             for tmp, _ in staged:  # those not renamed (a rename failed or was interrupted)
                 with contextlib.suppress(OSError):
                     tmp.unlink(missing_ok=True)
+
+
+# Cutpoint's marker of a save in progress in the held folder (not a lock: no ``.cutpoint-lock``)
+SAVING = ".held-outputs.cutpoint-saving"
+# the temp files of a held save: <held name>.<8 characters of tempfile's alphabet>.tmp
+HELD_TMP = re.compile(r"[^/\\]+\.(?:json|txt|jpg|npz)\.[a-z0-9_]{8}\.tmp")
+_BACKUP = re.compile(r"^(?P<name>.+)\.[0-9a-f]{8}\.bak$")  # <name>.<hex>.bak, see _swap
+
+
+def _drop(path: Path) -> None:
+    """Delete ``path`` (retried while locked); a failure is a WARNING, never an error."""
+    try:
+        retry_locked(partial(path.unlink, missing_ok=True), path, "delete")
+    except OSError as err:
+        logger.warning("Could not remove %s: %s", path, err)
+
+
+def _swap(
+    staged: list[tuple[Path, Path]], deleted: list[Path], folder: Path, names: Collection[str]
+) -> None:
+    """Replace each file of ``staged`` (temp file, its file) with its temp file and delete the
+    files of ``deleted``, all or nothing. Every existing file first gets a backup in its
+    folder (a hard link, a copy where links fail), so a file never goes missing: the temp
+    file replaces it in one rename. If any step fails, the files already changed are put back
+    from their backups (new ones removed) and the error re-raised; when it all worked the
+    backups are removed. The :data:`SAVING` marker of ``folder`` is written before anything is
+    touched and removed at the end, after a good save or a complete rollback: a marker left
+    behind tells :func:`_heal_backups` that a save stopped midway, and has what it needs to
+    undo it (JSON ``{"names", "created", "temps"}``: the hold's names, which that heal covers
+    even when it is another hold's, the files this save creates and its temp files, all
+    relative to ``folder``)."""
+    marker = folder / SAVING
+    if folder.is_dir():  # not yet there: nothing to back up either
+        rel = lambda p: p.relative_to(folder).as_posix()  # noqa: E731
+        made = [rel(path) for _, path in staged if not os.path.lexists(path)]
+        doc = {"names": sorted(names), "created": made, "temps": [rel(t) for t, _ in staged]}
+        marker.write_bytes(json.dumps(doc).encode("utf-8"))
+    clean = True  # the rollback put everything back
+    backups: list[tuple[Path, Path]] = []  # (backup, its file)
+    changed: list[Path] = []  # replaced, created or deleted
+    try:
+        for path in [*deleted, *(path for _, path in staged)]:
+            if not os.path.lexists(path):
+                continue
+            backup = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.bak")
+            try:
+                os.link(path, backup)
+            except OSError:  # no links here (another filesystem, FAT, exFAT): a copy
+                shutil.copy2(path, backup)
+            backups.append((backup, path))
+        for tmp, path in staged:
+            # os.replace, not Path.replace: tests patch cache.os.replace
+            retry_locked(partial(os.replace, tmp, path), path, "replace")
+            changed.append(path)
+        for path in deleted:
+            retry_locked(partial(path.unlink, missing_ok=True), path, "delete")
+            changed.append(path)
+    except BaseException:
+        backed = {path for _, path in backups}
+        for path in changed:
+            if path in backed:
+                continue  # the restore below replaces it
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as err:  # a new file stays; the old ones are still put back
+                logger.error("Could not remove %s: %s", path, err)
+        for backup, path in reversed(backups):
+            try:
+                if path in changed:
+                    retry_locked(partial(os.replace, backup, path), path, "replace")
+                backup.unlink(missing_ok=True)  # (gone after the replace)
+            except OSError as err:  # the old file stays under its backup name
+                clean = False
+                logger.error("Could not restore %s from %s: %s", path, backup, err)
+        if clean:
+            _drop(marker)
+        raise
+    _drop(marker)  # the save is done: from here a kill must not undo it
+    if os.path.lexists(marker):
+        return  # could not be removed: keep the backups, a heal then undoes the save whole
+    for backup, _ in backups:
+        _drop(backup)
+
+
+def _inside(folder: Path, name: Any) -> bool:
+    """Whether ``name`` (read from a marker, so not trusted) is a relative name of a file or
+    folder inside ``folder``: no absolute path of either OS, no ``..``."""
+    if not isinstance(name, str) or not name:
+        return False
+    if PurePosixPath(name).is_absolute() or PureWindowsPath(name).is_absolute():
+        return False
+    if ".." in PurePosixPath(name).parts or ".." in PureWindowsPath(name).parts:
+        return False
+    try:
+        return (folder / name).resolve().is_relative_to(folder.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def _heal_backups(folder: Path, names: Collection[str]) -> None:
+    """Clean up after a commit that was killed in its swap (:func:`_swap`). With the
+    :data:`SAVING` marker in ``folder`` the save stopped midway and is undone as a whole: every
+    ``<name>.<hex>.bak`` of ``names`` (or in a folder of them) goes back over its file, the
+    files the save created and its temp files are removed, then the marker. Without the marker
+    nothing is restored (a file a finished save deleted on purpose stays gone) and the backups
+    are deleted. What the marker names is trusted only inside ``folder``; it names what its
+    save held, which is covered too (another hold's heal may come first). A marker that is not
+    readable, or that is a plain list (an older format: names only), leaves what it can."""
+    marker = folder / SAVING
+    marked = marker.is_file()
+    leftovers: list[str] = []  # created files and temp files of the killed save
+    if marked:
+        try:
+            doc = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            doc = None
+
+        def valid(listed: Any) -> list[str]:
+            return [n for n in listed if _inside(folder, n)] if isinstance(listed, list) else []
+
+        if isinstance(doc, list):
+            doc = {"names": doc}
+        if isinstance(doc, dict):
+            names = {*names, *valid(doc.get("names"))}
+            leftovers = [*valid(doc.get("created")), *valid(doc.get("temps"))]
+    healed = True
+    for name in names:
+        top = folder / name
+        try:
+            found = list(top.rglob("*.bak")) if top.is_dir() else list(folder.glob(f"{name}.*.bak"))
+        except OSError:
+            continue
+        for bak in sorted(found):
+            m = _BACKUP.match(bak.name)
+            if m is None or not bak.is_file():
+                continue
+            target = bak.with_name(m["name"])
+            if not marked:
+                _drop(bak)
+                continue
+            try:
+                retry_locked(partial(os.replace, bak, target), target, "replace")
+                _drop(bak)  # (still there when both were one file)
+                logger.info("Restored %s (a run ended in the middle of a save)", target)
+            except OSError as err:
+                healed = False
+                logger.warning("Could not restore %s from %s: %s", target, bak.name, err)
+    for rel in leftovers:
+        _drop_with_empty_parents(folder, folder / rel)
+    for name in names:  # a kill while staging, before the marker: its temp files
+        top = folder / name
+        try:
+            tmps = top.rglob("*.tmp") if top.is_dir() else folder.glob(f"{name}.*.tmp")
+            for tmp in [t for t in tmps if HELD_TMP.fullmatch(t.name)]:
+                _drop_with_empty_parents(folder, tmp)  # and the folders staging made
+        except OSError:
+            continue
+    if marked and healed:
+        _drop(marker)
+    elif marked:  # not everything is back: keep what is left to restore, not the lists
+        try:
+            marker.write_bytes(json.dumps({"names": sorted(names)}).encode("utf-8"))
+        except OSError as err:  # the next heal deletes the lists' files again: they are gone
+            logger.warning("Could not update %s: %s", marker, err)
+
+
+def _drop_with_empty_parents(folder: Path, path: Path) -> None:
+    """Delete ``path`` (:func:`_drop`), then its parent folders inside ``folder`` that are
+    empty now (a save or its staging made them), never ``folder`` itself."""
+    _drop(path)
+    for parent in path.parents:
+        if parent == folder or not parent.is_relative_to(folder):
+            break
+        try:
+            parent.rmdir()
+        except OSError:  # not empty (or gone): the folders above are not empty either
+            break
+
+
+def heal_project(folder: Path) -> None:
+    """Undo a save that a kill stopped midway in the project ``folder`` (its :data:`SAVING`
+    marker, :func:`_heal_backups` over the names the marker lists), so a command reads the old
+    files, never a mix. Call it holding the project's run lock (another run's save in progress
+    has a marker too); without a marker it does nothing."""
+    if (folder / SAVING).is_file():
+        _heal_backups(folder, ())
 
 
 # Ctrl+C, and the stop signal the CLI raises KeyboardInterrupt for while a command runs:
@@ -261,6 +458,7 @@ def hold_outputs(folder: Path, names: Collection[str]) -> Iterator[HeldOutputs]:
     disk until :meth:`HeldOutputs.commit` (the yielded object). Leaving the block without a
     commit drops them.
     """
+    _heal_backups(folder, names)
     hold = HeldOutputs(folder, names)
     _HOLDS.append(hold)
     try:
