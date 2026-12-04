@@ -501,9 +501,10 @@ class _Stop(BaseException):
     """Ends a read when the reader is made."""
 
 
-def _read_setup(tmp_path, monkeypatch, size: tuple[int, int]) -> dict[str, Any]:
+def _read_setup(tmp_path, monkeypatch, size: tuple[int, int], frames: int = 6) -> dict[str, Any]:
     """The text scale the OCR read gives its reader and interpretation, and its raw key, for
-    a source probed at ``size`` (its picture found in :func:`_letterboxed` frames)."""
+    a source probed at ``size`` (its picture found in ``frames`` :func:`_letterboxed` frames);
+    ``src``: the source."""
     seen: dict[str, Any] = {}
     preset = regions.preset_from_dict({"game": "g", "regions": []})
     monkeypatch.setattr(killfeed, "game_key_for_path", lambda *_a, **_k: "g")
@@ -514,7 +515,7 @@ def _read_setup(tmp_path, monkeypatch, size: tuple[int, int]) -> dict[str, Any]:
         "probe",
         lambda _p: type("I", (), {"width": size[0], "height": size[1], "duration": 5.0}),
     )
-    monkeypatch.setattr(picture, "_decoded", lambda _s: _letterboxed())
+    monkeypatch.setattr(picture, "_decoded", lambda _s: _letterboxed(frames))
     real = killfeed._raw_store
 
     def raw_store(*a, **k):
@@ -537,6 +538,7 @@ def _read_setup(tmp_path, monkeypatch, size: tuple[int, int]) -> dict[str, Any]:
     src.cdir.mkdir()
     with pytest.raises(_Stop):
         killfeed.detect_ocr_events(src, OcrParams(), object())
+    seen["src"] = src
     return seen
 
 
@@ -566,6 +568,100 @@ def test_the_raw_key_of_a_non_16x9_source_follows_its_picture(tmp_path, monkeypa
         keys.append(killfeed._raw_store(_src(tmp_path, name), key, can_read=True).key)
     assert keys[0] != keys[1]
     assert keys[1]["picture"] == picture.frame_picture(1080, 1920).key()
+
+
+def _complete_read(src: Source, key: dict[str, Any]) -> str:
+    """A complete raw read of ``src`` for ``key`` as a reading run keys it; its folder name."""
+    store = killfeed._raw_store(src, key, can_read=True)
+    store.start(0, {"width": 1080, "height": 1920, "duration": 5.0})
+    store.finish({})
+    return store.folder.name
+
+
+@pytest.mark.parametrize("later", [None, "found"])
+def test_a_replay_finds_a_read_made_while_the_picture_was_not_cached(tmp_path, monkeypatch, later):
+    """The read's picture came from too few distinct frames (the whole frame, not cached); a
+    run that reads no footage replays it, also after a picture was cached since (#1560)."""
+    key = ocr_raw.raw_key(3.0, [], "bottom", 0.5, [])
+    monkeypatch.setattr(
+        killfeed, "probe", lambda _p: type("I", (), {"width": 1080, "height": 1920})
+    )
+    monkeypatch.setattr(picture, "_decoded", lambda _s: _letterboxed(2))
+    src = _src(tmp_path)
+    made = _complete_read(src, key)
+    assert picture.cached_picture(src) is None
+    if later:
+        picture.source_picture(src, LB_SIZE, _letterboxed)
+        assert picture.cached_picture(src) is not None
+    monkeypatch.setattr(killfeed, "probe", lambda _p: pytest.fail("probed"))
+    monkeypatch.setattr(picture, "_decoded", lambda _s: pytest.fail("decoded"))
+    store = killfeed._raw_store(src, key, can_read=False)
+    assert store.folder.name == made
+    assert (store.meta() or {}).get("complete")
+    assert store.key["picture"] == picture.frame_picture(1080, 1920).key()
+
+
+@pytest.mark.parametrize("left", ["unmapped", "interrupted"])
+def test_a_replay_passes_over_a_read_it_cannot_replay(tmp_path, monkeypatch, left):
+    """An old read keyed without the mapping (made before #1265), or an interrupted read under
+    the picture cached since, does not hide the complete read made before (#1560)."""
+    key = ocr_raw.raw_key(3.0, [], "bottom", 0.5, [])
+    monkeypatch.setattr(
+        killfeed, "probe", lambda _p: type("I", (), {"width": 1080, "height": 1920})
+    )
+    monkeypatch.setattr(picture, "_decoded", lambda _s: _letterboxed(2))
+    src = _src(tmp_path)
+    info = {"width": 1080, "height": 1920, "duration": 5.0}
+    if left == "unmapped":
+        old = ocr_raw.RawStore(src.cdir, key)
+        old.start(0, info)
+        old.finish({})
+    made = _complete_read(src, key)
+    if left == "interrupted":
+        picture.source_picture(src, LB_SIZE, _letterboxed)
+        killfeed._raw_store(src, key, can_read=True).start(0, info)  # never finished
+    store = killfeed._raw_store(src, key, can_read=False)
+    assert store.folder.name == made
+    assert (store.meta() or {}).get("complete")
+
+
+def test_a_replay_only_run_replays_a_read_made_while_the_picture_was_not_cached(
+    tmp_path, monkeypatch
+):
+    seen = _read_setup(tmp_path, monkeypatch, LB_SIZE, frames=2)
+    src = seen["src"]
+    assert picture.cached_picture(src) is None
+    store = ocr_raw.RawStore(src.cdir, seen["key"])
+    store.start(0, {"width": LB_SIZE[0], "height": LB_SIZE[1], "duration": 5.0})
+    store.finish({})
+    monkeypatch.setattr(killfeed, "probe", lambda _p: pytest.fail("probed"))
+    monkeypatch.setattr(picture, "_decoded", lambda _s: pytest.fail("decoded"))
+    _events, stats = killfeed.detect_ocr_events(src, OcrParams(), None)
+    assert stats.get("replayed") is True
+    assert seen["key"] == store.key
+
+
+def test_a_replay_takes_no_read_of_other_settings_or_without_a_picture(tmp_path, monkeypatch):
+    key = ocr_raw.raw_key(3.0, [], "bottom", 0.5, [])
+    src = _src(tmp_path)
+    mapped = {"mapping": regions.REF_VERSION}
+    for other in (
+        ocr_raw.raw_key(2.0, [], "bottom", 0.5, []) | mapped | {"picture": LETTERBOX.key()},
+        key | mapped,  # no picture: made before #1533
+    ):
+        old = ocr_raw.RawStore(src.cdir, other)
+        old.start(0, {"width": 1080, "height": 1920, "duration": 5.0})
+        old.finish({})
+    store = killfeed._raw_store(src, key, can_read=False)
+    assert store.key == ocr_raw.RawStore(src.cdir, key).key and store.meta() is None
+
+
+def test_a_16x9_replay_without_a_read_writes_nothing(tmp_path):
+    src = _src(tmp_path)
+    key = ocr_raw.raw_key(3.0, [], "bottom", 0.5, [])
+    store = killfeed._raw_store(src, key, can_read=False)
+    assert store.key == ocr_raw.RawStore(src.cdir, key).key
+    assert not list(src.cdir.iterdir())
 
 
 # --------------------------------------------------------------------------- 16:9 unchanged
