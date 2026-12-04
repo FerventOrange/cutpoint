@@ -313,6 +313,9 @@ def _bin_settings(guid: str) -> tuple[int, int | None]:
     """
     import winreg  # noqa: PLC0415
 
+    if sys.platform != "win32":
+        raise ImportError("the Windows registry exists only on Windows")
+
     key = rf"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}"
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:  # type: ignore[attr-defined]
         try:
@@ -329,6 +332,9 @@ def _policy() -> tuple[bool, int | None]:
     """``(NoRecycleFiles, RecycleBinSize in percent or None)`` set by Group Policy (HKCU and HKLM
     ``...\\Policies\\Explorer``)."""
     import winreg  # noqa: PLC0415
+
+    if sys.platform != "win32":
+        raise ImportError("the Windows registry exists only on Windows")
 
     no_recycle, percent = False, None
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):  # type: ignore[attr-defined]
