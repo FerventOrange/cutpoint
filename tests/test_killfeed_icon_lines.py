@@ -260,3 +260,47 @@ def test_a_name_over_coloured_terrain_is_no_icon_line(s: float) -> None:
 def test_an_icon_line_on_a_dark_feed_stays_a_kill(s: float, text: str) -> None:
     (ev,) = _parse(_icon_row(s), text, s)
     assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
+
+
+# --------------------------------------------------------------------------- gap width
+
+
+def _gapped(h: int, gap: float, fill: str) -> np.ndarray:
+    """A blue name box (6 letters), a gap of ``gap`` crop heights on a dark feed and an orange
+    name box (7 letters), ``h`` px tall: in the gap a white gun in a black box (``"icon"``), a
+    pale cream bar (``"bar"``, a weapon's bar between the names) or the dim strokes of a faded
+    glyph next to a space (``"faded"``)."""
+    wa, wg, wb = 4 * h, round(gap * h), round(4.6 * h)
+    img = np.full((h, wa + wg + wb, 3), 25, np.uint8)
+    img[:, :wa] = BLUE
+    img[:, wa + wg :] = ORANGE
+    for x in [*range(3, wa - 3, h // 3), *range(wa + wg + 3, wa + wg + wb - 3, h // 3)]:
+        img[h // 4 : h - h // 4, x : x + 2] = WHITE
+    mid = slice(h // 3, h - h // 3)
+    if fill == "icon":
+        img[mid, wa + 2 : wa + wg - 2] = WHITE
+    elif fill == "bar":
+        img[mid, wa + 2 : wa + wg - 2] = (200, 225, 235)  # cream: too pale for a colour
+    else:
+        img[h // 3, wa + 2 : wa + h // 3] = 70  # a faded "=" at the name's end, then a space
+        img[h - h // 3, wa + 2 : wa + h // 3] = 70
+    return img
+
+
+def _kill_types(img: np.ndarray) -> list[str]:
+    h, w = img.shape[:2]
+    return [
+        e["type"]
+        for e in FeedParser(ICON, (), h / 30).parse(img, [_item(0, w, "KipperAlderan", h)])
+    ]
+
+
+@pytest.mark.parametrize("h", [30, 17])  # a 1080p feed row and the same row in a letterbox
+def test_a_faded_glyph_and_a_space_are_no_icon_gap(h: int) -> None:
+    assert "kill" not in _kill_types(_gapped(h, 1.05, "faded"))
+
+
+@pytest.mark.parametrize("h", [30, 17])
+@pytest.mark.parametrize(("fill", "gap"), [("icon", 1.4), ("bar", 1.35)])
+def test_an_icon_or_a_weapon_bar_between_names_stays_a_kill(h: int, fill: str, gap: float) -> None:
+    assert _kill_types(_gapped(h, gap, fill)) == ["kill"]

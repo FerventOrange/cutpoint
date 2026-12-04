@@ -251,8 +251,9 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # menu tab row, whose right part _icon_name rejects. A gap whose top or bottom row (the
 # background around the text) is ICON_EDGE or more coloured is no icon gap: the coloured
 # columns there are the background (bright terrain behind the feed), not names, and the gap is
-# a name's own text over it (#1565).
-ICON_GAP = 1.0
+# a name's own text over it (#1565). ICON_GAP is 1.2, not 1.0: a faded glyph and a space inside
+# a name measured 1.00-1.10 crop heights, weapon icons and bars between names 1.35-1.70 (#1565).
+ICON_GAP = 1.2
 ICON_EDGE = 0.2
 ICON_SAT = 60
 ICON_VAL = 90
