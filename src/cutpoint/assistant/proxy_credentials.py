@@ -577,9 +577,24 @@ class CredentialStore:
                 if current is None:
                     return
                 stored = self._load(ring)
+                names = set(marker.get("managed", []))
+                managed = names
+                if final:
+                    # after a login or logout (checkpoint): a managed name whose runtime file
+                    # is gone (a logout deleted it) has nothing left to clean up, so it is
+                    # dropped, and has_saved_login stops counting it at once; a name whose
+                    # file is still there stays managed. Also when a periodic sync already
+                    # committed the logout's snapshot (nothing to commit here).
+                    managed = {
+                        n
+                        for n in names
+                        if (self.auth_dir / n).exists() or (self.auth_dir / n).is_symlink()
+                    }
                 if stored is None or current != stored:
                     self._commit(ring, current)
-                    self._write_marker("active", set(marker.get("managed", [])) | set(current))
+                    self._write_marker("active", managed | set(current))
+                elif managed | set(current) != names:
+                    self._write_marker("active", managed | set(current))
                 self._synced_digest = self._digest(current)
         except FolderBusyError:
             if final:

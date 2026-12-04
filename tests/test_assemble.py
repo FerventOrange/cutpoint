@@ -505,39 +505,98 @@ def test_concat_copy_keeps_the_audio_of_clips_that_start_after_zero(tmp_path):
     assert _db(pcm, 2.1, 3.9) > -25.0
 
 
-class _Transcribed(Exception):
-    """Raised by the stub Transcriber once its arguments are recorded."""
-
-
-@pytest.mark.parametrize("language", [None, "de"], ids=["auto", "forced"])
-def test_burned_in_captions_transcribe_in_the_analysis_language(tmp_path, monkeypatch, language):
-    """#371: ``assemble --captions`` transcribes in the language the project's analysis
-    forced (highlights.json ``settings.language``); an auto-detect project passes None."""
-    project = tmp_path / "proj"
-    clips_dir = project / "clips"
-    clips_dir.mkdir(parents=True)
-    (clips_dir / "001_a.mp4").write_bytes(b"x")
-    hl = {"settings": {"language": language}}
-    (project / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
-    seen: list[dict] = []
-
-    def transcriber(**kw):
-        seen.append(kw)
-        raise _Transcribed
+def _captioned_assemble(monkeypatch, clips_dir: Path, loudnorm: bool) -> jsonout.Result:
+    """``assemble --captions`` of ``clips_dir`` with ffmpeg replaced; a transcription fails
+    the test."""
 
     def join(files, infos, clips_dir, out, *a, **_kw):
         out.write_bytes(b"joined")
         return 0.0
 
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")  # no encoder probe
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 3.0))
     monkeypatch.setattr(assemble, "peak_filters", lambda _d, files, *_a: [""] * len(files))
     monkeypatch.setattr(assemble, "_join", join)
-    monkeypatch.setattr(assemble, "extract_audio", lambda *a, **k: None)
+    monkeypatch.setattr(assemble, "run", lambda args, **_: Path(args[-1]).write_bytes(b"v"))
     monkeypatch.setattr(assemble, "loudnorm_filter", lambda stage: "volume=0dB")
-    monkeypatch.setattr(assemble, "Transcriber", transcriber)
-    with pytest.raises(_Transcribed):
-        assemble.assemble(clips_dir, join=assemble.JoinOptions(captions=True, loudnorm=True))
-    assert seen == [{"model": None, "language": language}]
+    monkeypatch.setattr(assemble, "measure_loudness", lambda path: (-14.0, -2.0))
+    monkeypatch.setattr(assemble, "caption_font", lambda: "Sans")
+    monkeypatch.setattr(
+        "cutpoint.transcribe.Transcriber.transcribe", lambda *a, **k: pytest.fail("transcribed")
+    )
+    with jsonout.run("assemble") as res:
+        assemble.assemble(clips_dir, join=assemble.JoinOptions(captions=True, loudnorm=loudnorm))
+    return res
+
+
+@pytest.mark.parametrize("loudnorm", [False, True], ids=["plain", "loudnorm"])
+def test_burned_in_captions_come_from_the_clips_subtitles_without_transcribing(
+    tmp_path, monkeypatch, loudnorm
+):
+    clips_dir = tmp_path / "proj" / "clips"
+    clips_dir.mkdir(parents=True)
+    for name, text in (("001_a", "hello there"), ("002_b", "good bye")):
+        (clips_dir / f"{name}.mp4").write_bytes(b"x")
+        (clips_dir / f"{name}.srt").write_text(
+            f"1\n00:00:00,500 --> 00:00:01,500\n{text}\n", encoding="utf-8"
+        )
+    res = _captioned_assemble(monkeypatch, clips_dir, loudnorm)
+    ass = (tmp_path / "proj" / "final.ass").read_text(encoding="utf-8")
+    assert "HELLO THERE" in ass and "GOOD BYE" in ass  # write_ass upper-cases
+    assert "0:00:03.50" in ass  # the second clip's cue, after the first clip's 3 s
+    assert res.warnings == []
+
+
+def test_a_clip_without_subtitles_gets_no_captions_and_one_warning(tmp_path, monkeypatch):
+    clips_dir = tmp_path / "proj" / "clips"
+    clips_dir.mkdir(parents=True)
+    for name in ("001_a", "002_b", "003_c"):
+        (clips_dir / f"{name}.mp4").write_bytes(b"x")
+    (clips_dir / "002_b.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:01,500\nhello there\n", encoding="utf-8"
+    )
+    res = _captioned_assemble(monkeypatch, clips_dir, False)
+    assert "HELLO THERE" in (tmp_path / "proj" / "final.ass").read_text(encoding="utf-8")
+    assert [(w["code"], w["files"]) for w in res.warnings] == [
+        (
+            "clips_without_captions",
+            [str(clips_dir / "001_a.mp4"), str(clips_dir / "003_c.mp4")],
+        )
+    ]
+    assert "001_a.mp4, 003_c.mp4" in res.warnings[0]["message"]
+
+
+def test_a_clip_whose_source_has_no_cached_transcript_is_captioned_from_its_own_srt(
+    tmp_path, monkeypatch
+):
+    clips_dir = tmp_path / "proj" / "clips"
+    clips_dir.mkdir(parents=True)
+    (clips_dir / "001_a.mp4").write_bytes(b"x")
+    (clips_dir / "001_a.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:01,500\nhello there\n", encoding="utf-8"
+    )
+    entry = {"file": "001_a.mp4", "source": str(tmp_path / "gone.mp4"), "start": 0.0, "end": 3.0}
+    (clips_dir / "manifest.json").write_text(json.dumps({"clips": [entry]}), encoding="utf-8")
+    res = _captioned_assemble(monkeypatch, clips_dir, False)
+    assert "HELLO THERE" in (tmp_path / "proj" / "final.ass").read_text(encoding="utf-8")
+    assert res.warnings == []
+
+
+def test_a_clips_own_long_subtitle_is_burned_in_as_short_captions(tmp_path, monkeypatch):
+    clips_dir = tmp_path / "proj" / "clips"
+    clips_dir.mkdir(parents=True)
+    (clips_dir / "001_a.mp4").write_bytes(b"x")
+    (clips_dir / "001_a.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:02,500\none two three four five six seven eight\n",
+        encoding="utf-8",
+    )
+    _captioned_assemble(monkeypatch, clips_dir, False)
+    ass = (tmp_path / "proj" / "final.ass").read_text(encoding="utf-8")
+    lines = [x.rsplit(",", 1)[1] for x in ass.splitlines() if x.startswith("Dialogue:")]
+    assert lines == ["ONE TWO THREE FOUR", "FIVE SIX SEVEN EIGHT"]
+    assert "0:00:00.50,0:00:01.50" in ass and "0:00:01.50,0:00:02.50" in ass
+    final = (tmp_path / "proj" / "final.srt").read_text(encoding="utf-8")
+    assert "one two three four five six seven eight" in final  # the subtitles keep the line
 
 
 # --- assemble --audio-transition {cut,crossfade} ---
@@ -698,7 +757,7 @@ def _loudness_passes(monkeypatch, measured: list[tuple[float, float]]) -> list[f
     ceilings: list[float] = []
     results = iter(measured)
 
-    def post_process(stage, out, loudnorm, captions, model, limit_db, *rest, **kw):
+    def post_process(stage, out, loudnorm, captions, limit_db, *rest, **kw):
         ceilings.append(limit_db)
         return None
 
@@ -710,7 +769,7 @@ def _loudness_passes(monkeypatch, measured: list[tuple[float, float]]) -> list[f
 
 def test_loudness_pass_two_lowers_the_limiter_by_the_overshoot(monkeypatch, tmp_path):
     ceilings = _loudness_passes(monkeypatch, [(-14.0, -1.0), (-14.1, -1.6)])
-    got = assemble.normalize_with_ceiling(tmp_path / "s.mp4", tmp_path / "f.mp4", False, None)
+    got = assemble.normalize_with_ceiling(tmp_path / "s.mp4", tmp_path / "f.mp4", None)
     assert got == (-14.1, -1.6)
     overshoot = -1.0 - assemble.TP_CEILING
     assert ceilings == pytest.approx(
@@ -720,7 +779,7 @@ def test_loudness_pass_two_lowers_the_limiter_by_the_overshoot(monkeypatch, tmp_
 
 def test_loudness_gives_up_after_the_last_pass_with_a_warning(monkeypatch, tmp_path, caplog):
     ceilings = _loudness_passes(monkeypatch, [(-14.0, -0.5)] * assemble.LIMIT_PASSES)
-    got = assemble.normalize_with_ceiling(tmp_path / "s.mp4", tmp_path / "f.mp4", False, None)
+    got = assemble.normalize_with_ceiling(tmp_path / "s.mp4", tmp_path / "f.mp4", None)
     assert got == (-14.0, -0.5)
     assert len(ceilings) == assemble.LIMIT_PASSES
     assert ceilings == sorted(ceilings, reverse=True)  # each pass lower than the last
@@ -731,7 +790,7 @@ def test_a_true_peak_still_over_the_ceiling_is_a_json_warning_on_the_final(monke
     _loudness_passes(monkeypatch, [(-14.0, -0.5)] * assemble.LIMIT_PASSES)
     final, part = tmp_path / "f.mp4", tmp_path / ".f.part.mp4"
     with jsonout.run("assemble") as res:
-        assemble.normalize_with_ceiling(tmp_path / "s.mp4", final, False, None, part)
+        assemble.normalize_with_ceiling(tmp_path / "s.mp4", final, None, part)
     assert [(w["code"], w["files"]) for w in res.warnings] == [
         ("true_peak_over_ceiling", [str(final)])  # the final, not the file being written
     ]
@@ -740,7 +799,7 @@ def test_a_true_peak_still_over_the_ceiling_is_a_json_warning_on_the_final(monke
 def test_a_final_well_below_the_loudness_target_warns(monkeypatch, tmp_path):
     _loudness_passes(monkeypatch, [(-16.5, -2.0)])
     with jsonout.run("assemble") as res:
-        assemble.normalize_with_ceiling(tmp_path / "s.mp4", tmp_path / "f.mp4", False, None)
+        assemble.normalize_with_ceiling(tmp_path / "s.mp4", tmp_path / "f.mp4", None)
     assert [w["code"] for w in res.warnings] == ["loudness_below_target"]
 
 
@@ -955,3 +1014,12 @@ def test_the_json_joins_output_lists_the_asked_pairs_with_what_they_got():
     with jsonout.run("assemble") as res:
         assemble._report_joins(files, None, 0.0)
     assert "joins" not in res.outputs
+
+
+def test_assemble_has_no_captions_model_option():
+    from cutpoint import cli  # noqa: PLC0415
+
+    with pytest.raises(SystemExit) as info:
+        cli.build_parser().parse_args(["assemble", "clips", "--captions", "--model", "small"])
+    assert info.value.code == 2
+    assert not hasattr(assemble.JoinOptions(), "caption_model")

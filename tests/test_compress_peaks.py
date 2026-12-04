@@ -214,12 +214,12 @@ def test_limit_without_loudnorm_runs_the_limiter_alone(monkeypatch, tmp_path):
     monkeypatch.setattr(assemble, "run", lambda args, **_: calls.append(args) or "")
     monkeypatch.setattr(assemble, "has_soxr", lambda: True)
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(p, 4.0))
-    assemble.post_process(tmp_path / "s.mp4", tmp_path / "o.mp4", False, False, None, limit=True)
+    assemble.post_process(tmp_path / "s.mp4", tmp_path / "o.mp4", False, None, limit=True)
     args = calls[-1]
     limiter = encode.limiter_chain(assemble.LIMIT_START_DB, True)
     assert args[args.index("-af") + 1] == f"{limiter},atrim=end=4.000000"
     assert "loudnorm=" not in " ".join(args) and "320k" in args
-    assemble.post_process(tmp_path / "s.mp4", tmp_path / "o.mp4", False, False, None)
+    assemble.post_process(tmp_path / "s.mp4", tmp_path / "o.mp4", False, None)
     assert "-af" not in calls[-1] and "copy" in calls[-1]
 
 
@@ -229,7 +229,9 @@ def test_the_captions_re_encode_keeps_the_bt709_tags(monkeypatch, tmp_path):
     monkeypatch.setattr(assemble, "run", lambda args, **_: calls.append(args) or "")
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(p, color_space="bt709"))
     ass = tmp_path / "o.ass"
-    assemble.post_process(tmp_path / "s.mp4", tmp_path / "o.mp4", False, True, None, ass=ass)
+    assemble.post_process(
+        tmp_path / "s.mp4", tmp_path / "o.mp4", False, [(0.0, 1.0, "hi")], ass=ass
+    )
     args = calls[-1]
     assert "ass=o.ass" in args[args.index("-vf") + 1]
     tags = ["-color_range", "tv", *assemble.BT709_TAGS]
@@ -255,7 +257,9 @@ def test_the_captions_re_encode_of_a_join_that_is_not_bt709_adds_no_tags(
     monkeypatch.setattr(assemble, "run", lambda args, **_: calls.append(args) or "")
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(p, **color))
     ass = tmp_path / "o.ass"
-    assemble.post_process(tmp_path / "s.mp4", tmp_path / "o.mp4", False, True, None, ass=ass)
+    assemble.post_process(
+        tmp_path / "s.mp4", tmp_path / "o.mp4", False, [(0.0, 1.0, "hi")], ass=ass
+    )
     args = calls[-1]
     assert "ass=o.ass" in args[args.index("-vf") + 1]
     assert "-color_primaries" not in args and "-color_range" not in args
@@ -525,7 +529,7 @@ def test_assemble_limits_without_loudnorm_whenever_compress_peaks_is_on(
         out.write_bytes(b"joined")
         return 0.0
 
-    def ceiling(stage, out, captions, model, dst, loudnorm, language=None):
+    def ceiling(stage, out, captions, dst, loudnorm):
         calls["ceiling"] = loudnorm
         dst.write_bytes(b"final")
         return -14.0, -2.0

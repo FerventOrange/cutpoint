@@ -1382,3 +1382,66 @@ def test_source_problem_accepts_mpeg_transport_and_program_streams(
     rec.write_bytes(b"")
     assert ui.source_problem(rec) is None
     assert ui.source_problem(tmp_path) is None
+
+
+def test_the_project_view_names_each_moments_kind_from_its_transcript_lines(
+    client: TestClient, tmp_path: Path
+) -> None:
+    pid, folder = make_project(client, tmp_path, {"a.mp4": b"x"})
+    p = ui.project_dir(pid)
+    cand = {"id": "h001", "source": str(folder / "a.mp4"), "start": 1.0, "end": 5.0, "score": 1}
+    cache.save_json(p / "highlights.json", {"candidates": [{**cand, "transcript": "oh no"}]})
+
+    def kind() -> str:
+        return client.get(f"/api/projects/{pid}").json()["highlights"]["candidates"][0][
+            "moment_kind"
+        ]
+
+    assert kind() == "action"
+    line = "[a.mp4 00:00:00.5-00:00:04.0] oh no we are going down now\n"
+    (p / "transcript.txt").write_text(line, encoding="utf-8")
+    assert kind() == "dialogue"  # as AI Chat names it: the words around the moment count
+
+
+def test_a_save_whose_ui_folder_a_failed_proxy_build_just_removed_still_writes(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A proxy build that fails removes the ui folders it made while they are empty; a request
+    that found ui there a moment before makes it again for its write."""
+    from cutpoint.ui import files  # noqa: PLC0415
+    from cutpoint.ui.routes import projects as project_routes  # noqa: PLC0415
+
+    p, seg = cli_project(tmp_path)
+
+    def made_then_removed(project: Path, *a, **k) -> None:
+        files._ui_folder(project, *a, **k)
+        (project / "ui").rmdir()  # the build's cleanup, between the check and the write
+
+    monkeypatch.setattr(project_routes, "_ui_folder", made_then_removed)
+    assert client.put("/api/projects/cli/review", json={"segments": [seg]}).status_code == 200
+    assert json.loads((p / "ui" / "review.json").read_text(encoding="utf-8"))["segments"]
+
+
+def test_a_ui_sub_folder_is_made_with_its_ui_folder_again_but_never_the_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint.ui import files  # noqa: PLC0415
+
+    p = tmp_path / "proj"
+    p.mkdir()
+    real_mkdir = Path.mkdir
+
+    def gone_first(self: Path, *a, **k) -> None:  # ui removed right after its check
+        if self == p / "ui":
+            real_mkdir(self, *a, **k)
+            self.rmdir()
+            monkeypatch.setattr(Path, "mkdir", real_mkdir)
+            return
+        real_mkdir(self, *a, **k)
+
+    monkeypatch.setattr(Path, "mkdir", gone_first)
+    files._ui_folder(p, "frames")
+    assert (p / "ui" / "frames").is_dir()
+    with pytest.raises(FileNotFoundError):
+        cache.save_json(tmp_path / "gone" / "ui" / "x.json", {}, remake=True)
+    assert not (tmp_path / "gone").exists()

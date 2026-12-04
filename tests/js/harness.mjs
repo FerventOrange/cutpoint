@@ -30,16 +30,17 @@ export const TOKEN = 'test-token';
 
 /** A minimal analyzed project as GET /api/projects/<id> returns it; ``over`` replaces fields. */
 export function makeProject(over = {}) {
-  const moment = (n, start, label, score) => ({
+  // moment_kind: the kind the server names each (moments_view)
+  const moment = (n, start, label, score, kind) => ({
     id: `h00${n}`, cli_id: `h00${n}`, source: '/videos/a.mp4', start, end: start + 8, score, label,
-    transcript: `line ${n}`,
+    transcript: `line ${n}`, moment_kind: kind,
   });
   return {
     id: 'p1', name: 'Project One', style: 'funny', kind: 'video', gaming: false,
     sources: [{ id: 's1', path: '/videos/a.mp4', name: 'a.mp4', status: 'ready', url: '/api/projects/p1/sources/s1?t=x', duration: 600 }],
     highlights: {
       style: 'funny',
-      candidates: [moment(1, 10, 'Big laugh', 0.9), moment(2, 100, 'Fall', 0.7), moment(3, 300, 'Intro joke', 0.5)],
+      candidates: [moment(1, 10, 'Big laugh', 0.9, 'funny'), moment(2, 100, 'Fall', 0.7, 'action'), moment(3, 300, 'Intro joke', 0.5, 'funny')],
     },
     analysis: { video_s: 600, took_s: 30 },
     review: { segments: [] },

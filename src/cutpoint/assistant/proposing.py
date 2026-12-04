@@ -447,23 +447,12 @@ class Proposing:
             cand = self.table.candidates.get(real)
             look = self.table.looks.get(real)
 
-            def spoken() -> bool:
-                said = (cand or {}).get("transcript")
-                if not isinstance(said, str) or len(said.split()) < pacing.SPOKEN_WORDS:
-                    row = cand or item
-                    lines = context.transcript_lines(
-                        self.project.transcript,
-                        row["source"],
-                        row["start"],
-                        row["end"],
-                        shown=self.table.file(row["source"]),
-                    )
-                    said = " ".join(line.partition("] ")[2] for line in lines)
-                return len(said.split()) >= pacing.SPOKEN_WORDS
-
             label = str(item.get("label") or "")
             self._kinds[real] = pacing.moment_kind(
-                label, cand, look.cues if look is not None else {}, spoken
+                label,
+                cand,
+                look.cues if look is not None else {},
+                lambda: pacing.spoken_over(cand or item, self.project.transcript),
             )
         return self._kinds[real]
 

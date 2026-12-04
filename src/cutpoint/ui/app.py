@@ -287,6 +287,7 @@ def run(port: int = 8765) -> None:
         sock.close()
         app.state.jobs.shutdown()
         app.state.media.shutdown()
+        app.state.previews.shutdown()
         app.state.picker.shutdown()
         app.state.assistant.shutdown()
         app.state.proxies.shutdown()  # only the proxy this UI started; a user's stays
