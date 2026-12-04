@@ -1,7 +1,7 @@
 // cutpoint editing workspace: preferences kept in this browser's storage (Settings toggles, theme,
 // column widths, volume, the side tab and the moments list's order and filters).
 import { $, baseName, filtersOn, h, naturalCompare, NO_FILTERS, readStore, themeFromStored, writeStore } from './util.js';
-import { blend, cands, dip, icon, OPT_FIELDS, OPT_SELECTS, popOpen, renderMoments, renderNerdStats, S } from './app.js';
+import { blend, cands, dip, icon, OPT_FIELDS, OPT_SELECTS, popOpen, renderMoments, renderNerdStats, S, showCaptions } from './app.js';
 import { els } from './player.js';
 import { openModelsTab } from './models.js';
 
@@ -14,6 +14,7 @@ const MOM_MAX = 640;
 const STAGE_MIN = 360; // pixels the preview keeps when either column widens (app.css: the stage track)
 const SPLIT_STEP = 16; // pixels per arrow key on a column splitter; Shift moves four steps
 const VOL_KEY = 'cutpoint.volume'; // localStorage: {volume: 0-1, muted} for every preview video
+const CC_KEY = 'cutpoint.captions'; // localStorage: "1" while the preview's captions are on (off by default)
 const NERD_KEY = 'cutpoint.nerdStats'; // localStorage: "1" while Stats for Nerds is on (off by default)
 const ADV_KEY = 'cutpoint.advancedExport'; // localStorage: "1" while Show advanced export options is on (off by default)
 const THEME_KEY = 'cutpoint.theme'; // localStorage: "light" or "blue"; absent for Graphite, the default (a stored "dark" is dropped). index.html reads it too
@@ -129,7 +130,9 @@ export function initSplitters() {
   const applies = [];
   // Each column's limit depends on the other's width: apply ``first``, then the other (its limit
   // and its CSS default follow), then ``first`` once more, as its limit follows the other's width.
-  const refresh = (first) => [first, ...applies.filter((a) => a !== first), first].forEach((a) => a());
+  const refresh = (first) => [first, ...applies.filter((a) => a !== first), first].forEach((a) => {
+    a();
+  });
   const splitter = ({ bar, col, other, prop, key, min, maxW, dir }) => {
     let pref = Number(readStore(key)) || null; // dragged width in pixels, or null for the CSS default
     const store = () => writeStore(key, pref == null ? null : String(pref)); // blocked or full: it still applies until reload
@@ -265,6 +268,22 @@ export function initVolume() {
   $('.transport-end').append(h('div', { class: 'vol', role: 'group', 'aria-label': 'Preview sound' }, btn, range));
   apply();
   return toggleMute;
+}
+
+/**
+ * The CC button in the player's bar: show the transcript's words on the stage players, or not. Off
+ * by default; the choice is remembered per browser, and without storage it lasts the session.
+ */
+export function initCaptions() {
+  S.captions = readStore(CC_KEY) === '1';
+  const btn = h('button', { type: 'button', class: 'btn icon-btn cc-btn', 'aria-label': 'Captions', title: 'Captions', 'aria-pressed': String(S.captions) }, icon('captions'));
+  btn.addEventListener('click', () => {
+    S.captions = !S.captions;
+    btn.setAttribute('aria-pressed', String(S.captions));
+    writeStore(CC_KEY, S.captions ? '1' : null); // blocked or full: it still applies until reload
+    for (const el of els) showCaptions(el);
+  });
+  $('.transport-end').prepend(btn);
 }
 
 /**

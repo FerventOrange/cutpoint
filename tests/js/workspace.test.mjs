@@ -227,7 +227,7 @@ test('the side column is a tablist: tab and panel name each other, one tab stop,
   const exportBtn = m.$('#exportBtn');
   const panel = m.d.getElementById(exportBtn.getAttribute('aria-controls'));
   assert.equal(panel.id, 'panelExport');
-  assert.equal(panel.getAttribute('role'), 'region');
+  assert.equal(panel.tagName, 'SECTION'); // a labelled section is a region
   assert.equal(panel.getAttribute('aria-labelledby'), 'exportTitle');
   assert.equal(exportBtn.getAttribute('aria-expanded'), 'false');
   await m.click(exportBtn);
@@ -248,7 +248,8 @@ for (const [bar, prop, key, base, wider] of [
     const m = await open(t, { setup: layout(WIDE) });
     const el = m.$(bar);
     const ws = m.$('#workspace');
-    assert.equal(el.getAttribute('role'), 'separator');
+    assert.equal(el.tagName, 'HR'); // a focusable hr is a separator with a value
+    for (const a of ['aria-valuemin', 'aria-valuemax', 'aria-valuenow']) assert.ok(el.hasAttribute(a), `${a} is in the markup`);
     assert.equal(el.tabIndex, 0);
     assert.equal(el.getAttribute('aria-orientation'), 'vertical');
     assert.ok(m.d.getElementById(el.getAttribute('aria-controls')), 'it names its column');

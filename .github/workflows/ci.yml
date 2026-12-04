@@ -27,13 +27,12 @@ jobs:
       # installers check (#613, #1085).
       - run: python3 scripts/check_uv_pin.py --urls
 
-  # pyright (basic mode) over src is blocking (#1548). The job installs the events extra with the CPU
+  # pyright (basic mode) over src and Biome lint are both blocking (#1548). The types job installs the events extra with the CPU
   # torch build (versions from uv.lock), so torch, open_clip, scipy, panns_inference and rapidocr
   # are type-checked for real. The lock pins cu126 wheels on Linux (several GB with the nvidia libs) and `uv sync` has
   # no --torch-backend, so the lite sync is followed by the events extra from the CPU index, as
-  # the installers do (`--no-sources` + `--torch-backend cpu`). Biome's default lint over the
-  # browser workspace stays non-blocking until #1548a; it runs through npx at a pinned version
-  # (one package with a platform binary, nothing added to package.json).
+  # the installers do (`--no-sources` + `--torch-backend cpu`). Biome runs through npx at a pinned
+  # version (one package with a platform binary, nothing added to package.json).
   types:
     runs-on: ubuntu-latest
     steps:
@@ -52,7 +51,6 @@ jobs:
 
   biome:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

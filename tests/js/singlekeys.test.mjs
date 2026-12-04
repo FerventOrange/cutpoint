@@ -137,3 +137,18 @@ test('a localStorage that throws does not break the page; the choice lasts the s
   await m.key(m.d.body, 'i');
   assert.equal(m.range(), '0:10.00 to 0:18.00');
 });
+
+test('the read-only job log keeps the shortcuts; an editable textarea does not', async (t) => {
+  const m = await open(t);
+  const log = m.$('#log');
+  assert.equal(log.tagName, 'TEXTAREA');
+  assert.equal(log.hasAttribute('readonly'), true);
+  await m.playheadAt(12.5);
+  await m.key(log, 'i');
+  assert.equal(m.range(), '0:12.50 to 0:18.00');
+  await m.key(log, 'z', { ctrlKey: true });
+  assert.equal(m.range(), '0:10.00 to 0:18.00');
+  log.removeAttribute('readonly');
+  await m.key(log, 'i');
+  assert.equal(m.range(), '0:10.00 to 0:18.00');
+});

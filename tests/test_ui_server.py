@@ -1377,6 +1377,25 @@ def test_the_media_query_token_does_not_unlock_other_routes(
     assert media.status_code == 200 and media.content == b"final video"
 
 
+def test_final_subtitles_are_served_as_webvtt(client: TestClient, tmp_path: Path) -> None:
+    """The final player's captions track: ``?format=vtt`` turns the listed .srt into WebVTT."""
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    p = ui.project_dir(pid)
+    (p / "final.mp4").write_bytes(b"x")
+    (p / "final.srt").write_text(
+        "1\n00:00:01,500 --> 00:00:03,000\nTom & <Jerry>\n\n", encoding="utf-8"
+    )
+    token = client.headers["X-Cutpoint-Token"]
+
+    res = client.get(f"/api/projects/{pid}/outputs/final.srt?format=vtt&t={token}")
+    assert res.status_code == 200 and res.headers["content-type"].startswith("text/vtt")
+    assert res.text == "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nTom &amp; &lt;Jerry&gt;\n\n"
+    plain = client.get(f"/api/projects/{pid}/outputs/final.srt")
+    assert "00:00:01,500 --> 00:00:03,000" in plain.text  # without the format, the file as it is
+    (p / "final.srt").unlink()
+    assert client.get(f"/api/projects/{pid}/outputs/final.srt?format=vtt").status_code == 404
+
+
 @pytest.mark.parametrize("sep", ["%2F", "%5C"])
 def test_outputs_route_refuses_path_traversal(client: TestClient, tmp_path: Path, sep: str) -> None:
     pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
@@ -1639,3 +1658,57 @@ def test_run_stops_the_360_preview_renders_when_the_server_ends_without_lifespan
     monkeypatch.setattr(uvicorn, "Server", lambda conf: SimpleNamespace(run=lambda sockets: None))
     ui_app.run(0)
     assert stopped == ["previews"]
+
+
+def _words(*spans: tuple[str, float, float]) -> list[dict[str, Any]]:
+    return [{"word": w, "start": s, "end": e} for w, s, e in spans]
+
+
+def test_stage_captions_follow_the_time_of_the_file_the_player_holds(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """``captions.vtt``: cached transcript words as WebVTT; ``offset`` is the source time at the
+    player file's 0, ``until`` where it ends; no transcript is a WebVTT with no cues."""
+    pid, folder = make_project(client, tmp_path, {"a.mp4": b"x", "b.mp4": b"y"})
+    sources = {s["name"]: s for s in client.get(f"/api/projects/{pid}").json()["sources"]}
+    segment = {
+        "start": 100.0,
+        "end": 108.0,
+        "text": "Tom & Jerry",
+        "words": _words(("Tom", 100.0, 100.5), ("&", 100.6, 101.0), ("Jerry.", 101.1, 102.0))
+        + _words(("Later", 106.0, 107.0)),
+    }
+    cache.save_json(cache.source_dir(folder / "a.mp4") / "transcript-small.json", [segment])
+    token = client.headers["X-Cutpoint-Token"]
+
+    def vtt(name: str, **query: Any) -> Any:
+        params = {"t": token, **query}
+        return client.get(
+            f"/api/projects/{pid}/sources/{sources[name]['id']}/captions.vtt", params=params
+        )
+
+    whole = vtt("a.mp4")
+    assert whole.status_code == 200 and whole.headers["content-type"].startswith("text/vtt")
+    assert whole.text.startswith("WEBVTT\n\n100.000".replace("100.000", "00:01:40.000"))
+    assert "Tom &amp; Jerry." in whole.text and "Later" in whole.text
+    # a window proxy that starts at 98 s: the same words, 98 s earlier
+    window = vtt("a.mp4", offset=98, until=104)
+    assert window.text.startswith("WEBVTT\n\n00:00:02.000 --> ")
+    assert "Tom &amp; Jerry." in window.text and "Later" not in window.text
+    # a window before the words has no cues
+    assert vtt("a.mp4", offset=10, until=20).text == "WEBVTT\n\n"
+    # no transcript, or no cues: an empty track that still loads
+    assert vtt("b.mp4").text == "WEBVTT\n\n"
+    # bad times and unknown sources are refused
+    for query in ({"offset": -1}, {"offset": "nan"}, {"offset": 5, "until": 5}, {"until": "inf"}):
+        assert vtt("a.mp4", **query).status_code == 400, query
+    bogus = client.get(f"/api/projects/{pid}/sources/nope/captions.vtt", params={"t": token})
+    assert bogus.status_code == 404
+    unknown = client.get(
+        f"/api/projects/nope/sources/{sources['a.mp4']['id']}/captions.vtt", params={"t": token}
+    )
+    assert unknown.status_code == 404
+    traversal = client.get(
+        f"/api/projects/{pid}/sources/..%2Fa.mp4/captions.vtt", params={"t": token}
+    )
+    assert traversal.status_code == 404

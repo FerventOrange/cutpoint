@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import html
 import math
 import mimetypes
 import os
@@ -11,9 +12,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from cutpoint.errors import FFmpegError
+from cutpoint.srt import Cue, clip_cues, read_srt, srt_time
 from cutpoint.ui.common import (
     FRAME_MAX_W,
     FRAME_MIN_W,
@@ -26,6 +28,7 @@ from cutpoint.ui.common import (
 from cutpoint.ui.files import _highlights, read_meta
 from cutpoint.ui.media import _mark_used
 from cutpoint.ui.projects import _rail_events, output_names, project_dir
+from cutpoint.ui.routes.assistant import edge_planner
 from cutpoint.ui.routes.shared import pano_views
 
 
@@ -57,6 +60,15 @@ def send(
         filename=name or file.name if download else None,
         content_disposition_type="attachment" if download else "inline",
         stat_result=stat_result,
+    )
+
+
+def vtt(cues: list[Cue]) -> str:
+    """WebVTT text of ``cues``: a browser reads that, not SubRip."""
+    return "WEBVTT\n\n" + "".join(
+        f"{srt_time(s).replace(',', '.')} --> {srt_time(e).replace(',', '.')}\n"
+        f"{html.escape(text, quote=False)}\n\n"
+        for s, e, text in cues
     )
 
 
@@ -96,6 +108,26 @@ def source_media(pid: str, sid: str, request: Request):
             raise bad("source is failed", 404) from None
     # a proxy is marked used; never the source itself
     return send(file, request, entry["name"], proxy=is_proxy, stat_result=st)
+
+
+@served.api_route("/projects/{pid}/sources/{sid}/captions.vtt", methods=["GET", "HEAD"])
+def source_captions(
+    request: Request, pid: str, sid: str, offset: float = 0.0, until: float | None = None
+):
+    """The stage player's captions: the cached transcript of a source as WebVTT, on the time of
+    the file the player holds. ``offset``: the source time at that file's 0 (a window proxy or a
+    360 director preview starts at its ``lo``, the whole source at 0); ``until``: the source time
+    where it ends. A source with no transcript gives a WebVTT with no cues (nothing is
+    transcribed here), so the track loads and stays empty."""
+    if not math.isfinite(offset) or offset < 0:
+        raise bad("offset must be a time in seconds, 0 or more")
+    if until is not None and (not math.isfinite(until) or until <= offset):
+        raise bad("until must be a time in seconds after the offset")
+    p, entry = request.app.state.lookups.find(pid, sid)
+    words = edge_planner(request.app, p).words(entry["path"])
+    end = until if until is not None else (words[-1]["end"] if words else 0.0)
+    cues = clip_cues(words, offset, end) if end > offset else []
+    return Response(vtt(cues), media_type="text/vtt")
 
 
 @served.api_route("/projects/{pid}/sources/{sid}/window/{span}", methods=["GET", "HEAD"])
@@ -244,4 +276,11 @@ def output_file(pid: str, name: str, request: Request):
     p = project_dir(pid)
     if name not in output_names(p):
         raise bad("unknown output", 404)
+    if name.lower().endswith(".srt") and request.query_params.get("format") == "vtt":
+        # the final player's captions track: a browser reads WebVTT, not SubRip
+        cues = read_srt(p / name)
+        if cues is None:
+            raise bad("subtitles cannot be read", 404)
+        body = vtt(cues)
+        return Response(body, media_type="text/vtt")
     return send(p / name, request)

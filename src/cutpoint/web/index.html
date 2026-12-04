@@ -66,7 +66,7 @@
              and quick filters, in a disclosure under the funnel; the dot shows while any of them is not the default -->
         <div class="filter-menu">
           <button type="button" id="filterBtn" class="btn icon-btn" aria-expanded="false" aria-controls="filterPop" aria-label="Sort and filter moments" title="Sort and filter"><span class="filter-dot" aria-hidden="true"></span></button>
-          <div id="filterPop" class="filter-pop" role="group" aria-label="Sort and filter moments" tabindex="-1" hidden>
+          <fieldset id="filterPop" class="filter-pop" aria-label="Sort and filter moments" tabindex="-1" hidden>
             <fieldset class="filter-set">
               <legend>Sort by</legend>
               <label class="check"><input type="radio" name="momentOrder" value="score" checked> Score</label>
@@ -87,39 +87,39 @@
               </label>
             </fieldset>
             <button type="button" id="filterClear" class="btn small">Clear filters</button>
-          </div>
+          </fieldset>
         </div>
         <p id="orderLive" class="vh" role="status"></p>
       </div>
       <!-- the kind filter: one kind or all (a view of the list; not kept) -->
-      <div id="kindSeg" class="seg" role="group" aria-label="Filter by kind" hidden>
+      <fieldset id="kindSeg" class="seg" aria-label="Filter by kind" hidden>
         <button type="button" class="seg-btn" data-kind="" aria-pressed="true">All</button>
         <button type="button" class="seg-btn" data-kind="action" aria-pressed="false">Action</button>
         <button type="button" class="seg-btn" data-kind="scenic" aria-pressed="false">Scenic</button>
         <button type="button" class="seg-btn" data-kind="funny" aria-pressed="false">Funny</button>
         <button type="button" class="seg-btn" data-kind="dialogue" aria-pressed="false">Dialogue</button>
         <button type="button" class="seg-btn" data-kind="crash" aria-pressed="false">Crashes</button>
-      </div>
+      </fieldset>
       <div id="momentsEmpty" class="empty"></div>
       <ol id="candList" class="cand-list moments-compact"></ol>
     </section>
 
-    <div id="momSplit" class="splitter" role="separator" tabindex="0" aria-orientation="vertical"
-         aria-controls="moments" aria-label="Resize moments column" title="Drag to resize, double-click to reset"></div>
+    <hr id="momSplit" class="splitter" tabindex="0" aria-orientation="vertical" aria-valuemin="260" aria-valuemax="640" aria-valuenow="260"
+         aria-controls="moments" aria-label="Resize moments column" title="Drag to resize, double-click to reset">
 
     <section class="col stage" id="stage" tabindex="-1" aria-label="Preview, trim and storyboard">
       <div id="stageEmpty" class="empty"></div>
       <div id="stageBody" hidden>
         <div class="stage-head">
           <span id="stageDot" class="stage-dot" aria-hidden="true"></span>
-          <h2 id="stageTitle"></h2>
+          <h2 id="stageTitle">Preview</h2>
           <span id="stageMeta" class="muted"></span>
           <span id="stagePrep" class="stage-prep tc" title="The browser-playable preview of the whole source; moments play from short previews meanwhile" hidden></span>
           <!-- stepping through the sequence; hidden for a clip that is not in it -->
-          <div id="clipNav" class="clip-nav" role="group" aria-label="Sequence clips" hidden>
+          <fieldset id="clipNav" class="clip-nav" aria-label="Sequence clips" hidden>
             <button type="button" id="prevClip" class="btn small"></button>
             <button type="button" id="nextClip" class="btn small"></button>
-          </div>
+          </fieldset>
           <button type="button" id="toggleBtn" class="btn small" hidden></button>
         </div>
         <!-- 360 moments (#517): director view or raw preview, the render's state and the camera path's flags -->
@@ -128,8 +128,8 @@
           <div class="pano-flags" hidden></div>
         </div>
         <div class="screen">
-          <video id="video" class="active" playsinline preload="metadata"></video>
-          <video id="video2" playsinline preload="auto"></video>
+          <video id="video" class="active" playsinline preload="metadata"><track kind="captions" label="Captions"></video>
+          <video id="video2" playsinline preload="auto"><track kind="captions" label="Captions"></video>
           <p id="screenMsg" class="screen-msg" role="status"></p>
           <!-- a player that waits over 5 s names the likely reason (#1014) -->
           <p id="stallNote" class="stall-note" role="status" hidden></p>
@@ -142,11 +142,11 @@
             <span class="spacer"></span>
             <div class="transport-end"></div>
             <!-- what the stage shows: the selected clip (with its trim), the cut after it or the whole sequence. Cut mode moves the switch under the cut's pictures -->
-            <div id="stageMode" class="seg stage-mode" role="group" aria-label="Stage mode">
+            <fieldset id="stageMode" class="seg stage-mode" aria-label="Stage mode">
               <button type="button" class="seg-btn" data-mode="clip" aria-pressed="true">Clip</button>
               <button type="button" class="seg-btn" data-mode="cut" aria-pressed="false" aria-disabled="true" title="Cut mode needs a sequence of at least two clips.">Cut</button>
               <button type="button" class="seg-btn" data-mode="sequence" aria-pressed="false" disabled>Sequence</button>
-            </div>
+            </fieldset>
           </div>
         </div>
         <!-- Cut mode: the join of two neighbouring sequence clips, in place of the player while it does not play -->
@@ -173,10 +173,10 @@
             <div class="cut-trans">
               <span id="cutTransLabel" class="muted">Transition</span>
               <!-- Export's Video transition (#optTransition): the default of the joins; each join's own choice is in the Cuts strip -->
-              <div id="cutTransition" class="seg stage-mode" role="group" aria-labelledby="cutTransLabel" aria-describedby="cutTransNote">
+              <fieldset id="cutTransition" class="seg stage-mode" aria-labelledby="cutTransLabel" aria-describedby="cutTransNote">
                 <button type="button" class="seg-btn" data-value="cut" aria-pressed="true">Cut</button>
                 <button type="button" class="seg-btn" data-value="fade" aria-pressed="false">Fade</button>
-              </div>
+              </fieldset>
               <span id="cutTransNote" class="muted">Default for every join with no choice of its own</span>
             </div>
           </div>
@@ -184,11 +184,11 @@
             <p class="cut-roll-head"><b>Roll the cut</b> <span id="cutRollHint" class="muted"></span></p>
             <div id="cutTrack" class="cut-track">
               <div id="cutSideA" class="cut-side a" aria-hidden="true">
-                <svg class="cut-wave" viewBox="0 0 1 100" preserveAspectRatio="none"><path></path></svg>
+                <svg class="cut-wave" aria-hidden="true" viewBox="0 0 1 100" preserveAspectRatio="none"><path></path></svg>
                 <span class="cut-side-name"></span>
               </div>
               <div id="cutSideB" class="cut-side b" aria-hidden="true">
-                <svg class="cut-wave" viewBox="0 0 1 100" preserveAspectRatio="none"><path></path></svg>
+                <svg class="cut-wave" aria-hidden="true" viewBox="0 0 1 100" preserveAspectRatio="none"><path></path></svg>
                 <span class="cut-side-name"></span>
               </div>
               <div id="cutJoin" class="cut-join" role="slider" tabindex="0" aria-label="Roll the cut" aria-orientation="horizontal" aria-describedby="cutRollHint" title="Drag, or use the arrow keys" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></div>
@@ -198,11 +198,11 @@
           </div>
           <div class="cut-nav">
             <span class="muted">Cuts</span>
-            <div id="cutStrip" class="cut-strip" role="group" aria-label="Cuts in sequence order" title="Arrow keys move between the cuts, Enter opens one. The letter after a clip is its join's transition, dashed on Default: press it to change it"></div>
-            <div class="clip-nav" role="group" aria-label="Sequence cuts">
+            <fieldset id="cutStrip" class="cut-strip" aria-label="Cuts in sequence order" title="Arrow keys move between the cuts, Enter opens one. The letter after a clip is its join's transition, dashed on Default: press it to change it"></fieldset>
+            <fieldset class="clip-nav" aria-label="Sequence cuts">
               <button type="button" id="prevCut" class="btn small">‹ Previous cut</button>
               <button type="button" id="nextCut" class="btn small">Next cut ›</button>
-            </div>
+            </fieldset>
           </div>
         </section>
         <div class="cut-line">
@@ -214,11 +214,11 @@
           <span class="spacer"></span>
           <button type="button" id="smartClipBtn" class="btn small" hidden>Disable Tail + Speech aware</button>
           <button type="button" id="resetBtn" class="btn small" disabled>Reset to moment</button>
-          <div id="zoomPresets" class="seg rail-presets" role="group" aria-label="Zoom level" title="Press the pressed level again to fit the clip">
+          <fieldset id="zoomPresets" class="seg rail-presets" aria-label="Zoom level" title="Press the pressed level again to fit the clip">
             <button type="button" class="seg-btn" data-span="10" aria-pressed="false">10 s</button>
             <button type="button" class="seg-btn" data-span="30" aria-pressed="false">30 s</button>
             <button type="button" class="seg-btn" data-span="120" aria-pressed="false">2 min</button>
-          </div>
+          </fieldset>
         </div>
         <!-- the length and its reasons for screen readers; shown for a refused trim or a very long clip -->
         <p id="trimMsg" class="trim-msg vh" role="status"></p>
@@ -258,7 +258,7 @@
         <section id="storyboard" class="storyboard" aria-labelledby="sbTitle" hidden>
           <div id="sbRuler" class="sb-ruler tc" aria-hidden="true"></div>
           <div class="sb-track">
-            <div id="sbList" class="sb-list" role="group" aria-label="Clips in sequence order"></div>
+            <fieldset id="sbList" class="sb-list" aria-label="Clips in sequence order"></fieldset>
             <span id="sbHead" class="sb-playhead" aria-hidden="true" hidden></span>
           </div>
           <div class="sb-head">
@@ -271,8 +271,8 @@
       </div>
     </section>
 
-    <div id="sideSplit" class="splitter" role="separator" tabindex="0" aria-orientation="vertical"
-         aria-controls="side" aria-label="Resize sequence column" title="Drag to resize, double-click to reset"></div>
+    <hr id="sideSplit" class="splitter" tabindex="0" aria-orientation="vertical" aria-valuemin="290" aria-valuemax="640" aria-valuenow="290"
+         aria-controls="side" aria-label="Resize sequence column" title="Drag to resize, double-click to reset">
 
     <section class="col side" id="side" aria-label="Sequence, AI chat and models">
       <!-- Tabs (#462, AI Chat #346): one button and panel each; prefs.js handles any number. The header's Export shows panelExport here with no tab selected -->
@@ -297,16 +297,16 @@
               <input type="checkbox" id="seqSelAll" class="seq-check" aria-keyshortcuts="Control+A">
               <span>Select all</span>
             </label>
-            <div class="seq-undo" role="group" aria-label="History">
+            <fieldset class="seq-undo" aria-label="History">
               <button type="button" id="undoBtn" class="btn small seq-hist" aria-label="Undo" aria-keyshortcuts="Control+Z" title="Undo (Ctrl+Z)" disabled></button>
               <button type="button" id="redoBtn" class="btn small seq-hist" aria-label="Redo" aria-keyshortcuts="Control+Y Control+Shift+Z" title="Redo (Ctrl+Y)" disabled></button>
-            </div>
+            </fieldset>
             <button type="button" id="seqPlayBtn" class="btn small" disabled>Play sequence</button>
-            <div id="seqBatch" class="seq-batch" role="group" aria-label="Selected clips" hidden>
+            <fieldset id="seqBatch" class="seq-batch" aria-label="Selected clips" hidden>
               <span id="seqSelCount" class="tc"></span>
               <button type="button" id="seqRemoveSel" class="btn small danger">Remove</button>
               <button type="button" id="seqClearSel" class="btn small">Clear</button>
-            </div>
+            </fieldset>
           </div>
         </div>
         <!-- An AI Chat proposal (#346), previewed in place of the sequence until Apply or Discard -->
@@ -318,11 +318,11 @@
           <p id="propOutput" class="prop-color" hidden></p>
           <ol id="propList" class="prop-list" aria-label="Sequence after the change"></ol>
           <p id="propMsg" class="error" role="alert"></p>
-          <div class="prop-bar" role="group" aria-label="Proposed change">
+          <fieldset class="prop-bar" aria-label="Proposed change">
             <button type="button" id="propApply" class="btn primary" aria-describedby="dPropApply">Apply</button>
             <button type="button" id="propDiscard" class="btn">Discard</button>
             <span id="dPropApply" class="vh">Replaces the working sequence; Save keeps it. Ctrl+Z undoes it.</span>
-          </div>
+          </fieldset>
         </section>
         <div id="seqEmpty" class="empty"></div>
         <ol id="seqList" class="seq-list"></ol>
@@ -358,11 +358,11 @@
         <p id="chatNote" class="hint" hidden></p>
         <p id="chatIndexNote" class="hint" hidden></p>
         <!-- A hosted provider (#346): nothing is sent until the user agrees once for it -->
-        <div id="chatConsent" class="chat-consent" role="group" aria-labelledby="chatConsentTitle" hidden>
+        <fieldset id="chatConsent" class="chat-consent" aria-labelledby="chatConsentTitle" hidden>
           <h3 id="chatConsentTitle">Send project data to a hosted model?</h3>
           <p id="chatConsentText"></p>
           <button type="button" id="chatConsentOk" class="btn primary small">Agree and continue</button>
-        </div>
+        </fieldset>
         <ol id="chatLog" class="chat-log" aria-labelledby="chatTitle"></ol>
         <p id="chatError" class="error" role="alert"></p>
         <details id="chatHistory" class="chat-history" hidden>
@@ -379,7 +379,7 @@
         </form>
       </div>
 
-      <div id="panelExport" class="side-panel" role="region" aria-labelledby="exportTitle" hidden>
+      <section id="panelExport" class="side-panel" aria-labelledby="exportTitle" hidden>
         <div class="export-head">
           <h2 id="exportTitle" tabindex="-1">Export</h2>
           <button type="button" id="exportBack" class="btn small" aria-describedby="dExportBack">Back</button>
@@ -413,8 +413,8 @@
           </fieldset>
           <label class="check" title="Exports the clips as 9:16 vertical video (1080x1920, center crop) for Shorts, Reels and TikTok."><input type="checkbox" id="optVertical" aria-describedby="dVertical"> Vertical 9:16</label>
           <span id="dVertical" class="vh">Exports the clips as 9:16 vertical video (1080x1920, center crop) for Shorts, Reels and TikTok.</span>
-          <label class="check" title="Transcribes the final video and burns its words onto the picture as captions."><input type="checkbox" id="optCaptions" aria-describedby="dCaptions"> Burn in captions</label>
-          <span id="dCaptions" class="vh">Transcribes the final video and burns its words onto the picture as captions.</span>
+          <label class="check" title="Burns the words of the clips' subtitles (.srt) onto the picture as captions."><input type="checkbox" id="optCaptions" aria-describedby="dCaptions"> Burn in captions</label>
+          <span id="dCaptions" class="vh">Burns the words of the clips' subtitles (.srt) onto the picture as captions.</span>
           <label class="check" title="Evens the final video to a standard streaming loudness (-14 LUFS)."><input type="checkbox" id="optLoudnorm" aria-describedby="dLoudnorm" checked> Normalize loudness</label>
           <span id="dLoudnorm" class="vh">Evens the final video to a standard streaming loudness (-14 LUFS).</span>
           <label class="check" title="Keeps the audio transition matched to the video transition: Cut with Cut, Crossfade with Fade."><input type="checkbox" id="optLink" aria-describedby="dLink" checked> Link Transitions</label>
@@ -538,10 +538,10 @@
 
         <section class="panel" id="outputs" aria-labelledby="outTitle" hidden>
           <h3 id="outTitle">Final video</h3>
-          <video id="finalVideo" controls playsinline preload="metadata"></video>
+          <video id="finalVideo" controls playsinline preload="metadata"><track id="finalCaptions" kind="captions" label="Subtitles"></video>
           <ul id="outList" class="out-list"></ul>
         </section>
-      </div>
+      </section>
 
       <div id="panelModels" class="side-panel models" role="tabpanel" aria-labelledby="tabModels" hidden>
         <h2 class="vh">Models</h2>
@@ -622,12 +622,12 @@
             <p id="visionRoleKeyHint" class="hint"></p>
             <details class="more"><summary>More</summary><p id="visionRoleKeyMore" class="hint"></p></details>
           </div>
-          <div id="visionConsent" class="chat-consent" role="group" aria-labelledby="visionConsentTitle" hidden>
+          <fieldset id="visionConsent" class="chat-consent" aria-labelledby="visionConsentTitle" hidden>
             <h3 id="visionConsentTitle">Send video frames to hosted model?</h3>
             <p id="visionConsentText"></p>
             <details class="more"><summary>More</summary><p id="visionConsentMore"></p></details>
             <button type="button" id="visionConsentOk" class="btn primary small">Allow vision requests</button>
-          </div>
+          </fieldset>
           <p id="visionConsentStatus" class="hint" role="status"></p>
         </fieldset>
 
@@ -658,7 +658,7 @@
       <button type="button" id="logToggle" class="btn" aria-expanded="false" aria-controls="log">Show log</button>
     </div>
     <div class="indeterminate" id="running" hidden></div>
-    <pre id="log" class="log" tabindex="0" aria-label="Job log" hidden></pre>
+    <textarea id="log" class="log" rows="8" readonly aria-label="Job log" hidden></textarea>
   </section>
 
   <dialog id="newDialog" aria-labelledby="newTitle">
@@ -772,7 +772,7 @@
         <div class="opt-grid">
           <label for="anModel" title="The whisper model that transcribes the audio (--model): larger is more accurate and slower. Blank: medium with a CUDA GPU, else small.">Transcription model</label>
           <input id="anModel" list="anModelList" autocomplete="off" spellcheck="false" placeholder="Default" aria-describedby="dAnModel">
-          <datalist id="anModelList"><option value="tiny"><option value="base"><option value="small"><option value="medium"><option value="large-v3"><option value="turbo"><option value="distil-large-v3"></datalist>
+          <datalist id="anModelList"><option value="tiny"></option><option value="base"></option><option value="small"></option><option value="medium"></option><option value="large-v3"></option><option value="turbo"></option><option value="distil-large-v3"></option></datalist>
           <span id="dAnModel" class="vh">The whisper model that transcribes the audio (--model): larger is more accurate and slower. Blank: medium with a CUDA GPU, else small.</span>
           <label for="anLanguage" title="Transcribes in this language instead of detecting it, as a code such as en or de (--language). Blank: detected.">Language</label>
           <input id="anLanguage" autocomplete="off" spellcheck="false" placeholder="Detect" aria-describedby="dAnLanguage">
@@ -838,7 +838,7 @@
 
   <dialog id="confirmDialog" class="confirm" aria-labelledby="confirmTitle" aria-describedby="confirmText">
     <form method="dialog">
-      <h2 id="confirmTitle"></h2>
+      <h2 id="confirmTitle">Confirm</h2>
       <p id="confirmText" class="muted"></p>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="btn" id="confirmCancel">Cancel</button>
