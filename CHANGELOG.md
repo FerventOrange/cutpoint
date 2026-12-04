@@ -72,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A HUD event whose last reads were on a menu screen now ends at its last read before the menu (#1479).
 - A dialogue stretch over 90 s in a source with no other moment no longer scores 0 (#1479).
 - Extend padding no longer makes two clips of one source play the same footage twice: the gap between them is shared (#1475).
+- A gameplay source whose kill feed sits elsewhere than its game's preset expects gets its HUD discovered again on its own (#1491).
 - Cut mode on a narrow window keeps the Clip/Cut/Sequence switch under the pictures and above the Jobs bar, and measures again after a resize (#1473).
 
 ## [0.6.0] - 2026-11-29
