@@ -1,6 +1,6 @@
-// A project poll (every 2 s while a proxy builds, every second while a 360 preview renders) that
-// changes nothing the Moments tiles show keeps the tiles instead of rebuilding them (A753); a poll
-// that changes what a tile shows still redraws it.
+// A proxy poll (every 2 s while a proxy builds) that changes nothing the Moments tiles show keeps
+// the tiles instead of rebuilding them (A753); a poll that changes what a tile shows still redraws
+// it. A render or a filter keystroke never serializes the moments list (#1481).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { boot, makeProject } from './harness.mjs';
@@ -92,5 +92,35 @@ test('adding a moment to the sequence still redraws its tile', async (t) => {
   assert.ok(changes.length > 0, 'the tiles were redrawn');
   assert.ok(tile('m7').classList.contains('picked'));
   assert.equal(tile('m7').querySelector('[data-act=toggle]').getAttribute('aria-label'), 'Remove moment 7 from sequence');
+  page.assertNoUnhandled();
+});
+
+test('a filter keystroke never serializes the moments list; a list read again redraws the tiles', async (t) => {
+  const { page, state, changes, poll, tile } = await open(t);
+  const list = page.mod.S.project.highlights.candidates;
+  const real = JSON.stringify;
+  let whole = 0;
+  JSON.stringify = function (value, ...rest) {
+    if (value === list) whole += 1;
+    return real.call(this, value, ...rest);
+  };
+  t.after(() => { JSON.stringify = real; });
+  const filter = page.document.querySelector('#filter');
+  for (const text of ['m', 'moment', 'moment 4', '']) {
+    filter.value = text;
+    filter.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+    await page.settle();
+  }
+  await poll();
+  JSON.stringify = real;
+  assert.equal(whole, 0, 'the moments list was never serialized');
+  assert.equal(page.document.querySelectorAll('#candList li.cand').length, MOMENTS);
+
+  changes.length = 0;
+  state.cands = state.cands.map((c, i) => (i === 5 ? { ...c, label: 'read again' } : c));
+  state.src = { ...state.src, status: 'ready', progress: null }; // the proxy is done: the whole project is read
+  await poll();
+  assert.ok(changes.length > 0, 'the tiles were redrawn');
+  assert.equal(tile('m5').querySelector('.cand-title').textContent, 'read again');
   page.assertNoUnhandled();
 });

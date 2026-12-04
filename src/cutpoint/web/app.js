@@ -599,6 +599,45 @@ async function pollSources() {
   }
 }
 
+/**
+ * The status poll (#1481) while another run holds the project or a 360 director preview renders:
+ * only whether a run holds it, its highlights.json version and, with ``cid`` (a 360 moment's CLI
+ * id), that moment's ``pano``. A changed run state or version reads the whole project again;
+ * otherwise the moment takes its new ``pano`` as a whole read would, and nothing else changes.
+ */
+async function pollStatus(cid = null) {
+  const id = S.id;
+  if (!id) return;
+  try {
+    const q = cid == null ? '' : `?pano=${encodeURIComponent(cid)}`;
+    const st = await api(`/api/projects/${encodeURIComponent(id)}/status${q}`);
+    if (id !== S.id || S.project?.id !== id) return;
+    const p = S.project;
+    if (st.busy !== p.busy || st.highlights_version !== p.highlights_version) return refreshProject();
+    if (cid == null) return;
+    const list = cands();
+    const at = list.findIndex((c) => c.cli_id === cid);
+    if (at < 0) return refreshProject();
+    // only a render's progress changed: the note shows it, the list (and the tiles drawn from it) stays
+    if (panoKey(list[at].pano) === panoKey(st.pano)) {
+      S.panoLive = { id, cid, pano: st.pano };
+      return renderPanoNote(current());
+    }
+    S.panoLive = null; // the new pano goes into the list
+    const candidates = list.map((c, i) => (i === at ? { ...c, pano: st.pano } : c));
+    adopt({ ...p, highlights: { ...p.highlights, candidates } }, false, true);
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/** A moment's ``pano`` without what a rendering preview changes on every poll (``elapsed``,
+ * ``progress``, ``seconds``: only the 360 note's time shows them, from ``S.panoLive``). */
+function panoKey(pano) {
+  const pv = pano?.preview;
+  return JSON.stringify(pv ? { ...pano, preview: { ...pv, elapsed: null, progress: null, seconds: null } } : pano);
+}
+
 /** Forget the per-project edit state; ``segments`` and ``joins`` become the saved sequence. */
 function resetWorkspace(segments, joins = []) {
   seqStop('', false);
@@ -636,11 +675,13 @@ function closeProject() {
   loadAssistant();
 }
 
-/** Show project ``p``; ``sourcesOnly``: only its ``sources`` are new (pollSources), the rest is the
- * page's own, so the saved sequence is not taken from it again. */
+/** Show project ``p``; ``sourcesOnly``: only its ``sources`` (pollSources) or a 360 moment's
+ * ``pano`` (pollStatus) are new, the rest is the page's own, so the saved sequence is not taken
+ * from it again. */
 function adopt(p, switched, sourcesOnly = false) {
   const sig = S.project?.events_sig;
   S.project = p;
+  if (!sourcesOnly) S.panoLive = null; // a whole read's pano views are as new (pollStatus clears it itself)
   if (switched) {
     S.id = p.id;
     delete $('#momentsEmpty').dataset.refocus;
@@ -667,9 +708,9 @@ function adopt(p, switched, sourcesOnly = false) {
 
 // ---------- rendering: moments ----------
 
-// What the Moments tiles on the page were drawn from (tilesKey): a project poll (every 1-2 s while
-// a proxy builds or a 360 preview renders) or a render that changes none of it keeps the tiles, as
-// a gaming project can list thousands (A753).
+// What the Moments tiles on the page were drawn from (tilesKey): a proxy poll (every 2 s while a
+// proxy builds) or a render that changes none of it keeps the tiles, as a gaming project can list
+// thousands (A753).
 let tilesDrawn = { list: null, rest: null };
 
 function renderMoments() {
@@ -712,7 +753,9 @@ function renderMoments() {
   // Sort and filter: the source file choice only with several sources, and only one of this project's
   const f = { ...S.filters, source: multi && sources.includes(S.filters.source) ? S.filters.source : '' };
   syncFilterMenu(sources, f, !!list.length, list.some((c) => c.long_bit));
-  const segOf = (c) => S.segments.find((s) => s.id === c.id);
+  const inSeq = new Map(); // one lookup per tile, not a scan of the sequence; the first row of an id, as find
+  for (const s of S.segments) if (!inSeq.has(s.id)) inSeq.set(s.id, s);
+  const segOf = (c) => inSeq.get(c.id);
   const items = list
     .map((c, i) => ({ c, rank: i + 1 }))
     .filter(({ c }) => {
@@ -725,7 +768,7 @@ function renderMoments() {
   if (S.order === 'position') items.sort((a, b) => positionCompare(a.c, b.c)); // the badge keeps the score rank
   const listHadFocus = $('#candList').contains(document.activeElement);
   const none = list.length && !items.length ? `No moments match ${filtersOn(f) || S.kind ? 'these filters' : 'this filter'}.` : '';
-  const drawn = tilesKey(list, items, sources, multi, none);
+  const drawn = tilesKey(list, items, sources, multi, none, segOf);
   // A tile: the still with the kind dot and length (Add/Remove sits over its corner: no nested
   // buttons), then rank and title, kind and score with the preview readiness as an icon, the id and
   // times, the file with several sources, and the strip. The transcript is the tile's tooltip.
@@ -791,22 +834,23 @@ function renderMoments() {
 }
 
 /**
- * Everything the Moments tiles show, as two strings: ``list``, the project's moments, and
- * ``rest``, each shown tile (its rank, whether it is in the sequence, its preview readiness), the
+ * Everything the Moments tiles show: ``list``, the project's moments (the list itself: a read of
+ * the project brings a new one, a render or a filter keystroke keeps it, #1481), and ``rest``, as
+ * a string, each shown tile (its rank, whether it is in the sequence, its preview readiness), the
  * focused moment, the sources' urls (stills), lengths and unplayable parts (strips), whether the
- * file names show and the no-match text. Equal strings draw the same tiles.
+ * file names show and the no-match text. Equal keys draw the same tiles.
  */
-function tilesKey(list, items, sources, multi, none) {
+function tilesKey(list, items, sources, multi, none, segOf) {
   const srcs = sources.map((path) => {
     const src = srcOf(path);
     const dur = sourceDur(path);
     return [path, src?.url ?? null, dur ?? null, dur ? sourceGaps(src, dur) : []];
   });
   const tiles = items.map(({ c, rank }) => {
-    const seg = S.segments.find((s) => s.id === c.id);
+    const seg = segOf(c);
     return [rank, !!seg, prepState(srcOf(c.source), seg ?? { ...c, ...S.drafts[c.id] })];
   });
-  return { list: JSON.stringify(list), rest: JSON.stringify([tiles, srcs, S.focus, multi, none]) };
+  return { list, rest: JSON.stringify([tiles, srcs, S.focus, multi, none]) };
 }
 
 /**
@@ -1362,11 +1406,12 @@ function renderPanoNote(c) {
     delete el.dataset.key;
     return;
   }
-  const pano = cand.pano;
+  const live = S.panoLive;
+  const pano = live?.id === S.id && live.cid === cand.cli_id ? live.pano : cand.pano;
   const pv = pano?.preview;
   const state = pv?.state ?? (pano ? 'asking' : 'none');
   // a render is followed until it is done (the request's own answer refreshes after 'asking')
-  if (!S.expired && (state === 'rendering' || state === 'queued')) S.panoTimer = setTimeout(refreshProject, 1000);
+  if (!S.expired && (state === 'rendering' || state === 'queued')) S.panoTimer = setTimeout(() => pollStatus(cand.cli_id), 1000);
   const on = v.dataset.director === c.id;
   let text;
   let act = null; // [label, cancel]
@@ -4633,7 +4678,7 @@ async function pollJobs() {
     if (finished.some((j) => j.project_id === S.id)) refreshProject();
     if (finished.length) loadProjects().catch(() => {}); // the list marks projects with a stopped run
     else if (heldElsewhere(S.project) && !S.heldCheck) // until the other run lets the project go; one at a time
-      S.heldCheck = refreshProject().finally(() => { S.heldCheck = null; });
+      S.heldCheck = pollStatus().finally(() => { S.heldCheck = null; });
   } catch (e) {
     if (S.expired) return; // the banner says why; polling stops
     $('#jobStatus').textContent = e.message;
