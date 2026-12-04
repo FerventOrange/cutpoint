@@ -683,3 +683,40 @@ def test_popup_lines_inside_changing_menu_rules_stay(
 
     got, _ = _popup_run(tmp_path, monkeypatch, screen)
     assert got == [(line[0], popup)]
+
+
+def test_a_popup_that_turns_a_jump_frame_into_cover_stays(tmp_path: Path, monkeypatch) -> None:
+    """F1 (cycle 5): gameplay the ``jump`` rule takes for a menu from 10 s, just under half the
+    centre covered; a popup at 18 s adds a centre cell, so its frames turn ``cover``. A change
+    between the box rules opens no screen, so the kill stays."""
+    from cutpoint.events import ocr_read  # noqa: PLC0415
+
+    base = [("Hold", 900, 820)] + [(f"Gauge {chr(65 + j)}", 1450, 730 + 12 * j) for j in range(12)]
+    cells = [(c, r) for r in (1, 2) for c in range(1, 7) if (c, r) not in {(1, 1), (2, 1), (3, 1)}]
+
+    def screen(t: float) -> list[tuple[str, float, float]]:
+        out = list(base)
+        if 10 <= t < 25:
+            n = 0  # 2 labels in the first cells, then 1: 14 labels over 9 cells
+            for c, r in cells:
+                for i in range(2 if n < 9 else 1):
+                    out.append((f"Tag {c}{r}{i}", 240 * c + 70 + 50 * i, 180 * r + 40))
+                    n += 1
+        if 18 <= t < 22:
+            out.append(("Foe eliminated +10", 860, 600))
+        return out
+
+    seen: list[str] = []
+    real = ocr_read.menu_rules
+
+    def spy(frames: list[dict[str, Any]], **kw: Any) -> tuple[dict[Any, str], dict]:
+        rules, info = real(frames, **kw)
+        for f in frames:
+            if not seen or seen[-1] != rules[f["id"]]:
+                seen.append(rules[f["id"]])
+        return rules, info
+
+    monkeypatch.setattr(ocr_read, "menu_rules", spy)
+    got, _ = _popup_run(tmp_path, monkeypatch, screen)
+    assert seen == ["none", "jump", "cover", "jump", "none"]  # the popup's text made cover
+    assert got == [("kill", 18.0)]

@@ -1016,7 +1016,9 @@ class OcrInterpretation:
 
             # when screens opened (#1534), filled in once the menu rules ran: the still
             # stretches' openings and the frames whose menu rule (no ``fill``) differs from the
-            # frame before's, so also the first frame of each run of such menu frames
+            # frame before's, so also the first frame of each run of such menu frames. The box
+            # rules (``cover``, ``jump``, ``list``) are one kind: a change between them is no
+            # opening, as a popup's own text can turn a ``jump`` frame into a ``cover`` one
             onsets: list[float] = []
 
             def kept(e: dict[str, Any]) -> bool:
@@ -1101,9 +1103,10 @@ class OcrInterpretation:
             last = "none"
             for f in frames:
                 rule = rules[f["id"]]
-                if rule not in ("none", "fill") and rule != last:
+                kind = "box" if rule in ("cover", "jump", "list") else rule
+                if kind not in ("none", "fill") and kind != last:
                     onsets.append(f["t"])
-                last = rule
+                last = kind
             menu = {f["t"] for f in frames if rules[f["id"]] != "none"}
             menu_spans = merge_menu_frames(menu, self.interp.params.fps)
             tracker.drop_sightings(menu, keep=kept)
