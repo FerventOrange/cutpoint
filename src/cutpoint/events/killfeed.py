@@ -39,6 +39,7 @@ from cutpoint.events.ocr_read import (
     OcrInterpretation,
     OcrReader,
 )
+from cutpoint.events.picture import Picture, cached_picture, source_picture
 from cutpoint.events.regions import (
     REF_VERSION,
     HudPreset,
@@ -285,13 +286,18 @@ def _raw_region_keys(regions: Sequence[Region]) -> list[dict[str, Any]]:
 
 def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:
     """The raw OCR read of ``src`` for ``key``, keyed with the frame mapping as well
-    (``"mapping"``: :data:`~cutpoint.events.regions.REF_VERSION`) when the frame is not 16:9
-    (#1265): such a read made with another mapping is read again, a 16:9 one is kept. The frame
-    size comes from the raw read's meta, else from a probe when the footage can be read (with
-    neither, the key without the mapping)."""
-    mapped = ocr_raw.RawStore(src.cdir, key | {"mapping": REF_VERSION})
-    if mapped.meta() is not None:
-        return mapped
+    (``"mapping"``: :data:`~cutpoint.events.regions.REF_VERSION`) and the picture inside the
+    frame (``"picture"``: :func:`~cutpoint.events.picture.source_picture`, whose scale the
+    text-height limits follow, #1533) when the frame is not 16:9 (#1265): such a read made with
+    another mapping or picture is read again, a 16:9 one is kept. The frame size comes from the
+    raw read's meta, else from a probe when the footage can be read (with neither, the key
+    without the mapping); the picture from its cache, else found when the footage can be read
+    (without it, the key with the mapping only, which no read is made under)."""
+    known = cached_picture(src)
+    if known is not None:
+        mapped = ocr_raw.RawStore(src.cdir, key | {"mapping": REF_VERSION, "picture": known.key()})
+        if mapped.meta() is not None:
+            return mapped
     plain = ocr_raw.RawStore(src.cdir, key)
     meta = plain.meta()
     if meta is not None:
@@ -304,7 +310,11 @@ def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawS
         size = info.width, info.height
     else:
         return plain
-    return plain if is_ref_aspect(*size) else mapped
+    if is_ref_aspect(*size):
+        return plain
+    pic = known or (source_picture(src, size) if can_read else None)
+    extra = {"picture": pic.key()} if pic is not None else {}
+    return ocr_raw.RawStore(src.cdir, key | {"mapping": REF_VERSION} | extra)
 
 
 class _Report:
@@ -648,6 +658,8 @@ def detect_ocr_events(
         | rotation_key(src),
         can_read,
     )
+    # text-height limits follow the picture's scale (1 for 16:9 footage)
+    text_scale = Picture.from_key(raw.key.get("picture")).scale
     key = params.key(game, preset) | ({"avoid": avoid} if avoid else {})
     key["raw"] = cache.params_hash(raw.key)
     cpath = layer_cache_path(src.cdir, "ocr", key)
@@ -680,7 +692,9 @@ def detect_ocr_events(
     stats: dict[str, Any] = {"game": game, "hwaccel": False}
     if preset is not None and preset.path is not None:
         stats["preset"] = str(preset.path)
-    interp = OcrInterpretation(src.name, params, preset, regions, (width, height), stats)
+    interp = OcrInterpretation(
+        src.name, params, preset, regions, (width, height), stats, text_scale
+    )
     t_start = time.perf_counter()
     segments = keep_segments(duration, avoid)
     report = _Report(duration, on_progress)
@@ -705,6 +719,7 @@ def detect_ocr_events(
             ref_map(width, height).to_px_y,
             newest,
             (width, height),
+            text_scale,
         )
         # where the read goes on: segment, frame in it, frame number, decoder, read errors
         pos: dict[str, Any] = {

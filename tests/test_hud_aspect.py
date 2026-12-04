@@ -13,7 +13,16 @@ import numpy as np
 import pytest
 
 from cutpoint import paths
-from cutpoint.events import discover, feed_labels, hud_map, killfeed, ocr_engine, ocr_raw, regions
+from cutpoint.events import (
+    discover,
+    feed_labels,
+    hud_map,
+    killfeed,
+    ocr_engine,
+    ocr_raw,
+    picture,
+    regions,
+)
 from cutpoint.events.common import Source
 from cutpoint.events.regions import Region
 
@@ -377,8 +386,11 @@ def test_the_raw_ocr_key_has_the_mapping_only_when_not_16x9(tmp_path, monkeypatc
     src = SimpleNamespace(cdir=tmp_path, io_path=tmp_path / "a.mp4")
     probed = SimpleNamespace(width=size[0], height=size[1])
     monkeypatch.setattr(killfeed, "probe", lambda _p: probed)
+    lit = [np.full((size[1] // 4, size[0] // 4, 3), 100 + 10 * k, np.uint8) for k in range(4)]
+    monkeypatch.setattr(picture, "_decoded", lambda _s: lit)  # no black bars
     got = killfeed._raw_store(src, key, can_read=True)  # nothing read yet: the probe
-    assert got.key == (key | {"mapping": regions.REF_VERSION} if mapped else key)
+    whole = {"mapping": regions.REF_VERSION, "picture": picture.frame_picture(*size).key()}
+    assert got.key == (key | whole if mapped else key)
     # a read made before: a 16:9 one is kept, another is read again under the new key
     _raw_meta(tmp_path, key, size)
     monkeypatch.setattr(killfeed, "probe", lambda _p: pytest.fail("probed"))

@@ -1,0 +1,613 @@
+"""HUD limits measured against the picture inside a frame's black bars (#1533): a vertical
+frame, or a 16:9 game letterboxed in one, has its side, centre, area and text-height limits on
+its own picture (:mod:`cutpoint.events.picture`), while 16:9 footage stays as it was. Synthetic
+frames and invented HUD texts only."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from cutpoint.events import discover, hud_map, killfeed, ocr_raw, picture, regions
+from cutpoint.events.common import Source
+from cutpoint.events.discover import (
+    SMALL_TEXT_H,
+    DiscoverParams,
+    _banner_proposal,
+    cluster_regions,
+    notice_proposals,
+)
+from cutpoint.events.killfeed import OcrParams
+from cutpoint.events.ocr_read import Interpreter
+from cutpoint.events.picture import FULL, Picture
+from cutpoint.events.regions import Region, bigtext_region
+from ocr_helpers import box, text_frame
+
+# a 1080x608 16:9 game in the middle of a 1080x1920 frame, and where it sits in the reference
+LB_SIZE, LB_TOP, LB_H = (1080, 1920), 656, 608
+LETTERBOX = Picture(656, 369, 608, 342)
+PORTRAIT = picture.frame_picture(606, 1080)  # a 606x1080 frame, no bars: 657,0 606x1080
+
+
+def _letterboxed(n: int = 6) -> list[np.ndarray]:
+    """``n`` 9:16 frames with a changing picture between black bars."""
+    rng = np.random.default_rng(1533)
+    w, h = LB_SIZE
+    out = []
+    for _ in range(n):
+        img = np.zeros((h, w, 3), np.uint8)
+        img[LB_TOP : LB_TOP + LB_H] = rng.integers(40, 255, (LB_H, w, 3), np.uint8)
+        out.append(img)
+    return out
+
+
+def _src(tmp_path: Path, name: str = "clip.mp4") -> Source:
+    cdir = tmp_path / f"cache-{name}"
+    cdir.mkdir(parents=True, exist_ok=True)
+    return Source(tmp_path / name, 60.0, cdir, [])
+
+
+def _near(a: Picture, b: Picture, tol: int = 4) -> bool:
+    return all(abs(p - q) <= tol for p, q in zip(a.key(), b.key(), strict=True))
+
+
+# --------------------------------------------------------------------------- the picture
+
+
+def test_the_picture_between_inner_bars_of_a_vertical_frame():
+    got = picture.find_picture([picture.small(f) for f in _letterboxed()])
+    assert _near(got, LETTERBOX), got
+    assert got.scale == pytest.approx(342 / 1080, abs=0.01)
+
+
+def test_a_vertical_frame_without_bars_is_its_own_picture():
+    lit = [np.full((1080, 606, 3), 90 + 20 * k, np.uint8) for k in range(6)]
+    assert picture.find_picture(lit) == PORTRAIT == Picture(657, 0, 606, 1080)
+    assert PORTRAIT.scale == 1.0
+
+
+def test_a_16x9_frame_with_bars_of_its_own_is_the_whole_reference():
+    rng = np.random.default_rng(7)
+    frames = []
+    for _ in range(6):
+        img = np.zeros((1080, 1920, 3), np.uint8)
+        img[140:940] = rng.integers(40, 255, (800, 1920, 3), np.uint8)  # 2.4:1 letterbox
+        frames.append(img)
+    assert picture.find_picture(frames) == FULL
+
+
+def test_the_picture_is_cached_per_source_and_never_for_16x9(tmp_path, monkeypatch):
+    src = _src(tmp_path)
+    assert picture.source_picture(src, (1920, 1080), lambda: pytest.fail("read")) == FULL
+    assert picture.source_picture(src, (1280, 720)) == FULL
+    assert not list(src.cdir.iterdir())  # nothing decoded or written for 16:9
+    got = picture.source_picture(src, LB_SIZE, _letterboxed)
+    assert _near(got, LETTERBOX)
+    monkeypatch.setattr(picture, "_decoded", lambda _s: pytest.fail("decoded again"))
+    assert picture.source_picture(src, LB_SIZE) == got
+    assert picture.cached_picture(src) == got
+
+
+def test_a_scope_game_in_a_vertical_frame_is_found():
+    """A 2.39:1 picture in a 9:16 frame keeps 0.24 of the frame's height."""
+    rng = np.random.default_rng(239)
+    frames = []
+    for _ in range(6):
+        img = np.zeros((1920, 1080, 3), np.uint8)
+        img[734:1186] = rng.integers(40, 255, (452, 1080, 3), np.uint8)
+        frames.append(picture.small(img))
+    assert _near(picture.find_picture(frames), Picture(656, 413, 608, 254))
+
+
+def test_repeated_frames_count_once_and_give_the_frame(tmp_path):
+    """A clip shorter than a keyframe interval: every grab is the same frame, whose dark rows
+    would all look like steady bars."""
+    src = _src(tmp_path)
+    one = _letterboxed(1)[0]
+    got = picture.source_picture(src, LB_SIZE, lambda: [one.copy() for _ in range(12)])
+    assert got == picture.frame_picture(*LB_SIZE)
+    assert picture.cached_picture(src) is None
+
+
+def test_too_few_frames_give_the_frame_and_are_not_cached(tmp_path):
+    src = _src(tmp_path)
+    got = picture.source_picture(src, LB_SIZE, lambda: _letterboxed(2))
+    assert got == picture.frame_picture(*LB_SIZE)
+    assert picture.cached_picture(src) is None
+
+
+def test_discovery_gives_only_non_16x9_frames_a_picture(tmp_path):
+    """Discovery finds the picture in its own saved frames; a 16:9 source with black bars of
+    its own keeps its records as they are."""
+    from cutpoint.imageio import write_jpeg  # noqa: PLC0415
+
+    frame_dir = tmp_path / "frames"
+    frame_dir.mkdir()
+    wide, tall = _src(tmp_path, "wide.mp4"), _src(tmp_path, "tall.mp4")
+    rng = np.random.default_rng(3)
+    recs = []
+    for k, img in enumerate(_letterboxed()):
+        write_jpeg(frame_dir / f"t{k}.jpg", img, 80)  # as discovery saves its frames
+        recs.append({"id": f"t{k}", "src_key": discover.src_key(tall), "frame": f"t{k}.jpg"})
+        bars = np.zeros((720, 1280, 3), np.uint8)
+        bars[90:630] = rng.integers(40, 255, (540, 1280, 3), np.uint8)
+        write_jpeg(frame_dir / f"w{k}.jpg", bars, 80)
+        recs.append({"id": f"w{k}", "src_key": discover.src_key(wide), "frame": f"w{k}.jpg"})
+    out = discover._add_pictures(recs, [wide, tall], frame_dir)
+    assert [f for f in out if f["id"][0] == "w"] == [f for f in recs if f["id"][0] == "w"]
+    pics = {tuple(f["picture"]) for f in out if f["id"][0] == "t"}
+    assert len(pics) == 1 and _near(Picture(*pics.pop()), LETTERBOX)
+    assert picture.cached_picture(wide) is None
+
+
+def test_discover_regions_clusters_frames_with_their_picture(tmp_path, monkeypatch):
+    """discover_regions gives the records of a letterboxed source its picture before it
+    clusters them; a 16:9 source's records stay as they were."""
+    from cutpoint.imageio import write_jpeg  # noqa: PLC0415
+
+    out_dir = tmp_path / "disc"
+    frame_dir = out_dir / "frames"
+    frame_dir.mkdir(parents=True)
+    tall, wide = _src(tmp_path, "tall.mp4"), _src(tmp_path, "wide.mp4")
+    rng = np.random.default_rng(5)
+    recs = []
+    for k, img in enumerate(_letterboxed()):
+        for src, im, tag in (
+            (tall, img, "t"),
+            (wide, rng.integers(40, 255, (720, 1280, 3), np.uint8), "w"),
+        ):
+            write_jpeg(frame_dir / f"{tag}{k}.jpg", im, 80)
+            recs.append(
+                {
+                    "id": f"{discover.src_key(src)}@{k * 1.5:.1f}",
+                    "source": src.name,
+                    "src_key": discover.src_key(src),
+                    "t": k * 1.5,
+                    "burst": 0,
+                    "k": k,
+                    "frame": f"{tag}{k}.jpg",
+                    "boxes": [],
+                }
+            )
+    seen: list[list[dict[str, Any]]] = []
+    real = discover.cluster_regions
+
+    def cluster(frames, params):
+        seen.append(frames)
+        return real(frames, params)
+
+    monkeypatch.setattr(discover, "_ocr_frames", lambda *_a, **_k: recs)
+    monkeypatch.setattr(discover, "probe", lambda _p: None)
+    monkeypatch.setattr(discover, "cluster_regions", cluster)
+    discover.discover_regions([tall, wide], out_dir, "zonewar")
+    (frames,) = seen
+    mine = [f for f in frames if f["src_key"] == discover.src_key(tall)]
+    assert len(mine) == 6
+    assert all(_near(Picture(*f["picture"]), LETTERBOX, 6) for f in mine)
+    assert [f for f in frames if f["src_key"] == discover.src_key(wide)] == [
+        r for r in recs if r["src_key"] == discover.src_key(wide)
+    ]
+
+
+# --------------------------------------------------------------------------- discovery limits
+
+
+def _names(rng: random.Random) -> str:
+    return rng.choice("BCDFGKLMNPRST") + "".join(
+        rng.choice("aeiou") + rng.choice("nrlkst") for _ in range(2)
+    )
+
+
+def _feed_frames(x: int, pic: Picture | None) -> list[dict[str, Any]]:
+    """40 bursts x 4 frames of a two-row feed of new names at ``x`` (reference px)."""
+    rng = random.Random(x)
+    out = []
+    for b in range(40):
+        for k in range(4):
+            rows = [
+                box(f"{_names(rng)} downed {_names(rng)}", x, 300 + 22 * r, 200, 18) for r in (0, 1)
+            ]
+            f = text_frame("rec.mp4", b, k, rows)
+            out.append(f | ({"picture": pic.key()} if pic else {}))
+    return out
+
+
+def test_a_feed_at_the_edge_of_a_portrait_picture_is_a_side_feed():
+    # 13 px inside the left edge of the 606 px wide picture: centre at 0.21 of the picture,
+    # 0.40 of the reference
+    frames = _feed_frames(PORTRAIT.x + 13, PORTRAIT)
+    kinds = {p["kind"] for p in cluster_regions(frames, DiscoverParams())[0]}
+    assert "feed" in kinds
+    feed = next(p for p in cluster_regions(frames, DiscoverParams())[0] if p["kind"] == "feed")
+    assert feed["evidence"]["picture"] == PORTRAIT.key()
+    # the same frames measured against the whole reference: no side feed
+    flat = [{k: v for k, v in f.items() if k != "picture"} for f in frames]
+    assert "feed" not in {p["kind"] for p in cluster_regions(flat, DiscoverParams())[0]}
+
+
+def _banner_frames(pic: Picture | None, h: int, x: int = 860, y: int = 520) -> list[dict[str, Any]]:
+    """Tall text of ``h`` px at ``x``, ``y`` (200 px wide; centred in the letterboxed picture
+    by default) in a few bursts."""
+    out = []
+    for b in range(12):
+        text = f"SECTOR {'ABCDEFGHIJKL'[b]} SECURED"
+        boxes = [box(text, x, y, 200, h)] if b % 3 == 0 else []
+        f = text_frame("rec.mp4", b, 0, boxes)
+        out.append(f | ({"picture": pic.key()} if pic else {}))
+    return out
+
+
+def test_a_banner_on_a_small_picture_passes_the_scaled_banner_height():
+    h = 15  # 47 px on a picture that filled the reference, under SMALL_TEXT_H here
+    assert h < SMALL_TEXT_H and h >= SMALL_TEXT_H * LETTERBOX.scale
+    got = _banner_proposal(_banner_frames(LETTERBOX, h), SMALL_TEXT_H)
+    assert got is not None and got["evidence"]["picture"] == LETTERBOX.key()
+    assert _banner_proposal(_banner_frames(None, h), SMALL_TEXT_H) is None
+
+
+@pytest.mark.parametrize(
+    ("pic", "x", "y"),
+    [
+        (PORTRAIT, 600, 520),  # centre x 700: in 0.3-0.7 of the reference, left of the picture's
+        (LETTERBOX, 860, 660),  # centre y 680: in 0.1-0.8 of the reference, below the picture's
+    ],
+)
+def test_the_banner_window_is_the_middle_of_the_picture(pic, x, y):
+    h = 40  # over SMALL_TEXT_H on both pictures
+    assert _banner_proposal(_banner_frames(None, h, x, y), SMALL_TEXT_H) is not None
+    assert _banner_proposal(_banner_frames(pic, h, x, y), SMALL_TEXT_H) is None
+
+
+def _notice_frames(pic: Picture | None, w: int = 300, h: int = 16) -> list[dict[str, Any]]:
+    """A left-anchored notice line of new words (``w`` x ``h`` px) in 6 bursts, inside the
+    letterboxed picture."""
+    out = []
+    for b in range(6):
+        for k in range(3):
+            text = f"Relay {'ABCDEF'[b]}{'mnopqr'[b]} reached"
+            f = text_frame("rec.mp4", b, k, [box(text, 700, 450, w, h)])
+            out.append(f | ({"picture": pic.key()} if pic else {}))
+    return out
+
+
+def test_the_notice_area_cap_is_a_share_of_the_picture():
+    params = DiscoverParams()
+    mask = np.zeros((discover.GH, discover.GW), bool)
+    # padded to about 375x40 px: over 6% of the 608x342 picture, far under 6% of the reference
+    assert len(notice_proposals(_notice_frames(None), (), params, mask)) == 1
+    assert notice_proposals(_notice_frames(LETTERBOX), (), params, mask) == []
+
+
+def test_the_notice_text_height_floor_follows_the_picture():
+    params = DiscoverParams()
+    mask = np.zeros((discover.GH, discover.GW), bool)
+    # 8 px: under NOTICE_MIN_H, over it times the picture's scale; padded 250x32, under the cap
+    assert notice_proposals(_notice_frames(None, 200, 8), (), params, mask) == []
+    assert len(notice_proposals(_notice_frames(LETTERBOX, 200, 8), (), params, mask)) == 1
+
+
+def test_the_notice_text_height_ceiling_follows_the_picture():
+    params = DiscoverParams()
+    mask = np.zeros((discover.GH, discover.GW), bool)
+    # 30 px: under 6% of the reference height, over 6% of the picture's; padded 150x54, under
+    # the area cap
+    assert len(notice_proposals(_notice_frames(None, 120, 30), (), params, mask)) == 1
+    assert notice_proposals(_notice_frames(LETTERBOX, 120, 30), (), params, mask) == []
+
+
+def test_notice_text_the_big_text_region_reads_on_a_small_picture_is_covered():
+    params = DiscoverParams()
+    mask = np.zeros((discover.GH, discover.GW), bool)
+    frames = _notice_frames(LETTERBOX, 200, 16)  # 16 px: over 36 x the picture's scale
+    assert len(notice_proposals(frames, (), params, mask)) == 1
+    assert notice_proposals(frames, (bigtext_region(),), params, mask) == []
+
+
+def _centre_frames(pic: Picture | None) -> list[dict[str, Any]]:
+    """40 bursts x 4 frames of 15 px words that change, centred in the letterboxed picture."""
+    rng = random.Random(15)
+    out = []
+    for b in range(40):
+        for k in range(4):
+            text = f"{_names(rng).upper()} {_names(rng).upper()} HELD"
+            f = text_frame("rec.mp4", b, k, [box(text, 860, 520, 200, 15)])
+            out.append(f | ({"picture": pic.key()} if pic else {}))
+    return out
+
+
+def test_centred_text_of_a_small_picture_is_a_banner():
+    def kinds(frames: list[dict[str, Any]]) -> list[str]:
+        # rule-made proposals only (the tall-box fallback has no mean_rows)
+        props = cluster_regions(frames, DiscoverParams())[0]
+        return [p["kind"] for p in props if "mean_rows" in p["evidence"]]
+
+    assert "banner" in kinds(_centre_frames(LETTERBOX))
+    assert "banner" not in kinds(_centre_frames(None))
+
+
+def _block_frames(pic: Picture | None) -> list[dict[str, Any]]:
+    """A 312x192 px block of changing text (30% of the letterboxed picture, 3% of the
+    reference): four rows of 14 px text over four of 20 px, two styles."""
+    rng = random.Random(30)
+    out = []
+    for b in range(40):
+        for k in range(4):
+            rows = [
+                box(
+                    f"{_names(rng)} {_names(rng)} {_names(rng)}",
+                    800,
+                    402 + 24 * r,
+                    312,
+                    14 if r < 4 else 20,
+                )
+                for r in range(8)
+            ]
+            f = text_frame("rec.mp4", b, k, rows)
+            out.append(f | ({"picture": pic.key()} if pic else {}))
+    return out
+
+
+def test_scattered_text_cap_is_a_share_of_the_picture():
+    """Too large a share of the picture to be a HUD element: no proposal, and not cut into
+    two smaller ones by text style first (_style_split)."""
+
+    def found(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        props = cluster_regions(frames, DiscoverParams())[0]
+        # rule-made proposals (the tall-box banner fallback is no grid component)
+        return [p for p in props if "mean_rows" in p["evidence"] and 380 <= p["y"] <= 620]
+
+    assert found(_block_frames(None))
+    assert found(_block_frames(LETTERBOX)) == []
+
+
+def test_text_under_the_big_text_height_of_a_small_picture_is_read_there():
+    """The big-text region reads text of its min_text_h times the picture's scale: such text
+    in it is covered, not an outside notice."""
+    big = bigtext_region()
+    b = box("RELAY", 900, 500, 100, 20)
+    assert not discover._is_covered(b, (big,))
+    assert discover._is_covered(b, (big,), LETTERBOX.scale)
+
+
+def test_notice_region_scales_the_big_text_height():
+    p = {"name": "n", "x": 700, "y": 400, "w": 300, "h": 40, "evidence": {"median_text_h": 12}}
+    assert discover.notice_region(p)["det_scale"] == 1.0
+    small = p | {"evidence": {"median_text_h": 12, "picture": LETTERBOX.key()}}
+    assert discover.notice_region(small)["det_scale"] == 0.6
+
+
+# --------------------------------------------------------------------------- the OCR read
+
+BIG = Region("big", 300, 110, 1320, 700, "bigtext", min_text_h=36)
+
+
+class _Det:
+    """An engine whose detection finds one 20 px tall box in any crop."""
+
+    def detect(self, crop: np.ndarray, scale: float = 1.0) -> list:
+        return [[[10, 10], [210, 10], [210, 30], [10, 30]]]
+
+    def __call__(self, crop: np.ndarray, min_score: float) -> list:
+        return []
+
+
+@pytest.mark.parametrize("det_scale", [1.0, 0.35])  # 0.35: rows re-detected at full size
+def test_the_reader_keeps_text_over_min_text_h_times_the_picture_scale(det_scale):
+    from cutpoint.events import menu_rules  # noqa: PLC0415
+    from cutpoint.events.ocr_read import OcrReader  # noqa: PLC0415
+
+    region = Region("big", 300, 110, 1320, 700, "bigtext", min_text_h=36, det_scale=det_scale)
+    rects = {"big": regions.scaled(region, 1920, 1080)}
+    union = menu_rules._union(list(rects.values()))
+    crop = np.full((700, 1320, 3), 100, np.uint8)
+
+    def rows(text_scale: float) -> Any:
+        reader = OcrReader(
+            (region,), rects, union, _Det(), OcrParams(), 1.0, "bottom", (1920, 1080), text_scale
+        )
+        return reader._look(region, crop)[1]
+
+    assert rows(1.0) is None  # 20 px < 36: no text, nothing to read
+    assert rows(LETTERBOX.scale) == [(10, 10, 30, 210)]
+
+
+def test_the_interpretation_scales_min_text_h_with_the_picture():
+    quad = [[0, 0], [300, 0], [300, 20], [0, 20]]  # 20 px text, bigtext needs 1.4 x min_h
+    plain = Interpreter(OcrParams(), 1.0)
+    plain.handle(1.0, BIG, None, [(quad, "TOWER CAPTURED", 0.9)])
+    assert plain.tracker.events == []
+    small = Interpreter(OcrParams(), 1.0, text_scale=LETTERBOX.scale)
+    small.handle(1.0, BIG, None, [(quad, "TOWER CAPTURED", 0.9)])
+    assert [e["text"] for e in small.tracker.events] == ["TOWER CAPTURED"]
+
+
+class _Stop(BaseException):
+    """Ends a read when the reader is made."""
+
+
+def _read_setup(tmp_path, monkeypatch, size: tuple[int, int]) -> dict[str, Any]:
+    """The text scale the OCR read gives its reader and interpretation, and its raw key, for
+    a source probed at ``size`` (its picture found in :func:`_letterboxed` frames)."""
+    seen: dict[str, Any] = {}
+    preset = regions.preset_from_dict({"game": "g", "regions": []})
+    monkeypatch.setattr(killfeed, "game_key_for_path", lambda *_a, **_k: "g")
+    monkeypatch.setattr(killfeed, "load_preset", lambda *_a, **_k: preset)
+    monkeypatch.setattr(regions.HudPreset, "all_regions", lambda self: (BIG,))
+    monkeypatch.setattr(
+        killfeed,
+        "probe",
+        lambda _p: type("I", (), {"width": size[0], "height": size[1], "duration": 5.0}),
+    )
+    monkeypatch.setattr(picture, "_decoded", lambda _s: _letterboxed())
+    real = killfeed._raw_store
+
+    def raw_store(*a, **k):
+        seen["key"] = (store := real(*a, **k)).key
+        return store
+
+    class Interp(killfeed.OcrInterpretation):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            seen["interp"] = self.interp.text_scale
+
+    def reader(*a, **_k):
+        seen["reader"] = a[-1]
+        raise _Stop
+
+    monkeypatch.setattr(killfeed, "_raw_store", raw_store)
+    monkeypatch.setattr(killfeed, "OcrInterpretation", Interp)
+    monkeypatch.setattr(killfeed, "OcrReader", reader)
+    src = Source(tmp_path / "clip.mp4", 5.0, tmp_path / f"c{size[0]}", [])
+    src.cdir.mkdir()
+    with pytest.raises(_Stop):
+        killfeed.detect_ocr_events(src, OcrParams(), object())
+    return seen
+
+
+def test_the_read_scales_min_text_h_for_a_letterboxed_source(tmp_path, monkeypatch):
+    seen = _read_setup(tmp_path, monkeypatch, LB_SIZE)
+    assert seen["reader"] == seen["interp"] == pytest.approx(LETTERBOX.scale, abs=0.01)
+    assert seen["key"]["mapping"] == regions.REF_VERSION
+    assert _near(Picture(*seen["key"]["picture"]), LETTERBOX)
+
+
+def test_the_read_of_16x9_footage_is_keyed_and_scaled_as_before(tmp_path, monkeypatch):
+    seen = _read_setup(tmp_path, monkeypatch, (1920, 1080))
+    assert seen["reader"] == seen["interp"] == 1.0
+    assert "mapping" not in seen["key"] and "picture" not in seen["key"]
+
+
+def test_the_raw_key_of_a_non_16x9_source_follows_its_picture(tmp_path, monkeypatch):
+    key = ocr_raw.raw_key(3.0, [], "bottom", 0.5, [])
+    monkeypatch.setattr(
+        killfeed, "probe", lambda _p: type("I", (), {"width": 1080, "height": 1920})
+    )
+    lit = [np.full((1920, 1080, 3), 90 + 20 * k, np.uint8) for k in range(6)]
+    keys = []
+    for name, frames in (("a.mp4", _letterboxed()), ("b.mp4", lit)):
+        monkeypatch.setattr(picture, "_decoded", lambda _s, frames=frames: frames)
+        keys.append(killfeed._raw_store(_src(tmp_path, name), key, can_read=True).key)
+    assert keys[0] != keys[1]
+    assert keys[1]["picture"] == picture.frame_picture(1080, 1920).key()
+
+
+# --------------------------------------------------------------------------- 16:9 unchanged
+
+
+def _golden_frames() -> list[dict[str, Any]]:
+    """A 16:9 discovery sample with boxes at the limits #1533 made picture-relative: feeds at
+    the side limit, banners at the small-text height, notices at the notice heights, hints near
+    the centre limits, and scattered world text."""
+    rng = random.Random(1533)
+    words = ["Kip", "Alder", "Brin", "Cove", "Dusk", "Ember", "Flint", "Gale", "Hollow", "Ivy"]
+
+    def nm() -> str:
+        return rng.choice("BCDFGKLMNPRST") + "".join(
+            rng.choice("aeiou") + rng.choice("nrlkst") for _ in range(2)
+        )
+
+    frames = []
+    for b in range(40):
+        for k in range(4):
+            bs = [box("HEALTH", 20, 1040, w=100), box("RESERVE", 1780, 1040, w=120)]
+            bs += [box(f"{nm()} downed {nm()}", 1500, 40 + 30 * r) for r in range(3)]
+            bs += [box(f"{nm()} {nm()}", 60, 300 + 22 * r, w=200, h=18) for r in range(2)]
+            bs += [box(f"{nm()} hit {nm()}", 470, 140 + 22 * r, w=200, h=18) for r in range(2)]
+            if b % 3 == 0:
+                bs.append(box(f"ROUND {words[b % 10].upper()} WON", 760, 420, w=400, h=37))
+            if b % 4 == 1:
+                bs.append(box(f"ZONE {words[b % 10].upper()} LOST", 760, 520, w=400, h=36))
+            for h, y in ((9, 600), (10, 640), (30, 700), (31, 760), (64, 820), (65, 900)):
+                if (b + h) % 3 == 0 and k < 3:
+                    bs.append(box(f"Objective {words[(b + h) % 10]} taken", 860, y, w=220, h=h))
+            for x in (440, 470, 1380, 1410):
+                if (b + x) % 5 == 0:
+                    bs.append(box(f"Hint {words[(b * k + x) % 10]} here", x, 990, w=180, h=22))
+            for _ in range(rng.randint(0, 2)):
+                x, y = rng.randint(0, 1800), rng.randint(0, 1040)
+                text = rng.choice(words) * rng.randint(1, 3)
+                bs.append(box(text, x, y, w=rng.randint(40, 300), h=rng.randint(8, 40)))
+            frames.append(text_frame("rec.mp4", b, k, bs))
+    return frames
+
+
+def _digest(frames: list[dict[str, Any]]) -> str:
+    params = DiscoverParams()
+    proposals, maps = cluster_regions(frames, params)
+    found = discover.proposals_to_regions(proposals)
+    game = discover.gameplay_frames(frames, params)
+    extra = notice_proposals(game, (*found, bigtext_region()), params, maps["static"])
+    out = {
+        "proposals": proposals,
+        "stats": maps["stats"],
+        "regions": [r.key() for r in found],
+        "extra": extra,
+        "extra_regions": [discover.notice_region(p) for p in extra],
+    }
+    return hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()
+
+
+# the digests of origin/main before #1533 (aaa58dce) on these frames: 16:9 discovery stays
+# byte-identical. The second drops the low boxes, so the banner comes from _banner_proposal
+GOLDEN = "559d3b1045f6b3061c051a786fcb8b7309cf1ede128e8cc27f7736138aa3b4ee"
+GOLDEN_FALLBACK = "4ef18504062e167de572c490aae6208e8ba5baddf6576d32c7130128dbd5e7a1"
+
+
+def test_16x9_discovery_is_byte_identical():
+    frames = _golden_frames()
+    assert _digest(frames) == GOLDEN
+    low = [f | {"boxes": [b for b in f["boxes"] if not 800 <= b["y0"] <= 950]} for f in frames]
+    assert _digest(low) == GOLDEN_FALLBACK
+
+
+# --------------------------------------------------------------------------- vision HUD map
+
+
+def test_the_vision_map_caps_a_region_at_a_share_of_the_picture():
+    from test_hud_map import _feed_rows, _frames, _group  # noqa: PLC0415
+
+    # three feed rows inside the letterboxed picture: about 324x132 px once padded, over 15% of
+    # the 608x342 picture, far under 15% of the reference
+    frames = _frames(4, 2, lambda _b, n: _feed_rows(n, x=700, w=300))
+    zone = (690, 90, 320, 140)
+    assert hud_map.judge(_group("kill_feed", zone), frames, 2)["confirmed"]
+    rec = hud_map.judge(_group("kill_feed", zone), frames, 2, pic=LETTERBOX)
+    assert not rec["confirmed"] and rec["why"] == "too large"
+
+
+def test_the_vision_map_measures_against_the_picture_of_the_frames_shown(tmp_path):
+    from test_hud_map import FEED_BOX, _feed_rows, _frames, _reply, _write_images  # noqa: PLC0415
+
+    def mapped(pic: Picture | None, folder: Path) -> dict[str, Any] | None:
+        frames = _frames(4, 2, lambda _b, n: _feed_rows(n))
+        frames = [f | ({"picture": pic.key()} if pic else {}) for f in frames]
+        _write_images(folder, frames)
+        return hud_map.map_hud([], frames, folder, lambda *_a: _reply(FEED_BOX), "m")
+
+    plain = mapped(None, tmp_path / "a" / "frames")
+    assert plain is not None and "picture" not in plain  # 16:9: as before
+    assert plain["elements"][0]["confirmed"]
+    small = mapped(LETTERBOX, tmp_path / "b" / "frames")
+    assert small is not None and small["picture"] == LETTERBOX.key()
+    assert small["elements"][0]["why"] == "too large"
+
+
+def test_settle_and_top_up_cap_vision_regions_at_a_share_of_the_picture():
+    from test_hud_map import FEED_FRAMES, _el, _hud, _preset  # noqa: PLC0415
+
+    feed = _el("kill_feed", (690, 400, 324, 132))  # over 15% of the picture
+    hud = {"model": "m", "elements": [feed]}
+    assert [r.kind for r in hud_map.settle(hud, [], set())[1]] == ["feed"]
+    assert hud_map.settle(hud | {"picture": LETTERBOX.key()}, [], set())[1] == []
+
+    banner = _el("objective_banner", (700, 420, 400, 200))  # over 25% of the picture
+    _, changes = hud_map.top_up(_preset(), _hud(banner), FEED_FRAMES)
+    assert changes["added"]
+    small = _hud(banner) | {"picture": LETTERBOX.key()}
+    assert hud_map.top_up(_preset(), small, FEED_FRAMES)[1]["added"] == []

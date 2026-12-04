@@ -425,8 +425,12 @@ as usual. Cached OCR interpretation is redone once after the update.
 - Recordings that are not 16:9 (21:9, 4:3, vertical) are fitted whole and centred into the 16:9
   frame HUD regions are measured in, at one scale, so regions keep their shape. A game shown
   letterboxed inside a vertical recording is read where it sits, at its smaller size; the black
-  bars are not cropped. A discovered preset of such footage from an earlier version is discovered
-  again, and its HUD text is read again once.
+  bars are not cropped. Discovery and the OCR read find the picture between such black bars
+  (once per recording, cached) and measure feeds at its edges, centred text, region sizes and
+  text heights against it, so feeds, banners and notices on such a picture are classed and
+  sized as on a 16:9 recording. A discovered preset of such footage from an earlier version is
+  discovered again, and its HUD text is read again once. 16:9 recordings are not checked for
+  bars.
 - Text colours are unreliable on bright backgrounds, so colour-based teamkill detection is off
   for discovered presets.
 - The vision model's window descriptions are a soft signal: they boost a candidate but never lower it.
