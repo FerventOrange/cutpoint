@@ -660,6 +660,9 @@ adds that 360 moment's `pano`) and reads the whole project again once `busy` or 
 The preview transport has a mute button and a volume slider next to Play. One setting covers every
 preview (moments, clips and final) and is remembered per browser; the default is unmuted at 100%.
 `M` toggles mute (unless Single-key shortcuts is off in Settings > Keyboard), and Space plays or pauses even when the volume controls have focus.
+A CC button next to them turns on captions on the stage preview, from the project's cached
+transcript. It is off by default, follows the file and its offset, transcribes nothing, and the
+choice is remembered per browser. The final video player shows `final.srt` as captions.
 Playback and scrubbing cover the whole source: playback runs on past the clip end, and Play at
 the end of the source starts the clip again. The trim rail under the video is a zoomable view of
 the source with the clip (gold) and the analyzed range (dashed) as markers; it opens on the clip

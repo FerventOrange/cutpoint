@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The installers answer Yes on Enter to the `cutpoint setup` and `qwen3.5:9b` prompts (still No with no terminal unless `--yes`), and `cutpoint capabilities` lists the missing model files in `missing_models` (#1484).
 
+- `cutpoint ui` has a CC button that shows captions from the cached transcript on the stage preview, and the final video player shows `final.srt` as captions (#1548).
+
+- The `cutpoint ui` workspace works better with the keyboard and screen readers, through native controls (#1548).
+
+- The Export captions tooltip in `cutpoint ui` names the clips' subtitles as the source (#1555).
+
 ### Changed
 
 - `assemble --model` and the Captions model choice of `cutpoint ui` are removed: burned-in captions come from the clips' subtitles, so no model transcribes them (#1481).
