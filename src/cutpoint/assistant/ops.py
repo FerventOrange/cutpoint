@@ -459,8 +459,7 @@ def _apply(
                     raise OpsError(f"{where}: only one set_output op in a proposal")
                 output.update(_output_op(op, where))
             elif kind == "add":
-                cand = cands.get(sid) if isinstance(sid, str) else None
-                if cand is None:
+                if not isinstance(sid, str) or (cand := cands.get(sid)) is None:
                     raise OpsError(f"{where}: not a moment of this project")
                 if any(row["id"] == sid for row in rows):
                     raise OpsError(f"{where}: already in the sequence; use move or trim")
@@ -495,7 +494,7 @@ def _apply(
                 exact = op.get("exact")
                 if exact is not None and not isinstance(exact, bool):
                     raise OpsError(f"{where}: exact must be true or false")
-                label = cand.get("label") if isinstance(cand.get("label"), str) else ""
+                label = lb if isinstance(lb := cand.get("label"), str) else ""
                 given = list(rows)
                 if sid in origin:  # removed earlier in the proposal: its overlap is not the add's
                     given.insert(min(at - 1, len(given)), dict(origin[sid]))
@@ -1533,7 +1532,7 @@ def _guard_walls(
             ):
                 out.append(r)
                 continue
-            if r["id"] in edited:  # the op moved it into the wall
+            if o is None or r["id"] in edited:  # the op added or moved it into the wall
                 pins.clash.append(r["id"])
                 pins.refused = True
                 return after, pins
@@ -1709,7 +1708,7 @@ def _tighten(
     pins = _Pins()
     while True:
         final, plan, went = split(active)
-        if plan is None or edges is None:
+        if plan is None or edges is None or planner is None:
             break
         grown = set()
         for r in final:
@@ -2288,9 +2287,9 @@ def _shorten_line(
         if abs(c.t - c.asked) >= 0.05:
             moves.setdefault((side, _snap_why(c)), []).append(c.t - c.asked)
     said = []
-    for (side, why), by in sorted(moves.items(), key=lambda m: -len(m[1]))[:3]:
+    for (side, reason), by in sorted(moves.items(), key=lambda m: -len(m[1]))[:3]:
         shown = ", ".join(f"{d:+.1f} s" for d in by[:3]) + (", ..." if len(by) > 3 else "")
-        said.append(f"{len(by)} {side}{'s' * (len(by) != 1)} moved {why} ({shown})")
+        said.append(f"{len(by)} {side}{'s' * (len(by) != 1)} moved {reason} ({shown})")
     return line + "".join(f"; {x}" for x in [*said, *info.pins.said()]) + "."
 
 
