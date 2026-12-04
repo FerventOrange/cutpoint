@@ -243,6 +243,31 @@ class RawStore:
         cleanup(self.cdir, self.folder)
 
 
+def latest_complete(cdir: Path, key: dict[str, Any], free: str) -> RawStore | None:
+    """The most recently used complete raw read of a source whose key is ``key`` plus a
+    ``free`` entry of any value, or None. For a run that reads no footage and so cannot
+    work out that entry (the picture a read was made with, #1560)."""
+    want = RawStore(cdir, key).key
+    found: list[tuple[float, RawStore]] = []
+    for meta_path in cdir.glob("ocr-raw-*/meta.json"):
+        meta = cache.load_json(meta_path)
+        if not isinstance(meta, dict) or not meta.get("complete"):
+            continue
+        got = meta.get("key")
+        if not (isinstance(got, dict) and free in got):
+            continue
+        if {k: v for k, v in got.items() if k != free} != want:
+            continue
+        store = RawStore(cdir, got)
+        try:
+            used = meta_path.stat().st_mtime
+        except OSError:
+            continue
+        if store.meta_path == meta_path:
+            found.append((used, store))
+    return max(found, key=lambda f: f[0])[1] if found else None
+
+
 def cleanup(cdir: Path, current: Path, keep: int = KEEP_RAW, stale_s: float = STALE_S) -> None:
     """Keep ``current`` and the most recently used other complete raw reads of a
     source, ``keep`` in all; remove incomplete ones untouched for ``stale_s``."""
