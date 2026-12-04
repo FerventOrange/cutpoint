@@ -6,7 +6,9 @@ discovery, each proposal is shown to the vision model (the one ``cutpoint events
 ``analyze --vision`` use: Ollama, or a hosted Vision model the user allowed) as up to
 :data:`CROPS` crops of the proposal from frames where it had text, with its position in words,
 and the model says what the area is used for (:data:`LABELS`). The model never draws a box: it
-only names rectangles discovery found.
+only names rectangles discovery found. The crops are of frames whose text there differs
+(:func:`pick_frames`); an answer that decides how the area is read (:data:`SECOND_LOOK`) is
+kept only when the model gives it again for other frames.
 
 The labels are stored in the discovered preset (``discovery.labels``), so it runs once per game.
 A label answer is cached per proposal in ``<discovery folder>/feed_labels.json``, keyed on the
@@ -25,21 +27,37 @@ import numpy as np
 
 from cutpoint import cache, progress
 from cutpoint.errors import LowMemoryError
-from cutpoint.events.discover import REF_H, REF_W, boxes_in
+from cutpoint.events.discover import (
+    REF_H,
+    REF_W,
+    _common_picture,
+    _lines,
+    _norm_text,
+    _picture,
+    boxes_in,
+)
+from cutpoint.events.picture import FULL, Picture
 from cutpoint.events.regions import ref_map
 from cutpoint.imageio import read_image
 
 logger = logging.getLogger(__name__)
 
-LABEL_VERSION = 2  # bump when the prompt, schema or crops change: cached labels are not reused
-LABELS = ("kill_feed", "chat", "notice", "banner", "menu", "readout", "other")
+# bump when the prompt, schema or crops change: cached labels are not reused, and every
+# installed discovered preset of an older version is discovered again once (``discovery.label_v``,
+# :mod:`cutpoint.events.discover_run`); 3: ``player_popup``, crops by line diversity, a second
+# look (#1534)
+LABEL_VERSION = 3
+LABELS = ("kill_feed", "player_popup", "chat", "notice", "banner", "menu", "readout", "other")
+# answers between which the crops shown can flip the label (a popup next to a feed's rows, a
+# popup's "+" numbers): asked once more with other frames, kept only when both agree (#1534)
+SECOND_LOOK = ("kill_feed", "player_popup", "readout", "notice")
 CROPS = 4  # crops per call
 MARGIN = 0.15  # crop margin, share of the proposal's size
 MARGIN_MIN = 16  # ...and at least this many reference pixels
 CROP_MIN_SIDE = 256  # crops are upscaled until the short side is this long...
 CROP_MAX_SIDE = 1280  # ...but the long side stays within this
 MAX_CALLS = 12  # proposals asked about per game
-SKIP_KINDS = ("readout", "popup", "banner", "score")  # the rules are confident about these
+SKIP_KINDS = ("readout", "banner", "score")  # the rules are confident about these
 STOP_AFTER = 2  # failed calls in a row after which the rest are not asked
 ASK_TIMEOUT = 60  # seconds a call may take
 # ...but loading the model into an Ollama (#796) is a request of its own before the first call
@@ -70,16 +88,21 @@ SCHEMA = {
 }
 _DEFS = (
     "Labels:\n"
-    "- kill_feed: the game's own list of recent kills/eliminations; rows of killer name, weapon "
-    "icon or verb, victim name.\n"
+    "- kill_feed: the game's own list of recent kills/eliminations between any players; each "
+    "row names a killer and a victim (weapon icon or verb between).\n"
+    "- player_popup: short lines that appear for a moment, often near the centre or "
+    "bottom-centre, telling the player what they themselves just did or earned (their own "
+    "hits, kills, assists, captures), often with '+' numbers; it names no killer and victim "
+    "side by side.\n"
     "- chat: messages typed by people (stream viewers or players): a name followed by a "
     "message.\n"
-    "- notice: short game callouts or hints (objective, location name, status line, 'friendly "
-    "fire active').\n"
+    "- notice: short game callouts or hints that are not points for the player's own actions "
+    "(objective, location name, status line, 'friendly fire active').\n"
     "- banner: large centred text announcing a phase or result (round won, action phase, "
     "1 vs 4).\n"
     "- menu: menu, lobby, settings or loadout screen text.\n"
-    "- readout: numbers such as health, ammo, speed, score, timer, FPS.\n"
+    "- readout: numbers that stay in one place and change value (health, ammo, speed, match "
+    "score, timer, FPS).\n"
     "- other: anything else, or nothing there.\n"
 )
 _PROMPT = (
@@ -92,28 +115,48 @@ _PROMPT = (
 Labeler = Callable[[list[dict[str, Any]], list[dict[str, Any]], Path], dict[str, dict[str, str]]]
 
 
-def where(p: dict[str, Any]) -> str:
-    """The proposal's position in words: ``top-right of the screen, 337x53 px of 1920x1080``."""
-    cx, cy = p["x"] + p["w"] / 2, p["y"] + p["h"] / 2
-    v = "top" if cy < REF_H / 3 else "bottom" if cy > 2 * REF_H / 3 else "middle"
-    h = "left" if cx < REF_W / 3 else "right" if cx > 2 * REF_W / 3 else "centre"
+def where(p: dict[str, Any], pic: Picture = FULL) -> str:
+    """The proposal's position in words: ``top-right of the screen, 337x53 px of 1920x1080``.
+    Top, middle or bottom and left, centre or right are thirds of the picture ``pic`` the
+    proposal was found on (:func:`picture_of`; the whole reference on a 16:9 frame), so a
+    region on a letterboxed picture gets its place on that picture (#1559)."""
+    cx, cy = p["x"] + p["w"] / 2 - pic.x, p["y"] + p["h"] / 2 - pic.y
+    v = "top" if cy < pic.h / 3 else "bottom" if cy > 2 * pic.h / 3 else "middle"
+    h = "left" if cx < pic.w / 3 else "right" if cx > 2 * pic.w / 3 else "centre"
     return f"{v}-{h} of the screen, {p['w']}x{p['h']} px of {REF_W}x{REF_H}"
 
 
+def picture_of(p: dict[str, Any], frames: list[dict[str, Any]]) -> Picture:
+    """The picture the proposal ``p`` was measured against (its ``evidence``), else the most
+    common one of ``frames`` (those shown of it); FULL on 16:9 footage."""
+    key = (p.get("evidence") or {}).get("picture")
+    return Picture.from_key(key) if key else _common_picture(_picture(f) for f in frames)
+
+
 def pick_frames(
-    frames: list[dict[str, Any]], p: dict[str, Any], n: int = CROPS
+    frames: list[dict[str, Any]],
+    p: dict[str, Any],
+    n: int = CROPS,
+    skip: frozenset[str] | set[str] = frozenset(),
 ) -> list[dict[str, Any]]:
-    """Up to ``n`` frames, spread over the footage, where the proposal ``p`` had text: of the
-    frames with at least the median number of text boxes in it."""
-    seen = [(f, len(boxes_in(f, p["x"], p["y"], p["w"], p["h"]))) for f in frames]
-    seen = [(f, k) for f, k in seen if k]
-    if not seen:
-        return []
-    median = float(np.median([k for _, k in seen]))
-    rich = sorted((f for f, k in seen if k >= median), key=lambda f: (f["source"], f["t"]))
-    if len(rich) <= n:
-        return rich
-    return [rich[round(i * (len(rich) - 1) / (n - 1))] for i in range(n)]
+    """Up to ``n`` frames, spread over the footage, where the proposal ``p`` had text that
+    differs: of the frames that show the same lines there (OCR text, letters and digits only)
+    only the first counts, so busy frames do not crowd out the others (#1534). ``skip``: ids of
+    frames not to pick (those shown before)."""
+    picked: list[dict[str, Any]] = []
+    shown: set[frozenset[str]] = set()
+    for f in sorted(frames, key=lambda f: (f["source"], f["t"])):
+        bs = boxes_in(f, p["x"], p["y"], p["w"], p["h"])
+        lines = frozenset(_norm_text(" ".join(b["text"] for b in ln)) for ln in _lines(bs))
+        lines -= {""}
+        if not lines or lines in shown:
+            continue
+        shown.add(lines)
+        if str(f["id"]) not in skip:
+            picked.append(f)
+    if len(picked) <= n:
+        return picked
+    return [picked[round(i * (len(picked) - 1) / (n - 1))] for i in range(n)]
 
 
 def crop_jpeg(img: np.ndarray, p: dict[str, Any]) -> bytes | None:
@@ -145,21 +188,23 @@ def crop_jpeg(img: np.ndarray, p: dict[str, Any]) -> bytes | None:
 
 def candidates(proposals: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The proposals to ask about, best guesses for a kill feed first (feeds, notices outside
-    the other regions, other notices, the rest), at most :data:`MAX_CALLS`. Readouts, banners,
-    score popups and score readouts are not asked about."""
+    the other regions, other notices and score popups, the rest), at most :data:`MAX_CALLS`.
+    Readouts, banners and score readouts are not asked about."""
 
     def rank(p: dict[str, Any]) -> int:
         if p["kind"] == "feed":
             return 0
         if p.get("evidence", {}).get("outside"):
             return 1
-        return 2 if p["kind"] == "notice" else 3
+        return 2 if p["kind"] in ("notice", "popup") else 3
 
     todo = [p for p in proposals if p["kind"] not in SKIP_KINDS]
     return sorted(todo, key=rank)[:MAX_CALLS]
 
 
-def _key(model: str, p: dict[str, Any], frames: list[dict[str, Any]]) -> str:
+def _key(model: str, p: dict[str, Any], frames: list[dict[str, Any]], pic: Picture = FULL) -> str:
+    """The cache key of an answer; a picture that is not the whole reference is part of it, as
+    the position words are measured against it (16:9 keys stay as they were)."""
     return cache.params_hash(
         {
             "v": LABEL_VERSION,
@@ -167,7 +212,8 @@ def _key(model: str, p: dict[str, Any], frames: list[dict[str, Any]]) -> str:
             "prompt": cache.params_hash({"p": _PROMPT, "s": SCHEMA}, 8),
             "box": [p["x"], p["y"], p["w"], p["h"]],
             "frames": [f["id"] for f in frames],
-        },
+        }
+        | ({} if pic == FULL else {"picture": pic.key()}),
         16,
     )
 
@@ -179,7 +225,10 @@ def label_proposals(
     ask: Callable[[str, list[bytes], dict[str, Any]], dict[str, Any] | None],
     model: str,
 ) -> dict[str, dict[str, str]]:
-    """Ask the vision model what each candidate proposal is.
+    """Ask the vision model what each candidate proposal is. An answer in
+    :data:`SECOND_LOOK` is asked once more with up to :data:`CROPS` other frames
+    (:func:`pick_frames`); it is kept only when both answers agree (no label otherwise: the
+    rules decide), or when there are no other frames to show.
 
     Args:
         proposals: Discovery's proposals (:func:`cutpoint.events.discover.cluster_regions`).
@@ -199,16 +248,16 @@ def label_proposals(
     store: dict[str, Any] = stored if isinstance(stored, dict) else {}
     images: dict[str, np.ndarray | None] = {}
     out: dict[str, dict[str, str]] = {}
-    failed = 0
-    for p in candidates(proposals):
-        picked = pick_frames(frames, p)
-        if not picked:
-            continue
-        key = _key(model, p, picked)
+    failed = [0]
+
+    def answer(p: dict[str, Any], picked: list[dict[str, Any]]) -> str | None:
+        """The label for ``p`` shown on the frames ``picked``: cached, or asked (None: no
+        crop, or no usable answer). Raises :class:`StopLabelling`."""
+        pic = picture_of(p, picked)
+        key = _key(model, p, picked, pic)
         hit = store.get(key)
         if isinstance(hit, dict) and hit.get("label") in LABELS:
-            out[p["name"]] = {"label": hit["label"], "model": model}
-            continue
+            return str(hit["label"])
         jpegs = []
         for f in picked:
             if f["frame"] not in images:
@@ -218,26 +267,58 @@ def label_proposals(
             if jpeg:
                 jpegs.append(jpeg)
         if not jpegs:
+            return None
+        reply = ask(_PROMPT.format(n=len(jpegs), where=where(p, pic)), jpegs, SCHEMA)
+        label = reply.get("label") if reply else None
+        if label not in LABELS:
+            failed[0] += 1
+            if failed[0] >= STOP_AFTER:
+                raise StopLabelling("the vision model gave no usable answer")
+            return None
+        failed[0] = 0
+        store[key] = {"label": label}
+        cache.save_json(path, store)
+        return str(label)
+
+    for p in candidates(proposals):
+        picked = pick_frames(frames, p)
+        if not picked:
             continue
         try:
-            reply = ask(_PROMPT.format(n=len(jpegs), where=where(p)), jpegs, SCHEMA)
+            label = answer(p, picked)
+            if label in SECOND_LOOK:
+                other = pick_frames(frames, p, skip={str(f["id"]) for f in picked})
+                again = answer(p, other) if other else label
+                if again != label:
+                    # what the model read (names, chat) is not kept: only its labels
+                    logger.debug("Feed label %s: %s, then %s; no label", p["name"], label, again)
+                    continue
         except StopLabelling as why:
             logger.info("Feed labels: %s; the rules decide the rest", why)
             break
-        label = reply.get("label") if reply else None
-        if label not in LABELS:
-            failed += 1
-            if failed >= STOP_AFTER:
-                logger.info("Feed labels: the vision model gave no usable answer; stopping")
-                break
+        if label is None:
             continue
-        failed = 0
-        # what the model read (names, chat) is not kept: only its label
         logger.debug("Feed label %s: %s", p["name"], label)
         out[p["name"]] = {"label": label, "model": model}
-        store[key] = {"label": label}
-        cache.save_json(path, store)
     return out
+
+
+def wants_relabel(preset: Any, presets_dir: Path) -> bool:
+    """Whether an existing preset is discovered again once for its labels (#1534): a discovered
+    preset installed in the user's presets folder ``presets_dir`` (never a project one) whose
+    ``discovery.label_v`` is not :data:`LABEL_VERSION` (none: labelled by an older version, or
+    discovered without the vision model)."""
+    path = getattr(preset, "path", None)
+    if path is None or getattr(preset, "source", "") != "discovered":
+        return False
+    try:
+        if Path(path).resolve().parent != Path(presets_dir).resolve():
+            return False
+    except OSError:
+        return False
+    data = cache.load_json(path)
+    disc = data.get("discovery") if isinstance(data, dict) else None
+    return isinstance(disc, dict) and disc.get("label_v") != LABEL_VERSION
 
 
 def model_key(rater: Any) -> str:

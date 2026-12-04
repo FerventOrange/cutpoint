@@ -703,12 +703,14 @@ def derive_streaks(events: list[dict[str, Any]], window_s: float = 20.0) -> None
         if j > i:
             n = j - i + 1
             word = {2: "DOUBLE", 3: "TRIPLE"}.get(n, f"{n}x")
+            # a player popup's kill names no victim (#1534)
+            victims = ", ".join(k["victim"] for k in kills[i : j + 1] if k.get("victim"))
             events.append(
                 {
                     "t": kills[i]["t"],
                     "end": kills[j]["t"],
                     "type": "multikill",
-                    "text": f"{word} KILL ({', '.join(k['victim'] for k in kills[i : j + 1])})",
+                    "text": f"{word} KILL" + (f" ({victims})" if victims else ""),
                     "kills": n,
                     "player": True,
                     "confidence": 1.0,

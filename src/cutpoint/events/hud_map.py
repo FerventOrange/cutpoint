@@ -5,7 +5,8 @@ that shows rarely and take a loadout box for one. Before the feed labels, the sh
 (the one ``cutpoint events`` and ``analyze --vision`` use: Ollama, or a hosted Vision model the
 user allowed) is shown up to :data:`MAP_FRAMES` full gameplay frames that discovery already OCR'd,
 one call each, and points at the HUD elements that mark strong moments (:data:`WANTED`: kill
-feed, score, objective banner, replay marker) and those to ignore (:data:`EXCLUDE`: chat, webcam,
+feed, score, objective banner, replay marker; and the player's own popup, :data:`LABEL_ONLY`,
+which only labels a proposal) and those to ignore (:data:`EXCLUDE`: chat, webcam,
 captions), as boxes. It never judges a moment and its words are never stored (``text_seen`` is
 logged at DEBUG only).
 
@@ -83,10 +84,13 @@ from cutpoint.utils import context_block, context_hash, file_stamp
 
 logger = logging.getLogger(__name__)
 
-MAP_VERSION = 2  # 2: replay hints; bump when the prompt, schema or frames change: cached answers are not reused
+# bump when the prompt, schema or frames change: cached answers are not reused; 2: replay hints;
+# 3: the player's own popup (#1534)
+MAP_VERSION = 3
 CATEGORY = "gaming"  # the footage the map is for (other categories: #1069 (c))
 KINDS = (
     "kill_feed",
+    "player_popup",
     "score",
     "objective_banner",
     "replay",
@@ -97,6 +101,9 @@ KINDS = (
     "other",
 )
 WANTED = ("kill_feed", "score", "objective_banner", "replay")  # become regions
+# label the proposal they lie on but make no region of their own: the player's own popup, which
+# must not be taken for a kill feed (#1534)
+LABEL_ONLY = ("player_popup",)
 EXCLUDE = ("chat", "webcam", "caption")  # no rule-made feed there
 PERSISTENT = ("kill_feed", "score", "chat", "webcam")  # on screen most of the time (agree())
 MAP_FRAMES = 3  # frames shown, one call each
@@ -122,11 +129,21 @@ HINT_MAX = 40  # letters kept of what the model read in a replay marker
 REPLAY_MIN_BURSTS = 2  # replay marker: words in this many bursts...
 REPLAY_MAX_SHARE = 0.5  # ...but in at most this share of the frames (live play is the rule)
 BANNER_MAX_SHARE = 0.5  # a banner's text is there in at most this share of the frames
+# the player's popup: text in BANNER_MIN_BURSTS bursts, at most BANNER_MAX_SHARE of the frames;
+# its "+" numbers leave fewer letters than a banner's words
+POPUP_MIN_ALPHA = 0.4
 # an element marked in one frame only counts when its OCR test holds in this many bursts
-STRONG_BURSTS = {"kill_feed": 6, "score": 6, "objective_banner": 4, "replay": 3}
+STRONG_BURSTS = {
+    "kill_feed": 6,
+    "player_popup": 4,
+    "score": 6,
+    "objective_banner": 4,
+    "replay": 3,
+}
 # the labels a settled proposal gets (feed_labels.LABELS); replay and clock have none
 LABEL_OF = {
     "kill_feed": "kill_feed",
+    "player_popup": "player_popup",
     "score": "readout",
     "objective_banner": "banner",
     "chat": "chat",
@@ -162,6 +179,10 @@ _WANTED_DEFS = {
     "gaming": (
         "- kill_feed: the game's own list of recent kills or eliminations: rows of a killer's "
         "name, a weapon icon or a verb, and a victim's name.\n"
+        "- player_popup: short lines that appear for a moment, often near the centre or "
+        "bottom-centre, telling the player what they themselves just did or earned (their own "
+        "hits, kills, assists, captures), often with '+' numbers; it names no killer and "
+        "victim side by side.\n"
         "- score: the round or match score: the numbers of points or rounds each side has.\n"
         "- objective_banner: large text announcing a phase, an objective or a result of the "
         "round or match.\n"
@@ -487,6 +508,12 @@ def _test(kind: str, st: dict[str, Any]) -> str | None:
         if st["share"] > BANNER_MAX_SHARE:
             return "text there most of the time, no banner"
         return None
+    if kind == "player_popup":  # lines that show for a moment, as a banner's
+        if st["bursts"] < BANNER_MIN_BURSTS or st["alpha"] < POPUP_MIN_ALPHA:
+            return "OCR reads no popup lines"
+        if st["share"] > BANNER_MAX_SHARE:
+            return "text there most of the time, no popup"
+        return None
     if kind == "replay":
         if st["bursts"] < REPLAY_MIN_BURSTS or st["alpha"] < BANNER_MIN_ALPHA:
             return "OCR reads no marker words"
@@ -583,7 +610,7 @@ def judge(
         if n < 2:
             rec["why"] = "marked in one frame"
         return rec
-    if kind not in WANTED:
+    if kind not in WANTED and kind not in LABEL_ONLY:
         rec["why"] = "ignored kind"
         return rec
     zone = _grow(g["box"])
@@ -815,7 +842,9 @@ def settle(
         (labels, regions, exclusions): labels of the proposals an element lies on (IoU at least
         :data:`MATCH_IOU`, or, for a score readout, every score proposal at least half inside it; as :func:`~cutpoint.events.discover.apply_labels` takes them, with
         ``"from": "hud_map"``), new regions (``"origin": "vision"`` in the preset) for elements
-        on no proposal, and the chat, webcam and caption boxes. ``taken``: names in use (the
+        on no proposal (a player popup makes none: it only labels the feed, notice, score popup
+        or other proposal it lies on, which then is no kill feed), and the chat, webcam and
+        caption boxes. ``taken``: names in use (the
         new regions' names are added).
     """
     labels: dict[str, dict[str, str]] = {}
@@ -824,14 +853,20 @@ def settle(
     model = str(hud.get("model", ""))
     pic = Picture.from_key(hud.get("picture"))  # the area caps' whole (:func:`map_hud`)
     fits = {
-        "kill_feed": lambda p: p["kind"] != "score",
+        # a proposal the map calls the player's popup is no kill feed (#1534)
+        "kill_feed": lambda p: (
+            p["kind"] not in ("score", "popup")
+            and labels.get(p["name"], {}).get("label") != "player_popup"
+        ),
+        "player_popup": lambda p: p["kind"] in ("feed", "notice", "popup", "dynamic"),
         "score": lambda p: p["kind"] == "score",
         "objective_banner": lambda p: p["kind"] in ("banner", "notice"),
         "replay": lambda _p: False,  # read in a way of its own: always a region
     }
-    # the wanted kinds first: a proposal a kill feed lies on keeps that label
+    # the player's popup first (no kill feed takes it), then the other wanted kinds: a proposal
+    # a kill feed lies on keeps that label
     confirmed = [e for e in hud.get("elements") or [] if e.get("confirmed")]
-    for e in sorted(confirmed, key=lambda e: e["kind"] in EXCLUDE):
+    for e in sorted(confirmed, key=lambda e: (e["kind"] in EXCLUDE, e["kind"] not in LABEL_ONLY)):
         kind = e["kind"]
         if kind in EXCLUDE:
             excl.append(tuple(e["box"]))
@@ -847,6 +882,8 @@ def settle(
             continue
         if kind == "replay" and _on_banner(rect, confirmed, proposals):
             continue
+        if kind == "kill_feed" and _on_popup(rect, proposals, labels):
+            continue  # the box the map also calls the player's popup: no feed region over it
         on = [(iou(_rect(p), rect), p) for p in proposals if fits[kind](p)]
         if kind == "score":  # score proposals inside a wide readout are it: all labelled
             inner = [p for p in proposals if fits[kind](p) and _covers(rect, _rect(p))]
@@ -858,8 +895,23 @@ def settle(
         if best is not None and best[0] >= MATCH_IOU:
             labels[best[1]["name"]] = {"label": LABEL_OF[kind], "model": model, "from": "hud_map"}
             continue
+        if kind in LABEL_ONLY:  # on no proposal: no region of its own
+            continue
         regions.append(new_region(e, _name(_BASE_NAMES[kind], taken)))
     return labels, regions, excl
+
+
+def _on_popup(
+    rect: Rect, proposals: list[dict[str, Any]], labels: dict[str, dict[str, str]]
+) -> bool:
+    """Whether the proposal ``rect`` lies on best (IoU at least :data:`MATCH_IOU`) is labelled
+    the player's popup (#1534)."""
+    best = max(proposals, key=lambda p: iou(_rect(p), rect), default=None)
+    return (
+        best is not None
+        and iou(_rect(best), rect) >= MATCH_IOU
+        and labels.get(best["name"], {}).get("label") == "player_popup"
+    )
 
 
 def apply(
@@ -969,6 +1021,8 @@ def top_up(
                         r["label"] = "kill_feed"
                         changes["relabelled"].append(str(r.get("name")))
                 continue
+            if overlaps(rect, [r for r in regs if r.get("kind") == "player_popup"]):
+                continue  # the player's popup is no kill feed (#1534)
             for i, r in enumerate(regs):
                 q = rect_of(r) if frames and r.get("kind") == "feed" else None
                 if q is not None and not feed_like(frames, q)[0]:

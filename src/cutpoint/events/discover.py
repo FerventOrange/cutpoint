@@ -30,8 +30,8 @@ changes*:
           before it (:func:`feed_newest`), the preset gets ``"feed": {"newest": "top"}``;
           else the bottom row is read as the newest;
     - ``popup``: such lines, but :data:`FEED_SCORE_ROWS` of them a "+" number
-      alone (score popups: a value over a label, "+10" / "CRATE OPENED"); not read, and
-      no extra notice comes from inside them;
+      alone (score popups: a value over a label, "+10" / "CRATE OPENED"); not read unless the
+      vision model labels it ``player_popup``, and no extra notice comes from inside them;
     - ``banner``: large text (>= 3.4% of the frame height) near the centre that
       appears briefly;
     - ``notice``: other centred text lines (objective messages, hints);
@@ -56,7 +56,8 @@ A ``feed`` needs a score of at least :data:`MIN_REGION_SCORE`, and a group of te
 change text height (chat over a battle log) is cut into one proposal per style
 (:func:`_style_split`). Then the shared vision model labels each proposal
 (:mod:`cutpoint.events.feed_labels`, :func:`apply_labels`): a ``kill_feed`` proposal is the
-feed region; without a model the rules alone decide.
+feed region, a ``player_popup`` one a ``player_popup`` region (the player's own score and kill
+popup, whose kill lines are the player's kills); without a model the rules alone decide.
 
 The proposal is written as a preset JSON (see :mod:`cutpoint.events.regions`)
 plus ``discovery/overlay.jpg`` (mean frame, dynamic-text heat map, proposed
@@ -1876,9 +1877,13 @@ def apply_labels(
 
     * ``kill_feed``: the proposal is a ``feed`` region (padded, full rate), put first; one that
       was a notice region of the outside text (``extra_regions``) leaves that list.
+    * ``player_popup``: a ``feed`` or ``notice`` region is a ``player_popup`` region (read as a
+      notice is, every 3rd frame; its kill lines are the player's kills), an outside notice
+      region too, and a score popup proposal (``popup``, no region of the rules) gets one
+      (padded, #1534).
     * A rule-made ``feed`` region labelled ``chat`` is left out: chat is no kill feed and none
       of its text is HUD (#1479). One labelled anything else but ``kill_feed`` becomes a
-      ``notice`` (read as text, not as kills).
+      ``notice`` (read as text, not as kills); one labelled ``player_popup`` is that region.
     * Every other region stays as the rules made it. Each region keeps its model label as
       ``label`` in the preset (:func:`discover_regions`), ignored when it is read.
     """
@@ -1895,16 +1900,30 @@ def apply_labels(
         # one read of the feed is enough
         if not any(_overlap(r, o) >= 0.6 * min(r.w * r.h, o.w * o.h) for o in out):
             out.append(r)
+    popups = {n for n, v in labels.items() if v["label"] == "player_popup"}
     for r in regions:
         if r.name in feeds:
             continue
         got = labels.get(r.name, {}).get("label")
         if r.kind == "feed" and got == "chat":
             continue
-        if r.kind == "feed" and got not in (None, "kill_feed"):
+        if r.kind in ("feed", "notice") and got == "player_popup":
+            r = replace(r, kind="player_popup", every=3)
+        elif r.kind == "feed" and got not in (None, "kill_feed"):
             r = Region(r.name, r.x, r.y, r.w, r.h, "notice", gate=r.gate, every=3)
         out.append(r)
-    return out, [e for e in extra_regions if e["name"] not in feeds]
+    have = {r.name for r in out}
+    out += [
+        _padded(by_name[n], "player_popup")
+        for n in sorted(popups)
+        if n in by_name and by_name[n]["kind"] == "popup" and n not in have
+    ]
+    extra = [
+        e | ({"kind": "player_popup"} if e["name"] in popups else {})
+        for e in extra_regions
+        if e["name"] not in feeds
+    ]
+    return out, extra
 
 
 def _on_reference(img: np.ndarray) -> np.ndarray:
@@ -2029,7 +2048,8 @@ def discover_regions(
         ``regions`` when ``covered`` is None (the discovered regions and the
         big-text region count as covered), else listed in ``suggested_regions``
         only, as are the ``score`` regions when the preset has none. When ``labeler`` labelled proposals, ``discovery.labels`` holds the labels (see
-        :func:`apply_labels`). When ``hud_mapper`` made a map, ``discovery.hud_map`` holds it
+        :func:`apply_labels`); when the vision model answered (labels or a HUD map),
+        ``discovery.label_v`` is :data:`~cutpoint.events.feed_labels.LABEL_VERSION`. When ``hud_mapper`` made a map, ``discovery.hud_map`` holds it
         (:mod:`cutpoint.events.hud_map`): the proposals it settled are labelled (and not asked
         about again), and its regions on no proposal are added, marked ``"origin": "vision"``.
     """
@@ -2130,6 +2150,8 @@ def discover_regions(
     newest, votes = feed_newest(game_frames, rects)
     if newest == "top":  # the feed parser reads the bottom row as the newest by default
         feed_cfg["newest"] = "top"
+    from cutpoint.events.feed_labels import LABEL_VERSION  # noqa: PLC0415 (it imports this module)
+
     preset = {
         "game": game,
         "source": "discovered",
@@ -2148,6 +2170,9 @@ def discover_regions(
             **maps["stats"],
             **({"feed_newest": votes} if rects else {}),
             **({"labels": labels} if labels else {}),
+            # the vision model answered: labelled with this version (discover_run re-labels a
+            # preset of an older one once)
+            **({"label_v": LABEL_VERSION} if labels or hud else {}),
             **({"hud_map": hud} if hud else {}),
             "params": asdict(params),
             "elapsed_s": round(time.perf_counter() - t0, 1),

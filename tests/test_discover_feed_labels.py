@@ -167,11 +167,12 @@ def test_labels_are_asked_once_and_cached_per_model(tmp_path: Path) -> None:
 
     first = run("ollama@h:m")
     assert list(first) == ["feed"] and first["feed"]["label"] == "kill_feed"
-    assert len(asked) == 1 and asked[0][1] == feed_labels.CROPS
+    # a kill_feed answer is asked again with other frames (SECOND_LOOK)
+    assert len(asked) == 2 and asked[0][1] == asked[1][1] == feed_labels.CROPS
     assert "top-right of the screen, 300x100 px of 1920x1080" in asked[0][0]
-    assert run("ollama@h:m") == first and len(asked) == 1  # cached
+    assert run("ollama@h:m") == first and len(asked) == 2  # cached
     run("ollama@h:other")
-    assert len(asked) == 2  # another model: asked again
+    assert len(asked) == 4  # another model: asked again
 
 
 def test_a_label_outside_the_list_is_no_label(tmp_path: Path) -> None:
@@ -285,6 +286,7 @@ def test_without_labels_the_rules_decide_as_before(
     none = _discover(tmp_path / "b", monkeypatch, labeler=lambda *_a: {})
     assert plain["regions"] == none["regions"]
     assert "labels" not in none["discovery"]
+    assert "label_v" not in none["discovery"]  # no model answered: labelled again later
 
 
 def test_labelled_discovery_saves_the_labels_in_the_preset(
@@ -297,6 +299,7 @@ def test_labelled_discovery_saves_the_labels_in_the_preset(
     preset = _discover(tmp_path, monkeypatch, labeler=labeler)
     assert preset["source"] == "discovered"
     assert len(preset["discovery"]["labels"]) == 1
+    assert preset["discovery"]["label_v"] == feed_labels.LABEL_VERSION
     assert [(r["label"], r["kind"]) for r in preset["regions"] if "label" in r] == [
         ("menu", "notice")
     ]

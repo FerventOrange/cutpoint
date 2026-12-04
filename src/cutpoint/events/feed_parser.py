@@ -582,6 +582,8 @@ class FeedParser:
     def __init__(self, cfg: dict[str, Any], tags: tuple[str, ...], scale: float) -> None:
         own = cfg.get("kill_words")
         self.words = {k.upper(): v for k, v in (own or DEFAULT_KILL_WORDS).items()}
+        # a player popup's line (:meth:`popup_verb`): the generic words and the preset's own
+        self.popup_words = {k.upper(): v for k, v in (DEFAULT_KILL_WORDS | dict(own or {})).items()}
         # "Name (Vehicle)": the group is a vehicle only in a feed whose preset words it
         # (its own kill_words); else it is left out of the event's fields
         self.vehicles = bool(own)
@@ -656,8 +658,11 @@ class FeedParser:
             "confidence": round(conf, 3),
         }
 
-    def _word_split(self, line: str) -> tuple[str, str, str] | None:
-        """(actor, target, verb) around the longest kill word of ``line``, or None.
+    def _word_split(
+        self, line: str, words: dict[str, str] | None = None
+    ) -> tuple[str, str, str] | None:
+        """(actor, target, verb) around the longest kill word of ``line`` (of ``words``, the
+        feed's :attr:`words` when None), or None.
 
         A kill word matches whole words only (case ignored): a word of fewer
         than :data:`KILL_WORD_GLUE` letters starts and ends at a word boundary of
@@ -666,7 +671,7 @@ class FeedParser:
         on one side only, since OCR often joins a name to it ("Ashdestroyed
         Kip", "Kiphas crashed").
         """
-        for word, verb in sorted(self.words.items(), key=lambda kv: -len(kv[0])):
+        for word, verb in sorted((words or self.words).items(), key=lambda kv: -len(kv[0])):
             pat = r"\s+".join(map(re.escape, word.split()))
             glue = len(word.replace(" ", "")) >= KILL_WORD_GLUE
             for m in re.finditer(pat, line, re.IGNORECASE):
@@ -708,6 +713,14 @@ class FeedParser:
         if ev:
             ev |= {"killer_hue": ha, "victim_hue": hb, "entry": "icon"}
         return ev, True
+
+    def popup_verb(self, line: str) -> str | None:
+        """The verb of a line of the player's own popup (a ``player_popup`` region: "Unit
+        destroyed +12"): that of its longest kill word, of :data:`DEFAULT_KILL_WORDS` and the
+        preset's own ``kill_words`` (whole words, as :meth:`_word_split`), or None. Who did it
+        needs no name: the popup tells the player what they did."""
+        sp = self._word_split(line, self.popup_words)
+        return sp[2] if sp else None
 
     def parse(self, img: np.ndarray, items: list[tuple[list, str, float]]) -> list[dict[str, Any]]:
         """Events (dicts with ``type`` and ``key``) for one OCR'd feed crop."""
