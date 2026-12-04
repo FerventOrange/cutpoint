@@ -17,7 +17,7 @@ from typing import Any
 from cutpoint import cache, jsonout, memguard, progress
 from cutpoint import paths as cutpoint_paths
 from cutpoint.errors import LowMemoryError
-from cutpoint.events import discover, game_fit
+from cutpoint.events import discover, feed_labels, game_fit
 from cutpoint.events import hud_map as vision_map
 from cutpoint.events import regions as hud
 from cutpoint.events.killfeed import OcrParams
@@ -262,10 +262,17 @@ class DiscoverRun:
         self._place_misfits(game, misfits, fits, got)
 
     def _known_game(self, game: str, srcs: list[Any], tested: list[Any], existing: Any) -> None:
-        """A game with a preset: discovered again only with ``force``; topped up with the vision
-        HUD map once; first-guess sources are checked against it."""
-        proposal = self._discover(game, srcs, existing) if self.force else None
-        self._maybe_top_up(game, srcs, existing, proposal)
+        """A game with a preset: discovered again for the labels of a newer version once
+        (:meth:`_maybe_relabel`), else only with ``force``, and topped up with the vision HUD
+        map once; first-guess sources are checked against it."""
+        tried = self._maybe_relabel(game, srcs, existing)
+        proposal = tried if isinstance(tried, dict) else None
+        if proposal is not None:  # as a forced discovery, whose preset replaced the old one
+            existing = self.load_preset(game, self.project) or existing
+        else:
+            proposal = self._discover(game, srcs, existing) if self.force else None
+            if not tried:  # a re-label that gave nothing: no top-up of the same model now
+                self._maybe_top_up(game, srcs, existing, proposal)
         # a forced discovery over an existing preset: the sources are checked against its grid
         # fit_ref, or, without one, against each other like a new discovery; the preset gets
         # the fit_ref of the sources that fit (its regions stay)
@@ -423,24 +430,34 @@ class DiscoverRun:
         keep: set[str] | None = None,
         install: bool = True,
         topping: bool = False,
+        relabel: bool = False,
     ) -> dict[str, Any]:
         """Discovery for ``game`` on ``srcs`` and its install, as a record in ``out``;
         ``keep``: cluster again from these sources' records only (no OCR, no "No HUD
         preset matches" line);
         ``install`` False: no preset written yet (:meth:`_install_preset` does it once the
         fit check has split off other games); ``topping``: for the HUD map top-up of the
-        existing preset only (no feed labels: the preset's regions stay)."""
+        existing preset only (no feed labels: the preset's regions stay); ``relabel``: a
+        discovery of a game with a preset, made anew for its labels (:meth:`_maybe_relabel`)."""
         gi = self.started
         if keep is None:
             self.started += 1
             self.total = max(self.total, self.started)
         name = "this game" if game == "game" else game
-        first = "" if existing is not None else f"first run for {name}: "
+        first = "" if existing is not None or relabel else f"first run for {name}: "
         if topping:
             progress.update(detail="mapping the HUD with the vision model")
             logger.info(
                 "The HUD preset for %r has no vision HUD map yet; making one from %s "
                 "(once per game)",
+                game,
+                srcs[0].path,
+            )
+        elif relabel:
+            progress.update(detail="discovering HUD regions again for the vision labels")
+            logger.info(
+                "The HUD preset for %r was labelled by an older version; discovering it again "
+                "from %s for the vision model's labels (once per game)",
                 game,
                 srcs[0].path,
             )
@@ -546,6 +563,88 @@ class DiscoverRun:
                 rec["proposal"],
                 rec["preset"],
             )
+
+    def _maybe_relabel(self, game: str, srcs: list[Any], existing: Any) -> dict[str, Any] | bool:
+        """An installed discovered preset labelled by an older version
+        (:func:`~cutpoint.events.feed_labels.wants_relabel`) is discovered again, once, when the
+        vision model answers (#1534): a new discovery (the OCR of the earlier one is cached),
+        whose preset replaces it, keeping what the user set (:data:`USER_PRESET_KEYS` and the
+        ``feed`` keys) and the old file as ``<game>.json.before-label<LABEL_VERSION>``. A run
+        without the model leaves the preset alone, so its labels are not lost. One that gives no
+        labels (the model on the CPU alone, a timeout, no usable answer) is recorded
+        (:func:`cutpoint.events.hud_map.mark_tried`) and not tried again while the preset file
+        and the model stay the same. Returns the new discovery's proposal; else whether it was
+        tried (the preset stays)."""
+        mapper = self.hud_mapper
+        if not (
+            self.labeler is not None
+            and mapper is not None
+            and feed_labels.wants_relabel(existing, cutpoint_paths.presets_dir())
+            and mapper.usable(top_up=True)
+        ):
+            return False
+        tried_as = f"{mapper.model}|label{feed_labels.LABEL_VERSION}"
+        if vision_map.tried(game, tried_as, existing.path):
+            return False
+        self.make_ocr.release()
+        if self.before_top_up is not None:
+            self.before_top_up()
+        proposal: dict[str, Any] | None = None
+        try:
+            # the model is loaded (on a GPU) before the minutes of discovery it is for
+            why = mapper.ready()
+            if why is None:
+                proposal = self._discover(game, srcs, None, install=False, relabel=True)
+                if (proposal.get("discovery") or {}).get("label_v") != feed_labels.LABEL_VERSION:
+                    why = "the vision model gave no labels"
+        finally:
+            mapper.release()
+        if (
+            why is None
+            and proposal is not None
+            and self._install_relabelled(game, existing, proposal)
+        ):
+            return proposal
+        if why is not None:
+            vision_map.mark_tried(game, tried_as, existing.path, why)
+            logger.info(
+                "The HUD preset '%s' keeps its labels (%s); not tried again until the preset "
+                "or the vision model changes",
+                game,
+                why,
+            )
+        return True
+
+    def _install_relabelled(self, game: str, existing: Any, proposal: dict[str, Any]) -> bool:
+        """Write the preset of a discovery for the labels (:meth:`_maybe_relabel`) over the
+        installed one at ``existing.path``, with what the user set in it, and keep the old file
+        beside it. False when the old one cannot be read (it stays) or was labelled meanwhile,
+        or a file cannot be written (WARNING); a replaced preset is a WARNING too, naming the
+        old file."""
+        path = Path(existing.path)
+        old = cache.load_json(path)
+        if not isinstance(old, dict):
+            return False
+        if (old.get("discovery") or {}).get("label_v") == feed_labels.LABEL_VERSION:
+            return False  # another run labelled it meanwhile
+        backup = path.with_name(f"{path.name}.before-label{feed_labels.LABEL_VERSION}")
+        try:
+            cache.save_json(backup, old)
+            cache.save_json(path, discover.installable(_user_keys(old, proposal)))
+        except OSError as err:
+            logger.warning(
+                "Could not write the HUD preset '%s' discovered again (%s): %s", game, path, err
+            )
+            return False
+        self.out[game].update(installed=True, preset=str(path), relabelled=True)
+        logger.warning(
+            "Replaced the HUD preset for %r with one labelled by the vision model (your "
+            "player_tags, phrases and feed keys kept); regions you edited by hand are in the old "
+            "file, kept as %s",
+            game,
+            backup,
+        )
+        return True
 
     def _maybe_top_up(
         self, game: str, srcs: list[Any], existing: Any, proposal: dict[str, Any] | None
@@ -681,11 +780,7 @@ class DiscoverRun:
             mapping = (old.get("discovery") or {}).get("mapping") or 1
             backup = target.with_suffix(f".json.mapping{mapping}")
             target.replace(backup)
-            proposal = proposal | {k: old[k] for k in USER_PRESET_KEYS if k in old}
-            if isinstance(old.get("feed"), dict):  # the user's feed keys; row_notices is
-                # discovery's, so only the new discovery sets it
-                kept = {k: v for k, v in old["feed"].items() if k != "row_notices"}
-                proposal["feed"] = kept | (proposal.get("feed") or {})
+            proposal = _user_keys(old, proposal)
             logger.warning(
                 "Replaced the HUD preset for %r (made with an older frame mapping); the old "
                 "file is kept as %s",
@@ -792,3 +887,14 @@ class DiscoverRun:
         ids = discover.proposal_frames(self.project / "discovery" / key / "proposal.json")
         prefix = f"{discover.src_key(s)}@"
         return isinstance(ids, list) and any(str(i).startswith(prefix) for i in ids)
+
+
+def _user_keys(old: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
+    """A discovery's ``proposal`` with what the user set in the preset ``old`` it replaces:
+    :data:`USER_PRESET_KEYS` and the ``feed`` keys (``row_notices`` is discovery's, so only the
+    new discovery sets it)."""
+    proposal = proposal | {k: old[k] for k in USER_PRESET_KEYS if k in old}
+    if isinstance(old.get("feed"), dict):
+        kept = {k: v for k, v in old["feed"].items() if k != "row_notices"}
+        proposal["feed"] = kept | (proposal.get("feed") or {})
+    return proposal

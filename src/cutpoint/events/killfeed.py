@@ -131,7 +131,9 @@ class OcrParams:
 # 28: a frame that is not 16:9 maps to the reference with one scale, centred (#1265)
 # 29: a killer's second kill with a clearly different victim is a kill of its own, and an event
 # whose last sightings were on menu frames ends at its last sighting kept (#1479)
-GENERIC_VERSION = 29
+# 30: "player_popup" regions: their kill lines are the player's kills, paired with the feed's
+# (:func:`~cutpoint.events.ocr_read.pair_popup_kills`, #1534)
+GENERIC_VERSION = 30
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
@@ -279,9 +281,16 @@ def _raw_region_keys(regions: Sequence[Region]) -> list[dict[str, Any]]:
     """Region keys for :func:`ocr_raw.raw_key`.
 
     A "score" region is left out of the static-screen thumbnails (:func:`_still_rect`): keyed
-    apart, so a read made before with it in them is read again.
+    apart, so a read made before with it in them is read again. A "player_popup" region is read
+    as a "notice" region is (only its interpretation differs): keyed as one, so the raw read of
+    a notice region the vision model labels again is reused (#1534).
     """
-    return [r.key() | ({"still": False} if r.kind == "score" else {}) for r in regions]
+    return [
+        r.key()
+        | ({"still": False} if r.kind == "score" else {})
+        | ({"kind": "notice"} if r.kind == "player_popup" else {})
+        for r in regions
+    ]
 
 
 def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:

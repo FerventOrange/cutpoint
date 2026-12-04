@@ -260,8 +260,8 @@ class Interpreter:
         self, t: float, region: Region, img: np.ndarray, items: list[tuple[list, str, float]]
     ) -> None:
         """Interpret OCR ``items`` of ``region`` (crop ``img``) at time ``t``: feeds,
-        banners, notices and big text. A "score" region makes no text event: its reads go to
-        :class:`ScoreTracker` only."""
+        banners, notices, big text and the player's own popup (:meth:`_popup_line`). A "score"
+        region makes no text event: its reads go to :class:`ScoreTracker` only."""
         if not items or region.kind == "score":
             return
         if region.kind == "replay":
@@ -307,11 +307,13 @@ class Interpreter:
                 continue
             line = " ".join(i[1] for i in row).strip()
             c = float(np.mean([i[2] for i in row]))
+            if region.kind == "player_popup" and self._popup_line(t, region, line, c):
+                continue
             if self._phrases(t, region, line, c):
                 continue
             if region.kind == "bigtext" and h < 1.4 * min_h:
                 continue  # unknown text must be really big to count as a banner
-            etype = "notice" if region.kind == "notice" else "bigtext"
+            etype = "bigtext" if region.kind == "bigtext" else "notice"
             tracker = self.tracker
             if not notice_letters(line):
                 if etype == "notice" or not any(ch.isdigit() for ch in line):
@@ -327,6 +329,71 @@ class Interpreter:
                 text_h=round(h / self.scale),
                 unknown=True,
             )
+
+    def _popup_line(self, t: float, region: Region, line: str, conf: float) -> bool:
+        """A line of the player's own popup (a ``player_popup`` region) with a kill word
+        (:meth:`FeedParser.popup_verb`): a ``kill`` of the player, or an ``assist``, tracked as a
+        feed row is (one line seen again is one event, also when a counter grows in it:
+        "(x2)" counts no second kill; two such lines on screen at once are two). Its other
+        lines are read as a notice region's are. Returns whether the line made an event."""
+        verb = self.feed.popup_verb(line)
+        if verb not in ("kill", "assist"):
+            return False
+        self.tracker.see(
+            t,
+            verb,
+            norm(line),
+            exclusive=True,
+            text=line[:120],
+            raw=line[:160],
+            killer="",
+            victim="",
+            verb=verb,
+            player=True,
+            player_kill=verb == "kill",
+            player_death=False,
+            entry="popup",
+            confidence=round(conf, 3),
+            region=region.name,
+        )
+        return True
+
+
+def pair_popup_kills(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The kills of a player popup (``entry`` ``"popup"``, :meth:`Interpreter._popup_line`)
+    with the kill feed's (#1534): a popup kill within :data:`KILL_ROW_S` of a death of the
+    player the feed read is dropped (a "killed by" popup); each other one is paired with a
+    feed kill within :data:`KILL_ROW_S` that is no death of the player, one to one: feed
+    kills already credited to the player first, then the nearest pairs. A paired feed kill is the player's (``player_kill``; ``credit``
+    ``"popup"`` when the feed did not credit it by ``player_tags``) and keeps its names; its
+    popup kill is dropped. A popup kill without a feed kill stays a kill of its own."""
+    popups = [e for e in events if e.get("type") == "kill" and e.get("entry") == "popup"]
+    if not popups:
+        return events
+    feed = [e for e in events if e.get("type") == "kill" and e.get("entry") != "popup"]
+    deaths = [float(e["t"]) for e in feed if e.get("player_death")]
+    gone = {id(p) for p in popups if any(abs(float(p["t"]) - d) <= KILL_ROW_S for d in deaths)}
+    pairs = sorted(  # feed kills already the player's first (#1534 F1), then the nearest
+        (
+            (not f.get("player_kill"), abs(float(p["t"]) - float(f["t"])), i, j)
+            for i, p in enumerate(popups)
+            if id(p) not in gone
+            for j, f in enumerate(feed)
+            if not f.get("player_death") and abs(float(p["t"]) - float(f["t"])) <= KILL_ROW_S
+        ),
+        key=lambda x: (x[0], x[1]),
+    )
+    used: set[int] = set()
+    for _, _, i, j in pairs:
+        if id(popups[i]) in gone or j in used:
+            continue
+        used.add(j)
+        gone.add(id(popups[i]))
+        f = feed[j]
+        if not f.get("player_kill"):
+            f["credit"] = "popup"
+        f["player"] = f["player_kill"] = True
+    return [e for e in events if id(e) not in gone]
 
 
 def _runs(times: list[float], gap: float) -> list[list[float]]:
@@ -930,11 +997,14 @@ class OcrInterpretation:
             def feed_event(e: dict[str, Any]) -> bool:
                 """Feed sightings and kills (kills come from the feed region): never dropped
                 but icon kills (:func:`kept`, :func:`feed_activity`); feed rows read as
-                notices (``row_notices``) are dropped like other notices.
+                notices (``row_notices``) are dropped like other notices, and so are a player
+                popup's kills (#1534): a centre popup sits where pause and results screens draw.
                 This assumes menus do not cover the feed region; a scoreboard drawn over it
                 is kept."""
                 t = e.get("type")
-                return t == "kill" or (e.get("region") in feeds and t != "notice")
+                return (t == "kill" and e.get("entry") != "popup") or (
+                    e.get("region") in feeds and t != "notice"
+                )
 
             def kept(e: dict[str, Any]) -> bool:
                 """Feed events kept on menu frames: not kill lines (:data:`LINE_ENTRIES`), as a
@@ -1024,6 +1094,7 @@ class OcrInterpretation:
             stats["static_frames"] = sum(r == "static" for r in rules.values())
             stats["text_frames"] = sum(r == "text" for r in rules.values())
         tracker.events = merge_kill_reads(tracker.events)  # needs the sightings' times
+        tracker.events = pair_popup_kills(tracker.events)
         events = tracker.finish()
         if self.feed_notices:
             feeds = {r.name for r in self.regions if r.kind == "feed"}

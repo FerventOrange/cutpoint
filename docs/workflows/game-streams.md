@@ -103,11 +103,22 @@ feed that reaches it is kept, however strong another feed is; the label step sor
 group of text whose rows change text height (stream chat over a battle log) is split into one
 proposal per text size. Then the shared vision model (Ollama, or the hosted Vision model of the
 Models tab of `cutpoint ui`) looks at up to four crops of each proposal and says what it is:
-`kill_feed`, `chat`, `notice`, `banner`, `menu`, `readout` or `other`. It does not draw a box; it
-names the rectangles discovery found. A `kill_feed` proposal becomes the feed region, a `feed`
+`kill_feed`, `player_popup`, `chat`, `notice`, `banner`, `menu`, `readout` or `other`. It does not draw a box; it
+names the rectangles discovery found. The crops are of moments whose text there differs, and an
+answer of `kill_feed`, `player_popup`, `readout` or `notice` is asked once more with other crops:
+kept only when both answers agree, else the rules decide. A `kill_feed` proposal becomes the feed region, a `feed`
 the model calls `chat` is left out of the preset (chat is no kill feed and no HUD), and one it
-calls anything else but `kill_feed` becomes a `notice`. The labels are saved in the preset (`discovery.labels`,
-and `label` on the regions), so this runs once per game. The preset of a game with a `kill_feed` region also gets
+calls anything else but `kill_feed` becomes a `notice`. A `player_popup` proposal (the short lines
+near the centre that tell the player what they just did, such as a kill with its points) becomes a
+`player_popup` region: a line there with a kill word (killed, destroyed, eliminated, or the
+preset's own `kill_words`) is a kill of the player, without `player_tags`; an assist word an assist;
+its other lines are read as notices. A popup kill within 6 s of a kill the feed read is that kill
+(the feed's row is credited to the player, `credit: "popup"`, and counted once); one within 6 s of
+a death of the player is dropped. The labels are saved in the preset (`discovery.labels`,
+and `label` on the regions, `discovery.label_v` their version), so this runs once per game. A
+discovered preset labelled by an older version is discovered again once, the next time the vision
+model answers (your `player_tags`, phrases and `feed` keys are kept, the old file is kept as
+`<game>.json.before-label<version>`); without a model it stays as it is. The preset of a game with a `kill_feed` region also gets
 `"feed": {"row_notices": true}`, so icon lines in it are read as kills. It runs whenever the vision model
 answers: a local Ollama, or an Ollama on another machine or a hosted provider only with your
 Vision consent (otherwise the `vision_consent_needed` warning). Without a model an INFO line says
@@ -253,7 +264,7 @@ check's `discovery.fit_ref`): the extra regions are listed under
 INFO line says to copy them into the preset's `regions` to have OCR read them. `overlay.jpg`
 draws them in magenta.
 
-A preset JSON has `regions` (`name`, `x`, `y`, `w`, `h`, `kind`: `feed`, `notice`, `banner` or `score` (see [Score readout](#score-readout)); optional `gate`: `det` (default: text detection, recognition only when the text layout changed) or `read` (detection and recognition every time, for `score`); an older preset's `"gate": "mask"` reads as `det`, with one WARNING; optional `every`; optional `upscale`, for `read`: read the crop enlarged to this many times its reference size),
+A preset JSON has `regions` (`name`, `x`, `y`, `w`, `h`, `kind`: `feed`, `notice`, `banner`, `score` (see [Score readout](#score-readout)) or `player_popup` (the player's own score popup: its kill lines are the player's kills); optional `gate`: `det` (default: text detection, recognition only when the text layout changed) or `read` (detection and recognition every time, for `score`); an older preset's `"gate": "mask"` reads as `det`, with one WARNING; optional `every`; optional `upscale`, for `read`: read the crop enlarged to this many times its reference size),
 `banner_phrases`, `player_tags`, `match` hints and optional `feed` settings. Coordinates are in
 1920x1080 reference pixels. A 16:9 video fills the reference; any other is fitted whole and
 centred at one scale (see [Limits](#limits)), so a hand-written preset made for non-16:9 footage maps

@@ -611,7 +611,8 @@ source again, run with `--discover-regions`.
 **A feed region that misses.** A preset that fits a source can still place its kill feed
 region away from where that source draws the feed (another mode of the same game). When a
 gameplay source's feed reads under 100 lines per hour of gameplay (at least 0.5 h) while the HUD
-read 5 or more payoff banners outside the feed, the rule of the `feed_quiet` self-check, the
+read 5 or more payoff banners (or player popup kills no feed kill took) outside the feed, the
+rule of the `feed_quiet` self-check, the
 OCR layer discovers that source's HUD again, alone, and reads it again with the result: it gets
 a key and a preset of its own as a source that does not fit does (recorded in `game_keys.json`
 with the key it had, so later runs read it with that preset), and an INFO line names it. The

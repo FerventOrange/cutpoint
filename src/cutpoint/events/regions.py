@@ -31,7 +31,7 @@ Region entries take any :class:`Region` field (``gate``, ``every``, ``det_scale`
 marks the extra notice regions it adds where text shows outside every other
 region with ``"origin": "outside"``, the regions the vision HUD map added
 (:mod:`cutpoint.events.hud_map`) with ``"origin": "vision"`` and the vision model's name for a
-discovered region as ``"label"`` (``kill_feed``, ``chat``, ...); none of them changes the region
+discovered region as ``"label"`` (``kill_feed``, ``player_popup``, ``chat``, ...); none of them changes the region
 or its cache key, but a discovered preset's ``feed`` region labelled ``chat`` is not read.
 """
 
@@ -62,8 +62,11 @@ class Region:
         x, y, w, h: Rectangle in 1920x1080 reference pixels.
         kind: How OCR text is interpreted: "feed" (stacked text lines: "A
             destroyed B" or coloured names), "banner", "bigtext" (large
-            centred text), "notice", "score" (a small on-screen number such as a
-            round score or a counter; :class:`cutpoint.events.score_readout.ScoreTracker`) or
+            centred text), "notice", "player_popup" (the player's own short popup lines, read
+            as a notice region is, but a line with a kill word is a kill of the player:
+            :meth:`cutpoint.events.ocr_read.Interpreter.handle`), "score" (a small on-screen
+            number such as a round score or a counter;
+            :class:`cutpoint.events.score_readout.ScoreTracker`) or
             "replay" (a replay or killcam marker the vision HUD map found: text there marks
             a replay, whose kills are no kills of the player;
             :func:`cutpoint.events.tracker.mark_replay_kills`).
