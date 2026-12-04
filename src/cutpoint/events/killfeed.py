@@ -683,7 +683,7 @@ def detect_ocr_events(
     key["raw"] = cache.params_hash(raw.key)
     cpath = layer_cache_path(src.cdir, "ocr", key)
     tries = 0  # reads of this source that left a part unread
-    if not force and (hit := cache.load_json(cpath)) is not None:
+    if not force and not debug_dir and (hit := cache.load_json(cpath)) is not None:
         tries = int(hit.get("stats", {}).get("incomplete", 0))
         # a read that left a part unread is read again, but only once more: a part that
         # fails twice is taken as damaged

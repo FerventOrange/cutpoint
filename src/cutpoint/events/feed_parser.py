@@ -248,8 +248,12 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # out by the widths on both sides and the cut moved to the nearest word boundary within
 # ICON_SNAP characters (a space wins a tie). Measured on one VOD (solid and see-through
 # name boxes): most kill-line reads split with both names right, and of the other rows only a
-# menu tab row, whose right part _icon_name rejects.
+# menu tab row, whose right part _icon_name rejects. A gap whose top or bottom row (the
+# background around the text) is ICON_EDGE or more coloured is no icon gap: the coloured
+# columns there are the background (bright terrain behind the feed), not names, and the gap is
+# a name's own text over it (#1565).
 ICON_GAP = 1.0
+ICON_EDGE = 0.2
 ICON_SAT = 60
 ICON_VAL = 90
 ICON_FILL = 0.3
@@ -266,7 +270,7 @@ def column_colours(bgr: np.ndarray) -> list[str | None]:
     if bgr.size == 0:
         return []
     hsv = cv2.cvtColor(np.ascontiguousarray(bgr), cv2.COLOR_BGR2HSV)
-    coloured = (hsv[..., 1] >= ICON_SAT) & (hsv[..., 2] >= ICON_VAL)
+    coloured = _coloured(bgr, hsv)
     out: list[str | None] = []
     for x in range(hsv.shape[1]):
         m = coloured[:, x]
@@ -276,6 +280,16 @@ def column_colours(bgr: np.ndarray) -> list[str | None]:
         h = float(np.median(hsv[m, x, 0])) * 2  # OpenCV hue is 0-180
         out.append(next((n for lim, n in _HUES if h < lim), None))
     return out
+
+
+def _coloured(bgr: np.ndarray, hsv: np.ndarray | None = None) -> np.ndarray:
+    """The pixels of ``bgr`` that :func:`column_colours` counts as coloured (saturation >=
+    :data:`ICON_SAT`, value >= :data:`ICON_VAL`); ``hsv``: its HSV image when made already."""
+    if hsv is None:
+        import cv2  # noqa: PLC0415
+
+        hsv = cv2.cvtColor(np.ascontiguousarray(bgr), cv2.COLOR_BGR2HSV)
+    return (hsv[..., 1] >= ICON_SAT) & (hsv[..., 2] >= ICON_VAL)
 
 
 def _icon_cut(text: str, k: float) -> int:
@@ -301,11 +315,13 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
 
     The icon gap is the widest run of uncoloured columns (:func:`column_colours`) at least
     :data:`ICON_GAP` crop heights wide with a crop height of coloured columns on both
-    sides; each name's colour is the most common one on its side. The text is cut at the
+    sides, its top and bottom rows under :data:`ICON_EDGE` coloured (a coloured background
+    there makes coloured columns of no names); each name's colour is the most common one on its side. The text is cut at the
     share of the width left of the gap (:func:`_icon_cut`)."""
     h, w = bgr.shape[:2]
     cols = column_colours(bgr)
     on = np.array([c is not None for c in cols])
+    edges = _coloured(bgr[[0, h - 1]]) if h else np.zeros((0, w), bool)
     best: tuple[int, int] | None = None
     x = 0
     while x < w:
@@ -317,6 +333,7 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
             and end - x >= ICON_GAP * h
             and on[:x].sum() >= h
             and on[end:].sum() >= h
+            and edges[:, x:end].mean() < ICON_EDGE
             and (best is None or end - x > best[1] - best[0])
         ):
             best = (x, end)

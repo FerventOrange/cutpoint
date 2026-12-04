@@ -204,3 +204,59 @@ def test_one_line_entry_reads_no_two_line_colour_entry() -> None:
     img, items = _two_lines()
     feed = {"colors": {"blue": "ally", "orange": "enemy"}, "entry": "one_line"}
     assert FeedParser(feed, (), 1.0).parse(img, items) == []
+
+
+# --------------------------------------------------------------------------- coloured backgrounds
+
+LETTERBOX = 0.566  # a 16:9 game in a 9:16 frame: its text at this share of 1080p (#1565)
+
+
+def _small(img: np.ndarray, s: float) -> np.ndarray:
+    import cv2  # noqa: PLC0415
+
+    return img if s == 1.0 else cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+
+
+def _terrain_row(s: float) -> np.ndarray:
+    """One dark name over bright khaki terrain that passes the colour test (45% of its
+    pixels, the crop's top and bottom rows too): the terrain makes coloured columns on both
+    sides of the name, and the name's dark plate a run of uncoloured ones between them."""
+    import cv2  # noqa: PLC0415
+
+    rng = np.random.default_rng(1565)
+    img = np.full((34, 420, 3), (70, 75, 80), np.uint8)
+    img[rng.random((34, 420)) < 0.45] = (90, 180, 200)
+    cv2.rectangle(img, (150, 5), (200, 29), (40, 20, 45), -1)
+    cv2.putText(img, "Vo", (153, 25), cv2.FONT_HERSHEY_DUPLEX, 0.7, (80, 30, 75), 2)
+    return _small(img, s)
+
+
+def _icon_row(s: float) -> np.ndarray:
+    """Two coloured names on a dark feed with a white gun icon between them."""
+    import cv2  # noqa: PLC0415
+
+    img = np.full((34, 420, 3), 35, np.uint8)
+    cv2.putText(img, "Kipper", (12, 25), cv2.FONT_HERSHEY_DUPLEX, 0.8, BLUE, 2, cv2.LINE_AA)
+    cv2.rectangle(img, (120, 12), (175, 22), WHITE, -1)
+    cv2.rectangle(img, (150, 22), (158, 28), WHITE, -1)
+    cv2.putText(img, "Alderan", (190, 25), cv2.FONT_HERSHEY_DUPLEX, 0.8, ORANGE, 2, cv2.LINE_AA)
+    return _small(img, s)
+
+
+def _parse(img: np.ndarray, text: str, s: float) -> list:
+    h, w = img.shape[:2]
+    return FeedParser(ICON, (), s).parse(img, [_item(0, w, text, h)])
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+def test_a_name_over_coloured_terrain_is_no_icon_line(s: float) -> None:
+    # read without spaces, as small text often is: one word on each side would be names
+    evs = _parse(_terrain_row(s), "QuillmarshDove", s)
+    assert not any(e["type"] == "kill" for e in evs)
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+@pytest.mark.parametrize("text", ["Kipper Alderan", "KipperAlderan"])
+def test_an_icon_line_on_a_dark_feed_stays_a_kill(s: float, text: str) -> None:
+    (ev,) = _parse(_icon_row(s), text, s)
+    assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")

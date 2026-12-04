@@ -118,6 +118,14 @@ def test_force_and_debug_read_again(tmp_path: Path, monkeypatch) -> None:
     assert engine.calls > 0
 
 
+def test_debug_reads_the_footage_over_a_cached_result(tmp_path: Path, monkeypatch) -> None:
+    ref, _ = _run(tmp_path, monkeypatch, _Engine())
+    engine = _Engine()
+    debug = tmp_path / "crops"
+    assert _run(tmp_path, monkeypatch, engine, debug_dir=debug)[0] == ref
+    assert engine.calls > 0 and any(debug.glob("rec_*_feed.png"))
+
+
 class _Factory:
     """``make_engine`` for :func:`detect_ocr_events`: counts the engines it makes."""
 
