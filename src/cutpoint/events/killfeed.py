@@ -35,6 +35,7 @@ from cutpoint.events.ocr_read import (
     DET_SKIP_SCALE,
     DET_SKIP_TILE,
     MIN_TEXT_SCORE,
+    READ_GEOMETRY_VERSION,
     FrameRec,
     OcrInterpretation,
     OcrReader,
@@ -284,9 +285,14 @@ def _raw_region_keys(regions: Sequence[Region]) -> list[dict[str, Any]]:
     return [r.key() | ({"still": False} if r.kind == "score" else {}) for r in regions]
 
 
+# the raw read key of a frame that is not 16:9: its frame mapping and text geometry
+_MAPPED = {"mapping": REF_VERSION, "geometry": READ_GEOMETRY_VERSION}
+
+
 def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:
     """The raw OCR read of ``src`` for ``key``, keyed with the frame mapping as well
-    (``"mapping"``: :data:`~cutpoint.events.regions.REF_VERSION`) and the picture inside the
+    (``"mapping"``: :data:`~cutpoint.events.regions.REF_VERSION`, ``"geometry"``:
+    :data:`~cutpoint.events.ocr_read.READ_GEOMETRY_VERSION`) and the picture inside the
     frame (``"picture"``: :func:`~cutpoint.events.picture.source_picture`, whose scale the
     text-height limits follow, #1533) when the frame is not 16:9 (#1265): such a read made with
     another mapping or picture is read again, a 16:9 one is kept. The frame size comes from the
@@ -295,7 +301,7 @@ def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawS
     (without it, the key with the mapping only, which no read is made under)."""
     known = cached_picture(src)
     if known is not None:
-        mapped = ocr_raw.RawStore(src.cdir, key | {"mapping": REF_VERSION, "picture": known.key()})
+        mapped = ocr_raw.RawStore(src.cdir, key | _MAPPED | {"picture": known.key()})
         if mapped.meta() is not None:
             return mapped
     plain = ocr_raw.RawStore(src.cdir, key)
@@ -314,7 +320,7 @@ def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawS
         return plain
     pic = known or (source_picture(src, size) if can_read else None)
     extra = {"picture": pic.key()} if pic is not None else {}
-    return ocr_raw.RawStore(src.cdir, key | {"mapping": REF_VERSION} | extra)
+    return ocr_raw.RawStore(src.cdir, key | _MAPPED | extra)
 
 
 class _Report:

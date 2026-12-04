@@ -24,7 +24,7 @@ from cutpoint.events.discover import (
     notice_proposals,
 )
 from cutpoint.events.killfeed import OcrParams
-from cutpoint.events.ocr_read import Interpreter
+from cutpoint.events.ocr_read import READ_GEOMETRY_VERSION, Interpreter, OcrReader
 from cutpoint.events.picture import FULL, Picture
 from cutpoint.events.regions import Region, bigtext_region
 from ocr_helpers import box, text_frame
@@ -427,6 +427,76 @@ def test_the_interpretation_scales_min_text_h_with_the_picture():
     assert [e["text"] for e in small.tracker.events] == ["TOWER CAPTURED"]
 
 
+# the letterboxed picture's text geometry (#1565): frame px per reference px of text
+LB_SCALE = regions.ref_map(*LB_SIZE).to_px_y
+LB_TEXT = LB_SCALE * LETTERBOX.scale  # ~0.56: the 1080x608 game's px per 1080p px
+
+
+class _Boxes:
+    """An engine whose detection finds ``boxes`` in any crop and that keeps the crops it
+    reads."""
+
+    def __init__(self, boxes: list) -> None:
+        self.boxes = boxes
+        self.read: list[tuple[int, ...]] = []
+
+    def detect(self, crop: np.ndarray, scale: float = 1.0) -> list:
+        return self.boxes
+
+    def __call__(self, crop: np.ndarray, min_score: float) -> list:
+        self.read.append(crop.shape)
+        return []
+
+
+def _lb_reader(region: Region, engine: Any) -> OcrReader:
+    """An OCR reader of ``region`` on the letterboxed 9:16 source."""
+    from cutpoint.events import menu_rules  # noqa: PLC0415
+
+    rects = {region.name: regions.scaled(region, *LB_SIZE)}
+    union = menu_rules._union(list(rects.values()))
+    return OcrReader(
+        (region,), rects, union, engine, OcrParams(), LB_SCALE, "bottom", LB_SIZE, LETTERBOX.scale
+    )
+
+
+def _line(y: float, x1: float = 200, h: float = 11) -> list:
+    return [[10, y], [x1, y], [x1, y + h], [10, y + h]]
+
+
+def test_close_lines_of_a_letterboxed_picture_are_rows_of_their_own():
+    # two 11 px lines 16 px apart: a 20 px line 28 px apart on a 1080p frame
+    notice = Region("note", 800, 450, 300, 60, "notice")
+    reader = _lb_reader(notice, _Boxes([_line(10), _line(26)]))
+    rows = reader._look(notice, np.zeros((107, 533, 3), np.uint8))[1]
+    assert rows is not None and len(rows) == 2
+
+
+def test_a_new_line_of_a_letterboxed_picture_is_a_new_layout():
+    # the line's right end moves 20 px (36 px on a 1080p frame): new text to read
+    notice = Region("note", 800, 450, 300, 60, "notice")
+    engine = _Boxes([_line(10)])
+    reader = _lb_reader(notice, engine)
+    crop = np.zeros((107, 533, 3), np.uint8)
+    assert reader._look(notice, crop)[1] is not None
+    engine.boxes = [_line(10, x1=220)]
+    assert reader._look(notice, crop)[1] is not None
+
+
+def test_a_letterboxed_score_is_enlarged_as_on_a_1080p_frame():
+    score = Region("score", 900, 500, 40, 20, "score", gate="read", upscale=2.5)
+    engine = _Boxes([])
+    reader = _lb_reader(score, engine)
+    reader._full_read(score, np.zeros((20, 40, 3), np.uint8))
+    f = 2.5 / LB_TEXT
+    assert engine.read == [(round(20 * f), round(40 * f), 3)]
+
+
+def test_the_feed_of_a_letterboxed_picture_measures_its_gaps_on_the_picture():
+    interp = Interpreter(OcrParams(), LB_SCALE, text_scale=LETTERBOX.scale)
+    assert interp.scale == interp.feed.scale == pytest.approx(LB_TEXT)
+    assert Interpreter(OcrParams(), 1.5).feed.scale == 1.5  # 16:9: as before
+
+
 class _Stop(BaseException):
     """Ends a read when the reader is made."""
 
@@ -474,13 +544,14 @@ def test_the_read_scales_min_text_h_for_a_letterboxed_source(tmp_path, monkeypat
     seen = _read_setup(tmp_path, monkeypatch, LB_SIZE)
     assert seen["reader"] == seen["interp"] == pytest.approx(LETTERBOX.scale, abs=0.01)
     assert seen["key"]["mapping"] == regions.REF_VERSION
+    assert seen["key"]["geometry"] == READ_GEOMETRY_VERSION
     assert _near(Picture(*seen["key"]["picture"]), LETTERBOX)
 
 
 def test_the_read_of_16x9_footage_is_keyed_and_scaled_as_before(tmp_path, monkeypatch):
     seen = _read_setup(tmp_path, monkeypatch, (1920, 1080))
     assert seen["reader"] == seen["interp"] == 1.0
-    assert "mapping" not in seen["key"] and "picture" not in seen["key"]
+    assert not {"mapping", "geometry", "picture"} & set(seen["key"])
 
 
 def test_the_raw_key_of_a_non_16x9_source_follows_its_picture(tmp_path, monkeypatch):
