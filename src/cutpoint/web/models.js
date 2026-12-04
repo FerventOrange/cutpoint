@@ -71,7 +71,7 @@ function maskEmail(email) {
 }
 
 function aiKeyOrder(env) {
-  if (!env || !env.length) return 'Read from the system keyring.';
+  if (!env?.length) return 'Read from the system keyring.';
   if (env[0] === 'CUTPOINT_ASSISTANT_API_KEY') {
     return `Read from the system keyring, else from ${env[0]} when cutpoint ui starts.`;
   }
@@ -298,7 +298,8 @@ async function loadRoleModels(role, refresh) {
   if (!sel || !status) return;
   const choice = sel.value;
   const seqKey = isChat ? 'chatModelsSeq' : 'visionModelsSeq';
-  const seq = (S[seqKey] = (S[seqKey] ?? 0) + 1);
+  S[seqKey] = (S[seqKey] ?? 0) + 1;
+  const seq = S[seqKey];
   status.textContent = '';
 
   const meta = isChat ? S.ai : S.visionAi;
@@ -331,7 +332,9 @@ async function loadRoleModels(role, refresh) {
     return;
   }
 
-  const catalog = isChat ? (S.aiModels ??= {}) : (S.visionModels ??= {});
+  const catalogKey = isChat ? 'aiModels' : 'visionModels';
+  S[catalogKey] ??= {};
+  const catalog = S[catalogKey];
   catalog[choice] = r.models ?? [];
 
   renderRoleModelList(role);
@@ -345,7 +348,7 @@ async function loadRoleModels(role, refresh) {
       ? `Could not load model list: ${cleanMsg}. ${AI_TYPE_ID}`
       : `Could not load model list. ${AI_TYPE_ID}`;
   } else {
-    const msg = r.message ? String(r.message).trim().replace(/\.+$/, '') + '.' : '';
+    const msg = r.message ? `${String(r.message).trim().replace(/\.+$/, '')}.` : '';
     status.textContent = [msg, AI_LIST_STATES[r.state] ?? AI_TYPE_ID].filter(Boolean).join(' ');
   }
 }
@@ -398,7 +401,8 @@ async function enumerateSubCatalogs(refresh) {
   }
 
   const chatSeq = S.chatModelsSeq;
-  const seq = (S.subCatalogSeq = (S.subCatalogSeq ?? 0) + 1);
+  S.subCatalogSeq = (S.subCatalogSeq ?? 0) + 1;
+  const seq = S.subCatalogSeq;
   await Promise.all(subs.map(async (l) => {
     try {
       const r = await fetchModels(l.provider, 'assistant', refresh);
@@ -626,7 +630,7 @@ async function subLogin(provider) {
   await refreshVisionConsent();
   for (const statusId of ['#chatRoleModelsStatus', '#visionRoleModelsStatus']) {
     const el = $(statusId);
-    if (el && el.textContent.includes('Account not connected')) {
+    if (el?.textContent.includes('Account not connected')) {
       el.textContent = '';
     }
   }

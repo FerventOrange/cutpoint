@@ -252,7 +252,7 @@ export function aiModelChoices(current, listed, { typing = false, required = fal
   const first = { value: '', text: required ? 'Choose a model' : placeholder ? `Default (${placeholder})` : 'Default' };
   const came = listed?.length > 0;
   const models = came
-    ? listed.map((m) => ({ value: m.id, text: m.name && m.name !== m.id && !m.name.startsWith(m.id + ' ') ? `${m.name} (${m.id})` : m.name || m.id }))
+    ? listed.map((m) => ({ value: m.id, text: m.name && m.name !== m.id && !m.name.startsWith(`${m.id} `) ? `${m.name} (${m.id})` : m.name || m.id }))
     : fallback.map((id) => ({ value: id, text: id }));
   const options = [first, ...models];
   const known = current === '' && !typing ? true : models.some((o) => o.value === current);
@@ -297,13 +297,16 @@ export function markdown(text) {
     } else if (item) {
       const tag = item[1] ? 'ul' : 'ol';
       if (!list || list.tagName.toLowerCase() !== tag) {
-        root.append((list = h(tag, item[1] ? {} : { start: item[2] })));
+        list = h(tag, item[1] ? {} : { start: item[2] });
+        root.append(list);
       }
       list.append(h('li', {}, ...inlineNodes(item[3].trim())));
       para = null;
     } else {
-      if (!para) root.append((para = h('p')));
-      else para.append(h('br'));
+      if (!para) {
+        para = h('p');
+        root.append(para);
+      } else para.append(h('br'));
       para.append(...inlineNodes(line.trim()));
       list = null;
     }

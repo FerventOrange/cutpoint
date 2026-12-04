@@ -145,7 +145,8 @@ export async function loadAssistant() {
   const pid = S.id;
   clearTimeout(S.chatTimer);
   S.turn = null;
-  const chat = S.chat = pid ? { pid, provider: null, consent: null, frames: null, frameIndex: null, turns: [], files: [], error: '', loaded: false } : null;
+  const chat = pid ? { pid, provider: null, consent: null, frames: null, frameIndex: null, turns: [], files: [], error: '', loaded: false } : null;
+  S.chat = chat;
   S.history = [];
   S.dismissed.clear();
   S.rankings.clear();
@@ -429,7 +430,9 @@ export function markMoments() {
 /** Swap the working sequence for ``after``, keeping drafts of the clips it drops, as removeSeg does. */
 function replaceSequence(after) {
   const ids = new Set(after.map((s) => s.id));
-  S.segments.forEach((s, i) => !ids.has(s.id) && keepDraft(s, i));
+  S.segments.forEach((s, i) => {
+    if (!ids.has(s.id)) keepDraft(s, i);
+  });
   for (const s of after) delete S.drafts[s.id];
   S.segments = structuredClone(after);
 }
@@ -579,7 +582,11 @@ function stepsItem(steps, id) {
     }
     const key = ev.kind === 'rejected' ? 'rejected' : ev.name;
     let l = tally.get(key);
-    if (!l) lines.push(l = { key, n: 0, found: 0 }), tally.set(key, l);
+    if (!l) {
+      l = { key, n: 0, found: 0 };
+      lines.push(l);
+      tally.set(key, l);
+    }
     l.n++;
     l.found += Number(ev.found) || 0;
   }
