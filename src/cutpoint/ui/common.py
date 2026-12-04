@@ -148,27 +148,30 @@ def spawn(
     ``cwd``: the folder it runs in (jobs: the projects folder), else the server's own.
     ``binary``: stdout is raw bytes and stderr is dropped, not merged into it.
     """
+    creationflags = 0
+    new_session = False
     if os.name == "nt":
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP
+        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
         if low_priority:
-            flags |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
-        group: dict[str, Any] = {"creationflags": flags}
+            creationflags |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
     else:
-        group = {"start_new_session": True}
+        new_session = True
         args = procs.nice_prefix(args) if low_priority else args
-    text: dict[str, Any] = (
-        {"stderr": subprocess.DEVNULL}
-        if binary
-        else {"stderr": subprocess.STDOUT, "text": True, "encoding": "utf-8", "errors": "replace"}
-    )
+    text = None if binary else True
+    encoding = None if binary else "utf-8"
+    errors = None if binary else "replace"
     proc = subprocess.Popen(
         args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        **text,
+        stderr=subprocess.DEVNULL if binary else subprocess.STDOUT,
+        text=text,
+        encoding=encoding,
+        errors=errors,
         env=job_env(),
         cwd=cwd,
-        **group,
+        creationflags=creationflags,
+        start_new_session=new_session,
     )
     if os.name == "nt":
         procs.join_tree_job(proc)

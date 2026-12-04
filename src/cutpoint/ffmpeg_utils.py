@@ -1280,6 +1280,9 @@ def _windows_display_adapters() -> list[tuple[str, str]]:
     """``(DriverDesc, DriverVersion or "")`` of each display adapter in the Windows registry."""
     import winreg  # noqa: PLC0415
 
+    if sys.platform != "win32":
+        raise ImportError("the Windows registry exists only on Windows")
+
     key = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
     found = []
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as cls:
