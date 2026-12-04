@@ -114,11 +114,14 @@ near the centre that tell the player what they just did, such as a kill with its
 preset's own `kill_words`) is a kill of the player, without `player_tags`; an assist word an assist;
 its other lines are read as notices. A popup kill within 6 s of a kill the feed read is that kill
 (the feed's row is credited to the player, `credit: "popup"`, and counted once); one within 6 s of
-a death of the player is dropped. The labels are saved in the preset (`discovery.labels`,
+a death of the player is dropped. A popup kill or assist read only on frames taken for a menu
+counts when it turns up more than 2 s after that menu stretch began (gameplay the menu test
+mistook for a menu); one that shows as the stretch opens is a results screen's line and is
+dropped. The labels are saved in the preset (`discovery.labels`,
 and `label` on the regions, `discovery.label_v` their version), so this runs once per game. A
 discovered preset labelled by an older version is discovered again once, the next time the vision
 model answers (your `player_tags`, phrases and `feed` keys are kept, the old file is kept as
-`<game>.json.before-label<version>`); without a model it stays as it is. The preset of a game with a `kill_feed` region also gets
+`<game>.json.before-label<version>`, `--json` warning `preset_relabelled`); without a model it stays as it is. The preset of a game with a `kill_feed` region also gets
 `"feed": {"row_notices": true}`, so icon lines in it are read as kills. It runs whenever the vision model
 answers: a local Ollama, or an Ollama on another machine or a hosted provider only with your
 Vision consent (otherwise the `vision_consent_needed` warning). Without a model an INFO line says

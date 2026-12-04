@@ -637,12 +637,13 @@ class DiscoverRun:
             )
             return False
         self.out[game].update(installed=True, preset=str(path), relabelled=True)
-        logger.warning(
-            "Replaced the HUD preset for %r with one labelled by the vision model (your "
+        jsonout.log_warn(
+            "preset_relabelled",
+            f"Replaced the HUD preset for {game!r} with one labelled by the vision model (your "
             "player_tags, phrases and feed keys kept); regions you edited by hand are in the old "
-            "file, kept as %s",
-            game,
-            backup,
+            f"file, kept as {backup}",
+            [path, backup],
+            logger=logger,
         )
         return True
 

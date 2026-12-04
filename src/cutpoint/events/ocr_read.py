@@ -313,7 +313,7 @@ class Interpreter:
                 continue
             if region.kind == "bigtext" and h < 1.4 * min_h:
                 continue  # unknown text must be really big to count as a banner
-            etype = "bigtext" if region.kind == "bigtext" else "notice"
+            etype = "notice" if region.kind in ("notice", "player_popup") else "bigtext"
             tracker = self.tracker
             if not notice_letters(line):
                 if etype == "notice" or not any(ch.isdigit() for ch in line):
@@ -997,8 +997,8 @@ class OcrInterpretation:
             def feed_event(e: dict[str, Any]) -> bool:
                 """Feed sightings and kills (kills come from the feed region): never dropped
                 but icon kills (:func:`kept`, :func:`feed_activity`); feed rows read as
-                notices (``row_notices``) are dropped like other notices, and so are a player
-                popup's kills (#1534): a centre popup sits where pause and results screens draw.
+                notices (``row_notices``) are dropped like other notices. A player popup's
+                kills are no feed events (#1534): :func:`kept` decides on them.
                 This assumes menus do not cover the feed region; a scoreboard drawn over it
                 is kept."""
                 t = e.get("type")
@@ -1011,14 +1011,18 @@ class OcrInterpretation:
                 menu span can hold rows that are no fresh kill, so a line read only inside one
                 is dropped even if real. Unless the names have two team colours and the menu
                 frames began more than :attr:`MenuParams.static_feed_guard_s` before the line: gameplay
-                can pass as a menu, but a coloured menu row opens with its menu."""
+                can pass as a menu, but a coloured menu row opens with its menu.
+                A player popup's kill and assist lines (``entry`` ``"popup"``, #1534) are kept
+                by that onset alone: a centre popup sits where pause and results screens draw,
+                and a results screen shows its kill line when it opens, while a popup on
+                gameplay the menu test took for a menu turns up partway through it."""
+                t0 = e["_times"][0]
+                late = any(a + MENU.static_feed_guard_s < t0 <= b for a, b in menu_spans)
+                if e.get("entry") == "popup":
+                    return late
                 if not feed_event(e):
                     return False
-                t0 = e["_times"][0]
-                return e.get("entry") not in LINE_ENTRIES or (
-                    _two_hues(e)
-                    and any(a + MENU.static_feed_guard_s < t0 <= b for a, b in menu_spans)
-                )
+                return e.get("entry") not in LINE_ENTRIES or (_two_hues(e) and late)
 
             # still screens' opening times: menu rows read as icon kills open with the
             # screen, a real kill turns up partway through a still stretch

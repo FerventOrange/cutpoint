@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 import ocr_menus_helpers as menus
-from cutpoint import progress, selfcheck
+from cutpoint import jsonout, progress, selfcheck
 from cutpoint.events import discover, feed_labels, hud_map
 from cutpoint.events.discover import apply_labels
 from cutpoint.events.killfeed import OcrParams, _raw_region_keys
@@ -425,7 +425,8 @@ def test_a_preset_labelled_by_an_older_version_is_labelled_again_once(
     monkeypatch.setattr(
         progress, "update", lambda *a, detail="", **_k: shown.append(detail or a[-1])
     )
-    stats, ran = _run(home, monkeypatch, _Mapper())
+    with jsonout.run("analyze") as res:
+        stats, ran = _run(home, monkeypatch, _Mapper())
     assert len(ran) == 1 and "covered" not in ran[0] and "labeler" in ran[0]
     assert "discovering HUD: 1/1 frames" in shown  # no "first run for" the game
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -440,6 +441,8 @@ def test_a_preset_labelled_by_an_older_version_is_labelled_again_once(
     assert stats["zonewar"]["relabelled"] is True
     (warned,) = [r for r in caplog.records if r.getMessage().startswith("Replaced the HUD preset")]
     assert warned.levelname == "WARNING" and str(backup) in warned.getMessage()
+    (code,) = [w for w in res.warnings if w["code"] == "preset_relabelled"]  # --json too
+    assert code["message"] == warned.getMessage() and code["files"] == [str(path), str(backup)]
     _, ran = _run(home, monkeypatch, _Mapper())  # once
     assert ran == []
 
@@ -517,3 +520,74 @@ def test_a_popup_kill_read_only_on_a_still_menu_is_no_kill(tmp_path: Path, monke
     )
     assert stats["static_frames"] == stats["menu_frames"] == 30
     assert not [e for e in events if e["type"] == "kill"]
+
+
+def _busy(t: float) -> list[tuple[str, float, float]]:
+    """Moving gameplay whose HUD shows 24 labels over half the centre cells at 10-40 s, so
+    just enough for the menu test's ``cover`` rule (24 boxes, 0.5 of the centre)."""
+    out = [("Hold", 900, 820)]
+    if 10 <= t < 40:
+        out += [
+            (f"Mark {chr(65 + 4 * k + 2 * row + i)}", 320 + 240 * k + 60 * i, 230 + 180 * row)
+            for k in range(6)
+            for row in range(2)
+            for i in range(2)
+        ]
+    return out
+
+
+def test_popup_lines_partway_through_a_false_menu_stay(tmp_path: Path, monkeypatch) -> None:
+    """B1 (#1534 bench): gameplay the menu test takes for a menu keeps the popup's kill and
+    assist that turn up partway through it; a results screen opens with its lines."""
+
+    def screen(t: float) -> list[tuple[str, float, float]]:
+        out = _busy(t)
+        if 20 <= t < 24:
+            out.append(("Foe eliminated +10", 860, 600))
+        if 30 <= t < 33:
+            out.append(("Assist +4", 860, 600))
+        return out
+
+    preset = menus._preset()
+    preset["regions"][0]["kind"] = "player_popup"
+    events, stats = menus._run(tmp_path, monkeypatch, menus._Engine(screen), preset)
+    assert stats["menu_frames"] >= 90  # the whole busy stretch is a menu to the test
+    assert [(e["type"], e["entry"]) for e in events if e["type"] in ("kill", "assist")] == [
+        ("kill", "popup"),
+        ("assist", "popup"),
+    ]
+
+
+def test_popup_lines_that_open_with_a_menu_are_dropped(tmp_path: Path, monkeypatch) -> None:
+    """A menu or results screen whose kill and assist lines show from its first frame
+    reads no kill and no assist, also when the screen does not hold still."""
+
+    def screen(t: float) -> list[tuple[str, float, float]]:
+        if not 20 <= t < 30:
+            return [("Hold", 900, 820)]
+        return [*menus._menu(), ("Foe eliminated +10", 860, 335), ("Assist +4", 860, 485)]
+
+    preset = menus._preset()
+    preset["regions"][0]["kind"] = "player_popup"
+    events, stats = menus._run(tmp_path, monkeypatch, menus._Engine(screen), preset)
+    assert stats["menu_frames"] >= 30
+    assert not [e for e in events if e["type"] in ("kill", "assist")]
+
+
+def test_a_banner_region_still_reads_big_text() -> None:
+    """B2: only a popup's other lines turn notices; a banner region's unknown text stays
+    ``bigtext`` (announcements and the vision windows read it)."""
+    banner = Region("popup", 660, 760, 600, 160, "banner", gate="read", every=1)
+    frames = {t: {"popup": ["Sector held"]} for t in (5.0, 6.0)}
+    assert [e["type"] for e in _interpret(frames, (banner,))] == ["bigtext"]
+    assert [e["type"] for e in _interpret(frames)] == ["notice"]
+
+
+def test_events_txt_tags_a_popup_kill() -> None:
+    """events.txt tells a popup kill from a feed kill (#1534)."""
+    from cutpoint.events.report import _event_line  # noqa: PLC0415
+
+    frames = {t: {"popup": ["Foe eliminated +10"]} for t in (10.0, 11.0)}
+    (k,) = [e for e in _interpret(frames) if e["type"] == "kill"]
+    line = _event_line("rec.mp4", normalize("rec.mp4", k))
+    assert line.endswith("OCR kill: Foe eliminated +10 (player popup, player kill)")
