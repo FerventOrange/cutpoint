@@ -227,8 +227,9 @@ def bt601_matrix(info: MediaInfo) -> str | None:
 
 
 def is_sd(info: MediaInfo) -> bool:
-    """True below 720 lines and 1280 columns, the size players read as BT.601 when untagged."""
-    return info.height <= BT601_MAX_HEIGHT and info.width <= BT601_MAX_WIDTH
+    """True below 720 lines and 1280 columns of the stored picture (a rotated phone clip's
+    before its turn), the size players read as BT.601 when untagged."""
+    return info.stored_height <= BT601_MAX_HEIGHT and info.stored_width <= BT601_MAX_WIDTH
 
 
 def bt709_filter(info: MediaInfo, filters: frozenset[str] | None = None) -> str:

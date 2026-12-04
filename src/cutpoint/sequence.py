@@ -33,7 +33,7 @@ from cutpoint.assistant.ops import (
 )
 from cutpoint.assistant.proposing import _real_ops
 from cutpoint.config import remap_source
-from cutpoint.errors import StaleSequenceError
+from cutpoint.errors import FFmpegError, StaleSequenceError
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.moments import moments_view
 from cutpoint.projectfiles import UI_DIR, load_highlights
@@ -51,7 +51,12 @@ def _duration(path: str) -> float | None:
     """Seconds of the source ``path`` (read where ``source_remap`` puts it), None if unreadable."""
     try:
         return probe(remap_source(path)).duration
-    except Exception:  # noqa: BLE001  any failure: the source cannot be read
+    except (OSError, ValueError, FFmpegError):  # JSONDecodeError is a ValueError
+        logger.debug("cannot read the duration of %s", path, exc_info=True)
+        return None
+    except Exception:
+        logger.warning("Unexpected error reading the duration of %s", path)
+        logger.debug("duration failed", exc_info=True)
         return None
 
 

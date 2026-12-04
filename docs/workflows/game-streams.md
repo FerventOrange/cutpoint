@@ -83,7 +83,10 @@ and installs it as a preset. A stack of score popups (30% or more of its rows a 
 such as "+10" over a label) gets no region, and no extra notice is proposed inside it;
 `proposal.json` lists it as a `popup` proposal with `score_rows` evidence. Check `overlay.jpg`, then edit the preset JSON to calibrate.
 A discovered kill feed grows by the oldest rows that show only when the feed is full (up to
-twice its height). Kill feeds without kill words: when at least 30% of the frames with text in a
+twice its height). Discovery also notes where new rows appear: when, between frames of a burst,
+new rows show at the top, in the top row's place, and push the rows already there down (at least 3 times and in three quarters of the changes
+seen), the preset gets `"feed": {"newest": "top"}`, so a full feed's new kills are read; otherwise
+the bottom row is read as the newest. Kill feeds without kill words: when at least 30% of the frames with text in a
 region at a screen edge show two names split by an icon gap (in at least 3 bursts, with at least 4 different names, at least one of them on both sides of an icon gap somewhere in the region),
 discovery proposes it as a `feed` even if names repeat or it shows one row at a time. A short clip
 in which no player both kills and dies is therefore not found as a feed. The written
@@ -252,7 +255,9 @@ draws them in magenta.
 
 A preset JSON has `regions` (`name`, `x`, `y`, `w`, `h`, `kind`: `feed`, `notice`, `banner` or `score` (see [Score readout](#score-readout)); optional `gate`: `det` (default: text detection, recognition only when the text layout changed) or `read` (detection and recognition every time, for `score`); an older preset's `"gate": "mask"` reads as `det`, with one WARNING; optional `every`; optional `upscale`, for `read`: read the crop enlarged to this many times its reference size),
 `banner_phrases`, `player_tags`, `match` hints and optional `feed` settings. Coordinates are in
-1920x1080 reference pixels and are scaled per axis to the video. A small example, saved as
+1920x1080 reference pixels. A 16:9 video fills the reference; any other is fitted whole and
+centred at one scale (see [Limits](#limits)), so a hand-written preset made for non-16:9 footage maps
+differently now and may need its coordinates adjusted. A small example, saved as
 `my-game.json`:
 
 ```json
@@ -363,6 +368,8 @@ three (16 or more) letters wrong, and one read as another counts only from 12 le
 `Emberfall` matches `Emberfal`, not `Emberwall`. A row cut at the wrong place between the names
 (`Stonhar,QQ` and `uillmerefox7`) is credited to the side that holds most of the tag, and to
 neither when the halves are equal; this is done for a tag of 7 letters or more only. A name that only has your tag inside it matches, as before; a name that needs an edit to hold a shorter tag (under 12 letters) matches only as a whole name or word (`Dunmorrow` is no `Dunmore`).
+Two kills by one killer within a few seconds are two kills when the victims' names clearly differ;
+the same victim read with an OCR error (`8oxer` for `Boxer`) stays one kill.
 A recurring system line that was read as a kill row (a notice that comes back five times in the
 feed region, 10 s or more apart) gives no kill; a notice that is a kill's own row does not count towards that.
 
@@ -415,8 +422,11 @@ as usual. Cached OCR interpretation is redone once after the update.
 ## Limits
 
 - OCR samples 3 frames per second, so event times are accurate to about 0.3 s.
-- Recordings with a different aspect ratio than 16:9 (21:9, 4:3) are discovered at the right
-  height since #1085. A discovered preset of such footage made before it is discovered again.
+- Recordings that are not 16:9 (21:9, 4:3, vertical) are fitted whole and centred into the 16:9
+  frame HUD regions are measured in, at one scale, so regions keep their shape. A game shown
+  letterboxed inside a vertical recording is read where it sits, at its smaller size; the black
+  bars are not cropped. A discovered preset of such footage from an earlier version is discovered
+  again, and its HUD text is read again once.
 - Text colours are unreliable on bright backgrounds, so colour-based teamkill detection is off
   for discovered presets.
 - The vision model's window descriptions are a soft signal: they boost a candidate but never lower it.

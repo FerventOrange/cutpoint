@@ -582,3 +582,60 @@ test('vision consent names the data it sends and that the AI Chat consent is sep
     assert.ok(text.includes(part), part);
   }
 });
+
+test('opening the tab asks for each model list once, shared by the roles and Connected accounts (#1481)', async (t) => {
+  const m = await modelsTab(t, {
+    logins: [{ provider: 'codex', title: 'Codex', logged_in: true }],
+    catalog: { codex: [{ id: 'gpt-5-mini' }] },
+    st: settings({
+      assistant: { ...settings().assistant, provider: 'codex' },
+      vision_assistant: { ...settings().vision_assistant, provider: 'codex' },
+    }),
+  });
+  const lists = () => m.calls().filter((c) => c.startsWith('GET /api/assistant/models')).sort();
+  assert.deepEqual(lists(), ['GET /api/assistant/models?provider=codex&role=assistant', 'GET /api/assistant/models?provider=codex&role=vision']);
+  assert.ok(m.optionValues('#chatRoleModel').includes('gpt-5-mini'));
+  assert.ok(m.optionValues('#visionRoleModel').includes('gpt-5-mini'));
+  await m.click('#chatRoleModelsRefresh');
+  assert.equal(lists().length, 3, 'Refresh asks again');
+  assert.ok(lists().includes('GET /api/assistant/models?provider=codex&role=assistant&refresh=1'));
+});
+
+test('a saved key asks for the model list again, without refresh (#1481)', async (t) => {
+  const m = await modelsTab(t, {
+    catalog: { openai: [{ id: 'gpt-4o' }] },
+    routes: { 'POST /api/assistant/key': () => ({ keys: { openai: 'keyring' }, key_hosts: { openai: 'api.openai.com' } }) },
+  });
+  const asked = () => m.calls().filter((c) => c === 'GET /api/assistant/models?provider=openai&role=assistant').length;
+  await m.choose('#chatRoleProvider', 'openai');
+  assert.equal(asked(), 1);
+  await m.choose('#chatRoleProvider', 'ollama');
+  await m.choose('#chatRoleProvider', 'openai');
+  assert.equal(asked(), 1, 'switching back reuses the list');
+  m.$('#chatRoleKeyInput').value = 'sk-test';
+  await m.click('#chatRoleKeySave');
+  assert.equal(asked(), 2, 'the new key lists again');
+});
+
+test('a login asks for the logged-in subscriptions\' model lists again, without refresh (#1481)', async (t) => {
+  const logins = [{ provider: 'codex', title: 'Codex', logged_in: true }, { provider: 'antigravity', title: 'Antigravity', logged_in: false }];
+  const m = await modelsTab(t, {
+    logins,
+    catalog: { codex: [{ id: 'gpt-5-mini' }] },
+    routes: {
+      'POST /api/assistant/login': { url: 'https://auth.example/login' },
+      'GET /api/assistant/login/status': () => { logins[1].logged_in = true; return { state: 'done' }; },
+    },
+  });
+  m.page.window.open = () => {};
+  answerConfirms(m.page, [true]);
+  const asked = () => m.calls().filter((c) => c === 'GET /api/assistant/models?provider=codex&role=assistant').length;
+  assert.equal(asked(), 1);
+  const login = [...m.d.querySelectorAll('#modelsSubsList button')].find((b) => b.textContent === 'Log in');
+  login.click();
+  await m.page.settle();
+  t.mock.timers.tick(1500);
+  await m.page.settle();
+  assert.equal(m.$('#modelsSubsStatus').textContent, 'Logged in.');
+  assert.equal(asked(), 2, 'the login lists codex again');
+});

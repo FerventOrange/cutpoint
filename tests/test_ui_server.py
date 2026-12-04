@@ -350,7 +350,8 @@ def test_moment_ids_survive_reanalysis_without_relinking_saved_trims(
             {
                 "sources": [{"path": a, "duration": 400.0}, {"path": b, "duration": 400.0}],
                 "candidates": [
-                    {"id": i, "source": s, "start": t0, "end": t1} for i, s, t0, t1 in cands
+                    {"id": i, "source": s, "start": t0, "end": t1, "score": 50}
+                    for i, s, t0, t1 in cands
                 ],
             },
         )
@@ -536,7 +537,14 @@ def test_project_reply_follows_highlights_json_rewritten_with_the_same_size_and_
     hl = p / "highlights.json"
 
     def analyse(label: str) -> None:
-        moment = {"id": "h001", "source": src, "start": 1.0, "end": 5.0, "label": label}
+        moment = {
+            "id": "h001",
+            "source": src,
+            "start": 1.0,
+            "end": 5.0,
+            "score": 50,
+            "label": label,
+        }
         cache.save_json(hl, {"candidates": [moment]})
 
     analyse("aaaa")

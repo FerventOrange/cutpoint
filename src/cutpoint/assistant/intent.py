@@ -1,9 +1,9 @@
 """What a chat message or a model's reply says, read by English-only heuristics: the length a
 message asks for (:func:`target_seconds`) or a proposal's summary claims (:func:`claimed_seconds`,
 :func:`named_seconds`), whether a message asks for an edit, advice or a removal
-(:func:`edits`, :func:`asks_advice`, :func:`wants_removal`), a mix of kinds or dialogue
-(:func:`asks_for_mix`, :func:`names_dialogue`), and whether a reply promises work it does not do
-(:func:`promises`, :data:`ANNOUNCES`). Regular expressions over English wording, so other languages
+(:func:`edits`, :func:`asks_advice`, :func:`wants_removal`), dialogue (:func:`names_dialogue`),
+and whether a reply promises work it does not do (:func:`promises`, :data:`ANNOUNCES`). A mix of
+kinds is read by the model only (#1478). Regular expressions over English wording, so other languages
 read as no intent; :mod:`cutpoint.assistant.intent_reader` reads a user message with the chat model
 too, and :func:`merge` joins the two (#1167).
 """
@@ -56,8 +56,20 @@ _LEN_CUE = (
     r"|aim(?:ing)? for|overall|target(?:ing)?(?: of)?|total(?:ling)? of|totall?ing|want|need|~"
     r"|about|around"
     r"|approx\w*|roughly|nearly|almost|under|at most|up to|at least|no more than|no longer than"
+    r"|no less than|no shorter than"
     rf"|{_SEQ_CUE})"
 )
+# How a length bounds the sequence (Intent.length_bound, #1478): at most it ("keep it under 2
+# minutes", "2 minutes or less"), at least it ("at least 2 minutes long"), else about it
+ABOUT, AT_MOST, AT_LEAST = "about", "at_most", "at_least"
+BOUNDS = (ABOUT, AT_MOST, AT_LEAST)
+_LOWER_CUE = re.compile(r"\b(?:at least|no less than|no shorter than)\b", re.I)
+_UPPER_CUE = re.compile(r"\b(?:under|at most|up to|no more than|no longer than)\b", re.I)
+# After a length: "2 minutes or less", "90 s max", "2 minutes or more", "90 s minimum"
+_UPPER_AFTER = re.compile(
+    r"\s*(?:long\s+)?(?:or (?:less|shorter|under)|max(?:imum)?|tops|at most)\b", re.I
+)
+_LOWER_AFTER = re.compile(r"\s*(?:long\s+)?(?:or (?:more|longer)|min(?:imum)?|at least)\b", re.I)
 # Between a length cue and its number ("make it be ~ 4 min"); possessive, as in _UNIT (#1408)
 _CUE_GAP = r"\s*+(?:be\s++|a\s++|an\s++)?~?\s*+"
 _LEN_NOUN = (
@@ -71,7 +83,8 @@ _AFTER = re.compile(
 _CLOCK_CUE = (
     r"(?:make it|get it to|bring it to|total of|target|aim for|keep it under|under|at most|up to"
     r"|cut it to|trim it to|(?:cut|trim|bring)(?: it)? down to|shorten(?: it)? to"
-    rf"|no more than|want|need|{_SEQ_CUE})"
+    r"|no more than|no longer than|at least|no less than|no shorter than"
+    rf"|want|need|{_SEQ_CUE})"
 )
 _CLOCK = re.compile(
     rf"(?<![\w:.])(?:{_CLOCK_CUE}\s*(?:be\s+)?(\d{{1,2}}):([0-5]\d)"
@@ -127,11 +140,29 @@ def _clips_before(before: str) -> bool:
     )
 
 
+def _bound(text: str, cue: str, end: int) -> str:
+    """How the length that ends at ``end`` of ``text``, after the length cue ``cue``, bounds the
+    sequence (:data:`BOUNDS`)."""
+    if _LOWER_CUE.search(cue) or _LOWER_AFTER.match(text, end):
+        return AT_LEAST
+    if _UPPER_CUE.search(cue) or _UPPER_AFTER.match(text, end):
+        return AT_MOST
+    return ABOUT
+
+
 def target_seconds(text: str) -> float | None:
     """The length in seconds that the user's message gives the sequence ("make it ~4 min", "get
     it to 4 minutes", "a 90 second reel", "total of 240 s", "under 2 minutes", "make it 1:30"),
     else None. A place or a clip in the video ("remove the clip at 3 minutes", "the first 5
     minutes", "around 4:20") and a change to a clip ("by 2 minutes") are no length."""
+    found = length_ask(text)
+    return found[0] if found else None
+
+
+def length_ask(text: str) -> tuple[float, str] | None:
+    """``(seconds, bound)``: the length of :func:`target_seconds` and how it bounds the sequence
+    (:data:`BOUNDS`: "under 2 minutes" and "2 minutes or less" at most, "at least 2 minutes"
+    at least, else about); None without one."""
     for pattern in (_BEFORE, _AFTER):
         for m in pattern.finditer(text):
             before = text[max(0, m.start() - _LOOKBACK) : m.start()]
@@ -148,17 +179,18 @@ def target_seconds(text: str) -> float | None:
                 continue
             if not unit.startswith("m") and _clips_before(before):
                 continue
+            cue = text[m.start() : m.start(1)]
             if not unit.startswith("m"):
-                return n
+                return n, _bound(text, cue, m.end())
             more = _AND_SECONDS.match(text, m.end())
             if more and more.group(2).lower().startswith("s"):
-                return n * 60 + _count(more.group(1))
-            return n * 60
+                return n * 60 + _count(more.group(1)), _bound(text, cue, more.end())
+            return n * 60, _bound(text, cue, m.end())
     for m in _CLOCK.finditer(text):
         before = text[max(0, m.start() - _LOOKBACK) : m.start()]
         if not _CLIP_REF.search(before) or _SEQ_NOUN.search(text[m.start() : m.end()]):
             groups = [g for g in m.groups() if g is not None]
-            return int(groups[0]) * 60 + int(groups[1])
+            return int(groups[0]) * 60 + int(groups[1]), _bound(text, m.group(), m.end())
     return None
 
 
@@ -395,6 +427,14 @@ _OFFERS = re.compile(
 _SENTENCES = re.compile(r"[.!?]+\s+|\n+")
 
 
+QUESTION_MARKS = ("?", "\uff1f", "\u061f")  # ASCII, full-width (Chinese, Japanese) and Arabic
+
+
+def ends_question(text: str) -> bool:
+    """Whether ``text`` ends in a question mark (:data:`QUESTION_MARKS`), after trailing space."""
+    return text.rstrip().endswith(QUESTION_MARKS)
+
+
 def promises(text: str) -> bool:
     """Whether a reply ends in a promise of a lookup (:data:`_PROMISES`), or in a colon with
     nothing after it in any language: work announced and not done. A question is no promise."""
@@ -403,7 +443,7 @@ def promises(text: str) -> bool:
     text = text.rstrip(".!\u2026 ")
     if text.endswith(":"):
         return True
-    if text.endswith("?"):
+    if ends_question(text):
         return False
     last = _SENTENCES.split(text)[-1].strip().lstrip("*_#>- ")
     if _MOMENT_ONLY.fullmatch(last):
@@ -426,14 +466,14 @@ def edits(text: str) -> bool:
 
 
 def asks_advice(text: str) -> bool:
-    """Whether a message is a question that asks for advice, not for an edit: it ends in "?"
+    """Whether a message is a question that asks for advice, not for an edit: it ends in a question mark
     and opens with an advice word or has no edit word or color change (:func:`colors`) ("what
     would you trim?", "should I drop the intro?", "how do I use the timeline?", "can it be 40 s
     long?"). "could we add the laugh?" and "could you boost the saturation?" ask for an edit. With only a leading edit word, a last sentence that opens with an
     advice word asks for advice too ("Let's start with the basics: what is a style?"). One rule
     for the proposal nudge and the auto-fill offer."""
     text = text.rstrip()
-    if not text.endswith("?"):
+    if not ends_question(text):
         return False
     if _ADVICE.match(text) or _EDIT_ASK.search(text) or colors(text):
         return bool(_ADVICE.match(text))
@@ -464,30 +504,6 @@ CLEARS = re.compile(
 )
 
 
-_NOT_AUDIO = (
-    r"(?!\s+(?:(?:some|the|a|my|any|more|less|background|extra) )*"
-    r"(?:music|audio|sound|songs?|tracks?|volume|voice|voiceover|sfx|levels?))"
-)
-# "between the runs", "between the <any word> runs", "between the action clips" and "in between
-# the action": no activity is named, so a request reads the same for any footage (#1085, A303).
-# A bare "between the action" is no mix ("trim the dead time between the action").
-_BETWEEN = r"action (?:runs?|shots?|clips?)|(?:\w+ )?runs?"
-_MIX = re.compile(
-    r"(?<![\w-])(?:"
-    r"break(?:s|ing)? (?:it )?up(?!(?:\W+\w+){0,4}?\W+into\b)"
-    r"|break(?:s|ing)? the (?:monotony|runs?)"
-    rf"|mix(?:ed|es|ing)? (?:in|of|with){_NOT_AUDIO}|mixture of"
-    r"|inters(?:perse|persed|perses|persing)|sprinkl(?:e|es|ed|ing)|scatter(?:s|ed|ing)?"
-    r"|occasional(?:ly)?(?! (?:stutter|glitch|flicker|jitter|artifact|noise|blur|drop))"
-    r"|now and (?:then|again)|from time to time"
-    rf"|in[- ]between (?:the |some |all |each )?(?:{_BETWEEN}|action)"
-    rf"|between (?:the |each |every |some )?(?:{_BETWEEN})"
-    r"|alternat(?:e|es|ed)(?! (?:take|version|cut|clip|shot|angle|ending|option))|alternating"
-    r"|interleav(?:e|es|ed|ing)|vary(?:ing)? (?:up )?the pac(?:e|ing)"
-    r"|change of pace|pepper(?:s|ed|ing)?|punctuat(?:e|es|ed|ing)"
-    r")(?![\w-])",
-    re.I,
-)
 _DIALOGUE = re.compile(
     r"(?<![\w-])(?:dialogu?e|conversations?|banter|commentary"
     r"|(?:talk|talking|chat|chatting) (?:clips?|moments?|scenes?|parts?|bits?|segments?|shots?)"
@@ -495,37 +511,23 @@ _DIALOGUE = re.compile(
     r"(?![\w-])",
     re.I,
 )
-# A request that is said not to be wanted: "don't break up", "no dialogue", "without alternating".
+# A request that is said not to be wanted: "no dialogue", "without the banter".
 _NEG = re.compile(
     r"(?<![\w-])(?:don'?t|do\s+not|never|no|not|without|stop|avoid)(?![\w-])(?:\W+\w+){0,3}\W*$",
     re.I,
 )
-# A transition is no mix: "a fade in between the clips", "a crossfade between the runs".
-_TRANSITION = re.compile(
-    r"(?<![\w-])(?:fade|crossfade|transition|dissolve|cut)s?(?![\w-])(?:\W+\w+){0,3}\W*$", re.I
-)
-
 
 _CLAUSE_BREAK = re.compile(r"[,;:.!?]|(?<![\w-])(?:but|just|instead|rather|then)(?![\w-])", re.I)
 
 
-def _wanted(pattern: re.Pattern[str], text: str, *, transitions: bool = False) -> bool:
-    """Whether ``pattern`` matches ``text`` somewhere that the words before it do not negate
-    (or, with ``transitions``, turn into a fade or cut)."""
+def _wanted(pattern: re.Pattern[str], text: str) -> bool:
+    """Whether ``pattern`` matches ``text`` somewhere that the words before it do not negate."""
     for m in pattern.finditer(text):
-        # only the clause the match is in: a "no" or "fade" before a comma or "but" is not about it
+        # only the clause the match is in: a "no" before a comma or "but" is not about it
         before = _CLAUSE_BREAK.split(text[max(0, m.start() - 40) : m.start()])[-1]
-        if not _NEG.search(before) and not (transitions and _TRANSITION.search(before)):
+        if not _NEG.search(before):
             return True
     return False
-
-
-def asks_for_mix(text: str) -> bool:
-    """Whether the message asks to break up, mix in, intersperse or alternate kinds ("an
-    occasional funny moment to break up the action"). An audio mix ("mix the audio", "no music
-    mix"), a transition between clips, and a request that is negated ("don't break up the
-    action") are none."""
-    return _wanted(_MIX, text, transitions=True)
 
 
 def names_dialogue(text: str) -> bool:
@@ -755,7 +757,7 @@ def outputs(text: str) -> bool:
 # flat or faded only after a picture noun, washed after any "looks"), the underwater mode.
 # Not "colour commentary", "colorful" or "coloured smoke", nor a dull or flat edit or part of it
 # ("remove the dull bits", "too flat, add more action", "this clip looks dull", "the intro looks
-# dull"; so "it looks dull" is missed too), a grade that is no color ("a steep grade",
+# dull"; "it looks dull" is the intent reader's to settle, #1478), a grade that is no color ("a steep grade",
 # "top-grade") or underwater footage ("add the underwater clips"); a LUT is no op of the chat.
 # Warmer, cooler or brighter are none either: the op only fixes or turns off the color.
 # The other languages (#1410, a local model needs the rule to propose the op) are only the
@@ -855,7 +857,7 @@ def advice_by_default(text: str) -> bool:
     (:func:`merge`)."""
     text = text.rstrip()
     return (
-        text.endswith("?")
+        ends_question(text)
         and not _ADVICE.match(text)
         and not _EDIT_ASK.search(text)
         and not _EDIT_LEAD.search(text)
@@ -870,11 +872,13 @@ class Intent:
     turn uses it (``Turn._asks_edit``), not here.
 
     ``length_excluded`` (:func:`excludes_length`), ``trim_excluded`` (:func:`excludes_removal`) and
-    ``advice_default`` (:func:`advice_by_default`) record how the regexes read the message, for
-    :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
+    ``advice_default`` (:func:`advice_by_default`) and ``question`` (the message ends in a question mark)
+    record how the regexes read the message, for :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
     ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
-    they read them, as are ``tightens`` (:func:`tightens`), ``output`` (:func:`outputs`) and
-    ``color`` (:func:`colors`); the last two also set ``edit``."""
+    they read them, as are ``tightens`` (:func:`tightens`) and ``output`` (:func:`outputs`);
+    ``output`` and the regexes' ``color`` (:func:`colors`) also set ``edit``. ``mix`` comes from
+    the model's reading only (#1478). ``length_bound`` says how ``target_seconds`` bounds the
+    sequence (:data:`BOUNDS`)."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -885,26 +889,30 @@ class Intent:
     dialogue: bool = False
     length_excluded: bool = False
     advice_default: bool = False
+    question: bool = False
     trim_excluded: bool = False
     trims_time: bool = False
     cut_seconds: float | None = None
     tightens: bool = False
     output: bool = False
     color: bool = False
+    length_bound: str = ABOUT
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
         """The intent of ``text`` read by the English regexes of this module."""
+        length = length_ask(text)
         return cls(
-            target_seconds=target_seconds(text),
+            target_seconds=length[0] if length else None,
+            length_bound=length[1] if length else ABOUT,
             edit=edits(text) or outputs(text) or colors(text),
             advice=asks_advice(text),
             remove=wants_removal(text),
             clear=bool(CLEARS.search(text)),
-            mix=asks_for_mix(text),
             dialogue=names_dialogue(text),
             length_excluded=excludes_length(text),
             advice_default=advice_by_default(text),
+            question=ends_question(text),
             trim_excluded=excludes_removal(text),
             trims_time=trims_time(text),
             cut_seconds=cut_seconds(text),
@@ -915,17 +923,22 @@ class Intent:
 
 
 def merge(regex: Intent, model: Intent | None) -> Intent:
-    """``regex`` (:meth:`Intent.from_regex`) with the fields it left empty filled from the
-    model's reading (:mod:`cutpoint.assistant.intent_reader`; None: no reading). A flag is set
+    """``regex`` (:meth:`Intent.from_regex`) joined with the model's reading
+    (:mod:`cutpoint.assistant.intent_reader`; None: no reading, the regexes' alone). A flag is set
     when either sets it (a model's false means "not said", so it never undoes a regex that
-    fired). Three exceptions:
+    fired). The exceptions:
 
-    - the length: a length the regexes found wins, and the model gives none where an English
-      rule set every length in the message aside on purpose (``length_excluded``: a place, a
-      clip's length, a change or a part taken off, "the first 5 minutes", "30 s longer"); a
-      length left over or in another language ("une vidéo de 3 minutes") is the model's;
+    - the length and its bound: the model's reading decides (#1478), the regexes are the
+      fallback without one; but the model gives none where an English rule set every length in
+      the message aside on purpose (``length_excluded``: a place, a clip's length, a change or a
+      part taken off, "the first 5 minutes", "30 s longer");
+    - mix: the model's alone (#1478);
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
       model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
+      when the regexes read an export or color setting and no advice, the model's advice does not
+      count ("don't normalize the loudness" asks for a change, #1478), but a message that ends in
+      a question mark is left to the model's reading ("Ist die Farbe ok?"); a question the regexes
+      read as advice stays advice;
     - removal and clearing: the model may unlock them only when the message has no English trim,
       cut or shorten verb and no length an English rule set aside (``trim_excluded``): "trim the
       first 5 minutes" takes time off, it removes no clip. A removal in another language, also
@@ -934,25 +947,28 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     ``advice`` still cancels ``edit`` where a turn uses them."""
     if model is None:
         return regex
-    target = regex.target_seconds
-    if target is None and not regex.length_excluded:
-        target = model.target_seconds
+    target, bound = model.target_seconds, model.length_bound
+    if regex.length_excluded or target is None:
+        target, bound = None, ABOUT
     overruled = regex.advice_default and model.edit and not model.advice
-    advice = False if overruled else regex.advice or model.advice
+    setting = (regex.output or regex.color) and not regex.advice and not regex.question
+    advice = False if overruled else regex.advice or (model.advice and not setting)
     return Intent(
         target_seconds=target,
         edit=regex.edit or model.edit,
         advice=advice,
         remove=regex.remove or (model.remove and not regex.trim_excluded),
         clear=regex.clear or (model.clear and not regex.trim_excluded),
-        mix=regex.mix or model.mix,
+        mix=model.mix,
         dialogue=regex.dialogue or model.dialogue,
         length_excluded=regex.length_excluded,
         advice_default=regex.advice_default and not overruled,
+        question=regex.question,
         trim_excluded=regex.trim_excluded,
         trims_time=regex.trims_time,
         cut_seconds=regex.cut_seconds,
         tightens=regex.tightens,
         output=regex.output,
-        color=regex.color,
+        color=regex.color or model.color,
+        length_bound=bound,
     )

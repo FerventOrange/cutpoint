@@ -86,9 +86,17 @@ KEPT_DIRS = {"hud_presets": "HUD presets you may have edited"}
 FINAL_FILE = re.compile(r"(?:[^.].*-)?final(?:_.*)?\.(?:mp4|fcpxml|otio|srt|ass)")
 FINAL_VIDEO = re.compile(r".*\.(?:mp4|fcpxml|otio)")
 # Hidden names a run leaves in the project folder: .assemble-tmp-<id>, the staging, backup,
-# resume and lock names of folders.py (.<name>.cutpoint-tmp|bak|resume|lock) and .<stem>.part.<ext>
+# resume and lock names of folders.py (.<name>.cutpoint-tmp|bak|resume|lock), the save marker of
+# cache.SAVING (.<name>.cutpoint-saving), .<stem>.part.<ext> and the <name>.<8 hex>.bak backups
+# a killed save left (cache._BACKUP) and its <name>.<8 random>.tmp temp files (cache.HeldOutputs)
 HIDDEN_OWN = re.compile(
-    r"\.assemble-tmp-[^/\\]+|\.[^/\\]+\.cutpoint-(?:tmp|bak|resume|lock)|\.[^/\\]+\.part\.\w+"
+    r"\.assemble-tmp-[^/\\]+|\.[^/\\]+\.cutpoint-(?:tmp|bak|resume|lock|saving)"
+    r"|\.[^/\\]+\.part\.\w+|[^/\\]+\.[0-9a-f]{8}\.bak|" + cache.HELD_TMP.pattern
+)
+# the ranking a failed Undo/Redo ranking swap keeps (cutpoint.rerank._keep_ranking): it goes to
+# the trash with the rest of the project
+KEPT_RANKING = re.compile(
+    re.escape(Path(RERANK_BACKUP).stem) + r"\.kept-\d{8}-\d{6}(?:-\d+)?\.json"
 )
 LOCK_FILE = re.compile(r"\.(.+)\.cutpoint-lock")
 RUN_LOCK = f".{runstate.LOCK_NAME}.cutpoint-lock"  # held by the delete itself, never in the plan
@@ -246,6 +254,7 @@ def make_plan(project: Path, protected: dict[str, str] | None = None) -> Plan:
         elif (
             entry.name in OWN_FILES
             or FINAL_FILE.fullmatch(entry.name)
+            or KEPT_RANKING.fullmatch(entry.name)
             or HIDDEN_OWN.fullmatch(entry.name)
         ):
             items, left = _walk(entry)

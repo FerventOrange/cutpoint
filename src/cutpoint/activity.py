@@ -70,17 +70,15 @@ and 360 layers (:func:`active_prompts`, else :func:`default_prompts`: ``generic`
    footage's id: a re-discovery of the same footage overwrites it; else a file with the same
    content is reused), so the next similar video matches it in step 3. The describe and
    synthesis requests are greedy and seeded (:data:`DISCOVERY_SEED`). Its
-   VLM wording is the floor's. Each synthesis, and each failed one (an unusable reply; not
-   a timeout or a request error, which are asked again on the next run), is cached per footage
-   (``<cache>/activity/<key>.json``, :func:`discovery_key`: the sources, the model, the
+   VLM wording is the floor's. Each synthesis is cached per footage (a failed one is not:
+   the next run asks again) (``<cache>/activity/<key>.json``, :func:`discovery_key`: the sources, the model, the
    prompts, ``context`` and the examples), so the same footage gets the same result
    in every project and run until ``refresh``;
 5. when the LLM is unavailable or its reply is unusable twice (the retry asks
    for less; no retry after a first attempt near the timeout): a library profile named in
    ``context``, else the nearest one, else ``generic`` (with CLIP's best open-vocabulary
    terms in the record's ``description``), recorded as ``source: fallback`` so the next run
-   tries again (a remembered failure of the same footage is not asked again); a WARNING
-   says when ``context`` was not applied.
+   tries again; a WARNING says when ``context`` was not applied.
 
 ``context`` always goes through the LLM: with a profile from steps 1-3 its
 output is added on top of that profile. Library files named ``generic`` override the
@@ -1035,9 +1033,8 @@ def synthesize(
     name and ``detect`` captions lose the crash words (:func:`_activity_name`); the VLM
     wording is never the LLM's (merged on the floor, :func:`full`, it is the base text).
     ``stats`` gets per attempt ``synth_s`` (seconds), ``answered`` (a reply came back, usable or not)
-    and ``timed_out`` (the request ran out of its timeout, as ``ask`` reports it), ``attempts`` and,
-    after a failure worth remembering (an unusable reply, not a timeout or a request
-    error: those are asked again on the next run), ``failed`` (why)."""
+    and ``timed_out`` (the request ran out of its timeout, as ``ask`` reports it) and
+    ``attempts``. Nothing of a failure is cached: the next run asks again."""
     stats = {} if stats is None else stats
     stats.update(synth_s=[], answered=[], timed_out=[], attempts=0)
     slow = SLOW_SHARE * PROFILE_TIMEOUT_S
@@ -1046,9 +1043,7 @@ def synthesize(
     examples = "\n".join(json.dumps({k: s[k] for k in SCHEMA_KEYS if k in s}) for s in seeds)
     for n, w, h in SYNTH_SIZES:
         if stats["synth_s"] and stats["synth_s"][-1] >= slow:
-            logger.info("activity: the LLM is too slow for a retry; not asked again")
-            if stats["answered"][-1]:  # an unusable reply is remembered, a timeout is not
-                stats["failed"] = f"no usable profile; the LLM took {stats['synth_s'][-1]} s"
+            logger.info("activity: the LLM is too slow for a retry; asked again next run")
             return None
         prompt = _SYNTH_PROMPT.format(
             description=_synth_footage(description),
@@ -1072,10 +1067,7 @@ def synthesize(
             break
         logger.info("activity: no usable profile from the LLM (%d captions asked)", n)
     else:
-        if stats["answered"][-1]:
-            stats["failed"] = "no usable profile"
-        else:  # a timeout or a request error (Ollama not reachable, loading): worth another try
-            logger.info("activity: the LLM gave no reply (timeout or error); asked again next run")
+        logger.info("activity: the LLM gave no usable profile; asked again next run")
         return None
     prof = {k: prof[k] for k in SCHEMA_KEYS} | {"exclude_base": []}
     prof["incident"]["words"] = _cap_words(prof["incident"]["words"], prof["incident"]["neg"])
@@ -1271,13 +1263,11 @@ def _discovery_path(key: str) -> Path:
 
 def _load_discovery(key: str) -> dict[str, Any] | None:
     """A cached discovery (``description``, ``described_by``, ``model`` and ``profile``: the
-    synthesized profile, or ``failed``: why the LLM gave none), or None when there is none or
-    it is not usable."""
+    synthesized profile), or None when there is none or it is not usable (also an older
+    run's remembered failure, which has no ``profile``: the model is asked again)."""
     hit = cache.load_json(_discovery_path(key))
     if not isinstance(hit, dict) or hit.get("version") != DISCOVERY_VERSION:
         return None
-    if isinstance(hit.get("failed"), str) and "profile" not in hit:
-        return hit
     prof = hit.get("profile")
     if not isinstance(prof, dict) or not all(k in prof for k in SCHEMA_KEYS):
         return None
@@ -1366,7 +1356,7 @@ def resolve(
         project: Project folder (highlights.json).
         activity: Library profile name (overrides detection).
         context: The user's own words about the video (fed to the LLM).
-        refresh: Ignore activity.json and the discovery (or failed one) cached for this
+        refresh: Ignore activity.json and the discovery cached for this
             footage (a new synthesis replaces it).
         ask: Vision / text model (default: local Ollama when ``llm``).
         llm: Allow the local models (False: library and generic only; :data:`AUTO`: allowed
@@ -1382,7 +1372,7 @@ def resolve(
         The activity.json record; ``record["profile"]`` is the full profile. When the model
         was asked, ``record["discovery"]``: ``cached`` (the footage's earlier result reused)
         or ``describe_s``, ``attempts``, per attempt ``synth_s``, ``answered`` (a reply, usable or not)
-        and ``timed_out``, and ``failed`` (why) when the failure is remembered.
+        and ``timed_out``.
     """
     path = project / ACTIVITY_FILE
     old = None if refresh else cache.load_json(path)
@@ -1506,7 +1496,7 @@ def _discover(
             # (the first project had no match): reuse that, the same profile as then.
             first = discovery_key(project, _model_id(ask, model), context, floor)
             hit = None if first is None else _load_discovery(first)
-            if hit is not None and "profile" in hit:
+            if hit is not None:
                 anchor = None
         examples = [lib[anchor]] if anchor else floor
         key = discovery_key(project, _model_id(ask, model), context, examples)
@@ -1519,11 +1509,7 @@ def _discover(
             )
             rec.update(description=desc, described_by=how, model=hit.get("model"))
             rec["discovery"] = {"cached": True}
-            if new is None:
-                why = f"the LLM gave no usable profile for this footage before ({hit['failed']})"
-                logger.info("activity: %s; not asked again (--refresh-profile asks it again)", why)
-            else:
-                logger.info("activity: discovered profile of this footage reused (%s)", key)
+            logger.info("activity: discovered profile of this footage reused (%s)", key)
         else:
             stats: dict[str, Any] = {"cached": False}
             t0 = time.perf_counter()
@@ -1542,8 +1528,6 @@ def _discover(
             entry = {"description": desc, "described_by": how, "model": model}
             if key is not None and new is not None:
                 _save_discovery(key, {**entry, "profile": new})
-            elif key is not None and stats.get("failed"):  # asked, nothing usable
-                _save_discovery(key, {**entry, "failed": stats["failed"]})
     except LowMemoryError as err:
         if not quiet:
             raise

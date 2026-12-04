@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import re
+from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -27,7 +29,7 @@ from assistant_helpers import (
     rs_text,
     run,
 )
-from cutpoint.assistant import context, providers, session, toolcalls, watch
+from cutpoint.assistant import cliproxy, context, ops, providers, session, toolcalls, watch
 from cutpoint.assistant.providers import (
     AnthropicProvider,
     OllamaProvider,
@@ -412,8 +414,7 @@ def sheet_chars(provider: OllamaProvider) -> int:
     [
         (12288, False),
         (16384, False),
-        (12288, True),
-        (16384, True),
+        (16384, True),  # 12288 with a sheet: earlier results may go each round (#1478, accepted)
         (20000, True),
         (24576, True),
         (32768, True),
@@ -452,9 +453,9 @@ def test_at_8192_one_small_sheet_leaves_the_budget_at_its_floor() -> None:
     assert plan.chars == int(8192 // 4 * context.CHARS_PER_TOKEN)  # the floor
     messages = turn._messages(False)
     assert "view_moment(id)" in messages[0]["content"]
-    # the rules all but fill the floor: 2 moments are listed (none while the color rule was in
-    # the rules of every turn, #1410); find_moments looks up the others
-    assert "118 more moments are not listed" in messages[1]["content"]
+    # the rules all but fill the floor, but the first context.MIN_MOMENTS moments are listed
+    # whatever the room (#1478); find_moments looks up the others
+    assert "110 more moments are not listed" in messages[1]["content"]
     assert messages[-1] == {"role": "user", "content": "x"}
 
 
@@ -476,12 +477,13 @@ def test_at_8192_a_plain_turn_keeps_its_moments_and_an_output_turn_pays_for_its_
     every turn; the turn-only rule of a message that names an export setting costs it a row.
     The color op's rule is turn-only too (#1410): 3 more rows on a turn without it, and a color
     turn lists what it did when every turn had the rule (4 and 18). The JSON propose_edit line
-    names both ops, which costs a plain JSON turn a row (21 without)."""
-    assert listed("x") == 7
+    names both ops, which costs a plain JSON turn a row (21 without). A native turn lists at
+    least context.MIN_MOMENTS (#1478: 7, 5 and 4 before)."""
+    assert listed("x") == context.MIN_MOMENTS == 10
     assert listed("x", json_mode=True) == 20
-    assert listed("make it vertical with captions") == 5
+    assert listed("make it vertical with captions") == 10
     assert listed("make it vertical with captions", json_mode=True) == 19
-    assert listed("colour") == 4
+    assert listed("colour") == 10
     assert listed("colour", json_mode=True) == 18
 
 
@@ -490,13 +492,13 @@ def test_at_8192_edit_time_at_on_sequence_rows_costs_a_long_sequence_one_json_ro
     and in_edit are; a 3-row sequence keeps its JSON rows, a 12-row one lists one fewer. The
     color rule sent only on color turns (#1410) gives each 2 or 3 rows back, and a native turn
     with 3 sequence rows lists 2 (none with it on every turn); a color turn lists what it did
-    before (13 and 2)."""
+    before (13 and 2). At least context.MIN_MOMENTS are listed (#1478: 5, 2, 0 and 2 before)."""
     assert listed("x", rows=3, json_mode=True) == 16
-    assert listed("x", rows=12, json_mode=True) == 5
-    assert listed("x", rows=3) == 2
-    assert listed("x", rows=12) == 0
+    assert listed("x", rows=12, json_mode=True) == 10
+    assert listed("x", rows=3) == 10
+    assert listed("x", rows=12) == 10
     assert listed("colour", rows=3, json_mode=True) == 13
-    assert listed("colour", rows=12, json_mode=True) == 2
+    assert listed("colour", rows=12, json_mode=True) == 10
 
 
 def test_the_fit_cap_counts_the_tools_and_sheets_as_size_counts_them() -> None:
@@ -550,10 +552,117 @@ def test_size_counts_text_wherever_it_sits_and_an_image_as_its_tokens() -> None:
     assert context.size(None) == 0 and context.size(7) == 0
 
 
-def test_other_local_servers_keep_their_default_context_unless_set() -> None:
-    default = providers.ON_MACHINE_CONTEXT_TOKENS
-    assert OpenAIProvider("http://127.0.0.1:1234", "m", 0, None).context_tokens == default
-    assert OpenAIProvider("http://127.0.0.1:1234", "m", 4096, None).context_tokens == 4096
+class Served:
+    """``requests.get`` of a server on this machine: ``answers`` per URL path (a dict is its
+    JSON, an int a status without one, an exception is raised); every URL asked is kept."""
+
+    def __init__(self, answers: dict[str, Any]) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+
+    def __call__(self, url: str, **_kw: Any) -> Any:
+        self.asked.append(url)
+        got = self.answers.get(urlsplit(url).path, 404)
+        if isinstance(got, Exception):
+            raise got
+        body = got if isinstance(got, dict) else None
+        return SimpleNamespace(
+            status_code=200 if body is not None else got,
+            headers={},
+            json=lambda: body,
+            close=lambda: None,
+            text="",
+        )
+
+
+def served(monkeypatch: pytest.MonkeyPatch, **answers: Any) -> Served:
+    fake = Served({"/" + k.replace("__", "/"): v for k, v in answers.items()})
+    monkeypatch.setattr(providers.requests, "get", fake)
+    return fake
+
+
+LMS = {
+    "models": [
+        {"key": "other", "loaded_instances": [], "max_context_length": 131072},
+        {
+            "key": "qwen3",
+            "loaded_instances": [{"id": "qwen3", "config": {"context_length": 32768}}],
+            "max_context_length": 262144,
+        },
+    ]
+}
+PROPS = {"default_generation_settings": {"n_ctx": 16384, "params": {}}}
+
+
+def test_lm_studio_tells_the_context_of_the_loaded_model(monkeypatch) -> None:
+    fake = served(monkeypatch, api__v1__models=LMS)
+    p = OpenAIProvider("http://127.0.0.1:1234", "qwen3", 0, None)
+    assert p.context_tokens == 32768  # the loaded instance's, not the model's maximum
+    assert p.context_tokens == 32768 and fake.asked == ["http://127.0.0.1:1234/api/v1/models"]
+    only = served(monkeypatch, api__v1__models=LMS)  # no model chosen: the only one loaded
+    assert OpenAIProvider("http://127.0.0.1:1234", "", 0, None).context_tokens == 32768
+    assert len(only.asked) == 1
+
+
+def test_llama_server_tells_the_context_of_a_slot(monkeypatch) -> None:
+    fake = served(monkeypatch, props=PROPS)
+    assert OpenAIProvider("http://127.0.0.1:8080/v1", "m", 0, None).context_tokens == 16384
+    assert fake.asked == ["http://127.0.0.1:8080/api/v1/models", "http://127.0.0.1:8080/props"]
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {},  # neither endpoint
+        {"api__v1__models": {"models": [{"key": "m", "loaded_instances": []}]}},  # not loaded
+        {"props": {"default_generation_settings": {"n_ctx": 0}}},
+        {"props": {"default_generation_settings": {"n_ctx": "8k"}}},
+        {"props": {"unexpected": True}},
+    ],
+)
+def test_a_server_that_tells_no_context_gets_the_on_machine_default(monkeypatch, answers) -> None:
+    fake = served(monkeypatch, **answers)
+    p = OpenAIProvider("http://127.0.0.1:1234", "m", 0, None)
+    assert p.context_tokens == providers.ON_MACHINE_CONTEXT_TOKENS == 24576
+    asked = len(fake.asked)
+    assert p.context_tokens == 24576 and len(fake.asked) == asked  # asked once per provider
+
+
+def test_an_unreachable_server_is_asked_once(monkeypatch) -> None:
+    fake = served(monkeypatch, api__v1__models=providers.requests.ConnectionError("refused"))
+    assert OpenAIProvider("http://127.0.0.1:1234", "m", 0, None).context_tokens == 24576
+    assert len(fake.asked) == 1
+
+
+def test_a_session_asks_a_server_once_per_url_and_model(monkeypatch) -> None:
+    """A provider is made per request: the reported context is kept for the session, per base
+    URL and model; a server that reported none is asked again."""
+    fake = served(monkeypatch, api__v1__models=LMS)
+    for _ in range(3):
+        assert OpenAIProvider("http://127.0.0.1:1234", "qwen3", 0, None).context_tokens == 32768
+    assert len(fake.asked) == 1
+    assert OpenAIProvider("http://127.0.0.1:1234", "other", 0, None).context_tokens == 24576
+    assert OpenAIProvider("http://127.0.0.1:1234", "other", 0, None).context_tokens == 24576
+    assert len(fake.asked) == 1 + 2 * 2  # both endpoints, each time: nothing kept for "other"
+    assert len(providers._SERVED) == 1
+
+
+def test_the_subscription_proxy_gets_the_hosted_context_and_is_not_asked(monkeypatch) -> None:
+    fake = served(monkeypatch, api__v1__models=LMS, props=PROPS)
+    proxy = f"https://127.0.0.1:{cliproxy.DEFAULT_PORT}/v1"
+    assert providers.is_proxy(proxy)
+    assert OpenAIProvider(proxy, "qwen3", 0, None).context_tokens == 32768
+    assert providers.HOSTED_CONTEXT_TOKENS == 32768
+    assert OpenAIProvider(proxy, "qwen3", 50000, None).context_tokens == 50000  # set: it wins
+    assert fake.asked == []
+
+
+def test_a_context_set_or_a_hosted_model_asks_no_server(monkeypatch) -> None:
+    fake = served(monkeypatch, api__v1__models=LMS, props=PROPS)
+    assert OpenAIProvider("http://127.0.0.1:1234", "qwen3", 4096, None).context_tokens == 4096
+    hosted = OpenAIProvider("https://api.example.com/v1", "m", 0, "k")
+    assert hosted.context_tokens == providers.HOSTED_CONTEXT_TOKENS
+    assert fake.asked == []
 
 
 # -- the nudge ------------------------------------------------------------------------------------
@@ -675,3 +784,43 @@ def test_the_nudge_is_not_an_event_nor_in_the_saved_turn() -> None:
         table, [{"user": rec["user"], "reply": rec["reply"]}], "next", context.budget(8192)
     )
     assert session.NUDGE not in json.dumps(later)
+
+
+def test_at_8192_earlier_turns_give_way_to_the_minimum_moments_and_the_page_is_told() -> None:
+    """#1478: a small context drops earlier turns before it lists fewer than MIN_MOMENTS, and
+    the turn's view says how many earlier turns the model was not shown."""
+    earlier = [{"user": "u" * 600, "reply": "r" * 600} for _ in range(6)]
+    turn = session.Turn(OllamaProvider("http://h:1", "m", 8192), many(), "x", earlier)
+    messages = turn._messages(False)
+    assert "110 more moments are not listed" in messages[1]["content"]
+    shown = sum(m["role"] == "user" for m in messages[2:-1])
+    assert shown < len(earlier)
+    assert turn.view()["earlier_left_out"] == len(earlier) - shown
+    assert turn.record()["earlier_left_out"] == len(earlier) - shown  # chat.json keeps it
+    alone = session.Turn(OllamaProvider("http://h:1", "m", 8192), many(), "x")
+    alone._messages(False)
+    assert alone.view()["earlier_left_out"] == 0
+    assert "earlier_left_out" not in alone.record()
+
+
+def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192() -> None:
+    """#1478: propose_edit's ops are an anyOf of the ops with their required fields only (no
+    descriptions); a suggestion's ops stay plain objects, so the tools cost 2226 tokens of an
+    8192 context (1356 with plain objects). set_output lists its six settings as optional."""
+    propose = next(t for t in toolcalls.TOOLS if t["function"]["name"] == "propose_edit")
+    props = propose["function"]["parameters"]["properties"]
+    schemas = {s["properties"]["op"]["enum"][0]: s for s in props["ops"]["items"]["anyOf"]}
+    assert list(schemas) == list(ops.OPS)
+    assert schemas["add"]["required"] == ["op", "id"]
+    assert schemas["remove"]["required"] == ["op", "id"]
+    assert schemas["trim"]["required"] == ["op", "id"]  # its edges are optional
+    assert set(schemas["trim"]["properties"]) == {"op", "id"}
+    assert schemas["add_range"]["required"] == ["op", "source", "start", "end"]
+    assert "description" not in json.dumps(props["ops"]["items"])
+    assert props["suggestions"]["items"]["properties"]["ops"]["items"] == {"type": "object"}
+    out = schemas["set_output"]
+    assert out["required"] == ["op"]  # every setting is optional
+    assert set(out["properties"]) == {"op", *ops.OUTPUT_FIELDS}
+    assert len(ops.OUTPUT_FIELDS) == 6
+    assert out["properties"]["transition"]["enum"] == ["cut", "fade"]
+    assert context.budget(8192, toolcalls.TOOLS).tools == 2226

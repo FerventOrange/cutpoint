@@ -171,6 +171,18 @@ test('One-Click Edit asks before replacing an earlier preset run and sends force
   assert.equal(jobs[1].force, undefined);
 });
 
+test('a double click on Make sends one job', async (t) => {
+  const jobs = [];
+  const x = await exportTab(t, { routes: { 'POST /api/projects/p1/jobs': (req) => { jobs.push(req.body); return { id: 'j1', status: 'running' }; } } });
+  const reads = () => x.page.requests.filter((r) => r.method === 'GET' && r.path === '/api/projects/p1').length;
+  const before = reads();
+  x.$('#makeBtn').click();
+  x.$('#makeBtn').click();
+  await x.page.settle();
+  assert.equal(reads() - before, 1, 'the project is read again once');
+  assert.equal(jobs.length, 1);
+});
+
 test('Color: sent with Export clips, remembered per project, Strength only when graded and below 100%', async (t) => {
   const jobs = [];
   const routes = {

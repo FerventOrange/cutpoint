@@ -9,6 +9,7 @@ Tests that read them through a turn stay with that behaviour (``test_assistant_l
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -230,48 +231,25 @@ def test_a_reply_is_a_promise_only_when_it_ends_on_a_lookup_still_to_make(
 # -- a mix of kinds and dialogue ----------------------------------------------------------------
 
 
-# One row per branch of ``intent.asks_for_mix``: each mix wording, "between the <any word> runs"
-# and "between the action clips" (no activity is named, #1085 A303), a negation or transition before it, and each wording that only looks like a mix.
-MIXES = [
-    (TURN, True),
-    ("a good mix of skiing and views", True),
-    ("not too long, mix in some views", True),
-    ("No music. Break up the skiing with laughs", True),
-    ("don't cut it short; break up the skiing", True),
-    ("sprinkle in a few funny clips", True),
-    ("add a funny moment now and then", True),
-    ("show a funny moment from time to time", True),
-    ("alternate skiing and scenery", True),
-    ("vary the pace please", True),
-    ("an occasional joke", True),
-    ("between the mtb runs add a funny moment", True),
-    ("add dialogue between the snowboard runs", True),
-    ("put a funny moment between the action clips", True),
-    ("some laughs in between the action", True),
-    ("trim the dead time between the action", False),  # a bare "between the action"
-    # an audio mix, a negated request, a transition or another word is none
-    ("mix the audio", False),
-    ("mix in some music", False),
-    ("mix in the background audio", False),
-    ("don't break up the skiing", False),
-    ("keep the skiing together, no alternating", False),
-    ("without breaking up the runs", False),
-    ("never intersperse dialogue", False),
-    ("add a fade in between the clips", False),
-    ("add a crossfade between the runs", False),
-    ("put a transition between each run", False),
-    ("use an alternate take of clip 3", False),
-    ("an alternative cut", False),
-    ("the occasional stutter in clip 4", False),
-    ("break up the long clip into two", False),
-    ("between the trailer and the intro", False),
-    ("between the surface shots", False),
+# A mix of kinds is the intent reader's alone (#1478): no English wording sets it, so "the
+# occasional stutter" or "occasionally the audio cuts out" never spreads the sequence, and a mix
+# the model reads ("mix in some quiet moments") does.
+NO_REGEX_MIX = [
+    TURN,
+    "a good mix of skiing and views",
+    "mix in some quiet moments",
+    "the audio occasionally cuts out",
+    "the occasional stutter in clip 4",
 ]
 
 
-@pytest.mark.parametrize(("text", "wanted"), MIXES, ids=[text for text, _ in MIXES])
-def test_a_mix_request_is_found_and_look_alike_wording_is_not(text: str, wanted: bool) -> None:
-    assert intent.asks_for_mix(text) is wanted
+@pytest.mark.parametrize("text", NO_REGEX_MIX)
+def test_only_the_model_reads_a_mix(text: str) -> None:
+    regex = intent.Intent.from_regex(text)
+    assert regex.mix is False
+    assert intent.merge(regex, None).mix is False
+    assert intent.merge(regex, intent.Intent(mix=False)).mix is False
+    assert intent.merge(regex, intent.Intent(mix=True)).mix is True
 
 
 # One row per branch of ``intent.names_dialogue``: each dialogue word, a negation before it, and
@@ -310,14 +288,23 @@ INTENTS = [
     ),  # a clip's, not the video's
     (
         "what would you trim?",
-        {"advice": True, "edit": True, "trim_excluded": True, "trims_time": True},
+        {
+            "advice": True,
+            "edit": True,
+            "question": True,
+            "trim_excluded": True,
+            "trims_time": True,
+        },
     ),
     ("remove the intro", {"edit": True, "remove": True}),
     ("start over", {"remove": True, "clear": True}),
-    ("add an occasional funny moment to break up the action", {"edit": True, "mix": True}),
+    ("add an occasional funny moment to break up the action", {"edit": True}),  # mix: model
     ("add some banter", {"edit": True, "dialogue": True}),
     ("hello there", {}),
-    ("ok like that?", {"advice": True, "advice_default": True}),  # only the question mark
+    (
+        "ok like that?",
+        {"advice": True, "advice_default": True, "question": True},
+    ),  # only the question mark
     ("turn on captions", {"edit": True, "output": True}),  # an export setting is an edit (#1385)
 ]
 
@@ -384,6 +371,30 @@ def test_the_model_reading_never_sets_or_clears_the_output_flag() -> None:
     assert intent.merge(plain, intent.Intent(output=True)).output is False
 
 
+def test_the_model_advice_does_not_count_against_a_setting_the_regexes_read() -> None:
+    model = intent.Intent(advice=True)
+    for regex in (
+        intent.Intent(output=True, edit=True),
+        intent.Intent(color=True, edit=True),
+    ):
+        merged = intent.merge(regex, model)
+        assert merged.advice is False
+        assert merged.output is regex.output and merged.color is regex.color
+    # a question the regexes read as advice stays advice, and so does a message with no setting
+    asked = intent.Intent(output=True, advice=True)
+    assert intent.merge(asked, model).advice is True
+    assert intent.merge(intent.Intent(), model).advice is True
+    # a color or export question in another language, or without an advice word, is the model's
+    for msg in (
+        "Ist die Farbe ok?",
+        "would the colors look better graded?",
+        "the footage looks washed out, thoughts?",
+    ):
+        assert intent.merge(intent.Intent.from_regex(msg), model).advice is True, msg
+    plain = intent.Intent.from_regex("don't normalize the loudness")
+    assert intent.merge(plain, model).advice is False
+
+
 # -- a color change of the color op (#1410) --------------------------------------------------------
 
 COLORS = [
@@ -441,7 +452,7 @@ COLORS = [
     ("the highlights look dull", False),
     ("the reel looks a bit dull", False),
     ("the middle looks so dull, trim it", False),
-    ("it looks a bit dull", False),  # known miss: no picture noun, read as the edit's pace
+    ("it looks a bit dull", False),  # no picture noun: the intent reader's color (#1478)
     ("the cast of the show", False),
     ("it's too warm", False),
     # the color nouns of other languages (#1410)
@@ -513,11 +524,12 @@ def test_a_color_question_is_no_advice_by_default() -> None:
     assert intent.advice_by_default("can it look less washed out?") is False
 
 
-def test_the_model_reading_never_sets_or_clears_the_color_flag() -> None:
+def test_the_model_reading_sets_the_color_flag_and_never_clears_it() -> None:
     regex = intent.Intent.from_regex("fix the colours")
     assert intent.merge(regex, intent.Intent()).color is True
-    plain = intent.Intent.from_regex("hello")
-    assert intent.merge(plain, intent.Intent(color=True)).color is False
+    vague = intent.Intent.from_regex("it looks a bit dull")  # no picture noun (#1478)
+    assert vague.color is False
+    assert intent.merge(vague, intent.Intent(edit=True, color=True)).color is True
 
 
 # -- a request to take time off (#1354) ------------------------------------------------------------
@@ -596,3 +608,28 @@ def test_the_time_a_message_asks_to_cut_is_read_only_from_one_plain_amount(
 @pytest.mark.parametrize(("msg", "want"), INTENTS)
 def test_intent_from_regex(msg, want):
     assert intent.Intent.from_regex(msg) == intent.Intent(**want)
+
+
+# -- a full-width or Arabic question mark ends a question too (#1549) --------------------------------
+
+QUESTION_ENDS = ["\uff1f", "\u061f", "\uff1f  ", "\u061f\n"]
+
+
+@pytest.mark.parametrize("end", QUESTION_ENDS)
+def test_a_full_width_or_arabic_question_mark_ends_a_question(end: str) -> None:
+    assert intent.ends_question("what would you trim" + end)
+    assert not intent.ends_question("what would you trim.")
+    assert intent.asks_advice("what would you trim" + end)
+    assert intent.advice_by_default("ok like that" + end)
+    read = intent.Intent.from_regex("ok like that" + end)
+    assert read.question and read.advice and read.advice_default
+    assert (
+        session.Turn._asks_edit(
+            SimpleNamespace(
+                text="what would you trim" + end,
+                intent=intent.Intent.from_regex("what would you trim" + end),
+            )
+        )
+        is False
+    )
+    assert intent.promises("Now let me search for more beauty shots" + end) is False

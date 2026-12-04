@@ -675,9 +675,11 @@ class DiscoverRun:
         target = folder / f"{check_game_key(game)}.json"
         old = cache.load_json(target) if target.is_file() else None
         if isinstance(old, dict) and hud.stale_mapping(old):
-            # a preset made with the wrong y scale (#1085): keep it aside and carry over what
+            # a preset made with an older frame mapping: keep it aside and carry over what
             # the user set in it; the new regions replace the old ones
-            backup = target.with_suffix(".json.pre-1085")
+            # named after the mapping it replaces, so an earlier backup is never overwritten
+            mapping = (old.get("discovery") or {}).get("mapping") or 1
+            backup = target.with_suffix(f".json.mapping{mapping}")
             target.replace(backup)
             proposal = proposal | {k: old[k] for k in USER_PRESET_KEYS if k in old}
             if isinstance(old.get("feed"), dict):  # the user's feed keys; row_notices is
@@ -685,7 +687,7 @@ class DiscoverRun:
                 kept = {k: v for k, v in old["feed"].items() if k != "row_notices"}
                 proposal["feed"] = kept | (proposal.get("feed") or {})
             logger.warning(
-                "Replaced the HUD preset for %r (made with a wrong y scale, #1085); the old "
+                "Replaced the HUD preset for %r (made with an older frame mapping); the old "
                 "file is kept as %s",
                 game,
                 backup,

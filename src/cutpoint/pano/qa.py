@@ -19,7 +19,8 @@ R-CNN persons, person-crop CLIP) and each frame gets flags:
     boxes), or the top edge while taller than ``edge_top_h`` and ending above
     ``edge_top_max_y2`` (feet cut at the bottom are fine; a box spanning the
     frame height is a tight framing, reported by ``size_ok``). A box sharing
-    ``edge_self_overlap`` of the smaller one's area with a self box is the wearer
+    ``edge_self_overlap`` of the smaller one's area with a self box and at most
+    :data:`~cutpoint.pano.boxes.SELF_DUPLICATE_MAX_RATIO` times its area is the wearer
     detected twice and does not count.
 ``low_info``
     fog / flat snow / sky: low grey contrast plus the profile's ``low_info``
@@ -176,6 +177,8 @@ class QAThresholds:
     w_edge_cut: float = 1.5
     w_low_info: float = 1.0
     w_too_far: float = 0.5
+    w_tilt: float = 1.0
+    w_dark: float = 2.0  # a covered lens fails the clip, so it weighs like an occlusion
     # clip pass rule
     max_occl_close: float = 0.03
     max_occl_close_run_s: float = 1.0  # fail at a run >= this
@@ -225,7 +228,9 @@ def edge_candidates(
     ``subject_min_h`` tall) boxes of area >= ``edge_min_area`` (``edge_side_min_area``
     when lower for a box touching the left / right edge), and the subject (the
     largest kept box) when at least ``size_min_h`` tall; a box sharing
-    ``edge_self_overlap`` with a self box is the wearer detected twice and is left out.
+    ``edge_self_overlap`` with a self box, and at most
+    :data:`~cutpoint.pano.boxes.SELF_DUPLICATE_MAX_RATIO` times its area
+    (:func:`~cutpoint.pano.boxes.duplicates`), is the wearer detected twice and is left out.
 
     Shared by :func:`frame_flags` and ``360 qa --compare``
     (:func:`cutpoint.pano.qa_compare.cut_boxes`)."""
@@ -244,7 +249,7 @@ def edge_candidates(
         if h[k] >= th.size_min_h:
             cand[k] = True
     if cand.any() and selfb.any():  # the wearer detected twice is not a cut
-        cand &= B.overlap(rows[:, 3:7], rows[selfb, 3:7]).max(1) < th.edge_self_overlap
+        cand &= ~B.duplicates(rows[:, 3:7], rows[selfb, 3:7], th.edge_self_overlap).any(1)
     return cand
 
 
@@ -604,6 +609,8 @@ def aggregate_clip(
         + th.w_edge_cut * share["edge_cut"]
         + th.w_low_info * share["low_info"]
         + th.w_too_far * share["too_far"]
+        + th.w_tilt * share["tilt"]
+        + th.w_dark * share["dark"]
     )
     score = round(float(np.clip(100 * (1 - penalty), 0, 100)), 1)
     fails = []

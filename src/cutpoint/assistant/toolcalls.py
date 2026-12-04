@@ -11,7 +11,8 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from cutpoint.assistant import amounts, context, errtext, lookfor, ranking, watch, words
+from cutpoint.assistant import amounts, context, errtext, lookfor, ops, ranking, watch, words
+from cutpoint.assistant.ops import EDGE_S
 from cutpoint.assistant.proposing import MAX_SUMMARY, _num
 from cutpoint.assistant.providers import ToolCall
 
@@ -33,15 +34,56 @@ def _tool(name: str, description: str, props: dict[str, Any], required: list[str
 
 
 _ID = {"type": "string", "description": "short moment id such as m3"}
+_STR, _NUM = {"type": "string"}, {"type": "number"}
+# each op (cutpoint.assistant.ops) with its required fields only and no descriptions: the
+# optional ones are in the rules (#1478, kept small for an 8k context)
+_REQUIRED: dict[str, dict[str, Any]] = {
+    "add": {"id": _STR},
+    "add_range": {"source": _STR, "start": _NUM, "end": _NUM},
+    "remove": {"id": _STR},
+    "move": {"id": _STR, "to": {"type": "integer"}},
+    "trim": {"id": _STR},
+    "cut_range": {"edit_from": _NUM, "edit_to": _NUM},
+    "keep_range": {"edit_from": _NUM, "edit_to": _NUM},
+    "shorten": {"seconds": _NUM},
+    "tighten": {},
+    "order": {"ids": {"type": "array", "items": _STR}},
+    "sort": {"by": _STR},
+    "color": {"mode": _STR},
+    "set_output": {},
+}
+# set_output's fields (ops.OUTPUT_FIELDS), none required: without them the branch tells a small
+# model that set_output takes no settings (#1478)
+_OUTPUT_PROPS = {
+    k: {"type": "boolean"} if v == (True, False) else {"type": "string", "enum": list(v)}
+    for k, v in ops.OUTPUT_FIELDS.items()
+}
+_OPTIONAL: dict[str, dict[str, Any]] = {"set_output": _OUTPUT_PROPS}
+_OPS_TEXT = (
+    "edits in order: add, add_range, remove, move, trim, cut_range, keep_range, shorten, "
+    "tighten, order, sort, color (mode auto fixes dull, washed-out or tinted colors) or "
+    "set_output ops"
+)
 _OPS = {
     "type": "array",
-    "items": {"type": "object"},
-    "description": (
-        "edits in order: add, add_range, remove, move, trim, cut_range, keep_range, shorten, "
-        "tighten, order, sort, color (mode auto fixes dull, washed-out or tinted colors) or "
-        "set_output ops"
-    ),
+    "items": {
+        "anyOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string", "enum": [name]},
+                    **fields,
+                    **_OPTIONAL.get(name, {}),
+                },
+                "required": ["op", *fields],
+            }
+            for name, fields in _REQUIRED.items()
+        ]
+    },
+    "description": _OPS_TEXT,
 }
+# a suggestion's ops: the same ops, not spelled out again (#1478: anyOf on ops only)
+_SUGGESTED_OPS = {"type": "array", "items": {"type": "object"}, "description": _OPS_TEXT}
 TOOLS = [
     _tool(
         "find_moments",
@@ -76,7 +118,7 @@ TOOLS = [
                 "type": "array",
                 "items": {
                     "type": "object",
-                    "properties": {"label": {"type": "string"}, "ops": _OPS},
+                    "properties": {"label": {"type": "string"}, "ops": _SUGGESTED_OPS},
                     "required": ["label", "ops"],
                 },
             },
@@ -313,9 +355,13 @@ class ToolCalls:
         for h in got.hits:
             row = {"file": self.table.file(h["source"]), "start": h["start"], "end": h["end"]}
             # where the sequence plays it, in seconds of the edited video (sequence rows' at)
-            t = amounts.edit_time(self.table.segments, self.table.planned, h["source"], h["start"])
+            segs, planned = self.table.segments, self.table.planned
+            t = amounts.edit_time(segs, planned, h["source"], h["start"])
             if t is not None:
                 row["in_edit"] = round(t, 1)
+            t = _edit_end(segs, planned, h["source"], h["start"], h["end"])
+            if t is not None:
+                row["in_edit_end"] = round(t, 1)
             rows.append({**row, "said": h["said"]})
         if got.total > len(rows):
             note = f" ({len(rows)} of {got.total} shown; limit up to {words.MAX_LIMIT}){note}"
@@ -326,8 +372,9 @@ class ToolCalls:
             "\nAdd a hit with an add_range op (its file, start and end); no moment id needed. "
             "Hits of different words, added in order, make a person say what they never said "
             "in one go: that is a splice, so do it when asked. To cut a moment right after a "
-            "word, use the hit's end; right before it, the hit's start. To cut it from the edit, "
-            "cut_range with in_edit."
+            "word, use the hit's end; right before it, the hit's start. To cut exactly those "
+            'words from the edit: cut_range, edit_from in_edit, edit_to in_edit_end, "exact": '
+            "true."
         )
         return context.data_block("words", body) + note + use, False
 
@@ -440,10 +487,9 @@ class ToolCalls:
         cap = watch.view_cap(self.provider)
         if len(self._viewed) >= cap:
             self._emit({"kind": "tool", "name": watch.NAME, "id": real, "error": "limit"})
-            self._spent = True  # the next round is the closing one
             return (
                 f"error: at most {watch.views(cap)} can be viewed per message and the limit is "
-                "reached; answer the user now with what you have seen",
+                "reached; use the other tools or answer with what you have seen",
                 False,
             )
         item = next((s for s in self.project.segments if s["id"] == real), None)
@@ -512,6 +558,35 @@ class ToolCalls:
             )
         self._emit({"kind": "ranking", **payload, "reason": reason})
         return "", True
+
+
+def _edit_end(
+    rows: list[dict[str, Any]],
+    edges: Mapping[str, tuple[float, float]] | None,
+    source: str,
+    start: float,
+    end: float,
+) -> float | None:
+    """Edit seconds of the end ``end`` of a hit that starts at ``start``: in the row
+    :func:`amounts.edit_time` finds ``start`` in when that row plays up to ``end`` (a row's own
+    end counts: its ``edit_to``), else in the row right after it when that one goes on from it
+    (same source, planned from within :data:`ops.EDGE_S` of where it ends) and plays ``end``;
+    None otherwise (a hit the edit does not play in one go)."""
+    spans = amounts.edit_map(rows, edges)
+    for n, (r, (e0, e1)) in enumerate(zip(rows, spans, strict=True)):
+        s = (edges or {}).get(r["id"], (r["start"], r["end"]))[0]
+        if r.get("source") != source or not s <= start < s + (e1 - e0):
+            continue
+        if end <= s + (e1 - e0) + 1e-6:
+            return e0 + end - s
+        if n + 1 == len(rows) or rows[n + 1].get("source") != source:
+            return None
+        (f0, f1), nxt = spans[n + 1], rows[n + 1]
+        ns = (edges or {}).get(nxt["id"], (nxt["start"], nxt["end"]))[0]
+        if abs(ns - (s + e1 - e0)) <= EDGE_S and ns <= end <= ns + (f1 - f0) + 1e-6:
+            return f0 + end - ns
+        return None
+    return None
 
 
 def _no_words(_source: str) -> None:

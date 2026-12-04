@@ -167,3 +167,18 @@ test('fmtBytes: sizes in 1024 steps', async () => {
   assert.equal(u.fmtBytes(52428800), '50 MB');
   assert.equal(u.fmtBytes(3 * 1024 ** 3), '3 GB');
 });
+
+test('a double click on the gear or on Delete asks the server once', async (t) => {
+  const { page, $, answer } = await open(t);
+  const gets = (path) => page.requests.filter((r) => r.method === 'GET' && r.path === path).length;
+  const settings = gets('/api/settings');
+  $('#settingsBtn').click();
+  $('#settingsBtn').click();
+  await page.settle();
+  assert.equal(gets('/api/settings') - settings, 1);
+  $('#setDelete').click();
+  $('#setDelete').click();
+  await page.settle();
+  assert.equal(gets('/api/projects/p1/delete-plan'), 1);
+  await answer('cancel');
+});

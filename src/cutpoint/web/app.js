@@ -1,7 +1,7 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
 import { api, startSession, whenExpired } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
-import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, spanText, svg, writeStore } from './util.js';
+import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab } from './models.js';
 import { bindPlayer, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
@@ -449,14 +449,14 @@ function renderProjectMenu() {
   const busy = !!S.active || held;
   const why = S.active ? 'Another job is running.' : BUSY_TEXT;
   const facts = hl ? projectFacts(S.project) : [];
-  const sig = JSON.stringify([label, S.id, S.projects.map((p) => [p.id, p.name, !!p.interrupted]), !!hl, busy, why, S.canReveal, facts]);
+  const sig = JSON.stringify([label, S.id, S.projects.map((p) => [p.id, p.name, !!p.interrupted, p.status, p.failed_steps]), !!hl, busy, why, S.canReveal, facts]);
   if (pop.dataset.sig === sig) return; // nothing to change: leave the menu (and a click under way) alone
   pop.dataset.sig = sig;
   pop.replaceChildren(
     ...S.projects.map((p) => h('button', {
       type: 'button', role: 'menuitemradio', class: 'proj-item', tabindex: '-1', 'aria-checked': String(p.id === S.id), 'data-id': p.id,
       onclick: () => pickProject(p.id),
-    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (interrupted)` : p.name }))),
+    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (${p.status === 'partial' ? incompleteText(p) : 'interrupted'})` : p.name }))),
     ...(S.projects.length ? [h('div', { class: 'proj-sep', role: 'separator' })] : []),
     h('button', { type: 'button', role: 'menuitem', class: 'proj-item', id: 'newProjectItem', tabindex: '-1', onclick: pickNewProject },
       h('span', { text: 'New project…' })),
@@ -599,6 +599,45 @@ async function pollSources() {
   }
 }
 
+/**
+ * The status poll (#1481) while another run holds the project or a 360 director preview renders:
+ * only whether a run holds it, its highlights.json version and, with ``cid`` (a 360 moment's CLI
+ * id), that moment's ``pano``. A changed run state or version reads the whole project again;
+ * otherwise the moment takes its new ``pano`` as a whole read would, and nothing else changes.
+ */
+async function pollStatus(cid = null) {
+  const id = S.id;
+  if (!id) return;
+  try {
+    const q = cid == null ? '' : `?pano=${encodeURIComponent(cid)}`;
+    const st = await api(`/api/projects/${encodeURIComponent(id)}/status${q}`);
+    if (id !== S.id || S.project?.id !== id) return;
+    const p = S.project;
+    if (st.busy !== p.busy || st.highlights_version !== p.highlights_version) return refreshProject();
+    if (cid == null) return;
+    const list = cands();
+    const at = list.findIndex((c) => c.cli_id === cid);
+    if (at < 0) return refreshProject();
+    // only a render's progress changed: the note shows it, the list (and the tiles drawn from it) stays
+    if (panoKey(list[at].pano) === panoKey(st.pano)) {
+      S.panoLive = { id, cid, pano: st.pano };
+      return renderPanoNote(current());
+    }
+    S.panoLive = null; // the new pano goes into the list
+    const candidates = list.map((c, i) => (i === at ? { ...c, pano: st.pano } : c));
+    adopt({ ...p, highlights: { ...p.highlights, candidates } }, false, true);
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/** A moment's ``pano`` without what a rendering preview changes on every poll (``elapsed``,
+ * ``progress``, ``seconds``: only the 360 note's time shows them, from ``S.panoLive``). */
+function panoKey(pano) {
+  const pv = pano?.preview;
+  return JSON.stringify(pv ? { ...pano, preview: { ...pv, elapsed: null, progress: null, seconds: null } } : pano);
+}
+
 /** Forget the per-project edit state; ``segments`` and ``joins`` become the saved sequence. */
 function resetWorkspace(segments, joins = []) {
   seqStop('', false);
@@ -636,11 +675,13 @@ function closeProject() {
   loadAssistant();
 }
 
-/** Show project ``p``; ``sourcesOnly``: only its ``sources`` are new (pollSources), the rest is the
- * page's own, so the saved sequence is not taken from it again. */
+/** Show project ``p``; ``sourcesOnly``: only its ``sources`` (pollSources) or a 360 moment's
+ * ``pano`` (pollStatus) are new, the rest is the page's own, so the saved sequence is not taken
+ * from it again. */
 function adopt(p, switched, sourcesOnly = false) {
   const sig = S.project?.events_sig;
   S.project = p;
+  if (!sourcesOnly) S.panoLive = null; // a whole read's pano views are as new (pollStatus clears it itself)
   if (switched) {
     S.id = p.id;
     delete $('#momentsEmpty').dataset.refocus;
@@ -667,9 +708,9 @@ function adopt(p, switched, sourcesOnly = false) {
 
 // ---------- rendering: moments ----------
 
-// What the Moments tiles on the page were drawn from (tilesKey): a project poll (every 1-2 s while
-// a proxy builds or a 360 preview renders) or a render that changes none of it keeps the tiles, as
-// a gaming project can list thousands (A753).
+// What the Moments tiles on the page were drawn from (tilesKey): a proxy poll (every 2 s while a
+// proxy builds) or a render that changes none of it keeps the tiles, as a gaming project can list
+// thousands (A753).
 let tilesDrawn = { list: null, rest: null };
 
 function renderMoments() {
@@ -712,7 +753,9 @@ function renderMoments() {
   // Sort and filter: the source file choice only with several sources, and only one of this project's
   const f = { ...S.filters, source: multi && sources.includes(S.filters.source) ? S.filters.source : '' };
   syncFilterMenu(sources, f, !!list.length, list.some((c) => c.long_bit));
-  const segOf = (c) => S.segments.find((s) => s.id === c.id);
+  const inSeq = new Map(); // one lookup per tile, not a scan of the sequence; the first row of an id, as find
+  for (const s of S.segments) if (!inSeq.has(s.id)) inSeq.set(s.id, s);
+  const segOf = (c) => inSeq.get(c.id);
   const items = list
     .map((c, i) => ({ c, rank: i + 1 }))
     .filter(({ c }) => {
@@ -725,7 +768,7 @@ function renderMoments() {
   if (S.order === 'position') items.sort((a, b) => positionCompare(a.c, b.c)); // the badge keeps the score rank
   const listHadFocus = $('#candList').contains(document.activeElement);
   const none = list.length && !items.length ? `No moments match ${filtersOn(f) || S.kind ? 'these filters' : 'this filter'}.` : '';
-  const drawn = tilesKey(list, items, sources, multi, none);
+  const drawn = tilesKey(list, items, sources, multi, none, segOf);
   // A tile: the still with the kind dot and length (Add/Remove sits over its corner: no nested
   // buttons), then rank and title, kind and score with the preview readiness as an icon, the id and
   // times, the file with several sources, and the strip. The transcript is the tile's tooltip.
@@ -791,22 +834,23 @@ function renderMoments() {
 }
 
 /**
- * Everything the Moments tiles show, as two strings: ``list``, the project's moments, and
- * ``rest``, each shown tile (its rank, whether it is in the sequence, its preview readiness), the
+ * Everything the Moments tiles show: ``list``, the project's moments (the list itself: a read of
+ * the project brings a new one, a render or a filter keystroke keeps it, #1481), and ``rest``, as
+ * a string, each shown tile (its rank, whether it is in the sequence, its preview readiness), the
  * focused moment, the sources' urls (stills), lengths and unplayable parts (strips), whether the
- * file names show and the no-match text. Equal strings draw the same tiles.
+ * file names show and the no-match text. Equal keys draw the same tiles.
  */
-function tilesKey(list, items, sources, multi, none) {
+function tilesKey(list, items, sources, multi, none, segOf) {
   const srcs = sources.map((path) => {
     const src = srcOf(path);
     const dur = sourceDur(path);
     return [path, src?.url ?? null, dur ?? null, dur ? sourceGaps(src, dur) : []];
   });
   const tiles = items.map(({ c, rank }) => {
-    const seg = S.segments.find((s) => s.id === c.id);
+    const seg = segOf(c);
     return [rank, !!seg, prepState(srcOf(c.source), seg ?? { ...c, ...S.drafts[c.id] })];
   });
-  return { list: JSON.stringify(list), rest: JSON.stringify([tiles, srcs, S.focus, multi, none]) };
+  return { list, rest: JSON.stringify([tiles, srcs, S.focus, multi, none]) };
 }
 
 /**
@@ -957,7 +1001,7 @@ function keepEmptyFocus(el) {
  */
 function renderUnanalyzed(el, n, error, pano, run = null, lone = false) {
   const resume = !!run?.resumable;
-  const state = `${n}|${error}|${pano}|${resume && run.command}|${lone}`;
+  const state = `${n}|${error}|${pano}|${resume && run.command}|${resume && run.status}|${resume && run.failed_steps}|${lone}`;
   if (el.dataset.n === state) return; // polling re-renders; keep the button (and its focus)
   el.dataset.n = state;
   setEmpty(el,
@@ -968,7 +1012,7 @@ function renderUnanalyzed(el, n, error, pano, run = null, lone = false) {
         pano
           ? (n ? `360 footage: ${n} recording${n === 1 ? '' : 's'} found` : 'No 360 recordings found')
           : (n ? `${n} video${n === 1 ? '' : 's'} found in the sources` : 'No videos found in the sources')),
-    h('h3', { class: 'fresh-lead', text: resume ? `The ${RUN_NAMES[run.command] ?? 'analysis'} stopped before it finished` : 'No moments analyzed yet' }),
+    h('h3', { class: 'fresh-lead', text: resume ? `The ${RUN_NAMES[run.command] ?? 'analysis'} ${run.status === 'partial' ? `is ${incompleteText(run)}` : 'stopped before it finished'}` : 'No moments analyzed yet' }),
     h('p', {
       class: 'fresh-lead', text: resume ? 'Resume continues it with the same options and keeps the work it finished.' : pano
         ? 'Analyze footage to read the 360 recordings, transcribe audio and rank the strongest moments. Clips are reframed when you export them. Vision rating is not used for 360 footage.'
@@ -1050,12 +1094,14 @@ const RUN_NAMES = {
   analyze: 'analysis', '360 analyze': '360 analysis', edit: 'one-click edit', clips: 'clip export',
   events: 'event detection', crashes: 'crash detection', profile: 'activity profile',
 };
-const RUN_ENDS = { interrupted: 'was stopped', low_memory: 'stopped because memory ran short', failed: 'failed' };
+const RUN_ENDS = { interrupted: 'was stopped', low_memory: 'stopped because memory ran short', failed: 'failed', partial: 'ended incomplete' };
 // The page's words for a project another run holds (the server's BUSY_TEXT, #109)
 const BUSY_TEXT = 'Analysis is running on this project; wait for it to finish';
 /** Another run holds the open project: one of the command line, or of another server (not this page's own job). */
 const heldElsewhere = (p) => !!p?.busy && S.active?.project_id !== p.id;
-const resumeLabel = (run) => (run.command === 'clips' ? 'Resume export' : run.command === 'edit' ? 'Resume one-click edit' : run.command === 'crashes' ? 'Resume crash detection' : run.command === 'events' ? 'Resume closer look' : 'Resume analysis');
+/** A partial run's mark (a step ended failed, the run went on): "incomplete: N failed", plain "incomplete" without a count. ``x``: a run or a project list entry. */
+const incompleteText = (x) => (x?.failed_steps > 0 ? `incomplete: ${x.failed_steps} failed` : 'incomplete');
+const resumeLabel = (run) => (run.command === 'clips' ? 'Resume export' : run.command === 'edit' ? 'Resume one-click edit' : run.command === 'crashes' ? 'Resume crash detection' : run.command === 'events' ? 'Resume closer look' : 'Resume analysis') + (run.status === 'partial' ? ` (${incompleteText(run)})` : '');
 
 /**
  * Resume the project's stopped run (#109): the server's ``cutpoint resume --dry-run`` says what it continues, a
@@ -1360,11 +1406,12 @@ function renderPanoNote(c) {
     delete el.dataset.key;
     return;
   }
-  const pano = cand.pano;
+  const live = S.panoLive;
+  const pano = live?.id === S.id && live.cid === cand.cli_id ? live.pano : cand.pano;
   const pv = pano?.preview;
   const state = pv?.state ?? (pano ? 'asking' : 'none');
   // a render is followed until it is done (the request's own answer refreshes after 'asking')
-  if (!S.expired && (state === 'rendering' || state === 'queued')) S.panoTimer = setTimeout(refreshProject, 1000);
+  if (!S.expired && (state === 'rendering' || state === 'queued')) S.panoTimer = setTimeout(() => pollStatus(cand.cli_id), 1000);
   const on = v.dataset.director === c.id;
   let text;
   let act = null; // [label, cancel]
@@ -3213,7 +3260,21 @@ const cutName = (s) => shownName(cands().find((c) => c.id === s.id), s.label) ||
 function setCut(on) {
   if (cutDrag && !on) dropCutDrag();
   S.cutMode = on;
-  // the stills' box takes the player's height and the switch its place in the player (#1468): wide, the player's height comes from the free room of the column, narrow, from its aspect; the bar wraps the switch to the left or keeps it right as the width allows
+  $('#cutRollMsg').textContent = '';
+  layoutCut(on);
+  renderSeqPlay();
+  if (!on) precueCut(); // releases a spare opened for a cut
+}
+
+/** The room the CSS leaves the box of Cut mode in the narrow layout (#1473): the box's place in the page (not on screen, which depends on the scroll), so the box, with the switch in it under the pictures, ends above the Jobs bar. */
+function capCut() {
+  const top = $('.cut-pics').getBoundingClientRect().top + (window.scrollY || 0);
+  document.documentElement.style.setProperty('--cut-top', `${Math.round(top)}px`);
+}
+
+/** The stage's layout of Cut mode on or off, measured from the player as it is shown now. */
+function layoutCut(on) {
+  // the stills' box takes the player's height and the switch its place in the player (#1468): wide, the player's height comes from the free room of the column and the switch keeps its place in the bar. Narrow, the box's height comes from the stills' aspect, which may change as they load, so the switch sits in the flow under the pictures (#1473) and keeps only its place across: the bar wraps it to the left or keeps it right as the width allows
   const pics = $('.cut-pics');
   const sw = $('#stageMode');
   const scr = $('.screen').getBoundingClientRect();
@@ -3223,30 +3284,41 @@ function setCut(on) {
   if (wide) pics.style.setProperty('--cut-h', `${Math.round(scr.height)}px`); // a variable, so Play across the cut can still shrink the box
   else pics.style.removeProperty('--cut-h');
   pics.classList.toggle('sized', !!wide);
-  $('#cutRollMsg').textContent = '';
   $('#stageBody').classList.toggle('cut-mode', on);
   $('#cutView').hidden = !on;
   const had = document.activeElement;
   (on ? pics : $('.transport')).append(sw);
-  if (placed) { // where the switch was on screen, measured from the box it now sits in
+  const atEnd = placed && was.left + was.width / 2 > scr.left + scr.width / 2; // the bar keeps the switch at its end, or wraps it to its start
+  sw.classList.toggle('at-end', atEnd);
+  if (placed) { // where the switch was on screen, measured from the box it now sits in, at the edge the bar holds: the pressed button's weight changes the switch's width (#1473)
     const box = pics.getBoundingClientRect();
-    const left = Math.min(was.left - box.left, box.width - was.width); // never out of the box
-    Object.assign(sw.style, { left: `${Math.max(0, Math.round(left))}px`, right: 'auto', bottom: `${Math.round(box.bottom - was.bottom)}px` });
+    const px = (n) => `${Math.max(0, Math.round(Math.min(n, box.width - was.width)))}px`; // never out of the box
+    const across = atEnd ? { left: 'auto', right: px(box.right - was.right) } : { left: px(was.left - box.left), right: 'auto' };
+    Object.assign(sw.style, across, { bottom: wide ? `${Math.round(box.bottom - was.bottom)}px` : '' });
   } else Object.assign(sw.style, { left: '', right: '', bottom: '' });
+  if (on) capCut();
   if (had?.closest?.('#stageMode')) had.focus(); // moving an element drops its focus
-  renderSeqPlay();
-  if (!on) precueCut(); // releases a spare opened for a cut
 }
 
-/** A resize or turn in Cut mode: the measured height and place no longer fit, so the CSS fallback (the strip's bottom right, the CSS heights) applies. */
+// the cap follows the Jobs bar (its log, a wrapped status), the stage's head (the cut's title comes after the layout) and the top bar (it wraps when "Unsaved changes" shows), not only the window; none of them sits inside the capped box, so the cap cannot feed back
+const capWatch = new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--jobs-h', `${Math.round($('.jobs').getBoundingClientRect().height)}px`);
+  if (S.cutMode) capCut();
+});
+capWatch.observe($('.jobs'));
+capWatch.observe($('.stage-head'));
+capWatch.observe($('.top'));
+
+/** A resize or turn in Cut mode: the measured height and place no longer fit, so the stage goes back to the player's layout and is measured again, the same as entering Cut at this width (#1473). While a cut plays the player is above and nothing is measured. */
 let cutPlaceTimer = 0;
+let cutPlaceStale = false; // a resize came while a cut played: measure when it stops
 function dropCutPlace() {
   clearTimeout(cutPlaceTimer);
   cutPlaceTimer = setTimeout(() => {
     if (!S.cutMode) return;
-    $('.cut-pics').style.removeProperty('--cut-h');
-    $('.cut-pics').classList.remove('sized');
-    Object.assign($('#stageMode').style, { left: '', right: '', bottom: '' });
+    if ($('#stageBody').classList.contains('cut-playing')) { cutPlaceStale = true; return; }
+    layoutCut(false);
+    layoutCut(true);
   }, 150);
 }
 addEventListener('resize', dropCutPlace);
@@ -3502,6 +3574,7 @@ function renderCutPlay() {
   const on = !!S.seqPlay?.across;
   const opens = on && !$('#stageBody').classList.contains('cut-playing');
   $('#stageBody').classList.toggle('cut-playing', on);
+  if (!on && cutPlaceStale && S.cutMode) { cutPlaceStale = false; layoutCut(false); layoutCut(true); }
   if (opens) $('.screen').scrollIntoView({ block: 'nearest' }); // on a scrolled narrow page it opens above the view
   const b = $('#cutPlayBtn');
   b.replaceChildren(icon(on ? 'stop' : 'play'), on ? 'Stop' : 'Play across the cut');
@@ -4099,16 +4172,25 @@ function renderSave() {
   $('#saveBtn').disabled = !S.project || !d || S.saving;
 }
 
+let saveRun = null; // the review PUT in flight: a save asked meanwhile waits for it, then saves what the page has then
+
+/** Save the sequence; one PUT at a time, so the newest edit is the last one saved. A save that
+ * answers after the page left its project leaves the new project's saved state alone. */
 async function saveReview() {
+  while (saveRun) await saveRun.catch(() => {}); // its own caller reports its failure
   if (!dirty()) return;
+  const id = S.id;
   const sent = reviewKey();
   S.saving = true;
   renderSave();
+  saveRun = api(`/api/projects/${encodeURIComponent(id)}/review`, { method: 'PUT', body: JSON.parse(sent) });
   try {
-    await api(`/api/projects/${encodeURIComponent(S.id)}/review`, { method: 'PUT', body: JSON.parse(sent) });
+    await saveRun;
+    if (S.id !== id) return;
     S.savedKey = sent;
     banner('');
   } finally {
+    saveRun = null;
     S.saving = false;
     renderSave();
   }
@@ -4125,8 +4207,10 @@ function exportMatches() {
   });
 }
 
-/** A join would now come out other than in the current export's final: by its own choice or the Video transition. Never for a final whose joins are not known (``final_joins`` null). */
-const joinsOutdated = () => !!S.project?.final_current && !!S.project.final_joins?.some((f) => (S.joins.find((j) => j.a === f.a && j.b === f.b)?.transition ?? $('#optTransition').value) !== f.transition);
+/** The sequence's row ``id``, or a bare ``{id}`` for one it no longer has (joinTransition reads only its id then). */
+const rowOrId = (id) => S.segments.find((s) => s.id === id) ?? { id };
+/** A join would now come out other than in the current export's final: by its own choice, the Video transition or a word splice next to it (joinTransition). Never for a final whose joins are not known (``final_joins`` null). */
+const joinsOutdated = () => !!S.project?.final_current && !!S.project.final_joins?.some((f) => joinTransition(rowOrId(f.a), rowOrId(f.b)) !== f.transition);
 /** The note for ``#sideLive`` after a change in Cut mode: an open Export panel's ``#joinsNote`` says it itself. */
 const joinsLive = () => (joinsOutdated() && $('#panelExport').hidden ? `. ${JOINS_NOTE}` : '');
 
@@ -4550,7 +4634,7 @@ async function makePreset() {
     if (!(await confirmAction('Replace the clips of the earlier preset run?', text, 'Replace'))) return;
     body.force = true;
   }
-  startJob('edit', body);
+  await startJob('edit', body);
 }
 
 /** Assemble's number fields, by their OPT_FIELDS names (validOptions checks them). */
@@ -4594,7 +4678,7 @@ async function pollJobs() {
     if (finished.some((j) => j.project_id === S.id)) refreshProject();
     if (finished.length) loadProjects().catch(() => {}); // the list marks projects with a stopped run
     else if (heldElsewhere(S.project) && !S.heldCheck) // until the other run lets the project go; one at a time
-      S.heldCheck = refreshProject().finally(() => { S.heldCheck = null; });
+      S.heldCheck = pollStatus().finally(() => { S.heldCheck = null; });
   } catch (e) {
     if (S.expired) return; // the banner says why; polling stops
     $('#jobStatus').textContent = e.message;
@@ -4795,10 +4879,10 @@ function bindSettings() {
   const d = $('#settingsDialog');
   const gear = $('#settingsBtn');
   gear.append(icon('gear'));
-  gear.addEventListener('click', openSettings);
+  gear.addEventListener('click', oneAtATime(openSettings));
   d.addEventListener('close', () => gear.focus());
   $('#setTheme').addEventListener('change', (e) => setTheme(e.target.value));
-  $('#setDelete').addEventListener('click', deleteProject);
+  $('#setDelete').addEventListener('click', oneAtATime(deleteProject));
   const undo = () => {
     NERD.set(S.nerdStatsWas);
     // a field revealed for an out-of-range value (showAdvExport(true)) stays unless the box changed
@@ -5243,7 +5327,7 @@ function bind() {
     $(id).addEventListener('input', askEdges);
   }
   $('#optIds').addEventListener('input', syncTiming);
-  $('#makeBtn').addEventListener('click', makePreset);
+  $('#makeBtn').addEventListener('click', oneAtATime(makePreset));
   $('#cancelBtn').addEventListener('click', async () => {
     if (!S.active) return;
     $('#cancelBtn').disabled = true;

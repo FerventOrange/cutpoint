@@ -75,9 +75,16 @@ def load_highlights(
     return data
 
 
+_CANDIDATE_KEYS = (
+    ("id", str), ("source", str), ("start", (int, float)), ("end", (int, float)),
+    ("score", (int, float)),
+)  # fmt: skip
+
+
 def check_candidates(data: Any, path: Path) -> None:
     """Refuse a ``highlights.json`` object ``data`` (read from ``path``) whose ``candidates``
-    list has an entry that is not an object; a file without the list passes.
+    list has an entry that is not an object or lacks a valid ``id`` and ``source`` (text) or
+    ``start``, ``end`` and ``score`` (numbers); a file without the list passes.
 
     Raises:
         ValueError: ``<path>: candidate N is not an object`` with :data:`REWRITE_HINT`.
@@ -86,3 +93,7 @@ def check_candidates(data: Any, path: Path) -> None:
     for n, cand in enumerate(cands if isinstance(cands, list) else [], 1):
         if not isinstance(cand, dict):
             raise ValueError(f"{path}: candidate {n} is not an object" + REWRITE_HINT)
+        for key, kinds in _CANDIDATE_KEYS:
+            v = cand.get(key)
+            if not isinstance(v, kinds) or isinstance(v, bool):
+                raise ValueError(f"{path}: candidate {n} has no valid {key}" + REWRITE_HINT)

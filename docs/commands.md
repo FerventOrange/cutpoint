@@ -24,7 +24,7 @@ prints tracebacks of errors.
 | [`assemble`](#assemble) | Join clips into one video |
 | [`stage`](#stage) | Copy slow-storage sources to a local disk |
 | [`crashes`](#crashes), [`mix`](#mix) | Action-cam module |
-| [`resume`](#resume) | Re-run an interrupted or failed run from its `progress.json` |
+| [`resume`](#resume) | Re-run an interrupted, failed or partial run from its `progress.json` |
 | [`rerank`](#rerank) | Re-rank an analyzed project with another style from its caches |
 | [`sequence`](#sequence) | Show the project's sequence (the one `cutpoint ui` edits) or change it with the AI Chat's edit ops |
 | [`profile`](#profile) | Pick or discover the project's activity profile; list, show, create, validate and delete the profiles of your library |
@@ -93,6 +93,7 @@ So do these combinations:
 | `warnings[].code` | Command | Meaning |
 |---|---|---|
 | `resume_sources_changed` | `resume` | Sources of the recorded run are missing now; `files` names them |
+| `resume_clips_kept` | `resume` | The record is a `partial` `edit` whose clips were already exported: they are kept and come from the ranking before the failed step; to export them again run `clips <project> --force` (or `assemble <project>`); `files` names the project |
 | `resume_args_changed` | `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` | The run replaced the `progress.json` of an interrupted or `low_memory` run with a different command or options; `files` names `<project>/progress.json` |
 | `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files the old manifest does not list stayed in the folder (the message names clips renamed during review); `assemble` includes them |
 | `kept_sources` | `clips`, `extend` | A file the run reads, or the clips were cut from, was not replaced |
@@ -100,6 +101,7 @@ So do these combinations:
 | `sequence_joins_dropped` | `assemble <project> --sequence` | The `joins` saved in `ui/review.json` are invalid (an old format, an unknown transition, a duplicate pair, a value that is no list), as `cutpoint ui` would refuse them: none of them is used, so every join takes `--transition`. The message gives the reason and names each join dropped (`a → b`, or `from → to`); `files` names `ui/review.json`. Set the joins again in `cutpoint ui`, or fix the file; `--joins` replaces them |
 | `sticky_edges_overlap` | `clips --sequence`, `assemble <project> --sequence` | Two fixed edges of clips of the same source overlap (dragged or rolled in `cutpoint ui`, `sticky_start` and `sticky_end`, or of a clip with `"speech_aware": false` or its smart edges off): they were split in the overlap as for two picks, so neither stays where it was dragged; the message names the clips. A dragged edge against one Cutpoint chose wins without a warning. Drag one of them out of the other clip |
 | `sticky_edge_dropped_clip` | `clips`, `assemble <project>` (with `--sequence` or `--segments`) | An edge that stays where it is (dragged or rolled in `cutpoint ui`, or of a clip with `"speech_aware": false` or its smart edges off) would leave an overlapping plain clip of the same source shorter than 1 s, so that clip was left out; the message names it and the clip beside it. `cutpoint ui` says "left out" on it. Trim it, or move the edge |
+| `overlapping_ids_dropped` | `clips`, `assemble <project>`, `360 director` with `--ids` | A named id overlaps one named before it in the same source, so it was left out; the message names it and the earlier one |
 | `join_no_room` | `assemble` with `--joins` | A Fade join has no room for one frame next to a clip (more than 45% of the shorter clip); `files` names the two clips. It becomes a cut |
 | `cache_remove_failed` | `cache`, the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | A cache folder could not be removed: a file in it is open in another program (Windows), or permission was denied. `files` names it. If it was renamed already, the next `cache --prune` or `--max-size` removes the rest |
 | `cache_over_cap` | `cache --max-size`, the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`, `edit`, `events`, `360 analyze` | The cache folder is still larger than the cap after every folder that may go was removed. The message says by how much and what is left: folders of projects (`cache --max-size SIZE --all` removes them; the automatic pass never does), folders in use (also the current run's sources), folders that could not be removed and other files, which are never removed. `files` names the cache folder |
@@ -123,7 +125,6 @@ So do these combinations:
 | `preset_unreadable` | `analyze`, `events`, `rerank`, `clips` (so `edit`) | A source's HUD preset could not be read when the events were scored, so its events were scored with the default event types instead of the preset's; `files` names the source. Given once per game and error. Fix or remove the preset of the game the message names (`<presets>/<game>.json` or the project's `hud_presets/<game>.json`) and run `cutpoint events <project>` again |
 | `kept_srt` | `clips`, `extend` (so `edit`) | `.srt` files the old manifest does not list were not replaced, so those clips got no new subtitles; `files` names them |
 | `event_tails_no_events` | `clips` (so `edit`, `assemble <project>`) | `--event-tails` was given but the project has no `events.json`; the clips were exported without event tails |
-| `compress_peaks_dropped` | `extend` | Clips exported with `--compress-peaks` were re-exported without it (`assemble --compress-peaks` can apply it); `files` names them |
 | `read_error_trimmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A source could not be read to the end of a clip, so the clip ends before the unreadable spot; `files` names the source, the message the clip |
 | `log_footage` | `clips`, `extend` (so `edit`, `assemble <project>`) | A 10-bit source looks like log/flat footage (low saturation, compressed luma); the clips keep that look. Give the camera's LUT with `--lut FILE` or apply it in an editor; `files` names the source |
 | `read_errors_in_clip` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is complete but ffmpeg reported read errors inside it (a damaged spot in the source); it was kept as exported. `files` names the source, the message the clip and the errors |
@@ -653,6 +654,10 @@ clip as soon as a short proxy covers all of it. HDR and BT.2020 sources are prev
 to SDR, as in exports. Meanwhile the page asks every 2 s for `GET /api/projects/<id>/sources`
 (`{"sources": [...]}`, the `sources` of `GET /api/projects/<id>` without the moments) and reads
 the whole project again once a source's status changes.
+While another run holds the project, or a 360 director preview renders, the page asks
+`GET /api/projects/<id>/status` instead (`{"busy", "highlights_version", "pano"}`; `?pano=<CLI id>`
+adds that 360 moment's `pano`) and reads the whole project again once `busy` or the
+`highlights_version` of `highlights.json` changes.
 The preview transport has a mute button and a volume slider next to Play. One setting covers every
 preview (moments, clips and final) and is remembered per browser; the default is unmuted at 100%.
 `M` toggles mute (unless Single-key shortcuts is off in Settings > Keyboard), and Space plays or pauses even when the volume controls have focus.
@@ -844,7 +849,10 @@ swaps `highlights.json` and `highlights.before-rerank.json`, so the moments and 
 back exactly as they were and the style is the project's again; the link then reads "Redo
 ranking (<style>)" and swaps back. There is one step only. Undo and Redo are hidden once the
 project changed after the change (analyze, edit, `events`, `rerank --analyze` or an edit of
-either file), as the earlier ranking no longer matches the analysis.
+either file), as the earlier ranking no longer matches the analysis. If a disk error stops a
+swap and the ranking before cannot be put back either, it is kept as
+`highlights.before-rerank.kept-<date>-<time>.json` (the WARNING names it): copy it over
+`highlights.json` to use it again.
 
 The AI Chat tab talks to the model set in the [`assistant`](configuration.md#assistant) section of
 `config.json`, chosen in the Models tab (Chat role) as a Provider with a model; no base
@@ -1037,7 +1045,9 @@ a `find_words` hit (given in seconds or as a delta) moves that edge onto the nea
 and makes the clip exact too ("cut it right after 'done'"), so the export does not move the cut
 back into the speech. A model that rounds 3627.04 to 3627 still cuts at the word. The hits of
 earlier messages count too: the chat keeps them, and the model sees the first three of each
-search after that message's reply. An edge that is on no `find_words` hit is moved as before.
+search after that message's reply. A `cut_range` or `keep_range` whose every edge, other than
+the edit's own start and end, is that close to a hit edge (a hit's `in_edit` to its `in_edit_end`)
+is made exact the same way. An edge that is on no `find_words` hit is moved as before.
 
 - Moments the model points to can be highlighted in the Moments list ("Highlight in list") or
   the list filtered by the model's search words (offered only when the list's search, which also
@@ -1058,17 +1068,17 @@ search after that message's reply. An edge that is on no `find_words` hit is mov
   says so, or tells you to discard it and ask again when it no longer fits. While Apply waits,
   Discard is off and a new proposal from the chat is previewed after it.
 - The chat plans clip lengths with your Smart edges and Cut Timing settings,
-  as the sequence's total does (#1385). If you change them after a proposal, a note says so and
+  as the sequence's total does. If you change them after a proposal, a note says so and
   Apply plans it again with them (Apply on its card opens the preview first); for a proposal that
   cuts a range, shortens or tightens, the note says to ask the assistant again and Apply is off.
-- A proposal can also set Color (the Color slider of Export clips and One-Click Edit, #496):
+- A proposal can also set Color (the Color slider of Export clips and One-Click Edit):
   `off`, `auto` or `underwater` with an optional strength. The preview names it ("Color: Auto,
   strength 80% (now Off)"); Apply moves the sliders, which are saved for the project as if you had
   moved them; Undo and Redo put the sliders back and forward with the sequence, and a change that
-  did not set Color never moves them. The instructions say `underwater` only grades underwater
-  footage (#495), so the assistant proposes it only when the footage is underwater. Applied
+  did not set Color never moves them. The instructions say `underwater` is for underwater footage,
+  so the assistant proposes it only when the footage is underwater. Applied
   changes that set Color list it, and Revert puts the earlier Color back.
-- A proposal can also set Export panel options (#1385): Vertical 9:16, Burn in captions,
+- A proposal can also set Export panel options: Vertical 9:16, Burn in captions,
   Normalize loudness, Video transition (Cut or Fade) and Smart edges (the chat's `smart_tail`
   and `speech_aware`: the panel's one box, so a proposal that sets either sets it, off when
   either is off). The preview names each one with the panel's value now ("Output: Burn in
@@ -1304,7 +1314,10 @@ first unrated moment under the band. A skipped moment is marked `vision_skipped`
 and `end` then) and counts as a neighbour again once `events` widens or trims it, or once a
 re-rank puts it in the default edit of the ranking without vision (the mark is then removed). The step stops
 asking the model once it has taken [`vision_time_share`](configuration.md#vision_time_share)
-of the analyze time before it (default 30%; a re-rank measures against the first analysis).
+of the analyze time before it (default 30%; a re-rank measures against the first analysis or at least 300 s, and
+an analysis against at least the longest analysis the project recorded (`timings.total_s` or
+`timings.analysis_max_s`) and at least 300 s,
+so a run over cached sources still rates several moments).
 It makes at least one call, the call under way finishes (so it can run over by one call), and
 moments with a cached rating are still taken; one INFO line says how many moments near the cut
 were not rated.
@@ -1354,12 +1367,12 @@ on lite their `events` features (`vlm`, `voice_laughter`, `beauty`, `scenic`, `p
 `voice`) are left out, and a renormalised score is capped at 100. `social` counts on lite too:
 there it takes the laughter written in the transcript; full installs also take the laughter,
 screams and cheering heard (`events`).
-The features this install could compute are in `settings.features_available` (install level). `settings.features_by_source` maps each source path (as in the candidates' `source`) to the sorted features its scores were divided by (#960); older files lack it. In an action-cam project
+The features this install could compute are in `settings.features_available` (install level). `settings.features_by_source` maps each source path (as in the candidates' `source`) to the sorted features its scores were divided by; older files lack it. In an action-cam project
 where only some sources have camera telemetry, a source without it also leaves the telemetry
 features (`airtime`, `crash`, `speed`, `carve`, `faces`, `stopped`, `short_clip`) out of its
-divisor (#950), and a source whose telemetry has no GPS rows and no wind-meter reading (an Insta360 X3 file: IMU only) leaves out `speed`, its pick floor scaled to match (#959); `settings.features_available` stays the install's list. Action-cam candidates' `signals`
+divisor, and a source whose telemetry has no GPS rows and no wind-meter reading (an Insta360 X3 file: IMU only) leaves out `speed`, its pick floor scaled to match; `settings.features_available` stays the install's list. Action-cam candidates' `signals`
 name the action-cam features; `voice_laughter` (laughter heard over the wind noise) was `laughter`
-before #514 phase 1b.
+in older projects.
 
 Each candidate in `highlights.json` has `id`, `source`, `start`, `end`, `score` (0-100),
 `signals`, `label` and a `transcript` snippet; `transcript_unsure` lists the snippet's words
@@ -1380,6 +1393,10 @@ snippet could be rebuilt for its new span; where the reader ran, `signals.events
 the strength of the stretch that boosted it. `timings` holds the seconds each step took and `total_s`, the whole
 analysis; a re-rank of an earlier analysis (`events` on action-cam projects, `360 analyze`,
 `crashes --reanalyze`) keeps that `total_s` and records its own time as `rerank_s`.
+`analysis_max_s` is the longest analysis of the project so far (the largest `total_s` any
+analysis recorded, or the time of a re-analysis (`rerank --analyze`, `events` on action-cam,
+`360 analyze`, `crashes --reanalyze`) when longer); a plain re-rank, with no new analysis, keeps it, and a later `--vision` run over cached sources measures
+its vision time cap against it.
 `timings.sources` breaks the same run down per source (one entry per recovered part, with its
 `offset`): `source` (the path as in `sources[].path`), `probe_s`, `audio_extract_s`,
 `loudness_s`, `transcribe_s`, `scenes_s`, `ocr_wait_s` (seconds the analysis waited for the
@@ -1415,8 +1432,9 @@ timings of model load, prompt reading and reply), `prompt_tokens`, `reply_tokens
 the cached re-run, not the full analysis. The band and the cap add `cut` (the default edit's
 cut, 1 + the rank of its last pick before vision), `band_k` (moments below the cut),
 `rated_by_kind` (`speech` and `frames` counts), `centre` (`speech` and `frames`, `null` for a
-kind not rated), `share` (`vision_time_share`), `budget_s`, `budget_base` (`pre_vision_s`, or
-`earlier_total_s` for a re-rank), `capped` (the cap stopped the calls), `skipped_by_cap`
+kind not rated), `share` (`vision_time_share`), `budget_s`, `budget_base` (`pre_vision_s`,
+`recorded_total_s` (the project's earlier `timings.total_s` or `analysis_max_s`), `floor` (300 s, when it is
+larger), or `earlier_total_s` for a re-rank), `capped` (the cap stopped the calls), `skipped_by_cap`
 (moments it left unrated), `stopped` (why fewer than `requested` were tried: `"time_cap"`, or
 `"unavailable"` when Ollama was down and only cached ratings were used; `null` for a run that
 asked for every moment of the band; `rated` below `requested` with `stopped` `null` means
@@ -1503,7 +1521,7 @@ The stretches feed the candidates:
 - A stretch no candidate overlaps (or one too long to widen them) nominates a candidate of its own that keeps the whole stretch (starting 1 s before it), not limited by the style's maximum length.
 - A candidate a stretch overlaps is widened to cover the whole stretch, but only when the result (the stretch and every candidate it overlaps) stays within 90 s. Several candidates one stretch overlaps become one, the best scoring; its id and signals stay. **The others stay in `highlights.json` under `widened_from.absorbed` but are no longer candidates, so `--ids` rejects their ids**; a moment you noted by id may be inside another candidate now. A longer stretch is a candidate of its own, over the candidates it overlaps, and those stay as they are. A widened candidate keeps only the part of the stretch that leads into its original moment: where the transcript has no speech for 8 s or more before the moment, it starts after that silence, and it ends before such a silence after the moment (the 90 s limit is checked before this). A re-run widens again from the original bounds.
 - A candidate a stretch overlaps gets up to 3 points on top of its other event points, scaled by the stretch's strength.
-- A pick skips a candidate that mostly overlaps one already picked from the same source (not with `--ids`), so a clip inside a long stretch is not picked twice.
+- A pick skips a candidate that mostly overlaps one already picked from the same source, so a clip inside a long stretch is not picked twice. With `--ids`, an id that overlaps one named before it at all is left out.
 - `--max-total` (and the `montage` kind) skips a dialogue candidate that is longer than what is left of the cap; it is not trimmed.
 - The default pick (plain `clips`, `suggested_top`) takes a dialogue candidate longer than a third of the style's target length, which it skips for other moments, while it fits in the room left of the target.
 
@@ -1562,7 +1580,7 @@ candidate, and so labels it `laughter`, only with backup within 5 s: another lau
 cheering sound, a laughter word or marker in the transcript, or loud speech. A stronger laugh
 needs none. A nominated candidate has `signals.events.nominated` (the
 event names) and keeps the score its window had from the grids as `grid_score`; its `score` is at
-least 0.6 of the best other candidate's of that source (0.75 for the best ones a dialogue stretch made: by `grid_score`, 2.5 per hour of the part, rounded half up, at least 2; the others 0.6 too), so the events decide its rank. A dialogue stretch over 90 s has exactly that share, and its laughter and on-screen events count per minute. Ids of
+least 0.6 of the best other candidate's of that source (0.75 for the best ones a dialogue stretch made: by `grid_score`, 2.5 per hour of the part, rounded half up, at least 2; the others 0.6 too), so the events decide its rank. A dialogue stretch over 90 s has exactly that share (its `grid_score` when the source has no other candidate, or only ones scored 0), and its laughter and on-screen events count per minute. Ids of
 nominees continue after the highest id ever given (`settings.last_candidate_id`). Menu time is
 left out. Run again, the
 same events give the same nominees. A source whose caches are gone gets none.
@@ -1642,7 +1660,7 @@ The project gets one category, by the share of the footage duration; a source is
 it has a transcript (`detect` uses one from an earlier `analyze`; `analyze` decides talk after
 transcribing). A category with weak evidence (no HUD, only screen-recorder tags, which re-encoded
 camera footage also has, or speech coverage between 40% and 55%) is ambiguous: `--style auto`
-then asks the vision model (below); if that does not decide, it uses `gaming` when the best guess is gameplay, else the General style (`action`), with a `style_ambiguous` warning that names the style (`funny` for `funny-moments` either way). Talk is not followed yet: an unsure talk guess gets the General style (#914). Gameplay with a lot of speech stays
+then asks the vision model (below); if that does not decide, it uses `gaming` when the best guess is gameplay, else the General style (`action`), with a `style_ambiguous` warning that names the style (`funny` for `funny-moments` either way). Talk is not followed yet: an unsure talk guess gets the General style. Gameplay with a lot of speech stays
 gameplay; an INFO line suggests `--style commentary`. An opaque box across most of the bottom
 of the picture (a news lower third or ticker) is not a HUD: its text counts for neither the
 static HUD nor the HUD text check, so camera footage with one is not called gameplay. A game whose HUD is such a panel (a
@@ -1655,8 +1673,9 @@ Vision provider the user allowed in the Models tab of `cutpoint ui` (a hosted pr
 Ollama on another machine, needs the Vision consent). It is on by default and runs for these
 sources only; `--no-vision` or `"vision": false` in `config.json` skips it, and `--vision` (also
 on `analyze` and `edit`) asks for it explicitly (a missing consent is then a `vision_consent_needed` warning). `--ollama-url` and `--ollama-model` choose the Ollama and win
-over a hosted Vision provider, as for other vision use. It is skipped in Cutpoint lite, without
-Ollama running, and without consent: by default quietly (one INFO line), and the source stays
+over a hosted Vision provider, as for other vision use. It also runs in Cutpoint lite. A
+request that fails ends it for the rest of the detection; an unusable answer is no answer for
+that source only. It is skipped without Ollama running and without consent: by default quietly (one INFO line), and the source stays
 unsure; with `--vision` or `"vision": true` given explicitly, a skip for lack of consent is a
 `vision_consent_needed` warning. An `other` answer leaves the source unsure; a `camera` answer is General, an `action` answer is Action. For a camera-tagged
 source only `action` counts: any other answer leaves it General by its camera tags, as re-exports and phone clips carry them
@@ -1702,7 +1721,7 @@ that keep their value over the frames, joined into word-sized boxes, count when 
 the same place in most frames at the edge of the picture (not the middle, the subtitle band or a
 lower-third box). At least 3 such boxes add less than read HUD text and never make a source sure:
 it becomes ambiguous gameplay at most, with the reason `screen text anchors in N places (no OCR)`
-and no `decided_by`. It is cached as `category-anchors-v1.json` (#904).
+and no `decided_by`. It is cached as `category-anchors-v1.json`.
 
 A 2:1 frame counts as 360 footage only at 3840 px wide or more; `decided_by` is then `360 frame`.
 
@@ -1835,11 +1854,11 @@ computer (a network folder) is not, so delete it by hand if no run is active.
 
 | Option | Meaning |
 |---|---|
-| `--top N` | Top N by score (default: the best moments that fit the style's target length, a moment longer than a third of it (a dialogue stretch may be longer) or that does not fit in the room left is skipped and the next one tried; a must-include crash is always kept, and if none fits the best one is taken). An automatic pick skips a candidate that mostly overlaps one already picked from the same source; `--ids` does not. |
-| `--ids ...` | Explicit candidate ids |
+| `--top N` | Top N by score (default: the best moments that fit the style's target length, a moment longer than a third of it (a dialogue stretch may be longer) or that does not fit in the room left is skipped and the next one tried; a must-include crash is always kept, and if none fits the best one is taken). An automatic pick skips a candidate that mostly overlaps one already picked from the same source. |
+| `--ids ...` | Explicit candidate ids, in this order. An id whose span overlaps one named before it in the same source is left out with a WARNING (`overlapping_ids_dropped`), so no stretch is exported twice |
 | `--segments FILE` | Export exactly the listed segments in the listed order |
 | `--sequence` | Export the project's [sequence](#sequence) (`ui/review.json`) in its order, at the edges `sequence show` plans with the default timing options (`--extend*`, `--tail-min`, `--tail-max`, `--event-tails`, `--event-window` and `--speech-max-*` move the edges, as on any export): `--smart-tail` and `--speech-aware` are on unless `--no-smart-tail` / `--no-speech-aware` (which turn them off on every row, event tails too), a row's own settings (see [sequence](#sequence)) are followed, exact rows cut hard. No saved sequence is `not_found`; an empty one an error |
-| `--max-total S` | Keep the best-scoring moments that fit in S seconds. An automatic pick skips a candidate that mostly overlaps one already picked from the same source; `--ids` does not. |
+| `--max-total S` | Keep the best-scoring moments that fit in S seconds. An automatic pick skips a candidate that mostly overlaps one already picked from the same source. |
 | `--order` | `chronological`, `score`, `story` (default, except `commentary`: `chronological`; opens with the second-best moment, ends with the best) or `arc` (the default with `--mix`) |
 | `--vertical` | Centre-crop to 9:16, 1080x1920. Default folder `clips_vertical` |
 | `--size WxH` | Output resolution (even numbers). Default: the orientation with most footage (by moment length), its largest source's size, short side capped at 1080. Ignored with `--vertical` |
@@ -1921,6 +1940,9 @@ Notes:
   Precedence: segment `crop`, then `--crop`, then `project.json`, then none.
 - **Mixed aspect ratios.** The output format follows the orientation with most footage (by moment length). When 16:9 and 8:7
   sources mix, pass `--size 1920x1080` and a `crop` on the 8:7 segments.
+- **Phone footage.** A phone clip stored landscape with a rotation tag counts at the size it
+  plays (portrait), and its clips come out upright, without the tag. Give a `crop` in the
+  pixels of the upright picture.
 - **Color.** Every clip from YUV footage (nearly all video) is BT.709 (limited range, tagged
   bt709), so clips from different sources join without a color shift; RGB footage (`gbr`) is
   exported as before. HDR (HLG, PQ) and BT.2020 footage is tone-mapped to SDR (needs `zscale`
@@ -1948,10 +1970,11 @@ Notes:
   from the near-neutral mid-tones (60 % of the cast, at most ±12 % per channel) and a vibrance
   boost for dull clips. `--color underwater` also borrows red from green, takes the black and
   white points per channel (stretching the red the water took) and lets the red gain reach
-  +60 %; it is only used when asked for, and only grades clips that look underwater: mean red
-  below 0.77 of the mean green and 0.85 of the mean blue, and green above 0.79 of the blue
-  (`not_underwater` for the others; water bluer than that, such as open ocean, does not pass
-  either). `--color-strength` below 1 makes every
+  +60 %; it is only used when asked for, and then grades clips whatever their colors, blue water
+  too, under the checks below. When those checks veto its per-channel grade, it tries the
+  black and white points from the luma instead (the levels `auto` uses), under the same checks;
+  a clip whose two grades are both vetoed, such as very deep blue water whose grade would wash
+  it out, is left as it is (`veto_both`). `--color-strength` below 1 makes every
   correction milder. A clip gets no grade, with the reason in its manifest entry, when it
   already looks good (`good`), is log or flat 10-bit footage (`log`: use `--lut` with the
   camera's LUT; an INFO line says so), is a `360` clip (`360`), or when a simulation on the
@@ -1963,14 +1986,18 @@ Notes:
   a washed-out one: with `auto`, one that loses more than 15 % of its colorfulness
   (`veto_m3_drop`); underwater, one whose median saturation falls below 0.63 of its value, such
   as flat sand turned grey (`veto_faded`), or when its frames could not be decoded
-  (`no_frames`). An INFO line names each clip not graded with its reason, as recorded
-  (`not_underwater` adds that `--color auto` may suit it; `log` that `--lut` fits it). Plain
-  `auto` logs an INFO line naming clips that look underwater (by the same rule); it does not
-  change them. `gaming` footage is graded
+  (`no_frames`). An INFO line names each clip not graded with its reason,
+  as recorded (`log` adds that `--lut` fits it; `veto_both` names both vetoes, and any other
+  reason after a vetoed per-channel grade names that veto), and each clip
+  graded with the luma points after its per-channel grade was vetoed. Plain `auto` logs an INFO line naming clips that look
+  underwater (mean red below 0.77 of the mean green and 0.85 of the mean blue, and green above
+  0.79 of the blue); it does not change them. `gaming` footage is graded
   only with an explicit `--color` (with a WARNING, a stronger one for `underwater`, and a
   `color_on_gaming` `--json` warning): `color` in `config.json` never applies to
   it. `--color` cannot be combined with `--lut`. Each clip records a `color` entry (method,
-  version, strength, parameters, skip reason, metrics before and predicted), and `extend`
+  version, strength, `levels` (`luma` or `channel`: the black and white points of its
+  parameters), parameters, skip reason, metrics before and predicted, and, after an underwater
+  fallback, `vetoes`: the veto of each grade tried, such as `{"channel": "veto_faded"}`), and `extend`
   grades its re-exports with those parameters without measuring again. Measurements are cached
   per source (`color/` in its cache folder).
 - `manifest.json` records each clip's source, start, end, score, label, tail, crop, grade (`lut` or `color`), padding,
@@ -2232,7 +2259,7 @@ the speech level, and evens out loudness between clips. It is off by default, an
 | `strong` | 4 dB above it | 6:1 | all the way | 10 / 20 dB |
 
 Measured on 12 clips (an R6 montage with gunfire and shouting, voice-chat commentary and
-GoPro wind), exported and assembled with `--loudnorm` before #523 (dynamic loudnorm):
+GoPro wind), exported and assembled with `--loudnorm` before dynamic loudnorm:
 
 | | off | light | strong |
 |---|---|---|---|
@@ -2262,8 +2289,8 @@ toward -14 LUFS.
 -1.8 dBTP), records `compress_peaks` and the clip's makeup (`compress_peaks_makeup_db`, dB) in
 `manifest.json` and tags the file (container comment
 `cutpoint:compress_peaks`). `assemble` does not compress those clips again, also after they
-are renamed. `extend` re-exports clips without compression (one WARNING). 360 clips are not
-compressed.
+are renamed. `extend` applies the same preset to the re-exported clips, measured again on their new spans
+(360 clips too, on their first audio track); a manifest without it re-exports them uncompressed.
 
 ## stage
 
@@ -2408,7 +2435,7 @@ sequence row by its `id` from `sequence show`. The ops:
   the times given or worked out; an edge the op did not set keeps its planned lead or tail. Positions count from 1.
   A row's pieces keep its `smart_tail` and `speech_aware` settings; an op that moves a sticky edge,
   and a piece's new inner edge, are not sticky (the export plans them). The `color` op of the chat is refused:
-  use `clips --color`. So is its `set_output` op (#1385): the message names the flags to give
+  use `clips --color`. So is its `set_output` op: the message names the flags to give
   `clips` or `assemble <project> --sequence` instead (such as `--vertical --captions --transition
   fade --no-smart-tail`).
 
@@ -2446,9 +2473,13 @@ vision with a WARNING.
 
 An `analyze` or `edit` run recorded without `--style` before the default changed (it then meant `gaming` for `analyze`, `action` for `edit`) now runs `--style auto` (`funny` for `edit --kind funny-moments`, as before); an interrupted one warns `resume_args_changed`. Such an `edit` keeps none of its earlier clips: if its clips folder already has clips, the resume stops with `output_not_empty`, and its message names the recorded command with `--force` (`resume` takes no `--force`); run the `edit` again with `--force` (and `--style action` for the earlier result, except for funny-moments).
 
-Statuses that are resumed: `interrupted` (also `running` with a dead process), `failed` and
-`low_memory`. Status `done` logs `nothing to resume` and exits 0. Sources of the record that
-are missing now log a WARNING (`resume_sources_changed`); the run continues. A project folder
+Statuses that are resumed: `interrupted` (also `running` with a dead process), `failed`,
+`low_memory` and `partial` (the run finished, but a step ended `failed` while the run went on, for
+example the HUD text of one source could not be read; the others are cached, so the re-run is
+fast). Status `done` logs `nothing to resume` and exits 0. Sources of the record that
+are missing now log a WARNING (`resume_sources_changed`); the run continues. Resuming a
+`partial` `edit` keeps the clips it already exported and says so (`resume_clips_kept`, also in
+`--dry-run`). A project folder
 from someone else replays their recorded command, whose inputs are paths on your machine that
 the run reads: check them with `--dry-run` first.
 
@@ -2529,7 +2560,7 @@ process is gone on this computer, as `interrupted`.
 | `version`, `generator` | Format version and the writer |
 | `command`, `argv`, `cwd` | The command, its full argument list and its working directory |
 | `options_key` | Identifies the command and options |
-| `status` | `running`, `done`, `interrupted`, `failed` or `low_memory` |
+| `status` | `running`, `done`, `partial`, `interrupted`, `failed` or `low_memory` |
 | `pid`, `host`, `started`, `updated` | The process, its computer and times |
 | `exit_code`, `error` | Exit code and `{code, message}` of a finished run |
 | `sources` | The sources of the run |
@@ -2565,13 +2596,11 @@ saved to the library with `"source": "discovered"` (a file with the same content
 and renames it when the answer names a different activity),
 so the next similar video finds it. The profile is also cached per footage (the files, the
 model, `--context` and the prompts), so the same footage in a new project gets the same profile
-without asking the model again. A discovery the model answered unusably is
-remembered the same way: the model is not asked again for that footage until
-`--refresh-profile`, another model or a new Cutpoint version (an INFO line says so); a
-timeout or a connection error is not, so the next run asks again (the run that timed out still
-uses the nearest library profile, else `generic`). `activity.json` records the time it took in
+without asking the model again. A discovery that failed (an unusable answer, a timeout or a
+connection error) is not kept, so the next run asks again (the run that failed still uses the
+nearest library profile, else `generic`). `activity.json` records the time it took in
 `discovery` (`describe_s`, `attempts`, per attempt `synth_s`, `answered` (a reply came
-back, usable or not) and `timed_out`, `failed` with the reason when the failure is remembered; `cached: true` when an earlier
+back, usable or not) and `timed_out`; `cached: true` when an earlier
 result was reused), and `crashes.json` the profile step in `timings.profile_s`. The shorter
 retry is skipped when the first attempt took nearly the whole timeout. In
 `analyze` and `edit` it runs whenever a local Ollama answers, without `--vision`, and is quiet:
@@ -2584,7 +2613,7 @@ Without `--context`, `profile`, `crashes` and `events` use the `settings.context
 |---|---|
 | `--activity NAME` | Use `generic` or a profile of your library (`cutpoint profile list`). An unknown name is `bad_args`. Default: found in your library or discovered from the footage |
 | `--context TEXT` | What the video is, in the user's words. The local LLM turns it into extra crash captions and slang on top of the profile. A changed text rebuilds the profile. It is also recorded as the project's `settings.context` in `highlights.json` (as `analyze --context`), so re-analyses and `events` use the latest description. Without it, the `settings.context` of `analyze --context` is used while the project has no `activity.json` yet, or with `--refresh-profile` |
-| `--refresh-profile` | Ignore `activity.json` and the profile (or failed discovery) cached for this footage, and detect or build the profile again, and replace the cached one, also in your library. Footage that matches a library profile keeps it unless you give `--context`; to start over, run `cutpoint profile delete NAME` first |
+| `--refresh-profile` | Ignore `activity.json` and the profile cached for this footage, and detect or build the profile again, and replace the cached one, also in your library. Footage that matches a library profile keeps it unless you give `--context`; to start over, run `cutpoint profile delete NAME` first |
 | `--ollama-url`, `--ollama-model` | The Ollama server and model that build the profile, as on [`analyze`](#analyze) (a flag left out takes its default). A new profile needs no deleting of `activity.json` to use them: add `--refresh-profile` |
 | `--json` | One [result envelope](#json-output) on stdout; `outputs` holds the `activity.json` record (`name`, `source` (`flag`, `library`, `synthesized`, `context` or `fallback`), `scores`, `description`, `profile`) and `activity_file`. Output of the local model never reaches stdout |
 

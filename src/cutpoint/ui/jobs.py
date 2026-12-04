@@ -17,11 +17,14 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from cutpoint import jsonout, procs
+from cutpoint import folders, jsonout, procs, runstate
 from cutpoint.ui.common import (
     BUSY_TEXT,
+    CLIPS_BUSY_TEXT,
+    EXPORT_BUSY_TEXT,
     MAX_JOBS,
     MAX_LOG_LINES,
+    OTHER_BUSY_TEXT,
     PROGRESS_LINE,
     STEP_STATES,
     bad,
@@ -88,6 +91,45 @@ def parse_result(line: str) -> dict[str, Any] | None:
     ):
         return None
     return raw
+
+
+_LOCK_FILE = re.compile(r"\.(.+)\.cutpoint-lock")  # folders.lock_path: .<name>.cutpoint-lock
+_ANALYSIS_COMMANDS = frozenset({"analyze", "edit", "events", "crashes", "profile", "360 analyze"})
+_FOLDER_ONLY = frozenset({"assemble", "extend"})  # jobs whose commands hold no project run lock
+
+
+def _clips_lock_held(p: Path) -> bool:
+    """A run holds a lock in ``p`` other than its run lock: one of its clips folders' (or the
+    temporary clips of ``assemble <project>``)."""
+    try:
+        names = [e.name for e in p.iterdir()]
+    except OSError:
+        return False
+    return any(
+        (m := _LOCK_FILE.fullmatch(n)) is not None
+        and m.group(1) != runstate.LOCK_NAME
+        and folders.lock_held(p / m.group(1))
+        for n in names
+    )
+
+
+def busy_text(p: Path | None, action: str) -> str:
+    """What a job ``action`` on project ``p`` that stopped with ``folder_busy`` says: the run
+    that holds the lock, as the project's files tell it. The run lock is named from
+    ``progress.json`` while it reads running (analysis or export); a clips folder's lock is
+    an export or join; anything else (``rerank``, no record) is another run. ``assemble`` and
+    ``extend`` take no run lock, so only a clips folder's lock can have stopped them."""
+    if p is None:
+        return OTHER_BUSY_TEXT
+    if action not in _FOLDER_ONLY and folders.lock_held(p / runstate.LOCK_NAME):
+        rec = runstate.read(p) or {}
+        if rec.get("status") == "running":
+            if rec.get("command") in _ANALYSIS_COMMANDS:
+                return BUSY_TEXT
+            if rec.get("command") == "clips":
+                return EXPORT_BUSY_TEXT
+        return OTHER_BUSY_TEXT
+    return CLIPS_BUSY_TEXT if _clips_lock_held(p) else OTHER_BUSY_TEXT
 
 
 class Job:
@@ -377,8 +419,8 @@ class Jobs:
     @staticmethod
     def _busy(job: Job) -> bool:
         """The job's command stopped with ``folder_busy`` (another run holds the project's run
-        lock or a clips folder's): the error is :data:`BUSY_TEXT`, and the CLI's ERROR line,
-        which tells the user to delete the lock file, leaves the log."""
+        lock or a clips folder's): the error names that run (:func:`busy_text`), and the CLI's
+        ERROR line, which tells the user to delete the lock file, leaves the log."""
         err = (job.result or {}).get("error")
         code = err.get("code") if isinstance(err, dict) else None
         if isinstance(code, str):
@@ -387,8 +429,9 @@ class Jobs:
             return False
         if isinstance(err.get("message"), str) and err["message"]:
             job.drop_lines(err["message"])
-        job.note("ERROR", BUSY_TEXT)
-        job.error = BUSY_TEXT
+        text = busy_text(job.cwd / job.project_id if job.cwd is not None else None, job.action)
+        job.note("ERROR", text)
+        job.error = text
         return True
 
     def get(self, job_id: str) -> Job:

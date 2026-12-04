@@ -1082,6 +1082,39 @@ def test_cancelling_a_director_preview_removes_its_partial_render(
     assert len(run.renders) == 2
 
 
+def test_the_status_route_follows_a_director_preview_as_the_project_view(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1481: while a director preview renders, the page polls the status with the moment's
+    CLI id instead of the whole view: its ``pano`` is the view's, up to the ready preview's url."""
+    run = DirectorPreviews(client, tmp_path, monkeypatch)
+    url = f"/api/projects/{run.pid}/status"
+
+    def pano(cid: str = "h001") -> dict:
+        res = client.get(f"{url}?pano={cid}")
+        assert res.status_code == 200, res.text
+        return res.json()["pano"]
+
+    assert pano() == run.candidate("h001")["pano"]  # nothing asked for yet
+    run.hold = threading.Event()
+    run.ask("h001")
+    assert run.started.wait(10)
+    run.wait("h001", "rendering")
+    pv = pano()["preview"]
+    assert (pv["state"], pv["seconds"], pv["progress"]) == ("rendering", 15.0, 0.5)
+    run.hold.set()
+    ready = run.wait("h001", "ready")
+    assert pano() == run.candidate("h001")["pano"]
+    assert pano()["preview"]["url"] == ready["url"]
+    assert pano("h999") is None
+    got = client.get(url).json()
+    assert got == {"busy": False, "highlights_version": got["highlights_version"], "pano": None}
+    assert (
+        got["highlights_version"]
+        == client.get(f"/api/projects/{run.pid}").json()["highlights_version"]
+    )
+
+
 def test_a_failed_director_preview_reports_why_and_leaves_no_file(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

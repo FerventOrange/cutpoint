@@ -122,8 +122,7 @@ def test_upright_axis_is_cached(home, tmp_path, monkeypatch) -> None:
     [
         ([0.0, 0.0, -1.0], {}, True),  # helmet: as before
         ([0.0, -1.0, 0.0], {}, False),  # upright, computed before the fix
-        ([0.0, -1.0, 0.0], {"forward_axis": "+z"}, False),  # d10b5c0: equirect in +z yaw
-        ([0.0, -1.0, 0.0], {"forward_axis": "+z", "det_frame": "-z"}, True),
+        ([0.0, -1.0, 0.0], {"forward_axis": "+z"}, True),
         ([0.0, 0.0, -1.0], {"forward_axis": "+z"}, False),
         ([0.0, -1.0, 0.0], {"forward_axis": "-z"}, False),  # this branch's first sign
     ],
@@ -255,17 +254,14 @@ def test_director_reuse_key_has_the_axis_only_when_upright(tmp_path) -> None:
     upright = {
         "clip": "002",
         "forward_axis": "+z",
-        "det_frame": VW.DET_FRAME,
         "wearer_model": G.UPRIGHT_WEARER,
     }
     cache.save_json(tmp_path / "002_b.json", base | upright)
-    cache.save_json(tmp_path / "003_c.json", base | upright | {"clip": "003", "det_frame": None})
     found = PC._reusable(tmp_path)
     assert PC._plan_key(*seg) in found
-    now = PC._axis_key("+z", VW.DET_FRAME, G.UPRIGHT_WEARER)
+    now = PC._axis_key("+z", G.UPRIGHT_WEARER)
     assert PC._plan_key("002", *seg[1:], now) in found
     assert PC._plan_key("002", *seg[1:]) not in found  # planned upright, now default: re-plan
-    assert PC._plan_key("003", *seg[1:], now) not in found  # d10b5c0's +z views: re-plan
 
 
 def test_director_reuse_key_follows_the_layers_the_path_was_planned_on(tmp_path) -> None:
@@ -318,30 +314,22 @@ def test_a_stale_axis_in_the_meta_is_replaced() -> None:
 
 
 # --------------------------------------------------------------------------- detector frame
-def _upright_pair(n: int = 600) -> tuple[G.Orientation, G.Orientation]:
-    """An upright, tipped and turning track (``+z``) and the same track levelled by the
-    ``_00_`` lens (``-z``, the frame of 4b3894b; reported as the default axis)."""
+def _upright_track(n: int = 600) -> G.Orientation:
+    """An upright, tipped and turning track (``+z``)."""
     k = np.arange(n)
     up = np.stack([0.1 * np.sin(k / 50), -np.ones(n), 0.15 + 0.05 * np.cos(k / 70)], 1)
     up /= np.linalg.norm(up, axis=1, keepdims=True)
     o = G.Orientation(t=k / FPS, up=up, heading=0.7 * k, heading_smooth=0.6 * k, meta={"fps": FPS})
-    minus = G.Orientation(
-        t=o.t, up=up, heading=o.heading, heading_smooth=o.heading_smooth, meta={"fps": FPS}
-    )
-    minus.fwd = -G.LENS_V
-    assert o.forward_axis == "+z" and minus.forward_axis == "-y"
-    return o, minus
+    assert o.forward_axis == "+z"
+    return o
 
 
-def test_flip_is_exact() -> None:
-    o, minus = _upright_pair()
-    for t in o.t[::37]:
-        assert (o.r_vw(t) @ VW.DET_FLIP).tobytes() == minus.r_vw(t).tobytes()
-
-
-def test_upright_views_are_the_minus_z_views_relabelled(home, tmp_path, monkeypatch) -> None:
-    """``compute_views`` on an upright clip: the -z frame's detections, embeddings and crops
-    (4b3894b), with yaw + 180 and +z view k = -z view k + 4; the selfie pass too."""
+def test_upright_views_are_sampled_in_the_clips_own_display_frame(
+    home, tmp_path, monkeypatch
+) -> None:
+    """``compute_views`` on an upright clip: the det rows' yaw / pitch are display angles of
+    the clip's own frame (their ray is ``r_vw(t) @ yaw_pitch_ray``), not those of another
+    frame relabelled; the standard visual layer crops are the yaw 270 / 0 / 90 views."""
     rec = SimpleNamespace(built=[], closed=0, det_calls=0, embeds=[])
     monkeypatch.setitem(sys.modules, "torch", FAKE_TORCH)
     monkeypatch.setattr(G, "FisheyeSampler", Sampler)
@@ -350,53 +338,30 @@ def test_upright_views_are_the_minus_z_views_relabelled(home, tmp_path, monkeypa
     lrv.write_bytes(b"x")
     clip = X3Clip("001", "2026-01-01", "5.7k", str(lrv), [], frames=600, duration=20.0)
     p = VW.ViewParams(view_px=4, eq_width=32)
-    models = Models(rec)
-    o, minus = _upright_pair()
-    plus = VW.compute_views(clip, models, p, o)
-    ref = VW.compute_views(clip, models, p, minus)
-    assert len(ref.det) and len(ref.box_idx)
-    assert plus.emb.tobytes() == ref.emb[:, VW.DET_PERM].tobytes()
-    assert plus.emb[:, 0].tobytes() == ref.emb[:, 4].tobytes()  # +z yaw 0 = -z yaw 180
-    assert plus.emb[:, VW.SELFIE].tobytes() == ref.emb[:, VW.SELFIE].tobytes()
-    yaw = 3
-    rest = [c for c in range(len(VW.DET_COLS)) if c != yaw]
-    assert plus.det[:, rest].tobytes() == ref.det[:, rest].tobytes()
-    assert np.allclose(plus.det[:, yaw], G.wrap_deg(ref.det[:, yaw] + 180.0), atol=1e-4)
-    for k in ("t", "box_emb", "box_idx", "rays"):
-        assert getattr(plus, k).tobytes() == getattr(ref, k).tobytes(), k
-    assert plus.meta["forward_axis"] == "+z" and plus.meta["det_frame"] == "-z"
-    assert "det_frame" not in ref.meta
-    # the selfie pass reuses the relabelled rows and permutes its views the same way
-    axis = np.array([0.3, 0.7, 0.65]) / np.linalg.norm([0.3, 0.7, 0.65])
-    plus2 = VW.compute_views(clip, models, p, o, wearer_v=axis, reuse=plus)
-    ref2 = VW.compute_views(clip, models, p, minus, wearer_v=axis, reuse=ref)
-    assert plus2.emb.tobytes() == ref2.emb[:, VW.DET_PERM].tobytes()
-    assert plus2.det[:, rest].tobytes() == ref2.det[:, rest].tobytes()
-    assert plus2.meta["det_frame"] == "-z"
-    # the standard visual layer gets 4b3894b's crops (same camera directions)
-    vis = {}
-    for name, pv in (("plus", plus), ("ref", ref)):
-        src = tmp_path / f"{name}.lrv"
-        src.write_bytes(b"x")
-        with np.load(VW.write_standard_visual(src, pv)) as z:
-            vis[name] = {f: z[f].tobytes() for f in z.files}
-    assert vis["plus"] == vis["ref"]
+    o = _upright_track()
+    pv = VW.compute_views(clip, Models(rec), p, o)
+    assert len(pv.det) and len(pv.box_idx)
+    assert pv.meta["forward_axis"] == "+z" and "det_frame" not in pv.meta
+    for row in pv.det:
+        t = float(pv.t[int(row[0])])
+        want = o.r_vw(t) @ G.yaw_pitch_ray(float(row[3]), float(row[4]))
+        assert np.allclose(row[8:11], want, atol=1e-4)
+    src = tmp_path / "plus.lrv"
+    src.write_bytes(b"x")
+    with np.load(VW.write_standard_visual(src, pv)) as z:
+        assert z["emb"].tobytes() == pv.emb[:, [6, 0, 2]].tobytes()
 
 
-def test_upright_viterbi_ties_break_as_in_the_minus_z_frame() -> None:
-    """Two equal vistas: +z (bins rolled by n_bins / 2) keeps -z's camera direction."""
+def test_upright_viterbi_ties_break_in_the_clips_own_frame() -> None:
+    """Two equal vistas: the lowest display bin wins, whatever the forward axis (no
+    ``-z``-frame tie-break any more)."""
     from cutpoint.pano import director as D  # noqa: PLC0415
 
     p = D.DirectorParams()
     nb = p.n_bins
     ys = np.zeros((20, nb))
     ys[:, [5, 30]] = 1.0  # an exact tie
-    sg = {
-        "yaw_score": ys,
-        "selfie": np.full(20, -9.0),
-        "centres": np.arange(nb) * 360.0 / nb,
-    }
-    ref = D._viterbi(sg, p)
-    plus = D._viterbi(sg | {"yaw_score": np.roll(ys, nb // 2, 1)}, p, roll=nb // 2)
-    assert np.array_equal((plus + nb // 2) % nb, ref)
-    assert np.array_equal(D._viterbi(sg, p, roll=0), ref)
+    sg = {"yaw_score": ys, "selfie": np.full(20, -9.0), "centres": np.arange(nb) * 360.0 / nb}
+    assert set(D._viterbi(sg, p).tolist()) == {5}
+    swapped = sg | {"yaw_score": np.roll(ys, nb // 2, 1)}  # the same vistas, turned by 180 deg
+    assert set(D._viterbi(swapped, p).tolist()) == {12}  # bins 23 and 12: still the lowest

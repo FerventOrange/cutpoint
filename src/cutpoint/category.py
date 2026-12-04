@@ -699,6 +699,16 @@ def _bare(p: SourceProbe) -> SourceProbe:
     return replace(p, hud_text=None, screen_anchors=None)
 
 
+def rotated_name(file: str, rotation: int) -> str:
+    """The cache file ``file`` of a source with a display ``rotation`` (``-rot90`` before the
+    suffix): its frames were read squashed before the probe read the rotation. ``file`` as it
+    is without one."""
+    if not rotation:
+        return file
+    stem, dot, ext = file.rpartition(".")
+    return f"{stem}-rot{rotation}{dot}{ext}"
+
+
 def _cached_check(
     found: SourceProbe,
     cdir: Path,
@@ -715,6 +725,10 @@ def _cached_check(
     cue): ``file`` in ``cdir`` when ``fresh``, else ``probe_fn`` (saved there). None when it
     failed in this process before (``failed``), now (``failed`` then has ``cdir``) or, with
     ``needs_ocr``, there is no OCR engine (Cutpoint lite)."""
+    from cutpoint.ffmpeg_utils import display_rotation, probe  # noqa: PLC0415
+
+    io = io or remap_source(Path(found.path))
+    file = rotated_name(file, display_rotation(io))
     rec = cache.load_json(cdir / file)
     if fresh(rec):
         return rec
@@ -723,9 +737,6 @@ def _cached_check(
     if needs_ocr and not ocr_installed():
         logger.debug("%s of %s: no OCR engine, screen-text cue", what, found.path)
         return None
-    from cutpoint.ffmpeg_utils import probe  # noqa: PLC0415
-
-    io = io or remap_source(Path(found.path))
     t0 = time.perf_counter()
     try:
         info = probe(io)
@@ -914,8 +925,8 @@ class FootageVision:
     :func:`needs_text`); the answers share the cache of the unsure-only question (the same
     prompt). Without a model it changes nothing.
 
-    Quiet: in Cutpoint lite, when no model answers or memory is short, one INFO line, and the
-    sources stay as the rest decided them. Without the user's Vision consent the same, unless
+    Quiet: when no model answers or memory is short, one INFO line, and the sources stay as
+    the rest decided them. Without the user's Vision consent the same, unless
     ``explicit``: then the ``vision_consent_needed`` WARNING (once per run).
     """
 
@@ -939,16 +950,12 @@ class FootageVision:
         logger.info("Footage category: the vision model is not asked (%s)", why)
 
     def client(self) -> Any:
-        """The :class:`~cutpoint.vision.VisionRater`, not checked yet (None in Cutpoint lite
-        or with a bad Ollama URL; the reason is logged once)."""
+        """The :class:`~cutpoint.vision.VisionRater`, not checked yet (None with a bad Ollama
+        URL; the reason is logged once)."""
         if not self._made:
             self._made = True
-            from cutpoint.extras import edition  # noqa: PLC0415
             from cutpoint.vision import VisionRater  # noqa: PLC0415
 
-            if edition() == "lite":
-                self._skip("not in Cutpoint lite")
-                return None
             try:
                 self._client = VisionRater(self._url, self._model)
             except ValueError as err:  # a bad port in OLLAMA_HOST / config.json
@@ -987,7 +994,9 @@ class FootageVision:
 
     def ask(self, io: Path, duration: float) -> str | None:
         """The model's answer (one of :data:`VISION_ANSWERS`) about :func:`vision_frames` of
-        ``io``; None when it is not asked, fails or answers something else."""
+        ``io``; None when it is not asked, fails or answers something else. A failed request
+        stops the questions of this detection; an unusable reply is no answer for ``io``
+        only."""
         rater = self._rater()
         if rater is None:
             return None
@@ -1005,8 +1014,9 @@ class FootageVision:
         except LowMemoryError as err:
             self._skip(str(err))
             return None
-        if reply is None:  # the request failed (logged): no more requests in this detection
-            self._ready = False
+        if reply is None:  # logged; a failed request: no more requests in this detection
+            if rater.last_failure != "reply":
+                self._ready = False
             return None
         answer = reply.get("footage")
         return answer if answer in VISION_ANSWERS else None
@@ -1125,16 +1135,17 @@ def probe_source(src: Path, vision: FootageVision | None = None) -> SourceProbe:
     Raises:
         FFmpegError: If ffprobe cannot read the file.
     """
-    from cutpoint.ffmpeg_utils import ffprobe_json, probe  # noqa: PLC0415
+    from cutpoint.ffmpeg_utils import display_rotation, ffprobe_json, probe  # noqa: PLC0415
 
     every = vision is not None and vision.every_source
     cdir = cache.source_dir(src)
-    cached = SourceProbe.from_json(cache.load_json(cdir / CACHE_FILE))
+    io = remap_source(src)
+    record = cdir / rotated_name(CACHE_FILE, display_rotation(io))
+    cached = SourceProbe.from_json(cache.load_json(record))
     if cached is not None:  # saved under the path of its first run, maybe another remap
         found = _with_text(replace(cached, path=str(src)), cdir, every_source=every)
         found = _with_anchors(found, cdir, every_source=every)
         return _with_vision(found, cdir, vision)
-    io = remap_source(src)
     info = probe(io)
     meta = _metadata(ffprobe_json(io, show_format=True, show_streams=True, timeout=60))
     found = SourceProbe(
@@ -1149,7 +1160,7 @@ def probe_source(src: Path, vision: FootageVision | None = None) -> SourceProbe:
         for key, value in _frame_probe(io, info.duration).items():
             setattr(found, key, round(value, 5) if isinstance(value, float) else value)
     if found.telemetry or found.frames >= MIN_FRAMES:  # else a read failure that may pass
-        cache.save_json(cdir / CACHE_FILE, found.to_json())
+        cache.save_json(record, found.to_json())
     found = _with_anchors(_with_text(found, cdir, io, every), cdir, io, every)
     return _with_vision(found, cdir, vision, io)
 

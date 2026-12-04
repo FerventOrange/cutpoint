@@ -138,7 +138,7 @@ test('a 360 director preview is asked for once, its render is polled with Cancel
   } });
   const status = () => m.$('#panoNote .pano-status').textContent;
   const button = () => m.$('#panoNote .pano-act button');
-  const gets = () => m.page.requests.filter((r) => r.method === 'GET' && r.path === '/api/projects/p1').length;
+  const gets = () => m.page.requests.filter((r) => r.method === 'GET' && r.path === '/api/projects/p1/status').length;
   const tick = async (ms) => { t.mock.timers.tick(ms); await m.page.settle(); };
   await tick(16); // the first status shows on the next frame
   assert.deepEqual(posts, ['/api/projects/p1/director/h001'], 'the open moment\'s preview is asked for');
@@ -149,7 +149,7 @@ test('a 360 director preview is asked for once, its render is polled with Cancel
   const before = gets();
   preview = { state: 'rendering', progress: 0.75, seconds: 8 };
   await tick(1000);
-  assert.equal(gets(), before + 1, 'a render is polled every second');
+  assert.equal(gets(), before + 1, 'a render is polled every second, through the status (#1481)');
   assert.equal(m.$('#panoNote .pano-time').textContent, ' 75% (about 8 s of video)');
   assert.equal(posts.length, 1, 'polling does not ask again');
 

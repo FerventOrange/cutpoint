@@ -132,7 +132,8 @@ def test_events_json_refuses_a_candidate_that_is_not_an_object(
     project, monkeypatch, capsys, layers
 ):
     path = project / "highlights.json"
-    cache.save_json(path, {**cache.load_json(path), "candidates": [{"id": "h001"}, 2]})
+    good = {"id": "h001", "source": "a.mp4", "start": 1.0, "end": 2.0, "score": 5}
+    cache.save_json(path, {**cache.load_json(path), "candidates": [good, 2]})
     monkeypatch.setattr(pipeline, "preflight", lambda layers: None)
     code, doc = run_json(capsys, ["events", "ev", *layers])
     assert code == 1 and doc["ok"] is False

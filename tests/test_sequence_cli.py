@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from conftest import run_json, write
-from cutpoint import cli
+from cutpoint import cli, sequence
 from cutpoint.assistant import edges, ops
 from cutpoint.clips import load_segments
 from cutpoint.segments import check_segments, moment_id
@@ -53,6 +53,22 @@ def no_media(monkeypatch: pytest.MonkeyPatch) -> None:
         raise OSError(f"no media in tests: {path}")
 
     monkeypatch.setattr(edges, "probe", unreadable)
+
+
+def test_a_duration_that_cannot_be_read_is_none_and_an_unexpected_error_is_warned(
+    monkeypatch, caplog
+):
+    """#1480: an unreadable source (OSError) has no duration quietly; a bug is a WARNING."""
+    for err, warned in [(OSError("gone"), []), (KeyError("format"), ["Unexpected error"])]:
+
+        def probe(path, err=err):
+            raise err
+
+        monkeypatch.setattr(sequence, "probe", probe)
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="cutpoint"):
+            assert sequence._duration("v/a.mp4") is None
+        assert [r.getMessage()[:16] for r in caplog.records] == [w[:16] for w in warned]
 
 
 @pytest.fixture

@@ -14,9 +14,10 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from cutpoint.assistant import context, intent, pacing
-from cutpoint.assistant.amounts import WORD_EDGE_S, tolerance
+from cutpoint.assistant.amounts import WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import Timing, length
 from cutpoint.assistant.ops import (
+    EDGE_S,
     TIMING_FIELDS,
     apply_ops,
     change_counts,
@@ -28,8 +29,10 @@ from cutpoint.assistant.topup import kind_groups, top_up
 logger = logging.getLogger(__name__)
 
 MAX_SUMMARY = 500
+MAX_EDGE_LINES = 2  # range-op lines a summary shows; the rest is "and N more changes"
+MIN_MODEL_TEXT = 60  # characters of the model's own text the edge note leaves room for
 MAX_SUGGESTIONS = 4
-TOLERANCE = 0.15  # a proposal this far over or under the asked length is sent back
+TOLERANCE = 0.15  # a proposal this far over or under an "about" length is sent back
 OUTPUT_NOT_ASKED = (
     "The user did not ask to change the export settings: leave set_output out, or keep it only "
     "if the message asks for it."
@@ -92,8 +95,7 @@ class Proposing:
         )
         planned = planner.plan(out.after or []) if planner is not None else None
         have = length(p.segments, p.edges.plan(p.segments) if p.edges is not None else None)
-        target = self.intent.target_seconds
-        wants_less = bool(target) and target < have * (1 - TOLERANCE)  # asks for removal
+        wants_less = self._asks_less(have)  # asks for removal
         if p.segments and 2 * removed >= len(p.segments) and not (self.intent.remove or wants_less):
             return None, (
                 f"you removed {removed} of {len(p.segments)} clips; the user didn't ask to "
@@ -189,11 +191,14 @@ class Proposing:
         """``ops`` with each add or trim edge (in seconds or as a delta) within
         :data:`WORD_EDGE_S` of a find_words hit edge (this message's or an earlier one's) moved
         onto the nearest one, and ``"exact": true``: the cut the user asked for at a word stays
-        there at export, as an add_range row's. An op with ``"exact": false`` is left as it is.
-        The proposal keeps the flag, so a rebase on save marks the row again.
+        there at export, as an add_range row's. A cut_range or keep_range whose every edge (in
+        edit seconds; the edit's own start and end are none) is that close to a hit edge is
+        moved onto them and made exact the same way (:meth:`_range_at_words`). An op with
+        ``"exact": false`` is left as it is. The proposal keeps the flag, so a rebase on save
+        marks the row again.
 
-        A delta counts from the row's edges as :func:`rows_after` leaves them after the ops
-        before it; when those ops are wrong, the delta is left as given."""
+        A delta, or a range edge, counts from the rows as :func:`rows_after` leaves them after
+        the ops before it; when those ops are wrong, the op is left as given."""
         if not self._word_edges or not isinstance(ops, list):
             return ops
         p = self.project
@@ -204,6 +209,10 @@ class Proposing:
         for op in ops:
             kind = op.get("op") if isinstance(op, dict) else None
             sid = op.get("id") if isinstance(op, dict) else None
+            if kind in ("cut_range", "keep_range") and op.get("exact") is not False:
+                rows = rows_after(p.segments, out, moments, p.durations, snap, planner)
+                out.append(self._range_at_words(op, rows, planner))
+                continue
             if not isinstance(sid, str) or kind not in ("add", "trim"):
                 out.append(op)
                 continue
@@ -229,6 +238,53 @@ class Proposing:
             out.append(op)
         return out
 
+    def _range_at_words(
+        self, op: dict[str, Any], rows: list[dict[str, Any]] | None, planner: Any
+    ) -> dict[str, Any]:
+        """The range ``op`` on ``rows`` (planned by ``planner``, as the op plans them) with each
+        edge it sets (``edit_from``, ``edit_to`` or their aliases) moved onto the find_words hit
+        edge within :data:`WORD_EDGE_S` of it, and ``"exact": true``; as it is when an edge is no
+        such one or it sets none (the edit's own start and end are no edge). An edge at a
+        played clip's edge (within :data:`ops.EDGE_S`) is kept where it is and counts as set, so
+        a cut started where a clip begins, as the #1469 advice says, is exact with the other
+        edge on a word. An edge is matched only to words a row plays, in rows within
+        :data:`WORD_EDGE_S` of it, so it is never moved into the row next to that one."""
+        if not rows:
+            return op
+        edges = planner.plan(rows) if planner is not None else None
+        spans = edit_map(rows, edges)
+        total = spans[-1][1]
+        moved: dict[str, float] = {}
+        given: list[str] = []
+        for key, aliases in (("edit_from", ("from", "start")), ("edit_to", ("to", "end"))):
+            name = next((k for k in (key, *aliases) if op.get(k) is not None), key)
+            x = _num(op.get(name))
+            if x is None:
+                return op
+            if x <= 1e-6 or x >= total - 1e-6:  # the edit's own start or end
+                continue
+            # a clip's edge (where the #1469 advice starts a cut): set, not moved
+            if any(abs(x - b) <= EDGE_S for a, z in spans if z > a for b in (a, z)):
+                continue
+            best: tuple[float, float] | None = None  # (distance, edit seconds on the word)
+            for row, (e0, e1) in zip(rows, spans, strict=True):
+                if e1 - e0 <= 0 or not e0 - WORD_EDGE_S <= x <= e1 + WORD_EDGE_S:
+                    continue
+                ps = (edges or {}).get(row["id"], (row["start"], row["end"]))[0]
+                t = ps + x - e0  # in the source, as the op cuts it
+                for src, w in self._word_edges:
+                    # only a word the row plays: the edge stays in that row
+                    inside = ps - 1e-6 <= w <= ps + (e1 - e0) + 1e-6
+                    if src == row["source"] and inside and (best is None or abs(w - t) < best[0]):
+                        best = (abs(w - t), e0 + w - ps)
+            if best is None or best[0] > WORD_EDGE_S + 1e-6:
+                return op
+            moved[key] = round(best[1], 3)
+            given.append(name)
+        if not moved:
+            return op
+        return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
+
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
         summary = args.get("summary")
         if not isinstance(summary, str) or not summary.strip():
@@ -241,32 +297,30 @@ class Proposing:
         gap = summary_gap(summary, main["diff"], main.get("color"), main.get("output"))
         if wrong := self._length_gap(summary, main, lambda: self._other_lengths(main)):
             gap = f"{gap} {wrong}" if gap else wrong
-        if note := self._send_back(summary, main, gap):
+        if back := self._send_back(summary, main, gap):
+            note, page = back
             if main.get("notes"):  # the model learns that its edges were not used
                 plain = self._ignored_line(main.get("ignored") or 0)
                 return self._rejected(
-                    f"{note} {plain}".strip(), f"{note} {' '.join(main['notes'])}"
+                    f"{page} {plain}".strip(), f"{note} {' '.join(main['notes'])}"
                 )
-            return self._rejected(note, note)
-        if gap:  # a summary that claims what the ops do not do is replaced by what they do
-            summary = self._true_summary(main)
+            return self._rejected(page, note)
+        changed = bool(gap)  # a summary that claims what the ops do not do: see _finished
         raw = args.get("suggestions")
         target = self.intent.target_seconds
         if target and self._candidates:  # a sent-back one may be closer than this retry
             was = self._closest()
             if was is not None and self._rank(was[1]) < self._rank(main):
-                summary, main = was
+                summary, main, changed = was
                 raw = []  # its suggestions were not kept
-        if target and self._rank(main)[0]:  # never shown over the length by more than 15%
-            over = main["length"] - target
+        if target and self._rank(main)[0]:  # never shown over the length asked
             note = (
                 f"This proposal makes {main['length']:.0f} s of the {target:.0f} s asked; "
-                f"cut about {over:.0f} s (shorten or remove clips) and propose again."
+                f"cut about {main['length'] - target:.0f} s (shorten or remove clips) and "
+                "propose again."
             )
-            return self._rejected(note, note)
-        summary, edges = self._reserve(summary, main)
-        summary, main = self._paced(*self._filled(summary, main))
-        summary = self._noted(summary, main, edges)
+            return self._rejected(self._over_line(main["length"]), note)
+        summary, main = self._finished(summary, main, changed)
         own = self._cut_suggestion(main)
         suggestions = [own] if own is not None else []
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
@@ -291,23 +345,28 @@ class Proposing:
         return f"{who} added at {'its' if count == 1 else 'their'} own length: the times asked did not fit."
 
     @staticmethod
-    def _reserve(summary: str, main: dict[str, Any]) -> tuple[str, str]:
-        """``(summary, note)``: the user's line on the adds whose edges were ignored (the
-        model's own notes stay in ``main["notes"]`` for its send-back) and those of the range
-        ops (``main["adjustments"]``), and the summary cut to leave room for them and for the
-        fill's own notes."""
+    def _edge_note(main: dict[str, Any], room: int) -> str:
+        """The user's line on the adds whose edges were ignored and one on each range op
+        (``main["adjustments"]``; the model's own notes stay in ``main["notes"]`` for its
+        send-back), as one note of at most ``room`` characters: the first
+        :data:`MAX_EDGE_LINES` lines, then "and N more changes". Lines that do not fit the room
+        are left out of the shown ones and counted in the N."""
         lines = [Proposing._ignored_line(main.get("ignored") or 0), *main.get("adjustments", [])]
-        note = " ".join(line for line in lines if line)
-        if not note:
-            return summary, ""
-        return summary.strip()[: max(MAX_SUMMARY - 200 - len(note) - 1, 100)], note
+        lines = [line for line in lines if line]
+        shown = lines[:MAX_EDGE_LINES]
+        while True:
+            more = len(lines) - len(shown)
+            tail = [f"and {more} more change{'s' * (more != 1)}."] if more else []
+            note = " ".join([*shown, *tail])
+            if len(note) <= room or not shown:
+                return note if len(note) <= room else ""
+            shown.pop()
 
     @staticmethod
-    def _noted(summary: str, main: dict[str, Any], note: str) -> str:
-        """``summary`` with the edge ``note`` after it; the proposal ``main`` loses its notes."""
+    def _noted(main: dict[str, Any]) -> None:
+        """The proposal ``main`` loses its notes (they are in the summary or the send-back)."""
         for key in ("notes", "ignored", "adjustments"):
             main.pop(key, None)
-        return f"{summary.strip()} {note}" if note else summary
 
     def _rejected(self, reason: str, result: str) -> tuple[str, bool]:
         """Tell the model ``result`` (the turn goes on) and the page ``reason`` (a muted line of
@@ -354,9 +413,71 @@ class Proposing:
 
     @staticmethod
     def _true_summary(main: dict[str, Any]) -> str:
-        """A summary made from the diff, for a proposal whose own summary says too much."""
+        """What a proposal changes, made from the diff."""
         counts = change_counts(main["diff"], main.get("color"), main.get("output"))
         return f"Changes: {counts}; {main['length']:.0f} s in all."
+
+    def _finished(
+        self, summary: str, main: dict[str, Any], changed: bool
+    ) -> tuple[str, dict[str, Any]]:
+        """``(summary, proposal)`` as shown, within :data:`MAX_SUMMARY`: the model's text, then
+        the fill's (:meth:`_filled`) and pace's (:meth:`_paced`) notes, the edge note
+        (:meth:`_edge_note`) and, when ``changed`` (the model's summary says a change the ops do
+        not make), what the proposal shown does (#1478). Only the model's text and the edge
+        note are cut."""
+        code, main = self._paced(*self._filled("", main))  # the fill's and the pace's notes
+        code = code.strip()
+        changes = f" ({self._true_summary(main)})" if changed else ""
+        # the code's notes are kept in full; the edge note is capped and fits what they leave,
+        # the model's own text takes what is left of the summary and is cut first
+        edges = self._edge_note(main, MAX_SUMMARY - len(changes) - len(code) - MIN_MODEL_TEXT - 2)
+        self._noted(main)
+        notes = " ".join(part for part in (code, edges) if part)
+        text = summary.strip()[: max(MAX_SUMMARY - len(notes) - len(changes) - 1, 0)].strip()
+        return f"{text} {notes}".strip() + changes, main
+
+    def _window(self) -> tuple[float | None, float | None]:
+        """``(low, high)``: the lengths a proposal may have for the length asked (None: no
+        bound). About a length: within :data:`TOLERANCE` of it; at most: up to it, no lower
+        bound; at least: from it, no upper bound (#1478). ``(None, None)`` without a length."""
+        target = self.intent.target_seconds
+        if not target:
+            return None, None
+        bound = self.intent.length_bound
+        if bound == intent.AT_MOST:
+            return None, target
+        if bound == intent.AT_LEAST:
+            return target, None
+        return target * (1 - TOLERANCE), target * (1 + TOLERANCE)
+
+    def _short(self, seconds: float) -> bool:
+        """Whether ``seconds`` is under the length asked (:meth:`_window`)."""
+        low = self._window()[0]
+        return low is not None and seconds < low
+
+    def _over(self, seconds: float) -> bool:
+        """Whether ``seconds`` is over the length asked (:meth:`_window`)."""
+        high = self._window()[1]
+        return high is not None and seconds > high
+
+    def _asks_less(self, have: float) -> bool:
+        """Whether the length asked means taking time off a sequence of ``have`` seconds."""
+        target = self.intent.target_seconds
+        if not target or self.intent.length_bound == intent.AT_LEAST:
+            return False
+        if self.intent.length_bound == intent.AT_MOST:
+            return target < have
+        return target < have * (1 - TOLERANCE)
+
+    def _over_line(self, seconds: float) -> str:
+        """The page's line for a proposal sent back for being over the length asked."""
+        target = self.intent.target_seconds or 0.0
+        return f"The proposal was {seconds:.0f} s, over the {target:.0f} s asked; asked again."
+
+    def _short_line(self, seconds: float) -> str:
+        """The page's line for a proposal sent back for being short of the length asked."""
+        target = self.intent.target_seconds or 0.0
+        return f"The proposal was {seconds:.0f} s, short of the {target:.0f} s asked; asked again."
 
     def _kind(self, item: Mapping[str, Any]) -> str:
         """What a moment is, for a fill that has no search to go by: its ``kind``, else its
@@ -376,12 +497,11 @@ class Proposing:
         the user to review. False when the message asks no edit, nothing is short or there is
         nothing to fill it with. An advice question (:func:`intent.asks_advice`) gets none."""
         p = self.project
-        target = self.intent.target_seconds
-        if not target or self.intent.advice:
+        if not self.intent.target_seconds or self.intent.advice:
             return False
         planned = p.edges.plan(p.segments) if p.edges is not None else None
         have = length(p.segments, planned)
-        if have >= target * (1 - TOLERANCE):
+        if not self._short(have):
             return False
         base = {"ops": [], "after": [dict(s) for s in p.segments], "diff": [], "length": have}
         why = " (the assistant didn't propose an edit)"
@@ -399,13 +519,17 @@ class Proposing:
         (:func:`topup.top_up`): real ops marked ``auto``, their rows and the summary say so."""
         p = self.project
         target = self.intent.target_seconds
-        if not target or main["length"] >= target * (1 - TOLERANCE):
+        if not target or not self._short(main["length"]):
             return summary, main
         goal = f"~{int(target) // 60}:{int(target) % 60:02d}"
+        low, high = self._window()
+        # at least a length: fill to a little over it, as about a length is filled to it
+        aim = target * (1 + TOLERANCE) if self.intent.length_bound == intent.AT_LEAST else target
         found = top_up(
             main,
-            target=target,
-            tolerance=TOLERANCE,
+            target=aim,
+            low=low or 0.0,
+            high=high,
             evaluate=lambda ops: self._checked_real(ops)[0],
             before=p.segments,
             candidates={c["id"]: c for c in [*p.candidates, *self.found]},
@@ -428,8 +552,9 @@ class Proposing:
         parts = []
         if found.lengthened:
             parts.append(f"lengthened {len(set(found.lengthened))} clips")
-        if found.added:
-            parts.append(f"added {len(found.added)} from your searches")
+        if found.added:  # where they came from: the searches, else the sequence's own kinds
+            where = "from your searches" if self._searches else "more of the kinds in the sequence"
+            parts.append(f"added {len(found.added)} {where}")
         head = (f"to reach {goal}" if found.reached else f"towards {goal}") + why
         done["auto"] = {
             "target": target,
@@ -475,7 +600,6 @@ class Proposing:
             return summary, main
         p = self.project
         pool = {c["id"]: c for c in [*p.candidates, *self.found]}
-        target = self.intent.target_seconds
         found = pacing.pace(
             main,
             kind_of=self._pace_kind,
@@ -483,7 +607,7 @@ class Proposing:
             candidates=pool,
             searched=self._searches,
             dialogue=self.intent.dialogue,
-            upper=target * (1 + TOLERANCE) if target else None,
+            upper=self._window()[1],
             removable=(main.get("auto") or {}).get("added", []),
         )
         if found is None:
@@ -525,53 +649,62 @@ class Proposing:
         note = " ".join(parts)
         return f"{text[: MAX_SUMMARY - len(note) - 1]} {note}".strip(), done
 
-    def _send_back(self, summary: str, main: dict[str, Any], gap: str | None = None) -> str | None:
-        """Why a valid proposal goes back to the model, once a turn for each problem: it makes
-        less than the length the user asked for, or its summary says a change the ops do not
-        make, or sets the export without the message asking for it (#1385). None: accept it."""
+    def _send_back(
+        self, summary: str, main: dict[str, Any], gap: str | None = None
+    ) -> tuple[str, str] | None:
+        """``(for the model, for the page)``: why a valid proposal goes back to the model, or
+        None to accept it. It goes back when it is outside the length asked (:meth:`_window`),
+        up to :data:`MAX_LENGTH_BACKS` times a turn; then also for a summary that says a change
+        the ops do not make (once a turn: a summary alone sends nothing back, it gets the ops'
+        changes next to it instead); and, once a turn, for a set_output op the message did not
+        ask for (#1385). The page's line for a proposal over the length is a plain one."""
         notes: list[str] = []
+        page: list[str] = []
         have = main["length"]
         by_length = False
         target = self.intent.target_seconds
         if target and self._length_backs < MAX_LENGTH_BACKS:
-            need = target - have
-            if abs(need) > target * TOLERANCE:
+            short, over = self._short(have), self._over(have)
+            if short or over:
                 self._length_backs += 1
                 by_length = True
+                need = target - have
                 fix = (
                     f"add about {need:.0f} s more (extend clips within their room or add moments)"
-                    if need > 0
+                    if short
                     else f"cut about {-need:.0f} s (shorten or remove clips)"
                 )
-                notes.append(
-                    f"This proposal makes {have:.0f} s of the {target:.0f} s asked; {fix} "
-                    "and propose again."
-                )
-        # a summary alone is no reason to send a proposal back: it gets a true one instead
+                note = f"This proposal makes {have:.0f} s of the {target:.0f} s asked; {fix} and propose again."
+                notes.append(note)
+                page.append(self._over_line(have) if over else self._short_line(have))
         if by_length and gap and "summary" not in self._sent_back:
             self._sent_back.add("summary")
             notes.append(gap)
+            page.append(gap)
         # a set_output op on a turn that did not ask to change the export: asked once, the second
         # proposal goes through
         unasked = bool(main.get("output")) and not self.intent.output and not self._output_sent_back
         if unasked:
             self._output_sent_back = True
             notes.append(OUTPUT_NOT_ASKED)
-        # a candidate to offer later, with a summary that says what its ops do; never one with
-        # the export change nobody asked for
+            page.append(OUTPUT_NOT_ASKED)
+        # a candidate to offer later, with the ops' changes next to a summary that says more;
+        # never one with the export change nobody asked for
         if by_length and not unasked:
-            self._candidates.append((self._true_summary(main) if gap else summary, main))
-        return " ".join(notes) or None
+            self._candidates.append((summary, main, bool(gap)))
+        return (" ".join(notes), " ".join(page)) if notes else None
 
-    def _rank(self, main: dict[str, Any]) -> tuple[bool, float]:
-        """Sort key of a proposal against the asked length: one over it by more than the
-        tolerance loses to any other, then the closest."""
+    def _rank(self, main: dict[str, Any]) -> tuple[bool, bool, float]:
+        """Sort key of a proposal against the asked length: one over it (:meth:`_over`) loses
+        to any other, one short of it (:meth:`_short`) to any inside it, then the closest
+        (at least 120 s: 160 s is inside, 100 s short)."""
+        have = main["length"]
         target = self.intent.target_seconds or 0.0
-        return main["length"] > target * (1 + TOLERANCE), abs(main["length"] - target)
+        return self._over(have), self._short(have), abs(have - target)
 
-    def _closest(self) -> tuple[str, dict[str, Any]] | None:
-        """The sent-back proposal closest to the asked length, never one over it by more than
-        the tolerance."""
+    def _closest(self) -> tuple[str, dict[str, Any], bool] | None:
+        """The sent-back proposal closest to the asked length, never one over it: its summary,
+        the proposal and whether the summary says a change the ops do not make."""
         best = min(self._candidates, key=lambda c: self._rank(c[1]), default=None)
         return best if best is not None and not self._rank(best[1])[0] else None
 
@@ -581,9 +714,7 @@ class Proposing:
         found = self._closest()
         if found is None:
             return False
-        summary, edges = self._reserve(*found)
-        summary, main = self._paced(*self._filled(summary, found[1]))
-        summary = self._noted(summary, main, edges)
+        summary, main = self._finished(*found)
         self._candidates = []
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         return self._emit({**event, "suggestions": []})

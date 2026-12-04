@@ -195,6 +195,19 @@ def test_the_target_is_in_the_context() -> None:
     assert "asked for about 240 s. The sequence is 24 s now (216 s short)" in msgs[1]["content"]
 
 
+def test_a_sequence_over_a_lower_bound_has_met_it() -> None:
+    table = context.MomentTable(list(CANDS), list(SEQ))  # 24 s
+    plan = context.budget(8192)
+
+    def goal(target: float) -> str:
+        return context.build_messages(table, [], "hi", plan, target=target, bound="at_least")[1][
+            "content"
+        ]
+
+    assert "asked for at least 20 s. The sequence is 24 s now (met)" in goal(20)
+    assert "asked for at least 60 s. The sequence is 24 s now (36 s short)" in goal(60)
+
+
 def test_scores_are_0_100_except_the_visual_pool_which_is_0_10() -> None:
     plain = context.MomentTable(list(CANDS), [])
     both = context.MomentTable([*CANDS, {**CANDS[0], "id": "v1", "pool": "visual"}], [])
@@ -229,7 +242,7 @@ def test_a_proposal_short_of_the_asked_length_is_sent_back_three_times_then_take
     sent_back = fake.requests[1]["messages"][-1]["content"]
     assert "makes 34 s of the 240 s asked; add about 206 s more" in sent_back
     assert kinds(turn) == ["rejected"] * 3 + ["proposal"]  # the fourth is accepted as it is
-    assert "34 s of the 240 s" in turn.view()["events"][0]["text"]
+    assert "was 34 s, short of the 240 s" in turn.view()["events"][0]["text"]
     assert turn.view()["events"][3]["length"] > 34.0  # topped up by code
     assert turn.view()["events"][3]["auto"]["lengthened"]
 
@@ -258,20 +271,24 @@ def test_the_length_checked_is_the_exported_one() -> None:
     assert kinds(turn) == ["rejected"] * 3 + ["proposal"]
 
 
-# -- a summary that claims what the ops do not do is sent back once --------------------------------
+# -- a summary that claims what the ops do not do gets the ops' changes after it ------------------
 
 
-def test_a_summary_that_claims_a_change_the_ops_do_not_make_is_replaced_by_a_true_one() -> None:
+def test_a_summary_that_claims_a_change_the_ops_do_not_make_gets_the_changes_after_it() -> None:
     add = {"op": "add", "id": "m1"}
     fake = FakeProvider([propose("Extended the jump and added the laugh", add)])
     turn = run(fake, "add the laugh")
     assert turn.status == "done", turn.error
     assert kinds(turn) == ["proposal"]  # a summary alone does not lose the proposal
-    assert turn.view()["events"][0]["summary"] == "Changes: 1 added; 34 s in all."
+    # the model's words stay, what the ops do follows them (#1478)
+    want = "Extended the jump and added the laugh (Changes: 1 added; 34 s in all.)"
+    assert turn.view()["events"][0]["summary"] == want
     # inside the asked length the same (24 + 10 = 34 s of 30)
     turn = run(FakeProvider([propose("Extended the jump", add)]), "make it 30 s")
     assert kinds(turn) == ["proposal"]
-    assert turn.view()["events"][0]["summary"].startswith("Changes:")
+    assert (
+        turn.view()["events"][0]["summary"] == "Extended the jump (Changes: 1 added; 34 s in all.)"
+    )
     # outside it, the length is what sends it back, and the summary is told with it once
     fake = FakeProvider([propose("Extended the jump", add)] * 2)
     run(fake, "make it 90 s")
@@ -372,7 +389,7 @@ def test_a_rejected_attempt_is_an_event_saved_with_the_turn(caplog) -> None:
 
 
 def test_the_vision_role_keeps_the_models_own_sampling() -> None:
-    chat = providers.OllamaProvider("http://h:1", "m", 8192)
+    chat = providers.OllamaProvider("http://h:1", "qwen3.5:9b", 8192)
     assert chat.options() == {
         "num_ctx": 8192,
         "temperature": providers.CHAT_TEMPERATURE,
@@ -381,6 +398,8 @@ def test_the_vision_role_keeps_the_models_own_sampling() -> None:
         "top_p": 0.95,
         "num_predict": 16384,
     }
+    other = providers.OllamaProvider("http://h:1", "m", 8192)  # qwen's values only for qwen
+    assert other.options() == {"num_ctx": 8192, "num_predict": 16384}  # top_p too (#1478)
     seen = providers.make_vision(providers.AssistantSettings("ollama", "m", "http://h:1", 8192))
     assert isinstance(seen, providers.OllamaProvider) and seen.options() == {"num_ctx": 8192}
 
@@ -1008,8 +1027,12 @@ def test_too_long_is_sent_back_too_and_a_retry_further_off_falls_back_on_the_fir
     final = turn.view()["events"][-1]
     # the retry made 14 s: the first (34 s) is kept and topped up by code to the target
     assert final["kind"] == "proposal" and final["length"] >= 51 and final["auto"]
-    over = run(FakeProvider([propose("Add the laugh", long_add)] * 2), "make it 20 s")
-    assert "cut about 14 s" in over.view()["events"][0]["text"]
+    fake = FakeProvider([propose("Add the laugh", long_add)] * 2)
+    over = run(fake, "make it 20 s")
+    # the model is told what to cut, the page gets a plain line (#1478)
+    assert "cut about 14 s" in fake.requests[1]["messages"][-1]["content"]
+    page = "The proposal was 34 s, over the 20 s asked; asked again."
+    assert over.view()["events"][0]["text"] == page
 
 
 def test_a_model_that_answers_in_text_or_runs_out_of_rounds_gets_the_earlier_proposal() -> None:
@@ -1161,7 +1184,10 @@ def test_a_length_is_sent_back_up_to_three_times_then_the_closest_is_offered() -
     fake = FakeProvider([add(20), add(14), add(30), add(15)])
     turn = run(fake, "make it 240 s")
     texts = [e["text"] for e in turn.view()["events"] if e["kind"] == "rejected"]
-    assert len(texts) == 3 and "makes 34 s of the 240 s asked; add about 206 s more" in texts[0]
+    assert (
+        len(texts) == 3
+        and "The proposal was 34 s, short of the 240 s asked; asked again." in texts[0]
+    )
     assert "makes 38 s" not in texts[1] and "still" not in texts[0]
     final = turn.view()["events"][-1]
     assert final["kind"] == "proposal"
@@ -1169,7 +1195,7 @@ def test_a_length_is_sent_back_up_to_three_times_then_the_closest_is_offered() -
     assert final["length"] > 44.0 and final["auto"]  # topped up from the 44 s one
 
 
-def test_the_fallback_is_never_over_the_tolerance_and_never_one_with_a_false_summary() -> None:
+def test_the_fallback_is_never_over_the_tolerance_and_a_false_summary_gets_the_changes() -> None:
     long_add = {"op": "add", "id": "m1", "start": 10, "end": 20}  # 34 s of 30 s: over the +15%? no
     fake = FakeProvider(
         [propose("Add the laugh", long_add)] * 3 + [call("find_moments", query="x")] * 8
@@ -1177,13 +1203,15 @@ def test_the_fallback_is_never_over_the_tolerance_and_never_one_with_a_false_sum
     # 34 s against 20 s is over +15%: no fallback to offer, the turn ends without a proposal
     turn = run(fake, "make it 20 s")
     assert "proposal" not in kinds(turn)
-    # a proposal sent back for a false summary is no candidate
+    # a proposal sent back with a false summary is offered with what its ops do after it
     lie = propose("Extended the jump", {"op": "add", "id": "m1"})  # short of 240 s too
     fake = FakeProvider([lie, *[call("find_moments", query="x")] * 8])
     turn = run(fake, "make it 240 s")
     offered = turn.view()["events"][-1]
-    assert offered["kind"] == "proposal" and offered["summary"].startswith("Changes: 1 added")
-    assert "Extended" not in offered["summary"]
+    assert offered["kind"] == "proposal"
+    # the fill's note, then what the proposal shown does, last (#1478)
+    want = "Extended the jump Auto-filled towards ~4:00: lengthened 4 clips; now 74 s. "
+    assert offered["summary"] == f"{want}(Changes: 1 added, 3 lengthened; 74 s in all.)"
 
 
 def test_ops_followed_by_punctuation_are_taken_and_other_text_is_not() -> None:
@@ -1297,6 +1325,9 @@ def test_a_length_claim_in_a_summary_is_checked_against_the_exported_length(
         assert "makes 34 s as exported" in gap and f"says the sequence is {claimed:.0f} s" in gap
 
 
+LIE_TEXT = "Added the laugh; now about 3 minutes."
+
+
 def test_a_claim_that_fits_the_change_or_a_clip_is_not_flagged() -> None:
     # read as the sequence's, but it is the change in length or one clip's length
     assert session.Turn._length_gap("Added the laugh; now 10 s.", {"length": 34.0}) is not None
@@ -1310,7 +1341,7 @@ def test_a_claim_that_fits_the_change_or_a_clip_is_not_flagged() -> None:
         assert event.view()["events"][-1]["summary"] == summary
     lie = propose("Added the laugh; now about 3 minutes.", {"op": "add", "id": "m1"})
     event = run(FakeProvider([lie]), "add the laugh").view()["events"][-1]
-    assert event["summary"] == "Changes: 1 added; 34 s in all."
+    assert event["summary"] == f"{LIE_TEXT} (Changes: 1 added; 34 s in all.)"
 
 
 @pytest.mark.parametrize("text", ["add the laugh", "make it 34 s"])
@@ -1320,7 +1351,7 @@ def test_a_wrong_length_claim_is_flagged_with_or_without_a_target(text: str) -> 
     turn = run(FakeProvider([lie]), text)
     event = turn.view()["events"][-1]
     assert event["kind"] == "proposal" and event["length"] == 34.0
-    assert event["summary"] == "Changes: 1 added; 34 s in all."
+    assert event["summary"] == f"{LIE_TEXT} (Changes: 1 added; 34 s in all.)"
     true = propose("Added the laugh; now about 34 s long.", {"op": "add", "id": "m1"})
     event = run(FakeProvider([true]), text).view()["events"][-1]
     assert event["summary"] == "Added the laugh; now about 34 s long."
@@ -1389,7 +1420,8 @@ def fill(target: float, searched=(), snap=None, extra_cands=()):
     return topup.top_up(
         start,
         target=target,
-        tolerance=0.15,
+        low=target * 0.85,
+        high=target * 1.15,
         evaluate=evaluator(snap),
         before=SEQ,
         candidates={c["id"]: c for c in [*CANDS, *extra_cands]},
@@ -1531,7 +1563,8 @@ def test_adds_take_one_hit_from_each_search_in_turn() -> None:
     got = topup.top_up(
         start,
         target=60,
-        tolerance=0.15,
+        low=51.0,
+        high=69.0,
         evaluate=evaluate,
         before=SEQ,
         candidates={c["id"]: c for c in [*CANDS, *cands]},
@@ -1978,3 +2011,111 @@ def test_a_file_rewritten_while_a_plan_reads_it_is_planned_again(
     assert len(planning["calls"]) == 2 and planning["calls"][-1]["language"] == "de"
     fresh = edges.EdgePlanner(tmp_path, lambda s: tmp_path / Path(s).name)
     assert got == fresh.plan(SEQ)
+
+
+# -- a length's bound (#1478) -----------------------------------------------------------------
+
+BOUNDED = [
+    # under 2 minutes: anything over goes back, nothing under it is short
+    ("keep it under 2 minutes", 90.0, False, False),
+    ("keep it under 2 minutes", 120.0, False, False),
+    ("keep it under 2 minutes", 170.0, False, True),
+    ("keep it under 2 minutes", 121.0, False, True),  # no slack over an upper bound
+    # at least 2 minutes: short under it, never over
+    ("at least 2 minutes please", 90.0, True, False),
+    ("at least 2 minutes please", 120.0, False, False),
+    ("at least 2 minutes please", 170.0, False, False),
+    # about 2 minutes: within 15% either way
+    ("make it about 2 minutes", 90.0, True, False),
+    ("make it about 2 minutes", 120.0, False, False),
+    ("make it about 2 minutes", 170.0, False, True),
+]
+
+
+@pytest.mark.parametrize(("text", "have", "short", "over"), BOUNDED)
+def test_a_proposal_is_measured_against_the_bound_asked(
+    text: str, have: float, short: bool, over: bool
+) -> None:
+    turn = session.Turn(FakeProvider([]), project(), text)
+    assert turn.intent.target_seconds == 120.0
+    assert (turn._short(have), turn._over(have)) == (short, over)
+
+
+def test_under_a_length_takes_nothing_off_a_shorter_sequence_and_is_not_filled() -> None:
+    turn = session.Turn(FakeProvider([]), project(), "keep it under 2 minutes")
+    assert turn._asks_less(90.0) is False and turn._asks_less(150.0) is True
+    main = {"ops": [], "after": [dict(r) for r in SEQ], "diff": [], "length": 24.0}
+    assert turn._filled("Kept it short.", main) == ("Kept it short.", main)  # no top-up
+    at_least = session.Turn(FakeProvider([]), project(), "at least 2 minutes please")
+    assert at_least._asks_less(500.0) is False  # a lower bound never asks for less
+
+
+def test_an_over_proposal_is_sent_back_with_a_plain_page_line() -> None:
+    long_add = {"op": "add", "id": "m1", "start": 10, "end": 20}  # 34 s
+    fake = FakeProvider([propose("Add the laugh", long_add)] * 2)
+    turn = run(fake, "keep it under 30 s")
+    page = "The proposal was 34 s, over the 30 s asked; asked again."
+    first = turn.view()["events"][0]
+    assert (first["kind"], first["text"]) == ("rejected", page)
+    assert "cut about 4 s" in fake.requests[1]["messages"][-1]["content"]
+
+
+def test_at_least_a_length_is_filled_to_a_little_over_it() -> None:
+    add = propose("Add the laugh", {"op": "add", "id": "m1"})
+    fake = FakeProvider([call("find_moments", query="crash laugh"), add, add, add, add])
+    event = next(
+        e for e in run(fake, "make it at least 60 s").view()["events"] if e["kind"] == "proposal"
+    )
+    assert event["auto"]["target"] == 60.0 and event["length"] >= 60.0
+
+
+def test_at_least_a_length_keeps_a_retry_over_it_before_an_earlier_one_short_of_it() -> None:
+    # 90 s now; c1 makes 100 s (short of at least 120 s, sent back), c2 makes 160 s: inside the
+    # bound, so it is shown although the 100 s one was nearer 120 s
+    cands = [
+        {"id": "c1", "source": A, "start": 100.0, "end": 110.0, "score": 90, "label": "laugh"},
+        {"id": "c2", "source": A, "start": 200.0, "end": 270.0, "score": 80, "label": "run"},
+    ]
+    seq = [{"id": "x1", "source": A, "start": 0.0, "end": 90.0, "label": "start"}]
+    p = session.Project(cands, seq, ops.Durations({A: 300.0}, lambda _p: None), "", "key0")
+    fake = FakeProvider(
+        [
+            propose("Add the laugh", {"op": "add", "id": "m1"}),
+            propose("Add the run", {"op": "add", "id": "m2"}),
+        ]
+    )
+    turn = run(fake, "make it at least 2 minutes", proj=p)
+    assert kinds(turn) == ["rejected", "proposal"]
+    shown = turn.view()["events"][-1]
+    assert shown["length"] == 160.0 and shown["summary"] == "Add the run"
+
+
+def test_the_changes_note_survives_the_fill_cut_of_a_long_summary() -> None:
+    lie = "Extended the jump " + "and kept the rest as it was " * 16  # about 470 characters
+    assert len(lie) > 450
+    add = {"op": "add", "id": "m1"}  # 34 s of 240 s: filled
+    fake = FakeProvider([propose(lie, add), *[call("find_moments", query="x")] * 8])
+    offered = run(fake, "make it 240 s").view()["events"][-1]
+    assert offered["kind"] == "proposal"
+    summary = offered["summary"]
+    assert summary.startswith("Extended the jump and kept") and len(summary) <= 500
+    assert "Auto-filled" in summary or "Still" in summary  # the fill's note is kept
+    assert summary.endswith(f"; {offered['length']:.0f} s in all.)") and "(Changes: " in summary
+
+
+def test_a_fill_without_searches_names_the_kinds_of_the_sequence() -> None:
+    p = session.Project(list(KINDS), list(KSEQ), durations(), "", "key0")
+    said = text_reply("I would add a few more views.")
+    event = run(FakeProvider([said, said]), "make it 40 s", proj=p).view()["events"][1]
+    added = len(event["auto"]["added"])
+    assert added and f"added {added} more of the kinds in the sequence" in event["summary"]
+    assert "searches" not in event["summary"]
+
+
+def test_drop_as_a_noun_claims_no_removal() -> None:
+    adds = [{"changes": ["added"]}] * 3
+    assert ops.summary_gap("Added the sick drop and 2 more.", adds) is None
+    assert ops.summary_gap("We drop m2 next.", adds) is None  # a bare drop never claims
+    assert ops.summary_gap("Drops of rain on the lens.", adds) is None
+    for claim in ("This drops the intro.", "Dropped m3.", "Dropping the crash."):
+        assert ops.summary_gap(claim, adds) is not None, claim

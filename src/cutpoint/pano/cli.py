@@ -527,6 +527,7 @@ def cmd_status(a: argparse.Namespace) -> None:
         return
     project = _project(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     report = []
     for c in _clips(project):
         sdk = sdk_output(c)
@@ -623,11 +624,11 @@ def _layer_inputs(source: str) -> Any:
         return None
 
 
-def _axis_key(fwd: Any, det_frame: Any, wearer: Any) -> Any:
-    """``fwd`` of :func:`_plan_key`: ``None`` for the default axis, else the axis, the
-    views' detector frame and the upright wearer model (``geometry.UPRIGHT_WEARER``; upright
-    paths planned without ``det_frame`` or with another wearer model are re-planned)."""
-    return None if fwd is None else [fwd, det_frame, wearer]
+def _axis_key(fwd: Any, wearer: Any) -> Any:
+    """``fwd`` of :func:`_plan_key`: ``None`` for the default axis, else the axis and the
+    upright wearer model (``geometry.UPRIGHT_WEARER``; upright paths planned with another
+    wearer model are re-planned)."""
+    return None if fwd is None else [fwd, wearer]
 
 
 def _reusable(out_dir: Path) -> dict[str, tuple[str, dict[str, Any]]]:
@@ -652,7 +653,7 @@ def _reusable(out_dir: Path) -> dict[str, tuple[str, dict[str, Any]]]:
             path.get("kind"),
             path.get("vertical"),
             path.get("params"),
-            _axis_key(path.get("forward_axis"), path.get("det_frame"), path.get("wearer_model")),
+            _axis_key(path.get("forward_axis"), path.get("wearer_model")),
             path.get("prompts"),
             path.get("inputs"),
         )
@@ -754,6 +755,7 @@ def cmd_director(a: argparse.Namespace) -> None:
 
     project = _project(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     clips = load(project)
     if not clips:  # before any folder is created
         raise _no_pano(project)
@@ -844,7 +846,6 @@ def _director_segments(
     the others are skipped with a ``not_a_360_clip`` warning."""
     from cutpoint.pano import director as D  # noqa: PLC0415
     from cutpoint.pano import geometry as G  # noqa: PLC0415
-    from cutpoint.pano import views as VW  # noqa: PLC0415
     from cutpoint.pano.project import clip_for  # noqa: PLC0415
     from cutpoint.utils import slugify  # noqa: PLC0415
 
@@ -858,11 +859,7 @@ def _director_segments(
         p = D.params_for(m.get("kind"))
         p = asdict(D.with_params(p, overrides) if overrides else p)
         fwd = G.cached_forward_axis(Path(clip.source))
-        fwd = (
-            _axis_key(fwd, VW.DET_FRAME, G.UPRIGHT_WEARER)
-            if fwd != G.axis_name(G.FORWARD_V)
-            else None
-        )
+        fwd = _axis_key(fwd, G.UPRIGHT_WEARER) if fwd != G.axis_name(G.FORWARD_V) else None
         inputs = _layer_inputs(clip.source)
         key = _plan_key(
             clip.clip_id, m["start"], m["end"], m.get("kind"), a.vertical, p, fwd, prompts, inputs
@@ -1067,6 +1064,7 @@ def cmd_stitch(a: argparse.Namespace) -> None:
         )
     project = _project(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     clips = load(project)
     chosen: dict[str, Any] = {}
     if a.clips:
@@ -1183,6 +1181,9 @@ def cmd_qa(a: argparse.Namespace) -> None:
 
         report = run_paths_qa(qa_dir, fps=fps)
     else:
+        from cutpoint.pano.qa import _project_of  # noqa: PLC0415
+
+        runstate.heal(_project_of(qa_dir))  # activity.json is read: undo a half-done save first
         _require_detector()  # before the CLIP load and the qa folder
         size = parse_size(QA_SIZE) if a.size is None else a.size
         report = run_qa(qa_dir, fps=fps, size=size, json_only=a.json_only)
@@ -1283,6 +1284,7 @@ def cmd_repair(a: argparse.Namespace) -> None:
 
     project = _project(a.project)
     jsonout.set_project(project)
+    runstate.heal(project)  # a save a kill stopped midway is undone before the files are read
     out = Path(a.out) if a.out else None
     rep = repair(
         project,

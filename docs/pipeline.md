@@ -105,7 +105,7 @@ flowchart TD
     U -->|yes| OCR["HUD text check: OCR of 8 frames, text that stays in place, less clocks, dates and subtitles (cached; in lite a screen-text cue without OCR, which makes gameplay ambiguous at most)"]
     U -->|no| V
     OCR --> V{{"Still unsure, or General by camera tags alone (no telemetry)?"}}
-    V -->|yes| VIS["Vision check: 6 frames to the vision model (cached; skipped in lite, without consent, or with --no-vision)"]
+    V -->|yes| VIS["Vision check: 6 frames to the vision model (cached; skipped without a model or consent, or with --no-vision)"]
     V -->|no| T
     VIS --> T
     T{{"Telemetry in at least half of the footage?"}}
