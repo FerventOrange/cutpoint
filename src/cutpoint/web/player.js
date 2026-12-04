@@ -1,7 +1,7 @@
 // cutpoint editing workspace: the stage players, the source proxies they play and the seek slider.
 import { api, startSession } from './api.js';
 import { $, baseName, fmt, round2, setPlayerAspect } from './util.js';
-import { askDirector, blend, cued, current, cutPlay, directed, directorBad, drawRail, drawSbHead, durOf, exportedLen, fail, follow, FRAME, holdsClip, icon, inLoaded, loaded, offsetOf, ofSource, planned, playable, playhead, pollSources, precueCut, readyFor, refreshProject, renderPanoNote, S, seqCheck, seqClock, seqGo, seqNow, seqSeg, seqStop, srcOf, tenths } from './app.js';
+import { askDirector, blend, cued, current, cutPlay, directed, directorBad, drawRail, drawSbHead, durOf, exportedLen, fail, follow, FRAME, holdsClip, icon, inLoaded, loaded, offsetOf, ofSource, planned, playable, playhead, pollSources, precueCut, readyFor, refreshProject, renderPanoNote, S, seqCheck, seqClock, seqGo, seqNow, seqSeg, seqStop, setCaptions, srcOf, tenths } from './app.js';
 
 // Two stage players: the visible one (``v``) plays, the other preloads the next clip of "Play sequence".
 export const els = [$('#video'), $('#video2')];
@@ -177,6 +177,7 @@ function loadFile(src, p, t) {
   screenMsg('Loading video…');
   clearStall(); // another file: its own wait counts afresh
   v.src = p.url;
+  setCaptions(v, src, p);
   waitFor = null;
   if (resumeAt && src.path !== resumeAt.source) resumeAt = null; // another source: no resume
   showPlaying(!!resumeAt); // a new src stops playback without a pause event; a resume plays on
@@ -331,6 +332,7 @@ function stageVideo(seekC) {
 export function unload(el) {
   el.pause();
   el.removeAttribute('src');
+  el.querySelector('track')?.removeAttribute('src');
   delete el.dataset.url;
   delete el.dataset.offset;
   delete el.dataset.hi;
@@ -511,7 +513,9 @@ export function togglePlay() {
 }
 
 /** Listen on both players; only the visible one (``v``) drives the stage. */
-const onStage = (type, fn) => els.forEach((el) => el.addEventListener(type, (e) => el === v && fn(e)));
+const onStage = (type, fn) => els.forEach((el) => {
+  el.addEventListener(type, (e) => el === v && fn(e));
+});
 
 /** The play button is an icon; its name and tooltip say what a click does. */
 export function showPlaying(playing) {
@@ -621,9 +625,11 @@ export function bindPlayer() {
   });
   onStage('click', togglePlay);
   // the spare player seeks to the clip it preloads as soon as it knows the source
-  els.forEach((el) => el.addEventListener('loadedmetadata', () => {
-    if (el !== v && cued) el.currentTime = cued.vt;
-  }));
+  els.forEach((el) => {
+    el.addEventListener('loadedmetadata', () => {
+      if (el !== v && cued) el.currentTime = cued.vt;
+    });
+  });
   $('#playBtn').addEventListener('click', togglePlay);
   $('#retryBtn').addEventListener('click', () => {
     const c = current();

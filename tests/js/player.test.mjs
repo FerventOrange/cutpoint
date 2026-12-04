@@ -25,6 +25,7 @@ async function player(t, src = {}, extra = {}) {
   const project = () => ({ ...proxyProject(state.src), ...extra.project });
   const prepares = [];
   const page = await boot({
+    ...extra.boot,
     project: project(),
     routes: {
       'GET /api/projects/p1': () => project(),
@@ -478,4 +479,49 @@ test('preview volume and mute apply to every preview video and are remembered pe
     assert.ok(p.vids.every((v) => v.volume === 1 && !v.muted));
     p.page.close();
   }
+});
+
+/** jsdom has no text tracks: give each <track> a TextTrack-like ``track`` whose mode the page sets. */
+const textTracks = (window) => Object.defineProperty(window.HTMLTrackElement.prototype, 'track', {
+  configurable: true,
+  get() { return (this.__track ??= { mode: 'disabled' }); },
+});
+
+test('the CC button shows the transcript on both stage players, in file time, and is remembered per browser', async (t) => {
+  const p = await player(t, { windows: [win(4, 40)] }, { boot: { setup: textTracks } });
+  const cc = p.d.querySelector('.transport-end .cc-btn');
+  const tracks = [...p.d.querySelectorAll('#video track, #video2 track')];
+  assert.equal(tracks.length, 2);
+  assert.equal(cc.getAttribute('aria-label'), 'Captions');
+  assert.equal(cc.getAttribute('aria-pressed'), 'false', 'off by default');
+  assert.equal(cc.tagName, 'BUTTON', 'a native button: Enter and Space press it once');
+  p.loadWindow(36);
+  await p.wait();
+  // a window proxy starts at source time 4 s and ends at 40 s: the server shifts the words by that
+  const stage = tracks[0];
+  assert.equal(stage.getAttribute('src'), '/api/projects/p1/sources/s1/captions.vtt?t=x&offset=4&until=40');
+  assert.equal(stage.track.mode, 'disabled');
+  cc.click();
+  assert.equal(cc.getAttribute('aria-pressed'), 'true');
+  assert.equal(p.page.window.localStorage.getItem('cutpoint.captions'), '1');
+  assert.ok(tracks.every((el) => el.track.mode === 'showing'), 'both players show them');
+  // the whole proxy plays from 0 and has no end to give
+  await p.list({ status: 'ready' });
+  p.v.__media.paused = true;
+  p.v.__media.fire('pause');
+  await p.wait();
+  assert.equal(stage.getAttribute('src'), '/api/projects/p1/sources/s1/captions.vtt?t=x&offset=0');
+  assert.equal(stage.track.mode, 'showing', 'a new file keeps the choice');
+  cc.click();
+  assert.equal(cc.getAttribute('aria-pressed'), 'false');
+  assert.equal(p.page.window.localStorage.getItem('cutpoint.captions'), null, 'back at the default: nothing stored');
+  assert.ok(tracks.every((el) => el.track.mode === 'disabled'));
+});
+
+test('a reload with the captions on shows them on the first file', async (t) => {
+  const p = await player(t, { windows: [win(4, 40)] }, { boot: { setup: textTracks, storage: { 'cutpoint.captions': '1' } } });
+  assert.equal(p.d.querySelector('.cc-btn').getAttribute('aria-pressed'), 'true', 'a reload keeps it on');
+  p.loadWindow(36);
+  await p.wait();
+  assert.equal(p.d.querySelector('#video track').track.mode, 'showing');
 });

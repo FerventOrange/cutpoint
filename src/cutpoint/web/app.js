@@ -5,10 +5,10 @@ import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, f
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab } from './models.js';
 import { bindPlayer, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
-import { ADV, initKindFilter, initMomentFilters, initMomentOrder, initSideTabs, initSplitters, initTheme, initVolume, KEYS, NERD, previewVolume, renderAdvInUse, setTheme, showAdvExport, syncFilterMenu, theme, VERBOSE } from './prefs.js';
+import { ADV, initKindFilter, initMomentFilters, initMomentOrder, initSideTabs, initSplitters, initCaptions, initTheme, initVolume, KEYS, NERD, previewVolume, renderAdvInUse, setTheme, showAdvExport, syncFilterMenu, theme, VERBOSE } from './prefs.js';
 import { initStyleMenu, renderStyleMenu } from './style.js';
 // what chat.js, models.js, prefs.js, player.js and style.js use from here
-export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, outputChoice, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, shownName, showTab, srcOf, tenths };
+export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, outputChoice, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, setCaptions, shownName, showCaptions, showTab, srcOf, tenths };
 
 const MIN_CLIP = 0.1; // seconds
 const MARGIN = 10; // seconds: the least rail context around a moment; playback and trims use the whole source
@@ -94,6 +94,7 @@ const S = {
   advExportWas: false, // advExport when Settings opened, restored by Cancel or Escape
   verboseMoments: false, // Settings > Verbose moment labels: each tile's file, id and start-end
   verboseMomentsWas: false, // verboseMoments when Settings opened, restored by Cancel or Escape
+  captions: false, // the preview's CC button (prefs.js): the transcript's words show on the stage players
   singleKeys: true, // Settings > Single-key shortcuts: M, [, ], I and O act (off: only modifier shortcuts and keys inside controls)
   singleKeysWas: true, // singleKeys when Settings opened, restored by Cancel or Escape
   themeWas: 'graphite', // Settings > Theme when Settings opened, restored by Cancel or Escape
@@ -1329,7 +1330,10 @@ function renderNerdStats(c = current()) {
   const el = $('#signals');
   const cand = S.nerdStats ? c?.cand : null;
   el.hidden = !cand;
-  if (!cand) return (el.textContent = '');
+  if (!cand) {
+    el.textContent = '';
+    return;
+  }
   const sig = cand.signals;
   // laughter has two sources, shown apart: said in the transcript (signals.laughter) and heard in the audio (signals.events.laughter)
   const bits = sig
@@ -1529,7 +1533,8 @@ function toggleSmartClip() {
   const c = current();
   if (!c || c.exact) return;
   remember();
-  const row = c.seg ?? (S.drafts[c.id] ??= {});
+  let row = c.seg;
+  if (!row) row = S.drafts[c.id] ??= {};
   if (smartOff(c)) {
     delete row.smart_tail;
     delete row.speech_aware;
@@ -2456,6 +2461,7 @@ const ICONS = {
   film: [['path', { d: 'M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z' }]],
   folder: [['path', { d: 'M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z' }]],
   gear: [['path', { d: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z' }]],
+  captions: [['path', { d: 'M19 4H5c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm-8 7H9.5v-.5h-2v3h2V13H11v1c0 .55-.45 1-1 1H7c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1zm7 0h-1.5v-.5h-2v3h2V13H18v1c0 .55-.45 1-1 1h-3c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1z' }]],
   volume: [['path', { d: 'M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z' }]],
   muted: [['path', { d: 'M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z' }]],
   undo: [['path', { d: 'M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z' }]],
@@ -2842,7 +2848,9 @@ async function removeSelected() {
   const what = `${n} clip${n > 1 ? 's' : ''}`;
   if (!(await confirmAction(`Remove ${what} from the sequence?`, 'Only the sequence changes. No files are deleted.'))) return;
   remember();
-  S.segments.forEach((s, i) => S.selected.has(s.id) && keepDraft(s, i)); // as removeSeg
+  S.segments.forEach((s, i) => {
+    if (S.selected.has(s.id)) keepDraft(s, i);
+  }); // as removeSeg
   S.segments = S.segments.filter((s) => !S.selected.has(s.id));
   S.selected.clear();
   renderAfterSeqChange();
@@ -3818,7 +3826,7 @@ function seqClock(t) {
   const sp = S.seqPlay;
   let done = 0;
   let total = 0;
-  sp.order.forEach((id, j) => {
+  sp.order.forEach((_id, j) => {
     const s = seqSeg(j);
     if (!s) return;
     total += s.end - s.start;
@@ -3917,7 +3925,7 @@ function seqPoll() {
     const src = srcOf(seg?.source);
     return src && !readyFor(src, seg) && src.status !== 'failed';
   };
-  if (!sp.order.some((id, j) => busy(seqSeg(j)))) return;
+  if (!sp.order.some((_id, j) => busy(seqSeg(j)))) return;
   S.seqTimer = setTimeout(async () => {
     await pollSources();
     const now = S.seqPlay;
@@ -3947,6 +3955,29 @@ function cueNext() {
   cueSpare(seg, src, p);
 }
 
+/**
+ * Point the captions track of the stage player ``el`` at the transcript of ``src`` on the time of
+ * the file ``p`` (from ``playable``) it holds: a window proxy or a 360 director preview starts at
+ * source time ``p.offset``, so the server shifts the words by it and stops at ``p.hi``. Shown only
+ * while the CC button is on (a hidden track is not fetched).
+ */
+function setCaptions(el, src, p) {
+  const track = el.querySelector('track');
+  const u = new URL(src.url, location.href);
+  u.pathname += '/captions.vtt';
+  u.searchParams.set('offset', p.offset);
+  if (p.url !== src.url && p.hi != null) u.searchParams.set('until', p.hi);
+  const href = `${u.pathname}${u.search}`;
+  if (track.getAttribute('src') !== href) track.src = href;
+  showCaptions(el);
+}
+
+/** Show or hide the captions of the stage player ``el`` as the CC button says. */
+function showCaptions(el) {
+  const text = el.querySelector('track')?.track; // absent where text tracks are not supported
+  if (text) text.mode = S.captions ? 'showing' : 'disabled';
+}
+
 /** Hold ``seg`` of ``src`` in the spare player, paused at its start, from ``p`` (fileFor). */
 function cueSpare(seg, src, p) {
   const o = spare();
@@ -3961,6 +3992,7 @@ function cueSpare(seg, src, p) {
     if (url === src.url) delete o.dataset.hi;
     else o.dataset.hi = p.hi; // a window proxy: the stage reads its range after the swap
     o.src = url; // seeks to cued.vt on loadedmetadata
+    setCaptions(o, src, p);
   } else if (o.readyState >= HTMLMediaElement.HAVE_METADATA && Math.abs(o.currentTime - cued.vt) > GAP) {
     o.currentTime = cued.vt; // a spare already there (precueCut) is not sought again
   }
@@ -4408,7 +4440,9 @@ const stepPct = (s) => (s.state === 'running' && s.pct != null ? Math.round(s.pc
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const stepElapsed = (job, s) => {
   if (s.state !== 'running' || !reduceMotion.matches) return '';
-  const since = (S.stepSince[`${job}/${s.step}`] ??= Date.now());
+  const stepKey = `${job}/${s.step}`;
+  S.stepSince[stepKey] ??= Date.now();
+  const since = S.stepSince[stepKey];
   return fmtLen(Math.floor((Date.now() - since) / 1000));
 };
 const stepStateText = (s, pct, job) => {
@@ -4527,6 +4561,12 @@ function renderOutputs() {
   } else if (!final && fv.dataset.url) {
     unload(fv);
   }
+  // the final's subtitles (its .srt, served as WebVTT) are the player's captions
+  const srt = final && outs.find((o) => o.name === final.name.replace(/\.mp4$/i, '.srt'));
+  const cap = srt ? `${srt.url}${srt.url.includes('?') ? '&' : '?'}format=vtt` : null;
+  const track = $('#finalCaptions');
+  if (cap && track.getAttribute('src') !== cap) track.src = cap;
+  else if (!cap) track.removeAttribute('src');
   const dl = (u) => `${u}${u.includes('?') ? '&' : '?'}download=1`;
   $('#outList').replaceChildren(
     ...outs.map((o) => h('li', {}, h('a', { href: dl(o.url), download: o.name, text: `Download ${o.name}` }))),
@@ -4772,7 +4812,10 @@ async function saveSettings() {
   err.textContent = note.textContent = '';
   const body = {};
   if (!input.readOnly) {
-    if (!value) return (err.textContent = 'Enter the full path of a folder (~ is your home folder).');
+    if (!value) {
+      err.textContent = 'Enter the full path of a folder (~ is your home folder).';
+      return;
+    }
     if (value !== input.dataset.saved) body.projects_dir = value;
   }
   const index = $('#setVisualIndex');
@@ -5198,6 +5241,7 @@ function startColor() {
 function bind() {
   initSplitters();
   const toggleMute = initVolume();
+  initCaptions();
   initTheme();
   bindSettings();
   bindModelsTab();
@@ -5379,7 +5423,7 @@ function bind() {
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     // text fields, the column splitters (their own arrow keys) and any dialog or popover keep their keys
-    if (e.target.closest('input:not([type=range]),textarea,select,[role=menu],[role=separator],dialog,[popover]')) return;
+    if (e.target.closest('input:not([type=range]),textarea,select,[role=menu],[role=separator],hr,dialog,[popover]')) return;
     if (!$('#filterPop').hidden && e.target.closest('#filterWrap')) return; // a plain div, and its button stays outside it
     const single = S.singleKeys; // Settings > Single-key shortcuts: off, M [ ] I O do nothing (WCAG 2.1.4)
     if (single && (e.key === '[' || e.key === ']' || (!e.shiftKey && (k === 'i' || k === 'o')))) {
