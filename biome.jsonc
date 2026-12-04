@@ -1,0 +1,15 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "linter": {
+    "rules": {
+      "complexity": {
+        // [hidden] and the reduced-motion rule must beat any display or transition rule
+        "noImportantStyles": "off"
+      },
+      "style": {
+        // the stylesheet is ordered by area, not by specificity; reordering it risks the cascade
+        "noDescendingSpecificity": "off"
+      }
+    }
+  }
+}

@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The installers answer Yes on Enter to the `cutpoint setup` and `qwen3.5:9b` prompts (still No with no terminal unless `--yes`), and `cutpoint capabilities` lists the missing model files in `missing_models` (#1484).
 
+- `cutpoint ui` has a CC button that shows captions from the cached transcript on the stage preview, and the final video player shows `final.srt` as captions (#1548).
+
+- The `cutpoint ui` workspace works better with the keyboard and screen readers, through native controls (#1548).
+
+- The Export captions tooltip in `cutpoint ui` names the clips' subtitles as the source (#1555).
+
 ### Changed
 
 - `assemble --model` and the Captions model choice of `cutpoint ui` are removed: burned-in captions come from the clips' subtitles, so no model transcribes them (#1481).
@@ -73,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A HUD event whose last reads were on a menu screen now ends at its last read before the menu (#1479).
 - A dialogue stretch over 90 s in a source with no other moment no longer scores 0 (#1479).
 - Extend padding no longer makes two clips of one source play the same footage twice: the gap between them is shared (#1475).
+- A gameplay source whose kill feed sits elsewhere than its game's preset expects gets its HUD discovered again on its own (#1491).
 - Cut mode on a narrow window keeps the Clip/Cut/Sequence switch under the pictures and above the Jobs bar, and measures again after a resize (#1473).
 
 ## [0.6.0] - 2026-11-29
