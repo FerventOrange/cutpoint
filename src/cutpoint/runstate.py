@@ -531,13 +531,17 @@ def missing_sources(rec: dict[str, Any]) -> list[str]:
     """The recorded ``sources`` that are not there now (relative ones from the record's
     ``cwd``)."""
     base = Path(rec.get("cwd") or ".")
-    sources = rec.get("sources") if isinstance(rec.get("sources"), list) else []
+    sources = rec.get("sources")
+    if not isinstance(sources, list):
+        sources = []
     return [str(s) for s in sources if not (base / str(s)).exists()]
 
 
 def step_counts(rec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """``{step: {state, done, total}}`` of the record (``outputs.resume.done_before``)."""
-    steps = rec.get("steps") if isinstance(rec.get("steps"), dict) else {}
+    steps = rec.get("steps")
+    if not isinstance(steps, dict):
+        steps = {}
     return {
         name: {k: s.get(k) for k in ("state", "done", "total")}
         for name, s in steps.items()

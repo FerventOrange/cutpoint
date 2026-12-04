@@ -38,7 +38,7 @@ from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from cutpoint import boundaries, cache, folders, jsonout, projectfiles, runstate, srt, tsrepair
 from cutpoint.clipresume import ClipResume, clip_key
@@ -561,7 +561,7 @@ def _plan_extend(
     # joined MPEG-TS/PS recordings are read through their stream copy, the clock of the
     # analysis (#1052); one the analysis read so is never read in place
     tsrepair.prepare_sources(
-        [source_path(e["source"]) for e in by_file.values() if e.get("source")],
+        [cast("Path", source_path(e["source"])) for e in by_file.values() if e.get("source")],
         required=tsrepair.remuxed_sources(cache.load_json(project / projectfiles.HIGHLIGHTS)),
     )
     for f in files:

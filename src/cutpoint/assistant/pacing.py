@@ -125,7 +125,7 @@ def moment_kind(
     events = (cand.get("signals") or {}).get("events") or {}
     if any(str(n).startswith("dialogue-") for n in events.get("nominated") or []):
         return DIALOGUE  # made from a talk stretch, whatever its title says
-    kind = cand.get("kind") if isinstance(cand.get("kind"), str) else ""
+    kind = k if isinstance(k := cand.get("kind"), str) else ""
     named = (
         label,
         cand.get("label"),

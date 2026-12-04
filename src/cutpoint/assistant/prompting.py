@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint.assistant import context, errtext, lookfor, ranking, watch, words
+from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.intent import Intent
 from cutpoint.assistant.providers import is_consent_exempt
 from cutpoint.assistant.toolcalls import (
@@ -134,7 +135,7 @@ def _without_names(text: str, renamed: Mapping[str, str]) -> str:
     return re.sub(rf"(?<![\w.-])(?:{names})", shown, text, flags=re.IGNORECASE)
 
 
-class Prompting:
+class Prompting(TurnHost):
     """The prompt of :class:`cutpoint.assistant.session.Turn` (it works on the turn's state)."""
 
     def _messages(self, json_mode: bool, *, tight: bool = False) -> list[dict[str, Any]]:

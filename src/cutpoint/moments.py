@@ -52,7 +52,7 @@ def bit_description(c: dict[str, Any], dialogue: dict[str, list[dict[str, Any]]]
     ):
         return ""
     best, conf = "", -1.0
-    for e in dialogue.get(c.get("source"), []):
+    for e in dialogue.get(c["source"], []) if "source" in c else []:
         if (
             e["start"] >= c["start"] - 0.01
             and e["end"] <= c["end"] + 0.01

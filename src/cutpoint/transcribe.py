@@ -531,8 +531,11 @@ def cached_transcript(tr: Any, cdir: Path) -> Path | None:
         size = path.stat().st_size
     except OSError:
         return None
-    ok = isinstance(mark, dict) and mark.get("fallback_of") == tr.default_name
-    if not ok or mark.get("size") != size:
+    if (
+        not isinstance(mark, dict)
+        or mark.get("fallback_of") != tr.default_name
+        or mark.get("size") != size
+    ):
         return None
     return None if mark.get("reason") == "memory" and tr.upgrades_fallback() else path
 

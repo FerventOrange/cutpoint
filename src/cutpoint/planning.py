@@ -23,7 +23,7 @@ import hashlib
 import json
 import logging
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -318,7 +318,7 @@ def pad(
         for side, req, got in (("start", padding.start, applied_s), ("end", padding.end, applied_e))
         if got < req - 0.001
     ]
-    record = {
+    record: dict[str, Any] = {
         "requested": {"start": padding.start, "end": padding.end},
         "applied": {"start": applied_s, "end": max(0.0, applied_e)},
     }
@@ -430,7 +430,7 @@ def warn_nested(gone: set[str]) -> None:
 
 
 def speech_pass[P: SpeechPlan](
-    plans: Sequence[P],
+    plans: list[P],
     speech: boundaries.SpeechSettings,
     project: Path,
     *,
@@ -892,7 +892,7 @@ def replace_plan(
     parts = [p.name for p in out_dir.glob(".*.part.mp4")]
     present = {p.name for p in out_dir.iterdir()}
     on_disk = {path_key(n, out_dir): n for n in present}
-    names = list(dict.fromkeys([*(listed or []), *parts]))
+    names: list[str] = list(dict.fromkeys([*(listed or []), *parts]))
     replace: list[str] = []
     kept_sources: list[str] = []
 

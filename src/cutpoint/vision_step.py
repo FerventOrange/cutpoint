@@ -359,9 +359,7 @@ def vision_step(
     bad_url: ValueError | None = None
     if vision and cands:
         try:
-            rater = VisionRater(
-                **{k: v for k, v in {"url": ollama_url, "model": ollama_model}.items() if v}
-            )
+            rater = VisionRater(url=ollama_url or None, model=ollama_model or None)
         except ValueError as err:  # a bad port in OLLAMA_HOST / ollama_url
             bad_url = err
     if not vision:

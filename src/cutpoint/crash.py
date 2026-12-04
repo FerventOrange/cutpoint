@@ -433,7 +433,8 @@ def _save_imu(path: Path, grids: dict[str, np.ndarray] | None) -> None:
     if grids is None:
         cache.save_npz(path, none=np.ones(1))  # no IMU in the file (a read error raises)
     else:
-        cache.save_npz(path, **{k: v.astype(np.float32) for k, v in grids.items()})
+        arrays: dict[str, Any] = {k: v.astype(np.float32) for k, v in grids.items()}
+        cache.save_npz(path, **arrays)
 
 
 def cache_imu_grids(
@@ -533,6 +534,7 @@ class ClipEncoder:
         Portrait frames are cropped top / centre / bottom, as the visual layer does."""
         from cutpoint.events.visual import embed_crops, square_crops  # noqa: PLC0415
 
+        assert self.model is not None  # not closed
         torch = self.torch
         if not self.on_device:
             # the VRAM checked when the visual layer loaded may be taken since (#721)
@@ -574,11 +576,12 @@ def crash_prompt_scores(emb: np.ndarray, params: CrashParams) -> np.ndarray:
 
     if not len(emb):
         return np.zeros(0)
+    assert params.pos is not None and params.neg is not None  # with_profile
     share = prompt_score(emb, params.pos, params.neg).mean(1)
-    floor = (params.floor_pos, params.floor_neg)
-    if None in floor or floor == (params.pos, params.neg):
+    floor_pos, floor_neg = params.floor_pos, params.floor_neg
+    if floor_pos is None or floor_neg is None or (floor_pos, floor_neg) == (params.pos, params.neg):
         return share
-    return np.maximum(share, prompt_score(emb, *floor).mean(1))
+    return np.maximum(share, prompt_score(emb, floor_pos, floor_neg).mean(1))
 
 
 def view_change(emb: np.ndarray) -> np.ndarray:
@@ -688,6 +691,7 @@ def load_inputs(
     inp.visual = V.load_visual(src)
     inp.words = source_words(src, language)
     if inp.words:
+        assert params.words is not None  # with_profile
         inp.hits = keyword_hits(inp.words, dict(params.words))
     if inp.imu is not None:
         inp.flip = _flip_deg(inp)
@@ -708,6 +712,7 @@ def _flip_deg(inp: SourceInputs) -> np.ndarray:
     (> 10 km/h, not on a lift); without GPS, the median over the whole clip.
     """
     g = inp.imu
+    assert g is not None  # the caller checked
     grav = np.stack([g["grav_x"], g["grav_y"], g["grav_z"]], 1)
     ok = np.isfinite(grav).all(1)
     sel = ok.copy()
@@ -760,6 +765,7 @@ def _shock_spans(inp: SourceInputs, p: CrashParams) -> list[tuple[float, float]]
     """``(first, last)`` shock times: impacts, very fast spins, off-axis rotation."""
     g = inp.imu
     off1 = inp.offaxis_1s  # deg per 1 s
+    assert g is not None and off1 is not None  # the caller checked the IMU
     shock = (g["acc_g"] >= p.impact_g) | (g["gyro_dps"] >= 900) | (off1 >= 150)
     idx = np.flatnonzero(shock)
     spans: list[list[int]] = []
@@ -849,6 +855,7 @@ def visual_feature(inp: SourceInputs, t0: float, t1: float) -> dict[str, Any]:
     if inp.kf_crash is None:
         return {"score": 0.0, "kf_max": None}
     t = inp.visual_t
+    assert t is not None  # kf_crash comes with a visual layer
     sel = (t >= t0 - 0.5) & (t <= t1 + 5.0)
     if not sel.any():
         return {"score": 0.0, "kf_max": None}
@@ -866,6 +873,7 @@ def audio_feature(inp: SourceInputs, t0: float, t1: float) -> dict[str, Any]:
     if refs is None:
         return {"score": 0.0}
     v = inp.voice
+    assert v is not None  # refs come with a voice layer
     yell, ref_y, ref_l = refs
     y = _smax(yell, t0 - 1.0, t1 + 6.0)
     lg = _smax(v["hp_laugh"], t1, t1 + 30.0)
@@ -944,6 +952,7 @@ def candidate_events(inp: SourceInputs, p: CrashParams) -> list[dict[str, Any]]:
         tc = t - 5.0
         if inp.kf_crash is not None:
             vt = inp.visual_t
+            assert vt is not None  # kf_crash comes with a visual layer
             sel = (vt >= t - 20.0) & (vt <= t - 1.0)
             if sel.any():
                 tc = float(vt[sel][int(np.argmax(inp.kf_crash[sel]))])
@@ -1024,6 +1033,7 @@ def _normal_view(inp: SourceInputs, t0: float, t1: float) -> bool:
     if inp.kf_crash is None:
         return True
     t = inp.visual_t
+    assert t is not None  # kf_crash comes with a visual layer
     sel = (t >= t0) & (t <= t1)
     return bool(not sel.any() or float(np.median(inp.kf_crash[sel])) < 0.6)
 
@@ -1054,6 +1064,7 @@ def plan_clip(inp: SourceInputs, c: dict[str, Any], p: CrashParams) -> dict[str,
         i1 = min(len(speed), bin_of(t1 + 12.0, DT) + 1)
         still = np.nan_to_num(np.asarray(speed[i0:i1], float), nan=np.inf) <= p.still_kmh + 1.0
     if still.any():
+        assert speed is not None  # still is only set from it
         i_stop = i0 + int(np.argmax(still))
         t_stop = i_stop * DT
         x = np.nan_to_num(speed[i_stop : bin_of(hard_end, DT)], nan=0.0)
@@ -1149,7 +1160,10 @@ def dense_needs_run(srcs: list[Path]) -> bool:
         except OSError:
             continue
         tag = _rot_tag(src)  # only the stores of this source's rotation (or of none)
-        if not any(_DENSE_NAME.fullmatch(f.name)[1] == tag for f in cdir.glob("crashdense-*.json")):
+        if not any(
+            (m := _DENSE_NAME.fullmatch(f.name)) is not None and m[1] == tag
+            for f in cdir.glob("crashdense-*.json")
+        ):
             return True
     return False
 

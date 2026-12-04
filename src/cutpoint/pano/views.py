@@ -540,6 +540,7 @@ class _ViewPass:
     def reused(self, t_arr: np.ndarray, reuse: PanoViews) -> PanoViews:
         """``reuse`` with this pass's frames and views, ``wearer_deg`` from its rays."""
         det = reuse.det.copy()
+        assert reuse.rays is not None  # a reused pass has its rays
         det[:, 7] = [_wearer_deg(dv, self.wear) for dv in reuse.rays]
         return replace(reuse, t=t_arr, emb=np.concatenate(self.embs), det=det)
 

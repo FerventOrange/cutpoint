@@ -425,7 +425,7 @@ class Jobs:
         code = err.get("code") if isinstance(err, dict) else None
         if isinstance(code, str):
             job.error_code = code
-        if code != jsonout.FOLDER_BUSY:
+        if not isinstance(err, dict) or code != jsonout.FOLDER_BUSY:
             return False
         if isinstance(err.get("message"), str) and err["message"]:
             job.drop_lines(err["message"])

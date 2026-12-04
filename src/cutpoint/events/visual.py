@@ -51,7 +51,7 @@ from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from itertools import pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
@@ -578,7 +578,10 @@ class _FrameBatches:
 
 
 def visual_data_from_frames(
-    models: VisualModels, ts: list[float] | np.ndarray, frames: list[np.ndarray], batch: int = 16
+    models: VisualModels,
+    ts: list[float] | np.ndarray,
+    frames: list[np.ndarray] | np.ndarray,
+    batch: int = 16,
 ) -> VisualData:
     """Model outputs for in-memory frames (no source cache).
 
@@ -791,8 +794,9 @@ def _light_frames(
                 prev = (t, f)
         finally:
             frames.close()
-        for m in marks[i:] if prev is not None else ():
-            yield m, *prev
+        if prev is not None:
+            for m in marks[i:]:
+                yield m, *prev
         return
     vf = f"scale={width}:{height}:flags=area,format=rgb24"
     for m in marks:
@@ -1084,7 +1088,7 @@ def _aesthetic_layers(path: Path) -> list[tuple[np.ndarray, np.ndarray]]:
             f"{path}: not an aesthetic head (expected float32 layers "
             f"{'-'.join(map(str, dims))}); run cutpoint setup --only visual"
         )
-    return layers
+    return cast("list[tuple[np.ndarray, np.ndarray]]", layers)  # checked above
 
 
 _LAYER_KEY = re.compile(r"[^.]+\.\d+\.(weight|bias)")
@@ -1257,7 +1261,7 @@ def to_grid(
 
 
 def run_layer(
-    sources: list[Source],
+    sources: Sequence[Source],
     params: VisualParams,
     force: bool = False,
     bad: dict[str, list[tuple[float, float]]] | None = None,

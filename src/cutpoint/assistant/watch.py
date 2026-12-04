@@ -412,7 +412,7 @@ class Viewer:
             try:
                 for old in folder.glob(f"{name}-*.jpg"):  # an older window or source file
                     old.unlink(missing_ok=True)
-                cache.save_bytes(path, jpeg, parents=True)
+                cache.save_bytes(path, jpeg, remake=True)
             except OSError as err:  # the sheet still goes out; the next view builds it again
                 logger.warning("Could not cache the timeline sheet of %s: %s", real, err)
         return jpeg, False

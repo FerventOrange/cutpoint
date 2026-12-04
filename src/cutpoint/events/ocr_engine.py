@@ -50,7 +50,7 @@ class OcrEngine:
         memguard.check("ocr")
         self.lanes = OCR_LANES if lanes is None else lanes
         self.rec_batch = rec_batch
-        extra = {} if rec_batch is None else {"rec_batch_num": rec_batch}
+        extra: dict[str, Any] = {} if rec_batch is None else {"rec_batch_num": rec_batch}
 
         # Default det config upscales the short side to 736 px ("limit_type: min"),
         # which makes wide HUD strips ~10x slower; cap the long side instead. RapidOCR

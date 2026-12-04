@@ -170,16 +170,19 @@ def export_tracks(
     if streams < 2:
         return every
     key = _key(src, streams)
-    kept = None if key is None else _compared(key, src, streams, duration)
+    if key is None:
+        return every
+    kept = _compared(key, src, streams, duration)
     if kept is None:
         return every
     if span is None or len(kept) == streams:
         return kept
     start, dur = round(span[0], 3), round(span[1], 3)
     skey = (*key, start, dur)
-    if skey not in _KEPT:
-        _KEPT[skey] = _confirm_on_span(src, streams, kept, start, dur)[0]
-    return _KEPT[skey]
+    on_span = _KEPT.get(skey)
+    if on_span is None:
+        on_span = _KEPT[skey] = _confirm_on_span(src, streams, kept, start, dur)[0]
+    return on_span
 
 
 def analysis_tracks(src: Path, streams: int, duration: float) -> tuple[int, ...] | None:

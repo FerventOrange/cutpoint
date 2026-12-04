@@ -6,8 +6,10 @@ import functools
 import hashlib
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from cutpoint import cache, features, paths, state
 
@@ -245,7 +247,7 @@ def project_kind(hl: dict) -> str | None:
     return hl.get("style_kind")
 
 
-def recorded_name(hl: dict) -> str | None:
+def recorded_name(hl: Mapping[str, Any]) -> str | None:
     """The style name the analysis ``hl`` (a highlights.json object) records: its ``style``;
     in a file without one, the built-in ``style_base`` it records, else the built-in style its
     ``detection`` chose; None when it records none (see :func:`style_name`)."""
@@ -258,7 +260,7 @@ def recorded_name(hl: dict) -> str | None:
     return None
 
 
-def style_name(hl: dict) -> str:
+def style_name(hl: Mapping[str, Any]) -> str:
     """The style name of the analysis ``hl`` (:func:`recorded_name`); for a file that records
     none, the style ``--style auto`` uses for unclear footage (:func:`auto_fallback`), not
     ``gaming`` (#1002)."""
