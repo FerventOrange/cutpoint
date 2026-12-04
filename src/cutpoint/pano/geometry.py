@@ -377,11 +377,17 @@ def wearer_yaw(orient: Orientation, times: np.ndarray, axis: np.ndarray = WEARER
     return out
 
 
+def _box4(row: np.ndarray) -> tuple[float, float, float, float]:
+    x0, y0, x1, y1 = (float(v) for v in row)
+    return x0, y0, x1, y1
+
+
 def load_imu(insv00: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``(t_s, accel m/s^2 (N, 3), gyro deg/s (N, 3))`` in IMU axes, video clock."""
     import telemetry_parser as tp  # noqa: PLC0415
 
-    imu = tp.Parser(str(insv00)).normalized_imu()
+    # the telemetry_parser stub has no Parser
+    imu = tp.Parser(str(insv00)).normalized_imu()  # pyright: ignore[reportAttributeAccessIssue]
     imu = [s for s in imu or [] if s.get("accl") is not None and s.get("gyro") is not None]
     if len(imu) < 100:
         raise ValueError(f"{insv00.name}: no IMU samples")
@@ -556,7 +562,7 @@ def fuse(
 
 def orientation(
     source: Path,
-    insv00: Path,
+    insv00: Path | None,
     fps: float,
     n_frames: int,
     force: bool = False,
@@ -568,6 +574,8 @@ def orientation(
     another offset; None takes any. An unreadable (corrupt) cache file is computed anew. The
     ``.npz`` (the track and its meta) is written atomically
     (:func:`cutpoint.cache.save_bytes`), so a concurrent reader never sees half of it.
+    A track that is not cached needs ``insv00`` (the ``_00_.insv``, None when the clip has
+    none): ValueError without it.
     """
     path = _orient_path(source)
     cached = None if force else _read_orientation(path)
@@ -576,10 +584,13 @@ def orientation(
     ):
         _log_axis(source, cached)
         return cached
+    if insv00 is None:
+        raise ValueError(f"{Path(source).name}: no _00_.insv to read the IMU from")
     t0 = time.perf_counter()
     t, acc, gyr = load_imu(insv00)
     o = fuse(t, acc, gyr, fps, n_frames, q_offset_s=q_offset_s or 0.0)
     o.meta["elapsed_s"] = round(time.perf_counter() - t0, 2)
+    assert o.q is not None  # fuse sets it
     cache.save_npz(
         path,
         t=o.t.astype(np.float32),
@@ -687,7 +698,7 @@ def sliver_boxes(
         1,
     )
     box = (np.clip(ext, -1.0, 1.0) + 1) / 2
-    return [tuple(float(v) for v in box[i]) if seen[i] else None for i in range(len(b))]
+    return [_box4(box[i]) if seen[i] else None for i in range(len(b))]
 
 
 def project_box_visible(
@@ -803,9 +814,7 @@ def project_boxes(
     vis_area = np.maximum(0.0, vis[:, 2] - vis[:, 0]) * np.maximum(0.0, vis[:, 3] - vis[:, 1])
     share = np.divide(vis_area, full_area, out=np.zeros(k), where=full_area > 0)
     box = (np.stack([x_min, ys_min, x_max, ys_max], 1) + 1) / 2
-    out = [
-        (tuple(float(v) for v in box[i]), float(share[i])) if front_c[i] else None for i in range(k)
-    ]
+    out = [(_box4(box[i]), float(share[i])) if front_c[i] else None for i in range(k)]
     sl = np.flatnonzero(front_c & (share < SLIVER_SHARE))  # the part in view, as there
     for i, bi in zip(sl, sliver_boxes(r, tx, ty, b[sl]) if len(sl) else [], strict=True):
         if bi is not None:
