@@ -125,6 +125,7 @@ def emitted_roll(cmd: Commands, orient: G.Orientation, src_times: np.ndarray) ->
     """
     t = np.asarray(src_times, float)
     first = round(cmd.start * cmd.fps)  # the header start is frame-aligned
+    assert orient.q is not None  # fused tracks have it
     j = np.clip(np.round(t * cmd.fps).astype(int), first, len(orient.q) - 1)
     r = cmd.rotation(j / cmd.fps - cmd.start + 1e-6)
     up = np.einsum("kji,j->ki", orient.cam_to_world(j), [0.0, -1.0, 0.0])  # world up, camera axes

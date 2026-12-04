@@ -228,6 +228,7 @@ def parse_reply(
         if not ok:
             dropped += 1
             continue
+        assert a is not None and b is not None and isinstance(rating, int | float)  # ok
         text = " ".join(str(m.get("what_happens") or "").split())[:MAX_DESCRIPTION]
         out.append(
             {

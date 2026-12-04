@@ -137,7 +137,7 @@ def _values(argv: list[str], flag: str) -> list[str]:
     return []
 
 
-def _typed_path(x: object) -> object:
+def _typed_path(x: Any) -> Any:
     """A source as typed or pasted: without surrounding blanks (a CRLF line's ``\\r`` too) and
     one pair of surrounding double quotes (Windows' Copy as path), then a leading ``~`` as
     :func:`os.path.expanduser` reads it on this OS (left as typed when it cannot)."""

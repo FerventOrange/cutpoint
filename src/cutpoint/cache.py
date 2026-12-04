@@ -522,7 +522,9 @@ def read_json(path: Path, hint: str = "") -> Any:
         found, data = _held_bytes(path)
         if found and data is None:
             raise FileNotFoundError(f"{path} not found")
-        text = data.decode("utf-8-sig") if found else path.read_text(encoding="utf-8-sig")
+        text = (
+            data.decode("utf-8-sig") if data is not None else path.read_text(encoding="utf-8-sig")
+        )
         return json.loads(text)  # BOM: PowerShell 5.1 UTF8
     except FileNotFoundError:
         raise
@@ -826,8 +828,9 @@ def created_dirs() -> Iterator[list[Path]]:
         raise
 
 
-def params_hash(params: dict[str, Any], length: int = 10) -> str:
-    """Short stable hash of a parameter dict (cache keys and file names).
+def params_hash(params: Any, length: int = 10) -> str:
+    """Short stable hash of the parameters, a dict or any other JSON value (cache keys and
+    file names).
 
     ``json.dumps(params, sort_keys=True, default=str)`` hashed with SHA-1; for
     JSON-serialisable dicts these are the same bytes the modules hashed before

@@ -203,9 +203,9 @@ def _gps_scale(raw: Any) -> list[float] | None:
     field); None (logged at DEBUG) when it is unusable: not a number or a flat or once-nested
     list of 1 or at least 9 non-zero numbers."""
     if not raw:
-        return [1] * 9
+        return [1.0] * 9
     if isinstance(raw, int | float) and not isinstance(raw, bool):  # a bare number: for every field
-        return [raw] * 9
+        return [float(raw)] * 9
     if isinstance(raw, list | tuple):
         flat = _flat(raw)
         if (len(flat) == 1 or len(flat) >= 9) and all(
@@ -344,16 +344,21 @@ def _start_clock(
     """Absolute start of the clip: GPS UTC, else camera CDAT minus its TZON offset."""
     default = groups[0].get("Default", {}) if groups else {}
     tz_min = None
-    with contextlib.suppress(TypeError, ValueError):
-        tz_min = int(default.get("0x545a4f4e"))
+    tz_raw = default.get("0x545a4f4e")
+    if tz_raw is not None:
+        with contextlib.suppress(TypeError, ValueError):
+            tz_min = int(tz_raw)
     if len(gps):
         ok = (gps[:, 9] >= 2) & (gps[:, 6] > 0)
         if ok.any():
             i = int(np.argmax(ok))
             utc = _GPS_EPOCH + timedelta(days=gps[i, 6], seconds=gps[i, 7])
             return utc - timedelta(seconds=gps[i, 0]), tz_min, "gps"
+    cdat_raw = default.get("0x43444154")
+    if cdat_raw is None:
+        return None, tz_min, "none"
     try:
-        cdat = int(default.get("0x43444154"))
+        cdat = int(cdat_raw)
     except (TypeError, ValueError):
         return None, tz_min, "none"
     local = datetime.fromtimestamp(cdat, tz=UTC)  # local wall time as epoch
@@ -687,7 +692,7 @@ def parse_imu(
     import telemetry_parser as tp_mod  # noqa: PLC0415
 
     try:
-        parser = tp_mod.Parser(str(path))
+        parser = tp_mod.Parser(str(path))  # pyright: ignore[reportAttributeAccessIssue]  # stub gap
         groups = parser.telemetry()
         imu = parser.normalized_imu()
     except Exception as err:
@@ -919,7 +924,8 @@ def extract(src: Path, duration: float, params: TelemetryParams | None = None) -
         cache.save_npz(npz)
         return None
     tel.source = str(src)
-    cache.save_npz(npz, **{k: v.astype(np.float32) for k, v in tel.grid.items()})
+    arrays: dict[str, Any] = {k: v.astype(np.float32) for k, v in tel.grid.items()}
+    cache.save_npz(npz, **arrays)
     cache.save_json(meta_path, {"duration": duration, "events": tel.events, "meta": tel.meta})
     logger.info(
         "%s: telemetry %s (%.1fs): top %.0f km/h, %d airtime, %d crash, lift %.0fs",

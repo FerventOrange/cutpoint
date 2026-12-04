@@ -163,6 +163,7 @@ def stabilised_r_vw(
     sigma = float(orient.meta.get("heading_smooth_s", 1.5)) * fps
     pad = int(3 * max(sigma, tilt_follow_s * fps))  # both low-passes see their whole kernel
     lo = max(0, int(idx[0]) - pad - 1)
+    assert orient.q is not None  # fused tracks have it
     hi = min(len(orient.q), int(idx[-1]) + pad + 2)
     rel = np.clip(idx - lo, 0, hi - lo - 1)
     rw = orient.cam_to_world(np.arange(lo, hi))  # camera -> world
@@ -251,6 +252,7 @@ def upright_orientation(fps: float, n_frames: int) -> G.Orientation:
     acc = np.tile(G.M_IMU_TO_V @ np.array([0.0, 0.0, -G.G]), (len(t), 1))  # gravity: rest
     one = G.fuse(t, acc, np.zeros((len(t), 3)), fps, 1)
     n = max(int(n_frames), 1)
+    assert one.q is not None  # fuse sets it
     return G.Orientation(
         t=np.arange(n) / fps,
         up=np.tile(one.up[0], (n, 1)),

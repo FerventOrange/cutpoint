@@ -467,6 +467,7 @@ def _band_image(
     img = np.zeros(shape, np.uint8)
     off = 0
     for a, b in rows:
+        assert band is not None  # rows are of a band
         img[a:b] = band[off : off + b - a]
         off += b - a
     return img
@@ -959,7 +960,9 @@ class OcrInterpretation:
             # new menu text: when texts that are no preset phrase were first read, until when
             # shown; ``end`` moves only on the frames a region is read, so it is padded by one
             # read interval
-            step = {r.name: r.every / self.interp.params.fps for r in self.regions}
+            step: dict[str | None, float] = {
+                r.name: r.every / self.interp.params.fps for r in self.regions
+            }
             unknown = [e for e in tracked if e.get("unknown")]
 
             def shown(e: dict[str, Any]) -> tuple[float, float]:
@@ -1023,9 +1026,11 @@ class OcrInterpretation:
             ]
         spans = replay_spans(events)
         if spans:  # kills shown again in a replay are no kills of the player
-            step = max(r.every for r in self.regions if r.kind == "replay") / self.interp.params.fps
+            replay_step = (
+                max(r.every for r in self.regions if r.kind == "replay") / self.interp.params.fps
+            )
             stats["replays"] = len(spans)
-            stats["replay_kills"] = mark_replay_kills(events, spans, step)
+            stats["replay_kills"] = mark_replay_kills(events, spans, replay_step)
         events = collapse_banner_bursts(events)
         events = learn_announcements(events, self.interp.digits.finish())
         if any(r.kind == "score" for r in self.regions):

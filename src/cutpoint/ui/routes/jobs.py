@@ -185,8 +185,10 @@ def _analyze_360_job(r: _JobRequest) -> JobSpec:
     if live != style:
         _own(p, META_FILE)  # refuse now, not when the job starts
 
-        def prepare() -> None:
+        def keep_style() -> None:
             _keep_style(p, str(live), undo)
+
+        prepare = keep_style
 
     if only:
         args += ["--only", *only]
@@ -248,8 +250,10 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
 
         prepare = make_ui_folder  # restyle below makes it as well
 
-        def on_success() -> None:
+        def save_skip() -> None:
             save_analysis_skip(p, skip)
+
+        on_success = save_skip
 
     if new is not None:
         _own(p, META_FILE)  # refuse now, not when the job starts
@@ -425,8 +429,10 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         chosen = {k: body.get(k) for k in ("top", "ids", "max_total")}
         args.append("--no-stitch")  # the job's own step does; a resume replays it too
 
-        def before(job: Job) -> list[str] | None:
+        def stitch_before(job: Job) -> list[str] | None:
             return stitch_first(job, p, seg_file if segments else None, chosen)
+
+        before = stitch_before
 
     def on_success() -> None:
         if not (p / out_name / MANIFEST).is_file():
@@ -542,10 +548,12 @@ def _assemble_job(r: _JobRequest) -> JobSpec:
         joins_file = _own(p, f"{UI_DIR}/joins-{stem}.json")
         args += ["--joins", str(joins_file)]
 
-        def prepare() -> None:
+        def write_joins() -> None:
             _ui_folder(p)  # a command-line project has no ui folder yet
             cache.save_json(joins_file, {"joins": joins})
             written.append(joins_file)
+
+        prepare = write_joins
 
     def on_success() -> None:
         # a timeline export joins and encodes nothing: its timeline is the result
@@ -607,16 +615,20 @@ def _resume_job(r: _JobRequest) -> JobSpec:
     prepare: Callable[[], None] | None = None
     if skips or run["command"] in ("clips", "edit"):
 
-        def prepare() -> None:
+        def make_ui_folder() -> None:
             _ui_folder(p)  # as the edit's: a ui file refuses the job before it starts
+
+        prepare = make_ui_folder
 
     before: Callable[[Job], list[str] | None] | None = None
     if run["command"] == "clips" and meta.get("kind") == "360":
         # stitch the recordings first, as the export it continues did
         seg_file, chosen = _recorded_picks(rec)
 
-        def before(job: Job) -> list[str] | None:
+        def stitch_before(job: Job) -> list[str] | None:
             return stitch_first(job, p, seg_file, chosen)
+
+        before = stitch_before
 
     if run["command"] != "clips":
         _own(p, HIGHLIGHTS)  # the analysis rewrites it
@@ -675,7 +687,7 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
     hl = _highlights(p)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     build = _BUILDERS.get(action) if isinstance(action, str) else None
-    if build is None:
+    if build is None or not isinstance(action, str):
         raise bad(
             "action must be 'analyze', 'edit', 'clips', 'extend', 'assemble', 'crashes', "
             "'events' or 'resume'"
@@ -711,12 +723,14 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
     before = spec.before
     if needs_proxy and before is None:
 
-        def before(job: Job) -> list[str] | None:
+        def proxy_before(job: Job) -> list[str] | None:
             # a Vision or dialogue role on a subscription needs the proxy (#832); the step
             # is skipped with its usual warning when it does not start
             if why := proxy_error(app, logged_in_only=True):
                 job.note("WARNING", why)
             return None
+
+        before = proxy_before
 
     args = [*spec.args, "--json"]
 

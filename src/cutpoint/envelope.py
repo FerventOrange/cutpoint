@@ -8,7 +8,7 @@ neighbouring buckets (keeping the peak) until at most ``MAX_POINTS`` remain.
 
 from __future__ import annotations
 
-from typing import BinaryIO
+from typing import IO
 
 import numpy as np
 
@@ -38,7 +38,7 @@ def ffmpeg_args(src: str, tracks: int = 1) -> list[str]:
     ]  # fmt: skip
 
 
-def read_peaks(stream: BinaryIO) -> np.ndarray:
+def read_peaks(stream: IO[bytes]) -> np.ndarray:
     """The peak level (0-1, float32) of each ``BASE_S`` bucket of the PCM read from ``stream``.
     The last bucket may be shorter than the others."""
     out: list[np.ndarray] = []

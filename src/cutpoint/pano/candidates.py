@@ -583,7 +583,7 @@ def _cache_candidate_paths(project: Path) -> dict[str, Any]:
     flags: Counter[str] = Counter()
     for c, clip in todo:
         # as clips passes them (the path records them rounded, so 4 and 4.0 would differ)
-        cid, start, end, kind = c.get("id"), c.get("start"), c.get("end"), c.get("kind")
+        cid, start, end, kind = c.get("id"), c["start"], c["end"], c.get("kind")
         try:
             name = slot_name(clip, start, end)
             keep.add(name)  # an entry kept while its clip is offline is still checked by clips
@@ -596,10 +596,11 @@ def _cache_candidate_paths(project: Path) -> dict[str, Any]:
                 else:
                     orient = G.orientation(src, imu_source(src), clip.fps, max(clip.frames, 1))
                     layers[clip.source] = (pv, orient)
-            if layers[clip.source] is None:
+            layer = layers[clip.source]
+            if layer is None:
                 stats["skipped"] += 1
                 continue
-            pv, orient = layers[clip.source]
+            pv, orient = layer
             key = path_key(clip, start, end, kind, overrides)
             entry = _entry(folder, name) if folder.is_dir() else None
             if entry is not None and entry["key"] == key:

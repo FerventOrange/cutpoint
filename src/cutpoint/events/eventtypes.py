@@ -364,14 +364,13 @@ def types_for(preset: HudPreset | None) -> tuple[EventType, ...]:
     does not replace."""
     custom: list[EventType] = []
     warn_key = (str(preset.path), preset.game) if preset else None
+    game = preset.game if preset else ""
     for d in preset.events if preset else ():
         try:
             custom.append(from_dict(d))
         except (ValueError, TypeError, KeyError, AttributeError) as err:
             if warn_key not in _warned_types:
-                logger.warning(
-                    "Ignoring invalid event type %r in HUD preset %s: %s", d, preset.game, err
-                )
+                logger.warning("Ignoring invalid event type %r in HUD preset %s: %s", d, game, err)
     if warn_key:
         _warned_types.add(warn_key)
     names = {t.name for t in custom}

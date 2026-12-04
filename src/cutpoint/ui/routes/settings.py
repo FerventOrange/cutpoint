@@ -216,7 +216,7 @@ def save_key(body: dict[str, Any]):
         vision = section == "vision_assistant"
         ai_keys.save(
             name,
-            body.get("key"),
+            key if isinstance(key := body.get("key"), str) else "",
             key_hosts(data, section)[name],
             vision=vision,
             shared=not vision or _vision_key_shared(data, name),

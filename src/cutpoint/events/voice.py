@@ -24,9 +24,10 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -103,7 +104,7 @@ def _highpass(x: np.ndarray, hz: float) -> np.ndarray:
     from scipy.signal import butter, sosfilt  # noqa: PLC0415
 
     sos = butter(4, hz, "highpass", fs=WAV_SR, output="sos")
-    return sosfilt(sos, x).astype(np.float32)
+    return np.asarray(sosfilt(sos, x), dtype=np.float32)
 
 
 def _band_grids(x: np.ndarray, p: VoiceParams) -> tuple[np.ndarray, np.ndarray]:
@@ -171,7 +172,7 @@ class SileroVad:
             chunk = batch[:, k * c : (k + 1) * c]
             inp = np.concatenate([ctx, chunk], 1)
             p, state = self.sess.run(None, {"input": inp, "state": state, "sr": sr})
-            out[:, k] = p[:, 0]
+            out[:, k] = cast("np.ndarray", p)[:, 0]
             ctx = chunk[:, -self.CONTEXT :]
         res = np.concatenate(
             [o[skip // c : skip // c + seg // c] for (skip, _), o in zip(rows, out, strict=True)]
@@ -262,7 +263,8 @@ def compute_voice(
             for g in GROUPS:
                 put(f"{pre}_{g}", sel[:, owner_arr == g].max(1), FRAME_S)
     grids["wind_db"] = np.nan_to_num(grids["wind_db"], nan=0.0)
-    cache.save_npz(path, **grids)
+    arrays: dict[str, Any] = dict(grids)
+    cache.save_npz(path, **arrays)
     logger.info(
         "%s: voice grids in %.1fs (%.0fx realtime)",
         src.name,
@@ -284,7 +286,7 @@ def needs_run(sources: list[Source], params: VoiceParams, force: bool = False) -
 
 
 def run_layer(
-    sources: list[Source],
+    sources: Sequence[Source],
     params: VoiceParams,
     force: bool = False,
     det: Any = None,

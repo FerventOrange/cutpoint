@@ -1090,8 +1090,8 @@ def cluster_regions(
         for b in f["boxes"]:
             seen[_cells(b)] = True
         occ += seen
-        for cell in zip(*np.nonzero(seen), strict=True):
-            burst_sets.setdefault(cell, set()).add(bkey)
+        for row, col in zip(*np.nonzero(seen), strict=True):
+            burst_sets.setdefault((int(row), int(col)), set()).add(bkey)
     bursts_hit = np.zeros((GH, GW))
     for cell, bs in burst_sets.items():
         bursts_hit[cell] = len(bs)

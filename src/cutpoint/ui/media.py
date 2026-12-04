@@ -14,7 +14,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, overload
 
 from fastapi import HTTPException
 
@@ -326,6 +326,10 @@ class Media:
         except (FFmpegError, OSError, ValueError, KeyError):
             self.probed[key] = None
 
+    @overload
+    def _proxy_key(self, key: str) -> str: ...
+    @overload
+    def _proxy_key(self, key: str | None) -> str | None: ...
     def _proxy_key(self, key: str | None) -> str | None:
         """The key naming a source's proxies (whole, windows, builds): its content key, mixed
         with the colour filter of a probed source that has one (HDR, BT.2020, full-range
@@ -471,7 +475,12 @@ class Media:
                     for w in self.window_lane.queue
                 )
             )
-            if mine and not run.cancelled and _covers((run.lo, run.hi), want, dur_cs):
+            if (
+                mine
+                and run is not None
+                and not run.cancelled
+                and _covers((run.lo, run.hi), want, dur_cs)
+            ):
                 pass  # the running encode covers it
             elif waits:
                 pass  # a queued one covers it, or the queue is full
@@ -560,6 +569,8 @@ class Media:
             if not any(p == project and f for (p, _), f in self.window_failures.items()):
                 return []
         key = self._proxy_key(key or self.key(remap_source(path)))
+        if key is None:
+            return []
         with self.lock:
             return [
                 (lo, hi, r) for (lo, hi), r in self.window_failures.get((project, key), {}).items()
@@ -644,6 +655,8 @@ class Media:
         if not busy and not any_ready:
             return [], []
         key = self._proxy_key(key or self.key(remap_source(path)))
+        if key is None:
+            return [], []
         with self.lock:
             ready = sorted(self.windows.get((project, key), {}))
             run = self.window_lane.running
@@ -725,7 +738,7 @@ class Media:
                 m = PROXY_WINDOW_FILE.fullmatch(f.name)
                 if m is None:
                     continue
-                k = m.group(1)
+                k = str(m.group(1))
                 if (folder / f"{k}.mp4").is_file():
                     drop.append(f)
                 elif k not in keys:

@@ -666,7 +666,8 @@ def describe(elements: list[dict[str, Any]]) -> str:
 def _px(rect: Sequence[int], width: int, height: int) -> Rect:
     """A reference rectangle in a ``width`` x ``height`` frame (even values, the part inside
     it: width or height not positive when none is; :meth:`~cutpoint.events.regions.RefMap.rect`)."""
-    return ref_map(width, height).rect(*rect[:4], width, height, min_side=2)
+    x, y, w, h = rect[:4]
+    return ref_map(width, height).rect(x, y, w, h, width, height, min_side=2)
 
 
 def _change_image(crop: np.ndarray) -> np.ndarray:

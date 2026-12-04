@@ -31,7 +31,7 @@ import time
 import uuid
 import wave
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from fractions import Fraction
@@ -2204,7 +2204,7 @@ def decode_raw(
     isolate: bool = False,
     cancel: threading.Event | None = None,
     exit_codes: list[int] | None = None,
-) -> Iterator[tuple[float, np.ndarray]]:
+) -> Generator[tuple[float, np.ndarray]]:
     """Stream decoded frames of ``path`` (its staged copy if any) as raw arrays.
 
     One sequential ffmpeg pass writes ``rawvideo`` to a pipe; frames are yielded
@@ -2297,6 +2297,7 @@ def decode_raw(
         )
         reader = threading.Thread(target=log.read, args=(proc.stderr,), daemon=True)
         reader.start()
+        assert proc.stdout is not None  # stdout=PIPE
         deadline = _Deadline(proc, timeout) if timeout is not None else None
         watch = _CancelWatch(proc, cancel) if cancel is not None else None
         stopped = False  # killed here because the consumer stopped early

@@ -416,9 +416,11 @@ def save(project: Path, clips: list[X3Clip]) -> Path:
     project.mkdir(parents=True, exist_ok=True)
     path = project / PANO_FILE
     old = cache.load_json(path) or {}
-    entries = _merge_recordings(
-        [(c, None) for c in old.get("clips", [])] + [(None, c) for c in clips]
-    )
+    pairs: list[tuple[dict[str, Any] | None, X3Clip | None]] = [
+        (c, None) for c in old.get("clips", [])
+    ]
+    pairs.extend((None, c) for c in clips)
+    entries = _merge_recordings(pairs)
     # ids over the whole project: a number two recordings have gets the long ids
     objs = [c or X3Clip.from_json(d or {}) for d, c in entries]
     assign_ids(objs)

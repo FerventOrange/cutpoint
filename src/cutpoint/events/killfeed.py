@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -229,7 +229,7 @@ def readable_regions(
 
 def _chunk(
     recs: list[FrameRec],
-    regions: tuple[Region, ...],
+    regions: Sequence[Region],
     state: dict[str, Any],
     arrays: dict[str, np.ndarray],
 ) -> ocr_raw.Chunk:
@@ -237,12 +237,12 @@ def _chunk(
     index = {r.name: i for i, r in enumerate(regions)}
     images = {f"{rec.n}-{index[name]}": band for rec in recs for name, band in rec.bands.items()}
     if recs and recs[0].thumb is not None:
-        arrays = arrays | {"thumbs": np.stack([rec.thumb for rec in recs])}
+        arrays = arrays | {"thumbs": np.stack([t for rec in recs if (t := rec.thumb) is not None])}
     frames = [{"n": rec.n, "t": rec.t, "r": rec.regions} for rec in recs]
     return ocr_raw.Chunk(frames, state, images, arrays)
 
 
-def _records(chunk: ocr_raw.Chunk, regions: tuple[Region, ...]) -> list[FrameRec]:
+def _records(chunk: ocr_raw.Chunk, regions: Sequence[Region]) -> list[FrameRec]:
     """The frame records of a raw OCR cache chunk."""
     index = {r.name: i for i, r in enumerate(regions)}
     thumbs = chunk.arrays.get("thumbs")
@@ -274,7 +274,7 @@ def _log_score_slots(src_name: str, stats: dict[str, Any]) -> None:
         )
 
 
-def _raw_region_keys(regions: list[Region]) -> list[dict[str, Any]]:
+def _raw_region_keys(regions: Sequence[Region]) -> list[dict[str, Any]]:
     """Region keys for :func:`ocr_raw.raw_key`.
 
     A "score" region is left out of the static-screen thumbnails (:func:`_still_rect`): keyed
@@ -326,7 +326,7 @@ class _Report:
 def _replay(
     raw: ocr_raw.RawStore,
     meta: dict[str, Any] | None,
-    regions: list[Region],
+    regions: Sequence[Region],
     interp: OcrInterpretation,
     report: _Report,
     cancel: threading.Event | None,
@@ -357,7 +357,7 @@ class _LiveRead:
 
     src: Source
     params: OcrParams
-    regions: list[Region]
+    regions: Sequence[Region]
     union: tuple[int, int, int, int]
     reader: OcrReader
     interp: OcrInterpretation
@@ -694,6 +694,7 @@ def detect_ocr_events(
         return [], {"skipped": "not cached"}
     else:
         if engine is None:
+            assert make_engine is not None  # can_read
             engine = make_engine()
         reader = OcrReader(
             regions,
