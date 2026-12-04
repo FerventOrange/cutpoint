@@ -121,7 +121,7 @@ markers = [
 ]
 
 [tool.pyright]
-# Basic mode, run by the non-blocking `types` job of ci.yml (#1483).
+# Basic mode, run by the blocking `types` job of ci.yml (#1548).
 include = ["src"]
 pythonVersion = "3.13"
 typeCheckingMode = "basic"
