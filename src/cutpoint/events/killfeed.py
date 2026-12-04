@@ -292,8 +292,9 @@ _MAPPED = {"mapping": REF_VERSION, "geometry": READ_GEOMETRY_VERSION}
 def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:
     """The raw OCR read of ``src`` for ``key`` (:func:`_keyed_raw_store`). A run that reads no
     footage (not ``can_read``) and finds no complete read there takes the latest complete one
-    keyed with the mapping and any picture: it cannot work out the picture a read was made with
-    while that was not cached, or before another one was (#1560)."""
+    keyed with the mapping and read geometry (``_MAPPED``) and any picture: it cannot work out
+    the picture a read was made with while that was not cached, or before another one was
+    (#1560)."""
     store = _keyed_raw_store(src, key, can_read)
     if can_read or (store.meta() or {}).get("complete"):
         return store
