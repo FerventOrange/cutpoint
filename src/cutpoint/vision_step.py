@@ -31,8 +31,9 @@ logger = logging.getLogger(__name__)
 VISION_BAND_SHARE, VISION_BAND_MIN, VISION_BAND_MAX = 0.3, 2, 24
 # the least analysis time the vision budget measures against (#1479): an analysis over cached
 # sources takes seconds before vision, and a share of that is one call. At the default
-# vision_time_share (0.3) this is 90 s, about 18 calls of qwen3.5:9b at the ~5 s per call
-# measured in #909, enough for the default edit of a highlights kind and the band below its cut
+# vision_time_share (0.3) this is 90 s, about 40 calls of qwen3.5:9b at the ~2 s per call
+# measured in #1535 (about 25 on long sources read over the network) and more for a hosted
+# model; a default highlights edit plus the band below its cut needs about 11 to 26 ratings
 BUDGET_FLOOR_S = 300.0
 
 
