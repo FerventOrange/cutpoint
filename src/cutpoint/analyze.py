@@ -394,7 +394,7 @@ def _transcript(
         path = cdir / transcript_name(tr.model_name, tr.language)
         cache.save_json(path, data)
         record_transcript(tr, path)
-    if is_fallback(tr, path):
+    if path is not None and is_fallback(tr, path):
         tr.fallbacks.append(src or cdir)
     return data
 
@@ -1050,10 +1050,15 @@ class PickPart(Protocol):
     """What :func:`pick_candidates` reads of a part, and its ``avail`` it sets: a
     :class:`SourceResult` of this run, or a :class:`GridPart` of :func:`cached_grid_parts`."""
 
-    source: Path
-    offset: float
-    duration: float
-    signals: PartSignals | None
+    @property
+    def source(self) -> Path: ...
+    @property
+    def offset(self) -> float: ...
+    @property
+    def duration(self) -> float: ...
+    @property
+    def signals(self) -> PartSignals | None: ...
+
     avail: frozenset[str] | None
 
 
@@ -1711,9 +1716,11 @@ def transcript_snippet(
     empty one is skipped."""
     toks = [(part, w.get("probability")) for w in words for part in w["word"].split()]
     text = " ".join(t for t, _ in toks)[:SNIPPET_CHARS].rstrip()
-    probs = [p for _, p in toks[: len(text.split(" ")) if text else 0]]
-    if any(p is None for p in probs):
-        return text, None
+    probs: list[float] = []
+    for _, p in toks[: len(text.split(" ")) if text else 0]:
+        if p is None:
+            return text, None
+        probs.append(p)
     return text, [(i, p) for i, p in enumerate(probs) if p < UNSURE_P] or None
 
 
@@ -2364,7 +2371,7 @@ def _run_layers(
     plan: LayerPlan,
     hl: dict[str, Any],
     steps: progress.Run,
-    llm: bool,
+    llm: bool | str,
     prefetch: OcrPrefetch | None = None,
     transcript: str | None = None,
     ollama_url: str | None = None,
@@ -2955,6 +2962,7 @@ def _start_style(
     # action-cam without any telemetry: the action style, decided before the OCR prefetch, the
     # scene setting and the layer plan, which all follow the style
     style_fallback: dict[str, str] | None = None
+    assert not isinstance(style, AutoRequest)  # an AutoRequest was decided above
     if _may_fall_back(auto, style, opts) and not any(has_telemetry(s) for s in sources):
         style, style_fallback = _no_telemetry_fallback(style, sources)
     return _StylePlan(style, cat, probes, pending, fallback, style_fallback)
@@ -3020,10 +3028,11 @@ def _transcribe_sources(
         only a whole, clean source while Whisper runs on the GPU."""
         if prefetch is None:
             return None
+        reader = prefetch
 
         def offer(info: MediaInfo, rec: dict[str, Any] | None) -> None:
             ok = not offset and rec is None and tr.device == "cuda"
-            prefetch.offer(src, round(info.duration, 3), ok)
+            reader.offer(src, round(info.duration, 3), ok)
 
         return offer
 

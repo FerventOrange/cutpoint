@@ -6,7 +6,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, overload
 
 from cutpoint import cache, runstate
 from cutpoint.projectfiles import HIGHLIGHTS, check_candidates
@@ -104,7 +104,15 @@ def _ui_folder(p: Path, sub: str = "", made: list[Path] | None = None) -> None:
         _own(p, name)
         folder = p / name
         try:
-            folder.mkdir()
+            try:
+                folder.mkdir()
+            except FileNotFoundError:
+                if name == UI_DIR or folder.parent.exists():
+                    raise
+                # ui went after the check above (a failed proxy build removes it while empty):
+                # make it again, not the project folder
+                folder.parent.mkdir(exist_ok=True)
+                folder.mkdir()
         except OSError as err:
             if folder.is_dir():  # already there (as mkdir(exist_ok=True))
                 continue
@@ -137,7 +145,11 @@ def _values(argv: list[str], flag: str) -> list[str]:
     return []
 
 
-def _typed_path(x: object) -> object:
+@overload
+def _typed_path(x: str) -> str: ...
+@overload
+def _typed_path(x: Any) -> Any: ...
+def _typed_path(x: Any) -> Any:
     """A source as typed or pasted: without surrounding blanks (a CRLF line's ``\\r`` too) and
     one pair of surrounding double quotes (Windows' Copy as path), then a leading ``~`` as
     :func:`os.path.expanduser` reads it on this OS (left as typed when it cannot)."""
@@ -156,4 +168,6 @@ def _typed_path(x: object) -> object:
 def save_analysis_skip(p: Path, skip: list[str]) -> None:
     """Remember the ``--skip`` of the analysis just written, with its ``created`` stamp."""
     hl = _highlights(p) or {}
-    cache.save_json(_own(p, ANALYSIS_FILE), {"skip": skip, "created": hl.get("created")})
+    cache.save_json(
+        _own(p, ANALYSIS_FILE), {"skip": skip, "created": hl.get("created")}, remake=True
+    )

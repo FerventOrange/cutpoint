@@ -74,6 +74,7 @@ import hashlib
 import io
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -166,7 +167,7 @@ def _key(path: str | Path) -> str:
 
 
 def prepare(
-    sources: list[Path],
+    sources: Sequence[Path],
     durations: dict[str, float],
     project: Path,
     *,
@@ -568,7 +569,7 @@ def pick(
         i = (r0 + r1) // 2
         t = i * DT
         contrib = {k: weights.get(k, 0) * features[k][i] for k in features}
-        kind = max(contrib, key=contrib.get)
+        kind = max(contrib, key=lambda k: contrib[k])
         lo_len, hi_len, pre, post = GEOMETRY.get(kind, GEOMETRY["vlm"])
         ev = None
         if kind == "airtime" and (ev := _nearest_event(evs, "airtime", t, 0.5)):
@@ -741,13 +742,14 @@ def save_features(
     meta = json.dumps(
         {"source": str(src), "offset": offset, "duration": duration, "events": events}
     )
+    arrays: dict[str, Any] = {f"f_{k}": v.astype(np.float32) for k, v in features.items()}
     cache.save_npz(  # atomic (held back until `analyze` completes)
         path,
         parents=True,
         mask=mask.astype(np.float32),
         friends=friends.astype(np.float32),
         meta=np.array(meta),
-        **{f"f_{k}": v.astype(np.float32) for k, v in features.items()},
+        **arrays,
     )
     return path
 

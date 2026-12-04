@@ -19,6 +19,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from cutpoint.assistant import context
 from cutpoint.assistant.context import _GENERIC
 from cutpoint.assistant.ops import _in_order
 from cutpoint.assistant.topup import Evaluate, _overlaps, _round_robin
@@ -124,7 +125,7 @@ def moment_kind(
     events = (cand.get("signals") or {}).get("events") or {}
     if any(str(n).startswith("dialogue-") for n in events.get("nominated") or []):
         return DIALOGUE  # made from a talk stretch, whatever its title says
-    kind = cand.get("kind") if isinstance(cand.get("kind"), str) else ""
+    kind = k if isinstance(k := cand.get("kind"), str) else ""
     named = (
         label,
         cand.get("label"),
@@ -152,6 +153,17 @@ def moment_kind(
         if value >= CUE_STRONG and cue in _CUE_KIND:
             return _CUE_KIND[cue]
     return DIALOGUE if spoken() else ACTION
+
+
+def spoken_over(row: Mapping[str, Any], transcript: str) -> bool:
+    """Speech over the moment or sequence row ``row``: :data:`SPOKEN_WORDS` or more in its
+    ``transcript``, else in the lines of ``transcript`` (the project's transcript.txt) that
+    overlap it (:func:`moment_kind`'s ``spoken``)."""
+    said = row.get("transcript")
+    if isinstance(said, str) and len(said.split()) >= SPOKEN_WORDS:
+        return True
+    src, start, end = row["source"], row["start"], row["end"]
+    return context.words_over(transcript, src, start, end, SPOKEN_WORDS) >= SPOKEN_WORDS
 
 
 def _even(n: int, parts: int) -> list[int]:

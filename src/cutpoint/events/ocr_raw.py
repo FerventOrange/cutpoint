@@ -130,7 +130,8 @@ def _encode(chunk: Chunk) -> bytes:
                 raise OSError(f"cannot encode {name}.png")
             zf.writestr(f"{name}.png", png.tobytes())
         arrays = io.BytesIO()
-        np.savez_compressed(arrays, **chunk.arrays)
+        payload: dict[str, Any] = dict(chunk.arrays)
+        np.savez_compressed(arrays, **payload)
         zf.writestr("state.npz", arrays.getvalue())
     return buf.getvalue()
 

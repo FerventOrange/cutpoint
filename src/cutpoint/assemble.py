@@ -81,7 +81,6 @@ from cutpoint.ffmpeg_utils import (
     VideoEncoder,
     clip_momentary,
     encode_with_fallback,
-    extract_audio,
     ffprobe_json,
     has_soxr,
     measure_loudness,
@@ -92,7 +91,6 @@ from cutpoint.planning import EXACT_AUDIO_FADE_S, manifest_entries
 from cutpoint.projectfiles import FINAL_VERTICAL, FINAL_VIDEO
 from cutpoint.segments import MAX_SEGMENTS
 from cutpoint.timeline import clip_offsets, per_join, write_timeline
-from cutpoint.transcribe import Transcriber, split_markers
 from cutpoint.utils import clip_files
 
 logger = logging.getLogger(__name__)
@@ -570,6 +568,7 @@ def _why_no_copy(
         name = info.path.name
         if p is None:
             return f"{name} is not constant frame rate from a keyframe"
+        assert packets is not None and packets[0] is not None  # p is one of them, the first first
         if p.frames != round(info.vduration * float(ref.fps)):
             return f"{name} has {p.frames} frames for {info.vduration:.3f}s of video"
         if p.time_base != packets[0].time_base or p.time_base.numerator != 1:
@@ -1014,22 +1013,20 @@ def post_process(
     stage: Path,
     out: Path,
     loudnorm: bool,
-    captions: bool,
-    model: str | None,
+    captions: list[srt.Cue] | None,
     limit_db: float = LIMIT_START_DB,
     ass: Path | None = None,
     dst: Path | None = None,
     limit: bool = False,
-    language: str | None = None,
     gain: str | None = None,
     video_from: Path | None = None,
 ) -> Path | None:
     """Apply loudness normalisation (+ true-peak limiter) and/or burned-in captions.
 
     ``limit`` without ``loudnorm`` runs the limiter alone (compressed peaks, see
-    :func:`peak_filters`). ffmpeg writes ``dst`` (default ``out``); the caption files are
-    named after ``out``. ``language`` forces the captions' transcription language (None:
-    detected). ``gain`` is the :func:`loudnorm_filter` of ``stage`` when already measured.
+    :func:`peak_filters`). ``captions`` are the cues burned in (none: no captions), timed to
+    ``stage``. ffmpeg writes ``dst`` (default ``out``); the caption files are named after
+    ``out``. ``gain`` is the :func:`loudnorm_filter` of ``stage`` when already measured.
     ``video_from`` is an earlier result of this function whose video (captions burned in) is
     stream-copied, so only the audio is processed again from ``stage``; ``captions`` is then
     ignored.
@@ -1044,20 +1041,9 @@ def post_process(
         args += ["-i", str(video_from.resolve()), "-map", "1:v:0", "-map", "0:a:0"]
     elif captions:
         if ass is None:
-            wav = out.with_name(f".{out.stem}.captions.wav")
-            extract_audio(stage, wav, info)
-            tr = Transcriber(model=model, language=language)
-            try:
-                segments = tr.transcribe(wav)
-            finally:
-                tr.close()
-                wav.unlink(missing_ok=True)
             ass = out.with_suffix(".ass")
-            chunks = srt.caption_chunks(split_markers(segments))
-            write_ass(chunks, info.width, info.height, ass)
-            logger.info(
-                "Captions: %d chunks (whisper %s on %s)", len(chunks), tr.model_name, tr.device
-            )
+            write_ass(captions, info.width, info.height, ass)
+            logger.info("Captions: %d chunks from the clips' subtitles", len(captions))
         cwd = ass.parent  # relative path avoids Windows drive-colon escaping in filters
         vf = f"ass={filter_path(PurePath(ass.name))}"
         # A BT.709 join (re-encoded, see _encode_with) keeps its tags; a stream-copied join of
@@ -1088,16 +1074,14 @@ def post_process(
 def normalize_with_ceiling(
     stage: Path,
     out: Path,
-    captions: bool,
-    model: str | None,
+    captions: list[srt.Cue] | None,
     dst: Path | None = None,
     loudnorm: bool = True,
-    language: str | None = None,
 ) -> tuple[float, float]:
     """Loudnorm (unless not ``loudnorm``) + limiter, re-run with a lower ceiling until true
     peak <= TP_CEILING.
 
-    ``dst`` and ``language`` as for :func:`post_process`.
+    ``captions`` and ``dst`` as for :func:`post_process`.
 
     Returns:
         Measured (integrated LUFS, true peak dBTP) of the final file.
@@ -1114,8 +1098,7 @@ def normalize_with_ceiling(
                     stage,
                     out,
                     loudnorm,
-                    False,
-                    model,
+                    None,
                     limit_db,
                     dst=redo,
                     limit=not loudnorm,
@@ -1131,12 +1114,10 @@ def normalize_with_ceiling(
                 out,
                 loudnorm,
                 captions,
-                model,
                 limit_db,
                 ass,
                 dst,
                 limit=not loudnorm,
-                language=language,
                 gain=gain,
             )
         lufs, tp = measure_loudness(final)
@@ -1261,8 +1242,10 @@ def _join(
             used = crossfade(files, infos, out, fade_dur, peaks, audio, fades)
         logger.info(
             "Crossfade duration %.3fs%s%s",
-            max(used) if mixed else used,
-            f" on {sum(f > 0 for f in used)} of {len(used)} joins" if mixed else "",
+            max(used) if isinstance(used, list) else used,
+            f" on {sum(f > 0 for f in used)} of {len(used)} joins"
+            if isinstance(used, list)
+            else "",
             ", audio cut" if audio == "cut" else "",
         )
         return used
@@ -1406,12 +1389,14 @@ def check_joins(raw: object) -> list[dict[str, str]]:
         if not isinstance(item, dict):
             raise ValueError(f"join {i}: object expected")
         a, b, kind = item.get("a"), item.get("b"), item.get("transition")
-        if not all(isinstance(s, str) and 0 < len(s) <= 64 for s in (a, b)):
+        if not (
+            isinstance(a, str) and isinstance(b, str) and all(0 < len(s) <= 64 for s in (a, b))
+        ):
             raise ValueError(f"join {i}: a and b must be segment ids of 1-64 characters")
         if (a, b) in seen:
             raise ValueError(f"join {i}: the pair {a}, {b} is already set")
         seen.add((a, b))
-        if kind not in JOIN_TRANSITIONS:
+        if not isinstance(kind, str) or kind not in JOIN_TRANSITIONS:
             raise ValueError(f"join {i}: transition must be 'cut' or 'fade'")
         out.append({"a": a, "b": b, "transition": kind})
     return out
@@ -1444,8 +1429,7 @@ class JoinOptions:
         transition: ``cut`` or ``fade`` between the clips.
         fade_dur: Crossfade length (s) of ``fade``.
         loudnorm: Normalize the final loudness.
-        captions: Burn in captions (``caption_model``: the Whisper model for them).
-        caption_model: See ``captions``.
+        captions: Burn in captions, from the clips' subtitles (those of final.srt).
         audio_fade: Audio fade in/out (s) added to each clip that has no fade baked in by
             ``cutpoint clips`` / ``cutpoint extend`` (0 = add none). Ignored when the audio
             crossfades (``transition="fade"`` by default), unless the join falls back to cuts
@@ -1469,7 +1453,6 @@ class JoinOptions:
     fade_dur: float = 0.25
     loudnorm: bool = False
     captions: bool = False
-    caption_model: str | None = None
     audio_fade: float = 0.25
     compress_peaks: str = "off"
     audio_transition: str | None = None
@@ -1497,7 +1480,7 @@ def assemble(clips_dir: Path, out: Path | None = None, *, join: JoinOptions | No
     ``join.output_format`` (:data:`OUTPUT_FORMATS`): ``mp4`` joins the clips into ``out`` and
     writes no timeline. ``fcpxml`` or ``otio`` writes only ``<out stem>.fcpxml`` or ``.otio``
     next to where ``out`` would be, referencing the clips as they are: nothing is joined or
-    encoded, so ``loudnorm``, ``captions``, ``caption_model``, ``audio_fade`` and
+    encoded, so ``loudnorm``, ``captions``, ``audio_fade`` and
     ``compress_peaks`` do not apply. The timeline has the cuts or crossfades the join would
     have.
 
@@ -1557,27 +1540,17 @@ def _write_mp4(clips_dir: Path, files: list[Path], out: Path, join: JoinOptions)
 
         peaks = peak_filters(clips_dir, files, infos, join.compress_peaks)
         limit = join.loudnorm or join.compress_peaks != "off"
-        language = srt.clips_language(clips_dir) if join.captions else None
         # Written to a temporary name: final.mp4 only appears once complete.
         with folders.atomic_output(out) as part:
             stage = out.with_name(f".{out.stem}.stage.mp4") if (limit or join.captions) else part
             try:
                 used_fade = _join(files, infos, clips_dir, stage, join, peaks=peaks, kinds=kinds)
+                captions = _captions(clips_dir, files, infos, used_fade) if join.captions else None
                 if limit:
-                    lufs, tp = normalize_with_ceiling(
-                        stage, out, join.captions, join.caption_model, part, join.loudnorm, language
-                    )
+                    lufs, tp = normalize_with_ceiling(stage, out, captions, part, join.loudnorm)
                     logger.info("Final audio: %.1f LUFS integrated, true peak %+.2f dBTP", lufs, tp)
                 elif join.captions:
-                    post_process(
-                        stage,
-                        out,
-                        False,
-                        join.captions,
-                        join.caption_model,
-                        dst=part,
-                        language=language,
-                    )
+                    post_process(stage, out, False, captions, dst=part)
             finally:
                 if stage != part:
                     stage.unlink(missing_ok=True)
@@ -1593,6 +1566,26 @@ def _write_mp4(clips_dir: Path, files: list[Path], out: Path, join: JoinOptions)
     jsonout.output("duration", round(duration, 3))
     jsonout.output("clip_count", len(files))
     return out
+
+
+def _captions(
+    clips_dir: Path, files: list[Path], infos: list[MediaInfo], fade: float | list[float]
+) -> list[srt.Cue]:
+    """The burned-in captions of the video joined from ``files`` (crossfade ``fade``): the
+    subtitles of final.srt in 2-4 word chunks, never a new transcription. One ``--json``
+    warning ``clips_without_captions`` names the clips that have none."""
+    cues, missing, _ = srt.joined_cues(
+        clips_dir, files, infos, fade, max_words=srt.CAPTION_MAX_WORDS
+    )
+    if missing:
+        message = (
+            f"No burned-in captions for {', '.join(missing)}: no subtitles (.srt) or cached "
+            "transcript (run `cutpoint analyze` on its source, then export the clips again)"
+        )
+        jsonout.log_warn(
+            "clips_without_captions", message, [clips_dir / m for m in missing], logger=logger
+        )
+    return cues
 
 
 def _write_timeline(clips_dir: Path, files: list[Path], out: Path, join: JoinOptions) -> Path:
@@ -1792,7 +1785,9 @@ def sequence_joins(clips_dir: Path, joins: list[dict[str, str]]) -> list[dict[st
     manifest's ids; only pairs next to each other, as ``cutpoint ui``'s assemble passes them."""
     files = clip_files(clips_dir)
     ids = {name: e.get("id") for name, e in manifest_entries(clips_dir, files).items()}
-    chosen = {(j["a"], j["b"]): j["transition"] for j in joins}
+    chosen: dict[tuple[str | None, str | None], str] = {
+        (j["a"], j["b"]): j["transition"] for j in joins
+    }
     return [
         {"from": x.name, "to": y.name, "transition": chosen[pair]}
         for x, y in pairwise(files)

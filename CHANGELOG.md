@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `assemble --model` and the Captions model choice of `cutpoint ui` are removed: burned-in captions come from the clips' subtitles, so no model transcribes them (#1481).
 - Cutpoint now needs Python 3.13 (#1487).
 - An activity-profile discovery the model answered unusably is no longer cached for the footage: the next run asks the model again (#1479).
 - `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
@@ -22,12 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AI Chat no longer makes a deleted project's folder again when it caches a timeline sheet (#1551).
 - AI Chat reads a message ending in a full-width "？" or Arabic "؟" as a question, so a colour question in those languages stays advice (#1549).
 - In `cutpoint ui`, "Assemble again to apply the joins" no longer stays after assembling a sequence with a word splice and Fade (#1481).
 - Reverting an AI Chat color change whose color is already back says there is nothing to revert, instead of offering it again (#1481).
 - Saving the sequence just before switching projects no longer marks the new project as changed, and a save during another save keeps the newest edit (#1481).
 - A double click on Make, the settings button or Delete this project sends one request (#1481).
 - A job in `cutpoint ui` stopped by another run on the project names that run (an analysis, an export, or an export or join of its clips) instead of always saying an analysis is running (#1481).
+- `assemble --captions` (and `edit --kind funny-moments`) burns in the clips' subtitles instead of transcribing the final video again; a clip without subtitles gets none and a warning names it (#1481).
+- 360 director previews being rendered stop when `cutpoint ui` exits (#1481).
+- `final.srt` uses a clip's own subtitles when its source's transcript is no longer cached (#1481).
+- After logging out of the last subscription, `cutpoint ui` no longer starts the subscription proxy for a saved login that is gone (#1481).
+- The Moments grid names each moment's kind as the AI Chat does, also from what the vision model saw and the speech around it (#1481).
+
 - The browser workspace stays lighter on long projects: it no longer reads the whole project every second while another run holds it or a 360 director preview renders, filters the Moments list faster and loads each model list once when the Models tab opens (#1481).
 - A re-analysis such as `rerank --analyze` records the time of its new analysis, so the vision time cap of a later run over cached sources follows it (#1543).
 - `clips --ids` and `assemble <project> --ids` no longer export an overlapping stretch twice: an id that overlaps one named before it is left out with a warning (#1479).

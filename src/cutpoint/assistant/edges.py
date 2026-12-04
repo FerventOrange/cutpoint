@@ -150,7 +150,7 @@ class Timing:
 
 def _language(hl: dict[str, Any]) -> str | None:
     """The transcript language a plan reads: highlights.json's ``settings.language``."""
-    settings = hl.get("settings") if isinstance(hl.get("settings"), dict) else {}
+    settings = st if isinstance(st := hl.get("settings"), dict) else {}
     return settings.get("language")
 
 
@@ -459,7 +459,11 @@ class EdgePlanner:
             events=events,
             event_settings=EventTailSettings(
                 enabled=events is not None,
-                **({"window": opts.event_window} if opts.event_window is not None else {}),
+                window=(
+                    opts.event_window
+                    if opts.event_window is not None
+                    else EventTailSettings.window  # the default
+                ),
             ),
             speech=SpeechSettings.from_style(
                 style,

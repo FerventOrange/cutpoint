@@ -399,8 +399,9 @@ def top_moments(hl: dict[str, Any]) -> list[dict[str, Any]]:
     :data:`SIGNAL_DEFAULT_MOMENTS`), in rank order."""
     cands = [c for c in hl.get("candidates") or [] if isinstance(c, dict)]
     top = hl.get("suggested_top")
-    ok = isinstance(top, int) and not isinstance(top, bool) and top > 0
-    return cands[: max(top, SIGNAL_MIN_MOMENTS) if ok else SIGNAL_DEFAULT_MOMENTS]
+    if isinstance(top, int) and not isinstance(top, bool) and top > 0:
+        return cands[: max(top, SIGNAL_MIN_MOMENTS)]
+    return cands[:SIGNAL_DEFAULT_MOMENTS]
 
 
 def _reasons(c: dict[str, Any], ocr: list[dict[str, Any]]) -> set[tuple[str, str]]:

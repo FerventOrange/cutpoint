@@ -13,7 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 import numpy as np
 import requests
@@ -449,7 +449,7 @@ class VisionRater:
         self.local_only = local_only  # activity detection: the Ollama only, never self.via
         if self.via:
             self.model = self.via.model
-            self.url = self.via.provider.url if hasattr(self.via.provider, "url") else ""
+            self.url = getattr(self.via.provider, "url", "")
             self.provider_name = self.via.provider.name
             # the cache key's host (rating_key): one model id on two servers rates apart
             self.host = _endpoint(self.via.provider)
@@ -701,7 +701,7 @@ class VisionRater:
                     self.last_failure = "request"
                     return None
             if not text.strip():  # not a raw turn, or the raw one gave nothing: /api/chat
-                msg = {"role": "user", "content": prompt}
+                msg: dict[str, Any] = {"role": "user", "content": prompt}
                 if images:
                     msg["images"] = [base64.b64encode(b).decode("ascii") for b in images]
                 chat = base | {"messages": [msg], "think": False, "options": options}
@@ -1475,7 +1475,7 @@ def _is_digit(token: str) -> bool:
     return len(token) == 1 and token in "0123456789"
 
 
-def _usable_logprob(lp: object) -> bool:
+def _usable_logprob(lp: object) -> TypeGuard[float]:
     """A real log probability: a finite number at most 0 (not a bool)."""
     if isinstance(lp, bool) or not isinstance(lp, (int, float)):
         return False

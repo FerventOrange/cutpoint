@@ -522,7 +522,9 @@ def read_json(path: Path, hint: str = "") -> Any:
         found, data = _held_bytes(path)
         if found and data is None:
             raise FileNotFoundError(f"{path} not found")
-        text = data.decode("utf-8-sig") if found else path.read_text(encoding="utf-8-sig")
+        text = (
+            data.decode("utf-8-sig") if data is not None else path.read_text(encoding="utf-8-sig")
+        )
         return json.loads(text)  # BOM: PowerShell 5.1 UTF8
     except FileNotFoundError:
         raise
@@ -624,10 +626,12 @@ def json_bytes(data: Any, *, indent: int = 2) -> bytes:
     return text.replace("\n", os.linesep).encode("utf-8")
 
 
-def save_json(path: Path, data: Any, *, indent: int = 2, durable: bool = False) -> None:
+def save_json(
+    path: Path, data: Any, *, indent: int = 2, durable: bool = False, remake: bool = False
+) -> None:
     """Atomically write ``data`` as JSON, UTF-8, with the platform's line endings
-    (:func:`json_bytes`; see :func:`save_bytes`, also for ``durable``)."""
-    save_bytes(path, json_bytes(data, indent=indent), durable=durable)
+    (:func:`json_bytes`; see :func:`save_bytes`, also for ``durable`` and ``remake``)."""
+    save_bytes(path, json_bytes(data, indent=indent), durable=durable, remake=remake)
 
 
 def _fsync_dir(folder: Path) -> None:
@@ -717,9 +721,14 @@ def resumable_path(path: Path) -> Iterator[Path]:
     retry_locked(partial(os.replace, part, path), path, "replace")
 
 
-def save_bytes(path: Path, data: bytes, *, parents: bool = False, durable: bool = False) -> None:
+def save_bytes(
+    path: Path, data: bytes, *, parents: bool = False, durable: bool = False, remake: bool = False
+) -> None:
     """Atomically write ``data`` (unique temp file, then rename), with the mode a plain
     write would give (:func:`match_mode`); ``parents``: create the missing folders first.
+    ``remake``: when the folder of ``path`` is gone by the time of the write, make that
+    folder again (not its parents: a missing one still raises) and write once more; for a
+    ``cutpoint ui`` folder another thread may remove while it is empty.
     A file held back by :func:`hold_outputs` is kept in memory instead (no folder made).
 
     ``durable``: flush the temp file to disk (``fsync``) before the rename and, on POSIX,
@@ -744,11 +753,21 @@ def save_bytes(path: Path, data: bytes, *, parents: bool = False, durable: bool 
         return
     if parents:
         path.parent.mkdir(parents=True, exist_ok=True)
-    with atomic_path(path) as tmp:
-        tmp.write_bytes(data)
-        if durable:
-            with tmp.open("r+b") as f:  # Windows flushes only a handle open for writing
-                os.fsync(f.fileno())
+
+    def write() -> None:
+        with atomic_path(path) as tmp:
+            tmp.write_bytes(data)
+            if durable:
+                with tmp.open("r+b") as f:  # Windows flushes only a handle open for writing
+                    os.fsync(f.fileno())
+
+    try:
+        write()
+    except FileNotFoundError:
+        if not remake or path.parent.exists():
+            raise
+        path.parent.mkdir(exist_ok=True)
+        write()
     if durable:
         _fsync_dir(path.parent)
 
@@ -826,8 +845,9 @@ def created_dirs() -> Iterator[list[Path]]:
         raise
 
 
-def params_hash(params: dict[str, Any], length: int = 10) -> str:
-    """Short stable hash of a parameter dict (cache keys and file names).
+def params_hash(params: Any, length: int = 10) -> str:
+    """Short stable hash of the parameters, a dict or any other JSON value (cache keys and
+    file names).
 
     ``json.dumps(params, sort_keys=True, default=str)`` hashed with SHA-1; for
     JSON-serialisable dicts these are the same bytes the modules hashed before

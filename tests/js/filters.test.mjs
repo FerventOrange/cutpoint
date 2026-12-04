@@ -111,7 +111,7 @@ function withBit() {
   const p = makeProject();
   p.highlights.candidates[1] = {
     ...p.highlights.candidates[1], label: 'grandpa-wobbly-treehouse', display_label: 'Grandpa Wobbly Treehouse', dialogue_title: 'Grandpa Wobbly Treehouse', long_bit: true,
-    signals: { events: { nominated: ['dialogue-funny'] } }, end: 100 + 125, bit_description: 'Grandpa builds a treehouse that wobbles',
+    signals: { events: { nominated: ['dialogue-funny'] } }, end: 100 + 125, bit_description: 'Grandpa builds a treehouse that wobbles', moment_kind: 'dialogue',
   };
   return p;
 }

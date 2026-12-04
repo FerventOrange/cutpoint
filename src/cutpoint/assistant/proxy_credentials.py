@@ -14,7 +14,7 @@ import stat
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -262,9 +262,10 @@ class CredentialStore:
             ):
                 raise ValueError
             parts = [self._get(ring, f"generation-{generation}-{index}") for index in range(count)]
-            if any(value is None or len(value) > _CHUNK or not value.isascii() for value in parts):
+            chunks = [v for v in parts if v is not None and len(v) <= _CHUNK and v.isascii()]
+            if len(chunks) != len(parts):
                 raise ValueError
-            encoded = "".join(parts)
+            encoded = "".join(chunks)
             payload = base64.b64decode(encoded, validate=True)
             digest = hashlib.sha256(payload).hexdigest()
             if digest != manifest["sha256"]:
@@ -320,6 +321,10 @@ class CredentialStore:
             except Exception as err:  # noqa: BLE001 - manifest is already committed
                 logger.warning("could not clean old proxy credential data (%s)", type(err).__name__)
 
+    @overload
+    def _snapshot(self, *, final: Literal[True]) -> dict[str, str]: ...
+    @overload
+    def _snapshot(self, *, final: bool) -> dict[str, str] | None: ...
     def _snapshot(self, *, final: bool) -> dict[str, str] | None:
         try:
             self.auth_dir.lstat()
@@ -577,9 +582,24 @@ class CredentialStore:
                 if current is None:
                     return
                 stored = self._load(ring)
+                names = set(marker.get("managed", []))
+                managed = names
+                if final:
+                    # after a login or logout (checkpoint): a managed name whose runtime file
+                    # is gone (a logout deleted it) has nothing left to clean up, so it is
+                    # dropped, and has_saved_login stops counting it at once; a name whose
+                    # file is still there stays managed. Also when a periodic sync already
+                    # committed the logout's snapshot (nothing to commit here).
+                    managed = {
+                        n
+                        for n in names
+                        if (self.auth_dir / n).exists() or (self.auth_dir / n).is_symlink()
+                    }
                 if stored is None or current != stored:
                     self._commit(ring, current)
-                    self._write_marker("active", set(marker.get("managed", [])) | set(current))
+                    self._write_marker("active", managed | set(current))
+                elif managed | set(current) != names:
+                    self._write_marker("active", managed | set(current))
                 self._synced_digest = self._digest(current)
         except FolderBusyError:
             if final:

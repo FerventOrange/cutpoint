@@ -339,14 +339,18 @@ def event_boost(
     for name in counts:  # defaults first, in the original order
         if name in scored:
             n = worth[name]
-            points = scored[name].score * min(scored[name].max, n / minutes if long else n)
+            score = scored[name].score
+            assert score is not None  # scored
+            points = score * min(scored[name].max, n / minutes if long else n)
             if name in OVERLAY_TYPE_NAMES:
                 overlay += points
             else:
                 boost += points
     boost += min(OVERLAY_MAX_POINTS, overlay)
     for name, n in reactions.items():
-        boost += reacting[name].reaction * n
+        reaction = reacting[name].reaction
+        assert reaction is not None  # reacting
+        boost += reaction * n
     # an overlay type's count only where it counted (the overlay layer read the footage)
     counts = {k: v for k, v in counts.items() if v or k not in OVERLAY_TYPE_NAMES}
     evidence = {"laughter": round(laugh, 3), "scream": round(scream, 3), **counts}
@@ -767,7 +771,7 @@ def widen_for_dialogue(
         for e in stretches:
             if any(a <= e["start"] < b for a, b in (menu or {}).get(src, ())):
                 continue
-            hits = [
+            hits: list[dict[str, Any]] = [
                 c
                 for c in cands
                 if c["source"] == src

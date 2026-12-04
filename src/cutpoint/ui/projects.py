@@ -577,7 +577,7 @@ def record_export(
         if how == "replace":
             items = [e for e in items if e["dir"] != name]
         items.append({"dir": name, **fields})
-    cache.save_json(_own(p, f"{UI_DIR}/exports.json"), {"exports": items})
+    cache.save_json(_own(p, f"{UI_DIR}/exports.json"), {"exports": items}, remake=True)
 
 
 def _events_sig(p: Path) -> str | None:
@@ -696,8 +696,8 @@ def _valid_target(v: Any) -> bool:
 
 def _target_of(review: Any) -> float | None:
     """The target length saved in a ``review.json`` document, else None."""
-    v = review.get("target") if isinstance(review, dict) else None
-    return float(v) if _valid_target(v) else None
+    v = finite_number(review.get("target") if isinstance(review, dict) else None)
+    return v if v is not None and 0 < v <= TARGET_MAX_S else None
 
 
 def run_state(p: Path, analyzed: bool) -> dict[str, Any] | None:

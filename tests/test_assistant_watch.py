@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -220,6 +221,30 @@ def test_a_sheet_is_cached_per_moment_window_and_source_file(proj_dir: Path, src
     assert not cached and len(grab.times) == 21 and len(list(folder.iterdir())) == 1
     v.sheet("c2", "/v/a.mp4", 40.0, 70.0)
     assert len(list(folder.iterdir())) == 2
+
+
+@pytest.mark.parametrize("gone", ["sheets", "project"])
+def test_a_sheet_write_remakes_only_its_folder_never_a_deleted_project(
+    proj_dir: Path, src: Path, monkeypatch: pytest.MonkeyPatch, gone: str
+) -> None:
+    """#1551: the project deleted during a chat turn stays deleted."""
+    grab = Grab()
+    v = viewer(proj_dir, FakeProvider([]), src, grab)
+    folder = proj_dir / "ui" / "assistant" / "sheets"
+    real_save = watch.cache.save_bytes
+
+    def save(path: Path, data: bytes, **kw: Any) -> None:
+        if gone == "project":
+            shutil.rmtree(proj_dir)
+        real_save(path, data, **kw)
+
+    monkeypatch.setattr(watch.cache, "save_bytes", save)
+    jpeg_bytes, cached = v.sheet("c1", "/v/a.mp4", 10.0, 20.0)
+    assert jpeg_bytes and not cached  # the sheet still goes out
+    if gone == "project":
+        assert not proj_dir.exists()
+    else:
+        assert len(list(folder.iterdir())) == 1
 
 
 @pytest.mark.parametrize(

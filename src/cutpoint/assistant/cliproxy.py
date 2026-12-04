@@ -1103,7 +1103,7 @@ def run(port: int | None = None) -> None:
 
             if threading.current_thread() is threading.main_thread():
                 signals_to_hook = [signal.SIGINT, signal.SIGTERM]
-                if hasattr(signal, "SIGBREAK"):
+                if sys.platform == "win32":  # Ctrl+Break
                     signals_to_hook.append(signal.SIGBREAK)
                 for sig in signals_to_hook:
                     with contextlib.suppress(ValueError, OSError):
@@ -1225,8 +1225,8 @@ def start(port: int | None = None, *, cancel: threading.Event | None = None) -> 
 
 def has_saved_login() -> bool:
     """Whether an earlier proxy run kept a subscription login: the credentials marker names
-    its files (never reads the keyring or a token). After the last logout it stays true until
-    the proxy has run once more."""
+    its files (never reads the keyring or a token). A logout drops its files from the marker
+    (:meth:`~cutpoint.assistant.proxy_credentials.CredentialStore.sync` in ``checkpoint``)."""
     marker = cliproxy_dir() / "credentials-runtime.json"
     try:
         if marker.is_symlink() or not marker.is_file():

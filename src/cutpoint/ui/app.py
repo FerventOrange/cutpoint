@@ -271,8 +271,9 @@ def run(port: int = 8765) -> None:
     # The fragment never reaches the network; the page keeps the token in sessionStorage.
     print(f"Cutpoint UI: http://127.0.0.1:{port}/#t={app.state.token} (Ctrl+C to stop)", flush=True)
     hangup = _Hangup()
-    if hasattr(signal, "SIGHUP"):
-        signal.signal(signal.SIGHUP, hangup)
+    sighup = getattr(signal, "SIGHUP", None)  # not on Windows
+    if sighup is not None:
+        signal.signal(sighup, hangup)
     try:
         conf = uvicorn.Config(
             app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=5
@@ -287,6 +288,7 @@ def run(port: int = 8765) -> None:
         sock.close()
         app.state.jobs.shutdown()
         app.state.media.shutdown()
+        app.state.previews.shutdown()
         app.state.picker.shutdown()
         app.state.assistant.shutdown()
         app.state.proxies.shutdown()  # only the proxy this UI started; a user's stays

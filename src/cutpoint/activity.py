@@ -98,7 +98,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -333,11 +333,13 @@ def _mix(raw: Any) -> dict[str, Any]:
     """The valid part of a ``mix`` section: per :data:`MIX_CATEGORIES` entry its ``name``
     and ``share``, and the ``opener`` categories; {} when nothing is left."""
     raw = raw if isinstance(raw, dict) else {}
-    cats = raw.get("categories") if isinstance(raw.get("categories"), dict) else {}
+    cats = raw.get("categories")
+    cats = cats if isinstance(cats, dict) else {}
     out: dict[str, Any] = {}
     named: dict[str, dict[str, Any]] = {}
     for k in MIX_CATEGORIES:
-        v = cats.get(k) if isinstance(cats.get(k), dict) else {}
+        v = cats.get(k)
+        v = v if isinstance(v, dict) else {}
         entry: dict[str, Any] = {}
         if name := _mix_name(v.get("name")):
             entry["name"] = name
@@ -604,7 +606,7 @@ def prompts(profile: dict[str, Any]) -> Prompts:
     """The :class:`Prompts` of a full profile (:func:`full`, ``activity.json``'s ``profile``)."""
 
     def t(sec: str, k: str | None = None) -> tuple[str, ...]:
-        v = profile.get(sec) or ({} if k else [])
+        v: Any = profile.get(sec) or ({} if k else [])
         return tuple((v.get(k) or []) if k else v)
 
     # field by field on the floor's wording: a record's own section may lack values or
@@ -826,7 +828,7 @@ def _blank(jpeg: bytes) -> bool:
     import cv2  # noqa: PLC0415
 
     img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
-    return img is None or img.mean() < BLANK_MEAN or img.std() < BLANK_STD
+    return bool(img is None or img.mean() < BLANK_MEAN or img.std() < BLANK_STD)
 
 
 def _describe_frames(emb: np.ndarray, refs: list[tuple[Path, float]]) -> list[bytes]:
@@ -1062,7 +1064,7 @@ def synthesize(
         stats["answered"].append(isinstance(reply, dict) or why == "reply")
         stats["timed_out"].append(reply is None and why == "timeout")
         stats["attempts"] += 1
-        prof = validate(reply)
+        prof: dict[str, Any] = validate(reply)
         if prof["incident"]["pos"]:
             break
         logger.info("activity: no usable profile from the LLM (%d captions asked)", n)
@@ -1167,7 +1169,7 @@ def ask_failure(ask: Ask) -> str | None:
     """Why the last call of ``ask`` failed (:meth:`OllamaAsk.failure`); None for an ``ask`` that
     does not say (a plain function)."""
     failure = getattr(ask, "failure", None)
-    return failure() if callable(failure) else None
+    return cast("str | None", failure()) if callable(failure) else None
 
 
 def default_ask(

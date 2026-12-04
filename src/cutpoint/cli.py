@@ -1243,7 +1243,6 @@ def _cmd_assemble(a: argparse.Namespace) -> None:
         fade_dur=a.fade_dur,
         loudnorm=a.loudnorm,
         captions=a.captions,
-        caption_model=a.model,
         audio_fade=a.audio_fade,
         compress_peaks=_compress_peaks(a),
         audio_transition=a.audio_transition,
@@ -1290,7 +1289,7 @@ def _check_assemble(parser: argparse.ArgumentParser, a: argparse.Namespace) -> N
     if (why := check_transitions(a.transition, a.audio_transition)) is not None:
         parser.error(f"--audio-transition {a.audio_transition}: {why}")
     if a.output_format != "mp4":
-        given = [f"--{n}" for n in ("loudnorm", "captions", "model") if getattr(a, n)]
+        given = [f"--{n}" for n in ("loudnorm", "captions") if getattr(a, n)]
         if given:
             parser.error(
                 f"{given[0]} applies to the final video; --format {a.output_format} writes "
@@ -2807,7 +2806,6 @@ def _add_assemble_parser(sub: argparse._SubParsersAction) -> None:
         "--loudnorm", action="store_true", help="normalise to -14 LUFS, true peak below -1.5 dBTP"
     )
     asm.add_argument("--captions", action="store_true", help="burn in captions")
-    asm.add_argument("--model", help="whisper model for captions")
     _add_json_argument(asm)
     proj = asm.add_argument_group(
         "from a project",

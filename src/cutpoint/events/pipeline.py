@@ -1409,11 +1409,12 @@ def merge_stats(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     out = dict(a)
     for k, v in b.items():
         old = out.get(k)
-        number = isinstance(v, int | float) and not isinstance(v, bool)
         if isinstance(v, dict) and isinstance(old, dict):
             out[k] = {**old, **v}
-        elif (isinstance(v, list) and isinstance(old, list)) or (
-            number and isinstance(old, int | float)
+        elif isinstance(v, list) and isinstance(old, list):  # noqa: SIM114 - split for the type checker
+            out[k] = old + v
+        elif (
+            isinstance(v, int | float) and not isinstance(v, bool) and isinstance(old, int | float)
         ):
             out[k] = old + v
         else:
@@ -1482,7 +1483,7 @@ def vlm_batches(windows: list[Any], size: int) -> list[list[Any]]:
     return [*out, part] if part or not out else out
 
 
-def _release_engine(make_engine: Callable[[], OcrEngine]) -> None:
+def _release_engine(make_engine: Callable[[], OcrEngine] | None) -> None:
     """Drop the OCR engine ``make_engine`` (a ``functools.cache``) made, if it made one, so
     its memory is free before the next layers load their models. The next call of
     ``make_engine`` makes a new one."""

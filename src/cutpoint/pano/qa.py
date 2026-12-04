@@ -81,6 +81,7 @@ import math
 import os
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -553,11 +554,14 @@ def cone_self(item: dict[str, Any], det: np.ndarray, src_times: np.ndarray) -> n
 
 
 # --------------------------------------------------------------------------- aggregation
-def runs_of(mask: np.ndarray) -> list[tuple[int, int]]:
+def runs_of(mask: Sequence[bool] | np.ndarray) -> list[tuple[int, int]]:
     """``[start, end)`` index ranges where ``mask`` is True."""
     m = np.r_[False, np.asarray(mask, bool), False]
     d = np.diff(m.astype(int))
-    return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1), strict=True))
+    return [
+        (int(a), int(b))
+        for a, b in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1), strict=True)
+    ]
 
 
 def aggregate_clip(
@@ -579,7 +583,7 @@ def aggregate_clip(
     n = len(frames)
     has = {f: np.array([f in fr["flags"] for fr in frames], bool) for f in PROBLEM_FLAGS}
     has["occl_close"] = has["occluded"] | has["too_close"]
-    share = {f: round(float(v.mean()), 3) if n else 0.0 for f, v in has.items()}
+    share: dict[str, Any] = {f: round(float(v.mean()), 3) if n else 0.0 for f, v in has.items()}
     runs = {
         f: round(max((b - a for a, b in runs_of(v)), default=0) / fps, 2) for f, v in has.items()
     }

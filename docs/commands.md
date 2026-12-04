@@ -121,6 +121,7 @@ So do these combinations:
 | `true_peak_over_ceiling` | `assemble` (so `edit`) | The final's true peak is still above the ceiling after the last limiter pass; `files` names the final |
 | `crossfade_no_room` | `assemble` with `--transition fade` (so `edit`) | One frame is more than 45% of the shortest clip, so the clips are joined with cuts; `files` names that clip |
 | `earlier_output` | `assemble` (so `edit`) | A final of another format (`final.mp4`, `.fcpxml` or `.otio`) from an earlier run is next to the new one and may not match it; `files` names it |
+| `clips_without_captions` | `assemble --captions` (so `edit --kind funny-moments`) | Clips without subtitles (no cached transcript of their source and no `.srt`) got no burned-in captions; `files` names them |
 | `stale_srt` | `assemble`, `edit` | No clip has subtitles, so the `final.srt` (or `<name>-final.srt`) of an earlier run was left and does not match the new video; `files` names it |
 | `preset_unreadable` | `analyze`, `events`, `rerank`, `clips` (so `edit`) | A source's HUD preset could not be read when the events were scored, so its events were scored with the default event types instead of the preset's; `files` names the source. Given once per game and error. Fix or remove the preset of the game the message names (`<presets>/<game>.json` or the project's `hud_presets/<game>.json`) and run `cutpoint events <project>` again |
 | `kept_srt` | `clips`, `extend` (so `edit`) | `.srt` files the old manifest does not list were not replaced, so those clips got no new subtitles; `files` names them |
@@ -477,7 +478,7 @@ browser:
 | Burn in captions | `assemble --captions`; off with a timeline Output format | off |
 | Smart edges | `--speech-aware` and `--smart-tail` together (the CLI, segments files and the AI Chat keep the two) | on |
 | Normalize loudness | `--loudnorm`; off with a timeline Output format | on |
-| Output format | What Assemble writes (`assemble --format`): Video (mp4), Final Cut (fcpxml) or OpenTimelineIO (otio). A timeline uses the current export's clips in their reviewed order and is written in about a second, with no audio processing or burned-in captions: Normalize loudness, Burn in captions, Captions model and Assembly audio fade are off with it (the server refuses the first two) | Video (mp4) |
+| Output format | What Assemble writes (`assemble --format`): Video (mp4), Final Cut (fcpxml) or OpenTimelineIO (otio). A timeline uses the current export's clips in their reviewed order and is written in about a second, with no audio processing or burned-in captions: Normalize loudness, Burn in captions and Assembly audio fade are off with it (the server refuses the first two) | Video (mp4) |
 | Link Transitions | On: the audio transition follows the video (Cut gives Cut, Fade gives Crossfade) and the audio select is disabled. A join set to Fade in Cut mode still crossfades its audio under a Cut video transition | on |
 | Video transition | Cut or Fade (`--transition`); the default of every cut. In Cut mode the Cuts strip sets single cuts to Cut, Fade or Default (follows this control), passed as `--joins` | Cut |
 | Audio transition | Cut or Crossfade (`--audio-transition`); Crossfade is unavailable under a video Cut | follows the video |
@@ -523,7 +524,6 @@ export from the ranked moments instead:
 | Clip audio fade (advanced; 0-10 s, 0 = off) | `clips --audio-fade` |
 | Fade length (advanced; with the Fade video transition, or a join set to Fade in Cut mode) | `assemble --fade-dur` |
 | Assembly audio fade (advanced; off with the Crossfade audio transition, except at joins that come out as cuts in a mixed video): for clips exported without a fade | `assemble --audio-fade` |
-| Captions model (advanced; with Burn in captions): Default, `large-v3`, `medium` or `small` | `assemble --model` |
 
 The "Latest export ..." facts under the options are advanced too; warnings and guidance there
 (such as "Exported from the 360 preview (not stitched)") always show. When a change in the Cuts
@@ -587,8 +587,7 @@ vision is off for 360 projects. A `vision_consent_needed`, `vision_unavailable`,
 or **Resume closer look**.
 
 API: the clips job accepts the new fields (also `crop`, `size` and `audio_fade`), the assemble
-job `fade_dur`, `audio_fade` and `caption_model` (`fade_dur` is refused with the Cut transition
-and `caption_model` without `captions`), `POST /api/projects/<id>/jobs` takes the new `extend` and `edit` actions,
+job `fade_dur` and `audio_fade` (`fade_dur` is refused with the Cut transition), `POST /api/projects/<id>/jobs` takes the new `extend` and `edit` actions,
 and the project view reports `preset_problem` (why the presets are off) and `preset_taken` (the
 earlier clips a second Make would replace). The analyze job takes `model`, `language`,
 `max_candidates`, `must_include_crash`, `no_scenes`, `recover` and `skip` (a list); a field it
@@ -2094,7 +2093,7 @@ cutpoint extend projects/my-edit/clips                      # speech boundaries 
 ```text
 cutpoint assemble <clips_dir> [--out final.mp4] [--format mp4|fcpxml|otio] [--transition cut|fade]
                   [--fade-dur 0.25] [--audio-transition cut|crossfade] [--audio-fade S] [--joins FILE]
-                  [--loudnorm] [--compress-peaks off|light|strong] [--captions] [--model MODEL] [--json]
+                  [--loudnorm] [--compress-peaks off|light|strong] [--captions] [--json]
 cutpoint assemble <project> [--top N | --ids h001 h004 ... | --segments FILE | --sequence] [--max-total S]
                   [the options above] [the export options of clips]
 ```
@@ -2164,8 +2163,10 @@ into a clip renamed during review are read from its manifest entry, matched by s
   join, before the edge fade. The final audio then always ends with the true-peak limiter
   and its -1.5 dBTP check, with or without `--loudnorm` (without it, the level stays where the
   speech was). Default: `compress_peaks` in `config.json`, else off.
-- `--captions` transcribes the result and burns in bold lower-third captions in 2-4 word
-  chunks. The ASS file is kept next to the output. `--model` picks the Whisper model.
+- `--captions` burns in bold lower-third captions in 2-4 word chunks, made from the same
+  subtitles as `final.srt` (the clips' cached transcripts or their `.srt` files); nothing is
+  transcribed again. A clip without subtitles gets no captions and one WARNING
+  (`clips_without_captions`) names it. The ASS file is kept next to the output.
 - `--json` writes the result as one [JSON envelope](#json-output) on stdout.
 - Default output: `<project>\final.mp4`; `final_vertical.mp4` for `clips_vertical`;
   `final_<name>.mp4` for other folders.
@@ -2175,7 +2176,7 @@ into a clip renamed during review are read from its manifest entry, matched by s
   (DaVinci Resolve 18.5+, OpenTimelineIO tools) writes only that timeline, named after
   `--out` with the format's extension (`final.fcpxml`), plus `final.srt`. It references the
   clips in the folder by absolute path, so keep them; nothing is joined or encoded, so it
-  takes about a second. `--loudnorm`, `--captions` and `--model` are refused with it (exit 2);
+  takes about a second. `--loudnorm` and `--captions` are refused with it (exit 2);
   `--audio-fade` and `--compress-peaks` do not apply. With `--transition fade` (and the
   `edit` kinds that crossfade) the timeline holds a cross-dissolve at each join, starting on
   the edit, with the clips and total length `final.mp4` would have; with cuts it has hard
@@ -2184,10 +2185,10 @@ into a clip renamed during review are read from its manifest entry, matched by s
   names them.
 - Subtitles `final.srt` (named after the output) are written next to it from the clips'
   cached source transcripts, placed on the joined timeline (crossfades included) by each
-  clip's `manifest.json` start and end. A clip renamed during review has no manifest entry;
-  its own `.srt` (renamed with it) is used instead. Clips with neither, or whose source has no
-  cached transcript, get none; one INFO line names them, and with none at all no `.srt` is
-  written.
+  clip's `manifest.json` start and end. A clip without a manifest entry (renamed during
+  review), or whose source has no cached transcript, uses its own `.srt` (renamed with it)
+  instead. Clips with neither get none; one INFO line (`No subtitles for ...`) names them, and
+  with none at all no `.srt` is written.
 
 ### Assemble from a project
 

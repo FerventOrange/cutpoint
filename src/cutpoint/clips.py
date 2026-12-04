@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from cutpoint import (
     boundaries,
@@ -622,6 +622,7 @@ def _resolve_crop(
         parsed.x + parsed.w > info.width or parsed.y + parsed.h > info.height
     ):
         raise ValueError(f"Crop {parsed} does not fit {src.name} ({info.width}x{info.height})")
+    assert not isinstance(parsed, str)  # parse_spec gives "auto" (above), a Crop or None
     return parsed, origin
 
 
@@ -978,8 +979,12 @@ def _plan_edges(
     for plan in plans:
         plan.speech = speech_recs.get(plan.name)
     for name, rec in speech_recs.items():  # left out beside a fixed edge (#1467): say why
-        if "dropped_beside" in rec and left_out is not None and ids.get(name) is not None:
-            left_out[ids[name]] = (
+        if (
+            "dropped_beside" in rec
+            and left_out is not None
+            and (moment_id := ids.get(name)) is not None
+        ):
+            left_out[moment_id] = (
                 f"left out: under {boundaries.MIN_BOUNDARY_CLIP_S:g} s beside a fixed edge"
             )
     _warn_sticky_overlap(plans)
@@ -1760,10 +1765,8 @@ def _event_tails(
             "continuing without event tails"
         )
         jsonout.log_warn("event_tails_no_events", message, [project / EVENTS_JSON], logger=logger)
-    ev_settings = EventTailSettings(
-        enabled=project_events is not None,
-        **({"window": event_window} if event_window is not None else {}),
-    )
+    window: dict[str, Any] = {"window": event_window} if event_window is not None else {}
+    ev_settings = EventTailSettings(enabled=project_events is not None, **window)
     return project_events, ev_settings
 
 
@@ -1779,7 +1782,8 @@ def _read_sources(
     # joined MPEG-TS/PS recordings are read through their stream copy, the clock of the
     # analysis (#1052); one the analysis read so is never read in place
     tsrepair.prepare_sources(
-        [source_path(s) for s in io_paths], required=tsrepair.remuxed_sources(hl)
+        [cast("Path", source_path(s)) for s in io_paths],  # a recorded path, either form
+        required=tsrepair.remuxed_sources(hl),
     )
     for s, p in io_paths.items():
         if str(p) != s:

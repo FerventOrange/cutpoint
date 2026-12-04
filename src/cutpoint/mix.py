@@ -511,8 +511,9 @@ def _embed(cands: list[Cand]) -> None:
             c.emb = emb[int(np.abs(vd.t - c.peak_t).argmin())]
     have = [c for c in cands if c.emb is not None]
     if have:
-        mean = np.mean([c.emb for c in have], 0)
+        mean = np.mean([c.emb for c in have if c.emb is not None], 0)
         for c in have:
+            assert c.emb is not None  # have
             c.emb = c.emb - mean
 
 
@@ -885,16 +886,24 @@ def content_qa(
     secs: dict[str, float] = {}
     for s in segs:
         cat = s.get("category") or "none"
-        dur = (durations or {}).get(s.get("id"), s["end"] - s["start"])
+        sid = s.get("id")
+        dur = (
+            durations[sid]
+            if durations and isinstance(sid, str) and sid in durations
+            else s["end"] - s["start"]
+        )
         secs[cat] = secs.get(cat, 0.0) + dur
     total = sum(secs.values())
     groups = {"scenery" if c == "lift" else c for c in secs} - {"none"}
     share = max(secs.values(), default=0.0) / total if total else 0.0
     cover = runs_covered / runs if runs and "run" in have else None
-    if opener is None:
-        opener = {s.get("category") for s in segs if s.get("opener")} or OPENER
+    openers: Collection[Any] = (
+        opener
+        if opener is not None
+        else {s.get("category") for s in segs if s.get("opener")} or OPENER
+    )
     first = segs[0].get("category") if segs else None
-    views = bool(have & set(opener))
+    views = bool(have & set(openers))
     lo, hi = length_window_s
     # selection holds each category to its share of the budget; at the shortest accepted
     # length that is this share of the edit (also with 3+ categories: an under-filled
@@ -908,7 +917,7 @@ def content_qa(
             "value": None if cover is None else round(cover, 3),
             "ok": cover is None or cover >= r.run_cover,
         },
-        "opener": {"value": first, "ok": not views or first in opener},
+        "opener": {"value": first, "ok": not views or first in openers},
         "length_s": {"value": round(total, 1), "ok": lo <= total <= hi},
     }
     return {

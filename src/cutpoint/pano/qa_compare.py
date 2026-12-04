@@ -409,6 +409,7 @@ def explain(
             )
         detail = None
         if cause == "other":
+            assert p is not None  # a match is of its boxes
             detail = other_detail_of(cut[ci], box, kind == "sliver", p, th, th_paths)
         return {"cause": cause, "other_detail": detail, "evidence": ev, "in_selected": inside}
 
@@ -482,6 +483,7 @@ def compare_clip(
         if not re_ or pe:
             continue
         counts["rendered_only"] += 1
+        assert r is not None  # rendered_edge
         src_t = None if offset is None else float(offset) + float(r["t"])
         got = explain(r, p, th, src_t, segment, dx, th_paths)
         causes[got["cause"]] += 1

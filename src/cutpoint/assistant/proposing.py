@@ -16,6 +16,7 @@ from typing import Any
 from cutpoint.assistant import context, intent, pacing
 from cutpoint.assistant.amounts import WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import Timing, length
+from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import (
     EDGE_S,
     TIMING_FIELDS,
@@ -41,7 +42,7 @@ MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one i
 CUT_BY = ("shorten", "cut_range", "keep_range")  # ops where code picks the edges of a cut
 
 
-class Proposing:
+class Proposing(TurnHost):
     """The proposals of :class:`cutpoint.assistant.session.Turn` (it works on the turn's
     state): ``propose_edit`` and the proposals code offers."""
 
@@ -132,7 +133,7 @@ class Proposing:
         exported after Apply (#1385)."""
         edges = self.project.edges
         timed = getattr(edges, "timed", None)
-        if timed is None or not isinstance(ops, list):
+        if edges is None or timed is None or not isinstance(ops, list):
             return edges
         sets = next((op for op in ops if isinstance(op, dict) and op.get("op") == "set_output"), {})
         given = {k: sets[k] for k in TIMING_FIELDS if isinstance(sets.get(k), bool)}
@@ -229,7 +230,8 @@ class Proposing:
                     t = row[edge] + delta
                 if t is None:
                     continue
-                near = min(hits, key=lambda w: abs(w - t), default=None)
+                at = t
+                near = min(hits, key=lambda w: abs(w - at), default=None)
                 close = near is not None and abs(near - t) <= WORD_EDGE_S + 1e-6
                 if close and op.get("exact") is not False:
                     # on the word (a small model rounds 3627.04 to 3627): the hit's own time
@@ -289,11 +291,12 @@ class Proposing:
         summary = args.get("summary")
         if not isinstance(summary, str) or not summary.strip():
             return "error: summary must be one sentence for the user", False
-        main, problem = self._checked(args.get("ops"))
-        if main is None:
+        proposed, problem = self._checked(args.get("ops"))
+        if proposed is None:
             return self._rejected(
                 problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
+        main = proposed
         gap = summary_gap(summary, main["diff"], main.get("color"), main.get("output"))
         if wrong := self._length_gap(summary, main, lambda: self._other_lengths(main)):
             gap = f"{gap} {wrong}" if gap else wrong
@@ -326,7 +329,7 @@ class Proposing:
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
             label = sug.get("label") if isinstance(sug, dict) else None
             checked = self._checked(sug.get("ops"))[0] if isinstance(label, str) else None
-            if checked is None or not label.strip():
+            if checked is None or not isinstance(label, str) or not label.strip():
                 logger.debug("assistant: dropped a suggestion that does not apply: %r", sug)
                 continue
             for key in ("notes", "ignored", "adjustments"):
@@ -572,23 +575,12 @@ class Proposing:
             cand = self.table.candidates.get(real)
             look = self.table.looks.get(real)
 
-            def spoken() -> bool:
-                said = (cand or {}).get("transcript")
-                if not isinstance(said, str) or len(said.split()) < pacing.SPOKEN_WORDS:
-                    row = cand or item
-                    lines = context.transcript_lines(
-                        self.project.transcript,
-                        row["source"],
-                        row["start"],
-                        row["end"],
-                        shown=self.table.file(row["source"]),
-                    )
-                    said = " ".join(line.partition("] ")[2] for line in lines)
-                return len(said.split()) >= pacing.SPOKEN_WORDS
-
             label = str(item.get("label") or "")
             self._kinds[real] = pacing.moment_kind(
-                label, cand, look.cues if look is not None else {}, spoken
+                label,
+                cand,
+                look.cues if look is not None else {},
+                lambda: pacing.spoken_over(cand or item, self.project.transcript),
             )
         return self._kinds[real]
 
@@ -732,9 +724,9 @@ class Proposing:
         }
 
 
-def _real_ops(ops: Any, table: context.MomentTable) -> tuple[list[Any] | None, str]:
+def _real_ops(ops: Any, table: context.MomentTable) -> tuple[Any, str]:
     """``ops`` with their short ids replaced by the real ones; ``(None, why)`` for an unknown
-    id. Anything else is left for :func:`apply_ops` to judge."""
+    id. Anything else (not a list) is left for :func:`apply_ops` to judge."""
     if isinstance(ops, str):  # some models send the list as a JSON string
         text = ops
         try:

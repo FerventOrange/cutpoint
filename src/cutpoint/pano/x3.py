@@ -157,7 +157,7 @@ def read_trailer_meta(insv00: Path) -> dict[str, Any]:
     """
     import telemetry_parser as tp  # noqa: PLC0415
 
-    parser = tp.Parser(str(insv00))
+    parser = tp.Parser(str(insv00))  # pyright: ignore[reportAttributeAccessIssue]  # stub gap
     groups = parser.telemetry()
     md = (groups[0].get("Default") or {}).get("Metadata") or {} if groups else {}
     off = md.get("offset") or []

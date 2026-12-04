@@ -18,6 +18,8 @@ from cutpoint.boundaries import SpeechSettings
 from cutpoint.planning import Padding
 from test_extend import _two_clips, reads  # noqa: F401 - reads is a fixture
 
+CUES = [(0.0, 1.0, "hi")]
+
 # -- A233 ---------------------------------------------------------------------------------------
 
 
@@ -54,7 +56,7 @@ def test_limiter_passes_burn_the_captions_and_measure_the_gain_once(monkeypatch,
     results = iter([(-14.0, -0.5), (-14.1, -2.5)])
     final = tmp_path / ".f.part.mp4"
 
-    def post_process(stage, out, loudnorm, captions, model, limit_db, ass=None, dst=None, **kw):
+    def post_process(stage, out, loudnorm, captions, limit_db, ass=None, dst=None, **kw):
         calls.append({"captions": captions, "dst": dst, **kw})
         (dst or out).write_bytes(b"x")
         return tmp_path / "f.ass"
@@ -62,12 +64,10 @@ def test_limiter_passes_burn_the_captions_and_measure_the_gain_once(monkeypatch,
     monkeypatch.setattr(assemble, "post_process", post_process)
     monkeypatch.setattr(assemble, "loudnorm_filter", lambda s: measured.append(s) or "volume=1dB")
     monkeypatch.setattr(assemble, "measure_loudness", lambda p: next(results))
-    got = assemble.normalize_with_ceiling(
-        tmp_path / "s.mp4", tmp_path / "f.mp4", True, None, final, True
-    )
+    got = assemble.normalize_with_ceiling(tmp_path / "s.mp4", tmp_path / "f.mp4", CUES, final, True)
     assert got == (-14.1, -2.5)
     assert measured == [tmp_path / "s.mp4"]  # measured once
-    assert [c["captions"] for c in calls] == [True, False]
+    assert [c["captions"] for c in calls] == [CUES, None]
     assert calls[0].get("video_from") is None
     assert calls[1]["video_from"] == final and calls[1]["gain"] == "volume=1dB"
     assert calls[1]["dst"] != final and not calls[1]["dst"].exists()  # moved over the final
@@ -81,7 +81,7 @@ def test_post_process_with_video_from_copies_that_video_and_the_stage_audio(monk
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(p, 9.0, vduration=8.9))
     monkeypatch.setattr(assemble, "loudnorm_filter", lambda s: pytest.fail("gain was passed in"))
     assemble.post_process(
-        tmp_path / "s.mp4", tmp_path / "o.mp4", True, False, None,
+        tmp_path / "s.mp4", tmp_path / "o.mp4", True, None,
         dst=tmp_path / "r.mp4", gain="volume=2.00dB", video_from=tmp_path / "v.mp4",
     )  # fmt: skip
     args = ran[-1]

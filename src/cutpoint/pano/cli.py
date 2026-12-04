@@ -359,7 +359,7 @@ def _analyze(a: argparse.Namespace, project: Path, steps: progress.Run, kept: li
     if not (a.no_events or a.views_only):
         from cutpoint.crash import ClipEncoder, dense_needs_run  # noqa: PLC0415
 
-        keep = dense_needs_run([Path(c.lrv) for c in clips])
+        keep = dense_needs_run([Path(c.lrv or c.source) for c in clips])
 
     def handoff(models: Any) -> None:
         kept.append(ClipEncoder.from_visual(models))
@@ -383,7 +383,7 @@ def _analyze(a: argparse.Namespace, project: Path, steps: progress.Run, kept: li
         t1 = time.perf_counter()
         with steps.step("analyze"):
             analyze(
-                [Path(c.lrv) for c in clips],
+                [Path(c.lrv or c.source) for c in clips],
                 get_style(a.style or default_style()),
                 project,
                 vision=False,
@@ -592,11 +592,11 @@ def director_params(items: list[str] | None) -> dict[str, Any] | None:
 
 
 def _plan_key(
-    clip_id: str,
+    clip_id: str | None,
     start: float,
     end: float,
     kind: Any,
-    vertical: bool,
+    vertical: bool | None,
     p: Any,
     fwd: Any = None,
     prompts: str | None = None,

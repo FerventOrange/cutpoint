@@ -455,6 +455,7 @@ def score_grid(
         else None
     )
     if ds is not None:
+        assert pv is not None  # ds came from it
         pt = pv.t.astype(float)
         people = _interp_frames(pt, ds["people"], times)
         group = _interp_frames(pt, ds["group"], times)
@@ -564,7 +565,7 @@ def _shots(
         if a == nb:
             return False
         d = abs(G.wrap_deg(centres[a] - centres[b]))
-        return d > step + 1e-6
+        return bool(d > step + 1e-6)
 
     bounds = [0] + [i for i in range(1, len(states)) if is_cut(states[i - 1], states[i])]
     bounds.append(len(states))
@@ -800,7 +801,7 @@ def _near_people(
 
 def _is_subject(box: np.ndarray, sj: np.ndarray | None) -> bool:
     """``box`` is the framed subject ``sj`` (same yaw within half its width, 5 deg at least)."""
-    return sj is not None and abs(G.wrap_deg(box[0] - sj[0])) < max(5.0, sj[2] / 2)
+    return bool(sj is not None and abs(G.wrap_deg(box[0] - sj[0])) < max(5.0, sj[2] / 2))
 
 
 def _side_cut(res: tuple[tuple[float, float, float, float], float]) -> bool:
@@ -1082,7 +1083,9 @@ class _Framing:
         persons = self.persons
         return [r for r in (self.persons_mid[i], persons[i + 1]) if r is not persons[i]]
 
-    def view(self, i: int, f: float | None = None, y: float | None = None) -> tuple[float, ...]:
+    def view(
+        self, i: int, f: float | None = None, y: float | None = None
+    ) -> tuple[float, float, float]:
         """Step ``i``'s ``(yaw, pitch, fov)``, with ``f`` / ``y`` instead when given."""
         yaw, fov = self.yaw, self.fov
         return (
