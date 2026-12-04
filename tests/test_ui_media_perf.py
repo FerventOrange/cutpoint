@@ -18,6 +18,7 @@ from cutpoint.ui import media as media_module
 from test_ui_ranking import hold_lock
 from ui_helpers import cli_project
 
+
 # --------------------------------------------------------------------------- dialogue events
 class Counted(list):
     """A list that counts how often it is iterated."""
@@ -28,14 +29,17 @@ class Counted(list):
         Counted.walks += 1
         return super().__iter__()
 
+
 def talk(source: str, start: float, end: float, text: str, conf: float = 0.5) -> dict:
     return {
         "kind": "text", "type": "dialogue", "source": source, "start": start, "end": end,
         "description": text, "confidence": conf,
     }  # fmt: skip
 
+
 def bit(source: str, start: float, end: float) -> dict:
     return {"source": source, "start": start, "end": end, "dialogue_title": "A bit"}
+
 
 def test_the_moments_view_walks_the_events_once_whatever_the_dialogue_moments() -> None:
     events = Counted([talk("/v/a.mp4", 10.0 * i, 10.0 * i + 5, f"a{i}") for i in range(50)])
@@ -44,6 +48,7 @@ def test_the_moments_view_walks_the_events_once_whatever_the_dialogue_moments() 
     view = moments_view(hl, {"events": events})["candidates"]
     assert Counted.walks == 1
     assert [c["bit_description"] for c in view] == [f"a{i}" for i in range(40)]
+
 
 def test_the_index_keeps_the_most_confident_dialogue_event_of_the_same_source() -> None:
     a, b = "/v/a.mp4", "/v/b.mp4"
@@ -70,6 +75,7 @@ def test_the_index_keeps_the_most_confident_dialogue_event_of_the_same_source() 
     assert dialogue_events(None) == dialogue_events({"events": None}) == {}
     assert dialogue_events({"events": 5}) == {}  # a broken events.json: no 500
 
+
 # --------------------------------------------------------------------------- cached view
 @pytest.fixture
 def keys(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
@@ -84,6 +90,7 @@ def keys(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     monkeypatch.setattr(ui.Media, "key", staticmethod(key))
     return asked
 
+
 def test_a_cached_view_stats_the_source_once(tmp_path: Path, keys: list[Path]) -> None:
     source = tmp_path / "a.mkv"
     source.write_bytes(b"x")
@@ -95,6 +102,7 @@ def test_a_cached_view_stats_the_source_once(tmp_path: Path, keys: list[Path]) -
     keys.clear()
     assert media.cached_view(tmp_path, str(tmp_path / "gone.mkv")) == ("failed", False, None)
     assert keys == [tmp_path / "gone.mkv"]
+
 
 # --------------------------------------------------------------------------- single-flight probe
 @pytest.fixture
@@ -113,12 +121,14 @@ def slow_probe(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Path], threading.E
     patch_ui(monkeypatch, "probe", probe)
     return probed, release
 
+
 def started(first: threading.Thread, probed: list[Path]) -> None:
     """Wait (up to 10 s) until ``first`` is inside its probe."""
     deadline = time.monotonic() + 10
     while not probed and first.is_alive() and time.monotonic() < deadline:
         first.join(0.01)
     assert probed
+
 
 def test_concurrent_requests_for_one_key_run_one_probe(
     tmp_path: Path, slow_probe: tuple[list[Path], threading.Event]
@@ -142,6 +152,7 @@ def test_concurrent_requests_for_one_key_run_one_probe(
     assert probed == [source]
     assert got == [(False, 10.0, 1, ""), (False, 10.0, 1, "")]  # .mkv: needs a proxy
     assert media.probing == {}
+
 
 def test_a_waiter_probes_itself_when_the_first_probe_raises(
     tmp_path: Path, slow_probe: tuple[list[Path], threading.Event]
@@ -171,6 +182,7 @@ def test_a_waiter_probes_itself_when_the_first_probe_raises(
     assert [str(e) for e in errors] == ["the first probe broke"]  # raised as before
     assert probed == [source, source] and got == [(False, 10.0, 1, "")]
     assert media.probing == {}
+
 
 # --------------------------------------------------------------------------- frame eviction
 @pytest.fixture
@@ -207,6 +219,7 @@ def stats(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(Path, "stat", path_stat)
     return seen
 
+
 def stills(folder: Path, first: int, n: int, at: int) -> list[Path]:
     """``n`` stills named from ``first`` on, the k-th last used at ``at + k`` s."""
     made = []
@@ -217,8 +230,10 @@ def stills(folder: Path, first: int, n: int, at: int) -> list[Path]:
         made.append(f)
     return made
 
+
 def jpgs(folder: Path) -> set[Path]:
     return set(folder.glob("*.jpg"))
+
 
 def test_stills_under_the_cap_are_counted_not_stat_ed(
     tmp_path: Path, stats: list[str], monkeypatch: pytest.MonkeyPatch
@@ -227,6 +242,7 @@ def test_stills_under_the_cap_are_counted_not_stat_ed(
     stills(tmp_path, 0, 100, 1_000_000)
     ui.Media()._evict_frames(tmp_path)
     assert stats == [] and len(jpgs(tmp_path)) == 100
+
 
 def test_a_full_folder_is_evicted_below_the_cap_so_the_next_stills_stat_nothing(
     tmp_path: Path, stats: list[str], monkeypatch: pytest.MonkeyPatch
@@ -246,6 +262,7 @@ def test_a_full_folder_is_evicted_below_the_cap_so_the_next_stills_stat_nothing(
     media._evict_frames(tmp_path)
     assert len(stats) == 101 and len(jpgs(tmp_path)) == 95
 
+
 def test_the_cap_holds_for_stills_of_another_process_and_after_a_restart(
     tmp_path: Path, stats: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -260,6 +277,7 @@ def test_the_cap_holds_for_stills_of_another_process_and_after_a_restart(
     stills(tmp_path, 300, 30, 4_000_000)  # a full folder found after a restart
     ui.Media()._evict_frames(tmp_path)
     assert len(jpgs(tmp_path)) == 95
+
 
 def test_a_new_still_keeps_the_frames_folder_within_the_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -276,6 +294,7 @@ def test_a_new_still_keeps_the_frames_folder_within_the_cap(
         assert len(jpgs(project / "ui" / "frames")) <= 20
     left = sorted(int(f.name.split("-")[1]) for f in jpgs(project / "ui" / "frames"))
     assert left[-1] == 4900 and len(left) == 20  # the newest stays
+
 
 # --------------------------------------------------------------------------- sources poll
 def test_the_sources_route_lists_the_project_views_sources_alone(ui_client, tmp_path: Path) -> None:
@@ -299,10 +318,12 @@ def test_the_sources_route_lists_the_project_views_sources_alone(ui_client, tmp_
     }  # fmt: skip
     assert light["sources"] == ui_client.get(f"/api/projects/{pid}").json()["sources"]
 
+
 @pytest.mark.parametrize("pid", ["nope", ".hidden", " trip", "a\\b"])
 def test_the_sources_route_refuses_what_the_project_route_refuses(ui_client, pid: str) -> None:
     assert ui_client.get(f"/api/projects/{pid}/sources").status_code == 404
     assert ui_client.get(f"/api/projects/{pid}").status_code == 404
+
 
 def test_the_sources_route_needs_the_session_token(ui_client, tmp_path: Path) -> None:
     folder = tmp_path / "footage"
@@ -312,8 +333,10 @@ def test_the_sources_route_needs_the_session_token(ui_client, tmp_path: Path) ->
     res = ui_client.get(f"/api/projects/{pid}/sources", headers={"X-Cutpoint-Token": "wrong"})
     assert res.status_code == 403
 
+
 def _stamp(t: float) -> str:
     return f"{int(t // 3600):02d}:{int(t % 3600 // 60):02d}:{t % 60:04.1f}"
+
 
 def test_the_moment_kinds_of_thousands_of_moments_take_well_under_a_second_or_two() -> None:
     """Each moment finds its transcript lines and VLM windows by bisection: 3000 speechless
@@ -338,6 +361,7 @@ def test_the_moment_kinds_of_thousands_of_moments_take_well_under_a_second_or_tw
     # two-word lines: two of them over a moment make it spoken; the window at 210 s is funny
     assert kinds[14] == "funny" and kinds.count("funny") == 1
     assert set(kinds) == {"funny", "dialogue"}
+
 
 # --------------------------------------------------------------------------- status poll
 def test_the_status_route_follows_the_project_views_busy_and_highlights_version(
@@ -369,6 +393,7 @@ def test_the_status_route_follows_the_project_views_busy_and_highlights_version(
     assert status["busy"] is True and view["busy"] is True
     assert ui_client.get("/api/projects/cli/status?pano=h001").json()["pano"] is None  # not 360
 
+
 def test_the_status_route_has_no_version_without_highlights(ui_client, tmp_path: Path) -> None:
     folder = tmp_path / "footage"
     folder.mkdir()
@@ -377,9 +402,11 @@ def test_the_status_route_has_no_version_without_highlights(ui_client, tmp_path:
     assert ui_client.get(f"/api/projects/{pid}/status").json()["highlights_version"] is None
     assert ui_client.get(f"/api/projects/{pid}").json()["highlights_version"] is None
 
+
 @pytest.mark.parametrize("pid", ["nope", ".hidden", " trip", "a\\b"])
 def test_the_status_route_refuses_what_the_project_route_refuses(ui_client, pid: str) -> None:
     assert ui_client.get(f"/api/projects/{pid}/status").status_code == 404
+
 
 def test_the_project_view_reads_highlights_once(
     ui_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
