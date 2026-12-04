@@ -315,3 +315,26 @@ def test_assemble_sequence_json_warns_of_dropped_joins(
     assert joined[0].joins is None
     assert doc["warnings"][0]["files"] == [str(project / "ui" / "review.json")]
     assert [w["code"] for w in doc["warnings"]].count("sequence_joins_dropped") == 1
+
+
+def test_sequence_save_makes_the_ui_folder_again_when_it_went_before_the_write(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``cutpoint ui`` removes an empty ui folder a failed proxy build made; a ``sequence
+    apply`` that made sure of the folder a moment before still writes."""
+    (project / "ui" / "review.json").unlink()
+    (project / "ui").rmdir()
+    state = sequence.load(project)
+    real_mkdir = Path.mkdir
+    removed: list[Path] = []
+
+    def made_then_removed(self: Path, *a: Any, **k: Any) -> None:
+        real_mkdir(self, *a, **k)
+        if self == project / "ui" and not removed:
+            self.rmdir()  # the proxy build's cleanup, between the mkdir and the write
+            removed.append(self)
+
+    monkeypatch.setattr(Path, "mkdir", made_then_removed)
+    row = {"id": "h001", "source": "x.mp4", "start": 1.0, "end": 3.0}
+    assert sequence.save(state, [row], state.key) == project / "ui" / "review.json"
+    assert removed and _segments(project) == [row]

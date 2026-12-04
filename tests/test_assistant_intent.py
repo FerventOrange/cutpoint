@@ -9,6 +9,7 @@ Tests that read them through a turn stay with that behaviour (``test_assistant_l
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -607,3 +608,28 @@ def test_the_time_a_message_asks_to_cut_is_read_only_from_one_plain_amount(
 @pytest.mark.parametrize(("msg", "want"), INTENTS)
 def test_intent_from_regex(msg, want):
     assert intent.Intent.from_regex(msg) == intent.Intent(**want)
+
+
+# -- a full-width or Arabic question mark ends a question too (#1549) --------------------------------
+
+QUESTION_ENDS = ["\uff1f", "\u061f", "\uff1f  ", "\u061f\n"]
+
+
+@pytest.mark.parametrize("end", QUESTION_ENDS)
+def test_a_full_width_or_arabic_question_mark_ends_a_question(end: str) -> None:
+    assert intent.ends_question("what would you trim" + end)
+    assert not intent.ends_question("what would you trim.")
+    assert intent.asks_advice("what would you trim" + end)
+    assert intent.advice_by_default("ok like that" + end)
+    read = intent.Intent.from_regex("ok like that" + end)
+    assert read.question and read.advice and read.advice_default
+    assert (
+        session.Turn._asks_edit(
+            SimpleNamespace(
+                text="what would you trim" + end,
+                intent=intent.Intent.from_regex("what would you trim" + end),
+            )
+        )
+        is False
+    )
+    assert intent.promises("Now let me search for more beauty shots" + end) is False

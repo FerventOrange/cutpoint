@@ -914,3 +914,70 @@ def test_final_sync_and_finish_never_skip(
     assert _stored_snapshot(store, ring) == {
         "account.json": json.dumps({"token": "rotated-before-stop"})
     }
+
+
+def _marker_names(root: Path) -> set[str]:
+    return set(json.loads((root / "credentials-runtime.json").read_text())["managed"])
+
+
+def test_a_logout_of_the_last_login_ends_the_saved_login_at_once(
+    tmp_path: Path, ring: FakeRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint.assistant import cliproxy  # noqa: PLC0415
+
+    root = tmp_path / "proxy"
+    monkeypatch.setattr(cliproxy, "cliproxy_dir", lambda: root)
+    CredentialStore(root).prepare()
+    login = root / "auths" / "a-login.json"
+    _auth(login, {"refresh_token": "value"})
+    checkpoint(root)  # the login
+    assert cliproxy.has_saved_login()
+    login.unlink()  # the proxy deletes the logged-out credential
+    checkpoint(root)  # the logout
+    assert not cliproxy.has_saved_login()
+    assert _stored_snapshot(CredentialStore(root), ring) == {}
+
+
+def test_a_logout_keeps_the_other_login_and_a_plain_sync_drops_nothing(
+    tmp_path: Path, ring: FakeRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint.assistant import cliproxy  # noqa: PLC0415
+
+    root = tmp_path / "proxy"
+    monkeypatch.setattr(cliproxy, "cliproxy_dir", lambda: root)
+    store = CredentialStore(root)
+    store.prepare()
+    a, b = root / "auths" / "a-login.json", root / "auths" / "b-login.json"
+    _auth(a, {"refresh_token": "one"})
+    _auth(b, {"refresh_token": "two"})
+    checkpoint(root)
+    assert _marker_names(root) == {"a-login.json", "b-login.json"}
+    _auth(b, {"refresh_token": "two, refreshed"})
+    store.sync()  # a periodic sync of a changed file
+    assert _marker_names(root) == {"a-login.json", "b-login.json"}
+    a.unlink()
+    checkpoint(root)  # a logs out
+    assert _marker_names(root) == {"b-login.json"}
+    assert cliproxy.has_saved_login()
+    assert _stored_snapshot(store, ring) == {"b-login.json": b.read_text()}
+    store.finish()  # the proxy stops: the runtime copy is cleaned up, the keyring keeps it
+    assert not b.exists() and cliproxy.has_saved_login()
+
+
+def test_a_logout_a_periodic_sync_committed_first_still_ends_the_saved_login(
+    tmp_path: Path, ring: FakeRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint.assistant import cliproxy  # noqa: PLC0415
+
+    root = tmp_path / "proxy"
+    monkeypatch.setattr(cliproxy, "cliproxy_dir", lambda: root)
+    store = CredentialStore(root)
+    store.prepare()
+    login = root / "auths" / "a-login.json"
+    _auth(login, {"refresh_token": "value"})
+    checkpoint(root)
+    store.sync()
+    login.unlink()  # the logout deletes the credential
+    store.sync()  # the guardian's periodic sync commits it before the logout's checkpoint
+    checkpoint(root)
+    assert not cliproxy.has_saved_login()

@@ -108,40 +108,47 @@ def test_assemble_job_passes_the_audio_transition(
     [
         ({}, {}),  # not sent: the CLI's defaults
         ({"transition": "fade", "audio_transition": "cut", "fade_dur": 0.5, "audio_fade": 0,
-          "captions": True, "caption_model": "large-v3"},
-         {"--fade-dur": "0.5", "--audio-fade": "0", "--model": "large-v3"}),
+          "captions": True},
+         {"--fade-dur": "0.5", "--audio-fade": "0"}),
     ],
 )  # fmt: skip
-def test_assemble_job_passes_fade_length_audio_fade_and_captions_model_unchanged(
+def test_assemble_job_passes_fade_length_and_audio_fade_unchanged(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     extra: dict,
     expect: dict,
 ) -> None:
-    """#485: Fade length, Assembly audio fade and Captions model reach assemble as given."""
+    """#485: Fade length and Assembly audio fade reach assemble as given."""
     res, captured = peaks_job(client, monkeypatch, tmp_path, {"action": "assemble", **extra})
     assert res.status_code == 200, res.text
     args = _cli_args(captured[0])
-    flags = ("--fade-dur", "--audio-fade", "--model")
+    flags = ("--fade-dur", "--audio-fade")
     assert {f: _after(args, f) for f in flags if f in args} == expect
     parsed = cli.build_parser().parse_args(args)
-    assert (parsed.fade_dur, parsed.audio_fade, parsed.model) == (
+    assert (parsed.fade_dur, parsed.audio_fade) == (
         extra.get("fade_dur", 0.25),
         extra.get("audio_fade", 0.25),
-        extra.get("caption_model"),
     )
+
+
+def test_an_assemble_job_from_an_older_page_with_a_captions_model_still_runs(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    body = {"action": "assemble", "captions": True, "caption_model": "small"}
+    res, captured = peaks_job(client, monkeypatch, tmp_path, body)
+    assert res.status_code == 200, res.text
+    args = _cli_args(captured[0])
+    assert "--captions" in args and "--model" not in args
 
 
 @pytest.mark.parametrize(
     ("body", "message"),
     [
         ({"transition": "cut", "fade_dur": 0.5}, "fade_dur needs the fade video transition"),
-        ({"captions": False, "caption_model": "small"}, "caption_model needs captions"),
-        ({"captions": True, "caption_model": "--force"}, "caption_model must be one of"),
     ],
 )
-def test_assemble_job_refuses_fade_and_model_values_the_cli_would_not_get(
+def test_assemble_job_refuses_fade_values_the_cli_would_not_get(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: dict, message: str
 ) -> None:
     res, captured = peaks_job(client, monkeypatch, tmp_path, {"action": "assemble", **body})
@@ -537,7 +544,7 @@ def test_the_export_fields_take_the_limits_and_choices_the_server_takes() -> Non
         assert limits(cid)[1] == f"{ui.MAX_FADE_S:g}"
     assert sorted(tags.options["optOrder"]) == sorted(["", *ui.CLIP_ORDERS])
     assert tags.options["optEventTails"] == list(ui.EVENT_TAILS)
-    assert tags.options["optCaptionModel"] == ["", *ui.TRANSCRIPT_MODELS]
+    assert "optCaptionModel" not in tags.options
 
 
 # ---------------------------------------------------------------- per-join transitions (#768)

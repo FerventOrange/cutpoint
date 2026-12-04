@@ -804,8 +804,8 @@ class Media:
                     self.proxies[project, key] = state
                 else:
                     self.proxies.pop((project, key), None)
-                # Accepted narrow race: a request writing into a just-made ui/ right now gets one
-                # retryable error. Queued builds (one worker) recreate the folders themselves.
+                # a request writing into ui/ meanwhile makes the folder again (cache.save_json
+                # remake=True, _ui_folder); queued builds (one worker) make their own
                 if state:
                     for folder in made:  # failed: the folders it created, while still empty
                         with contextlib.suppress(OSError):

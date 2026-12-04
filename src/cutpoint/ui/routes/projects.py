@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from cutpoint import cache, folders, insta360, projectdelete, runstate
 from cutpoint.config import projects_dir, remap_source
 from cutpoint.errors import FolderBusyError
-from cutpoint.moments import moments_view
+from cutpoint.moments import moments_view, project_transcript
 from cutpoint.pano import x3
 from cutpoint.pano.project import default_style as pano_style
 from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS, MANIFEST, PANO
@@ -221,7 +221,7 @@ def get_project(request: Request, pid: str):
     manifest = cache.load_json(p / exp["dir"] / MANIFEST) if exp else None
     outputs = output_names(p)
     listing, found, source_error = source_views(request, pid, p)
-    highlights = moments_view(hl, _load(p, EVENTS_JSON))
+    highlights = moments_view(hl, _load(p, EVENTS_JSON), project_transcript(p))
     last_run = run_state(p, hl is not None)
     if highlights is not None and meta.get("kind") == "360":
         # #517: flags of each moment's cached camera path and its director preview (null:
@@ -382,7 +382,7 @@ def put_review(request: Request, pid: str, body: dict[str, Any]):
         joins = _joins_of(saved) if joins is None else joins
         if joins:
             review["joins"] = joins
-        cache.save_json(file, review)
+        cache.save_json(file, review, remake=True)
     return review
 
 
@@ -416,7 +416,7 @@ def put_target(request: Request, pid: str, body: dict[str, Any]):
             review["target"] = float(secs)
         review.setdefault("segments", [])
         _ui_folder(p)  # a command-line project has no ui folder yet
-        cache.save_json(file, review)
+        cache.save_json(file, review, remake=True)
     return {"target": review.get("target")}
 
 

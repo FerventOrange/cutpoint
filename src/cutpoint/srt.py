@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 Cue = tuple[float, float, str]  # (start s, end s, text)
 
 SRT_MAX_WORDS = 8  # words per cue; subtitles read longer lines than the 4-word burned-in captions
+CAPTION_MAX_WORDS = 4  # words per burned-in caption (assemble --captions)
 MIN_CUE_S = 0.1  # a cue cut shorter than this at a clip edge is dropped
 _TIMES = re.compile(r"(\d+):(\d\d):(\d\d)[,.](\d{3})\s*-->\s*(\d+):(\d\d):(\d\d)[,.](\d{3})")
 
@@ -80,7 +81,7 @@ def write_srt(path: Path, cues: list[Cue]) -> None:
 
 
 def caption_chunks(
-    segments: list[Segment], max_words: int = 4, max_gap: float = 0.6
+    segments: list[Segment], max_words: int = CAPTION_MAX_WORDS, max_gap: float = 0.6
 ) -> list[tuple[float, float, str]]:
     """Group words into short (2-4 word) caption chunks: the burned-in captions of
     ``assemble --captions`` and, with ``max_words`` :data:`SRT_MAX_WORDS`, the cues."""
@@ -109,11 +110,13 @@ def caption_chunks(
     return held
 
 
-def clip_cues(words: list[dict[str, Any]], start: float, end: float) -> list[Cue]:
+def clip_cues(
+    words: list[dict[str, Any]], start: float, end: float, max_words: int = SRT_MAX_WORDS
+) -> list[Cue]:
     """Cues of the source range ``start``-``end`` in clip time (0 = ``start``).
 
-    Words overlapping the range are chunked like the burned-in captions, then
-    clipped to ``0``-``end - start``.
+    Words overlapping the range are chunked like the burned-in captions (``max_words`` per
+    cue), then clipped to ``0``-``end - start``.
     """
     dur = end - start
     inside = [
@@ -122,7 +125,7 @@ def clip_cues(words: list[dict[str, Any]], start: float, end: float) -> list[Cue
         if w["end"] > start and w["start"] < end
     ]
     cues = []
-    for s, e, text in caption_chunks([{"words": inside}], max_words=SRT_MAX_WORDS):
+    for s, e, text in caption_chunks([{"words": inside}], max_words=max_words):
         s, e = max(s, 0.0), min(e, dur)
         if e - s >= MIN_CUE_S:
             cues.append((s, e, text))
@@ -213,18 +216,38 @@ class ClipSubtitles:
             jsonout.log_warn("kept_srt", message, self.not_written, logger=logger)
 
 
+def _split_cues(cues: list[Cue], max_words: int) -> list[Cue]:
+    """``cues`` (a clip's own .srt) with each cue of more than ``max_words`` words split as
+    :func:`caption_chunks` chunks them, its time shared evenly between its words."""
+    out: list[Cue] = []
+    for s, t, text in cues:
+        said = text.split()
+        if len(said) <= max_words:
+            out.append((s, t, text))
+            continue
+        step = (t - s) / len(said)
+        timed = [
+            {"word": x, "start": s + i * step, "end": s + (i + 1) * step}
+            for i, x in enumerate(said)
+        ]
+        out += [(a, min(b, t), x) for a, b, x in caption_chunks([{"words": timed}], max_words)]
+    return out
+
+
 def final_cues(
     files: list[Path],
     infos: list[MediaInfo],
     entries: dict[str, dict[str, Any]],
     fade: float | list[float],
     words: Callable[[str], list[dict[str, Any]] | None],
+    max_words: int = SRT_MAX_WORDS,
 ) -> tuple[list[Cue], list[str], list[str]]:
     """Cues of the joined video of ``files`` (crossfade ``fade``, 0 for cuts, or a list with
-    one such value per join).
+    one such value per join), ``max_words`` per cue of a clip's transcript.
 
     ``entries`` maps file names to their manifest entries. A clip without one (renamed
-    during review) uses its sibling ``<clip>.srt``, if any. Each clip's cues are clipped
+    during review), or without a cached transcript of its source, uses its sibling
+    ``<clip>.srt``, if any, its cues split to ``max_words`` words. Each clip's cues are clipped
     to the clip and shifted to its :func:`~cutpoint.timeline.clip_offsets` start; where a
     crossfade overlaps two clips, a cue ends when the next one starts.
 
@@ -239,13 +262,13 @@ def final_cues(
         e = entries.get(f.name)
         if e is not None and not all(k in e for k in ("source", "start", "end")):
             e = None  # an entry without its range is no entry
-        if e is None and (own := read_srt(f.with_suffix(".srt"))) is not None:
-            for s, t, text in own:
+        w = words(e["source"]) if e else None
+        if w is None and (own := read_srt(f.with_suffix(".srt"))) is not None:
+            for s, t, text in _split_cues(own, max_words):
                 s, t = max(s, 0.0), min(t, info.vduration)
                 if t - s >= MIN_CUE_S:
                     cues.append((s + offset, t + offset, text))
             continue
-        w = words(e["source"]) if e else None
         if w is None:
             missing.append(f.name)
             if e:
@@ -254,7 +277,9 @@ def final_cues(
         assert e is not None  # w came from it
         start = float(e["start"])
         end = min(float(e["end"]), start + info.vduration)
-        cues += [(s + offset, t + offset, text) for s, t, text in clip_cues(w, start, end)]
+        cues += [
+            (s + offset, t + offset, text) for s, t, text in clip_cues(w, start, end, max_words)
+        ]
     cues.sort(key=lambda c: c[0])
     out: list[Cue] = []
     for i, (s, e, text) in enumerate(cues):
@@ -274,6 +299,26 @@ def clips_language(clips_dir: Path) -> str | None:
     return sources.project_language(manifest_project(manifest, clips_dir))
 
 
+def joined_cues(
+    clips_dir: Path,
+    files: list[Path],
+    infos: list[MediaInfo],
+    fade: float | list[float],
+    language: str | None = None,
+    max_words: int = SRT_MAX_WORDS,
+) -> tuple[list[Cue], list[str], list[str]]:
+    """:func:`final_cues` of ``files`` with ``clips_dir``'s manifest.json and the transcripts
+    of ``language`` (None: :func:`clips_language`): the subtitles of :func:`write_final_srt`
+    and, with 4-word cues, the burned-in captions of ``assemble --captions``."""
+    try:
+        entries = {e["file"]: e for e in manifest_parts(cache.load_json(clips_dir / MANIFEST))[1]}
+    except ValueError:
+        entries = {}  # none, or not a clips manifest: no entries
+    if language is None:
+        language = clips_language(clips_dir)
+    return final_cues(files, infos, entries, fade, words_lookup(language), max_words)
+
+
 def write_final_srt(
     clips_dir: Path,
     files: list[Path],
@@ -287,19 +332,13 @@ def write_final_srt(
     the transcripts of ``language`` (as in :func:`words_lookup`; None: the language the
     analysis of the clips' project used, see :func:`clips_language`).
 
-    Clips without a manifest entry (and no ``.srt`` of their own) or a cached transcript
-    get no cues (one INFO line); when no clip has any, no file is written.
+    Clips with neither a cached transcript (through their manifest entry) nor a ``.srt`` of
+    their own get no cues (one INFO line); when no clip has any, no file is written.
 
     Returns:
         The .srt path, or None if none was written.
     """
-    try:
-        entries = {e["file"]: e for e in manifest_parts(cache.load_json(clips_dir / MANIFEST))[1]}
-    except ValueError:
-        entries = {}  # none, or not a clips manifest: no entries
-    if language is None:
-        language = clips_language(clips_dir)
-    cues, missing, missing_sources = final_cues(files, infos, entries, fade, words_lookup(language))
+    cues, missing, missing_sources = joined_cues(clips_dir, files, infos, fade, language)
     srt = video.with_suffix(".srt")
     if len(missing) == len(files):
         skipped_info(video.name, missing_sources)

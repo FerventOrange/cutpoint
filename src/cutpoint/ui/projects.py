@@ -577,7 +577,7 @@ def record_export(
         if how == "replace":
             items = [e for e in items if e["dir"] != name]
         items.append({"dir": name, **fields})
-    cache.save_json(_own(p, f"{UI_DIR}/exports.json"), {"exports": items})
+    cache.save_json(_own(p, f"{UI_DIR}/exports.json"), {"exports": items}, remake=True)
 
 
 def _events_sig(p: Path) -> str | None:

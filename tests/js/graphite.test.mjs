@@ -68,52 +68,24 @@ test('picking a theme in Settings applies it at once; Graphite is stored as no k
 
 // ---- kind ----
 
-test('kindOf: a moment an events VLM window named is judged by the label it had, not the window title', () => {
-  const named = { label: 'x-banter', label_before_vlm: 'gaming-moment', label_vlm: 'x-banter', transcript: '' };
-  assert.equal(u.kindOf(named), 'action'); // "banter" is the window's title, not what the moment is
-  assert.equal(u.kindOf({ ...named, label_before_vlm: 'laughter', label: 'calm-view' }), 'funny');
-  assert.equal(u.kindOf({ label: 'x-banter', transcript: '' }), 'dialogue'); // not renamed: its words count
-  const titled = { label: 'clutch-win', display_label: 'clutch-win', label_before_vlm: 'gaming-moment', signals: { events: { nominated: ['dialogue-funny'] } } };
-  assert.equal(u.kindOf(titled), 'dialogue'); // a talk stretch's nominee stays dialogue
-});
-
-test('kindOf: scenic views, laughter, a few spoken words, else action; scoreText fits both scales', () => {
-  assert.equal(u.kindOf({ pool: 'visual', kind: 'view' }), 'scenic');
-  assert.equal(u.kindOf({ pool: 'visual', kind: 'cruise', transcript: '' }), 'action');
-  assert.equal(u.kindOf({ signals: { laughter: 0.9 }, transcript: 'one two three four five' }), 'funny');
-  assert.equal(u.kindOf({ label: 'laugh', transcript: '' }), 'funny');
-  assert.equal(u.kindOf({ transcript: 'we are going down the hill' }), 'dialogue');
-  assert.equal(u.kindOf({ transcript: 'wow' }), 'action');
+test('kindOf reads the kind the server named (moment_kind); scoreText fits both scales', () => {
+  assert.equal(u.kindOf({ label: 'laugh', moment_kind: 'scenic' }), 'scenic'); // the server's, not the label's
+  assert.equal(u.kindOf({ moment_kind: 'crash' }), 'crash');
+  assert.equal(u.kindOf({ label: 'laugh' }), null); // none given
+  assert.equal(u.kindOf({ moment_kind: 'other' }), null); // not a kind the page shows
   assert.equal(u.kindOf(undefined), null);
   assert.deepEqual([88.4, 9.06, 100].map((n) => u.scoreText(n, n < 10)), ['88', '9.1', '100']);
   assert.equal(u.scoreText(9.6, false), '10');
   assert.equal(u.scoreText(10, true), '10.0');
-  // pacing.moment_kind's order: scenic word, funny word, action kind, talk word, then laughter, then the transcript
-  assert.equal(u.kindOf({ label: 'Beautiful vista', transcript: 'a b c d e' }), 'scenic');
-  assert.equal(u.kindOf({ label: 'Fast joke' }), 'funny');
-  assert.equal(u.kindOf({ label: 'Banter', kind: 'crew' }), 'action');
-  assert.equal(u.kindOf({ label: 'fast', kind: 'speed', signals: { speed: 0.4 }, transcript: 'a b c d e' }), 'action'); // an action-cam pick's kind
-  assert.equal(u.kindOf({ label: 'Banter at speed' }), 'dialogue'); // no label word makes it action (#1085, A303)
-  assert.equal(u.kindOf({ label: 'Fast ski run', transcript: 'a b c d e' }), 'dialogue');
-  assert.equal(u.kindOf({ label: 'Banter', signals: { laughter: 0.9 } }), 'dialogue');
-  assert.equal(u.kindOf({ label: 'ski-moment', vision_label: 'two friends talking' }), 'dialogue');
-  assert.equal(u.kindOf({ label: 'ski-moment', transcript: '' }), 'action'); // a generic label names nothing
-  // then the strongest signal cue of 5+ of 10 (0-1 signals scaled, rounded half to even)
-  assert.equal(u.kindOf({ label: 'ski-moment', signals: { beauty: 0.8 }, transcript: 'a b c d e' }), 'scenic');
-  assert.equal(u.kindOf({ label: 'ski-moment', signals: { laughter: 0.6, crash: 0.9 } }), 'action');
-  assert.equal(u.kindOf({ label: 'ski-moment', signals: { laughter: 0.45 }, transcript: 'a b c d e' }), 'dialogue'); // 4.5 rounds to 4
-  assert.equal(u.kindOf({ label: 'ski-moment', signals: { laughter: 0.55 } }), 'funny'); // 5.5 rounds to 6
-  assert.equal(u.kindOf({ label: 'ski-moment', signals: { laughter: 0.5 } }), 'funny'); // 5
-  assert.equal(u.kindOf({ label: 'ski-moment', signals: { loudness: 0.9, laughter: 0.6 } }), 'funny'); // loudness has no kind
 });
 
 function kinds() {
   const p = makeProject();
   const [a, b, c] = p.highlights.candidates;
   p.highlights.candidates = [
-    { ...a, label: 'Fast run', score: 88.4, transcript: '' },
-    { ...b, id: 'v001', cli_id: 'v001', label: 'view', pool: 'visual', kind: 'view', score: 9.06, transcript: '' },
-    { ...c, signals: { laughter: 0.8 } },
+    { ...a, label: 'Fast run', score: 88.4, transcript: '', moment_kind: 'action' },
+    { ...b, id: 'v001', cli_id: 'v001', label: 'view', pool: 'visual', kind: 'view', score: 9.06, transcript: '', moment_kind: 'scenic' },
+    { ...c, signals: { laughter: 0.8 }, moment_kind: 'funny' },
   ];
   return p;
 }
@@ -188,7 +160,7 @@ test('crash moments: the Crashes chip shows, tiles carry the CRASH badge (dashed
   const p = kinds();
   const [a, b, c] = p.highlights.candidates;
   p.highlights.candidates = [
-    { ...a, kind: 'crash', must_include: true, crash: { type: 'crash', confidence: 0.912 }, crash_confidence: 0.912, crash_forced: true },
+    { ...a, kind: 'crash', must_include: true, crash: { type: 'crash', confidence: 0.912 }, crash_confidence: 0.912, crash_forced: true, moment_kind: 'crash' },
     b,
     { ...c, crash: { type: 'crash', confidence: 0.47 }, crash_confidence: 0.47, crash_forced: false },
   ];
@@ -217,7 +189,7 @@ test('crash moments: the Crashes chip shows, tiles carry the CRASH badge (dashed
 test('when the pressed kind empties (the project read again without crashes), the filter falls back to All', async (t) => {
   const p = kinds();
   const [a, b, c] = p.highlights.candidates;
-  const crashy = { ...p, highlights: { ...p.highlights, candidates: [{ ...a, kind: 'crash', crash: { confidence: 0.9 } }, b, c] } };
+  const crashy = { ...p, highlights: { ...p.highlights, candidates: [{ ...a, kind: 'crash', crash: { confidence: 0.9 }, moment_kind: 'crash' }, b, c] } };
   let reads = 0;
   const page = await open(t, {
     project: crashy,

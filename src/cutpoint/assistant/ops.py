@@ -30,10 +30,10 @@ Ops (positions count from 1):
   the nearest pause at most :data:`amounts.RANGE_SNAP_S` away (out of a dialogue stretch or an
   event, ``planner``, else to a sentence end, else off a word: :func:`amounts.snap`), and the
   movable edge settles the planned amount within :func:`amounts.tolerance`. ``from``/``to`` and
-  ``start``/``end`` are taken for ``edit_from``/``edit_to``; ``"exact": true``
-  cuts at exactly these times and makes the rows cut exact, each keeping its planned lead and
-  tail at an edge the op did not set (#1464). Exact rows are not shortened or
-  split. :attr:`Outcome.adjustments` has a line for the user on each.
+  ``start``/``end`` are taken for ``edit_from``/``edit_to``; ``"exact": true`` (the chat sets
+  it on a range op whose every edge is at a find_words edge) cuts at exactly these times and
+  makes the rows cut exact, each keeping its planned lead and tail at an edge the op did not
+  set (#1464). Exact rows are not shortened or split. :attr:`Outcome.adjustments` has a line for the user on each.
 * ``{"op": "shorten", "seconds", "from"?, "exact"?}``: take ``seconds`` of planned length off
   the edited video. ``from``: ``"start"`` or ``"end"`` takes them off its opening or close,
   clip by clip (a clip that fits wholly in what is left goes; what a clip cannot give, the

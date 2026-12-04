@@ -31,7 +31,7 @@ const OPTS_KEY = 'cutpoint.exportOptions';
 const OPT_DEFAULTS = {
   vertical: false, captions: false, speech_aware: true, smart_tail: true, loudnorm: true, link: true,
   transition: 'cut', audio_transition: 'cut', compress_peaks: 'light',
-  picks: 'sequence', order: '', event_tails: 'auto', kind: 'highlights', crop_mode: '', caption_model: '',
+  picks: 'sequence', order: '', event_tails: 'auto', kind: 'highlights', crop_mode: '',
   format: 'mp4',
 };
 // The Export panel's number and text fields, by the option they send; blank sends nothing (the CLI's default)
@@ -44,7 +44,7 @@ const OPT_FIELDS = {
 };
 const TEXT_FIELDS = new Set(['crop', 'size']); // OPT_FIELDS sent as typed, not as numbers
 // The Export panel's selects that keep their choice, by their storage key; '' (Default) sends nothing
-const OPT_SELECTS = { order: '#optOrder', crop_mode: '#optCrop', caption_model: '#optCaptionModel', format: '#optFormat' };
+const OPT_SELECTS = { order: '#optOrder', crop_mode: '#optCrop', format: '#optFormat' };
 const PEAK_STOPS = ['off', 'light', 'strong']; // the Compress Audio Peaks slider's stops, left to right
 const PEAK_NAMES = { off: 'None', light: 'Light', strong: 'Max' };
 const COLOR_STOPS = ['off', 'auto', 'underwater']; // the Color slider's stops, left to right (--color)
@@ -4644,7 +4644,6 @@ function assembleFields() {
 
 function assembleOptions() {
   const { final_audio_fade: audioFade, ...rest } = assembleFields();
-  const model = $('#optCaptionModel');
   return {
     transition: $('#optTransition').value,
     audio_transition: $('#optAudioTransition').value,
@@ -4655,7 +4654,6 @@ function assembleOptions() {
     captions: $('#optCaptions').checked && !$('#optCaptions').disabled,
     ...rest,
     ...(audioFade === undefined || $('#optFinalAudioFade').disabled ? {} : { audio_fade: audioFade }),
-    ...(model.value && !model.disabled ? { caption_model: model.value } : {}),
   };
 }
 
@@ -5055,9 +5053,9 @@ function syncJoinFields() {
  * cuts, the tail lengths with Smart tails. The sequence's moments keep their exact ends with Smart
  * tails off, which turns event tails off too, so Event tails is not sent then. The fields the CLI
  * would not use are off too: Output size with Vertical 9:16, Fade length without a Fade to use it,
- * Assembly audio fade with the Crossfade audio transition and no Cut join, Captions model without captions. A
+ * Assembly audio fade with the Crossfade audio transition and no Cut join. A
  * timeline Output format (fcpxml, otio) joins and encodes nothing, so Normalize loudness, Burn in
- * captions, Captions model and Assembly audio fade are off with it, and say why. The crop box
+ * captions and Assembly audio fade are off with it, and say why. The crop box
  * shows with Crop Custom.
  */
 function syncTiming() {
@@ -5088,8 +5086,7 @@ function syncTiming() {
     el.disabled = !video;
     el.closest('label').classList.toggle('off', !video);
   }
-  able('#optCaptionModel', video && $('#optCaptions').checked);
-  for (const id of ['#optLoudnorm', '#optCaptions', '#optCaptionModel', '#optFinalAudioFade']) timelineNote($(id), !video);
+  for (const id of ['#optLoudnorm', '#optCaptions', '#optFinalAudioFade']) timelineNote($(id), !video);
   renderAdvInUse();
   if (S.proposal) renderProposal(); // its note says when the timing changed since it was proposed (#1385)
 }

@@ -56,9 +56,7 @@ def test_post_process_trims_the_audio_to_the_stage_video(monkeypatch, tmp_path, 
     monkeypatch.setattr(assemble, "has_soxr", lambda: True)
     monkeypatch.setattr(assemble, "loudnorm_filter", lambda _s: "loudnorm=x")
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(p, 9.0, vduration=8.9))
-    assemble.post_process(
-        tmp_path / "s.mp4", tmp_path / "o.mp4", loudnorm, False, None, limit=limit
-    )
+    assemble.post_process(tmp_path / "s.mp4", tmp_path / "o.mp4", loudnorm, None, limit=limit)
     af = calls[-1][calls[-1].index("-af") + 1]
     assert af.endswith(",atrim=end=8.900000")
     assert ("loudnorm=x" in af) == loudnorm
@@ -70,7 +68,7 @@ def test_post_process_keeps_the_audio_up_to_a_late_video_end(monkeypatch, tmp_pa
     monkeypatch.setattr(assemble, "has_soxr", lambda: True)
     info = media_info(tmp_path / "s.mp4", 6.3, vduration=6.0, vstart=0.3)
     monkeypatch.setattr(assemble, "probe", lambda _p: info)
-    assemble.post_process(tmp_path / "s.mp4", tmp_path / "o.mp4", False, False, None, limit=True)
+    assemble.post_process(tmp_path / "s.mp4", tmp_path / "o.mp4", False, None, limit=True)
     af = calls[-1][calls[-1].index("-af") + 1]
     assert af.endswith(",atrim=end=6.300000")  # where the video ends, not its length
 

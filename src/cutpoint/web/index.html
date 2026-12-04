@@ -436,9 +436,6 @@
             <label for="optFinalAudioFade" class="adv" title="Seconds of audio fade in and out Assemble adds to clips exported without one, such as with Clip audio fade 0 (assemble --audio-fade; 0 = off). With the Crossfade audio transition, used only for joins set to Cut in Cut mode and the video's two ends. Blank: 0.25.">Assembly audio fade (s)</label>
             <input type="number" id="optFinalAudioFade" class="adv" min="0" max="10" step="any" inputmode="decimal" placeholder="0.25" aria-describedby="dFinalAudioFade">
             <span id="dFinalAudioFade" class="vh">Seconds of audio fade in and out Assemble adds to clips exported without one, such as with Clip audio fade 0 (assemble --audio-fade; 0 = off). With the Crossfade audio transition, used only for joins set to Cut in Cut mode and the video's two ends. Blank: 0.25.</span>
-            <label for="optCaptionModel" class="adv" title="The Whisper model that transcribes Burn in captions (assemble --model). Default: medium with an NVIDIA GPU, small on the CPU; large-v3 is the most accurate and the slowest.">Captions model</label>
-            <select id="optCaptionModel" class="adv" aria-describedby="dCaptionModel"><option value="">Default</option><option value="large-v3">large-v3</option><option value="medium">medium</option><option value="small">small</option></select>
-            <span id="dCaptionModel" class="vh">The Whisper model that transcribes Burn in captions (assemble --model). Default: medium with an NVIDIA GPU, small on the CPU; large-v3 is the most accurate and the slowest.</span>
           </div>
           <fieldset class="panel timing">
             <legend>Cut Timing</legend>
@@ -730,7 +727,7 @@
       <fieldset class="panel">
         <legend>Export</legend>
         <label class="check"><input type="checkbox" id="setAdvExport" aria-describedby="setAdvExportHint"> Show advanced export options</label>
-        <p id="setAdvExportHint" class="hint">Shows Top moments, Candidate ids, the Cut Timing fields other than Event tails, Fade length, Assembly audio fade, Captions model, Output size, Clip audio fade, the latest export's status and Extend export in the Export panel. Off by default; hidden options keep their values and are still used.</p>
+        <p id="setAdvExportHint" class="hint">Shows Top moments, Candidate ids, the Cut Timing fields other than Event tails, Fade length, Assembly audio fade, Output size, Clip audio fade, the latest export's status and Extend export in the Export panel. Off by default; hidden options keep their values and are still used.</p>
       </fieldset>
       <fieldset class="panel">
         <legend>Appearance</legend>

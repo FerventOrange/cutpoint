@@ -29,6 +29,7 @@ import json
 import logging
 import math
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -392,7 +393,7 @@ def vlm_windows(events: Any) -> list[dict[str, Any]]:
 
 @dataclass(frozen=True)
 class Look:
-    """What analysis saw of one moment (:func:`_look`)."""
+    """What analysis saw of one moment (:func:`moment_look`)."""
 
     label: str  # the shown label (shown_label)
     seen: str  # the vision label (when it is not the label) and the VLM window's summary
@@ -401,7 +402,7 @@ class Look:
     text: str  # search text: the vision label and the VLM windows' labels, summaries, moments
 
 
-def _look(cand: dict[str, Any], windows: list[dict[str, Any]]) -> Look:
+def moment_look(cand: dict[str, Any], windows: list[dict[str, Any]]) -> Look:
     """The :class:`Look` of ``cand`` from its signals and those of the VLM ``windows`` of its
     source that overlap it by a second or more (by half the moment, for a shorter one); the
     window overlapping it most gives the summary."""
@@ -482,7 +483,7 @@ class MomentTable:
         for w in windows or []:
             by_source.setdefault(w["source"], []).append(w)
         self.looks = {
-            real: _look(c, by_source.get(c.get("source"), []))
+            real: moment_look(c, by_source.get(c.get("source"), []))
             for real, c in self.candidates.items()
         }
         self._short: dict[str, str] = {}
@@ -505,7 +506,7 @@ class MomentTable:
         real = cand["id"]
         if real not in self._short:
             self.candidates[real] = cand
-            self.looks[real] = _look(cand, [])
+            self.looks[real] = moment_look(cand, [])
             self._short[real] = f"m{len(self._short) + 1}"
             self._real[self._short[real]] = real
         if rank and real not in self.rank:
@@ -761,6 +762,46 @@ def transcript_lines(
             if len(out) >= MAX_TRANSCRIPT_LINES:
                 break
     return out
+
+
+@state.register_cache
+@lru_cache(maxsize=64)
+def _source_lines(
+    transcript: str, source: str
+) -> tuple[list[float], list[tuple[float, int]], float]:
+    """The lines :func:`transcript_lines` gives for ``source``, sorted by start: ``(starts,
+    (end, words) of each, longest line in seconds)``, so a range finds its lines by bisection
+    (:func:`words_over`)."""
+    name = file_name(source)
+    heads, rows = _transcript_rows(transcript)
+    mine = source_path(source)
+    headed = any(h == mine for h in heads)
+    lines, inside = [], not headed
+    for row in rows:
+        if isinstance(row, PurePath):
+            inside = not headed or row == mine
+            continue
+        _named, bare, t0, t1, rest = row
+        if inside and bare == name:
+            lines.append((t0, t1, len(rest.partition("] ")[2].split())))
+    lines.sort(key=lambda x: x[0])
+    longest = max((t1 - t0 for t0, t1, _ in lines), default=0.0)
+    return [x[0] for x in lines], [(t1, n) for _, t1, n in lines], longest
+
+
+def words_over(transcript: str, source: str, start: float, end: float, enough: int) -> int:
+    """Words in the lines of ``transcript`` from ``source`` that overlap ``start``-``end`` (as
+    :func:`transcript_lines` picks them, up to :data:`MAX_TRANSCRIPT_LINES` lines), counted
+    until ``enough``; found by bisection, not a scan of the whole transcript."""
+    starts, rows, longest = _source_lines(transcript, source)
+    words = lines = 0
+    for i in range(bisect_left(starts, start - longest), bisect_right(starts, end)):
+        t1, n = rows[i]
+        if t1 >= start:
+            words, lines = words + n, lines + 1
+            if words >= enough or lines >= MAX_TRANSCRIPT_LINES:
+                break
+    return words
 
 
 def sequence_length(table: MomentTable) -> float:

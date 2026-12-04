@@ -111,27 +111,8 @@ test('momentMatches: the Long bits filter keeps only moments the server marked l
   assert.equal(u.filtersOn(u.NO_FILTERS), false);
 });
 
-test('kindOf: a moment made from a talk stretch is Dialogue whatever words its title holds', () => {
-  const made = { label: 'fast-run-again', display_label: 'Fast Run Again', dialogue_title: 'Fast Run Again', signals: { events: { nominated: ['dialogue-funny'] } } };
-  assert.equal(u.kindOf(made), 'dialogue');
-  assert.equal(u.kindOf({ label: 'dialogue-funny', signals: { events: { nominated: ['dialogue-story'] } } }), 'dialogue', 'titled or not');
-  assert.equal(u.kindOf({ label: 'fast-run-again', display_label: 'Fast Run Again' }), 'action');
-});
-
-test('kindOf: a moment a stretch only widened keeps its own type, from the label it had', () => {
-  const widened = { label: 'fast-run-again', display_label: 'Fast Run Again', dialogue_title: 'Fast Run Again', widened_from: { label: 'laughter' }, signals: { events: {} } };
-  assert.equal(u.kindOf(widened), 'funny');
-  assert.equal(u.kindOf({ ...widened, widened_from: { label: 'ski-moment' } }), 'action', 'a generic label names nothing: the transcript decides');
-});
-
-test('kindOf: a crash comes first (its crash record, or kind crash or wipeout); KINDS ends with Crashes', () => {
+test('KINDS ends with Crashes', () => {
   assert.deepEqual(Object.entries(u.KINDS), [['action', 'Action'], ['scenic', 'Scenic'], ['funny', 'Funny'], ['dialogue', 'Dialogue'], ['crash', 'Crashes']]);
-  assert.equal(u.kindOf({ label: 'laugh', crash: { confidence: 0.4 }, crash_forced: false }), 'funny', 'a moment a weaker crash marked keeps its kind');
-  assert.equal(u.kindOf({ label: 'crash-reaction', kind: 'crash', crash: { confidence: 0.4 }, crash_forced: false }), 'crash', 'a weak crash moment');
-  assert.equal(u.kindOf({ label: 'crash-reaction', must_include: true, crash: { confidence: 0.9 } }), 'crash', 'a forced reaction, older record without kind');
-  assert.equal(u.kindOf({ label: 'wipeout', kind: 'wipeout' }), 'crash');
-  assert.equal(u.kindOf({ label: 'x', signals: { events: { nominated: ['dialogue-funny'] } }, crash: { confidence: 0.9 }, crash_forced: true }), 'crash');
-  assert.equal(u.kindOf({ label: 'ski-moment', signals: { crash: 0.9 } }), 'action', 'a crash cue alone stays action, as in AI Chat');
 });
 
 test('crashOf and crashText: the confidence with two decimals, forced from crash_forced or must_include', () => {

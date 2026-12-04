@@ -150,7 +150,7 @@ def test_captions_filter_escapes_the_ass_file_name(tmp_path, monkeypatch):
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 3.0))
     monkeypatch.setattr(assemble, "run", lambda *a, **k: None)
     monkeypatch.setattr(assemble, "encode_with_fallback", lambda fn, name: fn(Enc()))
-    assemble.post_process(stage, out, False, True, None, ass=ass)
+    assemble.post_process(stage, out, False, [(0.0, 1.0, "hi")], ass=ass)
     assert seen == [r"ass=best\, part 2.ass"]
 
 

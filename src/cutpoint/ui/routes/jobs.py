@@ -35,7 +35,6 @@ from cutpoint.projectfiles import (
     PANO,
 )
 from cutpoint.segments import own_padding
-from cutpoint.sources import TRANSCRIPT_MODELS
 from cutpoint.styles import AUTO
 from cutpoint.ui.analysis import (
     ANALYZE_KEYS,
@@ -403,7 +402,7 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         if not tails:
             off = {"smart_tail": False, **off}
         # a row's own smart edges off: no padding either (own_padding, #1467)
-        cache.save_json(seg_file, [{**s, **own_padding(s), **off} for s in segments])
+        cache.save_json(seg_file, [{**s, **own_padding(s), **off} for s in segments], remake=True)
         written.append(seg_file)
 
     if segments:
@@ -503,11 +502,6 @@ def _assemble_job(r: _JobRequest) -> JobSpec:
     if fade_dur is not None and not fading:
         raise bad("fade_dur needs the fade video transition")
     captions = _flag(body, "captions")
-    model = body.get("caption_model")
-    if model is not None and (not isinstance(model, str) or model not in TRANSCRIPT_MODELS):
-        raise bad(f"caption_model must be one of {', '.join(TRANSCRIPT_MODELS)}")
-    if model is not None and not captions:
-        raise bad("caption_model needs captions")
     fmt = body.get("format", "mp4")
     if not isinstance(fmt, str) or fmt not in OUTPUT_FORMATS:
         raise bad(f"format must be one of {', '.join(OUTPUT_FORMATS)}")
@@ -541,8 +535,6 @@ def _assemble_job(r: _JobRequest) -> JobSpec:
         args.append("--loudnorm")
     if captions:
         args.append("--captions")
-    if model is not None:
-        args += ["--model", model]
     prepare: Callable[[], None] | None = None
     if joins:
         joins_file = _own(p, f"{UI_DIR}/joins-{stem}.json")
@@ -550,7 +542,7 @@ def _assemble_job(r: _JobRequest) -> JobSpec:
 
         def write_joins() -> None:
             _ui_folder(p)  # a command-line project has no ui folder yet
-            cache.save_json(joins_file, {"joins": joins})
+            cache.save_json(joins_file, {"joins": joins}, remake=True)
             written.append(joins_file)
 
         prepare = write_joins
