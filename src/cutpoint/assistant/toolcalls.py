@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from cutpoint.assistant import amounts, context, errtext, lookfor, ops, ranking, watch, words
+from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import EDGE_S
 from cutpoint.assistant.proposing import MAX_SUMMARY, _num
 from cutpoint.assistant.providers import ToolCall
@@ -164,7 +165,7 @@ _JSON_TOOLS = [
 ]
 
 
-class ToolCalls:
+class ToolCalls(TurnHost):
     """The tool calls of :class:`cutpoint.assistant.session.Turn` (it works on the turn's
     state): :meth:`_call` runs the ``_tool_<name>`` method of a call."""
 
@@ -378,7 +379,7 @@ class ToolCalls:
         )
         return context.data_block("words", body) + note + use, False
 
-    def _remember_hits(self, hits: list[dict[str, Any]]) -> None:
+    def _remember_hits(self, hits: Iterable[Mapping[str, Any]]) -> None:
         """Note both edges of each find_words hit (``source``, ``start``, ``end``)."""
         for h in hits:
             self._word_edges += [(h["source"], h["start"]), (h["source"], h["end"])]
@@ -473,7 +474,7 @@ class ToolCalls:
         unknown = [str(x) for x, r in zip(ids, real, strict=True) if r is None]
         if unknown:
             return f"error: unknown moment ids {', '.join(unknown)}", False
-        note = args.get("note") if isinstance(args.get("note"), str) else ""
+        note = n if isinstance(n := args.get("note"), str) else ""
         self._emit({"kind": "show", "ids": list(dict.fromkeys(real)), "note": note[:MAX_SUMMARY]})
         return f"{len(set(real))} moments shown to the user", False
 

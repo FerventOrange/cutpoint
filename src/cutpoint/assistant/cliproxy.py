@@ -1103,7 +1103,7 @@ def run(port: int | None = None) -> None:
 
             if threading.current_thread() is threading.main_thread():
                 signals_to_hook = [signal.SIGINT, signal.SIGTERM]
-                if hasattr(signal, "SIGBREAK"):
+                if sys.platform == "win32":  # Ctrl+Break
                     signals_to_hook.append(signal.SIGBREAK)
                 for sig in signals_to_hook:
                     with contextlib.suppress(ValueError, OSError):
