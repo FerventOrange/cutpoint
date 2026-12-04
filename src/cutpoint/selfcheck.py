@@ -207,10 +207,32 @@ def feed_misplaced(stat: dict[str, Any], events: list[dict[str, Any]], source: s
     return _kill_game_reads(ev, {key: source})[key] >= FEED_KILL_GAME_MIN_EVENTS
 
 
+def _popup_kill(e: dict[str, Any]) -> bool:
+    """Whether an events.json entry is a kill of a player popup (#1534), which needs no feed."""
+    return (
+        e.get("kind") == "ocr"
+        and e.get("type") == "kill"
+        and _dict(e.get("details")).get("entry") == "popup"
+    )
+
+
+def _popup_kills(ev: dict[str, Any], paths: dict[str, str]) -> Counter[str]:
+    """The kills of a player popup (:func:`_popup_kill`) per OCR stats key of their source
+    (``paths``: :func:`_key_paths`)."""
+    keys = {p: k for k, p in paths.items()}
+    out: Counter[str] = Counter()
+    for e in ev.get("events") or []:
+        if isinstance(e, dict) and _popup_kill(e):
+            src = str(e.get("source"))
+            out[keys.get(src, _name(src))] += 1
+    return out
+
+
 def _kill_game_reads(ev: dict[str, Any], paths: dict[str, str]) -> Counter[str]:
     """The payoff banners (a label that starts with one of
-    :data:`~cutpoint.events.eventtypes.PAYOFF_BANNERS`) per OCR stats key of their source
-    (``paths``: :func:`_key_paths`), read outside the source's feed regions
+    :data:`~cutpoint.events.eventtypes.PAYOFF_BANNERS`) and the kills of a player popup no feed
+    kill took (:func:`_popup_kill`) per OCR stats key of their source (``paths``:
+    :func:`_key_paths`), read outside the source's feed regions
     (``stats.ocr.<key>.feed_regions``)."""
     from cutpoint.events.eventtypes import PAYOFF_BANNERS  # noqa: PLC0415 - events on demand
 
@@ -220,9 +242,10 @@ def _kill_game_reads(ev: dict[str, Any], paths: dict[str, str]) -> Counter[str]:
     for e in ev.get("events") or []:
         if not isinstance(e, dict) or e.get("kind") != "ocr":
             continue
-        if e.get("type") != "banner" or not str(e.get("label") or "").upper().startswith(
+        payoff = e.get("type") == "banner" and str(e.get("label") or "").upper().startswith(
             PAYOFF_BANNERS
-        ):
+        )
+        if not (payoff or _popup_kill(e)):
             continue
         src = str(e.get("source"))
         key = keys.get(src, _name(src))
@@ -288,13 +311,17 @@ def _vlm_kills(ev: dict[str, Any]) -> Counter[str]:
 def feed_missing(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
     """The player set ``player_tags`` and the vision model describes kills in a source, but the
     HUD read found no feed region in it (``player_tags`` is a global setting: a game without
-    kills stays quiet)."""
+    kills stays quiet). A source whose player popup read kills (:func:`_popup_kill`) is
+    skipped: its kills are read without a feed."""
     if not _gaming(hl) or not _tags(ev):
         return []
     paths = _key_paths(ev)
     told = _vlm_per_key(ev, paths, kills=True)
+    popups = _popup_kills(ev, paths)
     keys = []
     for key, stat in _ocr_stats(ev).items():
+        if popups.get(key, 0):
+            continue
         regions = stat.get("feed_regions")
         frames, menu = stat.get("frames"), stat.get("menu_frames") or 0
         if (
@@ -319,7 +346,9 @@ def feed_missing(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]
             "Move or rename the game's HUD preset (`<presets>/<game>.json` or the project's "
             "`hud_presets/<game>.json`) and run `cutpoint events <project>` again so discovery "
             "makes a new one, or copy the `feed` region from the `proposal.json` of `events "
-            "--discover-regions` into the preset; ignore this if the game has no kill feed",
+            "--discover-regions` into the preset; ignore this if the game has no kill feed "
+            "(a game that shows the player's kills in a popup near the centre gets a "
+            "player_popup region when the vision model labels the HUD)",
             _key_files(hl, ev, keys, paths),
         )
     ]
@@ -388,7 +417,9 @@ def kills_uncredited(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, A
             "kills_uncredited",
             f"No kill is credited to {', '.join(tags)} although {seen}",
             "Check player_tags in config.json against the name in the kill feed, and that the "
-            "kill feed region reads the lines (see feed_quiet)",
+            "kill feed region reads the lines (see feed_quiet); kills in the player's own popup "
+            "near the centre count without player_tags once its region is labelled "
+            "player_popup",
             _source_paths(hl, ev, [_name(str(s)) for s in ev.get("sources") or []]),
         )
     ]

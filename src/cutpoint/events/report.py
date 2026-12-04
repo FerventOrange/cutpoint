@@ -70,7 +70,13 @@ def normalize(source: str, ev: dict[str, Any]) -> dict[str, Any]:
         }
     elif kind == "ocr":
         out["label"] = ev.get("text", "")
-        if ev.get("type") == "kill":
+        if ev.get("type") == "kill" and ev.get("entry") == "popup":  # no names (#1534)
+            flags = _kill_flags(ev)
+            out["description"] = (
+                f"player popup: {ev.get('raw', ev.get('text'))}"
+                f"{' (' + ', '.join(flags) + ')' if flags else ''}"
+            )
+        elif ev.get("type") == "kill":
             flags = _kill_flags(ev)
             teams = f"{ev.get('killer_team') or '?'}>{ev.get('victim_team') or '?'}"
             out["description"] = (
@@ -114,7 +120,7 @@ def _event_line(name: str, e: dict[str, Any]) -> str:
     if e["kind"] == "ocr":
         if e["type"] == "kill":
             d = e.get("details", {})
-            tags = _kill_flags(d)
+            tags = (["player popup"] if d.get("entry") == "popup" else []) + _kill_flags(d)
             return f"{t} OCR kill: {e['label']}" + (f" ({', '.join(tags)})" if tags else "")
         if e["type"] == "score":
             return f"{t} OCR score: {e['label']}"
