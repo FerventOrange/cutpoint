@@ -35,7 +35,7 @@ from cutpoint.folders import atomic_output
 logger = logging.getLogger(__name__)
 
 
-def per_join(fade: float | list[float], clips: int) -> list[float]:
+def per_join[T: float](fade: T | list[T], clips: int) -> list[T]:
     """The crossfade of each join of ``clips`` clips: ``fade`` for all, or its value per join."""
     return fade if isinstance(fade, list) else [fade] * (clips - 1)
 

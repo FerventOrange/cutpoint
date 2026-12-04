@@ -181,7 +181,7 @@ class Metrics:
     white: float
     saturation: float | None = None
 
-    def to_json(self) -> dict[str, float]:
+    def to_json(self) -> dict[str, float | None]:
         """The metrics as a manifest dict."""
         return {
             "m3": self.m3,
@@ -729,6 +729,7 @@ def _intended_clipping(frames: np.ndarray, grade: AutoGrade) -> float:
             )
             shares.append(float(clipped.mean()) + low + high)
             continue
+        assert not isinstance(g.black, tuple) and not isinstance(g.white, tuple)  # per_channel
         v = (m @ LUMA - g.black) / (g.white - g.black)
         low = float((~clipped & (v <= 0.5 / 255)).mean())
         high = float((~clipped & (v >= 254.5 / 255)).mean())
@@ -793,6 +794,7 @@ def _veto(
     if after.m3 > before.m3 * (1.0 + VETO_M3_RISE):
         return VETO_COLOURFUL
     if underwater:
+        assert after.saturation is not None and before.saturation is not None  # fresh metrics
         if after.saturation < before.saturation * VETO_SATURATION_DROP:
             return VETO_FADED
     elif after.m3 < before.m3 * VETO_M3_DROP:
@@ -934,7 +936,7 @@ def auto_grade(
     path = cache_path(src, key)
     entry = cache.load_json(path)
     got = AutoGrade.from_entry(entry) if isinstance(entry, dict) else None
-    if got is not None:
+    if got is not None and isinstance(entry, dict):
         return replace(got, underwater_hint=entry.get("underwater_hint") is True)
     try:
         stats = sample_stats(src, info, start, end, fmt, vertical, crop)

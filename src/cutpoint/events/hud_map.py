@@ -210,7 +210,10 @@ def _union(a: Rect, b: Rect) -> Rect:
 
 def _rect(r: Any) -> Rect:
     """The rectangle of a proposal, a preset region entry or a :class:`Region`."""
-    get = r.get if isinstance(r, dict) else lambda k: getattr(r, k)
+
+    def get(k: str) -> Any:
+        return r.get(k) if isinstance(r, dict) else getattr(r, k)
+
     return int(get("x")), int(get("y")), int(get("w")), int(get("h"))
 
 
@@ -676,6 +679,7 @@ def map_hud(
         els = _stored(hit.get("elements")) if isinstance(hit, dict) else None
         if (
             els is not None
+            and isinstance(hit, dict)
             and hit.get("ref_v") != REF_VERSION
             and other_aspect(frame_dir / f["frame"])
         ):

@@ -105,7 +105,9 @@ def _output_back(entry: dict[str, Any], now: dict[str, Any] | None) -> dict[str,
     """The export settings a revert of applied change ``entry`` puts back: those its set_output
     changed, as they were before (``output.before``); None when it changed none, or the page
     has them so already (``now``)."""
-    rec = entry.get("output") if isinstance(entry.get("output"), dict) else {}
+    rec = entry.get("output")
+    if not isinstance(rec, dict):
+        rec = {}
     before, after = _output_state(rec.get("before")), _output_state(rec.get("after"))
     if before is None or after is None:
         return None

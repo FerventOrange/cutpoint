@@ -161,7 +161,7 @@ def project_frames(
     fov: np.ndarray,
     size: tuple[int, int] = OUT_SIZE,
     rows: tuple[np.ndarray, np.ndarray] | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Person boxes of view frames ``frame_idx`` projected into the path's views.
 
     Returns:
