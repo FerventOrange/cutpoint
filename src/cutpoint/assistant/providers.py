@@ -318,10 +318,19 @@ class Reply:
 
 class Provider(Protocol):
     name: str  # "ollama", "openai", "anthropic", "xai", "claude-code", "codex"
-    model: str
     local: bool  # nothing leaves this machine (is_consent_exempt): no consent needed
     host: str  # the host of its URL ("" when it has none)
-    context_tokens: int
+
+    @property
+    def model(self) -> str:
+        """The model's id (read-only: each provider makes it from its settings)."""
+        ...
+
+    @property
+    def context_tokens(self) -> int:
+        """The context the model is given, in tokens (read-only: an OpenAI-compatible server
+        may report its own)."""
+        ...
 
     def capabilities(self) -> Capabilities:
         """What the model can do. Raises :class:`ProviderError` when it cannot be reached."""
@@ -1393,7 +1402,8 @@ class OpenAIProvider(_HttpProvider):
             fn = raw.get("function") if isinstance(raw, dict) else None
             if not (isinstance(fn, dict) and isinstance(fn.get("name"), str)):
                 continue
-            cid = raw.get("id") if isinstance(raw.get("id"), str) and raw["id"] else f"call_{n}"
+            rid = raw.get("id")
+            cid = rid if isinstance(rid, str) and rid else f"call_{n}"
             args, error = _arguments(fn.get("arguments"))
             calls.append(ToolCall(fn["name"], args, error, cid))
             arguments = fn.get("arguments")

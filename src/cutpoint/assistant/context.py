@@ -328,6 +328,11 @@ def _text(v: Any, limit: int) -> str:
     return " ".join(v.split())[:limit] if isinstance(v, str) else ""
 
 
+def _dict(v: Any) -> dict[str, Any]:
+    """``v`` if it is an object, else an empty one."""
+    return v if isinstance(v, dict) else {}
+
+
 def _num(v: Any) -> float | None:
     """``v`` as a finite number, else None."""
     ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
@@ -352,9 +357,9 @@ def shown_label(label: Any, cand: dict[str, Any] | None, window: str = "") -> st
     label = label if isinstance(label, str) else ""
     if not _GENERIC.fullmatch(label):
         return label
-    signals = cand.get("signals") if isinstance(cand.get("signals"), dict) else {}
-    events = signals.get("events") if isinstance(signals.get("events"), dict) else {}
-    vlm = events.get("vlm") if isinstance(events.get("vlm"), dict) else {}
+    signals = _dict(cand.get("signals"))
+    events = _dict(signals.get("events"))
+    vlm = _dict(events.get("vlm"))
     for alt in (cand.get("vision_label"), vlm.get("label"), window):
         if alt := _text(alt.replace("-", " ") if isinstance(alt, str) else None, 60):
             return alt
@@ -373,8 +378,8 @@ def vlm_windows(events: Any) -> list[dict[str, Any]]:
         start, end = _num(w.get("start")), _num(w.get("end"))
         if start is None or end is None or end <= start:
             continue
-        tags = w.get("tags") if isinstance(w.get("tags"), dict) else {}
-        named = w.get("events") if isinstance(w.get("events"), list) else []
+        tags = _dict(w.get("tags"))
+        named = ev if isinstance(ev := w.get("events"), list) else []
         what = [_text(e.get("what"), 200) for e in named if isinstance(e, dict)]
         out.append(
             {
@@ -406,7 +411,7 @@ def moment_look(cand: dict[str, Any], windows: list[dict[str, Any]]) -> Look:
     """The :class:`Look` of ``cand`` from its signals and those of the VLM ``windows`` of its
     source that overlap it by a second or more (by half the moment, for a shorter one); the
     window overlapping it most gives the summary."""
-    sig = cand.get("signals") if isinstance(cand.get("signals"), dict) else {}
+    sig = _dict(cand.get("signals"))
     cues: dict[str, float] = {}
     for k in SIGNAL_CUES:
         if (v := _num(sig.get(k))) is not None:
@@ -422,7 +427,7 @@ def moment_look(cand: dict[str, Any], windows: list[dict[str, Any]]) -> Look:
             cues[k] = max(cues.get(k, 0.0), v)
     rounded = [(k, min(10, round(v))) for k, v in cues.items()]
     ordered = dict(sorted(((k, v) for k, v in rounded if v > 0), key=lambda x: -x[1]))
-    events = sig.get("events") if isinstance(sig.get("events"), dict) else {}
+    events = _dict(sig.get("events"))
     heard = [
         k
         for k in HEARD
@@ -483,7 +488,9 @@ class MomentTable:
         for w in windows or []:
             by_source.setdefault(w["source"], []).append(w)
         self.looks = {
-            real: moment_look(c, by_source.get(c.get("source"), []))
+            real: moment_look(
+                c, by_source.get(src, []) if isinstance(src := c.get("source"), str) else []
+            )
             for real, c in self.candidates.items()
         }
         self._short: dict[str, str] = {}
@@ -585,7 +592,7 @@ class MomentTable:
             return self._alone[real]
         cand = self.candidates[real]
         start, end = float(cand.get("start", 0)), float(cand.get("end", 0))
-        label = cand.get("label") if isinstance(cand.get("label"), str) else ""
+        label = lb if isinstance(lb := cand.get("label"), str) else ""
         source = cand.get("source")
         row = {"id": real, "source": source, "start": start, "end": end}
         unreadable = isinstance(source, str) and (source in self._dead or self._unreadable(source))
@@ -843,8 +850,8 @@ def sequence_block(table: MomentTable) -> str:
 
 def _player_kills(cand: dict[str, Any]) -> int:
     """Kills the analysis credited to the player in ``cand`` (``signals.events.player_kills``)."""
-    sig = cand.get("signals") if isinstance(cand.get("signals"), dict) else {}
-    ev = sig.get("events") if isinstance(sig.get("events"), dict) else {}
+    sig = _dict(cand.get("signals"))
+    ev = _dict(sig.get("events"))
     n = _num(ev.get("player_kills"))
     return int(n) if n is not None and n > 0 else 0
 
