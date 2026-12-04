@@ -365,3 +365,11 @@ def test_upright_viterbi_ties_break_in_the_clips_own_frame() -> None:
     assert set(D._viterbi(sg, p).tolist()) == {5}
     swapped = sg | {"yaw_score": np.roll(ys, nb // 2, 1)}  # the same vistas, turned by 180 deg
     assert set(D._viterbi(swapped, p).tolist()) == {12}  # bins 23 and 12: still the lowest
+
+
+def test_an_uncached_orientation_without_an_imu_file_says_so(tmp_path, monkeypatch):
+    """A clip with no ``_00_.insv`` and no cached track gets a plain error, not a parser failure
+    on the path ``"None"`` (#1548)."""
+    monkeypatch.setattr(G, "_orient_path", lambda source: tmp_path / "orient.npz")
+    with pytest.raises(ValueError, match=r"no _00_.insv"):
+        G.orientation(tmp_path / "clip.lrv", None, 30.0, 100)

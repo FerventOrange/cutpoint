@@ -804,6 +804,8 @@ class EdgeCuts:
 
     def _saved(self) -> tuple[list[tuple[float, float]], list[float]]:
         data = cache.load_json(self.cdir / SCENE_WINDOWS_FILE)
+        if data is None:  # none yet
+            return [], []
         try:
             if data["version"] != SCENE_WINDOWS_VERSION:  # another clock (#976)
                 return [], []

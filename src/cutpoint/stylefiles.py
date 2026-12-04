@@ -35,7 +35,7 @@ import math
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from cutpoint import cache, features, jsonout, library, paths
 from cutpoint.category import ACTION_CAM, CATEGORIES
@@ -90,7 +90,7 @@ def computed_features(base: Style) -> frozenset[str]:
     return frozenset(cam if base.kind == ACTION_CAM else (grid - cam) | {"speech"})
 
 
-def _number(v: object) -> bool:
+def _number(v: object) -> TypeGuard[int | float]:
     return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
 
 

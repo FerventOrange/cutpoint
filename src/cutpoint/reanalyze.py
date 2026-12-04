@@ -102,8 +102,9 @@ def project_ids(
 
 def _seconds(value: object) -> float | None:
     """``value`` as seconds when it is a finite number above 0 (no bool), else None."""
-    ok = isinstance(value, int | float) and not isinstance(value, bool)
-    return float(value) if ok and math.isfinite(value) and value > 0 else None
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return float(value) if math.isfinite(value) and value > 0 else None
+    return None
 
 
 def earlier_total_s(hl: dict[str, Any]) -> float | None:

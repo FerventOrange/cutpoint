@@ -1050,16 +1050,16 @@ def footage_vision(
     for (a missing consent is a WARNING), None = the default (asked quietly), False = off (None
     is yielded, whatever ``every_source``). ``ollama_url``, ``ollama_model``, ``context``,
     ``every_source``: see :class:`FootageVision`."""
-    vision = (
+    footage = (
         None
         if vision is False
         else FootageVision(ollama_url, ollama_model, vision is True, context, every_source)
     )
     try:
-        yield vision
+        yield footage
     finally:
-        if vision is not None:
-            vision.close()
+        if footage is not None:
+            footage.close()
 
 
 def needs_vision(p: SourceProbe, every_source: bool = False) -> bool:
@@ -1086,7 +1086,11 @@ def _with_vision(
         return found
     rec = cache.load_json(cdir / VISION_FILE)
     answers = rec.get("answers") if isinstance(rec, dict) else None
-    if not isinstance(answers, dict) or rec.get("version") != VISION_VERSION:
+    if (
+        not isinstance(rec, dict)
+        or not isinstance(answers, dict)
+        or rec.get("version") != VISION_VERSION
+    ):
         answers = {}
     key = vision.key()
     if key is None:

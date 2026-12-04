@@ -274,6 +274,7 @@ def final_cues(
             if e:
                 missing_sources.append(e["source"])
             continue
+        assert e is not None  # w came from it
         start = float(e["start"])
         end = min(float(e["end"]), start + info.vduration)
         cues += [

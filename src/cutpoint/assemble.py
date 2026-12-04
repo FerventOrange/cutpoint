@@ -568,6 +568,7 @@ def _why_no_copy(
         name = info.path.name
         if p is None:
             return f"{name} is not constant frame rate from a keyframe"
+        assert packets is not None and packets[0] is not None  # p is one of them, the first first
         if p.frames != round(info.vduration * float(ref.fps)):
             return f"{name} has {p.frames} frames for {info.vduration:.3f}s of video"
         if p.time_base != packets[0].time_base or p.time_base.numerator != 1:
@@ -1241,8 +1242,10 @@ def _join(
             used = crossfade(files, infos, out, fade_dur, peaks, audio, fades)
         logger.info(
             "Crossfade duration %.3fs%s%s",
-            max(used) if mixed else used,
-            f" on {sum(f > 0 for f in used)} of {len(used)} joins" if mixed else "",
+            max(used) if isinstance(used, list) else used,
+            f" on {sum(f > 0 for f in used)} of {len(used)} joins"
+            if isinstance(used, list)
+            else "",
             ", audio cut" if audio == "cut" else "",
         )
         return used
@@ -1386,12 +1389,14 @@ def check_joins(raw: object) -> list[dict[str, str]]:
         if not isinstance(item, dict):
             raise ValueError(f"join {i}: object expected")
         a, b, kind = item.get("a"), item.get("b"), item.get("transition")
-        if not all(isinstance(s, str) and 0 < len(s) <= 64 for s in (a, b)):
+        if not (
+            isinstance(a, str) and isinstance(b, str) and all(0 < len(s) <= 64 for s in (a, b))
+        ):
             raise ValueError(f"join {i}: a and b must be segment ids of 1-64 characters")
         if (a, b) in seen:
             raise ValueError(f"join {i}: the pair {a}, {b} is already set")
         seen.add((a, b))
-        if kind not in JOIN_TRANSITIONS:
+        if not isinstance(kind, str) or kind not in JOIN_TRANSITIONS:
             raise ValueError(f"join {i}: transition must be 'cut' or 'fade'")
         out.append({"a": a, "b": b, "transition": kind})
     return out
@@ -1780,7 +1785,9 @@ def sequence_joins(clips_dir: Path, joins: list[dict[str, str]]) -> list[dict[st
     manifest's ids; only pairs next to each other, as ``cutpoint ui``'s assemble passes them."""
     files = clip_files(clips_dir)
     ids = {name: e.get("id") for name, e in manifest_entries(clips_dir, files).items()}
-    chosen = {(j["a"], j["b"]): j["transition"] for j in joins}
+    chosen: dict[tuple[str | None, str | None], str] = {
+        (j["a"], j["b"]): j["transition"] for j in joins
+    }
     return [
         {"from": x.name, "to": y.name, "transition": chosen[pair]}
         for x, y in pairwise(files)

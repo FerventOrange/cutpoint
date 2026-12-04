@@ -180,8 +180,8 @@ def download(
                 logger.warning("%s.part does not match its sha256; downloading it again", dst.name)
                 part.unlink()
                 have = 0
+        resp = None
         if not verified:
-            resp = None
             for _ in range(2):
                 req = urllib.request.Request(url, headers={"User-Agent": "cutpoint-setup"})
                 if have:
@@ -209,6 +209,7 @@ def download(
                 part.unlink()  # unknown or wrong: start over
                 have = 0
         if not verified:
+            assert resp is not None  # the second request raises when it fails
             with resp:
                 if have and resp.status != 206:  # server ignored Range: restart
                     have = 0

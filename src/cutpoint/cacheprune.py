@@ -179,7 +179,7 @@ def cache_size() -> int | None:
 
 def _project_sources(project: Path) -> list[str]:
     """The source paths a project's files name (shapes they do not have are skipped)."""
-    out: list[str] = []
+    out: list[Any] = []
     hl = projectfiles.load_highlights(project)
     if isinstance(hl, dict) and isinstance(hl.get("sources"), list):
         out += [s.get("path") for s in hl["sources"] if isinstance(s, dict)]
@@ -191,7 +191,8 @@ def _project_sources(project: Path) -> list[str]:
         for c in pano["clips"]:
             if isinstance(c, dict):
                 out.append(c.get("lrv"))
-                out += c.get("insv") if isinstance(c.get("insv"), list) else []
+                insv = c.get("insv")
+                out += insv if isinstance(insv, list) else []
     # cutpoint.ui.files.picked_inputs
     meta = cache.load_json(project / projectfiles.UI_DIR / "meta.json")
     if isinstance(meta, dict):

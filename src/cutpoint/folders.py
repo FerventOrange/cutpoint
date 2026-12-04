@@ -620,7 +620,7 @@ def lock_held(dst: Path) -> bool:
     and not stale (a run on another computer counts as holding it). Only reads."""
     lock = lock_path(dst)
     got = _read_lock(lock) if lock is not None else None
-    return got is not None and not _lock_stale(lock, got[1])
+    return lock is not None and got is not None and not _lock_stale(lock, got[1])
 
 
 def _busy_error(dst: Path, lock: Path, rec: dict[str, Any] | None) -> FolderBusyError:
