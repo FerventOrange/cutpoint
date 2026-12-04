@@ -27,7 +27,16 @@ import numpy as np
 
 from cutpoint import cache, progress
 from cutpoint.errors import LowMemoryError
-from cutpoint.events.discover import REF_H, REF_W, _lines, _norm_text, boxes_in
+from cutpoint.events.discover import (
+    REF_H,
+    REF_W,
+    _common_picture,
+    _lines,
+    _norm_text,
+    _picture,
+    boxes_in,
+)
+from cutpoint.events.picture import FULL, Picture
 from cutpoint.events.regions import ref_map
 from cutpoint.imageio import read_image
 
@@ -106,12 +115,22 @@ _PROMPT = (
 Labeler = Callable[[list[dict[str, Any]], list[dict[str, Any]], Path], dict[str, dict[str, str]]]
 
 
-def where(p: dict[str, Any]) -> str:
-    """The proposal's position in words: ``top-right of the screen, 337x53 px of 1920x1080``."""
-    cx, cy = p["x"] + p["w"] / 2, p["y"] + p["h"] / 2
-    v = "top" if cy < REF_H / 3 else "bottom" if cy > 2 * REF_H / 3 else "middle"
-    h = "left" if cx < REF_W / 3 else "right" if cx > 2 * REF_W / 3 else "centre"
+def where(p: dict[str, Any], pic: Picture = FULL) -> str:
+    """The proposal's position in words: ``top-right of the screen, 337x53 px of 1920x1080``.
+    Top, middle or bottom and left, centre or right are thirds of the picture ``pic`` the
+    proposal was found on (:func:`picture_of`; the whole reference on a 16:9 frame), so a
+    region on a letterboxed picture gets its place on that picture (#1559)."""
+    cx, cy = p["x"] + p["w"] / 2 - pic.x, p["y"] + p["h"] / 2 - pic.y
+    v = "top" if cy < pic.h / 3 else "bottom" if cy > 2 * pic.h / 3 else "middle"
+    h = "left" if cx < pic.w / 3 else "right" if cx > 2 * pic.w / 3 else "centre"
     return f"{v}-{h} of the screen, {p['w']}x{p['h']} px of {REF_W}x{REF_H}"
+
+
+def picture_of(p: dict[str, Any], frames: list[dict[str, Any]]) -> Picture:
+    """The picture the proposal ``p`` was measured against (its ``evidence``), else the most
+    common one of ``frames`` (those shown of it); FULL on 16:9 footage."""
+    key = (p.get("evidence") or {}).get("picture")
+    return Picture.from_key(key) if key else _common_picture(_picture(f) for f in frames)
 
 
 def pick_frames(
@@ -183,7 +202,9 @@ def candidates(proposals: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(todo, key=rank)[:MAX_CALLS]
 
 
-def _key(model: str, p: dict[str, Any], frames: list[dict[str, Any]]) -> str:
+def _key(model: str, p: dict[str, Any], frames: list[dict[str, Any]], pic: Picture = FULL) -> str:
+    """The cache key of an answer; a picture that is not the whole reference is part of it, as
+    the position words are measured against it (16:9 keys stay as they were)."""
     return cache.params_hash(
         {
             "v": LABEL_VERSION,
@@ -191,7 +212,8 @@ def _key(model: str, p: dict[str, Any], frames: list[dict[str, Any]]) -> str:
             "prompt": cache.params_hash({"p": _PROMPT, "s": SCHEMA}, 8),
             "box": [p["x"], p["y"], p["w"], p["h"]],
             "frames": [f["id"] for f in frames],
-        },
+        }
+        | ({} if pic == FULL else {"picture": pic.key()}),
         16,
     )
 
@@ -231,7 +253,8 @@ def label_proposals(
     def answer(p: dict[str, Any], picked: list[dict[str, Any]]) -> str | None:
         """The label for ``p`` shown on the frames ``picked``: cached, or asked (None: no
         crop, or no usable answer). Raises :class:`StopLabelling`."""
-        key = _key(model, p, picked)
+        pic = picture_of(p, picked)
+        key = _key(model, p, picked, pic)
         hit = store.get(key)
         if isinstance(hit, dict) and hit.get("label") in LABELS:
             return str(hit["label"])
@@ -245,7 +268,7 @@ def label_proposals(
                 jpegs.append(jpeg)
         if not jpegs:
             return None
-        reply = ask(_PROMPT.format(n=len(jpegs), where=where(p)), jpegs, SCHEMA)
+        reply = ask(_PROMPT.format(n=len(jpegs), where=where(p, pic)), jpegs, SCHEMA)
         label = reply.get("label") if reply else None
         if label not in LABELS:
             failed[0] += 1

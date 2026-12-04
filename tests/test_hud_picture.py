@@ -11,6 +11,7 @@ import random
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 import pytest
 
@@ -238,7 +239,7 @@ def _banner_frames(pic: Picture | None, h: int, x: int = 860, y: int = 520) -> l
     for b in range(12):
         text = f"SECTOR {'ABCDEFGHIJKL'[b]} SECURED"
         boxes = [box(text, x, y, 200, h)] if b % 3 == 0 else []
-        f = text_frame("rec.mp4", b, 0, boxes)
+        f = text_frame("rec.mp4", b, 0, boxes) | {"t": b * 60.0}
         out.append(f | ({"picture": pic.key()} if pic else {}))
     return out
 
@@ -611,3 +612,68 @@ def test_settle_and_top_up_cap_vision_regions_at_a_share_of_the_picture():
     assert changes["added"]
     small = _hud(banner) | {"picture": LETTERBOX.key()}
     assert hud_map.top_up(_preset(), small, FEED_FRAMES)[1]["added"] == []
+
+
+# --------------------------------------------------------------------------- label positions
+
+
+def _labelled_prompts(
+    tmp_path: Path, rects: list[tuple[int, int, int, int]], pic: Picture | None
+) -> dict[str, str]:
+    """The prompt the labeller sends for a notice proposal at each of ``rects`` (one per
+    name), on frames of a picture ``pic`` (None: 16:9 frames, no picture recorded)."""
+    from cutpoint.events import feed_labels  # noqa: PLC0415
+
+    folder = tmp_path / "frames"
+    folder.mkdir()
+    img = np.full((1080, 1920, 3) if pic is None else (1920, 1080, 3), 40, np.uint8)
+    frames = []
+    for b in range(8):
+        boxes = [box(f"Fuel {b * 7 + n}", x, y, w, h) for n, (x, y, w, h) in enumerate(rects)]
+        f = text_frame("rec.mp4", b, 0, boxes) | {"t": b * 60.0}
+        frames.append(f | ({} if pic is None else {"picture": pic.key()}))
+        cv2.imwrite(str(folder / f["frame"]), img)
+    sent: dict[str, str] = {}
+
+    def ask(prompt: str, jpegs: list[bytes], schema: dict[str, Any]) -> dict[str, Any]:
+        sent[str(len(sent))] = prompt
+        return {"text_in_box": "x", "label": "other"}
+
+    proposals = [
+        {"name": f"r{n}", "kind": "notice", "score": 0.5, "x": x, "y": y, "w": w, "h": h}
+        for n, (x, y, w, h) in enumerate(rects)
+    ]
+    feed_labels.label_proposals(proposals, frames, folder, ask, "m")
+    return sent
+
+
+def test_label_positions_are_places_on_a_letterboxed_picture(tmp_path):
+    """A 16:9 game letterboxed in a 9:16 frame: its top, middle and bottom regions (all in the
+    reference's middle third) are named by their place on the picture (#1559)."""
+    from cutpoint.events import feed_labels  # noqa: PLC0415
+
+    rects = [(1180, 372, 60, 28), (930, 526, 60, 28), (680, 676, 60, 28)]
+    got = _labelled_prompts(tmp_path, rects, LETTERBOX)
+    places = ["top-right", "middle-centre", "bottom-left"]
+    assert [p.split(" (")[1].split(" of the screen")[0] for p in got.values()] == places
+    # the picture is part of the cache key: words measured before it are not reused
+    p = {"x": 1180, "y": 372, "w": 60, "h": 28}
+    assert feed_labels._key("m", p, [], LETTERBOX) != feed_labels._key("m", p, [])
+    # a proposal's own picture (its evidence) wins over the frames'
+    assert feed_labels.picture_of({"evidence": {"picture": LETTERBOX.key()}}, []) == LETTERBOX
+    assert feed_labels.picture_of({"evidence": {}}, [{"picture": PORTRAIT.key()}]) == PORTRAIT
+
+
+def test_label_prompts_of_16x9_footage_are_as_before(tmp_path):
+    from cutpoint.events import feed_labels  # noqa: PLC0415
+
+    rects = [(1500, 100, 300, 100), (800, 500, 300, 100), (100, 900, 300, 100)]
+    got = list(_labelled_prompts(tmp_path, rects, None).values())
+    wheres = [
+        "top-right of the screen, 300x100 px of 1920x1080",
+        "middle-centre of the screen, 300x100 px of 1920x1080",
+        "bottom-left of the screen, 300x100 px of 1920x1080",
+    ]
+    assert got == [feed_labels._PROMPT.format(n=4, where=w) for w in wheres]
+    p = {"x": 1500, "y": 100, "w": 300, "h": 100}
+    assert feed_labels._key("m", p, [], FULL) == feed_labels._key("m", p, [])
