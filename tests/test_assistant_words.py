@@ -4,6 +4,7 @@ through validate_segments to the clips manifest."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -317,15 +318,73 @@ def test_a_hit_the_sequence_plays_gives_its_first_place_in_the_edit() -> None:
     run(fake, "cut where she says a", proj=proj)
     result = fake.requests[1]["messages"][-1]["content"]
     hits = data_rows(result)
-    assert [(h["start"], h.get("in_edit")) for h in hits] == [(5.0, 4.0), (9.45, None)]
-    assert list(hits[0]) == ["file", "start", "end", "in_edit", "said"]
-    assert result.endswith("To cut it from the edit, cut_range with in_edit.")
+    assert [(h["start"], h.get("in_edit"), h.get("in_edit_end")) for h in hits] == [
+        (5.0, 4.0, 4.1),
+        (9.45, None, None),
+    ]
+    assert list(hits[0]) == ["file", "start", "end", "in_edit", "in_edit_end", "said"]
+    assert result.endswith(
+        "To cut exactly those words from the edit: cut_range, edit_from in_edit, edit_to "
+        'in_edit_end, "exact": true.'
+    )
     rows = [json.loads(x) for x in fake.requests[0]["messages"][1]["content"].splitlines()[2:5]]
     assert [r["at"] for r in rows] == [0.0, 3.0, 6.0]  # the same edit time as in_edit
 
 
+def test_a_hit_ending_at_its_row_s_end_gets_that_row_s_edit_to() -> None:
+    """#1470: "A" (5.0-5.12) ends where r2 ends: in_edit_end is r2's edit_to (4.12), in the
+    row in_edit points into, not where r3, which plays 5.12 too, plays it (9.24)."""
+    seq = [
+        {"id": "r1", "source": B, "start": 0.0, "end": 3.0, "label": "b"},
+        {"id": "r2", "source": A, "start": 4.0, "end": 5.12, "label": "shot"},
+        {"id": "r3", "source": A, "start": 0.0, "end": 9.4, "label": "again"},
+    ]
+    proj = chat_project()
+    proj.segments = seq
+    fake = FakeProvider([call("find_words", query="a"), Reply("ok")])
+    run(fake, "cut where she says a", proj=proj)
+    hits = data_rows(fake.requests[1]["messages"][-1]["content"])
+    assert (hits[0]["start"], hits[0]["in_edit"], hits[0]["in_edit_end"]) == (5.0, 4.0, 4.1)
+    assert toolcalls._edit_end(seq, None, A, 5.0, 5.12) == pytest.approx(4.12)  # r2's edit_to
+    # past r2: r3 plays 6.0 but does not go on from r2 (it starts at 0.0), so no end
+    assert toolcalls._edit_end(seq, None, A, 4.5, 6.0) is None
+
+
+@pytest.mark.parametrize(
+    ("rows", "want"),
+    [
+        # r4 goes on where r2 ends: the end is in it
+        ([(4.0, 5.12), (5.12, 8.0)], pytest.approx(2.0)),
+        # reordered: the row that plays the end comes before the hit's start (#1470 F3)
+        ([(5.5, 9.0), (4.0, 5.12)], None),
+        # the next row starts 0.5 s after r2 ends: not one go
+        ([(4.0, 5.12), (5.62, 8.0)], None),
+    ],
+    ids=["goes-on", "reordered", "gap"],
+)
+def test_a_hit_past_its_row_ends_only_in_the_row_that_goes_on_from_it(
+    rows: list[tuple[float, float]], want: Any
+) -> None:
+    seq = [
+        {"id": f"r{n}", "source": A, "start": a, "end": b, "label": "x"}
+        for n, (a, b) in enumerate(rows)
+    ]
+    assert toolcalls._edit_end(seq, None, A, 4.5, 6.0) == want
+
+
 def test_the_rules_say_which_times_are_of_the_edit() -> None:
     assert "Times are source seconds; row at, in_edit: edit seconds." in context.RULES
+
+
+# the rule texts as of main 63f68ab (#1470 leaves them as they are)
+CONTEXT_RULES_SHA256 = "c8238956d623b7eb130f69f247e52ba0f566ca6967b4399e3133d59f8054150c"
+WORDS_RULES_SHA256 = "32af6b00de135075581c19662f87371d8bc058f59505901ff42daf4182669469"
+
+
+def test_the_rules_are_unchanged_by_word_exact_range_ops() -> None:
+    """#1470 changed the find_words result line only: both rule texts stay byte for byte."""
+    assert hashlib.sha256(context.RULES.encode()).hexdigest() == CONTEXT_RULES_SHA256
+    assert hashlib.sha256(words.RULES.encode()).hexdigest() == WORDS_RULES_SHA256
 
 
 @pytest.mark.parametrize(

@@ -14,9 +14,10 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from cutpoint.assistant import context, intent, pacing
-from cutpoint.assistant.amounts import WORD_EDGE_S, tolerance
+from cutpoint.assistant.amounts import WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import Timing, length
 from cutpoint.assistant.ops import (
+    EDGE_S,
     TIMING_FIELDS,
     apply_ops,
     change_counts,
@@ -190,11 +191,14 @@ class Proposing:
         """``ops`` with each add or trim edge (in seconds or as a delta) within
         :data:`WORD_EDGE_S` of a find_words hit edge (this message's or an earlier one's) moved
         onto the nearest one, and ``"exact": true``: the cut the user asked for at a word stays
-        there at export, as an add_range row's. An op with ``"exact": false`` is left as it is.
-        The proposal keeps the flag, so a rebase on save marks the row again.
+        there at export, as an add_range row's. A cut_range or keep_range whose every edge (in
+        edit seconds; the edit's own start and end are none) is that close to a hit edge is
+        moved onto them and made exact the same way (:meth:`_range_at_words`). An op with
+        ``"exact": false`` is left as it is. The proposal keeps the flag, so a rebase on save
+        marks the row again.
 
-        A delta counts from the row's edges as :func:`rows_after` leaves them after the ops
-        before it; when those ops are wrong, the delta is left as given."""
+        A delta, or a range edge, counts from the rows as :func:`rows_after` leaves them after
+        the ops before it; when those ops are wrong, the op is left as given."""
         if not self._word_edges or not isinstance(ops, list):
             return ops
         p = self.project
@@ -205,6 +209,10 @@ class Proposing:
         for op in ops:
             kind = op.get("op") if isinstance(op, dict) else None
             sid = op.get("id") if isinstance(op, dict) else None
+            if kind in ("cut_range", "keep_range") and op.get("exact") is not False:
+                rows = rows_after(p.segments, out, moments, p.durations, snap, planner)
+                out.append(self._range_at_words(op, rows, planner))
+                continue
             if not isinstance(sid, str) or kind not in ("add", "trim"):
                 out.append(op)
                 continue
@@ -229,6 +237,53 @@ class Proposing:
                     op |= {edge: near, "exact": True}
             out.append(op)
         return out
+
+    def _range_at_words(
+        self, op: dict[str, Any], rows: list[dict[str, Any]] | None, planner: Any
+    ) -> dict[str, Any]:
+        """The range ``op`` on ``rows`` (planned by ``planner``, as the op plans them) with each
+        edge it sets (``edit_from``, ``edit_to`` or their aliases) moved onto the find_words hit
+        edge within :data:`WORD_EDGE_S` of it, and ``"exact": true``; as it is when an edge is no
+        such one or it sets none (the edit's own start and end are no edge). An edge at a
+        played clip's edge (within :data:`ops.EDGE_S`) is kept where it is and counts as set, so
+        a cut started where a clip begins, as the #1469 advice says, is exact with the other
+        edge on a word. An edge is matched only to words a row plays, in rows within
+        :data:`WORD_EDGE_S` of it, so it is never moved into the row next to that one."""
+        if not rows:
+            return op
+        edges = planner.plan(rows) if planner is not None else None
+        spans = edit_map(rows, edges)
+        total = spans[-1][1]
+        moved: dict[str, float] = {}
+        given: list[str] = []
+        for key, aliases in (("edit_from", ("from", "start")), ("edit_to", ("to", "end"))):
+            name = next((k for k in (key, *aliases) if op.get(k) is not None), key)
+            x = _num(op.get(name))
+            if x is None:
+                return op
+            if x <= 1e-6 or x >= total - 1e-6:  # the edit's own start or end
+                continue
+            # a clip's edge (where the #1469 advice starts a cut): set, not moved
+            if any(abs(x - b) <= EDGE_S for a, z in spans if z > a for b in (a, z)):
+                continue
+            best: tuple[float, float] | None = None  # (distance, edit seconds on the word)
+            for row, (e0, e1) in zip(rows, spans, strict=True):
+                if e1 - e0 <= 0 or not e0 - WORD_EDGE_S <= x <= e1 + WORD_EDGE_S:
+                    continue
+                ps = (edges or {}).get(row["id"], (row["start"], row["end"]))[0]
+                t = ps + x - e0  # in the source, as the op cuts it
+                for src, w in self._word_edges:
+                    # only a word the row plays: the edge stays in that row
+                    inside = ps - 1e-6 <= w <= ps + (e1 - e0) + 1e-6
+                    if src == row["source"] and inside and (best is None or abs(w - t) < best[0]):
+                        best = (abs(w - t), e0 + w - ps)
+            if best is None or best[0] > WORD_EDGE_S + 1e-6:
+                return op
+            moved[key] = round(best[1], 3)
+            given.append(name)
+        if not moved:
+            return op
+        return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
 
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
         summary = args.get("summary")

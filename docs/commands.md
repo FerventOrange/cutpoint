@@ -1045,7 +1045,9 @@ a `find_words` hit (given in seconds or as a delta) moves that edge onto the nea
 and makes the clip exact too ("cut it right after 'done'"), so the export does not move the cut
 back into the speech. A model that rounds 3627.04 to 3627 still cuts at the word. The hits of
 earlier messages count too: the chat keeps them, and the model sees the first three of each
-search after that message's reply. An edge that is on no `find_words` hit is moved as before.
+search after that message's reply. A `cut_range` or `keep_range` whose every edge, other than
+the edit's own start and end, is that close to a hit edge (a hit's `in_edit` to its `in_edit_end`)
+is made exact the same way. An edge that is on no `find_words` hit is moved as before.
 
 - Moments the model points to can be highlighted in the Moments list ("Highlight in list") or
   the list filtered by the model's search words (offered only when the list's search, which also
