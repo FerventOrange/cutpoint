@@ -41,6 +41,13 @@ def test_one_box_line_is_a_kill() -> None:
     assert ev["player_death"] and not ev["player_kill"]
 
 
+def test_two_boxes_a_narrow_icon_apart_are_a_kill() -> None:
+    # 33 px between two 30 px boxes: a knife or pistol icon, 1.1 box heights
+    items = [_item(0, 110, "Alder"), _item(143, 300, "Boxer7")]
+    evs = FeedParser(ICON, (), 1.0).parse(_line(), items)
+    assert [(e["killer"], e["victim"]) for e in evs] == [("Alder", "Boxer7")]
+
+
 def test_two_boxes_split_by_an_icon_gap_are_a_kill() -> None:
     img = _line()
     items = [_item(0, 110, "Alder"), _item(180, 300, "Boxer7")]
@@ -218,14 +225,16 @@ def _small(img: np.ndarray, s: float) -> np.ndarray:
 
 
 def _terrain_row(s: float) -> np.ndarray:
-    """One dark name over bright khaki terrain that passes the colour test (45% of its
-    pixels, the crop's top and bottom rows too): the terrain makes coloured columns on both
-    sides of the name, and the name's dark plate a run of uncoloured ones between them."""
+    """One dark name over bright khaki terrain that passes the colour test: patches 8 px wide,
+    shifted a little from row to row, about half of every row (the crop's top and bottom rows
+    too, also shrunk): the terrain makes coloured columns on both sides of the name, and the
+    name's dark plate a run of uncoloured ones between them."""
     import cv2  # noqa: PLC0415
 
     rng = np.random.default_rng(1565)
     img = np.full((34, 420, 3), (70, 75, 80), np.uint8)
-    img[rng.random((34, 420)) < 0.45] = (90, 180, 200)
+    for y, shift in enumerate(rng.integers(0, 4, 34)):
+        img[y, ((np.arange(420) + shift) // 8) % 2 == 0] = (90, 180, 200)
     cv2.rectangle(img, (150, 5), (200, 29), (40, 20, 45), -1)
     cv2.putText(img, "Vo", (153, 25), cv2.FONT_HERSHEY_DUPLEX, 0.7, (80, 30, 75), 2)
     return _small(img, s)
@@ -248,7 +257,7 @@ def _parse(img: np.ndarray, text: str, s: float) -> list:
     return FeedParser(ICON, (), s).parse(img, [_item(0, w, text, h)])
 
 
-@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+@pytest.mark.parametrize("s", [1.0, LETTERBOX, 0.41])  # 34, 19 and 14 px rows
 def test_a_name_over_coloured_terrain_is_no_icon_line(s: float) -> None:
     # read without spaces, as small text often is: one word on each side would be names
     evs = _parse(_terrain_row(s), "QuillmarshDove", s)

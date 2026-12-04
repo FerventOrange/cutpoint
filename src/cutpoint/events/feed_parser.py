@@ -257,6 +257,11 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # row, colours the whole row (>= ICON_PLATE) and is kept, as before. ICON_GAP is 1.2, not 1.0: a faded glyph and a space inside
 # a name measured 1.00-1.10 crop heights, weapon icons and bars between names 1.35-1.70 (#1565).
 ICON_GAP = 1.2
+# Two OCR boxes of one row are an icon line's names at this many box heights apart or more:
+# discovery's own test of an icon feed (discover.FEED_ICON_GAP). A space between words leaves
+# 0.3-0.5, a narrow icon (a knife, a pistol) 1.0-1.2: unlike a gap in one box's pixels
+# (ICON_GAP), it stays at 1.0 (#1565)
+ICON_PAIR_GAP = 1.0
 ICON_EDGE = 0.2
 ICON_PLATE = 0.9
 ICON_SAT = 60
@@ -676,7 +681,7 @@ class FeedParser:
         """A kill from an icon kill line ("name [weapon icon] name", no kill word) when the
         preset maps no colours to teams and its feed has ``row_notices`` (a feed discovery
         found as an icon feed): exactly two name boxes ``names`` at least
-        :data:`ICON_GAP` text heights apart, or one box split by :func:`icon_split`. The
+        :data:`ICON_PAIR_GAP` text heights apart, or one box split by :func:`icon_split`. The
         left name is the killer (the usual order); both must read as names
         (:func:`_icon_name`). Returns the kill (or None) and whether the row has an icon
         gap. The colours (:func:`text_hue` of a box, or the name's side of
@@ -688,7 +693,7 @@ class FeedParser:
         if len(names) == 2:
             (ba, ta, _), (bb, tb, _) = names
             h = float(np.median([max(p[1] for p in b) - min(p[1] for p in b) for b in (ba, bb)]))
-            if min(p[0] for p in bb) - max(p[0] for p in ba) < ICON_GAP * h:
+            if min(p[0] for p in bb) - max(p[0] for p in ba) < ICON_PAIR_GAP * h:
                 return None, False
             ha, hb = text_hue(_box_crop(img, ba)), text_hue(_box_crop(img, bb))
         else:
