@@ -27,9 +27,9 @@ jobs:
       # installers check (#613, #1085).
       - run: python3 scripts/check_uv_pin.py --urls
 
-  # pyright (basic mode) over src is blocking (#1548). The job installs the full group with the CPU
-  # torch build, so torch, open_clip, scipy, panns_inference and rapidocr are type-checked for
-  # real. The lock pins cu126 wheels on Linux (several GB with the nvidia libs) and `uv sync` has
+  # pyright (basic mode) over src is blocking (#1548). The job installs the events extra with the CPU
+  # torch build (versions from uv.lock), so torch, open_clip, scipy, panns_inference and rapidocr
+  # are type-checked for real. The lock pins cu126 wheels on Linux (several GB with the nvidia libs) and `uv sync` has
   # no --torch-backend, so the lite sync is followed by the events extra from the CPU index, as
   # the installers do (`--no-sources` + `--torch-backend cpu`). Biome's default lint over the
   # browser workspace stays non-blocking until #1548a; it runs through npx at a pinned version
@@ -43,7 +43,11 @@ jobs:
           enable-cache: true
           python-version: "3.13"
       - run: uv sync --locked --no-group full
-      - run: uv pip install --torch-backend cpu --no-sources -e ".[events]"
+      # The events extra is constrained to uv.lock minus torch and torchvision (the lock pins cu126
+      # wheels; the CPU index supplies those two), so a third-party release cannot turn the gate red.
+      - run: |
+          uv export --frozen --no-group full --extra events --no-dev --no-emit-project --no-hashes --no-annotate --no-header | grep -vE '^(torch|torchvision)[ =]' > "$RUNNER_TEMP/lock.txt"
+          uv pip install --torch-backend cpu --no-sources -c "$RUNNER_TEMP/lock.txt" -e ".[events]"
       - run: uvx pyright@1.1.414 --pythonpath .venv/bin/python
 
   biome:
