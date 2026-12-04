@@ -294,6 +294,18 @@ def _raw_region_keys(regions: Sequence[Region]) -> list[dict[str, Any]]:
 
 
 def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:
+    """The raw OCR read of ``src`` for ``key`` (:func:`_keyed_raw_store`). A run that reads no
+    footage (not ``can_read``) and finds no complete read there takes the latest complete one
+    keyed with the mapping and any picture: it cannot work out the picture a read was made with
+    while that was not cached, or before another one was (#1560)."""
+    store = _keyed_raw_store(src, key, can_read)
+    if can_read or (store.meta() or {}).get("complete"):
+        return store
+    mapped = key | {"mapping": REF_VERSION}
+    return ocr_raw.latest_complete(src.cdir, mapped, "picture") or store
+
+
+def _keyed_raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:
     """The raw OCR read of ``src`` for ``key``, keyed with the frame mapping as well
     (``"mapping"``: :data:`~cutpoint.events.regions.REF_VERSION`) and the picture inside the
     frame (``"picture"``: :func:`~cutpoint.events.picture.source_picture`, whose scale the
