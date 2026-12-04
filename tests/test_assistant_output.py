@@ -201,7 +201,7 @@ def test_an_output_only_proposal_is_a_proposal_whose_summary_is_kept() -> None:
     assert "captions on" in turn.record()["reply"]
 
 
-def test_a_summary_claiming_a_setting_its_ops_do_not_set_is_replaced() -> None:
+def test_a_summary_claiming_a_setting_its_ops_do_not_set_gets_the_true_one() -> None:
     fake = FakeProvider(
         [
             call(
@@ -212,7 +212,8 @@ def test_a_summary_claiming_a_setting_its_ops_do_not_set_is_replaced() -> None:
         ]
     )
     prop = run(fake, "move the crash first").events[-1]
-    assert prop["kind"] == "proposal" and prop["summary"].startswith("Changes: 1 moved")
+    assert prop["kind"] == "proposal"
+    assert prop["summary"] == "Made it vertical. (Changes: 1 moved; 24 s in all.)"  # #1478
 
 
 BACK = "The user did not ask to change the export settings: leave set_output out, or keep it only if the message asks for it."

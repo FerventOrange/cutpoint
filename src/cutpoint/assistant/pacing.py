@@ -1,10 +1,11 @@
 """Spread the kinds of a proposal when the user asks for a mix, in code.
 
 A model piles up the clips of one kind: sixteen action clips in a row, the funny ones at the end.
-When the message asks to break up, mix in or intersperse kinds (:func:`intent.asks_for_mix`),
+When the model reads that the message asks to break up, mix in or intersperse kinds (the
+``mix`` of :mod:`cutpoint.assistant.intent_reader`, #1478),
 :func:`pace` reorders the final proposal with ``move`` ops marked ``"auto": true`` so the funny,
 dialogue and scenic clips ("breakers") sit between the action clips, and adds dialogue moments
-when the message names dialogue and the sequence has none. Without such wording nothing here
+when the message names dialogue and the sequence has none. Without that reading nothing here
 runs: pacing is left to the model.
 
 Every try is measured with ``evaluate`` (the session's own check of ops: the same apply path as

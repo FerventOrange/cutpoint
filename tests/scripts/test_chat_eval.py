@@ -235,9 +235,12 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
     assert color and all("color" in c["tags"] for c in color)
     scalpel = [c for c in cases if c["group"] == "scalpel"]
     assert scalpel and all("scalpel" in c["tags"] for c in scalpel)
-    for c in scalpel:  # a planned op's case is xfail; of the chat's ops', only a known miss
+    for c in scalpel:  # a planned op's case is xfail (and every xfail cites an issue)
         planned = not set(c["expect"].get("ops_required", [])) <= set(ops.OPS)
-        assert bool(c.get("xfail")) is (planned or c["id"] == "sc-shorten-every-clip"), c["id"]
+        assert planned <= bool(c.get("xfail")), c["id"]
+    # snapping to speech is the default speech-aware edges, not a planned tool (#1478)
+    snap = next(c for c in cases if c["id"] == "sc-snap-to-speech")
+    assert "xfail" not in snap and snap["expect"] == {"outcome": "proposal", "no_mid_word": True}
     used = {k for c in cases for k in c["expect"]}
     assert used <= set(ce.CHECKS)
     messages = {c["message"] for c in cases}
@@ -283,6 +286,10 @@ def test_validate_case_reports_each_problem(tmp_path: Path) -> None:
     ]
     assert "valid pattern" in ce.validate_case({**good, "expect": {"reply_match": "("}})[0]
     assert ce.validate_case({**good, "xfail": ""}) == ["x: xfail must give the reason"]
+    assert ce.validate_case({**good, "xfail": "planned tool"}) == [  # no issue tracks it
+        "x: xfail must cite the issue that tracks it (#N)"
+    ]
+    assert ce.validate_case({**good, "xfail": "#1370: planned tool"}) == []
     assert ce.validate_case({**good, "extra": 1}) == ["x: unknown key 'extra'"]
     f = tmp_path / "cases.json"
     f.write_text(json.dumps({"cases": [good, good]}), "utf-8")
@@ -500,7 +507,7 @@ def test_runner_reports_xfail_and_prior_turns(work: Path) -> None:
     case = {
         **CASE,
         "id": "t-x",
-        "xfail": "planned",
+        "xfail": "#1370: planned",
         "expect": {"ops_required": ["fit_to"]},
         "prior": [{"user": "make it short", "reply": "Proposed: shorter"}],
     }
@@ -624,7 +631,7 @@ REPLAYS = [
         "sc-shorten-every-clip",
         {"op": "shorten", "seconds": 2, "from": "each"},
         id="sc-shorten-every-clip-shorten",
-        marks=pytest.mark.xfail(reason="continuous talk: 3.7 s of 10", strict=True),
+        marks=pytest.mark.xfail(reason="#1488: continuous talk: 3.7 s of 10", strict=True),
     ),
 ]
 AMOUNT = re.compile(r"(?:; | by )([\d.]+) s(?: cut| kept| in all| \(|,)")

@@ -287,7 +287,7 @@ def _inside(folder: Path, name: Any) -> bool:
         return False
     try:
         return (folder / name).resolve().is_relative_to(folder.resolve())
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, ValueError):
         return False
 
 

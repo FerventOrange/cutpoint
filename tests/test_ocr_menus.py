@@ -132,6 +132,18 @@ def test_drop_sightings() -> None:
     assert [(e["text"], e["t"]) for e in tr.finish()] == [("Orrin > Pell", 4.0)]
 
 
+def test_drop_sightings_ends_an_event_at_its_last_sighting_kept() -> None:
+    tr = EventTracker(persist_s=8.0, fuzzy=0.8)
+    for t in (1.0, 2.0, 3.0, 4.0):
+        tr.see(t, "banner", "SQUAD WIPED", text="SQUAD WIPED")
+    for t in (1.0, 3.0, 5.0):
+        tr.see(t, "banner", "HULL BREACHED", text="HULL BREACHED")
+    # the first one's last two sightings; one in the middle of the second (its end stays)
+    tr.drop_sightings({3.0, 4.0})
+    got = [(e["text"], e["t"], e["end"], e["sightings"]) for e in tr.finish()]
+    assert got == [("SQUAD WIPED", 1.0, 2.0, 2), ("HULL BREACHED", 1.0, 5.0, 2)]
+
+
 @pytest.mark.parametrize(
     ("text", "split"),
     [

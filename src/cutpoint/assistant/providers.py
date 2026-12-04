@@ -38,6 +38,7 @@ import logging
 import re
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Protocol
@@ -47,6 +48,7 @@ import requests
 from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 
+from cutpoint import state
 from cutpoint.assistant import cliproxy, keys
 from cutpoint.backends import (
     CONNECT_TIMEOUT_S,
@@ -62,6 +64,14 @@ from cutpoint.vision import unreachable_reason
 
 logger = logging.getLogger(__name__)
 
+# (base URL, model) -> the context a server on this machine reported for it, most recently used
+# last: a provider is made per request, so a session asks each server once (#1478); a server
+# that reported none is asked again next time
+_SERVED: OrderedDict[tuple[str, str], int] = state.register_container(
+    __name__, "_SERVED", OrderedDict()
+)
+_SERVED_LOCK = threading.Lock()
+
 DEFAULT_OLLAMA_MODEL = "qwen3.5:9b"  # tools, vision and thinking; about 6.6 GB
 CHAT_TIMEOUT_S = 300.0  # one read of a local model's reply on a slow GPU
 HOSTED_TIMEOUT_S = 180.0  # a hosted model's whole reply (not streamed)
@@ -69,13 +79,18 @@ SHOW_TIMEOUT_S = 5.0
 CHECK_TIMEOUT_S = 15.0  # a hosted provider's model list or model
 OLLAMA_CONTEXT_TOKENS = 50000  # assistant.context_tokens unset: Ollama (asked for num_ctx)
 # Sampling of AI Chat on Ollama (the Vision role keeps the model's own): qwen3.5's recommended
-# values for non-thinking use, and room for a reply with a whole proposal (#738)
+# values for non-thinking use (temperature, presence penalty, top_k and top_p for a qwen model
+# only, #1478), and room for a reply with a whole proposal (#738)
 CHAT_TEMPERATURE = 1.0
 CHAT_PRESENCE_PENALTY = 1.5  # fewer runaway lists in a text reply
 CHAT_TOP_K = 20
 CHAT_TOP_P = 0.95
 CHAT_NUM_PREDICT = 16384
-ON_MACHINE_CONTEXT_TOKENS = 8192  # unset: another server on this machine (LM Studio, llama.cpp)
+# assistant.context_tokens unset, another server on this machine (LM Studio, llama.cpp): the
+# context it reports for the loaded model, else this (#1478)
+ON_MACHINE_CONTEXT_TOKENS = 24576
+CONTEXT_PROBE_TIMEOUT_S = 3.0  # each request asking such a server for its context
+MAX_SERVED_CONTEXTS = 64  # contexts servers reported, kept per base URL and model
 HOSTED_CONTEXT_TOKENS = 32768  # assistant.context_tokens unset: a hosted model
 OPENAI_URL = "https://api.openai.com/v1"
 XAI_URL = "https://api.x.ai/v1"
@@ -791,16 +806,19 @@ class OllamaProvider:
 
     def options(self) -> dict[str, Any]:
         """``options`` of a chat request: ``num_ctx``, and for AI Chat the sampling constants
-        (``CHAT_*``); the Vision role sends only ``num_ctx``."""
+        (``CHAT_*``); temperature, presence penalty, top_k and top_p are qwen's recommended
+        values, so only a qwen model gets them (#1478), others keep their own; every model gets
+        ``num_predict``. The Vision role sends only ``num_ctx``."""
         out: dict[str, Any] = {"num_ctx": self.context_tokens}
         if not self.vision:
-            out |= {
-                "temperature": CHAT_TEMPERATURE,
-                "presence_penalty": CHAT_PRESENCE_PENALTY,
-                "top_k": CHAT_TOP_K,
-                "top_p": CHAT_TOP_P,
-                "num_predict": CHAT_NUM_PREDICT,
-            }
+            if "qwen" in self.resolve_model().lower():
+                out |= {
+                    "temperature": CHAT_TEMPERATURE,
+                    "presence_penalty": CHAT_PRESENCE_PENALTY,
+                    "top_k": CHAT_TOP_K,
+                    "top_p": CHAT_TOP_P,
+                }
+            out["num_predict"] = CHAT_NUM_PREDICT
         return out
 
     def chat(
@@ -993,9 +1011,7 @@ class _HttpProvider:
         self.on_machine = is_local(url)  # timeouts, context and key rules
         self.local = is_consent_exempt(url)  # consent: the proxy's port is hosted
         self._model = model
-        self.context_tokens = context_tokens or (
-            ON_MACHINE_CONTEXT_TOKENS if self.on_machine else HOSTED_CONTEXT_TOKENS
-        )
+        self._context_tokens = context_tokens  # 0: unset (context_tokens)
         self._key = key or None  # only ever sent in the request headers
         # False: keys.ENV_KEY is not read for this provider (the Vision role on another host)
         self.key_shared = True
@@ -1005,6 +1021,39 @@ class _HttpProvider:
 
     def __repr__(self) -> str:  # never the key
         return f"{type(self).__name__}({public(self.url)!r}, {self._model!r})"
+
+    @property
+    def context_tokens(self) -> int:
+        """``assistant.context_tokens``; unset: :meth:`_served_context` for a server on this
+        machine, else :data:`ON_MACHINE_CONTEXT_TOKENS`, and :data:`HOSTED_CONTEXT_TOKENS` for
+        a hosted one and the subscription proxy (:func:`is_proxy`). Read once per provider; a
+        reported context is kept for the session (:meth:`_served`)."""
+        if not self._context_tokens:
+            # the subscription proxy fronts a hosted model: its context, never asked (#1478)
+            here = self.on_machine and not is_proxy(self.url)
+            served = self._served(self.url, self._model) if here else None
+            fallback = ON_MACHINE_CONTEXT_TOKENS if here else HOSTED_CONTEXT_TOKENS
+            self._context_tokens = served or fallback
+        return self._context_tokens
+
+    def _served(self, url: str, model: str) -> int | None:
+        """:meth:`_served_context`, kept for the session per base URL and model."""
+        key = (url, model)
+        with _SERVED_LOCK:
+            if (hit := _SERVED.get(key)) is not None:
+                _SERVED.move_to_end(key)
+                return hit
+        found = self._served_context()
+        if found:
+            with _SERVED_LOCK:
+                _SERVED[key] = found
+                while len(_SERVED) > MAX_SERVED_CONTEXTS:
+                    _SERVED.popitem(last=False)
+        return found
+
+    def _served_context(self) -> int | None:
+        """The context the server reports for the loaded model; None: none reported."""
+        return None
 
     @property
     def title(self) -> str:
@@ -1171,6 +1220,61 @@ class OpenAIProvider(_HttpProvider):
             and self.host.lower().rstrip(".") not in keys.OFFICIAL_HOST.values()
             and not self._no_thinking
         )
+
+    def _served_context(self) -> int | None:
+        """The context of the loaded model as the server on this machine reports it (#1478):
+        LM Studio's ``GET /api/v1/models`` (``config.context_length`` of the model's loaded
+        instance), else llama.cpp's ``GET /props`` (``default_generation_settings.n_ctx``, the
+        context of one request). Only for a base URL ending in ``/v1``, whose root they are at.
+        None when neither answers with one; logged."""
+        if not self.url.endswith("/v1"):
+            logger.info("assistant: %s: no context to ask for at this URL", self.title)
+            return None
+        root = self.url[: -len("/v1")]
+        for ask in (self._lm_studio_context, self._llama_cpp_context):
+            try:
+                found = ask(root)
+            except (ProviderError, ValueError, KeyError, TypeError, AttributeError) as err:
+                logger.debug(
+                    "assistant: %s: %s gave no context (%s)", self.title, ask.__name__, err
+                )
+                if isinstance(err.__cause__, requests.ConnectionError):
+                    break  # not reachable: the other server's question would wait again
+                continue
+            if isinstance(found, int) and not isinstance(found, bool) and found > 0:
+                logger.info("assistant: %s reports a context of %d tokens", self.title, found)
+                return found
+        logger.info(
+            "assistant: %s reports no context for its model; assuming %d tokens "
+            "(set context_tokens in Settings to change it)",
+            self.title,
+            ON_MACHINE_CONTEXT_TOKENS,
+        )
+        return None
+
+    def _probe(self, url: str) -> dict[str, Any]:
+        resp = self._send("GET", url, None, CONTEXT_PROBE_TIMEOUT_S)
+        if resp.status_code >= 400:
+            resp.close()
+            raise ProviderError(f"HTTP {resp.status_code}")
+        return self._read(resp)
+
+    def _lm_studio_context(self, root: str) -> int | None:
+        """LM Studio: the loaded instance of the model chosen (or the only one loaded)."""
+        loaded = [
+            (m.get("key"), inst)
+            for m in self._probe(f"{root}/api/v1/models")["models"]
+            for inst in m.get("loaded_instances") or []
+        ]
+        if self._model:  # the chosen model's instance; another model's context is not its
+            pick = [i for key, i in loaded if self._model in (key, i.get("id"))]
+        else:
+            pick = [loaded[0][1]] if len(loaded) == 1 else []
+        return pick[0]["config"]["context_length"] if pick else None
+
+    def _llama_cpp_context(self, root: str) -> int | None:
+        """llama.cpp's llama-server: the context of each of its slots."""
+        return self._probe(f"{root}/props")["default_generation_settings"]["n_ctx"]
 
     def _models(self) -> list[str]:
         resp = self._send("GET", f"{self.url}/models", None, CHECK_TIMEOUT_S)

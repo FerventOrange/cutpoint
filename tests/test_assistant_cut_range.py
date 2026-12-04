@@ -23,6 +23,7 @@ from assistant_helpers import CANDS, SEQ, A, B, FakeProvider, call, durations, p
 from cutpoint import sequence
 from cutpoint.assistant import amounts, context, edges, ops, prompting
 from cutpoint.assistant.amounts import WORD_EDGE_S
+from cutpoint.assistant.proposing import MAX_EDGE_LINES, MAX_SUMMARY, MIN_MODEL_TEXT, Proposing
 from cutpoint.boundaries import EPS, FORWARD_INTO_PICK_S, Span, SpeechMap, SpeechSettings
 from cutpoint.boundaries import fit_end as fit_end
 from cutpoint.boundaries import fit_start as fit_start
@@ -735,7 +736,7 @@ def test_a_shorten_by_the_minutes_said_is_sent_back_and_the_opening_may_go() -> 
 LENGTH = 300.0
 KINDS = ("add", "add_edges", "add_range", "remove", "move", "trim", "order", "sort", "color")
 KINDS += ("cut_range", "keep_range", "cut_words")
-# old op kinds that break the property today (#1354 PR A reports them; not changed here): an
+# old op kinds that break the property today (#1375, which fixes them): an
 # edge the model gives in source seconds stays inside a dialogue stretch or an event span (the
 # speech-aware pass moves it out of an utterance only)
 OLD_BREAKS = {("trim", 0), ("trim", 3), ("trim", 8), ("trim", 15)}
@@ -868,7 +869,8 @@ CASES = [
     pytest.param(
         kind, seed,
         marks=pytest.mark.xfail(
-            reason=f"{kind} keeps a source time inside a dialogue stretch or event", strict=True
+            reason=f"#1375: {kind} keeps a source time inside a dialogue stretch or event",
+            strict=True,
         ) if (kind, seed) in OLD_BREAKS else (),
         id=f"{kind}-{seed}",
     )
@@ -1046,3 +1048,90 @@ def test_a_cut_the_export_would_make_longer_is_refused() -> None:
         '; cut a longer stretch, remove the clip, or give "exact": true to cut at exactly these '
         "times"
     )
+
+
+# -- the summary stays within its limit (#1478) ----------------------------------------------------
+
+THREE_CUTS = [
+    {"op": "cut_range", "edit_from": 0, "edit_to": 1},
+    {"op": "cut_range", "edit_from": 3, "edit_to": 4},
+    {"op": "cut_range", "edit_from": 6, "edit_to": 7},
+]
+
+
+def three_cuts_summary(text: str, message: str = "cut a few seconds") -> str:
+    p = project()
+    p.edges = PurePlanner({}, {})  # type: ignore[assignment]
+    fake = FakeProvider([call("propose_edit", summary=text, ops=THREE_CUTS)])
+    event = run(fake, message, proj=p).view()["events"][-1]
+    assert event["kind"] == "proposal", event
+    return event["summary"]
+
+
+def test_three_range_ops_show_the_first_two_lines_and_count_the_rest() -> None:
+    summary = three_cuts_summary("Cut three bits.")
+    lines = re.findall(r"Cut 0:\d\d(?:\.\d)?\u20130:\d\d(?:\.\d)? of the edit", summary)
+    assert len(lines) == 2 and summary.endswith(" and 1 more change.")
+    assert summary.startswith("Cut three bits. ") and len(summary) <= 500
+
+
+def test_a_long_model_text_is_cut_before_any_note() -> None:
+    summary = three_cuts_summary("Trimmed it. " * 80)
+    assert len(summary) <= 500 and summary.endswith(" and 1 more change.")
+    assert summary.count("of the edit") == 2  # both shown edge lines whole
+    assert summary.startswith("Trimmed it. Trimmed it.")
+
+
+def test_the_code_notes_are_kept_whole_under_a_long_summary() -> None:
+    p = project()
+    p.edges = PurePlanner({}, {})  # type: ignore[assignment]
+
+    def shown(text: str, message: str) -> str:
+        sent = call("propose_edit", summary=text, ops=THREE_CUTS)
+        fake = FakeProvider([sent, *[call("find_moments", query="x")] * 8])
+        return run(fake, message, proj=p).view()["events"][-1]["summary"]
+
+    # the summary says a change the ops do not make: the Changes note comes last
+    lie = shown("Extended the jump and added the laugh. " * 20, "cut a few seconds")
+    assert len(lie) <= 500 and lie.count("of the edit") == 2
+    # the model's own text keeps at least MIN_MODEL_TEXT characters
+    assert lie.startswith(("Extended the jump and added the laugh. " * 20)[:MIN_MODEL_TEXT])
+    assert lie.endswith(" and 1 more change. (Changes: 2 added, 1 shortened; 21 s in all.)")
+    # the fill's note, whole, then the capped edge note
+    fill = shown("Cut three bits. " * 30, "make it 240 s")
+    note = (
+        "Auto-filled towards ~4:00: lengthened 5 clips, "
+        "added 1 more of the kinds in the sequence; now 87 s."
+    )
+    assert len(fill) <= 500 and note in fill and fill.count("of the edit") == 2
+    assert fill.startswith(("Cut three bits. " * 30)[:MIN_MODEL_TEXT])
+    assert fill.endswith(" and 1 more change.")
+
+
+def test_finished_drops_an_edge_line_that_does_not_fit_and_counts_it(monkeypatch) -> None:
+    code = "Auto-filled towards ~4:00: lengthened 5 clips. " * 2
+    main: dict[str, Any] = {"adjustments": ["a" * 200, "b" * 200], "ignored": 0}
+    plain = object.__new__(Proposing)
+    monkeypatch.setattr(Proposing, "_filled", lambda self, text, m: (text, m))
+    monkeypatch.setattr(Proposing, "_paced", lambda self, text, m: (code, m))
+    monkeypatch.setattr(Proposing, "_noted", lambda self, m: None)
+    monkeypatch.setattr(Proposing, "_true_summary", staticmethod(lambda m: "Changes: none"))
+    text, _ = plain._finished("Model text. " * 40, main, True)
+    # the room (about 280 characters) holds one 200-character line: the second is counted
+    assert "a" * 200 in text and "b" * 200 not in text and "and 1 more change." in text
+    assert len(text) <= MAX_SUMMARY and text.startswith("Model text. " * 4)
+
+
+def test_the_edge_note_caps_its_lines_and_counts_the_rest() -> None:
+    adjustments = [f"Cut line {i}." for i in range(5)]
+    note = Proposing._edge_note({"adjustments": adjustments, "ignored": 1}, 500)
+    first = Proposing._ignored_line(1)
+    assert MAX_EDGE_LINES == 2 and note == f"{first} Cut line 0. and 4 more changes."
+    assert Proposing._edge_note({"adjustments": adjustments[:2]}, 500) == "Cut line 0. Cut line 1."
+    assert Proposing._edge_note({"adjustments": adjustments[:3]}, 500) == (
+        "Cut line 0. Cut line 1. and 1 more change."
+    )
+    # a note that does not fit its room drops shown lines, never goes over
+    tight = Proposing._edge_note({"adjustments": adjustments}, 40)
+    assert len(tight) <= 40 and tight.endswith("more changes.")
+    assert Proposing._edge_note({}, 500) == ""

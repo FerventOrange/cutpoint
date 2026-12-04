@@ -54,6 +54,7 @@ from cutpoint.events.discover import (
     _norm_text,
     _src,
     boxes_in,
+    feed_newest,
     other_aspect,
     score_region,
     score_value,
@@ -905,7 +906,8 @@ def top_up(
       lines in it (:func:`feed_like`; a loadout box becomes a ``notice``, ``"was": "feed"``),
       and the feed is added, taking over a notice or banner region it lies on (hand edits
       included: the rewritten entries are kept as they were in ``top_up.originals``); the preset gets ``"feed": {"row_notices": true}``
-      unless its ``feed`` lists ``kill_words``.
+      unless its ``feed`` lists ``kill_words``, and ``"newest": "top"`` when its feeds' new rows
+      show at the top (:func:`~cutpoint.events.discover.feed_newest`) and it sets no ``newest``.
     * A score readout, an objective banner or a replay marker is added where the preset has no
       region (and no score or replay region of its kind yet).
     * ``discovery.hud_map`` records the map and what changed, so it runs once per game.
@@ -988,7 +990,13 @@ def top_up(
     data["regions"] = regs
     feed_cfg = dict(data.get("feed") or {}) if isinstance(data.get("feed"), dict) else {}
     if feed_added and not feed_cfg.get("kill_words"):
-        data["feed"] = feed_cfg | {"row_notices": True}
+        feed_cfg["row_notices"] = True
+    if feed_added and "newest" not in feed_cfg:  # the end new rows appear at, as discovery
+        rects = [q for r in regs if r.get("kind") == "feed" and (q := rect_of(r)) is not None]
+        if feed_newest(frames, rects)[0] == "top":
+            feed_cfg["newest"] = "top"
+    if feed_cfg:
+        data["feed"] = feed_cfg
     disc = dict(data.get("discovery") or {}) if isinstance(data.get("discovery"), dict) else {}
     data["discovery"] = disc | {"hud_map": hud | {"top_up": changes | {"originals": originals}}}
     return data, changes

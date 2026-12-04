@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 from cutpoint import cache, runstate
 from cutpoint.projectfiles import HIGHLIGHTS, check_candidates
 from cutpoint.ui.common import ANALYSIS_FILE, UI_DIR, bad
+from cutpoint.utils import file_stamp
 
 
 def read_meta(p: Path) -> dict[str, Any]:
@@ -49,12 +51,32 @@ def _load(p: Path, name: str) -> Any | None:
 def _highlights(p: Path) -> dict[str, Any] | None:
     """The project's ``highlights.json``; None when missing, outside or not an object, or when
     a candidate is not an object (as for a file that is not valid JSON: analyze rewrites it)."""
-    hl = _load(p, HIGHLIGHTS)
+    return highlights_of(p, highlights_bytes(p))
+
+
+def highlights_bytes(p: Path) -> bytes | None:
+    """The bytes of the project's ``highlights.json`` (from a hold when it has them, as
+    :func:`_load` reads it); None when missing, unreadable or a link takes it outside."""
+    return cache.load_bytes(p / HIGHLIGHTS) if _inside(p, HIGHLIGHTS) else None
+
+
+def highlights_of(p: Path, raw: bytes | None) -> dict[str, Any] | None:
+    """:func:`_highlights` of the bytes ``raw`` of ``p``'s ``highlights.json`` read already
+    (:func:`highlights_bytes`)."""
     try:
+        hl = None if raw is None else json.loads(raw.decode("utf-8-sig"))
         check_candidates(hl, p / HIGHLIGHTS)
-    except ValueError:
+    except ValueError:  # JSONDecodeError, UnicodeDecodeError or a candidate not an object
         return None
     return hl if isinstance(hl, dict) else None
+
+
+def highlights_version(p: Path) -> str | None:
+    """What changes whenever the project's ``highlights.json`` is rewritten or replaced (its
+    mtime in ns, size and file id), for the page's status poll; None when missing, unreadable
+    or a link takes it outside."""
+    stamp = file_stamp(p / HIGHLIGHTS) if _inside(p, HIGHLIGHTS) else None
+    return None if stamp is None else "-".join(str(n) for n in stamp)
 
 
 def _read_locked(file: Path) -> Any:

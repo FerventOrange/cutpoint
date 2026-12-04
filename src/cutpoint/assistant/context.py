@@ -50,6 +50,7 @@ logger = logging.getLogger(__name__)
 CHARS_PER_TOKEN = 2.5  # of JSON, data blocks and tool results (2.0-2.4); prose has about 4
 LOCAL_TOKENS = 8192  # a small context: 40 moments, 4 turns, fewer images; more scales up
 REPLY_TOKENS = 1500  # kept free for a reply that holds a whole proposal
+MIN_MOMENTS = 10  # moments listed even in a small context (earlier turns go first); not on a retry
 REPLY_SHARE = 0.3  # of the context kept free for tool results and the reply, if more
 IMAGE_TOKENS = 1500  # of one image (a timeline sheet)
 FIT_CHARS_PER_TOKEN = 2.0  # fitting a turn: the densest JSON measured (2.0-2.4), never over
@@ -142,14 +143,15 @@ CUE_HELP = {
     "wipeout": "crash confidence",
     "laughter": "said",
     "voice_laughter": "heard",
-    "transit": "between runs: lift, gondola, car or boat",
+    "transit": "travel between activity: a lift, car or boat",
 }
-# Words a search may use for a cue besides its name (see _names).
+# Words a search may use for a cue besides its name (see _names); generic words only, no sport's
+# own (#1478)
 CUE_WORDS = {
-    "transit": ("lift", "chair", "gondola", "shuttle", "boat"),
+    "transit": ("lift", "shuttle", "boat"),
     "indoor_break": ("indoor", "inside", "lodge", "cabin"),
-    "spray": ("powder", "splash"),
-    "fast_open": ("groomer", "open"),
+    "spray": ("splash",),
+    "fast_open": ("open",),
 }
 # Searches the rules spell out: (name, any of these cues is high, with one of these, without
 # these). Each is sent only when the project has one of its first cues, naming only the cues it
@@ -1037,9 +1039,11 @@ def build_messages(
     json_tools: list[str] | None = None,
     images: bool = False,
     target: float | None = None,
+    bound: str = "about",
     late_rules: str = "",
     files: list[dict[str, str]] | None = None,
     folder: str | None = None,
+    left_out: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """The conversation for one new user message ``text``.
 
@@ -1052,10 +1056,15 @@ def build_messages(
         json_tools: Tool names, when the model answers in JSON mode instead of tool calls.
         images: Whether view_moment is offered, so the rules say it shows frames.
         target: The length in seconds the user asked for, if any (:func:`intent.target_seconds`).
+        bound: How ``target`` bounds the sequence: ``about``, ``at_most`` or ``at_least``
+            (:data:`intent.BOUNDS`).
         late_rules: Rules that follow all others (look_for, view_moment), measured with them.
         files: The project's files the model may name (:func:`project_files`).
         folder: The absolute project folder, only for a model on this machine (never a hosted
             one: host information stays here).
+        left_out: When given, the number of earlier turns not shown is appended to it: those
+            past the plan's window and those left out for room (the first :data:`MIN_MOMENTS`
+            moments are listed before any earlier turn, except in a tight plan).
     """
     text_rules = (
         rules(table, images=images)
@@ -1066,6 +1075,14 @@ def build_messages(
     named = files_block(files or [], folder)
     credit = credited_block(table)
     room = plan.chars - len(text_rules) - len(text) - len(seq) - len(named) - len(credit)
+    # Moments in the sequence, then those matching the request's words, then the best ranked.
+    picked = [s["id"] for s in table.segments if s["id"] in table.candidates]
+    picked += table.find(text) + table.rank
+    lines = [_jsonl([table.row(real)]) for real in list(dict.fromkeys(picked))[: plan.moments]]
+    # the first MIN_MOMENTS moments are listed whatever the room: earlier turns give way first;
+    # not on the smaller retry after a cut-off reply (plan.tight), which must be smaller (#1478)
+    least = 0 if plan.tight else MIN_MOMENTS
+    pinned = sum(len(line) + 1 for line in lines[:least]) + 400
     history: list[dict[str, Any]] = []
     spent = 0
     for turn in reversed(turns[-plan.turns :] if plan.turns else []):
@@ -1077,21 +1094,18 @@ def build_messages(
             {"role": "assistant", "content": reply},
         ]
         size = sum(len(m["content"]) for m in pair)
-        if spent + size > room // 4:
+        if spent + size > min(room // 4, room - pinned):
             break
         history[:0] = pair
         spent += size
+    if left_out is not None:
+        left_out.append(len(turns) - len(history) // 2)
     room -= spent
-    # Moments in the sequence, then those matching the request's words, then the best ranked.
-    picked = [s["id"] for s in table.segments if s["id"] in table.candidates]
-    picked += table.find(text) + table.rank
     rows: list[str] = []
     size = 0
-    for real in dict.fromkeys(picked):
-        if len(rows) >= plan.moments:
-            break
-        line = _jsonl([table.row(real)])
-        if size + len(line) + 1 > room - 400:  # 400: the block's markers and the note below
+    for line in lines:
+        # 400: the block's markers and the note below
+        if len(rows) >= least and size + len(line) + 1 > room - 400:
             break
         rows.append(line)
         size += len(line) + 1
@@ -1104,9 +1118,17 @@ def build_messages(
     if target is not None:
         gap = target - sequence_length(table)
         state = f"{abs(gap):.0f} s {'short' if gap > 0 else 'over'}" if abs(gap) >= 1 else "met"
+        if bound == "at_most" and gap >= 0:  # under an upper bound is within it, not short
+            state = "within"
+        if bound == "at_least" and gap <= 0:  # over a lower bound has met it, not gone over
+            state = "met"
+        asked, must = {
+            "at_most": ("at most", "stay within that length"),
+            "at_least": ("at least", "reach that length"),
+        }.get(bound, ("about", "reach that length"))
         goal = (
-            f"The user asked for about {target:.0f} s. The sequence is "
-            f"{sequence_length(table):.0f} s now ({state}); a proposal must reach that length.\n"
+            f"The user asked for {asked} {target:.0f} s. The sequence is "
+            f"{sequence_length(table):.0f} s now ({state}); a proposal must {must}.\n"
         )
     context = (
         f"The current sequence and the project's moments ({scores}; seq is the moment's "
