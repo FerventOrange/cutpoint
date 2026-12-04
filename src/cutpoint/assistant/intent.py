@@ -427,6 +427,14 @@ _OFFERS = re.compile(
 _SENTENCES = re.compile(r"[.!?]+\s+|\n+")
 
 
+QUESTION_MARKS = ("?", "\uff1f", "\u061f")  # ASCII, full-width (Chinese, Japanese) and Arabic
+
+
+def ends_question(text: str) -> bool:
+    """Whether ``text`` ends in a question mark (:data:`QUESTION_MARKS`), after trailing space."""
+    return text.rstrip().endswith(QUESTION_MARKS)
+
+
 def promises(text: str) -> bool:
     """Whether a reply ends in a promise of a lookup (:data:`_PROMISES`), or in a colon with
     nothing after it in any language: work announced and not done. A question is no promise."""
@@ -435,7 +443,7 @@ def promises(text: str) -> bool:
     text = text.rstrip(".!\u2026 ")
     if text.endswith(":"):
         return True
-    if text.endswith("?"):
+    if ends_question(text):
         return False
     last = _SENTENCES.split(text)[-1].strip().lstrip("*_#>- ")
     if _MOMENT_ONLY.fullmatch(last):
@@ -458,14 +466,14 @@ def edits(text: str) -> bool:
 
 
 def asks_advice(text: str) -> bool:
-    """Whether a message is a question that asks for advice, not for an edit: it ends in "?"
+    """Whether a message is a question that asks for advice, not for an edit: it ends in a question mark
     and opens with an advice word or has no edit word or color change (:func:`colors`) ("what
     would you trim?", "should I drop the intro?", "how do I use the timeline?", "can it be 40 s
     long?"). "could we add the laugh?" and "could you boost the saturation?" ask for an edit. With only a leading edit word, a last sentence that opens with an
     advice word asks for advice too ("Let's start with the basics: what is a style?"). One rule
     for the proposal nudge and the auto-fill offer."""
     text = text.rstrip()
-    if not text.endswith("?"):
+    if not ends_question(text):
         return False
     if _ADVICE.match(text) or _EDIT_ASK.search(text) or colors(text):
         return bool(_ADVICE.match(text))
@@ -849,7 +857,7 @@ def advice_by_default(text: str) -> bool:
     (:func:`merge`)."""
     text = text.rstrip()
     return (
-        text.endswith("?")
+        ends_question(text)
         and not _ADVICE.match(text)
         and not _EDIT_ASK.search(text)
         and not _EDIT_LEAD.search(text)
@@ -864,7 +872,7 @@ class Intent:
     turn uses it (``Turn._asks_edit``), not here.
 
     ``length_excluded`` (:func:`excludes_length`), ``trim_excluded`` (:func:`excludes_removal`) and
-    ``advice_default`` (:func:`advice_by_default`) and ``question`` (the message ends in "?")
+    ``advice_default`` (:func:`advice_by_default`) and ``question`` (the message ends in a question mark)
     record how the regexes read the message, for :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
     ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
     they read them, as are ``tightens`` (:func:`tightens`) and ``output`` (:func:`outputs`);
@@ -904,7 +912,7 @@ class Intent:
             dialogue=names_dialogue(text),
             length_excluded=excludes_length(text),
             advice_default=advice_by_default(text),
-            question=text.rstrip().endswith("?"),
+            question=ends_question(text),
             trim_excluded=excludes_removal(text),
             trims_time=trims_time(text),
             cut_seconds=cut_seconds(text),

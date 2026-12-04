@@ -625,7 +625,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         word ("add", "trim", "make", ...). A question asks one only with an edit word and not
         for advice: "could we add the laugh?" and "add the laugh, ok?" do; "what would you
         trim?", "anything to fix?" and "can it be 40 s long?" do not."""
-        if self.text.rstrip().endswith("?"):
+        if intent.ends_question(self.text):
             return not self.intent.advice
         return bool(self.intent.target_seconds or self.intent.edit)
 
