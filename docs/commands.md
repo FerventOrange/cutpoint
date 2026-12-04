@@ -1784,7 +1784,7 @@ Tuning options, rarely needed:
 | `--ocr-fps F` | Frames per second read by the HUD OCR, more than 0 (default 3.0; a bad value is `bad_args`) |
 | `--no-hwaccel` | Decode on the CPU for the OCR |
 | `--ocr-det-skip` / `--no-ocr-det-skip` | Skip the text detection of a HUD region that has not changed since detection last ran there, as on [`analyze`](#analyze). Without the flag, `events` reads as the analysis did, so it reuses that read: on when `analyze --ocr-det-skip` recorded `"ocr_det_skip": true` in the `settings` of `highlights.json`, off when it did not (older projects too). Only without a recorded analysis: [`ocr_det_skip`](configuration.md#ocr_det_skip) in `config.json`, else off |
-| `--ocr-debug DIR` | Save region crops of OCR events to `DIR` |
+| `--ocr-debug DIR` | Save region crops of OCR events to `DIR` (reads the footage again, ignoring the cached OCR read, when the OCR layer runs) |
 | `--discover-bursts N` | Frame bursts sampled by HUD region discovery, 4 frames each, 1 or more (default 40; a bad value is `bad_args`) |
 | `--frames N` | Frames per model window, 12 to 16 (default 14) |
 | `--no-transcript` | Do not send the transcript excerpt to the model |

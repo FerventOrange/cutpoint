@@ -248,13 +248,17 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # out by the widths on both sides and the cut moved to the nearest word boundary within
 # ICON_SNAP characters (a space wins a tie). Measured on one VOD (solid and see-through
 # name boxes): most kill-line reads split with both names right, and of the other rows only a
-# menu tab row, whose right part _icon_name rejects. A gap whose top or bottom row (the
-# background around the text) is ICON_EDGE or more coloured is no icon gap: the coloured
-# columns there are the background (bright terrain behind the feed), not names, and the gap is
-# a name's own text over it (#1565). ICON_GAP is 1.2, not 1.0: a faded glyph and a space inside
+# menu tab row, whose right part _icon_name rejects. A gap is no icon gap where the crop's top
+# or bottom row (the background around the text) is patchy colour, ICON_EDGE to ICON_PLATE of
+# that row coloured, and ICON_EDGE or more of it over the gap: the coloured columns there are
+# terrain behind the feed, not names, and the gap is a name's own text over it (#1565).
+# Measured: such terrain rows were 20-44% coloured, their edge rows too; a dark feed's edge rows
+# over an icon gap 0%; a solid highlight plate, or a coloured underline or outline in the edge
+# row, colours the whole row (>= ICON_PLATE) and is kept, as before. ICON_GAP is 1.2, not 1.0: a faded glyph and a space inside
 # a name measured 1.00-1.10 crop heights, weapon icons and bars between names 1.35-1.70 (#1565).
 ICON_GAP = 1.2
 ICON_EDGE = 0.2
+ICON_PLATE = 0.9
 ICON_SAT = 60
 ICON_VAL = 90
 ICON_FILL = 0.3
@@ -316,13 +320,19 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
 
     The icon gap is the widest run of uncoloured columns (:func:`column_colours`) at least
     :data:`ICON_GAP` crop heights wide with a crop height of coloured columns on both
-    sides, its top and bottom rows under :data:`ICON_EDGE` coloured (a coloured background
-    there makes coloured columns of no names); each name's colour is the most common one on its side. The text is cut at the
+    sides, and over the gap neither its top nor its bottom row patchy colour
+    (:data:`ICON_EDGE` to :data:`ICON_PLATE` of the row coloured, :data:`ICON_EDGE` of it over
+    the gap: terrain behind the text makes coloured columns of no names); each name's colour is the most common one on its side. The text is cut at the
     share of the width left of the gap (:func:`_icon_cut`)."""
     h, w = bgr.shape[:2]
     cols = column_colours(bgr)
     on = np.array([c is not None for c in cols])
-    edges = _coloured(bgr[[0, h - 1]]) if h else np.zeros((0, w), bool)
+    # the top and bottom rows of patchy colour (terrain), not a solid plate or line
+    patchy = [
+        row
+        for row in (_coloured(bgr[[0, h - 1]]) if h else [])
+        if ICON_EDGE <= row.mean() < ICON_PLATE
+    ]
     best: tuple[int, int] | None = None
     x = 0
     while x < w:
@@ -334,7 +344,7 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
             and end - x >= ICON_GAP * h
             and on[:x].sum() >= h
             and on[end:].sum() >= h
-            and edges[:, x:end].mean() < ICON_EDGE
+            and not any(row[x:end].mean() >= ICON_EDGE for row in patchy)
             and (best is None or end - x > best[1] - best[0])
         ):
             best = (x, end)

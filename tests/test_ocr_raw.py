@@ -126,6 +126,12 @@ def test_debug_reads_the_footage_over_a_cached_result(tmp_path: Path, monkeypatc
     assert engine.calls > 0 and any(debug.glob("rec_*_feed.png"))
 
 
+def test_debug_without_an_engine_keeps_the_cached_events(tmp_path: Path, monkeypatch) -> None:
+    ref, _ = _run(tmp_path, monkeypatch, _Engine())
+    # ``events --layers`` without ocr and with --ocr-debug: no engine, nothing to read
+    assert _run(tmp_path, monkeypatch, None, debug_dir=tmp_path / "crops")[0] == ref
+
+
 class _Factory:
     """``make_engine`` for :func:`detect_ocr_events`: counts the engines it makes."""
 

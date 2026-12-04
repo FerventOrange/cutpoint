@@ -262,6 +262,32 @@ def test_an_icon_line_on_a_dark_feed_stays_a_kill(s: float, text: str) -> None:
     assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
 
 
+def _highlight_row(s: float) -> np.ndarray:
+    """A highlighted kill line: the whole row on one solid colour, white names and a white
+    gun icon about as tall as the text."""
+    import cv2  # noqa: PLC0415
+
+    img = np.full((34, 420, 3), (40, 90, 200), np.uint8)
+    cv2.putText(img, "Kipper", (12, 25), cv2.FONT_HERSHEY_DUPLEX, 0.8, WHITE, 2, cv2.LINE_AA)
+    img[3:31, 120:175] = WHITE
+    cv2.putText(img, "Alderan", (190, 25), cv2.FONT_HERSHEY_DUPLEX, 0.8, WHITE, 2, cv2.LINE_AA)
+    return _small(img, s)
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+def test_an_icon_line_on_a_coloured_highlight_stays_a_kill(s: float) -> None:
+    assert [e["type"] for e in _parse(_highlight_row(s), "KipperAlderan", s)] == ["kill"]
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+@pytest.mark.parametrize("px", [1, 2])
+def test_a_coloured_underline_under_an_icon_line_keeps_the_kill(s: float, px: int) -> None:
+    img = _icon_row(s).copy()
+    img[-px:] = ORANGE  # an underline (or the box outline) in the crop's bottom row
+    (ev,) = _parse(img, "Kipper Alderan", s)
+    assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
+
+
 # --------------------------------------------------------------------------- gap width
 
 
