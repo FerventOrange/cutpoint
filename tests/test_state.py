@@ -136,6 +136,9 @@ CACHE_FILLERS: dict[str, Callable[[Path, pytest.MonkeyPatch], None]] = {
     "cutpoint.assistant.context._transcript_rows": lambda t, m: importlib.import_module(
         "cutpoint.assistant.context"
     )._transcript_rows("# a.mp4"),
+    "cutpoint.assistant.context._source_lines": lambda t, m: importlib.import_module(
+        "cutpoint.assistant.context"
+    )._source_lines("# a.mp4\n", "a.mp4"),
     "cutpoint.assistant.intent._set_aside": lambda t, m: importlib.import_module(
         "cutpoint.assistant.intent"
     )._set_aside("cut 2 minutes"),

@@ -1,54 +1,65 @@
-"""The Moments grid's kind (web/util.js kindOf) names words as AI Chat does (pacing.moment_kind)."""
+"""The kind the Moments grid shows (moments_view's ``moment_kind``) is the one AI Chat names
+(pacing.moment_kind): the server computes it, the page only reads it."""
 
-import re
 from pathlib import Path
 
-from cutpoint.assistant import context, pacing
-from cutpoint.assistant.context import _GENERIC
+import pytest
 
-UTIL_JS = Path(__file__).resolve().parents[1] / "src" / "cutpoint" / "web" / "util.js"
+from cutpoint.assistant import pacing
+from cutpoint.moments import moments_view, project_transcript
 
-
-def _js_words(name: str) -> set[str]:
-    text = UTIL_JS.read_text(encoding="utf-8")
-    m = re.search(rf"const {name} = \[([^\]]*)\];", text)
-    assert m, f"{name} not found in util.js"
-    return set(re.findall(r"'([^']+)'", m.group(1)))
+SRC = "/footage/clip.mp4"
 
 
-def test_kind_word_sets_match_pacing():
-    assert _js_words("SCENIC_WORDS") == set(pacing._SCENIC_WORDS)
-    assert _js_words("FUNNY_WORDS") == set(pacing._FUNNY_WORDS)
-    assert "ACTION_WORDS" not in UTIL_JS.read_text(encoding="utf-8")  # kind and cues only (A303)
-    assert _js_words("ACTION_KINDS") == set(pacing._ACTION_KINDS)
-    assert _js_words("TALK_WORDS") == set(pacing._TALK_WORDS)
+def _kind(cand: dict, events: dict | None = None, transcript: str = "") -> str:
+    view = moments_view({"candidates": [{"source": SRC, **cand}]}, events, transcript)
+    return view["candidates"][0]["moment_kind"]
 
 
-def _js_list(name: str) -> list[str]:
-    text = UTIL_JS.read_text(encoding="utf-8")
-    m = re.search(rf"const {name} = \[([^\]]*)\];", text)
-    assert m, f"{name} not found in util.js"
-    return re.findall(r"'([^']+)'", m.group(1))
+def test_moments_view_names_a_kind_only_with_the_transcript():
+    hl = {"candidates": [{"source": SRC, "start": 1.0, "end": 9.0, "label": "laugh"}]}
+    assert "moment_kind" not in moments_view(hl)["candidates"][0]
+    assert moments_view(hl, None, "")["candidates"][0]["moment_kind"] == pacing.FUNNY
 
 
-def test_signal_cues_match_context():
-    assert _js_list("SIGNAL_CUES") == list(context.SIGNAL_CUES)
+@pytest.mark.parametrize(
+    ("cand", "kind"),
+    [
+        ({"pool": "visual", "kind": "view"}, pacing.SCENIC),
+        ({"pool": "visual", "kind": "cruise", "transcript": ""}, pacing.ACTION),
+        ({"label": "Banter", "kind": "crew"}, pacing.ACTION),
+        ({"label": "Banter at speed"}, pacing.DIALOGUE),  # no label word makes it action
+        ({"label": "ski-moment", "signals": {"laughter": 0.55}}, pacing.FUNNY),
+        ({"label": "ski-moment", "signals": {"laughter": 0.45}, "transcript": "a b c d e"}, pacing.DIALOGUE),
+        ({"label": "ski-moment", "signals": {"laughter": 0.6, "crash": 0.9}}, pacing.ACTION),
+        ({"transcript": "wow"}, pacing.ACTION),
+        ({"label": "laugh", "crash": {"confidence": 0.4}, "crash_forced": False}, pacing.FUNNY),
+        ({"label": "x", "kind": "wipeout"}, pacing.CRASH),
+        ({"label": "x", "must_include": True, "crash": {"confidence": 0.9}}, pacing.CRASH),
+    ],
+)  # fmt: skip
+def test_moments_view_kind_follows_pacing(cand, kind):
+    assert _kind({"start": 10.0, "end": 18.0, **cand}) == kind
 
 
-def test_cue_kinds_match_pacing():
-    text = UTIL_JS.read_text(encoding="utf-8")
-    m = re.search(r"const CUE_KIND = \{([^}]*)\};", text)
-    assert m, "CUE_KIND not found in util.js"
-    js = dict(re.findall(r"(\w+): '([^']+)'", m.group(1)))
-    assert js == {k: v for k, v in pacing._CUE_KIND.items() if k in context.SIGNAL_CUES}
-    assert re.search(rf"const CUE_STRONG = {pacing.CUE_STRONG};", text)
+def test_a_cue_only_an_events_vlm_window_gives_names_the_kind():
+    cand = {"start": 10.0, "end": 18.0, "label": "ski-moment", "transcript": ""}
+    window = {"source": SRC, "start": 9.0, "end": 19.0, "label": "w", "funny_score": 8}
+    assert _kind(cand) == pacing.ACTION
+    assert _kind(cand, {"windows": [window]}) == pacing.FUNNY
 
 
-def test_generic_label_pattern_matches_pacing():
-    text = UTIL_JS.read_text(encoding="utf-8")
-    m = re.search(r"const GENERIC = /\^(.*)\$/;", text)
-    assert m, "GENERIC not found in util.js"
-    assert m.group(1) == _GENERIC.pattern
+def test_speech_over_a_moment_counts_from_the_transcript_lines_around_it():
+    cand = {"start": 10.0, "end": 18.0, "label": "ski-moment", "transcript": "oh no"}
+    said = "[clip.mp4 00:00:09.0-00:00:12.0] oh no we are going down now\n"
+    assert _kind(cand) == pacing.ACTION
+    assert _kind(cand, transcript=said) == pacing.DIALOGUE
+
+
+def test_project_transcript_reads_the_file_and_is_empty_without_one(tmp_path: Path):
+    assert project_transcript(tmp_path) == ""
+    (tmp_path / "transcript.txt").write_text("\ufeff[a.mp4 00:00:01.0-00:00:02.0] hi\n", "utf-8")
+    assert project_transcript(tmp_path) == "[a.mp4 00:00:01.0-00:00:02.0] hi\n"
 
 
 def test_a_moment_made_from_a_talk_stretch_is_dialogue_whatever_its_title_says():
@@ -60,7 +71,6 @@ def test_a_moment_made_from_a_talk_stretch_is_dialogue_whatever_its_title_says()
     assert pacing.moment_kind("Fast Run Again", cand, {}, lambda: False) == pacing.DIALOGUE
     untitled = {"label": "dialogue-funny", "signals": {"events": {"nominated": ["dialogue-story"]}}}
     assert pacing.moment_kind("dialogue-funny", untitled, {}, lambda: False) == pacing.DIALOGUE
-    assert "startsWith('dialogue-')" in UTIL_JS.read_text(encoding="utf-8")
 
 
 def test_a_moment_a_stretch_only_widened_keeps_its_own_type():
@@ -73,8 +83,6 @@ def test_a_moment_a_stretch_only_widened_keeps_its_own_type():
     assert pacing.moment_kind("Fast Run Again", widened, {}, lambda: False) == pacing.FUNNY
     plain = {**widened, "widened_from": {"label": "ski-moment"}}
     assert pacing.moment_kind("Fast Run Again", plain, {}, lambda: False) == pacing.ACTION
-    text = UTIL_JS.read_text(encoding="utf-8")
-    assert "c.dialogue_title ? [c.widened_from?.label ?? c.label, c.vision_label]" in text
 
 
 def test_a_moment_an_events_vlm_window_named_is_judged_by_the_label_it_had():

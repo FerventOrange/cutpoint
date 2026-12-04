@@ -1620,3 +1620,22 @@ def test_subscription_roles(
 ) -> None:
     set_config(home, **config_data)
     assert ui._subscription_roles(args, style) is want
+
+
+def test_run_stops_the_360_preview_renders_when_the_server_ends_without_lifespan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """uvicorn can return before the lifespan shutdown runs; run()'s finally stops the 360
+    preview renders as well as the other children."""
+    import uvicorn  # noqa: PLC0415
+
+    from cutpoint.ui import app as ui_app  # noqa: PLC0415
+
+    stopped: list[str] = []
+    monkeypatch.setattr(ui_app.PanoPreviews, "shutdown", lambda self: stopped.append("previews"))
+    monkeypatch.setattr(ui_app.ai_keys, "capture", lambda: None)
+    monkeypatch.setattr(ui_app.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(ui_app, "listen", lambda port: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(uvicorn, "Server", lambda conf: SimpleNamespace(run=lambda sockets: None))
+    ui_app.run(0)
+    assert stopped == ["previews"]

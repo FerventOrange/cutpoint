@@ -334,6 +334,35 @@ def test_the_sources_route_needs_the_session_token(ui_client, tmp_path: Path) ->
     assert res.status_code == 403
 
 
+def _stamp(t: float) -> str:
+    return f"{int(t // 3600):02d}:{int(t % 3600 // 60):02d}:{t % 60:04.1f}"
+
+
+def test_the_moment_kinds_of_thousands_of_moments_take_well_under_a_second_or_two() -> None:
+    """Each moment finds its transcript lines and VLM windows by bisection: 3000 speechless
+    moments over a 20,000-line transcript and 2000 windows took 8 s when each scanned them all."""
+    src = "/v/long.mp4"
+    rows = [f"[long.mp4 {_stamp(3.0 * i)}-{_stamp(3.0 * i + 2.5)}] one two" for i in range(20000)]
+    transcript = "\n".join([f"# {src}", *rows])
+    hl = {
+        "candidates": [
+            {"source": src, "start": 15.0 * i, "end": 15.0 * i + 8, "label": "x-moment"}
+            for i in range(3000)
+        ]
+    }
+    windows = [
+        {"source": src, "start": 30.0 * i, "end": 30.0 * i + 10, "funny_score": 8 * (i == 7)}
+        for i in range(2000)
+    ]
+    began = time.perf_counter()
+    view = moments_view(hl, {"windows": windows}, transcript)["candidates"]
+    assert time.perf_counter() - began < 2.0
+    kinds = [c["moment_kind"] for c in view]
+    # two-word lines: two of them over a moment make it spoken; the window at 210 s is funny
+    assert kinds[14] == "funny" and kinds.count("funny") == 1
+    assert set(kinds) == {"funny", "dialogue"}
+
+
 # --------------------------------------------------------------------------- status poll
 def test_the_status_route_follows_the_project_views_busy_and_highlights_version(
     ui_client, tmp_path: Path

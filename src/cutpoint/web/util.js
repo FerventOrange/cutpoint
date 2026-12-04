@@ -144,26 +144,6 @@ export function momentMatches(m, q, f) {
 /** The kinds a moment is shown as (the Moments grid's dot and filter, the sequence row's bar). */
 export const KINDS = Object.freeze({ action: 'Action', scenic: 'Scenic', funny: 'Funny', dialogue: 'Dialogue', crash: 'Crashes' });
 
-// The word sets of cutpoint.assistant.pacing (moment_kind), so the page and AI Chat name a moment's
-// kind alike; tests/test_web_kind.py fails when they drift apart.
-const GENERIC = /^(?:[\w-]+-moment|vlm)?$/;
-const SCENIC_WORDS = ['view', 'views', 'scenic', 'scenery', 'beauty', 'beautiful', 'vista', 'vistas', 'landscape', 'panorama', 'panoramic'];
-// pacing._ACTION_KINDS: the candidate kinds that are action footage (visual pool, action-cam picks).
-const ACTION_KINDS = ['crew', 'cruise', 'airtime', 'speed', 'carve'];
-const FUNNY_WORDS = ['laugh', 'laughs', 'laughing', 'laughter', 'funny', 'joke', 'jokes', 'hilarious', 'giggle', 'giggles', 'comedy'];
-// The strongest signal cue decides next (pacing.moment_kind). The cues of the
-// events VLM windows (funny, action-cam tags) are not in the payload, so a moment only they name
-// falls through to its transcript here; that gap is accepted.
-const CUE_STRONG = 5;
-const SIGNAL_CUES = ['airtime', 'crash', 'wipeout', 'speed', 'carve', 'stopped', 'beauty', 'scenic', 'people', 'group', 'faces', 'social', 'voice_laughter', 'laughter', 'loudness'];
-const CUE_KIND = { airtime: 'action', crash: 'action', wipeout: 'action', speed: 'action', carve: 'action', beauty: 'scenic', scenic: 'scenic', voice_laughter: 'funny', laughter: 'funny' };
-const roundEven = (x) => { // Python's round(): halves go to the even number
-  const f = Math.floor(x);
-  const d = x - f;
-  return d < 0.5 ? f : d > 0.5 ? f + 1 : f + (f % 2 !== 0 ? 1 : 0);
-};
-const TALK_WORDS = ['talk', 'talking', 'speech', 'dialogue', 'dialog', 'conversation', 'banter', 'chat', 'commentary', 'voice', 'speaking'];
-
 /**
  * The crash a moment shows (its ``crash`` record): ``confidence`` (0-1, null when not a number) and
  * ``forced`` (at or above the analysis' must-include confidence: always kept), or null for none.
@@ -178,47 +158,10 @@ export function crashOf(c) {
 export const crashText = (crash) => (crash.confidence == null ? 'CRASH' : `CRASH ${crash.confidence.toFixed(2)}`);
 
 /**
- * The kind a moment is shown as, for display only; highlights.json holds no such field. A crash comes
- * first: a crash moment or its reaction (``kind`` crash or wipeout, or a forced ``crash`` record) is
- * crash, which AI Chat names alike (pacing.moment_kind); a moment a weaker crash only marked keeps
- * its kind (it shows the crash badge). A moment made
- * from a talk stretch is dialogue, and a widened moment is judged by ``widened_from.label``, not its
- * title; a moment an events VLM window named by ``label_before_vlm``, not the window's title. Otherwise it follows
- * pacing.moment_kind (what AI Chat calls the moment) in the same order: the words of its labels
- * (not a generic "x-moment") and ``kind`` decide first (``view`` or a scenic word: scenic; a funny
- * word: funny; an action kind (``crew``, ``cruise``, ``airtime``, ``speed``, ``carve``): action, never a label word; a talk word: dialogue), then the
- * strongest signal cue of 5 or more on a 0-10 scale (airtime, crash, wipeout, speed, carve: action;
- * beauty, scenic: scenic; voice_laughter, laughter: funny), then a transcript of four words or more
- * (dialogue), else action. The cues pacing also reads from the events VLM windows are not in the
- * payload. Null for no moment.
+ * The kind a moment is shown as, a key of KINDS: the server's ``moment_kind``, the kind AI Chat names
+ * it (cutpoint.assistant.pacing.moment_kind). Null for no moment or none given.
  */
-export function kindOf(c) {
-  if (!c) return null;
-  const kind = typeof c.kind === 'string' ? c.kind : '';
-  if (kind === 'crash' || kind === 'wipeout' || crashOf(c)?.forced) return 'crash';
-  const nominated = c.signals?.events?.nominated;
-  if (Array.isArray(nominated) && nominated.some((n) => String(n).startsWith('dialogue-'))) return 'dialogue'; // made from a talk stretch, whatever its title says
-  // a moment a stretch only widened keeps its own type: its words are the label it had, not the title's
-  // a VLM window's title (#1071) is only the moment's name: its type comes from the label it had
-  const vlm = typeof c.label_before_vlm === 'string' ? c.label : undefined;
-  const own = (x) => (vlm !== undefined && x === vlm ? c.label_before_vlm : x);
-  const words = (c.dialogue_title ? [c.widened_from?.label ?? c.label, c.vision_label] : [c.display_label, c.label, c.vision_label]).map(own);
-  const named = words.filter((x) => x && !GENERIC.test(String(x)));
-  const tokens = new Set(`${named.join(' ')} ${kind}`.toLowerCase().split(/[^a-z]+/));
-  const has = (words) => words.some((w) => tokens.has(w));
-  if (kind === 'view' || has(SCENIC_WORDS)) return 'scenic';
-  if (has(FUNNY_WORDS)) return 'funny';
-  if (ACTION_KINDS.includes(kind)) return 'action';
-  if (has(TALK_WORDS)) return 'dialogue';
-  const sig = c.signals && typeof c.signals === 'object' ? c.signals : {};
-  const cues = SIGNAL_CUES.filter((k) => typeof sig[k] === 'number' && Number.isFinite(sig[k]))
-    .map((k) => [k, Math.min(10, roundEven(sig[k] * 10))])
-    .filter(([, v]) => v > 0)
-    .sort((a, b) => b[1] - a[1]); // stable: equal strengths keep SIGNAL_CUES order
-  const strong = cues.find(([k, v]) => v >= CUE_STRONG && k in CUE_KIND);
-  if (strong) return CUE_KIND[strong[0]];
-  return String(c.transcript ?? '').trim().split(/\s+/).filter(Boolean).length >= 4 ? 'dialogue' : 'action';
-}
+export const kindOf = (c) => (c && Object.hasOwn(KINDS, c.moment_kind) ? c.moment_kind : null);
 
 /** A moment's score as the grid shows it: one decimal for the visual pool's 0-10 scale (``visual``), else whole numbers (0-100). */
 export const scoreText = (score, visual = false) => (visual ? Number(score).toFixed(1) : String(Math.round(score)));

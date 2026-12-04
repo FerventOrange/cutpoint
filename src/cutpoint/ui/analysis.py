@@ -118,13 +118,13 @@ def set_style(p: Path, style: str, detection: dict[str, Any] | None = None) -> C
         meta[STYLE_FOR] = mark
     if detection is not None:
         meta["detection"] = detection
-    cache.save_json(meta_file, meta)
+    cache.save_json(meta_file, meta, remake=True)
 
     def back() -> None:
         if before is None:
             meta_file.unlink(missing_ok=True)
         else:
-            cache.save_bytes(meta_file, before)
+            cache.save_bytes(meta_file, before, remake=True)
 
     return back
 

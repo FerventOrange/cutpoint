@@ -318,8 +318,8 @@ def save(state: State, after: list[dict[str, Any]], expect: str) -> Path:
         "updated": datetime.now().isoformat(timespec="seconds"),
     }
     now.file.parent.mkdir(exist_ok=True)
-    cache.save_json(now.file, doc)
-    return now.file
+    cache.save_json(now.file, doc, remake=True)  # ui/ removed meanwhile (an empty one a failed
+    return now.file  # cutpoint ui proxy build made) is made again
 
 
 def check_base(state: State, base: str | None) -> None:

@@ -277,7 +277,7 @@ def test_vaapi_clip_export_and_assemble_keep_crop_scale_pad_and_captions(vaapi, 
 
     ass = write(tmp_path / "captions.ass", ASS)
     captioned = tmp_path / "captioned.mp4"
-    assemble.post_process(final, captioned, False, True, None, ass=ass)
+    assemble.post_process(final, captioned, False, [(0.0, 1.0, "hi")], ass=ass)
     cap = ffmpeg_utils.probe(captioned)
     assert (cap.width, cap.height) == (320, 240)
     assert cap.duration == pytest.approx(joined.duration, abs=0.2)
