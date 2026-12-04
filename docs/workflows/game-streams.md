@@ -115,9 +115,9 @@ preset's own `kill_words`) is a kill of the player, without `player_tags`; an as
 its other lines are read as notices. A popup kill within 6 s of a kill the feed read is that kill
 (the feed's row is credited to the player, `credit: "popup"`, and counted once); one within 6 s of
 a death of the player is dropped. A popup kill or assist read only on frames taken for a menu
-counts when it turns up more than 2 s after that menu stretch began (gameplay the menu test
-mistook for a menu); one that shows as the stretch opens is a results screen's line and is
-dropped. The labels are saved in the preset (`discovery.labels`,
+counts when it turns up more than 2 s after the screen it is on opened (gameplay the menu test
+mistook for a menu); one that shows within 2 s of a screen opening, also right after other menu
+frames, is a results screen's line and is dropped. The labels are saved in the preset (`discovery.labels`,
 and `label` on the regions, `discovery.label_v` their version), so this runs once per game. A
 discovered preset labelled by an older version is discovered again once, the next time the vision
 model answers (your `player_tags`, phrases and `feed` keys are kept, the old file is kept as

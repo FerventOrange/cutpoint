@@ -1006,24 +1006,6 @@ class OcrInterpretation:
                     e.get("region") in feeds and t != "notice"
                 )
 
-            def kept(e: dict[str, Any]) -> bool:
-                """Feed events kept on menu frames: not kill lines (:data:`LINE_ENTRIES`), as a
-                menu span can hold rows that are no fresh kill, so a line read only inside one
-                is dropped even if real. Unless the names have two team colours and the menu
-                frames began more than :attr:`MenuParams.static_feed_guard_s` before the line: gameplay
-                can pass as a menu, but a coloured menu row opens with its menu.
-                A player popup's kill and assist lines (``entry`` ``"popup"``, #1534) are kept
-                by that onset alone: a centre popup sits where pause and results screens draw,
-                and a results screen shows its kill line when it opens, while a popup on
-                gameplay the menu test took for a menu turns up partway through it."""
-                t0 = e["_times"][0]
-                late = any(a + MENU.static_feed_guard_s < t0 <= b for a, b in menu_spans)
-                if e.get("entry") == "popup":
-                    return late
-                if not feed_event(e):
-                    return False
-                return e.get("entry") not in LINE_ENTRIES or (_two_hues(e) and late)
-
             # still screens' opening times: menu rows read as icon kills open with the
             # screen, a real kill turns up partway through a still stretch
             opened = [
@@ -1031,6 +1013,32 @@ class OcrInterpretation:
                 for run in still_stretches(self.frame_boxes)
                 if run[0].get("still") is not None and len(run) >= MENU.static_min_frames
             ]
+
+            # when screens opened (#1534), filled in once the menu rules ran: the still
+            # stretches' openings and the frames whose menu rule (no ``fill``) differs from the
+            # frame before's, so also the first frame of each run of such menu frames
+            onsets: list[float] = []
+
+            def kept(e: dict[str, Any]) -> bool:
+                """Feed events kept on menu frames: not kill lines (:data:`LINE_ENTRIES`), as a
+                menu span can hold rows that are no fresh kill, so a line read only inside one
+                is dropped even if real. Unless the names have two team colours and the menu
+                frames began more than :attr:`MenuParams.static_feed_guard_s` before the line: gameplay
+                can pass as a menu, but a coloured menu row opens with its menu.
+                A player popup's kill and assist lines (``entry`` ``"popup"``, #1534) are kept
+                when that holds and the line was also first read more than that after the screen
+                it sits on opened (``onsets``): a centre popup sits where pause and results
+                screens draw, and a results screen shows its kill line when it opens, also right
+                after other menu frames, while a popup on gameplay the menu test took for a menu
+                turns up partway through it."""
+                t0 = e["_times"][0]
+                late = any(a + MENU.static_feed_guard_s < t0 <= b for a, b in menu_spans)
+                if e.get("entry") == "popup":
+                    guard = MENU.static_feed_guard_s
+                    return late and not any(0 <= t0 - o <= guard for o in onsets)
+                if not feed_event(e):
+                    return False
+                return e.get("entry") not in LINE_ENTRIES or (_two_hues(e) and late)
 
             def feed_activity(e: dict[str, Any]) -> bool:
                 """Feed events that guard still frames from the static rule: not icon kills
@@ -1089,6 +1097,13 @@ class OcrInterpretation:
                     text_keys,
                     max_gap,
                 )
+            onsets.extend(opened)
+            last = "none"
+            for f in frames:
+                rule = rules[f["id"]]
+                if rule not in ("none", "fill") and rule != last:
+                    onsets.append(f["t"])
+                last = rule
             menu = {f["t"] for f in frames if rules[f["id"]] != "none"}
             menu_spans = merge_menu_frames(menu, self.interp.params.fps)
             tracker.drop_sightings(menu, keep=kept)

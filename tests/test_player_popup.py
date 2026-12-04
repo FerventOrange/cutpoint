@@ -591,3 +591,95 @@ def test_events_txt_tags_a_popup_kill() -> None:
     (k,) = [e for e in _interpret(frames) if e["type"] == "kill"]
     line = _event_line("rec.mp4", normalize("rec.mp4", k))
     assert line.endswith("OCR kill: Foe eliminated +10 (player popup, player kill)")
+
+
+def _results(t: float) -> list[tuple[str, float, float]]:
+    """A results screen: the options grid with a kill and an assist line from its first frame."""
+    return [*menus._menu(), ("Foe eliminated +10", 860, 335), ("Assist +4", 860, 485)]
+
+
+def _popup_run(tmp_path: Path, monkeypatch, screen, **kw: Any) -> tuple[list[tuple], dict]:
+    preset = menus._preset()
+    preset["regions"][0]["kind"] = "player_popup"
+    events, stats = menus._run(tmp_path, monkeypatch, menus._Engine(screen), preset, **kw)
+    return [(e["type"], e["t"]) for e in events if e["type"] in ("kill", "assist")], stats
+
+
+def test_a_results_screen_right_after_a_false_menu_reads_no_kill(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """F1 (cycle 4): busy gameplay taken for a menu from 10 s, then a still results screen at
+    30 s: one menu span, but the screen opens at 30 s, so its lines count for nothing."""
+
+    def screen(t: float) -> list[tuple[str, float, float]]:
+        return _results(t) if 30 <= t < 45 else _busy(t)
+
+    got, stats = _popup_run(tmp_path, monkeypatch, screen, still=lambda t: 30 <= t < 45)
+    assert stats["menu_spans"] == [[10.0, 45.0]]
+    assert got == []
+
+
+def test_a_results_screen_after_a_filled_gap_reads_no_kill(tmp_path: Path, monkeypatch) -> None:
+    """F1 (cycle 4): a false menu at 10-25 s, plain gameplay the ``fill`` rule bridges, then a
+    results screen at 32 s: its menu rule starts there, so its lines count for nothing."""
+
+    def screen(t: float) -> list[tuple[str, float, float]]:
+        if 32 <= t < 45:
+            return _results(t)
+        return [("Hold", 900, 820)] if 25 <= t < 32 else _busy(t)
+
+    got, stats = _popup_run(tmp_path, monkeypatch, screen)
+    assert stats["menu_spans"] == [[10.0, 45.0]]
+    assert got == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "popup", "line"),
+    [
+        (
+            [(5.0, "jump"), (5.34, "text"), (13.34, "fill"), (20.0, "text"), (30.0, "none")],
+            11.0,
+            ("assist", "Assist +4"),
+        ),
+        (
+            [(8.0, "text"), (16.34, "fill"), (27.0, "text"), (38.0, "none")],
+            26.0,
+            ("kill", "Foe eliminated +10"),
+        ),
+        (
+            [(15.0, "text"), (25.0, "jump"), (26.0, "text"), (35.0, "none")],
+            21.0,
+            ("assist", "Assist +4"),
+        ),
+    ],
+    ids=["jump-text-fill", "text-change-after-the-popup", "text-jump-text"],
+)
+def test_popup_lines_inside_changing_menu_rules_stay(
+    tmp_path: Path,
+    monkeypatch,
+    changes: list[tuple[float, str]],
+    popup: float,
+    line: tuple[str, str],
+) -> None:
+    """F1 (cycle 4): the menu rules a gameplay source showed around three popup lines
+    (7 s each), shifted to a 60 s source. Each turns up more than 2 s after every screen
+    opening before it (a rule change after its first read is none) and stays."""
+    from cutpoint.events import ocr_read  # noqa: PLC0415
+
+    def rules(frames: list[dict[str, Any]], **_k: Any) -> tuple[dict[Any, str], dict]:
+        out = {}
+        for f in frames:
+            now = [r for t, r in changes if t <= f["t"] + 1e-6]
+            out[f["id"]] = now[-1] if now else "none"
+        return out, {}
+
+    monkeypatch.setattr(ocr_read, "menu_rules", rules)
+
+    def screen(t: float) -> list[tuple[str, float, float]]:
+        out = [("Hold", 900, 820)]
+        if popup <= t < popup + 7:
+            out.append((line[1], 860, 600))
+        return out
+
+    got, _ = _popup_run(tmp_path, monkeypatch, screen)
+    assert got == [(line[0], popup)]
