@@ -78,7 +78,9 @@ class Region:
         det_scale: "det" gate: run text detection on the crop downscaled by
             this factor (big text survives 0.35x; feeds need ~0.6x).
         upscale: "read" gate: OCR the crop enlarged to this factor of its
-            1920x1080 reference size (small, thin digits read far better at 2.5x); 1:
+            1920x1080 reference size (for a picture that fills the reference; of the source's
+            picture on other footage, as ``min_text_h``; small, thin digits read far better
+            at 2.5x); 1:
             as decoded. Left out of the cache key at 1, so older keys stay.
         marker: "replay" regions: the marker text discovery's OCR read there most often (the
             vision HUD map learns it from the footage); only text like it (:func:`marker_seen`)

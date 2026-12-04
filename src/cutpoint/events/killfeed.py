@@ -297,7 +297,7 @@ def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawS
     store = _keyed_raw_store(src, key, can_read)
     if can_read or (store.meta() or {}).get("complete"):
         return store
-    mapped = key | {"mapping": REF_VERSION}
+    mapped = key | _MAPPED
     return ocr_raw.latest_complete(src.cdir, mapped, "picture") or store
 
 

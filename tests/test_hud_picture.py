@@ -644,10 +644,12 @@ def test_a_replay_only_run_replays_a_read_made_while_the_picture_was_not_cached(
 def test_a_replay_takes_no_read_of_other_settings_or_without_a_picture(tmp_path, monkeypatch):
     key = ocr_raw.raw_key(3.0, [], "bottom", 0.5, [])
     src = _src(tmp_path)
-    mapped = {"mapping": regions.REF_VERSION}
+    mapped = killfeed._MAPPED
     for other in (
         ocr_raw.raw_key(2.0, [], "bottom", 0.5, []) | mapped | {"picture": LETTERBOX.key()},
         key | mapped,  # no picture: made before #1533
+        # no read geometry: made before #1565, with the frame's tolerances
+        key | {"mapping": regions.REF_VERSION, "picture": LETTERBOX.key()},
     ):
         old = ocr_raw.RawStore(src.cdir, other)
         old.start(0, {"width": 1080, "height": 1920, "duration": 5.0})
