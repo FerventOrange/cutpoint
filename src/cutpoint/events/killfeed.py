@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -237,7 +237,7 @@ def _chunk(
     index = {r.name: i for i, r in enumerate(regions)}
     images = {f"{rec.n}-{index[name]}": band for rec in recs for name, band in rec.bands.items()}
     if recs and recs[0].thumb is not None:
-        arrays = arrays | {"thumbs": np.stack([t for rec in recs if (t := rec.thumb) is not None])}
+        arrays = arrays | {"thumbs": np.stack([cast(np.ndarray, rec.thumb) for rec in recs])}
     frames = [{"n": rec.n, "t": rec.t, "r": rec.regions} for rec in recs]
     return ocr_raw.Chunk(frames, state, images, arrays)
 

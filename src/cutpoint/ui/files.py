@@ -6,7 +6,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, overload
 
 from cutpoint import cache, runstate
 from cutpoint.projectfiles import HIGHLIGHTS, check_candidates
@@ -137,6 +137,10 @@ def _values(argv: list[str], flag: str) -> list[str]:
     return []
 
 
+@overload
+def _typed_path(x: str) -> str: ...
+@overload
+def _typed_path(x: Any) -> Any: ...
 def _typed_path(x: Any) -> Any:
     """A source as typed or pasted: without surrounding blanks (a CRLF line's ``\\r`` too) and
     one pair of surrounding double quotes (Windows' Copy as path), then a leading ``~`` as

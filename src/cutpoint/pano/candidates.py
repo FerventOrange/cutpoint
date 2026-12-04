@@ -583,8 +583,9 @@ def _cache_candidate_paths(project: Path) -> dict[str, Any]:
     flags: Counter[str] = Counter()
     for c, clip in todo:
         # as clips passes them (the path records them rounded, so 4 and 4.0 would differ)
-        cid, start, end, kind = c.get("id"), c["start"], c["end"], c.get("kind")
+        cid, kind = c.get("id"), c.get("kind")
         try:
+            start, end = c["start"], c["end"]
             name = slot_name(clip, start, end)
             keep.add(name)  # an entry kept while its clip is offline is still checked by clips
             if clip.source not in layers:

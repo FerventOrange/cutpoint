@@ -1286,7 +1286,9 @@ def merge_stats(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
         old = out.get(k)
         if isinstance(v, dict) and isinstance(old, dict):
             out[k] = {**old, **v}
-        elif (isinstance(v, list) and isinstance(old, list)) or (
+        elif isinstance(v, list) and isinstance(old, list):  # noqa: SIM114 - split for the type checker
+            out[k] = old + v
+        elif (
             isinstance(v, int | float) and not isinstance(v, bool) and isinstance(old, int | float)
         ):
             out[k] = old + v
