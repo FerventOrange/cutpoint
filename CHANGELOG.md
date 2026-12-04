@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- HUD discovery and OCR on vertical and letterboxed gameplay measure text sizes, region sizes, side feeds and centred text against the game picture itself, so feeds and banners there are found again; such footage is discovered and read again once (#1533).
 - AI Chat no longer makes a deleted project's folder again when it caches a timeline sheet (#1551).
 - AI Chat reads a message ending in a full-width "？" or Arabic "؟" as a question, so a colour question in those languages stays advice (#1549).
 - In `cutpoint ui`, "Assemble again to apply the joins" no longer stays after assembling a sequence with a word splice and Fade (#1481).

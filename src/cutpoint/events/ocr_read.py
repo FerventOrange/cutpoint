@@ -117,9 +117,18 @@ def _two_hues(e: dict[str, Any]) -> bool:
 class Interpreter:
     """Turns OCR results of one region into tracked events."""
 
-    def __init__(self, params: OcrParams, scale: float, preset: HudPreset | None = None) -> None:
+    def __init__(
+        self,
+        params: OcrParams,
+        scale: float,
+        preset: HudPreset | None = None,
+        text_scale: float = 1.0,
+    ) -> None:
         self.params = params
         self.scale = scale
+        # a region's ``min_text_h`` is for a picture that fills the reference: times the scale
+        # of the source's picture in it (:mod:`cutpoint.events.picture`, #1533)
+        self.text_scale = text_scale
         self.preset = preset
         self.phrases = preset.phrases if preset else ()
         self.tags = tuple(
@@ -290,7 +299,7 @@ class Interpreter:
                     t, ev.pop("type"), ev.pop("key"), exclusive=True, region=region.name, **ev
                 )
             return
-        min_h = region.min_text_h * self.scale
+        min_h = region.min_text_h * self.scale * self.text_scale
         rows = _rows(items, 12 * self.scale)
         for row in rows:
             h = float(np.median([max(p[1] for p in i[0]) - min(p[1] for p in i[0]) for i in row]))
@@ -497,6 +506,7 @@ class OcrReader:
         scale: float,
         newest: str,
         size: tuple[int, int],
+        text_scale: float = 1.0,
     ) -> None:
         self.regions = regions
         self.rects = rects
@@ -504,6 +514,7 @@ class OcrReader:
         self.engine = engine
         self.params = params
         self.scale = scale
+        self.min_h_scale = scale * text_scale  # a region's min_text_h in frame px (Interpreter)
         self.newest = -1 if newest == "bottom" else 0
         self.map = ref_map(*size)
         self.thumbs = any(r.gate == "det" for r in regions)  # the static-screen test
@@ -530,7 +541,7 @@ class OcrReader:
             rx, ry, _, _ = self.rects[r.name]
             ref = (rx, ry, self.map)
             rec["boxes"] = [ref_box(b, ref) for b in boxes]
-        rows = group_rows(boxes, r.min_text_h * self.scale, 10 * self.scale)
+        rows = group_rows(boxes, r.min_text_h * self.min_h_scale, 10 * self.scale)
         q = 8 * self.scale
         layout = [tuple(round(v / q) for v in (cy, x0, x1)) for cy, x0, x1, _, _ in rows]
         prev, self.last_layout[r.name] = self.last_layout[r.name], layout
@@ -582,7 +593,7 @@ class OcrReader:
                 # the cheap gate's boxes clip the ends of rows: re-detect at
                 # full resolution for exact row boxes (~35 ms)
                 rows = group_rows(
-                    self.engine.detect(crop), r.min_text_h * self.scale, 10 * self.scale
+                    self.engine.detect(crop), r.min_text_h * self.min_h_scale, 10 * self.scale
                 )
             return g, [(y0, x0, y1, x1) for _, x0, x1, y0, y1 in rows], None
         return {}, None, self._full_read(r, crop)  # the "read" gate
@@ -713,11 +724,12 @@ class OcrInterpretation:
         regions: tuple[Region, ...],
         size: tuple[int, int],
         stats: dict[str, Any],
+        text_scale: float = 1.0,
     ) -> None:
         width, height = size
         self.src_name = src_name
         self.regions = regions
-        self.interp = Interpreter(params, ref_map(width, height).to_px_y, preset)
+        self.interp = Interpreter(params, ref_map(width, height).to_px_y, preset, text_scale)
         rects = {r.name: scaled(r, width, height) for r in regions}
         union = _union(list(rects.values()))
         self.shapes = {name: _crop_shape(rect, union) for name, rect in rects.items()}

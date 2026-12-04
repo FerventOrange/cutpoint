@@ -18,7 +18,9 @@ Vision points, OCR reads:
   finds text in it that fits the kind (:func:`judge`): a kill feed shows feed-like lines
   (:func:`feed_like`), a score small numbers (:func:`~cutpoint.events.discover.score_value`), a
   banner words, a replay marker words that show only some of the time. The region is the union
-  of the OCR boxes inside the box (with a margin), padded; at most :data:`MAX_AREA` of the frame
+  of the OCR boxes inside the box (with a margin), padded; at most :data:`MAX_AREA` of the
+  picture most of the frames shown show (:mod:`cutpoint.events.picture`: the whole frame on 16:9
+  footage, the game between black bars on letterboxed footage, #1533)
   (a banner: :data:`BANNER_MAX_AREA`, its text in at most :data:`BANNER_MAX_SHARE` of the frames). Chat, webcam and caption boxes seen in two frames are exclusions: no
   rule-made feed there.
 * **Merge** (:func:`settle`, :func:`apply`). An element on a pixel proposal (IoU at least
@@ -47,11 +49,12 @@ import numpy as np
 from cutpoint import cache, progress
 from cutpoint.errors import LowMemoryError
 from cutpoint.events.discover import (
-    REF_W,
     _alpha_share,
+    _common_picture,
     _icon_lines,
     _lines,
     _norm_text,
+    _picture,
     _src,
     boxes_in,
     feed_newest,
@@ -66,8 +69,8 @@ from cutpoint.events.feed_labels import (
     VisionCalls,
     model_key,
 )
+from cutpoint.events.picture import FULL, Picture
 from cutpoint.events.regions import (
-    REF_H,
     REF_VERSION,
     Region,
     clamp_box,
@@ -100,7 +103,7 @@ MAP_FRAMES = 3  # frames shown, one call each
 MAP_BUDGET = 60  # seconds the map adds to the feed labels' LABEL_BUDGET (one budget per game)
 NUM_PREDICT = 900  # reply tokens: about a dozen elements
 MATCH_IOU = 0.3  # boxes of one element (frames, proposals, preset regions) overlap this much
-MAX_AREA = 0.15  # a region (a banner: BANNER_MAX_AREA) covers at most this share of the frame
+MAX_AREA = 0.15  # a region (a banner: BANNER_MAX_AREA) covers at most this share of the picture
 BANNER_MAX_AREA = 0.25  # a banner covers at most this share (the largest real one: 0.078)
 PAD = 12  # reference px around the OCR boxes, as discover._padded
 MARGIN = 0.1  # the vision box grows by this share of its size for the OCR test...
@@ -455,8 +458,13 @@ def feed_like(frames: list[dict[str, Any]], rect: Rect) -> tuple[bool, dict[str,
 
 
 def _max_area(kind: str) -> float:
-    """The largest share of the frame a region of ``kind`` covers."""
+    """The largest share of the picture a region of ``kind`` covers."""
     return BANNER_MAX_AREA if kind == "objective_banner" else MAX_AREA
+
+
+def _too_large(rect: Rect, kind: str, pic: Picture) -> bool:
+    """Whether ``rect`` covers more than :func:`_max_area` of the picture ``pic``."""
+    return rect[2] * rect[3] > _max_area(kind) * pic.w * pic.h
 
 
 def _test(kind: str, st: dict[str, Any]) -> str | None:
@@ -559,11 +567,13 @@ def judge(
     frames: list[dict[str, Any]],
     answered: int,
     feeds: list[Rect] | tuple[Rect, ...] = (),
+    pic: Picture = FULL,
 ) -> dict[str, Any]:
     """The record of an element group ``g`` (:func:`group`): ``confirmed`` and its region
     rectangle ``rect`` (reference px) when OCR confirms it (:func:`_test`), else ``why`` not.
     ``answered``: frames the model answered for. A replay marker is judged without the OCR
-    boxes in the kill ``feeds`` and its rectangle leaves them out."""
+    boxes in the kill ``feeds`` and its rectangle leaves them out. ``pic``: the picture of the
+    frames shown, the area caps' whole."""
     kind, n = g["kind"], len(g["frames"])
     if kind == "replay":
         frames = _off_feeds(frames, list(feeds))
@@ -597,7 +607,7 @@ def judge(
     if rect is None:
         rec["why"] = "no OCR box inside"
         return rec
-    if rect[2] * rect[3] > _max_area(kind) * REF_W * REF_H:
+    if _too_large(rect, kind, pic):
         rec["why"] = "too large"
         return rec
     if kind == "score":
@@ -658,7 +668,9 @@ def map_hud(
 
     Returns:
         ``{"v", "model", "category", "frames" (ids answered), "calls", "elements"}`` (each
-        element as :func:`judge` makes it), or None when the model answered for no frame.
+        element as :func:`judge` makes it), and ``"picture"``, the most common picture of the
+        frames answered (:func:`~cutpoint.events.discover._common_picture`), when it is not the
+        whole reference; or None when the model answered for no frame.
     """
     picked = pick_frames(proposals, frames, frame_dir, MAP_FRAMES)
     if not picked:
@@ -709,13 +721,18 @@ def map_hud(
     if not seen:
         return None
     groups = group(seen)
+    pic = _common_picture(_picture(f) for f in picked if str(f["id"]) in used)
     # the replay marker last, without the kill feeds' text (a feed row is no marker)
-    recs = {i: judge(g, frames, len(seen)) for i, g in enumerate(groups) if g["kind"] != "replay"}
+    recs = {
+        i: judge(g, frames, len(seen), pic=pic)
+        for i, g in enumerate(groups)
+        if g["kind"] != "replay"
+    }
     feeds = [tuple(r["rect"]) for r in recs.values() if r["confirmed"] and r["kind"] == "kill_feed"]
     feeds += [_rect(p) for p in proposals if p.get("kind") == "feed"]
     for i, g in enumerate(groups):
         if g["kind"] == "replay":
-            recs[i] = judge(g, frames, len(seen), feeds)
+            recs[i] = judge(g, frames, len(seen), feeds, pic)
     elements = [recs[i] for i in range(len(groups))]
     return {
         "v": MAP_VERSION,
@@ -724,7 +741,7 @@ def map_hud(
         "frames": used,
         "calls": calls,
         "elements": elements,
-    }
+    } | ({} if pic == FULL else {"picture": pic.key()})
 
 
 def _name(base: str, taken: set[str]) -> str:
@@ -805,6 +822,7 @@ def settle(
     regions: list[Region] = []
     excl: list[Rect] = []
     model = str(hud.get("model", ""))
+    pic = Picture.from_key(hud.get("picture"))  # the area caps' whole (:func:`map_hud`)
     fits = {
         "kill_feed": lambda p: p["kind"] != "score",
         "score": lambda p: p["kind"] == "score",
@@ -825,7 +843,7 @@ def settle(
                     labels[p["name"]] = {"label": LABEL_OF[kind], "model": model, "from": "hud_map"}
             continue
         rect = tuple(e["rect"])
-        if rect[2] * rect[3] > _max_area(kind) * REF_W * REF_H:
+        if _too_large(rect, kind, pic):
             continue
         if kind == "replay" and _on_banner(rect, confirmed, proposals):
             continue
@@ -922,6 +940,7 @@ def top_up(
     data = dict(data)
     regs = [dict(r) for r in data.get("regions") or [] if isinstance(r, dict)]
     taken = {str(r.get("name")) for r in regs}
+    pic = Picture.from_key(hud.get("picture"))  # the area caps' whole (:func:`map_hud`)
     changes: dict[str, list[str]] = {"added": [], "replaced": [], "relabelled": []}
     originals: list[dict[str, Any]] = []  # the entries a change rewrote, as they were
 
@@ -981,7 +1000,7 @@ def top_up(
             if rect is None:
                 continue
             e = e | {"rect": list(rect)}
-        if rect[2] * rect[3] > _max_area(kind) * REF_W * REF_H:
+        if _too_large(rect, kind, pic):
             continue
         made = new_region(e, "_").kind
         if overlaps(rect, regs) or (

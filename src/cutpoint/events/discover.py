@@ -73,7 +73,7 @@ import logging
 import re
 import time
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
@@ -86,6 +86,7 @@ import numpy as np
 from cutpoint import cache, folders
 from cutpoint.errors import FFmpegError
 from cutpoint.events.common import Source
+from cutpoint.events.picture import FULL, Picture, small, source_picture
 from cutpoint.events.regions import (
     REF_H,
     REF_VERSION,
@@ -113,7 +114,10 @@ MENU_CELL_W, MENU_CELL_H = REF_W // 8, REF_H // 6  # coarse 8 x 6 grid for the m
 # text (median height below SMALL_TEXT_H) with FEED_MIN_ROWS rows per frame on average is a
 # feed; a centred region (centre within BANNER_CENTRE of the middle) of larger text is a
 # banner, and one within NOTICE_CENTRE of the middle a notice. Rows count per ROW_BIN px of
-# box centre height.
+# box centre height. Edges, middles, areas and text heights are those of the frames' picture
+# (:mod:`cutpoint.events.picture`, #1533): text heights scale with its height in the reference
+# (1 for 16:9 footage, which fills it), so a letterboxed or vertical picture is measured as a
+# 16:9 frame would be. The grid, rows and paddings stay in reference px.
 SMALL_TEXT_H = 0.034 * REF_H
 READOUT_VARIETY = 0.15
 READOUT_ALPHA = 0.45
@@ -185,7 +189,8 @@ FEED_NEWEST_SLOT = 0.5
 # NOTICE_SCOREBOARD_SHARE of them with a box-count jump. Rectangles stacked within
 # NOTICE_MERGE_GAP text heights and overlapping by NOTICE_MERGE_OVERLAP merge; they are padded
 # NOTICE_PAD_Y px and NOTICE_PAD_X of the width, and dropped over NOTICE_MAX_AREA of the frame
-# or NOTICE_MAX_LINES lines. Text of NOTICE_BIG_TEXT_H px is detected at 0.6x. Two texts
+# or NOTICE_MAX_LINES lines (heights, area and NOTICE_BIG_TEXT_H relative to the picture, as
+# above). Text of NOTICE_BIG_TEXT_H px is detected at 0.6x. Two texts
 # (lower-cased, digits left out) count as one when the shorter one, NOTICE_SAME_MIN characters
 # or more, is part of the longer one or they match by NOTICE_SAME_RATIO (difflib ratio) with
 # at most NOTICE_SAME_EDITS characters of the two unmatched: OCR misreads and cuts one text in
@@ -368,6 +373,26 @@ def _src(f: dict[str, Any]) -> str:
     return str(key)
 
 
+def _picture(f: dict[str, Any]) -> Picture:
+    """The picture an OCR record's frame shows (``picture``, set by :func:`_add_pictures` for a
+    frame that is not 16:9); :data:`~cutpoint.events.picture.FULL` without one."""
+    return Picture.from_key(f.get("picture"))
+
+
+def _common_picture(pics: Iterable[Picture]) -> Picture:
+    """The most common of ``pics`` (the first seen on a tie), the pictures of the frames a
+    region was found in: one found in the frames of sources of different sizes is measured
+    against it. FULL without any."""
+    counts = Counter(pics)
+    return counts.most_common(1)[0][0] if counts else FULL
+
+
+def _picture_note(pic: Picture) -> dict[str, Any]:
+    """A proposal's ``evidence`` entry of the picture it was measured against: none for
+    :data:`~cutpoint.events.picture.FULL` (16:9 proposals stay as they were)."""
+    return {} if pic == FULL else {"picture": pic.key()}
+
+
 def boxes_in(frame: dict[str, Any], x: int, y: int, w: int, h: int) -> list[dict[str, Any]]:
     """Text boxes of an OCR'd ``frame`` whose centre lies in the rectangle
     (reference pixels)."""
@@ -537,6 +562,38 @@ def _ocr_frames(
             except OSError as err:  # a locked file: the old records stay, discovery goes on
                 logger.debug("Could not prune %s: %s", cache_path, err)
     return out
+
+
+PICTURE_SAMPLES = 24  # discovery frames per source the picture is found in, spread over them
+
+
+def _add_pictures(
+    frames: list[dict[str, Any]], sources: list[Source], frame_dir: Path
+) -> list[dict[str, Any]]:
+    """``frames`` with the picture of their source (:func:`~cutpoint.events.picture.source_picture`,
+    from up to :data:`PICTURE_SAMPLES` of its saved frames) as ``picture`` on those of a source
+    that is not 16:9; 16:9 sources' frames stay as they are (no frame is read for them)."""
+    by_src: dict[str, list[dict[str, Any]]] = {}
+    for f in frames:
+        by_src.setdefault(_src(f), []).append(f)
+    found: dict[str, list[int]] = {}
+    for src in sources:
+        own = by_src.get(src_key(src))
+        if not own or src_key(src) in found:
+            continue
+        first = read_image(frame_dir / own[0]["frame"])
+        if first is None or is_ref_aspect(first.shape[1], first.shape[0]):
+            continue
+        pick = own[:: max(1, len(own) // PICTURE_SAMPLES)][:PICTURE_SAMPLES]
+
+        def saved(pick: list[dict[str, Any]] = pick) -> list[np.ndarray]:
+            imgs = (read_image(frame_dir / f["frame"]) for f in pick)
+            return [small(img) for img in imgs if img is not None]
+
+        pic = source_picture(src, (first.shape[1], first.shape[0]), saved)
+        if pic != FULL:
+            found[src_key(src)] = pic.key()
+    return [f | {"picture": found[_src(f)]} if _src(f) in found else f for f in frames]
 
 
 # --------------------------------------------------------------------------- menus
@@ -972,17 +1029,20 @@ def feed_newest(
 
 
 def _banner_proposal(frames: list[dict[str, Any]], min_h: float) -> dict[str, Any] | None:
-    """One centred banner region from tall, mostly alphabetic text boxes."""
-    tall = [
-        (f, b)
-        for f in frames
-        for b in f["boxes"]
-        if b["y1"] - b["y0"] >= min_h
-        and 0.3 * REF_W < (b["x0"] + b["x1"]) / 2 < 0.7 * REF_W
-        and 0.1 * REF_H < (b["y0"] + b["y1"]) / 2 < 0.8 * REF_H
-        and _alpha_share([b["text"]]) >= 0.7
-        and len(b["text"]) >= 5
-    ]
+    """One centred banner region from tall, mostly alphabetic text boxes (``min_h``, the
+    middle of the width and the height measured on each frame's picture, :func:`_picture`)."""
+
+    def tall_box(f: dict[str, Any], b: dict[str, Any]) -> bool:
+        p = _picture(f)
+        return (
+            b["y1"] - b["y0"] >= min_h * p.scale
+            and p.x + 0.3 * p.w < (b["x0"] + b["x1"]) / 2 < p.x + 0.7 * p.w
+            and p.y + 0.1 * p.h < (b["y0"] + b["y1"]) / 2 < p.y + 0.8 * p.h
+            and _alpha_share([b["text"]]) >= 0.7
+            and len(b["text"]) >= 5
+        )
+
+    tall = [(f, b) for f in frames for b in f["boxes"] if tall_box(f, b)]
     bursts = {(_src(f), f["burst"]) for f, _ in tall}
     if len(tall) < 3 or len(bursts) < 2:
         return None
@@ -1002,7 +1062,8 @@ def _banner_proposal(frames: list[dict[str, Any]], min_h: float) -> dict[str, An
             "bursts": len(bursts),
             "median_text_h": float(np.median([b["y1"] - b["y0"] for _, b in tall])),
             "samples": [b["text"] for _, b in tall[:8]],
-        },
+        }
+        | _picture_note(_common_picture(_picture(f) for f, _ in tall)),
     }
 
 
@@ -1018,17 +1079,23 @@ def _style_split(
     the band's by :data:`STYLE_JUMP` or more and the next row agrees with it (a lone row is
     noise). A band shorter than :data:`STYLE_MIN_ROWS` rows joins its neighbour. ``comp`` stays
     whole (one band, the whole span) when no style change is left, and when it is too large to
-    be a HUD element (:func:`cluster_regions` drops it).
+    be a HUD element (a quarter of the picture of the frames with text in it,
+    :func:`_common_picture`; :func:`cluster_regions` drops it).
     """
     gx0, gy0, gx1, gy1 = comp
     x0, y0, x1, y1 = gx0 * CELL, gy0 * CELL, gx1 * CELL, gy1 * CELL
     whole = [(comp, (0, REF_H))]
-    if (x1 - x0) * (y1 - y0) > 0.25 * REF_W * REF_H:
-        return whole
     rows: dict[int, list[dict[str, Any]]] = {}
+    seen = []  # the frames with text in comp: whose picture it is measured against
     for f in frames:
-        for b in boxes_in(f, x0, y0, x1 - x0, y1 - y0):
+        bs = boxes_in(f, x0, y0, x1 - x0, y1 - y0)
+        if bs:
+            seen.append(f)
+        for b in bs:
             rows.setdefault(round((b["y0"] + b["y1"]) / 2 / STYLE_ROW), []).append(b)
+    pic = _common_picture(_picture(f) for f in seen)
+    if (x1 - x0) * (y1 - y0) > 0.25 * pic.w * pic.h:
+        return whole
     busiest = max((len(bs) for bs in rows.values()), default=0)
     keep = sorted(
         r for r, bs in rows.items() if len(bs) >= max(STYLE_MIN_BOXES, STYLE_MIN_SHARE * busiest)
@@ -1132,8 +1199,6 @@ def cluster_regions(
     proposals: list[dict[str, Any]] = []
     for gx0, gy0, gx1, gy1 in comps:
         x0, y0, x1, y1 = gx0 * CELL, gy0 * CELL, gx1 * CELL, gy1 * CELL
-        if (x1 - x0) * (y1 - y0) > 0.25 * REF_W * REF_H:
-            continue  # scattered text, not a HUD element
         inside = []
         for f in game_frames:
             bs = [
@@ -1146,11 +1211,15 @@ def cluster_regions(
                 inside.append((f, bs))
         if not inside:
             continue
+        pic = _common_picture(_picture(f) for f, _ in inside)  # sides, middle, sizes: its
+        if (x1 - x0) * (y1 - y0) > 0.25 * pic.w * pic.h:
+            continue  # scattered text, not a HUD element
+        small_h = SMALL_TEXT_H * pic.scale
         texts = [b["text"] for _, bs in inside for b in bs]
         heights = [b["y1"] - b["y0"] for _, bs in inside for b in bs]
         rows = [len({round((b["y0"] + b["y1"]) / 2 / ROW_BIN) for b in bs}) for _, bs in inside]
         scores = _score_rows([bs for _, bs in inside])
-        cx = (x0 + x1) / 2 / REF_W
+        cx = ((x0 + x1) / 2 - pic.x) / pic.w
         med_h = float(np.median(heights))
         mean_rows = float(np.mean(rows))
         appear = len(inside) / n
@@ -1161,7 +1230,7 @@ def cluster_regions(
         # a feed of icon kill lines shows one or two rows, and its few names repeat
         icon_feed = (
             side
-            and med_h < SMALL_TEXT_H
+            and med_h < small_h
             and icon_share >= FEED_ICON_SHARE
             and icon_bursts >= FEED_ICON_BURSTS
             and icon_names >= FEED_ICON_NAMES
@@ -1169,7 +1238,7 @@ def cluster_regions(
         )
         if (variety < READOUT_VARIETY or alpha < READOUT_ALPHA) and not icon_feed:
             kind = "readout"  # gauges, compass, ammo: labels fixed, numbers change
-        elif (mean_rows >= FEED_MIN_ROWS or icon_feed) and side and med_h < SMALL_TEXT_H:
+        elif (mean_rows >= FEED_MIN_ROWS or icon_feed) and side and med_h < small_h:
             if scores >= FEED_SCORE_ROWS:
                 kind = "popup"  # score popups: a value over a label, not read
             else:
@@ -1177,7 +1246,7 @@ def cluster_regions(
                 y0, y1, grown = _grow_feed(game_frames, (x0, y0, x1, y1), med_h, len(inside))
                 lo, hi = span[gx0, gy0, gx1, gy1]
                 y0, y1 = max(y0, lo), min(y1, hi)
-        elif med_h >= SMALL_TEXT_H and BANNER_CENTRE < cx < 1 - BANNER_CENTRE:
+        elif med_h >= small_h and BANNER_CENTRE < cx < 1 - BANNER_CENTRE:
             kind = "banner"
         elif 0.5 - NOTICE_CENTRE < cx < 0.5 + NOTICE_CENTRE:
             kind = "notice"
@@ -1212,7 +1281,8 @@ def cluster_regions(
                     "change_rate": round(float(chg_rate[gy0:gy1, gx0:gx1].mean()), 3),
                     "samples": texts[:8],
                 }
-                | ({"grown_rows": grown} if kind == "feed" else {}),
+                | ({"grown_rows": grown} if kind == "feed" else {})
+                | _picture_note(pic),
             }
         )
     if not any(p["kind"] == "banner" for p in proposals):
@@ -1264,14 +1334,15 @@ def _height_gated(r: Region) -> bool:
     return r.min_text_h > 0 and (r.gate == "det" or r.kind in ("bigtext", "banner"))
 
 
-def _is_covered(b: dict[str, Any], covered: tuple[Region, ...]) -> bool:
+def _is_covered(b: dict[str, Any], covered: tuple[Region, ...], scale: float = 1.0) -> bool:
     """Whether a region the OCR layer reads covers box ``b``: its centre lies in the
-    region and, for a height-gated one (:func:`_height_gated`), it is tall enough."""
+    region and, for a height-gated one (:func:`_height_gated`), it is tall enough (its
+    ``min_text_h`` times ``scale``, the frame's picture scale, as the OCR read measures it)."""
     cx, cy, h = (b["x0"] + b["x1"]) / 2, (b["y0"] + b["y1"]) / 2, b["y1"] - b["y0"]
     return any(
         r.x <= cx <= r.x + r.w
         and r.y <= cy <= r.y + r.h
-        and (not _height_gated(r) or h >= r.min_text_h)
+        and (not _height_gated(r) or h >= r.min_text_h * scale)
         for r in covered
     )
 
@@ -1494,7 +1565,9 @@ def notice_proposals(
       ``min_text_h`` or a big-text or banner region with it, such as the big-text
       check, also when it is shorter than the region's ``min_text_h``: that text is
       not read there), it is
-      :data:`NOTICE_MIN_H` px to :data:`NOTICE_MAX_H` of the frame height tall, its
+      :data:`NOTICE_MIN_H` px to :data:`NOTICE_MAX_H` of the picture height tall (the
+      frame's picture, :func:`_picture`; :data:`NOTICE_MIN_H` and ``min_text_h`` times its
+      scale), its
       text (lower-cased, digits left out) is in fewer than
       :data:`NOTICE_STATIC_SHARE` of its source's gameplay frames and fewer than
       :data:`NOTICE_STATIC_CELLS` of its cells are static in ``static_mask``.
@@ -1525,7 +1598,8 @@ def notice_proposals(
       lines (a block of menu labels). Padding: :data:`NOTICE_PAD_Y` px up and
       down, :data:`NOTICE_PAD_X` of the width on the side(s) the text grows to (both
       for centred text, right for left-aligned, left for right-aligned). A rectangle
-      over :data:`NOTICE_MAX_AREA` of the frame or taller than
+      over :data:`NOTICE_MAX_AREA` of the picture most of its frames show
+      (:func:`_common_picture`) or taller than
       :data:`NOTICE_MAX_LINES` lines is dropped; overlaps with covered regions that
       are not height-gated are cut off.
     * The ``params.notice_max_regions`` best (bursts x distinct texts), less the
@@ -1551,16 +1625,20 @@ def notice_proposals(
                 seen[key] = seen.get(key, 0) + 1
         static_texts[s] = {k for k, c in seen.items() if c >= NOTICE_STATIC_SHARE * len(fs)}
     busy: set[str] = set()  # frames with a box-count jump (partial scoreboards)
+    pics: dict[str, Picture] = {}  # frame id -> its picture
     lines: list[dict[str, Any]] = []
     order = sorted(game_frames, key=lambda f: (_src(f), int(f["burst"]), int(f.get("k", 0))))
     for f in order:
         src = _src(f)
         if median[src] > 0 and len(f["boxes"]) >= params.menu_jump * median[src]:
             busy.add(str(f["id"]))
+        pic = pics[str(f["id"])] = _picture(f)
         left = []
         for b in f["boxes"]:
             h = b["y1"] - b["y0"]
-            if not NOTICE_MIN_H <= h <= NOTICE_MAX_H * REF_H or _is_covered(b, covered):
+            if not NOTICE_MIN_H * pic.scale <= h <= NOTICE_MAX_H * pic.h or _is_covered(
+                b, covered, pic.scale
+            ):
                 continue
             if _static_key(b["text"]) in static_texts[src]:
                 continue
@@ -1658,7 +1736,8 @@ def notice_proposals(
         if rect is None:
             why["covered"] = why.get("covered", 0) + 1
             continue
-        if (rect[2] - rect[0]) * (rect[3] - rect[1]) > NOTICE_MAX_AREA * REF_W * REF_H:
+        pic = _common_picture(pics[ln["fid"]] for ln in c)
+        if (rect[2] - rect[0]) * (rect[3] - rect[1]) > NOTICE_MAX_AREA * pic.w * pic.h:
             why["large"] = why.get("large", 0) + 1
             continue
         samples = list(dict.fromkeys(str(ln["text"]) for ln in c))[:NOTICE_SAMPLES]
@@ -1670,7 +1749,7 @@ def notice_proposals(
                 "w": rect[2] - rect[0],
                 "h": rect[3] - rect[1],
                 "score": float(st["bursts"] * st["distinct"]),
-                "evidence": {"outside": True, **st, "samples": samples},
+                "evidence": {"outside": True, **st, "samples": samples} | _picture_note(pic),
             }
         )
     out.sort(key=lambda p: (-p["score"], p["y"], p["x"]))
@@ -1698,8 +1777,10 @@ def notice_proposals(
 def notice_region(proposal: dict[str, Any]) -> dict[str, Any]:
     """The preset region entry of a :func:`notice_proposals` proposal: a ``notice``
     region on the det gate, every 3rd frame, detected at 0.6x for text of
-    :data:`NOTICE_BIG_TEXT_H` px or more, marked ``"origin": "outside"``."""
-    big = proposal["evidence"]["median_text_h"] >= NOTICE_BIG_TEXT_H
+    :data:`NOTICE_BIG_TEXT_H` px or more (times the scale of the picture it was found on,
+    ``evidence["picture"]``), marked ``"origin": "outside"``."""
+    pic = Picture.from_key(proposal["evidence"].get("picture"))
+    big = proposal["evidence"]["median_text_h"] >= NOTICE_BIG_TEXT_H * pic.scale
     r = Region(
         proposal["name"],
         proposal["x"],
@@ -1976,6 +2057,7 @@ def discover_regions(
     )
     if keep_src_keys is not None:
         frames = [f for f in frames if _src(f) in keep_src_keys]
+    frames = _add_pictures(frames, sources, out_dir / "frames")
     proposals, maps = cluster_regions(frames, params)
     where = f"discovery {game}"
     regions = guard_regions(proposals_to_regions(proposals), where)

@@ -73,7 +73,8 @@ class Region:
         every: Process the region on every n-th sampled frame only (banners
             need ~1 fps, kill feeds the full OCR rate).
         min_text_h: Generic banners: only text lines at least this tall
-            (reference px) count.
+            (reference px, for a picture that fills the reference; times the picture's
+            scale on other footage, :mod:`cutpoint.events.picture`) count.
         det_scale: "det" gate: run text detection on the crop downscaled by
             this factor (big text survives 0.35x; feeds need ~0.6x).
         upscale: "read" gate: OCR the crop enlarged to this factor of its
@@ -133,9 +134,11 @@ _WARNED: set[tuple[Any, ...]] = set()  # region warnings given, one per region a
 
 
 # the frame mapping (:class:`RefMap`); 3: one scale for x and y, the frame centred in the
-# reference (#1265). Discovered records, presets and HUD maps of frames that are not 16:9 made
-# with another one are made again; a raw OCR read of such a frame is keyed with it
-REF_VERSION = 3
+# reference (#1265); 4: discovery and the OCR read measure their limits against the picture
+# inside the frame's black bars (:mod:`cutpoint.events.picture`, #1533). Discovered records,
+# presets and HUD maps of frames that are not 16:9 made with another one are made again; a
+# raw OCR read of such a frame is keyed with it
+REF_VERSION = 4
 
 
 @dataclass(frozen=True)
