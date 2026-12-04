@@ -5408,7 +5408,7 @@ function bind() {
     // field keeps its own undo
     const k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === 'z' || k === 'y')
-      && !e.target.closest('input:not([type=range]):not([type=checkbox]):not([type=radio]),textarea,select,[contenteditable]')) {
+      && !e.target.closest('input:not([type=range]):not([type=checkbox]):not([type=radio]),textarea:not([readonly]),select,[contenteditable]')) {
       e.preventDefault();
       if (k === 'y' || e.shiftKey) redo();
       else undo();
@@ -5416,14 +5416,14 @@ function bind() {
     }
     // Ctrl+A inside the sequence list (and its Select all row) ticks every clip; elsewhere (and in text fields) it keeps its meaning
     if ((e.ctrlKey || e.metaKey) && !e.altKey && k === 'a' && e.target.closest('#seqList, #seqSelAllRow')
-      && !e.target.closest('input:not([type=range]):not([type=checkbox]):not([type=radio]),textarea,select,[contenteditable]')) {
+      && !e.target.closest('input:not([type=range]):not([type=checkbox]):not([type=radio]),textarea:not([readonly]),select,[contenteditable]')) {
       e.preventDefault();
       if (S.selected.size < S.segments.length) selectAll();
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     // text fields, the column splitters (their own arrow keys) and any dialog or popover keep their keys
-    if (e.target.closest('input:not([type=range]),textarea,select,[role=menu],[role=separator],hr,dialog,[popover]')) return;
+    if (e.target.closest('input:not([type=range]),textarea:not([readonly]),select,[role=menu],[role=separator],hr,dialog,[popover]')) return;
     if (!$('#filterPop').hidden && e.target.closest('#filterWrap')) return; // a plain div, and its button stays outside it
     const single = S.singleKeys; // Settings > Single-key shortcuts: off, M [ ] I O do nothing (WCAG 2.1.4)
     if (single && (e.key === '[' || e.key === ']' || (!e.shiftKey && (k === 'i' || k === 'o')))) {
