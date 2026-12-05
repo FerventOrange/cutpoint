@@ -528,27 +528,33 @@ def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
 def _icon_name(
     text: str, min_len: int, cols: list[str | None] | None = None, h: float = 0.0
 ) -> bool:
-    """Whether ``text`` reads as one name of an icon kill line: ``min_len`` to
-    :data:`ICON_NAME_MAX` letters and digits, half of them letters, no ":" "%" "/"
-    (readouts such as "FPS:106" or "3/4") and no bracket without its other half (an item cut
-    off in a chat line; a clan tag has both). With the colour names of its columns ``cols``
-    (crop height ``h``): :data:`ICON_HUE_SHARE` or more of its coloured columns one colour,
-    and no run of uncoloured ones :data:`ICON_GAP` crop heights wide between them (tabs of a
-    menu row). Not its words: OCR drops spaces in small text and keeps them in large (#1575)."""
+    """Whether ``text`` reads as one name of an icon kill line: ``min_len`` letters and
+    digits or more, half of them letters, no ":" "%" "/" (readouts such as "FPS:106" or
+    "3/4") and no bracket without its other half (an item cut off in a chat line; a clan tag
+    has both). Without ``cols`` (a name box OCR read on its own): one or two words, as OCR
+    splits names. With the colour names of the columns of a name cut out of one box (crop
+    height ``h``): :data:`ICON_NAME_MAX` letters and digits at most, :data:`ICON_HUE_SHARE` or
+    more of its coloured columns one colour, and no run of uncoloured ones :data:`ICON_GAP`
+    crop heights wide between them (tabs of a menu row), not its words: OCR drops spaces in
+    small text and keeps them in large (#1575)."""
     n = _alnum_len(text)
     if not (
-        min_len <= n <= ICON_NAME_MAX
+        n >= min_len
         and sum(ch.isalpha() for ch in text) >= 0.5 * n
         and not _ICON_NAME_BAD.search(text)
         and text.count("[") == text.count("]")
     ):
         return False
-    named = [c for c in cols or [] if c]
+    if cols is None:
+        return len(text.split()) <= 2
+    if n > ICON_NAME_MAX:
+        return False
+    named = [c for c in cols if c]
     if not named:
         return True
     if max(named.count(c) for c in set(named)) < ICON_HUE_SHARE * len(named):
         return False
-    on = [c is not None for c in cols or []]
+    on = [c is not None for c in cols]
     first, last = on.index(True), len(on) - 1 - on[::-1].index(True)
     run = 0
     for x in range(first, last + 1):
@@ -876,7 +882,7 @@ class FeedParser:
         found as an icon feed): exactly two name boxes ``names`` at least
         :data:`ICON_PAIR_GAP` text heights apart, or one box split by :func:`icon_split`. The
         left name is the killer (the usual order); both must read as names
-        (:func:`_icon_name`, by their text and their columns' colours). Returns the kill (or
+        (:func:`_icon_name`: by their text, and for a one-box line their columns' colours too). Returns the kill (or
         None) and whether the row has an icon gap. The colours (:func:`text_hue` of a box,
         or the name's side of :func:`icon_split`) are kept as ``killer_hue`` and
         ``victim_hue``. ``names`` are ``(box, text, score, xs)``; ``xs`` (the characters'
@@ -892,8 +898,8 @@ class FeedParser:
                 return None, False
             ca, cb = _box_crop(img, ba), _box_crop(img, bb)
             ha, hb = text_hue(ca), text_hue(cb)
-            cols_a, cols_b = column_colours(ca), column_colours(cb)
-            h_a, h_b = ca.shape[0], cb.shape[0]
+            cols_a = cols_b = None  # two name boxes: judged by their text only
+            h_a = h_b = 0.0
         else:
             box, text, _, xs = names[0]
             crop = _box_crop(img, box)

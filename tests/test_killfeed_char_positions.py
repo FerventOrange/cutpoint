@@ -16,7 +16,7 @@ import pytest
 from cutpoint.events import feed_parser, killfeed, ocr_engine, ocr_raw
 from cutpoint.events.feed_parser import FeedParser, IconSplit, icon_split
 from cutpoint.events.ocr_engine import OcrEngine, _char_shares
-from ocr_raw_helpers import _Engine, _run
+from ocr_raw_helpers import _Engine, _preset, _run, _screen
 
 Colour = tuple[int, int, int]
 BLUE, ORANGE, BLACK, WHITE = (230, 140, 30), (30, 140, 240), (10, 10, 10), (255, 255, 255)
@@ -240,6 +240,38 @@ def test_without_positions_the_line_is_cut_by_width_and_logged_once(
     assert len(notes) == 1 and notes[0].levelno == logging.DEBUG
 
 
+# ------------------------------------------------------------ two boxes read on their own
+
+
+def _two_boxes(img: np.ndarray, a: tuple[int, int, str], b: tuple[int, int, str]) -> list[dict]:
+    """The events of a row OCR read as two name boxes ``(x0, x1, text)`` (no positions)."""
+    items = [([[x0, 0], [x1, 0], [x1, H], [x0, H]], text, 0.95) for x0, x1, text in (a, b)]
+    return FeedParser(ICON, (), 1.0).parse(img, items)
+
+
+def test_a_two_tone_tag_and_name_box_read_on_its_own_is_a_kill() -> None:
+    """A green tag glued to a blue name in one box, then an orange box: the two-box path
+    judges the names by their text, not by one colour per box."""
+    img = np.full((H, 420, 3), 25, np.uint8)
+    img[:, 0:45] = (60, 200, 60)
+    img[:, 45:110] = BLUE
+    img[:, 190:290] = ORANGE
+    evs = _two_boxes(img, (0, 110, "[QZ]Kipper"), (190, 290, "Alderan"))
+    assert [(e["killer"], e["victim"]) for e in evs if e["type"] == "kill"] == [
+        ("Kipper", "Alderan")
+    ]
+
+
+def test_a_name_box_and_a_three_word_notice_box_are_no_kill() -> None:
+    """A blue name, an icon, then white notice text of three words: not a kill."""
+    cv2 = pytest.importorskip("cv2")
+    img = np.full((H, 420, 3), 25, np.uint8)
+    cv2.putText(img, "Kipper", (5, 22), cv2.FONT_HERSHEY_DUPLEX, 0.7, BLUE, 2)
+    cv2.rectangle(img, (100, 10), (140, 20), WHITE, -1)
+    cv2.putText(img, "planted the bomb", (170, 22), cv2.FONT_HERSHEY_DUPLEX, 0.7, WHITE, 1)
+    assert _two_boxes(img, (0, 95, "Kipper"), (165, 410, "planted the bomb")) == []
+
+
 # --------------------------------------------------------------------------- the engine
 
 
@@ -345,3 +377,54 @@ def test_the_raw_cache_keeps_the_characters_x_and_replays_them(tmp_path, monkeyp
     monkeypatch.setattr(FeedParser, "parse", spy)
     _run(tmp_path, monkeypatch, None)  # no engine: replayed from the raw read
     assert seen and all(x and all(isinstance(v, list) for v in x) for x in seen)
+
+
+def test_each_feed_rows_positions_stay_with_it_when_a_score_zone_drops_a_row(
+    tmp_path, monkeypatch
+) -> None:
+    """A score region over the first feed row removes that row's item; the parser still gets
+    one list of positions per remaining item, live and replayed (rows of 3, 4 and 3 letters,
+    the dropped one has 5)."""
+    zone = (1400, 50, 100, 40)  # over "Orrin" only
+
+    class Engine(_Engine):
+        def _boxes(self, crop: np.ndarray) -> list[tuple[str, list[list[float]]]]:
+            if crop.shape[:2] != (zone[3], zone[2]):
+                return super()._boxes(crop)
+            self.calls += 1
+            return [
+                (
+                    text,
+                    [
+                        [x - zone[0], y - zone[1]],
+                        [x - zone[0] + 60, y - zone[1]],
+                        [x - zone[0] + 60, y - zone[1] + 24],
+                    ],
+                )
+                for text, x, y, _ in _screen(self.t)
+                if text == "Orrin"
+            ]
+
+    preset = _preset()
+    preset["regions"].append(
+        {"name": "score", "x": zone[0], "y": zone[1], "w": zone[2], "h": zone[3], "kind": "score"}
+    )
+    seen: list[tuple[list[str], Any]] = []
+    real = FeedParser.parse
+
+    def spy(self: FeedParser, img: Any, items: Any, xs: Any = None) -> Any:
+        seen.append(([t for _, t, _ in items], xs))
+        return real(self, img, items, xs)
+
+    monkeypatch.setattr(FeedParser, "parse", spy)
+    _run(tmp_path, monkeypatch, Engine(), preset)
+    live, seen[:] = list(seen), []
+    monkeypatch.setattr(killfeed, "GENERIC_VERSION", killfeed.GENERIC_VERSION + 1)
+    _run(tmp_path, monkeypatch, None, preset)  # no engine: replayed from the raw read
+    for texts_xs in (live, seen):
+        assert texts_xs
+        assert all("Orrin" not in texts for texts, _ in texts_xs)
+        assert {len(texts) for texts, _ in texts_xs} >= {1, 3}  # rows of different lengths
+        for texts, xs in texts_xs:
+            assert xs is not None
+            assert [len(x) for x in xs] == [len(t) for t in texts]
