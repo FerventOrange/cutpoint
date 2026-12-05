@@ -248,8 +248,40 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # out by the widths on both sides and the cut moved to the nearest word boundary within
 # ICON_SNAP characters (a space wins a tie). Measured on one VOD (solid and see-through
 # name boxes): most kill-line reads split with both names right, and of the other rows only a
-# menu tab row, whose right part _icon_name rejects.
-ICON_GAP = 1.0
+# menu tab row, whose right part _icon_name rejects. Only the widest gap counts: when it is no
+# icon gap, the line has none (a narrower one is a gap between letters, #1565). Background is
+# colour in both the crop's top and bottom rows (the background around the text) that carries on
+# to the crop's middle third; another feed row's text in an edge row leaves an almost clear row
+# (under ICON_CLEAR coloured) before it. The gap is no icon gap where both rows are patchy colour,
+# ICON_EDGE to ICON_PLATE of the row coloured, with ICON_EDGE or more of each over the gap unless
+# that colour stops at a box (clear rows over the gap in both outer thirds, every row between them
+# under 2 ICON_CLEAR: terrain above and below an icon's dark box between two name plates), or over
+# either side in ICON_PATCHES or more separate patches (a name's plate, solid to the crop's edges,
+# is one): the coloured columns there are terrain behind the feed, not names, and the gap is a
+# name's own text over it or dark background between patches.
+# Measured: such terrain rows were 20-44% coloured, their edge rows too, over the gap or only
+# beside it, and no row under 33%; a dark feed's edge rows over an icon gap 0%, the next feed
+# row's text 38% of the bottom row, with rows of 0-7% between it and the line's own text; a solid
+# highlight plate, or a coloured underline or outline in the edge row, colours the whole row
+# (ICON_PLATE or more) and is kept, as before; name plates with an icon's dark box between them,
+# terrain in the edge rows (64% and 38%, 79% and 30% over the gap), the box's own rows 0-7% over
+# the gap. Lost to the side test (kept by the rule before #1565, accepted): an icon in its own
+# dark box between names drawn straight on terrain, as it looks like a dark stretch of background
+# under a name, and a crop so tight that its edge rows cut coloured capitals. Split although no
+# icon line (accepted): a name's own dark plate over terrain in long stretches, fewer than
+# ICON_PATCHES patches beside it, as it looks like an icon's dark box between name plates.
+# ICON_GAP is 1.2, not 1.0: a faded glyph and a space inside a name measured 1.00-1.10 crop
+# heights, weapon icons and bars between names 1.35-1.70 (#1565).
+ICON_GAP = 1.2
+# Two OCR boxes of one row are an icon line's names at this many box heights apart or more:
+# discovery's own test of an icon feed (discover.FEED_ICON_GAP). A space between words leaves
+# 0.3-0.5, a narrow icon (a knife, a pistol) 1.0-1.2: unlike a gap in one box's pixels
+# (ICON_GAP), it stays at 1.0 (#1565)
+ICON_PAIR_GAP = 1.0
+ICON_EDGE = 0.2
+ICON_PLATE = 0.9
+ICON_PATCHES = 3
+ICON_CLEAR = ICON_EDGE / 4
 ICON_SAT = 60
 ICON_VAL = 90
 ICON_FILL = 0.3
@@ -266,7 +298,7 @@ def column_colours(bgr: np.ndarray) -> list[str | None]:
     if bgr.size == 0:
         return []
     hsv = cv2.cvtColor(np.ascontiguousarray(bgr), cv2.COLOR_BGR2HSV)
-    coloured = (hsv[..., 1] >= ICON_SAT) & (hsv[..., 2] >= ICON_VAL)
+    coloured = _coloured(bgr, hsv)
     out: list[str | None] = []
     for x in range(hsv.shape[1]):
         m = coloured[:, x]
@@ -276,6 +308,16 @@ def column_colours(bgr: np.ndarray) -> list[str | None]:
         h = float(np.median(hsv[m, x, 0])) * 2  # OpenCV hue is 0-180
         out.append(next((n for lim, n in _HUES if h < lim), None))
     return out
+
+
+def _coloured(bgr: np.ndarray, hsv: np.ndarray | None = None) -> np.ndarray:
+    """The pixels of ``bgr`` that :func:`column_colours` counts as coloured (saturation >=
+    :data:`ICON_SAT`, value >= :data:`ICON_VAL`); ``hsv``: its HSV image when made already."""
+    if hsv is None:
+        import cv2  # noqa: PLC0415
+
+        hsv = cv2.cvtColor(np.ascontiguousarray(bgr), cv2.COLOR_BGR2HSV)
+    return (hsv[..., 1] >= ICON_SAT) & (hsv[..., 2] >= ICON_VAL)
 
 
 def _icon_cut(text: str, k: float) -> int:
@@ -301,8 +343,11 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
 
     The icon gap is the widest run of uncoloured columns (:func:`column_colours`) at least
     :data:`ICON_GAP` crop heights wide with a crop height of coloured columns on both
-    sides; each name's colour is the most common one on its side. The text is cut at the
-    share of the width left of the gap (:func:`_icon_cut`)."""
+    sides, unless the crop's top and bottom rows both show patchy colour (:data:`ICON_EDGE`
+    to :data:`ICON_PLATE` of the row coloured) over the gap or beside it (:func:`_terrain`):
+    then the line has no icon gap, as no narrower gap is one either. Each name's colour is the
+    most common one on its side. The text is cut at the share of the width left of the gap
+    (:func:`_icon_cut`)."""
     h, w = bgr.shape[:2]
     cols = column_colours(bgr)
     on = np.array([c is not None for c in cols])
@@ -321,7 +366,7 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
         ):
             best = (x, end)
         x = end
-    if best is None:
+    if best is None or _terrain(bgr, *best):
         return None
     a, b = best
     t = text.strip()
@@ -335,6 +380,58 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
         return max(set(named), key=named.count) if named else None
 
     return left, right, common(cols[:a]), common(cols[b:])
+
+
+def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
+    """Whether the coloured columns of an icon line's crop ``bgr`` are terrain behind the
+    text around the gap ``a:b``: its top and bottom rows both patchy colour
+    (:data:`ICON_EDGE` to :data:`ICON_PLATE` of the row), each :data:`ICON_EDGE` or more
+    coloured over the gap, or over either side in :data:`ICON_PATCHES` or more separate
+    patches (one name's solid plate is one). Not where a row of the crop's outer thirds is
+    clear (under :data:`ICON_CLEAR`): an edge row's colour is then another feed row's text;
+    the colour over the gap does not count where it stops at an icon's opaque box (clear rows
+    over the gap in both outer thirds, every row between them under twice
+    :data:`ICON_CLEAR`)."""
+    h, w = bgr.shape[:2]
+    if h < 2:
+        return False
+    coloured = _coloured(bgr)
+    rows = coloured[[0, h - 1]]
+    if not all(ICON_EDGE <= row.mean() < ICON_PLATE for row in rows):
+        return False
+    # background carries on from the edge to the middle third; a clear row on the way means
+    # the edge row shows another feed row's text
+    third = -(-h // 3)
+
+    def carries(cover: np.ndarray) -> bool:
+        return (
+            not (cover[:third] < ICON_CLEAR).any() and not (cover[h - third :] < ICON_CLEAR).any()
+        )
+
+    if not carries(coloured.mean(axis=1)):
+        return False
+
+    def patches(row: np.ndarray) -> int:
+        return int(row[0]) + int(np.count_nonzero(row[1:] & ~row[:-1]))
+
+    # over the gap, terrain behind the text carries on into it; colour that stops at an opaque
+    # box (an icon's dark box between name plates: clear rows in both outer thirds, all rows
+    # between them under 2 ICON_CLEAR) is background around the box
+    gap = coloured[:, a:b].mean(axis=1)
+    clear = np.flatnonzero(gap < ICON_CLEAR)
+    box = bool(
+        clear.size
+        and clear[0] < third
+        and clear[-1] >= h - third
+        and (gap[clear[0] : clear[-1] + 1] < 2 * ICON_CLEAR).all()
+    )
+    if all(row[a:b].mean() >= ICON_EDGE for row in rows) and not box:
+        return True
+    return any(
+        all(row[x:end].mean() >= ICON_EDGE and patches(row[x:end]) >= ICON_PATCHES for row in rows)
+        for x, end in ((0, a), (b, w))
+        if end > x
+    )
 
 
 def _icon_name(text: str, min_len: int) -> bool:
@@ -666,7 +763,7 @@ class FeedParser:
         """A kill from an icon kill line ("name [weapon icon] name", no kill word) when the
         preset maps no colours to teams and its feed has ``row_notices`` (a feed discovery
         found as an icon feed): exactly two name boxes ``names`` at least
-        :data:`ICON_GAP` text heights apart, or one box split by :func:`icon_split`. The
+        :data:`ICON_PAIR_GAP` text heights apart, or one box split by :func:`icon_split`. The
         left name is the killer (the usual order); both must read as names
         (:func:`_icon_name`). Returns the kill (or None) and whether the row has an icon
         gap. The colours (:func:`text_hue` of a box, or the name's side of
@@ -678,7 +775,7 @@ class FeedParser:
         if len(names) == 2:
             (ba, ta, _), (bb, tb, _) = names
             h = float(np.median([max(p[1] for p in b) - min(p[1] for p in b) for b in (ba, bb)]))
-            if min(p[0] for p in bb) - max(p[0] for p in ba) < ICON_GAP * h:
+            if min(p[0] for p in bb) - max(p[0] for p in ba) < ICON_PAIR_GAP * h:
                 return None, False
             ha, hb = text_hue(_box_crop(img, ba)), text_hue(_box_crop(img, bb))
         else:

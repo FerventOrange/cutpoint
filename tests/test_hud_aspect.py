@@ -24,6 +24,7 @@ from cutpoint.events import (
     regions,
 )
 from cutpoint.events.common import Source
+from cutpoint.events.ocr_read import READ_GEOMETRY_VERSION
 from cutpoint.events.regions import Region
 
 SIZES = [(3440, 1440), (1440, 1080), (1080, 1920), (1920, 1080)]  # 21:9, 4:3, 9:16, 16:9
@@ -389,7 +390,11 @@ def test_the_raw_ocr_key_has_the_mapping_only_when_not_16x9(tmp_path, monkeypatc
     lit = [np.full((size[1] // 4, size[0] // 4, 3), 100 + 10 * k, np.uint8) for k in range(4)]
     monkeypatch.setattr(picture, "_decoded", lambda _s: lit)  # no black bars
     got = killfeed._raw_store(src, key, can_read=True)  # nothing read yet: the probe
-    whole = {"mapping": regions.REF_VERSION, "picture": picture.frame_picture(*size).key()}
+    whole = {
+        "mapping": regions.REF_VERSION,
+        "geometry": READ_GEOMETRY_VERSION,
+        "picture": picture.frame_picture(*size).key(),
+    }
     assert got.key == (key | whole if mapped else key)
     # a read made before: a 16:9 one is kept, another is read again under the new key
     _raw_meta(tmp_path, key, size)
