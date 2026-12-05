@@ -8,7 +8,7 @@ import { bindPlayer, cancelResume, clearStall, drop, els, ensureVideo, pendingSe
 import { ADV, initKindFilter, initMomentFilters, initMomentOrder, initSideTabs, initSplitters, initCaptions, initTheme, initVolume, KEYS, NERD, previewVolume, renderAdvInUse, setTheme, showAdvExport, syncFilterMenu, theme, VERBOSE } from './prefs.js';
 import { initStyleMenu, renderStyleMenu } from './style.js';
 // what chat.js, models.js, prefs.js, player.js and style.js use from here
-export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, outputChoice, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, setCaptions, shownName, showCaptions, showTab, srcOf, tenths };
+export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, drawStoryboard, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, outputChoice, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, setCaptions, shownName, showCaptions, showTab, srcOf, tenths };
 
 const MIN_CLIP = 0.1; // seconds
 const MARGIN = 10; // seconds: the least rail context around a moment; playback and trims use the whole source
@@ -53,6 +53,7 @@ const LINKED_AUDIO = { cut: 'cut', fade: 'crossfade' }; // Link Transitions: the
 const FRAME = 0.04; // seconds: "Play sequence" moves on this close to a clip's end
 const GAP = 0.05; // seconds: a clip starting this close to the previous one's end plays on without a cut
 const PRECUE_WAIT = 500; // ms a Fade cut rests in Cut mode, its stage player idle, before the spare player opens clip 2 (precueCut)
+const TRIM_PREROLL = 2; // seconds: Play sequence shows this much before an end moved by hand (#1577)
 const CUT_PLAY = 3; // seconds: "Play across the cut" plays this much of each clip; the roll track shows as much on each side
 const FADE_DUR = 0.25; // seconds: Fade length left blank (assemble --fade-dur's default)
 const JOINS_NOTE = 'Assemble again to apply the joins.';
@@ -106,7 +107,7 @@ const S = {
   stepSince: {}, // "job/step" -> ms the UI first saw the step running (elapsed time under reduced motion)
   stepTimer: null, // ticks that elapsed time once a second
   view: null, // {id, lo, hi}: the part of the source the trim rail shows, separate from the trim
-  // {order: [ids], i, wait, across}: "Play sequence" runs; order is fixed at its start, wait: the clip's video is not ready.
+  // {order: [ids], i, wait, across}: "Play sequence" runs; order follows the sequence as it changes (seqResync; fixed for across), wait: the clip's video is not ready.
   // across: {back}: it plays over one cut instead ("Play across the cut"); back: the clip selected before it
   seqPlay: null,
   cutMode: false, // the stage shows the cut after the selected clip (setCut); "Play sequence" ends it
@@ -121,6 +122,10 @@ const S = {
   // or Discard: {id, summary, after, diff, base_key, seqKey, timing, ops}; seqKey: the sequence it was made on (baseOf its diff),
   // timing: the export settings it was planned with (planTiming's shape); ops: its ops
   proposal: null,
+  // the clips the last applied AI Chat change added (#1578): marked New on the storyboard until the sequence changes
+  // (chatNewKey), undo or redo, or another project; in memory only
+  chatNew: new Set(),
+  chatNewKey: '', // key() of the sequence that Apply left: New shows only while the sequence is still that one
   chat: null, // {pid, provider, consent, turns: [{id, user, status, error, events}], error}: the open project's chat
   ai: null, // the assistant settings Settings shows (GET /api/settings' assistant); never a key
   turn: null, // {id, next}: the turn being polled
@@ -655,6 +660,7 @@ function resetWorkspace(segments, joins = []) {
   S.undoTag = null;
   S.proposal = null;
   S.pendingProposal = null;
+  S.chatNew.clear();
   S.shown = null;
   S.filters.source = ''; // a path of the project left
   S.kind = '';
@@ -1190,10 +1196,24 @@ function showMoment(id, keepVideo = false) {
 
 // ---------- rendering: stage ----------
 
-/** Where a moved trim point seeks: its point; during "Play sequence" a new end gets 2 s of pre-roll, so the cut is seen. */
+/** Where a moved trim point seeks: its point; during "Play sequence" a new end gets TRIM_PREROLL s of pre-roll, so the cut is seen. */
 function trimSeek(which) {
   const c = current();
-  return S.seqPlay && which === 'end' ? Math.max(c.start, c.end - 2) : c[which];
+  return S.seqPlay && which === 'end' ? Math.max(c.start, c.end - TRIM_PREROLL) : c[which];
+}
+
+/** A drag of an edge pauses "Play sequence" (#1577): the playhead meets the moving edge, which would move on to the next clip. True when it paused one. */
+function holdSeq() {
+  if (!S.seqPlay || v.paused) return false;
+  v.pause();
+  return true;
+}
+
+/** Release: the held sequence plays on from ``at`` (the same clip) unless it was stopped meanwhile. */
+function resumeSeq(at) {
+  if (!S.seqPlay) return;
+  if (at != null) seekTo(at);
+  v.play().catch(() => {});
 }
 
 /** ``shown``: on screen too; else only screen readers get it, as the cut line says the same. */
@@ -2070,7 +2090,7 @@ $('#rail').addEventListener('wheel', (e) => {
 const HANDLE_STEPS = { ArrowLeft: -0.1, ArrowDown: -0.1, ArrowRight: 0.1, ArrowUp: 0.1, PageDown: -5, PageUp: 5 };
 const DRAG_SEEK_MS = 100; // the least time between preview seeks while dragging
 const PAN_EDGE = 24; // pixels: a drag this close to (or past) a rail edge pans the view along
-let trimDrag = null; // {which, el, id, cid, pid, x, x0, moved, grab, raf, seekAt}
+let trimDrag = null; // {which, el, id, cid, pid, x, x0, moved, grab, raf, seekAt, held}
 
 /** End a drag without moving the point. */
 function dropDrag() {
@@ -2095,7 +2115,11 @@ function railTime(x) {
 function dragFrame(final = false) {
   const d = trimDrag;
   d.raf = 0;
-  if (dragStale(d)) return dropDrag();
+  if (dragStale(d)) {
+    dropDrag();
+    if (d.held) resumeSeq();
+    return;
+  }
   const c = current();
   if (!S.view) return;
   const rail = $('#rail');
@@ -2115,7 +2139,7 @@ function dragFrame(final = false) {
   const now = performance.now();
   if (!final && now - d.seekAt >= DRAG_SEEK_MS) {
     d.seekAt = now;
-    seekTo(trimSeek(d.which), true);
+    seekTo(d.held ? current()[d.which] : trimSeek(d.which), true); // a held sequence shows the edge frame itself
   }
   if (panned) d.raf = requestAnimationFrame(() => dragFrame()); // keeps panning while the pointer is held still
 }
@@ -2155,6 +2179,7 @@ for (const [which, el] of Object.entries(handles)) {
     if (!d || d.el !== el || e.pointerId !== d.id) return;
     d.x = e.clientX;
     d.moved ||= Math.abs(e.clientX - d.x0) >= 3; // a plain click (also on a parked handle) moves nothing
+    if (d.moved && !d.held) d.held = holdSeq(); // Play sequence waits for the release (#1577)
     if (d.moved && !d.raf) d.raf = requestAnimationFrame(() => dragFrame());
   });
   el.addEventListener('pointerup', (e) => {
@@ -2163,11 +2188,16 @@ for (const [which, el] of Object.entries(handles)) {
   el.addEventListener('lostpointercapture', (e) => { // after pointerup or pointercancel
     const d = trimDrag;
     if (!d || d.el !== el || e.pointerId !== d.id) return;
-    if (dragStale(d)) return dropDrag();
+    if (dragStale(d)) {
+      dropDrag();
+      if (d.held) resumeSeq(); // the sequence moved on or another clip opened: plays on where it is
+      return;
+    }
     cancelAnimationFrame(d.raf);
     if (d.moved) dragFrame(true);
     dropDrag();
     seekTo(trimSeek(which)); // released: an exact seek
+    if (d.held) resumeSeq(); // the same clip, a pre-roll before the new end
   });
 }
 
@@ -2272,6 +2302,7 @@ function restore(from, to, done) {
   S.segments = s.segments;
   S.drafts = s.drafts;
   S.joins = s.joins;
+  S.chatNew.clear();
   if (s.color) chooseColor(s.color);
   if (s.output) chooseOutput(s.output);
   S.undoTag = null;
@@ -2386,6 +2417,9 @@ function dragDrop(e, i) {
   if (id) moveSeg(id, i);
 }
 
+/** A list's children that are clips of the sequence, in its order: the storyboard's ghost cells of a previewed proposal (#1578) are not. */
+const sbCells = (list) => [...list.children].filter((k) => !k.classList.contains('sb-ghost'));
+
 /** The gap between a list's children belongs to the list: route its drag events to the child nearest the pointer. */
 function gapDrag(list, kind, horiz) {
   const near = (e) => {
@@ -2393,14 +2427,14 @@ function gapDrag(list, kind, horiz) {
     const at = horiz ? e.clientX : e.clientY;
     let best = -1;
     let dist = Infinity;
-    [...list.children].forEach((k, i) => {
+    sbCells(list).forEach((k, i) => {
       const r = k.getBoundingClientRect();
       const d = Math.abs(at - (horiz ? r.left + r.right : r.top + r.bottom) / 2);
       if (d < dist) [best, dist] = [i, d];
     });
     return best;
   };
-  const hover = (e) => { const i = near(e); if (i >= 0) dragHover(e, list.children, i); };
+  const hover = (e) => { const i = near(e); if (i >= 0) dragHover(e, sbCells(list), i); };
   list.addEventListener('dragover', hover);
   list.addEventListener('dragenter', hover);
   list.addEventListener('drop', (e) => { const i = near(e); if (i >= 0) dragDrop(e, i); });
@@ -3123,7 +3157,7 @@ function renderSequence() {
   else if (!segs.length) setEmpty($('#seqEmpty'), h('p', {}, 'Nothing in the sequence yet. Add moments from the list, then trim and reorder them here. Clips are exported in this order.'));
   else setEmpty($('#seqEmpty'));
   if (S.renaming && !segs.some((s) => s.id === S.renaming)) S.renaming = null;
-  if (S.seqPlay && S.seqPlay.i >= 0 && !seqSeg(S.seqPlay.i)) seqStop('The playing clip left the sequence. Sequence stopped.');
+  seqResync();
   if (S.seqPlay?.across) {
     const k = S.segments.findIndex((s) => s.id === S.seqPlay.order[0]);
     if (k < 0 || S.segments[k + 1]?.id !== S.seqPlay.order[1]) seqStop('These clips are no longer neighbours. Stopped.');
@@ -3135,7 +3169,7 @@ function renderSequence() {
   renderRemoved();
   renderSeqPlay();
   renderStoryboard();
-  renderProposal();
+  renderProposal({ storyboard: false }); // the storyboard is drawn above, ghost cells and all
   askEdges();
 }
 
@@ -3149,17 +3183,87 @@ function renderSequence() {
  */
 function renderStoryboard() {
   const segs = S.segments;
-  $('#storyboard').hidden = !segs.length;
+  const pv = sbPreview();
+  $('#storyboard').hidden = !segs.length && !pv.ghosts.size;
   const total = sbLength();
   $('#sbTotal').textContent = segs.length ? sbTotalText(total) : '';
   const stop = segs.some((s) => s.id === S.focus) ? S.focus : segs[0]?.id; // the block that holds the tab stop
   const had = $('#sbList').contains(document.activeElement) ? document.activeElement.dataset.id : null;
-  $('#sbList').replaceChildren(...segs.map((s, i) => sbBlock(s, i, segs.length, stop)));
+  const ghosts = (at) => (pv.ghosts.get(at) ?? []).map(sbGhost);
+  $('#sbList').replaceChildren(...ghosts(''), ...segs.flatMap((s, i) => [sbBlock(s, i, segs.length, stop, pv.rows.get(s.id)), ...ghosts(s.id)]));
   if (had) $(`#sbList .sb-block[data-id="${CSS.escape(had)}"]`)?.focus();
   markPlaying();
   drawSbRuler();
   drawSbHead();
   renderClipHead(); // a clip's place in the sequence may have changed
+}
+
+/** The storyboard again for the previewed AI Chat proposal (renderProposal): after a held clip's drag, as renderSequence waits for it. */
+function drawStoryboard() {
+  if (dragId || pressArmed) {
+    dragDirty = true;
+    return;
+  }
+  renderStoryboard();
+}
+
+// ---- the previewed AI Chat proposal on the storyboard (#1578) ----
+// Preview only: the blocks stay the working sequence, which playback, export and editing use. A clip the
+// proposal adds is a ghost cell (dashed, faded, "+ Suggested") after the clip it follows in the proposed order;
+// a ghost never takes the pointer or the focus, so drags and the arrow keys see only the sequence's blocks.
+// A clip it removes is struck through ("Removed"), one it moves, trims or renames has a tag. After Apply the
+// clips it added are New (S.chatNew) until the sequence changes.
+const SB_CHANGE_TAGS = { moved: 'Moved', trimmed: 'Trimmed', lengthened: 'Lengthened', shortened: 'Shortened', relabelled: 'Renamed' };
+const SB_AUTO = (r) => (r.auto === 'spread' ? 'Auto-spread' : r.auto ? 'Auto-filled' : '');
+
+/**
+ * S.proposal's rows for the storyboard: ``rows``, its diff row of each clip in the sequence; ``ghosts``, the
+ * rows it adds that the sequence does not have, by the id of the sequence's clip they follow in the proposed
+ * order ('' for the start). Correct for a sequence changed since it was proposed: a clip added meanwhile is
+ * no ghost, one removed meanwhile is not marked, and a ghost follows the nearest clip still there.
+ */
+function sbPreview() {
+  const rows = new Map();
+  const ghosts = new Map();
+  const p = S.proposal;
+  if (S.chatNew.size && key() !== S.chatNewKey) S.chatNew.clear(); // the sequence changed since Apply: nothing is New any more
+  if (!p) return { rows, ghosts };
+  const inSeq = new Set(S.segments.map((s) => s.id));
+  for (const r of p.diff) if (inSeq.has(r.id)) rows.set(r.id, r);
+  let at = '';
+  for (const r of p.diff.filter((x) => x.after).sort((a, b) => a.after.pos - b.after.pos)) {
+    if (inSeq.has(r.id)) at = r.id;
+    else if (r.changes.includes('added')) ghosts.set(at, [...(ghosts.get(at) ?? []), r]);
+  }
+  return { rows, ghosts };
+}
+
+/** A clip the previewed proposal adds: a cell of its proposed length that reads "+ Suggested" and its name; not a control. */
+function sbGhost(r) {
+  const cand = cands().find((c) => c.id === r.id);
+  const name = shownName(cand, r.after.label ?? r.label) || r.id;
+  const len = Math.max(0, r.after.end - r.after.start);
+  const auto = SB_AUTO(r);
+  return h('div', {
+    class: 'sb-ghost', 'data-id': r.id, 'data-kind': kindOf(cand), style: `flex-grow: ${Math.max(len, 0.1).toFixed(2)}`, role: 'img',
+    'aria-label': `Suggested clip, position ${r.after.pos}: ${name}, ${len.toFixed(1)} s${auto ? `, ${auto}` : ''}. Not in the sequence until you apply the proposal.`,
+  }, h('span', { class: 'sb-tag sb-added', 'aria-hidden': 'true', text: '+ Suggested' }), h('span', { class: 'sb-name', 'aria-hidden': 'true', text: name }));
+}
+
+/** A block's marks from the previewed proposal's row ``r`` and S.chatNew: [class (of the block and its tag), tag text, words for its label]. */
+function sbMarks(s, r) {
+  const out = [];
+  if (S.chatNew.has(s.id)) out.push(['sb-new', 'New', 'New, added by the AI Chat']);
+  if (!r) return out;
+  if (r.changes.includes('removed')) out.push(['sb-removed', 'Removed', 'The proposal removes it']);
+  const ch = r.changes.filter((c) => SB_CHANGE_TAGS[c]);
+  if (ch.length) {
+    const words = ch.map((c) => (c === 'moved' && r.after ? `moved to position ${r.after.pos}` : SB_CHANGE_TAGS[c].toLowerCase()));
+    out.push(['sb-changed', ch.map((c) => SB_CHANGE_TAGS[c]).join(', '), `The proposal: ${words.join(', ')}`]);
+  }
+  const auto = SB_AUTO(r);
+  if (auto) out.push(['sb-auto', auto, auto]);
+  return out;
 }
 
 /** "26 clips · 3:28", and "of ~4:00" after it when a target is set (the same words as the footer). */
@@ -3178,6 +3282,7 @@ function drawSbRuler() {
   const total = sbLength();
   const width = list.clientWidth || 600;
   el.hidden = !total || list.scrollWidth > width + 1;
+  el.style.visibility = list.querySelector('.sb-ghost') ? 'hidden' : ''; // a ghost cell takes room the sequence's time has not; the row stays, so nothing below jumps
   if (el.hidden) return;
   const step = RULER_STEPS.find((x) => (x / total) * width >= SB_RULER_GAP) ?? RULER_STEPS.at(-1);
   const ticks = [];
@@ -3207,16 +3312,18 @@ new ResizeObserver(() => {
 }).observe($('#sbList'));
 $('#sbList').addEventListener('scroll', () => drawSbHead());
 
-function sbBlock(s, i, n, stop) {
+function sbBlock(s, i, n, stop, row = null) {
   const cand = cands().find((c) => c.id === s.id);
   const name = shownName(cand, s.label) || s.id;
   const len = exportedLen(s);
   const kind = kindOf(cand);
-  const cells = () => [...$('#sbList').children];
+  const cells = () => sbCells($('#sbList'));
+  const marks = sbMarks(s, row);
+  const said = marks.length ? `. ${sentence(marks.map((m) => m[2]).join('; '))}` : '';
   const b = h('button', {
-    type: 'button', class: `sb-block${seqNow() === s.id ? ' playing' : ''}`, 'data-id': s.id, 'data-kind': kind,
-    tabindex: s.id === stop ? 0 : -1, title: `${i + 1}. ${name}, ${len.toFixed(1)} s`, 'aria-current': s.id === S.focus ? 'true' : null,
-    'aria-label': `Clip ${i + 1} of ${n}: ${name}, ${len.toFixed(1)} s`,
+    type: 'button', class: ['sb-block', ...(seqNow() === s.id ? ['playing'] : []), ...marks.map((m) => m[0])].join(' '), 'data-id': s.id, 'data-kind': kind,
+    tabindex: s.id === stop ? 0 : -1, title: `${i + 1}. ${name}, ${len.toFixed(1)} s${said}`, 'aria-current': s.id === S.focus ? 'true' : null,
+    'aria-label': `Clip ${i + 1} of ${n}: ${name}, ${len.toFixed(1)} s${said}`,
     onclick: () => focusMoment(s.id),
     ondblclick: () => seqStart(s.id),
     onkeydown: (e) => {
@@ -3234,7 +3341,8 @@ function sbBlock(s, i, n, stop) {
       for (const el of sbBlocks()) el.tabIndex = el === next ? 0 : -1;
       next.focus();
     },
-  }, h('span', { class: 'sb-n tc', 'aria-hidden': 'true', text: String(i + 1) }));
+  }, h('span', { class: 'sb-n tc', 'aria-hidden': 'true', text: String(i + 1) }),
+  ...marks.map(([cls, text]) => h('span', { class: `sb-tag ${cls}`, 'aria-hidden': 'true', text })));
   // the cell is what drags (a draggable <button> does not drag in Firefox)
   const cell = h('div', {
     class: 'sb-cell', style: `flex-grow: ${Math.max(len, 0.1).toFixed(2)}`, draggable: true,
@@ -3765,6 +3873,42 @@ function seqLap() {
   if (!S.seqPlay?.across) return 0;
   const [a, b] = S.seqPlay.order.map((id) => S.segments.find((s) => s.id === id));
   return a && b ? joinLap(a, b) : 0;
+}
+/**
+ * The sequence changed while it plays (a reorder, a removal, an undo, an applied chat change; #1579):
+ * the playing clip stays where it is and the order follows S.segments, so the clip after it is the
+ * one now next. A removed playing clip is replaced by the clip now at its place; the sequence
+ * stops only when none is left. Across a cut keeps its two clips (renderSequence stops it).
+ */
+function seqResync() {
+  const sp = S.seqPlay;
+  if (!sp || sp.across || sp.i < 0) return;
+  const was = sp.order;
+  const order = S.segments.map((s) => s.id);
+  const i = order.indexOf(was[sp.i]);
+  if (i >= 0 && order.length === was.length && order.every((id, j) => id === was[j])) return;
+  if (i < 0) {
+    // the playing clip left: the first clip after it in the old order that is still there takes its place
+    const next = was.slice(sp.i + 1).find((id) => order.includes(id));
+    const at = next == null ? order.length : order.indexOf(next);
+    const hold = v.paused && !sp.wait; // a paused sequence stays paused
+    sp.order = order;
+    sp.i = -1;
+    cued = null;
+    if (at >= order.length) return seqStop('The playing clip left the sequence. Sequence stopped.');
+    seqGo(at);
+    if (hold && S.seqPlay) {
+      S.seqPlay.wait = false;
+      v.pause();
+    }
+    return;
+  }
+  sp.order = order;
+  sp.i = i;
+  // the clip after this one may have changed: a cue for another clip is dropped
+  const had = cued;
+  cueNext();
+  if (had && !cued) unload(spare());
 }
 const seqNow = () => S.seqPlay?.order[S.seqPlay.i];
 const nowIcon = () => h('span', { class: 'seq-now', 'aria-hidden': 'true', title: 'Playing' }, icon('play'));
@@ -5131,7 +5275,7 @@ function syncTiming() {
   }
   for (const id of ['#optLoudnorm', '#optCaptions', '#optFinalAudioFade']) timelineNote($(id), !video);
   renderAdvInUse();
-  if (S.proposal) renderProposal(); // its note says when the timing changed since it was proposed (#1385)
+  if (S.proposal) renderProposal({ storyboard: false }); // its note says when the timing changed since it was proposed (#1385)
 }
 
 /** Add to or take from ``el``'s tooltip and description the reason a timeline Output format turns it off. */
