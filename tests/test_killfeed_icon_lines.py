@@ -224,17 +224,17 @@ def _small(img: np.ndarray, s: float) -> np.ndarray:
     return img if s == 1.0 else cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
 
 
-def _terrain_row(s: float) -> np.ndarray:
-    """One dark name over bright khaki terrain that passes the colour test: patches 8 px wide,
-    shifted a little from row to row, about half of every row (the crop's top and bottom rows
-    too, also shrunk): the terrain makes coloured columns on both sides of the name, and the
-    name's dark plate a run of uncoloured ones between them."""
+def _terrain_row(s: float, stripe: int = 8) -> np.ndarray:
+    """One dark name over bright khaki terrain that passes the colour test: patches ``stripe``
+    px wide, shifted a little from row to row, about half of every row (the crop's top and
+    bottom rows too, also shrunk): the terrain makes coloured columns on both sides of the
+    name, and the name's dark plate a run of uncoloured ones between them."""
     import cv2  # noqa: PLC0415
 
     rng = np.random.default_rng(1565)
     img = np.full((34, 420, 3), (70, 75, 80), np.uint8)
     for y, shift in enumerate(rng.integers(0, 4, 34)):
-        img[y, ((np.arange(420) + shift) // 8) % 2 == 0] = (90, 180, 200)
+        img[y, ((np.arange(420) + shift) // stripe) % 2 == 0] = (90, 180, 200)
     cv2.rectangle(img, (150, 5), (200, 29), (40, 20, 45), -1)
     cv2.putText(img, "Vo", (153, 25), cv2.FONT_HERSHEY_DUPLEX, 0.7, (80, 30, 75), 2)
     return _small(img, s)
@@ -414,3 +414,12 @@ def _plate_row(s: float) -> np.ndarray:
 def test_an_icon_in_a_dark_box_between_name_plates_keeps_its_gap(s: float) -> None:
     (ev,) = _parse(_plate_row(s), "KipperAlderan", s)
     assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+def test_a_names_dark_plate_over_long_terrain_stretches_splits_as_a_box(s: float) -> None:
+    # a limit, not a goal: with the terrain in 64 px stretches, under ICON_PATCHES patches
+    # beside the name's dark plate, the plate looks like an icon's dark box between two name
+    # plates and splits the name (see feed_parser's ICON_GAP comment)
+    evs = _parse(_terrain_row(s, stripe=64), "QuillmarshDove", s)
+    assert [e["type"] for e in evs] == ["kill"]

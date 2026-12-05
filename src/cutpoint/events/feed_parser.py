@@ -248,27 +248,28 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # out by the widths on both sides and the cut moved to the nearest word boundary within
 # ICON_SNAP characters (a space wins a tie). Measured on one VOD (solid and see-through
 # name boxes): most kill-line reads split with both names right, and of the other rows only a
-# menu tab row, whose right part _icon_name rejects. Only the widest gap counts: when it is
-# no icon gap, the line has none (a narrower one is a gap between letters, #1565). Background
-# is colour in both the crop's top and bottom rows (the background around the text) that
-# carries on to the crop's middle third; another feed row's text in an edge row leaves an
-# almost clear row (under ICON_CLEAR coloured) before it. The gap is no icon gap where both
-# rows are patchy colour, ICON_EDGE to ICON_PLATE of the row coloured, with ICON_EDGE or
-# more of each over the gap and carrying on into it the same way (terrain above and below an
-# icon's dark box between two name plates stops at the box), or over either side in ICON_PATCHES or more separate patches (a
-# name's plate, solid to the crop's edges, is one): the coloured columns there are terrain
-# behind the feed, not names, and the gap is a name's own text over it or dark background
-# between patches.
+# menu tab row, whose right part _icon_name rejects. Only the widest gap counts: when it is no
+# icon gap, the line has none (a narrower one is a gap between letters, #1565). Background is
+# colour in both the crop's top and bottom rows (the background around the text) that carries on
+# to the crop's middle third; another feed row's text in an edge row leaves an almost clear row
+# (under ICON_CLEAR coloured) before it. The gap is no icon gap where both rows are patchy colour,
+# ICON_EDGE to ICON_PLATE of the row coloured, with ICON_EDGE or more of each over the gap unless
+# that colour stops at a box (clear rows over the gap in both outer thirds, every row between them
+# under 2 ICON_CLEAR: terrain above and below an icon's dark box between two name plates), or over
+# either side in ICON_PATCHES or more separate patches (a name's plate, solid to the crop's edges,
+# is one): the coloured columns there are terrain behind the feed, not names, and the gap is a
+# name's own text over it or dark background between patches.
 # Measured: such terrain rows were 20-44% coloured, their edge rows too, over the gap or only
 # beside it, and no row under 33%; a dark feed's edge rows over an icon gap 0%, the next feed
-# row's text 38% of the bottom row, with rows of 0-7% between it and the line's own text; a
-# solid highlight plate, or a coloured underline or outline in the edge row, colours the whole
-# row (>= ICON_PLATE) and is kept, as before. Measured: name plates with an icon's dark box
-# between them, terrain in the edge rows (64% and 38%, 79% and 30% over the gap), the box's
-# own rows 0-7% over the gap. Lost to the side test (kept by the rule before #1565, accepted):
-# an icon in its own dark box between names drawn straight on terrain, as it looks like a dark
-# stretch of background under a name, and a crop so tight that its edge rows cut coloured
-# capitals.
+# row's text 38% of the bottom row, with rows of 0-7% between it and the line's own text; a solid
+# highlight plate, or a coloured underline or outline in the edge row, colours the whole row
+# (ICON_PLATE or more) and is kept, as before; name plates with an icon's dark box between them,
+# terrain in the edge rows (64% and 38%, 79% and 30% over the gap), the box's own rows 0-7% over
+# the gap. Lost to the side test (kept by the rule before #1565, accepted): an icon in its own
+# dark box between names drawn straight on terrain, as it looks like a dark stretch of background
+# under a name, and a crop so tight that its edge rows cut coloured capitals. Split although no
+# icon line (accepted): a name's own dark plate over terrain in long stretches, fewer than
+# ICON_PATCHES patches beside it, as it looks like an icon's dark box between name plates.
 # ICON_GAP is 1.2, not 1.0: a faded glyph and a space inside a name measured 1.00-1.10 crop
 # heights, weapon icons and bars between names 1.35-1.70 (#1565).
 ICON_GAP = 1.2
@@ -388,8 +389,9 @@ def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
     coloured over the gap, or over either side in :data:`ICON_PATCHES` or more separate
     patches (one name's solid plate is one). Not where a row of the crop's outer thirds is
     clear (under :data:`ICON_CLEAR`): an edge row's colour is then another feed row's text;
-    the gap's own colour counts only where it carries on into the gap's outer thirds the same
-    way (not around an icon's opaque box)."""
+    the colour over the gap does not count where it stops at an icon's opaque box (clear rows
+    over the gap in both outer thirds, every row between them under twice
+    :data:`ICON_CLEAR`)."""
     h, w = bgr.shape[:2]
     if h < 2:
         return False
@@ -413,8 +415,17 @@ def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
         return int(row[0]) + int(np.count_nonzero(row[1:] & ~row[:-1]))
 
     # over the gap, terrain behind the text carries on into it; colour that stops at an opaque
-    # box (an icon's dark box between name plates) is background around the box
-    if all(row[a:b].mean() >= ICON_EDGE for row in rows) and carries(coloured[:, a:b].mean(axis=1)):
+    # box (an icon's dark box between name plates: clear rows in both outer thirds, all rows
+    # between them under 2 ICON_CLEAR) is background around the box
+    gap = coloured[:, a:b].mean(axis=1)
+    clear = np.flatnonzero(gap < ICON_CLEAR)
+    box = bool(
+        clear.size
+        and clear[0] < third
+        and clear[-1] >= h - third
+        and (gap[clear[0] : clear[-1] + 1] < 2 * ICON_CLEAR).all()
+    )
+    if all(row[a:b].mean() >= ICON_EDGE for row in rows) and not box:
         return True
     return any(
         all(row[x:end].mean() >= ICON_EDGE and patches(row[x:end]) >= ICON_PATCHES for row in rows)
