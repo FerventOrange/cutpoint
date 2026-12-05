@@ -2134,7 +2134,7 @@ function dragFrame(final = false) {
   const now = performance.now();
   if (!final && now - d.seekAt >= DRAG_SEEK_MS) {
     d.seekAt = now;
-    seekTo(d.held ? c[d.which] : trimSeek(d.which), true); // a held sequence shows the edge frame itself
+    seekTo(d.held ? current()[d.which] : trimSeek(d.which), true); // a held sequence shows the edge frame itself
   }
   if (panned) d.raf = requestAnimationFrame(() => dragFrame()); // keeps panning while the pointer is held still
 }

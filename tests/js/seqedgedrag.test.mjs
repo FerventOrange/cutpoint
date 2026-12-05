@@ -56,11 +56,11 @@ test('dragging the end during sequence play pauses it: the playhead meeting the 
   m.ev(end, 'pointerdown', m.px(18));
   m.ev(end, 'pointermove', m.px(16)); // the edge moves behind the playhead
   await m.tick(200);
+  assert.equal(m.v.__media.currentTime, 16, 'the preview shows the edge frame');
   assert.equal(m.v.paused, true, 'playback waits for the release');
   await m.at(17.5);
   assert.equal(m.row(), 'h001', 'no move to the next clip');
   assert.equal(m.range('h001'), '0:10.00 to 0:16.00');
-  assert.equal(m.v.__media.currentTime, 17.5, 'paused where it was; the edge frame is shown by the seek');
 });
 
 test('releasing the edge plays the same clip on from a pre-roll before the new end', async (t) => {
