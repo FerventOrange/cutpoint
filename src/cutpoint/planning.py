@@ -20,6 +20,7 @@ Nothing here encodes or writes files (see :mod:`cutpoint.encode`).
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 from collections import OrderedDict
@@ -325,6 +326,45 @@ def pad(
     if clamped:
         record["clamped"] = clamped
     return round(new_start, 3), round(new_end, 3), record
+
+
+class PaddedPlan(Protocol):
+    """A planned clip as seen by :func:`split_padding` (its in/out are updated)."""
+
+    entry: dict[str, Any]  # moment / manifest entry: source, exact
+    start: float
+    end: float
+    keep: tuple[float, float]  # the picked moment, before padding
+    pad_rec: dict[str, Any] | None  # padding record (manifest ``extend``); None: not padded
+
+
+def split_padding[P: PaddedPlan](plans: list[P]) -> None:
+    """Padding never makes two clips of one source play the same footage (#1475, #1499): where
+    the padded ends of two clips whose picked moments do not overlap meet, the gap between the
+    moments is shared, each side getting half (what one side cannot use goes to the other).
+    Only padding is taken back, never footage of a picked moment. Exact clips are left out."""
+    by_source: dict[str, list[P]] = {}
+    for p in plans:
+        if p.entry.get("exact") is not True:
+            by_source.setdefault(p.entry["source"], []).append(p)
+    for group in by_source.values():
+        group.sort(key=lambda p: p.keep)
+        for a, b in itertools.pairwise(group):
+            gap = b.keep[0] - a.keep[1]
+            if gap < 0 or a.end <= b.start:
+                continue
+            pa = max(0.0, a.end - a.keep[1])
+            pb = max(0.0, b.keep[0] - b.start)
+            ta = min(pa, max(gap / 2, gap - pb))
+            tb = min(pb, gap - ta)
+            a.end, b.start = round(a.keep[1] + ta, 3), round(b.keep[0] - tb, 3)
+            for plan, side, got in ((a, "end", ta), (b, "start", tb)):
+                rec = plan.pad_rec
+                if rec is None:
+                    continue
+                rec["applied"][side] = round(got, 3)
+                if got < rec["requested"][side] - 0.001 and side not in rec.get("clamped", []):
+                    rec.setdefault("clamped", []).append(side)
 
 
 class SpeechPlan(Protocol):
