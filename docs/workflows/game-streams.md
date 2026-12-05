@@ -112,7 +112,7 @@ calls anything else but `kill_feed` becomes a `notice`. A `player_popup` proposa
 near the centre that tell the player what they just did, such as a kill with its points) becomes a
 `player_popup` region: a line there with a kill word (killed, destroyed, eliminated, or the
 preset's own `kill_words`) is a kill of the player, without `player_tags`; an assist word an assist;
-its other lines are read as notices. A popup kill within 6 s of a kill the feed read is that kill
+its other lines are read as notices, also a kill word followed by "by" and a word ("Foe downed by Kip": the player was killed), unless the line has points ("+150") or a count ("(x2)"), which keep it a kill (English "by" only). A popup kill within 6 s of a kill the feed read is that kill
 (the feed's row is credited to the player, `credit: "popup"`, and counted once); one within 6 s of
 a death of the player is dropped. A popup kill or assist read only on frames taken for a menu
 counts when it turns up more than 2 s after the screen it is on opened (gameplay the menu test
