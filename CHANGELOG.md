@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- HUD discovery's vision labels name a player's own score popup, whose kill lines count as the player's kills, and place regions on the game picture inside black bars; every discovered game is labelled again once (#1534, #1559).
+- HUD discovery's vision labels name a player's own score popup, whose kill lines count as the player's kills, and place regions on the game picture inside black bars; every discovered game is labelled again once; a popup line naming the player's killer is not their kill (#1534, #1559, #1576).
 
 - AI Chat cuts an exact amount of the edit ("trim 30 seconds", "cut the first 5 minutes") and picks the cut points at sentence ends (#1354).
 
@@ -30,8 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
 
 ### Fixed
-
-- A popup line that names the player's killer ("killed by Name") is no longer counted as their kill (#1576).
 
 - HUD discovery and OCR on vertical and letterboxed gameplay measure text sizes, region sizes, side feeds and centred text against the game picture itself, so feeds and banners there are found again; such footage is discovered and read again once (#1533).
 - AI Chat no longer makes a deleted project's folder again when it caches a timeline sheet (#1551).

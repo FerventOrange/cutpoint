@@ -133,7 +133,8 @@ class OcrParams:
 # whose last sightings were on menu frames ends at its last sighting kept (#1479)
 # 30: "player_popup" regions: their kill lines are the player's kills, paired with the feed's
 # (:func:`~cutpoint.events.ocr_read.pair_popup_kills`, #1534)
-GENERIC_VERSION = 30
+# 31: a player_popup kill line with "by" and a name is a notice, not the player's kill (#1576)
+GENERIC_VERSION = 31
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 

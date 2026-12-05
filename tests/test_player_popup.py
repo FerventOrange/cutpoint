@@ -94,16 +94,36 @@ def test_a_popup_line_naming_the_killer_is_no_kill_of_the_player() -> None:
     feed = {"kill_words": {"downed": "kill"}}
     both = (10.0, 11.0)
     for line, types in [
-        ("Foe downed by Kestrel", ["notice"]),
-        ("Foe DOWNED BY [AB] Kestrel +5", ["notice"]),
+        ("Foe downed by Kestrel", []),
+        ("Foe DOWNED BY [AB] Kestrel +5", []),
         ("Foe downed", ["kill"]),
         ("Foe downed (x2)", ["kill"]),
         ("Foe downed by +12", ["kill"]),
         ("Foe downed by (x2)", ["kill"]),
         ("Assist by Kestrel", ["assist"]),
+        ("Foe KILLED BY", []),
+        ("Foe eliminated by: Kestrel", []),
+        ("Foe killed by - Kestrel", []),
+        ("Foe killed by\u2013Kestrel", []),
+        ("Foe destroyed byKestrel", []),
+        ("Foe destroyed by -AB- Kestrel", []),
+        ("Foe destroyed by (AB) Kestrel", []),
+        ("Foe destroyed by \u00abAB\u00bb Kestrel", []),
+        ("Foe destroyed by +12", ["kill"]),
+        ("Foe destroyed by 12", ["kill"]),
+        ("Foe destroyed by ( x2 )", ["kill"]),
+        ("Foe destroyed bystander +5", ["kill"]),
     ]:
         frames = {t: {"popup": [line]} for t in both}
-        assert [e["type"] for e in _interpret(frames, feed=feed)] == types, line
+        got = [e["type"] for e in _interpret(frames, feed=feed)]
+        # [] stands for "no kill or assist" (a notice, or a banner when a phrase knows it)
+        assert (got == types) if types else not {"kill", "assist"} & set(got), line
+
+
+def test_a_killed_by_card_split_over_two_rows_is_no_kill() -> None:
+    frames = {t: {"popup": ["KILLED BY", "Kestrel"]} for t in (10.0, 11.0)}
+    events = _interpret(frames)
+    assert "kill" not in [e["type"] for e in events]
 
 
 def test_a_notice_region_reads_no_kill_from_the_same_lines() -> None:
