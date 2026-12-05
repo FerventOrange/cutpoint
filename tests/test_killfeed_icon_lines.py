@@ -365,10 +365,13 @@ def test_a_dark_stretch_between_terrain_patches_is_no_icon_gap(s: float) -> None
 
 
 @pytest.mark.parametrize("s", [1.0, LETTERBOX])
-def test_the_next_rows_text_in_the_bottom_rows_keeps_the_icon_gap(s: float) -> None:
+@pytest.mark.parametrize("edges", [["bottom"], ["top"], ["top", "bottom"]])
+def test_other_rows_text_at_the_crop_edges_keeps_the_icon_gap(s: float, edges: list) -> None:
+    # the feed rows above and below reach the crop's edge rows: red letter ends, 4 px deep
     img = np.ascontiguousarray(_icon_row(1.0))
-    for x in range(0, 420, 10):  # the tops of the next feed row's red letters
-        img[-2:, x : x + 4] = (40, 40, 210)
+    for x in range(0, 420, 10):
+        for edge in edges:
+            img[(slice(0, 4) if edge == "top" else slice(-4, None)), x : x + 4] = (40, 40, 210)
     (ev,) = _parse(_small(img, s), "KipperAlderan", s)
     assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
 

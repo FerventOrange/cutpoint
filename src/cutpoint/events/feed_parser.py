@@ -250,17 +250,23 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # name boxes): most kill-line reads split with both names right, and of the other rows only a
 # menu tab row, whose right part _icon_name rejects. Only the widest gap counts: when it is
 # no icon gap, the line has none (a narrower one is a gap between letters, #1565). Background
-# is colour in both the crop's top and bottom rows (the background around the text); another
-# feed row's text reaches only one of them. The gap is no icon gap where both rows are patchy
-# colour, ICON_EDGE to ICON_PLATE of the row coloured, with ICON_EDGE or more of each over
-# the gap, or over either side in ICON_PATCHES or more separate patches (a name's plate,
-# solid to the crop's edges, is one): the coloured columns there are terrain behind the feed,
-# not names, and the gap is a name's own text over it or dark background between patches.
+# is colour in both the crop's top and bottom rows (the background around the text) that
+# carries on to the crop's middle third; another feed row's text in an edge row leaves an
+# almost clear row (under ICON_CLEAR coloured) before it. The gap is no icon gap where both
+# rows are patchy colour, ICON_EDGE to ICON_PLATE of the row coloured, with ICON_EDGE or
+# more of each over the gap, or over either side in ICON_PATCHES or more separate patches (a
+# name's plate, solid to the crop's edges, is one): the coloured columns there are terrain
+# behind the feed, not names, and the gap is a name's own text over it or dark background
+# between patches.
 # Measured: such terrain rows were 20-44% coloured, their edge rows too, over the gap or only
-# beside it; a dark feed's edge rows over an icon gap 0%, the next feed row's text 38% of the
-# bottom row only; a solid highlight plate, or a coloured underline or outline in the edge
-# row, colours the whole row (>= ICON_PLATE) and is kept, as before. ICON_GAP is 1.2, not 1.0: a faded glyph and a space inside
-# a name measured 1.00-1.10 crop heights, weapon icons and bars between names 1.35-1.70 (#1565).
+# beside it, and no row under 33%; a dark feed's edge rows over an icon gap 0%, the next feed
+# row's text 38% of the bottom row, with rows of 0-7% between it and the line's own text; a
+# solid highlight plate, or a coloured underline or outline in the edge row, colours the whole
+# row (>= ICON_PLATE) and is kept, as before. Lost to the side test (kept by the rule before
+# #1565, accepted): an icon in its own dark box over terrain, as it looks like a dark stretch
+# of background under a name, and a crop so tight that its edge rows cut coloured capitals.
+# ICON_GAP is 1.2, not 1.0: a faded glyph and a space inside a name measured 1.00-1.10 crop
+# heights, weapon icons and bars between names 1.35-1.70 (#1565).
 ICON_GAP = 1.2
 # Two OCR boxes of one row are an icon line's names at this many box heights apart or more:
 # discovery's own test of an icon feed (discover.FEED_ICON_GAP). A space between words leaves
@@ -270,6 +276,7 @@ ICON_PAIR_GAP = 1.0
 ICON_EDGE = 0.2
 ICON_PLATE = 0.9
 ICON_PATCHES = 3
+ICON_CLEAR = ICON_EDGE / 4
 ICON_SAT = 60
 ICON_VAL = 90
 ICON_FILL = 0.3
@@ -375,13 +382,19 @@ def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
     text around the gap ``a:b``: its top and bottom rows both patchy colour
     (:data:`ICON_EDGE` to :data:`ICON_PLATE` of the row), each :data:`ICON_EDGE` or more
     coloured over the gap, or over either side in :data:`ICON_PATCHES` or more separate
-    patches (one name's solid plate is one). Another feed row's text reaches one of the rows
-    only."""
+    patches (one name's solid plate is one). Not where a row of the crop's outer thirds is
+    clear (under :data:`ICON_CLEAR`): an edge row's colour is then another feed row's text."""
     h, w = bgr.shape[:2]
     if h < 2:
         return False
-    rows = _coloured(bgr[[0, h - 1]])
+    coloured = _coloured(bgr)
+    rows = coloured[[0, h - 1]]
     if not all(ICON_EDGE <= row.mean() < ICON_PLATE for row in rows):
+        return False
+    # background carries on from the edge to the middle third; a clear row on the way means
+    # the edge row shows another feed row's text
+    cover, third = coloured.mean(axis=1), -(-h // 3)
+    if (cover[:third] < ICON_CLEAR).any() or (cover[h - third :] < ICON_CLEAR).any():
         return False
 
     def patches(row: np.ndarray) -> int:
