@@ -471,15 +471,16 @@ def split_name(text: str) -> tuple[str, str | None]:
 # What follows a kill word of a popup line that names who did it: "by Kip", "by: Kip", "by - Kip",
 # "by [AB] Kip", or "by" ending the line (the name on the next OCR row); not "by +12", "by 3",
 # "by (x2)". OCR may also glue a capitalised name to it ("byKip", not "bystander"; an all-caps
-# "BYKIP" is not found). English "by" only: a per-preset by-word is a follow-up (#1576)
-_NOT_NAME = r"(?![+\d]|[(\uff08]\s*[x\u00d7]?\s*\d)"
+# "BYKIP" is not found). English "by" only: a per-preset by-word is a follow-up (#1582)
+_NOT_NAME = r"(?!\+|\d[\d,.]*(?!\w)|[(\uff08]\s*[x\u00d7]?\s*\d)"
 _BY_NAME_RE = re.compile(
-    rf"\s*by(?:\s*$|\s*[:\-\u2013]?\s+{_NOT_NAME}\S|[:\-\u2013]\s*{_NOT_NAME}\S)", re.IGNORECASE
+    rf"\s*by(?:\s*[:\-\u2013.\u2026]*\s*$|\s*[:\-\u2013]?\s+{_NOT_NAME}\S|[:\-\u2013]\s*{_NOT_NAME}\S)",
+    re.IGNORECASE,
 )
 _BY_GLUED_RE = re.compile(r"\s*[Bb]y(?=[A-Z])")
 # A line that is scored ("+150", "+ 150", as the popup discovery reads a score) or counted
 # ("(x2)", "x2") stays the player's kill though it has "by <word>" ("killed by headshot +150")
-_SCORED_RE = re.compile(r"\+\s?\d|(?<![^\W\d_])[x\u00d7]\s*\d")
+_SCORED_RE = re.compile(r"\+\s*\d|(?<![^\W\d_])[x\u00d7]\s*\d+(?!\w)", re.IGNORECASE)
 KILL_WORD_GLUE = 7  # kill words this long may be joined to a name on one side
 # A chat line's mark before a row's kill word: "Kip: he got killed", "Kip (mod): he got killed",
 # "Kip [mod]: he got killed" (OCR also reads it full width)
