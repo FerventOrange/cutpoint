@@ -342,7 +342,7 @@ function reviewProposal(p) {
 }
 
 /** The Sequence tab's preview of S.proposal, the marks in the moments list, the storyboard's ghost cells and tags (#1578) and the rail's ghost handles. */
-export function renderProposal() {
+export function renderProposal({ storyboard = true } = {}) {
   const p = S.proposal;
   $('#panelSequence').classList.toggle('previewing', !!p);
   $('#propPanel').hidden = !p;
@@ -367,7 +367,7 @@ export function renderProposal() {
   $('#propOutput').hidden = !p?.output;
   renderPropBar();
   markMoments();
-  drawStoryboard();
+  if (storyboard) drawStoryboard(); // renderSequence draws it itself
   drawGhost();
 }
 
@@ -455,8 +455,9 @@ async function applyProposal() {
     if (entry.color) chooseColor(entry.color.after);
     if (entry.output) chooseOutput(entry.output.after); // the Export panel's settings, saved as the user's (#1385)
     S.proposal = null;
-    // the clips this change added are New on the storyboard until the next edit (remember clears them; #1578)
+    // the clips this change added are New on the storyboard until the sequence changes (#1578)
     S.chatNew = new Set((entry.diff ?? p.diff).filter((r) => r.after && r.changes.includes('added')).map((r) => r.id));
+    S.chatNewKey = key(); // New stays while the sequence is this one (sbPreview)
     S.history.push(entry);
     renderAfterSeqChange();
     renderChat();

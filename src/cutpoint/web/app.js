@@ -121,9 +121,10 @@ const S = {
   // or Discard: {id, summary, after, diff, base_key, seqKey, timing, ops}; seqKey: the sequence it was made on (baseOf its diff),
   // timing: the export settings it was planned with (planTiming's shape); ops: its ops
   proposal: null,
-  // the clips the last applied AI Chat change added (#1578): marked New on the storyboard until the next edit of the
-  // sequence (remember, undo or redo) or another project; in memory only
+  // the clips the last applied AI Chat change added (#1578): marked New on the storyboard until the sequence changes
+  // (chatNewKey), undo or redo, or another project; in memory only
   chatNew: new Set(),
+  chatNewKey: '', // key() of the sequence that Apply left: New shows only while the sequence is still that one
   chat: null, // {pid, provider, consent, turns: [{id, user, status, error, events}], error}: the open project's chat
   ai: null, // the assistant settings Settings shows (GET /api/settings' assistant); never a key
   turn: null, // {id, next}: the turn being polled
@@ -2257,7 +2258,6 @@ const snapshot = (withColor = false, withOutput = false) => ({
 
 /** Keep the sequence as it is before an edit (and the Color, with ``withColor``, and the export settings, with ``withOutput``); ``tag`` joins a quick run of the same edit (one trim point of one clip) into one step. */
 function remember(tag = null, withColor = false, withOutput = false) {
-  S.chatNew.clear(); // another change: the clips the AI Chat added are no longer New (an Apply marks its own after this)
   const now = performance.now();
   const last = S.undoTag;
   S.undoTag = tag ? { tag, at: now } : null;
@@ -3144,7 +3144,7 @@ function renderSequence() {
   renderRemoved();
   renderSeqPlay();
   renderStoryboard();
-  renderProposal();
+  renderProposal({ storyboard: false }); // the storyboard is drawn above, ghost cells and all
   askEdges();
 }
 
@@ -3187,7 +3187,7 @@ function drawStoryboard() {
 // proposal adds is a ghost cell (dashed, faded, "+ Suggested") after the clip it follows in the proposed order;
 // a ghost never takes the pointer or the focus, so drags and the arrow keys see only the sequence's blocks.
 // A clip it removes is struck through ("Removed"), one it moves, trims or renames has a tag. After Apply the
-// clips it added are New (S.chatNew) until the next edit.
+// clips it added are New (S.chatNew) until the sequence changes.
 const SB_CHANGE_TAGS = { moved: 'Moved', trimmed: 'Trimmed', lengthened: 'Lengthened', shortened: 'Shortened', relabelled: 'Renamed' };
 const SB_AUTO = (r) => (r.auto === 'spread' ? 'Auto-spread' : r.auto ? 'Auto-filled' : '');
 
@@ -3201,6 +3201,7 @@ function sbPreview() {
   const rows = new Map();
   const ghosts = new Map();
   const p = S.proposal;
+  if (S.chatNew.size && key() !== S.chatNewKey) S.chatNew.clear(); // the sequence changed since Apply: nothing is New any more
   if (!p) return { rows, ghosts };
   const inSeq = new Set(S.segments.map((s) => s.id));
   for (const r of p.diff) if (inSeq.has(r.id)) rows.set(r.id, r);
@@ -3255,7 +3256,8 @@ function drawSbRuler() {
   const list = $('#sbList');
   const total = sbLength();
   const width = list.clientWidth || 600;
-  el.hidden = !total || list.scrollWidth > width + 1 || !!list.querySelector('.sb-ghost'); // a ghost cell takes room the sequence's time has not
+  el.hidden = !total || list.scrollWidth > width + 1;
+  el.style.visibility = list.querySelector('.sb-ghost') ? 'hidden' : ''; // a ghost cell takes room the sequence's time has not; the row stays, so nothing below jumps
   if (el.hidden) return;
   const step = RULER_STEPS.find((x) => (x / total) * width >= SB_RULER_GAP) ?? RULER_STEPS.at(-1);
   const ticks = [];
@@ -5212,7 +5214,7 @@ function syncTiming() {
   }
   for (const id of ['#optLoudnorm', '#optCaptions', '#optFinalAudioFade']) timelineNote($(id), !video);
   renderAdvInUse();
-  if (S.proposal) renderProposal(); // its note says when the timing changed since it was proposed (#1385)
+  if (S.proposal) renderProposal({ storyboard: false }); // its note says when the timing changed since it was proposed (#1385)
 }
 
 /** Add to or take from ``el``'s tooltip and description the reason a timeline Output format turns it off. */

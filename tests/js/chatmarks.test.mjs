@@ -75,7 +75,7 @@ test('a previewed proposal shows its added clip as a ghost cell in place, its re
 
   // preview only: the sequence, its blocks and its arrow-key ring are as they were
   assert.deepEqual([...m.d.querySelectorAll('#sbList .sb-block')].map((b) => b.dataset.id), ['h001', 'h002']);
-  assert.equal(m.$('#sbRuler').hidden, true, 'the ruler would not line up with a ghost in the row');
+  assert.equal(m.$('#sbRuler').style.visibility, 'hidden', 'the ruler would not line up with a ghost in the row; its row stays');
 });
 
 test('Discard returns the storyboard to the sequence', async (t) => {
@@ -83,6 +83,7 @@ test('Discard returns the storyboard to the sequence', async (t) => {
   await m.propose();
   await m.click('#propDiscard');
   assert.deepEqual(m.board(), ['h001', 'h002']);
+  assert.equal(m.$('#sbRuler').style.visibility, '');
   assert.equal(m.$('#sbList .sb-tag'), null);
   assert.ok(!m.block('h002').classList.contains('sb-removed'));
   assert.equal(m.block('h001').getAttribute('aria-label'), 'Clip 1 of 2: Big laugh, 8.0 s');
@@ -179,4 +180,25 @@ test('New goes with Undo and Redo too', async (t) => {
   await m.click('#redoBtn');
   assert.deepEqual(m.board(), ['h001', 'h003']);
   assert.equal(m.$('#sbList .sb-block.sb-new'), null, 'undo and redo are edits: nothing is New after them');
+});
+
+test('trimming a moment outside the sequence keeps New: only a change of the sequence clears it', async (t) => {
+  const m = await page(t);
+  await m.propose();
+  await m.click('#propApply');
+  assert.ok(m.block('h003').classList.contains('sb-new'));
+  await m.click('#candList li[data-id=h002] [data-act=focus]'); // removed by the change: a draft, not in the sequence
+  const undos = () => m.$('#undoBtn').disabled;
+  const before = m.$('#cutRange').textContent;
+  m.$('#startHandle').dispatchEvent(new m.pg.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+  await m.pg.settle();
+  assert.notEqual(m.$('#cutRange').textContent, before, 'the moment was trimmed');
+  assert.equal(undos(), false);
+  assert.deepEqual(m.board(), ['h001', 'h003']);
+  assert.ok(m.block('h003').classList.contains('sb-new'), 'the sequence did not change');
+
+  await m.click('#candList li[data-id=h003] [data-act=focus]'); // in the sequence: its trim changes it
+  m.$('#startHandle').dispatchEvent(new m.pg.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+  await m.pg.settle();
+  assert.equal(m.$('#sbList .sb-block.sb-new'), null);
 });
