@@ -483,12 +483,14 @@ def test_a_new_line_of_a_letterboxed_picture_is_a_new_layout():
     assert reader._look(notice, crop)[1] is not None
 
 
-def test_a_letterboxed_score_is_enlarged_as_on_a_1080p_frame():
+def test_a_letterboxed_region_is_enlarged_no_more_than_on_its_frame():
+    # ``upscale`` x the frame's reference size, not the smaller picture's: 2.5 / 0.56 read a
+    # crop at 4.4x for minutes more and no events (#1565)
     score = Region("score", 900, 500, 40, 20, "score", gate="read", upscale=2.5)
     engine = _Boxes([])
     reader = _lb_reader(score, engine)
     reader._full_read(score, np.zeros((20, 40, 3), np.uint8))
-    f = 2.5 / LB_TEXT
+    f = 2.5 / LB_SCALE  # ~1.41, as before #1565
     assert engine.read == [(round(20 * f), round(40 * f), 3)]
 
 

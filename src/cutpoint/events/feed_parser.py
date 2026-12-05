@@ -248,12 +248,17 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # out by the widths on both sides and the cut moved to the nearest word boundary within
 # ICON_SNAP characters (a space wins a tie). Measured on one VOD (solid and see-through
 # name boxes): most kill-line reads split with both names right, and of the other rows only a
-# menu tab row, whose right part _icon_name rejects. A gap is no icon gap where the crop's top
-# or bottom row (the background around the text) is patchy colour, ICON_EDGE to ICON_PLATE of
-# that row coloured, and ICON_EDGE or more of it over the gap: the coloured columns there are
-# terrain behind the feed, not names, and the gap is a name's own text over it (#1565).
-# Measured: such terrain rows were 20-44% coloured, their edge rows too; a dark feed's edge rows
-# over an icon gap 0%; a solid highlight plate, or a coloured underline or outline in the edge
+# menu tab row, whose right part _icon_name rejects. Only the widest gap counts: when it is
+# no icon gap, the line has none (a narrower one is a gap between letters, #1565). Background
+# is colour in both the crop's top and bottom rows (the background around the text); another
+# feed row's text reaches only one of them. The gap is no icon gap where both rows are patchy
+# colour, ICON_EDGE to ICON_PLATE of the row coloured, with ICON_EDGE or more of each over
+# the gap, or over either side in ICON_PATCHES or more separate patches (a name's plate,
+# solid to the crop's edges, is one): the coloured columns there are terrain behind the feed,
+# not names, and the gap is a name's own text over it or dark background between patches.
+# Measured: such terrain rows were 20-44% coloured, their edge rows too, over the gap or only
+# beside it; a dark feed's edge rows over an icon gap 0%, the next feed row's text 38% of the
+# bottom row only; a solid highlight plate, or a coloured underline or outline in the edge
 # row, colours the whole row (>= ICON_PLATE) and is kept, as before. ICON_GAP is 1.2, not 1.0: a faded glyph and a space inside
 # a name measured 1.00-1.10 crop heights, weapon icons and bars between names 1.35-1.70 (#1565).
 ICON_GAP = 1.2
@@ -264,6 +269,7 @@ ICON_GAP = 1.2
 ICON_PAIR_GAP = 1.0
 ICON_EDGE = 0.2
 ICON_PLATE = 0.9
+ICON_PATCHES = 3
 ICON_SAT = 60
 ICON_VAL = 90
 ICON_FILL = 0.3
@@ -325,19 +331,14 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
 
     The icon gap is the widest run of uncoloured columns (:func:`column_colours`) at least
     :data:`ICON_GAP` crop heights wide with a crop height of coloured columns on both
-    sides, and over the gap neither its top nor its bottom row patchy colour
-    (:data:`ICON_EDGE` to :data:`ICON_PLATE` of the row coloured, :data:`ICON_EDGE` of it over
-    the gap: terrain behind the text makes coloured columns of no names); each name's colour is the most common one on its side. The text is cut at the
-    share of the width left of the gap (:func:`_icon_cut`)."""
+    sides, unless the crop's top and bottom rows both show patchy colour (:data:`ICON_EDGE`
+    to :data:`ICON_PLATE` of the row coloured) over the gap or beside it (:func:`_terrain`):
+    then the line has no icon gap, as no narrower gap is one either. Each name's colour is the
+    most common one on its side. The text is cut at the share of the width left of the gap
+    (:func:`_icon_cut`)."""
     h, w = bgr.shape[:2]
     cols = column_colours(bgr)
     on = np.array([c is not None for c in cols])
-    # the top and bottom rows of patchy colour (terrain), not a solid plate or line
-    patchy = [
-        row
-        for row in (_coloured(bgr[[0, h - 1]]) if h else [])
-        if ICON_EDGE <= row.mean() < ICON_PLATE
-    ]
     best: tuple[int, int] | None = None
     x = 0
     while x < w:
@@ -349,12 +350,11 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
             and end - x >= ICON_GAP * h
             and on[:x].sum() >= h
             and on[end:].sum() >= h
-            and not any(row[x:end].mean() >= ICON_EDGE for row in patchy)
             and (best is None or end - x > best[1] - best[0])
         ):
             best = (x, end)
         x = end
-    if best is None:
+    if best is None or _terrain(bgr, *best):
         return None
     a, b = best
     t = text.strip()
@@ -368,6 +368,32 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
         return max(set(named), key=named.count) if named else None
 
     return left, right, common(cols[:a]), common(cols[b:])
+
+
+def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
+    """Whether the coloured columns of an icon line's crop ``bgr`` are terrain behind the
+    text around the gap ``a:b``: its top and bottom rows both patchy colour
+    (:data:`ICON_EDGE` to :data:`ICON_PLATE` of the row), each :data:`ICON_EDGE` or more
+    coloured over the gap, or over either side in :data:`ICON_PATCHES` or more separate
+    patches (one name's solid plate is one). Another feed row's text reaches one of the rows
+    only."""
+    h, w = bgr.shape[:2]
+    if h < 2:
+        return False
+    rows = _coloured(bgr[[0, h - 1]])
+    if not all(ICON_EDGE <= row.mean() < ICON_PLATE for row in rows):
+        return False
+
+    def patches(row: np.ndarray) -> int:
+        return int(row[0]) + int(np.count_nonzero(row[1:] & ~row[:-1]))
+
+    if all(row[a:b].mean() >= ICON_EDGE for row in rows):
+        return True
+    return any(
+        all(row[x:end].mean() >= ICON_EDGE and patches(row[x:end]) >= ICON_PATCHES for row in rows)
+        for x, end in ((0, a), (b, w))
+        if end > x
+    )
 
 
 def _icon_name(text: str, min_len: int) -> bool:

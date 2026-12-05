@@ -6,7 +6,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from cutpoint.events.feed_parser import FeedParser, _icon_cut
+from cutpoint.events.feed_parser import FeedParser, _icon_cut, icon_split
 from cutpoint.events.tracker import EventTracker
 
 BLUE, ORANGE, BLACK, WHITE = (230, 140, 30), (30, 140, 240), (10, 10, 10), (255, 255, 255)
@@ -339,3 +339,47 @@ def test_a_faded_glyph_and_a_space_are_no_icon_gap(h: int) -> None:
 @pytest.mark.parametrize(("fill", "gap"), [("icon", 1.4), ("bar", 1.35)])
 def test_an_icon_or_a_weapon_bar_between_names_stays_a_kill(h: int, fill: str, gap: float) -> None:
     assert _kill_types(_gapped(h, gap, fill)) == ["kill"]
+
+
+# --------------------------------------------------------------------------- the row's own text
+
+
+def _dark_stretch_row(s: float) -> np.ndarray:
+    """One dim name over khaki terrain patches (as :func:`_terrain_row`) that leave a dark
+    stretch of background under the name's middle: no terrain over that gap, only beside it."""
+    import cv2  # noqa: PLC0415
+
+    rng = np.random.default_rng(1566)
+    img = np.full((34, 420, 3), (30, 30, 35), np.uint8)
+    for y, shift in enumerate(rng.integers(0, 4, 34)):
+        on = ((np.arange(420) + shift) // 8) % 2 == 0
+        on[150:260] = False
+        img[y, on] = (90, 180, 200)
+    cv2.putText(img, "Quillmarsh", (110, 25), cv2.FONT_HERSHEY_DUPLEX, 0.8, (60, 40, 70), 2)
+    return _small(img, s)
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+def test_a_dark_stretch_between_terrain_patches_is_no_icon_gap(s: float) -> None:
+    assert not any(e["type"] == "kill" for e in _parse(_dark_stretch_row(s), "QuillmarshDove", s))
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+def test_the_next_rows_text_in_the_bottom_rows_keeps_the_icon_gap(s: float) -> None:
+    img = np.ascontiguousarray(_icon_row(1.0))
+    for x in range(0, 420, 10):  # the tops of the next feed row's red letters
+        img[-2:, x : x + 4] = (40, 40, 210)
+    (ev,) = _parse(_small(img, s), "KipperAlderan", s)
+    assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
+
+
+def test_a_narrower_gap_is_not_taken_when_the_widest_is_terrain() -> None:
+    # two blue name boxes 1.4 heights apart, then terrain at both edges over a wider gap and
+    # an orange box: the wide gap is no icon gap, so the narrow one is no name boundary either
+    img = np.full((34, 430, 3), 30, np.uint8)
+    img[:, :100] = BLUE
+    img[:, 148:250] = BLUE
+    img[:, 360:] = ORANGE
+    for x in (250, 320):  # two patches: no terrain beside the narrow gap
+        img[[0, 1, 32, 33], x : x + 40] = (90, 180, 200)
+    assert icon_split(img, "KipperAlderanVo") is None

@@ -442,8 +442,8 @@ def _box_cy(b: list) -> Any:
 
 # The OCR read's text geometry on a frame that is not 16:9 (raw OCR cache key "geometry"): 1:
 # row tolerances, layout steps, row padding, feed gaps and ``upscale`` follow the source's
-# picture as ``min_text_h`` does (#1565)
-READ_GEOMETRY_VERSION = 1
+# picture as ``min_text_h`` does; 2: ``upscale`` follows the frame again (#1565)
+READ_GEOMETRY_VERSION = 2
 
 # Region kinds whose interpretation looks at pixels: only their reads keep a band.
 PIXEL_KINDS = ("feed",)
@@ -588,6 +588,9 @@ class OcrReader:
         self.params = params
         # frame px per reference px of text, as in :class:`Interpreter` (#1565)
         self.scale = scale * text_scale
+        # frame px per reference px of the whole frame: ``upscale`` is relative to it, so a
+        # region is never enlarged more than on a picture that fills the frame (#1565)
+        self.frame_scale = scale
         self.newest = -1 if newest == "bottom" else 0
         self.map = ref_map(*size)
         self.thumbs = any(r.gate == "det" for r in regions)  # the static-screen test
@@ -673,10 +676,11 @@ class OcrReader:
 
     def _full_read(self, r: Region, crop: np.ndarray) -> list[tuple[list, str, float]]:
         """Detection and recognition on the crop, enlarged first when ``r.upscale`` asks for
-        more than the decoded size (``upscale`` x the reference size, of the source's picture
-        on a frame that is not 16:9; ``upscale`` 1 reads the crop as decoded, whatever the
-        source's size); boxes in crop px."""
-        f = r.upscale / self.scale
+        more than the decoded size (``upscale`` x the reference size of the frame, also on a
+        smaller picture inside a frame that is not 16:9: enlarging by the picture's scale too
+        cost minutes for no events, #1565; ``upscale`` 1 reads the crop as decoded, whatever
+        the source's size); boxes in crop px."""
+        f = r.upscale / self.frame_scale
         if r.upscale == 1.0 or f <= 1.0:
             return self.engine(crop, MIN_TEXT_SCORE)
         import cv2  # noqa: PLC0415
