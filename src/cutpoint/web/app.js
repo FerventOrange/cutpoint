@@ -8,7 +8,7 @@ import { bindPlayer, cancelResume, clearStall, drop, els, ensureVideo, pendingSe
 import { ADV, initKindFilter, initMomentFilters, initMomentOrder, initSideTabs, initSplitters, initCaptions, initTheme, initVolume, KEYS, NERD, previewVolume, renderAdvInUse, setTheme, showAdvExport, syncFilterMenu, theme, VERBOSE } from './prefs.js';
 import { initStyleMenu, renderStyleMenu } from './style.js';
 // what chat.js, models.js, prefs.js, player.js and style.js use from here
-export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, outputChoice, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, setCaptions, shownName, showCaptions, showTab, srcOf, tenths };
+export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, drawStoryboard, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, outputChoice, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, setCaptions, shownName, showCaptions, showTab, srcOf, tenths };
 
 const MIN_CLIP = 0.1; // seconds
 const MARGIN = 10; // seconds: the least rail context around a moment; playback and trims use the whole source
@@ -121,6 +121,10 @@ const S = {
   // or Discard: {id, summary, after, diff, base_key, seqKey, timing, ops}; seqKey: the sequence it was made on (baseOf its diff),
   // timing: the export settings it was planned with (planTiming's shape); ops: its ops
   proposal: null,
+  // the clips the last applied AI Chat change added (#1578): marked New on the storyboard until the sequence changes
+  // (chatNewKey), undo or redo, or another project; in memory only
+  chatNew: new Set(),
+  chatNewKey: '', // key() of the sequence that Apply left: New shows only while the sequence is still that one
   chat: null, // {pid, provider, consent, turns: [{id, user, status, error, events}], error}: the open project's chat
   ai: null, // the assistant settings Settings shows (GET /api/settings' assistant); never a key
   turn: null, // {id, next}: the turn being polled
@@ -655,6 +659,7 @@ function resetWorkspace(segments, joins = []) {
   S.undoTag = null;
   S.proposal = null;
   S.pendingProposal = null;
+  S.chatNew.clear();
   S.shown = null;
   S.filters.source = ''; // a path of the project left
   S.kind = '';
@@ -2272,6 +2277,7 @@ function restore(from, to, done) {
   S.segments = s.segments;
   S.drafts = s.drafts;
   S.joins = s.joins;
+  S.chatNew.clear();
   if (s.color) chooseColor(s.color);
   if (s.output) chooseOutput(s.output);
   S.undoTag = null;
@@ -2386,6 +2392,9 @@ function dragDrop(e, i) {
   if (id) moveSeg(id, i);
 }
 
+/** A list's children that are clips of the sequence, in its order: the storyboard's ghost cells of a previewed proposal (#1578) are not. */
+const sbCells = (list) => [...list.children].filter((k) => !k.classList.contains('sb-ghost'));
+
 /** The gap between a list's children belongs to the list: route its drag events to the child nearest the pointer. */
 function gapDrag(list, kind, horiz) {
   const near = (e) => {
@@ -2393,14 +2402,14 @@ function gapDrag(list, kind, horiz) {
     const at = horiz ? e.clientX : e.clientY;
     let best = -1;
     let dist = Infinity;
-    [...list.children].forEach((k, i) => {
+    sbCells(list).forEach((k, i) => {
       const r = k.getBoundingClientRect();
       const d = Math.abs(at - (horiz ? r.left + r.right : r.top + r.bottom) / 2);
       if (d < dist) [best, dist] = [i, d];
     });
     return best;
   };
-  const hover = (e) => { const i = near(e); if (i >= 0) dragHover(e, list.children, i); };
+  const hover = (e) => { const i = near(e); if (i >= 0) dragHover(e, sbCells(list), i); };
   list.addEventListener('dragover', hover);
   list.addEventListener('dragenter', hover);
   list.addEventListener('drop', (e) => { const i = near(e); if (i >= 0) dragDrop(e, i); });
@@ -3135,7 +3144,7 @@ function renderSequence() {
   renderRemoved();
   renderSeqPlay();
   renderStoryboard();
-  renderProposal();
+  renderProposal({ storyboard: false }); // the storyboard is drawn above, ghost cells and all
   askEdges();
 }
 
@@ -3149,17 +3158,87 @@ function renderSequence() {
  */
 function renderStoryboard() {
   const segs = S.segments;
-  $('#storyboard').hidden = !segs.length;
+  const pv = sbPreview();
+  $('#storyboard').hidden = !segs.length && !pv.ghosts.size;
   const total = sbLength();
   $('#sbTotal').textContent = segs.length ? sbTotalText(total) : '';
   const stop = segs.some((s) => s.id === S.focus) ? S.focus : segs[0]?.id; // the block that holds the tab stop
   const had = $('#sbList').contains(document.activeElement) ? document.activeElement.dataset.id : null;
-  $('#sbList').replaceChildren(...segs.map((s, i) => sbBlock(s, i, segs.length, stop)));
+  const ghosts = (at) => (pv.ghosts.get(at) ?? []).map(sbGhost);
+  $('#sbList').replaceChildren(...ghosts(''), ...segs.flatMap((s, i) => [sbBlock(s, i, segs.length, stop, pv.rows.get(s.id)), ...ghosts(s.id)]));
   if (had) $(`#sbList .sb-block[data-id="${CSS.escape(had)}"]`)?.focus();
   markPlaying();
   drawSbRuler();
   drawSbHead();
   renderClipHead(); // a clip's place in the sequence may have changed
+}
+
+/** The storyboard again for the previewed AI Chat proposal (renderProposal): after a held clip's drag, as renderSequence waits for it. */
+function drawStoryboard() {
+  if (dragId || pressArmed) {
+    dragDirty = true;
+    return;
+  }
+  renderStoryboard();
+}
+
+// ---- the previewed AI Chat proposal on the storyboard (#1578) ----
+// Preview only: the blocks stay the working sequence, which playback, export and editing use. A clip the
+// proposal adds is a ghost cell (dashed, faded, "+ Suggested") after the clip it follows in the proposed order;
+// a ghost never takes the pointer or the focus, so drags and the arrow keys see only the sequence's blocks.
+// A clip it removes is struck through ("Removed"), one it moves, trims or renames has a tag. After Apply the
+// clips it added are New (S.chatNew) until the sequence changes.
+const SB_CHANGE_TAGS = { moved: 'Moved', trimmed: 'Trimmed', lengthened: 'Lengthened', shortened: 'Shortened', relabelled: 'Renamed' };
+const SB_AUTO = (r) => (r.auto === 'spread' ? 'Auto-spread' : r.auto ? 'Auto-filled' : '');
+
+/**
+ * S.proposal's rows for the storyboard: ``rows``, its diff row of each clip in the sequence; ``ghosts``, the
+ * rows it adds that the sequence does not have, by the id of the sequence's clip they follow in the proposed
+ * order ('' for the start). Correct for a sequence changed since it was proposed: a clip added meanwhile is
+ * no ghost, one removed meanwhile is not marked, and a ghost follows the nearest clip still there.
+ */
+function sbPreview() {
+  const rows = new Map();
+  const ghosts = new Map();
+  const p = S.proposal;
+  if (S.chatNew.size && key() !== S.chatNewKey) S.chatNew.clear(); // the sequence changed since Apply: nothing is New any more
+  if (!p) return { rows, ghosts };
+  const inSeq = new Set(S.segments.map((s) => s.id));
+  for (const r of p.diff) if (inSeq.has(r.id)) rows.set(r.id, r);
+  let at = '';
+  for (const r of p.diff.filter((x) => x.after).sort((a, b) => a.after.pos - b.after.pos)) {
+    if (inSeq.has(r.id)) at = r.id;
+    else if (r.changes.includes('added')) ghosts.set(at, [...(ghosts.get(at) ?? []), r]);
+  }
+  return { rows, ghosts };
+}
+
+/** A clip the previewed proposal adds: a cell of its proposed length that reads "+ Suggested" and its name; not a control. */
+function sbGhost(r) {
+  const cand = cands().find((c) => c.id === r.id);
+  const name = shownName(cand, r.after.label ?? r.label) || r.id;
+  const len = Math.max(0, r.after.end - r.after.start);
+  const auto = SB_AUTO(r);
+  return h('div', {
+    class: 'sb-ghost', 'data-id': r.id, 'data-kind': kindOf(cand), style: `flex-grow: ${Math.max(len, 0.1).toFixed(2)}`, role: 'img',
+    'aria-label': `Suggested clip, position ${r.after.pos}: ${name}, ${len.toFixed(1)} s${auto ? `, ${auto}` : ''}. Not in the sequence until you apply the proposal.`,
+  }, h('span', { class: 'sb-tag sb-added', 'aria-hidden': 'true', text: '+ Suggested' }), h('span', { class: 'sb-name', 'aria-hidden': 'true', text: name }));
+}
+
+/** A block's marks from the previewed proposal's row ``r`` and S.chatNew: [class (of the block and its tag), tag text, words for its label]. */
+function sbMarks(s, r) {
+  const out = [];
+  if (S.chatNew.has(s.id)) out.push(['sb-new', 'New', 'New, added by the AI Chat']);
+  if (!r) return out;
+  if (r.changes.includes('removed')) out.push(['sb-removed', 'Removed', 'The proposal removes it']);
+  const ch = r.changes.filter((c) => SB_CHANGE_TAGS[c]);
+  if (ch.length) {
+    const words = ch.map((c) => (c === 'moved' && r.after ? `moved to position ${r.after.pos}` : SB_CHANGE_TAGS[c].toLowerCase()));
+    out.push(['sb-changed', ch.map((c) => SB_CHANGE_TAGS[c]).join(', '), `The proposal: ${words.join(', ')}`]);
+  }
+  const auto = SB_AUTO(r);
+  if (auto) out.push(['sb-auto', auto, auto]);
+  return out;
 }
 
 /** "26 clips · 3:28", and "of ~4:00" after it when a target is set (the same words as the footer). */
@@ -3178,6 +3257,7 @@ function drawSbRuler() {
   const total = sbLength();
   const width = list.clientWidth || 600;
   el.hidden = !total || list.scrollWidth > width + 1;
+  el.style.visibility = list.querySelector('.sb-ghost') ? 'hidden' : ''; // a ghost cell takes room the sequence's time has not; the row stays, so nothing below jumps
   if (el.hidden) return;
   const step = RULER_STEPS.find((x) => (x / total) * width >= SB_RULER_GAP) ?? RULER_STEPS.at(-1);
   const ticks = [];
@@ -3207,16 +3287,18 @@ new ResizeObserver(() => {
 }).observe($('#sbList'));
 $('#sbList').addEventListener('scroll', () => drawSbHead());
 
-function sbBlock(s, i, n, stop) {
+function sbBlock(s, i, n, stop, row = null) {
   const cand = cands().find((c) => c.id === s.id);
   const name = shownName(cand, s.label) || s.id;
   const len = exportedLen(s);
   const kind = kindOf(cand);
-  const cells = () => [...$('#sbList').children];
+  const cells = () => sbCells($('#sbList'));
+  const marks = sbMarks(s, row);
+  const said = marks.length ? `. ${sentence(marks.map((m) => m[2]).join('; '))}` : '';
   const b = h('button', {
-    type: 'button', class: `sb-block${seqNow() === s.id ? ' playing' : ''}`, 'data-id': s.id, 'data-kind': kind,
-    tabindex: s.id === stop ? 0 : -1, title: `${i + 1}. ${name}, ${len.toFixed(1)} s`, 'aria-current': s.id === S.focus ? 'true' : null,
-    'aria-label': `Clip ${i + 1} of ${n}: ${name}, ${len.toFixed(1)} s`,
+    type: 'button', class: ['sb-block', ...(seqNow() === s.id ? ['playing'] : []), ...marks.map((m) => m[0])].join(' '), 'data-id': s.id, 'data-kind': kind,
+    tabindex: s.id === stop ? 0 : -1, title: `${i + 1}. ${name}, ${len.toFixed(1)} s${said}`, 'aria-current': s.id === S.focus ? 'true' : null,
+    'aria-label': `Clip ${i + 1} of ${n}: ${name}, ${len.toFixed(1)} s${said}`,
     onclick: () => focusMoment(s.id),
     ondblclick: () => seqStart(s.id),
     onkeydown: (e) => {
@@ -3234,7 +3316,8 @@ function sbBlock(s, i, n, stop) {
       for (const el of sbBlocks()) el.tabIndex = el === next ? 0 : -1;
       next.focus();
     },
-  }, h('span', { class: 'sb-n tc', 'aria-hidden': 'true', text: String(i + 1) }));
+  }, h('span', { class: 'sb-n tc', 'aria-hidden': 'true', text: String(i + 1) }),
+  ...marks.map(([cls, text]) => h('span', { class: `sb-tag ${cls}`, 'aria-hidden': 'true', text })));
   // the cell is what drags (a draggable <button> does not drag in Firefox)
   const cell = h('div', {
     class: 'sb-cell', style: `flex-grow: ${Math.max(len, 0.1).toFixed(2)}`, draggable: true,
@@ -5131,7 +5214,7 @@ function syncTiming() {
   }
   for (const id of ['#optLoudnorm', '#optCaptions', '#optFinalAudioFade']) timelineNote($(id), !video);
   renderAdvInUse();
-  if (S.proposal) renderProposal(); // its note says when the timing changed since it was proposed (#1385)
+  if (S.proposal) renderProposal({ storyboard: false }); // its note says when the timing changed since it was proposed (#1385)
 }
 
 /** Add to or take from ``el``'s tooltip and description the reason a timeline Output format turns it off. */
