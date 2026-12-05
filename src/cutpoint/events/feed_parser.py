@@ -468,6 +468,8 @@ def split_name(text: str) -> tuple[str, str | None]:
     return t.strip(" -_>"), None
 
 
+# What follows a kill word of a popup line that names who did it: "by Kip" (not "by +12")
+_BY_NAME_RE = re.compile(r"\s*by\s+\[?[^\W_]", re.IGNORECASE)
 KILL_WORD_GLUE = 7  # kill words this long may be joined to a name on one side
 # A chat line's mark before a row's kill word: "Kip: he got killed", "Kip (mod): he got killed",
 # "Kip [mod]: he got killed" (OCR also reads it full width)
@@ -685,9 +687,15 @@ class FeedParser:
         """The verb of a line of the player's own popup (a ``player_popup`` region: "Unit
         destroyed +12"): that of its longest kill word, of :data:`DEFAULT_KILL_WORDS` and the
         preset's own ``kill_words`` (whole words, as :meth:`_word_split`), or None. Who did it
-        needs no name: the popup tells the player what they did."""
+        needs no name: the popup tells the player what they did. A kill word followed by "by"
+        and a name ("Foe downed by Kip") says the player was killed: None, so the line is a
+        notice, not their kill (#1576). An assist keeps its verb."""
         sp = self._word_split(line, self.popup_words)
-        return sp[2] if sp else None
+        if sp is None:
+            return None
+        if sp[2] == "kill" and _BY_NAME_RE.match(sp[1]):
+            return None
+        return sp[2]
 
     def parse(self, img: np.ndarray, items: list[tuple[list, str, float]]) -> list[dict[str, Any]]:
         """Events (dicts with ``type`` and ``key``) for one OCR'd feed crop."""

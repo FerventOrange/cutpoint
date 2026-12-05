@@ -88,6 +88,24 @@ def test_the_preset_kill_words_read_the_popup_too() -> None:
     assert [e["type"] for e in _interpret(frames, feed={"kill_words": words})] == ["kill"]
 
 
+def test_a_popup_line_naming_the_killer_is_no_kill_of_the_player() -> None:
+    """#1576: "Foe downed by Kestrel" says the player was killed; it is a notice. Plain and
+    counter lines, "by" with no name, and an assist still read as before."""
+    feed = {"kill_words": {"downed": "kill"}}
+    both = (10.0, 11.0)
+    for line, types in [
+        ("Foe downed by Kestrel", ["notice"]),
+        ("Foe DOWNED BY [AB] Kestrel +5", ["notice"]),
+        ("Foe downed", ["kill"]),
+        ("Foe downed (x2)", ["kill"]),
+        ("Foe downed by +12", ["kill"]),
+        ("Foe downed by (x2)", ["kill"]),
+        ("Assist by Kestrel", ["assist"]),
+    ]:
+        frames = {t: {"popup": [line]} for t in both}
+        assert [e["type"] for e in _interpret(frames, feed=feed)] == types, line
+
+
 def test_a_notice_region_reads_no_kill_from_the_same_lines() -> None:
     notice = Region("popup", 660, 760, 600, 160, "notice", gate="read", every=1)
     frames = {t: {"popup": ["Unit destroyed +12"]} for t in (10.0, 11.0)}
