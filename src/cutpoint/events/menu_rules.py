@@ -123,6 +123,20 @@ class MenuParams:
     # Measured on footage of two games (four clips): this cleared a 12 s and a 7 s stretch of
     # gameplay beside a busy feed, kept a lobby whose five lines sit in the feed's area (merged into
     # one, it lost 11 s of menu) and every other menu span, and lost no event.
+    # Labels that move with the camera are no screen (#1573): a busy HUD's world labels (markers,
+    # names over targets) come and go in groups after each respawn and pass the bar above. A line
+    # read at least text_move_reads times whose height on screen (the centre of its row, reference
+    # px) spans at least text_move_px across its reads and that never had a "keep" frame (a read
+    # of its region skipped because no text row there moved, :func:`~cutpoint.events.ocr_read`'s
+    # det gate) does not count as a staying line in the text rule (``moving`` of
+    # :func:`menu_rules`). Measured on six sources: the world labels moved 30-390 px and never
+    # had a keep frame; without them a busy-HUD source lost about 83 s of text frames. Menu lines
+    # on four labelled sources never spread text_move_px or more without keep frames: list rows
+    # the tracker merges into one line jump between fixed rows (up to 430 px) but the menu holds
+    # still between the jumps (4-21 keep frames), and a height alone lost 38 s of menus on one
+    # source. A region read in full every time has no keep frames, so its lines always count.
+    text_move_px: float = 48.0
+    text_move_reads: int = 2
     text_lines: int = 5
     text_together: int = 3
     text_hud_share: float = 0.5
@@ -393,6 +407,21 @@ def staying_lines(
     return out
 
 
+def still_lines(
+    text_spans: list[tuple[float, float]],
+    text_keys: list[Any] | None = None,
+    moving: list[bool] | None = None,
+) -> tuple[list[tuple[float, float]], list[Any] | None]:
+    """``text_spans`` and their ``text_keys`` without the lines ``moving`` marks (one flag per
+    span; see :attr:`MenuParams.text_move_px`), for the text rule."""
+    if moving is None:
+        return text_spans, text_keys
+    spans = [s for s, m in zip(text_spans, moving, strict=True) if not m]
+    if text_keys is None:
+        return spans, None
+    return spans, [k for k, m in zip(text_keys, moving, strict=True) if not m]
+
+
 def text_frames(
     frames: list[dict[str, Any]],
     text_spans: list[tuple[float, float]],
@@ -436,6 +465,7 @@ def menu_rules(
     text_spans: list[tuple[float, float]] | None = None,
     text_keys: list[Any] | None = None,
     max_gap: float = MENU.static_max_gap_s,
+    moving: list[bool] | None = None,
 ) -> tuple[dict[Any, str], dict[str, float]]:
     """Which of ``frames`` of one source are menu and scoreboard frames.
 
@@ -457,7 +487,8 @@ def menu_rules(
     ``jump`` thresholds, inf when off, the ``static_s`` (with new menu text,
     ``text_spans``), ``static_bare_s`` (without, near menu frames) and ``static_diff`` of the static
     rule, which runs only with ``feed_times``, and the ``text_lines`` of the text
-    rule (:func:`text_frames`, with ``text_keys``, ``max_gap`` and ``feed_times``), which runs
+    rule (:func:`text_frames`, with ``text_keys``, ``max_gap`` and ``feed_times``, and without the
+    ``text_spans`` that ``moving`` marks, see :attr:`MenuParams.text_move_px`), which runs
     only with ``feed_times`` and ``text_spans``)."""
     params = MENU.boxes
     median = float(np.median([len(f["boxes"]) for f in frames])) if frames else 0.0
@@ -466,7 +497,8 @@ def menu_rules(
         params = replace(params, menu_jump=float("inf"))
     keep = {f["id"] for f in gameplay_frames(frames, params)}
     on = feed_times is not None and text_spans is not None
-    texts = text_frames(frames, text_spans or [], text_keys, max_gap, feed_times) if on else set()
+    spans, keys = still_lines(text_spans or [], text_keys, moving)
+    texts = text_frames(frames, spans, keys, max_gap, feed_times) if on else set()
     rules = {}
     for f in frames:
         if f["id"] not in keep:
@@ -536,12 +568,13 @@ def _log_menu_frames(
     text_spans: list[tuple[float, float]] | None = None,
     text_keys: list[Any] | None = None,
     max_gap: float = MENU.static_max_gap_s,
+    moving: list[bool] | None = None,
 ) -> None:
     """One DEBUG line per frame that is a menu or has an OCR sighting: its numbers and
     the rule that fired, no OCR text (logs get shared). ``menu text`` tells whether
     the frame's still part shows new menu text (``-``: not in such a part);
-    ``staying lines`` counts its :func:`staying_lines` and how many of them were first
-    read together (text rule)."""
+    ``staying lines`` counts its :func:`staying_lines` (without the lines ``moving`` marks) and
+    how many of them were first read together (text rule)."""
     seen: dict[float, int] = {}
     for e in events:
         for t in e["_times"]:
@@ -557,7 +590,8 @@ def _log_menu_frames(
 
     stays = dict.fromkeys((f["id"] for f in frames), (0, 0))
     if text_spans is not None:
-        shown = staying_lines(frames, text_spans, text_keys, max_gap)
+        spans, keys = still_lines(text_spans, text_keys, moving)
+        shown = staying_lines(frames, spans, keys, max_gap)
         stays = dict(zip((f["id"] for f in frames), shown, strict=True))
 
     def off(v: float, fmt: str) -> str:
