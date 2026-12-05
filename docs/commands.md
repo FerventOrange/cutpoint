@@ -1064,8 +1064,13 @@ is made exact the same way. An edge that is on no `find_words` hit is moved as b
 - A new proposal is previewed in the Sequence tab as soon as it arrives; Preview shows it again: each row is
   marked Added, Moved (old to new position), Trimmed (old to new times) or Renamed, removed clips are
   listed as Removed, the moments are marked in the Moments list, and the trim rail shows the new
-  start and end as dashed edges. Apply replaces the working sequence (Save keeps it, Undo takes
-  it back); Discard drops the preview. Up to three alternative suggestions are previewed the same
+  start and end as dashed edges. The Storyboard shows each clip the proposal adds as a dashed,
+  faded cell marked "+ Suggested" where it would go, strikes through the clips it removes
+  ("Removed") and tags the ones it moves, trims or renames. These cells are only a preview:
+  clicking, dragging and playing still act on the sequence as it is. Apply replaces the working
+  sequence (Save keeps it, Undo takes it back) and marks the clips it added "New" on the
+  Storyboard until your next change to the sequence (an edit, Undo or Redo, or another applied
+  change) or until you open another project. Discard drops the preview. Up to three alternative suggestions are previewed the same
   way. If the sequence changed since the proposal was made (a note says so; an applied
   proposal's button reads "Review again"), Apply makes the change on the current sequence and
   says so, or tells you to discard it and ask again when it no longer fits. While Apply waits,

@@ -1,12 +1,12 @@
 // cutpoint editing workspace: AI Chat, its proposals and ranking cards (#346, #902).
 import { api } from './api.js';
 import { $, baseName, filtersOn, fmt, fmtLen, h, kindOf, markdown, momentMatches, namedFolders, NO_FILTERS, svg } from './util.js';
-import { addSeg, analyzeAgain, banner, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, drawGhost, filterLabel, focusMoment, icon, keepDraft, key, outputChoice, planTiming, preserveFocus, refreshProject, remember, renderAfterSeqChange, renderMoments, revealFolder, revealRow, S, sentence, seqHome, shownName, showTab } from './app.js';
+import { addSeg, analyzeAgain, banner, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, drawGhost, drawStoryboard, filterLabel, focusMoment, icon, keepDraft, key, outputChoice, planTiming, preserveFocus, refreshProject, remember, renderAfterSeqChange, renderMoments, revealFolder, revealRow, S, sentence, seqHome, shownName, showTab } from './app.js';
 
 // ---------- AI Chat (#346) ----------
 // A turn is posted with the working sequence and polled like a job. The assistant only proposes: a
-// proposal is previewed (S.proposal: the Sequence tab, the moments list and ghost trim handles on
-// the rail) until Apply replaces the working sequence, which Save and Export use as before. Text
+// proposal is previewed (S.proposal: the Sequence tab, the moments list, ghost cells and tags on the
+// storyboard and ghost trim handles on the rail) until Apply replaces the working sequence, which Save and Export use as before. Text
 // from the model or the project is only ever set as text (h()'s text, textContent), never as markup.
 
 const CHAT_POLL_MS = 1000;
@@ -341,8 +341,8 @@ function reviewProposal(p) {
   $('#propTitle').focus();
 }
 
-/** The Sequence tab's preview of S.proposal, the marks in the moments list and the rail's ghost handles. */
-export function renderProposal() {
+/** The Sequence tab's preview of S.proposal, the marks in the moments list, the storyboard's ghost cells and tags (#1578) and the rail's ghost handles. */
+export function renderProposal({ storyboard = true } = {}) {
   const p = S.proposal;
   $('#panelSequence').classList.toggle('previewing', !!p);
   $('#propPanel').hidden = !p;
@@ -367,6 +367,7 @@ export function renderProposal() {
   $('#propOutput').hidden = !p?.output;
   renderPropBar();
   markMoments();
+  if (storyboard) drawStoryboard(); // renderSequence draws it itself
   drawGhost();
 }
 
@@ -454,6 +455,9 @@ async function applyProposal() {
     if (entry.color) chooseColor(entry.color.after);
     if (entry.output) chooseOutput(entry.output.after); // the Export panel's settings, saved as the user's (#1385)
     S.proposal = null;
+    // the clips this change added are New on the storyboard until the sequence changes (#1578)
+    S.chatNew = new Set((entry.diff ?? p.diff).filter((r) => r.after && r.changes.includes('added')).map((r) => r.id));
+    S.chatNewKey = key(); // New stays while the sequence is this one (sbPreview)
     S.history.push(entry);
     renderAfterSeqChange();
     renderChat();

@@ -54,6 +54,9 @@
   --thumb-scrim: rgba(0, 0, 0, 0.55);
   --thumb-scrim-ink: #f2b347;
   --scrim-muted: #c4c9d2; /* 6:1 or more over the scrim on a white frame */
+  --scrim-ok: #94d6a8; /* marks on the scrim and the storyboard's dark blocks (#1578), in every theme */
+  --scrim-bad: #ff8d85;
+  --scrim-gold: #e0b450;
   --scrim-deep: rgb(20 23 28 / 0.9); /* groups on the scrim */
   --scrim-raise: #3a3f48;
   --scrim-hover: #4a505b;
@@ -906,6 +909,27 @@ body.tips-off .flag-tip { display: none; }
 .sb-block[aria-current="true"] { box-shadow: inset 0 0 0 2px var(--amber); }
 .sb-block.playing .sb-n { font-weight: 700; text-decoration: underline; }
 .sb-block:focus-visible { outline: 2px solid var(--scrim-ink); outline-offset: -4px; } /* inside: .sb-list clips what is outside it; clear of the current block's amber */
+/* the previewed AI Chat proposal (#1578): its added clips as ghost cells (dashed, faded, never the pointer's),
+   the clips it removes struck through, a tag on the ones it changes; after Apply, the clips it added are New.
+   Each mark has a word too, never colour alone */
+.sb-tag { flex: none; margin-left: var(--space-1); padding: 0 var(--space-0); border: 1px solid currentColor; border-radius: var(--radius-xs); font-size: var(--fs-caption); line-height: 14px; white-space: nowrap; }
+/* the blocks are dark in every theme (the scrim or a dark kind tint): the marks take the scrim's colours, as .transport does */
+.sb-tag.sb-added, .sb-tag.sb-new { color: var(--scrim-ok); }
+.sb-tag.sb-removed { color: var(--scrim-bad); }
+.sb-tag.sb-changed { color: var(--scrim-gold); }
+.sb-tag.sb-auto { color: var(--scrim-muted); border-style: dashed; }
+.sb-block.sb-removed, .sb-block.sb-new { position: relative; }
+.sb-block.sb-removed .sb-n { opacity: 0.7; text-decoration: line-through; } /* only the number fades: the tag keeps its contrast */
+.sb-block.sb-removed::after { content: ""; position: absolute; inset: 50% 0 auto; border-top: 2px solid var(--scrim-bad); pointer-events: none; } /* struck through */
+.sb-block.sb-new { box-shadow: inset 0 0 0 2px var(--scrim-ok); }
+.sb-block .sb-tag { position: relative; z-index: 1; background: var(--kt); } /* above the strike line, still readable */
+.sb-block.sb-new[aria-current="true"] { box-shadow: inset 0 0 0 2px var(--amber), inset 0 0 0 4px var(--scrim-ok); }
+.sb-ghost {
+  flex: 1 1 0; min-width: 3px; display: flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-1); overflow: hidden;
+  border: 2px dashed var(--scrim-ok); border-radius: var(--radius-xs); background: var(--scrim); color: var(--scrim-ink); font-size: var(--fs-caption); pointer-events: none;
+}
+.sb-ghost .sb-tag { margin-left: 0; }
+.sb-ghost .sb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.7; } /* faded: a preview; the tag keeps its contrast */
 
 /* Cut mode: the join of two neighbouring clips in place of the player, the trim rows and the storyboard.
    The player comes back over the two frames while "Play across the cut" runs. */
