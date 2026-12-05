@@ -95,7 +95,7 @@ def test_a_popup_line_naming_the_killer_is_no_kill_of_the_player() -> None:
     both = (10.0, 11.0)
     for line, types in [
         ("Foe downed by Kestrel", []),
-        ("Foe DOWNED BY [AB] Kestrel +5", []),
+        ("Foe DOWNED BY [AB] Kestrel", []),
         ("Foe downed", ["kill"]),
         ("Foe downed (x2)", ["kill"]),
         ("Foe downed by +12", ["kill"]),
@@ -109,6 +109,14 @@ def test_a_popup_line_naming_the_killer_is_no_kill_of_the_player() -> None:
         ("Foe destroyed by -AB- Kestrel", []),
         ("Foe destroyed by (AB) Kestrel", []),
         ("Foe destroyed by \u00abAB\u00bb Kestrel", []),
+        ("Foe destroyed by headshot", []),
+        ("Foe KILLED BY HEADSHOT", []),
+        # points or a count keep it the player's kill (Q146)
+        ("Enemy killed by headshot +150", ["kill"]),
+        ("Enemy KILLED BY HEADSHOT + 150", ["kill"]),
+        ("Foe downed by Kestrel (x2)", ["kill"]),
+        ("Foe downed by Kestrel x2", ["kill"]),
+        ("Foe DOWNED BY [AB] Kestrel +5", ["kill"]),
         ("Foe destroyed by +12", ["kill"]),
         ("Foe destroyed by 12", ["kill"]),
         ("Foe destroyed by ( x2 )", ["kill"]),
