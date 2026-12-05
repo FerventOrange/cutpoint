@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Storyboard shows the AI Chat's suggested clips in place while a proposal is previewed, and marks the clips an applied change added as New until the next edit (#1578).
 
-- HUD discovery's vision labels name a player's own score popup, whose kill lines count as the player's kills, and place regions on the game picture inside black bars; every discovered game is labelled again once (#1534, #1559).
+- HUD discovery's vision labels name a player's own score popup, whose kill lines count as the player's kills, and place regions on the game picture inside black bars; every discovered game is labelled again once; a popup line naming the player's killer is not their kill (#1534, #1559, #1576).
 
 - AI Chat cuts an exact amount of the edit ("trim 30 seconds", "cut the first 5 minutes") and picks the cut points at sentence ends (#1354).
 

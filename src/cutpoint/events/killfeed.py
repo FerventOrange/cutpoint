@@ -134,9 +134,10 @@ class OcrParams:
 # whose last sightings were on menu frames ends at its last sighting kept (#1479)
 # 30: "player_popup" regions: their kill lines are the player's kills, paired with the feed's
 # (:func:`~cutpoint.events.ocr_read.pair_popup_kills`, #1534)
+# 31: a player_popup kill line with "by" and a name is a notice, not the player's kill (#1576)
 # 32: one OCR box splits into an icon line's names at its widest gap only, at least
 # ICON_GAP 1.2 crop heights, and not where terrain makes the coloured columns
-# (:func:`~cutpoint.events.feed_parser.icon_split`, #1565); 31 is #1576's
+# (:func:`~cutpoint.events.feed_parser.icon_split`, #1565)
 GENERIC_VERSION = 32
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2

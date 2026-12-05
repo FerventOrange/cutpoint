@@ -88,6 +88,64 @@ def test_the_preset_kill_words_read_the_popup_too() -> None:
     assert [e["type"] for e in _interpret(frames, feed={"kill_words": words})] == ["kill"]
 
 
+def test_a_popup_line_naming_the_killer_is_no_kill_of_the_player() -> None:
+    """#1576: "Foe downed by Kestrel" says the player was killed; it is a notice. Plain and
+    counter lines, "by" with no name, and an assist still read as before."""
+    feed = {"kill_words": {"downed": "kill"}}
+    both = (10.0, 11.0)
+    for line, types in [
+        ("Foe downed by Kestrel", []),
+        ("Foe DOWNED BY [AB] Kestrel", []),
+        ("Foe downed", ["kill"]),
+        ("Foe downed (x2)", ["kill"]),
+        ("Foe downed by +12", ["kill"]),
+        ("Foe downed by (x2)", ["kill"]),
+        ("Assist by Kestrel", ["assist"]),
+        ("Foe KILLED BY", []),
+        ("Foe eliminated by: Kestrel", []),
+        ("Foe killed by - Kestrel", []),
+        ("Foe killed by\u2013Kestrel", []),
+        ("Foe destroyed byKestrel", []),
+        ("Foe destroyed by -AB- Kestrel", []),
+        ("Foe destroyed by (AB) Kestrel", []),
+        ("Foe destroyed by \u00abAB\u00bb Kestrel", []),
+        ("Foe destroyed by headshot", []),
+        ("Foe KILLED BY:", []),
+        ("Foe KILLED BY...", []),
+        ("Foe KILLED BY 2Fast", []),
+        ("Foe KILLED BY 1337Pwner", []),
+        ("Foe KILLED BY x7Ghost", []),
+        ("Foe KILLED BY x2Kestrel", []),
+        ("Foe KILLED BY HEADSHOT", []),
+        # points or a count keep it the player's kill (Q146)
+        ("Enemy killed by headshot +150", ["kill"]),
+        ("Enemy KILLED BY HEADSHOT + 150", ["kill"]),
+        ("Foe downed by Kestrel (x2)", ["kill"]),
+        ("Foe downed by Kestrel x2", ["kill"]),
+        ("Foe DOWNED BY [AB] Kestrel +5", ["kill"]),
+        ("ENEMY KILLED BY HEADSHOT (X2)", ["kill"]),
+        ("ENEMY KILLED BY HEADSHOT X2", ["kill"]),
+        ("Foe downed by Kestrel X 2", ["kill"]),
+        ("Foe downed by Kestrel \u00d72", ["kill"]),
+        ("Enemy killed by headshot +  150", ["kill"]),
+        ("Foe destroyed by 1,500", ["kill"]),
+        ("Foe destroyed by +12", ["kill"]),
+        ("Foe destroyed by 12", ["kill"]),
+        ("Foe destroyed by ( x2 )", ["kill"]),
+        ("Foe destroyed bystander +5", ["kill"]),
+    ]:
+        frames = {t: {"popup": [line]} for t in both}
+        got = [e["type"] for e in _interpret(frames, feed=feed)]
+        # [] stands for "no kill or assist" (a notice, or a banner when a phrase knows it)
+        assert (got == types) if types else not {"kill", "assist"} & set(got), line
+
+
+def test_a_killed_by_card_split_over_two_rows_is_no_kill() -> None:
+    frames = {t: {"popup": ["KILLED BY", "Kestrel"]} for t in (10.0, 11.0)}
+    events = _interpret(frames)
+    assert "kill" not in [e["type"] for e in events]
+
+
 def test_a_notice_region_reads_no_kill_from_the_same_lines() -> None:
     notice = Region("popup", 660, 760, 600, 160, "notice", gate="read", every=1)
     frames = {t: {"popup": ["Unit destroyed +12"]} for t in (10.0, 11.0)}
