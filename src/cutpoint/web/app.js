@@ -2134,7 +2134,7 @@ function dragFrame(final = false) {
   const now = performance.now();
   if (!final && now - d.seekAt >= DRAG_SEEK_MS) {
     d.seekAt = now;
-    seekTo(trimSeek(d.which), true);
+    seekTo(d.held ? c[d.which] : trimSeek(d.which), true); // a held sequence shows the edge frame itself
   }
   if (panned) d.raf = requestAnimationFrame(() => dragFrame()); // keeps panning while the pointer is held still
 }
@@ -3570,12 +3570,6 @@ function rollCut(k, by, tag) {
   return true;
 }
 
-/** Where a rolled cut plays on: TRIM_PREROLL s before the new end of clip ``id``, when that clip is the one playing; else where it is. */
-function rollSeek(id) {
-  const a = S.segments.find((s) => s.id === id);
-  return a && seqSeg(S.seqPlay?.i)?.id === id ? Math.max(a.start, a.end - TRIM_PREROLL) : null;
-}
-
 function dropCutDrag() {
   const d = cutDrag;
   cancelAnimationFrame(d.raf);
@@ -3719,10 +3713,7 @@ function bindCut() {
     else return;
     e.preventDefault();
     if (S.seqPlay?.across) seqStop();
-    const id = S.segments[k].id;
-    const moved = rollCut(k, by, `roll:${id}:${S.segments[k + 1].id}`);
-    const at = moved && S.seqPlay && !v.paused ? rollSeek(id) : null;
-    if (at != null) seekTo(at); // a step: plays on before the new cut (#1577)
+    rollCut(k, by, `roll:${S.segments[k].id}:${S.segments[k + 1].id}`);
   });
   join.addEventListener('pointerdown', (e) => {
     const k = cutIndex();
@@ -3740,7 +3731,6 @@ function bindCut() {
     if (!d || e.pointerId !== d.id) return;
     d.x = e.clientX;
     d.moved ||= Math.abs(e.clientX - d.x0) >= 3; // a plain click moves nothing
-    if (d.moved && !d.held) d.held = holdSeq(); // Play sequence waits for the release (#1577)
     if (d.moved && !d.raf) d.raf = requestAnimationFrame(cutDragFrame);
   });
   join.addEventListener('pointerup', (e) => {
@@ -3753,7 +3743,6 @@ function bindCut() {
     if (d.moved) cutDragFrame();
     if (cutDrag) dropCutDrag();
     renderCut(); // the waveforms centre on the new cut
-    if (d.held) resumeSeq(rollSeek(d.a));
   });
 }
 
@@ -3813,27 +3802,30 @@ function seqResync() {
   if (!sp || sp.across || sp.i < 0) return;
   const was = sp.order;
   const order = S.segments.map((s) => s.id);
-  const now = was[sp.i];
-  const i = order.indexOf(now);
+  const i = order.indexOf(was[sp.i]);
   if (i >= 0 && order.length === was.length && order.every((id, j) => id === was[j])) return;
-  if (i >= 0) {
-    sp.order = order;
-    sp.i = i;
-  } else {
-    const at = Math.min(sp.i, order.length); // the clip now where the playing one was
+  if (i < 0) {
+    // the playing clip left: the first clip after it in the old order that is still there takes its place
+    const next = was.slice(sp.i + 1).find((id) => order.includes(id));
+    const at = next == null ? order.length : order.indexOf(next);
+    const hold = v.paused && !sp.wait; // a paused sequence stays paused
     sp.order = order;
     sp.i = -1;
-    endBlend();
-    endDip();
     cued = null;
     if (at >= order.length) return seqStop('The playing clip left the sequence. Sequence stopped.');
-    return seqGo(at);
+    seqGo(at);
+    if (hold && S.seqPlay) {
+      S.seqPlay.wait = false;
+      v.pause();
+    }
+    return;
   }
-  if (blend || dip) return; // a Fade or dip in progress keeps its players
-  // the clip after this one may have changed: a clip cued for the old order is dropped
-  cued = null;
-  unload(spare());
+  sp.order = order;
+  sp.i = i;
+  // the clip after this one may have changed: a cue for another clip is dropped
+  const had = cued;
   cueNext();
+  if (had && !cued) unload(spare());
 }
 const seqNow = () => S.seqPlay?.order[S.seqPlay.i];
 const nowIcon = () => h('span', { class: 'seq-now', 'aria-hidden': 'true', title: 'Playing' }, icon('play'));
