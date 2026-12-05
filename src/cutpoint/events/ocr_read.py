@@ -141,14 +141,15 @@ class Interpreter:
         text_scale: float = 1.0,
     ) -> None:
         self.params = params
-        self.scale = scale
+        # frame px per reference px of text: reference px (``min_text_h``, row tolerances,
+        # gaps) are for a picture that fills the reference, so they are times the scale of the
+        # source's picture in it (:mod:`cutpoint.events.picture`, #1533, #1565)
+        self.scale = scale * text_scale
         # per region its crop's left and top in frame px and the frame's RefMap (``ref_box``):
         # set by :class:`OcrInterpretation`; unknown text lines get their height on screen
         # (``_y``: lowest and highest row centre in reference px and the number of reads), for
         # the menu test's moving lines (:attr:`MenuParams.text_move_px`)
         self.ref: Mapping[str, tuple[float, float, RefMap]] = {}
-        # a region's ``min_text_h`` is for a picture that fills the reference: times the scale
-        # of the source's picture in it (:mod:`cutpoint.events.picture`, #1533)
         self.text_scale = text_scale
         self.preset = preset
         self.phrases = preset.phrases if preset else ()
@@ -160,7 +161,7 @@ class Interpreter:
         # :func:`learn_announcements` only, so the menu test and the kill and feed rules never
         # see them
         self.digits = EventTracker(PERSIST_S, FUZZY)
-        self.feed = FeedParser(preset.feed if preset else {}, self.tags, scale)
+        self.feed = FeedParser(preset.feed if preset else {}, self.tags, self.scale)
 
     def drop_labels(self) -> None:
         """Forget the icon kills that are no kills by how they behave: a line that stays
@@ -320,7 +321,7 @@ class Interpreter:
                     t, ev.pop("type"), ev.pop("key"), exclusive=True, region=region.name, **ev
                 )
             return
-        min_h = region.min_text_h * self.scale * self.text_scale
+        min_h = region.min_text_h * self.scale
         rows = _rows(items, 12 * self.scale)
         for row in rows:
             h = float(np.median([max(p[1] for p in i[0]) - min(p[1] for p in i[0]) for i in row]))
@@ -467,6 +468,11 @@ def _box_cy(b: list) -> Any:
 # --------------------------------------------------------------------------- reader
 
 
+# The OCR read's text geometry on a frame that is not 16:9 (raw OCR cache key "geometry"): 1:
+# row tolerances, layout steps, row padding, feed gaps and ``upscale`` follow the source's
+# picture as ``min_text_h`` does; 2: ``upscale`` follows the frame again (#1565)
+READ_GEOMETRY_VERSION = 2
+
 # Region kinds whose interpretation looks at pixels: only their reads keep a band.
 PIXEL_KINDS = ("feed",)
 
@@ -608,8 +614,11 @@ class OcrReader:
         self.union = union
         self.engine = engine
         self.params = params
-        self.scale = scale
-        self.min_h_scale = scale * text_scale  # a region's min_text_h in frame px (Interpreter)
+        # frame px per reference px of text, as in :class:`Interpreter` (#1565)
+        self.scale = scale * text_scale
+        # frame px per reference px of the whole frame: ``upscale`` is relative to it, so a
+        # region is never enlarged more than on a picture that fills the frame (#1565)
+        self.frame_scale = scale
         self.newest = -1 if newest == "bottom" else 0
         self.map = ref_map(*size)
         self.thumbs = any(r.gate == "det" for r in regions)  # the static-screen test
@@ -636,7 +645,7 @@ class OcrReader:
             rx, ry, _, _ = self.rects[r.name]
             ref = (rx, ry, self.map)
             rec["boxes"] = [ref_box(b, ref) for b in boxes]
-        rows = group_rows(boxes, r.min_text_h * self.min_h_scale, 10 * self.scale)
+        rows = group_rows(boxes, r.min_text_h * self.scale, 10 * self.scale)
         q = 8 * self.scale
         layout = [tuple(round(v / q) for v in (cy, x0, x1)) for cy, x0, x1, _, _ in rows]
         prev, self.last_layout[r.name] = self.last_layout[r.name], layout
@@ -688,16 +697,18 @@ class OcrReader:
                 # the cheap gate's boxes clip the ends of rows: re-detect at
                 # full resolution for exact row boxes (~35 ms)
                 rows = group_rows(
-                    self.engine.detect(crop), r.min_text_h * self.min_h_scale, 10 * self.scale
+                    self.engine.detect(crop), r.min_text_h * self.scale, 10 * self.scale
                 )
             return g, [(y0, x0, y1, x1) for _, x0, x1, y0, y1 in rows], None
         return {}, None, self._full_read(r, crop)  # the "read" gate
 
     def _full_read(self, r: Region, crop: np.ndarray) -> list[tuple[list, str, float]]:
         """Detection and recognition on the crop, enlarged first when ``r.upscale`` asks for
-        more than the decoded size (``upscale`` x the reference size; ``upscale`` 1 reads the
-        crop as decoded, whatever the source's size); boxes in crop px."""
-        f = r.upscale / self.scale
+        more than the decoded size (``upscale`` x the reference size of the frame, also on a
+        smaller picture inside a frame that is not 16:9: enlarging by the picture's scale too
+        cost minutes for no events, #1565; ``upscale`` 1 reads the crop as decoded, whatever
+        the source's size); boxes in crop px."""
+        f = r.upscale / self.frame_scale
         if r.upscale == 1.0 or f <= 1.0:
             return self.engine(crop, MIN_TEXT_SCORE)
         import cv2  # noqa: PLC0415

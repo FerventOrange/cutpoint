@@ -87,6 +87,7 @@ import numpy as np
 from cutpoint import cache, folders
 from cutpoint.errors import FFmpegError
 from cutpoint.events.common import Source
+from cutpoint.events.feed_parser import ICON_PAIR_GAP
 from cutpoint.events.picture import FULL, Picture, small, source_picture
 from cutpoint.events.regions import (
     REF_H,
@@ -160,7 +161,7 @@ _SCORE_RE = re.compile(r"\+\s?\d[\d,.]*")
 # keeps its verbs left and its targets right). Measured: R6 feeds 0.42 and 0.45 (6 and 10
 # names, 2 of them on both sides), every other side region of R6, War Thunder, Destiny 2 and
 # BF6 0.08 at most.
-FEED_ICON_GAP = 1.0
+FEED_ICON_GAP = ICON_PAIR_GAP  # the OCR read's two-box test (feed_parser)
 FEED_ICON_GAP_MAX = 8.0
 FEED_ICON_SHARE = 0.3
 FEED_ICON_BURSTS = 3

@@ -6,7 +6,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from cutpoint.events.feed_parser import FeedParser, _icon_cut
+from cutpoint.events.feed_parser import FeedParser, _icon_cut, icon_split
 from cutpoint.events.tracker import EventTracker
 
 BLUE, ORANGE, BLACK, WHITE = (230, 140, 30), (30, 140, 240), (10, 10, 10), (255, 255, 255)
@@ -39,6 +39,13 @@ def test_one_box_line_is_a_kill() -> None:
     assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Alder", "Boxer7")
     assert (ev["killer_hue"], ev["victim_hue"]) == ("blue", "orange")
     assert ev["player_death"] and not ev["player_kill"]
+
+
+def test_two_boxes_a_narrow_icon_apart_are_a_kill() -> None:
+    # 33 px between two 30 px boxes: a knife or pistol icon, 1.1 box heights
+    items = [_item(0, 110, "Alder"), _item(143, 300, "Boxer7")]
+    evs = FeedParser(ICON, (), 1.0).parse(_line(), items)
+    assert [(e["killer"], e["victim"]) for e in evs] == [("Alder", "Boxer7")]
 
 
 def test_two_boxes_split_by_an_icon_gap_are_a_kill() -> None:
@@ -204,3 +211,215 @@ def test_one_line_entry_reads_no_two_line_colour_entry() -> None:
     img, items = _two_lines()
     feed = {"colors": {"blue": "ally", "orange": "enemy"}, "entry": "one_line"}
     assert FeedParser(feed, (), 1.0).parse(img, items) == []
+
+
+# --------------------------------------------------------------------------- coloured backgrounds
+
+LETTERBOX = 0.566  # a 16:9 game in a 9:16 frame: its text at this share of 1080p (#1565)
+
+
+def _small(img: np.ndarray, s: float) -> np.ndarray:
+    import cv2  # noqa: PLC0415
+
+    return img if s == 1.0 else cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+
+
+def _terrain_row(s: float, stripe: int = 8) -> np.ndarray:
+    """One dark name over bright khaki terrain that passes the colour test: patches ``stripe``
+    px wide, shifted a little from row to row, about half of every row (the crop's top and
+    bottom rows too, also shrunk): the terrain makes coloured columns on both sides of the
+    name, and the name's dark plate a run of uncoloured ones between them."""
+    import cv2  # noqa: PLC0415
+
+    rng = np.random.default_rng(1565)
+    img = np.full((34, 420, 3), (70, 75, 80), np.uint8)
+    for y, shift in enumerate(rng.integers(0, 4, 34)):
+        img[y, ((np.arange(420) + shift) // stripe) % 2 == 0] = (90, 180, 200)
+    cv2.rectangle(img, (150, 5), (200, 29), (40, 20, 45), -1)
+    cv2.putText(img, "Vo", (153, 25), cv2.FONT_HERSHEY_DUPLEX, 0.7, (80, 30, 75), 2)
+    return _small(img, s)
+
+
+def _icon_row(s: float) -> np.ndarray:
+    """Two coloured names on a dark feed with a white gun icon between them."""
+    import cv2  # noqa: PLC0415
+
+    img = np.full((34, 420, 3), 35, np.uint8)
+    cv2.putText(img, "Kipper", (12, 25), cv2.FONT_HERSHEY_DUPLEX, 0.8, BLUE, 2, cv2.LINE_AA)
+    cv2.rectangle(img, (120, 12), (175, 22), WHITE, -1)
+    cv2.rectangle(img, (150, 22), (158, 28), WHITE, -1)
+    cv2.putText(img, "Alderan", (190, 25), cv2.FONT_HERSHEY_DUPLEX, 0.8, ORANGE, 2, cv2.LINE_AA)
+    return _small(img, s)
+
+
+def _parse(img: np.ndarray, text: str, s: float) -> list:
+    h, w = img.shape[:2]
+    return FeedParser(ICON, (), s).parse(img, [_item(0, w, text, h)])
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX, 0.41])  # 34, 19 and 14 px rows
+def test_a_name_over_coloured_terrain_is_no_icon_line(s: float) -> None:
+    # read without spaces, as small text often is: one word on each side would be names
+    evs = _parse(_terrain_row(s), "QuillmarshDove", s)
+    assert not any(e["type"] == "kill" for e in evs)
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+@pytest.mark.parametrize("text", ["Kipper Alderan", "KipperAlderan"])
+def test_an_icon_line_on_a_dark_feed_stays_a_kill(s: float, text: str) -> None:
+    (ev,) = _parse(_icon_row(s), text, s)
+    assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
+
+
+def _highlight_row(s: float) -> np.ndarray:
+    """A highlighted kill line: the whole row on one solid colour, white names and a white
+    gun icon about as tall as the text."""
+    import cv2  # noqa: PLC0415
+
+    img = np.full((34, 420, 3), (40, 90, 200), np.uint8)
+    cv2.putText(img, "Kipper", (12, 25), cv2.FONT_HERSHEY_DUPLEX, 0.8, WHITE, 2, cv2.LINE_AA)
+    img[3:31, 120:175] = WHITE
+    cv2.putText(img, "Alderan", (190, 25), cv2.FONT_HERSHEY_DUPLEX, 0.8, WHITE, 2, cv2.LINE_AA)
+    return _small(img, s)
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+def test_an_icon_line_on_a_coloured_highlight_stays_a_kill(s: float) -> None:
+    assert [e["type"] for e in _parse(_highlight_row(s), "KipperAlderan", s)] == ["kill"]
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+@pytest.mark.parametrize("px", [1, 2])
+def test_a_coloured_underline_under_an_icon_line_keeps_the_kill(s: float, px: int) -> None:
+    img = _icon_row(s).copy()
+    img[-px:] = ORANGE  # an underline (or the box outline) in the crop's bottom row
+    (ev,) = _parse(img, "Kipper Alderan", s)
+    assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
+
+
+# --------------------------------------------------------------------------- gap width
+
+
+def _gapped(h: int, gap: float, fill: str) -> np.ndarray:
+    """A blue name box (6 letters), a gap of ``gap`` crop heights on a dark feed and an orange
+    name box (7 letters), ``h`` px tall: in the gap a white gun in a black box (``"icon"``), a
+    pale cream bar (``"bar"``, a weapon's bar between the names) or the dim strokes of a faded
+    glyph next to a space (``"faded"``)."""
+    wa, wg, wb = 4 * h, round(gap * h), round(4.6 * h)
+    img = np.full((h, wa + wg + wb, 3), 25, np.uint8)
+    img[:, :wa] = BLUE
+    img[:, wa + wg :] = ORANGE
+    for x in [*range(3, wa - 3, h // 3), *range(wa + wg + 3, wa + wg + wb - 3, h // 3)]:
+        img[h // 4 : h - h // 4, x : x + 2] = WHITE
+    mid = slice(h // 3, h - h // 3)
+    if fill == "icon":
+        img[mid, wa + 2 : wa + wg - 2] = WHITE
+    elif fill == "bar":
+        img[mid, wa + 2 : wa + wg - 2] = (200, 225, 235)  # cream: too pale for a colour
+    else:
+        img[h // 3, wa + 2 : wa + h // 3] = 70  # a faded "=" at the name's end, then a space
+        img[h - h // 3, wa + 2 : wa + h // 3] = 70
+    return img
+
+
+def _kill_types(img: np.ndarray) -> list[str]:
+    h, w = img.shape[:2]
+    return [
+        e["type"]
+        for e in FeedParser(ICON, (), h / 30).parse(img, [_item(0, w, "KipperAlderan", h)])
+    ]
+
+
+@pytest.mark.parametrize("h", [30, 17])  # a 1080p feed row and the same row in a letterbox
+def test_a_faded_glyph_and_a_space_are_no_icon_gap(h: int) -> None:
+    assert "kill" not in _kill_types(_gapped(h, 1.05, "faded"))
+
+
+@pytest.mark.parametrize("h", [30, 17])
+@pytest.mark.parametrize(("fill", "gap"), [("icon", 1.4), ("bar", 1.35)])
+def test_an_icon_or_a_weapon_bar_between_names_stays_a_kill(h: int, fill: str, gap: float) -> None:
+    assert _kill_types(_gapped(h, gap, fill)) == ["kill"]
+
+
+# --------------------------------------------------------------------------- the row's own text
+
+
+def _dark_stretch_row(s: float) -> np.ndarray:
+    """One dim name over khaki terrain patches (as :func:`_terrain_row`) that leave a dark
+    stretch of background under the name's middle: no terrain over that gap, only beside it."""
+    import cv2  # noqa: PLC0415
+
+    rng = np.random.default_rng(1566)
+    img = np.full((34, 420, 3), (30, 30, 35), np.uint8)
+    for y, shift in enumerate(rng.integers(0, 4, 34)):
+        on = ((np.arange(420) + shift) // 8) % 2 == 0
+        on[150:260] = False
+        img[y, on] = (90, 180, 200)
+    cv2.putText(img, "Quillmarsh", (110, 25), cv2.FONT_HERSHEY_DUPLEX, 0.8, (60, 40, 70), 2)
+    return _small(img, s)
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+def test_a_dark_stretch_between_terrain_patches_is_no_icon_gap(s: float) -> None:
+    assert not any(e["type"] == "kill" for e in _parse(_dark_stretch_row(s), "QuillmarshDove", s))
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+@pytest.mark.parametrize("edges", [["bottom"], ["top"], ["top", "bottom"]])
+def test_other_rows_text_at_the_crop_edges_keeps_the_icon_gap(s: float, edges: list) -> None:
+    # the feed rows above and below reach the crop's edge rows: red letter ends, 4 px deep
+    img = np.ascontiguousarray(_icon_row(1.0))
+    for x in range(0, 420, 10):
+        for edge in edges:
+            img[(slice(0, 4) if edge == "top" else slice(-4, None)), x : x + 4] = (40, 40, 210)
+    (ev,) = _parse(_small(img, s), "KipperAlderan", s)
+    assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
+
+
+def test_a_narrower_gap_is_not_taken_when_the_widest_is_terrain() -> None:
+    # two blue name boxes 1.4 heights apart, then terrain behind a wider gap and an orange
+    # box: the wide gap is no icon gap, so the narrow one is no name boundary either
+    img = np.full((34, 430, 3), 30, np.uint8)
+    img[:, :100] = BLUE
+    img[:, 148:250] = BLUE
+    img[:, 360:] = ORANGE
+    for x in (250, 320):  # two patches at the edges: no terrain beside the narrow gap
+        img[[0, 1, 32, 33], x : x + 40] = (90, 180, 200)
+    for y in range(2, 32):  # and sparse terrain in between, a sixth of each row and column
+        img[y, 250:360][((np.arange(110) + 2 * y) // 2) % 6 == 0] = (90, 180, 200)
+    assert icon_split(img, "KipperAlderanVo") is None
+
+
+def _plate_row(s: float) -> np.ndarray:
+    """An orange and a blue name plate with white names, between them a gun icon in its own
+    dark box 3 crop heights wide, and long stretches of khaki terrain in the crop's top two
+    and bottom three rows, above and below the plates and the box."""
+    import cv2  # noqa: PLC0415
+
+    img = np.full((34, 420, 3), (70, 75, 80), np.uint8)
+    for rows, runs in (([0, 1], [(0, 255), (390, 418)]), ([31, 32, 33], [(0, 88), (184, 250)])):
+        for a, b in runs:  # long stretches of terrain, as measured
+            img[rows, a:b] = (90, 180, 200)
+    img[2:31, 4:150] = ORANGE
+    img[2:31, 252:416] = BLUE
+    img[2:31, 150:252] = 30  # the icon's dark box
+    cv2.putText(img, "Kipper", (12, 24), cv2.FONT_HERSHEY_DUPLEX, 0.8, WHITE, 2, cv2.LINE_AA)
+    img[10:18, 165:235] = WHITE
+    img[18:26, 175:186] = WHITE
+    cv2.putText(img, "Alderan", (262, 24), cv2.FONT_HERSHEY_DUPLEX, 0.8, WHITE, 2, cv2.LINE_AA)
+    return _small(img, s)
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+def test_an_icon_in_a_dark_box_between_name_plates_keeps_its_gap(s: float) -> None:
+    (ev,) = _parse(_plate_row(s), "KipperAlderan", s)
+    assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+def test_a_names_dark_plate_over_long_terrain_stretches_splits_as_a_box(s: float) -> None:
+    # a limit, not a goal: with the terrain in 64 px stretches, under ICON_PATCHES patches
+    # beside the name's dark plate, the plate looks like an icon's dark box between two name
+    # plates and splits the name (see feed_parser's ICON_GAP comment)
+    evs = _parse(_terrain_row(s, stripe=64), "QuillmarshDove", s)
+    assert [e["type"] for e in evs] == ["kill"]

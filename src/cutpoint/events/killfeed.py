@@ -35,6 +35,7 @@ from cutpoint.events.ocr_read import (
     DET_SKIP_SCALE,
     DET_SKIP_TILE,
     MIN_TEXT_SCORE,
+    READ_GEOMETRY_VERSION,
     FrameRec,
     OcrInterpretation,
     OcrReader,
@@ -136,7 +137,10 @@ class OcrParams:
 # 31: a player_popup kill line with "by" and a name is a notice, not the player's kill (#1576)
 # 33: lines that move on screen with no keep frame are no menu text (MenuParams.text_move_px,
 # #1573)
-GENERIC_VERSION = 33
+# 34: one OCR box splits into an icon line's names at its widest gap only, at least
+# ICON_GAP 1.2 crop heights, and not where terrain makes the coloured columns
+# (:func:`~cutpoint.events.feed_parser.icon_split`, #1565)
+GENERIC_VERSION = 34
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
@@ -296,21 +300,27 @@ def _raw_region_keys(regions: Sequence[Region]) -> list[dict[str, Any]]:
     ]
 
 
+# the raw read key of a frame that is not 16:9: its frame mapping and text geometry
+_MAPPED = {"mapping": REF_VERSION, "geometry": READ_GEOMETRY_VERSION}
+
+
 def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:
     """The raw OCR read of ``src`` for ``key`` (:func:`_keyed_raw_store`). A run that reads no
     footage (not ``can_read``) and finds no complete read there takes the latest complete one
-    keyed with the mapping and any picture: it cannot work out the picture a read was made with
-    while that was not cached, or before another one was (#1560)."""
+    keyed with the mapping and read geometry (``_MAPPED``) and any picture: it cannot work out
+    the picture a read was made with while that was not cached, or before another one was
+    (#1560)."""
     store = _keyed_raw_store(src, key, can_read)
     if can_read or (store.meta() or {}).get("complete"):
         return store
-    mapped = key | {"mapping": REF_VERSION}
+    mapped = key | _MAPPED
     return ocr_raw.latest_complete(src.cdir, mapped, "picture") or store
 
 
 def _keyed_raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:
     """The raw OCR read of ``src`` for ``key``, keyed with the frame mapping as well
-    (``"mapping"``: :data:`~cutpoint.events.regions.REF_VERSION`) and the picture inside the
+    (``"mapping"``: :data:`~cutpoint.events.regions.REF_VERSION`, ``"geometry"``:
+    :data:`~cutpoint.events.ocr_read.READ_GEOMETRY_VERSION`) and the picture inside the
     frame (``"picture"``: :func:`~cutpoint.events.picture.source_picture`, whose scale the
     text-height limits follow, #1533) when the frame is not 16:9 (#1265): such a read made with
     another mapping or picture is read again, a 16:9 one is kept. The frame size comes from the
@@ -319,7 +329,7 @@ def _keyed_raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_ra
     (without it, the key with the mapping only, which no read is made under)."""
     known = cached_picture(src)
     if known is not None:
-        mapped = ocr_raw.RawStore(src.cdir, key | {"mapping": REF_VERSION, "picture": known.key()})
+        mapped = ocr_raw.RawStore(src.cdir, key | _MAPPED | {"picture": known.key()})
         if mapped.meta() is not None:
             return mapped
     plain = ocr_raw.RawStore(src.cdir, key)
@@ -338,7 +348,7 @@ def _keyed_raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_ra
         return plain
     pic = known or (source_picture(src, size) if can_read else None)
     extra = {"picture": pic.key()} if pic is not None else {}
-    return ocr_raw.RawStore(src.cdir, key | {"mapping": REF_VERSION} | extra)
+    return ocr_raw.RawStore(src.cdir, key | _MAPPED | extra)
 
 
 class _Report:
@@ -688,7 +698,7 @@ def detect_ocr_events(
     key["raw"] = cache.params_hash(raw.key)
     cpath = layer_cache_path(src.cdir, "ocr", key)
     tries = 0  # reads of this source that left a part unread
-    if not force and (hit := cache.load_json(cpath)) is not None:
+    if not force and not (debug_dir and can_read) and (hit := cache.load_json(cpath)) is not None:
         tries = int(hit.get("stats", {}).get("incomplete", 0))
         # a read that left a part unread is read again, but only once more: a part that
         # fails twice is taken as damaged
@@ -697,7 +707,7 @@ def detect_ocr_events(
             return hit["events"], hit.get("stats", {})
     if force and can_read:  # without an engine nothing would read it again
         raw.drop()
-    meta = None if debug_dir else raw.meta()
+    meta = None if debug_dir and can_read else raw.meta()
     if meta is not None and meta.get("failed"):
         meta = None  # a read with a part that gave no frames: read it all again
     if not can_read and not (meta and meta.get("complete")):
