@@ -11,7 +11,7 @@ import difflib
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -108,6 +108,22 @@ NOTICE_LINE_SIMILAR = 0.7
 NOTICE_LINE_MIN_CHARS = 12
 
 
+def _moving(e: dict[str, Any], det: set[str], scale: float = 1.0) -> bool:
+    """Whether a text line moved on screen (:attr:`MenuParams.text_move_px`): read at least
+    :attr:`MenuParams.text_move_reads` times, its height spans at least
+    :attr:`MenuParams.text_move_px` reference px times ``scale`` (the picture's,
+    :mod:`cutpoint.events.picture`: 1 for 16:9 footage), and it never had a keep frame. A line
+    of a region without a det gate (``det``: the names of those with one) has no keep frames, so
+    it never counts as moving."""
+    lo, hi, n = e.get("_y", (0.0, 0.0, 0))
+    return (
+        e.get("region") in det
+        and n >= MENU.text_move_reads
+        and hi - lo >= MENU.text_move_px * scale
+        and not e.get("_kept")
+    )
+
+
 def _two_hues(e: dict[str, Any]) -> bool:
     """Whether a kill line's names have two team colours, which labels and menu rows do not."""
     hues = {e.get("killer_hue"), e.get("victim_hue")}
@@ -126,6 +142,11 @@ class Interpreter:
     ) -> None:
         self.params = params
         self.scale = scale
+        # per region its crop's left and top in frame px and the frame's RefMap (``ref_box``):
+        # set by :class:`OcrInterpretation`; unknown text lines get their height on screen
+        # (``_y``: lowest and highest row centre in reference px and the number of reads), for
+        # the menu test's moving lines (:attr:`MenuParams.text_move_px`)
+        self.ref: Mapping[str, tuple[float, float, RefMap]] = {}
         # a region's ``min_text_h`` is for a picture that fills the reference: times the scale
         # of the source's picture in it (:mod:`cutpoint.events.picture`, #1533)
         self.text_scale = text_scale
@@ -329,6 +350,13 @@ class Interpreter:
                 text_h=round(h / self.scale),
                 unknown=True,
             )
+            ref = self.ref.get(region.name)
+            if ref is not None and tracker.touched:  # the event just seen
+                boxes = [ref_box(i[0], ref) for i in row]
+                y = (min(b[1] for b in boxes) + max(b[3] for b in boxes)) / 2
+                e = tracker.touched[-1]
+                lo, hi, n = e.get("_y", (y, y, 0))
+                e["_y"] = (min(lo, y), max(hi, y), n + 1)
 
     def _popup_line(self, t: float, region: Region, line: str, conf: float) -> bool:
         """A line of the player's own popup (a ``player_popup`` region) with a kill word
@@ -838,6 +866,7 @@ class OcrInterpretation:
         self.feed_notices = bool(preset and preset.feed.get("row_notices"))
         m = ref_map(width, height)
         self.ref = {n: (x, y, m) for n, (x, y, _, _) in rects.items()}
+        self.interp.ref = self.ref
 
     def _outside_scores(
         self, items: list[tuple[list, str, float]], ref: tuple[float, float, RefMap]
@@ -1069,6 +1098,8 @@ class OcrInterpretation:
             lines = [e for e in unknown if e.get("region") not in feeds]
             text_spans = [shown(e) for e in lines]
             text_keys: list[Any] = [(e.get("region"), e["_key"]) for e in lines]  # a line's spans
+            det = {r.name for r in self.regions if r.gate == "det"}
+            moving = [_moving(e, det, self.interp.text_scale) for e in lines]
             for name in sorted(feeds):  # a feed's rows are one stack (see MENU.text_lines)
                 rows = [e for e in unknown if e.get("region") == name]
                 # the rows that stay as lines of their own, then those on screen together merged
@@ -1078,14 +1109,17 @@ class OcrInterpretation:
                 for i, span in enumerate(feed_stacks(staying)):
                     text_spans.append(span)
                     text_keys.append((name, i))
+                    moving.append(False)
+            moving_lines: list[bool] | None = moving
             if self.still_runs is None:
-                feed_times, text_spans = None, None
+                feed_times, text_spans, moving_lines = None, None, None
             rules, menu_info = menu_rules(
                 frames,
                 feed_times=feed_times,
                 text_spans=text_spans,
                 text_keys=text_keys,
                 max_gap=max_gap,
+                moving=moving_lines,
             )
             if menu_logger.isEnabledFor(logging.DEBUG):  # the logger of its lines
                 _log_menu_frames(
@@ -1098,6 +1132,7 @@ class OcrInterpretation:
                     text_spans,
                     text_keys,
                     max_gap,
+                    moving_lines,
                 )
             onsets.extend(opened)
             last = "none"

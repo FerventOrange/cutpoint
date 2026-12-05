@@ -85,9 +85,11 @@ class EventTracker:
 
     def keep_alive(self, events: list[dict[str, Any]], t: float) -> None:
         """Extend ``events`` to ``t`` without a new reading (their text is still
-        on screen: the region's text layout did not change)."""
-        for e in events:
+        on screen: the region's text layout did not change). ``_kept`` counts such frames
+        per event (the menu test's moving lines, :attr:`MenuParams.text_move_px`)."""
+        for e in {id(e): e for e in events}.values():
             e["end"] = round(t, 2)
+            e["_kept"] = e.get("_kept", 0) + 1
 
     @staticmethod
     def _same_victim(e: dict[str, Any], fields: dict[str, Any]) -> bool:
