@@ -377,12 +377,40 @@ def test_other_rows_text_at_the_crop_edges_keeps_the_icon_gap(s: float, edges: l
 
 
 def test_a_narrower_gap_is_not_taken_when_the_widest_is_terrain() -> None:
-    # two blue name boxes 1.4 heights apart, then terrain at both edges over a wider gap and
-    # an orange box: the wide gap is no icon gap, so the narrow one is no name boundary either
+    # two blue name boxes 1.4 heights apart, then terrain behind a wider gap and an orange
+    # box: the wide gap is no icon gap, so the narrow one is no name boundary either
     img = np.full((34, 430, 3), 30, np.uint8)
     img[:, :100] = BLUE
     img[:, 148:250] = BLUE
     img[:, 360:] = ORANGE
-    for x in (250, 320):  # two patches: no terrain beside the narrow gap
+    for x in (250, 320):  # two patches at the edges: no terrain beside the narrow gap
         img[[0, 1, 32, 33], x : x + 40] = (90, 180, 200)
+    for y in range(2, 32):  # and sparse terrain in between, a sixth of each row and column
+        img[y, 250:360][((np.arange(110) + 2 * y) // 2) % 6 == 0] = (90, 180, 200)
     assert icon_split(img, "KipperAlderanVo") is None
+
+
+def _plate_row(s: float) -> np.ndarray:
+    """An orange and a blue name plate with white names, between them a gun icon in its own
+    dark box 3 crop heights wide, and long stretches of khaki terrain in the crop's top two
+    and bottom three rows, above and below the plates and the box."""
+    import cv2  # noqa: PLC0415
+
+    img = np.full((34, 420, 3), (70, 75, 80), np.uint8)
+    for rows, runs in (([0, 1], [(0, 255), (390, 418)]), ([31, 32, 33], [(0, 88), (184, 250)])):
+        for a, b in runs:  # long stretches of terrain, as measured
+            img[rows, a:b] = (90, 180, 200)
+    img[2:31, 4:150] = ORANGE
+    img[2:31, 252:416] = BLUE
+    img[2:31, 150:252] = 30  # the icon's dark box
+    cv2.putText(img, "Kipper", (12, 24), cv2.FONT_HERSHEY_DUPLEX, 0.8, WHITE, 2, cv2.LINE_AA)
+    img[10:18, 165:235] = WHITE
+    img[18:26, 175:186] = WHITE
+    cv2.putText(img, "Alderan", (262, 24), cv2.FONT_HERSHEY_DUPLEX, 0.8, WHITE, 2, cv2.LINE_AA)
+    return _small(img, s)
+
+
+@pytest.mark.parametrize("s", [1.0, LETTERBOX])
+def test_an_icon_in_a_dark_box_between_name_plates_keeps_its_gap(s: float) -> None:
+    (ev,) = _parse(_plate_row(s), "KipperAlderan", s)
+    assert (ev["type"], ev["killer"], ev["victim"]) == ("kill", "Kipper", "Alderan")
