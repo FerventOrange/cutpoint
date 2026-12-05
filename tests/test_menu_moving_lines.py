@@ -6,9 +6,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
+from cutpoint.events import killfeed
 from cutpoint.events.menu_rules import MENU
 from cutpoint.events.ocr_read import _moving
+from cutpoint.events.picture import Picture
 from ocr_menus_helpers import NOTICE, _Engine, _preset, _run
 
 WORDS = ("Armory", "Barracks", "Courtyard", "Dockyard", "Embassy", "Foundry")
@@ -19,6 +22,15 @@ def _drifting(t: float) -> list[tuple[str, float, float]]:
     jump back every 2 s: each spans 75 px and is read on every frame (never a keep frame)."""
     if 20 <= t < 32:
         off = round(45 * t) % 90
+        return [(w, 600, 230 + 75 * i + off) for i, w in enumerate(WORDS)]
+    return [("Hold", 900, 820)]
+
+
+def _swaying(t: float) -> list[tuple[str, float, float]]:
+    """Gameplay with 6 world labels at 20-32 s that step 20 px every frame (3 fps) over a
+    40 px range: each is read on every frame (never a keep frame), but spans under 48 px."""
+    if 20 <= t < 32:
+        off = 20 * (round(3 * t) % 3)
         return [(w, 600, 230 + 75 * i + off) for i, w in enumerate(WORDS)]
     return [("Hold", 900, 820)]
 
@@ -93,3 +105,19 @@ def test_a_small_hud_with_text_lines_runs_without_the_text_rule(
 
     _, stats = _run(tmp_path, monkeypatch, _Engine(screen, (corner,)), preset)
     assert stats["text_frames"] == 0
+
+
+WIDE = Picture(0, 135, 1920, 810)  # the picture of a 21:9 frame in the reference: scale 0.75
+
+
+@pytest.mark.parametrize(("pic", "menu"), [(None, True), (WIDE.key(), False)])
+def test_the_moving_limit_follows_the_game_picture(
+    tmp_path: Path, monkeypatch, pic: list[int] | None, menu: bool
+) -> None:
+    """Labels swaying 40 px: under the 48 px limit of a 16:9 picture (a text screen), over the
+    36 px of a picture at 0.75 of the reference height (no menu)."""
+    assert MENU.text_move_px * WIDE.scale < 40 < MENU.text_move_px
+    real = Picture.from_key
+    monkeypatch.setattr(killfeed.Picture, "from_key", lambda _k: real(pic))
+    _, stats = _run(tmp_path, monkeypatch, _Engine(_swaying))
+    assert (stats["text_frames"] > 0) is menu

@@ -108,17 +108,18 @@ NOTICE_LINE_SIMILAR = 0.7
 NOTICE_LINE_MIN_CHARS = 12
 
 
-def _moving(e: dict[str, Any], det: set[str]) -> bool:
+def _moving(e: dict[str, Any], det: set[str], scale: float = 1.0) -> bool:
     """Whether a text line moved on screen (:attr:`MenuParams.text_move_px`): read at least
     :attr:`MenuParams.text_move_reads` times, its height spans at least
-    :attr:`MenuParams.text_move_px` reference px, and it never had a keep frame. A line of a
-    region without a det gate (``det``: the names of those with one) has no keep frames, so it
-    never counts as moving."""
+    :attr:`MenuParams.text_move_px` reference px times ``scale`` (the picture's,
+    :mod:`cutpoint.events.picture`: 1 for 16:9 footage), and it never had a keep frame. A line
+    of a region without a det gate (``det``: the names of those with one) has no keep frames, so
+    it never counts as moving."""
     lo, hi, n = e.get("_y", (0.0, 0.0, 0))
     return (
         e.get("region") in det
         and n >= MENU.text_move_reads
-        and hi - lo >= MENU.text_move_px
+        and hi - lo >= MENU.text_move_px * scale
         and not e.get("_kept")
     )
 
@@ -1098,7 +1099,7 @@ class OcrInterpretation:
             text_spans = [shown(e) for e in lines]
             text_keys: list[Any] = [(e.get("region"), e["_key"]) for e in lines]  # a line's spans
             det = {r.name for r in self.regions if r.gate == "det"}
-            moving = [_moving(e, det) for e in lines]
+            moving = [_moving(e, det, self.interp.text_scale) for e in lines]
             for name in sorted(feeds):  # a feed's rows are one stack (see MENU.text_lines)
                 rows = [e for e in unknown if e.get("region") == name]
                 # the rows that stay as lines of their own, then those on screen together merged

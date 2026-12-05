@@ -214,7 +214,8 @@ at once, so a full feed whose rows the parser cannot read as kills is no text sc
 three or more rows first read in the same frame count each (a feed adds its rows one at a time,
 two for a double kill; a screen whose text lies in the feed's area opens with all of it at once). A line on screen
 for over 60 s, or from within 6 s of the start of the read to within 6 s of its end for at least half of it (also when a scoreboard hides it for a while), is part of
-the HUD and does not count. A line read at least twice whose height on screen spans 48 px or more
+the HUD and does not count. A line read at least twice whose height on screen spans 48 px or more (on a 16:9 picture;
+less on a smaller game picture inside the frame, as for text sizes)
 while its region never held still in between (a label that moves with the camera) does not count
 either; regions read in full every time keep all their lines. A gap of up to 15 s between two menu or text screens, with no feed
 sighting or kill in between (a loading or matchmaking screen), is menu time too; a still screen

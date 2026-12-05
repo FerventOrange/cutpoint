@@ -126,7 +126,8 @@ class MenuParams:
     # Labels that move with the camera are no screen (#1573): a busy HUD's world labels (markers,
     # names over targets) come and go in groups after each respawn and pass the bar above. A line
     # read at least text_move_reads times whose height on screen (the centre of its row, reference
-    # px) spans at least text_move_px across its reads and that never had a "keep" frame (a read
+    # px) spans at least text_move_px across its reads (times the scale of the game picture inside
+    # the frame, as text heights are, #1533: 1 for 16:9) and that never had a "keep" frame (a read
     # of its region skipped because no text row there moved, :func:`~cutpoint.events.ocr_read`'s
     # det gate) does not count as a staying line in the text rule (``moving`` of
     # :func:`menu_rules`). Measured on six sources: the world labels moved 30-390 px and never
