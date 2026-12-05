@@ -418,8 +418,10 @@ def test_an_icon_in_a_dark_box_between_name_plates_keeps_its_gap(s: float) -> No
 
 @pytest.mark.parametrize("s", [1.0, LETTERBOX])
 def test_a_names_dark_plate_over_long_terrain_stretches_splits_as_a_box(s: float) -> None:
-    # a limit, not a goal: with the terrain in 64 px stretches, under ICON_PATCHES patches
-    # beside the name's dark plate, the plate looks like an icon's dark box between two name
-    # plates and splits the name (see feed_parser's ICON_GAP comment)
-    evs = _parse(_terrain_row(s, stripe=64), "QuillmarshDove", s)
-    assert [e["type"] for e in evs] == ["kill"]
+    # with the terrain in 64 px stretches, under ICON_PATCHES patches beside the name's dark
+    # plate, the plate still looks like an icon's dark box between two name plates and splits
+    # the name (see feed_parser's ICON_GAP comment); the halves are no names, as the terrain
+    # leaves icon-wide gaps between their coloured columns (#1575): no kill, and no notice
+    sp = icon_split(_terrain_row(s, stripe=64), "QuillmarshDove")
+    assert sp is not None
+    assert _parse(_terrain_row(s, stripe=64), "QuillmarshDove", s) == []

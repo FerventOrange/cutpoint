@@ -305,7 +305,9 @@ class _Engine:
     def detect(self, crop: Any, scale: float = 1.0) -> list[Any]:
         return [b for _, b in self._rows(crop)]
 
-    def read_rows(self, crop: Any, rows: Any, min_score: float, pad: float = 6.0) -> list[Any]:
+    def read_rows(
+        self, crop: Any, rows: Any, min_score: float, pad: float = 6.0, xs: Any = None
+    ) -> list[Any]:
         return [(b, t, 0.95) for t, b in self._rows(crop)]
 
     def __call__(self, crop: Any, m: Any) -> list[Any]:

@@ -34,7 +34,7 @@ class _Det:
         self.dets += 1
         return [[[10.0, 10.0], [90.0, 10.0], [90.0, 34.0], [10.0, 34.0]]]
 
-    def read_rows(self, crop, rows, min_score, pad=6.0) -> list[tuple[list, str, float]]:
+    def read_rows(self, crop, rows, min_score, pad=6.0, xs=None) -> list[tuple[list, str, float]]:
         return [([[10, 10], [90, 10], [90, 34], [10, 34]], "Hold", 0.95)]
 
     def __call__(self, crop: np.ndarray, min_score: float) -> list:
