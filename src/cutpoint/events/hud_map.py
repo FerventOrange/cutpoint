@@ -56,6 +56,8 @@ from cutpoint.events.discover import (
     _lines,
     _norm_text,
     _picture,
+    _picture_note,
+    _px,
     _src,
     boxes_in,
     feed_newest,
@@ -112,7 +114,7 @@ NUM_PREDICT = 900  # reply tokens: about a dozen elements
 MATCH_IOU = 0.3  # boxes of one element (frames, proposals, preset regions) overlap this much
 MAX_AREA = 0.15  # a region (a banner: BANNER_MAX_AREA) covers at most this share of the picture
 BANNER_MAX_AREA = 0.25  # a banner covers at most this share (the largest real one: 0.078)
-PAD = 12  # reference px around the OCR boxes, as discover._padded
+PAD = 12  # reference px around the OCR boxes on a 16:9 frame, as discover._padded (#1571)
 MARGIN = 0.1  # the vision box grows by this share of its size for the OCR test...
 MARGIN_MIN = 16  # ...and at least this many reference px (a model's box is rough)
 # kill feed (feed_like): text in FEED_MIN_BURSTS bursts, FEED_MIN_LINES distinct lines, mostly
@@ -630,7 +632,8 @@ def judge(
     if kind == "score":  # score_region pads it and leaves room for a second digit
         rect = clamp_box(x0, y0, x1 - x0, y1 - y0)
     else:
-        rect = clamp_box(x0 - PAD, y0 - PAD, x1 - x0 + 2 * PAD, y1 - y0 + 2 * PAD)
+        pad = _px(PAD, pic)  # on the picture of the frames shown
+        rect = clamp_box(x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad)
     if rect is None:
         rec["why"] = "no OCR box inside"
         return rec
@@ -780,10 +783,11 @@ def _name(base: str, taken: set[str]) -> str:
     return name
 
 
-def new_region(e: dict[str, Any], name: str) -> Region:
+def new_region(e: dict[str, Any], name: str, pic: Picture = FULL) -> Region:
     """The region of a confirmed element ``e`` (:func:`judge`) of a wanted kind: a ``feed``
-    on the det gate at the full rate, a ``score`` readout (:func:`score_region`), a ``banner``
-    every 3rd frame or a ``replay`` marker on every frame."""
+    on the det gate at the full rate, a ``score`` readout (:func:`score_region`, padded on the
+    picture ``pic`` of the frames shown), a ``banner`` every 3rd frame or a ``replay`` marker
+    on every frame."""
     x, y, w, h = e["rect"]
     if e["kind"] == "score":
         p = {
@@ -795,7 +799,8 @@ def new_region(e: dict[str, Any], name: str) -> Region:
             "evidence": {
                 "values": e.get("evidence", {}).get("values") or [10],
                 "median_text_h": e.get("median_text_h", h),
-            },
+            }
+            | _picture_note(pic),
         }
         return score_region(p)
     kind, every = {"kill_feed": ("feed", 1), "objective_banner": ("banner", 3)}.get(
@@ -897,7 +902,7 @@ def settle(
             continue
         if kind in LABEL_ONLY:  # on no proposal: no region of its own
             continue
-        regions.append(new_region(e, _name(_BASE_NAMES[kind], taken)))
+        regions.append(new_region(e, _name(_BASE_NAMES[kind], taken), pic))
     return labels, regions, excl
 
 
@@ -1034,7 +1039,9 @@ def top_up(
             over = overlaps(
                 rect, [r for r in regs if r.get("kind") in ("notice", "banner", "dynamic")]
             )
-            feed = new_region(e, over[0]["name"] if over else _name("vision_feed", taken)).key()
+            feed = new_region(
+                e, over[0]["name"] if over else _name("vision_feed", taken), pic
+            ).key()
             entry = feed | {"origin": "vision", "label": "kill_feed"}
             if over:
                 originals.append(dict(over[0]))
@@ -1056,12 +1063,12 @@ def top_up(
             e = e | {"rect": list(rect)}
         if _too_large(rect, kind, pic):
             continue
-        made = new_region(e, "_").kind
+        made = new_region(e, "_", pic).kind
         if overlaps(rect, regs) or (
             made in ("score", "replay") and any(r.get("kind") == made for r in regs)
         ):
             continue
-        entry = new_region(e, _name(_BASE_NAMES[kind], taken)).key() | {"origin": "vision"}
+        entry = new_region(e, _name(_BASE_NAMES[kind], taken), pic).key() | {"origin": "vision"}
         regs.append(entry)
         changes["added"].append(str(entry["name"]))
     data["regions"] = regs

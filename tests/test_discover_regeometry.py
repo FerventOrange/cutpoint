@@ -1,0 +1,225 @@
+"""The one-time rediscovery of discovered presets of footage that is not 16:9, made before
+discovery's px limits followed the picture (#1571).
+
+The discovery is a stub and the vision model a fake (no OCR, no network); every name is
+invented."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from cutpoint import jsonout
+from cutpoint.events import discover, feed_labels
+from cutpoint.events.common import Source
+from cutpoint.events.killfeed import OcrParams
+from cutpoint.events.regions import REF_VERSION
+
+
+class _Mapper:
+    model = "ollama@localhost:11434:m"
+
+    def __init__(self, usable: bool = True, ready: str | None = None) -> None:
+        self._usable, self._ready = usable, ready
+
+    def usable(self, *, top_up: bool = False) -> bool:
+        return self._usable
+
+    def ready(self) -> str | None:
+        return self._ready
+
+    def release(self) -> None:
+        pass
+
+
+OLD_REGION = {"name": "feed", "x": 1500, "y": 100, "w": 380, "h": 160, "kind": "feed"}
+PORTRAIT_RES = [1080, 1920]
+
+
+def _installed(folder: Path, res: list[int], **disc: Any) -> Path:
+    data = {
+        "game": "zonewar",
+        "source": "discovered",
+        "player_tags": ["Kip"],
+        "feed": {"kill_words": {"cracked": "kill"}, "row_notices": True},
+        "regions": [OLD_REGION],
+        "discovery": {"params": {}, "source_resolution": res, "mapping": REF_VERSION, **disc},
+    }
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "zonewar.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def _run(
+    home: Path, monkeypatch: pytest.MonkeyPatch, mapper: Any = None, labelled: bool = False
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """``pipeline._discover`` over one source of "zonewar"; the discovery is stubbed and
+    writes a preset of the current geometry (``labelled``: the model labelled it)."""
+    from cutpoint.events import pipeline  # noqa: PLC0415
+
+    ran: list[dict[str, Any]] = []
+
+    def fake(srcs: Any, out: Path, game: str, params: Any, on_frame: Any = None, **kw: Any):
+        ran.append(kw)
+        disc = {"label_v": feed_labels.LABEL_VERSION, "hud_map": {}} if labelled else {}
+        return {
+            "game": game,
+            "source": "discovered",
+            "regions": [OLD_REGION | {"y": 108, "h": 150}],
+            "feed": {"newest": "top"},
+            "discovery": disc
+            | {
+                "source_resolution": PORTRAIT_RES,
+                "mapping": REF_VERSION,
+                "geometry": discover.GEOMETRY_VERSION,
+                "proposals": [],
+                "frames": ["x"],
+            },
+        }
+
+    monkeypatch.setattr(discover, "discover_regions", fake)
+    src = SimpleNamespace(path=Path("/synthetic/footage/session.mp4"))
+    kw: dict[str, Any] = {"hud_mapper": mapper, "labeler": lambda *_a: {}} if mapper else {}
+    stats = pipeline._discover(
+        home / "proj", [src], OcrParams(game="zonewar"), None, 1, "user", **kw
+    )
+    return stats, ran
+
+
+def test_stale_geometry_is_a_discovered_preset_not_16x9_without_the_marker():
+    def preset(res: Any, **disc: Any) -> dict[str, Any]:
+        return {"source": "discovered", "discovery": {"source_resolution": res, **disc}}
+
+    assert discover.stale_geometry(preset([1080, 1920]))
+    assert discover.stale_geometry(preset([2560, 1080]))
+    assert not discover.stale_geometry(preset([1080, 1920], geometry=discover.GEOMETRY_VERSION))
+    assert not discover.stale_geometry(preset([1920, 1080]))
+    assert not discover.stale_geometry(preset([1280, 720]))
+    assert not discover.stale_geometry(preset(None))
+    assert not discover.stale_geometry(preset(["x", 1]))
+    assert not discover.stale_geometry(preset([1080, 1920]) | {"source": "user"})
+    assert not discover.stale_geometry({"source": "discovered"})
+    assert not discover.stale_geometry(None)
+
+
+def test_a_preset_not_16x9_is_discovered_again_once_in_place(
+    home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path = _installed(paths.presets_dir(), PORTRAIT_RES)
+    old = path.read_text(encoding="utf-8")
+    with jsonout.run("analyze") as res:
+        stats, ran = _run(home, monkeypatch)
+    assert len(ran) == 1 and "covered" not in ran[0]  # a new discovery, not over the preset
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["regions"] == [OLD_REGION | {"y": 108, "h": 150}]
+    assert data["discovery"]["geometry"] == discover.GEOMETRY_VERSION
+    assert "proposals" not in data["discovery"]  # installed as discovery installs
+    assert data["player_tags"] == ["Kip"]  # what the user set stays
+    assert data["feed"] == {"kill_words": {"cracked": "kill"}, "newest": "top"}
+    backup = path.with_name(f"zonewar.json.before-geometry{discover.GEOMETRY_VERSION}")
+    assert backup.read_text(encoding="utf-8") != "" and json.loads(
+        backup.read_text(encoding="utf-8")
+    ) == json.loads(old)
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name, backup.name]  # 1
+    assert stats["zonewar"]["rediscovered"] is True
+    (warned,) = [r for r in caplog.records if r.getMessage().startswith("Replaced the HUD preset")]
+    assert warned.levelname == "WARNING" and str(backup) in warned.getMessage()
+    (code,) = [w for w in res.warnings if w["code"] == "preset_rediscovered"]  # --json too
+    assert code["files"] == [str(path), str(backup)]
+    _, ran = _run(home, monkeypatch)  # once
+    assert ran == []
+
+
+def test_a_project_preset_not_16x9_is_discovered_again_too(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _installed(home / "proj" / "hud_presets", [2560, 1080])
+    _, ran = _run(home, monkeypatch)
+    assert len(ran) == 1
+    assert json.loads(path.read_text(encoding="utf-8"))["discovery"]["geometry"] == 1
+
+
+@pytest.mark.parametrize("res", [[1920, 1080], [1280, 720], None])
+def test_a_16x9_preset_is_left_alone(home: Path, monkeypatch: pytest.MonkeyPatch, res: Any) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path = _installed(paths.presets_dir(), res)
+    old = path.read_bytes()
+    _, ran = _run(home, monkeypatch)
+    assert ran == [] and path.read_bytes() == old
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+
+
+@pytest.mark.parametrize(
+    "mapper",
+    [None, _Mapper(usable=False), _Mapper(ready="m runs on the CPU only, too slow to label")],
+    ids=["no-labeler", "no-model", "cpu-only"],
+)
+def test_a_model_labelled_preset_stays_without_the_model(
+    home: Path, monkeypatch: pytest.MonkeyPatch, mapper: Any
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path = _installed(
+        paths.presets_dir(), PORTRAIT_RES, label_v=feed_labels.LABEL_VERSION, hud_map={}
+    )
+    old = path.read_bytes()
+    _, ran = _run(home, monkeypatch, mapper)
+    assert ran == [] and path.read_bytes() == old
+
+
+def test_a_model_labelled_preset_is_discovered_again_when_the_model_answers(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path = _installed(
+        paths.presets_dir(), PORTRAIT_RES, label_v=feed_labels.LABEL_VERSION, hud_map={}
+    )
+    _, ran = _run(home, monkeypatch, _Mapper(), labelled=True)
+    assert len(ran) == 1 and "labeler" in ran[0]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["discovery"]["geometry"] == discover.GEOMETRY_VERSION
+    assert data["discovery"]["label_v"] == feed_labels.LABEL_VERSION
+    _, ran = _run(home, monkeypatch, _Mapper(), labelled=True)
+    assert ran == []
+
+
+def test_a_rediscovery_the_model_gives_no_labels_keeps_the_preset_and_is_not_tried_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path = _installed(
+        paths.presets_dir(), PORTRAIT_RES, label_v=feed_labels.LABEL_VERSION, hud_map={}
+    )
+    old = path.read_bytes()
+    _, ran = _run(home, monkeypatch, _Mapper(), labelled=False)
+    assert len(ran) == 1 and path.read_bytes() == old
+    _, ran = _run(home, monkeypatch, _Mapper(), labelled=False)
+    assert ran == []  # recorded (hud_map.TRIED_FILE)
+
+
+@pytest.mark.parametrize(("size", "marked"), [((1080, 1920), True), ((1920, 1080), False)])
+def test_discovery_marks_presets_of_footage_not_16x9_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], marked: bool
+) -> None:
+    """``discovery.geometry`` is written for footage that is not 16:9 only, so a 16:9 preset
+    stays byte-identical."""
+    from test_discover_popups import FRAMES  # noqa: PLC0415
+
+    monkeypatch.setattr(discover, "_ocr_frames", lambda *_a, **_k: FRAMES)
+    monkeypatch.setattr(
+        discover, "probe", lambda _p: SimpleNamespace(width=size[0], height=size[1], duration=60.0)
+    )
+    src = Source(Path("/synthetic/rec.mp4"), 60.0, tmp_path / "cache", [])
+    preset = discover.discover_regions([src], tmp_path / "disc", "zonewar")
+    assert ("geometry" in preset["discovery"]) is marked
+    assert not discover.stale_geometry(preset | {"source": "discovered"})
