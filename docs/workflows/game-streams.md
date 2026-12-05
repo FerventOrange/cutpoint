@@ -214,7 +214,9 @@ at once, so a full feed whose rows the parser cannot read as kills is no text sc
 three or more rows first read in the same frame count each (a feed adds its rows one at a time,
 two for a double kill; a screen whose text lies in the feed's area opens with all of it at once). A line on screen
 for over 60 s, or from within 6 s of the start of the read to within 6 s of its end for at least half of it (also when a scoreboard hides it for a while), is part of
-the HUD and does not count. A gap of up to 15 s between two menu or text screens, with no feed
+the HUD and does not count. A line read at least twice whose height on screen spans 48 px or more
+while its region never held still in between (a label that moves with the camera) does not count
+either; regions read in full every time keep all their lines. A gap of up to 15 s between two menu or text screens, with no feed
 sighting or kill in between (a loading or matchmaking screen), is menu time too; a still screen
 does not count as an end of such a gap. These tests run only when the preset's regions (but `score` ones) span at least a quarter of the frame
 (`static_area`), since a few small corner regions see too little of the screen.
@@ -232,7 +234,7 @@ With `cutpoint -v`, the OCR layer logs one line per frame that is a menu or has 
 the time, the box count of the regions other than feeds, the centre cover, the recording's
 median box count, the thresholds (cover, list, jump), how long the screen held still, whether new
 menu text showed (`menu text yes`, `no`, or `-` near feed activity), how many staying lines
-were on screen and how many of them were first read together (`staying lines`) and the
+were on screen (without such moving lines) and how many of them were first read together (`staying lines`) and the
 rule that decided (`cover`, `jump`, `list`, `static`, `text` or `none`). Discovery logs how a kill feed grew (`Feed growth ...`: the row pitch, the frames with
 a full feed, what a row needs, and above and below every row tried, with its frames (how many
 with a full feed), bursts, label variety and sighting variety, ending in `ok: frames` (seen in

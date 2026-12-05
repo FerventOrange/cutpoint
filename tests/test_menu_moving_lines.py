@@ -66,7 +66,7 @@ def test_drifting_lines_of_a_region_without_det_gate_count(tmp_path: Path, monke
     assert stats["text_frames"] > 0
 
 
-def test_a_line_read_once_is_not_moving() -> None:
+def test_moving_needs_reads_a_range_no_keep_frame_and_a_det_gate() -> None:
     far = MENU.text_move_px + 10
     once = {"region": "notice", "_y": (100.0, 100.0 + far, MENU.text_move_reads - 1)}
     twice = once | {"_y": (100.0, 100.0 + far, MENU.text_move_reads)}
