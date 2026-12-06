@@ -394,17 +394,27 @@ class Interpreter:
         return True
 
 
-def pair_popup_kills(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _killer_unreadable(e: dict[str, Any]) -> bool:
+    """Whether a feed kill's killer name holds no letter or digit."""
+    return not any(ch.isalnum() for ch in str(e.get("killer") or ""))
+
+
+def pair_popup_kills(
+    events: list[dict[str, Any]], tags: Iterable[str] = ()
+) -> list[dict[str, Any]]:
     """The kills of a player popup (``entry`` ``"popup"``, :meth:`Interpreter._popup_line`)
     with the kill feed's (#1534): a popup kill within :data:`KILL_ROW_S` of a death of the
     player the feed read is dropped (a "killed by" popup); each other one is paired with a
     feed kill within :data:`KILL_ROW_S` that is no death of the player, one to one: feed
     kills already credited to the player first, then the nearest pairs. A paired feed kill is the player's (``player_kill``; ``credit``
     ``"popup"`` when the feed did not credit it by ``player_tags``) and keeps its names; its
-    popup kill is dropped. A popup kill without a feed kill stays a kill of its own."""
+    popup kill is dropped. A popup kill without a feed kill stays a kill of its own. With
+    player ``tags`` only a feed kill whose killer is the player or has no readable name may
+    be paired: a readable other name is another player's kill (#1575)."""
     popups = [e for e in events if e.get("type") == "kill" and e.get("entry") == "popup"]
     if not popups:
         return events
+    tags = tuple(tags)
     feed = [e for e in events if e.get("type") == "kill" and e.get("entry") != "popup"]
     deaths = [float(e["t"]) for e in feed if e.get("player_death")]
     gone = {id(p) for p in popups if any(abs(float(p["t"]) - d) <= KILL_ROW_S for d in deaths)}
@@ -414,7 +424,9 @@ def pair_popup_kills(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for i, p in enumerate(popups)
             if id(p) not in gone
             for j, f in enumerate(feed)
-            if not f.get("player_death") and abs(float(p["t"]) - float(f["t"])) <= KILL_ROW_S
+            if not f.get("player_death")
+            and abs(float(p["t"]) - float(f["t"])) <= KILL_ROW_S
+            and (not tags or f.get("player_kill") or _killer_unreadable(f))
         ),
         key=lambda x: (x[0], x[1]),
     )
@@ -1178,7 +1190,7 @@ class OcrInterpretation:
             stats["static_frames"] = sum(r == "static" for r in rules.values())
             stats["text_frames"] = sum(r == "text" for r in rules.values())
         tracker.events = merge_kill_reads(tracker.events)  # needs the sightings' times
-        tracker.events = pair_popup_kills(tracker.events)
+        tracker.events = pair_popup_kills(tracker.events, self.interp.tags)
         events = tracker.finish()
         if self.feed_notices:
             feeds = {r.name for r in self.regions if r.kind == "feed"}

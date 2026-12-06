@@ -10,11 +10,21 @@ import sys
 from types import ModuleType
 from typing import Any
 
+import cv2
 import numpy as np
 import pytest
 
 from cutpoint.events import feed_parser, killfeed, ocr_engine, ocr_raw
-from cutpoint.events.feed_parser import FeedParser, IconSplit, icon_split
+from cutpoint.events.feed_parser import (
+    FeedParser,
+    IconSplit,
+    _blank_columns,
+    _hue_dist,
+    _icon_name,
+    _own_hue,
+    _trim_to_colour,
+    icon_split,
+)
 from cutpoint.events.ocr_engine import OcrEngine, _char_shares
 from ocr_raw_helpers import _Engine, _preset, _run, _screen
 
@@ -219,6 +229,234 @@ def test_a_half_of_many_words_with_a_vehicle_is_a_name() -> None:
     want = ("KipRowanAlderFen", "MoxTarnWickHale")
     assert _flat(row.kill()) == want
     assert _flat(row.kill(spaces=False)) == want
+
+
+# ------------------------------------------------ hue, blank columns and the trim (#1575)
+
+Seg = tuple[str, Any, Any, bool]
+
+
+def _hue(deg: float, s: float = 0.8, v: float = 0.95) -> Colour:
+    """The BGR colour of hue ``deg`` (OpenCV keeps it to 2 degrees)."""
+    px = np.array([[[round(deg / 2) % 180, round(s * 255), round(v * 255)]]], np.uint8)
+    b, g, r = cv2.cvtColor(px, cv2.COLOR_HSV2BGR)[0, 0]
+    return int(b), int(g), int(r)
+
+
+def T(text: str, hue: float | None, thin: bool = False) -> Seg:
+    """Characters of a name in a plate of hue ``hue`` (None: dark, no colour), 10 px each;
+    ``thin``: only the 2 middle columns of each are coloured, as a thin glyph."""
+    return ("t", text, hue, thin)
+
+
+def F(width: int, colour: Colour | None = None) -> Seg:
+    """``width`` px without characters in ``colour`` (None: dark)."""
+    return ("f", width, colour, False)
+
+
+def _strip(*parts: Seg) -> tuple[np.ndarray, str, list[float]]:
+    """A kill line crop of the ``parts`` side by side, its text and the x of each character."""
+    cols: list[Colour] = [BLACK] * 5
+    text, xs = "", []
+    for kind, what, colour, thin in parts:
+        if kind == "f":
+            cols += [colour or BLACK] * what
+            continue
+        paint = BLACK if colour is None else _hue(colour)
+        for ch in what:
+            text += ch
+            xs.append(len(cols) + PITCH / 2)
+            cols += [BLACK] * 4 + [paint] * 2 + [BLACK] * 4 if thin else [paint] * PITCH
+    cols += [BLACK] * 5
+    return np.tile(np.array(cols, np.uint8)[None], (H, 1, 1)), text, xs
+
+
+def _names(*parts: Seg) -> tuple[str, str] | None:
+    img, text, xs = _strip(*parts)
+    kills = _kills(img, text, xs)
+    return kills[0] if kills else None
+
+
+GAP = F(70)
+KILLER, VICTIM = T("Kipperwood", 210), T("Alder77", 350)
+
+
+@pytest.mark.parametrize(
+    "hues",
+    [(190, 210), (238, 262), (30, 46), (350, 10)],
+    ids=["cyan-blue", "blue-purple", "orange-yellow", "red across the wrap"],
+)
+def test_a_plate_of_one_colour_split_by_a_name_band_edge_is_one_colour(
+    hues: tuple[int, int],
+) -> None:
+    """Hues within 25 degrees of the half's own are one colour, wherever the colour names
+    cut (the old share of one named band saw half and half)."""
+    names = (T("Alder", hues[0]), T("Wren7", hues[1]))
+    assert _names(KILLER, GAP, *names) == ("Kipperwood", "AlderWren7")
+    assert _names(*names, GAP, T("Kipperwood", 210)) == ("AlderWren7", "Kipperwood")
+
+
+def test_a_blue_and_a_purple_blue_name_are_kills() -> None:
+    assert _names(T("Kipperwood", 206), GAP, T("Alder77", 250)) == ("Kipperwood", "Alder77")
+
+
+def test_a_half_the_hue_share_of_two_thirds_exactly_is_a_name() -> None:
+    """The far end of the name is another colour (no trim there): 4 of 6 characters of the
+    colour pass, 3 of 5 do not."""
+    assert _names(KILLER, GAP, T("Alde", 350), T("r7", 120)) == ("Kipperwood", "Alder7")
+    assert _names(KILLER, GAP, T("Ald", 350), T("e7", 120)) is None
+
+
+def test_hue_dist_is_the_angle_between_hues() -> None:
+    for a, b, d in [(10, 350, 20), (350, 10, 20), (0, 180, 180), (0, 181, 179), (0, 360, 0)]:
+        assert _hue_dist(a, b) == d
+    assert _hue_dist(30.0, 55.0) == 25.0 == _hue_dist(55.0, 30.0)
+
+
+def test_own_hue_is_the_circular_median() -> None:
+    assert _own_hue([100.0, 102.0, 104.0]) == 102.0
+    assert _own_hue([350.0, 10.0, 10.0]) == 10.0  # not the linear middle, 123
+    assert _own_hue([350.0, 350.0, 350.0, 10.0, 12.0]) == 350.0
+    assert _own_hue([350.0, 10.0]) == 10.0  # a tie: the first of the equals
+    assert _own_hue([100.0, 100.0, 100.0, 100.0, 250.0]) == 100.0
+
+
+def test_a_hue_exactly_25_degrees_from_the_median_counts_as_the_colour() -> None:
+    exact: list[float | None] = [*[125.0] * 12, *[150.0] * 7]
+    over: list[float | None] = [*[125.0] * 12, *[151.0] * 7]
+    assert _icon_name("Alder7", 3, exact, float(H))
+    assert not _icon_name("Alder7", 3, over, float(H))
+
+
+def test_a_dim_emblem_between_a_tag_and_a_name_is_no_gap() -> None:
+    """A grey emblem (not dark: bright pixels, no colour) is wider than 1.2 crop heights
+    but the name is still one; it is no empty stretch like the space between menu tabs."""
+    emblem = F(40, (140, 140, 140))
+    assert _names(T("=QZ=", 210), emblem, T("Kipper", 210), GAP, VICTIM) == ("Kipper", "Alder77")
+
+
+@pytest.mark.parametrize(("width", "kill"), [(35, True), (36, False)])
+def test_a_blank_run_of_1_2_crop_heights_inside_a_half_is_no_name(width: int, kill: bool) -> None:
+    got = _names(T("=QZ=", 210), F(width), T("Kipper", 210), GAP, VICTIM)
+    assert (got is not None) == kill
+
+
+def test_blank_columns_are_those_without_a_bright_pixel() -> None:
+    img = np.full((H, 4, 3), 89, np.uint8)  # V 89: dim
+    img[3, 1] = (90, 90, 90)  # one pixel at V 90
+    img[:, 2] = (0, 0, 250)
+    assert _blank_columns(img) == [True, False, False, True]
+    assert _blank_columns(np.zeros((0, 0, 3), np.uint8)) == []
+
+
+def test_a_pure_red_name_is_trimmed_like_any_other() -> None:
+    img, text, xs = _strip(KILLER, GAP, T("41", 60), T("Alder77", 0))
+    sp = icon_split(img, text, xs)
+    assert sp is not None and sp.right == "Alder77"
+
+
+def test_pale_text_glued_to_the_gap_ends_of_both_names_is_trimmed() -> None:
+    """A short code after the killer and a number before the victim, both in another colour:
+    not part of the names."""
+    parts = (KILLER, T("x7", 60), GAP, T("41", 60), VICTIM)
+    img, text, xs = _strip(*parts)
+    sp = icon_split(img, text, xs)
+    assert sp is not None and (sp.left, sp.right) == ("Kipperwood", "Alder77")
+    assert _kills(img, text, xs) == [("Kipperwood", "Alder77")]
+
+
+def test_a_name_made_only_of_foreign_characters_is_no_split() -> None:
+    """The side's colour is that of a coloured stretch without characters; the name's own
+    letters are another colour: nothing of the name is its own."""
+    img, text, xs = _strip(KILLER, GAP, F(150, _hue(120)), VICTIM)
+    assert icon_split(img, text, xs) is None
+    assert _kills(img, text, xs) == []
+
+
+def test_thin_glyphs_of_the_names_own_colour_at_the_end_are_kept() -> None:
+    img, text, xs = _strip(T("Kipperwood", 210), T("l", 210, thin=True), GAP, VICTIM)
+    sp = icon_split(img, text, xs)
+    assert sp is not None and sp.left == "Kipperwoodl"
+
+
+def test_characters_without_colour_at_the_end_are_kept() -> None:
+    """OCR put two characters over the dark gap: nothing says they are foreign."""
+    img, text, xs = _strip(KILLER, T("ii", None), GAP, VICTIM)
+    sp = icon_split(img, text, xs)
+    assert sp is not None and sp.left == "Kipperwoodii"
+    # ... but past a foreign one they go with it
+    img, text, xs = _strip(KILLER, T("x7", 60), T("ii", None), GAP, VICTIM)
+    sp = icon_split(img, text, xs)
+    assert sp is not None and sp.left == "Kipperwood"
+
+
+def test_a_name_the_trim_leaves_too_short_is_no_kill() -> None:
+    parts = (KILLER, GAP, T("41", 60), T("Zo", 350), F(60, _hue(350)))
+    img, text, xs = _strip(*parts)
+    sp = icon_split(img, text, xs)
+    assert sp is not None and sp.right == "Zo"
+    assert _kills(img, text, xs) == []
+    # the same line with a three letter name is one
+    assert _names(KILLER, GAP, T("41", 60), T("Zoe", 350), F(50, _hue(350))) == (
+        "Kipperwood",
+        "Zoe",
+    )
+
+
+def test_without_positions_the_names_are_not_trimmed() -> None:
+    img, text, _ = _strip(KILLER, T("x7", 60), GAP, T("41", 60), VICTIM)
+    sp = icon_split(img, text, None)
+    assert sp is not None and sp.left + sp.right == text  # every character kept
+
+
+def test_two_name_boxes_are_not_trimmed_by_colour() -> None:
+    img = np.full((H, 420, 3), 25, np.uint8)
+    img[:, 0:60] = BLUE
+    img[:, 60:100] = _hue(60)
+    img[:, 190:290] = ORANGE
+    evs = _two_boxes(img, (0, 100, "Kipper41"), (190, 290, "Alderan"))
+    assert [(e["killer"], e["victim"]) for e in evs if e["type"] == "kill"] == [
+        ("Kipper41", "Alderan")
+    ]
+
+
+def _blocks(*states: float | None) -> list[float | None]:
+    """The column hues of characters 10 px each (one state per character)."""
+    return [s for s in states for _ in range(PITCH)]
+
+
+_TRIM = [
+    # text, per-character hue, own, span, from_end, expected span
+    ("Kip41", (100, 100, 100, 200, 200), (0, 5), True, (0, 3)),
+    ("41Kip", (200, 200, 100, 100, 100), (0, 5), False, (2, 5)),
+    ("Kip41", (100, 100, 100, 200, 200), (0, 5), False, (0, 5)),  # the far end: own first
+    ("Kipii", (100, 100, 100, None, None), (0, 5), True, (0, 5)),  # none ones are kept
+    ("Kip4i", (100, 100, 100, 200, None), (0, 5), True, (0, 3)),  # ... but not past a foreign
+    ("41ii", (200, 200, None, None), (0, 4), True, (0, 0)),  # no own character: none
+    ("iiKip", (None, None, 100, 100, 100), (0, 5), False, (0, 5)),
+    ("ab", (200, 200), (0, 2), True, (0, 2)),  # under 3 characters: told nothing
+    ("Kip41", (100, 100, 100, 200, 200), (0, 0), True, (0, 0)),  # an empty span
+]
+
+
+@pytest.mark.parametrize(("text", "states", "span", "from_end", "want"), _TRIM)
+def test_trim_to_colour_drops_foreign_characters_at_the_gap_end(
+    text: str,
+    states: tuple[float | None, ...],
+    span: tuple[int, int],
+    from_end: bool,
+    want: tuple[int, int],
+) -> None:
+    xs = [5.0 + PITCH * i for i in range(len(text))]
+    assert _trim_to_colour(text, xs, span, _blocks(*states), 100.0, from_end) == want
+
+
+def test_trim_to_colour_judges_a_character_by_half_of_its_coloured_columns() -> None:
+    """A character with 6 of 10 columns near the colour, or 5, is its own; 4 of 10 is foreign
+    and goes (the characters before it are own)."""
+    for near, want in [(6, (0, 4)), (5, (0, 4)), (4, (0, 3))]:
+        hues = [*_blocks(100, 100, 100), *[100.0] * near, *[200.0] * (10 - near)]
+        assert _trim_to_colour("Kipx", [5.0, 15.0, 25.0, 35.0], (0, 4), hues, 100.0, True) == want
 
 
 # --------------------------------------------------------------------------- the fallback

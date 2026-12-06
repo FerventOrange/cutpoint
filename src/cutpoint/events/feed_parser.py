@@ -299,33 +299,74 @@ ICON_SNAP = 2.5
 # and 2 or more at a space or an icon (#1575)
 ICON_JUMP = 1.6
 # A name of an icon line: at most ICON_NAME_MAX letters and digits (a clan tag, two words and a
-# vehicle in brackets fit), ICON_HUE_SHARE or more of its coloured columns one colour, and no
-# run of uncoloured columns ICON_GAP crop heights wide between its coloured ones (a menu tab
-# row: tabs far apart). Not its words: OCR keeps or drops spaces with the text's size (#1575)
+# vehicle in brackets fit), ICON_HUE_SHARE or more of its coloured columns within ICON_HUE_BAND
+# degrees of its own colour (the circular median hue of those columns: no fixed bands, whose
+# edges split one colour), and no run of blank columns (nothing bright in them: a dim emblem is
+# none) ICON_GAP crop heights wide between its coloured ones (a menu tab row: tabs far apart).
+# Not its words: OCR keeps or drops spaces with the text's size (#1575)
 ICON_NAME_MAX = 32
 ICON_HUE_SHARE = 2 / 3
+ICON_HUE_BAND = 25.0
 _ICON_NAME_BAD = re.compile(r"[:%/]")
 
 
-def column_colours(bgr: np.ndarray) -> list[str | None]:
-    """The colour name of each column of a box crop (:data:`_HUES`, the median hue of its
-    coloured pixels), or None when fewer than :data:`ICON_FILL` of its pixels are coloured
+def column_hues(bgr: np.ndarray) -> list[float | None]:
+    """The hue in degrees of each column of a box crop (the median hue of its coloured
+    pixels), or None when fewer than :data:`ICON_FILL` of its pixels are coloured
     (saturation >= :data:`ICON_SAT`, value >= :data:`ICON_VAL`)."""
     import cv2  # noqa: PLC0415
 
     if bgr.size == 0:
         return []
     hsv = cv2.cvtColor(np.ascontiguousarray(bgr), cv2.COLOR_BGR2HSV)
-    coloured = _coloured(bgr, hsv)
-    out: list[str | None] = []
+    return _hues(hsv, _coloured(bgr, hsv))
+
+
+def _hues(hsv: np.ndarray, coloured: np.ndarray) -> list[float | None]:
+    out: list[float | None] = []
     for x in range(hsv.shape[1]):
         m = coloured[:, x]
         if m.sum() < ICON_FILL * len(m):
             out.append(None)
             continue
-        h = float(np.median(hsv[m, x, 0])) * 2  # OpenCV hue is 0-180
-        out.append(next((n for lim, n in _HUES if h < lim), None))
+        out.append(float(np.median(hsv[m, x, 0])) * 2)  # OpenCV hue is 0-180
     return out
+
+
+def _hue_name(h: float | None) -> str | None:
+    return None if h is None else next((n for lim, n in _HUES if h < lim), None)
+
+
+def column_colours(bgr: np.ndarray) -> list[str | None]:
+    """The colour name of each column of a box crop (:data:`_HUES`, its hue from
+    :func:`column_hues`), or None when it has no hue."""
+    return [_hue_name(h) for h in column_hues(bgr)]
+
+
+def _blank_columns(bgr: np.ndarray) -> list[bool]:
+    """Whether each column of a box crop holds nothing bright (value under :data:`ICON_VAL`
+    everywhere): background. A dim emblem or a pale glyph is no blank column."""
+    import cv2  # noqa: PLC0415
+
+    if bgr.size == 0:
+        return []
+    hsv = cv2.cvtColor(np.ascontiguousarray(bgr), cv2.COLOR_BGR2HSV)
+    return [bool(b) for b in ~(hsv[..., 2] >= ICON_VAL).any(axis=0)]
+
+
+def _hue_dist(a: float, b: float) -> float:
+    """The angle between two hues in degrees (0-180)."""
+    d = abs(a - b) % 360
+    return min(d, 360 - d)
+
+
+def _own_hue(hues: list[float]) -> float:
+    """The circular median of ``hues``: the hue among them with the least summed angle to
+    all the others (the first of equals)."""
+    vals, counts = np.unique(np.asarray(hues, dtype=float), return_counts=True)
+    d = np.abs(vals[:, None] - vals[None, :]) % 360
+    cost = (np.minimum(d, 360 - d) * counts[None, :]).sum(axis=1)
+    return float(vals[int(np.argmin(cost))])
 
 
 def _coloured(bgr: np.ndarray, hsv: np.ndarray | None = None) -> np.ndarray:
@@ -356,6 +397,11 @@ def _icon_cut(text: str, k: float) -> int:
     return min(bounds, key=lambda i: (abs(i - k), not space(i))) if bounds else round(k)
 
 
+def _pitch(xs: list[float], vis: list[int]) -> float:
+    """The median step between the centres of the characters ``vis`` (indices into ``xs``)."""
+    return float(np.median(np.diff([xs[i] for i in vis])))
+
+
 def _char_runs(text: str, xs: list[float]) -> list[list[int]] | None:
     """The characters of ``text`` (``xs``: the x of each) in runs of one word or name part:
     a run ends at a space or a step of more than :data:`ICON_JUMP` character widths. None
@@ -363,7 +409,7 @@ def _char_runs(text: str, xs: list[float]) -> list[list[int]] | None:
     vis = [i for i, ch in enumerate(text) if not ch.isspace()]
     if len(vis) < 3:
         return None
-    pitch = float(np.median(np.diff([xs[i] for i in vis])))
+    pitch = _pitch(xs, vis)
     runs: list[list[int]] = []
     for i in vis:
         last = runs[-1][-1] if runs else None
@@ -378,12 +424,15 @@ def _char_runs(text: str, xs: list[float]) -> list[list[int]] | None:
     return runs
 
 
-def _position_cut(text: str, xs: list[float], a: int, b: int) -> tuple[str, str] | None:
+def _position_cut(
+    text: str, xs: list[float], a: int, b: int
+) -> tuple[tuple[int, int], tuple[int, int]] | None:
     """The two names of an icon line ``text`` around the gap ``a:b`` (crop px) by its
-    characters' x ``xs`` (:data:`ICON_JUMP`): the runs left of the gap or reaching into it
-    from the left, and those right of it or reaching into it from the right; a run inside the
-    gap is left out. ``("", "")`` when a run reaches through the whole gap (the gap is inside a
-    name: no icon gap); None without enough characters to tell."""
+    characters' x ``xs`` (:data:`ICON_JUMP`), as character spans ``(first, last + 1)``: the
+    runs left of the gap or reaching into it from the left, and those right of it or reaching
+    into it from the right; a run inside the gap is left out. Empty spans ``(0, 0)`` when a
+    run reaches through the whole gap (the gap is inside a name: no icon gap); None without
+    enough characters to tell."""
     runs = _char_runs(text, xs)
     if runs is None:
         return None
@@ -392,28 +441,75 @@ def _position_cut(text: str, xs: list[float], a: int, b: int) -> tuple[str, str]
     for run in runs:
         lo, hi = xs[run[0]], xs[run[-1]]
         if lo < a and hi >= b:
-            return "", ""
+            return (0, 0), (0, 0)
         if lo < a:
             left.append(run)
         elif hi >= b:
             right.append(run)
 
-    def part(side: list[list[int]]) -> str:
-        return text[side[0][0] : side[-1][-1] + 1].strip() if side else ""
+    def span(side: list[list[int]]) -> tuple[int, int]:
+        return (side[0][0], side[-1][-1] + 1) if side else (0, 0)
 
-    return part(left), part(right)
+    return span(left), span(right)
+
+
+def _trim_to_colour(
+    text: str,
+    xs: list[float],
+    span: tuple[int, int],
+    hues: list[float | None],
+    own: float,
+    from_end: bool,
+) -> tuple[int, int]:
+    """``span`` of ``text`` without the characters at its gap-facing end (the end when
+    ``from_end``, else the start) that are not in the name's own colour ``own`` (pale weapon
+    text and codes glued to a name). A character's columns (``hues``, a character pitch wide
+    round its x) are its own when at least half of the coloured ones are within
+    :data:`ICON_HUE_BAND` of ``own``, foreign when fewer are, and none when no column is
+    coloured (a thin or pale glyph, or a character OCR put over the gap: not told). From the
+    end inwards, the characters before the first own one are dropped when one of them is
+    foreign; with none foreign the span stays. An empty span when no character is its own."""
+    lo, hi = span
+    vis = [i for i, ch in enumerate(text) if not ch.isspace()]
+    if lo >= hi or len(vis) < 3:
+        return span
+    half = _pitch(xs, vis) / 2
+
+    def state(i: int) -> int:
+        w = [
+            h
+            for h in hues[max(0, int(xs[i] - half)) : max(0, int(xs[i] + half) + 1)]
+            if h is not None
+        ]
+        if not w:
+            return 0
+        return 1 if 2 * sum(_hue_dist(h, own) <= ICON_HUE_BAND for h in w) >= len(w) else -1
+
+    idx = [i for i in range(lo, hi) if not text[i].isspace()]
+    foreign = False
+    for i in idx[::-1] if from_end else idx:
+        k = state(i)
+        if k > 0:
+            if not foreign:
+                return span
+            return (lo, i + 1) if from_end else (i, hi)
+        foreign = foreign or k < 0
+    return (0, 0) if foreign else span
 
 
 class IconSplit(NamedTuple):
-    """An icon kill line's names (:func:`icon_split`): their text, their most common colour
-    and the colour names of their columns (:func:`column_colours`)."""
+    """An icon kill line's names (:func:`icon_split`): their text, their most common colour,
+    and the hue of each of their columns (:func:`column_hues`) and whether it is blank
+    (:func:`_blank_columns`)."""
 
     left: str
     right: str
     left_hue: str | None
     right_hue: str | None
-    left_cols: list[str | None]
-    right_cols: list[str | None]
+    left_cols: list[float | None]
+    right_cols: list[float | None]
+    left_blank: list[bool]
+    right_blank: list[bool]
 
 
 _NO_POSITIONS: list[bool] = []  # an icon line was cut without character positions (logged)
@@ -429,10 +525,13 @@ def icon_split(bgr: np.ndarray, text: str, xs: list[float] | None = None) -> Ico
     to :data:`ICON_PLATE` of the row coloured) over the gap or beside it (:func:`_terrain`):
     then the line has no icon gap, as no narrower gap is one either. Each name's colour is the
     most common one on its side. The text is cut by its characters' x ``xs`` (crop px,
-    :func:`_position_cut`); a gap characters run through is none. Without ``xs`` it is cut
-    at the share of the width left of the gap (:func:`_icon_cut`)."""
+    :func:`_position_cut`); a gap characters run through is none. Each name then loses the
+    characters at its end facing the gap that are not in its own colour (:func:`_trim_to_colour`;
+    the circular median hue of its coloured columns). Without ``xs`` it is cut at the share of
+    the width left of the gap (:func:`_icon_cut`), and not trimmed."""
     h, w = bgr.shape[:2]
-    cols = column_colours(bgr)
+    hues = column_hues(bgr)
+    cols = [_hue_name(x) for x in hues]
     on = np.array([c is not None for c in cols])
     best: tuple[int, int] | None = None
     x = 0
@@ -454,7 +553,19 @@ def icon_split(bgr: np.ndarray, text: str, xs: list[float] | None = None) -> Ico
     a, b = best
     names = None
     if xs is not None and len(xs) == len(text):
-        names = _position_cut(text, xs, a, b)
+        spans = _position_cut(text, xs, a, b)
+        if spans is not None:
+            sides = ((0, a, True), (b, w, False))
+            names = ("", "")
+            if all(lo < hi for lo, hi in spans):
+                trimmed = []
+                for (lo, hi), (x0, x1, end) in zip(spans, sides, strict=True):
+                    side = [x for x in hues[x0:x1] if x is not None]
+                    own = _own_hue(side) if side else None
+                    if own is not None:
+                        lo, hi = _trim_to_colour(text, xs, (lo, hi), hues, own, end)
+                    trimmed.append(text[lo:hi].strip())
+                names = (trimmed[0], trimmed[1])
     if names is None:
         if not _NO_POSITIONS:
             _NO_POSITIONS.append(True)
@@ -470,7 +581,17 @@ def icon_split(bgr: np.ndarray, text: str, xs: list[float] | None = None) -> Ico
         named = [c for c in side if c]
         return max(set(named), key=named.count) if named else None
 
-    return IconSplit(left, right, common(cols[:a]), common(cols[b:]), cols[:a], cols[b:])
+    blank = _blank_columns(bgr)
+    return IconSplit(
+        left,
+        right,
+        common(cols[:a]),
+        common(cols[b:]),
+        hues[:a],
+        hues[b:],
+        blank[:a],
+        blank[b:],
+    )
 
 
 def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
@@ -526,17 +647,23 @@ def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
 
 
 def _icon_name(
-    text: str, min_len: int, cols: list[str | None] | None = None, h: float = 0.0
+    text: str,
+    min_len: int,
+    cols: list[float | None] | None = None,
+    h: float = 0.0,
+    blank: list[bool] | None = None,
 ) -> bool:
     """Whether ``text`` reads as one name of an icon kill line: ``min_len`` letters and
     digits or more, half of them letters, no ":" "%" "/" (readouts such as "FPS:106" or
     "3/4") and no bracket without its other half (an item cut off in a chat line; a clan tag
     has both). Without ``cols`` (a name box OCR read on its own): one or two words, as OCR
-    splits names. With the colour names of the columns of a name cut out of one box (crop
-    height ``h``): :data:`ICON_NAME_MAX` letters and digits at most, :data:`ICON_HUE_SHARE` or
-    more of its coloured columns one colour, and no run of uncoloured ones :data:`ICON_GAP`
-    crop heights wide between them (tabs of a menu row), not its words: OCR drops spaces in
-    small text and keeps them in large (#1575)."""
+    splits names. With the column hues of a name cut out of one box (``cols``, crop height
+    ``h``; ``blank``: which columns hold nothing bright, by default the hueless ones):
+    :data:`ICON_NAME_MAX` letters and digits at most, :data:`ICON_HUE_SHARE` or more of its
+    coloured columns within :data:`ICON_HUE_BAND` degrees of their circular median, and no run
+    of blank columns :data:`ICON_GAP` crop heights wide between its coloured ones (tabs of a
+    menu row; a dim emblem is no gap), not its words: OCR drops spaces in small text and keeps
+    them in large (#1575)."""
     n = _alnum_len(text)
     if not (
         n >= min_len
@@ -549,16 +676,18 @@ def _icon_name(
         return len(text.split()) <= 2
     if n > ICON_NAME_MAX:
         return False
-    named = [c for c in cols if c]
+    named = [c for c in cols if c is not None]
     if not named:
         return True
-    if max(named.count(c) for c in set(named)) < ICON_HUE_SHARE * len(named):
+    own = _own_hue(named)
+    if sum(_hue_dist(c, own) <= ICON_HUE_BAND for c in named) < ICON_HUE_SHARE * len(named):
         return False
     on = [c is not None for c in cols]
+    gaps = blank if blank is not None else [not c for c in on]
     first, last = on.index(True), len(on) - 1 - on[::-1].index(True)
     run = 0
     for x in range(first, last + 1):
-        run = 0 if on[x] else run + 1
+        run = run + 1 if gaps[x] else 0
         if run >= ICON_GAP * h:
             return False
     return True
@@ -898,7 +1027,7 @@ class FeedParser:
                 return None, False
             ca, cb = _box_crop(img, ba), _box_crop(img, bb)
             ha, hb = text_hue(ca), text_hue(cb)
-            cols_a = cols_b = None  # two name boxes: judged by their text only
+            cols_a = cols_b = blank_a = blank_b = None  # two name boxes: judged by their text only
             h_a = h_b = 0.0
         else:
             box, text, _, xs = names[0]
@@ -907,12 +1036,12 @@ class FeedParser:
             sp = icon_split(crop, text, None if xs is None else [x - x0 for x in xs])
             if sp is None:
                 return None, False
-            ta, tb, ha, hb, cols_a, cols_b = sp
+            ta, tb, ha, hb, cols_a, cols_b, blank_a, blank_b = sp
             h_a = h_b = crop.shape[0]
         ta, tb = ta.strip(), tb.strip()
         if not (
-            _icon_name(ta, self.min_name, cols_a, h_a)
-            and _icon_name(tb, self.min_name, cols_b, h_b)
+            _icon_name(ta, self.min_name, cols_a, h_a, blank_a)
+            and _icon_name(tb, self.min_name, cols_b, h_b, blank_b)
         ):
             return None, True
         ev = self._event(ta, tb, "kill", None, None, conf, line)
