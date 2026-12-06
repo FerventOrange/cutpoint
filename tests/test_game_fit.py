@@ -319,6 +319,15 @@ def _forget_footage(srcs) -> None:
     assert all(regions.footage_key(str(s.path)) is None for s in srcs)
 
 
+def _recorded_key(path) -> str:
+    """The key of the footage's record (which must exist)."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    record = regions.footage_key(str(path))
+    assert record is not None
+    return record.key
+
+
 def _record_file(path) -> Path:
     from cutpoint import cache  # noqa: PLC0415
     from cutpoint.events import regions  # noqa: PLC0415
@@ -1148,7 +1157,6 @@ def test_a_recorded_key_beats_a_sample_that_would_not_fit(folder, tmp_path) -> N
 def test_a_record_that_cannot_be_used_falls_back_to_the_check(folder, raw) -> None:
     """The first guess is discovered as for new footage, and the record is replaced."""
     from cutpoint import paths  # noqa: PLC0415
-    from cutpoint.events import regions  # noqa: PLC0415
 
     _install("zone-war")
     plain = {"game": "Zone: War", "regions": [asdict(TOP_LEFT)]}
@@ -1162,7 +1170,7 @@ def test_a_record_that_cannot_be_used_falls_back_to_the_check(folder, raw) -> No
     folder.run(srcs)
     assert folder.fake.runs == [("neon-drift", ["alpha one.mp4"], False)]
     assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}
-    assert regions.footage_key(str(srcs[0].path)) == "neon-drift"
+    assert _recorded_key(srcs[0].path) == "neon-drift"
     assert _record(srcs[0].path) == {"version": 1, "key": "neon-drift", "how": "fit"}
 
 
@@ -1191,7 +1199,6 @@ def test_game_with_an_invalid_key_is_refused_and_records_nothing(folder) -> None
 
 
 def test_force_ignores_the_record(folder, caplog) -> None:
-    from cutpoint.events import regions  # noqa: PLC0415
 
     _install("zone-war")
     srcs = folder.sources({"alpha one.mp4": "a"})
@@ -1201,7 +1208,7 @@ def test_force_ignores_the_record(folder, caplog) -> None:
     assert not [m for m in caplog.messages if "from an earlier run" in m]
     assert folder.fake.runs[0][0] == "neon-drift"
     assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}
-    assert regions.footage_key(str(srcs[0].path)) == "neon-drift"
+    assert _recorded_key(srcs[0].path) == "neon-drift"
 
 
 def test_a_preset_match_hint_wins_over_the_record(folder, caplog) -> None:
@@ -1216,12 +1223,11 @@ def test_a_preset_match_hint_wins_over_the_record(folder, caplog) -> None:
     assert not [m for m in caplog.messages if "from an earlier run" in m]
     assert folder.fake.runs == [] and folder.fake.sampled == []
     assert _keys(folder.project) == {}  # the hint decides, nothing is recorded for it
-    assert regions.footage_key(str(srcs[0].path)) == "zone-war"  # the record is left alone
+    assert _recorded_key(srcs[0].path) == "zone-war"  # the record is left alone
     assert regions.game_key_for_path(str(srcs[0].path), None, folder.project) == "hinted"
 
 
 def test_a_decision_of_the_project_wins_over_the_record(folder, caplog) -> None:
-    from cutpoint.events import regions  # noqa: PLC0415
 
     srcs = folder.sources({"alpha one.mp4": "a"})
     folder.run(srcs)
@@ -1232,7 +1238,7 @@ def test_a_decision_of_the_project_wins_over_the_record(folder, caplog) -> None:
         folder.run(srcs)
     assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}
     assert not [m for m in caplog.messages if "from an earlier run" in m]
-    assert regions.footage_key(str(srcs[0].path)) == "zone-war"  # the project does not touch it
+    assert _recorded_key(srcs[0].path) == "zone-war"  # the project does not touch it
 
 
 def test_a_stale_decision_is_replaced_from_the_record(folder, tmp_path, caplog) -> None:
@@ -1298,7 +1304,7 @@ def test_a_footage_record_round_trips(tmp_path) -> None:
     path = tmp_path / "a.mp4"
     path.write_bytes(b"x")
     regions.save_footage_key(str(path), "zone-war", "game")
-    assert regions.footage_key(str(path)) == "zone-war"
+    assert _recorded_key(path) == "zone-war"
     file = cache.source_folder(path) / "game_key.json"
     assert json.loads(file.read_text(encoding="utf-8")) == {
         "version": 1,
@@ -1306,7 +1312,7 @@ def test_a_footage_record_round_trips(tmp_path) -> None:
         "how": "game",
     }
     regions.save_footage_key(str(path), "other", "fit")  # a later decision overwrites
-    assert regions.footage_key(str(path)) == "other"
+    assert _recorded_key(path) == "other"
     assert sorted(p.name for p in file.parent.iterdir() if "game_key" in p.name) == [
         "game_key.json"
     ]
@@ -1400,3 +1406,119 @@ def test_the_record_does_not_depend_on_the_vision_setting(folder, tmp_path) -> N
         )
         assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}, vision
         assert folder.fake.runs == [] and folder.fake.sampled == [], vision
+
+
+def _count_writes(monkeypatch) -> list[str]:
+    """The footage records written from now on (the file names of their sources)."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    writes: list[str] = []
+    save = regions.save_footage_key
+
+    def counting(path, key, how, moved_from=None) -> bool:
+        writes.append(Path(path).name)
+        return save(path, key, how, moved_from)
+
+    monkeypatch.setattr(regions, "save_footage_key", counting)
+    return writes
+
+
+def test_misfits_write_each_sources_record_once(folder, monkeypatch) -> None:
+    """#1587: the decisions are saved after each step of the run, the record only when it
+    changes."""
+    writes = _count_writes(monkeypatch)
+    srcs = folder.sources(
+        {"alpha one.mp4": "a", "beta one.mp4": "b", "beta two.mp4": "b", "gamma one.mp4": "a"}
+    )
+    folder.run(srcs)
+    assert sorted(writes) == sorted(s.name for s in srcs)
+
+
+def test_a_second_run_with_unchanged_decisions_writes_no_record(
+    folder, tmp_path, monkeypatch
+) -> None:
+    srcs = folder.sources({"alpha one.mp4": "a", "beta one.mp4": "b"})
+    folder.run(srcs)
+    writes = _count_writes(monkeypatch)
+    folder.run(srcs)  # the same project
+    _later(folder, tmp_path)
+    folder.run(srcs)  # a new project, read from the records
+    assert writes == []
+
+
+def test_a_second_game_run_with_an_unchanged_record_writes_nothing(folder, monkeypatch) -> None:
+    from cutpoint.events import pipeline  # noqa: PLC0415
+    from cutpoint.events.killfeed import OcrParams  # noqa: PLC0415
+
+    _install("other-game")
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    writes = _count_writes(monkeypatch)
+    pipeline._discover(folder.project, srcs, OcrParams(game="zone-war"), None, 4, "user")
+    assert writes == ["alpha one.mp4"]
+    pipeline._discover(folder.project, srcs, OcrParams(game="zone-war"), None, 4, "user")
+    assert writes == ["alpha one.mp4"]
+    # a changed decision still writes
+    pipeline._discover(folder.project, srcs, OcrParams(game="other-game"), None, 4, "user")
+    assert writes == ["alpha one.mp4"] * 2
+    assert _record(srcs[0].path) == {"version": 1, "key": "other-game", "how": "game"}
+
+
+def test_a_record_that_cannot_be_written_warns_once_per_source(folder, monkeypatch, caplog) -> None:
+    """The decisions are saved after each step: the failed write is warned once per source in
+    the run, not once per save."""
+    from cutpoint import cache  # noqa: PLC0415
+
+    save = cache.save_json
+
+    def locked(path, data, **kw):
+        if Path(path).name == "game_key.json":
+            raise PermissionError(13, "Permission denied", str(path))
+        save(path, data, **kw)
+
+    monkeypatch.setattr(cache, "save_json", locked)
+    srcs = folder.sources({"alpha one.mp4": "a", "beta one.mp4": "b", "beta two.mp4": "b"})
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    warned = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    for s in srcs:
+        assert len([m for m in warned if m.startswith(f"{s.name}: could not record")]) == 1
+    assert len(warned) == len(srcs)
+
+
+def test_a_record_of_an_older_shape_is_still_used(folder, tmp_path, caplog) -> None:
+    """No ``how`` and no ``from``: read as unknown how, and the key is used as before."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    _install("zone-war")
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _write_record(srcs[0].path)
+    _record_file(srcs[0].path).write_text('{"version": 1, "key": "zone-war"}', encoding="utf-8")
+    assert regions.footage_key(str(srcs[0].path)) == regions.FootageKey("zone-war", "", None)
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    assert folder.fake.runs == [] and folder.fake.sampled == []
+    assert _keys(folder.project) == {"alpha one.mp4": "zone-war"}
+    assert EARLIER.format("alpha one.mp4", "zone-war") in caplog.messages
+    assert "feed_from" not in next(iter(regions.load_game_keys(folder.project).values()))
+
+
+def test_a_new_project_keeps_the_date_group_of_the_records(folder, tmp_path) -> None:
+    """#1587: date-named videos in a generic folder read from records: the folder still maps
+    to its first file name, so a video added later follows the group's key."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    first = {"2026-11-08 19-01-53.mkv": "a", "2026-11-09 20-00-00.mkv": "a"}
+    srcs = folder.sources(first, where="videos")
+    folder.run(srcs)
+    folder_id = regions.source_id(srcs[0].path.parent)
+    assert regions.load_game_groups(folder.project) == {folder_id: "2026-11-08 19-01-53"}
+    # another project over the same footage reads the records: no listing decides the group
+    _later(folder, tmp_path)
+    folder.run(srcs)
+    assert folder.fake.runs == []  # read from the records
+    assert regions.load_game_groups(folder.project) == {folder_id: "2026-11-08 19-01-53"}
+    # a video added later, first by name: it follows the group, not the listing
+    more = folder.sources(first | {"2026-11-07 08-00-00.mkv": "a"}, where="videos")
+    new = str(more[2].path)
+    assert regions.first_guess(new, folder.project) == "2026-11-08-19-01-53"
+    assert regions.game_key_for_path(new, None, folder.project) == "2026-11-08-19-01-53"
