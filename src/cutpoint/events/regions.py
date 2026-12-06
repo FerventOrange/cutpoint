@@ -836,15 +836,17 @@ class FootageKey(NamedTuple):
     moved_from: str | None = None
 
 
-def save_footage_key(path: str, key: str, how: str, moved_from: str | None = None) -> bool:
+def save_footage_key(
+    path: str, key: str, how: str, moved_from: str | None = None
+) -> OSError | None:
     """Record ``key`` as the decision for the footage ``path`` (atomically, in its cache
-    folder), with ``moved_from`` the key a feed move left. False when the write failed; a file
-    that cannot be read records nothing and is not a failure."""
+    folder), with ``moved_from`` the key a feed move left. The error when the write failed,
+    else None; a file that cannot be read records nothing and is not a failure."""
     try:
         folder = cache.source_dir(Path(path))
     except OSError as err:
         logger.debug("%s: no cache folder to record its HUD preset %r: %s", path, key, err)
-        return True
+        return None
     data: dict[str, Any] = {"version": FOOTAGE_KEY_VERSION, "key": key, "how": how}
     if moved_from:
         data["from"] = moved_from
@@ -852,9 +854,8 @@ def save_footage_key(path: str, key: str, how: str, moved_from: str | None = Non
         cache.save_json(folder / FOOTAGE_KEY_FILE, data)
     except OSError as err:
         # a record is a shortcut for the next project; failing to write it fails nothing
-        logger.debug("%s: could not record its HUD preset %r: %s", path, key, err)
-        return False
-    return True
+        return err
+    return None
 
 
 def footage_key(path: str) -> FootageKey | None:

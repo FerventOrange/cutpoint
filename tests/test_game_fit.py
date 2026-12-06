@@ -1359,7 +1359,10 @@ def test_a_record_that_cannot_be_written_warns_and_fails_nothing(
         folder.run(srcs)
     assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}  # the decision itself is kept
     warned = [r.message for r in caplog.records if r.levelname == "WARNING"]
-    assert any("could not record its HUD preset 'neon-drift'" in m for m in warned)
+    assert any(
+        "could not record its HUD preset 'neon-drift'" in m and "Permission denied" in m
+        for m in warned
+    )
     assert regions.footage_key(str(srcs[0].path)) is None
 
 
@@ -1415,7 +1418,7 @@ def _count_writes(monkeypatch) -> list[str]:
     writes: list[str] = []
     save = regions.save_footage_key
 
-    def counting(path, key, how, moved_from=None) -> bool:
+    def counting(path, key, how, moved_from=None) -> OSError | None:
         writes.append(Path(path).name)
         return save(path, key, how, moved_from)
 
@@ -1481,7 +1484,8 @@ def test_a_record_that_cannot_be_written_warns_once_per_source(folder, monkeypat
         folder.run(srcs)
     warned = [r.message for r in caplog.records if r.levelname == "WARNING"]
     for s in srcs:
-        assert len([m for m in warned if m.startswith(f"{s.name}: could not record")]) == 1
+        mine = [m for m in warned if m.startswith(f"{s.name}: could not record")]
+        assert len(mine) == 1 and "Permission denied" in mine[0]
     assert len(warned) == len(srcs)
 
 

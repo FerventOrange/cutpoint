@@ -240,15 +240,19 @@ class DiscoverRun:
         self.recorded[path] = want
         if hud.footage_key(path) == hud.FootageKey(*want):
             return
-        if hud.save_footage_key(path, key, how, moved_from):
+        err = hud.save_footage_key(path, key, how, moved_from)
+        if err is None:
             return
         if path not in self.unrecorded:
             self.unrecorded.add(path)
             logger.warning(
-                "%s: could not record its HUD preset '%s'; a new project checks it again",
+                "%s: could not record its HUD preset '%s' (%s); a new project checks it again",
                 Path(path).name,
                 key,
+                err,
             )
+        else:
+            logger.debug("%s: could not record its HUD preset %r: %s", path, key, err)
 
     def _footage_key(self, s: Any, path: str, key: str) -> str:
         """The key an earlier project decided for this footage (:func:`hud.footage_key`), when

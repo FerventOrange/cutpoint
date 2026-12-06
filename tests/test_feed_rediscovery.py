@@ -298,7 +298,7 @@ def test_a_new_project_reads_a_moved_source_with_its_key_and_moves_it_no_more(oc
     assert ocr_run.discovered == []
     assert regions.load_preset("beta-2") is None
     assert regions.footage_key(beta) == regions.FootageKey("beta", "feed", GAME)
-    assert [m["to"] for m in run.feed_moved] in ([], ["beta"])
+    assert [m["to"] for m in run.feed_moved] == ["beta"]
 
 
 def test_a_record_that_cannot_be_written_is_warned_once_for_the_move_and_its_undo(
@@ -322,3 +322,23 @@ def test_a_record_that_cannot_be_written_is_warned_once_for_the_move_and_its_und
     start = next(i for i, (_, m) in enumerate(texts) if "discovering the HUD of this source" in m)
     again = [m for lvl, m in texts[start:] if lvl == "WARNING" and "could not record" in m]
     assert [m.split(":")[0] for m in again] == ["beta.mp4"]
+    assert "Permission denied" in again[0]
+
+
+def test_a_forced_discovery_keeps_the_moved_from_mark_for_new_projects(ocr_run, tmp_path):
+    """#1587: running the project again with discovery forced rewrites its decisions; the
+    footage's record still says the source was moved from the game's preset, so a new project
+    does not move it again."""
+    ocr_run.quiet_own = True
+    beta = str(ocr_run.srcs[1].path)
+    ocr_run.run()
+    assert regions.footage_key(beta) == regions.FootageKey("beta", "feed", GAME)
+
+    ocr_run.run(discover=True)
+    record = regions.footage_key(beta)
+    assert record is not None and record.moved_from == GAME
+
+    ocr_run.discovered.clear()
+    ocr_run.project = tmp_path / "other-project"
+    ocr_run.run()
+    assert ocr_run.discovered == []
