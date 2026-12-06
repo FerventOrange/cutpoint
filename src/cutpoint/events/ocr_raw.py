@@ -243,10 +243,13 @@ class RawStore:
         cleanup(self.cdir, self.folder)
 
 
-def latest_complete(cdir: Path, key: dict[str, Any], free: str) -> RawStore | None:
+def latest_complete(
+    cdir: Path, key: dict[str, Any], free: str, also: tuple[str, ...] = ()
+) -> RawStore | None:
     """The most recently used complete raw read of a source whose key is ``key`` plus a
-    ``free`` entry of any value, or None. For a run that reads no footage and so cannot
-    work out that entry (the picture a read was made with, #1560)."""
+    ``free`` entry of any value (and ``also`` entries, if present), or None. For a run that
+    reads no footage and so cannot work out those entries (the picture a read was made
+    with, #1560; the detection scales that follow it, #1570)."""
     want = RawStore(cdir, key).key
     found: list[tuple[float, RawStore]] = []
     for meta_path in cdir.glob("ocr-raw-*/meta.json"):
@@ -256,7 +259,7 @@ def latest_complete(cdir: Path, key: dict[str, Any], free: str) -> RawStore | No
         got = meta.get("key")
         if not (isinstance(got, dict) and free in got):
             continue
-        if {k: v for k, v in got.items() if k != free} != want:
+        if {k: v for k, v in got.items() if k != free and k not in also} != want:
             continue
         store = RawStore(cdir, got)
         try:
