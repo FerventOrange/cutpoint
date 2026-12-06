@@ -342,3 +342,31 @@ def test_a_forced_discovery_keeps_the_moved_from_mark_for_new_projects(ocr_run, 
     ocr_run.project = tmp_path / "other-project"
     ocr_run.run()
     assert ocr_run.discovered == []
+
+
+def test_an_old_project_run_again_records_the_move_for_new_projects(ocr_run, tmp_path):
+    """#1587 (Q202 b): a project that moved a source before records existed (``feed_from`` in
+    its ``game_keys.json``, no ``game_key.json``) writes the record when it runs again, with
+    the key the move left, so a new project reads the source with its preset and moves it no
+    more."""
+    ocr_run.quiet_own = True
+    alpha, beta = (str(s.path) for s in ocr_run.srcs)
+    ocr_run.run()
+    for path in (alpha, beta):
+        Path(cache.source_dir(Path(path))).joinpath(regions.FOOTAGE_KEY_FILE).unlink()
+    ocr_run.discovered.clear()
+    ocr_run.reads.clear()
+
+    ocr_run.run()  # the old project again: decided, nothing to discover or move
+    assert ocr_run.discovered == []
+    assert regions.footage_key(beta) == regions.FootageKey("beta", "fit", GAME)
+    assert regions.footage_key(alpha) == regions.FootageKey(GAME, "fit", None)
+
+    ocr_run.project = tmp_path / "other-project"
+    ocr_run.reads.clear()
+    run = ocr_run.run()
+    assert ocr_run.discovered == []
+    assert ("beta.mp4", "beta") in ocr_run.reads
+    entry = regions.load_game_keys(ocr_run.project)[regions.source_id(beta)]
+    assert entry["key"] == "beta" and entry["feed_from"] == GAME
+    assert [m["to"] for m in run.feed_moved] == ["beta"]

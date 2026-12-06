@@ -1526,3 +1526,162 @@ def test_a_new_project_keeps_the_date_group_of_the_records(folder, tmp_path) -> 
     new = str(more[2].path)
     assert regions.first_guess(new, folder.project) == "2026-11-08-19-01-53"
     assert regions.game_key_for_path(new, None, folder.project) == "2026-11-08-19-01-53"
+
+
+# ---------------------------------------------------------------------------- old projects
+# #1587 (Q202 b): a project that decided before the footage's record existed (a
+# ``game_keys.json`` entry, no ``game_key.json``) writes the record from its decision.
+
+
+def _old_project(folder, srcs) -> None:
+    """A project that decided ``srcs`` before records existed: decide, then lose the records."""
+    folder.run(srcs)
+    _forget_footage(srcs)
+    folder.fake.runs.clear()
+    folder.fake.sampled.clear()
+
+
+def _edit_entries(folder, srcs, **fields: object) -> None:
+    """Change the project's ``game_keys.json`` entry of every source in ``srcs``."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    entries = regions.load_game_keys(folder.project)
+    for s in srcs:
+        entries[regions.source_id(s.path)].update(fields)
+    regions.save_game_keys(folder.project, entries)
+
+
+def test_an_old_project_run_again_writes_the_footages_record(folder) -> None:
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _old_project(folder, srcs)
+    folder.run(srcs)
+    assert regions.footage_key(str(srcs[0].path)) == regions.FootageKey("neon-drift", "fit", None)
+    assert folder.fake.runs == [] and folder.fake.sampled == []  # read from its decision
+
+
+def test_an_old_project_does_not_override_an_existing_record(folder) -> None:
+    _install("zone-war")
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _old_project(folder, srcs)
+    _write_record(srcs[0].path, key="zone-war", how="game")  # another project decided otherwise
+    folder.run(srcs)
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}  # the project keeps A
+    assert _record(srcs[0].path) == {"version": 1, "key": "zone-war", "how": "game"}
+
+
+def test_an_old_decision_with_an_unplain_key_writes_no_record(folder) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    plain = {"game": "Zone: War", "regions": [asdict(TOP_LEFT)]}
+    paths.presets_dir().mkdir(parents=True, exist_ok=True)
+    (paths.presets_dir() / "zone-colon.json").write_text(json.dumps(plain), encoding="utf-8")
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _old_project(folder, srcs)
+    _edit_entries(folder, srcs, key="Zone: War")
+    folder.run(srcs)
+    assert _record(srcs[0].path) is None
+
+
+def test_an_old_decision_whose_preset_does_not_load_writes_no_record(folder) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _old_project(folder, srcs)
+    _edit_entries(folder, srcs, key="ghost-game")  # no such preset
+    assert not (paths.presets_dir() / "ghost-game.json").exists()
+    folder.run(srcs)
+    assert _record(srcs[0].path) is None
+
+
+def test_an_old_decision_keeps_the_key_a_feed_move_left(folder) -> None:
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _old_project(folder, srcs)
+    _edit_entries(folder, srcs, feed_from="old-game")
+    folder.run(srcs)
+    assert regions.footage_key(str(srcs[0].path)) == regions.FootageKey(
+        "neon-drift", "fit", "old-game"
+    )
+
+
+@pytest.mark.parametrize(
+    ("fit", "how"),
+    [
+        ({"score": 0.2, "frames": 8, "ref": "grid"}, "misfit"),
+        ({"score": 0.57, "frames": 8, "ref": "grid"}, "fit"),
+        ({"score": 0.93, "frames": 8, "ref": "grid"}, "fit"),
+        (None, "fit"),
+    ],
+    ids=["below-tau", "at-tau", "above-tau", "no-fit"],
+)
+def test_an_old_decision_is_recorded_as_misfit_below_the_threshold(folder, fit, how) -> None:
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _old_project(folder, srcs)
+    _edit_entries(folder, srcs, fit=fit)
+    folder.run(srcs)
+    assert _record(srcs[0].path) == {"version": 1, "key": "neon-drift", "how": how}
+
+
+def test_an_old_decision_is_recorded_once(folder, monkeypatch) -> None:
+    srcs = folder.sources({"alpha one.mp4": "a", "beta one.mp4": "b"})
+    _old_project(folder, srcs)
+    writes = _count_writes(monkeypatch)
+    folder.run(srcs)
+    folder.run(srcs)
+    assert sorted(writes) == sorted(s.name for s in srcs)
+
+
+def test_force_and_game_write_no_record_from_an_old_decision(folder) -> None:
+    from cutpoint.events import pipeline  # noqa: PLC0415
+    from cutpoint.events.killfeed import OcrParams  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _old_project(folder, srcs)
+    folder.run(srcs, force=True)  # decides again: the record is the new decision's, not the old
+    assert folder.fake.runs and _record(srcs[0].path) == {
+        "version": 1,
+        "key": "neon-drift",
+        "how": "fit",
+    }
+    _forget_footage(srcs)
+    pipeline._discover(folder.project, srcs, OcrParams(game="zone-war"), None, 4, "user")
+    assert _record(srcs[0].path) == {"version": 1, "key": "zone-war", "how": "game"}
+
+
+def test_a_new_project_reads_the_record_an_old_project_wrote(folder, tmp_path) -> None:
+    srcs = folder.sources({"alpha one.mp4": "a", "beta one.mp4": "b"})
+    _old_project(folder, srcs)
+    folder.run(srcs)  # the old project, run again: writes the records
+    assert _recorded_key(srcs[0].path) == "neon-drift"
+    assert _recorded_key(srcs[1].path) == "beta-one"
+    _later(folder, tmp_path)
+    assert folder.run(srcs) == {}
+    assert folder.fake.runs == [] and folder.fake.sampled == []  # no sample, no discovery
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift", "beta one.mp4": "beta-one"}
+
+
+def test_an_old_decision_whose_record_cannot_be_written_warns_and_fails_nothing(
+    folder, monkeypatch, caplog
+) -> None:
+    from cutpoint import cache  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a", "beta one.mp4": "b"})
+    _old_project(folder, srcs)
+    save = cache.save_json
+
+    def locked(path, data, **kw):
+        if Path(path).name == "game_key.json":
+            raise PermissionError(13, "Permission denied", str(path))
+        save(path, data, **kw)
+
+    monkeypatch.setattr(cache, "save_json", locked)
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    warned = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert sorted(m.split(":")[0] for m in warned if "could not record" in m) == sorted(
+        s.name for s in srcs
+    )
+    assert folder.fake.runs == []  # the run itself went on from the decisions

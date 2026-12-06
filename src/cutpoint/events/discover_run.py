@@ -208,6 +208,7 @@ class DiscoverRun:
         for s in self.sources:
             path = str(s.path)
             key = self.game_key_for_path(path, self.ocr.game, self.project)
+            used: dict[str, Any] | None = None  # this project's decision, when it is used
             if not named and hud.preset_for_path(path, None, self.project) is None:
                 entry = hud.decided_entry(path, self.project)
                 if entry is None and not self.force:
@@ -218,6 +219,8 @@ class DiscoverRun:
                     raw = hud.load_game_keys(self.project).get(hud.source_id(path)) or {}
                     if isinstance(raw.get("key"), str):
                         self.before[path] = raw["key"]
+                else:
+                    used = entry
             try:
                 check_game_key(key)
             except jsonout.ArgumentError:
@@ -227,6 +230,9 @@ class DiscoverRun:
                 if got is None:
                     continue
                 key = got
+            else:
+                if used is not None:
+                    self._record_old_decision(path, key, used)
             if named:  # --game decides the footage too
                 self._record_footage(path, key, "game")
             self.by_game.setdefault(key, []).append(s)
@@ -253,6 +259,19 @@ class DiscoverRun:
             )
         else:
             logger.debug("%s: could not record its HUD preset %r: %s", path, key, err)
+
+    def _record_old_decision(self, path: str, key: str, entry: dict[str, Any]) -> None:
+        """A project decided before the footage's record existed (#1587): write the record from
+        its decision (``entry``, a plain key whose preset loads), never over an existing one."""
+        if hud.footage_key(path) is not None or self.load_preset(key, self.project) is None:
+            return
+        fit = entry.get("fit")
+        score = fit.get("score") if isinstance(fit, dict) else None
+        misfit = isinstance(score, (int, float)) and score < game_fit.TAU_GRID
+        moved = entry.get("feed_from")
+        self._record_footage(
+            path, key, "misfit" if misfit else "fit", moved if isinstance(moved, str) else None
+        )
 
     def _footage_key(self, s: Any, path: str, key: str) -> str:
         """The key an earlier project decided for this footage (:func:`hud.footage_key`), when
