@@ -592,6 +592,27 @@ def _crop_shape(
     return len(range(uh)[y - uy : y - uy + h]), len(range(uw)[x - ux : x - ux + w]), 3
 
 
+DET_SCALE_BAND = 0.02  # a detection scale this close to the region's own is kept (#1570)
+
+
+def effective_det_scale(det_scale: float, scale: float) -> float:
+    """The shrink a "det" gate detects at: ``det_scale`` made for 1080p footage, followed
+    to the text's size (#1570).
+
+    A region's ``det_scale`` below 1 (a cheaper detection of big text) was measured with
+    text at its 1080p size. On a frame whose text is smaller (a 16:9 source under 1080p, or
+    a picture inside black bars; ``scale`` is the frame px per reference px of text,
+    :attr:`OcrReader.scale`) the same shrink leaves text at or below what the detector
+    finds. It is ``det_scale / scale``, at most 1 (never enlarged). ``det_scale`` itself
+    (the same float) at 1080p and above, for a region that does not shrink, and when the
+    result is within :data:`DET_SCALE_BAND` of it.
+    """
+    if det_scale >= 1.0 or scale >= 1.0:
+        return det_scale
+    eff = min(1.0, det_scale / scale)
+    return det_scale if eff <= det_scale * (1 + DET_SCALE_BAND) else eff
+
+
 class OcrReader:
     """The gates and OCR calls of :func:`detect_ocr_events`: decoded frames in,
     :class:`FrameRec` records out. Its state (each region's last layout, rows and
@@ -619,6 +640,8 @@ class OcrReader:
         # frame px per reference px of the whole frame: ``upscale`` is relative to it, so a
         # region is never enlarged more than on a picture that fills the frame (#1565)
         self.frame_scale = scale
+        # det gates' detection scale per region, by the text's size (#1570)
+        self.det = {r.name: effective_det_scale(r.det_scale, self.scale) for r in regions}
         self.newest = -1 if newest == "bottom" else 0
         self.map = ref_map(*size)
         self.thumbs = any(r.gate == "det" for r in regions)  # the static-screen test
@@ -640,7 +663,7 @@ class OcrReader:
         keeps recognition to real changes (a new feed entry, a scroll, a new
         message).
         """
-        boxes = self.engine.detect(crop, r.det_scale)
+        boxes = self.engine.detect(crop, self.det[r.name])
         if r.kind != "feed":  # a full feed is no menu
             rx, ry, _, _ = self.rects[r.name]
             ref = (rx, ry, self.map)
@@ -693,7 +716,7 @@ class OcrReader:
                 g["g"] = "keep" if self.last_layout[r.name] else "det"
                 return g, None, None
             rows = self.last_rows[r.name]
-            if r.det_scale < 1.0:
+            if self.det[r.name] < 1.0:
                 # the cheap gate's boxes clip the ends of rows: re-detect at
                 # full resolution for exact row boxes (~35 ms)
                 rows = group_rows(
