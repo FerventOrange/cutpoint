@@ -364,6 +364,34 @@ def test_a_jittered_feed_on_a_small_picture_is_one_region(seed):
     assert len(proposals) == 1
 
 
+def _banner_over_log(y0: int) -> list[dict[str, Any]]:
+    """A banner of 6 rows of 40 px text (most of the group's boxes) with a 4-line log of 10 px
+    text 12 px apart under it, at the right of the picture."""
+    nm = _Names()
+    return _scene(
+        lambda b, k: [
+            *(
+                _bx(f"{nm()} {nm()}", 1400 + 110 * c, y0 + 50 * r, 100, 40)
+                for r in range(6)
+                for c in range(4)
+            ),
+            *(
+                _bx(f"{nm()} {nm()}", 1400, y0 + 310 + 12 * r, 120, 10)
+                for r in range(4)
+                for _ in range(2)
+            ),
+        ]
+    )
+
+
+def test_a_small_log_under_a_banner_is_its_own_proposal_on_a_small_picture():
+    """STYLE_ROW floor: the 25th percentile of a group's boxes is the banner's height when 75% of
+    them are banner text, so the log's 4 lines merged into the banner on a letterbox (#1598)."""
+    for y0 in (200, 220):
+        kinds = sorted(k for k, _ in _run(_banner_over_log(y0), LETTERBOX)["proposals"])
+        assert kinds == ["dynamic", "feed"], y0
+
+
 def test_the_vision_map_padding_follows_the_picture():
     """hud_map.PAD: a region the vision HUD map confirms is padded by 12 px of a 16:9 picture
     (9 px on the 21:9 one), as discovery pads its own."""
