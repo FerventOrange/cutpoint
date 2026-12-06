@@ -280,9 +280,10 @@ def _notice_frames(pic: Picture | None, w: int = 300, h: int = 16) -> list[dict[
 def test_the_notice_area_cap_is_a_share_of_the_picture():
     params = DiscoverParams()
     mask = np.zeros((discover.GH, discover.GW), bool)
-    # padded to about 375x40 px: over 6% of the 608x342 picture, far under 6% of the reference
-    assert len(notice_proposals(_notice_frames(None), (), params, mask)) == 1
-    assert notice_proposals(_notice_frames(LETTERBOX), (), params, mask) == []
+    # 420 px wide, padded (4 px up and down on the picture, 12 on the reference, #1571): over 6%
+    # of the 608x342 picture, far under 6% of the reference
+    assert len(notice_proposals(_notice_frames(None, 420), (), params, mask)) == 1
+    assert notice_proposals(_notice_frames(LETTERBOX, 420), (), params, mask) == []
 
 
 def test_the_notice_text_height_floor_follows_the_picture():
@@ -333,8 +334,9 @@ def test_centred_text_of_a_small_picture_is_a_banner():
 
 
 def _block_frames(pic: Picture | None) -> list[dict[str, Any]]:
-    """A 312x192 px block of changing text (30% of the letterboxed picture, 3% of the
-    reference): four rows of 14 px text over four of 20 px, two styles."""
+    """A 360x174 px block of changing text (30% of the letterboxed picture, 3% of the
+    reference): four rows of 14 px text over four of 20 px, two styles, 22 px apart (on the
+    picture's grid of 8 px cells one block, #1571)."""
     rng = random.Random(30)
     out = []
     for b in range(40):
@@ -342,9 +344,9 @@ def _block_frames(pic: Picture | None) -> list[dict[str, Any]]:
             rows = [
                 box(
                     f"{_names(rng)} {_names(rng)} {_names(rng)}",
-                    800,
-                    402 + 24 * r,
-                    312,
+                    780,
+                    402 + 22 * r,
+                    360,
                     14 if r < 4 else 20,
                 )
                 for r in range(8)

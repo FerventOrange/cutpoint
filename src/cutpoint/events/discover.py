@@ -12,7 +12,8 @@ changes*:
   over most of the screen centre, or far more text boxes than the source
   usually shows. A busy HUD (many boxes along the edges, in every frame) stays.
 * Every text box is rasterised onto a coarse grid (1920x1080 reference, 24 px
-  cells). Per cell: how often text is there (occupancy) and how often its text
+  cells; on a smaller picture inside black bars, cells of its scale from its corner, #1571).
+  Per cell: how often text is there (occupancy) and how often its text
   differs between consecutive frames of a burst (change rate). Cells with
   frequent static text (ammo labels, minimap letters) are ignored.
 * Connected groups of "dynamic" cells become regions, classified from the
@@ -107,8 +108,8 @@ from cutpoint.imageio import read_image, write_jpeg
 
 logger = logging.getLogger(__name__)
 
-CELL = 24  # reference pixels per grid cell
-GW, GH = REF_W // CELL, REF_H // CELL
+CELL = 24  # reference pixels per grid cell (on a 16:9 frame; :class:`Grid`)
+GW, GH = REF_W // CELL, REF_H // CELL  # the 16:9 grid's size (:data:`GRID`)
 MENU_CELL_W, MENU_CELL_H = REF_W // 8, REF_H // 6  # coarse 8 x 6 grid for the menu test
 # Region kinds (cluster_regions): a region whose label variety is below READOUT_VARIETY or
 # whose letter share is below READOUT_ALPHA is a readout (gauges, compass, ammo: labels fixed,
@@ -119,7 +120,10 @@ MENU_CELL_W, MENU_CELL_H = REF_W // 8, REF_H // 6  # coarse 8 x 6 grid for the m
 # box centre height. Edges, middles, areas and text heights are those of the frames' picture
 # (:mod:`cutpoint.events.picture`, #1533): text heights scale with its height in the reference
 # (1 for 16:9 footage, which fills it), so a letterboxed or vertical picture is measured as a
-# 16:9 frame would be. The grid, rows and paddings stay in reference px.
+# 16:9 frame would be. The grid (:class:`Grid`), the menu grid, row bins, slot widths, anchor
+# tolerances and paddings follow the picture too (#1571): px limits are times its scale
+# (:func:`_px`, exactly 1 on 16:9, so 16:9 footage is measured as before) and the grid counts its
+# cells from its corner.
 SMALL_TEXT_H = 0.034 * REF_H
 READOUT_VARIETY = 0.15
 READOUT_ALPHA = 0.45
@@ -247,6 +251,13 @@ MIN_REGION_SCORE = 0.02
 # rows are cut where the median text height changes by STYLE_JUMP or more and holds for
 # STYLE_MIN_ROWS rows; rows with fewer than STYLE_MIN_SHARE of the busiest row's boxes are noise
 STYLE_ROW = 12  # reference pixels per row
+# ...and on a picture smaller than 16:9's (scale below 1), a row is never narrower than the
+# STYLE_ROW_LINE-th percentile of the group's box heights (one line of its smaller text, #1597):
+# boxes are whole reference px, so a line's centre moves by a px or two between frames however
+# small the picture; in 3.8 px rows (scale 0.32) one feed line spread over two rows, passed as a
+# band of STYLE_MIN_ROWS of its own and cut a kill feed in two. Lines of the smaller text still
+# fall in rows of their own (a line pitch is more than a line), so chat stays apart from a log.
+STYLE_ROW_LINE = 25
 STYLE_JUMP = 0.15
 STYLE_MIN_ROWS = 2
 STYLE_MIN_SHARE = 0.1
@@ -393,6 +404,74 @@ def _picture_note(pic: Picture) -> dict[str, Any]:
     """A proposal's ``evidence`` entry of the picture it was measured against: none for
     :data:`~cutpoint.events.picture.FULL` (16:9 proposals stay as they were)."""
     return {} if pic == FULL else {"picture": pic.key()}
+
+
+def _px(v: int, pic: Picture) -> int:
+    """A limit of ``v`` reference px on a 16:9 frame, on the picture ``pic``: times its scale,
+    rounded (``v`` itself at scale 1, so 16:9 footage keeps its values and types, #1571)."""
+    return v if pic.scale == 1 else max(1, round(v * pic.scale))
+
+
+def _pxf(v: float, pic: Picture) -> float:
+    """:func:`_px` unrounded, for comparisons and bins."""
+    return v if pic.scale == 1 else v * pic.scale
+
+
+@dataclass(frozen=True)
+class Grid:
+    """The dynamic-text grid of a discovery (#1571): cells of :data:`CELL` px times the scale of
+    the picture most of its gameplay frames show (:func:`grid_of`), counted from that picture's
+    corner (``ox``, ``oy``: the corner modulo a cell, so the grid still covers the whole
+    reference). A 16:9 majority keeps the 24 px grid from 0,0."""
+
+    cell: int = CELL
+    ox: int = 0
+    oy: int = 0
+
+    @property
+    def gw(self) -> int:
+        return -(-(REF_W - self.ox) // self.cell)
+
+    @property
+    def gh(self) -> int:
+        return -(-(REF_H - self.oy) // self.cell)
+
+    def x(self, gx: int) -> int:
+        """The left edge of grid column ``gx`` in reference px."""
+        return self.ox + gx * self.cell
+
+    def y(self, gy: int) -> int:
+        """The top edge of grid row ``gy`` in reference px."""
+        return self.oy + gy * self.cell
+
+    def col(self, x: float) -> int:
+        """The column reference x lies in (floor)."""
+        return int((x - self.ox) // self.cell)
+
+    def row(self, y: float) -> int:
+        """The row reference y lies in (floor)."""
+        return int((y - self.oy) // self.cell)
+
+    def col_end(self, x: float) -> int:
+        """The first column right of reference x (ceil): a rectangle ending at x ends there."""
+        return -int((self.ox - x) // self.cell)
+
+    def row_end(self, y: float) -> int:
+        """The first row below reference y (ceil)."""
+        return -int((self.oy - y) // self.cell)
+
+
+GRID = Grid()  # 16:9 footage's
+
+
+def grid_of(frames: Iterable[dict[str, Any]]) -> Grid:
+    """The :class:`Grid` of ``frames`` (a run's gameplay frames): that of their most common
+    picture (:func:`_common_picture`)."""
+    pic = _common_picture(_picture(f) for f in frames)
+    if pic == FULL:
+        return GRID
+    cell = _px(CELL, pic)
+    return Grid(cell, pic.x % cell, pic.y % cell)
 
 
 def boxes_in(frame: dict[str, Any], x: int, y: int, w: int, h: int) -> list[dict[str, Any]]:
@@ -601,28 +680,37 @@ def _add_pictures(
 # --------------------------------------------------------------------------- menus
 
 
-def _centre_cover(frame: dict[str, Any]) -> float:
+def _centre_cover(frame: dict[str, Any], on_picture: bool = True) -> float:
     """Share of the 24 centre cells (6 x 4 inside the coarse 8 x 6 grid) that hold
     a text box centre: HUDs hug the edges and keep the centre free for the game
-    view; menus and scoreboards fill it."""
+    view; menus and scoreboards fill it. The grid is that of the frame's picture
+    (:func:`_picture`, #1571: a letterboxed picture lies inside 8 of the reference's 24 centre
+    cells); ``on_picture`` False: of the reference, as before (the HUD fit check's frames)."""
+    pic = _picture(frame) if on_picture else FULL
+    cw, ch = (MENU_CELL_W, MENU_CELL_H) if pic == FULL else (pic.w / 8, pic.h / 6)
     cells = set()
     for b in frame.get("boxes", []):
-        gx = int((b["x0"] + b["x1"]) / 2 // MENU_CELL_W)
-        gy = int((b["y0"] + b["y1"]) / 2 // MENU_CELL_H)
+        gx = int(((b["x0"] + b["x1"]) / 2 - pic.x) // cw)
+        gy = int(((b["y0"] + b["y1"]) / 2 - pic.y) // ch)
         if 1 <= gx <= 6 and 1 <= gy <= 4:
             cells.add((gx, gy))
     return len(cells) / 24
 
 
-def gameplay_frames(frames: list[dict[str, Any]], params: DiscoverParams) -> list[dict[str, Any]]:
+def gameplay_frames(
+    frames: list[dict[str, Any]], params: DiscoverParams, on_picture: bool = True
+) -> list[dict[str, Any]]:
     """``frames`` without menu and scoreboard frames, in order.
 
     A frame is a menu when it has at least ``params.menu_min_boxes`` text boxes
     and either their centres fall in at least ``params.menu_cover`` of the
-    centre cells (:func:`_centre_cover`) or it has at least ``params.menu_jump``
+    centre cells (:func:`_centre_cover`; ``on_picture`` False: of the reference, not the
+    frame's picture) or it has at least ``params.menu_jump``
     times the median box count of its source's frames. A box count alone says
     nothing: a busy HUD shows 50 to 100 boxes in every frame. Discovery and the
-    game profile builder use this test, so both see the same frames.
+    game profile builder use this test, so both see the same frames (the HUD fit check's grid,
+    ``fit_ref``, is made from the frames the reference's centre cells pick: its check reads
+    records without a picture).
     """
     counts: dict[str, list[int]] = {}
     for f in frames:
@@ -632,7 +720,8 @@ def gameplay_frames(frames: list[dict[str, Any]], params: DiscoverParams) -> lis
     for f in frames:
         n = len(f.get("boxes", []))
         menu = n >= params.menu_min_boxes and (
-            _centre_cover(f) >= params.menu_cover or n >= params.menu_jump * median[_src(f)]
+            _centre_cover(f, on_picture) >= params.menu_cover
+            or n >= params.menu_jump * median[_src(f)]
         )
         if not menu:
             out.append(f)
@@ -647,10 +736,11 @@ def _norm_text(t: str) -> str:
     return alnum_words(t).replace(" ", "").lower()
 
 
-def _cells(b: dict[str, Any]) -> tuple[slice, slice]:
+def _cells(b: dict[str, Any], g: Grid = GRID) -> tuple[slice, slice]:
+    """The cells of grid ``g`` box ``b`` touches."""
     return (
-        slice(max(0, b["y0"] // CELL), min(GH, b["y1"] // CELL + 1)),
-        slice(max(0, b["x0"] // CELL), min(GW, b["x1"] // CELL + 1)),
+        slice(max(0, g.row(b["y0"])), min(g.gh, g.row(b["y1"]) + 1)),
+        slice(max(0, g.col(b["x0"])), min(g.gw, g.col(b["x1"]) + 1)),
     )
 
 
@@ -731,11 +821,13 @@ def score_value(text: str, digits: int = 2) -> int | None:
 def score_proposals(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """``score`` proposals from the gameplay ``frames``: the slots of small numbers that hold
     still within a burst and change between bursts (:data:`SCORE_SLOT_PX`), the
-    :data:`SCORE_MAX_SLOTS` seen in the most bursts, as tight rectangles (unpadded)."""
+    :data:`SCORE_MAX_SLOTS` seen in the most bursts, as tight rectangles (unpadded). The slot
+    width is the one of each frame's picture (:func:`_pxf`, #1571)."""
     slots: list[dict[str, Any]] = []  # {"cx", "cy", "bursts": {burst: [values]}, "boxes"}
-    half = SCORE_SLOT_PX / 2
     for f in frames:
         bkey = (_src(f), f["burst"])
+        pic = _picture(f)
+        half = _pxf(SCORE_SLOT_PX, pic) / 2
         for b in f["boxes"]:
             v = score_value(b["text"])
             if v is None:
@@ -745,10 +837,11 @@ def score_proposals(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if abs(cx - slot["cx"]) <= half and abs(cy - slot["cy"]) <= half:
                     break
             else:
-                slot = {"cx": cx, "cy": cy, "bursts": {}, "boxes": []}
+                slot = {"cx": cx, "cy": cy, "bursts": {}, "boxes": [], "pics": []}
                 slots.append(slot)
             slot["bursts"].setdefault(bkey, []).append(v)
             slot["boxes"].append(b)
+            slot["pics"].append(pic)
     out = []
     for slot in slots:
         per_burst = list(slot["bursts"].values())
@@ -777,7 +870,8 @@ def score_proposals(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "steady_bursts": len(steady),
                     "values": values,
                     "median_text_h": round(float(np.median([b["y1"] - b["y0"] for b in bs])), 1),
-                },
+                }
+                | _picture_note(_common_picture(slot["pics"])),
             }
         )
     out.sort(key=lambda p: (-p["evidence"]["bursts"], p["x"], p["y"]))
@@ -1070,34 +1164,42 @@ def _banner_proposal(frames: list[dict[str, Any]], min_h: float) -> dict[str, An
 
 
 def _style_split(
-    frames: list[dict[str, Any]], comp: tuple[int, int, int, int]
+    frames: list[dict[str, Any]], comp: tuple[int, int, int, int], g: Grid = GRID
 ) -> list[tuple[tuple[int, int, int, int], tuple[int, int]]]:
     """The grid rectangle ``comp`` cut into bands of one text style, top to bottom, each with
     the y span (reference px) it may grow to.
 
     Text of different kinds that sit side by side (stream chat over a battle log) is one
-    connected group of dynamic cells. Its text boxes are binned into rows of
-    :data:`STYLE_ROW` px; a new band starts where the median box height of a row differs from
-    the band's by :data:`STYLE_JUMP` or more and the next row agrees with it (a lone row is
-    noise). A band shorter than :data:`STYLE_MIN_ROWS` rows joins its neighbour. ``comp`` stays
-    whole (one band, the whole span) when no style change is left, and when it is too large to
-    be a HUD element (a quarter of the picture of the frames with text in it,
+    connected group of dynamic cells (of grid ``g``). Its text boxes are binned into rows of
+    :data:`STYLE_ROW` px (on the picture of the frames with text in it, from its top,
+    :func:`_pxf`, #1571; on a smaller picture at least the :data:`STYLE_ROW_LINE`-th percentile
+    of its boxes' heights, #1597); a new band starts where the median box height of a row
+    differs from the band's by :data:`STYLE_JUMP` or more and the next row agrees with it (a
+    lone row is noise). A band shorter than :data:`STYLE_MIN_ROWS` rows joins its neighbour.
+    ``comp`` stays whole (one band, the whole span) when no style change is left, and when it is
+    too large to be a HUD element (a quarter of the picture of the frames with text in it,
     :func:`_common_picture`; :func:`cluster_regions` drops it).
     """
     gx0, gy0, gx1, gy1 = comp
-    x0, y0, x1, y1 = gx0 * CELL, gy0 * CELL, gx1 * CELL, gy1 * CELL
+    x0, y0, x1, y1 = g.x(gx0), g.y(gy0), g.x(gx1), g.y(gy1)
     whole = [(comp, (0, REF_H))]
-    rows: dict[int, list[dict[str, Any]]] = {}
+    inside: list[dict[str, Any]] = []
     seen = []  # the frames with text in comp: whose picture it is measured against
     for f in frames:
         bs = boxes_in(f, x0, y0, x1 - x0, y1 - y0)
         if bs:
             seen.append(f)
-        for b in bs:
-            rows.setdefault(round((b["y0"] + b["y1"]) / 2 / STYLE_ROW), []).append(b)
+        inside += bs
     pic = _common_picture(_picture(f) for f in seen)
     if (x1 - x0) * (y1 - y0) > 0.25 * pic.w * pic.h:
         return whole
+    step = _pxf(STYLE_ROW, pic)
+    if pic.scale < 1 and inside:
+        line = float(np.percentile([b["y1"] - b["y0"] for b in inside], STYLE_ROW_LINE))
+        step = max(step, line)
+    rows: dict[int, list[dict[str, Any]]] = {}
+    for b in inside:
+        rows.setdefault(round(((b["y0"] + b["y1"]) / 2 - pic.y) / step), []).append(b)
     busiest = max((len(bs) for bs in rows.values()), default=0)
     keep = sorted(
         r for r, bs in rows.items() if len(bs) >= max(STYLE_MIN_BOXES, STYLE_MIN_SHARE * busiest)
@@ -1122,7 +1224,7 @@ def _style_split(
         bands[-2] += bands.pop()
     if len(bands) < 2:
         return whole
-    cuts = [y0] + [round((a[-1] + b[0]) / 2 * STYLE_ROW) for a, b in pairwise(bands)] + [y1]
+    cuts = [y0] + [round(pic.y + (a[-1] + b[0]) / 2 * step) for a, b in pairwise(bands)] + [y1]
     out = []
     for band, lo, hi in zip(bands, cuts, cuts[1:], strict=False):
         boxes = [b for r in band for b in rows[r]]
@@ -1130,9 +1232,16 @@ def _style_split(
         bx1 = min(x1, max(b["x1"] for b in boxes))
         by0 = max(lo, min(b["y0"] for b in boxes))
         by1 = min(hi, max(b["y1"] for b in boxes))
-        rect = (bx0 // CELL, by0 // CELL, -(-bx1 // CELL), -(-by1 // CELL))
+        rect = (g.col(bx0), g.row(by0), g.col_end(bx1), g.row_end(by1))
         out.append((rect, (lo, hi)))
     return out
+
+
+def _row_count(bs: list[dict[str, Any]], pic: Picture) -> int:
+    """Rows of a frame's boxes ``bs``: their centres in bins of :data:`ROW_BIN` px on the
+    frame's picture ``pic`` (:func:`_pxf`), from its top (#1571)."""
+    step = _pxf(ROW_BIN, pic)
+    return len({round(((b["y0"] + b["y1"]) / 2 - pic.y) / step) for b in bs})
 
 
 def cluster_regions(
@@ -1143,25 +1252,27 @@ def cluster_regions(
     Returns:
         (proposals, maps). Each proposal: ``{name, kind, x, y, w, h, score,
         evidence}`` in reference pixels; ``maps`` holds the per-cell grids and
-        ``stats``.
+        ``stats``. The grid is that of the gameplay frames' picture (:func:`grid_of`; ``maps``
+        holds it as ``grid``).
     """
     game_frames = gameplay_frames(frames, params)
     menu = len(frames) - len(game_frames)
-    occ = np.zeros((GH, GW))
-    change = np.zeros((GH, GW))
-    pairs = np.zeros((GH, GW))
+    grid = grid_of(game_frames)
+    occ = np.zeros((grid.gh, grid.gw))
+    change = np.zeros((grid.gh, grid.gw))
+    pairs = np.zeros((grid.gh, grid.gw))
     burst_sets: dict[tuple[int, int], set] = {}
     by_burst: dict[tuple[str, int], list[dict[str, Any]]] = {}
     for f in game_frames:
         bkey = (_src(f), f["burst"])
         by_burst.setdefault(bkey, []).append(f)
-        seen = np.zeros((GH, GW), bool)
+        seen = np.zeros((grid.gh, grid.gw), bool)
         for b in f["boxes"]:
-            seen[_cells(b)] = True
+            seen[_cells(b, grid)] = True
         occ += seen
         for row, col in zip(*np.nonzero(seen), strict=True):
             burst_sets.setdefault((int(row), int(col)), set()).add(bkey)
-    bursts_hit = np.zeros((GH, GW))
+    bursts_hit = np.zeros((grid.gh, grid.gw))
     for cell, bs in burst_sets.items():
         bursts_hit[cell] = len(bs)
     for fl in by_burst.values():
@@ -1170,7 +1281,7 @@ def cluster_regions(
         for f in fl:
             g: dict[tuple[int, int], str] = {}
             for b in f["boxes"]:
-                ys, xs = _cells(b)
+                ys, xs = _cells(b, grid)
                 txt = _norm_text(b["text"])
                 for yy in range(ys.start, ys.stop):
                     for xx in range(xs.start, xs.stop):
@@ -1194,20 +1305,21 @@ def cluster_regions(
     )
     comps = _components(dynamic)
     n_comps = len(comps)
-    parts = [part for comp in comps for part in _style_split(game_frames, comp)]
+    parts = [part for comp in comps for part in _style_split(game_frames, comp, grid)]
     comps = [rect for rect, _ in parts]
     span = dict(parts)  # the y span a feed split off a taller group may grow to
 
     proposals: list[dict[str, Any]] = []
     for gx0, gy0, gx1, gy1 in comps:
-        x0, y0, x1, y1 = gx0 * CELL, gy0 * CELL, gx1 * CELL, gy1 * CELL
+        x0, y0, x1, y1 = grid.x(gx0), grid.y(gy0), grid.x(gx1), grid.y(gy1)
+        c = grid.cell
         inside = []
         for f in game_frames:
             bs = [
                 b
                 for b in f["boxes"]
-                if x0 - CELL <= (b["x0"] + b["x1"]) / 2 <= x1 + CELL
-                and y0 - CELL <= (b["y0"] + b["y1"]) / 2 <= y1 + CELL
+                if x0 - c <= (b["x0"] + b["x1"]) / 2 <= x1 + c
+                and y0 - c <= (b["y0"] + b["y1"]) / 2 <= y1 + c
             ]
             if bs:
                 inside.append((f, bs))
@@ -1219,7 +1331,7 @@ def cluster_regions(
         small_h = SMALL_TEXT_H * pic.scale
         texts = [b["text"] for _, bs in inside for b in bs]
         heights = [b["y1"] - b["y0"] for _, bs in inside for b in bs]
-        rows = [len({round((b["y0"] + b["y1"]) / 2 / ROW_BIN) for b in bs}) for _, bs in inside]
+        rows = [_row_count(bs, _picture(f)) for f, bs in inside]
         scores = _score_rows([bs for _, bs in inside])
         cx = ((x0 + x1) / 2 - pic.x) / pic.w
         med_h = float(np.median(heights))
@@ -1322,6 +1434,7 @@ def cluster_regions(
         "chg": chg_rate * recurring,
         "dynamic": dynamic,
         "static": static,
+        "grid": grid,
     }
 
 
@@ -1557,6 +1670,7 @@ def notice_proposals(
     params: DiscoverParams,
     static_mask: np.ndarray,
     existing: int = 0,
+    grid: Grid = GRID,
 ) -> list[dict[str, Any]]:
     """Extra ``notice`` regions where text keeps appearing outside every covered region.
 
@@ -1572,12 +1686,14 @@ def notice_proposals(
       scale), its
       text (lower-cased, digits left out) is in fewer than
       :data:`NOTICE_STATIC_SHARE` of its source's gameplay frames and fewer than
-      :data:`NOTICE_STATIC_CELLS` of its cells are static in ``static_mask``.
+      :data:`NOTICE_STATIC_CELLS` of its cells are static in ``static_mask`` (cells of ``grid``,
+      :func:`cluster_regions`' ``maps["grid"]``).
     * Left-over boxes on one row of a frame are joined into lines; a line needs the
       OCR layer's notice letter rule (4+ letters, 60% letters).
     * Lines of different frames form a cluster when their centres are within half a
       text height, their heights within :data:`NOTICE_H_TOL` of each other and the
-      left edge, right edge or centre within :data:`NOTICE_ANCHOR_PX` px: a notice
+      left edge, right edge or centre within :data:`NOTICE_ANCHOR_PX` px (on the line's
+      picture, :func:`_pxf`): a notice
       stays at a fixed screen anchor while its text changes. A line joins the
       matching cluster with the nearest centre (the first on a tie); clusters are
       looked up in bands of :data:`NOTICE_BAND` px, the most half a text height can
@@ -1598,8 +1714,9 @@ def notice_proposals(
       by :data:`NOTICE_MERGE_OVERLAP` merge, labels and gauges too; a merged rectangle
       is dropped when labels and gauges make up ``params.notice_steady_share`` of its
       lines (a block of menu labels). Padding: :data:`NOTICE_PAD_Y` px up and
-      down, :data:`NOTICE_PAD_X` of the width on the side(s) the text grows to (both
-      for centred text, right for left-aligned, left for right-aligned). A rectangle
+      down (on the picture most of its frames show, :func:`_px`), :data:`NOTICE_PAD_X` of the
+      width on the side(s) the text grows to (both for centred text, right for left-aligned,
+      left for right-aligned). A rectangle
       over :data:`NOTICE_MAX_AREA` of the picture most of its frames show
       (:func:`_common_picture`) or taller than
       :data:`NOTICE_MAX_LINES` lines is dropped; overlaps with covered regions that
@@ -1644,7 +1761,7 @@ def notice_proposals(
                 continue
             if _static_key(b["text"]) in static_texts[src]:
                 continue
-            if static_mask[_cells(b)].mean() >= NOTICE_STATIC_CELLS:
+            if static_mask[_cells(b, grid)].mean() >= NOTICE_STATIC_CELLS:
                 continue
             left.append(b)
         for ln in _frame_lines(left):
@@ -1657,6 +1774,7 @@ def notice_proposals(
     bands: dict[int, set[int]] = {}
     for ln in lines:
         best = None
+        anchor = _pxf(NOTICE_ANCHOR_PX, pics[ln["fid"]])  # on the line's picture (#1571)
         band = int(ln["cy"] // NOTICE_BAND)
         near = sorted(i for d in (-1, 0, 1) for i in bands.get(band + d, ()))
         for i in near:
@@ -1664,7 +1782,7 @@ def notice_proposals(
             if (
                 abs(ln["cy"] - m["cy"]) <= 0.5 * m["h"]
                 and abs(ln["h"] - m["h"]) <= NOTICE_H_TOL * max(ln["h"], m["h"])
-                and min(abs(ln[a] - m[a]) for a in ("x0", "x1", "cx")) <= NOTICE_ANCHOR_PX
+                and min(abs(ln[a] - m[a]) for a in ("x0", "x1", "cx")) <= anchor
             ) and (best is None or abs(ln["cy"] - m["cy"]) < abs(ln["cy"] - means[best]["cy"])):
                 best = i
         if best is None:
@@ -1723,14 +1841,16 @@ def notice_proposals(
             why["tall"] = why.get("tall", 0) + 1
             continue
         keep = ((x0 + x1) / 2, (y0 + y1) / 2)
+        pic = _common_picture(pics[ln["fid"]] for ln in c)
+        pad_y = _px(NOTICE_PAD_Y, pic)
         pad = NOTICE_PAD_X * (x1 - x0)
         grow_left = pad if st["anchor"] in ("centre", "right") else 0
         grow_right = pad if st["anchor"] in ("centre", "left") else 0
         rect: tuple[int, int, int, int] | None = (
             max(0, round(x0 - grow_left)),
-            max(0, y0 - NOTICE_PAD_Y),
+            max(0, y0 - pad_y),
             min(REF_W, round(x1 + grow_right)),
-            min(REF_H, y1 + NOTICE_PAD_Y),
+            min(REF_H, y1 + pad_y),
         )
         for r in trims:
             if rect is not None:
@@ -1738,7 +1858,6 @@ def notice_proposals(
         if rect is None:
             why["covered"] = why.get("covered", 0) + 1
             continue
-        pic = _common_picture(pics[ln["fid"]] for ln in c)
         if (rect[2] - rect[0]) * (rect[3] - rect[1]) > NOTICE_MAX_AREA * pic.w * pic.h:
             why["large"] = why.get("large", 0) + 1
             continue
@@ -1800,8 +1919,32 @@ def notice_region(proposal: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- output
 
 
+# discovery's px limits on a picture inside a frame that is not 16:9 (``discovery.geometry`` of
+# its preset, absent on 16:9 ones): 1: they follow the picture (#1571)
+GEOMETRY_VERSION = 1
+
+
+def stale_geometry(data: Any) -> bool:
+    """Whether ``data`` is a discovered preset of footage that is not 16:9 whose
+    ``discovery.geometry`` is not :data:`GEOMETRY_VERSION` (made before its px limits followed
+    the picture, #1571); a 16:9 preset never is."""
+    if not isinstance(data, dict) or data.get("source") != "discovered":
+        return False
+    disc = data.get("discovery")
+    if not isinstance(disc, dict):
+        return False
+    res = disc.get("source_resolution")
+    if disc.get("geometry") == GEOMETRY_VERSION or not isinstance(res, list) or len(res) != 2:
+        return False
+    try:
+        w, h = float(res[0]), float(res[1])
+    except (TypeError, ValueError):
+        return False
+    return h > 0 and not is_ref_aspect(w, h)
+
+
 MAX_REGIONS = 6  # proposals_to_regions keeps at most this many regions (score regions aside)
-REGION_PAD = 12  # px a proposal's region is padded by (:func:`_padded`)
+REGION_PAD = 12  # px a proposal's region is padded by, on its picture (:func:`_padded`)
 
 
 def proposals_to_regions(proposals: list[dict[str, Any]]) -> list[Region]:
@@ -1839,20 +1982,29 @@ def proposals_to_regions(proposals: list[dict[str, Any]]) -> list[Region]:
 
 def score_region(p: dict[str, Any]) -> Region:
     """The ``score`` region of a :func:`score_proposals` proposal: padded by
-    :data:`REGION_PAD` px, read
+    :data:`REGION_PAD` px (on its picture, :func:`_padded`), read
     in full (detection and recognition) on every :data:`SCORE_EVERY`-th frame at
     :data:`SCORE_UPSCALE` x. When every value seen had one digit, the sides grow to at least
     one digit width (0.6 of the text height), so a later two-digit value is not clipped."""
     r = _padded(p, "score")
     if all(v < 10 for v in p.get("evidence", {}).get("values", [10])):
-        dx = max(REGION_PAD, round(0.6 * p["evidence"].get("median_text_h", p["h"])))
+        pad = _px(REGION_PAD, _proposal_picture(p))
+        dx = max(pad, round(0.6 * p["evidence"].get("median_text_h", p["h"])))
         x = max(0, p["x"] - dx)
         r = replace(r, x=x, w=min(REF_W - x, p["w"] + 2 * dx))
     return replace(r, gate="read", every=SCORE_EVERY, upscale=SCORE_UPSCALE)
 
 
-def _padded(p: dict[str, Any], kind: str, pad: int = REGION_PAD) -> Region:
-    """The :class:`Region` of proposal ``p``, padded by ``pad`` px and clipped to the frame."""
+def _proposal_picture(p: dict[str, Any]) -> Picture:
+    """The picture proposal ``p`` was measured against (``evidence["picture"]``; FULL without)."""
+    return Picture.from_key((p.get("evidence") or {}).get("picture"))
+
+
+def _padded(p: dict[str, Any], kind: str, pad: int | None = None) -> Region:
+    """The :class:`Region` of proposal ``p``, padded by ``pad`` px (None: :data:`REGION_PAD`
+    on the picture it was measured against, :func:`_px`, #1571) and clipped to the frame."""
+    if pad is None:
+        pad = _px(REGION_PAD, _proposal_picture(p))
     x, y = max(0, p["x"] - pad), max(0, p["y"] - pad)
     w = min(REF_W - x, p["w"] + 2 * pad)
     h = min(REF_H - y, p["h"] + 2 * pad)
@@ -1877,10 +2029,10 @@ def apply_labels(
 
     * ``kill_feed``: the proposal is a ``feed`` region (padded, full rate), put first; one that
       was a notice region of the outside text (``extra_regions``) leaves that list.
-    * ``player_popup``: a ``feed`` or ``notice`` region is a ``player_popup`` region (read as a
-      notice is, every 3rd frame; its kill lines are the player's kills), an outside notice
-      region too, and a score popup proposal (``popup``, no region of the rules) gets one
-      (padded, #1534).
+    * ``player_popup``: a ``feed``, ``notice`` or ``banner`` region (#1571) is a
+      ``player_popup`` region (read as a notice is, every 3rd frame; its kill lines are the
+      player's kills), an outside notice region too, and a score popup proposal (``popup``,
+      no region of the rules) gets one (padded, #1534).
     * A rule-made ``feed`` region labelled ``chat`` is left out: chat is no kill feed and none
       of its text is HUD (#1479). One labelled anything else but ``kill_feed`` becomes a
       ``notice`` (read as text, not as kills); one labelled ``player_popup`` is that region.
@@ -1907,7 +2059,7 @@ def apply_labels(
         got = labels.get(r.name, {}).get("label")
         if r.kind == "feed" and got == "chat":
             continue
-        if r.kind in ("feed", "notice") and got == "player_popup":
+        if r.kind in ("feed", "notice", "banner") and got == "player_popup":
             r = replace(r, kind="player_popup", every=3)
         elif r.kind == "feed" and got not in (None, "kill_feed"):
             r = Region(r.name, r.x, r.y, r.w, r.h, "notice", gate=r.gate, every=3)
@@ -1940,6 +2092,21 @@ def _on_reference(img: np.ndarray) -> np.ndarray:
     return out
 
 
+def _on_grid(cells: np.ndarray, grid: Grid) -> np.ndarray:
+    """A per-cell map of ``grid`` as a reference-size image (cell values, nearest)."""
+    import cv2  # noqa: PLC0415
+
+    big = cv2.resize(
+        cells, (grid.gw * grid.cell, grid.gh * grid.cell), interpolation=cv2.INTER_NEAREST
+    )
+    if grid == GRID:
+        return big
+    out = np.zeros((REF_H, REF_W), cells.dtype)
+    h, w = min(REF_H - grid.oy, big.shape[0]), min(REF_W - grid.ox, big.shape[1])
+    out[grid.oy : grid.oy + h, grid.ox : grid.ox + w] = big[:h, :w]
+    return out
+
+
 def write_overlay(
     frames: list[dict[str, Any]],
     frame_dir: Path,
@@ -1963,14 +2130,12 @@ def write_overlay(
         if acc is not None
         else np.zeros((REF_H, REF_W, 3), np.uint8)
     )
-    heat = (np.clip(maps["chg"] * (maps["occ"] > 0), 0, 1) * 255).astype(np.uint8)
-    heat = cv2.resize(heat, (REF_W, REF_H), interpolation=cv2.INTER_NEAREST)
+    grid = maps.get("grid", GRID)
+    heat = _on_grid((np.clip(maps["chg"] * (maps["occ"] > 0), 0, 1) * 255).astype(np.uint8), grid)
     colored = cv2.applyColorMap(heat, cv2.COLORMAP_JET)
     mask = heat > 20
     base[mask] = (0.5 * base[mask] + 0.5 * colored[mask]).astype(np.uint8)
-    static = cv2.resize(
-        maps["static"].astype(np.uint8), (REF_W, REF_H), interpolation=cv2.INTER_NEAREST
-    ).astype(bool)
+    static = _on_grid(maps["static"].astype(np.uint8), grid).astype(bool)
     base[static] = (0.5 * base[static] + np.array([60, 60, 60])).astype(np.uint8)
     colors = {
         "feed": (0, 255, 0),
@@ -2092,7 +2257,7 @@ def discover_regions(
         cover += tuple(scores)
         if any(r.kind == "score" for r in covered):
             scores = []
-    extra = notice_proposals(game_frames, cover, params, maps["static"], outside)
+    extra = notice_proposals(game_frames, cover, params, maps["static"], outside, maps["grid"])
     extra_regions = [notice_region(p) for p in extra]
     proposals += extra
     hud: dict[str, Any] | None = None
@@ -2178,6 +2343,13 @@ def discover_regions(
             "elapsed_s": round(time.perf_counter() - t0, 1),
             "source_resolution": [info.width, info.height] if info else None,
             "mapping": REF_VERSION,
+            # non-16:9 footage: discovery's px limits follow the picture (#1571); a preset
+            # without it is discovered again once (discover_run)
+            **(
+                {"geometry": GEOMETRY_VERSION}
+                if info and info.height > 0 and not is_ref_aspect(info.width, info.height)
+                else {}
+            ),
             "proposals": proposals,
             "frames": [f["id"] for f in frames],  # this run's OCR records
         },
@@ -2187,7 +2359,9 @@ def discover_regions(
     from cutpoint.events import game_fit  # noqa: PLC0415
 
     # where this game's edge text lands (edge-cell grid), for the HUD fit check
-    preset["discovery"]["fit_ref"] = game_fit.profile(game_frames, params.min_score).ref()
+    # the frames the fit check's own menu test picks (it reads records without a picture)
+    fit_frames = gameplay_frames(frames, params, on_picture=False)
+    preset["discovery"]["fit_ref"] = game_fit.profile(fit_frames, params.min_score).ref()
     out_dir.mkdir(parents=True, exist_ok=True)
     cache.save_json(out_dir / "proposal.json", preset)
     logger.info(
