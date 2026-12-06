@@ -820,6 +820,50 @@ def decided_entry(path: str, project: Path, guess: str | None = None) -> dict[st
     return entry if entry.get("tag") == source_tag(path) else None
 
 
+# The key a source was last decided to have, kept in its cache folder (#1587): a new project
+# over the same file reads it with that preset without the fit check.
+# {"version": 1, "key": "<key>", "how": "fit" | "misfit" | "game" | "feed"}
+FOOTAGE_KEY_FILE = "game_key.json"
+FOOTAGE_KEY_VERSION = 1
+
+
+def save_footage_key(path: str, key: str, how: str) -> None:
+    """Record ``key`` as the decision for the footage ``path`` (atomically, in its cache
+    folder). A file that cannot be read records nothing."""
+    try:
+        folder = cache.source_dir(Path(path))
+    except OSError as err:
+        logger.debug("%s: no cache folder to record its HUD preset %r: %s", path, key, err)
+        return
+    try:
+        cache.save_json(
+            folder / FOOTAGE_KEY_FILE,
+            {"version": FOOTAGE_KEY_VERSION, "key": key, "how": how},
+        )
+    except OSError as err:
+        # a record is a shortcut for the next project; failing to write it fails nothing
+        logger.warning(
+            "%s: could not record its HUD preset '%s' (%s); a new project checks it again",
+            Path(path).name,
+            key,
+            err,
+        )
+
+
+def footage_key(path: str) -> str | None:
+    """The key recorded for the footage ``path`` by :func:`save_footage_key`; None when
+    there is none, it is unreadable or of another version, or the file has no cache folder."""
+    try:
+        folder = cache.source_dir(Path(path), create=False)
+    except OSError:
+        return None
+    data = cache.load_json(folder / FOOTAGE_KEY_FILE)
+    if not isinstance(data, dict) or data.get("version") != FOOTAGE_KEY_VERSION:
+        return None
+    key = data.get("key")
+    return key if isinstance(key, str) and key else None
+
+
 def misfit_key(path: str, taken: Callable[[str], bool]) -> str:
     """The key for a source that does not fit its first guess's HUD preset: a slug of its
     file name (the recorder-style game name when there is one), or

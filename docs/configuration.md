@@ -604,7 +604,11 @@ The decisions are kept per source in `<project>\discovery\game_keys.json`, with 
 digest and the first guess, so later runs and every step read the same key without checking
 again; a changed file or a changed first guess is checked again. The file also keeps the first
 name of each folder of date-named videos, so deleting the oldest recording or a folder that is
-offline changes no key. To skip the check, name the
+offline changes no key. The key is also kept per footage, in the file's cache folder
+(`game_key.json`, removed by `cutpoint cache --prune`): a new project over the same file reads
+it with that preset and skips the check, while the preset still loads, with an INFO line. A source keeps its first
+decision across projects until its preset is deleted, or `--game` names another key
+(`--discover-regions` checks it again). To skip the check, name the
 game with `--game KEY` or add a `match` hint to its preset (neither is fit-checked; a `--game` key must be a plain name: no `/`, `\`, `:`, NUL, empty, `.` or `..`, else `bad_args`; a preset whose `game` is such a name is still used for reading, with a WARNING, but is not refitted or discovered again); to check every
 source again, run with `--discover-regions`.
 

@@ -310,6 +310,22 @@ def folder(tmp_path, monkeypatch):
     return state
 
 
+def _forget_footage(srcs) -> None:
+    """Delete the records of the sources' footage (``game_key.json``, #1587)."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    for s in srcs:
+        _record_file(s.path).unlink(missing_ok=True)
+    assert all(regions.footage_key(str(s.path)) is None for s in srcs)
+
+
+def _record_file(path) -> Path:
+    from cutpoint import cache  # noqa: PLC0415
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    return cache.source_folder(Path(path)) / regions.FOOTAGE_KEY_FILE
+
+
 def _keys(project) -> dict[str, str]:
     from cutpoint.events import regions  # noqa: PLC0415
 
@@ -486,10 +502,18 @@ def test_game_and_force(folder) -> None:
     pipeline._discover(folder.project, srcs, OcrParams(game="zone-war"), None, 4, "user")
     assert folder.fake.runs == [("zone-war", ["alpha one.mp4", "beta one.mp4"], False)]
     assert _keys(folder.project) == {}
-    folder.run(srcs)
     folder.fake.runs.clear()
-    folder.run(srcs, force=True)  # presets kept, discovery runs, the check again
-    assert [g for g, _, _ in folder.fake.runs] == ["neon-drift", "beta-one"]
+    folder.run(srcs)  # --game recorded zone-war per footage (#1587): read with it, no check
+    assert folder.fake.runs == [] and folder.fake.sampled == []
+    assert _keys(folder.project) == {"alpha one.mp4": "zone-war", "beta one.mp4": "zone-war"}
+    folder.run(srcs, force=True)  # the records are ignored: the first guess has no preset yet,
+    # so it is discovered like a new game (one pass, one re-cluster of the sources that fit),
+    # then the check splits the misfit off
+    assert folder.fake.runs == [
+        ("neon-drift", ["alpha one.mp4", "beta one.mp4"], False),
+        ("neon-drift", ["alpha one.mp4", "beta one.mp4"], True),
+        ("beta-one", ["beta one.mp4"], False),
+    ]
     assert folder.fake.sampled == []
     assert _keys(folder.project)["beta one.mp4"] == "beta-one"
 
@@ -645,6 +669,7 @@ def test_a_lost_decision_finds_the_preset_made_from_its_source(folder, caplog) -
     srcs = folder.sources({"alpha one.mp4": "a", "alpha two.mp4": "a", "beta one.mp4": "b"})
     folder.run(srcs)
     regions.game_keys_path(folder.project).unlink()
+    _forget_footage(srcs)  # else the footage's own record names the key (#1587)
     folder.fake.runs.clear()
     with caplog.at_level("INFO"):
         folder.run(srcs)
@@ -654,6 +679,26 @@ def test_a_lost_decision_finds_the_preset_made_from_its_source(folder, caplog) -
         "beta one.mp4 does not fit the HUD preset 'neon-drift' (score 0.00); "
         "discovering it as 'beta-one'"
     ) in caplog.messages
+
+
+def test_a_lost_decision_keeps_the_footages_record(folder, caplog) -> None:
+    """The decisions file is gone but the footage's record is not: each source reads with the
+    key it was decided to have, with no check and no discovery."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a", "alpha two.mp4": "a", "beta one.mp4": "b"})
+    folder.run(srcs)
+    regions.game_keys_path(folder.project).unlink()
+    folder.fake.runs.clear()
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    assert folder.fake.runs == [] and folder.fake.sampled == []
+    assert _keys(folder.project) == {
+        "alpha one.mp4": "neon-drift",
+        "alpha two.mp4": "neon-drift",
+        "beta one.mp4": "beta-one",
+    }
+    assert not [m for m in caplog.messages if "does not fit" in m]
 
 
 def test_an_installed_preset_keeps_no_samples_or_frames(folder) -> None:
@@ -683,6 +728,7 @@ def test_a_lost_decision_without_the_proposal_is_not_made_from_the_source(folder
     srcs = folder.sources({"alpha one.mp4": "a", "alpha two.mp4": "a", "beta one.mp4": "b"})
     folder.run(srcs)
     regions.game_keys_path(folder.project).unlink()
+    _forget_footage(srcs)
     (folder.project / "discovery" / "beta-one" / "proposal.json").unlink()
     folder.run(srcs)
     assert _keys(folder.project)["beta one.mp4"] not in ("beta-one", "neon-drift")
@@ -996,3 +1042,361 @@ def test_a_preset_that_cannot_be_written_does_not_stop_the_run(folder, caplog, m
         "Could not add the HUD fit check" in r.message and str(target) in r.message for r in warned
     )
     assert _keys(folder.project) == {"alpha one.mp4": "neon-drift", "alpha two.mp4": "neon-drift"}
+
+
+# --------------------------------------------------------------------------- footage record
+# #1587: the key a source was decided to have is kept in its cache folder (game_key.json), so a
+# new project over the same footage reads it with that preset, whatever its vision setting.
+
+
+def _install(game: str, ref: object = None, *, discovery: dict | None = None, **top) -> None:
+    """A discovered preset ``game`` (top-left feed) in the user's presets, with ``ref`` as its
+    grid fit_ref, ``discovery`` more of its discovery block and ``top`` more top-level keys."""
+    from cutpoint import cache, paths  # noqa: PLC0415
+
+    disc = dict(discovery or {})
+    if ref is not None:
+        disc["fit_ref"] = ref
+    folder = paths.presets_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    data = {"game": game, "source": "discovered", "regions": [asdict(TOP_LEFT)], "discovery": disc}
+    cache.save_json(folder / f"{game}.json", data | top)
+
+
+def _record(path) -> dict | None:
+    file = _record_file(path)
+    return json.loads(file.read_text(encoding="utf-8")) if file.is_file() else None
+
+
+def _write_record(path, **raw: object) -> None:
+    """A raw ``game_key.json`` (a valid one unless ``raw`` says otherwise)."""
+    data = {"version": 1, "key": "zone-war", "how": "fit"} | raw
+    file = _record_file(path)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _later(folder, tmp_path, name: str = "later") -> None:
+    """A new project over the same footage."""
+    folder.project = tmp_path / name
+    folder.fake.runs.clear()
+    folder.fake.sampled.clear()
+
+
+EARLIER = "{}: HUD preset '{}' from an earlier run over this footage"
+
+
+def test_a_recorded_key_is_used_without_the_fit_check(folder, tmp_path, caplog) -> None:
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a", "beta one.mp4": "b"})
+    folder.run(srcs)  # an earlier project decides both: the second is a misfit
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift", "beta one.mp4": "beta-one"}
+    _later(folder, tmp_path)
+    with caplog.at_level("INFO"):
+        assert folder.run(srcs) == {}
+    assert folder.fake.runs == [] and folder.fake.sampled == []
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift", "beta one.mp4": "beta-one"}
+    for s, key in zip(srcs, ("neon-drift", "beta-one"), strict=True):
+        entry = regions.load_game_keys(folder.project)[regions.source_id(s.path)]
+        assert entry == {
+            "tag": regions.source_tag(s.path),
+            "guess": "neon-drift",
+            "key": key,
+            "fit": None,
+        }
+        assert EARLIER.format(s.name, key) in caplog.messages
+        assert regions.game_key_for_path(str(s.path), None, folder.project) == key
+    assert not [m for m in caplog.messages if "does not fit" in m]
+
+
+def test_a_recorded_key_beats_a_sample_that_would_not_fit(folder, tmp_path) -> None:
+    """#1587: the sample of a fit check can score below the threshold for footage a project
+    decided to have the preset (its text in other cells than the discovery's): the record
+    keeps the key, a source seen for the first time is still checked."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    ref = profile(_frames("a", 10), MIN_SCORE).ref()
+    _install("neon-drift", ref)
+    srcs = folder.sources({"beta one.mp4": "b"})
+    sample = profile(folder.fake.records(srcs[0], 8), MIN_SCORE)
+    fit = against_ref(sample, ref)
+    assert fit is not None and fit.score < game_fit.TAU_GRID
+    regions.save_footage_key(str(srcs[0].path), "neon-drift", "fit")
+    folder.run(srcs)
+    assert _keys(folder.project) == {"beta one.mp4": "neon-drift"}
+    assert folder.fake.runs == [] and folder.fake.sampled == []
+    # without the record the same footage does not fit
+    _forget_footage(srcs)
+    _later(folder, tmp_path)
+    folder.run(srcs)
+    assert folder.fake.sampled == ["beta one.mp4"]
+    assert _keys(folder.project) == {"beta one.mp4": "beta-one"}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"key": "no-such-preset"},  # its preset is gone
+        {"version": 2},
+        {"key": ""},
+        {"key": "Zone: War"},  # its preset loads (a preset's game may be any text), no key
+        "{not json",
+    ],
+    ids=["preset-gone", "version-2", "empty-key", "invalid-key", "corrupt"],
+)
+def test_a_record_that_cannot_be_used_falls_back_to_the_check(folder, raw) -> None:
+    """The first guess is discovered as for new footage, and the record is replaced."""
+    from cutpoint import paths  # noqa: PLC0415
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    _install("zone-war")
+    plain = {"game": "Zone: War", "regions": [asdict(TOP_LEFT)]}
+    (paths.presets_dir() / "zone-colon.json").write_text(json.dumps(plain), encoding="utf-8")
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    if isinstance(raw, dict):
+        _write_record(srcs[0].path, **raw)
+    else:
+        _write_record(srcs[0].path)  # makes the folder
+        _record_file(srcs[0].path).write_text(raw, encoding="utf-8")
+    folder.run(srcs)
+    assert folder.fake.runs == [("neon-drift", ["alpha one.mp4"], False)]
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}
+    assert regions.footage_key(str(srcs[0].path)) == "neon-drift"
+    assert _record(srcs[0].path) == {"version": 1, "key": "neon-drift", "how": "fit"}
+
+
+def test_game_wins_over_a_record_and_records_game(folder) -> None:
+    from cutpoint.events import pipeline  # noqa: PLC0415
+    from cutpoint.events.killfeed import OcrParams  # noqa: PLC0415
+
+    _install("other-game")
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _write_record(srcs[0].path, key="other-game")
+    pipeline._discover(folder.project, srcs, OcrParams(game="zone-war"), None, 4, "user")
+    assert folder.fake.runs == [("zone-war", ["alpha one.mp4"], False)]
+    assert _record(srcs[0].path) == {"version": 1, "key": "zone-war", "how": "game"}
+
+
+def test_game_with_an_invalid_key_is_refused_and_records_nothing(folder) -> None:
+    from cutpoint import jsonout  # noqa: PLC0415
+    from cutpoint.events import pipeline, regions  # noqa: PLC0415
+    from cutpoint.events.killfeed import OcrParams  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    with pytest.raises(jsonout.ArgumentError):
+        pipeline._discover(folder.project, srcs, OcrParams(game="../x"), None, 4, "user")
+    assert regions.footage_key(str(srcs[0].path)) is None and _record(srcs[0].path) is None
+    assert folder.fake.runs == []
+
+
+def test_force_ignores_the_record(folder, caplog) -> None:
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    _install("zone-war")
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _write_record(srcs[0].path)
+    with caplog.at_level("INFO"):
+        folder.run(srcs, force=True)
+    assert not [m for m in caplog.messages if "from an earlier run" in m]
+    assert folder.fake.runs[0][0] == "neon-drift"
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}
+    assert regions.footage_key(str(srcs[0].path)) == "neon-drift"
+
+
+def test_a_preset_match_hint_wins_over_the_record(folder, caplog) -> None:
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    _install("zone-war")
+    _install("hinted", match=["alpha"])
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _write_record(srcs[0].path)
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    assert not [m for m in caplog.messages if "from an earlier run" in m]
+    assert folder.fake.runs == [] and folder.fake.sampled == []
+    assert _keys(folder.project) == {}  # the hint decides, nothing is recorded for it
+    assert regions.footage_key(str(srcs[0].path)) == "zone-war"  # the record is left alone
+    assert regions.game_key_for_path(str(srcs[0].path), None, folder.project) == "hinted"
+
+
+def test_a_decision_of_the_project_wins_over_the_record(folder, caplog) -> None:
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    folder.run(srcs)
+    _install("zone-war")
+    _write_record(srcs[0].path)  # another project decided otherwise since
+    folder.fake.runs.clear()
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}
+    assert not [m for m in caplog.messages if "from an earlier run" in m]
+    assert regions.footage_key(str(srcs[0].path)) == "zone-war"  # the project does not touch it
+
+
+def test_a_stale_decision_is_replaced_from_the_record(folder, tmp_path, caplog) -> None:
+    """The file changed since the project decided (another tag, another cache folder): the
+    record of the file as it is now is read instead of checking it again."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    folder.run(srcs)
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}
+    st = srcs[0].path.stat()
+    os.utime(srcs[0].path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    _install("zone-war")
+    _write_record(srcs[0].path)  # an other project decided the changed file
+    folder.fake.runs.clear()
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    assert folder.fake.runs == [] and folder.fake.sampled == []
+    entry = regions.load_game_keys(folder.project)[regions.source_id(srcs[0].path)]
+    assert entry["key"] == "zone-war" and entry["tag"] == regions.source_tag(srcs[0].path)
+    assert EARLIER.format("alpha one.mp4", "zone-war") in caplog.messages
+
+
+def test_each_decision_is_recorded_with_how(folder) -> None:
+    ref = profile(_frames("a", 10), MIN_SCORE).ref()
+    _install("neon-drift", ref)
+    srcs = folder.sources(
+        {"alpha one.mp4": "a", "beta one.mp4": "b", "beta two.mp4": "b", "gamma one.mp4": "c"}
+    )
+    folder.run(srcs)
+    got = {s.name: _record(s.path) for s in srcs}
+    key = {"alpha one.mp4": "neon-drift", "gamma one.mp4": "neon-drift"}
+    key |= {"beta one.mp4": "beta-one", "beta two.mp4": "beta-one"}
+    how = {
+        "alpha one.mp4": "fit",  # fits the preset
+        "gamma one.mp4": "fit",  # too little text to tell: the first guess stays
+        "beta one.mp4": "misfit",  # does not fit: a key of its own
+        "beta two.mp4": "fit",  # fits the first misfit's preset
+    }
+    assert got == {n: {"version": 1, "key": key[n], "how": how[n]} for n in key}
+
+
+def test_a_first_source_is_checked_and_recorded_as_before(folder, caplog) -> None:
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    assert regions.footage_key(str(srcs[0].path)) is None
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    assert folder.fake.runs == [("neon-drift", ["alpha one.mp4"], False)]
+    assert not [m for m in caplog.messages if "from an earlier run" in m]
+    assert _record(srcs[0].path) == {"version": 1, "key": "neon-drift", "how": "fit"}
+    # a second source of the game is sampled against the preset found
+    more = folder.sources({"alpha one.mp4": "a", "alpha two.mp4": "a"})
+    folder.run(more)
+    assert folder.fake.sampled == ["alpha two.mp4"]
+
+
+def test_a_footage_record_round_trips(tmp_path) -> None:
+    from cutpoint import cache  # noqa: PLC0415
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    path = tmp_path / "a.mp4"
+    path.write_bytes(b"x")
+    regions.save_footage_key(str(path), "zone-war", "game")
+    assert regions.footage_key(str(path)) == "zone-war"
+    file = cache.source_folder(path) / "game_key.json"
+    assert json.loads(file.read_text(encoding="utf-8")) == {
+        "version": 1,
+        "key": "zone-war",
+        "how": "game",
+    }
+    regions.save_footage_key(str(path), "other", "fit")  # a later decision overwrites
+    assert regions.footage_key(str(path)) == "other"
+    assert sorted(p.name for p in file.parent.iterdir() if "game_key" in p.name) == [
+        "game_key.json"
+    ]
+
+
+def test_reading_a_footage_record_creates_no_folder(tmp_path) -> None:
+    from cutpoint import cache  # noqa: PLC0415
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    path = tmp_path / "a.mp4"
+    path.write_bytes(b"x")
+    assert regions.footage_key(str(path)) is None
+    assert not cache.source_folder(path).exists()
+
+
+def test_a_file_that_cannot_be_read_records_nothing(tmp_path) -> None:
+    from cutpoint import cache  # noqa: PLC0415
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    gone = tmp_path / "gone.mp4"
+    before = sorted(cache.cache_root().glob("*")) if cache.cache_root().exists() else []
+    regions.save_footage_key(str(gone), "zone-war", "fit")  # no error
+    assert regions.footage_key(str(gone)) is None
+    after = sorted(cache.cache_root().glob("*")) if cache.cache_root().exists() else []
+    assert after == before
+
+
+def test_a_record_that_cannot_be_written_warns_and_fails_nothing(
+    folder, tmp_path, monkeypatch, caplog
+) -> None:
+    from cutpoint import cache  # noqa: PLC0415
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    save = cache.save_json
+
+    def locked(path, data, **kw):
+        if Path(path).name == "game_key.json":
+            raise PermissionError(13, "Permission denied", str(path))
+        save(path, data, **kw)
+
+    monkeypatch.setattr(cache, "save_json", locked)
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}  # the decision itself is kept
+    warned = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert any("could not record its HUD preset 'neon-drift'" in m for m in warned)
+    assert regions.footage_key(str(srcs[0].path)) is None
+
+
+def test_the_record_does_not_depend_on_the_vision_setting(folder, tmp_path) -> None:
+    """#1587: a preset with a region the vision model added (a popup line): new projects over
+    the same footage, with vision on and off, read the same key, with no check."""
+    from cutpoint.events import feed_labels, pipeline  # noqa: PLC0415
+    from cutpoint.events.killfeed import OcrParams  # noqa: PLC0415
+
+    class Mapper:
+        model = "ollama@localhost:11434:m"
+
+        def usable(self, *, top_up: bool = False) -> bool:
+            return True
+
+        def ready(self) -> None:
+            return None
+
+        def release(self) -> None:
+            pass
+
+    ref = profile(_frames("a", 10), MIN_SCORE).ref()
+    popup = {"name": "popup", "x": 200, "y": 980, "w": 300, "h": 40, "kind": "player_popup"}
+    _install(
+        "neon-drift",
+        ref,
+        discovery={"label_v": feed_labels.LABEL_VERSION, "hud_map": {"x": 1}},
+        regions=[asdict(TOP_LEFT), popup | {"origin": "vision"}],
+    )
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    folder.run(srcs)  # the first project decides it
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}
+    for i, vision in enumerate((True, False, True, False)):
+        _later(folder, tmp_path, f"later{i}")
+        pipeline._discover(
+            folder.project,
+            srcs,
+            OcrParams(),
+            None,
+            4,
+            "user",
+            labeler=(lambda *a, **k: {}) if vision else None,
+            hud_mapper=Mapper() if vision else None,
+        )
+        assert _keys(folder.project) == {"alpha one.mp4": "neon-drift"}, vision
+        assert folder.fake.runs == [] and folder.fake.sampled == [], vision

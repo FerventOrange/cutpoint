@@ -135,6 +135,9 @@ def test_a_feed_that_misses_on_one_source_is_discovered_again_for_that_source(oc
     assert regions.load_preset("beta") is not None
     entry = regions.load_game_keys(ocr_run.project)[regions.source_id(beta)]
     assert entry["key"] == "beta" and entry["feed_from"] == GAME
+    # the footage's record follows the move (#1587): a new project reads it with that preset
+    assert regions.footage_key(beta) == "beta"
+    assert regions.footage_key(str(ocr_run.srcs[0].path)) == GAME
 
     ocr_run.discovered.clear()
     ocr_run.reads.clear()
@@ -208,6 +211,7 @@ def test_a_failed_rediscovery_restores_the_sources_key(ocr_run, monkeypatch, fai
     assert ocr_run.discovered == [("beta", ["beta.mp4"])]
     assert ocr_run.reads == [("alpha.mp4", GAME), ("beta.mp4", GAME)]  # its read is kept
     assert regions.load_game_keys(ocr_run.project) == ocr_run.keys_before
+    assert regions.footage_key(str(ocr_run.srcs[1].path)) == GAME  # no record of a move
     assert run.feed_moved == []
     ocr_run.fails = ""
     assert [m["from"] for m in ocr_run.run().feed_moved] == [GAME]  # tried again

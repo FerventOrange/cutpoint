@@ -165,6 +165,7 @@ class DiscoverRun:
             logger.info("%s: the discovery made no HUD preset; it keeps '%s'", s.name, game)
             self._undo_move(sid, prior)
             return None
+        hud.save_footage_key(path, new, "feed")
         return new
 
     def _undo_move(self, sid: str, prior: dict[str, Any] | None) -> None:
@@ -194,6 +195,9 @@ class DiscoverRun:
             key = self.game_key_for_path(path, self.ocr.game, self.project)
             if not named and hud.preset_for_path(path, None, self.project) is None:
                 entry = hud.decided_entry(path, self.project)
+                if entry is None and not self.force:
+                    key = self._footage_key(s, path, key)
+                    entry = hud.decided_entry(path, self.project)
                 if entry is None or self.force:
                     key = self.guesses[path] = str(entry["guess"]) if entry else key
                     raw = hud.load_game_keys(self.project).get(hud.source_id(path)) or {}
@@ -208,7 +212,34 @@ class DiscoverRun:
                 if got is None:
                     continue
                 key = got
+            if named:  # --game decides the footage too
+                hud.save_footage_key(path, key, "game")
             self.by_game.setdefault(key, []).append(s)
+
+    def _footage_key(self, s: Any, path: str, key: str) -> str:
+        """The key an earlier project decided for this footage (:func:`hud.footage_key`), when
+        its preset still loads: recorded as this project's decision, so the fit check is
+        skipped. Else ``key`` (the first guess)."""
+        got = hud.footage_key(path)
+        if got is None or self.load_preset(got, self.project) is None:
+            return key
+        try:
+            check_game_key(got)
+        except jsonout.ArgumentError:
+            return key
+        logger.info("%s: HUD preset '%s' from an earlier run over this footage", s.name, got)
+        entries, groups = hud.load_game_keys(self.project), hud.load_game_groups(self.project)
+        entries[hud.source_id(path)] = {
+            "tag": hud.source_tag(path),
+            "guess": hud.first_guess(path, self.project),
+            "key": got,
+            "fit": None,
+        }
+        folder, stem = hud.date_group(path, self.project)
+        if stem is not None:
+            groups[folder] = stem
+        hud.save_game_keys(self.project, entries, groups)
+        return got
 
     def _unplain_key(self, key: str, path: str) -> str | None:
         """A preset's ``game`` that is no plain name ("Rainbow Six: Siege"): no path is made
@@ -994,6 +1025,7 @@ class DiscoverRun:
                 "key": key,
                 "fit": fit.record() if fit is not None else None,
             }
+            hud.save_footage_key(path, key, "misfit" if fit is not None and not fit.ok else "fit")
             if old.get("feed_from"):  # moved once for a misplaced feed: never again (#1491)
                 entries[hud.source_id(path)]["feed_from"] = old["feed_from"]
             folder, stem = hud.date_group(path, self.project)
