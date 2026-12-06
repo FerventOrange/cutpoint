@@ -337,6 +337,113 @@ def test_the_map_names_the_popup_and_no_kill_feed_takes_it() -> None:
     assert labels == {} and regions == []
 
 
+# a popup on a small picture's discovery (#1571): invented rectangles
+
+
+def _settle(
+    elements: list[dict[str, Any]], proposals: list[dict[str, Any]]
+) -> tuple[dict[str, dict[str, str]], list[Region]]:
+    hud = {"model": "m", "elements": elements}
+    labels, regions, _ = hud_map.settle(hud, proposals, {p["name"] for p in proposals})
+    return labels, regions
+
+
+def test_a_popup_on_only_a_banner_proposal_labels_that_banner() -> None:
+    box = (0, 0, 100, 100)
+    proposals = [
+        _prop("band", "banner", 0, 0, 100, 80),  # IoU 0.8
+        _prop("far_notice", "notice", 0, 70, 100, 100),  # IoU 0.18: below MATCH_IOU
+    ]
+    labels, regions = _settle([_el("player_popup", box)], proposals)
+    assert labels["band"]["label"] == "player_popup"
+    assert "far_notice" not in labels
+    assert regions == []
+
+
+def test_a_popup_prefers_a_notice_over_a_banner_that_fits_better() -> None:
+    box = (0, 0, 100, 100)
+    proposals = [
+        _prop("note", "notice", 0, 0, 100, 62),  # IoU 0.62
+        _prop("band", "banner", 0, 0, 100, 75),  # IoU 0.75
+    ]
+    labels, _ = _settle([_el("player_popup", box)], proposals)
+    assert labels["note"]["label"] == "player_popup"
+    assert "band" not in labels
+
+
+def test_an_element_on_the_popup_proposal_keeps_its_label_and_makes_no_region() -> None:
+    box = (0, 0, 100, 100)
+    proposals = [_prop("note", "notice", *box)]
+    elements = [_el("player_popup", box), _el("objective_banner", box)]
+    labels, regions = _settle(elements, proposals)
+    assert labels["note"]["label"] == "player_popup"
+    assert regions == []
+
+
+def test_a_banner_element_elsewhere_is_still_labelled_when_a_popup_exists() -> None:
+    proposals = [
+        _prop("note", "notice", 0, 0, 100, 100),
+        _prop("band", "banner", 500, 500, 100, 100),
+    ]
+    elements = [
+        _el("player_popup", (0, 0, 100, 100)),
+        _el("objective_banner", (500, 500, 100, 100)),
+    ]
+    labels, _ = _settle(elements, proposals)
+    assert labels["note"]["label"] == "player_popup"
+    assert labels["band"]["label"] == "banner"
+
+
+def test_a_banner_region_the_map_calls_the_popup_is_a_popup_region() -> None:
+    proposals = [_prop("a", "banner", 0, 0, 100, 40), _prop("b", "banner", 0, 200, 100, 40)]
+    regions = [
+        Region(p["name"], p["x"], p["y"], p["w"], p["h"], "banner", gate="det", every=1)
+        for p in proposals
+    ]
+    labels = {
+        "a": {"label": "player_popup", "model": "m"},
+        "b": {"label": "banner", "model": "m"},
+    }
+    out, _ = apply_labels(proposals, labels, regions, [])
+    by = {r.name: r for r in out}
+    assert (by["a"].kind, by["a"].every) == ("player_popup", 3)
+    assert by["b"].kind == "banner"
+
+
+def test_two_popups_and_a_banner_on_a_letterbox_picture_make_two_popup_regions() -> None:
+    proposals = [
+        _prop("feed", "feed", 1076, 528, 200, 60),
+        _prop("banner", "banner", 900, 420, 120, 32),
+        _prop("banner2", "banner", 900, 404, 120, 16),
+        _prop("notice", "notice", 916, 452, 96, 40),
+        _prop("notice2", "notice", 884, 636, 176, 48),
+    ]
+    elements = [
+        _el("kill_feed", (1072, 520, 210, 72)),
+        _el("player_popup", (895, 408, 130, 53)),
+        _el("player_popup", (920, 441, 79, 48)),
+        _el("objective_banner", (907, 439, 105, 50)),
+    ]
+    labels, _ = _settle(elements, proposals)
+    regions = [
+        Region(
+            p["name"],
+            p["x"],
+            p["y"],
+            p["w"],
+            p["h"],
+            p["kind"],
+            gate="det",
+            every=1 if p["kind"] == "feed" else 3,
+        )
+        for p in proposals
+    ]
+    out, _ = apply_labels(proposals, labels, regions, [])
+    popups = sorted(r.name for r in out if r.kind == "player_popup")
+    assert popups == ["banner", "notice"]
+    assert {r.name: r.kind for r in out}["feed"] == "feed"
+
+
 def test_the_map_confirms_a_popup_by_its_brief_lines() -> None:
     frames = [
         {

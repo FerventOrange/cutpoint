@@ -263,9 +263,12 @@ class DiscoverRun:
 
     def _known_game(self, game: str, srcs: list[Any], tested: list[Any], existing: Any) -> None:
         """A game with a preset: discovered again for the labels of a newer version once
-        (:meth:`_maybe_relabel`), else only with ``force``, and topped up with the vision HUD
+        (:meth:`_maybe_relabel`) or for the px limits on the picture once
+        (:meth:`_maybe_regeometry`), else only with ``force``, and topped up with the vision HUD
         map once; first-guess sources are checked against it."""
         tried = self._maybe_relabel(game, srcs, existing)
+        if tried is False:
+            tried = self._maybe_regeometry(game, srcs, existing)
         proposal = tried if isinstance(tried, dict) else None
         if proposal is not None:  # as a forced discovery, whose preset replaced the old one
             existing = self.load_preset(game, self.project) or existing
@@ -431,6 +434,7 @@ class DiscoverRun:
         install: bool = True,
         topping: bool = False,
         relabel: bool = False,
+        regeometry: bool = False,
     ) -> dict[str, Any]:
         """Discovery for ``game`` on ``srcs`` and its install, as a record in ``out``;
         ``keep``: cluster again from these sources' records only (no OCR, no "No HUD
@@ -438,13 +442,15 @@ class DiscoverRun:
         ``install`` False: no preset written yet (:meth:`_install_preset` does it once the
         fit check has split off other games); ``topping``: for the HUD map top-up of the
         existing preset only (no feed labels: the preset's regions stay); ``relabel``: a
-        discovery of a game with a preset, made anew for its labels (:meth:`_maybe_relabel`)."""
+        discovery of a game with a preset, made anew for its labels (:meth:`_maybe_relabel`);
+        ``regeometry``: one made anew for the px limits on the picture
+        (:meth:`_maybe_regeometry`)."""
         gi = self.started
         if keep is None:
             self.started += 1
             self.total = max(self.total, self.started)
         name = "this game" if game == "game" else game
-        first = "" if existing is not None or relabel else f"first run for {name}: "
+        first = "" if existing is not None or relabel or regeometry else f"first run for {name}: "
         if topping:
             progress.update(detail="mapping the HUD with the vision model")
             logger.info(
@@ -458,6 +464,14 @@ class DiscoverRun:
             logger.info(
                 "The HUD preset for %r was labelled by an older version; discovering it again "
                 "from %s for the vision model's labels (once per game)",
+                game,
+                srcs[0].path,
+            )
+        elif regeometry:
+            progress.update(detail="discovering HUD regions again on the picture")
+            logger.info(
+                "The HUD preset for %r was discovered before discovery measured footage that is "
+                "not 16:9 on its picture; discovering it again from %s (once per game)",
                 game,
                 srcs[0].path,
             )
@@ -642,6 +656,112 @@ class DiscoverRun:
             f"Replaced the HUD preset for {game!r} with one labelled by the vision model (your "
             "player_tags, phrases and feed keys kept); regions you edited by hand are in the old "
             f"file, kept as {backup}",
+            [path, backup],
+            logger=logger,
+        )
+        return True
+
+    def _maybe_regeometry(self, game: str, srcs: list[Any], existing: Any) -> dict[str, Any] | bool:
+        """An installed discovered preset of footage that is not 16:9 made before discovery's px
+        limits followed the picture (:func:`~cutpoint.events.discover.stale_geometry`, #1571) is
+        discovered again, once, in place: the new preset keeps what the user set
+        (:func:`_user_keys`) and the old file stays as
+        ``<game>.json.before-geometry<GEOMETRY_VERSION>``. A preset the vision model labelled is
+        only discovered again when the model answers and labels the new one (else its labels
+        would be lost); one that gives none is recorded
+        (:func:`cutpoint.events.hud_map.mark_tried`) and not tried again while the preset file
+        and the model stay the same. Returns the new discovery's proposal; else whether it was
+        tried (the preset stays)."""
+        path = getattr(existing, "path", None)
+        if path is None or getattr(existing, "source", "") != "discovered":
+            return False
+        try:
+            folder = Path(path).resolve().parent
+            ours = {
+                cutpoint_paths.presets_dir().resolve(),
+                (self.project / "hud_presets").resolve(),
+            }
+        except OSError:
+            return False
+        old = cache.load_json(path)
+        if folder not in ours or not discover.stale_geometry(old):
+            return False
+        info = discover.probe(srcs[0].io_path) if srcs else None
+        if info is None or hud.is_ref_aspect(info.width, info.height):
+            return False  # this run's picture is not the one the preset was made on
+        if not _model_labelled(old):
+            tried_as = f"none|geometry{discover.GEOMETRY_VERSION}"
+            if vision_map.tried(game, tried_as, path):
+                return False
+            proposal = self._discover(game, srcs, None, install=False, regeometry=True)
+            return (
+                proposal if self._install_regeometry(game, existing, proposal, tried_as) else True
+            )
+        mapper = self.hud_mapper
+        if self.labeler is None or mapper is None or not mapper.usable(top_up=True):
+            return False
+        tried_as = f"{mapper.model}|geometry{discover.GEOMETRY_VERSION}"
+        if vision_map.tried(game, tried_as, path):
+            return False
+        self.make_ocr.release()
+        if self.before_top_up is not None:
+            self.before_top_up()
+        proposal: dict[str, Any] | None = None
+        try:
+            why = mapper.ready()
+            if why is None:
+                proposal = self._discover(game, srcs, None, install=False, regeometry=True)
+                if (proposal.get("discovery") or {}).get("label_v") != feed_labels.LABEL_VERSION:
+                    why = "the vision model gave no labels"
+        finally:
+            mapper.release()
+        if why is None and proposal is not None:
+            return (
+                proposal if self._install_regeometry(game, existing, proposal, tried_as) else True
+            )
+        if why is not None:
+            vision_map.mark_tried(game, tried_as, path, why)
+            logger.info(
+                "The HUD preset '%s' stays as it was discovered (%s); not discovered again on "
+                "its picture until the preset or the vision model changes",
+                game,
+                why,
+            )
+        return True
+
+    def _install_regeometry(
+        self, game: str, existing: Any, proposal: dict[str, Any], tried_as: str
+    ) -> bool:
+        """Write the preset of a discovery on the picture (:meth:`_maybe_regeometry`) over the
+        installed one at ``existing.path``, with what the user set in it, and keep the old file
+        beside it (WARNING ``preset_rediscovered``). False when the old one cannot be read, was
+        discovered again meanwhile, or a file cannot be written (WARNING, once: recorded as
+        ``tried_as`` with :func:`cutpoint.events.hud_map.mark_tried`, so later runs skip it while
+        the preset file stays the same)."""
+        path = Path(existing.path)
+        old = cache.load_json(path)
+        if not isinstance(old, dict) or not discover.stale_geometry(old):
+            return False  # unreadable, or another run discovered it again meanwhile
+        backup = path.with_name(f"{path.name}.before-geometry{discover.GEOMETRY_VERSION}")
+        try:
+            cache.save_json(backup, old)
+            cache.save_json(path, discover.installable(_user_keys(old, proposal)))
+        except OSError as err:
+            logger.warning(
+                "Could not write the HUD preset '%s' discovered again (%s): %s; it is not "
+                "discovered again until the preset file changes",
+                game,
+                path,
+                err,
+            )
+            vision_map.mark_tried(game, tried_as, path, str(err))
+            return False
+        self.out[game].update(installed=True, preset=str(path), rediscovered=True)
+        jsonout.log_warn(
+            "preset_rediscovered",
+            f"Replaced the HUD preset for {game!r} with one discovered again on the picture "
+            "inside the black bars (your player_tags, phrases and feed keys kept); regions you "
+            f"edited by hand are in the old file, kept as {backup}",
             [path, backup],
             logger=logger,
         )
@@ -888,6 +1008,19 @@ class DiscoverRun:
         ids = discover.proposal_frames(self.project / "discovery" / key / "proposal.json")
         prefix = f"{discover.src_key(s)}@"
         return isinstance(ids, list) and any(str(i).startswith(prefix) for i in ids)
+
+
+def _model_labelled(data: Any) -> bool:
+    """Whether the preset ``data`` has what the vision model gave: labels, a HUD map or regions
+    of its own."""
+    disc = data.get("discovery") if isinstance(data, dict) else None
+    if not isinstance(disc, dict):
+        return False
+    if disc.get("labels") or disc.get("hud_map") or disc.get("label_v") is not None:
+        return True
+    return any(
+        isinstance(r, dict) and r.get("origin") == "vision" for r in data.get("regions") or []
+    )
 
 
 def _user_keys(old: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
