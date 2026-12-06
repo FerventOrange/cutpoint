@@ -67,8 +67,16 @@ _FFMPEG = _resolve_ffmpeg()
 
 
 @pytest.fixture(autouse=True)
-def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Point CUTPOINT_HOME and every platform default at ``tmp_path``; yields the home."""
+def isolated_env(tmp_path: Path):
+    """Point CUTPOINT_HOME and every platform default at ``tmp_path``; yields the home.
+
+    It patches through a context of its own, not the test's ``monkeypatch``: a test that calls
+    ``monkeypatch.undo()`` must not drop the isolation (#1607)."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        yield from _isolate(tmp_path, monkeypatch)
+
+
+def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for name in list(os.environ):
         if name.startswith("CUTPOINT_"):
             monkeypatch.delenv(name)

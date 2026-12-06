@@ -596,14 +596,15 @@ def test_the_discovery_key_follows_the_prompts_and_the_examples(same_footage, mo
     assert key == activity.discovery_key(same_footage("b"), model, None, examples)
     assert key != activity.discovery_key(project, {**model, "digest": "sha256:2"}, None, examples)
     assert key != activity.discovery_key(project, model, None, [activity.library()["puddle-hop"]])
-    monkeypatch.setattr(activity, "SYNTH_SIZES", ((8, 20, 4),))
-    assert key != activity.discovery_key(project, model, None, examples)
-    monkeypatch.undo()
-    monkeypatch.setattr(activity, "DISCOVERY_SEED", activity.DISCOVERY_SEED + 1)
-    assert key != activity.discovery_key(project, model, None, examples)  # #947: sampling
-    monkeypatch.undo()
-    monkeypatch.setattr(activity, "_DESCRIBE_SCHEMA", {"type": "object"})
-    assert key != activity.discovery_key(project, model, None, examples)  # #947: schema
+    with monkeypatch.context() as m:
+        m.setattr(activity, "SYNTH_SIZES", ((8, 20, 4),))
+        assert key != activity.discovery_key(project, model, None, examples)
+    with monkeypatch.context() as m:
+        m.setattr(activity, "DISCOVERY_SEED", activity.DISCOVERY_SEED + 1)
+        assert key != activity.discovery_key(project, model, None, examples)  # #947: sampling
+    with monkeypatch.context() as m:
+        m.setattr(activity, "_DESCRIBE_SCHEMA", {"type": "object"})
+        assert key != activity.discovery_key(project, model, None, examples)  # #947: schema
 
 
 @pytest.mark.parametrize(
