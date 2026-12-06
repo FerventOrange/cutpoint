@@ -885,3 +885,45 @@ def test_each_feed_rows_positions_stay_with_it_when_a_score_zone_drops_a_row(
         for texts, xs in texts_xs:
             assert xs is not None
             assert [len(x) for x in xs] == [len(t) for t in texts]
+
+
+# --------------------------------------------------------------------------- a rejected gap row
+
+
+def _parse_line(img: np.ndarray, text: str, xs: list[float]) -> tuple[FeedParser, list[dict]]:
+    box = [[0, 0], [img.shape[1], 0], [img.shape[1], img.shape[0]], [0, img.shape[0]]]
+    parser = FeedParser(ICON, (), 1.0)
+    return parser, parser.parse(img, [(box, text, 0.95)], [xs])
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+def test_a_row_with_an_icon_gap_the_icon_rule_rejects_gives_no_kill_and_no_notice(h: int) -> None:
+    """Coloured names around an uncoloured gap that characters run through (so it holds no
+    unread shape) is an icon line without a kill: not a notice either, though its text reads
+    as one (#1575)."""
+    line = Line(h, _glyphs, _glyph_xs(h))
+    assert line.split() is None
+    parser, evs = _parse_line(line.img, line.text, line.xs)
+    assert evs == []
+    assert parser.notice_boxes == []
+    # the row has an icon gap: the parser's icon line reports it, with no kill
+    box = [[0, 0], [line.img.shape[1], 0], [line.img.shape[1], h], [0, h]]
+    names = [(box, line.text, 0.95, line.xs)]
+    assert parser._icon_line(line.img, names, line.text, 0.95) == (None, True)
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+def test_the_same_crop_with_an_icon_in_the_gap_is_a_kill(h: int) -> None:
+    line = Line(h, _solid(1.2))
+    _, evs = _parse_line(line.img, line.text, line.xs)
+    assert [e["type"] for e in evs] == ["kill"]
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+def test_a_text_row_without_a_gap_is_still_a_notice(h: int) -> None:
+    img = np.full((h, 8 * h, 3), 10, np.uint8)
+    text = "Kipper left game"
+    xs = [float(i * h // 2) for i in range(len(text))]
+    parser, evs = _parse_line(img, text, xs)
+    assert [e["type"] for e in evs] == ["notice"]
+    assert len(parser.notice_boxes) == 1

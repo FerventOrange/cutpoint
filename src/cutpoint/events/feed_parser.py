@@ -547,25 +547,16 @@ class IconSplit(NamedTuple):
 _NO_POSITIONS: list[bool] = []  # an icon line was cut without character positions (logged)
 
 
-def icon_split(bgr: np.ndarray, text: str, xs: list[float] | None = None) -> IconSplit | None:
-    """The two names of one OCR box ``text`` (crop ``bgr``) that spans an icon kill line, or
-    None.
-
-    The icon gap is the widest run of uncoloured columns (:func:`column_hues`) at least
+def icon_gap(bgr: np.ndarray, hues: list[float | None] | None = None) -> tuple[int, int] | None:
+    """The icon gap ``(a, b)`` (crop columns) of an icon kill line's crop ``bgr``, or None when
+    it has none: the widest run of uncoloured columns (:func:`column_hues`) at least
     :data:`ICON_GAP` crop heights wide with a crop height of coloured columns on both
-    sides, unless the crop's top and bottom rows both show patchy colour (:data:`ICON_EDGE`
-    to :data:`ICON_PLATE` of the row coloured) over the gap or beside it (:func:`_terrain`):
-    then the line has no icon gap, as no narrower gap is one either. With ``xs`` the gap must hold
-    a shape OCR did not read as letters (:func:`_icon_in_gap`), else the line is none. Each name's colour is the
-    most common one on its side. The text is cut by its characters' x ``xs`` (crop px,
-    :func:`_position_cut`); a gap characters run through is none. Each name then loses the
-    characters at its end facing the gap that are not in its own colour (:func:`_trim_to_colour`;
-    the circular median hue of its coloured columns). Without ``xs`` it is cut at the share of
-    the width left of the gap (:func:`_icon_cut`), and not trimmed."""
+    sides, unless the crop's top and bottom rows both show patchy colour over the gap or
+    beside it (:func:`_terrain`). ``hues``: ``column_hues(bgr)`` when the caller has it."""
     h, w = bgr.shape[:2]
-    hues = column_hues(bgr)
-    cols = [_hue_name(x) for x in hues]
-    on = np.array([c is not None for c in cols])
+    if hues is None:
+        hues = column_hues(bgr)
+    on = np.array([_hue_name(x) is not None for x in hues])
     best: tuple[int, int] | None = None
     x = 0
     while x < w:
@@ -581,8 +572,36 @@ def icon_split(bgr: np.ndarray, text: str, xs: list[float] | None = None) -> Ico
         ):
             best = (x, end)
         x = end
-    if best is None or _terrain(bgr, *best):
+    return None if best is None or _terrain(bgr, *best) else best
+
+
+def icon_split(
+    bgr: np.ndarray,
+    text: str,
+    xs: list[float] | None = None,
+    gap: tuple[int, int] | None = None,
+) -> IconSplit | None:
+    """The two names of one OCR box ``text`` (crop ``bgr``) that spans an icon kill line, or
+    None.
+
+    The icon gap is the widest run of uncoloured columns (:func:`column_hues`) at least
+    :data:`ICON_GAP` crop heights wide with a crop height of coloured columns on both
+    sides, unless the crop's top and bottom rows both show patchy colour (:data:`ICON_EDGE`
+    to :data:`ICON_PLATE` of the row coloured) over the gap or beside it (:func:`_terrain`):
+    then the line has no icon gap, as no narrower gap is one either. With ``xs`` the gap must hold
+    a shape OCR did not read as letters (:func:`_icon_in_gap`), else the line is none. Each name's colour is the
+    most common one on its side. The text is cut by its characters' x ``xs`` (crop px,
+    :func:`_position_cut`); a gap characters run through is none. Each name then loses the
+    characters at its end facing the gap that are not in its own colour (:func:`_trim_to_colour`;
+    the circular median hue of its coloured columns). Without ``xs`` it is cut at the share of
+    the width left of the gap (:func:`_icon_cut`), and not trimmed. ``gap``: the icon gap of
+    :func:`icon_gap` when the caller has it (else found here)."""
+    w = bgr.shape[1]
+    hues = column_hues(bgr)
+    best = icon_gap(bgr, hues) if gap is None else gap
+    if best is None:
         return None
+    cols = [_hue_name(x) for x in hues]
     a, b = best
     names = None
     if xs is not None and len(xs) == len(text):
@@ -1047,7 +1066,8 @@ class FeedParser:
         :data:`ICON_PAIR_GAP` text heights apart, or one box split by :func:`icon_split`. The
         left name is the killer (the usual order); both must read as names
         (:func:`_icon_name`: by their text, and for a one-box line their columns' colours too). Returns the kill (or
-        None) and whether the row has an icon gap. The colours (:func:`text_hue` of a box,
+        None) and whether the row has an icon gap (one :func:`icon_split` rejects, for want of an
+        unread shape or names, still has it). The colours (:func:`text_hue` of a box,
         or the name's side of :func:`icon_split`) are kept as ``killer_hue`` and
         ``victim_hue``. ``names`` are ``(box, text, score, xs)``; ``xs`` (the characters'
         x in ``img``, or None) cut a one-box line (#1575)."""
@@ -1068,9 +1088,12 @@ class FeedParser:
             box, text, _, xs = names[0]
             crop = _box_crop(img, box)
             x0 = max(0, min(int(p[0]) for p in box))
-            sp = icon_split(crop, text, None if xs is None else [x - x0 for x in xs])
-            if sp is None:
+            gap = icon_gap(crop)
+            if gap is None:
                 return None, False
+            sp = icon_split(crop, text, None if xs is None else [x - x0 for x in xs], gap)
+            if sp is None:  # a gap, but no kill: no notice either
+                return None, True
             ta, tb, ha, hb, cols_a, cols_b, blank_a, blank_b = sp
             h_a = h_b = crop.shape[0]
         ta, tb = ta.strip(), tb.strip()
