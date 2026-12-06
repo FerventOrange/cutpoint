@@ -686,9 +686,17 @@ class DiscoverRun:
         old = cache.load_json(path)
         if folder not in ours or not discover.stale_geometry(old):
             return False
+        info = discover.probe(srcs[0].io_path) if srcs else None
+        if info is None or hud.is_ref_aspect(info.width, info.height):
+            return False  # this run's picture is not the one the preset was made on
         if not _model_labelled(old):
+            tried_as = f"none|geometry{discover.GEOMETRY_VERSION}"
+            if vision_map.tried(game, tried_as, path):
+                return False
             proposal = self._discover(game, srcs, None, install=False, regeometry=True)
-            return proposal if self._install_regeometry(game, existing, proposal) else True
+            return (
+                proposal if self._install_regeometry(game, existing, proposal, tried_as) else True
+            )
         mapper = self.hud_mapper
         if self.labeler is None or mapper is None or not mapper.usable(top_up=True):
             return False
@@ -708,7 +716,9 @@ class DiscoverRun:
         finally:
             mapper.release()
         if why is None and proposal is not None:
-            return proposal if self._install_regeometry(game, existing, proposal) else True
+            return (
+                proposal if self._install_regeometry(game, existing, proposal, tried_as) else True
+            )
         if why is not None:
             vision_map.mark_tried(game, tried_as, path, why)
             logger.info(
@@ -719,11 +729,15 @@ class DiscoverRun:
             )
         return True
 
-    def _install_regeometry(self, game: str, existing: Any, proposal: dict[str, Any]) -> bool:
+    def _install_regeometry(
+        self, game: str, existing: Any, proposal: dict[str, Any], tried_as: str
+    ) -> bool:
         """Write the preset of a discovery on the picture (:meth:`_maybe_regeometry`) over the
         installed one at ``existing.path``, with what the user set in it, and keep the old file
         beside it (WARNING ``preset_rediscovered``). False when the old one cannot be read, was
-        discovered again meanwhile, or a file cannot be written (WARNING)."""
+        discovered again meanwhile, or a file cannot be written (WARNING, once: recorded as
+        ``tried_as`` with :func:`cutpoint.events.hud_map.mark_tried`, so later runs skip it while
+        the preset file stays the same)."""
         path = Path(existing.path)
         old = cache.load_json(path)
         if not isinstance(old, dict) or not discover.stale_geometry(old):
@@ -736,6 +750,7 @@ class DiscoverRun:
             logger.warning(
                 "Could not write the HUD preset '%s' discovered again (%s): %s", game, path, err
             )
+            vision_map.mark_tried(game, tried_as, path, str(err))
             return False
         self.out[game].update(installed=True, preset=str(path), rediscovered=True)
         jsonout.log_warn(
