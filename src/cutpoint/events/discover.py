@@ -2029,10 +2029,10 @@ def apply_labels(
 
     * ``kill_feed``: the proposal is a ``feed`` region (padded, full rate), put first; one that
       was a notice region of the outside text (``extra_regions``) leaves that list.
-    * ``player_popup``: a ``feed`` or ``notice`` region is a ``player_popup`` region (read as a
-      notice is, every 3rd frame; its kill lines are the player's kills), an outside notice
-      region too, and a score popup proposal (``popup``, no region of the rules) gets one
-      (padded, #1534).
+    * ``player_popup``: a ``feed``, ``notice`` or ``banner`` region (#1571) is a
+      ``player_popup`` region (read as a notice is, every 3rd frame; its kill lines are the
+      player's kills), an outside notice region too, and a score popup proposal (``popup``,
+      no region of the rules) gets one (padded, #1534).
     * A rule-made ``feed`` region labelled ``chat`` is left out: chat is no kill feed and none
       of its text is HUD (#1479). One labelled anything else but ``kill_feed`` becomes a
       ``notice`` (read as text, not as kills); one labelled ``player_popup`` is that region.
@@ -2059,7 +2059,7 @@ def apply_labels(
         got = labels.get(r.name, {}).get("label")
         if r.kind == "feed" and got == "chat":
             continue
-        if r.kind in ("feed", "notice") and got == "player_popup":
+        if r.kind in ("feed", "notice", "banner") and got == "player_popup":
             r = replace(r, kind="player_popup", every=3)
         elif r.kind == "feed" and got not in (None, "kill_feed"):
             r = Region(r.name, r.x, r.y, r.w, r.h, "notice", gate=r.gate, every=3)

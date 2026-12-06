@@ -848,8 +848,9 @@ def settle(
         :data:`MATCH_IOU`, or, for a score readout, every score proposal at least half inside it; as :func:`~cutpoint.events.discover.apply_labels` takes them, with
         ``"from": "hud_map"``), new regions (``"origin": "vision"`` in the preset) for elements
         on no proposal (a player popup makes none: it only labels the feed, notice, score popup
-        or other proposal it lies on, which then is no kill feed), and the chat, webcam and
-        caption boxes. ``taken``: names in use (the
+        or other proposal it lies on, else the banner one, which then is no kill feed; a later
+        element on a proposal labelled the player's popup keeps that label and makes nothing),
+        and the chat, webcam and caption boxes. ``taken``: names in use (the
         new regions' names are added).
     """
     labels: dict[str, dict[str, str]] = {}
@@ -897,8 +898,19 @@ def settle(
             if inner:
                 continue
         best = max(on, key=lambda t: t[0], default=None)
+        if kind == "player_popup" and (best is None or best[0] < MATCH_IOU):
+            # on no feed, notice or popup proposal: the banner one it lies on (a small
+            # picture's discovery can make the popup's band a banner, #1571)
+            on = [(iou(_rect(p), rect), p) for p in proposals if p["kind"] == "banner"]
+            best = max(on, key=lambda t: t[0], default=None)
         if best is not None and best[0] >= MATCH_IOU:
-            labels[best[1]["name"]] = {"label": LABEL_OF[kind], "model": model, "from": "hud_map"}
+            # the player's popup keeps its label: an element on it labels nothing (#1571)
+            if labels.get(best[1]["name"], {}).get("label") != "player_popup":
+                labels[best[1]["name"]] = {
+                    "label": LABEL_OF[kind],
+                    "model": model,
+                    "from": "hud_map",
+                }
             continue
         if kind in LABEL_ONLY:  # on no proposal: no region of its own
             continue
