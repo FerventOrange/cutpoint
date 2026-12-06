@@ -445,8 +445,12 @@ as usual. Cached OCR interpretation is redone once after the update.
   bars are not cropped. Discovery and the OCR read find the picture between such black bars
   (once per recording, cached) and measure feeds at its edges, centred text, region sizes and
   text heights against it, so feeds, banners and notices on such a picture are classed and
-  sized as on a 16:9 recording. A discovered preset of such footage from an earlier version is
-  discovered again, and its HUD text is read again once. 16:9 recordings are not checked for
+  sized as on a 16:9 recording. Discovery's grid, row, slot and padding sizes and its menu test
+  follow the picture too. A discovered preset of such footage from an earlier version is
+  discovered again once in place (your `player_tags`, phrases and `feed` keys are kept, the old
+  file is kept as `<game>.json.before-geometry<version>`, `--json` warning
+  `preset_rediscovered`; one the vision model labelled only when the model answers), and its HUD
+  text is read again once. 16:9 recordings are not checked for
   bars.
 - Text colours are unreliable on bright backgrounds, so colour-based teamkill detection is off
   for discovered presets.
