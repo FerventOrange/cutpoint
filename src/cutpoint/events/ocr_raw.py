@@ -42,8 +42,9 @@ logger = logging.getLogger(__name__)
 
 # bump when the reader's records change (what is recorded, or how a gate decides);
 # 2: no det_side, regions keyed with all their fields. A det skip read (``det_skip`` in
-# :func:`raw_key`) is keyed apart, so reads without it keep their cache
-RAW_VERSION = 2
+# :func:`raw_key`) is keyed apart, so reads without it keep their cache;
+# 3: feed reads keep the x of each character (``xs``), where icon lines are cut (#1575)
+RAW_VERSION = 3
 CHUNK_FRAMES = 600  # frames per chunk: what an interrupted read loses at most
 KEEP_RAW = 2  # complete raw reads kept per source (the most recently used)
 STALE_S = 7 * 24 * 3600  # an incomplete raw read untouched this long is removed

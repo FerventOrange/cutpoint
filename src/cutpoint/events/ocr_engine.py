@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import queue
 import threading
@@ -15,6 +16,8 @@ from typing import Any
 import numpy as np
 
 from cutpoint import memguard
+
+logger = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------- OCR logic
 
@@ -29,6 +32,35 @@ OCR_THREADS = min(4, os.cpu_count() or 1)
 # clip's HUD in 286 s instead of 345 s with 1 x 4 (4 x 1 was slower). The output does not
 # depend on it.
 OCR_LANES = 2 if OCR_THREADS >= 4 else 1
+
+
+_SHARES_FAILED: list[bool] = []  # the recogniser gave no character positions once (logged)
+
+
+def _char_shares(engine: Any, img: np.ndarray) -> list[tuple[str, float, list[float]]] | None:
+    """What a recognition-only call of RapidOCR ``engine`` reads in the row strip ``img``, as
+    ``(text, score, shares)``: ``shares`` is the x of the centre of each character of the
+    text (spaces too) as a share of the strip's width (#1575). The public call drops the
+    positions when it detects nothing, so this calls its steps itself, as it does (load,
+    resize, recognise with ``return_word_box``): the text and score are the same. None
+    when the installed RapidOCR gives no positions (logged once at DEBUG): read the strip
+    with the public call then."""
+    try:
+        pic, _, _ = engine.preprocess(engine.load_img(img))
+        res, _ = engine.text_rec(pic, True)
+        out = []
+        for text, score, info in res:
+            cols, words = float(info[0]), [ch for word in info[1] for ch in word]
+            at = [c for word in info[2] for c in word]
+            if "".join(words) != text or len(at) != len(text) or (text and cols <= 0):
+                raise ValueError("character positions do not match the text")
+            out.append((str(text), float(score), [(c + 0.5) / cols for c in at]))
+        return out
+    except Exception as exc:  # noqa: BLE001 - any RapidOCR change: read without positions
+        if not _SHARES_FAILED:
+            _SHARES_FAILED.append(True)
+            logger.debug("OCR gives no character positions (%s): icon lines cut by width", exc)
+        return None
 
 
 class OcrEngine:
@@ -110,11 +142,14 @@ class OcrEngine:
         rows: list[tuple[float, float, float, float]],
         min_score: float,
         pad: float = 6.0,
+        xs: list[list[float] | None] | None = None,
     ) -> list[tuple[list, str, float]]:
         """Recognise text rows ``(y0, x0, y1, x1)`` of ``bgr`` without a second
         detection pass (one recognition per row strip, ~25-60 ms each).
 
-        Returns items shaped like :meth:`__call__` (box = padded row rectangle).
+        Returns items shaped like :meth:`__call__` (box = padded row rectangle). With a list
+        ``xs``, also appends to it, per item, the x of each character of its text (px of
+        ``bgr``; :func:`_char_shares`), or None where the recogniser gave none (#1575).
         """
         h, w = bgr.shape[:2]
         strips = []
@@ -126,18 +161,24 @@ class OcrEngine:
 
         def recognise(strip: tuple[int, int, int, int]) -> Any:
             a, b, c, d = strip
+            img = np.ascontiguousarray(bgr[a:b, c:d])
             with self._lane() as e:
-                res, _ = e(
-                    np.ascontiguousarray(bgr[a:b, c:d]), use_det=False, use_cls=False, use_rec=True
-                )
-            return res
+                if xs is not None:
+                    got = _char_shares(e, img)
+                    if got is not None:
+                        return got
+                res, _ = e(img, use_det=False, use_cls=False, use_rec=True)
+            return [(*item, None) for item in res or []]
 
         out = []
         for (a, b, c, d), res in zip(strips, self.map(recognise, strips), strict=True):
-            for item in res or []:
+            for item in res:
                 text, score = str(item[0]), float(item[1])
                 if score >= min_score and text.strip():
                     out.append(([[c, a], [d, a], [d, b], [c, b]], text, score))
+                    if xs is not None:
+                        shares = item[2]
+                        xs.append(None if shares is None else [c + s * (d - c) for s in shares])
         return out
 
     def __call__(self, bgr: np.ndarray, min_score: float) -> list[tuple[list, str, float]]:

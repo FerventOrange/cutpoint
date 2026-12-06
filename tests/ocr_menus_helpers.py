@@ -76,7 +76,7 @@ class _Engine:
     def detect(self, crop: np.ndarray, scale: float = 1.0) -> list[list[list[float]]]:
         return [b for _, b in self._boxes(crop)]
 
-    def read_rows(self, crop, rows, min_score, pad=6.0) -> list[tuple[list, str, float]]:
+    def read_rows(self, crop, rows, min_score, pad=6.0, xs=None) -> list[tuple[list, str, float]]:
         out = []
         for y0, x0, y1, x1 in rows:
             for text, b in self._boxes(crop):

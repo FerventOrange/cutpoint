@@ -167,6 +167,70 @@ def test_rows_recognised_at_once_in_order(monkeypatch: pytest.MonkeyPatch) -> No
     assert [p for p, _ in peaks] == [1, 2], peaks
 
 
+def test_character_positions_stay_with_their_strip_on_every_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``read_rows(..., xs=...)`` recognises through the engines' ``text_rec`` (#1575): with two
+    lanes each strip's positions are its own, in the order of the items, whichever lane
+    reads it, and the two engines are the ones that read."""
+    overlap = Overlap()
+    busy: set[int] = set()
+    users: list[int] = []
+    lock = threading.Lock()
+
+    class RapidOCR:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def load_img(self, img: np.ndarray) -> np.ndarray:
+            return img
+
+        def preprocess(self, img: np.ndarray) -> tuple[np.ndarray, None, None]:
+            return img, None, None
+
+        def text_rec(self, img: np.ndarray, return_word_box: bool) -> tuple[list, None]:
+            assert return_word_box
+            with lock:
+                assert id(self) not in busy  # one thread per engine at a time
+                busy.add(id(self))
+                users.append(id(self))
+            with overlap.call():
+                time.sleep(0.05 if img.mean() < 15 else 0.01)  # the first strip is slowest
+            with lock:
+                busy.discard(id(self))
+            v = int(img.mean())
+            text = f"v{v}"  # the characters sit at columns v // 10 + 0, 1, 2 of the strip
+            cols = [[v // 10 + k for k in range(len(text))]]
+            return [(text, 0.9, (float(img.shape[1]), [list(text)], cols, None, None))], None
+
+        def __call__(self, *_a: Any, **_k: Any) -> Any:
+            raise AssertionError("positions are read through text_rec")
+
+    module = ModuleType("rapidocr_onnxruntime")
+    module.RapidOCR = RapidOCR  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", module)
+    img = np.zeros((100, 60, 3), np.uint8)
+    for i in range(4):
+        img[i * 25 : i * 25 + 20] = 10 * (i + 1)
+    rows = [(i * 25 + 2, 14, i * 25 + 18, 50) for i in range(4)]
+    c = 10  # the strips' left edge: 14 - 2 * pad
+
+    out, peaks = [], []
+    for n in (1, 2):
+        overlap.reset(expect=n == 2)
+        users.clear()
+        xs: list[Any] = []
+        items = ocr_engine.OcrEngine(lanes=n).read_rows(img, rows, 0.5, pad=2, xs=xs)
+        out.append((items, xs))
+        peaks.append((overlap.max, overlap.why(), len(set(users))))
+
+    for items, xs in out:
+        assert [text for _, text, _ in items] == ["v10", "v20", "v30", "v40"]
+        assert xs == [[c + i + 1 + k + 0.5 for k in range(3)] for i in range(4)]
+    assert out[0] == out[1]
+    assert [(p, n) for p, _, n in peaks] == [(1, 1), (2, 2)], peaks
+
+
 def test_reader_gates_regions_at_once_with_the_records_of_one_lane(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

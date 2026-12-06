@@ -9,15 +9,18 @@ from __future__ import annotations
 
 import difflib
 import functools
+import logging
 import re
 from collections.abc import Callable, Iterable
 from itertools import pairwise
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from cutpoint import state
 from cutpoint.events.text import alnum_words, notice_letters
+
+logger = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------- text utils
 
@@ -244,11 +247,16 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # the whole line; then the names sit on coloured columns (their box or their text: at least
 # ICON_FILL of a column's pixels have saturation >= ICON_SAT and value >= ICON_VAL, in 0-255;
 # white text and dark icon boxes have neither) and the icon gap is the widest run of other
-# columns, with a text height of coloured columns on both sides. The characters are shared
-# out by the widths on both sides and the cut moved to the nearest word boundary within
-# ICON_SNAP characters (a space wins a tie). Measured on one VOD (solid and see-through
-# name boxes): most kill-line reads split with both names right, and of the other rows only a
-# menu tab row, whose right part _icon_name rejects. Only the widest gap counts: when it is no
+# columns, with a text height of coloured columns on both sides. The text is cut there by where
+# OCR put its characters (``xs``, #1575): a run of characters (no space, no step of more than
+# ICON_JUMP character widths) left of the gap, or reaching into it from the left, is the left
+# name's, and so on the right; a run inside the gap (pale weapon text, a weapon bar read as
+# "-") is no name, and a run through the whole gap means the gap is inside a name (a name's
+# letters on terrain lose their colour): the line has no icon gap. Spaces do not decide:
+# OCR keeps or drops them with the text's size. Without positions (a read of another gate, an
+# RapidOCR without them) the characters are shared out by the widths on both sides and the cut
+# moved to the nearest word boundary within ICON_SNAP characters (a space wins a tie), as
+# before. Only the widest gap counts: when it is no
 # icon gap, the line has none (a narrower one is a gap between letters, #1565). Background is
 # colour in both the crop's top and bottom rows (the background around the text) that carries on
 # to the crop's middle third; another feed row's text in an edge row leaves an almost clear row
@@ -286,6 +294,16 @@ ICON_SAT = 60
 ICON_VAL = 90
 ICON_FILL = 0.3
 ICON_SNAP = 2.5
+# A step between two characters' centres of more than this many character widths (the median
+# step of the line) is a space OCR did not write: synthetic lines measured 1.0-1.4 inside words
+# and 2 or more at a space or an icon (#1575)
+ICON_JUMP = 1.6
+# A name of an icon line: at most ICON_NAME_MAX letters and digits (a clan tag, two words and a
+# vehicle in brackets fit), ICON_HUE_SHARE or more of its coloured columns one colour, and no
+# run of uncoloured columns ICON_GAP crop heights wide between its coloured ones (a menu tab
+# row: tabs far apart). Not its words: OCR keeps or drops spaces with the text's size (#1575)
+ICON_NAME_MAX = 32
+ICON_HUE_SHARE = 2 / 3
 _ICON_NAME_BAD = re.compile(r"[:%/]")
 
 
@@ -321,9 +339,10 @@ def _coloured(bgr: np.ndarray, hsv: np.ndarray | None = None) -> np.ndarray:
 
 
 def _icon_cut(text: str, k: float) -> int:
-    """Where to cut ``text`` into two names near character ``k``: the nearest space or word
-    boundary (:func:`_is_bound`) within :data:`ICON_SNAP` characters where the right name does
-    not start with punctuation (a space wins a tie), else ``k`` rounded."""
+    """Where to cut ``text`` into two names near character ``k`` when OCR gave no character
+    positions: the nearest space or word boundary (:func:`_is_bound`) within
+    :data:`ICON_SNAP` characters where the right name does not start with punctuation (a
+    space wins a tie), else ``k`` rounded."""
     near = [i for i in range(1, len(text)) if abs(i - k) <= ICON_SNAP]
 
     def space(i: int) -> bool:
@@ -337,17 +356,81 @@ def _icon_cut(text: str, k: float) -> int:
     return min(bounds, key=lambda i: (abs(i - k), not space(i))) if bounds else round(k)
 
 
-def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | None] | None:
-    """``(left name, right name, left colour, right colour)`` of one OCR box ``text`` (crop
-    ``bgr``) that spans an icon kill line, or None.
+def _char_runs(text: str, xs: list[float]) -> list[list[int]] | None:
+    """The characters of ``text`` (``xs``: the x of each) in runs of one word or name part:
+    a run ends at a space or a step of more than :data:`ICON_JUMP` character widths. None
+    with fewer than three characters, too few to measure a character's width."""
+    vis = [i for i, ch in enumerate(text) if not ch.isspace()]
+    if len(vis) < 3:
+        return None
+    pitch = float(np.median(np.diff([xs[i] for i in vis])))
+    runs: list[list[int]] = []
+    for i in vis:
+        last = runs[-1][-1] if runs else None
+        if (
+            last is None
+            or i > last + 1  # a space between them
+            or xs[i] - xs[last] > ICON_JUMP * max(pitch, 1e-6)
+        ):
+            runs.append([i])
+        else:
+            runs[-1].append(i)
+    return runs
+
+
+def _position_cut(text: str, xs: list[float], a: int, b: int) -> tuple[str, str] | None:
+    """The two names of an icon line ``text`` around the gap ``a:b`` (crop px) by its
+    characters' x ``xs`` (:data:`ICON_JUMP`): the runs left of the gap or reaching into it
+    from the left, and those right of it or reaching into it from the right; a run inside the
+    gap is left out. ``("", "")`` when a run reaches through the whole gap (the gap is inside a
+    name: no icon gap); None without enough characters to tell."""
+    runs = _char_runs(text, xs)
+    if runs is None:
+        return None
+    left: list[list[int]] = []
+    right: list[list[int]] = []
+    for run in runs:
+        lo, hi = xs[run[0]], xs[run[-1]]
+        if lo < a and hi >= b:
+            return "", ""
+        if lo < a:
+            left.append(run)
+        elif hi >= b:
+            right.append(run)
+
+    def part(side: list[list[int]]) -> str:
+        return text[side[0][0] : side[-1][-1] + 1].strip() if side else ""
+
+    return part(left), part(right)
+
+
+class IconSplit(NamedTuple):
+    """An icon kill line's names (:func:`icon_split`): their text, their most common colour
+    and the colour names of their columns (:func:`column_colours`)."""
+
+    left: str
+    right: str
+    left_hue: str | None
+    right_hue: str | None
+    left_cols: list[str | None]
+    right_cols: list[str | None]
+
+
+_NO_POSITIONS: list[bool] = []  # an icon line was cut without character positions (logged)
+
+
+def icon_split(bgr: np.ndarray, text: str, xs: list[float] | None = None) -> IconSplit | None:
+    """The two names of one OCR box ``text`` (crop ``bgr``) that spans an icon kill line, or
+    None.
 
     The icon gap is the widest run of uncoloured columns (:func:`column_colours`) at least
     :data:`ICON_GAP` crop heights wide with a crop height of coloured columns on both
     sides, unless the crop's top and bottom rows both show patchy colour (:data:`ICON_EDGE`
     to :data:`ICON_PLATE` of the row coloured) over the gap or beside it (:func:`_terrain`):
     then the line has no icon gap, as no narrower gap is one either. Each name's colour is the
-    most common one on its side. The text is cut at the share of the width left of the gap
-    (:func:`_icon_cut`)."""
+    most common one on its side. The text is cut by its characters' x ``xs`` (crop px,
+    :func:`_position_cut`); a gap characters run through is none. Without ``xs`` it is cut
+    at the share of the width left of the gap (:func:`_icon_cut`)."""
     h, w = bgr.shape[:2]
     cols = column_colours(bgr)
     on = np.array([c is not None for c in cols])
@@ -369,9 +452,17 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
     if best is None or _terrain(bgr, *best):
         return None
     a, b = best
-    t = text.strip()
-    cut = _icon_cut(t, len(t) * a / max(1, a + w - b))
-    left, right = t[:cut].strip(), t[cut:].strip()
+    names = None
+    if xs is not None and len(xs) == len(text):
+        names = _position_cut(text, xs, a, b)
+    if names is None:
+        if not _NO_POSITIONS:
+            _NO_POSITIONS.append(True)
+            logger.debug("an icon line without character positions: cut by width")
+        t = text.strip()
+        cut = _icon_cut(t, len(t) * a / max(1, a + w - b))
+        names = t[:cut].strip(), t[cut:].strip()
+    left, right = names
     if not left or not right:
         return None
 
@@ -379,7 +470,7 @@ def icon_split(bgr: np.ndarray, text: str) -> tuple[str, str, str | None, str | 
         named = [c for c in side if c]
         return max(set(named), key=named.count) if named else None
 
-    return left, right, common(cols[:a]), common(cols[b:])
+    return IconSplit(left, right, common(cols[:a]), common(cols[b:]), cols[:a], cols[b:])
 
 
 def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
@@ -434,19 +525,43 @@ def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
     )
 
 
-def _icon_name(text: str, min_len: int) -> bool:
-    """Whether ``text`` reads as one name of an icon kill line: one or two words (OCR
-    splits names), ``min_len`` letters and digits or more, half of them letters, no
-    ":" "%" "/" (readouts such as "FPS:106" or "3/4") and no bracket without its other half
-    (an item cut off in a chat line; a clan tag has both)."""
+def _icon_name(
+    text: str, min_len: int, cols: list[str | None] | None = None, h: float = 0.0
+) -> bool:
+    """Whether ``text`` reads as one name of an icon kill line: ``min_len`` letters and
+    digits or more, half of them letters, no ":" "%" "/" (readouts such as "FPS:106" or
+    "3/4") and no bracket without its other half (an item cut off in a chat line; a clan tag
+    has both). Without ``cols`` (a name box OCR read on its own): one or two words, as OCR
+    splits names. With the colour names of the columns of a name cut out of one box (crop
+    height ``h``): :data:`ICON_NAME_MAX` letters and digits at most, :data:`ICON_HUE_SHARE` or
+    more of its coloured columns one colour, and no run of uncoloured ones :data:`ICON_GAP`
+    crop heights wide between them (tabs of a menu row), not its words: OCR drops spaces in
+    small text and keeps them in large (#1575)."""
     n = _alnum_len(text)
-    return (
+    if not (
         n >= min_len
-        and len(text.split()) <= 2
         and sum(ch.isalpha() for ch in text) >= 0.5 * n
         and not _ICON_NAME_BAD.search(text)
         and text.count("[") == text.count("]")
-    )
+    ):
+        return False
+    if cols is None:
+        return len(text.split()) <= 2
+    if n > ICON_NAME_MAX:
+        return False
+    named = [c for c in cols if c]
+    if not named:
+        return True
+    if max(named.count(c) for c in set(named)) < ICON_HUE_SHARE * len(named):
+        return False
+    on = [c is not None for c in cols]
+    first, last = on.index(True), len(on) - 1 - on[::-1].index(True)
+    run = 0
+    for x in range(first, last + 1):
+        run = 0 if on[x] else run + 1
+        if run >= ICON_GAP * h:
+            return False
+    return True
 
 
 def by_centre[T](
@@ -470,7 +585,7 @@ def by_centre[T](
     return rows
 
 
-def _rows(items: list[tuple[list, str, float]], tol: float) -> list[list[tuple]]:
+def _rows(items: list[tuple], tol: float) -> list[list[tuple]]:
     """Group OCR boxes into text rows by vertical centre, each row sorted by x."""
     rows = by_centre(items, lambda i: np.mean([p[1] for p in i[0]]), tol)
     return [sorted(r, key=lambda i: min(p[0] for p in i[0])) for r in rows]
@@ -481,6 +596,7 @@ def _merge_adjacent(items: list[tuple], gap: float) -> list[tuple]:
 
     OCR sometimes splits one name ("layer" + "ame" for PlayerName); the
     killer and victim boxes are always separated by the weapon icon (~40 px).
+    Items are ``(box, text, score, xs)``: joined boxes join their characters' x too.
     """
     out: list[tuple] = []
     for it in items:
@@ -495,7 +611,8 @@ def _merge_adjacent(items: list[tuple], gap: float) -> list[tuple]:
                     [max(prev_right, max(p[0] for p in it[0])), prev[0][2][1]],
                     [min(prev[0][3][0], it[0][3][0]), prev[0][3][1]],
                 ]
-                out[-1] = (box, prev[1] + it[1], min(prev[2], it[2]))
+                xs = None if prev[3] is None or it[3] is None else [*prev[3], *it[3]]
+                out[-1] = (box, prev[1] + it[1], min(prev[2], it[2]), xs)
                 continue
         out.append(it)
     return out
@@ -765,26 +882,38 @@ class FeedParser:
         found as an icon feed): exactly two name boxes ``names`` at least
         :data:`ICON_PAIR_GAP` text heights apart, or one box split by :func:`icon_split`. The
         left name is the killer (the usual order); both must read as names
-        (:func:`_icon_name`). Returns the kill (or None) and whether the row has an icon
-        gap. The colours (:func:`text_hue` of a box, or the name's side of
-        :func:`icon_split`) are kept as ``killer_hue`` and ``victim_hue``."""
+        (:func:`_icon_name`: by their text, and for a one-box line their columns' colours too). Returns the kill (or
+        None) and whether the row has an icon gap. The colours (:func:`text_hue` of a box,
+        or the name's side of :func:`icon_split`) are kept as ``killer_hue`` and
+        ``victim_hue``. ``names`` are ``(box, text, score, xs)``; ``xs`` (the characters'
+        x in ``img``, or None) cut a one-box line (#1575)."""
         if not names:
             return None, False
         if len(names) > 2:  # menu rows ("PLAY | STORE | CHARACTERS"), no name pair
             return None, False
         if len(names) == 2:
-            (ba, ta, _), (bb, tb, _) = names
+            (ba, ta, *_), (bb, tb, *_) = names
             h = float(np.median([max(p[1] for p in b) - min(p[1] for p in b) for b in (ba, bb)]))
             if min(p[0] for p in bb) - max(p[0] for p in ba) < ICON_PAIR_GAP * h:
                 return None, False
-            ha, hb = text_hue(_box_crop(img, ba)), text_hue(_box_crop(img, bb))
+            ca, cb = _box_crop(img, ba), _box_crop(img, bb)
+            ha, hb = text_hue(ca), text_hue(cb)
+            cols_a = cols_b = None  # two name boxes: judged by their text only
+            h_a = h_b = 0.0
         else:
-            sp = icon_split(_box_crop(img, names[0][0]), names[0][1])
+            box, text, _, xs = names[0]
+            crop = _box_crop(img, box)
+            x0 = max(0, min(int(p[0]) for p in box))
+            sp = icon_split(crop, text, None if xs is None else [x - x0 for x in xs])
             if sp is None:
                 return None, False
-            ta, tb, ha, hb = sp
+            ta, tb, ha, hb, cols_a, cols_b = sp
+            h_a = h_b = crop.shape[0]
         ta, tb = ta.strip(), tb.strip()
-        if not (_icon_name(ta, self.min_name) and _icon_name(tb, self.min_name)):
+        if not (
+            _icon_name(ta, self.min_name, cols_a, h_a)
+            and _icon_name(tb, self.min_name, cols_b, h_b)
+        ):
             return None, True
         ev = self._event(ta, tb, "kill", None, None, conf, line)
         if ev:
@@ -810,10 +939,17 @@ class FeedParser:
             return None
         return sp[2]
 
-    def parse(self, img: np.ndarray, items: list[tuple[list, str, float]]) -> list[dict[str, Any]]:
-        """Events (dicts with ``type`` and ``key``) for one OCR'd feed crop."""
+    def parse(
+        self,
+        img: np.ndarray,
+        items: list[tuple[list, str, float]],
+        xs: list[list[float] | None] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Events (dicts with ``type`` and ``key``) for one OCR'd feed crop; ``xs``: per item
+        the x of each character of its text (crop px) or None (#1575)."""
         self._img = img
-        rows = _rows(items, self.row_tol)
+        at = xs if xs is not None and len(xs) == len(items) else [None] * len(items)
+        rows = _rows([(i[0], i[1], i[2], x) for i, x in zip(items, at, strict=True)], self.row_tol)
         lines = [
             (
                 " ".join(i[1] for i in r).strip(),
