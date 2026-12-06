@@ -319,6 +319,51 @@ def test_the_style_rows_follow_the_picture():
         assert len(_run(_two_styles(y0), LETTERBOX)["proposals"]) == 2, y0
 
 
+def _jittered_feed(seed: int) -> list[dict[str, Any]]:
+    """A 4-row kill feed (9.7 px pitch, text 6.5 +- 0.5 px, the last row 1 px taller) on the
+    letterbox, in whole reference px: each box's centre is off by up to 1.5 px, 1-2 boxes per
+    line; in 30% of the frames, its rows filling from the top (#1597)."""
+    rng = random.Random(seed)
+    nm = _Names()
+    hud = [
+        {"x0": 662, "y0": 698, "x1": 694, "y1": 704, "text": "HEALTH", "score": 0.9},
+        {"x0": 1220, "y0": 698, "x1": 1258, "y1": 704, "text": "RESERVE", "score": 0.9},
+    ]
+    frames = []
+    for b in range(40):
+        for k in range(4):
+            bs: list[dict[str, Any]] = []
+            if rng.random() < 0.3:
+                for r in range(rng.randint(1, 4)):
+                    line_h = 6.5 + rng.uniform(-0.5, 0.5) + (1 if r == 3 else 0)
+                    x = 1084
+                    for _ in range(rng.randint(1, 2)):
+                        c = 543 + 9.7 * r + rng.uniform(-1.5, 1.5)
+                        h = line_h + rng.uniform(-0.5, 0.5)
+                        w = rng.randint(40, 90)
+                        bs.append(
+                            {
+                                "x0": x,
+                                "y0": round(c - h / 2),
+                                "x1": x + w,
+                                "y1": round(c + h / 2),
+                                "text": nm() + nm(),
+                                "score": 0.9,
+                            }
+                        )
+                        x += w + 3
+            frames.append(_frame(b, k, hud + bs) | {"picture": LETTERBOX.key()})
+    return frames
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_a_jittered_feed_on_a_small_picture_is_one_region(seed):
+    """STYLE_ROW floor: on a letterbox the scaled row (3.8 px) is under a line's own jitter, so a
+    feed line fell into two rows and a kill feed was cut in two through one (#1597)."""
+    proposals, _ = cluster_regions(_jittered_feed(seed), DiscoverParams())
+    assert len(proposals) == 1
+
+
 def test_the_vision_map_padding_follows_the_picture():
     """hud_map.PAD: a region the vision HUD map confirms is padded by 12 px of a 16:9 picture
     (9 px on the 21:9 one), as discovery pads its own."""

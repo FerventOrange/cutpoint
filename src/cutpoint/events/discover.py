@@ -251,6 +251,13 @@ MIN_REGION_SCORE = 0.02
 # rows are cut where the median text height changes by STYLE_JUMP or more and holds for
 # STYLE_MIN_ROWS rows; rows with fewer than STYLE_MIN_SHARE of the busiest row's boxes are noise
 STYLE_ROW = 12  # reference pixels per row
+# ...and on a picture smaller than 16:9's (scale below 1), a row is never narrower than the
+# STYLE_ROW_LINE-th percentile of the group's box heights (one line of its smaller text, #1597):
+# boxes are whole reference px, so a line's centre moves by a px or two between frames however
+# small the picture; in 3.8 px rows (scale 0.32) one feed line spread over two rows, passed as a
+# band of STYLE_MIN_ROWS of its own and cut a kill feed in two. Lines of the smaller text still
+# fall in rows of their own (a line pitch is more than a line), so chat stays apart from a log.
+STYLE_ROW_LINE = 25
 STYLE_JUMP = 0.15
 STYLE_MIN_ROWS = 2
 STYLE_MIN_SHARE = 0.1
@@ -1165,11 +1172,12 @@ def _style_split(
     Text of different kinds that sit side by side (stream chat over a battle log) is one
     connected group of dynamic cells (of grid ``g``). Its text boxes are binned into rows of
     :data:`STYLE_ROW` px (on the picture of the frames with text in it, from its top,
-    :func:`_pxf`, #1571); a new band starts where the median box height of a row differs from
-    the band's by :data:`STYLE_JUMP` or more and the next row agrees with it (a lone row is
-    noise). A band shorter than :data:`STYLE_MIN_ROWS` rows joins its neighbour. ``comp`` stays
-    whole (one band, the whole span) when no style change is left, and when it is too large to
-    be a HUD element (a quarter of the picture of the frames with text in it,
+    :func:`_pxf`, #1571; on a smaller picture at least the :data:`STYLE_ROW_LINE`-th percentile
+    of its boxes' heights, #1597); a new band starts where the median box height of a row
+    differs from the band's by :data:`STYLE_JUMP` or more and the next row agrees with it (a
+    lone row is noise). A band shorter than :data:`STYLE_MIN_ROWS` rows joins its neighbour.
+    ``comp`` stays whole (one band, the whole span) when no style change is left, and when it is
+    too large to be a HUD element (a quarter of the picture of the frames with text in it,
     :func:`_common_picture`; :func:`cluster_regions` drops it).
     """
     gx0, gy0, gx1, gy1 = comp
@@ -1186,6 +1194,9 @@ def _style_split(
     if (x1 - x0) * (y1 - y0) > 0.25 * pic.w * pic.h:
         return whole
     step = _pxf(STYLE_ROW, pic)
+    if pic.scale < 1 and inside:
+        line = float(np.percentile([b["y1"] - b["y0"] for b in inside], STYLE_ROW_LINE))
+        step = max(step, line)
     rows: dict[int, list[dict[str, Any]]] = {}
     for b in inside:
         rows.setdefault(round(((b["y0"] + b["y1"]) / 2 - pic.y) / step), []).append(b)
