@@ -281,6 +281,15 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # ICON_GAP is 1.2, not 1.0: a faded glyph and a space inside a name measured 1.00-1.10 crop
 # heights, weapon icons and bars between names 1.35-1.70 (#1565).
 ICON_GAP = 1.2
+# An icon line with character positions needs a shape in its gap that OCR did not read as
+# letters (#1575): ICON_INK grey levels over the gap's median grey make light ink; the widest
+# part of it is ICON_PART crop heights wide or more, parts that are under ICON_SPECK crop
+# heights both wide and tall are noise, and at most ICON_UNREAD of the part's columns lie
+# under character boxes
+ICON_INK = 40
+ICON_PART = 0.4
+ICON_SPECK = 0.1
+ICON_UNREAD = 0.24
 # Two OCR boxes of one row are an icon line's names at this many box heights apart or more:
 # discovery's own test of an icon feed (discover.FEED_ICON_GAP). A space between words leaves
 # 0.3-0.5, a narrow icon (a knife, a pistol) 1.0-1.2: unlike a gap in one box's pixels
@@ -400,6 +409,38 @@ def _icon_cut(text: str, k: float) -> int:
 def _pitch(xs: list[float], vis: list[int]) -> float:
     """The median step between the centres of the characters ``vis`` (indices into ``xs``)."""
     return float(np.median(np.diff([xs[i] for i in vis])))
+
+
+def _icon_in_gap(bgr: np.ndarray, text: str, xs: list[float], a: int, b: int) -> bool:
+    """Whether the gap ``a:b`` of an icon line's crop ``bgr`` holds a shape OCR did not read as
+    letters: the widest part of its light ink (coloured, or :data:`ICON_INK` grey levels over
+    the gap's median grey; 8-connected) is :data:`ICON_PART` crop heights wide or more, and at
+    most :data:`ICON_UNREAD` of that part's columns lie under a character's box (its x plus or
+    minus half the character pitch; a quarter of the crop height with one character). Parts
+    from the crop's top row to its bottom row are background and specks are noise: both are
+    left out. ``xs``: the x of each character of ``text``."""
+    import cv2  # noqa: PLC0415
+
+    h, w = bgr.shape[:2]
+    grey = np.ascontiguousarray(bgr).astype(np.int32).mean(axis=2)
+    light = _coloured(bgr) | (grey - np.median(grey[:, a:b]) >= ICON_INK)
+    stats = cv2.connectedComponentsWithStats(light[:, a:b].astype(np.uint8), connectivity=8)[2]
+    parts = [
+        (int(pw), int(area), int(x))
+        for x, y, pw, ph, area in stats[1:, :5]
+        if not (y == 0 and y + ph == h) and (pw >= ICON_SPECK * h or ph >= ICON_SPECK * h)
+    ]
+    if not parts:
+        return False
+    pw, _, x = max(parts, key=lambda p: (p[0], p[1]))
+    if pw < ICON_PART * h:
+        return False
+    vis = [i for i, ch in enumerate(text) if not ch.isspace()]
+    half = _pitch(xs, vis) / 2 if len(vis) > 1 else h / 4
+    boxed = np.zeros(w, bool)
+    for i in vis:
+        boxed[max(0, int(np.floor(xs[i] - half))) : max(0, int(np.ceil(xs[i] + half)))] = True
+    return float(boxed[a + x : a + x + pw].mean()) <= ICON_UNREAD
 
 
 def _char_runs(text: str, xs: list[float]) -> list[list[int]] | None:
@@ -523,7 +564,8 @@ def icon_split(bgr: np.ndarray, text: str, xs: list[float] | None = None) -> Ico
     :data:`ICON_GAP` crop heights wide with a crop height of coloured columns on both
     sides, unless the crop's top and bottom rows both show patchy colour (:data:`ICON_EDGE`
     to :data:`ICON_PLATE` of the row coloured) over the gap or beside it (:func:`_terrain`):
-    then the line has no icon gap, as no narrower gap is one either. Each name's colour is the
+    then the line has no icon gap, as no narrower gap is one either. With ``xs`` the gap must hold
+    a shape OCR did not read as letters (:func:`_icon_in_gap`), else the line is none. Each name's colour is the
     most common one on its side. The text is cut by its characters' x ``xs`` (crop px,
     :func:`_position_cut`); a gap characters run through is none. Each name then loses the
     characters at its end facing the gap that are not in its own colour (:func:`_trim_to_colour`;
@@ -553,6 +595,8 @@ def icon_split(bgr: np.ndarray, text: str, xs: list[float] | None = None) -> Ico
     a, b = best
     names = None
     if xs is not None and len(xs) == len(text):
+        if not _icon_in_gap(bgr, text, xs, a, b):
+            return None
         spans = _position_cut(text, xs, a, b)
         if spans is not None:
             sides = ((0, a, True), (b, w, False))

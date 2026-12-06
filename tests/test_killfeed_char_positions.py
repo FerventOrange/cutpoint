@@ -34,6 +34,13 @@ CREAM = (200, 225, 240)  # a pale weapon text or bar: saturation too low to coun
 ICON = {"row_notices": True}  # a discovered icon feed's preset ``feed``
 H = 30
 PITCH = 10  # px a character takes
+ICON_W, ICON_Y = 36, (6, 24)  # the icon of a kill line: 1.2 h wide, 0.6 h tall (#1575)
+
+
+def _icon(img: np.ndarray, x0: int, x1: int = 0) -> None:
+    """A solid light shape (a weapon icon) over columns ``x0`` to ``x1`` of ``img`` (default: the
+    icon's width from ``x0``), in the middle rows. No character x lies over it."""
+    img[ICON_Y[0] : ICON_Y[1], x0 : x1 or x0 + ICON_W] = WHITE
 
 
 def _crop(
@@ -43,15 +50,19 @@ def _crop(
     colour: Colour | list[Colour] = ORANGE,
     ink: list[tuple[float, Colour]] | None = None,
     bar: bool = False,
+    icon_at: int | None = None,
 ) -> np.ndarray:
     """A kill line crop: a blue name box ``wa`` wide, a dark gap ``gap`` wide (with a pale
-    bar when ``bar``), a name box ``wb`` wide in ``colour`` (a list: the box in that
-    many equal parts of those colours), and 2 px strokes ``ink`` ``(x, colour)`` as letters."""
+    bar when ``bar``) that holds an icon (:func:`_icon`, at ``icon_at`` px into the gap, by
+    default in its middle; an icon line needs one, #1575), a name box ``wb`` wide in
+    ``colour`` (a list: the box in that many equal parts of those colours), and 2 px strokes
+    ``ink`` ``(x, colour)`` as letters."""
     img = np.zeros((H, wa + gap + wb, 3), np.uint8)
     img[:, :wa] = BLUE
     img[:, wa : wa + gap] = BLACK
     if bar:
         img[14:17, wa + 10 : wa + gap - 10] = CREAM
+    _icon(img, wa + (icon_at if icon_at is not None else (gap - ICON_W) // 2))
     cols = [colour] if isinstance(colour, tuple) else colour
     cuts = np.linspace(wa + gap, wa + gap + wb, len(cols) + 1).astype(int)
     for c, a, b in zip(cols, cuts[:-1], cuts[1:], strict=True):
@@ -97,7 +108,10 @@ class Row:
             self.chars.append((" ", wa + gap - 5))
         put(right, wa + gap + 5, WHITE)
         self.gap = (wa, wa + gap)
-        self.img = _crop(wa, gap, wb, ink=ink, bar=bar, **crop_args)
+        # pale weapon text fills the start of the gap: the icon sits after it, and the bar (which
+        # would join the text into one wide shape under its characters) is the icon's own
+        at = PITCH * len(weapon) + 22 if weapon else None
+        self.img = _crop(wa, gap, wb, ink=ink, bar=bar and not weapon, icon_at=at, **crop_args)
 
     def read(self, spaces: bool = True) -> tuple[str, list[float]]:
         """The text and the x of each of its characters; ``spaces`` False: OCR dropped the
@@ -258,8 +272,11 @@ def _strip(*parts: Seg) -> tuple[np.ndarray, str, list[float]]:
     """A kill line crop of the ``parts`` side by side, its text and the x of each character."""
     cols: list[Colour] = [BLACK] * 5
     text, xs = "", []
+    icons: list[int] = []
     for kind, what, colour, thin in parts:
-        if kind == "f":
+        if kind == "i":
+            icons.append(len(cols) + (what - ICON_W) // 2)
+        if kind in "fi":
             cols += [colour or BLACK] * what
             continue
         paint = BLACK if colour is None else _hue(colour)
@@ -268,7 +285,10 @@ def _strip(*parts: Seg) -> tuple[np.ndarray, str, list[float]]:
             xs.append(len(cols) + PITCH / 2)
             cols += [BLACK] * 4 + [paint] * 2 + [BLACK] * 4 if thin else [paint] * PITCH
     cols += [BLACK] * 5
-    return np.tile(np.array(cols, np.uint8)[None], (H, 1, 1)), text, xs
+    img = np.tile(np.array(cols, np.uint8)[None], (H, 1, 1))
+    for x0 in icons:
+        _icon(img, x0)
+    return img, text, xs
 
 
 def _names(*parts: Seg) -> tuple[str, str] | None:
@@ -277,7 +297,12 @@ def _names(*parts: Seg) -> tuple[str, str] | None:
     return kills[0] if kills else None
 
 
-GAP = F(70)
+def I(width: int) -> Seg:  # noqa: E743
+    """``width`` px without characters, dark, with an icon in the middle."""
+    return ("i", width, None, False)
+
+
+GAP = I(70)
 KILLER, VICTIM = T("Kipperwood", 210), T("Alder77", 350)
 
 
@@ -457,6 +482,183 @@ def test_trim_to_colour_judges_a_character_by_half_of_its_coloured_columns() -> 
     for near, want in [(6, (0, 4)), (5, (0, 4)), (4, (0, 3))]:
         hues = [*_blocks(100, 100, 100), *[100.0] * near, *[200.0] * (10 - near)]
         assert _trim_to_colour("Kipx", [5.0, 15.0, 25.0, 35.0], (0, 4), hues, 100.0, True) == want
+
+
+# ------------------------------------------- the icon in the gap (#1575, owner's answer Q203 a)
+#
+# Two coloured names 3 h wide, a dark gap 2 h wide, characters at a 0.5 h pitch over the names.
+# A line with positions is an icon line only when the gap holds a shape OCR did not read as
+# letters: its widest light part is at least 0.4 h wide and at most 0.24 of it lies under
+# character boxes.
+
+HEIGHTS = [24, 48]
+
+
+class Line:
+    """A crop of height ``h``: the names, the gap and what ``draw`` puts in it, with the text
+    and the x of each character: 6 over each name, and ``extra`` ``(x, char)`` over the gap."""
+
+    def __init__(self, h: int, draw: Any = None, extra: list[tuple[int, str]] | None = None):
+        self.h = h
+        self.gap = (3 * h, 5 * h)
+        self.img = np.zeros((h, 8 * h, 3), np.uint8)
+        self.img[:, : 3 * h] = BLUE
+        self.img[:, 5 * h :] = ORANGE
+        if draw:
+            draw(self.img, self.gap[0], h)
+        half = h // 4
+        chars = [(c, half + i * h // 2) for i, c in enumerate("Kipper")]
+        chars += [(c, x) for x, c in extra or []]
+        chars += [(c, 5 * h + half + i * h // 2) for i, c in enumerate("Alder7")]
+        self.text = "".join(c for c, _ in chars)
+        self.xs = [float(x) for _, x in chars]
+
+    def split(self) -> IconSplit | None:
+        return icon_split(self.img, self.text, self.xs)
+
+
+def _solid(w: float, hh: float = 0.6, colour: Colour = WHITE) -> Any:
+    """A shape ``w`` h wide, ``hh`` h tall, in the middle of the gap."""
+
+    def draw(img: np.ndarray, x0: int, h: int) -> None:
+        pw, ph = round(w * h), round(hh * h)
+        x, y = x0 + (2 * h - pw) // 2, (h - ph) // 2
+        img[y : y + ph, x : x + pw] = colour
+
+    return draw
+
+
+def _shape_right(h: int, w: float) -> int:
+    """The right edge (exclusive) of the :func:`_solid` shape of width ``w`` h."""
+    pw = round(w * h)
+    return 3 * h + (2 * h - pw) // 2 + pw
+
+
+def _outline(img: np.ndarray, x0: int, h: int) -> None:
+    pw, ph = round(1.5 * h), round(0.6 * h)
+    x, y = x0 + (2 * h - pw) // 2, (h - ph) // 2
+    cv2.rectangle(img, (x, y), (x + pw - 1, y + ph - 1), WHITE, 1)
+
+
+def _glyphs(img: np.ndarray, x0: int, h: int) -> None:
+    """White glyphs 0.3 h wide at a 0.5 h pitch across the gap."""
+    for i in range(4):
+        x = x0 + i * h // 2 + h // 8
+        img[h // 4 : 3 * h // 4, x : x + round(0.3 * h)] = WHITE
+
+
+def _band(img: np.ndarray, x0: int, h: int) -> None:
+    """A bright band over the whole gap and the crop's full height, with dark words in it."""
+    img[:, x0 : x0 + 2 * h] = (200, 200, 200)
+    for i in range(4):
+        x = x0 + i * h // 2 + h // 8
+        img[h // 4 : 3 * h // 4, x : x + round(0.3 * h)] = BLACK
+
+
+def _glyph_xs(h: int) -> list[tuple[int, str]]:
+    """A character on each of the 4 glyphs, set off from the names by a space each (so that
+    they are a run of their own inside the gap, not a name's end)."""
+    on = [(3 * h + i * h // 2 + h // 8 + round(0.15 * h), "ab"[i % 2]) for i in range(4)]
+    return [(3 * h + 1, " "), *on, (5 * h - 1, " ")]
+
+
+def _over_shape(h: int, w: float, k: int) -> list[tuple[int, str]]:
+    """One character whose box (0.5 h wide) lies ``k`` px over the right end of the shape."""
+    return [(_shape_right(h, w) - k + h // 4, "x")]
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "solid",
+        "outline",
+        "solid with a stray character at its edge",
+        "coloured icon",
+    ],
+)
+def test_a_shape_in_the_gap_that_no_character_covers_splits_the_line(h: int, case: str) -> None:
+    line = {
+        "solid": Line(h, _solid(1.2)),
+        "outline": Line(h, _outline),
+        # the box of one character covers 0.2 of the shape's columns
+        "solid with a stray character at its edge": Line(
+            h, _solid(1.2), _over_shape(h, 1.2, round(0.2 * round(1.2 * h)))
+        ),
+        # dark enough to count by colour only (grey 32, 22 over the gap's grey), and under 0.3 h
+        # tall so that its columns do not count as a name's colour
+        "coloured icon": Line(h, _solid(1.2, hh=0.25, colour=(95, 0, 0))),
+    }[case]
+    sp = line.split()
+    assert isinstance(sp, IconSplit)
+    assert (sp.left, sp.right)[0].startswith("Kipper") and sp.right.endswith("Alder7")
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+@pytest.mark.parametrize(
+    "case",
+    ["glyphs read by OCR", "blob under characters", "empty gap", "full-height band"],
+)
+def test_a_gap_without_an_unread_shape_is_no_icon_line(h: int, case: str) -> None:
+    line = {
+        # white glyphs 0.3 h wide, each with its character: text, not an icon
+        "glyphs read by OCR": Line(h, _glyphs, _glyph_xs(h)),
+        # one joined blob 1.0 h wide, 3 characters over it (their boxes cover all of it)
+        "blob under characters": Line(
+            h,
+            _solid(1.0),
+            [(_shape_right(h, 1.0) - h + h // 2 * i + h // 4, "abc"[i]) for i in range(3)],
+        ),
+        "empty gap": Line(h),
+        # the band is the background: the dark words in it are read as the text they are
+        "full-height band": Line(h, _band, _glyph_xs(h)),
+    }[case]
+    assert line.split() is None
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+def test_the_same_lines_are_cut_by_width_without_positions(h: int) -> None:
+    """The width cut (no ``xs``) needs no shape in the gap: an empty one splits."""
+    line = Line(h)
+    sp = icon_split(line.img, line.text, None)
+    assert isinstance(sp, IconSplit)
+    assert sp.left + sp.right == line.text
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+@pytest.mark.parametrize("over", [False, True], ids=["under 0.4 h", "0.4 h"])
+def test_a_part_must_be_at_least_0_4_crop_heights_wide(h: int, over: bool) -> None:
+    px = int(0.4 * h) + 1 if over else int(0.4 * h)  # 24: 9 or 10, 48: 19 or 20 (0.4 h: 9.6, 19.2)
+
+    def draw(img: np.ndarray, x0: int, h: int) -> None:
+        img[h // 5 : 4 * h // 5, x0 + h : x0 + h + px] = WHITE
+
+    assert (Line(h, draw).split() is not None) == over
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+@pytest.mark.parametrize("over", [False, True], ids=["0.24", "over 0.24"])
+def test_at_most_0_24_of_the_part_may_lie_under_characters(h: int, over: bool) -> None:
+    pw = round(1.2 * h)
+    k = int(0.24 * pw) + (1 if over else 0)  # 24: 6 or 7 of 29, 48: 13 or 14 of 58 px
+    assert (k / pw > 0.24) == over
+    line = Line(h, _solid(1.2), _over_shape(h, 1.2, k))
+    assert (line.split() is None) == over
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+def test_a_speck_is_no_shape_and_does_not_change_the_widest_part(h: int) -> None:
+    speck = max(1, int(0.08 * h))  # under 0.1 h wide and tall
+
+    def only(img: np.ndarray, x0: int, h: int) -> None:
+        img[h // 2 : h // 2 + speck, x0 + h : x0 + h + speck] = WHITE
+
+    def both(img: np.ndarray, x0: int, h: int) -> None:
+        _solid(1.2)(img, x0, h)
+        only(img, x0 + h // 3, h)
+
+    assert Line(h, only).split() is None
+    assert isinstance(Line(h, both).split(), IconSplit)
 
 
 # --------------------------------------------------------------------------- the fallback
