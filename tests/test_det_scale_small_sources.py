@@ -4,6 +4,7 @@ Fake OCR engine, synthetic frames and regions, no footage."""
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -308,3 +309,158 @@ def test_latest_complete_ignores_the_given_entries(tmp_path):
     assert found is not None and found.folder.name == made
     # an entry that is not given still has to match
     assert ocr_raw.latest_complete(tmp_path, key | {"engine": "x"}, "picture", ("det",)) is None
+
+
+# --------------------------------------------------------------------------- a cached picture
+
+
+def _letterboxed_reads(tmp_path, monkeypatch):
+    """A letterboxed source with its picture cached, an old read (keyed with the mapping and
+    picture, no ``det``) and a new one (with ``det``), both complete. Returns both folders."""
+    _probe(monkeypatch, LB_SIZE)
+    src = _src(tmp_path)
+    new = killfeed._raw_store(src, _key(), can_read=True)  # finds and caches the picture
+    pic = picture.cached_picture(src)
+    assert pic is not None and "det" in new.key
+    old_key = _key() | killfeed._MAPPED | {"picture": pic.key()}
+    old = _complete(ocr_raw.RawStore(src.cdir, old_key), LB_SIZE)
+    made = _complete(new, LB_SIZE)
+    assert old != made
+    return src, old, made
+
+
+@pytest.mark.parametrize("can_read", [False, True])
+def test_a_cached_picture_takes_the_read_made_with_det_scales(tmp_path, monkeypatch, can_read):
+    src, old, made = _letterboxed_reads(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    store = killfeed._raw_store(src, _key(), can_read=can_read)
+    assert store.folder.name == made != old
+    assert "det" in store.key
+
+
+def test_a_cached_picture_replays_a_read_made_before_the_det_key(tmp_path, monkeypatch):
+    _probe(monkeypatch, LB_SIZE)
+    src = _src(tmp_path)
+    killfeed._raw_store(src, _key(), can_read=True)  # caches the picture
+    pic = picture.cached_picture(src)
+    assert pic is not None
+    old = _complete(
+        ocr_raw.RawStore(src.cdir, _key() | killfeed._MAPPED | {"picture": pic.key()}), LB_SIZE
+    )
+    _offline(monkeypatch)
+    store = killfeed._raw_store(src, _key(), can_read=False)
+    assert store.folder.name == old
+    assert (store.meta() or {}).get("complete")
+    assert "det" not in store.key
+
+
+@pytest.mark.parametrize("can_read", [False, True])
+def test_a_cached_picture_with_a_mapped_read_probes_nothing(tmp_path, monkeypatch, can_read):
+    src, _old, _made = _letterboxed_reads(tmp_path, monkeypatch)
+
+    def _no_probe(_path):
+        raise AssertionError("probe called")
+
+    monkeypatch.setattr(killfeed, "probe", _no_probe)
+    killfeed._raw_store(src, _key(), can_read=can_read)
+
+
+# --------------------------------------------------------------------------- 1080p and above
+
+
+@pytest.mark.parametrize("size", [(2560, 1080), (1920, 1200), (1080, 1920)])
+def test_a_non_16x9_frame_at_1080p_keeps_the_key_of_main(tmp_path, monkeypatch, size):
+    """21:9, 16:10 and an unbarred 9:16: keyed with the mapping and the picture, no ``det``."""
+    _probe(monkeypatch, size)
+    lit = [np.full((size[1] // 4, size[0] // 4, 3), 90 + 20 * k, np.uint8) for k in range(6)]
+    monkeypatch.setattr(picture, "_decoded", lambda _s: lit)  # no black bars, even at 9:16
+    store = killfeed._raw_store(_src(tmp_path), _key(), can_read=True)
+    pic = picture.source_picture(_src(tmp_path, "other.mp4"), size)
+    assert "det" not in store.key
+    assert store.key == _key() | killfeed._MAPPED | {"picture": pic.key()}
+
+
+# --------------------------------------------------------------------------- the old-read fallback
+
+REPLAY_LOG = "replaying the read made before the detection scale changed"
+
+
+def _replays(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if REPLAY_LOG in r.getMessage()]
+
+
+def _old_read(tmp_path, monkeypatch, size=(1280, 720), name="clip.mp4"):
+    """A source with only a complete read keyed without ``det`` (made before #1570)."""
+    _probe(monkeypatch, size)
+    src = _src(tmp_path, name)
+    plain = ocr_raw.RawStore(src.cdir, _key())
+    _complete(plain, size)
+    return src, plain
+
+
+def test_a_replay_takes_the_read_made_before_the_det_key(tmp_path, monkeypatch, caplog):
+    src, plain = _old_read(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    with caplog.at_level(logging.INFO, logger=killfeed.logger.name):
+        store = killfeed._raw_store(src, _key(), can_read=False)
+    assert store.folder == plain.folder
+    assert "det" not in store.key
+    assert (store.meta() or {}).get("complete")
+    assert len(_replays(caplog)) == 1 and src.name in _replays(caplog)[0]
+
+
+def test_a_live_read_of_a_source_with_an_old_read_reads_with_det_scales(
+    tmp_path, monkeypatch, caplog
+):
+    src, plain = _old_read(tmp_path, monkeypatch)
+    with caplog.at_level(logging.INFO, logger=killfeed.logger.name):
+        store = killfeed._raw_store(src, _key(), can_read=True)
+    assert store.folder != plain.folder
+    assert "det" in store.key
+    assert store.meta() is None
+    assert not _replays(caplog)
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_a_read_made_with_det_scales_wins_over_the_old_read(tmp_path, monkeypatch, caplog, older):
+    """Either the read of the det scales now, or an older complete one with other scales."""
+    src, plain = _old_read(tmp_path, monkeypatch)
+    if older:
+        made = _complete(
+            ocr_raw.RawStore(src.cdir, _key() | {"det": {"bigtext": 0.6}}), (1280, 720)
+        )
+    else:
+        made = _complete(killfeed._raw_store(src, _key(), can_read=True), (1280, 720))
+    assert made != plain.folder.name
+    _offline(monkeypatch)
+    with caplog.at_level(logging.INFO, logger=killfeed.logger.name):
+        store = killfeed._raw_store(src, _key(), can_read=False)
+    assert store.folder.name == made
+    assert "det" in store.key
+    assert not _replays(caplog)
+
+
+def test_a_1080p_source_takes_its_old_read_without_a_log_line(tmp_path, monkeypatch, caplog):
+    src, plain = _old_read(tmp_path, monkeypatch, (1920, 1080))
+    _offline(monkeypatch)
+    with caplog.at_level(logging.INFO, logger=killfeed.logger.name):
+        store = killfeed._raw_store(src, _key(), can_read=False)
+    assert store.folder == plain.folder
+    assert not _replays(caplog)
+
+
+@pytest.mark.parametrize("what", ["incomplete", "not 16:9"])
+def test_an_old_read_that_cannot_be_replayed_is_not(tmp_path, monkeypatch, caplog, what):
+    _probe(monkeypatch, (1280, 720))
+    src = _src(tmp_path)
+    plain = ocr_raw.RawStore(src.cdir, _key())
+    if what == "incomplete":
+        plain.start(0, {"width": 1280, "height": 720, "duration": 5.0})
+    else:
+        _complete(plain, (1280, 800))
+    _offline(monkeypatch)
+    with caplog.at_level(logging.INFO, logger=killfeed.logger.name):
+        store = killfeed._raw_store(src, _key(), can_read=False)
+    assert store.folder != plain.folder
+    assert not (store.meta() or {}).get("complete")
+    assert not _replays(caplog)
