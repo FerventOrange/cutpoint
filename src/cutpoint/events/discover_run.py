@@ -77,6 +77,10 @@ class DiscoverRun:
             str, str
         ] = {}  # path -> the key recorded before (stale, or checked again)
         self.decided: dict[str, tuple[str, Any]] = {}  # path -> (key, Fit or None)
+        # path -> (key, how, moved_from) last written to the footage's record (#1587), and the
+        # paths whose write failed (warned once)
+        self.recorded: dict[str, tuple[str, str, str | None]] = {}
+        self.unrecorded: set[str] = set()
         self.started = 0  # discoveries started
         self.total = 1  # discoveries planned (a misfit adds one)
         self.shown = 0.0  # the discovery part's pct never goes back
@@ -140,6 +144,7 @@ class DiscoverRun:
         )
         sid = hud.source_id(path)
         prior = entries.get(sid)
+        prior_record = hud.footage_key(path)
         entries[sid] = {
             "tag": hud.source_tag(path),
             "guess": hud.first_guess(path, self.project),
@@ -150,6 +155,7 @@ class DiscoverRun:
         # before its discovery, as for a misfit: an interrupted one (Ctrl+C, too little
         # memory) keeps the key and the attempt
         hud.save_game_keys(self.project, entries)
+        self._record_footage(path, new, "feed", game)
         self.keep_pct = True
         try:
             if self.load_preset(new, self.project) is None:
@@ -157,25 +163,35 @@ class DiscoverRun:
         except LowMemoryError:
             raise
         except Exception:
-            self._undo_move(sid, prior)
+            self._undo_move(path, sid, prior, prior_record, game)
             raise
         finally:
             self.make_ocr.release()
         if self.load_preset(new, self.project) is None:
             logger.info("%s: the discovery made no HUD preset; it keeps '%s'", s.name, game)
-            self._undo_move(sid, prior)
+            self._undo_move(path, sid, prior, prior_record, game)
             return None
         return new
 
-    def _undo_move(self, sid: str, prior: dict[str, Any] | None) -> None:
-        """A failed :meth:`rediscover_feed`: the source's entry in ``game_keys.json`` as it was
-        (none: removed). The attempt does not count; a later run may try again."""
+    def _undo_move(
+        self,
+        path: str,
+        sid: str,
+        prior: dict[str, Any] | None,
+        record: hud.FootageKey | None,
+        game: str,
+    ) -> None:
+        """A failed :meth:`rediscover_feed`: the source's entry in ``game_keys.json`` and its
+        footage record as they were (no entry: removed; no record: ``game``). The attempt does
+        not count; a later run may try again."""
         entries = hud.load_game_keys(self.project)
         if prior is None:
             entries.pop(sid, None)
         else:
             entries[sid] = prior
         hud.save_game_keys(self.project, entries)
+        was = record or hud.FootageKey(game, "fit")
+        self._record_footage(path, *was)
 
     def _made_only_from(self, key: str, s: Any) -> bool:
         """Whether this project's discovery of ``key`` read frames of source ``s`` only
@@ -192,13 +208,19 @@ class DiscoverRun:
         for s in self.sources:
             path = str(s.path)
             key = self.game_key_for_path(path, self.ocr.game, self.project)
+            used: dict[str, Any] | None = None  # this project's decision, when it is used
             if not named and hud.preset_for_path(path, None, self.project) is None:
                 entry = hud.decided_entry(path, self.project)
+                if entry is None and not self.force:
+                    key = self._footage_key(s, path, key)
+                    entry = hud.decided_entry(path, self.project)
                 if entry is None or self.force:
                     key = self.guesses[path] = str(entry["guess"]) if entry else key
                     raw = hud.load_game_keys(self.project).get(hud.source_id(path)) or {}
                     if isinstance(raw.get("key"), str):
                         self.before[path] = raw["key"]
+                else:
+                    used = entry
             try:
                 check_game_key(key)
             except jsonout.ArgumentError:
@@ -208,7 +230,77 @@ class DiscoverRun:
                 if got is None:
                     continue
                 key = got
+            else:
+                if used is not None:
+                    self._record_old_decision(path, key, used)
+            if named:  # --game decides the footage too
+                self._record_footage(path, key, "game")
             self.by_game.setdefault(key, []).append(s)
+
+    def _record_footage(self, path: str, key: str, how: str, moved_from: str | None = None) -> None:
+        """Write the footage's record (:func:`hud.save_footage_key`) when it is not what this
+        run or the disk already has; a failed write is warned once per source."""
+        want = (key, how, moved_from)
+        if self.recorded.get(path) == want:
+            return
+        self.recorded[path] = want
+        if hud.footage_key(path) == hud.FootageKey(*want):
+            return
+        err = hud.save_footage_key(path, key, how, moved_from)
+        if err is None:
+            return
+        if path not in self.unrecorded:
+            self.unrecorded.add(path)
+            logger.warning(
+                "%s: could not record its HUD preset '%s' (%s); a new project checks it again",
+                Path(path).name,
+                key,
+                err,
+            )
+        else:
+            logger.debug("%s: could not record its HUD preset %r: %s", path, key, err)
+
+    def _record_old_decision(self, path: str, key: str, entry: dict[str, Any]) -> None:
+        """A project decided before the footage's record existed (#1587): write the record from
+        its decision (``entry``, a plain key whose preset loads), never over an existing one."""
+        if hud.footage_key(path) is not None or self.load_preset(key, self.project) is None:
+            return
+        fit = entry.get("fit")
+        score = fit.get("score") if isinstance(fit, dict) else None
+        misfit = isinstance(score, (int, float)) and score < game_fit.TAU_GRID
+        moved = entry.get("feed_from")
+        self._record_footage(
+            path, key, "misfit" if misfit else "fit", moved if isinstance(moved, str) else None
+        )
+
+    def _footage_key(self, s: Any, path: str, key: str) -> str:
+        """The key an earlier project decided for this footage (:func:`hud.footage_key`), when
+        its preset still loads: recorded as this project's decision, so the fit check is
+        skipped. Else ``key`` (the first guess)."""
+        record = hud.footage_key(path)
+        if record is None or self.load_preset(record.key, self.project) is None:
+            return key
+        got = record.key
+        try:
+            check_game_key(got)
+        except jsonout.ArgumentError:
+            return key
+        logger.info("%s: HUD preset '%s' from an earlier run over this footage", s.name, got)
+        entries, groups = hud.load_game_keys(self.project), hud.load_game_groups(self.project)
+        entries[hud.source_id(path)] = {
+            "tag": hud.source_tag(path),
+            "guess": hud.first_guess(path, self.project),
+            "key": got,
+            "fit": None,
+        }
+        if record.moved_from:  # the move happened once: never again (#1491)
+            entries[hud.source_id(path)]["feed_from"] = record.moved_from
+        folder, stem = hud.date_group(path, self.project)
+        if stem is not None:
+            groups[folder] = stem
+        hud.save_game_keys(self.project, entries, groups)
+        self.recorded[path] = (record.key, record.how, record.moved_from)
+        return got
 
     def _unplain_key(self, key: str, path: str) -> str | None:
         """A preset's ``game`` that is no plain name ("Rainbow Six: Siege"): no path is made
@@ -996,6 +1088,12 @@ class DiscoverRun:
             }
             if old.get("feed_from"):  # moved once for a misplaced feed: never again (#1491)
                 entries[hud.source_id(path)]["feed_from"] = old["feed_from"]
+            self._record_footage(
+                path,
+                key,
+                "misfit" if fit is not None and not fit.ok else "fit",
+                old.get("feed_from") or None,
+            )
             folder, stem = hud.date_group(path, self.project)
             if stem is not None:
                 groups[folder] = stem

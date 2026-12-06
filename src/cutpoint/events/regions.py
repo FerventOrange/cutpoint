@@ -46,7 +46,7 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from cutpoint import cache, paths
 
@@ -818,6 +818,64 @@ def decided_entry(path: str, project: Path, guess: str | None = None) -> dict[st
     if entry.get("guess") != (guess if guess is not None else first_guess(path, project)):
         return None
     return entry if entry.get("tag") == source_tag(path) else None
+
+
+# The key a source was last decided to have, kept in its cache folder (#1587): a new project
+# over the same file reads it with that preset without the fit check.
+# {"version": 1, "key": "<key>", "how": "fit" | "misfit" | "game" | "feed", "from": "<key>"}
+# ("from": the key a "feed" move left, absent otherwise)
+FOOTAGE_KEY_FILE = "game_key.json"
+FOOTAGE_KEY_VERSION = 1
+
+
+class FootageKey(NamedTuple):
+    """A footage's recorded decision: its key, how it was made, and the key a feed move left."""
+
+    key: str
+    how: str
+    moved_from: str | None = None
+
+
+def save_footage_key(
+    path: str, key: str, how: str, moved_from: str | None = None
+) -> OSError | None:
+    """Record ``key`` as the decision for the footage ``path`` (atomically, in its cache
+    folder), with ``moved_from`` the key a feed move left. The error when the write failed,
+    else None; a file that cannot be read records nothing and is not a failure."""
+    try:
+        folder = cache.source_dir(Path(path))
+    except OSError as err:
+        logger.debug("%s: no cache folder to record its HUD preset %r: %s", path, key, err)
+        return None
+    data: dict[str, Any] = {"version": FOOTAGE_KEY_VERSION, "key": key, "how": how}
+    if moved_from:
+        data["from"] = moved_from
+    try:
+        cache.save_json(folder / FOOTAGE_KEY_FILE, data)
+    except OSError as err:
+        # a record is a shortcut for the next project; failing to write it fails nothing
+        return err
+    return None
+
+
+def footage_key(path: str) -> FootageKey | None:
+    """The decision recorded for the footage ``path`` by :func:`save_footage_key`; None when
+    there is none, it is unreadable or of another version, or the file has no cache folder."""
+    try:
+        folder = cache.source_dir(Path(path), create=False)
+    except OSError:
+        return None
+    data = cache.load_json(folder / FOOTAGE_KEY_FILE)
+    if not isinstance(data, dict) or data.get("version") != FOOTAGE_KEY_VERSION:
+        return None
+    key, how, moved = data.get("key"), data.get("how"), data.get("from")
+    if not isinstance(key, str) or not key:
+        return None
+    return FootageKey(
+        key,
+        how if isinstance(how, str) else "",
+        moved if isinstance(moved, str) and moved else None,
+    )
 
 
 def misfit_key(path: str, taken: Callable[[str], bool]) -> str:
