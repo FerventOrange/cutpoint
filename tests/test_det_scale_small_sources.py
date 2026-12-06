@@ -5,6 +5,8 @@ Fake OCR engine, synthetic frames and regions, no footage."""
 from __future__ import annotations
 
 import logging
+import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -363,6 +365,42 @@ def test_a_cached_picture_with_a_mapped_read_probes_nothing(tmp_path, monkeypatc
 
     monkeypatch.setattr(killfeed, "probe", _no_probe)
     killfeed._raw_store(src, _key(), can_read=can_read)
+
+
+def _only_det_reads(tmp_path, monkeypatch):
+    """A letterboxed source with its picture cached and one complete read, made with the
+    det scales now (keyed under ``det``, no read without it), plus a more recently used
+    complete read under another picture. Returns the source and the first read's folder."""
+    _probe(monkeypatch, LB_SIZE)
+    src = _src(tmp_path)
+    new = killfeed._raw_store(src, _key(), can_read=True)  # finds and caches the picture
+    assert picture.cached_picture(src) is not None and "det" in new.key
+    made = _complete(new, LB_SIZE)
+    other_key = _key() | killfeed._MAPPED | {"picture": [0, 0, 10, 10], "det": {"bigtext": 1.0}}
+    other = ocr_raw.RawStore(src.cdir, other_key)
+    _complete(other, LB_SIZE)
+    os.utime(other.meta_path, (time.time() + 100, time.time() + 100))
+    assert other.folder.name != made
+    return src, made
+
+
+def test_a_det_only_read_of_the_cached_picture_is_found_without_reading(tmp_path, monkeypatch):
+    src, made = _only_det_reads(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    store = killfeed._raw_store(src, _key(), can_read=False)
+    assert store.folder.name == made
+    assert "det" in store.key and store.key.get("picture") != [0, 0, 10, 10]
+
+
+def test_a_reading_run_probes_nothing_for_a_det_only_read(tmp_path, monkeypatch):
+    src, made = _only_det_reads(tmp_path, monkeypatch)
+
+    def _no_probe(_path):
+        raise AssertionError("probe called")
+
+    monkeypatch.setattr(killfeed, "probe", _no_probe)
+    store = killfeed._raw_store(src, _key(), can_read=True)
+    assert store.folder.name == made
 
 
 # --------------------------------------------------------------------------- 1080p and above

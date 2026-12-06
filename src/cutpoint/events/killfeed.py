@@ -371,6 +371,10 @@ def _keyed_raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_ra
         # scales it was made with, so the one made with the scales now is found (not an older one)
         base = key | _MAPPED | {"picture": known.key()}
         mapped = ocr_raw.RawStore(src.cdir, base).meta()
+        if mapped is None:
+            # a letterboxed frame first read after #1570 has no read keyed without ``det``
+            latest = ocr_raw.latest_complete(src.cdir, base, "det")
+            mapped = latest.meta() if latest is not None else None
         if mapped is not None:
             size = mapped["info"]["width"], mapped["info"]["height"]
             return ocr_raw.RawStore(src.cdir, base | _det_key(key, size, known))
