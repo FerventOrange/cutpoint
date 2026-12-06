@@ -39,6 +39,7 @@ from cutpoint.events.ocr_read import (
     FrameRec,
     OcrInterpretation,
     OcrReader,
+    effective_det_scale,
 )
 from cutpoint.events.picture import Picture, cached_picture, source_picture
 from cutpoint.events.regions import (
@@ -307,14 +308,48 @@ _MAPPED = {"mapping": REF_VERSION, "geometry": READ_GEOMETRY_VERSION}
 def _raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:
     """The raw OCR read of ``src`` for ``key`` (:func:`_keyed_raw_store`). A run that reads no
     footage (not ``can_read``) and finds no complete read there takes the latest complete one
-    keyed with the mapping and read geometry (``_MAPPED``) and any picture: it cannot work out
-    the picture a read was made with while that was not cached, or before another one was
-    (#1560)."""
+    keyed with the mapping and read geometry (``_MAPPED``) and any picture and detection
+    scales, or for a 16:9 frame with any detection scales, else the read made before the
+    detection scales were keyed (``key`` alone, #1570): it cannot work out the picture a
+    read was made with while that was not cached, or before another one was (#1560), nor the
+    frame size the detection scales follow (#1570)."""
     store = _keyed_raw_store(src, key, can_read)
     if can_read or (store.meta() or {}).get("complete"):
         return store
     mapped = key | _MAPPED
-    return ocr_raw.latest_complete(src.cdir, mapped, "picture") or store
+    found = ocr_raw.latest_complete(src.cdir, mapped, "picture", ("det",)) or (
+        ocr_raw.latest_complete(src.cdir, key, "det")
+    )
+    if found is not None:
+        return found
+    # a 16:9 frame below 1080p read before #1570 has only the read keyed without ``det``
+    plain = ocr_raw.RawStore(src.cdir, key)
+    old = plain.meta() or {}
+    if (
+        plain.folder != store.folder
+        and old.get("complete")
+        and is_ref_aspect(old["info"]["width"], old["info"]["height"])
+    ):
+        logger.info(
+            "%s: replaying the read made before the detection scale changed; the next run "
+            "that can read the footage reads it again",
+            src.name,
+        )
+        return plain
+    return store
+
+
+def _det_key(key: dict[str, Any], size: tuple[int, int], pic: Picture | None) -> dict[str, Any]:
+    """The raw read key's ``"det"`` entry (#1570): the detection scale of each region whose
+    :func:`~cutpoint.events.ocr_read.effective_det_scale` differs from its own, by name; empty
+    (no entry, the key of a read before #1570) for a frame at 1080p or above."""
+    scale = ref_map(*size).to_px_y * (pic.scale if pic is not None else 1.0)
+    det = {}
+    for r in key["regions"]:
+        eff = effective_det_scale(r["det_scale"], scale)
+        if eff != r["det_scale"]:
+            det[r["name"]] = eff
+    return {"det": det} if det else {}
 
 
 def _keyed_raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_raw.RawStore:
@@ -323,15 +358,26 @@ def _keyed_raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_ra
     :data:`~cutpoint.events.ocr_read.READ_GEOMETRY_VERSION`) and the picture inside the
     frame (``"picture"``: :func:`~cutpoint.events.picture.source_picture`, whose scale the
     text-height limits follow, #1533) when the frame is not 16:9 (#1265): such a read made with
-    another mapping or picture is read again, a 16:9 one is kept. The frame size comes from the
-    raw read's meta, else from a probe when the footage can be read (with neither, the key
-    without the mapping); the picture from its cache, else found when the footage can be read
-    (without it, the key with the mapping only, which no read is made under)."""
+    another mapping or picture is read again, a 16:9 one is kept. The detection scales
+    that follow the text's size (``"det"``, :func:`_det_key`, #1570) are keyed too, for a frame
+    below 1080p or a picture smaller than it only. The frame size comes from the raw read's
+    meta, else from a probe when the footage can be read (with neither, the key without the
+    mapping, or with the cached picture's); the picture from its cache, else found when the
+    footage can be read (without it, the key with the mapping only, which no read is made
+    under)."""
     known = cached_picture(src)
     if known is not None:
-        mapped = ocr_raw.RawStore(src.cdir, key | _MAPPED | {"picture": known.key()})
-        if mapped.meta() is not None:
-            return mapped
+        # the read of the cached picture: its frame size is in its meta, whichever detection
+        # scales it was made with, so the one made with the scales now is found (not an older one)
+        base = key | _MAPPED | {"picture": known.key()}
+        mapped = ocr_raw.RawStore(src.cdir, base).meta()
+        if mapped is None:
+            # a letterboxed frame first read after #1570 has no read keyed without ``det``
+            latest = ocr_raw.latest_complete(src.cdir, base, "det")
+            mapped = latest.meta() if latest is not None else None
+        if mapped is not None:
+            size = mapped["info"]["width"], mapped["info"]["height"]
+            return ocr_raw.RawStore(src.cdir, base | _det_key(key, size, known))
     plain = ocr_raw.RawStore(src.cdir, key)
     meta = plain.meta()
     if meta is not None:
@@ -345,10 +391,10 @@ def _keyed_raw_store(src: Source, key: dict[str, Any], can_read: bool) -> ocr_ra
     else:
         return plain
     if is_ref_aspect(*size):
-        return plain
+        return ocr_raw.RawStore(src.cdir, key | _det_key(key, size, None))
     pic = known or (source_picture(src, size) if can_read else None)
     extra = {"picture": pic.key()} if pic is not None else {}
-    return ocr_raw.RawStore(src.cdir, key | _MAPPED | extra)
+    return ocr_raw.RawStore(src.cdir, key | _MAPPED | extra | _det_key(key, size, pic))
 
 
 class _Report:
