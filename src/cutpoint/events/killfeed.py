@@ -145,7 +145,8 @@ class OcrParams:
 # the gap is no name, a gap characters run through is none, and a name is judged by its colour
 # and its own gaps, not by its words, and the gap must hold a shape OCR did not read as
 # letters (#1575)
-GENERIC_VERSION = 35
+# 36: the gap must hold a shape OCR did not read (#1575)
+GENERIC_VERSION = 36
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 

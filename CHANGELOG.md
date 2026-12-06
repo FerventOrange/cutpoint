@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A new project over footage that already has a HUD preset keeps that preset instead of discovering a duplicate when the short fit check scores low (#1587).
 - HUD discovery on vertical, letterboxed and ultrawide gameplay measures its grid, row, padding and menu limits on the game picture, so nearby HUD text is no longer merged or dropped; such presets are discovered again once (#1571).
-- Kill feed lines with an icon, weapon text or a bar between the names are split at the right place, and no longer missed at full size (#1575).
+- Kill feed lines with a weapon icon between the names, with or without weapon text, are split at the right place, and text lines are no longer read as kills (#1575).
 - Labels that move with the camera on a busy game HUD no longer make gameplay count as a menu, so its moments and kills are kept (#1573).
 - Dragging a clip's edge while the sequence plays pauses it and plays on from just before the new end on release, instead of skipping to the next clip (#1577).
 - Moving or removing clips while the sequence plays continues with the clip that now follows the playing one, not the old order (#1579).

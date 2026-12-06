@@ -152,7 +152,7 @@ ROWS = {
         ("Kip Rowan (Lark II)", "=RV= Alder Fen"),
         ("Kip Rowan", "Alder Fen"),
     ),
-    # the 16:9 shape: no icon, pale weapon words between the names
+    # pale weapon words before the icon, between the names
     "pale words": (
         Row("=QZ= Kip Rowan (Lark II)", "Alder Fen (Pz Ka)", weapon="Bx9 rifle"),
         ("=QZ= Kip Rowan (Lark II)", "Alder Fen (Pz Ka)"),
@@ -555,6 +555,12 @@ def _band(img: np.ndarray, x0: int, h: int) -> None:
         img[h // 4 : 3 * h // 4, x : x + round(0.3 * h)] = BLACK
 
 
+def _narrow_band(img: np.ndarray, x0: int, h: int) -> None:
+    """A bright band 0.8 h wide and the crop's full height inside the gap."""
+    x = x0 + h // 2
+    img[:, x : x + round(0.8 * h)] = (200, 200, 200)
+
+
 def _glyph_xs(h: int) -> list[tuple[int, str]]:
     """A character on each of the 4 glyphs, set off from the names by a space each (so that
     they are a run of their own inside the gap, not a name's end)."""
@@ -597,7 +603,13 @@ def test_a_shape_in_the_gap_that_no_character_covers_splits_the_line(h: int, cas
 @pytest.mark.parametrize("h", HEIGHTS)
 @pytest.mark.parametrize(
     "case",
-    ["glyphs read by OCR", "blob under characters", "empty gap", "full-height band"],
+    [
+        "glyphs read by OCR",
+        "blob under characters",
+        "empty gap",
+        "full-height band",
+        "narrow full-height band",
+    ],
 )
 def test_a_gap_without_an_unread_shape_is_no_icon_line(h: int, case: str) -> None:
     line = {
@@ -612,6 +624,9 @@ def test_a_gap_without_an_unread_shape_is_no_icon_line(h: int, case: str) -> Non
         "empty gap": Line(h),
         # the band is the background: the dark words in it are read as the text they are
         "full-height band": Line(h, _band, _glyph_xs(h)),
+        # 0.8 h wide from the crop's top row to its bottom row, no characters over it: it is
+        # light against the gap's median, but as tall as the crop it is background
+        "narrow full-height band": Line(h, _narrow_band),
     }[case]
     assert line.split() is None
 
@@ -647,11 +662,13 @@ def test_at_most_0_24_of_the_part_may_lie_under_characters(h: int, over: bool) -
 
 
 @pytest.mark.parametrize("h", HEIGHTS)
-def test_a_speck_is_no_shape_and_does_not_change_the_widest_part(h: int) -> None:
-    speck = max(1, int(0.08 * h))  # under 0.1 h wide and tall
+def test_a_tiny_mark_is_no_icon_and_does_not_change_the_widest_part(h: int) -> None:
+    """A mark far narrower than an icon is no icon by itself, and next to a real one the
+    line is still split by that one."""
+    mark = max(1, int(0.08 * h))  # square, well under the width of an icon
 
     def only(img: np.ndarray, x0: int, h: int) -> None:
-        img[h // 2 : h // 2 + speck, x0 + h : x0 + h + speck] = WHITE
+        img[h // 2 : h // 2 + mark, x0 + h : x0 + h + mark] = WHITE
 
     def both(img: np.ndarray, x0: int, h: int) -> None:
         _solid(1.2)(img, x0, h)

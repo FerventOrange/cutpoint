@@ -283,12 +283,10 @@ def text_hue(bgr: np.ndarray) -> str | None:
 ICON_GAP = 1.2
 # An icon line with character positions needs a shape in its gap that OCR did not read as
 # letters (#1575): ICON_INK grey levels over the gap's median grey make light ink; the widest
-# part of it is ICON_PART crop heights wide or more, parts that are under ICON_SPECK crop
-# heights both wide and tall are noise, and at most ICON_UNREAD of the part's columns lie
-# under character boxes
+# part of it is ICON_PART crop heights wide or more, and at most ICON_UNREAD of the part's
+# columns lie under character boxes
 ICON_INK = 40
 ICON_PART = 0.4
-ICON_SPECK = 0.1
 ICON_UNREAD = 0.24
 # Two OCR boxes of one row are an icon line's names at this many box heights apart or more:
 # discovery's own test of an icon feed (discover.FEED_ICON_GAP). A space between words leaves
@@ -346,12 +344,6 @@ def _hue_name(h: float | None) -> str | None:
     return None if h is None else next((n for lim, n in _HUES if h < lim), None)
 
 
-def column_colours(bgr: np.ndarray) -> list[str | None]:
-    """The colour name of each column of a box crop (:data:`_HUES`, its hue from
-    :func:`column_hues`), or None when it has no hue."""
-    return [_hue_name(h) for h in column_hues(bgr)]
-
-
 def _blank_columns(bgr: np.ndarray) -> list[bool]:
     """Whether each column of a box crop holds nothing bright (value under :data:`ICON_VAL`
     everywhere): background. A dim emblem or a pale glyph is no blank column."""
@@ -379,7 +371,7 @@ def _own_hue(hues: list[float]) -> float:
 
 
 def _coloured(bgr: np.ndarray, hsv: np.ndarray | None = None) -> np.ndarray:
-    """The pixels of ``bgr`` that :func:`column_colours` counts as coloured (saturation >=
+    """The pixels of ``bgr`` that :func:`column_hues` counts as coloured (saturation >=
     :data:`ICON_SAT`, value >= :data:`ICON_VAL`); ``hsv``: its HSV image when made already."""
     if hsv is None:
         import cv2  # noqa: PLC0415
@@ -417,8 +409,7 @@ def _icon_in_gap(bgr: np.ndarray, text: str, xs: list[float], a: int, b: int) ->
     the gap's median grey; 8-connected) is :data:`ICON_PART` crop heights wide or more, and at
     most :data:`ICON_UNREAD` of that part's columns lie under a character's box (its x plus or
     minus half the character pitch; a quarter of the crop height with one character). Parts
-    from the crop's top row to its bottom row are background and specks are noise: both are
-    left out. ``xs``: the x of each character of ``text``."""
+    from the crop's top row to its bottom row are background and are left out. ``xs``: the x of each character of ``text``."""
     import cv2  # noqa: PLC0415
 
     h, w = bgr.shape[:2]
@@ -428,7 +419,7 @@ def _icon_in_gap(bgr: np.ndarray, text: str, xs: list[float], a: int, b: int) ->
     parts = [
         (int(pw), int(area), int(x))
         for x, y, pw, ph, area in stats[1:, :5]
-        if not (y == 0 and y + ph == h) and (pw >= ICON_SPECK * h or ph >= ICON_SPECK * h)
+        if not (y == 0 and y + ph == h)
     ]
     if not parts:
         return False
@@ -560,7 +551,7 @@ def icon_split(bgr: np.ndarray, text: str, xs: list[float] | None = None) -> Ico
     """The two names of one OCR box ``text`` (crop ``bgr``) that spans an icon kill line, or
     None.
 
-    The icon gap is the widest run of uncoloured columns (:func:`column_colours`) at least
+    The icon gap is the widest run of uncoloured columns (:func:`column_hues`) at least
     :data:`ICON_GAP` crop heights wide with a crop height of coloured columns on both
     sides, unless the crop's top and bottom rows both show patchy colour (:data:`ICON_EDGE`
     to :data:`ICON_PLATE` of the row coloured) over the gap or beside it (:func:`_terrain`):
