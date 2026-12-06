@@ -1195,7 +1195,10 @@ def _style_split(
         return whole
     step = _pxf(STYLE_ROW, pic)
     if pic.scale < 1 and inside:
-        line = float(np.percentile([b["y1"] - b["y0"] for b in inside], STYLE_ROW_LINE))
+        # the smaller half of the boxes: when most of the group is tall banner text, the whole
+        # group's percentile would be the banner's height and merge a small log under it (#1598)
+        heights = sorted(b["y1"] - b["y0"] for b in inside)
+        line = float(np.percentile(heights[: (len(heights) + 1) // 2], STYLE_ROW_LINE))
         step = max(step, line)
     rows: dict[int, list[dict[str, Any]]] = {}
     for b in inside:
