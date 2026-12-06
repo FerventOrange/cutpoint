@@ -748,7 +748,11 @@ class DiscoverRun:
             cache.save_json(path, discover.installable(_user_keys(old, proposal)))
         except OSError as err:
             logger.warning(
-                "Could not write the HUD preset '%s' discovered again (%s): %s", game, path, err
+                "Could not write the HUD preset '%s' discovered again (%s): %s; it is not "
+                "discovered again until the preset file changes",
+                game,
+                path,
+                err,
             )
             vision_map.mark_tried(game, tried_as, path, str(err))
             return False
