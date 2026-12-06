@@ -1651,6 +1651,21 @@ def test_force_and_game_write_no_record_from_an_old_decision(folder) -> None:
     assert _record(srcs[0].path) == {"version": 1, "key": "zone-war", "how": "game"}
 
 
+def test_a_forced_run_over_an_old_decision_records_only_its_own_decision(
+    folder, monkeypatch
+) -> None:
+    """#1587 F12: ``--discover-regions`` decides again, so the old entry's key is never recorded."""
+    _install("zone-war")
+    srcs = folder.sources({"alpha one.mp4": "a"})
+    _old_project(folder, srcs)
+    misfit = {"score": 0.2, "frames": 8, "ref": "grid"}  # the old entry would be a "misfit" record
+    _edit_entries(folder, srcs, key="zone-war", fit=misfit)
+    writes = _count_writes(monkeypatch)
+    folder.run(srcs, force=True)
+    assert writes == ["alpha one.mp4"]  # the forced decision only, not the old entry too
+    assert _record(srcs[0].path) == {"version": 1, "key": "neon-drift", "how": "fit"}
+
+
 def test_a_new_project_reads_the_record_an_old_project_wrote(folder, tmp_path) -> None:
     srcs = folder.sources({"alpha one.mp4": "a", "beta one.mp4": "b"})
     _old_project(folder, srcs)
