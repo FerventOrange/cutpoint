@@ -423,7 +423,15 @@ select { max-width: 100%; }
   position: sticky; top: calc(var(--side-bar-h) - 12px); z-index: 2;
   margin-inline: -16px; padding-inline: var(--space-4); background: var(--panel);
 }
-.models-save { display: grid; justify-items: start; gap: var(--space-2); }
+/* Save and Discard stick under the tab bar like the Sequence and AI Chat headers (the column is what scrolls); prefs.js adds its height to the column's scroll-padding-top so focused fields keep clear of it */
+.models-save {
+  display: grid; justify-items: start; gap: var(--space-2);
+  position: sticky; top: calc(var(--side-bar-h) - 12px); z-index: 2;
+  margin-inline: -16px; padding: var(--space-2) var(--space-4); background: var(--panel); border-bottom: 1px solid var(--divider);
+}
+.models-save-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.models-unsaved { font-size: var(--fs-small); font-weight: 600; color: var(--amber-text); }
+.side-tab.unsaved::after { content: " •"; color: var(--amber-text); } /* the dot; the tab's aria-label says "unsaved changes" */
 .models-save p { margin: 0; overflow-wrap: anywhere; }
 .models-save p:empty, fieldset.models-section p:empty { display: none; }
 /* the title stays for screen readers only; the tab shows it */
