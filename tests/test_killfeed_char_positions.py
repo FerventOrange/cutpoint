@@ -23,9 +23,11 @@ from cutpoint.events.feed_parser import (
     _icon_name,
     _own_hue,
     _trim_to_colour,
+    _unread_break,
     icon_split,
 )
 from cutpoint.events.ocr_engine import OcrEngine, _char_shares
+from cutpoint.events.tracker import FUZZY, PERSIST_S, EventTracker
 from ocr_raw_helpers import _Engine, _preset, _run, _screen
 
 Colour = tuple[int, int, int]
@@ -212,12 +214,14 @@ def test_a_menu_tab_row_is_not_a_kill() -> None:
     empty stretch of its own between two tabs, and so it is no name."""
     img = np.zeros((H, 340, 3), np.uint8)
     chars: list[tuple[str, float]] = []
-    for word, x0, x1 in (("PLAY", 5, 50), ("STORE", 105, 160), ("CHARACTERS", 235, 340)):
+    for word, x0, x1 in (("ZUNO", 5, 50), ("KARVE", 105, 160), ("TESSAMINEX", 235, 340)):
         img[:, x0 - 5 : x1] = ORANGE
         for i, ch in enumerate(word):
             x = x0 + i * PITCH + PITCH / 2
             chars.append((ch, x))
             img[8:22, int(x) - 1 : int(x) + 1] = WHITE
+    chars.insert(9, (" ", 197.5))  # OCR writes the spaces between tabs
+    chars.insert(4, (" ", 77.5))
     text, xs = "".join(c for c, _ in chars), [x for _, x in chars]
     assert _kills(img, text, xs) == []
 
@@ -496,9 +500,18 @@ HEIGHTS = [24, 48]
 
 class Line:
     """A crop of height ``h``: the names, the gap and what ``draw`` puts in it, with the text
-    and the x of each character: 6 over each name, and ``extra`` ``(x, char)`` over the gap."""
+    and the x of each character: 6 over each name, and ``extra`` ``(x, char)`` over the gap.
+    The names step across the gap with no space between them (an unspaced break in the gap,
+    #1596); ``spaced`` writes a space at each break in the gap instead, as OCR does for most
+    rows without an icon: before and after the ``extra`` characters, or one in the middle."""
 
-    def __init__(self, h: int, draw: Any = None, extra: list[tuple[int, str]] | None = None):
+    def __init__(
+        self,
+        h: int,
+        draw: Any = None,
+        extra: list[tuple[int, str]] | None = None,
+        spaced: bool = False,
+    ):
         self.h = h
         self.gap = (3 * h, 5 * h)
         self.img = np.zeros((h, 8 * h, 3), np.uint8)
@@ -508,7 +521,10 @@ class Line:
             draw(self.img, self.gap[0], h)
         half = h // 4
         chars = [(c, half + i * h // 2) for i, c in enumerate("Kipper")]
-        chars += [(c, x) for x, c in extra or []]
+        mid = [(c, x) for x, c in extra or []]
+        if spaced and not any(c == " " for c, _ in mid):
+            mid = [(" ", 3 * h + 1), *mid, (" ", 5 * h - 1)] if mid else [(" ", 4 * h)]
+        chars += mid
         chars += [(c, 5 * h + half + i * h // 2) for i, c in enumerate("Alder7")]
         self.text = "".join(c for c, _ in chars)
         self.xs = [float(x) for _, x in chars]
@@ -614,19 +630,20 @@ def test_a_shape_in_the_gap_that_no_character_covers_splits_the_line(h: int, cas
 def test_a_gap_without_an_unread_shape_is_no_icon_line(h: int, case: str) -> None:
     line = {
         # white glyphs 0.3 h wide, each with its character: text, not an icon
-        "glyphs read by OCR": Line(h, _glyphs, _glyph_xs(h)),
+        "glyphs read by OCR": Line(h, _glyphs, _glyph_xs(h), spaced=True),
         # one joined blob 1.0 h wide, 3 characters over it (their boxes cover all of it)
         "blob under characters": Line(
             h,
             _solid(1.0),
             [(_shape_right(h, 1.0) - h + h // 2 * i + h // 4, "abc"[i]) for i in range(3)],
+            spaced=True,
         ),
-        "empty gap": Line(h),
+        "empty gap": Line(h, spaced=True),
         # the band is the background: the dark words in it are read as the text they are
-        "full-height band": Line(h, _band, _glyph_xs(h)),
+        "full-height band": Line(h, _band, _glyph_xs(h), spaced=True),
         # 0.8 h wide from the crop's top row to its bottom row, no characters over it: it is
         # light against the gap's median, but as tall as the crop it is background
-        "narrow full-height band": Line(h, _narrow_band),
+        "narrow full-height band": Line(h, _narrow_band, spaced=True),
     }[case]
     assert line.split() is None
 
@@ -648,7 +665,7 @@ def test_a_part_must_be_at_least_0_4_crop_heights_wide(h: int, over: bool) -> No
     def draw(img: np.ndarray, x0: int, h: int) -> None:
         img[h // 5 : 4 * h // 5, x0 + h : x0 + h + px] = WHITE
 
-    assert (Line(h, draw).split() is not None) == over
+    assert (Line(h, draw, spaced=True).split() is not None) == over
 
 
 @pytest.mark.parametrize("h", HEIGHTS)
@@ -657,7 +674,7 @@ def test_at_most_0_24_of_the_part_may_lie_under_characters(h: int, over: bool) -
     pw = round(1.2 * h)
     k = int(0.24 * pw) + (1 if over else 0)  # 24: 6 or 7 of 29, 48: 13 or 14 of 58 px
     assert (k / pw > 0.24) == over
-    line = Line(h, _solid(1.2), _over_shape(h, 1.2, k))
+    line = Line(h, _solid(1.2), _over_shape(h, 1.2, k), spaced=True)
     assert (line.split() is None) == over
 
 
@@ -674,7 +691,7 @@ def test_a_tiny_mark_is_no_icon_and_does_not_change_the_widest_part(h: int) -> N
         _solid(1.2)(img, x0, h)
         only(img, x0 + h // 3, h)
 
-    assert Line(h, only).split() is None
+    assert Line(h, only, spaced=True).split() is None
     assert isinstance(Line(h, both).split(), IconSplit)
 
 
@@ -927,3 +944,251 @@ def test_a_text_row_without_a_gap_is_still_a_notice(h: int) -> None:
     parser, evs = _parse_line(img, text, xs)
     assert [e["type"] for e in evs] == ["notice"]
     assert len(parser.notice_boxes) == 1
+
+
+# --------------------------------------------------------------------------- one row, two cuts (#1596)
+
+
+def _pale_bracket_row() -> tuple[np.ndarray, str, list[float], list[float]]:
+    """One feed row (invented names; the victim has a tag in brackets) read twice with the same raw text and pixels but two sets
+    of character positions: the first cuts it right, the second cuts the killer inside its name
+    ("Corva|@Tilbury") and leads the victim with the pale weapon text, whose bracket group
+    makes the victim's name drop to "Hx7"."""
+    killer, shell, victim = "Corva@Tilbury", "Hx7(Ap)", "Brisko(Fen4)"
+    wa = PITCH * len(killer) + 10
+    gap = ICON_W + 20 + PITCH * len(shell) + 15
+    wb = PITCH * len(victim) + 10
+    img = _crop(wa, gap, wb, icon_at=10)
+    img[:, 5 + PITCH * 5 : wa] = (60, 60, 60)  # the killer's letters after the 5th on terrain
+    text = killer + " " + shell + victim  # the OCR dropped the space before the victim
+    shell_x0 = wa + gap - 70  # the last weapon character 1.5 pitch before the victim
+    xs = [5 + i * PITCH + PITCH / 2 for i in range(len(killer))] + [wa + 50.0]
+    xs += [shell_x0 + i * PITCH + PITCH / 2 for i in range(len(shell))]
+    xs += [wa + gap + 5 + i * PITCH + PITCH / 2 for i in range(len(victim))]
+    for x, ch in zip(xs, text, strict=True):
+        if ch.strip():
+            img[8:22, int(x) - 1 : int(x) + 1] = CREAM if shell_x0 <= x < wa + gap else WHITE
+    k = len(killer) + 1 + len(shell)  # the victim's first character
+    first = xs[:k] + [x + 3 for x in xs[k:]]  # the weapon->victim step 1.8 pitch
+    second = list(xs)
+    second[5 : len(killer)] = [x + 8 for x in second[5 : len(killer)]]  # "@" one column late
+    second[k:] = [x - 2 for x in second[k:]]  # the weapon->victim step 1.3 pitch
+    return img, text, first, second
+
+
+def test_a_row_read_again_with_another_cut_stays_one_kill() -> None:
+    img, text, first, second = _pale_bracket_row()
+    tracker = EventTracker(PERSIST_S, FUZZY)
+    reads = []
+    for t, xs in ((238.7, first), (244.0, second)):
+        _, evs = _parse_line(img, text, xs)
+        assert [e["type"] for e in evs] == ["kill"]
+        reads.append(evs[0])
+        e = dict(evs[0])
+        tracker.see(t, e.pop("type"), e.pop("key"), exclusive=True, region="feed", **e)
+        tracker.keep_alive(tracker.events, t + 1.0)  # the row stays on screen between reads
+    # the cuts differ (the test would prove nothing otherwise), the raw text does not
+    assert reads[0]["killer"] == "Corva@Tilbury" and reads[0]["victim"] == "Brisko"
+    assert len(reads[1]["killer"]) == 5 and reads[1]["victim"] == "Hx7"
+    assert reads[0]["raw"] == reads[1]["raw"]
+    kills = [e for e in tracker.events if e["type"] == "kill"]
+    assert len(kills) == 1
+    assert (kills[0]["killer"], kills[0]["victim"]) == ("Corva@Tilbury", "Brisko")
+    assert kills[0]["sightings"] == 2
+
+
+def _see_line(tracker: EventTracker, t: float, killer: str, victim: str, raw: str) -> None:
+    tracker.see(
+        t,
+        "kill",
+        killer,
+        exclusive=True,
+        region="feed",
+        entry="icon",
+        killer=killer,
+        victim=victim,
+        raw=raw,
+        confidence=0.9,
+    )
+
+
+def test_two_identical_rows_in_one_frame_stay_two_kills() -> None:
+    tracker = EventTracker(PERSIST_S, FUZZY)
+    for _ in range(2):
+        _see_line(tracker, 10.0, "Corva", "Brisko", "Corva Hx7 Brisko")
+    assert len(tracker.events) == 2
+    _see_line(tracker, 11.0, "Corva", "Brisko", "Corva Hx7 Brisko")  # the next frame: a repeat
+    assert len(tracker.events) == 2
+
+
+@pytest.mark.parametrize("raw", ["", "   ", None])
+def test_an_empty_raw_never_matches_through_the_raws(raw: str | None) -> None:
+    tracker = EventTracker(PERSIST_S, FUZZY)
+    _see_line(tracker, 10.0, "Corva", "Brisko", raw)  # type: ignore[arg-type]
+    _see_line(tracker, 11.0, "Mirel", "Tolga", raw)  # type: ignore[arg-type]
+    assert len(tracker.events) == 2
+    assert all(not e["_raws"] for e in tracker.events)
+
+
+def test_the_raws_stay_out_of_the_tracked_event_dicts() -> None:
+    tracker = EventTracker(PERSIST_S, FUZZY)
+    _see_line(tracker, 10.0, "Corva", "Brisko", "Corva Hx7 Brisko")
+    _see_line(tracker, 11.0, "Corva", "Brisko", "Corva Hx7 Brisko")
+    out = tracker.finish()
+    assert len(out) == 1 and out[0]["sightings"] == 2
+    assert not any(k.startswith("_") for k in out[0])
+
+
+# ------------------------------------------- the gated fallback to the width cut (#1596)
+#
+# A rejected icon line (no unread shape in its gap) is still cut by width and judged by its
+# text as before #1575 when OCR wrote no space at a break whose middle lies in the gap: on a
+# small source a narrow icon is mostly covered by the boxes of name letters that lost their
+# colour. Rows with a written space at the break, or with no break in the gap, stay no kill.
+
+SMALL = [(22, 8), (30, 10)]  # (row height, character pitch)
+
+
+def _synth(case: str, h: int, pitch: int) -> tuple[np.ndarray, str, list[float]]:
+    """An icon row of invented names, as a recogniser reads a small source.
+    over: letters read over a narrow icon, no space (the icon is mostly under their boxes).
+    reach: the left name's colourless tail ``(K7)`` runs into the gap and touches the icon.
+    thru: no icon; the right name's colourless tag starts at the gap, read through it."""
+    y0, y1 = int(0.27 * h), int(0.73 * h)
+    chars: list[tuple[str, float]] = []
+    boxes: list[tuple[int, int, Colour]] = []  # name boxes
+    ink: list[tuple[int, int]] = []  # letter strokes (white, middle rows)
+    icons: list[tuple[int, int]] = []
+
+    def name(s: str, colour: Colour, x: int) -> int:
+        boxes.append((x, x + pitch * len(s) + 4, colour))
+        for i, ch in enumerate(s):
+            cx = x + 2 + i * pitch + pitch / 2
+            chars.append((ch, cx))
+            ink.append((int(cx) - 1, int(cx) + 1))
+        return x + pitch * len(s) + 4
+
+    def tail(s: str, x: int, extra: int) -> int:
+        for i, ch in enumerate(s):
+            cx = x + 2 + i * pitch + pitch / 2
+            chars.append((ch, cx))
+            ink.append(
+                (int(cx) - pitch // 2 + 1, int(cx) + pitch // 2 + (extra if i in (1, 2) else 1))
+            )
+        return x + 2 + len(s) * pitch
+
+    if case == "over":
+        g0 = name("Varn9Lo", BLUE, 0)
+        iw = int(1.3 * h)
+        icons.append((g0 + 6, g0 + 6 + iw))
+        chars += [("AQ7"[k], g0 + 6 + 0.25 * iw + k * pitch) for k in range(3)]
+        name("Brisko", ORANGE, g0 + 6 + iw + 6)
+    elif case == "reach":
+        g0 = name("Tilbury", BLUE, 0)
+        t1 = tail("(K7)", g0, 1)
+        icons.append((t1, t1 + int(0.6 * h)))
+        name("Corvane", ORANGE, t1 + int(0.6 * h) + 3)
+    else:
+        x = name("Halden", BLUE, 0)
+        chars.append((" ", x + 1))
+        x = tail("=Ka=", x + int(0.35 * pitch) - 2, 0) + 2
+        name("Ostrava", ORANGE, x)
+    width = max(b for _, b, _ in boxes) + 4
+    img = np.full((h, width, 3), BLACK, np.uint8)
+    for a, b, colour in boxes:
+        img[:, a:b] = colour
+    for a, b in ink:
+        img[y0:y1, max(0, a) : b] = WHITE
+    for a, b in icons:
+        img[int(0.3 * h) : int(0.7 * h), a:b] = WHITE
+    return img, "".join(c for c, _ in chars), [float(x) for _, x in chars]
+
+
+def _kills_of(img: np.ndarray, text: str, xs: list[float] | None) -> list[tuple[str, str]]:
+    w, h = img.shape[1], img.shape[0]
+    item = ([[0, 0], [w, 0], [w, h], [0, h]], text, 0.95)
+    evs = FeedParser(ICON, (), 1.0).parse(img, [item], [xs])
+    return [(e["killer"], e["victim"]) for e in evs if e["type"] == "kill"]
+
+
+@pytest.mark.parametrize(("h", "pitch"), SMALL)
+@pytest.mark.parametrize(
+    ("case", "kill"),
+    [
+        ("reach", [("Tilbury", "7)Corvane")]),
+        ("over", [("Varn9LoAQ", "7Brisko")]),
+        ("thru", []),
+    ],
+)
+def test_the_fallback_judges_an_unspaced_break_in_the_gap_as_before_1575(
+    h: int, pitch: int, case: str, kill: list[tuple[str, str]]
+) -> None:
+    """reach: a name run reaching into the gap without a space, an icon touching it; over:
+    letters read over a narrow icon without a space: both are kills, with the names of the width
+    cut, which is what the line gave before #1575 (its cut is by width, not at the letters). thru: a row with no icon, whose text is read
+    across the gap with no break in it, is still no kill."""
+    img, text, xs = _synth(case, h, pitch)
+    assert _kills_of(img, text, xs) == kill
+    if case != "thru":
+        assert _kills_of(img, text, None) == kill
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+@pytest.mark.parametrize("case", ["under 0.4 h", "over 0.24"])
+def test_a_rejected_line_with_an_unspaced_break_is_cut_by_width(h: int, case: str) -> None:
+    """The lines of the coverage limits, written without a space at the break: the same kill as
+    without positions, flagged ``by_width``."""
+    if case == "under 0.4 h":
+        px = int(0.4 * h)
+
+        def draw(img: np.ndarray, x0: int, h: int) -> None:
+            img[h // 5 : 4 * h // 5, x0 + h : x0 + h + px] = WHITE
+
+        line = Line(h, draw)
+    else:
+        pw = round(1.2 * h)
+        line = Line(h, _solid(1.2), _over_shape(h, 1.2, int(0.24 * pw) + 1))
+    sp = line.split()
+    main = icon_split(line.img, line.text, None)
+    assert sp is not None and main is not None and sp.by_width
+    assert (sp.left, sp.right) == (main.left, main.right)
+    assert _kills_of(line.img, line.text, line.xs) == _kills_of(line.img, line.text, None) != []
+
+
+def test_a_line_with_a_shape_in_its_gap_is_not_cut_by_width() -> None:
+    sp = Line(24, _solid(1.2)).split()
+    assert sp is not None and not sp.by_width
+
+
+@pytest.mark.parametrize("h", HEIGHTS)
+@pytest.mark.parametrize("case", ["empty gap", "narrow full-height band", "glyphs read by OCR"])
+def test_a_rejected_line_without_an_unspaced_break_is_no_kill_and_no_notice(
+    h: int, case: str
+) -> None:
+    """Q213: a line whose gap holds no unread shape and no unspaced break gives no kill and
+    no notice event."""
+    line = {
+        "empty gap": Line(h, spaced=True),
+        "narrow full-height band": Line(h, _narrow_band, spaced=True),
+        "glyphs read by OCR": Line(h, _glyphs, _glyph_xs(h), spaced=True),
+    }[case]
+    w = line.img.shape[1]
+    item = ([[0, 0], [w, 0], [w, h], [0, h]], line.text, 0.95)
+    assert FeedParser(ICON, (), 1.0).parse(line.img, [item], [line.xs]) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "xs", "span", "want"),
+    [
+        # a space written at the break: False
+        ("Kip Alder", [5.0, 15.0, 25.0, 55.0, 65.0, 75.0, 85.0, 95.0, 105.0], (30, 50), False),
+        # no space, the middle of the step (25 to 75: 50) in the gap
+        ("KipAlder", [5.0, 15.0, 25.0, 75.0, 85.0, 95.0, 105.0, 115.0], (30, 60), True),
+        # no space, the middle (50) is outside the gap
+        ("KipAlder", [5.0, 15.0, 25.0, 75.0, 85.0, 95.0, 105.0, 115.0], (60, 80), False),
+        # text too short to have two runs
+        ("Ki", [5.0, 15.0], (0, 20), False),
+    ],
+)
+def test_unread_break(text: str, xs: list[float], span: tuple[int, int], want: bool) -> None:
+    assert _unread_break(text, xs, *span) is want

@@ -149,13 +149,19 @@ class EventTracker:
         """Whether an icon kill event and a sighting are one line: per side the names are
         nested (:meth:`_nested`), misread (:meth:`_misread`) or similar. Two lines of one
         killer ("Alder > Kip", "Alder > Boxer7") are two kills even when a long killer name
-        makes the keys similar."""
+        makes the keys similar. (:meth:`see` also takes the same raw row text, whatever its cut.)"""
         return all(
             self._nested(e.get(s), fields.get(s))
             or self._misread(e.get(s), fields.get(s))
             or similar(e.get(s) or "", fields.get(s) or "") >= self.fuzzy
             for s in ("killer", "victim")
         )
+
+    @staticmethod
+    def _flat_raw(fields: dict[str, Any]) -> str:
+        """The sighting's raw row text as its letters and digits only (no spaces), "" when it
+        has none: the same row read again with another cut has the same one."""
+        return norm(fields.get("raw") or "").replace(" ", "")
 
     @staticmethod
     def _most_complete(e: dict[str, Any], fields: dict[str, Any]) -> None:
@@ -185,20 +191,26 @@ class EventTracker:
         """Record a sighting; returns the new event or None if it was a repeat.
 
         With ``exclusive`` an event matches at most one sighting per frame
-        (time ``t``): two similar feed rows on screen at once are two events.
+        (time ``t``): two similar feed rows on screen at once are two events. An icon line
+        is also the same event when its raw row text (letters and digits, spaces ignored;
+        ``_raws``) was already read for it, so a row read again with another cut of its names
+        stays one kill.
         """
         self._active = [e for e in self._active if t - e["end"] <= self.persist_s]
+        flat = self._flat_raw(fields)
         for e in self._active:
             if exclusive and e.get("_seen_t") == t:
                 continue
             # " #n" keys (repeated identical feed rows) only match exactly
             dup = " #" in key or " #" in e["_key"]
             icon = e.get("entry") in LINE_ENTRIES and fields.get("entry") in LINE_ENTRIES
-            if icon:  # one line by its names (:meth:`_same_line`): the key is the killer's
+            if icon:  # one line by its names (:meth:`_same_line`) or raw text; key: the killer's
                 match = (
                     e["_key"] == key
                     if dup
-                    else self._same_line(e, fields) or (exclusive and self._same_victim(e, fields))
+                    else self._same_line(e, fields)
+                    or (bool(flat) and flat in e.get("_raws", ()))
+                    or (exclusive and self._same_victim(e, fields))
                 )
             else:
                 match = (
@@ -210,6 +222,8 @@ class EventTracker:
                 e["sightings"] += 1
                 e["_seen_t"] = t
                 e["_times"].append(t)
+                if flat:
+                    e.setdefault("_raws", set()).add(flat)
                 if fields.get("confidence", 0) > e.get("confidence", 0):
                     # keep a player flag found in any reading
                     flags = {
@@ -241,6 +255,7 @@ class EventTracker:
             read = (fields.get("killer"), fields.get("victim"))
             hues = {k: fields.get(k) for k in ("killer_hue", "victim_hue")}
             ev["_reads"] = {read: {"n": 1} | hues}
+            ev["_raws"] = {flat} if flat else set()
         self.events.append(ev)
         self._active.append(ev)
         self.touched.append(ev)

@@ -82,7 +82,7 @@ def test_three_boxes_are_no_kill() -> None:
     """A row of three words split by gaps (a menu bar) pairs no names."""
     img = np.full((30, 420, 3), BLACK, np.uint8)
     img[8:22, 10:410:7] = WHITE
-    items = [_item(0, 80, "PLAY"), _item(160, 250, "STORE"), _item(330, 420, "OPERATORS")]
+    items = [_item(0, 80, "ZUNO"), _item(160, 250, "KARVE"), _item(330, 420, "TESSAMINEX")]
     assert [e["type"] for e in FeedParser(ICON, (), 1.0).parse(img, items)] == ["notice"]
 
 

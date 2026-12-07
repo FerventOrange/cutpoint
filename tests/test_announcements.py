@@ -227,8 +227,8 @@ def test_without_learning_the_digit_lines_leave_no_event() -> None:
 
 def test_generic_version_is_in_the_cache_key() -> None:
     preset = preset_from_dict({"game": "tilefall", "regions": []}, None)
-    assert GENERIC_VERSION == 36
-    assert OcrParams().key("tilefall", preset)["preset"]["interp"] == 36
+    assert GENERIC_VERSION == 37
+    assert OcrParams().key("tilefall", preset)["preset"]["interp"] == 37
 
 
 # --------------------------------------------------------------------------- scoring

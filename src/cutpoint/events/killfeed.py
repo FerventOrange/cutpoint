@@ -146,7 +146,9 @@ class OcrParams:
 # and its own gaps, not by its words, and the gap must hold a shape OCR did not read as
 # letters (#1575)
 # 36: the gap must hold a shape OCR did not read (#1575)
-GENERIC_VERSION = 36
+# 37: the same raw row read again with another cut stays one kill, and a line the coverage rule
+# rejects is judged as before #1575 when an unspaced break lies in its gap (#1596)
+GENERIC_VERSION = 37
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
