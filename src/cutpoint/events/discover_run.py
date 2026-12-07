@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from cutpoint.events import hud_map as vision_map
 from cutpoint.events import regions as hud
 from cutpoint.events.killfeed import OcrParams
 from cutpoint.events.ocr_engine import SharedOcr
+from cutpoint.events.picture import FULL, Picture
 from cutpoint.events.pipeline import (
     DISCOVERY_PCT,
     USER_PRESET_KEYS,
@@ -382,10 +384,12 @@ class DiscoverRun:
             if proposal is not None:
                 fits = self._refit(game, srcs, tested, existing, got)
             else:  # against the preset found
-                ref = self._fit_ref(existing)  # none, or an earlier version's: no decision
+                ref, old = self._preset_ref(game, existing)  # none, or an earlier version's: no
+                # decision; one made before fit_refs kept their picture: in reference cells
+                own = _in_reference(got) if old else got
                 fits = {
                     str(s.path): game_fit.against_ref(
-                        game_fit.profile(got.get(str(s.path), []), self.params.min_score), ref
+                        game_fit.profile(own.get(str(s.path), []), self.params.min_score), ref
                     )
                     for s in tested
                 }
@@ -403,28 +407,28 @@ class DiscoverRun:
     ) -> dict[str, Any]:
         """A forced discovery over ``existing``: the fits of ``tested``, and the preset's new
         ``fit_ref`` from the sources that fit."""
-        old_ref = self._fit_ref(existing)
+        old_ref, old = self._preset_ref(game, existing)
         if game_fit.valid_ref(old_ref) and bool(old_ref["grid"]):
-            # the preset's grid decides; those that fit make the new one
+            # the preset's grid decides; those that fit make the new one (on their picture; a
+            # ref made before fit_refs kept their picture decides in reference cells)
             profs = self._profiles(srcs, got)
-            fits = {str(s.path): game_fit.against_ref(profs[str(s.path)], old_ref) for s in tested}
-            if any(f is not None and f.ok for f in fits.values()):  # else the old ref stays
-                group = game_fit.Profile()
-                for k, prof in profs.items():
-                    fit = fits.get(k)
-                    if fit is None or fit.ok:  # decided before, inconclusive, or fits
-                        group += prof
-                self._add_fit_ref(game, existing.path, group.ref())
+            checks = self._profiles(srcs, _in_reference(got)) if old else profs
+            fits = {str(s.path): game_fit.against_ref(checks[str(s.path)], old_ref) for s in tested}
+            ok = [k for k, f in fits.items() if f is not None and f.ok]
+            if ok:  # else the old ref stays
+                # decided before, inconclusive, or fits; of one picture only (#1591): the
+                # ref's, or for a ref in reference cells that of the sources that fit
+                keep = [k for k in profs if (f := fits.get(k)) is None or f.ok]
+                pic = _lead_picture(profs, ok) if old else game_fit.ref_picture(old_ref)
+                self._add_fit_ref(game, existing.path, _pooled(profs, keep, pic).ref())
             return fits
         # the sources against each other; the leader's group: the decided sources and those
-        # that fit
+        # that fit, of the picture of those that fit (else of most of the decided ones' frames)
         fits, profs = self._split(srcs, got)
-        group = game_fit.Profile()
-        for k, prof in profs.items():
-            fit = fits.get(k)
-            if k not in fits or (fit is not None and fit.ok):
-                group += prof
-        self._add_fit_ref(game, existing.path, group.ref())
+        ok = [k for k, f in fits.items() if f is not None and f.ok]
+        keep = [k for k in profs if k not in fits or k in ok]
+        pic = _lead_picture(profs, ok or keep)
+        self._add_fit_ref(game, existing.path, _pooled(profs, keep, pic).ref())
         return fits
 
     def _profiles(self, srcs: list[Any], got: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
@@ -483,10 +487,12 @@ class DiscoverRun:
             else:
                 new = self._misfit_key(s, path)
                 logger.info(
-                    "%s does not fit the HUD preset '%s' (score %.2f); discovering it as '%s'",
+                    "%s does not fit the HUD preset '%s' (%s); discovering it as '%s'",
                     s.name,
                     game,
-                    fit.score,
+                    "its picture differs from the preset's (size or place in the frame)"
+                    if fit.other_picture
+                    else f"score {fit.score:.2f}",
                     new,
                 )
                 self.decided[path] = (new, fit)
@@ -503,7 +509,12 @@ class DiscoverRun:
         """A key of its own for the misfit ``s``: the key it had before (also a stale decision)
         or whose preset was discovered from it is its own, not another game's."""
         taken = set(self.by_game) | {k for k, _ in self.decided.values()}
-        mine = self.before.get(path)
+        # this project's earlier key, else the misfit key the footage's record keeps from an
+        # earlier project (a fit's record is the shared key, not its own)
+        rec = hud.footage_key(path)
+        mine = self.before.get(path) or (
+            rec.key if rec is not None and rec.how == "misfit" else None
+        )
         return hud.misfit_key(
             path,
             lambda k: (
@@ -939,14 +950,7 @@ class DiscoverRun:
         """Give an existing preset the fresh grid ``fit_ref`` of a forced discovery (the HUD
         fit check); every other key stays as it is. A ref of too little evidence is not
         written; a preset that cannot be written is left as it is (WARNING)."""
-        if path is None or not game_fit.valid_ref(ref) or not ref["grid"]:
-            return
-        if not (
-            isinstance(ref.get("frames"), int)
-            and isinstance(ref.get("boxes"), int)
-            and ref["frames"] >= game_fit.MIN_FRAMES
-            and ref["boxes"] >= game_fit.MIN_BOXES
-        ):
+        if path is None or not _ref_enough(ref):
             return
         data = cache.load_json(path)
         if not isinstance(data, dict):
@@ -1039,22 +1043,21 @@ class DiscoverRun:
         self, game: str, proposal: dict[str, Any] | None, srcs: list[Any], tested: list[Any]
     ) -> dict[str, list[dict[str, Any]]]:
         """Gameplay frames per source: this run's discovery records, and a sample of their own
-        for ``tested`` sources with too few."""
+        for ``tested`` sources with too few; each with its picture when it is not 16:9
+        (:func:`~cutpoint.events.discover._add_pictures`, #1591)."""
         got: dict[str, list[dict[str, Any]]] = {}
         ids = set(((proposal or {}).get("discovery") or {}).get("frames") or [])
         if ids:
-            recs = discover.read_ocr_samples(self.project / "discovery" / game / "ocr.jsonl")
-            got = self._per_source([f for f in recs if f["id"] in ids], srcs)
+            folder = self.project / "discovery" / game
+            recs = [f for f in discover.read_ocr_samples(folder / "ocr.jsonl") if f["id"] in ids]
+            got = self._per_source(discover._add_pictures(recs, srcs, folder / "frames"), srcs)
         need = [s for s in tested if len(got.get(str(s.path), [])) < game_fit.TOP_UP_FRAMES]
         if need:
             logger.debug("HUD fit check for %r: sampling %d source(s)", game, len(need))
+            folder = self.project / "discovery" / "_fit" / game
             try:
-                recs = game_fit.sample_frames(
-                    need,
-                    self.project / "discovery" / "_fit" / game,
-                    self.params,
-                    make_engine=self.make_ocr,
-                )
+                recs = game_fit.sample_frames(need, folder, self.params, make_engine=self.make_ocr)
+                recs = discover._add_pictures(recs, need, folder / "frames")
             except LowMemoryError:
                 raise
             except Exception as err:
@@ -1066,12 +1069,57 @@ class DiscoverRun:
                 got.setdefault(path, []).extend(frames)
         return got
 
-    @staticmethod
-    def _fit_ref(preset: Any) -> Any:
+    def _preset_ref(self, game: str, preset: Any) -> tuple[Any, bool]:
+        """The ``fit_ref`` of ``preset`` and whether it is compared in reference cells.
+
+        A ref without ``picture`` of a preset not known to be of 16:9 footage
+        (``discovery.source_resolution``) was made before fit_refs kept their picture (#1591):
+        it is made again once from this project's discovery records of that preset
+        (:meth:`_refreshed_ref`, no OCR; written as :meth:`_add_fit_ref` does, its regions
+        unchanged). Without them it stays and is compared in reference cells, as before (True):
+        it never makes a misfit of a source for its picture."""
         data = cache.load_json(preset.path) if preset.path else None
-        return (
-            ((data or {}).get("discovery") or {}).get("fit_ref") if isinstance(data, dict) else None
-        )
+        disc = data.get("discovery") if isinstance(data, dict) else None
+        disc = disc if isinstance(disc, dict) else {}
+        ref = disc.get("fit_ref")
+        if not game_fit.valid_ref(ref) or "picture" in ref or _made_on_16_9(disc):
+            return ref, False
+        fresh = self._refreshed_ref(game, ref)
+        if fresh is None:
+            return ref, True
+        self._add_fit_ref(game, preset.path, fresh)
+        return fresh, False
+
+    def _refreshed_ref(self, game: str, ref: dict[str, Any]) -> dict[str, Any] | None:
+        """``ref`` (a preset's ``fit_ref`` without ``picture``) made again on the pictures of
+        the OCR records it was made from: this project's ``discovery/<game>`` when its
+        ``proposal.json`` has that ref, every record and saved frame is still there, of this
+        frame mapping, and of a source of this run. None otherwise, or with too little
+        evidence."""
+        folder = self.project / "discovery" / game
+        prop = cache.load_json(folder / "proposal.json")
+        disc = prop.get("discovery") if isinstance(prop, dict) else None
+        if not isinstance(disc, dict) or disc.get("fit_ref") != ref:
+            return None
+        ids = {str(i) for i in disc.get("frames") or []}
+        recs = [f for f in discover.read_ocr_samples(folder / "ocr.jsonl") if f["id"] in ids]
+        if not ids or {f["id"] for f in recs} != ids:
+            return None
+        frames = folder / "frames"
+        srcs = {discover.src_key(s): s for s in self.sources}
+        keys = {discover._src(f) for f in recs}
+        if not keys <= srcs.keys() or any(
+            f.get("ref_v") != hud.REF_VERSION
+            or not isinstance(f.get("frame"), str)
+            or not (frames / f["frame"]).is_file()
+            for f in recs
+        ):
+            return None
+        recs = discover._add_pictures(recs, [srcs[k] for k in sorted(keys)], frames)
+        fresh = game_fit.profile(
+            discover.gameplay_frames(recs, self.params), self.params.min_score
+        ).ref()
+        return fresh if _ref_enough(fresh) else None
 
     def _persist(self) -> None:
         """Save the decisions made so far (each as soon as it is made: an interrupted run
@@ -1106,6 +1154,57 @@ class DiscoverRun:
         ids = discover.proposal_frames(self.project / "discovery" / key / "proposal.json")
         prefix = f"{discover.src_key(s)}@"
         return isinstance(ids, list) and any(str(i).startswith(prefix) for i in ids)
+
+
+def _ref_enough(ref: Any) -> bool:
+    """Whether ``ref`` is a grid ``fit_ref`` of enough evidence to be written into a preset."""
+    return (
+        game_fit.valid_ref(ref)
+        and bool(ref["grid"])
+        and isinstance(ref.get("frames"), int)
+        and isinstance(ref.get("boxes"), int)
+        and ref["frames"] >= game_fit.MIN_FRAMES
+        and ref["boxes"] >= game_fit.MIN_BOXES
+    )
+
+
+def _lead_picture(profs: dict[str, Any], keys: list[str]) -> Picture:
+    """The picture most gameplay frames of the profiles ``keys`` show (FULL without frames)."""
+    pics: Counter[Picture] = Counter()
+    for k in keys:
+        pics[profs[k].pic] += profs[k].frames
+    return max(pics, key=lambda p: pics[p]) if +pics else FULL
+
+
+def _pooled(profs: dict[str, Any], keys: list[str], pic: Picture) -> game_fit.Profile:
+    """The sum of the profiles ``keys`` of picture ``pic`` (and those without frames): a
+    ``fit_ref`` never pools two pictures (#1591)."""
+    group = game_fit.Profile()
+    for k in keys:
+        if not profs[k].frames or game_fit.same_picture(profs[k].pic, pic):
+            group += profs[k]
+    return group
+
+
+def _made_on_16_9(disc: dict[str, Any]) -> bool:
+    """Whether a preset's ``discovery`` says it was made from 16:9 footage
+    (``source_resolution``)."""
+    res = disc.get("source_resolution")
+    return (
+        isinstance(res, list)
+        and len(res) == 2
+        and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in res)
+        and hud.is_ref_aspect(res[0], res[1])
+    )
+
+
+def _in_reference(got: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """``got`` without the records' pictures: their boxes counted in reference cells, as
+    before fit_refs kept their picture (#1591)."""
+    return {
+        path: [{k: v for k, v in f.items() if k != "picture"} for f in frames]
+        for path, frames in got.items()
+    }
 
 
 def _model_labelled(data: Any) -> bool:

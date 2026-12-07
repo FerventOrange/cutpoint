@@ -7,14 +7,24 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from cutpoint.events import game_fit
-from cutpoint.events.game_fit import Profile, against_ref, profile, split_group
-from cutpoint.events.regions import Region, misfit_key
+from cutpoint.events.game_fit import (
+    Profile,
+    against_ref,
+    against_run,
+    profile,
+    same_picture,
+    split_group,
+)
+from cutpoint.events.picture import FULL, Picture
+from cutpoint.events.regions import REF_VERSION, Region, misfit_key
 from ocr_helpers import box
 
 MIN_SCORE = 0.5
@@ -36,6 +46,35 @@ def _box(cx: int, cy: int, text: str = "ab12", score: float = 0.9) -> dict:
 def _frames(corner: str, n: int = 8, per: int = 3) -> list[dict]:
     """``n`` frames with ``per`` boxes in the top-left (``"a"``) or bottom-right (``"b"``)."""
     return [{"id": f"{corner}{i}", "boxes": [_box(*p) for p in AT[corner][:per]]} for i in range(n)]
+
+
+# pictures inside black bars (reference px): a 16:9 game letterboxed in a 9:16 frame (the picture
+# the diagnosis of #1591 measured), and a 4:3 frame
+LB = Picture(656, 369, 608, 342)
+P43 = Picture(240, 0, 1440, 1080)
+FRAME_SIZE = {LB: (1080, 1920), P43: (1440, 1080)}  # the frames that show them
+
+
+def _place(frame: dict, pic: Picture, tag: bool = True) -> dict:
+    """``frame`` (boxes in 16:9 reference px) with its boxes at the same place on ``pic``: as
+    the OCR records of a source that shows that picture; ``tag`` adds its ``picture`` key."""
+    sx, sy = pic.w / game_fit.REF_W, pic.h / game_fit.REF_H
+    boxes = [
+        b
+        | {
+            "x0": pic.x + b["x0"] * sx,
+            "x1": pic.x + b["x1"] * sx,
+            "y0": pic.y + b["y0"] * sy,
+            "y1": pic.y + b["y1"] * sy,
+        }
+        for b in frame["boxes"]
+    ]
+    return frame | {"boxes": boxes} | ({"picture": pic.key()} if tag else {})
+
+
+def _on(corner: str, pic: Picture, n: int = 8) -> list[dict]:
+    """:func:`_frames` as a source that shows ``pic`` has them."""
+    return [_place(f, pic) for f in _frames(corner, n)]
 
 
 def test_edge_boxes_need_score_letters_and_an_edge_outside_the_big_text() -> None:
@@ -212,6 +251,250 @@ def test_profiles_pool() -> None:
     assert (a + b).grid() == {"0,0": 0.5, "15,11": 0.6}
 
 
+def test_a_sum_keeps_the_picture_of_the_side_with_more_frames() -> None:
+    boxed = Profile(8, 24, (("0,0", 8),), tuple(LB.key()))
+    flat = Profile(12, 36, (("0,0", 12),))
+    assert (boxed + flat).picture is None and (flat + boxed).picture is None
+    assert (boxed + flat).frames == 20
+    big = Profile(12, 36, (("0,0", 12),), tuple(LB.key()))
+    small = Profile(2, 6, (("0,0", 2),))
+    assert (big + small).picture == tuple(LB.key()) and (small + big).picture == tuple(LB.key())
+    assert (Profile() + big).picture == tuple(LB.key())  # an empty start takes the first's
+
+
+# --------------------------------------------------------------------------- picture (#1591)
+# A source that shows a smaller picture between black bars: its boxes count as if that picture
+# filled the reference, so a HUD lands in the same cells as on 16:9 footage; a source of another
+# picture never fits (the preset's regions are px of the picture it was made on).
+
+
+def test_a_letterboxed_layout_fits_itself_and_another_layout_is_a_misfit() -> None:
+    ref = profile(_on("a", LB), MIN_SCORE).ref()
+    same = against_ref(profile(_on("a", LB, 10), MIN_SCORE), ref)
+    assert same is not None and same.ok and same.score == pytest.approx(1.0)
+    assert not same.other_picture
+    other = against_ref(profile(_on("b", LB), MIN_SCORE), ref)
+    assert other is not None and not other.ok and other.score == 0.0
+    assert not other.other_picture  # the grids differ, not the picture
+
+
+def test_a_letterboxed_hud_lands_in_the_cells_it_has_on_16_9() -> None:
+    """Without the picture mapping the layout's boxes land in the reference's centre cells and
+    none counts (the bug of #1591); with it the grid is the one 16:9 footage of it has."""
+    flat = profile(_frames("a"), MIN_SCORE)
+    boxed = profile(_on("a", LB), MIN_SCORE)
+    assert boxed.boxes == flat.boxes == 24
+    assert boxed.grid() == flat.grid()
+    assert boxed.picture == tuple(LB.key()) and flat.picture is None
+    unmapped = profile(
+        [{k: v for k, v in f.items() if k != "picture"} for f in _on("a", LB)], MIN_SCORE
+    )
+    assert unmapped.boxes == 0
+
+
+def test_big_text_follows_the_picture() -> None:
+    """The big-text area is the picture's, like the menu cells: a box in its band above the
+    menu's rows is no edge box on any picture, and corner boxes are counted (with only the menu
+    cells mapped the big-text test saw their raw place, in the reference's big-text area, and
+    none counted)."""
+    for pic in (FULL, LB):
+        assert game_fit.edge_boxes(_place({"boxes": [_box(960, 150)]}, pic), MIN_SCORE) == []
+    assert [len(game_fit.edge_boxes(f, MIN_SCORE)) for f in _on("a", LB)] == [3] * 8
+
+
+def test_boxes_in_the_black_bars_count_for_nothing() -> None:
+    """On a letterboxed picture a box centred in the bars (a caption of a vertical recording)
+    is no edge box: it adds to neither ``boxes`` nor the evidence. 16:9 frames have no bars."""
+    bars = [_box(100, 540), _box(1850, 540), _box(960, 60)]  # left, right, above the picture
+    frames = [_place({"boxes": [_box(60, 40)]}, LB) for _ in range(5)]
+    caption = [f | {"boxes": f["boxes"] + bars} for f in frames]  # raw frame px
+    only = profile(frames, MIN_SCORE)
+    withbars = profile(caption, MIN_SCORE)
+    assert only.boxes == 5 and not only.enough()
+    assert withbars.boxes == 5 and not withbars.enough()  # 20 and enough without the skip
+    assert withbars.grid() == only.grid() == {"0,0": 1.0}
+    assert [len(game_fit.edge_boxes(f, MIN_SCORE)) for f in caption] == [1] * 5
+    # 16:9: every box is inside the picture, so all of them count as before
+    flat = [{"boxes": [_box(60, 40), _box(100, 540), _box(1850, 540)]}]
+    assert len(game_fit.edge_boxes(flat[0], MIN_SCORE)) == 3
+
+
+FRAMES_16_9_GOLDEN = {
+    "cells": [16, 12],
+    "grid": {"0,0": 1.0, "1,0": 1.0, "1,1": 1.0},
+    "frames": 8,
+    "boxes": 24,
+}
+
+
+@pytest.mark.parametrize("tagged", [False, True], ids=["no-picture-key", "full-picture-key"])
+def test_the_fit_ref_of_16_9_frames_is_byte_identical(tagged: bool) -> None:
+    """Footage that is 16:9 keeps its ``fit_ref`` exactly as before #1591: no ``picture`` key,
+    whether its records carry none or the full picture."""
+    frames = [f | ({"picture": FULL.key()} if tagged else {}) for f in _frames("a")]
+    ref = profile(frames, MIN_SCORE).ref()
+    assert json.dumps(ref, sort_keys=True) == json.dumps(FRAMES_16_9_GOLDEN, sort_keys=True)
+    assert "picture" not in ref
+
+
+def test_a_letterboxed_fit_ref_records_its_picture() -> None:
+    ref = profile(_on("a", LB), MIN_SCORE).ref()
+    assert ref["picture"] == [656, 369, 608, 342]
+    assert game_fit.valid_ref(ref)
+    assert game_fit.ref_picture(ref) == LB
+    json.dumps(ref)  # the key is plain JSON (a list)
+    assert game_fit.ref_picture(FRAMES_16_9_GOLDEN) == FULL
+
+
+def test_a_fit_ref_without_a_picture_is_still_valid() -> None:
+    assert game_fit.valid_ref(FRAMES_16_9_GOLDEN)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        [1, 2, 3],
+        [1, 2, 3, 4, 5],
+        [0, 0, 0, 5],
+        [0, 0, 5, 0],
+        [0, 0, -5, 5],
+        [0, 0, 1.5, 5],
+        [0, 0, True, 5],
+        [0, 0, "5", 5],
+        "656,369,608,342",
+        None,
+        {"x": 0},
+    ],
+)
+def test_a_malformed_picture_makes_the_fit_ref_invalid(key) -> None:
+    assert not game_fit.valid_ref(FRAMES_16_9_GOLDEN | {"picture": key})
+    assert (
+        against_ref(profile(_frames("a"), MIN_SCORE), FRAMES_16_9_GOLDEN | {"picture": key}) is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("other", "same"),
+    [
+        (LB, True),
+        (Picture(656 + 19, 369, 608, 342), True),  # left edge 19 px (1% of 1920) off
+        (Picture(656 - 19, 369, 608 + 19, 342), True),  # left edge the other way, right the same
+        (Picture(656, 369, 608 + 19, 342), True),  # right edge 19 off
+        (Picture(656, 369 + 11, 608, 342), True),  # top edge 11 px (1% of 1080) off
+        (Picture(656, 369, 608, 342 - 11), True),  # bottom edge 11 off
+        (Picture(656 + 20, 369, 608, 342), False),  # 20 px: another picture
+        (Picture(656, 369, 608 + 20, 342), False),
+        (Picture(656, 369 + 12, 608, 342), False),  # 12 px on y
+        (Picture(656, 369, 608, 342 + 12), False),
+        (FULL, False),
+        (P43, False),
+    ],
+)
+def test_same_picture_is_within_one_percent_of_the_reference_per_edge(other, same) -> None:
+    assert same_picture(LB, other) is same
+    assert same_picture(other, LB) is same  # symmetric
+
+
+def test_a_source_of_another_picture_is_a_misfit_for_the_preset() -> None:
+    """Whatever its grid: the preset's regions are px of the picture it was made on."""
+    ref = profile(_on("a", LB), MIN_SCORE).ref()
+    for other in (_frames("a"), _on("a", P43), _on("a", Picture(656 + 20, 369, 608, 342))):
+        fit = against_ref(profile(other, MIN_SCORE), ref)
+        assert fit is not None and not fit.ok
+        assert fit.other_picture and fit.score == 0.0 and fit.ref == "preset"
+        assert fit.frames == 8
+    # a ref of 16:9 footage (no picture) against a letterboxed source
+    fit = against_ref(profile(_on("a", LB), MIN_SCORE), FRAMES_16_9_GOLDEN)
+    assert fit is not None and not fit.ok and fit.other_picture
+    # a source a pixel or two off the preset's picture is the same picture
+    near = against_ref(profile(_on("a", Picture(656 + 5, 369 + 3, 608, 342)), MIN_SCORE), ref)
+    assert near is not None and near.ok and not near.other_picture
+
+
+def test_a_source_of_another_picture_with_too_little_evidence_is_a_misfit() -> None:
+    """The picture gate comes before the evidence check (#1591): a few frames of another picture
+    do not fit the preset's regions either; too little evidence of the same picture decides
+    nothing."""
+    ref = profile(_on("a", LB), MIN_SCORE).ref()
+    few = profile(_on("a", P43, 2), MIN_SCORE)
+    assert not few.enough()
+    fit = against_ref(few, ref)
+    assert fit == game_fit.Fit(False, 0.0, 2, "preset", other_picture=True)
+    fit = against_run(few, profile(_on("a", LB), MIN_SCORE))
+    assert fit == game_fit.Fit(False, 0.0, 2, "run", other_picture=True)
+    same = profile(_on("a", LB, 2), MIN_SCORE)
+    assert against_ref(same, ref) is None
+    assert against_run(same, profile(_on("a", LB), MIN_SCORE)) is None
+
+
+def test_a_source_of_another_picture_is_a_misfit_for_the_run() -> None:
+    boxed = profile(_on("a", LB), MIN_SCORE)
+    flat = profile(_frames("a"), MIN_SCORE)
+    fit = against_run(flat, boxed)
+    assert fit is not None and not fit.ok
+    assert fit.other_picture and fit.score == 0.0 and fit.ref == "run"
+    # the same picture is compared by grid as before
+    same = against_run(profile(_on("a", LB, 10), MIN_SCORE), boxed)
+    assert same is not None and same.ok and not same.other_picture
+    # nothing to compare with: no picture to differ from, and no grid
+    assert against_run(flat, Profile()) is None
+
+
+def test_two_letterboxed_games_in_one_run_split() -> None:
+    profs = {
+        "a1": profile(_on("a", LB, 12), MIN_SCORE),
+        "a2": profile(_on("a", LB, 8), MIN_SCORE),
+        "b1": profile(_on("b", LB, 8), MIN_SCORE),
+    }
+    fits = split_group(profs, {"a1": 300.0, "a2": 200.0, "b1": 100.0})
+    assert fits["a1"] is not None and fits["a1"].ok
+    assert fits["a2"] is not None and fits["a2"].ok
+    assert fits["b1"] is not None and not fits["b1"].ok and not fits["b1"].other_picture
+
+
+def test_a_16_9_source_and_a_letterboxed_one_never_group() -> None:
+    """The same layout on two pictures: the one with fewer frames is split off."""
+    profs = {
+        "flat": profile(_frames("a", 12), MIN_SCORE),
+        "boxed": profile(_on("a", LB, 8), MIN_SCORE),
+    }
+    fits = split_group(profs, {"flat": 300.0, "boxed": 600.0})
+    assert fits["flat"] is not None and fits["flat"].ok
+    assert fits["boxed"] is not None and not fits["boxed"].ok and fits["boxed"].other_picture
+    # whichever is longest, the group with more frames leads
+    fits = split_group(profs, {"flat": 600.0, "boxed": 300.0})
+    assert fits["flat"].ok and fits["boxed"].other_picture
+
+
+def test_a_source_with_too_little_evidence_and_another_picture_is_split_off() -> None:
+    """A source below the evidence bar still has its frames' picture: it does not fit the
+    winning group's; one of the group's picture decides nothing."""
+    profs = {
+        "lead": profile(_frames("a", 12), MIN_SCORE),
+        "few_boxed": profile(_on("a", LB, 2), MIN_SCORE),
+        "few_flat": profile(_frames("a", 2), MIN_SCORE),
+        "none": Profile(),
+    }
+    assert not profs["few_boxed"].enough()
+    fits = split_group(profs, {"lead": 900.0, "few_boxed": 100.0, "few_flat": 50.0, "none": 10.0})
+    assert fits["lead"] is not None and fits["lead"].ok
+    assert fits["few_boxed"] == game_fit.Fit(False, 0.0, 2, "run", other_picture=True)
+    assert fits["few_flat"] is None and fits["none"] is None
+
+
+def test_a_fixed_source_of_another_picture_is_not_pooled_into_the_group() -> None:
+    """Decided sources of the seed's picture join the group untested; one of another picture
+    does not (here it would pull the group's grid towards its own layout)."""
+    profs = {
+        "fixed": profile(_frames("b", 4), MIN_SCORE),
+        "boxed": profile(_on("a", LB, 12), MIN_SCORE),
+    }
+    fits = split_group(profs, {}, frozenset({"fixed"}))
+    assert set(fits) == {"boxed"}
+    assert fits["boxed"] is not None and fits["boxed"].ok
+    assert fits["boxed"].score == pytest.approx(1.0)  # its own grid only
+
+
 # --------------------------------------------------------------------------- pipeline
 
 
@@ -228,14 +511,35 @@ class _Fake:
         self.ref: object = None  # when set, the fit_ref every discovery proposes
         self.frames: dict[str, int] = {}  # per file name: frames a discovery reads (else 12/8)
         self.kept: list[set[str]] = []  # the kept src_keys of each re-cluster
+        self.pictures: dict[str, Picture] = {}  # per file name: its picture inside black bars
 
     def records(self, src, n: int) -> list[dict]:
+        """OCR records as the cache holds them: those of a source with a picture have its boxes
+        on it, a saved frame and the frame mapping, and no ``picture`` (:meth:`tagged`)."""
         from cutpoint.events import discover  # noqa: PLC0415
 
         key = discover.src_key(src)
         out = _frames(self.corner[src.name], n)
-        return [
+        pic = self.pictures.get(src.name)
+        if pic is not None:
+            out = [_place(f, pic, tag=False) for f in out]
+        recs = [
             f | {"id": f"{key}@{i}", "source": src.name, "src_key": key} for i, f in enumerate(out)
+        ]
+        if pic is not None:
+            recs = [r | {"frame": f"{i}.jpg", "ref_v": REF_VERSION} for i, r in enumerate(recs)]
+        return recs
+
+    def tagged(self, recs: list[dict]) -> list[dict]:
+        """``recs`` with the picture of their source (what discovery works on)."""
+        return [
+            r
+            | (
+                {"picture": self.pictures[r["source"]].key()}
+                if r["source"] in self.pictures
+                else {}
+            )
+            for r in recs
         ]
 
     def discover_regions(self, srcs, out_dir, game, params, on_frame=None, keep_src_keys=None, **_):
@@ -256,19 +560,31 @@ class _Fake:
         (out_dir / "ocr.jsonl").write_text(
             "".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8"
         )
+        if any("frame" in r for r in recs):
+            (out_dir / "frames").mkdir(exist_ok=True)
+            for r in recs:
+                if "frame" in r:
+                    (out_dir / "frames" / r["frame"]).write_bytes(b"x")
         if keep_src_keys is not None:
             self.kept.append(set(keep_src_keys))
             recs = [r for r in recs if discover._src(r) in keep_src_keys]
         used = {self.corner[r["source"]] for r in recs}
         regs = [r for c, r in (("a", TOP_LEFT), ("b", BOTTOM_RIGHT)) if c in used]
+        first = self.pictures.get(srcs[0].name)
         proposal = {
             "game": game,
             "source": "discovered",
             "regions": [asdict(r) for r in regs],
             "discovery": {
+                # the first source's frame size, as discovery records it
+                "source_resolution": list(FRAME_SIZE.get(first, (1920, 1080))),
+                "geometry": discover.GEOMETRY_VERSION,
+                "mapping": REF_VERSION,
                 "proposals": [{"name": "feed", "evidence": {"samples": ["PlayerOne: gg"]}}],
                 "frames": [r["id"] for r in recs],
-                "fit_ref": self.ref if self.ref is not None else profile(recs, MIN_SCORE).ref(),
+                "fit_ref": self.ref
+                if self.ref is not None
+                else profile(self.tagged(recs), MIN_SCORE).ref(),
             },
         }
         # as discover_regions writes it
@@ -290,8 +606,22 @@ def folder(tmp_path, monkeypatch):
 
     state = SimpleNamespace(project=tmp_path / "proj", fake=None)
 
-    def sources(corner: dict[str, str], where: str = "Neon Drift") -> list:
+    def sources(
+        corner: dict[str, str],
+        where: str = "Neon Drift",
+        pictures: dict[str, Picture] | None = None,
+    ) -> list:
+        """``pictures``: per file name, the picture inside black bars its frames show (those
+        footage frames are read as 9:16 ones and the picture is found as given)."""
         state.fake = fake = _Fake(corner)
+        fake.pictures = dict(pictures or {})
+        if pictures:
+            monkeypatch.setattr(discover, "read_image", lambda _p: np.zeros((8, 4, 3), np.uint8))
+            monkeypatch.setattr(
+                discover,
+                "source_picture",
+                lambda src, _size, _frames=None: fake.pictures.get(src.name, FULL),
+            )
         monkeypatch.setattr(discover, "discover_regions", fake.discover_regions)
         monkeypatch.setattr(game_fit, "sample_frames", fake.sample_frames)
         out = []
@@ -1700,3 +2030,442 @@ def test_an_old_decision_whose_record_cannot_be_written_warns_and_fails_nothing(
         s.name for s in srcs
     )
     assert folder.fake.runs == []  # the run itself went on from the decisions
+
+
+# --------------------------------------------------------------------------- picture (#1591)
+# The pipeline over sources that show a picture inside black bars: their OCR records get their
+# picture (``_fit_frames``), so the fit check sees their HUD, and a source of another picture
+# is a misfit with a key and a discovery of its own.
+
+
+def _presets() -> list[str]:
+    from cutpoint import paths  # noqa: PLC0415
+
+    return sorted(p.name for p in paths.presets_dir().glob("*.json"))
+
+
+def _preset_data(game: str = "neon-drift") -> dict:
+    from cutpoint import paths  # noqa: PLC0415
+
+    return json.loads((paths.presets_dir() / f"{game}.json").read_text(encoding="utf-8"))
+
+
+def test_two_letterboxed_games_in_one_folder_get_two_presets(folder, caplog) -> None:
+    """The fit check reads the records on their picture: the layouts are told apart (read in
+    reference cells every box of this picture is a centre box and none counts)."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    names = {"alpha one.mp4": "a", "alpha two.mp4": "a", "beta one.mp4": "b"}
+    srcs = folder.sources(names, pictures=dict.fromkeys(names, LB))
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    assert folder.fake.runs == [
+        ("neon-drift", ["alpha one.mp4", "alpha two.mp4", "beta one.mp4"], False),
+        ("neon-drift", ["alpha one.mp4", "alpha two.mp4", "beta one.mp4"], True),
+        ("beta-one", ["beta one.mp4"], False),
+    ]
+    assert folder.fake.sampled == []
+    assert _keys(folder.project) == {
+        "alpha one.mp4": "neon-drift",
+        "alpha two.mp4": "neon-drift",
+        "beta one.mp4": "beta-one",
+    }
+    assert (
+        "beta one.mp4 does not fit the HUD preset 'neon-drift' (score 0.00); "
+        "discovering it as 'beta-one'"
+    ) in caplog.messages
+    assert _presets() == ["beta-one.json", "neon-drift.json"]
+    for game in ("neon-drift", "beta-one"):
+        assert _preset_data(game)["discovery"]["fit_ref"]["picture"] == LB.key()
+    entries = regions.load_game_keys(folder.project)
+    assert entries[regions.source_id(srcs[2].path)]["fit"] == {
+        "score": 0.0,
+        "frames": 8,
+        "ref": "run",
+    }
+
+
+def test_sampled_frames_of_a_letterboxed_source_are_checked_on_its_picture(folder) -> None:
+    """A new source is sampled and checked against the preset found, on its picture."""
+    names = {"alpha one.mp4": "a", "alpha two.mp4": "a"}
+    folder.run(folder.sources(names, pictures=dict.fromkeys(names, LB)))
+    names |= {"alpha three.mp4": "a", "beta two.mp4": "b"}
+    srcs = folder.sources(names, pictures=dict.fromkeys(names, LB))
+    folder.run(srcs)
+    assert folder.fake.sampled == ["alpha three.mp4", "beta two.mp4"]
+    assert _keys(folder.project)["alpha three.mp4"] == "neon-drift"
+    assert _keys(folder.project)["beta two.mp4"] == "beta-two"
+
+
+def _mixed(folder) -> list:
+    """Two 16:9 sources of a layout and one of it letterboxed."""
+    return folder.sources(
+        {"alpha one.mp4": "a", "alpha two.mp4": "a", "alpha boxed.mp4": "a"},
+        pictures={"alpha boxed.mp4": LB},
+    )
+
+
+def test_a_letterboxed_source_never_groups_with_16_9_ones(folder, caplog) -> None:
+    """The same layout on another picture is a misfit with a key of its own; the message says
+    why (its score is 0, which says nothing)."""
+    srcs = _mixed(folder)
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    assert _keys(folder.project) == {
+        "alpha one.mp4": "neon-drift",
+        "alpha two.mp4": "neon-drift",
+        "alpha boxed.mp4": "alpha-boxed",
+    }
+    assert (
+        "alpha boxed.mp4 does not fit the HUD preset 'neon-drift' "
+        "(its picture differs from the preset's (size or place in the frame)); "
+        "discovering it as 'alpha-boxed'"
+    ) in caplog.messages
+    assert not [m for m in caplog.messages if "score 0.00" in m]
+    assert "picture" not in _preset_data("neon-drift")["discovery"]["fit_ref"]
+    assert _preset_data("alpha-boxed")["discovery"]["fit_ref"]["picture"] == LB.key()
+
+
+def test_a_misfit_for_its_picture_is_kept_by_a_later_project_and_checked_again_by_force(
+    folder, tmp_path, caplog
+) -> None:
+    """The recorded decision is read, nothing is discovered or written; ``--force``
+    checks the source again."""
+    srcs = _mixed(folder)
+    folder.run(srcs)
+    assert _keys(folder.project)["alpha boxed.mp4"] == "alpha-boxed"
+    before = {p: (p, _preset_data(p[:-5])) for p in _presets()}
+    _later(folder, tmp_path)
+    assert folder.run(srcs) == {}
+    assert folder.fake.runs == [] and folder.fake.sampled == []
+    assert _keys(folder.project)["alpha boxed.mp4"] == "alpha-boxed"
+    assert {p: (p, _preset_data(p[:-5])) for p in _presets()} == before
+    assert _record(srcs[2].path) == {"version": 1, "key": "alpha-boxed", "how": "misfit"}
+
+    _later(folder, tmp_path, "forced")
+    with caplog.at_level("INFO"):
+        folder.run(srcs, force=True)
+    assert folder.fake.runs  # checked again: discovered
+    assert any("alpha boxed.mp4 does not fit the HUD preset" in m for m in caplog.messages)
+    assert _keys(folder.project)["alpha boxed.mp4"] != "neon-drift"  # a key of its own
+    assert _keys(folder.project)["alpha one.mp4"] == "neon-drift"
+
+
+# an old preset: a fit_ref made from reference cells (no ``picture``) of 4:3 footage
+
+
+def _old_style(folder) -> tuple[list, dict, dict]:
+    """A project that discovered ``neon-drift`` from two 4:3 sources, whose preset (and proposal)
+    then get the ``fit_ref`` an earlier version made: the records' boxes in reference cells,
+    without ``picture``. Returns the sources, the new-style ref and the old one."""
+    from cutpoint import cache, paths  # noqa: PLC0415
+
+    names = {"alpha one.mp4": "a", "alpha two.mp4": "a"}
+    srcs = folder.sources(names, pictures=dict.fromkeys(names, P43))
+    folder.run(srcs)
+    new = _preset_data()["discovery"]["fit_ref"]
+    assert new["picture"] == P43.key()
+    recs = [r for s in srcs for r in folder.fake.records(s, 12 if s is srcs[0] else 8)]
+    old = profile(recs, MIN_SCORE).ref()  # untagged: in reference cells
+    assert "picture" not in old and old["grid"] != new["grid"]
+    for target in (
+        paths.presets_dir() / "neon-drift.json",
+        folder.project / "discovery" / "neon-drift" / "proposal.json",
+    ):
+        data = json.loads(target.read_text(encoding="utf-8"))
+        data["discovery"]["fit_ref"] = old
+        cache.save_json(target, data)
+    return srcs, new, old
+
+
+def _more(folder, extra: dict[str, str] | None = None) -> list:
+    """The two sources of :func:`_old_style` and a new 4:3 one of the layout (and ``extra``)."""
+    names = {"alpha one.mp4": "a", "alpha two.mp4": "a", "alpha three.mp4": "a"} | (extra or {})
+    return folder.sources(names, pictures=dict.fromkeys(names, P43))
+
+
+def test_an_old_fit_ref_is_made_again_once_from_the_discovery_records(folder, caplog) -> None:
+    _, new, old = _old_style(folder)
+    unchanged = _preset_data()
+    presets = _presets()
+    srcs = _more(folder)
+    with caplog.at_level("INFO"):
+        folder.run(srcs)
+    got = _preset_data()
+    assert got["discovery"]["fit_ref"] == new  # with the picture
+    got["discovery"]["fit_ref"] = old
+    assert got == unchanged  # its regions and every other key as they were
+    assert _presets() == presets  # no preset of another key
+    assert folder.fake.runs == []
+    assert _keys(folder.project)["alpha three.mp4"] == "neon-drift"
+    assert not [m for m in caplog.messages if "does not fit" in m]
+    refreshed = [m for m in caplog.messages if "Added the HUD fit check" in m]
+    assert len(refreshed) == 1
+
+    # a source a later project adds is checked against it, and it is not made again
+    caplog.clear()
+    after = _preset_data()
+    names = {"alpha four.mp4": "a"}
+    folder.run(_more(folder, names))
+    assert _preset_data() == after
+    assert not [m for m in caplog.messages if "Added the HUD fit check" in m]
+    assert _keys(folder.project)["alpha four.mp4"] == "neon-drift"
+
+
+def test_an_old_fit_ref_without_records_is_compared_in_reference_cells(folder, caplog) -> None:
+    """No discovery records to make it from: it decides as before, so a source of the footage
+    it was made on is no misfit for its picture, and nothing is written."""
+    from cutpoint import cache, paths  # noqa: PLC0415
+
+    srcs, _, old = _old_style(folder)
+    cache.save_json(
+        paths.presets_dir() / "neon-drift.json",
+        _preset_data() | {"discovery": {"fit_ref": old}},
+    )
+    shutil.rmtree(folder.project / "discovery")
+    before = (paths.presets_dir() / "neon-drift.json").read_bytes()
+    with caplog.at_level("INFO"):
+        folder.run(_more(folder))
+    assert (paths.presets_dir() / "neon-drift.json").read_bytes() == before
+    assert _presets() == ["neon-drift.json"]
+    assert _keys(folder.project)["alpha three.mp4"] == "neon-drift"
+    assert not [m for m in caplog.messages if "does not fit" in m]
+    assert folder.fake.sampled == ["alpha three.mp4"]
+    assert srcs  # decided by the first project
+
+
+def test_a_preset_of_16_9_footage_is_never_treated_as_an_old_one(folder, caplog) -> None:
+    """Its ``source_resolution`` says 16:9: a fit_ref without ``picture`` is 16:9's, so a 4:3
+    source is a misfit for its picture and the preset is not touched."""
+    from cutpoint import cache, paths  # noqa: PLC0415
+
+    _old_style(folder)
+    target = paths.presets_dir() / "neon-drift.json"
+    data = _preset_data()
+    data["discovery"]["source_resolution"] = [1920, 1080]
+    cache.save_json(target, data)
+    before = target.read_bytes()
+    with caplog.at_level("INFO"):
+        folder.run(_more(folder))
+    assert target.read_bytes() == before
+    assert _keys(folder.project)["alpha three.mp4"] == "alpha-three"
+    assert (
+        "alpha three.mp4 does not fit the HUD preset 'neon-drift' "
+        "(its picture differs from the preset's (size or place in the frame)); "
+        "discovering it as 'alpha-three'"
+    ) in caplog.messages
+
+
+# --------------------------------------------------------------------------- review fixes (#1591)
+
+
+def _no_misfit(caplog) -> bool:
+    return not [m for m in caplog.messages if "does not fit" in m]
+
+
+def test_a_forced_run_with_a_boxed_source_of_little_evidence_keeps_the_16_9_preset(
+    folder, tmp_path, caplog, monkeypatch
+) -> None:
+    """``--force`` over a 16:9 preset: the letterboxed source has too few frames to compare, yet
+    its picture is another one, so it is a misfit and its frames make no part of the new
+    ``fit_ref``. A later 16:9 project keeps the preset: no misfit, no new preset."""
+    folder.run(folder.sources({"alpha one.mp4": "a", "alpha two.mp4": "a"}))
+    names = {"alpha boxed.mp4": "a", "alpha one.mp4": "a", "alpha two.mp4": "a"}
+    srcs = folder.sources(names, pictures={"alpha boxed.mp4": LB})
+    folder.fake.frames["alpha boxed.mp4"] = 2
+    sample = folder.fake.sample_frames
+    monkeypatch.setattr(
+        game_fit,
+        "sample_frames",
+        lambda s, *a, **k: (
+            [] if all(x.name == "alpha boxed.mp4" for x in s) else sample(s, *a, **k)
+        ),
+    )
+    _later(folder, tmp_path, "forced")
+    with caplog.at_level("INFO"):
+        folder.run(srcs, force=True)
+    assert _keys(folder.project) == {
+        "alpha boxed.mp4": "alpha-boxed",
+        "alpha one.mp4": "neon-drift",
+        "alpha two.mp4": "neon-drift",
+    }
+    assert any(
+        "alpha boxed.mp4 does not fit the HUD preset 'neon-drift'" in m for m in caplog.messages
+    )
+    ref = _preset_data()["discovery"]["fit_ref"]
+    assert "picture" not in ref  # 16:9's
+    assert ref["frames"] == 16 and ref["boxes"] == 48  # the two 16:9 sources only
+    presets = _presets()
+    assert presets == ["alpha-boxed.json", "neon-drift.json"]
+    kept = _preset_data()
+
+    _later(folder, tmp_path, "third")
+    caplog.clear()
+    later = folder.sources({"alpha one.mp4": "a", "alpha three.mp4": "a"})
+    with caplog.at_level("INFO"):
+        folder.run(later)
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift", "alpha three.mp4": "neon-drift"}
+    assert _no_misfit(caplog)
+    assert _presets() == presets
+    assert _preset_data() == kept
+
+
+def _hinted(folder, *, old: bool) -> list:
+    """``neon-drift`` with a match hint for ``alpha boxed.mp4`` (a source the check does not
+    test: it is the game by hint) that shows a letterboxed picture and has the most frames,
+    plus two 16:9 sources of the layout. ``old``: the preset has no ``fit_ref`` (an earlier
+    version's), so a forced run checks the sources against each other."""
+    from cutpoint import cache, paths  # noqa: PLC0415
+
+    folder.run(folder.sources({"alpha one.mp4": "a", "alpha two.mp4": "a"}))
+    target = paths.presets_dir() / "neon-drift.json"
+    data = _preset_data() | {"match": ["boxed"]}
+    if old:
+        data["discovery"].pop("fit_ref")
+    cache.save_json(target, data)
+    names = {"alpha boxed.mp4": "a", "alpha one.mp4": "a", "alpha two.mp4": "a"}
+    return folder.sources(names, pictures={"alpha boxed.mp4": LB})
+
+
+@pytest.mark.parametrize("old", [False, True], ids=["refit-against-the-grid", "split-by-run"])
+def test_a_forced_fit_ref_pools_the_sources_of_one_picture_only(folder, tmp_path, old) -> None:
+    """A source the check does not test (a match hint) with the most frames and another picture
+    adds nothing to the new ``fit_ref``: it keeps no picture and counts the 16:9 frames only."""
+    srcs = _hinted(folder, old=old)
+    _later(folder, tmp_path, "forced")
+    folder.run(srcs, force=True)
+    ref = _preset_data()["discovery"]["fit_ref"]
+    assert "picture" not in ref
+    assert ref["frames"] == 16 and ref["boxes"] == 48
+    assert _presets() == ["neon-drift.json"]
+    assert _keys(folder.project) == {"alpha one.mp4": "neon-drift", "alpha two.mp4": "neon-drift"}
+
+
+def test_a_forced_run_in_a_new_project_keeps_the_misfits_earlier_key(
+    folder, tmp_path, caplog
+) -> None:
+    """The footage record says misfit with key ``alpha-boxed``: forced in a new project (no
+    decision of its own), the source keeps that key instead of a hashed one, and no new preset
+    file appears."""
+    srcs = _mixed(folder)
+    folder.run(srcs)
+    assert _record(srcs[2].path) == {"version": 1, "key": "alpha-boxed", "how": "misfit"}
+    presets = _presets()
+    _later(folder, tmp_path, "forced")
+    with caplog.at_level("INFO"):
+        folder.run(srcs, force=True)
+    assert _keys(folder.project)["alpha boxed.mp4"] == "alpha-boxed"
+    assert _presets() == presets == ["alpha-boxed.json", "neon-drift.json"]
+    assert any("discovering it as 'alpha-boxed'" in m for m in caplog.messages)
+
+
+def test_a_fit_record_is_not_the_misfits_own_key(folder, tmp_path) -> None:
+    """A record of how ``fit`` names the shared key of a game, never the source's own: a forced
+    misfit does not take over another source's preset by it."""
+    _install("alpha-boxed", ref=profile(_frames("b", 8), MIN_SCORE).ref())
+    srcs = _mixed(folder)
+    _write_record(srcs[2].path, key="alpha-boxed", how="fit")
+    other = _preset_data("alpha-boxed")
+    folder.run(srcs, force=True)
+    key = _keys(folder.project)["alpha boxed.mp4"]
+    assert key != "alpha-boxed" and key.startswith("neon-drift-")  # hashed: that name is taken
+    assert _preset_data("alpha-boxed") == other
+
+
+# what is damaged: the ref_v of one record, a saved frame, an ocr.jsonl line, a source of the
+# records left out of the run, the proposal's fit_ref
+OLD_STYLE_KEEPS = [
+    "record-version",
+    "saved-frame",
+    "record-line",
+    "source-left-out",
+    "proposal-ref",
+]
+
+
+def _break_records(folder, how: str, srcs: list) -> list:
+    """Damage what an old ``fit_ref`` would be made again from; returns the sources to run."""
+    base = folder.project / "discovery" / "neon-drift"
+    lines = (base / "ocr.jsonl").read_text(encoding="utf-8").splitlines()
+    if how == "record-version":
+        rec = json.loads(lines[0]) | {"ref_v": REF_VERSION + 1}
+        lines[0] = json.dumps(rec)
+    elif how == "saved-frame":
+        next((base / "frames").glob("*.jpg")).unlink()
+    elif how == "record-line":
+        del lines[0]
+    elif how == "proposal-ref":
+        from cutpoint import cache  # noqa: PLC0415
+
+        prop = json.loads((base / "proposal.json").read_text(encoding="utf-8"))
+        prop["discovery"]["fit_ref"]["frames"] += 1
+        cache.save_json(base / "proposal.json", prop)
+    (base / "ocr.jsonl").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    if how == "source-left-out":
+        return [s for s in srcs if s.name != "alpha two.mp4"]
+    return srcs
+
+
+@pytest.mark.parametrize("how", OLD_STYLE_KEEPS)
+def test_an_old_fit_ref_is_not_made_again_from_records_that_changed(folder, caplog, how) -> None:
+    """Any doubt about the records the old ref was made from leaves the preset byte for byte
+    as it is; its sources are then compared in reference cells, so none is a misfit."""
+    from cutpoint import paths  # noqa: PLC0415
+
+    srcs, _, _ = _old_style(folder)
+    target = paths.presets_dir() / "neon-drift.json"
+    before = target.read_bytes()
+    run = _break_records(folder, how, _more(folder))
+    with caplog.at_level("INFO"):
+        folder.run(run)
+    assert target.read_bytes() == before
+    assert _presets() == ["neon-drift.json"]
+    assert _no_misfit(caplog)
+    assert not [m for m in caplog.messages if "Added the HUD fit check" in m]
+    assert _keys(folder.project)["alpha three.mp4"] == "neon-drift"
+    assert srcs
+
+
+@pytest.mark.parametrize(
+    "resolution", ["missing", "text", [1920], [0, 1080], [1920.0, 1080.0], [True, 1080]]
+)
+def test_a_preset_without_a_readable_source_resolution_counts_as_an_old_one(
+    folder, caplog, resolution
+) -> None:
+    """Its ``fit_ref`` without a picture is made again from the records like a 4:3
+    preset's, so a 4:3 source of the footage is no misfit for its picture."""
+    from cutpoint import cache, paths  # noqa: PLC0415
+
+    _, new, _ = _old_style(folder)
+    target = paths.presets_dir() / "neon-drift.json"
+    data = _preset_data()
+    if resolution == "missing":
+        data["discovery"].pop("source_resolution")
+    else:
+        data["discovery"]["source_resolution"] = resolution
+    cache.save_json(target, data)
+    with caplog.at_level("INFO"):
+        folder.run(_more(folder))
+    assert _preset_data()["discovery"]["fit_ref"] == new
+    assert _keys(folder.project)["alpha three.mp4"] == "neon-drift"
+    assert _no_misfit(caplog)
+    assert len([m for m in caplog.messages if "Added the HUD fit check" in m]) == 1
+
+
+@pytest.mark.parametrize("resolution", ["missing", "text", [1920]])
+def test_an_old_preset_without_a_source_resolution_or_records_makes_no_picture_misfit(
+    folder, caplog, resolution
+) -> None:
+    from cutpoint import cache, paths  # noqa: PLC0415
+
+    _, _, old = _old_style(folder)
+    disc = {"fit_ref": old} | ({} if resolution == "missing" else {"source_resolution": resolution})
+    target = paths.presets_dir() / "neon-drift.json"
+    cache.save_json(target, _preset_data() | {"discovery": disc})
+    shutil.rmtree(folder.project / "discovery")
+    before = target.read_bytes()
+    with caplog.at_level("INFO"):
+        folder.run(_more(folder))
+    assert target.read_bytes() == before
+    assert _keys(folder.project)["alpha three.mp4"] == "neon-drift"
+    assert _no_misfit(caplog)

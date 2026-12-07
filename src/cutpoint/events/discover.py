@@ -252,7 +252,8 @@ MIN_REGION_SCORE = 0.02
 # STYLE_MIN_ROWS rows; rows with fewer than STYLE_MIN_SHARE of the busiest row's boxes are noise
 STYLE_ROW = 12  # reference pixels per row
 # ...and on a picture smaller than 16:9's (scale below 1), a row is never narrower than the
-# STYLE_ROW_LINE-th percentile of the group's box heights (one line of its smaller text, #1597):
+# STYLE_ROW_LINE-th percentile of the smaller half of the group's box heights (one line of its
+# smaller text, #1597, #1598):
 # boxes are whole reference px, so a line's centre moves by a px or two between frames however
 # small the picture; in 3.8 px rows (scale 0.32) one feed line spread over two rows, passed as a
 # band of STYLE_MIN_ROWS of its own and cut a kill feed in two. Lines of the smaller text still
@@ -653,10 +654,12 @@ def _add_pictures(
 ) -> list[dict[str, Any]]:
     """``frames`` with the picture of their source (:func:`~cutpoint.events.picture.source_picture`,
     from up to :data:`PICTURE_SAMPLES` of its saved frames) as ``picture`` on those of a source
-    that is not 16:9; 16:9 sources' frames stay as they are (no frame is read for them)."""
+    that is not 16:9; 16:9 sources' frames stay as they are (no frame is read for them), as do
+    those of a source whose records name no saved frame."""
     by_src: dict[str, list[dict[str, Any]]] = {}
     for f in frames:
-        by_src.setdefault(_src(f), []).append(f)
+        if isinstance(f.get("frame"), str):
+            by_src.setdefault(_src(f), []).append(f)
     found: dict[str, list[int]] = {}
     for src in sources:
         own = by_src.get(src_key(src))
@@ -680,13 +683,13 @@ def _add_pictures(
 # --------------------------------------------------------------------------- menus
 
 
-def _centre_cover(frame: dict[str, Any], on_picture: bool = True) -> float:
+def _centre_cover(frame: dict[str, Any]) -> float:
     """Share of the 24 centre cells (6 x 4 inside the coarse 8 x 6 grid) that hold
     a text box centre: HUDs hug the edges and keep the centre free for the game
     view; menus and scoreboards fill it. The grid is that of the frame's picture
     (:func:`_picture`, #1571: a letterboxed picture lies inside 8 of the reference's 24 centre
-    cells); ``on_picture`` False: of the reference, as before (the HUD fit check's frames)."""
-    pic = _picture(frame) if on_picture else FULL
+    cells)."""
+    pic = _picture(frame)
     cw, ch = (MENU_CELL_W, MENU_CELL_H) if pic == FULL else (pic.w / 8, pic.h / 6)
     cells = set()
     for b in frame.get("boxes", []):
@@ -697,20 +700,16 @@ def _centre_cover(frame: dict[str, Any], on_picture: bool = True) -> float:
     return len(cells) / 24
 
 
-def gameplay_frames(
-    frames: list[dict[str, Any]], params: DiscoverParams, on_picture: bool = True
-) -> list[dict[str, Any]]:
+def gameplay_frames(frames: list[dict[str, Any]], params: DiscoverParams) -> list[dict[str, Any]]:
     """``frames`` without menu and scoreboard frames, in order.
 
     A frame is a menu when it has at least ``params.menu_min_boxes`` text boxes
     and either their centres fall in at least ``params.menu_cover`` of the
-    centre cells (:func:`_centre_cover`; ``on_picture`` False: of the reference, not the
-    frame's picture) or it has at least ``params.menu_jump``
-    times the median box count of its source's frames. A box count alone says
-    nothing: a busy HUD shows 50 to 100 boxes in every frame. Discovery and the
-    game profile builder use this test, so both see the same frames (the HUD fit check's grid,
-    ``fit_ref``, is made from the frames the reference's centre cells pick: its check reads
-    records without a picture).
+    centre cells (:func:`_centre_cover`, on the frame's picture) or it has at least
+    ``params.menu_jump`` times the median box count of its source's frames. A box count alone
+    says nothing: a busy HUD shows 50 to 100 boxes in every frame. Discovery, the game profile
+    builder and the HUD fit check use this test, so all see the same frames (the fit check's
+    records carry their picture too, #1591).
     """
     counts: dict[str, list[int]] = {}
     for f in frames:
@@ -720,8 +719,7 @@ def gameplay_frames(
     for f in frames:
         n = len(f.get("boxes", []))
         menu = n >= params.menu_min_boxes and (
-            _centre_cover(f, on_picture) >= params.menu_cover
-            or n >= params.menu_jump * median[_src(f)]
+            _centre_cover(f) >= params.menu_cover or n >= params.menu_jump * median[_src(f)]
         )
         if not menu:
             out.append(f)
@@ -1173,9 +1171,10 @@ def _style_split(
     connected group of dynamic cells (of grid ``g``). Its text boxes are binned into rows of
     :data:`STYLE_ROW` px (on the picture of the frames with text in it, from its top,
     :func:`_pxf`, #1571; on a smaller picture at least the :data:`STYLE_ROW_LINE`-th percentile
-    of its boxes' heights, #1597); a new band starts where the median box height of a row
-    differs from the band's by :data:`STYLE_JUMP` or more and the next row agrees with it (a
-    lone row is noise). A band shorter than :data:`STYLE_MIN_ROWS` rows joins its neighbour.
+    of the smaller half of its boxes' heights, #1597, #1598); a new band starts where the
+    median box height of a row differs from the band's by :data:`STYLE_JUMP` or more and the
+    next row agrees with it (a lone row is noise). A band shorter than :data:`STYLE_MIN_ROWS`
+    rows joins its neighbour.
     ``comp`` stays whole (one band, the whole span) when no style change is left, and when it is
     too large to be a HUD element (a quarter of the picture of the frames with text in it,
     :func:`_common_picture`; :func:`cluster_regions` drops it).
@@ -2361,9 +2360,9 @@ def discover_regions(
         preset["suggested_regions"] = extra_labelled + [r.key() for r in scores]
     from cutpoint.events import game_fit  # noqa: PLC0415
 
-    # where this game's edge text lands (edge-cell grid), for the HUD fit check
-    # the frames the fit check's own menu test picks (it reads records without a picture)
-    fit_frames = gameplay_frames(frames, params, on_picture=False)
+    # where this game's edge text lands (edge-cell grid of its picture), for the HUD fit check;
+    # its records carry their picture too, so its menu test picks these frames (#1591)
+    fit_frames = gameplay_frames(frames, params)
     preset["discovery"]["fit_ref"] = game_fit.profile(fit_frames, params.min_score).ref()
     out_dir.mkdir(parents=True, exist_ok=True)
     cache.save_json(out_dir / "proposal.json", preset)

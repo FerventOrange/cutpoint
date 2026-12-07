@@ -71,7 +71,10 @@ discovery create it (below), in `<CUTPOINT_HOME>\presets` or in a project `hud_p
 picked from the file or folder name, or set with `--game KEY` (how the name becomes a key:
 [Configuration](../configuration.md#hud-presets)). A source whose HUD text lands in other places on
 screen than in the footage of that name's preset gets a key and a discovery of its own (the HUD
-fit check, same page). To give an older preset the fit check, run
+fit check, same page), as does a source whose game picture differs from the preset's (letterboxed,
+vertical or ultrawide footage: another size or place in the frame). Presets without a known 16:9
+size (non-16:9, or the size missing or unreadable) made before the check kept the picture are
+refreshed once from the project's discovery frames, or else compared in reference cells. To give an older preset the fit check, run
 `cutpoint events <project> --discover-regions` on a folder
 where that game is the majority; it adds only the check's reference to the preset, made from the
 sources that fit.

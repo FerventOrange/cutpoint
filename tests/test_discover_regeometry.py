@@ -318,11 +318,15 @@ def _letterboxed_frame(b: int, k: int, menu: bool) -> dict[str, Any]:
     return text_frame("rec.mp4", b, k, boxes) | {"picture": pic.key()}
 
 
-def test_fit_ref_is_made_from_the_frames_the_fit_checks_own_menu_test_picks(
+def test_fit_ref_is_made_from_the_frames_the_pictures_menu_grid_picks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``discovery.fit_ref`` is read back by a check that sees records without a picture, so
-    it is built from the frames the reference's centre cells pick, not the picture's."""
+    """``discovery.fit_ref`` is made from the frames the picture's menu grid picks (#1591).
+
+    Until #1591 the fit check read records without a picture, so its ``fit_ref`` came from the
+    frames the reference's centre cells picked (160 here, the menu frames among them). The
+    check now maps every box onto its picture and keeps the picture in the ref, so it uses
+    discovery's own menu test: 120 gameplay frames, the 40 menu frames left out."""
     from cutpoint.events import game_fit  # noqa: PLC0415
 
     frames = [_letterboxed_frame(b, k, menu=k == 3) for b in range(40) for k in range(4)]
@@ -332,11 +336,12 @@ def test_fit_ref_is_made_from_the_frames_the_fit_checks_own_menu_test_picks(
     )
     params = discover.DiscoverParams()
     by_picture = discover.gameplay_frames(frames, params)
-    by_reference = discover.gameplay_frames(frames, params, on_picture=False)
-    assert len(by_picture) == 120 and len(by_reference) == 160  # the two tests disagree
-    want = game_fit.profile(by_reference, params.min_score).ref()
-    other = game_fit.profile(by_picture, params.min_score).ref()
+    # the reference's centre cells (before #1591) took all 160 frames as gameplay
+    assert len(by_picture) == 120 and len(frames) == 160
+    want = game_fit.profile(by_picture, params.min_score).ref()
+    other = game_fit.profile(frames, params.min_score).ref()
     assert want != other
+    assert want["frames"] == 120 and want["picture"] == LETTERBOX.key()
 
     preset = discover.discover_regions([], tmp_path / "disc", "zonewar", params)
     assert preset["discovery"]["fit_ref"] == want
