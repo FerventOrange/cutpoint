@@ -547,15 +547,19 @@
         <h2 class="vh">Models</h2>
 
         <!-- Save and Discard stay at the top of the column while it scrolls (#1617) -->
-        <div class="models-save">
+        <div class="models-save" hidden>
           <div class="models-save-row">
             <button type="button" id="btnSaveModels" class="btn primary" disabled>Save models</button>
             <button type="button" id="btnDiscardModels" class="btn outline" disabled>Discard changes</button>
-            <span id="modelsUnsaved" class="models-unsaved" hidden><span aria-hidden="true">• </span>Unsaved changes</span>
           </div>
-          <p id="modelsSaveStatus" class="hint" role="status"></p>
-          <p id="modelsError" class="error" role="alert"></p>
+          <div class="models-save-line">
+            <span id="modelsUnsaved" class="models-unsaved" hidden><span aria-hidden="true">• </span>Unsaved changes</span>
+            <p id="modelsSaveStatus" class="hint" role="status"></p>
+          </div>
+          <p id="modelsSaveError" class="error" role="alert"></p>
         </div>
+        <!-- outside the bar: a failed load shows while the bar is hidden -->
+        <p id="modelsError" class="error" role="alert"></p>
 
         <!-- Chat Role -->
         <fieldset class="panel models-section">
@@ -589,6 +593,7 @@
               <button type="button" class="btn small" id="chatRoleKeySave">Save key</button>
               <button type="button" class="btn small" id="chatRoleKeyClear">Clear key</button>
             </span>
+            <p id="chatRoleKeyError" class="error" role="alert"></p>
             <p id="chatRoleKeyHint" class="hint"></p>
             <details class="more"><summary>More</summary><p id="chatRoleKeyMore" class="hint"></p></details>
           </div>
@@ -630,6 +635,7 @@
               <button type="button" class="btn small" id="visionRoleKeySave">Save key</button>
               <button type="button" class="btn small" id="visionRoleKeyClear">Clear key</button>
             </span>
+            <p id="visionRoleKeyError" class="error" role="alert"></p>
             <p id="visionRoleKeyHint" class="hint"></p>
             <details class="more"><summary>More</summary><p id="visionRoleKeyMore" class="hint"></p></details>
           </div>
@@ -639,6 +645,7 @@
             <details class="more"><summary>More</summary><p id="visionConsentMore"></p></details>
             <button type="button" id="visionConsentOk" class="btn primary small">Allow vision requests</button>
           </fieldset>
+          <p id="visionConsentError" class="error" role="alert"></p>
           <p id="visionConsentStatus" class="hint" role="status"></p>
         </fieldset>
 
