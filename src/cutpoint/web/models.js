@@ -228,6 +228,7 @@ async function giveVisionConsent() {
   if (!S.visionConsent?.key) return;
   const btn = $('#visionConsentOk');
   btn.disabled = true;
+  $('#visionConsentError').textContent = '';
   try {
     const r = await api('/api/assistant/consent', {
       method: 'POST',
@@ -235,12 +236,9 @@ async function giveVisionConsent() {
     });
     S.visionConsent = r.consent;
     renderVisionConsent();
-    const saveStatus = $('#modelsSaveStatus');
-    saveStatus.className = 'hint ok';
-    saveStatus.textContent = 'Vision permission granted.';
   } catch (e) {
     btn.disabled = false;
-    $('#modelsError').textContent = `Permission grant failed: ${e.message}`;
+    $('#visionConsentError').textContent = `Permission grant failed: ${e.message}`;
   }
 }
 
@@ -669,13 +667,21 @@ async function subLogout(provider) {
 }
 
 
+/** A saved key may be what an "Assistant notice" in the bar was about: on a clean form the notice and its bar go. */
+function dropSaveNotice() {
+  if (modelsDirty() || !$('#modelsSaveError').textContent) return;
+  endSavedHold();
+  $('#modelsSaveError').textContent = $('#modelsSaveStatus').textContent = '';
+  renderModelsDirty();
+}
+
 async function saveAiKey(clear, role = 'chat') {
   if (role === 'vision') return saveVisionKey(clear);
   const custom = $('#chatRoleProvider').value === AI_CUSTOM;
   const name = custom ? S.ai?.provider : $('#chatRoleProvider').value;
   const p = S.ai?.providers?.find((x) => x.name === name);
   const input = $('#chatRoleKeyInput');
-  const err = $('#modelsError');
+  const err = $('#chatRoleKeyError');
   err.textContent = '';
   const key = input.value.trim();
   if (!p) return;
@@ -695,6 +701,7 @@ async function saveAiKey(clear, role = 'chat') {
     err.textContent = e.message;
     return;
   }
+  dropSaveNotice();
   renderChatRoleFields();
   if (S.visionAi && $('#visionRoleProvider')?.value === p.name) {
     renderVisionRoleFields();
@@ -719,7 +726,7 @@ async function saveVisionKey(clear) {
   const name = $('#visionRoleProvider').value;
   const p = S.visionAi?.providers?.find((x) => x.name === name);
   const input = $('#visionRoleKeyInput');
-  const err = $('#modelsError');
+  const err = $('#visionRoleKeyError');
   err.textContent = '';
   const key = input.value.trim();
   if (!p) return;
@@ -739,6 +746,7 @@ async function saveVisionKey(clear) {
     err.textContent = e.message;
     return;
   }
+  dropSaveNotice();
   renderVisionRoleFields();
   $('#visionRoleKeyStatus').textContent += clear ? '. Removed from the keyring.' : '. Saved in the system keyring.';
   if (S.ai && $('#chatRoleProvider')?.value === p.name) renderChatRoleFields();
@@ -826,11 +834,30 @@ function modelsChanges() {
 
 let saving = false;
 
+/** The fields Save covers: edits made while it is in flight would be lost when the answer refills the form (#1619). */
+const SAVED_FIELDS = ['#chatRoleProvider', '#chatRoleModel', '#chatRoleModelOther', '#visionRoleEnabled', '#visionRoleProvider', '#visionRoleModel', '#visionRoleModelOther'];
+
+/** Disable the saved fields; the returned function gives each back the state it had, so a field that was off for another reason stays off. */
+function lockSavedFields() {
+  const was = SAVED_FIELDS.map((id) => [$(id), $(id).disabled]);
+  for (const [el] of was) el.disabled = true;
+  return () => { for (const [el, off] of was) el.disabled = off; };
+}
+
 /** The form as it is now; the baseline is the form after the last load, save or discard, so a saved value the lists cannot show never counts as a change. */
 const formSignature = () => JSON.stringify([
   $('#chatRoleProvider').value, getChatModel(), $('#visionRoleEnabled').checked, $('#visionRoleProvider').value, getVisionModel(),
 ]);
 let baseline = null;
+/** After a good save the bar stays this long to show the result, then hides (#1617). */
+const SAVED_BAR_MS = 3000;
+let savedHold = false;
+let savedTimer = null;
+
+function endSavedHold() {
+  clearTimeout(savedTimer);
+  savedHold = false;
+}
 
 function rebaseModels() {
   baseline = formSignature();
@@ -842,6 +869,11 @@ export const modelsSaving = () => saving;
 
 /** Keyboard focus was on Save or Discard, which turn off once the form is clean: it goes to the first field, where the user was working (the status line is not focusable). */
 const focusInBar = () => $('.models-save').contains(document.activeElement);
+/** After a good save the focus follows the form only when it was still on the bar, on a field the save locked or on nothing: not when the user moved on elsewhere. */
+const focusStillHere = () => {
+  const a = document.activeElement;
+  return !a || a === document.body || $('.models-save').contains(a) || SAVED_FIELDS.some((id) => $(id) === a);
+};
 const focusForm = () => $('#chatRoleProvider').focus({ preventScroll: true });
 
 /** True while the Models tab has changes that Save would write (#1617). Key and consent buttons save on their own and do not count. */
@@ -855,6 +887,7 @@ function renderModelsDirty() {
   const dirty = modelsDirty();
   $('#btnSaveModels').disabled = saving || !dirty;
   $('#btnDiscardModels').disabled = saving || !dirty;
+  $('.models-save').hidden = !(dirty || saving || savedHold); // a clean form has no bar
   $('#modelsUnsaved').hidden = !dirty;
   $('#tabModels').classList.toggle('unsaved', dirty);
   if (dirty) $('#tabModels').setAttribute('aria-label', 'Models, unsaved changes');
@@ -874,17 +907,19 @@ export function discardModels() {
   vision.value = vision.dataset.saved;
   renderVisionRoleFields($('#visionRoleModel').dataset.saved ?? '');
   loadRoleModels('vision', false);
-  $('#modelsError').textContent = $('#modelsSaveStatus').textContent = '';
+  $('#modelsSaveError').textContent = $('#modelsSaveStatus').textContent = '';
+  endSavedHold();
+  if (hadFocus) focusForm(); // before the bar hides
   rebaseModels();
-  if (hadFocus) focusForm();
 }
 
 async function saveModels() {
   const hadFocus = focusInBar();
-  const err = $('#modelsError');
+  const err = $('#modelsSaveError');
   const status = $('#modelsSaveStatus');
   err.textContent = status.textContent = '';
   status.className = 'hint';
+  endSavedHold();
 
   const chatProvider = $('#chatRoleProvider').value;
   const chatModel = getChatModel();
@@ -927,6 +962,7 @@ async function saveModels() {
   }
 
   saving = true;
+  const unlock = lockSavedFields();
   renderModelsDirty();
   status.textContent = 'Saving models…';
 
@@ -941,6 +977,7 @@ async function saveModels() {
     return;
   } finally {
     saving = false;
+    unlock();
     renderModelsDirty();
     if (!ok && hadFocus) $('#btnSaveModels').focus(); // still unsaved: Save stays where the user was
   }
@@ -953,8 +990,16 @@ async function saveModels() {
     $('#visionRoleEnabled').checked = st.vision === true;
     $('#visionRoleEnabled').dataset.saved = String($('#visionRoleEnabled').checked);
   }
+  if (focusStillHere()) focusForm(); // before the bar hides
+  savedHold = true; // the bar shows the result for a moment; a change meanwhile keeps it
+  if (!st.assistant_check) { // a notice stays in the bar until the next save, Discard or tab return
+    savedTimer = setTimeout(() => {
+      savedHold = false;
+      status.textContent = err.textContent = '';
+      renderModelsDirty();
+    }, SAVED_BAR_MS);
+  }
   rebaseModels();
-  if (hadFocus) focusForm();
   status.className = 'hint ok';
   status.textContent = 'Models saved successfully.';
   if (st.assistant_note) status.textContent += ` ${st.assistant_note}`;
@@ -966,7 +1011,11 @@ async function saveModels() {
 export async function openModelsTab() {
   if (S.modelsTabLoading) return;
   $('#modelsError').textContent = '';
+  $('#chatRoleKeyError').textContent = $('#visionRoleKeyError').textContent = $('#visionConsentError').textContent = '';
+  if (!modelsDirty()) $('#modelsSaveError').textContent = '';
   $('#modelsSaveStatus').textContent = '';
+  endSavedHold(); // the bar is not left empty by a result that already hid
+  renderModelsDirty();
   forgetModelLists();
 
   if (!S.modelsTabInitialized) {
@@ -985,6 +1034,7 @@ export async function openModelsTab() {
 
 export function bindModelsTab() {
   $('#chatRoleProvider').addEventListener('change', (e) => {
+    $('#chatRoleKeyError').textContent = '';
     const back = e.target.value === e.target.dataset.saved;
     renderChatRoleFields(back ? $('#chatRoleModel').dataset.saved : '');
     loadRoleModels('chat', false);
@@ -1007,6 +1057,7 @@ export function bindModelsTab() {
   });
 
   $('#visionRoleProvider').addEventListener('change', (e) => {
+    $('#visionRoleKeyError').textContent = '';
     const back = e.target.value === e.target.dataset.saved;
     renderVisionRoleFields(back ? $('#visionRoleModel').dataset.saved : '');
     loadRoleModels('vision', false);

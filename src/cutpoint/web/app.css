@@ -425,13 +425,19 @@ select { max-width: 100%; }
 }
 /* Save and Discard stick under the tab bar like the Sequence and AI Chat headers (the column is what scrolls); prefs.js adds its height to the column's scroll-padding-top so focused fields keep clear of it */
 .models-save {
-  display: grid; justify-items: start; gap: var(--space-2);
+  display: grid; justify-items: center; text-align: center; gap: var(--space-2);
   position: sticky; top: calc(var(--side-bar-h) - 12px); z-index: 2;
   margin-inline: -16px; padding: var(--space-2) var(--space-4); background: var(--panel); border-bottom: 1px solid var(--divider);
 }
-.models-save-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.models-save-row { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: var(--space-2); }
+/* the mark and the status share one centred line under the buttons; its height is kept for one line, so the bar does not grow when either shows */
+.models-save-line { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; column-gap: var(--space-2); min-height: 1.5em; }
 .models-unsaved { font-size: var(--fs-small); font-weight: 600; color: var(--amber-text); }
 .side-tab.unsaved::after { content: " •"; color: var(--amber-text); } /* the dot; the tab's aria-label says "unsaved changes" */
+.models-save:not([hidden]) { animation: models-save-in 0.15s ease-out; }
+@keyframes models-save-in { from { opacity: 0; } }
+#modelsError { margin: 0; overflow-wrap: anywhere; }
+#modelsError:empty { display: none; }
 .models-save p { margin: 0; overflow-wrap: anywhere; }
 .models-save p:empty, fieldset.models-section p:empty { display: none; }
 /* the title stays for screen readers only; the tab shows it */
@@ -1432,6 +1438,7 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   .splitter { display: none; }
   .jobs { position: sticky; bottom: 0; z-index: 3; } /* over the tiles (dots, buttons: 1) and the sticky bars (2), under the popovers and menus (4 and up) */
   .chat-form, .prop-bar, .side-bar, .seq-foot, #panelAssistant > .chat-head { position: static; } /* the page scrolls here; the sticky Jobs bar holds the bottom */
+  .models-save { top: 0; } /* sticks to the window top like the Sequence header */
   #panelSequence > .col-head { top: 0; } /* the Sequence header (with the selection actions) sticks to the window top: the bars above are static */
   .top { flex-wrap: wrap; }
   .top { position: relative; }
@@ -1460,4 +1467,5 @@ fieldset.models-section .hint, fieldset.models-section p { overflow-wrap: anywhe
   .spin::before { content: "\25B6\FE0E"; } /* ▶, text style (not emoji) */
   .seq-thumb.loading::after { animation: none; background: var(--panel); }
   * { scroll-behavior: auto !important; transition: none !important; }
+  .models-save { animation: none !important; }
 }

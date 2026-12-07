@@ -107,7 +107,7 @@ test('save: nothing changed sends nothing; a required model left empty is refuse
 
   await m.choose('#chatRoleProvider', 'openai'); // a model is required, none chosen
   await m.click('#btnSaveModels');
-  assert.match(m.$('#modelsError').textContent, /Choose a model for/);
+  assert.match(m.$('#modelsSaveError').textContent, /Choose a model for/);
   assert.equal(puts(), 0);
 
   await m.choose('#chatRoleProvider', 'ollama');
@@ -116,7 +116,7 @@ test('save: nothing changed sends nothing; a required model left empty is refuse
   m.$('#chatRoleModelOther').dispatchEvent(new m.page.window.Event('input'));
   await m.click('#btnSaveModels');
   assert.equal(puts(), 1);
-  assert.equal(m.$('#modelsError').textContent, 'model not allowed');
+  assert.equal(m.$('#modelsSaveError').textContent, 'model not allowed');
   assert.equal(m.$('#btnSaveModels').disabled, false);
 });
 
@@ -174,7 +174,7 @@ test('an API key: empty is refused locally, a pasted one is sent once and cleare
   await m.choose('#chatRoleProvider', 'openai');
   assert.equal(m.$('#chatRoleKey').hidden, false);
   await m.click('#chatRoleKeySave');
-  assert.equal(m.$('#modelsError').textContent, 'Paste the API key first.');
+  assert.equal(m.$('#chatRoleKeyError').textContent, 'Paste the API key first.');
   assert.ok(!m.page.requests.some((r) => r.path === '/api/assistant/key'));
 
   m.$('#chatRoleKeyInput').value = ' sk-test ';
@@ -459,7 +459,7 @@ test('Vision key: empty is refused locally; Save and Clear post role vision and 
   const posts = () => m.page.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/api/assistant/key'));
   await m.choose('#visionRoleProvider', 'openai');
   await m.click('#visionRoleKeySave');
-  assert.equal(m.$('#modelsError').textContent, 'Paste the API key first.');
+  assert.equal(m.$('#visionRoleKeyError').textContent, 'Paste the API key first.');
   assert.equal(posts().length, 0);
 
   m.$('#visionRoleKeyInput').value = ' sk-test ';
@@ -655,7 +655,7 @@ test('the bar is the first thing in the panel and clean after load: Save and Dis
   assert.ok(panel.querySelector('.models-save').compareDocumentPosition(panel.querySelector('fieldset')) & 4, 'before the first section');
   assert.deepEqual(dirtyState(m), { save: false, discard: false, marker: false, dot: false, label: null });
   assert.equal(m.$('#modelsSaveStatus').getAttribute('role'), 'status');
-  assert.equal(m.$('#modelsError').getAttribute('role'), 'alert');
+  assert.equal(m.$('#modelsSaveError').getAttribute('role'), 'alert');
 });
 
 test('changing a provider or the enabled box marks the form unsaved; Discard restores it and writes nothing', async (t) => {
@@ -696,7 +696,7 @@ test('a failed save keeps the form unsaved', async (t) => {
   m.$('#chatRoleModelOther').value = 'x';
   m.$('#chatRoleModelOther').dispatchEvent(new m.page.window.Event('input'));
   await m.click('#btnSaveModels');
-  assert.equal(m.$('#modelsError').textContent, 'nope');
+  assert.equal(m.$('#modelsSaveError').textContent, 'nope');
   assert.equal(dirtyState(m).save, true);
 });
 
@@ -821,4 +821,240 @@ test('after Discard or a successful Save, focus moves from the button that turne
   await m.click('#btnSaveModels');
   assert.equal(m.$('#btnSaveModels').disabled, true);
   assert.equal(m.d.activeElement, m.$('#chatRoleProvider'));
+});
+
+// The save bar shows only while there is something to save (#1617), and the form is locked while saving (#1619)
+const barHidden = (m) => m.$('.models-save').hidden;
+const typeOther = (m, v) => {
+  m.$('#chatRoleModelOther').value = v;
+  m.$('#chatRoleModelOther').dispatchEvent(new m.page.window.Event('input'));
+};
+const editChat = async (m) => {
+  await m.choose('#chatRoleProvider', 'codex');
+  await m.choose('#chatRoleModel', m.optionValues('#chatRoleModel').at(-1));
+  typeOther(m, 'x');
+};
+const okSave = { 'PUT /api/settings': () => ({ ...settings(), assistant: { ...settings().assistant, provider: 'codex', model: 'x' } }) };
+const ROLE_FIELDS = ['#chatRoleProvider', '#chatRoleModel', '#chatRoleModelOther', '#visionRoleEnabled', '#visionRoleProvider', '#visionRoleModel', '#visionRoleModelOther'];
+
+test('the save bar is hidden after load and appears on the first edit', async (t) => {
+  const m = await modelsTab(t);
+  assert.equal(barHidden(m), true);
+  await m.choose('#chatRoleProvider', 'openai');
+  assert.equal(barHidden(m), false);
+});
+
+test('the save bar hides again after Discard', async (t) => {
+  const m = await modelsTab(t);
+  await m.choose('#chatRoleProvider', 'openai');
+  await m.click('#btnDiscardModels');
+  assert.equal(barHidden(m), true);
+});
+
+test('the save bar stays visible after a failed save', async (t) => {
+  const m = await modelsTab(t, { routes: { 'PUT /api/settings': reply(400, { detail: 'nope' }) } });
+  await editChat(m);
+  await m.click('#btnSaveModels');
+  assert.equal(barHidden(m), false);
+  assert.equal(m.$('#btnSaveModels').disabled, false);
+});
+
+test('after a good save the bar shows the result, then hides; an edit meanwhile keeps it', async (t) => {
+  const m = await modelsTab(t, { routes: okSave });
+  await editChat(m);
+  await m.click('#btnSaveModels');
+  assert.equal(m.$('#modelsSaveStatus').textContent, 'Models saved successfully.');
+  assert.equal(barHidden(m), false, 'the result is shown first');
+  t.mock.timers.tick(3100);
+  await m.page.settle();
+  assert.equal(barHidden(m), true);
+
+  await editChat(m);
+  m.$('#chatRoleModelOther').value = 'y';
+  await m.click('#btnSaveModels');
+  await m.choose('#visionRoleProvider', 'openai'); // a change inside the window
+  t.mock.timers.tick(3100);
+  await m.page.settle();
+  assert.equal(barHidden(m), false);
+});
+
+test('the marker and the status share one line under the buttons', async (t) => {
+  const m = await modelsTab(t);
+  const line = m.$('.models-save-line');
+  assert.ok(line.contains(m.$('#modelsUnsaved')) && line.contains(m.$('#modelsSaveStatus')));
+  assert.equal(line.contains(m.$('#btnSaveModels')), false);
+});
+
+test('the role fields are off while a save is pending and back after success', async (t) => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const m = await modelsTab(t, { routes: { 'PUT /api/settings': async () => { await gate; return okSave['PUT /api/settings'](); } } });
+  await editChat(m);
+  m.$('#btnSaveModels').click();
+  await m.page.settle();
+  for (const id of ROLE_FIELDS) assert.equal(m.$(id).disabled, true, id);
+  release();
+  await m.page.settle();
+  assert.equal(m.$('#chatRoleProvider').disabled, false);
+  assert.equal(m.$('#visionRoleProvider').disabled, false);
+  assert.equal(m.$('#chatRoleModel').disabled, false);
+});
+
+test('the role fields come back after a failed save', async (t) => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const m = await modelsTab(t, { routes: { 'PUT /api/settings': async () => { await gate; return reply(400, { detail: 'nope' }); } } });
+  await editChat(m);
+  m.$('#btnSaveModels').click();
+  await m.page.settle();
+  assert.equal(m.$('#chatRoleProvider').disabled, true);
+  release();
+  await m.page.settle();
+  for (const id of ['#chatRoleProvider', '#chatRoleModel', '#visionRoleProvider']) assert.equal(m.$(id).disabled, false, id);
+  assert.equal(m.$('#modelsSaveError').textContent, 'nope');
+  assert.equal(m.$('#chatRoleModelOther').value, 'x', 'the edit is kept');
+});
+
+test('a field that was off before the save stays off after it', async (t) => {
+  const m = await modelsTab(t, { routes: okSave });
+  await editChat(m);
+  m.$('#visionRoleModel').disabled = true;
+  await m.click('#btnSaveModels');
+  assert.equal(m.$('#visionRoleModel').disabled, true);
+  assert.equal(m.$('#chatRoleProvider').disabled, false);
+});
+
+test('no bar after a failed settings load', async (t) => {
+  const m = await modelsTab(t, { routes: { 'GET /api/settings': reply(500, { detail: 'down' }) } });
+  assert.equal(barHidden(m), true);
+  assert.equal(m.$('#modelsError').hidden, false);
+});
+
+test('Discard during the Saved window hides the bar and the timer does no harm', async (t) => {
+  const m = await modelsTab(t, { routes: okSave });
+  await editChat(m);
+  await m.click('#btnSaveModels');
+  assert.equal(barHidden(m), false);
+  await m.choose('#visionRoleProvider', 'openai');
+  await m.click('#btnDiscardModels');
+  assert.equal(barHidden(m), true);
+  assert.equal(m.$('#modelsSaveStatus').textContent, '');
+  t.mock.timers.tick(3100);
+  await m.page.settle();
+  assert.equal(barHidden(m), true);
+  m.page.assertNoUnhandled();
+});
+
+test('a save error shows in the bar, not above the form, and Discard clears it', async (t) => {
+  const m = await modelsTab(t, { routes: { 'PUT /api/settings': reply(400, { detail: 'nope' }) } });
+  await editChat(m);
+  await m.click('#btnSaveModels');
+  assert.ok(m.$('.models-save').contains(m.$('#modelsSaveError')));
+  assert.equal(m.$('#modelsSaveError').textContent, 'nope');
+  await m.click('#btnDiscardModels');
+  assert.equal(m.$('#modelsSaveError').textContent, '');
+});
+
+test('a key error shows beside its key field and does not touch the bar', async (t) => {
+  const m = await modelsTab(t);
+  await m.choose('#chatRoleProvider', 'openai');
+  await m.click('#chatRoleKeySave');
+  assert.ok(m.$('#chatRoleKey').contains(m.$('#chatRoleKeyError')));
+  assert.equal(m.$('#modelsSaveError').textContent, '');
+});
+
+test('returning to the tab after the Saved window already ran out shows no empty bar', async (t) => {
+  const m = await modelsTab(t, { routes: okSave });
+  await editChat(m);
+  await m.click('#btnSaveModels');
+  m.$('#tabSequence').click();
+  await m.page.settle();
+  m.$('#tabModels').click();
+  await m.page.settle();
+  assert.equal(barHidden(m), true);
+});
+
+test('after a good save focus stays where the user moved it during the save', async (t) => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const m = await modelsTab(t, { routes: { 'PUT /api/settings': async () => { await gate; return okSave['PUT /api/settings'](); } } });
+  await editChat(m);
+  m.$('#btnSaveModels').click();
+  await m.page.settle();
+  m.$('#tabSequence').focus();
+  release();
+  await m.page.settle();
+  assert.equal(m.page.document.activeElement, m.$('#tabSequence'));
+});
+
+test('after a good save focus goes to the first field when it was in the bar', async (t) => {
+  const m = await modelsTab(t, { routes: okSave });
+  await editChat(m);
+  m.$('#btnSaveModels').focus();
+  await m.click('#btnSaveModels');
+  assert.equal(m.page.document.activeElement, m.$('#chatRoleProvider'));
+});
+
+test('an assistant notice stays in the bar past the Saved window and Discard clears it', async (t) => {
+  const m = await modelsTab(t, { routes: { 'PUT /api/settings': () => ({ ...okSave['PUT /api/settings'](), assistant_check: 'no key' }) } });
+  await editChat(m);
+  await m.click('#btnSaveModels');
+  t.mock.timers.tick(3100);
+  await m.page.settle();
+  assert.equal(barHidden(m), false);
+  assert.equal(m.$('#modelsSaveError').textContent, 'Assistant notice: no key');
+  await m.choose('#visionRoleProvider', 'openai');
+  await m.click('#btnDiscardModels');
+  assert.equal(m.$('#modelsSaveError').textContent, '');
+});
+
+test('returning to the tab clears an assistant notice and hides the bar', async (t) => {
+  const m = await modelsTab(t, { routes: { 'PUT /api/settings': () => ({ ...okSave['PUT /api/settings'](), assistant_check: 'no key' }) } });
+  await editChat(m);
+  await m.click('#btnSaveModels');
+  m.$('#tabSequence').click();
+  await m.page.settle();
+  m.$('#tabModels').click();
+  await m.page.settle();
+  assert.equal(m.$('#modelsSaveError').textContent, '');
+  assert.equal(barHidden(m), true);
+});
+
+test('a key error goes away when the provider changes or the tab is opened again', async (t) => {
+  const m = await modelsTab(t);
+  await m.choose('#chatRoleProvider', 'openai');
+  await m.click('#chatRoleKeySave');
+  assert.equal(m.$('#chatRoleKeyError').textContent, 'Paste the API key first.');
+  await m.choose('#chatRoleProvider', 'ollama');
+  assert.equal(m.$('#chatRoleKeyError').textContent, '');
+
+  await m.choose('#visionRoleProvider', 'openai');
+  await m.click('#visionRoleKeySave');
+  assert.equal(m.$('#visionRoleKeyError').textContent, 'Paste the API key first.');
+  await m.choose('#visionRoleProvider', 'ollama');
+  assert.equal(m.$('#visionRoleKeyError').textContent, '');
+
+  m.$('#chatRoleKeyError').textContent = 'x';
+  m.$('#visionRoleKeyError').textContent = 'x';
+  m.$('#visionConsentError').textContent = 'x';
+  m.$('#tabSequence').click();
+  await m.page.settle();
+  m.$('#tabModels').click();
+  await m.page.settle();
+  for (const id of ['#chatRoleKeyError', '#visionRoleKeyError', '#visionConsentError']) assert.equal(m.$(id).textContent, '', id);
+});
+
+test('saving a key after an assistant notice drops the notice and the bar', async (t) => {
+  const m = await modelsTab(t, { routes: {
+    'PUT /api/settings': () => ({ ...okSave['PUT /api/settings'](), assistant_check: 'no key' }),
+    'POST /api/assistant/key': () => ({ keys: { codex: 'keyring' }, key_hosts: {} }),
+  } });
+  await editChat(m);
+  await m.click('#btnSaveModels');
+  assert.equal(m.$('#modelsSaveError').textContent, 'Assistant notice: no key');
+  m.$('#chatRoleKeyInput').value = 'sk-test';
+  await m.click('#chatRoleKeySave');
+  assert.ok(m.page.requests.some((r) => r.path === '/api/assistant/key'), 'the key was sent');
+  assert.equal(m.$('#modelsSaveError').textContent, '');
+  assert.equal(barHidden(m), true);
 });

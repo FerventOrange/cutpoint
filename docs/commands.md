@@ -338,8 +338,8 @@ hard kill); a proxy you started with `cutpoint proxy` is left running. With the 
 consent granted for the role, the tab lists each account's advertised models (Refresh catalog asks
 again); Other model… takes any id.
 The tab works without a project, and
-one Save models saves both roles. Save models and Discard changes stay pinned at the top of the tab and
-are off until something changes; an Unsaved changes mark shows on the bar and the tab, and leaving the tab or
+one Save models saves both roles. Save models and Discard changes appear, centred and pinned at the top of the tab, once something changes
+(they hide again after a save or Discard, and the fields are locked while a save runs); an Unsaved changes mark shows below them and on the tab, and leaving the tab or
 closing the page with unsaved changes asks first (keys and permissions save on their own). "Rate frames with vision model"
 (off by default; saved as [`vision`](configuration.md#vision) in `config.json`) is there too:
 every analysis the UI starts, a first one or "Analyze again", uses it (ticked saves
