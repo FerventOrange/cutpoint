@@ -159,7 +159,7 @@ class EventTracker:
 
     @staticmethod
     def _flat_raw(fields: dict[str, Any]) -> str:
-        """The sighting's raw row text as its letters and digits only (no spaces), "" when it
+        """The sighting's raw row text as its upper-cased letters and digits only (no spaces), "" when it
         has none: the same row read again with another cut has the same one."""
         return norm(fields.get("raw") or "").replace(" ", "")
 
@@ -222,7 +222,7 @@ class EventTracker:
                 e["sightings"] += 1
                 e["_seen_t"] = t
                 e["_times"].append(t)
-                if flat:
+                if icon and flat:
                     e.setdefault("_raws", set()).add(flat)
                 if fields.get("confidence", 0) > e.get("confidence", 0):
                     # keep a player flag found in any reading

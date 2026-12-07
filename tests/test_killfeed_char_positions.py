@@ -226,6 +226,22 @@ def test_a_menu_tab_row_is_not_a_kill() -> None:
     assert _kills(img, text, xs) == []
 
 
+def test_an_unspaced_menu_tab_row_is_main_s_width_cut_kill() -> None:
+    """The same tabs with no space written between them: the break in the gap is unspaced, so
+    the line is cut by width and judged by the text only, as on main. That is a kill. It is the
+    owner's Q237 (main's verdict for such lines); an open optional question Q244 may revisit it."""
+    img = np.zeros((H, 340, 3), np.uint8)
+    chars: list[tuple[str, float]] = []
+    for word, x0, x1 in (("ZUNO", 5, 50), ("KARVE", 105, 160), ("TESSAMINEX", 235, 340)):
+        img[:, x0 - 5 : x1] = ORANGE
+        for i, ch in enumerate(word):
+            x = x0 + i * PITCH + PITCH / 2
+            chars.append((ch, x))
+            img[8:22, int(x) - 1 : int(x) + 1] = WHITE
+    text, xs = "".join(c for c, _ in chars), [x for _, x in chars]
+    assert _kills(img, text, xs) == [("ZUNOKARVETE", "SSAMINEX")]
+
+
 @pytest.mark.parametrize(
     ("right", "kill"), [([ORANGE, BLUE], False), ([ORANGE, ORANGE, ORANGE, ORANGE, BLUE], True)]
 )
@@ -1153,6 +1169,26 @@ def test_a_rejected_line_with_an_unspaced_break_is_cut_by_width(h: int, case: st
     assert sp is not None and main is not None and sp.by_width
     assert (sp.left, sp.right) == (main.left, main.right)
     assert _kills_of(line.img, line.text, line.xs) == _kills_of(line.img, line.text, None) != []
+
+
+def test_a_cut_by_width_line_is_judged_by_its_text_alone() -> None:
+    """A rejected line with an unspaced break in its gap keeps main's text rule: a left name of
+    three words is no name (at most 2 words a side), whatever its colours say."""
+    px = int(0.4 * 24)
+
+    def draw(img: np.ndarray, x0: int, h: int) -> None:
+        img[h // 5 : 4 * h // 5, x0 + h : x0 + h + px] = WHITE
+
+    line = Line(24, draw)
+    assert _kills_of(line.img, line.text, line.xs) != []  # two words at most: a kill
+    chars = list(zip(line.text, line.xs, strict=True))
+    for after in (3, 2):  # "Kipper" -> "Ki p per", a space between neighbouring characters
+        chars.insert(after, (" ", (chars[after - 1][1] + chars[after][1]) / 2))
+    text, xs = "".join(c for c, _ in chars), [x for _, x in chars]
+    assert text.startswith("Ki p per")
+    sp = icon_split(line.img, text, xs)
+    assert sp is not None and sp.by_width
+    assert _kills_of(line.img, text, xs) == []
 
 
 def test_a_line_with_a_shape_in_its_gap_is_not_cut_by_width() -> None:

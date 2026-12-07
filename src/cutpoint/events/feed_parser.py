@@ -252,8 +252,9 @@ def text_hue(bgr: np.ndarray) -> str | None:
 # ICON_JUMP character widths) left of the gap, or reaching into it from the left, is the left
 # name's, and so on the right; a run inside the gap (pale weapon text, a weapon bar read as
 # "-") is no name, and a run through the whole gap means the gap is inside a name (a name's
-# letters on terrain lose their colour): the line has no icon gap. Spaces do not decide:
-# OCR keeps or drops them with the text's size. Without positions (a read of another gate, an
+# letters on terrain lose their colour): the line has no icon gap. Spaces do not decide the cut:
+# OCR keeps or drops them with the text's size (the ICON_INK block below says where one is the
+# fallback for a line the coverage rule rejects). Without positions (a read of another gate, an
 # RapidOCR without them) the characters are shared out by the widths on both sides and the cut
 # moved to the nearest word boundary within ICON_SNAP characters (a space wins a tie), as
 # before. Only the widest gap counts: when it is no
@@ -645,7 +646,7 @@ def icon_split(
                     trimmed.append(text[lo:hi].strip())
                 names = (trimmed[0], trimmed[1])
     if names is None:
-        if not _NO_POSITIONS:
+        if not by_width and not _NO_POSITIONS:
             _NO_POSITIONS.append(True)
             logger.debug("an icon line without character positions: cut by width")
         t = text.strip()
