@@ -575,7 +575,19 @@ big-text area) land in the same places on screen as in the footage the preset wa
 The screen is split into a grid of 16 x 12 cells; per cell, the check counts the share of
 gameplay frames with edge text in it and compares the two grids (cosine similarity, at least
 0.57 fits; the preset's regions play no part). Discovery stores the preset's grid in the preset
-(`discovery.fit_ref`). A preset without one (written by hand, or by an older version) decides
+(`discovery.fit_ref`). On footage that is not 16:9, the grid and the menu test are those of
+the game picture inside the black bars, so a letterboxed or vertical recording's HUD lands in
+the same cells as on 16:9 footage; the preset keeps that picture (`fit_ref.picture`, none for
+16:9). A preset's regions only match the picture it was discovered on, so a source whose
+picture differs (an edge more than 1% of the 1920 x 1080 reference away: 19 px across, 11 px
+down) does not fit, even with too little edge text to tell, and sources of different pictures
+never fit one group; the INFO line then says `its picture differs from the preset's (size or
+place in the frame)` instead of a score. A preset whose `fit_ref` was made before it kept the
+picture and that is not known to be of 16:9 footage (non-16:9, or its
+`discovery.source_resolution` missing or unreadable) gets its `fit_ref` made again once from
+this project's `discovery/<key>` frames when they are still there (no OCR; its regions stay);
+otherwise it is compared in reference cells, as before, and never makes a misfit for the
+picture. A preset without a `fit_ref` (written by hand, or by an older version) decides
 nothing: its sources keep the first guess. To give an older preset the fit check, run
 `cutpoint events <project> --discover-regions` on a folder
 where that game is the majority: discovery runs again and its sources are compared with each

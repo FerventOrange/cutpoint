@@ -210,13 +210,19 @@ def test_the_menu_grid_is_the_picture(pic):
     assert not [k for k, _ in got["regions"] if k == "notice"]
 
 
-def test_the_hud_fit_check_keeps_the_reference_menu_grid():
-    """The fit check's frames (it reads OCR records without a picture) keep the reference's
-    menu test, so its grid fingerprint is as before."""
+def test_the_hud_fit_check_follows_the_picture_menu_grid():
+    """#1591: the fit check's records carry their picture, so its grid (``discovery.fit_ref``)
+    is made from the frames the picture's menu grid picks, as discovery's are: a menu over a
+    letterboxed picture's centre is no gameplay. The reference's grid (used for it before
+    #1591) took all 160 frames, those 32 menu frames among them, as gameplay."""
+    from cutpoint.events import game_fit  # noqa: PLC0415
+
     frames = _on(_menu(), LETTERBOX)
     params = DiscoverParams()
-    assert len(gameplay_frames(frames, params, on_picture=False)) == len(frames)
-    assert len(gameplay_frames(frames, params)) == len(frames) - 32
+    assert len(frames) == 160
+    kept = gameplay_frames(frames, params)
+    assert len(kept) == 128
+    assert game_fit.profile(kept, params.min_score).frames == 128
 
 
 def _wide_notice(w: int) -> list[dict[str, Any]]:

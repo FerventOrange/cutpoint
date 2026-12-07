@@ -13,13 +13,24 @@ region (:func:`edge_boxes`). The signal is a grid of :data:`GRID_W` x :data:`GRI
 over the reference frame: per cell, the share of gameplay frames with an edge box centred
 in it (:meth:`Profile.grid`). The preset's regions play no part.
 
+A frame that is not 16:9 can show a smaller picture between black bars of its own (``picture``
+of its OCR record, :mod:`cutpoint.events.picture`): its boxes count as if that picture filled
+the reference (:func:`_centre`), on its menu grid too, so a letterboxed HUD lands in the same
+edge cells as on 16:9 footage (#1591). 16:9 frames are counted as they are. A profile and the
+``fit_ref`` made from it keep the picture most of their frames show (``picture``, none for
+16:9). The preset's regions are reference px of the picture it was discovered on, so a source
+on another picture (an edge more than 1% of the reference away, :func:`same_picture`) does not
+fit it, nor the sources of another picture in one run (:func:`split_group`), whatever the
+grids: it gets a key and a discovery of its own.
+
 A source fits a reference when the cosine of the two grids is at least :data:`TAU_GRID`.
 The reference is the other sources of the same discovery run (:func:`split_group`) or the
 preset's ``discovery.fit_ref``, which discovery writes (:meth:`Profile.ref`). A preset
 without a grid ``fit_ref`` (none, or the per-region one of an earlier version) decides
 nothing: its sources keep the guess until a discovery writes one (:func:`against_ref`).
 Too little evidence (fewer than :data:`MIN_FRAMES` gameplay frames or :data:`MIN_BOXES`
-edge boxes) decides nothing either: the guess stays.
+edge boxes) decides nothing either: the guess stays, unless the source's frames show another
+picture (that decides first, whatever the evidence).
 
 No game names and no game-specific parsing: only positions of text boxes.
 """
@@ -29,10 +40,11 @@ from __future__ import annotations
 import contextlib
 import math
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from cutpoint.events.discover import (
     MENU_CELL_H,
@@ -41,8 +53,10 @@ from cutpoint.events.discover import (
     REF_W,
     DiscoverParams,
     _ocr_frames,
+    _picture,
     plan_bursts,
 )
+from cutpoint.events.picture import FULL, Picture
 from cutpoint.events.regions import Region, bigtext_region
 
 # the edge-cell grid of the signal (columns, rows over REF_W x REF_H)
@@ -57,36 +71,65 @@ MIN_BOXES = 15
 # SAMPLE_BURSTS bursts of its own (DiscoverParams.burst_frames frames each)
 TOP_UP_FRAMES = 8
 SAMPLE_BURSTS = 2
+# two pictures are one when each edge is at most 1% of the reference's width (x) or height (y)
+# from the other's: 19 and 11 px (#1591)
+PICTURE_TOL_X = round(REF_W / 100)
+PICTURE_TOL_Y = round(REF_H / 100)
 
 
-def _inside(b: dict[str, Any], r: Region) -> bool:
+def same_picture(a: Picture, b: Picture) -> bool:
+    """Whether pictures ``a`` and ``b`` are one: each edge within :data:`PICTURE_TOL_X` or
+    :data:`PICTURE_TOL_Y` reference px."""
+    return (
+        abs(a.x - b.x) <= PICTURE_TOL_X
+        and abs(a.x + a.w - b.x - b.w) <= PICTURE_TOL_X
+        and abs(a.y - b.y) <= PICTURE_TOL_Y
+        and abs(a.y + a.h - b.y - b.h) <= PICTURE_TOL_Y
+    )
+
+
+def _centre(b: dict[str, Any], pic: Picture = FULL) -> tuple[float, float]:
+    """A box's centre in the reference as if its frame's picture ``pic`` filled it; on
+    :data:`~cutpoint.events.picture.FULL` (16:9) as it is."""
     cx, cy = (b["x0"] + b["x1"]) / 2, (b["y0"] + b["y1"]) / 2
+    if pic == FULL:
+        return cx, cy
+    return (cx - pic.x) * REF_W / pic.w, (cy - pic.y) * REF_H / pic.h
+
+
+def _inside(b: dict[str, Any], r: Region, pic: Picture = FULL) -> bool:
+    cx, cy = _centre(b, pic)
     return r.x <= cx <= r.x + r.w and r.y <= cy <= r.y + r.h
 
 
 def edge_boxes(frame: dict[str, Any], min_score: float) -> list[dict[str, Any]]:
     """The boxes of an OCR record that count: score at least ``min_score``, two letters
     or digits, centred in an outer cell of the 8 x 6 menu grid and not in the big-text
-    region."""
+    region (both of the frame's picture, :func:`_centre`)."""
     big = bigtext_region()
+    pic = _picture(frame)
     out = []
     for b in frame.get("boxes", []):
         if float(b.get("score", 0)) < min_score:
             continue
         if sum(c.isalnum() for c in str(b.get("text", ""))) < 2:
             continue
-        gx = int((b["x0"] + b["x1"]) / 2 // MENU_CELL_W)
-        gy = int((b["y0"] + b["y1"]) / 2 // MENU_CELL_H)
+        cx, cy = _centre(b, pic)
+        if pic != FULL and not (0 <= cx < REF_W and 0 <= cy < REF_H):
+            continue  # in the bars, outside the picture (captions of a vertical recording)
+        gx = int(cx // MENU_CELL_W)
+        gy = int(cy // MENU_CELL_H)
         if 1 <= gx <= 6 and 1 <= gy <= 4:
             continue
-        if not _inside(b, big):
+        if not _inside(b, big, pic):
             out.append(b)
     return out
 
 
-def _cell(b: dict[str, Any]) -> str | None:
-    """The grid cell (``"x,y"``) of a box's centre; None outside the reference frame."""
-    cx, cy = (b["x0"] + b["x1"]) / 2, (b["y0"] + b["y1"]) / 2
+def _cell(b: dict[str, Any], pic: Picture = FULL) -> str | None:
+    """The grid cell (``"x,y"``) of a box's centre on its frame's picture ``pic``
+    (:func:`_centre`); None outside it."""
+    cx, cy = _centre(b, pic)
     if not (0 <= cx < REF_W and 0 <= cy < REF_H):
         return None
     return f"{int(cx * GRID_W / REF_W)},{int(cy * GRID_H / REF_H)}"
@@ -101,17 +144,30 @@ class Profile:
         boxes: Edge boxes (:func:`edge_boxes`).
         seen: Per grid cell (``"x,y"``): frames with an edge box centred in it (cells
             with one only).
+        picture: The picture most of the frames show (its key), None for 16:9 (FULL); a
+            sum keeps that of the side with more frames (callers sum one picture only).
     """
 
     frames: int = 0
     boxes: int = 0
     seen: tuple[tuple[str, int], ...] = ()
+    picture: tuple[int, ...] | None = None
 
     def __add__(self, other: Profile) -> Profile:
         seen = dict(self.seen)
         for cell, n in other.seen:
             seen[cell] = seen.get(cell, 0) + n
-        return Profile(self.frames + other.frames, self.boxes + other.boxes, tuple(seen.items()))
+        return Profile(
+            self.frames + other.frames,
+            self.boxes + other.boxes,
+            tuple(seen.items()),
+            self.picture if self.frames >= other.frames else other.picture,
+        )
+
+    @property
+    def pic(self) -> Picture:
+        """The :class:`~cutpoint.events.picture.Picture` of ``picture``."""
+        return Picture.from_key(self.picture)
 
     def grid(self) -> dict[str, float]:
         """Per cell, the share of gameplay frames with an edge box in it."""
@@ -122,31 +178,36 @@ class Profile:
         return bool(self.seen) and self.frames >= MIN_FRAMES and self.boxes >= MIN_BOXES
 
     def ref(self) -> dict[str, Any]:
-        """The ``discovery.fit_ref`` of a preset made from these frames."""
+        """The ``discovery.fit_ref`` of a preset made from these frames (``picture`` only
+        when it is not 16:9's)."""
         return {
             "cells": [GRID_W, GRID_H],
             "grid": {cell: round(v, 3) for cell, v in sorted(self.grid().items())},
             "frames": self.frames,
             "boxes": self.boxes,
-        }
+        } | ({"picture": list(self.picture)} if self.picture is not None else {})
 
 
 def profile(frames: Iterable[dict[str, Any]], min_score: float) -> Profile:
     """The :class:`Profile` of gameplay ``frames`` (OCR records); each cell counts once
-    per frame."""
+    per frame, its boxes on the frame's picture (:func:`_centre`)."""
     n = boxes = 0
     seen: dict[str, int] = {}
+    pics: Counter[Picture] = Counter()
     for f in frames:
         n += 1
+        pic = _picture(f)
+        pics[pic] += 1
         hit: set[str] = set()
         for b in edge_boxes(f, min_score):
             boxes += 1
-            cell = _cell(b)
+            cell = _cell(b, pic)
             if cell is not None:
                 hit.add(cell)
         for cell in hit:
             seen[cell] = seen.get(cell, 0) + 1
-    return Profile(n, boxes, tuple(seen.items()))
+    common = pics.most_common(1)[0][0] if pics else FULL
+    return Profile(n, boxes, tuple(seen.items()), None if common == FULL else tuple(common.key()))
 
 
 def cosine(a: dict[str, float], b: dict[str, float]) -> float | None:
@@ -161,12 +222,14 @@ def cosine(a: dict[str, float], b: dict[str, float]) -> float | None:
 @dataclass(frozen=True)
 class Fit:
     """A conclusive fit test: ``ok`` and the numbers it was decided on. ``score`` is the
-    grid cosine; ``ref`` is ``run`` (other sources of this run) or ``preset``."""
+    grid cosine; ``ref`` is ``run`` (other sources of this run) or ``preset``.
+    ``other_picture``: a misfit for its picture (:func:`same_picture`), ``score`` 0."""
 
     ok: bool
     score: float
     frames: int
     ref: str
+    other_picture: bool = False
 
     def record(self) -> dict[str, Any]:
         """The ``fit`` of a ``game_keys.json`` entry."""
@@ -180,17 +243,36 @@ def _relative(p: Profile, grid: dict[str, float], ref: str) -> Fit | None:
     return Fit(cos >= TAU_GRID, cos, p.frames, ref)
 
 
-def valid_ref(ref: Any) -> bool:
+def valid_ref(ref: Any) -> TypeGuard[dict[str, Any]]:
     """Whether ``ref`` is a usable ``discovery.fit_ref``: a grid of this signal (not the
     per-region ``occ`` of an earlier version, nor one of other cells), each value a share
-    from 0 to 1 (NaN is not)."""
+    from 0 to 1 (NaN is not), and a ``picture``, when it has one, of four whole numbers with a
+    width and height (none: 16:9, or a ref made before #1591)."""
     if not isinstance(ref, dict) or ref.get("cells") != [GRID_W, GRID_H]:
+        return False
+    if "picture" in ref and not _valid_picture(ref["picture"]):
         return False
     grid = ref.get("grid")
     return isinstance(grid, dict) and all(
         _valid_cell(k) and isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v <= 1
         for k, v in grid.items()
     )
+
+
+def _valid_picture(key: Any) -> bool:
+    """Whether ``key`` is a picture's key (:meth:`~cutpoint.events.picture.Picture.key`)."""
+    return (
+        isinstance(key, list)
+        and len(key) == 4
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in key)
+        and key[2] > 0
+        and key[3] > 0
+    )
+
+
+def ref_picture(ref: dict[str, Any]) -> Picture:
+    """The picture of a valid ``fit_ref`` (:func:`valid_ref`): FULL without ``picture``."""
+    return Picture.from_key(ref.get("picture"))
 
 
 def _valid_cell(key: Any) -> bool:
@@ -200,16 +282,28 @@ def _valid_cell(key: Any) -> bool:
 
 
 def against_ref(p: Profile, ref: Any) -> Fit | None:
-    """Fit of a source's profile to a preset's ``fit_ref``. None: too little evidence, or
-    no grid ``fit_ref`` (missing, or of an earlier version) to compare with."""
-    if not p.enough() or not valid_ref(ref):
+    """Fit of a source's profile to a preset's ``fit_ref``; a misfit when the source's picture
+    is not the ref's (:func:`same_picture`; a ref without one is 16:9's), also on too little
+    evidence. None: too little evidence, or no grid ``fit_ref`` (missing, or of an earlier
+    version) to compare with."""
+    if not valid_ref(ref):
+        return None
+    # the picture decides before the evidence (#1591): the preset's regions do not match
+    # another picture, however few frames show it
+    if p.frames and not same_picture(p.pic, ref_picture(ref)):
+        return Fit(False, 0.0, p.frames, "preset", other_picture=True)
+    if not p.enough():
         return None
     return _relative(p, {k: float(v) for k, v in ref["grid"].items()}, "preset")
 
 
 def against_run(p: Profile, other: Profile) -> Fit | None:
-    """Fit of a source's profile to another profile of this run (``ref`` ``run``). None:
-    too little evidence in ``p``."""
+    """Fit of a source's profile to another profile of this run (``ref`` ``run``); a misfit
+    when ``other`` has frames of another picture (:func:`same_picture`), also on too little
+    evidence in ``p``. None: too little evidence in ``p``."""
+    # the picture decides before the evidence (#1591): never one group over two pictures
+    if p.frames and other.frames and not same_picture(p.pic, other.pic):
+        return Fit(False, 0.0, p.frames, "run", other_picture=True)
     if not p.enough():
         return None
     return _relative(p, other.grid(), "run")
@@ -221,8 +315,9 @@ def split_group(
     """Which sources of one discovery run fit together: the largest group leads.
 
     A group grows from a seed (a source with enough evidence): its profile starts as the
-    seed plus the ``fixed`` sources (decided before, never tested); the others, longest
-    first, join when their grid fits the group's, which then pools them too. Each source
+    seed plus the ``fixed`` sources (decided before, never tested) of the seed's picture
+    (:func:`same_picture`); the others, longest first, join when their picture is the seed's
+    and their grid fits the group's, which then pools them too. Each source
     with enough evidence is tried as the seed; the group with the most gameplay frames in
     total wins, so the game most of the run shows keeps the key even when one source of
     another game is the longest. Ties: the group of more sources, then the seed with more
@@ -231,7 +326,8 @@ def split_group(
     Returns:
         Per source not in ``fixed``: its :class:`Fit` (``ref`` ``run``) against the
         winning group, or None when there is too little evidence (its own, or no source
-        has enough).
+        has enough); a source of too little evidence with frames of another picture than the
+        winning group's is a misfit (``other_picture``, #1591).
     """
     order = sorted(profiles, key=lambda k: (-durations.get(k, 0.0), k))
     usable = [k for k in order if profiles[k].enough()]
@@ -244,6 +340,8 @@ def split_group(
         group, members, fits = profiles[seed], 1, {}
         for k in fixed:
             if k != seed and k in profiles:
+                if profiles[k].frames and not same_picture(profiles[k].pic, group.pic):
+                    continue  # never one group over two pictures (#1591)
                 group += profiles[k]
                 members += 1
         if seed not in fixed:
@@ -261,6 +359,11 @@ def split_group(
     grown = [(i, seed, *grow(seed)) for i, seed in enumerate(usable)]
     best = max(grown, key=lambda g: (g[2].frames, g[3], profiles[g[1]].frames, -g[0]))
     out.update(best[4])
+    # the picture decides before the evidence (#1591): a source with too few frames of another
+    # picture than the winning group's does not fit it either
+    for k in order:
+        if k not in fixed and k not in best[4]:
+            out[k] = against_run(profiles[k], best[2])
     return out
 
 
@@ -294,6 +397,8 @@ __all__ = [
     "cosine",
     "edge_boxes",
     "profile",
+    "ref_picture",
+    "same_picture",
     "sample_frames",
     "split_group",
 ]
