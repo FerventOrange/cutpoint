@@ -228,8 +228,7 @@ def test_a_menu_tab_row_is_not_a_kill() -> None:
 
 def test_an_unspaced_menu_tab_row_is_main_s_width_cut_kill() -> None:
     """The same tabs with no space written between them: the break in the gap is unspaced, so
-    the line is cut by width and judged by the text only, as on main. That is a kill. It is the
-    owner's Q237 (main's verdict for such lines); an open optional question Q244 may revisit it."""
+    the line is cut by width and judged by the text only, as on main. That is a kill (#1596)."""
     img = np.zeros((H, 340, 3), np.uint8)
     chars: list[tuple[str, float]] = []
     for word, x0, x1 in (("ZUNO", 5, 50), ("KARVE", 105, 160), ("TESSAMINEX", 235, 340)):
