@@ -546,6 +546,17 @@
       <div id="panelModels" class="side-panel models" role="tabpanel" aria-labelledby="tabModels" hidden>
         <h2 class="vh">Models</h2>
 
+        <!-- Save and Discard stay at the top of the column while it scrolls (#1617) -->
+        <div class="models-save">
+          <div class="models-save-row">
+            <button type="button" id="btnSaveModels" class="btn primary" disabled>Save models</button>
+            <button type="button" id="btnDiscardModels" class="btn outline" disabled>Discard changes</button>
+            <span id="modelsUnsaved" class="models-unsaved" hidden><span aria-hidden="true">• </span>Unsaved changes</span>
+          </div>
+          <p id="modelsSaveStatus" class="hint" role="status"></p>
+          <p id="modelsError" class="error" role="alert"></p>
+        </div>
+
         <!-- Chat Role -->
         <fieldset class="panel models-section">
           <legend>Chat role</legend>
@@ -630,12 +641,6 @@
           </fieldset>
           <p id="visionConsentStatus" class="hint" role="status"></p>
         </fieldset>
-
-        <div class="models-save">
-          <button type="button" id="btnSaveModels" class="btn primary">Save models</button>
-          <p id="modelsSaveStatus" class="hint" role="status"></p>
-          <p id="modelsError" class="error" role="alert"></p>
-        </div>
 
         <!-- Connected Accounts / Subscriptions -->
         <fieldset class="panel models-section">

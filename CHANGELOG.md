@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Models tab keeps Save models and a new Discard changes button pinned at the top, shows an Unsaved changes mark, and asks before you leave the tab or close the page with unsaved model changes (#1617).
+
 - The Storyboard shows the AI Chat's suggested clips in place while a proposal is previewed, and marks the clips an applied change added as New until the next edit (#1578).
 
 - HUD discovery's vision labels name a player's own score popup, whose kill lines count as the player's kills, and place regions on the game picture inside black bars; every discovered game is labelled again once; a popup line naming the player's killer is not their kill (#1534, #1559, #1576).

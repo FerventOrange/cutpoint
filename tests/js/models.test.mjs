@@ -102,8 +102,7 @@ test('save: nothing changed sends nothing; a required model left empty is refuse
     routes: { 'PUT /api/settings': reply(400, { detail: 'model not allowed' }) },
   });
   const puts = () => m.page.requests.filter((r) => r.method === 'PUT').length;
-  await m.click('#btnSaveModels');
-  assert.equal(m.$('#modelsSaveStatus').textContent, 'No changes to save.');
+  assert.equal(m.$('#btnSaveModels').disabled, true, 'nothing changed: Save is off');
   assert.equal(puts(), 0);
 
   await m.choose('#chatRoleProvider', 'openai'); // a model is required, none chosen
@@ -114,6 +113,7 @@ test('save: nothing changed sends nothing; a required model left empty is refuse
   await m.choose('#chatRoleProvider', 'ollama');
   await m.choose('#chatRoleModel', m.optionValues('#chatRoleModel').at(-1)); // Other model…
   m.$('#chatRoleModelOther').value = 'llama-x';
+  m.$('#chatRoleModelOther').dispatchEvent(new m.page.window.Event('input'));
   await m.click('#btnSaveModels');
   assert.equal(puts(), 1);
   assert.equal(m.$('#modelsError').textContent, 'model not allowed');
@@ -638,4 +638,187 @@ test('a login asks for the logged-in subscriptions\' model lists again, without 
   await m.page.settle();
   assert.equal(m.$('#modelsSubsStatus').textContent, 'Logged in.');
   assert.equal(asked(), 2, 'the login lists codex again');
+});
+
+// Save and Discard stay at the top, dirty tracking and the leave guard (#1617)
+const dirtyState = (m) => ({
+  save: !m.$('#btnSaveModels').disabled,
+  discard: !m.$('#btnDiscardModels').disabled,
+  marker: !m.$('#modelsUnsaved').hidden,
+  dot: m.$('#tabModels').classList.contains('unsaved'),
+  label: m.$('#tabModels').getAttribute('aria-label'),
+});
+
+test('the bar is the first thing in the panel and clean after load: Save and Discard are off, no marker', async (t) => {
+  const m = await modelsTab(t);
+  const panel = m.$('#panelModels');
+  assert.ok(panel.querySelector('.models-save').compareDocumentPosition(panel.querySelector('fieldset')) & 4, 'before the first section');
+  assert.deepEqual(dirtyState(m), { save: false, discard: false, marker: false, dot: false, label: null });
+  assert.equal(m.$('#modelsSaveStatus').getAttribute('role'), 'status');
+  assert.equal(m.$('#modelsError').getAttribute('role'), 'alert');
+});
+
+test('changing a provider or the enabled box marks the form unsaved; Discard restores it and writes nothing', async (t) => {
+  const m = await modelsTab(t);
+  await m.choose('#chatRoleProvider', 'openai');
+  assert.deepEqual(dirtyState(m), { save: true, discard: true, marker: true, dot: true, label: 'Models, unsaved changes' });
+  m.$('#visionRoleEnabled').checked = true;
+  m.$('#visionRoleEnabled').dispatchEvent(new m.page.window.Event('change'));
+
+  await m.click('#btnDiscardModels');
+  assert.equal(m.$('#chatRoleProvider').value, 'ollama');
+  assert.equal(m.$('#visionRoleEnabled').checked, false);
+  assert.equal(m.$('#chatRoleKey').hidden, true, 'the key field follows the restored provider');
+  assert.deepEqual(dirtyState(m), { save: false, discard: false, marker: false, dot: false, label: null });
+  assert.equal(m.page.requests.filter((r) => r.method === 'PUT').length, 0);
+  m.page.assertNoUnhandled();
+});
+
+test('a model typed under Other counts as a change; saving it makes the form clean', async (t) => {
+  const m = await modelsTab(t, {
+    routes: { 'PUT /api/settings': (req) => ({ ...settings(), assistant: { ...settings().assistant, model: req.body.assistant.model } }) },
+  });
+  await m.choose('#chatRoleModel', m.optionValues('#chatRoleModel').at(-1));
+  assert.equal(dirtyState(m).save, false, 'Other with nothing typed is still the default');
+  m.$('#chatRoleModelOther').value = 'llama-x';
+  m.$('#chatRoleModelOther').dispatchEvent(new m.page.window.Event('input'));
+  assert.equal(dirtyState(m).save, true);
+
+  await m.click('#btnSaveModels');
+  assert.equal(m.$('#modelsSaveStatus').textContent, 'Models saved successfully.');
+  assert.deepEqual(dirtyState(m), { save: false, discard: false, marker: false, dot: false, label: null });
+});
+
+test('a failed save keeps the form unsaved', async (t) => {
+  const m = await modelsTab(t, { routes: { 'PUT /api/settings': reply(400, { detail: 'nope' }) } });
+  await m.choose('#chatRoleProvider', 'codex');
+  await m.choose('#chatRoleModel', m.optionValues('#chatRoleModel').at(-1));
+  m.$('#chatRoleModelOther').value = 'x';
+  m.$('#chatRoleModelOther').dispatchEvent(new m.page.window.Event('input'));
+  await m.click('#btnSaveModels');
+  assert.equal(m.$('#modelsError').textContent, 'nope');
+  assert.equal(dirtyState(m).save, true);
+});
+
+test('leaving the Models tab asks only when it has unsaved changes; yes discards them, no stays', async (t) => {
+  const m = await modelsTab(t);
+  const asked = answerConfirms(m.page, [false, true]);
+  const to = async (id) => { m.$(id).click(); await m.page.settle(); };
+
+  await to('#tabSequence'); // clean: no question
+  assert.equal(asked.length, 0);
+  await to('#tabModels');
+
+  await m.choose('#chatRoleProvider', 'openai');
+  await to('#tabSequence'); // answered no
+  assert.equal(asked.length, 1);
+  assert.equal(m.$('#tabModels').getAttribute('aria-selected'), 'true');
+  assert.equal(m.$('#chatRoleProvider').value, 'openai');
+
+  await to('#tabSequence'); // answered yes
+  assert.equal(asked.length, 2);
+  assert.equal(m.$('#tabSequence').getAttribute('aria-selected'), 'true');
+  assert.equal(m.$('#chatRoleProvider').value, 'ollama');
+  assert.equal(dirtyState(m).dot, false);
+});
+
+test('closing the page warns only while the Models tab has unsaved changes', async (t) => {
+  const m = await modelsTab(t);
+  const unload = () => {
+    const e = new m.page.window.Event('beforeunload', { cancelable: true });
+    m.page.window.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  assert.equal(unload(), false);
+  await m.choose('#chatRoleProvider', 'openai');
+  assert.equal(unload(), true);
+});
+
+// Review of #1617: key and consent buttons, a failed load, focus, saving in flight, arrow keys
+test('saving or clearing a key leaves the form clean and Discard off', async (t) => {
+  const st = apiSettings();
+  st.assistant.provider = 'openai';
+  const m = await modelsTab(t, {
+    st,
+    routes: {
+      'POST /api/assistant/key': () => ({ keys: { ...st.assistant.keys, openai: 'keyring' }, key_hosts: st.assistant.key_hosts }),
+      'POST /api/assistant/key/clear': () => ({ keys: { ...st.assistant.keys }, key_hosts: st.assistant.key_hosts }),
+    },
+  });
+  m.$('#chatRoleKeyInput').value = 'sk-test';
+  await m.click('#chatRoleKeySave');
+  assert.ok(m.page.requests.some((r) => r.path === '/api/assistant/key'));
+  assert.deepEqual(dirtyState(m), { save: false, discard: false, marker: false, dot: false, label: null });
+  await m.click('#chatRoleKeyClear');
+  assert.ok(m.page.requests.some((r) => r.path === '/api/assistant/key/clear'));
+  assert.deepEqual(dirtyState(m), { save: false, discard: false, marker: false, dot: false, label: null });
+});
+
+test('a failed load of the settings leaves Save and Discard off', async (t) => {
+  const m = await modelsTab(t, { routes: { 'GET /api/settings': reply(500, { detail: 'down' }) } });
+  assert.equal(m.$('#modelsError').textContent, 'down');
+  assert.deepEqual(dirtyState(m), { save: false, discard: false, marker: false, dot: false, label: null });
+});
+
+test('Discard after picking a hosted vision provider brings back the saved consent panel', async (t) => {
+  const key = 'vision-v2:openai@api.openai.com';
+  const m = await apiTab(t, { visionProvider: 'openai', consent: { key, needed: true, host: 'api.openai.com', missing_key: null } });
+  assert.equal(m.$('#visionConsent').hidden, false);
+  await m.choose('#visionRoleProvider', 'ollama');
+  assert.equal(m.$('#visionConsent').hidden, true);
+  await m.click('#btnDiscardModels');
+  assert.equal(m.$('#visionRoleProvider').value, 'openai');
+  assert.equal(m.$('#visionConsent').hidden, false);
+  assert.match(m.$('#visionConsentTitle').textContent, /Send video frames to api\.openai\.com\?/);
+});
+
+test('arrow keys off the Models tab ask while unsaved; Cancel keeps the tab and its focus', async (t) => {
+  const m = await modelsTab(t);
+  const asked = answerConfirms(m.page, [false]);
+  await m.choose('#chatRoleProvider', 'openai');
+  m.$('#tabModels').focus();
+  m.$('#tabModels').dispatchEvent(new m.page.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+  await m.page.settle();
+  assert.equal(asked.length, 1);
+  assert.equal(m.$('#tabModels').getAttribute('aria-selected'), 'true');
+  assert.equal(m.d.activeElement, m.$('#tabModels'));
+  assert.equal(m.$('#chatRoleProvider').value, 'openai', 'nothing was discarded');
+});
+
+test('leaving the tab while a save is in flight asks nothing (the save finishes on its own)', async (t) => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const m = await modelsTab(t, {
+    routes: { 'PUT /api/settings': async () => { await gate; return { ...settings(), assistant: { ...settings().assistant, provider: 'openai', model: 'm' } }; } },
+  });
+  const asked = answerConfirms(m.page, [true]);
+  await m.choose('#chatRoleProvider', 'openai');
+  await m.choose('#chatRoleModel', m.optionValues('#chatRoleModel').at(-1));
+  m.$('#chatRoleModelOther').value = 'm';
+  m.$('#chatRoleModelOther').dispatchEvent(new m.page.window.Event('input'));
+  m.$('#btnSaveModels').click();
+  await m.page.settle();
+  m.$('#tabSequence').click();
+  await m.page.settle();
+  assert.equal(asked.length, 0);
+  assert.equal(m.$('#tabSequence').getAttribute('aria-selected'), 'true');
+  release();
+  await m.page.settle();
+  assert.equal(m.$('#chatRoleProvider').value, 'openai', 'the saved value was not put back');
+});
+
+test('after Discard or a successful Save, focus moves from the button that turned off to the first field', async (t) => {
+  const m = await modelsTab(t, {
+    routes: { 'PUT /api/settings': (req) => ({ ...settings(), vision_assistant: { ...settings().vision_assistant, provider: req.body.vision_assistant.provider } }) },
+  });
+  await m.choose('#visionRoleProvider', 'openai');
+  m.$('#btnDiscardModels').focus();
+  await m.click('#btnDiscardModels');
+  assert.equal(m.d.activeElement, m.$('#chatRoleProvider'));
+
+  await m.choose('#visionRoleProvider', 'codex');
+  m.$('#btnSaveModels').focus();
+  await m.click('#btnSaveModels');
+  assert.equal(m.$('#btnSaveModels').disabled, true);
+  assert.equal(m.d.activeElement, m.$('#chatRoleProvider'));
 });

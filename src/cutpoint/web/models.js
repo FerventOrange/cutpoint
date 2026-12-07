@@ -271,6 +271,7 @@ function renderRoleModelList(role, model) {
   sel.value = value;
   if (!typing && value !== AI_OTHER) input.value = '';
   otherField.hidden = value !== AI_OTHER;
+  renderModelsDirty();
 }
 
 // The answers of /api/assistant/models by provider and role, shared by the role lists and
@@ -769,6 +770,7 @@ function fillChatRoleSettings(a) {
   $('#chatRoleKeyInput').value = '';
   renderChatRoleFields(a.model);
   loadRoleModels('chat', false);
+  rebaseModels();
 }
 
 function fillVisionRoleSettings(v, enabled, defaultLocalModel, consent) {
@@ -796,6 +798,7 @@ function fillVisionRoleSettings(v, enabled, defaultLocalModel, consent) {
   renderVisionRoleFields(S.visionAi.model);
   renderVisionConsent();
   loadRoleModels('vision', false);
+  rebaseModels();
 }
 
 async function loadModelsSettings() {
@@ -811,7 +814,73 @@ async function loadModelsSettings() {
   return true;
 }
 
+/** What the form changes against the last saved or loaded values (the `dataset.saved` of each field): what Save sends. */
+function modelsChanges() {
+  const chatChanged = $('#chatRoleProvider').value !== $('#chatRoleProvider').dataset.saved
+    || getChatModel() !== ($('#chatRoleModel').dataset.saved ?? '');
+  const visionEnabledChanged = $('#visionRoleEnabled').checked !== ($('#visionRoleEnabled').dataset.saved === 'true');
+  const visionChanged = $('#visionRoleProvider').value !== $('#visionRoleProvider').dataset.saved
+    || getVisionModel() !== ($('#visionRoleModel').dataset.saved ?? '');
+  return { chatChanged, visionEnabledChanged, visionChanged };
+}
+
+let saving = false;
+
+/** The form as it is now; the baseline is the form after the last load, save or discard, so a saved value the lists cannot show never counts as a change. */
+const formSignature = () => JSON.stringify([
+  $('#chatRoleProvider').value, getChatModel(), $('#visionRoleEnabled').checked, $('#visionRoleProvider').value, getVisionModel(),
+]);
+let baseline = null;
+
+function rebaseModels() {
+  baseline = formSignature();
+  renderModelsDirty();
+}
+
+/** True while Save is writing: leaving the tab then has nothing left to discard. */
+export const modelsSaving = () => saving;
+
+/** Keyboard focus was on Save or Discard, which turn off once the form is clean: it goes to the first field, where the user was working (the status line is not focusable). */
+const focusInBar = () => $('.models-save').contains(document.activeElement);
+const focusForm = () => $('#chatRoleProvider').focus({ preventScroll: true });
+
+/** True while the Models tab has changes that Save would write (#1617). Key and consent buttons save on their own and do not count. */
+export function modelsDirty() {
+  return baseline !== null && formSignature() !== baseline;
+}
+
+/** Save and Discard follow the dirty state; the bar and the tab say "Unsaved changes" only then. */
+function renderModelsDirty() {
+  if (!$('#btnSaveModels')) return;
+  const dirty = modelsDirty();
+  $('#btnSaveModels').disabled = saving || !dirty;
+  $('#btnDiscardModels').disabled = saving || !dirty;
+  $('#modelsUnsaved').hidden = !dirty;
+  $('#tabModels').classList.toggle('unsaved', dirty);
+  if (dirty) $('#tabModels').setAttribute('aria-label', 'Models, unsaved changes');
+  else $('#tabModels').removeAttribute('aria-label'); // the visible text is the name again
+}
+
+/** Put every field Save would save back to its last saved or loaded value; the renders are those of the first load. Writes nothing. */
+export function discardModels() {
+  const hadFocus = focusInBar();
+  const chat = $('#chatRoleProvider');
+  chat.value = chat.dataset.saved;
+  renderChatRoleFields($('#chatRoleModel').dataset.saved ?? '');
+  loadRoleModels('chat', false);
+  const box = $('#visionRoleEnabled');
+  box.checked = box.dataset.saved === 'true';
+  const vision = $('#visionRoleProvider');
+  vision.value = vision.dataset.saved;
+  renderVisionRoleFields($('#visionRoleModel').dataset.saved ?? '');
+  loadRoleModels('vision', false);
+  $('#modelsError').textContent = $('#modelsSaveStatus').textContent = '';
+  rebaseModels();
+  if (hadFocus) focusForm();
+}
+
 async function saveModels() {
+  const hadFocus = focusInBar();
   const err = $('#modelsError');
   const status = $('#modelsSaveStatus');
   err.textContent = status.textContent = '';
@@ -819,11 +888,9 @@ async function saveModels() {
 
   const chatProvider = $('#chatRoleProvider').value;
   const chatModel = getChatModel();
-  const savedChatProvider = $('#chatRoleProvider').dataset.saved;
-  const savedChatModel = $('#chatRoleModel').dataset.saved ?? '';
   const customChat = chatProvider === AI_CUSTOM;
   const chatOffer = customChat ? S.ai?.providers?.find((x) => x.name === S.ai?.provider) : S.ai?.providers?.find((x) => x.name === chatProvider);
-  const chatChanged = (chatProvider !== savedChatProvider) || (chatModel !== savedChatModel);
+  const { chatChanged, visionChanged, visionEnabledChanged } = modelsChanges();
 
   if (chatChanged && !customChat && chatOffer?.model_required && !chatModel) {
     err.textContent = `Choose a model for ${PROVIDER_TITLES[chatProvider] ?? chatOffer?.title ?? chatProvider}.`;
@@ -831,15 +898,10 @@ async function saveModels() {
   }
 
   const visionEnabled = $('#visionRoleEnabled').checked;
-  const savedVisionEnabled = $('#visionRoleEnabled').dataset.saved === 'true';
-  const visionEnabledChanged = visionEnabled !== savedVisionEnabled;
 
   const visionProvider = $('#visionRoleProvider').value;
   const visionModel = getVisionModel();
-  const savedVisionProvider = $('#visionRoleProvider').dataset.saved;
-  const savedVisionModel = $('#visionRoleModel').dataset.saved ?? '';
   const customVision = Boolean(S.visionAi?.custom && visionProvider === (S.visionAi?.provider || 'ollama'));
-  const visionChanged = (visionProvider !== savedVisionProvider) || (visionModel !== savedVisionModel);
   const visionOffer = S.visionAi?.providers?.find((x) => x.name === visionProvider);
 
   if ((visionChanged || (visionEnabledChanged && visionEnabled)) && visionEnabled && visionOffer?.model_required && !visionModel) {
@@ -864,19 +926,23 @@ async function saveModels() {
     body.vision = visionEnabled;
   }
 
-  const btn = $('#btnSaveModels');
-  btn.disabled = true;
+  saving = true;
+  renderModelsDirty();
   status.textContent = 'Saving models…';
 
   let st;
+  let ok = false;
   try {
     st = await api('/api/settings', { method: 'PUT', body });
+    ok = true;
   } catch (e) {
     err.textContent = e.message;
     status.textContent = '';
     return;
   } finally {
-    btn.disabled = false;
+    saving = false;
+    renderModelsDirty();
+    if (!ok && hadFocus) $('#btnSaveModels').focus(); // still unsaved: Save stays where the user was
   }
   forgetModelLists(); // the saved provider and model are part of the answer
 
@@ -887,6 +953,8 @@ async function saveModels() {
     $('#visionRoleEnabled').checked = st.vision === true;
     $('#visionRoleEnabled').dataset.saved = String($('#visionRoleEnabled').checked);
   }
+  rebaseModels();
+  if (hadFocus) focusForm();
   status.className = 'hint ok';
   status.textContent = 'Models saved successfully.';
   if (st.assistant_note) status.textContent += ` ${st.assistant_note}`;
@@ -962,4 +1030,10 @@ export function bindModelsTab() {
   });
 
   $('#btnSaveModels').addEventListener('click', saveModels);
+  $('#btnDiscardModels').addEventListener('click', discardModels);
+  // typing and choosing in the form; renders that change a field by code call renderModelsDirty themselves
+  for (const id of ['chatRoleProvider', 'chatRoleModel', 'chatRoleModelOther', 'visionRoleEnabled', 'visionRoleProvider', 'visionRoleModel', 'visionRoleModelOther']) {
+    $(`#${id}`).addEventListener('input', renderModelsDirty);
+    $(`#${id}`).addEventListener('change', renderModelsDirty);
+  }
 }

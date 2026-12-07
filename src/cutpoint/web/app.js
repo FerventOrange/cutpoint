@@ -3,7 +3,7 @@ import { api, startSession, whenExpired } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
 import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
-import { bindModelsTab } from './models.js';
+import { bindModelsTab, modelsDirty } from './models.js';
 import { bindPlayer, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
 import { ADV, initKindFilter, initMomentFilters, initMomentOrder, initSideTabs, initSplitters, initCaptions, initTheme, initVolume, KEYS, NERD, previewVolume, renderAdvInUse, setTheme, showAdvExport, syncFilterMenu, theme, VERBOSE } from './prefs.js';
 import { initStyleMenu, renderStyleMenu } from './style.js';
@@ -5585,7 +5585,7 @@ function bind() {
     }
   });
   addEventListener('beforeunload', (e) => {
-    if (dirty()) e.preventDefault();
+    if (dirty() || modelsDirty()) e.preventDefault();
   });
 }
 

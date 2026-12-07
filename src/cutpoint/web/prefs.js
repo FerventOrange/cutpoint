@@ -1,9 +1,9 @@
 // cutpoint editing workspace: preferences kept in this browser's storage (Settings toggles, theme,
 // column widths, volume, the side tab and the moments list's order and filters).
 import { $, baseName, filtersOn, h, naturalCompare, NO_FILTERS, readStore, themeFromStored, writeStore } from './util.js';
-import { blend, cands, dip, icon, OPT_FIELDS, OPT_SELECTS, popOpen, renderMoments, renderNerdStats, S, showCaptions } from './app.js';
+import { blend, cands, confirmAction, dip, icon, OPT_FIELDS, OPT_SELECTS, popOpen, renderMoments, renderNerdStats, S, showCaptions } from './app.js';
 import { els } from './player.js';
-import { openModelsTab } from './models.js';
+import { discardModels, modelsDirty, modelsSaving, openModelsTab } from './models.js';
 
 const SIDE_KEY = 'cutpoint.sideWidth'; // localStorage: the sequence column width the user dragged to
 const SIDE_MIN = 290; // pixels; the column's CSS default is 290-360
@@ -312,6 +312,15 @@ export function initSideTabs() {
       if (focus) tab.focus();
       return;
     }
+    // leaving the Models tab with unsaved changes asks first; yes discards them (#1617)
+    if (currentTab?.dataset.tab === 'models' && tab !== currentTab && modelsDirty() && !modelsSaving()) {
+      confirmAction('Discard unsaved model changes?', 'The Models tab has changes you have not saved. Leaving discards them.', 'Discard changes').then((ok) => {
+        if (!ok) return;
+        discardModels();
+        select(tab, focus);
+      });
+      return;
+    }
     const prev = currentTab;
     if (exportOpen) closeExport();
     currentTab = tab;
@@ -366,7 +375,7 @@ export function initSideTabs() {
   // rows brought into view (focus, revealRow) land between the sticky tab bar and panel header and
   // the sticky chat input; their heights follow the column's width and the selected tab (a hidden
   // panel's measure 0)
-  const bars = [$('#side .side-bar'), $('#panelSequence .col-head'), $('#panelAssistant .chat-head')].filter(Boolean);
+  const bars = [$('#side .side-bar'), $('#panelSequence .col-head'), $('#panelAssistant .chat-head'), $('#panelModels .models-save')].filter(Boolean);
   const pad = new ResizeObserver(() => {
     const side = $('#side');
     const px = `${bars.reduce((n, el) => n + el.offsetHeight, 0)}px`;
