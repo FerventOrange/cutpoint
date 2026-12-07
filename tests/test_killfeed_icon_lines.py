@@ -82,7 +82,7 @@ def test_three_boxes_are_no_kill() -> None:
     """A row of three words split by gaps (a menu bar) pairs no names."""
     img = np.full((30, 420, 3), BLACK, np.uint8)
     img[8:22, 10:410:7] = WHITE
-    items = [_item(0, 80, "PLAY"), _item(160, 250, "STORE"), _item(330, 420, "OPERATORS")]
+    items = [_item(0, 80, "ZUNO"), _item(160, 250, "KARVE"), _item(330, 420, "TESSAMINEX")]
     assert [e["type"] for e in FeedParser(ICON, (), 1.0).parse(img, items)] == ["notice"]
 
 
@@ -418,8 +418,10 @@ def test_an_icon_in_a_dark_box_between_name_plates_keeps_its_gap(s: float) -> No
 
 @pytest.mark.parametrize("s", [1.0, LETTERBOX])
 def test_a_names_dark_plate_over_long_terrain_stretches_splits_as_a_box(s: float) -> None:
-    # a limit, not a goal: with the terrain in 64 px stretches, under ICON_PATCHES patches
-    # beside the name's dark plate, the plate looks like an icon's dark box between two name
-    # plates and splits the name (see feed_parser's ICON_GAP comment)
-    evs = _parse(_terrain_row(s, stripe=64), "QuillmarshDove", s)
-    assert [e["type"] for e in evs] == ["kill"]
+    # with the terrain in 64 px stretches, under ICON_PATCHES patches beside the name's dark
+    # plate, the plate still looks like an icon's dark box between two name plates and splits
+    # the name (see feed_parser's ICON_GAP comment); the halves are no names, as the terrain
+    # leaves icon-wide gaps between their coloured columns (#1575): no kill, and no notice
+    sp = icon_split(_terrain_row(s, stripe=64), "QuillmarshDove")
+    assert sp is not None
+    assert _parse(_terrain_row(s, stripe=64), "QuillmarshDove", s) == []

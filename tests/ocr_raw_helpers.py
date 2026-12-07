@@ -104,13 +104,16 @@ class _Engine:
     def detect(self, crop: np.ndarray, scale: float = 1.0) -> list[list[list[float]]]:
         return [b for _, b in self._boxes(crop)]
 
-    def read_rows(self, crop, rows, min_score, pad=6.0) -> list[tuple[list, str, float]]:
+    def read_rows(self, crop, rows, min_score, pad=6.0, xs=None) -> list[tuple[list, str, float]]:
         boxes = self._boxes(crop)
         out = []
         for y0, x0, y1, x1 in rows:
             for text, b in boxes:
                 if y0 <= (b[0][1] + b[2][1]) / 2 <= y1 and x0 <= b[0][0] <= x1:
                     out.append((b, text, 0.95))
+                    if xs is not None:  # the characters spread evenly over the box
+                        w = (b[1][0] - b[0][0]) / max(1, len(text))
+                        xs.append([b[0][0] + (i + 0.5) * w for i in range(len(text))])
         return out
 
     def __call__(self, crop: np.ndarray, min_score: float) -> list[tuple[list, str, float]]:

@@ -38,10 +38,17 @@ def _interpret(
     regions: tuple[Region, ...] = (POPUP,),
     feed: dict[str, Any] | None = None,
     tags: tuple[str, ...] = (),
+    preset_tags: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     """Events of invented OCR reads at 1 frame a second: ``frames`` maps a time to the lines
-    each region reads then, one row per line."""
-    data = {"game": "zonewar", "regions": [], **({"feed": feed} if feed else {})}
+    each region reads then, one row per line. ``tags``: the run's player tags,
+    ``preset_tags``: those the preset lists."""
+    data = {
+        "game": "zonewar",
+        "regions": [],
+        **({"feed": feed} if feed else {}),
+        **({"player_tags": list(preset_tags)} if preset_tags else {}),
+    }
     interp = OcrInterpretation(
         "rec.mp4",
         OcrParams(game="zonewar", fps=1.0, player_tags=tags),
@@ -195,6 +202,100 @@ def test_a_popup_kill_next_to_a_death_of_the_player_is_dropped() -> None:
     other = _kill(31.0)  # another player's kill: not credited to the player by the death
     out = pair_popup_kills([death, other, pop])
     assert out == [death, other] and not other.get("player_kill")
+
+
+# ------------------------------------------------ player tags: whose kill the feed shows (#1575)
+
+TAGS = ("Alder",)
+
+
+def _popup(t: float) -> dict[str, Any]:
+    return _kill(t, "popup", player=True, player_kill=True)
+
+
+def test_with_tags_another_players_feed_kill_takes_no_popup_credit() -> None:
+    """The feed reads a kill by a named player who is not the player: the popup is the
+    player's own kill, a second one, and the feed kill stays another player's."""
+    other = _kill(10.2)
+    out = pair_popup_kills([other, _popup(10.0)], TAGS)
+    assert [(e["t"], e.get("entry")) for e in out] == [(10.2, None), (10.0, "popup")]
+    assert not other.get("player_kill") and "credit" not in other
+
+
+def test_with_tags_a_feed_kill_of_the_player_pairs_with_the_popup() -> None:
+    own = _kill(10.2, player=True, player_kill=True)
+    out = pair_popup_kills([own, _popup(10.0)], TAGS)
+    assert out == [own] and own.get("credit") is None
+
+
+@pytest.mark.parametrize("killer", ["", "--", " ! ", None], ids=repr)
+def test_with_tags_a_feed_kill_with_an_unreadable_killer_pairs(killer: str | None) -> None:
+    """No letter or digit (or no name at all): it may well be the player's own."""
+    feed = _kill(10.2)
+    if killer is None:
+        del feed["killer"]
+    else:
+        feed["killer"] = killer
+    out = pair_popup_kills([feed, _popup(10.0)], TAGS)
+    assert out == [feed] and feed["player_kill"] is True and feed["credit"] == "popup"
+
+
+def test_without_tags_another_players_feed_kill_pairs_with_the_popup() -> None:
+    for call in (lambda ev: pair_popup_kills(ev), lambda ev: pair_popup_kills(ev, ())):
+        other = _kill(10.2)
+        out = call([other, _popup(10.0)])
+        assert out == [other] and other["player_kill"] is True and other["credit"] == "popup"
+
+
+def test_with_tags_the_players_kill_pairs_even_when_another_is_nearer() -> None:
+    other, own = _kill(10.1), _kill(12.5, player=True, player_kill=True)
+    out = pair_popup_kills([other, own, _popup(10.0)], TAGS)
+    assert [e["t"] for e in out] == [10.1, 12.5]
+    assert not other.get("player_kill") and own["player_kill"] is True
+
+
+def test_with_tags_deaths_still_take_no_popup() -> None:
+    death = _kill(10.2, player_death=True)
+    other = _kill(40.2, killer="")
+    # a popup next to a death is dropped; a feed death is never a popup's kill
+    assert pair_popup_kills([death, _popup(10.0)], TAGS) == [death]
+    stray = _kill(70.0, player_death=True, killer="")
+    out = pair_popup_kills([other, stray, _popup(70.5)], TAGS)
+    assert [e["t"] for e in out] == [40.2, 70.0]
+
+
+_OTHERS_KILL = {t: {"feed": ["Boxer destroyed Wren"]} for t in (20.0, 21.0, 22.0)}
+_OTHERS_KILL |= {t: _OTHERS_KILL[t] | {"popup": ["Unit destroyed +12"]} for t in (21.0, 22.0)}
+
+
+@pytest.mark.parametrize(
+    ("args", "kills"),
+    [
+        ({}, 1),
+        ({"tags": ("Alder",)}, 2),
+        ({"preset_tags": ("Alder",)}, 2),
+    ],
+    ids=["no tags", "tags of the run", "tags of the preset"],
+)
+def test_the_interpreter_gives_the_pairing_its_player_tags(
+    args: dict[str, Any], kills: int
+) -> None:
+    """Whatever the source of the tags, another player's feed kill beside the popup is not
+    taken for the popup's kill: the popup stays one of its own."""
+    evs = [e for e in _interpret(_OTHERS_KILL, (FEED, POPUP), **args) if e["type"] == "kill"]
+    assert len(evs) == kills
+    if kills == 2:
+        feed = [e for e in evs if e.get("entry") != "popup"]
+        assert [(e["killer"], e["victim"], e["player_kill"]) for e in feed] == [
+            ("Boxer", "Wren", False)
+        ]
+
+
+def test_the_interpreter_pairs_the_popup_with_the_feed_kill_of_a_tagged_player() -> None:
+    frames = {t: {"feed": ["Alder destroyed Boxer"]} for t in (20.0, 21.0, 22.0)}
+    frames |= {t: frames[t] | {"popup": ["Unit destroyed +12"]} for t in (21.0, 22.0)}
+    kills = [e for e in _interpret(frames, (FEED, POPUP), tags=TAGS) if e["type"] == "kill"]
+    assert len(kills) == 1 and kills[0]["player_kill"] is True
 
 
 def test_raw_reads_of_a_notice_region_serve_its_popup_label() -> None:

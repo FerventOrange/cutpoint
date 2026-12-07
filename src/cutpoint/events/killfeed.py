@@ -141,7 +141,16 @@ class OcrParams:
 # 34: one OCR box splits into an icon line's names at its widest gap only, at least
 # ICON_GAP 1.2 crop heights, and not where terrain makes the coloured columns
 # (:func:`~cutpoint.events.feed_parser.icon_split`, #1565)
-GENERIC_VERSION = 34
+# 35: an icon line is cut at its OCR characters' positions, not by width and spaces; text over
+# the gap is no name, a gap characters run through is none, and a name is judged by its colour
+# and its own gaps, not by its words, and the gap must hold a shape OCR did not read as
+# letters (#1575)
+# 36: the gap must hold a shape OCR did not read (#1575)
+# 37: the same raw row read again with another cut stays one kill, and a line the coverage rule
+# rejects is judged as before #1575 when an unspaced break lies in its gap (#1596)
+# 38: reads of one icon line are also one kill when their names as cut by width are one line,
+# as before #1575 (identity only; the names kept are those of the cut by positions, #1596)
+GENERIC_VERSION = 38
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 

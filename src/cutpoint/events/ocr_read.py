@@ -279,11 +279,17 @@ class Interpreter:
         return bool(hits)
 
     def handle(
-        self, t: float, region: Region, img: np.ndarray, items: list[tuple[list, str, float]]
+        self,
+        t: float,
+        region: Region,
+        img: np.ndarray,
+        items: list[tuple[list, str, float]],
+        xs: list[list[float] | None] | None = None,
     ) -> None:
         """Interpret OCR ``items`` of ``region`` (crop ``img``) at time ``t``: feeds,
         banners, notices, big text and the player's own popup (:meth:`_popup_line`). A "score"
-        region makes no text event: its reads go to :class:`ScoreTracker` only."""
+        region makes no text event: its reads go to :class:`ScoreTracker` only. ``xs``: per
+        item its characters' x (crop px) or None, for a feed's icon lines."""
         if not items or region.kind == "score":
             return
         if region.kind == "replay":
@@ -315,7 +321,7 @@ class Interpreter:
                 )
             return
         if region.kind == "feed":
-            for ev in self.feed.parse(img, items):
+            for ev in self.feed.parse(img, items, xs):
                 # exclusive: identical rows on screen at once are separate kills
                 self.tracker.see(
                     t, ev.pop("type"), ev.pop("key"), exclusive=True, region=region.name, **ev
@@ -388,17 +394,27 @@ class Interpreter:
         return True
 
 
-def pair_popup_kills(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _killer_unreadable(e: dict[str, Any]) -> bool:
+    """Whether a feed kill's killer name holds no letter or digit."""
+    return not any(ch.isalnum() for ch in str(e.get("killer") or ""))
+
+
+def pair_popup_kills(
+    events: list[dict[str, Any]], tags: Iterable[str] = ()
+) -> list[dict[str, Any]]:
     """The kills of a player popup (``entry`` ``"popup"``, :meth:`Interpreter._popup_line`)
     with the kill feed's (#1534): a popup kill within :data:`KILL_ROW_S` of a death of the
     player the feed read is dropped (a "killed by" popup); each other one is paired with a
     feed kill within :data:`KILL_ROW_S` that is no death of the player, one to one: feed
     kills already credited to the player first, then the nearest pairs. A paired feed kill is the player's (``player_kill``; ``credit``
     ``"popup"`` when the feed did not credit it by ``player_tags``) and keeps its names; its
-    popup kill is dropped. A popup kill without a feed kill stays a kill of its own."""
+    popup kill is dropped. A popup kill without a feed kill stays a kill of its own. With
+    player ``tags`` only a feed kill whose killer is the player or has no readable name may
+    be paired: a readable other name is another player's kill (#1575)."""
     popups = [e for e in events if e.get("type") == "kill" and e.get("entry") == "popup"]
     if not popups:
         return events
+    tags = tuple(tags)
     feed = [e for e in events if e.get("type") == "kill" and e.get("entry") != "popup"]
     deaths = [float(e["t"]) for e in feed if e.get("player_death")]
     gone = {id(p) for p in popups if any(abs(float(p["t"]) - d) <= KILL_ROW_S for d in deaths)}
@@ -408,7 +424,9 @@ def pair_popup_kills(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for i, p in enumerate(popups)
             if id(p) not in gone
             for j, f in enumerate(feed)
-            if not f.get("player_death") and abs(float(p["t"]) - float(f["t"])) <= KILL_ROW_S
+            if not f.get("player_death")
+            and abs(float(p["t"]) - float(f["t"])) <= KILL_ROW_S
+            and (not tags or f.get("player_kill") or _killer_unreadable(f))
         ),
         key=lambda x: (x[0], x[1]),
     )
@@ -521,7 +539,9 @@ class FrameRec:
     without a det call (``OcrParams.det_skip``) has ``"s": 1`` and the boxes of the
     region's last det call; reads in regions whose kind looks at pixels
     (:data:`PIXEL_KINDS`) carry ``rows``, the crop rows ``[a, b]`` their
-    boxes cover, whose pixels are stacked in ``bands``. A region skipped by its
+    boxes cover, whose pixels are stacked in ``bands``, and, when the recogniser gave them,
+    ``xs``: per item the x of each character of its text (crop px; None for an item
+    without), which cut an icon line at its names (#1575). A region skipped by its
     ``every`` has no record.
     ``thumb`` is the :func:`_thumb_bgr` thumbnail of the :func:`_still_rect` area (None
     without "det" gates).
@@ -763,8 +783,13 @@ class OcrReader:
         for r, (g, text_rows, items) in zip(due, looks, strict=True):
             rec.regions[r.name] = g
             crop = cut[r.name]
+            xs: list[list[float] | None] = []
             if text_rows is not None:
-                items = self.engine.read_rows(crop, text_rows, MIN_TEXT_SCORE, pad=6 * self.scale)
+                pad = 6 * self.scale
+                if r.kind in PIXEL_KINDS:  # icon lines are cut at their characters (#1575)
+                    items = self.engine.read_rows(crop, text_rows, MIN_TEXT_SCORE, pad=pad, xs=xs)
+                else:
+                    items = self.engine.read_rows(crop, text_rows, MIN_TEXT_SCORE, pad=pad)
             elif items is None:
                 continue
             g["g"] = "read"
@@ -772,6 +797,8 @@ class OcrReader:
                 [[[_plain(v) for v in p] for p in box], str(text), float(score)]
                 for box, text, score in items
             ]
+            if len(xs) == len(items) and any(x is not None for x in xs):
+                g["xs"] = [None if x is None else [round(float(v), 1) for v in x] for x in xs]
             if r.kind in PIXEL_KINDS and (rows := _band_rows(g["items"], crop.shape[0])):
                 g["rows"] = rows
                 rec.bands[r.name] = np.concatenate([crop[a:b] for a, b in rows])
@@ -939,6 +966,7 @@ class OcrInterpretation:
             stats["ocr_calls"][r.name] += 1
             img = _band_image(self.shapes[r.name], g.get("rows", []), rec.bands.get(r.name))
             items = [(box, text, score) for box, text, score in g["items"]]
+            at = dict(zip(map(id, items), g.get("xs") or [], strict=False))
             if r.kind == "score":
                 self.scores.see(rec.t, r.name, items, self.ref[r.name])
                 continue
@@ -951,7 +979,7 @@ class OcrInterpretation:
                 tracker.reset_touched()
                 interp.digits.reset_touched()
                 interp.feed.notice_boxes = []
-                interp.handle(rec.t, r, img, items)
+                interp.handle(rec.t, r, img, items, [at.get(id(i)) for i in items])
                 self.region_events[r.name] = [*tracker.touched, *interp.digits.touched]
                 if self.menus and self.feed_notices and r.kind == "feed":
                     ref = self.ref[r.name]
@@ -1185,7 +1213,7 @@ class OcrInterpretation:
             stats["static_frames"] = sum(r == "static" for r in rules.values())
             stats["text_frames"] = sum(r == "text" for r in rules.values())
         tracker.events = merge_kill_reads(tracker.events)  # needs the sightings' times
-        tracker.events = pair_popup_kills(tracker.events)
+        tracker.events = pair_popup_kills(tracker.events, self.interp.tags)
         events = tracker.finish()
         if self.feed_notices:
             feeds = {r.name for r in self.regions if r.kind == "feed"}

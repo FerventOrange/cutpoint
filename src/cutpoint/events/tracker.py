@@ -149,13 +149,41 @@ class EventTracker:
         """Whether an icon kill event and a sighting are one line: per side the names are
         nested (:meth:`_nested`), misread (:meth:`_misread`) or similar. Two lines of one
         killer ("Alder > Kip", "Alder > Boxer7") are two kills even when a long killer name
-        makes the keys similar."""
-        return all(
-            self._nested(e.get(s), fields.get(s))
-            or self._misread(e.get(s), fields.get(s))
-            or similar(e.get(s) or "", fields.get(s) or "") >= self.fuzzy
-            for s in ("killer", "victim")
+        makes the keys similar. (:meth:`see` also takes the same raw row text, whatever its cut,
+        and the same names as cut by width.)"""
+        return self._same_names(
+            (e.get("killer"), e.get("victim")), (fields.get("killer"), fields.get("victim"))
         )
+
+    def _same_names(self, a: tuple[str | None, ...], b: tuple[str | None, ...]) -> bool:
+        """Whether two (killer, victim) pairs are one line by :meth:`_same_line`'s rule."""
+        return all(
+            self._nested(x, y) or self._misread(x, y) or similar(x or "", y or "") >= self.fuzzy
+            for x, y in zip(a, b, strict=True)
+        )
+
+    @staticmethod
+    def _flat_raw(fields: dict[str, Any]) -> str:
+        """The sighting's raw row text as its upper-cased letters and digits only (no spaces), "" when it
+        has none: the same row read again with another cut has the same one."""
+        return norm(fields.get("raw") or "").replace(" ", "")
+
+    @staticmethod
+    def _best_read(reads: dict[tuple, dict[str, Any]]) -> tuple:
+        """The (killer, victim) read of the most letters and digits over both names among the
+        ``reads`` (read: its count ``n``) seen at least twice, or among all when none repeats
+        (a tie keeps the earlier read; :meth:`_most_complete`)."""
+        pool = [r for r in reads if reads[r]["n"] >= 2] or list(reads)
+        return max(pool, key=lambda r: _alnum_len(r[0] or "") + _alnum_len(r[1] or ""))
+
+    @staticmethod
+    def _see_wide(e: dict[str, Any], wide: tuple) -> None:
+        """Count a read's names as cut by width (``wide``) for the icon kill line ``e``: its
+        ``_wide`` are those of its most complete such read, as :meth:`_most_complete` picks
+        the names (#1596). Identity only: the event's names stay those of
+        :meth:`_most_complete`, and ``_wide`` is written to no file."""
+        e.setdefault("_wide_reads", {}).setdefault(wide, {"n": 0})["n"] += 1
+        e["_wide"] = EventTracker._best_read(e["_wide_reads"])
 
     @staticmethod
     def _most_complete(e: dict[str, Any], fields: dict[str, Any]) -> None:
@@ -171,11 +199,8 @@ class EventTracker:
         hues = {k: fields.get(k) for k in ("killer_hue", "victim_hue")}
         # a kill first read with no entry (a log row before its clock showed) has no reads yet
         e.setdefault("_reads", {}).setdefault(read, {"n": 0} | hues)["n"] += 1
-        reads = list(e["_reads"].items())
-        pool = [r for r in reads if r[1]["n"] >= 2] or reads
-        (killer, victim), best = max(
-            pool, key=lambda r: _alnum_len(r[0][0] or "") + _alnum_len(r[0][1] or "")
-        )
+        killer, victim = EventTracker._best_read(e["_reads"])
+        best = e["_reads"][(killer, victim)]
         e |= {"killer": killer, "victim": victim, "text": f"{killer} > {victim}"}
         e |= {k: best[k] for k in ("killer_hue", "victim_hue")}
 
@@ -185,20 +210,34 @@ class EventTracker:
         """Record a sighting; returns the new event or None if it was a repeat.
 
         With ``exclusive`` an event matches at most one sighting per frame
-        (time ``t``): two similar feed rows on screen at once are two events.
+        (time ``t``): two similar feed rows on screen at once are two events. An icon line
+        is also the same event when its raw row text (letters and digits, spaces ignored;
+        ``_raws``) was already read for it, so a row read again with another cut of its names
+        stays one kill, or when its names as cut by width (``_wide``, set only for a read the cut
+        by width accepted) are one line (:meth:`_same_names`) with those of the event
+        (:meth:`_see_wide`): the reads the cut by width made one kill before #1575 stay one
+        (#1596). A sighting without ``_wide`` (a read the cut by width rejects, a log row) is
+        matched by its own names only and adds nothing to the event's ``_wide``: names the cut
+        by width never gave are not compared as if it had.
         """
         self._active = [e for e in self._active if t - e["end"] <= self.persist_s]
+        flat = self._flat_raw(fields)
+        wide = fields.pop("_wide", None)
+        wide = tuple(wide) if wide else None
         for e in self._active:
             if exclusive and e.get("_seen_t") == t:
                 continue
             # " #n" keys (repeated identical feed rows) only match exactly
             dup = " #" in key or " #" in e["_key"]
             icon = e.get("entry") in LINE_ENTRIES and fields.get("entry") in LINE_ENTRIES
-            if icon:  # one line by its names (:meth:`_same_line`): the key is the killer's
+            if icon:  # one line by its names (:meth:`_same_line`) or raw text; key: the killer's
                 match = (
                     e["_key"] == key
                     if dup
-                    else self._same_line(e, fields) or (exclusive and self._same_victim(e, fields))
+                    else self._same_line(e, fields)
+                    or (bool(flat) and flat in e.get("_raws", ()))
+                    or (wide is not None and "_wide" in e and self._same_names(e["_wide"], wide))
+                    or (exclusive and self._same_victim(e, fields))
                 )
             else:
                 match = (
@@ -210,6 +249,8 @@ class EventTracker:
                 e["sightings"] += 1
                 e["_seen_t"] = t
                 e["_times"].append(t)
+                if icon and flat:
+                    e.setdefault("_raws", set()).add(flat)
                 if fields.get("confidence", 0) > e.get("confidence", 0):
                     # keep a player flag found in any reading
                     flags = {
@@ -220,6 +261,8 @@ class EventTracker:
                     e.update({k: v for k, v in fields.items() if k != "text"} | flags)
                 if icon:
                     self._most_complete(e, fields)
+                    if wide is not None:
+                        self._see_wide(e, wide)
                     # the names may come from a read of lower confidence: keep a player
                     # flag found in any read
                     for k in ("player", "player_kill", "player_death"):
@@ -241,6 +284,9 @@ class EventTracker:
             read = (fields.get("killer"), fields.get("victim"))
             hues = {k: fields.get(k) for k in ("killer_hue", "victim_hue")}
             ev["_reads"] = {read: {"n": 1} | hues}
+            ev["_raws"] = {flat} if flat else set()
+            if wide is not None:
+                self._see_wide(ev, wide)
         self.events.append(ev)
         self._active.append(ev)
         self.touched.append(ev)
