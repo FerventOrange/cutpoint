@@ -379,11 +379,11 @@ def test_a_reading_cached_before_titles_is_read_again(tmp_path, monkeypatch):
     backend, prompts = fake_backend(
         lambda _p: {"moments": [{**moment(1, 3), "title": "Mike Burns Dinner"}]}
     )
-    monkeypatch.setattr(dialogue, "PROMPT_VERSION", 1)  # the version before titles
-    old = dialogue._cache_path(src, lines, backend)
-    cache.save_json(old, {"version": 1, "stretches": [stretch(10.0, 40.0)]})
-    assert dialogue._cached_stretches(old) is not None
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(dialogue, "PROMPT_VERSION", 1)  # the version before titles
+        old = dialogue._cache_path(src, lines, backend)
+        cache.save_json(old, {"version": 1, "stretches": [stretch(10.0, 40.0)]})
+        assert dialogue._cached_stretches(old) is not None
     assert dialogue.PROMPT_VERSION >= 2
     first = dialogue.read_source(src, lines, backend)
     assert len(prompts) == 1 and not first.cached  # the stretch without a title is not reused

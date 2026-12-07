@@ -67,8 +67,16 @@ _FFMPEG = _resolve_ffmpeg()
 
 
 @pytest.fixture(autouse=True)
-def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Point CUTPOINT_HOME and every platform default at ``tmp_path``; yields the home."""
+def isolated_env(tmp_path: Path):
+    """Point CUTPOINT_HOME and every platform default at ``tmp_path``; yields the home.
+
+    It patches through a context of its own, not the test's ``monkeypatch``: a test that calls
+    ``monkeypatch.undo()`` must not drop the isolation (#1607)."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        yield from _isolate(tmp_path, monkeypatch)
+
+
+def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for name in list(os.environ):
         if name.startswith("CUTPOINT_"):
             monkeypatch.delenv(name)
@@ -114,13 +122,22 @@ class _NoNvidiaSmi:
 
 
 @pytest.fixture(autouse=True)
-def no_host_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_host_probes():
     """Keep the host out of the tests: no ``nvidia-smi`` spawn (the GPU probes see no GPU) and no
     gcc/ld/ldconfig run by ``ctypes.util.find_library`` (keyring's macOS backend calls it on
     import), and no read of the host's free RAM (the memory guard is off, as on an unknown
     platform), and no ``/api/ps`` probe of the context Ollama has the vision model loaded with
     (it asks for the context it needs, #732). A test of a probe patches ``subprocess.run`` or the
-    probe itself, as before."""
+    probe itself, as before.
+
+    It patches through a context of its own, not the test's ``monkeypatch``: a test that calls
+    ``monkeypatch.undo()`` must not drop the stubs (#1607)."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _stub_host_probes(monkeypatch)
+        yield
+
+
+def _stub_host_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     import ctypes.util  # noqa: PLC0415
 
     from cutpoint import memguard  # noqa: PLC0415
