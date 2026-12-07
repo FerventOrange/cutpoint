@@ -549,7 +549,9 @@ class IconSplit(NamedTuple):
     and the hue of each of their columns (:func:`column_hues`) and whether it is blank
     (:func:`_blank_columns`). ``by_width``: the line was cut by width because the coverage rule
     rejected it at an unspaced break (:func:`_unread_break`); its names are judged by their text
-    only, as before #1575 (#1596)."""
+    only, as before #1575 (#1596). ``wide``: the two names as the cut by width
+    (:func:`_icon_cut`) gives them, whatever the cut used: the tracker tells reads of one line
+    by them too, as before #1575 (identity only, #1596)."""
 
     left: str
     right: str
@@ -560,6 +562,7 @@ class IconSplit(NamedTuple):
     left_blank: list[bool]
     right_blank: list[bool]
     by_width: bool = False
+    wide: tuple[str, str] = ("", "")
 
 
 _NO_POSITIONS: list[bool] = []  # an icon line was cut without character positions (logged)
@@ -623,6 +626,9 @@ def icon_split(
         return None
     cols = [_hue_name(x) for x in hues]
     a, b = best
+    t = text.strip()
+    cut = _icon_cut(t, len(t) * a / max(1, a + w - b))
+    wide = t[:cut].strip(), t[cut:].strip()
     names = None
     by_width = False
     if xs is not None and len(xs) == len(text):
@@ -649,9 +655,7 @@ def icon_split(
         if not by_width and not _NO_POSITIONS:
             _NO_POSITIONS.append(True)
             logger.debug("an icon line without character positions: cut by width")
-        t = text.strip()
-        cut = _icon_cut(t, len(t) * a / max(1, a + w - b))
-        names = t[:cut].strip(), t[cut:].strip()
+        names = wide
     left, right = names
     if not left or not right:
         return None
@@ -671,6 +675,7 @@ def icon_split(
         blank[:a],
         blank[b:],
         by_width,
+        wide,
     )
 
 
@@ -1096,7 +1101,10 @@ class FeedParser:
         unread shape or names, still has it). The colours (:func:`text_hue` of a box,
         or the name's side of :func:`icon_split`) are kept as ``killer_hue`` and
         ``victim_hue``. A line :func:`icon_split` cut by width at an unspaced break
-        (``by_width``) is judged by the text only, as a pair of boxes. ``names`` are ``(box, text, score, xs)``; ``xs`` (the characters'
+        (``by_width``) is judged by the text only, as a pair of boxes. ``_wide``: the names as
+        the cut by width gives them (:attr:`IconSplit.wide`; a pair of boxes: their own), which
+        the tracker also tells reads of one line by (identity only, #1596); left out when that
+        cut makes no kill (a side no name or too short, as before #1575). ``names`` are ``(box, text, score, xs)``; ``xs`` (the characters'
         x in ``img``, or None) cut a one-box line (#1575)."""
         if not names:
             return None, False
@@ -1111,6 +1119,7 @@ class FeedParser:
             ha, hb = text_hue(ca), text_hue(cb)
             cols_a = cols_b = blank_a = blank_b = None  # two name boxes: judged by their text only
             h_a = h_b = 0.0
+            wide = (ta, tb)
         else:
             box, text, _, xs = names[0]
             crop = _box_crop(img, box)
@@ -1121,7 +1130,7 @@ class FeedParser:
             sp = icon_split(crop, text, None if xs is None else [x - x0 for x in xs], gap)
             if sp is None:  # a gap, but no kill: no notice either
                 return None, True
-            ta, tb, ha, hb, cols_a, cols_b, blank_a, blank_b, by_width = sp
+            ta, tb, ha, hb, cols_a, cols_b, blank_a, blank_b, by_width, wide = sp
             if by_width:  # cut by width: judged by the text only, as before #1575 (#1596)
                 cols_a = cols_b = blank_a = blank_b = None
             h_a = h_b = crop.shape[0]
@@ -1134,6 +1143,17 @@ class FeedParser:
         ev = self._event(ta, tb, "kill", None, None, conf, line)
         if ev:
             ev |= {"killer_hue": ha, "victim_hue": hb, "entry": "icon"}
+            # the names as cut by width, for the tracker only (EventTracker.see, #1596), when
+            # that cut makes a kill as before #1575: both sides names by their text and long
+            # enough once their groups are split off (as _event checks them)
+            wl, wr = (x.strip() for x in wide)
+            pair = tuple(split_name(x)[0] for x in (wl, wr))
+            if (
+                _icon_name(wl, self.min_name)
+                and _icon_name(wr, self.min_name)
+                and all(_alnum_len(x) >= self.min_name for x in pair)
+            ):
+                ev["_wide"] = pair
         return ev, True
 
     def popup_verb(self, line: str) -> str | None:
