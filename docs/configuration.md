@@ -548,6 +548,10 @@ matches wins: 1 overrides 2. To make a preset for a game, write one
 in folder 1 or 2, or let region discovery create it. The user folder (2) is trusted.
 A `"builtin"` key, which older presets may have, is ignored.
 
+If Cutpoint cannot save a relabelled HUD preset, it warns and keeps using the existing preset.
+When the cache is writable, later runs skip the relabel until the preset file, vision model or
+labelling version changes.
+
 Without `--game`, a source's game key is the `game` of the first preset whose `match` hints occur
 in its path. Otherwise it is made from a name: the game in a recorder-style file name
 (`Some Game 2024.11.14 - 19.01.53.09.DVR.mp4` gives `some-game`), else the parent folder's name,
