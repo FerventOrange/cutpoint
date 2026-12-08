@@ -335,7 +335,11 @@ class PaddedPlan(Protocol):
     start: float
     end: float
     keep: tuple[float, float]  # the picked moment, before padding
-    pad_rec: dict[str, Any] | None  # padding record (manifest ``extend``); None: not padded
+
+    @property
+    def pad_rec(self) -> dict[str, Any] | None:
+        """Padding record (manifest ``extend``); None: not padded. Read-only, as ExtendPlan's is."""
+        ...
 
 
 def split_padding[P: PaddedPlan](plans: list[P]) -> None:
