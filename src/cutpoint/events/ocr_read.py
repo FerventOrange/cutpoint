@@ -130,6 +130,23 @@ def _two_hues(e: dict[str, Any]) -> bool:
     return len(hues) == 2 and not hues & {None, "white"}
 
 
+def _feed_changed(
+    t0: float, spans: Iterable[Iterable[float]], onsets: Iterable[float], together: int
+) -> bool:
+    """Whether a feed event first read at ``t0`` on menu frames shows the feed changed (#1531):
+    first read more than :attr:`MenuParams.static_feed_guard_s` after its menu span (``spans``,
+    ``[start, end]``) began and after every screen opening (``onsets``), and fewer than
+    :attr:`MenuParams.text_together` feed events of its region were first read on that frame
+    (``together``, itself included). A menu drawn over the feed opens with all its rows at
+    once; a feed adds one or two (a double kill)."""
+    guard = MENU.static_feed_guard_s
+    return (
+        together < MENU.text_together
+        and any(a + guard < t0 <= b for a, b in spans)
+        and not any(0 <= t0 - o <= guard for o in onsets)
+    )
+
+
 class Interpreter:
     """Turns OCR results of one region into tracked events."""
 
@@ -1086,12 +1103,10 @@ class OcrInterpretation:
             feeds = {r.name for r in self.regions if r.kind == "feed"}
 
             def feed_event(e: dict[str, Any]) -> bool:
-                """Feed sightings and kills (kills come from the feed region): never dropped
-                but icon kills (:func:`kept`, :func:`feed_activity`); feed rows read as
-                notices (``row_notices``) are dropped like other notices. A player popup's
-                kills are no feed events (#1534): :func:`kept` decides on them.
-                This assumes menus do not cover the feed region; a scoreboard drawn over it
-                is kept."""
+                """Feed sightings and kills (kills come from the feed region); :func:`kept`
+                decides which keep their menu sightings. Feed rows read as notices
+                (``row_notices``) are dropped like other notices. A player popup's kills are
+                no feed events (#1534)."""
                 t = e.get("type")
                 return (t == "kill" and e.get("entry") != "popup") or (
                     e.get("region") in feeds and t != "notice"
@@ -1111,27 +1126,32 @@ class OcrInterpretation:
             # rules (``cover``, ``jump``, ``list``) are one kind: a change between them is no
             # opening, as a popup's own text can turn a ``jump`` frame into a ``cover`` one
             onsets: list[float] = []
+            # feed events of one region first read on one frame (see :func:`_feed_changed`)
+            together: Counter[tuple[str | None, float]] = Counter()
 
             def kept(e: dict[str, Any]) -> bool:
-                """Feed events kept on menu frames: not kill lines (:data:`LINE_ENTRIES`), as a
-                menu span can hold rows that are no fresh kill, so a line read only inside one
-                is dropped even if real. Unless the names have two team colours and the menu
-                frames began more than :attr:`MenuParams.static_feed_guard_s` before the line: gameplay
-                can pass as a menu, but a coloured menu row opens with its menu.
+                """Events that keep their sightings on menu frames. A feed event first read
+                before a menu span keeps them; one first read inside it only when the feed
+                changed (:func:`_feed_changed`, #1531): a menu or scoreboard drawn over the
+                feed shows rows that are no fresh event. A kill line (:data:`LINE_ENTRIES`)
+                keeps them only when the feed changed and its names have two team colours:
+                a coloured menu row opens with its menu.
                 A player popup's kill and assist lines (``entry`` ``"popup"``, #1534) are kept
-                when that holds and the line was also first read more than that after the screen
-                it sits on opened (``onsets``): a centre popup sits where pause and results
-                screens draw, and a results screen shows its kill line when it opens, also right
-                after other menu frames, while a popup on gameplay the menu test took for a menu
-                turns up partway through it."""
+                when first read more than :attr:`MenuParams.static_feed_guard_s` after their
+                menu span began and after the screen they sit on opened (``onsets``): a centre
+                popup sits where pause and results screens draw, and a results screen shows its
+                kill line when it opens, also right after other menu frames, while a popup on
+                gameplay the menu test took for a menu turns up partway through it."""
                 t0 = e["_times"][0]
-                late = any(a + MENU.static_feed_guard_s < t0 <= b for a, b in menu_spans)
                 if e.get("entry") == "popup":
-                    guard = MENU.static_feed_guard_s
-                    return late and not any(0 <= t0 - o <= guard for o in onsets)
+                    return _feed_changed(t0, menu_spans, onsets, 1)
                 if not feed_event(e):
                     return False
-                return e.get("entry") not in LINE_ENTRIES or (_two_hues(e) and late)
+                changed = _feed_changed(t0, menu_spans, onsets, together[e.get("region"), t0])
+                if e.get("entry") in LINE_ENTRIES:
+                    return _two_hues(e) and changed
+                inside = any(a <= round(t0, 2) < b for a, b in menu_spans)
+                return not inside or changed
 
             def feed_activity(e: dict[str, Any]) -> bool:
                 """Feed events that guard still frames from the static rule: not icon kills
@@ -1206,6 +1226,9 @@ class OcrInterpretation:
                 last = kind
             menu = {f["t"] for f in frames if rules[f["id"]] != "none"}
             menu_spans = merge_menu_frames(menu, self.interp.params.fps)
+            together.update(
+                (e.get("region"), e["_times"][0]) for e in tracker.events if feed_event(e)
+            )
             tracker.drop_sightings(menu, keep=kept)
             self.interp.digits.drop_sightings(menu)
             stats["menu_frames"] = len(menu)

@@ -205,8 +205,10 @@ that are no preset phrase, first read in that stretch or just before it, each on
 least half of it; one gameplay notice is not enough). Without new menu text the screen needs at
 least 10 s plus another menu frame (box, list or text screen) within 15 s, or must hold still
 for at least 45 s, so still gameplay (respawn and spectator waits, a preparation phase, scoped
-moments of about 6 s) keeps its banners. Kills and other feed sightings are never dropped, even in a menu
-frame. Menus that keep moving (lobbies, operator select, deploy maps, result screens with
+moments of about 6 s) keeps its banners. Feed sightings and kills first read before a menu are kept (icon and log kill lines lose their sightings on menu frames); those first read inside a menu
+are kept only when the feed changed: first read more than 2 s (`static_feed_guard_s`) after the menu or a
+screen inside it opened, and fewer than 3 rows (`text_together`) of that feed on the same frame (icon and
+log kill lines also need two team colours). A kill also seen after the menu is kept, timed from there. Menus that keep moving (lobbies, operator select, deploy maps, result screens with
 animated backgrounds) are found by their text: a frame is a text screen when at least 5 lines
 of new menu text are on screen at once, each staying 6 to 60 s, at least 3 of them first read
 within 2 s of each other (a menu opens at once; gameplay labels arrive one by one), for at
