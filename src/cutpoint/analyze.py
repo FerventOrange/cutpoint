@@ -3179,16 +3179,18 @@ def _summarize_read_errors(results: Sequence[SourceResult], opts: AnalyzeOptions
     if bad:
         for r in bad:
             rec = r.read_error or {}
-            logger.warning(
-                "READ ERROR SUMMARY: %s stopped at %s%s",
-                r.info.path.name,
-                clock(rec["failure_time"]),
+            outcome = (
                 f", resumed at {clock(rec['resumed_at'])}"
                 if rec.get("resumed_at")
                 else " (not recovered; use --recover)"
                 if not opts.recover
-                else " (could not recover)",
+                else " (could not recover)"
             )
+            message = (
+                f"READ ERROR SUMMARY: {r.source.name} stopped at "
+                f"{clock(rec['failure_time'])}{outcome}"
+            )
+            jsonout.log_warn("read_stopped_early", message, [r.source], logger=logger)
 
 
 def _highlights_record(

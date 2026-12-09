@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from conftest import StubTranscriber, media_info, remap, set_config, write
-from cutpoint import analyze, config, extras, features, reanalyze, reset_state
+from cutpoint import analyze, config, extras, features, jsonout, reanalyze, reset_state
 from cutpoint.ffmpeg_utils import MediaInfo
 from cutpoint.styles import get_style
 
@@ -836,3 +836,13 @@ def test_analyze_records_no_vision_for_the_later_runs(home, tmp_path, monkeypatc
     analyze.analyze(tmp_path / "a.mp4", get_style("funny"), proj, vision=vision, use_scenes=False)
     st = json.loads((proj / "highlights.json").read_text(encoding="utf-8"))["settings"]
     assert st.get("vision_off") is off
+
+
+def test_a_read_that_stopped_early_is_a_json_warning(recovering):
+    """#1510: a source whose read stops early gives a ``read_stopped_early`` warning."""
+    recovering.record = {"failure_time": 100.0}
+    with jsonout.run("analyze") as result:
+        recovering.go()
+    (warning,) = [w for w in result.warnings if w["code"] == "read_stopped_early"]
+    assert warning["files"] == [str(recovering.video.absolute())]
+    assert "a.mp4 stopped at 00:01:40.0, resumed at 00:02:16.0" in warning["message"]
