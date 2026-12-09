@@ -415,6 +415,52 @@ def test_extend_refuses_a_manifest_entry_without_a_pick(reads, tmp_path) -> None
     assert reads == []
 
 
+@pytest.mark.parametrize(
+    ("gap", "want_end", "want_start"),
+    [
+        (0.0, 20.0, 20.0),  # touching: no padding crosses the join
+        (1.0, 20.5, 20.5),  # nearby: the 1 s gap is shared half/half
+        (10.0, 21.0, 29.0),  # isolated: each clip keeps its full 1 s
+    ],
+)
+def test_extend_shares_the_gap_between_clips_of_one_source(
+    tmp_path, reads, gap, want_end, want_start
+):
+    """Padding must not make two clips of one source repeat the same footage (#1499): extend
+    shares the gap between their picks as clip planning does (#1475)."""
+    src = write(tmp_path / "a.mp4")
+    clips = tmp_path / "proj" / "clips"
+    entries = []
+    for name, (t0, t1) in zip(
+        ("001_a.mp4", "002_b.mp4"), ((10.0, 20.0), (20.0 + gap, 30.0 + gap)), strict=True
+    ):
+        write(clips / name)
+        pick = {"start": t0, "end": t1}
+        entries.append({"file": name, "source": str(src), "start": t0, "end": t1, "pick": pick})
+    write(clips / "manifest.json", json.dumps({"format": FMT, "clips": entries}))
+
+    out = extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+
+    first, second = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"]
+    assert (first["end"], second["start"]) == (want_end, want_start)
+
+
+def test_extend_gives_an_isolated_clip_its_full_extension(tmp_path, reads):
+    """A lone clip of its source has no neighbour to share padding with (#1499): it keeps its
+    full extension on both sides."""
+    src = write(tmp_path / "a.mp4")
+    clips = tmp_path / "proj" / "clips"
+    write(clips / "001_a.mp4")
+    entry = {"file": "001_a.mp4", "source": str(src), "start": 10.0, "end": 20.0}
+    entry["pick"] = {"start": 10.0, "end": 20.0}
+    write(clips / "manifest.json", json.dumps({"format": FMT, "clips": [entry]}))
+
+    out = extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+
+    (only,) = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"]
+    assert (only["start"], only["end"]) == (9.0, 21.0)
+
+
 def _two_clips(tmp_path: Path, **entry) -> Path:
     src = tmp_path / "a.mp4"
     write(src)

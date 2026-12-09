@@ -11,7 +11,10 @@ after smart tails and event tails, to the final in/out points:
   default): an in/out point that lands mid-utterance moves to the utterance
   start/end, and clips of the same source are kept apart (overlapping padded
   ranges are split in a pause between the picks, so no footage is shown
-  twice). With ``--no-speech-aware`` padded clips may overlap, as before;
+  twice). With ``--no-speech-aware`` no in/out point moves to an utterance;
+* then the gap between clips of one source is shared half/half where their
+  padding meets, with or without speech-aware (:func:`cutpoint.planning.split_padding`,
+  as ``clips`` does, #1499);
 * every re-exported clip gets a short audio fade in/out (``--audio-fade``) and its
   ``.srt`` subtitles for the new range (see :mod:`cutpoint.srt`).
 
@@ -67,6 +70,7 @@ from cutpoint.planning import (
     replace_plan,
     report_clips,
     speech_pass,
+    split_padding,
     warn_kept,
     warn_pano_sources,
 )
@@ -108,6 +112,11 @@ class ExtendPlan:
     def pano(self) -> bool:
         """Whether the clip is a 360 clip (what :func:`cutpoint.clips.peak_filters` reads)."""
         return bool(self.entry.get("pano"))
+
+    @property
+    def pad_rec(self) -> dict[str, Any]:
+        """The padding record, as :func:`cutpoint.planning.split_padding` reads it."""
+        return self.rec
 
 
 def _seconds_tag(x: float) -> str:
@@ -375,6 +384,7 @@ def extend_clips(
                 hi_clamp=_hi_clamp,
                 language=language,
             )
+            split_padding(job.plans)  # as clips: padded neighbours of one source share the gap
             pano = _pano_exporter(job, clips_dir, out_dir, pano_source, pano_cmd_every)
             peaks = _peak_plan(manifest, job.plans, parallel)
             replaced = _replace_set(job, out_dir, pano, pano_source)
