@@ -214,8 +214,8 @@ _CLAIM_AFTER = re.compile(rf"(?<![\w:.]){_CLAIM_LEN}\s+(?:in all|in total|total|
 # A cue that needs the sequence as its subject: "the jump is now 8 s", "m3 now runs 12 s", "each
 # clip is now 5 s" and "Extended the jump; it is now 8 s" give a clip's length.
 _SUBJECT_CUES = ("now", "runs", "lasts")
-_CLAUSE = re.compile(r"[^.;!?\n()]*$")
-_SENTENCE = re.compile(r"[^.!?\n]*$")
+_CLAUSE = re.compile(r"[^.;!?\u3002\uff01\uff1f\u061f\n()]*$")
+_SENTENCE = re.compile(r"[^.!?\u3002\uff01\uff1f\u061f\n]*$")
 _OTHER_SUBJECT = re.compile(
     rf"\bm\d+\b|\b(?:each|every|per)\b|\b(?:the|this|that)\s+(?!{_VIDEO}\b)\w+\s+(?:is|was|runs"
     r"|lasts)\b",
@@ -247,7 +247,7 @@ _CHANGE_VERB = re.compile(
 # Between the change and the length, a word that makes the length the sequence's ("Added the laugh
 # for a total of 90 s", "Trimmed m3, bringing it to 34 s")
 _CHANGE_TO = re.compile(rf"\b(?:for|to|into|bringing|making|so|now|it|{_VIDEO})\b", re.I)
-_PART = re.compile(r"[^.;:,!?\n()]*$")
+_PART = re.compile(r"[^.;:,!?\u3002\uff01\uff1f\u061f\n()]*$")
 # After a length, up to the next number or the end of its part
 _PART_AFTER = re.compile(r"[^.;:,!?\n()\d]*")
 # The next part, when it is about the length ("60 s, which you asked for", "60 s total, you would
@@ -387,7 +387,7 @@ _EDIT_LEAD = re.compile(
     r"|\b(?:you|we)\s+use(?=[^.?!]*\b(?:m\d+|\d+:\d\d)\b))\b",
     re.I,
 )
-_LAST_SENTENCE = re.compile(r"[^.:;!]*$")
+_LAST_SENTENCE = re.compile(r"[^.:;!\u3002\uff01\uff1f\u061f]*$")
 # The last sentence of a reply that promises a lookup next ("I'll search each one now.", "Let me
 # check the transcript"); not one that offers it ("I'll search more if you want") nor one with
 # another verb ("Let me know if ...", "I'll leave it there", "Let's call it a draw")
@@ -424,7 +424,7 @@ _OFFERS = re.compile(
     r"|(?<!see )(?<!check )\bif\b",
     re.I,
 )
-_SENTENCES = re.compile(r"[.!?]+\s+|\n+")
+_SENTENCES = re.compile(r"[.!?]+\s+|[\u3002\uff01\uff1f\u061f]+\s*|\n+")
 
 
 QUESTION_MARKS = ("?", "\uff1f", "\u061f")  # ASCII, full-width (Chinese, Japanese) and Arabic
@@ -440,7 +440,7 @@ def promises(text: str) -> bool:
     nothing after it in any language: work announced and not done. A question is no promise."""
     text = re.sub(r"\u2019", "'", text).rstrip()
     trails = text.endswith(("...", "\u2026"))  # an ellipsis: more follows
-    text = text.rstrip(".!\u2026 ")
+    text = text.rstrip(".!\u2026 \u3002\uff01")
     if text.endswith(":"):
         return True
     if ends_question(text):

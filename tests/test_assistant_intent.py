@@ -520,6 +520,27 @@ def test_a_color_ask_in_german_or_french_is_an_edit_with_no_advice() -> None:
         assert intent.advice_by_default(text) is False
 
 
+def test_full_width_and_arabic_sentence_ends_split_advice_and_promise_checks() -> None:
+    """Full-width and Arabic sentence ends (U+3002, U+FF01, U+FF1F, U+061F) end a sentence as
+    ``.!?`` do (#1554): the advice word of the last sentence and the lookup promise of the reply's
+    last sentence are read from it, not from the whole message."""
+    seps = ("\u3002", "\uff01", "\uff1f", "\u061f")  # full-width and Arabic sentence ends
+    # _LAST_SENTENCE: the last sentence opens with an advice word, as in the ASCII form
+    for sep in seps:
+        assert intent.asks_advice(f"Let's start with the basics{sep}What is a style?") is True
+    assert intent.asks_advice("Let's start with the basics: what is a style?") is True
+    # _SENTENCES: the reply's last sentence is "Ok" (no lookup promised) or the lookup (promised)
+    for sep in seps:
+        assert intent.promises(f"Let me check the transcript{sep}Ok") is False
+        assert intent.promises(f"Ok{sep}Let me check the transcript") is True
+    # _CLAUSE, _SENTENCE and _PART: a length after a sentence end is the sequence's, not the
+    # subject or change of the sentence before it
+    for sep in seps:
+        assert intent.claimed_seconds(f"The laugh is shorter{sep}Now 30 s") == 30.0  # _CLAUSE
+        assert intent.claimed_seconds(f"Trimmed the jump{sep}Now 8 s") == 8.0  # _SENTENCE
+        assert intent.claimed_seconds(f"Extended the jump{sep}Total 40 s") == 40.0  # _PART
+
+
 def test_a_color_question_is_no_advice_by_default() -> None:
     assert intent.advice_by_default("can it look less washed out?") is False
 
