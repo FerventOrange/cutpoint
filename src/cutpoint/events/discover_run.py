@@ -687,8 +687,8 @@ class DiscoverRun:
         vision model answers (#1534): a new discovery (the OCR of the earlier one is cached),
         whose preset replaces it, keeping what the user set (:data:`USER_PRESET_KEYS` and the
         ``feed`` keys) and the old file as ``<game>.json.before-label<LABEL_VERSION>``. A run
-        without the model leaves the preset alone, so its labels are not lost. One that gives no
-        labels (the model on the CPU alone, a timeout, no usable answer) is recorded
+        without the model leaves the preset alone, so its labels are not lost. Attempts that give
+        no labels or cannot write the relabelled preset are recorded
         (:func:`cutpoint.events.hud_map.mark_tried`) and not tried again while the preset file
         and the model stay the same. Returns the new discovery's proposal; else whether it was
         tried (the preset stays)."""
@@ -719,7 +719,7 @@ class DiscoverRun:
         if (
             why is None
             and proposal is not None
-            and self._install_relabelled(game, existing, proposal)
+            and self._install_relabelled(game, existing, proposal, tried_as)
         ):
             return proposal
         if why is not None:
@@ -732,12 +732,14 @@ class DiscoverRun:
             )
         return True
 
-    def _install_relabelled(self, game: str, existing: Any, proposal: dict[str, Any]) -> bool:
+    def _install_relabelled(
+        self, game: str, existing: Any, proposal: dict[str, Any], tried_as: str
+    ) -> bool:
         """Write the preset of a discovery for the labels (:meth:`_maybe_relabel`) over the
         installed one at ``existing.path``, with what the user set in it, and keep the old file
         beside it. False when the old one cannot be read (it stays) or was labelled meanwhile,
-        or a file cannot be written (WARNING); a replaced preset is a WARNING too, naming the
-        old file."""
+        or a file cannot be written (WARNING, recorded as ``tried_as``); a replaced preset is a
+        WARNING too, naming the old file."""
         path = Path(existing.path)
         old = cache.load_json(path)
         if not isinstance(old, dict):
@@ -752,6 +754,7 @@ class DiscoverRun:
             logger.warning(
                 "Could not write the HUD preset '%s' discovered again (%s): %s", game, path, err
             )
+            vision_map.mark_tried(game, tried_as, path, str(err))
             return False
         self.out[game].update(installed=True, preset=str(path), relabelled=True)
         jsonout.log_warn(

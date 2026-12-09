@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 import ocr_menus_helpers as menus
-from cutpoint import jsonout, progress, selfcheck
+from cutpoint import cache, jsonout, progress, selfcheck
 from cutpoint.events import discover, feed_labels, hud_map
 from cutpoint.events.discover import apply_labels
 from cutpoint.events.killfeed import OcrParams, _raw_region_keys
@@ -740,6 +740,36 @@ def test_a_discovery_without_labels_keeps_the_preset_and_is_not_tried_again(
     assert len(ran) == 1 and path.read_text(encoding="utf-8") == old
     _, ran = _run(home, monkeypatch, _Mapper(), labelled=False)
     assert ran == []  # recorded (hud_map.TRIED_FILE): no discovery again
+
+
+def test_a_relabel_write_failure_is_recorded_until_the_model_changes(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed write keeps the old preset and skips repeat relabelling (#1595)."""
+    from cutpoint import paths  # noqa: PLC0415
+
+    path = _installed(paths.presets_dir(), label_v=2, hud_map={})
+    old = path.read_bytes()
+    save_json = cache.save_json
+
+    def fail_preset_write(target: Path, data: Any, **kwargs: Any) -> None:
+        if target == path:
+            raise PermissionError("read-only preset")
+        save_json(target, data, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "save_json", fail_preset_write)
+        stats, ran = _run(home, monkeypatch, _Mapper())
+        assert len(ran) == 1 and not stats["zonewar"]["installed"]
+        assert path.read_bytes() == old
+        _, ran = _run(home / "another-project", monkeypatch, _Mapper())
+        assert ran == []
+        assert path.read_bytes() == old
+
+    mapper = _Mapper()
+    mapper.model = "ollama@localhost:11434:another-model"
+    stats, ran = _run(home, monkeypatch, mapper)
+    assert len(ran) == 1 and stats["zonewar"]["relabelled"]
 
 
 def test_a_current_or_project_preset_is_not_labelled_again(
