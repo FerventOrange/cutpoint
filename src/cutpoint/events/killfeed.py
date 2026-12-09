@@ -150,7 +150,8 @@ class OcrParams:
 # rejects is judged as before #1575 when an unspaced break lies in its gap (#1596)
 # 38: reads of one icon line are also one kill when their names as cut by width are one line,
 # as before #1575 (identity only; the names kept are those of the cut by positions, #1596)
-GENERIC_VERSION = 38
+# 39: the OCR read's score slots are SCORE_SLOT_PX times the picture's scale (#1590)
+GENERIC_VERSION = 39
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
