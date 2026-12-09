@@ -909,7 +909,7 @@ class OcrInterpretation:
         if self.menus:
             stats["static_area"] = round(area, 2)
         self.region_events: dict[str, list[dict[str, Any]]] = {}
-        self.scores = ScoreTracker()  # the "score" regions' reads
+        self.scores = ScoreTracker(scale=text_scale)  # the "score" regions' reads
         # the "score" regions' rectangles in frame px: a text line centred in one is a counter
         # read by a text region too, not text
         self.score_zones = [
