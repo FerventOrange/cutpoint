@@ -156,6 +156,13 @@ for (const [n, text] of [[2, 'incomplete: 2 failed'], [1, 'incomplete: 1 failed'
   });
 }
 
+// #1525: a list entry names how its last run ended, not "interrupted" for every stopped run
+test('a project whose run ran out of memory before any moments is listed "(out of memory)", not "(interrupted)"', async (t) => {
+  const run = { command: 'analyze', status: 'low_memory', resumable: true };
+  const { $ } = await open(t, lone({ run }), { 'GET /api/projects': { projects: [listed(run)] } });
+  assert.equal($('#projectMenu [data-id=p1]').textContent, 'Project One (out of memory)');
+});
+
 test('the Resume dialog of a partial run says it ended incomplete', async (t) => {
   const run = { command: 'analyze', status: 'partial', resumable: true, failed_steps: 2 };
   const { page, $ } = await open(t, lone({ run }), { 'GET /api/projects/p1/resume': { ...PREVIEW, status: 'partial' } });

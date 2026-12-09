@@ -462,7 +462,7 @@ function renderProjectMenu() {
     ...S.projects.map((p) => h('button', {
       type: 'button', role: 'menuitemradio', class: 'proj-item', tabindex: '-1', 'aria-checked': String(p.id === S.id), 'data-id': p.id,
       onclick: () => pickProject(p.id),
-    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (${p.status === 'partial' ? incompleteText(p) : 'interrupted'})` : p.name }))),
+    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (${listEnd(p)})` : p.name }))),
     ...(S.projects.length ? [h('div', { class: 'proj-sep', role: 'separator' })] : []),
     h('button', { type: 'button', role: 'menuitem', class: 'proj-item', id: 'newProjectItem', tabindex: '-1', onclick: pickNewProject },
       h('span', { text: 'New project…' })),
@@ -1108,6 +1108,9 @@ const BUSY_TEXT = 'Analysis is running on this project; wait for it to finish';
 const heldElsewhere = (p) => !!p?.busy && S.active?.project_id !== p.id;
 /** A partial run's mark (a step ended failed, the run went on): "incomplete: N failed", plain "incomplete" without a count. ``x``: a run or a project list entry. */
 const incompleteText = (x) => (x?.failed_steps > 0 ? `incomplete: ${x.failed_steps} failed` : 'incomplete');
+/** The list's mark for a stopped project (#1525): the words of how its last run ended. ``p``: a project list entry. */
+const LIST_ENDS = { partial: incompleteText, low_memory: () => 'out of memory', failed: () => 'failed' };
+const listEnd = (p) => (LIST_ENDS[p.status] ?? (() => 'interrupted'))(p);
 const resumeLabel = (run) => (run.command === 'clips' ? 'Resume export' : run.command === 'edit' ? 'Resume one-click edit' : run.command === 'crashes' ? 'Resume crash detection' : run.command === 'events' ? 'Resume closer look' : 'Resume analysis') + (run.status === 'partial' ? ` (${incompleteText(run)})` : '');
 
 /**
