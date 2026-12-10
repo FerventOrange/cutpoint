@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Score counters close together on a game picture inside black bars are no longer read as one (#1590).
 - `analyze --json` gives a `read_stopped_early` warning naming a source whose read stopped early and where (#1510).
+- A recording whose audio ends before its picture is no longer reported as a READ ERROR (#1510).
 - The Models tab locks its fields while Save models is writing, so an edit made meanwhile is no longer lost when the saved values fill the form (#1619).
 - A new project over footage that already has a HUD preset keeps that preset instead of discovering a duplicate when the short fit check scores low (#1587).
 - The HUD fit check now decides on letterboxed and vertical gameplay, and footage of another picture size than a preset's gets a preset of its own (#1591).
