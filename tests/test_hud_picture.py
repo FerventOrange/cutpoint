@@ -531,6 +531,7 @@ def _read_setup(tmp_path, monkeypatch, size: tuple[int, int], frames: int = 6) -
         def __init__(self, *a, **k):
             super().__init__(*a, **k)
             seen["interp"] = self.interp.text_scale
+            seen["picture"] = self.picture_key
 
     def reader(*a, **_k):
         seen["reader"] = a[-1]
@@ -553,12 +554,14 @@ def test_the_read_scales_min_text_h_for_a_letterboxed_source(tmp_path, monkeypat
     assert seen["key"]["mapping"] == regions.REF_VERSION
     assert seen["key"]["geometry"] == READ_GEOMETRY_VERSION
     assert _near(Picture(*seen["key"]["picture"]), LETTERBOX)
+    assert _near(Picture(*seen["picture"]), LETTERBOX)
 
 
 def test_the_read_of_16x9_footage_is_keyed_and_scaled_as_before(tmp_path, monkeypatch):
     seen = _read_setup(tmp_path, monkeypatch, (1920, 1080))
     assert seen["reader"] == seen["interp"] == 1.0
     assert not {"mapping", "geometry", "picture"} & set(seen["key"])
+    assert seen["picture"] is None
 
 
 def test_the_raw_key_of_a_non_16x9_source_follows_its_picture(tmp_path, monkeypatch):

@@ -11,7 +11,11 @@ import pytest
 
 from cutpoint.events import menu_rules as menu_rules_mod
 from cutpoint.events.feed_parser import FeedParser
+from cutpoint.events.killfeed import OcrParams
 from cutpoint.events.menu_rules import menu_rules, text_frames
+from cutpoint.events.ocr_read import FrameRec, OcrInterpretation
+from cutpoint.events.picture import FULL, Picture
+from cutpoint.events.regions import Region, preset_from_dict
 from cutpoint.events.tracker import EventTracker
 from ocr_menus_helpers import (
     FEED,
@@ -701,3 +705,49 @@ def test_no_menu_gives_no_spans(tmp_path: Path, monkeypatch) -> None:
 
     _, stats = _run(tmp_path, monkeypatch, _Engine(gameplay))
     assert stats["menu_frames"] == 0 and stats["menu_spans"] == []
+
+
+# a small picture inside a letterboxed frame (reference px): its 24 centre cells are 120 x 90
+PICTURE = Picture(480, 270, 960, 540)
+
+
+def _picture_records(picture: Picture) -> list[dict[str, Any]]:
+    """The menu test's frame records of an interpretation: 10 frames of gameplay with 24 boxes
+    along the left edge, then one with a box in each of the picture's 24 centre cells."""
+    region = Region("notice", 0, 0, 1920, 1080, "notice", "det")
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="zonewar", fps=3.0),
+        preset_from_dict({"game": "zonewar", "regions": []}, None),
+        (region,),
+        (1920, 1080),
+        {},
+        picture=picture,
+    )
+    edge = [[20.0, 30.0 * i, 80.0, 30.0 * i + 20] for i in range(24)]
+    centre = [
+        [x, y, x + 20.0, y + 20.0]
+        for x in (PICTURE.x + 120 * gx + 50 for gx in range(1, 7))
+        for y in (PICTURE.y + 90 * gy + 35 for gy in range(1, 5))
+    ]
+    for n in range(11):
+        boxes = centre if n == 10 else edge
+        interp.add(FrameRec(n=n, t=n / 3, regions={"notice": {"g": "det", "boxes": boxes}}))
+    return interp.frame_boxes
+
+
+def test_menu_cover_is_measured_on_the_picture() -> None:
+    # the boxes fill the picture's centre but only 8 of the frame's 24 centre cells
+    frames = _picture_records(PICTURE)
+    assert {tuple(f["picture"]) for f in frames} == {tuple(PICTURE.key())}
+    rules, _ = menu_rules(frames)
+    assert [rules[n] for n in range(11)] == ["none"] * 10 + ["cover"]
+    # the same boxes on the frame itself are no menu: what the records lacked before
+    rules, _ = menu_rules([{k: v for k, v in f.items() if k != "picture"} for f in frames])
+    assert set(rules.values()) == {"none"}
+
+
+def test_a_16_9_interpretation_records_no_picture() -> None:
+    frames = _picture_records(FULL)
+    assert all("picture" not in f for f in frames)
+    assert set(menu_rules(frames)[0].values()) == {"none"}

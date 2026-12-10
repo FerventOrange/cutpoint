@@ -151,7 +151,8 @@ class OcrParams:
 # 38: reads of one icon line are also one kill when their names as cut by width are one line,
 # as before #1575 (identity only; the names kept are those of the cut by positions, #1596)
 # 39: the OCR read's score slots are SCORE_SLOT_PX times the picture's scale (#1590)
-GENERIC_VERSION = 39
+# 42: the OCR read's menu test measures centre cover on the picture (#1593)
+GENERIC_VERSION = 42
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
@@ -749,7 +750,8 @@ def detect_ocr_events(
         can_read,
     )
     # text-height limits follow the picture's scale (1 for 16:9 footage)
-    text_scale = Picture.from_key(raw.key.get("picture")).scale
+    pic = Picture.from_key(raw.key.get("picture"))
+    text_scale = pic.scale
     key = params.key(game, preset) | ({"avoid": avoid} if avoid else {})
     key["raw"] = cache.params_hash(raw.key)
     cpath = layer_cache_path(src.cdir, "ocr", key)
@@ -783,7 +785,7 @@ def detect_ocr_events(
     if preset is not None and preset.path is not None:
         stats["preset"] = str(preset.path)
     interp = OcrInterpretation(
-        src.name, params, preset, regions, (width, height), stats, text_scale
+        src.name, params, preset, regions, (width, height), stats, text_scale, pic
     )
     t_start = time.perf_counter()
     segments = keep_segments(duration, avoid)

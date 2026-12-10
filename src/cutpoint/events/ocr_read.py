@@ -43,6 +43,7 @@ from cutpoint.events.menu_rules import (
 from cutpoint.events.menu_rules import logger as menu_logger
 from cutpoint.events.menu_spans import merge_menu_frames
 from cutpoint.events.ocr_engine import OcrEngine
+from cutpoint.events.picture import FULL, Picture
 from cutpoint.events.regions import (
     HudPreset,
     RefMap,
@@ -881,9 +882,12 @@ class OcrInterpretation:
         size: tuple[int, int],
         stats: dict[str, Any],
         text_scale: float = 1.0,
+        picture: Picture = FULL,
     ) -> None:
         width, height = size
         self.src_name = src_name
+        # the picture's key goes into the menu test's frame records (None: a 16:9 frame)
+        self.picture_key = None if picture == FULL else picture.key()
         self.regions = regions
         self.interp = Interpreter(params, ref_map(width, height).to_px_y, preset, text_scale)
         rects = {r.name: scaled(r, width, height) for r in regions}
@@ -995,16 +999,15 @@ class OcrInterpretation:
                 for bs in self.det_boxes.values()
                 for a, b, c, d in bs
             }
-            self.frame_boxes.append(
-                {
-                    "id": rec.n,
-                    "t": rec.t,
-                    "source": self.src_name,
-                    "boxes": [
-                        {"x0": a, "y0": b, "x1": c, "y1": d} for a, b, c, d in spots.values()
-                    ],
-                }
-            )
+            record: dict[str, Any] = {
+                "id": rec.n,
+                "t": rec.t,
+                "source": self.src_name,
+                "boxes": [{"x0": a, "y0": b, "x1": c, "y1": d} for a, b, c, d in spots.values()],
+            }
+            if self.picture_key is not None:
+                record["picture"] = self.picture_key
+            self.frame_boxes.append(record)
             if self.still_runs is not None and rec.thumb is not None:
                 self.frame_boxes[-1]["still"] = self.still_runs.add(rec.t, _grey(rec.thumb))
         return new
