@@ -620,6 +620,26 @@ def test_a_refusal_or_a_failed_request_is_no_reply(hosted_chat, monkeypatch):
     assert net.to("api.anthropic.com")  # (it was asked first)
 
 
+def test_a_reply_that_is_not_json_warns_without_its_text_and_logs_it_at_debug(
+    hosted_chat, monkeypatch, caplog
+):
+    """#1648: the WARNING gives the length; the excerpt (player names) is a DEBUG line."""
+    secret = "ZedKiller_99 was the best"
+    hosted_chat([f"assistant-v3:{ANTHROPIC}"])
+    Net(monkeypatch, hosted_text=secret)
+    backend = dialogue.choose_backend().backend
+    assert backend is not None
+    with caplog.at_level(logging.WARNING, logger=dialogue.logger.name):
+        assert backend.ask("read this") is None
+    assert any("not JSON" in r.getMessage() for r in caplog.records)
+    assert "ZedKiller" not in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger=dialogue.logger.name):
+        assert backend.ask("read this") is None
+    assert secret in caplog.text
+    assert all(secret not in r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING)
+
+
 def _skips(style_name: str, transcripts, skip=()) -> tuple[Any, progress.Run]:
     steps = progress.Run(progress.ANALYZE_STEPS, active=False)
     got = analyze._dialogue_backend(get_style(style_name), skip, steps, transcripts, None, None)
