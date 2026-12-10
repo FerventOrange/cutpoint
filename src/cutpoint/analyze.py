@@ -184,6 +184,10 @@ AUDIO_CACHES = ("loudness.json", "transcript-*.json", "fallback-transcript-*.jso
                 "events-audio-*.json", "voice-*.npz", CLOCK_FILE, "audio16k.wav")  # fmt: skip
 RESUME_REFINE = 2  # bisection probes to lose less footage before the resume point
 RESUME_MARGIN_S = 1.0  # start the recovered part a little after the first good probe
+# A recovered part with less audio than this has nothing to analyse and is skipped (#1634).
+# Fixed, not tied to the probe bar (READ_PROBE_S * READ_PROBE_MIN_FRAC, 1.5 s): a probe that
+# passed can still be followed by a part that starts RESUME_MARGIN_S later and ends sooner
+MIN_PART_AUDIO_S = 0.5
 MAX_RECOVERED_PARTS = 5  # per source
 # Result files of the project written only when analyze completes, all in one commit
 # (cache.hold_outputs): a failed or cancelled run leaves the previous ones as they were and a
@@ -728,6 +732,7 @@ def _settle(kept: list[Candidate], c: Candidate, floor: float, scan: bool = True
         reach = max((m.end for m in near if m.end > c.start), default=0.0)
         if reach > c.start:
             c.start = reach
+            c.peak_t = min(max(c.peak_t, c.start), c.end)  # _fit_free finds the gap from it (#1649)
             if c.end - c.start < floor:
                 return False
     kept.append(c)
@@ -1365,6 +1370,21 @@ def analyze_source(
             _write_clock(cdir)
         tick("audio_extract_s", t0)
         read_error = check_read(src, info, offset, wav, cdir, res, tracks)
+        if offset > 0 and wav_duration(wav) < MIN_PART_AUDIO_S:
+            logger.warning(
+                "%s: nothing readable from %s; recovered part skipped", src.name, clock(offset)
+            )
+            return SourceResult(
+                source=src,
+                info=info,
+                offset=offset,
+                duration=0.0,
+                candidates=[],
+                segments=[],
+                read_error=None,
+                signals=None,
+                stages=stages,
+            )
         if read_error:
             warn_read_error(src, read_error, recover)
             span = read_error["audio_s"]  # analyse only what was actually read
@@ -3166,6 +3186,12 @@ def _transcribe_sources(
                 cpu_busy=cpu_busy,
                 readable_from=readable_from,
             )
+            if offset and res.signals is None:  # a recovered part with nothing to read (#1634)
+                prev = results[-1].read_error or {}
+                prev["resumed_at"] = prev["unreadable_until"] = None
+                prev.pop("lost_s", None)
+                cache.save_json(cache.source_dir(src, results[-1].offset) / READ_ERRORS_FILE, prev)
+                break
             results.append(res)
             name = f"{src.name}@{offset:.0f}" if offset else src.name
             transcript_lines.append(f"# {src}" + (f" (from {clock(offset)})" if offset else ""))

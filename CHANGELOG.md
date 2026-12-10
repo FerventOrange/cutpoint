@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `feed_no_kills` self-check warns when the kill feed reads many lines but almost no kills while the game shows kills (#1512).
 - The Models tab keeps a centred Save models and Discard changes bar pinned at the top, shown only while there are unsaved changes (and for a moment after a save), with an Unsaved changes mark below the buttons; it asks before you leave the tab or close the page with unsaved model changes (#1617).
 
 - The Storyboard shows the AI Chat's suggested clips in place while a proposal is previewed, and marks the clips an applied change added as New until the next edit (#1578).
@@ -29,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `assemble --model` and the Captions model choice of `cutpoint ui` are removed: burned-in captions come from the clips' subtitles, so no model transcribes them (#1481).
 - Cutpoint now needs Python 3.13 (#1487).
+- HUD discovery reads ultrawide and letterboxed gameplay at about the text size of 16:9 footage; such footage's discovery frames are read again once (#1592).
 - An activity-profile discovery the model answered unusably is no longer cached for the footage: the next run asks the model again (#1479).
 - `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
 - When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
@@ -36,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Kill entries that wrap onto two rows of an icon kill feed are read as kills, not notices; gameplay footage is interpreted again once (#1601).
+- The audio window read straight from a source (no cached WAV covers it) is on the same clock as the analysis audio, so after a timestamp gap it lands at the same time (#1290).
+- Login and TLS files on a drive without Full control (e.g. a second drive) are no longer refused; errors name the path (#1283).
+- `cutpoint ui` refuses a project name that differs from its folder by case or a trailing dot on Windows (#1286).
+- `analyze --recover` on a file cut off mid-way no longer fails when the footage after the damage has no data: it finishes and says the rest could not be recovered (#1634).
+- An MKV whose audio ends before its picture is no longer reported as a read error (#1637).
+- The vision rating's log line shortens the model's label (#1671).
 - A 360 project keeps the recording copy whose moved file exists (#1670).
 - A funny or heated talk stretch no longer loses its first or last words to a nearby scene cut (#1657).
 - `360 scan` and `360 analyze --scan` find a moved folder through `source_remap` (#1659).

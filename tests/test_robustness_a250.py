@@ -56,12 +56,32 @@ def test_read_probes_use_exec_with_timeout(monkeypatch: pytest.MonkeyPatch) -> N
 
     def fake(tool: str, args: object, timeout: float | None, path: object) -> object:
         calls.append(timeout)
-        return subprocess.CompletedProcess([], 0, b"", b"[Parsed_cropdetect] crop=100:50:2:4")
+        return subprocess.CompletedProcess(
+            [], 0, b"\0" * 48000, b"[Parsed_cropdetect] crop=100:50:2:4"
+        )
 
     monkeypatch.setattr(ffmpeg_utils, "_exec", fake)
     assert ffmpeg_utils.read_window_ok(Path("a.mp4"), 1.0) is True
     assert ffmpeg_utils.cropdetect_at(Path("a.mp4"), 1.0) == (100, 50, 2, 4)
     assert calls == [ffmpeg_utils.READ_PROBE_TIMEOUT_S] * 2
+
+
+@pytest.mark.parametrize(
+    ("pcm_bytes", "expected"),
+    [(48000, True), (24000, True), (0, False), (4800, False)],
+    ids=["full-window", "half-window", "empty", "0.3s"],
+)
+def test_a_probe_is_readable_only_with_decoded_audio(
+    monkeypatch: pytest.MonkeyPatch, pcm_bytes: int, expected: bool
+) -> None:
+    """#1634: exit 0 and no message is not enough: ffmpeg reaches the end of a cut-off file
+    silently. The 3 s window (8 kHz s16: 48000 bytes) needs at least half decoded."""
+    monkeypatch.setattr(
+        ffmpeg_utils,
+        "_exec",
+        lambda *_a: subprocess.CompletedProcess([], 0, b"\0" * pcm_bytes, b""),
+    )
+    assert ffmpeg_utils.read_window_ok(Path("a.mp4"), 1.0) is expected
 
 
 def test_read_probes_treat_a_timeout_as_failure(monkeypatch: pytest.MonkeyPatch) -> None:

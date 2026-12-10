@@ -399,6 +399,22 @@ def test_a_timeline_copy_read_marks_its_cache_folder_used(home, tmp_path):
     assert time.time() - folder.stat().st_mtime < 60
 
 
+def test_a_deleted_timeline_copy_is_not_returned_from_the_cache(home, tmp_path):
+    """#1289: a timeline copy deleted by hand falls back to the source on the next lookup."""
+    src = write(tmp_path / "src" / "x.ts", "xx")
+    st = src.stat()
+    folder = paths.cache_dir() / "x-0123456789abcdef"
+    copy = write(folder / "timeline.mkv", "copy")
+    entry = {"file": f"{folder.name}/timeline.mkv", "size": 2, "mtime_ns": st.st_mtime_ns}
+    index = {stage.stage_key(str(src)): {**entry, "copy_size": 4}}
+    write(paths.cache_dir() / stage.TIMELINE_INDEX, json.dumps(index))
+    assert staged_path(str(src)) == str(copy)
+    assert stage.timeline_copy(str(src)) == str(copy)
+    copy.unlink()
+    assert staged_path(str(src)) == str(src)
+    assert stage.timeline_copy(str(src)) is None
+
+
 # -- #1085: stage safety (A246-A249, A257) ----------------------------------------------------
 
 
