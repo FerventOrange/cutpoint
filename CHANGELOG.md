@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `assemble --model` and the Captions model choice of `cutpoint ui` are removed: burned-in captions come from the clips' subtitles, so no model transcribes them (#1481).
 - Cutpoint now needs Python 3.13 (#1487).
+- HUD discovery reads ultrawide and letterboxed gameplay at about the text size of 16:9 footage; such footage's discovery frames are read again once (#1592).
 - An activity-profile discovery the model answered unusably is no longer cached for the footage: the next run asks the model again (#1479).
 - `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
 - When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
@@ -37,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - An exact cut no longer hides a clip next to it (#1466).
+- AI Chat 'shorten every clip' now takes close to the amount asked from continuous talk: the edges it cuts stay where they are cut (#1488).
 - The audio window read straight from a source (no cached WAV covers it) is on the same clock as the analysis audio, so after a timestamp gap it lands at the same time (#1290).
 - Login and TLS files on a drive without Full control (e.g. a second drive) are no longer refused; errors name the path (#1283).
 - `cutpoint ui` refuses a project name that differs from its folder by case or a trailing dot on Windows (#1286).

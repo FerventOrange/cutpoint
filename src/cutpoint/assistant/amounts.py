@@ -164,7 +164,8 @@ def _pause_why(gap: tuple[float, float]) -> str:
     return "to end a sentence" if gap[0] > -math.inf else "before the speech starts"
 
 
-def _inside(t: float, guarded: Sequence[Guard]) -> Guard | None:
+def inside(t: float, guarded: Sequence[Guard]) -> Guard | None:
+    """The guard ``t`` falls in, else None."""
     for g in guarded:
         if g[0] >= t:
             break
@@ -200,7 +201,7 @@ def snap(
     if near is not None and abs(near - t) <= WORD_EDGE_S + 1e-6:
         return Cut(t, near, exact=True)
     talk = talk or Talk()
-    held = _inside(t, guarded)
+    held = inside(t, guarded)
     if held is not None:
         lo, hi, kinds = held
         first, second = (lo, hi) if t - lo <= hi - t else (hi, lo)
@@ -213,7 +214,7 @@ def snap(
             return Cut(t, first, kinds=kinds, other=other)
 
     def allowed(x: float) -> bool:  # out of the spans, unless no side of t's span is close
-        return held is not None or _inside(x, guarded) is None
+        return held is not None or inside(x, guarded) is None
 
     gap = talk.quiet(t)
     if gap is not None:  # a sentence ends here: only off its words

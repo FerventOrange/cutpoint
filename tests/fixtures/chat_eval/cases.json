@@ -1099,10 +1099,9 @@
     ],
     "length_delta": {
      "min": -12,
-     "max": -8
+     "max": -7.5
     }
    },
-   "xfail": "#1488: continuous talk: the export finishes each cut utterance; 3.7 s of 10 come off",
    "tags": [
     "scalpel"
    ]

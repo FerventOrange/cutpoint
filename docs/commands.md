@@ -1920,7 +1920,7 @@ Optional per-segment keys:
 | `tail` | Extend the end by exactly this many seconds (no detection) |
 | `smart_tail` | `false` disables smart and event tails for the segment |
 | `speech_aware` | `false` keeps both boundaries exactly as given |
-| `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll |
+| `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll, and the AI Chat's `shorten` on each edge it moves on a plain clip |
 | `crop` | `auto`, `none` or `W:H:X:Y`; overrides `--crop` |
 | `extend`, `extend_start`, `extend_end` | Padding for this segment |
 | `speech_max_extend`, `speech_max_lead` | Speech-aware caps for this segment |
@@ -2438,6 +2438,8 @@ sequence row by its `id` from `sequence show`. The ops:
 - `{"op": "cut_range" | "keep_range", "edit_from", "edit_to"}`: cut (or keep only) that
   stretch of the edited video, in its seconds as `show` gives them; the edges move to the nearest pause.
 - `{"op": "shorten", "seconds", "from"?}` (`start`, `end`, `each` or `evenly`, the default).
+  Each edge it moves on a plain clip is sticky, so the export does not finish the utterance it
+  cut into and continuous talk loses the seconds asked.
 - `{"op": "tighten", "max_pause"?, "ids"?}`: shortens every pause between words inside a clip
   that is longer than `max_pause` (default 1 s, 0.6-10) to `max_pause`, in the clips `ids`
   (default: all). No word is cut and the breaths before and after the words stay; pauses
@@ -2448,7 +2450,7 @@ sequence row by its `id` from `sequence show`. The ops:
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
   the times given or worked out; an edge the op did not set keeps its planned lead or tail; a clip an exact op would leave inside an exact clip (a piece it made or a clip it pinned) keeps its planned edges, unless the op grew a clip over it. Positions count from 1.
   A row's pieces keep its `smart_tail` and `speech_aware` settings; an op that moves a sticky edge,
-  and a piece's new inner edge, are not sticky (the export plans them). The `color` op of the chat is refused:
+  and a piece's new inner edge, are not sticky (the export plans them), except the edges `shorten` moves. The `color` op of the chat is refused:
   use `clips --color`. So is its `set_output` op: the message names the flags to give
   `clips` or `assemble <project> --sequence` instead (such as `--vertical --captions --transition
   fade --no-smart-tail`).
