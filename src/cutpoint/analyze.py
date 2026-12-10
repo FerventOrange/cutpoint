@@ -688,9 +688,56 @@ def _absorb_into(prev: Candidate, c: Candidate) -> None:
     prev.nominated = list(dict.fromkeys([*prev.nominated, *c.nominated]))
 
 
+def _settle(kept: list[Candidate], c: Candidate, floor: float, scan: bool = True) -> bool:
+    """Add ``c`` to the ``kept`` windows (in no set order), none overlapping an ordinary one.
+    A dialogue stretch (``whole``/``over``) keeps its span and stays over other stretches: the
+    ordinary windows it overlaps yield (the earlier ones end where it starts, the later ones
+    start where it ends) and go when under ``floor`` long; a stretch overlapping an earlier one
+    only by its lead-in (:data:`DIALOGUE_PRE_ROLL_S`) starts where that one ends. An ordinary
+    ``c`` starts where the furthest-reaching kept window still open at its start ends: False
+    when under ``floor`` long then. ``scan`` False (the input has no stretch, so the last kept
+    window reaches furthest) looks only at that one."""
+    if c.whole or c.over:
+        lead = max(
+            (
+                m.end
+                for m in kept
+                if (m.whole or m.over)
+                and m.start <= c.start < m.end < c.end
+                and m.end - c.start <= DIALOGUE_PRE_ROLL_S + 1e-6
+            ),
+            default=c.start,
+        )
+        if lead > c.start:
+            c.start = lead
+            c.peak_t = min(max(c.peak_t, c.start), c.end)
+        for m in [
+            m for m in kept if not (m.whole or m.over) and m.end > c.start and m.start < c.end
+        ]:
+            if m.start < c.start:
+                m.end = c.start
+            else:
+                m.start = c.end
+            m.peak_t = min(max(m.peak_t, m.start), m.end)
+            if m.end - m.start < floor:
+                kept.remove(m)
+    else:
+        near = kept if scan else kept[-1:]
+        # past every kept window still open at c's start, as main did with the last one (a
+        # trimmed window can start after c: c still goes behind it)
+        reach = max((m.end for m in near if m.end > c.start), default=0.0)
+        if reach > c.start:
+            c.start = reach
+            if c.end - c.start < floor:
+                return False
+    kept.append(c)
+    return True
+
+
 def _merge(cands: list[Candidate], style: Style) -> list[Candidate]:
     cands = sorted(cands, key=lambda c: c.start)
     merged: list[Candidate] = []
+    scan = any(c.whole or c.over for c in cands)
     for c in cands:
         prev = merged[-1] if merged else None
         if (
@@ -701,12 +748,8 @@ def _merge(cands: list[Candidate], style: Style) -> list[Candidate]:
         ):
             _absorb_into(prev, c)
             continue
-        if prev and c.start < prev.end:  # overlap but too long to merge: trim
-            c.start = prev.end
-            if c.end - c.start < style.min_len * 0.5:
-                continue
-        merged.append(c)
-    return merged
+        _settle(merged, c, style.min_len * 0.5, scan)  # overlap but too long to merge: trim
+    return sorted(merged, key=lambda c: c.start)
 
 
 def sentence_bounds(segments: list[Segment], gap: float = 0.7) -> tuple[list[float], list[float]]:
@@ -881,20 +924,21 @@ def snap(
 
 
 def _resolve_overlaps(cands: list[Candidate], style: Style) -> list[Candidate]:
-    """Snapping can make windows overlap again: merge them, or trim the later one."""
+    """Snapping can make windows overlap again: merge them, or trim the later one. A dialogue
+    stretch is never trimmed: an ordinary window overlapping it yields (:func:`_settle`)."""
     out: list[Candidate] = []
+    scan = any(c.whole or c.over for c in cands)
     for c in sorted(cands, key=lambda c: c.start):
         prev = out[-1] if out else None
         if prev is None or c.start >= prev.end:
-            out.append(c)
+            _settle(out, c, style.min_len * 0.5, scan)
         elif not (prev.whole or c.whole) and (
             max(c.end, prev.end) - prev.start <= style.max_len + min(15.0, 0.25 * style.max_len)
         ):
             _absorb_into(prev, c)
-        elif c.end - prev.end >= style.min_len * 0.5:
-            c.start = prev.end
-            out.append(c)
-    return out
+        else:
+            _settle(out, c, style.min_len * 0.5, scan)
+    return sorted(out, key=lambda c: c.start)
 
 
 def transcript_text(name: str, segments: list[Segment], pause: float = 0.6) -> list[str]:
@@ -1574,13 +1618,10 @@ def _place_free(
         c for c in _resolve_overlaps(cands, style) if c.over or _fit_free(c, taken, span, style)
     ]
     out: list[Candidate] = []
+    scan = any(c.whole or c.over for c in cands)
     for c in sorted(cands, key=lambda c: c.start):  # the fits can bring two together again
-        if out and c.start < out[-1].end:
-            c.start = out[-1].end
-            if c.end - c.start < style.min_len:
-                continue
-        out.append(c)
-    return out
+        _settle(out, c, style.min_len, scan)
+    return sorted(out, key=lambda c: c.start)
 
 
 def nominate_candidates(
@@ -1595,7 +1636,9 @@ def nominate_candidates(
     All stay out of ``taken`` (the windows of the existing candidates, absolute time), and
     ``style.max_len`` holds as it does for the picked ones. A dialogue stretch (``Seed.whole``)
     is the exception: its window is the span the dialogue reader marked, :data:`DIALOGUE_PRE_ROLL_S`
-    before it, never cut to ``max_len`` or merged into another window (it can run for minutes).
+    before it, never cut to ``max_len``, merged into another window or trimmed by one (it can
+    run for minutes): an ordinary window overlapping it yields, and two stretches stay whole,
+    except that a later one overlapping an earlier by its lead-in only starts where that ends.
     A stretch with ``Seed.over`` also ignores ``taken``: it stays whole over the candidates it overlaps.
     """
     ps, off, span = part.signals, part.offset, part.duration
