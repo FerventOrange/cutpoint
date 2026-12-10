@@ -885,11 +885,18 @@ def snap(
     """Snap to nearby scene cuts, then sentence edges (long-form), then word edges.
 
     ``index`` is the :class:`_SnapIndex` of ``segments``: pass one when snapping many
-    candidates of the same part."""
+    candidates of the same part. A dialogue stretch (``c.whole``) only snaps outward: its start
+    never moves past its first word (``peak_t``); its end only grows, and only into the silence after it."""
     ix = index or _SnapIndex(segments)
     for attr in ("start", "end"):
         t = getattr(c, attr)
         near = [x for x in cuts if abs(x - t) <= scene_mod.SNAP_REACH_S]
+        if c.whole:  # a dialogue stretch only grows: its start stays within the lead-in
+            near = [
+                x
+                for x in near
+                if (x <= c.peak_t if attr == "start" else t <= x <= t + ix.gap_after(t))
+            ]
         if near:
             setattr(c, attr, min(near, key=lambda x: abs(x - t)))
     if style.snap_sentences and not c.whole:  # a dialogue stretch ends where the reader said
