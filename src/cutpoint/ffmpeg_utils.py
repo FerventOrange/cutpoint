@@ -505,7 +505,7 @@ class MediaInfo:
     # when a stream has no duration (MKV).
     audio_duration: float | None = None
     # End of each audio stream (s, from the container start), in track order: None for a
-    # stream without a duration (MKV); empty without audio.
+    # stream without a duration (an MKV's ``DURATION`` tag counts, #1637); empty without audio.
     audio_ends: tuple[float | None, ...] = ()
     # ffprobe's color tags of the video stream (``color_transfer``, ``color_primaries``,
     # ``color_space``, ``color_range``); None when untagged or "unknown".
@@ -612,6 +612,27 @@ def probe(path: Path) -> MediaInfo:
     return info
 
 
+def _mkv_stream_end(stream: dict[str, Any], container_s: float, f_start: float) -> float | None:
+    """Where a Matroska audio ``stream`` ends (s, from the container start), from its
+    ``DURATION`` tag (``HH:MM:SS.fffffffff``; ffprobe gives no stream duration for MKV, #1637).
+
+    ffmpeg (OBS) writes the tag as the stream's end on the file's own clock, so the container
+    start ``f_start`` is taken off. None without a usable tag, or when it is past the container's length: a file that was
+    not finalised (no tag, or a stale one) is judged by the container, so a cut-off recording
+    is still short.
+    """
+    tag = (stream.get("tags") or {}).get("DURATION")
+    if not isinstance(tag, str):
+        return None
+    try:
+        h, m, sec = tag.split(":")
+        end = int(h) * 3600 + int(m) * 60 + float(sec)
+    except ValueError:
+        return None
+    end -= f_start
+    return end if 0 < end <= container_s + 0.5 else None
+
+
 def _probe(path: Path) -> MediaInfo:
     """:func:`probe` without the memo."""
     data = ffprobe_json(path, show_format=True, show_streams=True)
@@ -641,6 +662,11 @@ def _probe(path: Path) -> MediaInfo:
     )
     known = [e for e in a_ends if e is not None]
     audio_duration = max(known) if audios and len(known) == len(audios) else None
+    # an MKV's stream tags end only the read check's audio, not ``audio_duration`` (#1637)
+    a_ends = tuple(
+        e if e is not None else _mkv_stream_end(s, duration, f_start)
+        for e, s in zip(a_ends, audios, strict=True)
+    )
     rotation = stream_rotation(video)
     width, height = int(video["width"]), int(video["height"])
     if rotation in (90, 270):  # decoded frames come out turned: the displayed size
