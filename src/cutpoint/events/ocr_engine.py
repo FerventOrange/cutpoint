@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from cutpoint import memguard
+from cutpoint import memguard, state
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,9 @@ OCR_THREADS = min(4, os.cpu_count() or 1)
 OCR_LANES = 2 if OCR_THREADS >= 4 else 1
 
 
-_SHARES_FAILED: list[bool] = []  # the recogniser gave no character positions once (logged)
+_SHARES_FAILED: list[bool] = state.register_container(
+    __name__, "_SHARES_FAILED", []
+)  # the recogniser gave no character positions once (logged)
 
 
 def _char_shares(engine: Any, img: np.ndarray) -> list[tuple[str, float, list[float]]] | None:

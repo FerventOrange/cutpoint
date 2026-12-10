@@ -1293,6 +1293,38 @@ def test_a_preview_removed_or_added_is_seen_by_the_director_route(
     assert reads.listings <= 3  # at most one rebuild (3 candidates) of what the render changed
 
 
+def test_each_director_preview_tries_the_gpu_encoder_again(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    """#1480: a GPU encode that failed in one preview does not keep the UI server on libx264;
+    the next preview tries the GPU again, and its repeated failure is an INFO line."""
+    caplog.set_level("INFO", logger="cutpoint.ffmpeg_utils")
+    run = DirectorPreviews(client, tmp_path, monkeypatch)
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "auto")
+    ffmpeg_utils.get_config.cache_clear()
+    monkeypatch.setattr(ffmpeg_utils, "video_encoder", lambda: ffmpeg_utils.VideoEncoder("nvenc"))
+    fake, kinds = pano_render.render_segment, []
+
+    def render_segment(clip, path, start, end, out, **kw):
+        def encode(enc):
+            kinds.append(enc.kind)
+            if enc.kind != "cpu":
+                raise errors.FFmpegError("nvenc failed (exit 1)")
+            return fake(clip, path, start, end, out, **kw)
+
+        return ffmpeg_utils.encode_with_fallback(encode, out.name)
+
+    monkeypatch.setattr(pano_render, "render_segment", render_segment)
+    for _ in range(2):
+        for f in (run.p / ui.UI_DIR / "pano").glob("*.mp4"):
+            f.unlink()  # rendered again
+        run.ask("h001")
+        run.wait("h001", "ready")
+    assert kinds == ["nvenc", "cpu", "nvenc", "cpu"]
+    retries = [r.levelname for r in caplog.records if "retrying on the CPU" in r.message]
+    assert retries == ["WARNING", "INFO"]
+
+
 def test_a_changed_render_setting_or_camera_path_stops_serving_the_preview(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
 ) -> None:

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, memguard
+from cutpoint import cache, memguard, state
 from cutpoint.errors import LowMemoryError, is_out_of_memory
 from cutpoint.extras import LITE, edition, install_hint
 from cutpoint.ffmpeg_utils import pcm_float
@@ -30,6 +30,18 @@ Segment = dict[str, Any]  # {"start", "end", "text", "words": [{"start","end","w
 _dll_dirs_added = False
 _cpu_notice_logged = False
 _torch_loaded = False
+
+
+def _forget_cpu_notice() -> None:
+    global _cpu_notice_logged
+    _cpu_notice_logged = False
+
+
+state.register(
+    state.Entry(
+        f"{__name__}._cpu_notice_logged", _forget_cpu_notice, lambda: int(_cpu_notice_logged)
+    )
+)
 
 # Libraries ctranslate2 needs for CUDA inference (the 'gpu' extra's wheels or a CUDA
 # 12 / cuDNN 9 install). cuDNN's front library alone is not enough: it loads the

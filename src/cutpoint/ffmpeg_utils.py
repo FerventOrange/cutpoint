@@ -1230,6 +1230,18 @@ PROBE_OK_TTL_S = 7 * 86400
 PROBE_LOCK_WAIT_S = 5.0
 _PROBE_LOCK = threading.Lock()  # around the file update only, never the probe itself
 _PROBE_FILE_BUSY = False  # the lock timed out once: no later update of this process waits again
+
+
+def _forget_probe_file_busy() -> None:
+    global _PROBE_FILE_BUSY
+    _PROBE_FILE_BUSY = False
+
+
+state.register(
+    state.Entry(
+        f"{__name__}._PROBE_FILE_BUSY", _forget_probe_file_busy, lambda: int(_PROBE_FILE_BUSY)
+    )
+)
 # Where libva looks for its drivers (``<name>_drv_video.so``, Mesa's radeonsi, Intel's iHD) when
 # LIBVA_DRIVERS_PATH is not set; the common distribution folders.
 _VA_DRIVER_DIRS = (
@@ -1695,6 +1707,19 @@ _GPU_ENCODE_FAILED: set[str] = state.register_container(__name__, "_GPU_ENCODE_F
 # such redos: parallel exports starting a clip then use the CPU too, as after the failure.
 _GPU_ENCODE_SUSPECT: dict[str, int] = state.register_container(__name__, "_GPU_ENCODE_SUSPECT", {})
 _GPU_FAILED_LOCK = threading.Lock()
+# Codecs :func:`forget_gpu_encode_failure` took out of _GPU_ENCODE_FAILED: a GPU that fails
+# again is retried on the CPU with an INFO line, not one WARNING per UI preview.
+_GPU_ENCODE_FORGOTTEN: set[str] = state.register_container(__name__, "_GPU_ENCODE_FORGOTTEN", set())
+
+
+def forget_gpu_encode_failure() -> None:
+    """Let the next encode try the GPU encoder again after :func:`encode_with_fallback` moved
+    the process to libx264 (:data:`_GPU_ENCODE_FAILED`): a long-lived process (the UI's 360
+    previews) calls it per job. Encodes still on their CPU redo (:data:`_GPU_ENCODE_SUSPECT`)
+    are left as they are."""
+    with _GPU_FAILED_LOCK:
+        _GPU_ENCODE_FORGOTTEN.update(_GPU_ENCODE_FAILED)
+        _GPU_ENCODE_FAILED.clear()
 
 
 def _unmark_suspect(codec: str) -> None:
@@ -1819,7 +1844,10 @@ def encode_with_fallback[T](encode: Callable[[VideoEncoder], T], what: str) -> T
                 'CUTPOINT_VIDEO_ENCODER=cpu or "video_encoder": "cpu" in config.json to '
                 "encode on the CPU."
             ) from err
-        logger.warning(
+        with _GPU_FAILED_LOCK:
+            again = enc.codec in _GPU_ENCODE_FORGOTTEN
+        logger.log(
+            logging.INFO if again else logging.WARNING,
             "%s: %s failed (%s); retrying on the CPU (libx264)",
             what,
             enc.codec,

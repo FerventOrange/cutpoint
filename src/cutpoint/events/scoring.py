@@ -40,7 +40,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cutpoint import cache, projectfiles, repeats, scorer, selfcheck, sources
+from cutpoint import cache, projectfiles, repeats, scorer, selfcheck, sources, state
 from cutpoint.events.audio_events import CHEERING, DEFAULT_GROUPS, LAUGHTER, SCREAM
 from cutpoint.events.eventtypes import (
     DEFAULT_EVENT_TYPES,
@@ -167,7 +167,9 @@ def has_reaction(
 # The transcripts asked of :func:`_reaction_cues` (id of the list -> the list itself, kept so
 # the id cannot be reused, its length and its cues): event_boost asks once per reacting event of
 # every candidate, in rank order, so the sources of a project alternate.
-_CUES: dict[int, tuple[list[dict[str, Any]], int, tuple[list[float], list[dict[str, Any]]]]] = {}
+_CUES: dict[int, tuple[list[dict[str, Any]], int, tuple[list[float], list[dict[str, Any]]]]] = (
+    state.register_container(__name__, "_CUES", {})
+)
 _CUES_MAX = 16
 
 
