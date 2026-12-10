@@ -280,6 +280,7 @@ def _many(
     windows=None,
     force=False,
     fails=0,
+    timeouts=0,
 ):
     """Describe ``count`` windows; the rater learns the window number from build_messages."""
     src = _source(tmp_path)
@@ -296,30 +297,64 @@ def _many(
     monkeypatch.setattr(vw, "build_messages", build)
     params = vw.VlmParams(model="qwen3.5:9b")
     out = vw.describe_windows(
-        rater, {str(src.path): src}, wins, params, {}, [], {}, force, fails=fails
+        rater, {str(src.path): src}, wins, params, {}, [], {}, force, fails=fails, timeouts=timeouts
     )
     return wins, out
 
 
-def test_a_timeout_stops_the_layer_and_the_next_run_asks_the_rest(tmp_path, monkeypatch) -> None:
+def test_one_timeout_skips_the_window_and_the_layer_goes_on(tmp_path, monkeypatch) -> None:
     rater = ScriptedRater({3: "timeout"})
+    _, (results, stats) = _many(tmp_path, monkeypatch, rater)
+    assert rater.asked == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]  # window 3 not asked again
+    assert len(results) == 9 and stats["failed"] == 1 and "stopped" not in stats
+    assert stats["timeout_streak"] == 0
+
+
+def test_two_timeouts_in_a_row_stop_the_layer_and_the_next_run_asks_the_rest(
+    tmp_path, monkeypatch
+) -> None:
+    rater = ScriptedRater({3: "timeout", 4: "timeout"})
     wins, (results, stats) = _many(tmp_path, monkeypatch, rater)
-    assert rater.asked == [1, 2, 3]  # no retry of window 3, none after it
-    assert len(results) == 2 and stats["ok"] == 2 and stats["failed"] == 1
-    assert "timed out" in stats["stopped"]
+    assert rater.asked == [1, 2, 3, 4]  # no retry of a window, none after the second timeout
+    assert len(results) == 2 and stats["ok"] == 2 and stats["failed"] == 2
+    assert stats["stopped"] == "2 windows timed out with no answered window between them"
     again = ScriptedRater({})
     _, (results, stats) = _many(tmp_path, monkeypatch, again, windows=wins)
     assert again.asked == [3, 4, 5, 6, 7, 8, 9, 10] and len(results) == 10
     assert stats["cached"] == 2 and "stopped" not in stats
 
 
+def test_a_failure_between_two_timeouts_does_not_reset_the_timeout_streak(
+    tmp_path, monkeypatch
+) -> None:
+    rater = ScriptedRater({2: "timeout", 3: "fail", 4: "timeout"})
+    _, (results, stats) = _many(tmp_path, monkeypatch, rater)
+    assert rater.asked == [1, 2, 3, 3, 4]
+    assert (
+        len(results) == 1
+        and stats["stopped"] == "2 windows timed out with no answered window between them"
+    )
+
+
+def test_a_reply_resets_the_timeout_streak(tmp_path, monkeypatch) -> None:
+    rater = ScriptedRater({2: "timeout", 4: "timeout", 6: "timeout"})
+    _, (results, stats) = _many(tmp_path, monkeypatch, rater)
+    assert len(results) == 7 and "stopped" not in stats
+
+
+def test_timeouts_of_the_batch_before_count_toward_the_stop(tmp_path, monkeypatch) -> None:
+    rater = ScriptedRater({1: "timeout"})
+    _, (results, stats) = _many(tmp_path, monkeypatch, rater, timeouts=1)
+    assert rater.asked == [1] and not results and "timed out" in stats["stopped"]
+
+
 def test_force_stops_asking_but_keeps_the_cache_after_a_stop(tmp_path, monkeypatch) -> None:
     wins, _ = _many(tmp_path, monkeypatch, ScriptedRater({}))  # all 10 cached
-    rater = ScriptedRater({2: "timeout"})
+    rater = ScriptedRater({1: "timeout", 2: "timeout"})
     _, (results, stats) = _many(tmp_path, monkeypatch, rater, windows=wins, force=True)
-    # window 1 described again, window 2 times out, windows 3-10 come from the cache
+    # windows 1 and 2 time out, windows 3-10 come from the cache
     assert rater.asked == [1, 2]
-    assert len(results) == 9 and stats["cached"] == 8 and "timed out" in stats["stopped"]
+    assert len(results) == 8 and stats["cached"] == 8 and "timed out" in stats["stopped"]
 
 
 def test_failures_in_a_row_stop_the_layer(tmp_path, monkeypatch) -> None:
@@ -345,13 +380,13 @@ def test_a_failure_followed_by_success_goes_on(tmp_path, monkeypatch) -> None:
 
 
 def test_run_events_warns_when_the_layer_stops(extra_ok, ollama, tmp_path, monkeypatch) -> None:
-    ollama.replies = [requests.Timeout("slow")]  # one ask, no retry
+    ollama.replies = [requests.Timeout("slow")] * 2  # one ask each, no retry
     with jsonout.run("events") as res:
-        _run_vlm(tmp_path, monkeypatch)
-    assert len(ollama.chats) == 1
+        _run_vlm(tmp_path, monkeypatch, moments=3)
+    assert len(ollama.chats) == 2
     (warning,) = res.warnings
     assert warning["code"] == "vlm_unavailable"
-    assert "timed out" in warning["message"] and "1 window(s) not described" in warning["message"]
+    assert "timed out" in warning["message"] and "3 window(s) not described" in warning["message"]
 
 
 def test_vision_frames_are_capped_to_the_image_token_budget(ollama, tmp_path, monkeypatch) -> None:
@@ -386,16 +421,24 @@ def test_preflight_needs_no_model_files_for_the_vlm_layer(extra_ok) -> None:
 
 
 def _run_vlm(
-    tmp_path: Path, monkeypatch, hl_settings: dict[str, Any] | None = None, **kw: Any
+    tmp_path: Path,
+    monkeypatch,
+    hl_settings: dict[str, Any] | None = None,
+    moments: int = 1,
+    **kw: Any,
 ) -> dict[str, Any]:
     """``run_events`` with the VLM layer only over one fake source (``kw``: more of its
     arguments; ``hl_settings``: the analysis's ``settings``); returns events.json."""
     src = _source(tmp_path)
     project = tmp_path / "proj"
     project.mkdir(exist_ok=True)
-    cand = {"id": "h001", "source": str(src.path), "start": 10.0, "end": 14.0, "score": 70}
+    cands = [
+        {"id": f"h{i + 1:03d}", "source": str(src.path), "start": 10.0 + 20 * i,
+         "end": 14.0 + 20 * i, "score": 70}
+        for i in range(moments)
+    ]  # fmt: skip
     extra = {"settings": hl_settings} if hl_settings is not None else {}
-    stub_run_events(monkeypatch, [src], {"candidates": [cand], **extra})
+    stub_run_events(monkeypatch, [src], {"candidates": cands, **extra})
     monkeypatch.setattr(pipeline, "detect_ocr_events", lambda *a, **k: ([], {}))
     monkeypatch.setattr(vw, "grab_frames", lambda *a, **k: list(JPEGS))
     jpath, _ = pipeline.run_events(project, layers=("vlm",), **kw)
@@ -451,6 +494,7 @@ def test_run_events_without_the_vision_model_keeps_cached_descriptions(
     vlm = [e for e in data["events"] if e["kind"] == "vlm"]
     assert [e["label"] for e in vlm] == ["player gets a kill"]
     assert data["stats"]["vlm"]["cached"] == 1
+    assert not {"streak", "timeout_streak"} & data["stats"]["vlm"].keys()
     assert [w["code"] for w in res.warnings] == (["vlm_unavailable"] if force else [])
 
 
