@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `cutpoint ui` refuses a project name that differs from its folder by case or a trailing dot on Windows (#1286).
+- `analyze --recover` on a file cut off mid-way no longer fails when the footage after the damage has no data: it finishes and says the rest could not be recovered (#1634).
 - An MKV whose audio ends before its picture is no longer reported as a read error (#1637).
 - The vision rating's log line shortens the model's label (#1671).
 - A 360 project keeps the recording copy whose moved file exists (#1670).
