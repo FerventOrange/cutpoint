@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The vision rating's log line shortens the model's label (#1671).
 - A 360 project keeps the recording copy whose moved file exists (#1670).
 - A funny or heated talk stretch no longer loses its first or last words to a nearby scene cut (#1657).
 - `360 scan` and `360 analyze --scan` find a moved folder through `source_remap` (#1659).
