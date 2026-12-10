@@ -152,7 +152,7 @@ class OcrParams:
 # as before #1575 (identity only; the names kept are those of the cut by positions, #1596)
 # 39: the OCR read's score slots are SCORE_SLOT_PX times the picture's scale (#1590)
 # 41: a discovered feed region at the chat rate keeps the events of its log rows (#1532)
-GENERIC_VERSION = 41
+GENERIC_VERSION = 40
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
