@@ -366,8 +366,8 @@ def test_audio_window_fallback_mixes_the_analysis_tracks(monkeypatch, tmp_path):
     spans.clear()
     ffmpeg_utils.read_pcm_window(src, info, 10.0, 20.0)
     assert spans == [] and seen[-1]["tracks"] == (0, 1)
-    assert ffmpeg_utils.decode_pcm_args("v.mp4", sr=16000, tracks=(1,))[-9:-7] == [
-        "-map", "0:a:1",
+    assert ffmpeg_utils.decode_pcm_args("v.mp4", sr=16000, tracks=(1,))[-11:-7] == [
+        "-map", "0:a:1", "-af", ffmpeg_utils.AUDIO_CLOCK,
     ]  # fmt: skip
 
 

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import remap
 from cutpoint import insta360
 from cutpoint.pano import x3
 
@@ -174,6 +175,67 @@ def test_scan_pairs_and_probes_each_clip_and_caches_the_results(home, camera, ca
     again = x3.scan(folder)
     assert probed == [] and read == []  # both cached per clip
     assert [c.to_json() for c in again] == [c.to_json() for c in clips]
+
+
+def test_scan_finds_a_moved_folder_through_source_remap(
+    home, camera, tmp_path, monkeypatch
+) -> None:
+    folder, probed, _ = camera
+    old = tmp_path / "old-card"  # the card's old place
+    folder.rename(old)
+    before = x3.scan(old)
+    old.rename(tmp_path / "new-card")  # moved: the old path is gone
+    remap(home, monkeypatch, old, tmp_path / "new-card")
+    probed.clear()
+
+    clips = x3.scan(old)
+
+    assert probed == []  # the cache of the original paths hits
+    assert [c.to_json() for c in clips] == [c.to_json() for c in before]
+    assert clips[0].source == str(old / "LRV_20260101_100000_11_001.lrv")  # recorded paths
+    assert all(str(old) in p for c in clips for p in [*c.insv, c.source])
+
+
+def test_scan_reads_an_unmoved_folder_even_when_its_remap_target_exists(
+    home, camera, tmp_path, monkeypatch
+) -> None:
+    folder, _, _ = camera
+    backup = tmp_path / "backup"
+    backup.mkdir()
+    (backup / "VID_20260101_100000_00_001.insv").write_bytes(b"x" * 300)  # fewer files
+    remap(home, monkeypatch, folder, backup)
+
+    clips = x3.scan(folder)
+
+    assert [c.clip_id for c in clips] == ["001", "002"]
+
+
+def test_scan_of_a_moved_folder_skips_files_in_source_remap_exclude(
+    home, camera, tmp_path, monkeypatch, caplog
+) -> None:
+    folder, _, _ = camera
+    old = tmp_path / "old-card"
+    folder.rename(tmp_path / "new-card")
+    remap(home, monkeypatch, old, tmp_path / "new-card", exclude=["*_002.*"])
+
+    clips = x3.scan(old)
+
+    assert [c.clip_id for c in clips] == ["001"]
+    assert "Skipping" in caplog.text and "source_remap_exclude" in caplog.text
+
+
+def test_scan_of_a_moved_folder_without_a_remap_fails_as_before(home, tmp_path) -> None:
+    with pytest.raises(FileNotFoundError, match="Not a folder"):
+        x3.scan(tmp_path / "old-card")
+
+
+def test_scan_of_an_unmoved_folder_ignores_a_remap_that_does_not_match(
+    home, camera, tmp_path, monkeypatch
+) -> None:
+    folder, _, _ = camera
+    before = [c.to_json() for c in x3.scan(folder)]
+    remap(home, monkeypatch, tmp_path / "elsewhere", tmp_path / "nowhere")
+    assert [c.to_json() for c in x3.scan(folder)] == before
 
 
 def test_scan_does_not_cache_a_failed_probe(home, camera, monkeypatch) -> None:

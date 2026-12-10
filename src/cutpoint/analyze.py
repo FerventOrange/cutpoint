@@ -184,6 +184,10 @@ AUDIO_CACHES = ("loudness.json", "transcript-*.json", "fallback-transcript-*.jso
                 "events-audio-*.json", "voice-*.npz", CLOCK_FILE, "audio16k.wav")  # fmt: skip
 RESUME_REFINE = 2  # bisection probes to lose less footage before the resume point
 RESUME_MARGIN_S = 1.0  # start the recovered part a little after the first good probe
+# A recovered part with less audio than this has nothing to analyse and is skipped (#1634).
+# Fixed, not tied to the probe bar (READ_PROBE_S * READ_PROBE_MIN_FRAC, 1.5 s): a probe that
+# passed can still be followed by a part that starts RESUME_MARGIN_S later and ends sooner
+MIN_PART_AUDIO_S = 0.5
 MAX_RECOVERED_PARTS = 5  # per source
 # Result files of the project written only when analyze completes, all in one commit
 # (cache.hold_outputs): a failed or cancelled run leaves the previous ones as they were and a
@@ -693,7 +697,8 @@ def _settle(kept: list[Candidate], c: Candidate, floor: float, scan: bool = True
     A dialogue stretch (``whole``/``over``) keeps its span and stays over other stretches: the
     ordinary windows it overlaps yield (the earlier ones end where it starts, the later ones
     start where it ends) and go when under ``floor`` long; a stretch overlapping an earlier one
-    only by its lead-in (:data:`DIALOGUE_PRE_ROLL_S`) starts where that one ends. An ordinary
+    only by its lead-in (:data:`DIALOGUE_PRE_ROLL_S`) starts where that one ends, but never
+    after its first word (``peak_t``, which never moves). An ordinary
     ``c`` starts where the furthest-reaching kept window still open at its start ends: False
     when under ``floor`` long then. ``scan`` False (the input has no stretch, so the last kept
     window reaches furthest) looks only at that one."""
@@ -709,8 +714,7 @@ def _settle(kept: list[Candidate], c: Candidate, floor: float, scan: bool = True
             default=c.start,
         )
         if lead > c.start:
-            c.start = lead
-            c.peak_t = min(max(c.peak_t, c.start), c.end)
+            c.start = min(lead, max(c.peak_t, c.start))  # peak_t (first word) never moves
         for m in [
             m for m in kept if not (m.whole or m.over) and m.end > c.start and m.start < c.end
         ]:
@@ -728,6 +732,7 @@ def _settle(kept: list[Candidate], c: Candidate, floor: float, scan: bool = True
         reach = max((m.end for m in near if m.end > c.start), default=0.0)
         if reach > c.start:
             c.start = reach
+            c.peak_t = min(max(c.peak_t, c.start), c.end)  # _fit_free finds the gap from it (#1649)
             if c.end - c.start < floor:
                 return False
     kept.append(c)
@@ -885,11 +890,18 @@ def snap(
     """Snap to nearby scene cuts, then sentence edges (long-form), then word edges.
 
     ``index`` is the :class:`_SnapIndex` of ``segments``: pass one when snapping many
-    candidates of the same part."""
+    candidates of the same part. A dialogue stretch (``c.whole``) only snaps outward: its start
+    never moves past its first word (``peak_t``); its end only grows, and only into the silence after it."""
     ix = index or _SnapIndex(segments)
     for attr in ("start", "end"):
         t = getattr(c, attr)
         near = [x for x in cuts if abs(x - t) <= scene_mod.SNAP_REACH_S]
+        if c.whole:  # a dialogue stretch only grows: its start stays within the lead-in
+            near = [
+                x
+                for x in near
+                if (x <= c.peak_t if attr == "start" else t <= x <= t + ix.gap_after(t))
+            ]
         if near:
             setattr(c, attr, min(near, key=lambda x: abs(x - t)))
     if style.snap_sentences and not c.whole:  # a dialogue stretch ends where the reader said
@@ -1358,6 +1370,21 @@ def analyze_source(
             _write_clock(cdir)
         tick("audio_extract_s", t0)
         read_error = check_read(src, info, offset, wav, cdir, res, tracks)
+        if offset > 0 and wav_duration(wav) < MIN_PART_AUDIO_S:
+            logger.warning(
+                "%s: nothing readable from %s; recovered part skipped", src.name, clock(offset)
+            )
+            return SourceResult(
+                source=src,
+                info=info,
+                offset=offset,
+                duration=0.0,
+                candidates=[],
+                segments=[],
+                read_error=None,
+                signals=None,
+                stages=stages,
+            )
         if read_error:
             warn_read_error(src, read_error, recover)
             span = read_error["audio_s"]  # analyse only what was actually read
@@ -1638,7 +1665,8 @@ def nominate_candidates(
     is the exception: its window is the span the dialogue reader marked, :data:`DIALOGUE_PRE_ROLL_S`
     before it, never cut to ``max_len``, merged into another window or trimmed by one (it can
     run for minutes): an ordinary window overlapping it yields, and two stretches stay whole,
-    except that a later one overlapping an earlier by its lead-in only starts where that ends.
+    except that a later one starting within its lead-in before an earlier one's end starts where
+    that one ends, but never after its first word (``peak_t``, which never moves).
     A stretch with ``Seed.over`` also ignores ``taken``: it stays whole over the candidates it overlaps.
     """
     ps, off, span = part.signals, part.offset, part.duration
@@ -3158,6 +3186,12 @@ def _transcribe_sources(
                 cpu_busy=cpu_busy,
                 readable_from=readable_from,
             )
+            if offset and res.signals is None:  # a recovered part with nothing to read (#1634)
+                prev = results[-1].read_error or {}
+                prev["resumed_at"] = prev["unreadable_until"] = None
+                prev.pop("lost_s", None)
+                cache.save_json(cache.source_dir(src, results[-1].offset) / READ_ERRORS_FILE, prev)
+                break
             results.append(res)
             name = f"{src.name}@{offset:.0f}" if offset else src.name
             transcript_lines.append(f"# {src}" + (f" (from {clock(offset)})" if offset else ""))

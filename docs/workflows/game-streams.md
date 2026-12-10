@@ -443,9 +443,11 @@ as usual. Cached OCR interpretation is redone once after the update.
 
 - OCR samples 3 frames per second, so event times are accurate to about 0.3 s.
 - Recordings that are not 16:9 (21:9, 4:3, vertical) are fitted whole and centred into the 16:9
-  frame HUD regions are measured in, at one scale, so regions keep their shape. A game shown
-  letterboxed inside a vertical recording is read where it sits, at its smaller size; the black
-  bars are not cropped. Discovery and the OCR read find the picture between such black bars
+  frame HUD regions are measured in, at one scale, so regions keep their shape. Discovery
+  crops the black bars off a letterboxed picture and reads it at about the text size of 16:9
+  footage (ultrawide gets a larger decode, up to the size the OCR detection reads, so 32:9 stays a
+  little smaller; 16:9, 4:3 and 16:10 without bars are read as before);
+  the OCR read still reads the whole frame. Discovery and the OCR read find the picture between such black bars
   (once per recording, cached) and measure feeds at its edges, centred text, region sizes and
   text heights against it, so feeds, banners and notices on such a picture are classed and
   sized as on a 16:9 recording. Discovery's grid, row, slot and padding sizes and its menu test
