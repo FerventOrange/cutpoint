@@ -4,6 +4,9 @@ windows and the cached loading-screen frames. Synthetic data only."""
 
 from __future__ import annotations
 
+import copy
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -127,6 +130,41 @@ def test_voice_and_visual_presence_checks_load_nothing(tmp_path: Path, monkeypat
     monkeypatch.setattr(cache, "load_npz", lambda _p: pytest.fail("decompressed"))
     assert voice.run_layer([s], vp) == {"cached": 1, "computed": 0}
     assert visual.run_layer([s], xp) == {"cached": 1, "computed": 0}
+
+
+def _audio_labels(*names: str) -> tuple[str, ...]:
+    return tuple(c for g in audio_events.DEFAULT_GROUPS if g.name in names for c in g.labels)
+
+
+def test_voice_class_sets_follow_the_audio_layer_groups():
+    assert voice.GROUPS["laugh"] == _audio_labels(audio_events.LAUGHTER)
+    assert "Baby laughter" in voice.GROUPS["laugh"]
+    assert voice.GROUPS["cheer"] == _audio_labels(audio_events.SCREAM, audio_events.CHEERING)
+    assert voice.GROUPS["boom"] == _audio_labels("Explosion")
+    assert voice.GROUPS["speech"][0] == "Speech"
+    assert voice.GROUPS["wind"] == ("Wind", "Wind noise (microphone)")
+
+
+def test_voice_cache_key_holds_the_version_and_the_class_sets(tmp_path: Path, monkeypatch):
+    s = _src(tmp_path)
+    vp = voice.VoiceParams()
+    key = copy.deepcopy(vp.key())
+    assert key["v"] == voice.VOICE_VERSION == 2
+    assert key["groups"] == voice.GROUPS
+    before = voice.cache_path(s, vp)
+    monkeypatch.setitem(voice.GROUPS, "laugh", (*voice.GROUPS["laugh"], "Another class"))
+    assert vp.key() != key
+    assert voice.cache_path(s, vp) != before
+
+
+def test_importing_voice_loads_neither_torch_nor_panns():
+    code = (
+        "import sys, cutpoint.events.voice\n"
+        "bad = [m for m in ('torch', 'panns_inference') if m in sys.modules]\n"
+        "sys.exit(','.join(bad) or 0)"
+    )
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr or r.stdout
 
 
 def test_a_visual_cache_without_an_array_is_not_present(tmp_path: Path):
