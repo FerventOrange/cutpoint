@@ -2577,7 +2577,8 @@ def decode_pcm_args(
     duration: float | None = None,
     tracks: Sequence[int] | None = None,
 ) -> list[str]:
-    """ffmpeg arguments (without the executable) for :func:`decode_pcm`."""
+    """ffmpeg arguments (without the executable) for :func:`decode_pcm`; the samples are on
+    the container's clock (:data:`AUDIO_CLOCK`), as in the analysis WAV (#1290)."""
     args = ["-hide_banner", "-v", "error"]
     if start is not None:
         args += ["-ss", f"{start:.3f}"]
@@ -2585,8 +2586,7 @@ def decode_pcm_args(
     if duration is not None:
         args += ["-t", f"{duration:.3f}"]
     args.append("-vn")
-    if tracks is not None:
-        args += _map_tracks(tracks)
+    args += _map_tracks(tracks, AUDIO_CLOCK) if tracks is not None else ["-af", AUDIO_CLOCK]
     return [*args, "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"]
 
 
