@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `cutpoint ui` refuses a project name that differs from its folder by case or a trailing dot on Windows (#1286).
 - An MKV whose audio ends before its picture is no longer reported as a read error (#1637).
 - The vision rating's log line shortens the model's label (#1671).
 - A 360 project keeps the recording copy whose moved file exists (#1670).
