@@ -36,12 +36,14 @@ def _tone(seconds: int, rate: int = 16000) -> list[str]:
 
 def _moving(seconds: int) -> list[str]:
     # fixed colours and gradient line: their random defaults (not tied to ``seed``) make some
-    # pictures so flat that most of them reads as static (a still picture: no HUD counted)
+    # pictures so flat that most of them reads as static (a still picture: no HUD counted).
+    # ``-t`` before ``-i`` ends this input: after it, it applied to the next input and the
+    # picture ran on until ``-shortest`` stopped it 0.5-0.7 s after the audio, at random (#1510)
     src = (
         f"gradients=size={SIZE}:rate={RATE}:speed=0.05:nb_colors=4"
         ":c0=red:c1=lime:c2=blue:c3=yellow:x0=0:y0=0:x1=319:y1=179"
     )
-    return ["-f", "lavfi", "-i", src, "-t", str(seconds)]
+    return ["-f", "lavfi", "-t", str(seconds), "-i", src]
 
 
 ENCODE = ["-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"]
