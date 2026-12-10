@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import subprocess
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -12,9 +13,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from conftest import StubTranscriber, media_info, remap, set_config, write
-from cutpoint import analyze, config, extras, features, reanalyze, reset_state
-from cutpoint.ffmpeg_utils import MediaInfo
+from conftest import StubTranscriber, media_info, needs_ffmpeg, remap, set_config, write
+from cutpoint import analyze, config, extras, features, jsonout, reanalyze, reset_state
+from cutpoint.ffmpeg_utils import MediaInfo, extract_audio, find_tool, probe
+from cutpoint.sources import READ_ERRORS_FILE
 from cutpoint.styles import get_style
 
 
@@ -836,3 +838,62 @@ def test_analyze_records_no_vision_for_the_later_runs(home, tmp_path, monkeypatc
     analyze.analyze(tmp_path / "a.mp4", get_style("funny"), proj, vision=vision, use_scenes=False)
     st = json.loads((proj / "highlights.json").read_text(encoding="utf-8"))["settings"]
     assert st.get("vision_off") is off
+
+
+def test_a_read_that_stopped_early_is_a_json_warning(recovering):
+    """#1510: a source whose read stops early gives a ``read_stopped_early`` warning."""
+    recovering.record = {"failure_time": 100.0}
+    with jsonout.run("analyze") as result:
+        recovering.go()
+    (warning,) = [w for w in result.warnings if w["code"] == "read_stopped_early"]
+    assert warning["files"] == [str(recovering.video.absolute())]
+    assert "a.mp4 stopped at 00:01:40.0, resumed at 00:02:16.0" in warning["message"]
+
+
+@needs_ffmpeg
+def test_an_audio_track_that_ends_early_is_not_a_read_error(tmp_path):
+    """#1510: an audio track that ends early is not a read error. The WAV of a 6 s recording
+    whose audio stops at 3 s is measured against the audio's own end, not the container's, so
+    no record is written and the cached WAV is kept."""
+    src = tmp_path / "early.mp4"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y",
+         "-f", "lavfi", "-t", "6", "-i", "testsrc2=size=160x90:rate=10",
+         "-f", "lavfi", "-t", "3", "-i", "sine=frequency=440:sample_rate=48000",
+         "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+         str(src)],
+        check=True,
+    )  # fmt: skip
+    info = probe(src)
+    assert info.duration - info.audio_duration > 2.5  # the audio really ends early
+    wav = tmp_path / "audio16k.wav"
+
+    res = extract_audio(src, wav, info)
+
+    assert analyze.check_read(src, info, 0.0, wav, tmp_path, res, (0,)) is None
+    assert not (tmp_path / READ_ERRORS_FILE).exists()
+    # a length-only record cached before the fix (no ffmpeg messages) is dropped on a re-check
+    stale = {
+        "source": str(src),
+        "offset": 0.0,
+        "expected_audio_s": round(info.duration, 3),
+        "audio_s": 3.0,
+        "missing_s": round(info.duration - 3.0, 3),
+        "failure_time": 3.0,
+        "messages": [],
+        "resumed_at": None,
+    }
+    analyze.cache.save_json(tmp_path / READ_ERRORS_FILE, stale)
+    assert analyze.check_read(src, info, 0.0, wav, tmp_path, None, (0,)) is None
+    assert not (tmp_path / READ_ERRORS_FILE).exists()
+    # a length-only record that is still short is kept as it is, with its resumed_at
+    kept = {**stale, "resumed_at": 5.0, "unreadable_until": 4.0}
+    analyze.cache.save_json(tmp_path / READ_ERRORS_FILE, kept)
+    longer = dataclasses.replace(info, audio_ends=(info.duration,))
+    assert analyze.check_read(src, longer, 0.0, wav, tmp_path, None, (0,)) == kept
+    assert analyze.load_read_errors(tmp_path)["resumed_at"] == 5.0
+    analyze.cache.save_json(tmp_path / READ_ERRORS_FILE, stale)  # as before for the rest
+    assert analyze.check_read(src, info, 0.0, wav, tmp_path, None, (0,)) is None
+    analyze._audio_clock(src, info, 0.0, tmp_path, (0,))
+    assert wav.exists()
+    assert (tmp_path / analyze.CLOCK_FILE).exists()
