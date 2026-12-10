@@ -22,6 +22,7 @@ from conftest import needs_ffmpeg, run_json, write
 from cutpoint import sources
 from cutpoint.assistant import edges, ops, session
 from cutpoint.boundaries import EPS, SpeechSettings
+from cutpoint.clips import inside_exact
 from cutpoint.events.tails import EventTailSettings
 from cutpoint.styles import STYLES
 from cutpoint.tail import TailSettings
@@ -1806,3 +1807,119 @@ def test_an_exact_range_edge_on_a_clip_boundary_leaves_that_clip_as_it_is(
     after = {r["id"]: r for r in out.after}
     assert after["r2"] == rows[2]
     assert after["r3"]["exact"] and after["r3"]["start"] == pytest.approx(2.23, abs=0.01)
+
+
+@needs_ffmpeg
+def test_an_exact_cut_keeps_a_clip_its_neighbour_would_hide(planner, video) -> None:
+    """The cut (edit 1.396-2.555) takes r1 only. r0, pinned exact at its planned 7.655-8.655,
+    wholly contains r2's raw 8.02-8.65, which the export would hide (#1427): r2 keeps its
+    planned edges, plays on and the cut is what was asked within 0.1 s (#1466)."""
+    padded = padded_no_tail(planner)
+    before = [
+        row("r0", video, 7.48, 8.33),
+        row("r1", video, 6.1, 7.83),
+        row("r2", video, 8.02, 8.65),
+    ]
+    plan0 = padded.plan(before)
+    op = {"op": "cut_range", "edit_from": 1.396, "edit_to": 2.555, "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error is None, out.error
+    plan = padded.plan(out.after)
+    assert "r2" in visible(padded, out.after, plan)
+    assert not hidden_by_exact(out.after, before)
+    assert replayed(padded, out.after, plan) == []
+    cut = total(padded, before, plan0) - total(padded, out.after, plan)
+    assert 2.555 - 1.396 - 1e-3 <= cut <= 2.555 - 1.396 + MORE_S, (cut, out.after)
+    assert "2 clips next to them keep their edges" in out.adjustments[0], out.adjustments
+    assert spans(out.after)["r2"] == (8.655, 10.0, True), out.after
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("rows", "op", "hidden"),
+    [
+        (
+            [(1.22, 5.31), (6.52, 9.86)],
+            {"op": "trim", "id": "r1", "start": 1.0, "exact": True},
+            "r0",
+        ),
+        (
+            [(1.0, 3.0), (3.5, 4.2), (6.0, 8.0)],
+            {"op": "trim", "id": "r0", "end": 4.5, "exact": True},
+            "r1",
+        ),
+    ],
+)
+def test_an_exact_trim_may_grow_over_a_clip(planner, video, rows, op, hidden) -> None:
+    """An exact trim that grows over a whole plain clip goes through as before: the clip is
+    hidden and its footage plays inside the trimmed one (#1466: only footage the op would lose
+    keeps its clip)."""
+    before = [row(f"r{i}", video, s, e) for i, (s, e) in enumerate(rows)]
+    out = apply(before, op, planner, video)
+    assert out.error is None, out.error
+    assert hidden not in visible(planner, out.after)  # hidden, as before
+    assert not spans(out.after)[hidden][2]  # and not pinned
+    assert replayed(planner, out.after) == []
+
+
+def hidden_by_exact(after: list[dict[str, Any]], before: list[dict[str, Any]]) -> list[str]:
+    """The ids of the plain rows of ``after`` the export hides inside an exact row (#1427) that
+    were not hidden that way in ``before``."""
+    was = {before[i]["id"] for i in inside_exact(before)}
+    return [after[i]["id"] for i in inside_exact(after) if after[i]["id"] not in was]
+
+
+@needs_ffmpeg
+def test_no_exact_cut_hides_a_clip_it_did_not_ask_for(planner, video) -> None:
+    """Seeded: random rows (some exact), one exact cut_range or keep_range each, on the plain
+    planner and the padded one without tails. No plain row that played before is hidden inside
+    an exact row afterwards unless the op removed it, or the cut is what was asked within
+    0.1 s (#1466). Half of the layouts are three clips like the case above, jittered: the cut
+    pins one, which then covers another."""
+    padded = padded_no_tail(planner)
+    rng = random.Random(1466)
+    went = 0
+    for n in range(LAYOUTS * 5):
+        use = padded if n % 3 else planner
+        rows = layout(rng, video)
+        if rng.random() < 0.5:  # three clips of the case above, jittered: an exact cut pins one
+            jit = [round(rng.uniform(-0.3, 0.3), 2) for _ in range(6)]  # that then covers another
+            base = [(7.48, 8.33), (6.1, 7.83), (8.02, 8.65)]
+            rows = [
+                row(f"r{k}", video, round(s0 + jit[2 * k], 2), round(e0 + jit[2 * k + 1], 2))
+                for k, (s0, e0) in enumerate(base)
+            ]
+        plan0 = use.plan(rows)
+        if replayed(use, rows, plan0):
+            continue
+        t0 = total(use, rows, plan0)
+        edit = ops.amounts.edit_map(rows, plan0)
+        shown = [s for s in edit if s[1] > s[0]]
+        e0, e1 = rng.choice(shown)
+        if rng.random() < 0.5:
+            a = round(max(0.0, e0 - rng.uniform(0.0, 0.6)), 2)
+            b = round(min(t0, e1 + rng.uniform(0.0, 0.6)), 2)
+        else:
+            a = round(rng.uniform(0.0, t0 - 0.5), 2)
+            b = round(min(t0, a + 0.5 + rng.uniform(0.0, 2.0)), 2)
+        keep = rng.random() < 0.4
+        if b - a < 0.3:
+            continue
+        name = "keep_range" if keep else "cut_range"
+        out = apply(rows, {"op": name, "edit_from": a, "edit_to": b, "exact": True}, use, video)
+        if out.error is not None:
+            continue
+        went += 1
+        plan = use.plan(out.after)
+        assert replayed(use, out.after, plan) == [], (name, rows, a, b, out.after)
+        gone = {r["id"] for r in rows} - {r["id"] for r in out.after}
+        seen = visible(use, rows, plan0)  # what played before
+        shows = visible(use, out.after, plan)
+        hid = [i for i in hidden_by_exact(out.after, rows) if i not in gone and i in seen]
+        hid += [i for i in seen if i not in gone and i not in shows and i not in hid]
+        took = t0 - total(use, out.after, plan)
+        asked = (t0 - (b - a)) if keep else (b - a)
+        if hid:
+            assert took <= asked + MORE_S, (name, rows, a, b, hid, out.after)
+        assert plays_new(rows, plan0, out.after, plan) == [], (name, rows, a, b, out.after)
+    assert went >= LAYOUTS
