@@ -140,7 +140,8 @@ def test_voice_class_sets_follow_the_audio_layer_groups():
     assert voice.GROUPS["laugh"] == _audio_labels(audio_events.LAUGHTER)
     assert "Baby laughter" in voice.GROUPS["laugh"]
     assert voice.GROUPS["cheer"] == _audio_labels(audio_events.SCREAM, audio_events.CHEERING)
-    assert voice.GROUPS["boom"] == _audio_labels("Explosion")
+    assert "boom" not in voice.GROUPS
+    assert not any(n.endswith("_boom") for n in voice._grid_names())
     assert voice.GROUPS["speech"][0] == "Speech"
     assert voice.GROUPS["wind"] == ("Wind", "Wind noise (microphone)")
 

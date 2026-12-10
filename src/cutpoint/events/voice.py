@@ -12,12 +12,11 @@ drown. This layer computes, on the 0.1 s analysis grid of each source:
   200 Hz high-passed audio, max per bin.
 * PANNs Cnn14 framewise probabilities, max per bin, for the raw track
   (``raw_*``) and the 200 Hz high-passed one (``hp_*``): ``speech``,
-  ``laugh``, ``cheer``, ``wind`` and ``boom`` (explosion).
+  ``laugh``, ``cheer`` and ``wind``.
 
 Raw grids are cached per source as ``cache/<source>/voice-<hash>.npz``;
 :func:`voice_features` turns them into 0-1 ``laughter`` (threshold rising
-with the wind level) and ``voice`` features, and silences the
-explosion classes while the camera moves.
+with the wind level) and ``voice`` features.
 """
 
 from __future__ import annotations
@@ -46,7 +45,7 @@ from cutpoint.events.common import (
 
 logger = logging.getLogger(__name__)
 
-VOICE_VERSION = 2  # 2: class sets follow the audio layer and are in the key (#1479 E19)
+VOICE_VERSION = 2  # 2: audio-layer class sets in the key, no boom (#1479 E19, #1655)
 DT = 0.1
 
 
@@ -55,7 +54,7 @@ def _classes(group: str) -> tuple[str, ...]:
     return next(g.labels for g in DEFAULT_GROUPS if g.name == group)
 
 
-# "laugh", "cheer" and "boom" are the audio layer's groups (DEFAULT_GROUPS); the key holds them.
+# "laugh" and "cheer" are the audio layer's groups (DEFAULT_GROUPS); the key holds them.
 GROUPS: dict[str, tuple[str, ...]] = {
     "speech": (
         "Speech",
@@ -68,7 +67,6 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "laugh": _classes(LAUGHTER),
     "cheer": (*_classes(SCREAM), *_classes(CHEERING)),
     "wind": ("Wind", "Wind noise (microphone)"),
-    "boom": _classes("Explosion"),
 }
 
 
@@ -391,14 +389,13 @@ def voice_features(
     moving: np.ndarray | None = None,
     cal: VoiceCalibration | None = None,
 ) -> dict[str, np.ndarray]:
-    """0-1 ``laughter``, ``voice``, ``wind`` and gated ``boom`` on the grid.
+    """0-1 ``laughter``, ``voice`` and ``wind`` on the grid.
 
     Args:
         grids: :func:`load_voice` output.
         moving: Optional 0-1 "camera is moving fast" signal on the same grid
             (e.g. telemetry speed / 40 km/h). It replaces the audio wind
-            estimate where larger, and explosions are zeroed while it
-            is above 0.3 (on action-cam audio those are wind).
+            estimate where larger.
         cal: Thresholds.
     """
     c = cal or VoiceCalibration()
@@ -415,7 +412,4 @@ def voice_features(
     thr = c.laugh_log_thr + c.laugh_wind * w
     lf = np.clip((np.log10(social + 1e-6) - thr) / c.laugh_log_span, 0, 1)
     voice = 0.5 * (grids["vad"] + grids["hp_speech"])
-    boom = grids["hp_boom"].copy()
-    if m is not None:
-        boom[m > 0.3] = 0.0
-    return {"laughter": _smooth_max(lf, k), "voice": _smooth_max(voice, k), "wind": w, "boom": boom}
+    return {"laughter": _smooth_max(lf, k), "voice": _smooth_max(voice, k), "wind": w}
