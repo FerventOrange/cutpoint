@@ -421,8 +421,9 @@ def merge_row_notices(events: list[dict[str, Any]], feeds: Iterable[str]) -> lis
     a frame it was seen in (two rows on screen at once). The tracker can chain the notice reads
     of two rows of one pair into one notice, so each read time of the notice goes to the
     nearest such kill (its time span before any merge; the most alike on a tie), and a kill
-    takes the times it got only as far as they follow on from its span without a step longer
-    than :data:`~cutpoint.events.tracker.KILL_REREAD_GAP_S`. The kill then starts at the first
+    takes the times it got only as far as they follow on from its span (as grown by the
+    notices before, taken in time order) without a step longer than
+    :data:`~cutpoint.events.tracker.KILL_REREAD_GAP_S`. The kill then starts at the first
     time the row was seen, as kill or notice, ends at the last, counts those sightings and
     keeps its names, confidence and player flags. A notice none of whose times are left is
     dropped; one with times left keeps only those."""
@@ -441,8 +442,9 @@ def merge_row_notices(events: list[dict[str, Any]], feeds: Iterable[str]) -> lis
         return max(t0 - t, t - t1, 0.0)
 
     def following(k: dict[str, Any], got: list[float]) -> list[float]:
-        """The times of ``got`` that follow on from the kill's span, both ways."""
-        t0, t1 = spans[id(k)]
+        """The times of ``got`` that follow on from the kill's current span (after the merges
+        of earlier notices), both ways."""
+        t0, t1 = k["t"], k["end"]
         kept = [t for t in got if t0 <= t <= t1]
         after = sorted(t for t in got if t > t1)
         before = sorted((t for t in got if t < t0), reverse=True)

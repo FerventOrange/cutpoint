@@ -440,6 +440,15 @@ def test_a_notice_chained_over_two_kills_of_one_pair_is_split_between_them() -> 
     assert (b["t"], b["end"], b["sightings"]) == (17.0, 22.0, 6)
 
 
+def test_a_row_split_into_two_notices_merges_both_into_the_kill() -> None:
+    # the second notice follows on from the span the first one gave the kill
+    kill = _row_kill([10.0, 10.5], "Alderwick", "Boxer77")
+    first = _row_notice([11.0, 12.5], "Alderwick Boxer77")
+    second = _row_notice([13.0, 14.5], "Alderwlck Boxer7")
+    assert merge_row_notices([kill, second, first], {"feed"}) == [kill]
+    assert (kill["t"], kill["end"]) == (10.0, 14.5)
+
+
 def test_notice_reads_that_do_not_follow_on_from_the_kill_stay_a_notice() -> None:
     kill = _row_kill([12.0, 13.0], "Alderwick", "Boxer77")
     notice = _row_notice([3.0, 4.0, 10.0, 11.0], "Alderwick Boxer77")
