@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A game log next to stream chat in one discovered region keeps its events (#1532).
 - An exact cut no longer hides a clip next to it (#1466).
 - An exact AI Chat cut no longer takes more of the edit than asked when clips are padded (#1694).
 - AI Chat 'shorten every clip' now takes close to the amount asked from continuous talk: the edges it cuts stay where they are cut (#1488).
