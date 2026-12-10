@@ -237,7 +237,7 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
    - `uv run cutpoint sequence show clip-edit --json`: `rows` (`cli_id` `h001`, `id`, source,
      planned start and end, `len`, `edit_from`/`edit_to` in seconds of the edited video,
      `exact`, `smart_tail` and `speech_aware` (`false`: off for that clip), `sticky_start` and
-     `sticky_end` (`true`: that edge stays where the user dragged or rolled it)), `length` and `base_key`.
+     `sticky_end` (`true`: that edge stays where the user dragged or rolled it, or where `shorten` cut it)), `length` and `base_key`.
    - `uv run cutpoint sequence apply clip-edit ops.json --base <base_key> --json` (`-` reads
      stdin; `--dry-run` first), ops a JSON list:
 
@@ -250,7 +250,7 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
      exact source range), `remove` (`id`), `move` (`id`, `to`), `trim` (`id`, `start`?,
      `end`? in source seconds, or `start_delta`/`end_delta`), `cut_range`/`keep_range`
      (`edit_from`, `edit_to`), `shorten` (`seconds`, `from`?: `start`, `end`, `each`,
-     `evenly`), `tighten` (`max_pause`? default 1 s, `ids`?: shortens pauses between words
+     `evenly`; the edges it moves are sticky), `tighten` (`max_pause`? default 1 s, `ids`?: shortens pauses between words
      inside clips; the clips become exact pieces), `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
      `desc`?). Ids are `h001` or a row's `id`; positions count from 1; `"exact": true` (on
      `add`, `trim`, the range ops and `shorten`) cuts at exactly the times given.

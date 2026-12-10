@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AI Chat 'shorten every clip' now takes close to the amount asked from continuous talk: the edges it cuts stay where they are cut (#1488).
 - The audio window read straight from a source (no cached WAV covers it) is on the same clock as the analysis audio, so after a timestamp gap it lands at the same time (#1290).
 - Login and TLS files on a drive without Full control (e.g. a second drive) are no longer refused; errors name the path (#1283).
 - `cutpoint ui` refuses a project name that differs from its folder by case or a trailing dot on Windows (#1286).
