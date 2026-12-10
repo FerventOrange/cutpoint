@@ -143,7 +143,9 @@ def cache_path(src: Path, params: ViewParams | None = None) -> Path:
     return cache.source_dir(src) / f"pano-views-{params_key((params or ViewParams()).key())}.npz"
 
 
-_STALE_AXIS: set[str] = set()  # sources whose stale-axis view layer was logged
+_STALE_AXIS: set[str] = state.register_container(
+    __name__, "_STALE_AXIS", set()
+)  # sources whose stale-axis view layer was logged
 SELFIE_RECOMPUTE_DEG = 25.0  # a selfie view this far from the wearer axis is recomputed
 
 

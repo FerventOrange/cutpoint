@@ -2087,6 +2087,9 @@ def clear_model_cache(provider: str | None = None) -> None:
                 del _MODELS[k]
 
 
+state.register(state.Entry(f"{__name__}._MODELS", clear_model_cache, lambda: len(_MODELS)))
+
+
 NO_IMAGES_NOTE = "may not accept images"
 
 

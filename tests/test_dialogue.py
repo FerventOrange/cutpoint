@@ -1431,11 +1431,6 @@ def test_a_remote_ollama_with_the_assistant_consent_is_read_like_a_local_one(
 
 
 # --------------------------------------------------------------------------- the flags win (#805)
-@pytest.fixture(autouse=True)
-def _fresh_override_log(monkeypatch):
-    monkeypatch.setattr(vision, "_override_logged", set())
-
-
 def test_ollama_flags_win_over_a_consented_hosted_ai_chat_model(hosted_chat, monkeypatch):
     hosted_chat([f"assistant-v3:{ANTHROPIC}"])  # key and consent: it would be the backend
     net = Net(monkeypatch, ollama=True)

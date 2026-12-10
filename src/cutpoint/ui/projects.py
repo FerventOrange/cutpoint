@@ -26,6 +26,7 @@ from cutpoint import (
     projectdelete,
     runstate,
     stage,
+    state,
     winvol,
 )
 from cutpoint.assemble import check_joins, sequence_joins
@@ -365,7 +366,9 @@ class MediaLookups:
             self.kept = {k: v for k, v in self.kept.items() if v[1] != p}
 
 
-_REMOTE: dict[str, bool] = {}  # project folder -> stage.is_remote of it, for the page (#1014)
+_REMOTE: dict[str, bool] = state.register_container(
+    __name__, "_REMOTE", {}
+)  # project folder -> stage.is_remote of it, for the page (#1014)
 
 
 def on_network(p: Path) -> bool:
