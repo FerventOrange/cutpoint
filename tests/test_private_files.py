@@ -593,6 +593,40 @@ def test_windows_private_file_needs_no_write_owner_when_the_owner_is_right(tmp_p
     assert private_file(target).st_size == len("synthetic")
 
 
+class _Delegate:
+    """The real module or DLL, with some attributes replaced."""
+
+    def __init__(self, real: object, **replaced: object) -> None:
+        self._real, self._replaced = real, replaced
+
+    def __getattr__(self, name: str) -> object:
+        return self._replaced.get(name, getattr(self._real, name))
+
+
+def _deny_write_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every open that asks for WRITE_OWNER fail with access denied (error 5), whatever
+    privileges the token holds (an elevated CI token may hold SeTakeOwnershipPrivilege)."""
+    real_api = private_files._windows_api
+    ctypes_, wintypes_, kernel32, advapi32 = real_api()
+    real_create = kernel32.CreateFileW
+
+    def create_file(path: str, access: int, *args: object) -> int:
+        if access & 0x00080000:
+            return wintypes_.HANDLE(-1).value
+        return real_create(path, access, *args)
+
+    monkeypatch.setattr(
+        private_files,
+        "_windows_api",
+        lambda: (
+            _Delegate(ctypes_, get_last_error=lambda: 5),
+            wintypes_,
+            _Delegate(kernel32, CreateFileW=create_file),
+            advapi32,
+        ),
+    )
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")
 def test_windows_private_file_names_the_denied_ownership_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -601,6 +635,7 @@ def test_windows_private_file_names_the_denied_ownership_change(
     target = tmp_path / "credential.json"
     _modify_only(target)
     monkeypatch.setattr(private_files, "_win_owner_needs_normalization", lambda *a: True)
+    _deny_write_owner(monkeypatch)
     with pytest.raises(PermissionError) as excinfo:
         private_file(target)
     message = str(excinfo.value)
