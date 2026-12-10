@@ -6,7 +6,14 @@ from __future__ import annotations
 from typing import Any
 
 from cutpoint.events.killfeed import OcrParams
-from cutpoint.events.ocr_read import FrameRec, Interpreter, OcrInterpretation
+from cutpoint.events.ocr_read import (
+    NOTICE_LINE_SIMILAR,
+    FrameRec,
+    Interpreter,
+    OcrInterpretation,
+    _row_text_ratio,
+    merge_row_notices,
+)
 from cutpoint.events.regions import Region, preset_from_dict
 from cutpoint.events.tracker import EventTracker, collapse_banner_bursts, merge_kill_reads
 from ocr_helpers import quad
@@ -365,6 +372,161 @@ def test_single_unknown_notices_are_no_system_line() -> None:
             e["unknown"] = True
     interp.drop_notice_kills()
     assert sum(e["type"] == "kill" for e in interp.tracker.events) == 3
+
+
+# --------------------------------------------------------------------------- row notices (#1600)
+
+
+def _row_kill(times: list[float], killer: str, victim: str, region: str = "feed") -> dict:
+    """A feed kill seen at ``times`` (the tracker's ``_times``), in ``region``."""
+    flat = (killer + victim).upper()
+    return _kill(
+        times[0], times[-1], killer, victim, sightings=len(times), region=region, player_kill=True
+    ) | {"_times": list(times), "_raws": {flat}}
+
+
+def _row_notice(times: list[float], text: str, region: str = "feed") -> dict:
+    """A notice seen at ``times``, as a feed row without its icon gap is read."""
+    return {
+        "t": times[0],
+        "end": times[-1],
+        "type": "notice",
+        "text": text,
+        "confidence": 0.9,
+        "sightings": len(times),
+        "unknown": True,
+        "region": region,
+        "_times": list(times),
+    }
+
+
+def test_the_notices_of_a_kill_row_merge_into_the_kill() -> None:
+    kill = _row_kill([13.0, 14.0], "Alderwick", "Boxer77")
+    evs = [
+        _row_notice([10.0, 11.0, 12.0], "Alderwick Boxer77"),
+        kill,
+        _row_notice([15.0, 16.0], "Alderwlck Boxer77"),
+    ]
+    out = merge_row_notices(evs, {"feed"})
+    assert out == [kill]
+    assert (kill["t"], kill["end"], kill["sightings"]) == (10.0, 16.0, 7)
+    assert kill["_times"] == [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]
+    assert (kill["killer"], kill["victim"], kill["player_kill"]) == ("Alderwick", "Boxer77", True)
+
+
+def test_a_kill_read_after_its_notices_starts_at_the_first_notice() -> None:
+    evs = [_row_notice([20.0, 21.0, 22.0, 23.0], "Alderwick Boxer77")]
+    evs.append(_row_kill([24.0], "Alderwick", "Boxer77"))
+    (kill,) = merge_row_notices(evs, {"feed"})
+    assert (kill["type"], kill["t"], kill["end"], kill["sightings"]) == ("kill", 20.0, 24.0, 5)
+
+
+def test_a_notice_read_by_the_raw_row_merges() -> None:
+    # the names were cut short, the raw read of the row is the notice's text
+    kill = _row_kill([30.0, 31.0], "Ald", "Bo") | {"_raws": {"ALDERWICKBOXER77"}}
+    assert _row_text_ratio(kill, "ALDERWICKBOXER77") < NOTICE_LINE_SIMILAR  # names alone: no
+    out = merge_row_notices([kill, _row_notice([32.0, 33.0], "Alderwick Boxer77")], {"feed"})
+    assert out == [kill]
+    assert kill["end"] == 33.0
+
+
+def test_a_notice_chained_over_two_kills_of_one_pair_is_split_between_them() -> None:
+    # the tracker chains the notice reads of two rows of one pair into one notice
+    a = _row_kill([10.0, 11.0], "Alderwick", "Boxer77")
+    b = _row_kill([21.0, 22.0], "Alderwick", "Boxer77")
+    notice = _row_notice([12.0, 13.0, 14.0, 15.0, 17.0, 18.0, 19.0, 20.0], "Alderwick Boxer77")
+    assert merge_row_notices([a, notice, b], {"feed"}) == [a, b]
+    assert (a["t"], a["end"], a["sightings"]) == (10.0, 15.0, 6)
+    assert (b["t"], b["end"], b["sightings"]) == (17.0, 22.0, 6)
+
+
+def test_notice_reads_that_do_not_follow_on_from_the_kill_stay_a_notice() -> None:
+    kill = _row_kill([12.0, 13.0], "Alderwick", "Boxer77")
+    notice = _row_notice([3.0, 4.0, 10.0, 11.0], "Alderwick Boxer77")
+    assert merge_row_notices([notice, kill], {"feed"}) == [notice, kill]
+    assert (kill["t"], kill["sightings"]) == (10.0, 4)
+    assert (notice["t"], notice["end"], notice["sightings"], notice["_times"]) == (
+        3.0,
+        4.0,
+        2,
+        [3.0, 4.0],
+    )
+
+
+def test_a_long_notice_is_not_merged_into_a_kill() -> None:
+    # text that stays in the feed's area longer than a feed row (ROW_NOTICE_MAX_S)
+    kill = _row_kill([30.0], "Alderwick", "Boxer77")
+    notice = _row_notice([float(t) for t in range(41) if t != 30], "Alderwick Boxer77")
+    assert merge_row_notices([notice, kill], {"feed"}) == [notice, kill]
+    assert (kill["t"], kill["end"], kill["sightings"]) == (30.0, 30.0, 1)
+
+
+def test_a_notice_seen_in_a_frame_of_the_kill_stays() -> None:
+    notice = _row_notice([11.0, 12.0, 13.0], "Alderwick Boxer77")
+    kill = _row_kill([13.0, 14.0], "Alderwick", "Boxer77")
+    assert merge_row_notices([notice, kill], {"feed"}) == [notice, kill]
+    assert kill["t"] == 13.0
+
+
+def test_a_different_notice_of_the_feed_stays() -> None:
+    notice = _row_notice([10.0, 11.0], "Kippers has left the game")
+    kill = _row_kill([12.0, 13.0], "Alderwick", "Boxer77")
+    assert merge_row_notices([notice, kill], {"feed"}) == [notice, kill]
+
+
+def test_a_notice_long_before_the_kill_stays() -> None:
+    notice = _row_notice([5.0, 6.0], "Alderwick Boxer77")
+    kill = _row_kill([12.0, 13.0], "Alderwick", "Boxer77")
+    assert merge_row_notices([notice, kill], {"feed"}) == [notice, kill]
+
+
+def test_a_notice_of_another_region_stays() -> None:
+    # a popup or notice region, or another feed: never the feed kill's row
+    kill = _row_kill([12.0, 13.0], "Alderwick", "Boxer77")
+    popup = _row_notice([10.0, 11.0], "Alderwick Boxer77", region="popup")
+    assert merge_row_notices([popup, kill], {"feed"}) == [popup, kill]
+    other = _row_notice([10.0, 11.0], "Alderwick Boxer77", region="feed2")
+    assert merge_row_notices([other, kill], {"feed", "feed2"}) == [other, kill]
+    assert kill["t"] == 12.0
+
+
+def test_a_notice_as_near_to_two_kills_merges_into_the_most_alike_only() -> None:
+    near = _row_kill([12.0, 13.0], "Alderwick", "Boxer7")
+    best = _row_kill([12.0, 14.0], "Alderwick", "Boxer77")
+    notice = _row_notice([10.0, 11.0], "Alderwick Boxer77")
+    out = merge_row_notices([near, best, notice], {"feed"})
+    assert out == [near, best]
+    assert (near["t"], near["sightings"]) == (12.0, 2)
+    assert (best["t"], best["sightings"]) == (10.0, 4)
+
+
+def test_row_notices_merge_in_the_interpretation() -> None:
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="tilefall", fps=1.0),
+        preset_from_dict({"game": "tilefall", "regions": []}, None),
+        (FEED,),
+        (1920, 1080),
+        {},
+    )
+    tracker = interp.interp.tracker
+    for t in (10.0, 11.0):
+        tracker.see(t, "notice", "ALDERWICK BOXER77", text="Alderwick Boxer77", region="feed")
+    for t in (12.0, 13.0):
+        tracker.see(
+            t,
+            "kill",
+            "ALDERWICK:KILL",
+            entry="icon",
+            killer="Alderwick",
+            victim="Boxer77",
+            raw="Alderwick Boxer77",
+            region="feed",
+        )
+    events = interp.finish()
+    assert [(e["type"], e["t"], e["end"], e["sightings"]) for e in events] == [
+        ("kill", 10.0, 13.0, 4)
+    ]
 
 
 def test_a_phrase_with_a_score_is_not_a_screen() -> None:
