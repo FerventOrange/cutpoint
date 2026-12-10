@@ -45,7 +45,7 @@ from typing import Any
 
 import numpy as np
 
-from cutpoint import cache
+from cutpoint import cache, state
 from cutpoint.assistant import context
 from cutpoint.assistant.providers import Capabilities, Provider, accepts_images, endpoint
 from cutpoint.errors import FFmpegError
@@ -101,7 +101,9 @@ TOOL = {
         },
     },
 }
-_TEXT_ONLY: set[tuple[str, str, str]] = set()  # (provider, endpoint, model) found text-only
+_TEXT_ONLY: set[tuple[str, str, str]] = state.register_container(
+    __name__, "_TEXT_ONLY", set()
+)  # (provider, endpoint, model) found text-only
 _TEXT_ONLY_LOCK = threading.Lock()
 
 

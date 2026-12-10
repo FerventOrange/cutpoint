@@ -54,7 +54,7 @@ from typing import Any
 
 import numpy as np
 
-from cutpoint import cache
+from cutpoint import cache, state
 from cutpoint.config import remap_source, source_path
 from cutpoint.dsp import bin_of, clean_mask, conv_same, mask_runs
 from cutpoint.errors import FFmpegError
@@ -629,7 +629,9 @@ def gpmd_stream_index(src: Path) -> int | None:
         return None
 
 
-_HAS_TELEMETRY: dict[tuple[str, int, int], bool] = {}
+_HAS_TELEMETRY: dict[tuple[str, int, int], bool] = state.register_container(
+    __name__, "_HAS_TELEMETRY", {}
+)
 
 
 def has_telemetry(src: Path) -> bool:

@@ -774,11 +774,6 @@ def test_an_ollama_flag_wins_over_a_hosted_vision_role(hosted, flags) -> None:
     assert hosted == []  # nothing went to the hosted role or the Ollama
 
 
-@pytest.fixture(autouse=True)
-def _fresh_override_log(monkeypatch) -> None:
-    monkeypatch.setattr(vision, "_override_logged", set())
-
-
 def test_an_ollama_flag_over_a_hosted_role_logs_one_info_line(hosted, caplog) -> None:
     with caplog.at_level(logging.INFO):
         vision.VisionRater(url="http://127.0.0.1:11434")

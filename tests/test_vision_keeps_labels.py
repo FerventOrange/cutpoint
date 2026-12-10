@@ -166,3 +166,24 @@ def test_an_old_project_with_label_before_and_renamed_loads_and_rescores(tmp_pat
     stale["start"], stale["end"] = 150.0, 158.0
     assert vision_record.sync_vision(stale) == BLENDED
     assert stale["label"] == "big-jump" and "vision_stale" not in stale
+
+
+def test_the_vision_info_line_caps_a_long_model_label(caplog):
+    class _Long(_HighRater):
+        def rate(self, *_a, **_k):
+            return vision.VisionResult(8.0, "x" * 300)
+
+    c = own("h001", 150.0, 40.0, end=158.0)
+    c["transcript"] = "hello there"
+    with caplog.at_level("INFO", logger="cutpoint"):
+        vision_step._rate_vision(
+            [c],
+            _Long(),
+            get_style("action-cam"),
+            None,
+            0,
+            deadline=float("inf"),  # type: ignore[arg-type]
+        )
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("vision 8.0")]
+    assert lines and "x" * 41 not in lines[0] and "x" * 40 in lines[0]
+    assert c["vision_label"] == "x" * 300
