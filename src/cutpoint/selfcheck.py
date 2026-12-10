@@ -25,7 +25,14 @@ from cutpoint.utils import slugify
 
 logger = logging.getLogger(__name__)
 
-CODES = ("feed_quiet", "feed_missing", "kills_uncredited", "signal_dominates", "label_dominates")
+CODES = (
+    "feed_quiet",
+    "feed_no_kills",
+    "feed_missing",
+    "kills_uncredited",
+    "signal_dominates",
+    "label_dominates",
+)
 
 # ---- feed_quiet / feed_missing -------------------------------------------------------------
 # A kill feed shows a distinct line for about every kill and death. Measured on this project's
@@ -48,6 +55,7 @@ FEED_KILL_GAME_MIN_EVENTS = 5
 # this many times, so a player who set ``player_tags`` should have had some credited. Fewer is
 # plausible for a session without fights (a 3 h stream gave 338 descriptions, a few dozen of kills).
 KILLS_MIN_READ = 5
+FEED_KILL_TYPES = ("kill", "crash")  # OCR event types that are a kill or death row of a feed
 KILLS_MIN_VLM_MENTIONS = 10
 KILL_WORDS = re.compile(r"\b(?:kill(?:s|ed|ing)?|eliminat\w*|headshots?|takedowns?)\b", re.I)
 KILL_TYPES = ("kill", "multikill")  # OCR event types of the feed
@@ -192,6 +200,98 @@ def quiet_feeds(stat: dict[str, Any]) -> list[tuple[int, float]]:
         if lines / gameplay < FEED_QUIET_LINES_PER_HOUR:
             out.append((lines, gameplay))
     return out
+
+
+def talky_feeds(stat: dict[str, Any]) -> list[tuple[str, int, float]]:
+    """The complement of :func:`quiet_feeds`: the feed regions of one source's OCR stats that read
+    at least :data:`FEED_QUIET_LINES_PER_HOUR` over at least :data:`FEED_MIN_GAMEPLAY_H` of
+    gameplay: ``(region name, lines, gameplay hours)`` each."""
+    out = []
+    for name, region in _dict(stat.get("feed_regions")).items():
+        lines = _dict(region).get("lines")
+        gameplay = _gameplay_hours(stat, _dict(region))
+        if (
+            _dict(region).get("label") != "feed"
+            or not isinstance(lines, int)
+            or gameplay is None
+            or gameplay < FEED_MIN_GAMEPLAY_H
+        ):
+            continue
+        if lines / gameplay >= FEED_QUIET_LINES_PER_HOUR:
+            out.append((str(name), lines, gameplay))
+    return out
+
+
+def _feed_kills(ev: dict[str, Any], paths: dict[str, str]) -> Counter[str]:
+    """The kill and death rows (:data:`FEED_KILL_TYPES`) the OCR layer read per OCR stats key of
+    their source (``paths``: :func:`_key_paths`) inside the source's feed regions."""
+    keys = {p: k for k, p in paths.items()}
+    stats = _ocr_stats(ev)
+    out: Counter[str] = Counter()
+    for e in ev.get("events") or []:
+        if (
+            not isinstance(e, dict)
+            or e.get("kind") != "ocr"
+            or e.get("type") not in FEED_KILL_TYPES
+        ):
+            continue
+        src = str(e.get("source"))
+        key = keys.get(src, _name(src))
+        feeds = _dict(_dict(stats.get(key)).get("feed_regions"))
+        if _dict(e.get("details")).get("region") in feeds and not _popup_kill(e):
+            out[key] += 1
+    return out
+
+
+def feed_no_kills(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
+    """A feed region reads many lines (:func:`talky_feeds`) but its source's feed regions gave
+    fewer than :data:`KILLS_MIN_READ` kill rows in total, while the game has kills: the payoff
+    banners or player popup kills outside the feed (:data:`FEED_KILL_GAME_MIN_EVENTS`) or the vision model's
+    descriptions (:data:`KILLS_MIN_VLM_MENTIONS`) show them. The box probably reads another
+    panel, or its kill rows are not parsed. :func:`feed_quiet` takes the slow regions."""
+    if not _gaming(hl):
+        return []
+    found: list[str] = []
+    keys: list[str] = []
+    paths = _key_paths(ev)
+    told = _vlm_per_key(ev, paths, kills=True)
+    hud = _kill_game_reads(ev, paths)
+    kills = _feed_kills(ev, paths)
+    for key, stat in _ocr_stats(ev).items():
+        talky = talky_feeds(stat)
+        if (
+            not talky
+            or kills.get(key, 0) >= KILLS_MIN_READ
+            or (
+                hud.get(key, 0) < FEED_KILL_GAME_MIN_EVENTS
+                and told.get(key, 0) < KILLS_MIN_VLM_MENTIONS
+            )
+        ):
+            continue
+        name = _shown(key, paths)
+        for region, lines, gameplay in talky:
+            found.append(
+                f"{name}: region '{region}' {lines} lines, {kills.get(key, 0)} kills "
+                f"in {gameplay:.1f} h of gameplay"
+            )
+        keys.append(key)
+    if not found:
+        return []
+    return [
+        _finding(
+            "feed_no_kills",
+            "The kill feed reads lines but almost no kills ("
+            + "; ".join(found)
+            + f"; fewer than {KILLS_MIN_READ} per source) although the game shows kills, so "
+            "kills and deaths are probably missed",
+            "Check the feed region's box in the HUD preset (it may read another panel, a log or "
+            "chat) or that its kill rows use a kill word the parser knows (the preset's "
+            "kill_words); or copy the `feed` region from the `proposal.json` of `cutpoint events "
+            "<project> --discover-regions` into the preset; ignore this if the game's feed "
+            "shows no kills",
+            _key_files(hl, ev, dict.fromkeys(keys), paths),
+        )
+    ]
 
 
 def feed_misplaced(stat: dict[str, Any], events: list[dict[str, Any]], source: str) -> bool:
@@ -358,7 +458,7 @@ def feed_state(ev: dict[str, Any] | None, hl: dict[str, Any] | None) -> str:
     """Whether the kill feed was read, for the AI Chat, from what the analysis recorded: ``none``
     (not a gameplay or funny analysis, and no feed region recorded: kills are no concern), ``""`` (no events.json), ``no_tags``
     (``player_tags`` unset: no kill can be credited to the player), ``not_read`` (no feed region
-    with lines, or the self-checks ``feed_missing`` or ``feed_quiet`` found it) or ``read``."""
+    with lines, or the self-checks ``feed_missing``, ``feed_quiet`` or ``feed_no_kills`` found it) or ``read``."""
     if not isinstance(hl, dict):
         return "none"
     # a gameplay project re-ranked to another style (rerank writes its base) keeps its feed
@@ -376,7 +476,7 @@ def feed_state(ev: dict[str, Any] | None, hl: dict[str, Any] | None) -> str:
     codes = (
         {f.get("code") for f in found if isinstance(f, dict)} if isinstance(found, list) else set()
     )
-    if codes & {"feed_quiet", "feed_missing"}:
+    if codes & {"feed_quiet", "feed_no_kills", "feed_missing"}:
         return "not_read"
     for stat in _ocr_stats(ev).values():
         for region in _dict(stat.get("feed_regions")).values():
@@ -417,7 +517,7 @@ def kills_uncredited(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, A
             "kills_uncredited",
             f"No kill is credited to {', '.join(tags)} although {seen}",
             "Check player_tags in config.json against the name in the kill feed, and that the "
-            "kill feed region reads the lines (see feed_quiet); kills in the player's own popup "
+            "kill feed region reads the lines (see feed_quiet and feed_no_kills); kills in the player's own popup "
             "near the centre count without player_tags once its region is labelled "
             "player_popup",
             _source_paths(hl, ev, [_name(str(s)) for s in ev.get("sources") or []]),
@@ -532,6 +632,7 @@ def run(hl: dict[str, Any], ev: dict[str, Any] | None) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     checks = (
         lambda: feed_quiet(hl, ev),
+        lambda: feed_no_kills(hl, ev),
         lambda: feed_missing(hl, ev),
         lambda: kills_uncredited(hl, ev),
         lambda: signal_dominates(hl, ev),

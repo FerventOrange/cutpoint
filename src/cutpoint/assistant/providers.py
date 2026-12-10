@@ -850,13 +850,14 @@ class OllamaProvider:
             if cancelled is not None and cancelled():
                 raise CancelledError("cancelled") from err
             logger.info(
-                "assistant: Ollama could not read a tool call (%s); asking again without think=false",
-                err,
+                "assistant: Ollama could not read a tool call; asking again without think=false"
             )
+            logger.debug("assistant: tool call error: %s", err)
         try:
             return self._chat_once(messages, tools, schema, cancelled, deterministic, None)
         except ToolCallParseError as err:
-            logger.info("assistant: Ollama could not read a tool call again (%s)", err)
+            logger.info("assistant: Ollama could not read a tool call again")
+            logger.debug("assistant: tool call error: %s", err)
             raise ProviderError(_TOOL_CALL_MESSAGE.format(" (twice)")) from err
 
     def _chat_once(
