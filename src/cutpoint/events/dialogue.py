@@ -491,7 +491,8 @@ def _hosted_backend(provider: Any) -> Backend | None:
             return None
         found = json_object(reply)
         if found is None:
-            logger.warning("Dialogue reader: the reply is not JSON: %.120s", keys.redact(reply))
+            logger.warning("Dialogue reader: the reply is not JSON (%d characters)", len(reply))
+            logger.debug("Dialogue reader: the reply is not JSON: %.120s", keys.redact(reply))
         return found
 
     return Backend(
