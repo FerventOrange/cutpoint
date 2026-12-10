@@ -269,10 +269,11 @@ def _win_check_ancestors(path: Path) -> None:
 
 def _win_open(path: Path, directory: bool):
     ctypes, wintypes, kernel32, advapi32 = _windows_api()
-    # WRITE_OWNER keeps normalization on the same object whose type and owner are verified.
+    # WRITE_OWNER is not requested here: a user who owns a file but has no Full control of its
+    # folder (a second drive) is denied it. It is asked for only when the owner must change.
     handle = kernel32.CreateFileW(
         str(path),
-        0x00020000 | 0x00040000 | 0x00080000 | 0x00000080,
+        0x00020000 | 0x00040000 | 0x00000080,
         0x1 | 0x2 | 0x4,
         None,
         3,
@@ -280,9 +281,11 @@ def _win_open(path: Path, directory: bool):
         None,
     )
     if handle == wintypes.HANDLE(-1).value:
-        if ctypes.get_last_error() in (2, 3):
+        code = ctypes.get_last_error()
+        if code in (2, 3):
             raise FileNotFoundError("private path no longer exists")
-        raise PermissionError("cannot safely open private path")
+        logger.debug("CreateFileW failed on %s: Windows error %s", path, code)
+        raise PermissionError(f'cannot safely open private path: cannot open "{path}"')
 
     class _Info(ctypes.Structure):
         _fields_ = (
@@ -354,9 +357,40 @@ def _win_open(path: Path, directory: bool):
                 if not advapi32.ConvertStringSidToSidW(sid, ctypes.byref(owner_sid)):
                     raise PermissionError("cannot identify current Windows user")
                 try:
-                    status = advapi32.SetSecurityInfo(
-                        handle, 1, 0x00000001, owner_sid, None, None, None
+                    # A second handle with WRITE_OWNER, checked to be the same file as `handle`.
+                    owner_handle = kernel32.CreateFileW(
+                        str(path),
+                        0x00080000 | 0x00000080,
+                        0x1 | 0x2 | 0x4,
+                        None,
+                        3,
+                        0x02000000 | 0x00200000,
+                        None,
                     )
+                    if owner_handle == wintypes.HANDLE(-1).value:
+                        code = ctypes.get_last_error()
+                        logger.debug("CreateFileW(WRITE_OWNER) failed on %s: error %s", path, code)
+                        raise PermissionError(
+                            f'cannot take ownership of "{path}": the folder permissions '
+                            "do not let you; give your account Full control of it, or use "
+                            "another folder"
+                        )
+                    try:
+                        same = _Info()
+                        if (
+                            not kernel32.GetFileInformationByHandle(
+                                owner_handle, ctypes.byref(same)
+                            )
+                            or same.attributes & 0x400
+                            or (same.volume, same.index_high, same.index_low)
+                            != (info.volume, info.index_high, info.index_low)
+                        ):
+                            raise PermissionError("unsafe private path type")
+                        status = advapi32.SetSecurityInfo(
+                            owner_handle, 1, 0x00000001, owner_sid, None, None, None
+                        )
+                    finally:
+                        kernel32.CloseHandle(owner_handle)
                     if status:
                         raise PermissionError("cannot set private Windows owner")
                 finally:
@@ -404,7 +438,12 @@ def _win_open(path: Path, directory: bool):
 
 def _win_checked(path: Path, directory: bool) -> os.stat_result:
     """:func:`_win_open` ``path`` and stat it while the checked handle is still open."""
-    handle, kernel32 = _win_open(path, directory)
+    try:
+        handle, kernel32 = _win_open(path, directory)
+    except PermissionError as err:
+        if str(path) in str(err):
+            raise
+        raise PermissionError(f'{err}: "{path}"') from err
     try:
         return os.lstat(path)
     finally:
@@ -424,8 +463,11 @@ def private_directory(path: Path) -> os.stat_result:
             return _win_checked(path, True)
         except OSError:
             raise
-        except Exception:  # noqa: BLE001 - sanitize unexpected native API failures.
-            raise PermissionError("cannot protect private Windows directory") from None
+        except Exception as exc:  # sanitize unexpected native API failures.
+            logger.debug("private Windows directory check failed on %s", path, exc_info=True)
+            raise PermissionError(
+                f'cannot protect private Windows directory: "{path}" ({type(exc).__name__})'
+            ) from None
     path = _posix_path(path)
     if not hasattr(os, "O_NOFOLLOW"):
         raise PermissionError("safe private paths are unsupported")
@@ -452,8 +494,11 @@ def private_file(path: Path) -> os.stat_result:
             return _win_checked(path, False)
         except OSError:
             raise
-        except Exception:  # noqa: BLE001 - sanitize unexpected native API failures.
-            raise PermissionError("cannot protect private Windows file") from None
+        except Exception as exc:  # sanitize unexpected native API failures.
+            logger.debug("private Windows file check failed on %s", path, exc_info=True)
+            raise PermissionError(
+                f'cannot protect private Windows file: "{path}" ({type(exc).__name__})'
+            ) from None
     path = _posix_path(path)
     if not hasattr(os, "O_NOFOLLOW"):
         raise PermissionError("safe private paths are unsupported")

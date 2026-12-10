@@ -97,7 +97,6 @@ def test_imu_grids_reads_again_an_old_none_cache(home, tmp_path, monkeypatch):
 @pytest.fixture
 def probes(monkeypatch):
     calls = SimpleNamespace(imu=0, ffprobe=0, streams=["avc1", "gpmd"], error=None)
-    telemetry._HAS_TELEMETRY.clear()
 
     def imu_source(path):
         calls.imu += 1
@@ -112,8 +111,7 @@ def probes(monkeypatch):
 
     monkeypatch.setattr(insta360, "imu_source", imu_source)
     monkeypatch.setattr(telemetry, "ffprobe_json", ffprobe)
-    yield calls
-    telemetry._HAS_TELEMETRY.clear()
+    return calls
 
 
 def test_has_telemetry_probes_a_file_once(tmp_path, probes):

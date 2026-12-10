@@ -309,7 +309,6 @@ def test_two_processes_updating_the_verdicts_keep_both_entries(fake_probe, monke
 def test_a_busy_verdict_file_stores_nothing_and_does_not_fail(fake_probe, monkeypatch):
     _exe, calls, _new = fake_probe
     monkeypatch.setattr(ffmpeg_utils, "PROBE_LOCK_WAIT_S", 0.1)
-    monkeypatch.setattr(ffmpeg_utils, "_PROBE_FILE_BUSY", False)
     file = paths.cache_dir() / ffmpeg_utils.PROBE_FILE
     with folders.swap_lock(file.with_suffix("")):  # another process's update
         assert ffmpeg_utils.encoder_error(ffmpeg_utils.VideoEncoder("amf")) is None
@@ -319,7 +318,6 @@ def test_a_busy_verdict_file_stores_nothing_and_does_not_fail(fake_probe, monkey
 
 def test_a_lock_that_stays_busy_is_waited_for_once_and_warned_once(fake_probe, monkeypatch, caplog):
     monkeypatch.setattr(ffmpeg_utils, "PROBE_LOCK_WAIT_S", 0.05)
-    monkeypatch.setattr(ffmpeg_utils, "_PROBE_FILE_BUSY", False)
     waits = []
     real = ffmpeg_utils._probe_file_lock
     monkeypatch.setattr(ffmpeg_utils, "_probe_file_lock", lambda f: (waits.append(f), real(f))[1])

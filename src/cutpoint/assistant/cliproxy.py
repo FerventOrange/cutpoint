@@ -7,6 +7,7 @@ Antigravity) to an external authenticated CLIProxyAPI loopback proxy.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -273,16 +274,48 @@ def _load_keys() -> tuple[str, str]:
     return res[0], res[1]
 
 
+_SESSION_LOCK = threading.Lock()
+_session_cache: requests.Session | None = None
+
+
 def _session() -> requests.Session:
+    """The one session to the local proxy, made on first use; :func:`_close_session` ends it."""
+    global _session_cache
     cert_path = cliproxy_dir() / "proxy-cert.pem"
     try:
         _checked_private(cert_path)
     except OSError as err:
         raise ProxyError("local proxy TLS identity is unavailable; restart the proxy") from err
-    s = requests.Session()
-    s.trust_env = False
-    s.verify = str(cert_path)
-    return s
+    old: requests.Session | None = None
+    with _SESSION_LOCK:
+        if _session_cache is not None and _session_cache.verify != str(cert_path):
+            old, _session_cache = _session_cache, None  # another home: its own TLS identity
+        if _session_cache is None:
+            s = requests.Session()
+            s.trust_env = False
+            s.verify = str(cert_path)
+            _session_cache = s
+        current = _session_cache
+    if old is not None:
+        old.close()
+    return current
+
+
+def _close_session() -> None:
+    """Close the shared proxy session; the next request opens a new one (a new proxy has a new
+    TLS identity)."""
+    global _session_cache
+    with _SESSION_LOCK:
+        s, _session_cache = _session_cache, None
+    if s is not None:
+        s.close()
+
+
+state.register(
+    state.Entry(
+        f"{__name__}._session_cache", _close_session, lambda: int(_session_cache is not None)
+    )
+)
 
 
 def _is_daemon_owned() -> bool:
@@ -762,6 +795,32 @@ def _detect_platform_asset() -> tuple[str, str]:
     return PLATFORM_ASSETS[key]
 
 
+_INSTALL_MARKER = "cli-proxy-api.installed.json"
+
+
+def _installed_binary_current(dst_dir: Path, final_bin: Path, archive_sha256: str) -> bool:
+    """Whether ``final_bin`` is the one the pinned archive installed: the marker an install
+    wrote names that archive's hash and the extracted binary's hash, and the file still has it.
+    A missing, partial or changed binary (or an unreadable marker) is not current. Reading is
+    allowed while a running proxy holds the file."""
+    try:
+        data = json.loads((dst_dir / _INSTALL_MARKER).read_text(encoding="utf-8"))
+        if (
+            not isinstance(data, dict)
+            or data.get("archive_sha256") != archive_sha256
+            or not final_bin.is_file()
+            or final_bin.is_symlink()
+        ):
+            return False
+        digest = hashlib.sha256()
+        with final_bin.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+    except (OSError, ValueError):
+        return False
+    return digest.hexdigest() == data.get("binary_sha256")
+
+
 def _install_binary(dst_dir: Path) -> Path:
     from cutpoint.events.setup import download  # noqa: PLC0415
 
@@ -771,15 +830,17 @@ def _install_binary(dst_dir: Path) -> Path:
         private_directory(dst_dir)  # also on Windows: nobody else may swap the binary
     except OSError as err:
         raise ProxyError(f"cannot protect the CLIProxyAPI folder {dst_dir}: {err}") from err
+    bin_name = "cli-proxy-api.exe" if sys.platform == "win32" else "cli-proxy-api"
+    final_bin = dst_dir / bin_name
+    final_license = dst_dir / "LICENSE"
+    if _installed_binary_current(dst_dir, final_bin, sha256):
+        return final_bin  # also when a running proxy holds it: it is not touched
+
     archive_dst = dst_dir / filename
     try:
         download(url=url, dst=archive_dst, sha256=sha256)
     except (RuntimeError, OSError) as err:
         raise ProxyError(f"failed to download CLIProxyAPI release: {err}") from err
-
-    bin_name = "cli-proxy-api.exe" if sys.platform == "win32" else "cli-proxy-api"
-    final_bin = dst_dir / bin_name
-    final_license = dst_dir / "LICENSE"
 
     bin_data: bytes | None = None
     license_data: bytes | None = None
@@ -853,6 +914,23 @@ def _install_binary(dst_dir: Path) -> Path:
             ) from err
         raise ProxyError(f"failed to extract CLIProxyAPI: {err}") from err
 
+    # The marker is written last: a run that stopped before it extracts again next time.
+    marker = dst_dir / _INSTALL_MARKER
+    try:
+        marker.unlink(missing_ok=True)
+        marker.write_text(
+            json.dumps(
+                {
+                    "archive_sha256": sha256,
+                    "binary_sha256": hashlib.sha256(bin_data).hexdigest(),
+                }
+            ),
+            encoding="utf-8",
+        )
+    except OSError as err:
+        logger.warning(
+            "could not record the installed CLIProxyAPI (it is extracted again): %s", err
+        )
     return final_bin
 
 
@@ -1154,6 +1232,8 @@ def run(port: int | None = None) -> None:
                         raise ProxyError("proxy supervisor failed during cleanup") from None
     except FolderBusyError as err:
         raise ProxyError(f"another cutpoint proxy is already running: {err}") from err
+    finally:
+        _close_session()
 
 
 class ProxyProcess:
@@ -1179,6 +1259,7 @@ class ProxyProcess:
         finally:
             self._lock.close()
             forget_statuses()
+            _close_session()
 
 
 def start(port: int | None = None, *, cancel: threading.Event | None = None) -> ProxyProcess:
@@ -1218,8 +1299,10 @@ def start(port: int | None = None, *, cancel: threading.Event | None = None) -> 
         finally:
             lock.close()
             forget_statuses()
+            _close_session()
         raise
     forget_statuses()  # a new proxy, with new keys
+    _close_session()  # and a new TLS identity
     return ProxyProcess(proc, lock)
 
 

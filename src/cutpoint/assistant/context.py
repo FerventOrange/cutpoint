@@ -858,7 +858,7 @@ def _player_kills(cand: dict[str, Any]) -> int:
 
 FEED_STATE = {
     "no_tags": "player_tags is not set, so no kill is credited to the player",
-    "not_read": "the kill feed was not read (no feed region found, or it read almost nothing)",
+    "not_read": "the kill feed was not read (no feed region found, or it read almost nothing or no kills)",
     "read": "the kill feed was read but none of its kills is credited to the player",
 }
 NO_KILL_CREDIT = (

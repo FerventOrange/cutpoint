@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import cutpoint.analyze
-from conftest import envelope, set_config
+from conftest import envelope, remap, set_config
 from cutpoint import cli, edit, progress, styles
 
 
@@ -92,6 +92,32 @@ def test_edit_runs_the_steps_in_order_and_names_the_final(pipeline, home):
     # nothing next to the source, and the source itself untouched
     assert sorted(p.name for p in video.parent.iterdir()) == ["My Clip.mp4"]
     assert (video.read_bytes(), video.stat().st_mtime_ns) == before
+
+
+def test_edit_targets_read_a_moved_input_through_source_remap(home, tmp_path, monkeypatch):
+    """#1480: an input that moved is found at its remap target, listed by its original path."""
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    (copy / "a.mp4").write_bytes(b"x")
+    old = tmp_path / "old"
+    args = ([old / "a.mp4"], home / "projects" / "p", False, False, True, "mp4")
+    with pytest.raises(FileNotFoundError):
+        edit._edit_targets(*args)
+    remap(home, monkeypatch, old, copy)
+    assert edit._edit_targets(*args).videos == [old / "a.mp4"]
+
+
+def test_edit_targets_refuse_the_folder_of_a_remapped_source_as_project(
+    home, tmp_path, monkeypatch
+):
+    """#1480: the moved copy is what is read, so its folder is no project either."""
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    (copy / "a.mp4").write_bytes(b"x")
+    old = tmp_path / "old"
+    remap(home, monkeypatch, old, copy)
+    with pytest.raises(ValueError, match="folder of the source videos"):
+        edit._edit_targets([old / "a.mp4"], copy, False, False, True, "mp4")
 
 
 def test_edit_refuses_a_non_empty_clips_folder_before_analyzing(pipeline, home, caplog):

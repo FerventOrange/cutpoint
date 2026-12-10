@@ -565,7 +565,9 @@ class IconSplit(NamedTuple):
     wide: tuple[str, str] = ("", "")
 
 
-_NO_POSITIONS: list[bool] = []  # an icon line was cut without character positions (logged)
+_NO_POSITIONS: list[bool] = state.register_container(
+    __name__, "_NO_POSITIONS", []
+)  # an icon line was cut without character positions (logged)
 
 
 def icon_gap(bgr: np.ndarray, hues: list[float | None] | None = None) -> tuple[int, int] | None:

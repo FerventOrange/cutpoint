@@ -89,7 +89,14 @@ from cutpoint import cache, folders
 from cutpoint.errors import FFmpegError
 from cutpoint.events.common import Source
 from cutpoint.events.feed_parser import ICON_PAIR_GAP
-from cutpoint.events.picture import FULL, Picture, small, source_picture
+from cutpoint.events.picture import (
+    FULL,
+    Picture,
+    cached_picture,
+    frame_picture,
+    small,
+    source_picture,
+)
 from cutpoint.events.regions import (
     REF_H,
     REF_VERSION,
@@ -325,6 +332,99 @@ def _burst_frames(path: Path, t: float, n: int, step: float, width: int) -> list
     return frames
 
 
+# A frame that is not 16:9 is decoded so that its picture (:mod:`cutpoint.events.picture`) is
+# DECODE_PICTURE_H px high (the height of a 16:9 frame decoded DiscoverParams.width wide), never
+# lower than that width gives it, and read cropped to that picture: a 21:9 picture's text gets
+# the pixels 16:9 text gets, a 9:16 frame's black bars are not read (#1592). The picture's
+# longer side stays within DECODE_MAX_PICTURE (the OCR detection scales a longer image down,
+# see ocr_engine) and the frame's within DECODE_MAX_SIDE (a thin strip of a picture), unless
+# the width alone gives more. DECODE_VERSION is in the OCR records read so (``decode_v``); a
+# record without it was read whole, that width wide, and stays valid while that is still the
+# plan (16:9, a 4:3 frame without bars, a picture not found), else it is read again.
+DECODE_VERSION = 1
+DECODE_PICTURE_H = 720
+DECODE_MAX_PICTURE = 2000
+DECODE_MAX_SIDE = 3840
+DECODE_WHOLE_TOL = 8  # reference px a found picture may differ from its whole frame by
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """How a source's burst frames are decoded and read (:func:`_decode_plan`): ``width`` wide,
+    cropped to ``pic`` (None: whole), records marked ``decode_v`` (None: as before #1592)."""
+
+    width: int
+    pic: Picture | None = None
+    decode_v: int | None = None
+
+
+def _whole(pic: Picture, size: tuple[int, int]) -> bool:
+    """Whether ``pic`` is the whole ``size`` frame, within :data:`DECODE_WHOLE_TOL` (a picture
+    is found on small frames, whose rounded height moves its edges a few px)."""
+    f = frame_picture(*size)
+    return (
+        pic.x <= f.x + DECODE_WHOLE_TOL
+        and pic.y <= f.y + DECODE_WHOLE_TOL
+        and pic.x + pic.w >= f.x + f.w - DECODE_WHOLE_TOL
+        and pic.y + pic.h >= f.y + f.h - DECODE_WHOLE_TOL
+    )
+
+
+def _decode_plan(src: Source, width: int) -> _Plan:
+    """How ``src``'s burst frames are decoded and read (#1592).
+
+    A 16:9 frame, one whose size or picture is not known (the probe fails or too few frames
+    show it, :func:`~cutpoint.events.picture.source_picture`) and one without bars that
+    ``width`` already gives :data:`DECODE_PICTURE_H` px are decoded ``width`` wide and read
+    whole, as before; any other so that its picture is :data:`DECODE_PICTURE_H` px high (never
+    fewer than ``width`` gives it; within :data:`DECODE_MAX_PICTURE` and
+    :data:`DECODE_MAX_SIDE`), read cropped to it when it has bars."""
+    before = _Plan(width)
+    try:
+        info = probe(src.io_path)
+    except (FFmpegError, OSError) as err:
+        logger.debug("%s: no frame size for the discovery decode: %s", src.name, err)
+        return before
+    size = info.width, info.height
+    if min(size) <= 0 or is_ref_aspect(*size):
+        return before
+    pic = source_picture(src, size)
+    if cached_picture(src) is None:  # not found (too few frames) or not cached: as before
+        return before
+    m = ref_map(*size)
+    pw, ph = pic.w * m.to_px_x, pic.h * m.to_px_y  # the picture in source px
+    was = width / size[0]  # the scale of the decode before #1592
+    want = min(DECODE_PICTURE_H / ph, DECODE_MAX_PICTURE / max(pw, ph), DECODE_MAX_SIDE / max(size))
+    whole = _whole(pic, size)
+    if whole and want <= was:
+        return before
+    w = width if want <= was else max(2, 2 * round(size[0] * want / 2))
+    return _Plan(w, None if whole else pic, DECODE_VERSION)
+
+
+def _crop(img: np.ndarray, pic: Picture) -> tuple[np.ndarray, int, int]:
+    """``img`` cropped to the picture ``pic`` (reference px) it shows, and the crop's left and
+    top in ``img`` px; the whole frame when the crop would be empty."""
+    h, w = img.shape[:2]
+    m = ref_map(w, h)
+    x0, x1 = max(0, int(m.px_x(pic.x))), min(w, int(np.ceil(m.px_x(pic.x + pic.w))))
+    y0, y1 = max(0, int(m.px_y(pic.y))), min(h, int(np.ceil(m.px_y(pic.y + pic.h))))
+    if x1 <= x0 or y1 <= y0:
+        return img, 0, 0
+    return img[y0:y1, x0:x1], x0, y0
+
+
+def _saved(img: np.ndarray, width: int) -> np.ndarray:
+    """``img`` as its frame is saved: at most ``width`` wide, the size later steps read it at
+    before #1592 (the hint maps and labels send these frames to a vision model)."""
+    import cv2  # noqa: PLC0415
+
+    h, w = img.shape[:2]
+    if w <= width:
+        return img
+    return cv2.resize(img, (width, max(1, round(h * width / w))), interpolation=cv2.INTER_AREA)
+
+
 def plan_bursts(sources: list[Source], n: int) -> list[tuple[Source, float]]:
     """``n`` burst start times spread over all sources in proportion to duration."""
     total = sum(max(0.0, s.duration) for s in sources)
@@ -350,7 +450,8 @@ def read_ocr_samples(path: Path) -> list[dict[str, Any]]:
 
     Each record: ``{id, source, src_key, t, burst, k, frame, ref_v, boxes}``; ``source`` is
     the file name and ``src_key`` tells files of one name apart (the file name and
-    the source's cache key, see :func:`_src`). A box is
+    the source's cache key, see :func:`_src`); a frame decoded and read to its picture
+    (:func:`_decode_plan`) also has ``decode_v`` (:data:`DECODE_VERSION`). A box is
     ``{x0, y0, x1, y1, text, score}`` in reference pixels. Unreadable lines are
     skipped; a missing file gives ``[]``.
     """
@@ -541,6 +642,15 @@ def _ocr_frames(
             ids.append(fid)
         plan_ids.append(ids)
 
+    wide: dict[str, bool] = {}  # src_key: its saved frames are not 16:9 (other_aspect)
+    plans: dict[str, _Plan] = {}  # src_key: its _decode_plan
+
+    def plan(bi: int) -> _Plan:
+        """The decode plan of burst ``bi``'s source, made once (#1592)."""
+        if src_keys[bi] not in plans:
+            plans[src_keys[bi]] = _decode_plan(bursts[bi][0], params.width)
+        return plans[src_keys[bi]]
+
     def cached(bi: int, k: int) -> dict[str, Any] | None:
         """The cached record of this frame: same id and time (an older cache can hold
         another burst's frame under a shared id), in this run's burst, and its JPEG still
@@ -552,8 +662,15 @@ def _ocr_frames(
         name = rec.get("frame")
         if not isinstance(name, str) or not (frame_dir / name).is_file():
             return None
-        if rec.get("ref_v") != REF_VERSION and other_aspect(frame_dir / name):
-            return None  # boxes of another frame mapping (REF_VERSION): read again
+        ok = rec.get("ref_v") == REF_VERSION
+        if not ok or rec.get("decode_v") != DECODE_VERSION:
+            skey = src_keys[bi]  # a source's frames share one aspect: one image read for it
+            if skey not in wide:
+                wide[skey] = other_aspect(frame_dir / name)
+            if wide[skey] and not ok:
+                return None  # boxes of another frame mapping (REF_VERSION): read again
+            if wide[skey] and rec.get("decode_v") != plan(bi).decode_v:
+                return None  # read under another decode than this run's (#1592): read again
         return rec | {"src_key": src_keys[bi], "burst": bi, "k": k}
 
     # failed before the first frame is saved: no empty frames/ (or empty ocr.jsonl) left
@@ -566,8 +683,9 @@ def _ocr_frames(
                 out += [h for h in hits if h is not None]
                 report((bi + 1) * params.burst_frames, total)
                 continue
+            how = plan(bi)
             frames = _burst_frames(
-                src.io_path, t, params.burst_frames, params.burst_step_s, params.width
+                src.io_path, t, params.burst_frames, params.burst_step_s, how.width
             )
             for k, img in enumerate(frames):
                 fid, hit = ids[k], hits[k]
@@ -581,11 +699,12 @@ def _ocr_frames(
                     # 22% faster on 5 test clips (#443)
                     engine = make_engine() if make_engine else OcrEngine(lanes=1, rec_batch=1)
                 m = ref_map(img.shape[1], img.shape[0])
-                items = engine(img, params.min_score)
+                read, cx, cy = _crop(img, how.pic) if how.pic is not None else (img, 0, 0)
+                items = engine(read, params.min_score)
                 boxes = []
                 for box, text, score in items:
-                    xs = [m.ref_x(p[0]) for p in box]
-                    ys = [m.ref_y(p[1]) for p in box]
+                    xs = [m.ref_x(p[0] + cx) for p in box]
+                    ys = [m.ref_y(p[1] + cy) for p in box]
                     boxes.append(
                         {
                             "x0": round(min(xs)),
@@ -597,7 +716,7 @@ def _ocr_frames(
                         }
                     )
                 fname = _frame_name(str(src.path), t + k * params.burst_step_s)
-                write_jpeg(frame_dir / fname, img, 80)
+                write_jpeg(frame_dir / fname, _saved(img, params.width), 80)
                 rec = {
                     "id": fid,
                     "source": src.name,
@@ -609,6 +728,8 @@ def _ocr_frames(
                     "ref_v": REF_VERSION,
                     "boxes": boxes,
                 }
+                if how.decode_v is not None:  # records read as before #1592 stay as they were
+                    rec["decode_v"] = how.decode_v
                 if fh is None:
                     fh = stack.enter_context(cache_path.open("a", encoding="utf-8"))
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")

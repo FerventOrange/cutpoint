@@ -235,7 +235,7 @@ _INDEX: dict[tuple, dict[str, dict]] = {}
 # the result is a timeline copy of tsrepair).
 _STAGED: dict[tuple, dict[str, tuple[str, int | None, bool]]] = {}
 # Of a staged (not timeline) hit in _STAGED: path -> (size, mtime_ns) of the source then.
-_SOURCE_STAT: dict[str, tuple[int, int]] = {}
+_SOURCE_STAT: dict[str, tuple[int, int]] = state.register_container(__name__, "_SOURCE_STAT", {})
 # The last loaded timeline index of tsrepair (cache_dir()/timeline-index.json), by its stamp.
 _TIMELINE: dict[tuple, dict[str, dict]] = state.register_container(__name__, "_TIMELINE", {})
 # A thread inside unrepaired(): staged_path skips the timeline copies (tsrepair reads the

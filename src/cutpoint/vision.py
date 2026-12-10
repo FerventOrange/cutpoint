@@ -42,7 +42,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # (host, overridden target) pairs whose "flags win" INFO line was logged: a run builds several raters
-_override_logged: set[tuple[str, str]] = set()
+_override_logged: set[tuple[str, str]] = state.register_container(
+    __name__, "_override_logged", set()
+)
 
 
 def log_ollama_override(host: str, provider: str, chat_host: str | None = None) -> None:
@@ -819,7 +821,8 @@ class VisionRater:
             if not isinstance(data, dict):
                 empty = _nothing_reply(reply, schema)
                 if empty is None:
-                    logger.warning("Vision reply has no JSON object: %.120s", reply)
+                    logger.warning("Vision reply has no JSON object (%d characters)", len(reply))
+                    logger.debug("Vision reply has no JSON object: %.120s", reply)
                 return empty
             return data
         if self.consent_needed:
@@ -853,10 +856,11 @@ class VisionRater:
             if empty is not None:
                 return empty
             logger.warning(
-                "Vision reply has no JSON object (done_reason=%s): %.120s",
+                "Vision reply has no JSON object (done_reason=%s, %d characters)",
                 body.get("done_reason"),
-                content,
+                len(content),
             )
+            logger.debug("Vision reply has no JSON object: %.120s", content)
             return None
         return data
 
@@ -1157,9 +1161,10 @@ class VisionRater:
                 "retrying" if attempt < len(_ATTEMPTS) else "giving up",
             )
         if body.get("done_reason") == "length":
-            logger.warning("Vision reply cut off (done_reason=length): %.120s", content)
+            logger.warning("Vision reply cut off (done_reason=length): %d characters", len(content))
         else:
-            logger.warning("Vision reply not parseable: %.120s", content)
+            logger.warning("Vision reply not parseable (%d characters)", len(content))
+        logger.debug("Vision reply excerpt: %.120s", content)
         self._count_empty()
         return None
 

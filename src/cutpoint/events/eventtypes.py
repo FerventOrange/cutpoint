@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from cutpoint import state
 from cutpoint.events import regions
 from cutpoint.events.layers import OVERLAY_STYLES
 from cutpoint.events.regions import HudPreset, as_list, game_key_for_path, load_preset
@@ -347,8 +348,12 @@ def from_dict(data: dict[str, Any]) -> EventType:
     )
 
 
-_warned_types: set[tuple[str, str]] = set()  # (path, game) of presets already warned about
-_warned_resolve: set[tuple[str, str]] = set()  # (game, error) resolve already warned about
+_warned_types: set[tuple[str, str]] = state.register_container(
+    __name__, "_warned_types", set()
+)  # (path, game) of presets already warned about
+_warned_resolve: set[tuple[str, str]] = state.register_container(
+    __name__, "_warned_resolve", set()
+)  # (game, error) resolve already warned about
 
 
 def new_run() -> None:
