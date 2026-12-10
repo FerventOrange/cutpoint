@@ -561,8 +561,10 @@ def test_a_hosted_model_with_v3_consent_reads_the_transcript(hosted_chat, monkey
     assert ANTHROPIC in choice.backend.key and choice.backend.model in choice.backend.key
     assert choice.backend.ask("read this") == {"moments": [{"first_line": 1}]}  # JSON out of text
     assert res.warnings == [] and net.to("11434") == []  # no local model was looked for
-    sent = net.bodies[-1]["messages"][0]["content"][0]["text"]  # Anthropic takes no schema
-    assert sent.startswith("read this") and "Reply with JSON only" in sent
+    body = net.bodies[-1]  # Anthropic takes the schema as a forced tool (#1639)
+    assert body["messages"][0]["content"][0]["text"] == "read this"
+    assert body["tools"][0]["input_schema"] == dialogue.SCHEMA
+    assert body["tool_choice"] == {"type": "tool", "name": body["tools"][0]["name"]}
 
 
 def test_the_default_local_ollama_is_the_backend_when_ai_chat_is_the_default(home, monkeypatch):

@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A hosted Anthropic Vision model gets the answer format, so the overlay, HUD map and kill-feed labels read its replies (#1639).
 - Score counters close together on a game picture inside black bars are no longer read as one (#1590).
 - `analyze --json` gives a `read_stopped_early` warning naming a source whose read stopped early and where (#1510).
 - A recording whose audio ends before its picture is no longer reported as a READ ERROR (#1510).
