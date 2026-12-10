@@ -992,22 +992,31 @@ def test_real_background_read_equals_the_serial_read(home, tmp_path, monkeypatch
 @pytest.mark.slow
 @needs_ffmpeg
 def test_cancel_kills_the_decode_at_once_and_outside_exits_are_reported(tmp_path) -> None:
+    # a long, large clip: its decoded frames far exceed the pipe buffer, so ffmpeg is always
+    # still running (blocked on the pipe) when the cancel watcher kills it
+    long_clip = tmp_path / "long.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=10:duration=60",
+         "-pix_fmt", "yuv420p", str(long_clip)],
+        check=True,
+    )  # fmt: skip
+    total = 600
+    # cancel: ffmpeg dies while the consumer holds a frame; the kill is no outside exit
+    cancel, codes = threading.Event(), []
+    frames = ffmpeg_utils.decode_raw(
+        long_clip, size=(640, 360), hwaccel=None, isolate=True, cancel=cancel, exit_codes=codes
+    )
+    next(frames)
+    cancel.set()
+    rest = list(frames)  # what was already in the pipe, then the end
+    assert len(rest) < total - 1 and codes == []
+    # a whole decode exits 0: nothing reported
     clip = tmp_path / "bars.mp4"
     subprocess.run(
         ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x36:rate=10:duration=5",
          "-pix_fmt", "yuv420p", str(clip)],
         check=True,
     )  # fmt: skip
-    # cancel: ffmpeg dies while the consumer holds a frame; the kill is no outside exit
-    cancel, codes = threading.Event(), []
-    frames = ffmpeg_utils.decode_raw(
-        clip, size=(64, 36), hwaccel=None, isolate=True, cancel=cancel, exit_codes=codes
-    )
-    next(frames)
-    cancel.set()
-    rest = list(frames)  # what was already in the pipe, then the end
-    assert len(rest) < 49 and codes == []
-    # a whole decode exits 0: nothing reported
     codes = []
     assert (
         len(list(ffmpeg_utils.decode_raw(clip, size=(64, 36), hwaccel=None, exit_codes=codes)))

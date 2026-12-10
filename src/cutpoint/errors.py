@@ -68,3 +68,12 @@ class StaleRankingError(RuntimeError):
 class StaleSequenceError(RuntimeError):
     """``cutpoint sequence apply --base KEY``: the sequence or ``highlights.json`` changed since
     ``KEY`` was read (the page or another run saved meanwhile); nothing written."""
+
+
+class UserError(RuntimeError):
+    """A condition the user fixes as the message says (a port in use, an unreadable record, a
+    model file that cannot be loaded): the CLI logs it as one ERROR line, not as a bug (#1498)."""
+
+
+class DownloadError(UserError):
+    """A model download failed: a sha256 or size mismatch, or every mirror failed."""

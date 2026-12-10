@@ -19,6 +19,7 @@ from huggingface_hub.utils import LocalEntryNotFoundError
 
 from conftest import envelope, messages, write
 from cutpoint import cli, transcribe
+from cutpoint.errors import LowMemoryError
 from cutpoint.events import setup
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -235,6 +236,21 @@ def test_the_cpu_fallback_reason_tells_memory_from_a_cuda_error(fakes, text, rea
     tr = transcribe.Transcriber()
     tr._fallback_to_cpu(RuntimeError(text))
     assert tr.fallback_reason == reason and tr.device == tr._want == "cpu"
+
+
+@pytest.mark.parametrize("cuda", [False, True])
+def test_whisper_out_of_memory_on_the_cpu_is_low_memory(fakes, monkeypatch, tmp_path, cuda):
+    """#1498: Whisper short of memory on the CPU (also after the CUDA fallback) stops the run as
+    low_memory, not as a bug."""
+    monkeypatch.setattr(transcribe, "cuda_available", lambda: cuda)
+    tr = transcribe.Transcriber()
+
+    def short(*_a):
+        raise RuntimeError("Failed to allocate memory for requested buffer")
+
+    monkeypatch.setattr(tr, "_run", short)
+    with pytest.raises(LowMemoryError, match="Out of memory in Whisper"):
+        tr.transcribe(tmp_path / "a.wav")
 
 
 def test_a_cublas_alloc_failure_is_not_a_missing_library(fakes, caplog):

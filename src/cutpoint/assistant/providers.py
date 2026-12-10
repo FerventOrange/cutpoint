@@ -1531,7 +1531,9 @@ class AnthropicProvider(_HttpProvider):
     """Anthropic's Messages API (``/v1/messages``) with tool use.
 
     System messages become ``system``; consecutive messages of one role are merged, so the
-    results of one reply's tool calls go back in one user message.
+    results of one reply's tool calls go back in one user message. A reply ``schema`` (without
+    ``tools``) is enforced as a forced call of the tool :data:`SCHEMA_TOOL` whose input schema
+    it is; its input is the reply's text, as JSON (#1639).
     """
 
     name = "anthropic"
@@ -1552,14 +1554,14 @@ class AnthropicProvider(_HttpProvider):
 
     def capabilities(self) -> Capabilities:
         """The model exists and the key is accepted (``/v1/models/<model>``); every Claude
-        model has tool use and takes images."""
+        model has tool use (so a reply schema, as a forced tool call) and takes images."""
         if self._caps is None:
             self._need_key()
             url = f"{self.url}/v1/models/{quote(self.model, safe='')}"
             resp = self._send("GET", url, None, CHECK_TIMEOUT_S)
             if resp.status_code >= 400:
                 raise self._fail(resp)
-            self._caps = Capabilities(True, False, True)
+            self._caps = Capabilities(True, True, True)
         return self._caps
 
     def list_models(self) -> list[dict[str, str]]:
@@ -1595,11 +1597,12 @@ class AnthropicProvider(_HttpProvider):
         messages: list[dict[str, Any]],
         *,
         tools: list[dict[str, Any]] | None = None,
-        schema: dict[str, Any] | None = None,  # unused: in JSON mode the rules ask for JSON
+        schema: dict[str, Any] | None = None,
         cancelled: Callable[[], bool] | None = None,
         deterministic: bool = False,
     ) -> Reply:
         self._need_key()
+        forced = bool(schema) and not tools  # the schema as a forced tool call
         system, wire = _anthropic_messages(messages)
         payload: dict[str, Any] = {
             "model": self.model,
@@ -1618,6 +1621,15 @@ class AnthropicProvider(_HttpProvider):
                 for t in tools
                 if isinstance(fn := t.get("function"), dict)
             ]
+        elif forced:
+            payload["tools"] = [
+                {
+                    "name": SCHEMA_TOOL,
+                    "description": "Give your answer.",
+                    "input_schema": schema,
+                }
+            ]
+            payload["tool_choice"] = {"type": "tool", "name": SCHEMA_TOOL}
         if deterministic and not self._no_temperature:
             payload["temperature"] = 0
         self._stop(cancelled)
@@ -1653,6 +1665,11 @@ class AnthropicProvider(_HttpProvider):
             if b.get("type") == "text" and isinstance(b.get("text"), str):
                 parts.append(b["text"])
                 blocks.append({"type": "text", "text": b["text"]})
+            elif forced and b.get("type") == "tool_use" and b.get("name") == SCHEMA_TOOL:
+                # the answer itself (any text before it left out), not a call to run
+                answer = json.dumps(b.get("input"), ensure_ascii=False)
+                parts, blocks = [answer], [{"type": "text", "text": answer}]
+                break
             elif b.get("type") == "tool_use" and isinstance(b.get("name"), str):
                 cid = str(b.get("id") or "")
                 args, error = _arguments(b.get("input"))
@@ -1663,6 +1680,9 @@ class AnthropicProvider(_HttpProvider):
     def tool_result(self, call: ToolCall, content: str) -> dict[str, Any]:
         block = {"type": "tool_result", "tool_use_id": call.id, "content": content}
         return {"role": "user", "content": [block]}
+
+
+SCHEMA_TOOL = "cutpoint_reply"  # AnthropicProvider: the forced tool a reply schema is
 
 
 def _anthropic_block(b: dict[str, Any]) -> dict[str, Any]:
