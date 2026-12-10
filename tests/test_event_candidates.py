@@ -1490,3 +1490,56 @@ def test_a_lead_in_trim_leaves_the_peak_that_is_inside_the_span(settle):
     out = settle([stretch(80.0, 130.0), stretch(129.5, 170.0, peak_t=150.0)], get_style("gaming"))
     assert spans_of(out) == [(80.0, 130.0), (130.0, 170.0)]
     assert out[1].peak_t == 150.0
+
+
+# --- nominated stretches against the existing candidates (taken) (#1649)
+# Talk covered by an existing candidate is handled in scoring.nominate (over/widened), so
+# _fit_free only trims the lead-in, padding or tail.
+def talk_seed(start: float = 94.0, end: float = 120.0) -> scoring.Seed:
+    return scoring.Seed("dialogue", start + 1.0, end, end - start - 1.0, whole=True)
+
+
+def whole_stretch(start: float, end: float) -> analyze.Candidate:
+    # the nominated shape: peak_t is where its talk starts, after the lead-in
+    return stretch(start, end, peak_t=start + analyze.DIALOGUE_PRE_ROLL_S)
+
+
+def fit(c: analyze.Candidate, taken: list[tuple[float, float]]) -> bool:
+    return analyze._fit_free(c, taken, 200.0, get_style("gaming"))
+
+
+def test_a_stretch_whose_lead_in_only_is_covered_starts_where_the_window_ends():
+    out = analyze.nominate_candidates(grid(), get_style("gaming"), [talk_seed()], [(70.0, 94.5)])
+    (talk,) = out
+    assert talk.whole and not talk.over
+    assert (talk.start, talk.end) == (94.5, 120.0)
+    assert talk.start <= talk.peak_t  # the talk itself is untouched
+
+
+def test_fit_free_moves_the_start_of_a_stretch_covered_only_in_its_lead_in():
+    c = whole_stretch(94.0, 120.0)
+    assert fit(c, [(70.0, 94.5)])
+    assert (c.start, c.end, c.over) == (94.5, 120.0, False)
+
+
+def test_fit_free_leaves_a_stretch_no_window_overlaps():
+    c = whole_stretch(94.0, 120.0)
+    assert fit(c, [(50.0, 90.0), (125.0, 150.0)])
+    assert (c.start, c.end, c.over) == (94.0, 120.0, False)
+
+
+def test_fit_free_still_fits_an_ordinary_window_into_the_free_gap():
+    c = window(48.5, 62.0, peak_t=56.0)
+    assert fit(c, [(0.0, 50.0), (70.0, 100.0)])
+    assert (c.start, c.end, c.over) == (50.0, 62.0, False)
+    assert not fit(window(48.5, 52.0, peak_t=51.0), [(0.0, 50.0), (53.0, 100.0)])  # gap too short
+
+
+def test_a_settle_push_moves_the_peak_into_the_new_span_and_fit_free_uses_its_gap():
+    kept = [window(80.0, 100.0, peak_t=90.0)]
+    c = window(95.0, 130.0, peak_t=96.0)  # the peak lies in the part the push cuts off
+    assert analyze._settle(kept, c, 4.0)
+    assert c.start == 100.0 and c.peak_t == 100.0
+    # fitted again with the gap its peak now sits in (after the kept window, before the next)
+    assert fit(c, [(80.0, 100.0), (120.0, 150.0)])
+    assert (c.start, c.end) == (100.0, 120.0)
