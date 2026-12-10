@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 import cutpoint.analyze
-from conftest import envelope, write
+from conftest import envelope, remap, write
 from cutpoint import cache, cli, folders, jsonout, memguard, procs, progress, runstate
 from cutpoint.errors import FolderBusyError
 from cutpoint.ffmpeg_utils import MediaInfo
@@ -372,6 +372,20 @@ def test_resume_warns_about_sources_that_are_gone(project, tmp_path, monkeypatch
     assert code == 0 and len(calls) == 1  # the run goes on (events skips unreachable footage)
     (w,) = [w for w in doc["warnings"] if w["code"] == "resume_sources_changed"]
     assert w["files"] == [str(gone), "videos/c.mp4"]
+
+
+def test_a_moved_source_with_a_remap_is_not_gone(project, home, tmp_path, monkeypatch, capsys):
+    """#1480: the recorded path is read through ``source_remap``, so nothing changed."""
+    calls = fake_events(monkeypatch)
+    moved = write(tmp_path / "copy" / "b.mp4")
+    old = tmp_path / "old"  # the recorded folder: it no longer exists
+    _record(project, sources=[str(old / "b.mp4")])
+    assert runstate.missing_sources({"sources": [str(old / "b.mp4")]}) == [str(old / "b.mp4")]
+    remap(home, monkeypatch, old, moved.parent)
+    assert runstate.missing_sources({"sources": [str(old / "b.mp4")]}) == []
+    code, doc = _resume(capsys, "--dry-run")
+    assert code == 0 and calls == []
+    assert [w for w in doc["warnings"] if w["code"] == "resume_sources_changed"] == []
 
 
 def test_a_rerun_with_other_options_warns_resume_args_changed(project, monkeypatch, capsys, caplog):
