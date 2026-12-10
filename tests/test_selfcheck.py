@@ -54,6 +54,11 @@ def stat(lines: int, hours: float, *, frames: int = 100, menu: int = 0) -> dict[
     }
 
 
+def chat_stat(bands: list[dict[str, Any]], *, hours: float = 1.0) -> dict[str, Any]:
+    region = {"label": "chat", "lines": 9000, "hours": hours, "bands": bands}
+    return {"frames": 100, "menu_frames": 0, "feed_regions": {"r0": region}}
+
+
 def codes(found: list[dict[str, Any]]) -> list[str]:
     return [f["code"] for f in found]
 
@@ -648,6 +653,34 @@ def test_json_warning_is_not_noted_twice_when_the_cli_line_is_in_the_log() -> No
     n = len(job.logs)
     _note_warnings(job)
     assert len(job.logs) == n
+
+
+LOG_BAND = {"y0": 300, "y1": 400, "text_h": 20, "lines": 22, "label": "feed"}
+CHAT_BAND = {"y0": 0, "y1": 300, "text_h": 20, "lines": 8978, "label": "chat"}
+
+
+def test_a_chat_region_with_a_kept_band_counts_as_a_read_feed() -> None:
+    # a game log under stream chat (#1532): the log's 22 lines in 1 gameplay hour are quiet
+    found = selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": chat_stat([CHAT_BAND, LOG_BAND])}))
+    assert codes(found) == ["feed_quiet"]
+    busy = LOG_BAND | {"lines": 300}
+    assert selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": chat_stat([CHAT_BAND, busy])})) == []
+    # without a kept band the chat region is no feed
+    assert selfcheck.feed_quiet(hl_of(), ev_of({"a.mp4": chat_stat([CHAT_BAND])})) == []
+
+
+def test_feed_state_reads_a_chat_region_with_a_kept_band() -> None:
+    tagged = {"settings": {"ocr": {"tags": ["pl"]}}}
+    hl = {"style_base": "gaming"}
+
+    def state(bands: Any) -> str:
+        region = {"label": "chat", "lines": 9000, "bands": bands}
+        ev = {"stats": {"ocr": {"a.mp4": {"feed_regions": {"r": region}}}}, **tagged}
+        return selfcheck.feed_state(ev, hl)
+
+    assert state([CHAT_BAND, LOG_BAND]) == "read"
+    assert state([CHAT_BAND]) == "not_read"
+    assert state(None) == "not_read"  # an older file without bands
 
 
 def test_feed_state_from_the_recorded_analysis() -> None:

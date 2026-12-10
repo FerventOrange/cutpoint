@@ -805,6 +805,13 @@ def _rows(items: list[tuple], tol: float) -> list[list[tuple]]:
     return [sorted(r, key=lambda i: min(p[0] for p in i[0])) for r in rows]
 
 
+def _row_y(row: list[tuple]) -> float:
+    """The vertical centre of a text row's boxes (crop px), an event's ``_row_y`` (#1532)."""
+    return float(
+        (min(min(p[1] for p in i[0]) for i in row) + max(max(p[1] for p in i[0]) for i in row)) / 2
+    )
+
+
 def _merge_adjacent(items: list[tuple], gap: float) -> list[tuple]:
     """Join OCR boxes of one row that touch (no weapon icon between them).
 
@@ -1182,7 +1189,9 @@ class FeedParser:
         xs: list[list[float] | None] | None = None,
     ) -> list[dict[str, Any]]:
         """Events (dicts with ``type`` and ``key``) for one OCR'd feed crop; ``xs``: per item
-        the x of each character of its text (crop px) or None (#1575)."""
+        the x of each character of its text (crop px) or None (#1575). Each event has its row's
+        vertical centre in crop px as ``_row_y`` (:func:`_row_y`; the first row of an entry of
+        two rows), which tells the log rows of a region that reads like chat (#1532)."""
         self._img = img
         at = xs if xs is not None and len(xs) == len(items) else [None] * len(items)
         rows = _rows([(i[0], i[1], i[2], x) for i, x in zip(items, at, strict=True)], self.row_tol)
@@ -1199,7 +1208,7 @@ class FeedParser:
         out: list[dict[str, Any]] = []
         used: set[int] = set()
         gapped: set[int] = set()  # rows split by an icon gap that made no kill
-        for k, (line, conf, team, _row) in enumerate(lines):
+        for k, (line, conf, team, row) in enumerate(lines):
             sp = self._word_split(line)
             if sp is None:
                 continue
@@ -1213,6 +1222,7 @@ class FeedParser:
             if ev:
                 if k in log and verb == "kill":  # two kills of one actor stay on screen long
                     ev["entry"] = "text"
+                ev["_row_y"] = _row_y(row)
                 out.append(ev)
                 used.add(k)
         if self.entry == "auto":
@@ -1234,6 +1244,7 @@ class FeedParser:
                     # actor line may end with the weapon after the icon: keep the name
                     ev = self._event(a, b, "kill", ta, tb, min(ca, cb), f"{a} | {b}")
                     if ev:
+                        ev["_row_y"] = _row_y(lines[k][3])
                         out.append(ev)
                         used |= {k, k + 1}
                         k += 2
@@ -1247,6 +1258,7 @@ class FeedParser:
                 if self.row_notices:  # a discovered icon feed
                     ev, gap = self._icon_line(img, names, line, conf)
                     if ev:
+                        ev["_row_y"] = _row_y(row)
                         out.append(ev)
                         used.add(k)
                     elif gap:
@@ -1259,6 +1271,7 @@ class FeedParser:
             if ka and kb and ka != kb and {ka, kb} <= {"ally", "enemy", "squad", "self"}:
                 ev = self._event(names[0][1], names[-1][1], "kill", ka, kb, conf, line)
                 if ev:
+                    ev["_row_y"] = _row_y(row)
                     out.append(ev)
                     used.add(k)
         if self.row_notices:
@@ -1286,6 +1299,7 @@ class FeedParser:
                     "confidence": round(conf, 3),
                     "text_h": round(h / self.scale),
                     "unknown": True,
+                    "_row_y": _row_y(row),
                 }
             )
         return out

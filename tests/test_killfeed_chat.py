@@ -14,6 +14,7 @@ import pytest
 
 from cutpoint.events import killfeed, ocr_raw, ocr_read
 from cutpoint.events.common import Source
+from cutpoint.events.feed_parser import FeedParser
 from cutpoint.events.killfeed import OcrParams, detect_ocr_events
 from cutpoint.events.ocr_read import (
     CHAT_LINES_PER_HOUR,
@@ -144,7 +145,14 @@ def test_chat_region_gives_no_events_and_other_regions_keep_theirs(tmp_path: Pat
     assert _kills(events) == {"game_feed": 3}
     info = stats["feed_regions"]
     assert set(info) == {"chat_box", "game_feed"}
-    assert set(info["chat_box"]) == {"label", "lines_per_hour", "lines", "hours", "dropped"}
+    assert set(info["chat_box"]) == {
+        "label",
+        "lines_per_hour",
+        "lines",
+        "hours",
+        "bands",
+        "dropped",
+    }
     assert info["chat_box"]["label"] == "chat"
     assert info["chat_box"]["dropped"] == {"kill": 3}
     assert info["chat_box"]["lines"] >= 3 * SEC
@@ -152,6 +160,200 @@ def test_chat_region_gives_no_events_and_other_regions_keep_theirs(tmp_path: Pat
     assert info["chat_box"]["hours"] == round(HOURS, 3)
     assert info["game_feed"]["label"] == "feed"
     assert info["game_feed"]["dropped"] == {}
+
+
+# ----------------------------------------------- a game log under stream chat (#1532)
+
+LOG_FPS = 3.0  # a chat row shows a new line at each frame: over the chat rate at 3 fps
+LOG_SEC = SEC  # seconds of footage
+LOG_KILLS = tuple(3 * s for s in KILL_AT)  # frames
+
+
+def _box(y: int, h: int = 20, k: float = 1.0) -> list[list[int]]:
+    """A text box at row ``y`` of height ``h``, both scaled by ``k``."""
+    y0, y1, x1 = round(y * k), round((y + h) * k), round(200 * k)
+    return [[0, y0], [x1, y0], [x1, y1], [0, y1]]
+
+
+def _bands_run(
+    tmp_path: Path,
+    *,
+    chat_ys: tuple[int, ...] = (20, 50, 80, 110, 140, 170, 200, 230),
+    log_ys: tuple[int, ...] = (340, 370),
+    log_h: int = 20,
+    log_lines_per_frame: int = 0,
+    stripe_ys: tuple[int, ...] = (),
+    source: str | None = "discovered",
+    sec: int = LOG_SEC,
+    size: tuple[int, int] = (1920, 1080),
+    text_scale: float = 1.0,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """One discovered region: stream chat rows (a new line each frame), log rows (a line that
+    changes every 3 minutes, or ``log_lines_per_frame`` new lines each frame) of ``log_h``
+    px and ``stripe_ys`` rows of a line that never changes; at LOG_KILLS a kill by a Pilot on
+    the last log row and one by a Viewer on the second chat row. ``size`` is the frame size
+    (boxes scale with its height over 1080) and ``text_scale`` scales row positions and heights."""
+    k = size[1] / 1080
+    sc = k * text_scale
+    region = Region("box", 0, 0, 400, 400, "feed")
+    stats: dict[str, Any] = {}
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="tilefall", fps=LOG_FPS),
+        _preset(tmp_path, source),
+        (region,),
+        size,
+        stats,
+    )
+    for n in range(int(sec * LOG_FPS)):
+        kill = n in LOG_KILLS
+        items: list[tuple[Any, str, float]] = []
+        for k, y in enumerate(chat_ys):
+            text = f"Viewer{n} destroyed Chatter{n}" if kill and k == 1 else f"v{n}x{k} says hi{n}"
+            items.append((_box(y, 20, sc), text, 0.95))
+        for k, y in enumerate(stripe_ys):
+            items.append((_box(y, 20, sc), f"stripe{k} never changes", 0.9))
+        for j, y in enumerate(log_ys):
+            text = f"logline {n // 540 + j} state"
+            if log_lines_per_frame:
+                text = f"fast{n}x{j} log text{n}"
+            if kill and j == len(log_ys) - 1:
+                text = f"Pilot{n} destroyed Target{n}"
+            items.append((_box(y, log_h, sc), text, 0.95))
+        interp.add(FrameRec(n=n, t=n / LOG_FPS, regions={"box": {"g": "read", "items": items}}))
+    return interp.finish(), stats
+
+
+def _who(events: list[dict[str, Any]]) -> set[str]:
+    """Which kills survived: "log" (a Pilot's), "chat" (a Viewer's)."""
+    return {
+        "log" if str(e.get("killer", "")).startswith("Pilot") else "chat"
+        for e in events
+        if e["type"] == "kill"
+    }
+
+
+def _band_labels(stats: dict[str, Any]) -> list[str]:
+    return [b["label"] for b in stats["feed_regions"]["box"]["bands"]]
+
+
+def test_log_under_chat_with_another_text_height_keeps_its_kills(tmp_path: Path) -> None:
+    events, stats = _bands_run(tmp_path, log_h=24)  # 20 % taller than the chat
+    info = stats["feed_regions"]["box"]
+    assert info["label"] == "chat"
+    assert _who(events) == {"log"}
+    assert _band_labels(stats) == ["chat", "feed"]
+    assert set(info["bands"][0]) == {"y0", "y1", "text_h", "lines", "lines_per_hour", "label"}
+    assert info["bands"][0]["lines_per_hour"] >= CHAT_LINES_PER_HOUR
+    assert info["bands"][1]["lines_per_hour"] < CHAT_UNSURE_LINES_PER_HOUR
+    assert info["bands"][0]["y1"] == info["bands"][1]["y0"]
+    assert info["dropped"] == {"kill": 3}  # the chat's kills only
+
+
+@pytest.mark.parametrize(
+    ("size", "text_scale"),
+    [((1920, 1080), 1.0), ((1280, 720), 1.0), ((1920, 1080), 0.5)],
+)
+def test_log_under_chat_of_the_same_height_is_told_apart_by_its_rate(
+    tmp_path: Path, size: tuple[int, int], text_scale: float
+) -> None:
+    events, stats = _bands_run(tmp_path, size=size, text_scale=text_scale)
+    assert _who(events) == {"log"}
+    assert _band_labels(stats) == ["chat", "feed"]
+    assert stats["feed_regions"]["box"]["dropped"] == {"kill": 3}
+
+
+def test_one_log_row_at_the_bottom_edge_is_kept(tmp_path: Path) -> None:
+    events, stats = _bands_run(tmp_path, log_ys=(370,))
+    assert _who(events) == {"log"}
+    assert _band_labels(stats) == ["chat", "feed"]
+
+
+def test_a_quiet_stripe_in_the_middle_of_chat_is_not_a_log(tmp_path: Path) -> None:
+    # chat above and below two rows of lines that never change: no edge, so no feed
+    events, stats = _bands_run(
+        tmp_path,
+        chat_ys=(20, 50, 80, 110, 230, 260, 290, 320),
+        log_ys=(),
+        stripe_ys=(155, 185),
+    )
+    assert _who(events) == set()
+    assert stats["feed_regions"]["box"]["label"] == "chat"
+    bands = stats["feed_regions"]["box"]["bands"]
+    assert len(bands) == 3
+    assert bands[1]["lines_per_hour"] < CHAT_UNSURE_LINES_PER_HOUR  # a feed rate, yet in the middle
+    assert _band_labels(stats) == ["chat"] * 3
+    assert stats["feed_regions"]["box"]["dropped"] == {"kill": 3}
+
+
+def test_a_log_as_busy_as_chat_is_dropped_with_it(tmp_path: Path) -> None:
+    # the log's text is taller (two bands), but its rows show new lines as often as chat's
+    events, stats = _bands_run(tmp_path, log_h=24, log_lines_per_frame=1)
+    assert _who(events) == set()
+    assert _band_labels(stats) == ["chat", "chat"]
+    assert stats["feed_regions"]["box"]["dropped"] == {"kill": 6}
+
+
+def test_all_chat_region_drops_every_event(tmp_path: Path) -> None:
+    events, stats = _bands_run(tmp_path, log_ys=())
+    assert _kills(events) == {}
+    assert _band_labels(stats) == ["chat"]
+    assert stats["feed_regions"]["box"]["dropped"] == {"kill": 3}
+
+
+def test_a_static_row_at_the_top_edge_of_chat_is_not_a_feed_band(tmp_path: Path) -> None:
+    # a header that never changes above chat, and no log: fewer than LOG_MIN_LINES lines
+    events, stats = _bands_run(tmp_path, log_ys=(), stripe_ys=(0,))
+    assert _kills(events) == {}
+    assert "feed" not in _band_labels(stats)
+    assert "unsure" not in _band_labels(stats)
+    assert set(_band_labels(stats)) == {"chat"}
+    assert stats["feed_regions"]["box"]["label"] == "chat"
+
+
+def test_hand_made_preset_keeps_a_mixed_region_whole(tmp_path: Path) -> None:
+    events, stats = _bands_run(tmp_path, log_h=24, source=None)
+    info = stats["feed_regions"]["box"]
+    assert info["label"] == "feed"
+    assert info["chat_like"] is True
+    assert "bands" not in info
+    assert _who(events) == {"log", "chat"}
+    assert info["dropped"] == {}
+
+
+def test_footage_under_ten_minutes_is_not_cut_in_bands(tmp_path: Path) -> None:
+    events, stats = _bands_run(tmp_path, log_h=24, sec=500)
+    info = stats["feed_regions"]["box"]
+    assert info["label"] == "feed"
+    assert info["too_short"] is True
+    assert "bands" not in info
+    assert _who(events) == {"log", "chat"}
+
+
+def test_feed_parser_events_carry_their_row_and_the_tracker_output_none() -> None:
+    parser = FeedParser({}, (), 1.0)
+    img = np.zeros((400, 400, 3), np.uint8)
+    items = [
+        (_box(40, 30), "Kip destroyed Alder", 0.9),
+        (_box(200, 30), "Birch destroyed Cedar", 0.9),
+    ]
+    events = parser.parse(img, items)
+    assert sorted(e["_row_y"] for e in events) == [55.0, 215.0]
+    # the interpretation puts them on the tracker, whose events are plain
+    out, _ = _bands_run_plain()
+    assert out
+    assert not [k for e in out for k in e if k.startswith("_")]
+
+
+def _bands_run_plain() -> tuple[list[dict[str, Any]], None]:
+    region = Region("box", 0, 0, 400, 400, "feed")
+    interp = OcrInterpretation(
+        "rec.mp4", OcrParams(game="tilefall", fps=FPS), None, (region,), (1920, 1080), {}
+    )
+    for n in range(5):
+        items = [(_box(100), f"Pilot{n} destroyed Target{n}", 0.95)]
+        interp.add(FrameRec(n=n, t=n / FPS, regions={"box": {"g": "read", "items": items}}))
+    return interp.finish(), None
 
 
 def test_unsure_region_stays_a_feed_with_a_warning(
@@ -391,6 +593,7 @@ def test_chat_replay_and_resume_match_the_live_read(
     assert stats2["replayed"]
     assert events2 == events
     assert stats2["feed_regions"] == stats["feed_regions"]
+    assert stats["feed_regions"]["chat"]["bands"]
     assert _stable(stats2) == _stable(stats)
 
     # a read interrupted in its second chunk, then resumed
