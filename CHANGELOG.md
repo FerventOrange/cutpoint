@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `feed_no_kills` self-check warns when the kill feed reads many lines but almost no kills while the game shows kills (#1512).
 - The Models tab keeps a centred Save models and Discard changes bar pinned at the top, shown only while there are unsaved changes (and for a moment after a save), with an Unsaved changes mark below the buttons; it asks before you leave the tab or close the page with unsaved model changes (#1617).
 
 - The Storyboard shows the AI Chat's suggested clips in place while a proposal is previewed, and marks the clips an applied change added as New until the next edit (#1578).
