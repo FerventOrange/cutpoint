@@ -17,6 +17,7 @@ import pytest
 
 from conftest import envelope, run_json, warned_about, warning_codes, write
 from cutpoint import activity, cache, cli, crash, jsonout, reanalyze
+from cutpoint.errors import UserError
 
 N = 600  # 60 s on the 0.1 s grid
 
@@ -155,7 +156,7 @@ def test_crashes_json_reanalyze_failure_keeps_outputs(ski, monkeypatch, capsys):
     project, _ = ski
 
     def boom(project):
-        raise RuntimeError("reanalyze broke")
+        raise UserError("reanalyze broke")  # one ERROR line, not a bug (#1498)
 
     monkeypatch.setattr(reanalyze, "reanalyze_if_reachable", boom)
     code, doc = run_json(capsys, [*CRASHES[:-1], "--reanalyze"])

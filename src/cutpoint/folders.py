@@ -29,7 +29,7 @@ from typing import Any
 from cutpoint import cache, procs
 from cutpoint.cache import REPLACE_ATTEMPTS, created_dirs, load_json, make_dirs, save_json
 from cutpoint.config import path_key
-from cutpoint.errors import FolderBusyError
+from cutpoint.errors import FolderBusyError, UserError
 from cutpoint.projectfiles import MANIFEST
 
 logger = logging.getLogger(__name__)
@@ -299,7 +299,7 @@ def recover_swap(dst: Path) -> None:
     export); an existing resume folder is left alone.
 
     Raises:
-        RuntimeError: If the journal is unreadable or malformed; the backup is left as is.
+        UserError: If the journal is unreadable or malformed; the backup is left as is.
         PermissionError: If a leftover backup or staging folder cannot be removed (a file
             in it is still open); the next swap could not start with it in place. A staging
             folder with finished clips that cannot be kept for resume is left as it is.
@@ -326,7 +326,7 @@ def recover_swap(dst: Path) -> None:
                     for k in ("old", "new")
                 )
             ):
-                raise RuntimeError(
+                raise UserError(
                     f"An earlier replace of {dst} was interrupted and its record {path} cannot "
                     f"be read. The original files are in {bak}: move them back into {dst} by "
                     f"hand, then delete {bak} and re-run."

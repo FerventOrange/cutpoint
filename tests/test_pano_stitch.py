@@ -777,6 +777,24 @@ def test_pano_stitch_settings(read: str, pano: object, expected: object) -> None
         assert project.FLOWSTATE_ARG not in got
 
 
+@pytest.mark.parametrize(
+    ("pano", "read"),
+    [
+        ({"studio_dirs": "D:/Studio"}, lambda: project._studio_dirs(x3clip(), [])),
+        ({"studio_dirs": ["D:/Studio", 1]}, lambda: project._studio_dirs(x3clip(), [])),
+        ({"sdk_exe": 5}, project.sdk_location),
+        ({"stitched_dir": ["D:/out"]}, project.stitched_dir),
+    ],
+)
+def test_pano_path_settings_of_the_wrong_type_are_one_error(pano, read, monkeypatch):
+    """#1511: a ``pano`` folder or path that is no string is a ValueError naming the key
+    (one ERROR line), not ignored or a TypeError."""
+    monkeypatch.delenv("CUTPOINT_INSTA360_SDK", raising=False)
+    _config(**pano)
+    with pytest.raises(ValueError, match=f"'pano.{next(iter(pano))}' must be a"):
+        read()
+
+
 class TestSpaceEstimate:
     def test_estimate_follows_the_configured_bitrate(self, clip):
         """A218: the estimate uses pano.stitch_args' -bitrate (default 100 Mb/s)."""

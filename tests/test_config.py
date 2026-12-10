@@ -367,6 +367,16 @@ def test_wrongly_typed_config_value_is_one_error_not_a_traceback(home, caplog, k
     assert all(r.exc_info is None for r in caplog.records)
 
 
+@pytest.mark.parametrize("value", [[1], True, {"gb": 5}])
+def test_cache_max_size_of_the_wrong_type_is_one_error(home, caplog, value):
+    """#1511: ``cache_max_size`` that is no size or number exits 1 with one ERROR, as the other
+    keys (a string that is no size is a warning, see test_cache_cap)."""
+    set_config(home, cache_max_size=value)
+    assert cli.main(["paths"]) == 1
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1 and "cache_max_size must be a size" in errors[0].getMessage()
+
+
 @pytest.mark.parametrize(
     ("data", "want"),
     [({"color": None}, "off"), ({"color": "underwater"}, "underwater")],

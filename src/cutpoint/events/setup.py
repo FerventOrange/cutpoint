@@ -48,6 +48,7 @@ from pathlib import Path
 
 from cutpoint import cache
 from cutpoint import paths as cutpoint_paths
+from cutpoint.errors import DownloadError
 from cutpoint.events import paths
 from cutpoint.extras import LITE, install_hint
 
@@ -157,7 +158,8 @@ def download(
         ``dst``.
 
     Raises:
-        RuntimeError: The downloaded file does not match ``sha256``.
+        DownloadError: The download does not match ``sha256``, or its size is not
+            ``expected_size``.
         SlowDownloadError: The download is slower than ``min_rate``.
     """
     sha256 = sha256.lower() if sha256 else None
@@ -238,13 +240,13 @@ def download(
         # checked before it replaces dst: a bad download never removes a working older file
         if not verified and sha256 is not None and (actual := _sha256(part)) != sha256:
             part.unlink(missing_ok=True)
-            raise RuntimeError(f"{dst.name}: sha256 mismatch (expected {sha256}, got {actual})")
+            raise DownloadError(f"{dst.name}: sha256 mismatch (expected {sha256}, got {actual})")
         if (
             sha256 is None
             and expected_size is not None
             and (got := part.stat().st_size) != (expected_size)
         ):  # cut short: the .part stays for the next run to resume
-            raise RuntimeError(f"{dst.name}: {got} bytes downloaded, expected {expected_size}")
+            raise DownloadError(f"{dst.name}: {got} bytes downloaded, expected {expected_size}")
     return dst
 
 
@@ -287,7 +289,7 @@ def _download_mirrors(urls: list[str], dst: Path, size: int, sha256: str) -> Pat
     scratch, so bytes from an earlier mirror are not blamed on it.
 
     Raises:
-        RuntimeError: Every mirror failed; lists each one with its reason.
+        DownloadError: Every mirror failed; lists each one with its reason.
     """
     failures = []
     for i, url in enumerate(urls):
@@ -332,7 +334,7 @@ def _download_mirrors(urls: list[str], dst: Path, size: int, sha256: str) -> Pat
             nxt = "; trying the next one" if i < len(urls) - 1 else ""
             logger.warning("%s: mirror %s failed (%s)%s", dst.name, host, reason, nxt)
             failures.append(f"{host}: {reason}")
-    raise RuntimeError(f"Could not download {dst.name} from any mirror: " + "; ".join(failures))
+    raise DownloadError(f"Could not download {dst.name} from any mirror: " + "; ".join(failures))
 
 
 def nvidia_usable() -> bool:

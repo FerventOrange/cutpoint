@@ -435,9 +435,20 @@ class Transcriber:
                 raise
             # A model the Hub cannot give (offline, unknown repo) is not there on the CPU either
             if self.device != "cuda" or type(err).__module__.startswith("huggingface_hub"):
+                self._raise_if_out_of_memory(err, wav)
                 raise
             self._fallback_to_cpu(err)
+        try:
             return self._run(wav, audio, on_progress)
+        except RuntimeError as err:
+            self._raise_if_out_of_memory(err, wav)
+            raise
+
+    def _raise_if_out_of_memory(self, err: Exception, wav: Path) -> None:
+        """Whisper short of memory on the CPU (no fallback left) stops the run as
+        ``low_memory``, resumable, not as a bug (#1498)."""
+        if not isinstance(err, LowMemoryError):
+            memguard.raise_if_out_of_memory(err, f"Whisper {self.model_name}", wav.name)
 
     def _run(
         self, wav: Path, audio: Any, on_progress: Callable[[float], None] | None = None
