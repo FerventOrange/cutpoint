@@ -36,11 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A 360 project keeps the recording copy whose moved file exists (#1670).
+- `360 scan` and `360 analyze --scan` find a moved folder through `source_remap` (#1659).
 - Model reply warnings no longer show the reply text; it is logged with -v (#1648).
 - The visual layer decodes only the keyframe gaps of a source again at 1 fps, not the whole source (#1480).
 - `reset_state` resets the remaining failure and logged-once flags, and each 360 preview tries the GPU encoder again (#1480).
 - `resume` and `edit` find recorded sources that were moved and remapped (#1480).
 - A funny or heated talk stretch keeps its whole span when another moment overlaps it: the other moment is shortened or dropped instead, and a stretch overlapping an earlier one only by its lead-in starts where that ends (#1479).
+- A talk stretch whose first words begin before the previous stretch ends now starts at its first word instead of after it (#1661).
 - OCR worker threads are shut down when the OCR engine is released (#1480).
 - The subscription proxy reuses its installed binary and closes its connections (#1480).
 - One slow vision request no longer ends the events VLM layer; two timeouts without an answer between them do (#1480).

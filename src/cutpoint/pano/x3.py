@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import time
 from collections import Counter
 from collections.abc import Iterable
@@ -367,9 +368,26 @@ def scan(folder: Path, with_meta: bool = True) -> list[X3Clip]:
     Raises:
         FileNotFoundError: If the folder does not exist or holds no X3 files.
     """
-    if not folder.is_dir():
+    from cutpoint.config import remap_source  # noqa: PLC0415
+
+    # A folder that is still there is read as it is; a moved one through its remap, with
+    # the original paths recorded.
+    io_folder = folder if os.path.isdir(folder) else remap_source(folder)  # noqa: PTH112 - OSError is missing
+    if not io_folder.is_dir():
         raise FileNotFoundError(f"Not a folder: {folder}")
-    groups = group_files(sorted(folder.iterdir()))
+    files = sorted(io_folder.iterdir())
+    if io_folder != folder:
+        kept = []
+        for p in files:
+            if remap_source(folder / p.name) == folder / p.name:  # source_remap_exclude
+                logger.warning(
+                    "Skipping %s: in source_remap_exclude and missing at its original path",
+                    folder / p.name,
+                )
+                continue
+            kept.append(p)
+        files = kept
+    groups = group_files(files)
     if not groups:
         raise FileNotFoundError(f"No Insta360 .insv/.lrv files in {folder}")
     clips = []
@@ -388,8 +406,8 @@ def scan(folder: Path, with_meta: bool = True) -> list[X3Clip]:
             clip_id=key,
             start_local=start.isoformat(),
             mode="5.7k" if "lens10" in g else "4k",
-            lrv=str(g["lrv"]) if "lrv" in g else None,
-            insv=[str(p) for p in insv],
+            lrv=str(folder / g["lrv"].name) if "lrv" in g else None,
+            insv=[str(folder / p.name) for p in insv],
             **cached,
         )
         if with_meta:
