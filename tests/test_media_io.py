@@ -179,6 +179,7 @@ def test_grab_images_args_single_png_by_height_on_cuda():
 def test_decode_pcm_args_variants():
     default = fu.decode_pcm_args("in.mp4", sr=8000)
     assert "-map" not in default and "-ss" not in default and "-t" not in default
+    assert default[default.index("-af") + 1] == fu.AUDIO_CLOCK  # on the container's clock (#1290)
     assert default[-7:] == ["-ac", "1", "-ar", "8000", "-f", "s16le", "-"]
 
 

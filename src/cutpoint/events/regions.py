@@ -48,7 +48,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from cutpoint import cache, paths
+from cutpoint import cache, paths, state
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,9 @@ def marker_seen(text: str, marker: str) -> bool:
 
 GATES = ("det", "read")  # the gates a region may have (Region.gate)
 REF_W, REF_H = 1920, 1080  # the reference frame the region rectangles are in
-_WARNED: set[tuple[Any, ...]] = set()  # region warnings given, one per region and place
+_WARNED: set[tuple[Any, ...]] = state.register_container(
+    __name__, "_WARNED", set()
+)  # region warnings given, one per region and place
 
 
 # the frame mapping (:class:`RefMap`); 3: one scale for x and y, the frame centred in the
@@ -424,7 +426,9 @@ def bigtext_region() -> Region:
 
 
 # folder -> (mtime_ns, sorted *.json, settled)
-_preset_listings: dict[str, tuple[int, list[Path], bool]] = {}
+_preset_listings: dict[str, tuple[int, list[Path], bool]] = state.register_container(
+    __name__, "_preset_listings", {}
+)
 _LISTING_SETTLE_NS = 2_000_000_000  # mtime granularity: FAT/exFAT 2 s, the coarsest we accept
 
 
@@ -452,8 +456,12 @@ def preset_files(project: Path | None = None) -> list[Path]:
     return [p for d in dirs for p in _preset_listing(d)]
 
 
-_warned_invalid: set[Path] = set()  # invalid presets already warned about (once per path)
-_warned_stale: set[Path] = set()  # stale presets already noted (once per path)
+_warned_invalid: set[Path] = state.register_container(
+    __name__, "_warned_invalid", set()
+)  # invalid presets already warned about (once per path)
+_warned_stale: set[Path] = state.register_container(
+    __name__, "_warned_stale", set()
+)  # stale presets already noted (once per path)
 
 
 def new_run() -> None:
@@ -463,7 +471,9 @@ def new_run() -> None:
 
 
 # path -> ((mtime_ns, size, file id), parsed JSON): the preset and game_keys.json files read
-_parsed: dict[str, tuple[tuple[int, int, int], Any]] = {}
+_parsed: dict[str, tuple[tuple[int, int, int], Any]] = state.register_container(
+    __name__, "_parsed", {}
+)
 
 
 def _load_json(path: Path) -> Any:
@@ -695,7 +705,9 @@ def _date_only(stem: str) -> bool:
     return game != stem and _is_generic(_game_slug(game))
 
 
-_listings: dict[tuple[str, int], list[str]] = {}  # (folder, mtime_ns) -> sorted date stems
+_listings: dict[tuple[str, int], list[str]] = state.register_container(
+    __name__, "_listings", {}
+)  # (folder, mtime_ns) -> sorted date stems
 
 
 def _date_stems(folder: Path) -> list[str]:

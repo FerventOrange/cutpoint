@@ -416,7 +416,7 @@ def _merge_recordings(
                 continue
             part.sort()
             news = [i for i in part if entries[i][1] is not None]
-            alive = [i for i in part if Path(objs[i].source).exists()]
+            alive = [i for i in part if remap_source(objs[i].source).exists()]
             keep = (news or alive or part)[-1]
             meta: dict[str, Any] = {}
             for i in part:  # older entries first, the kept one last: its keys win

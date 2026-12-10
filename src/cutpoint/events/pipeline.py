@@ -1253,7 +1253,9 @@ def _describe(
     else:
         results = cached
     run.stats["vlm"] = {
-        k: v for k, v in vstats.items() if k not in ("seconds", "prompt_tokens", "streak")
+        k: v
+        for k, v in vstats.items()
+        if k not in ("seconds", "prompt_tokens", "streak", "timeout_streak")
     }
     secs = vstats.get("seconds") or []
     if secs:
@@ -1443,6 +1445,7 @@ def _describe_batches(
     stats: dict[str, Any] = {}
     done = 0
     streak = 0  # windows in a row without a usable reply, across the batches
+    timeouts = 0  # windows in a row that timed out, across the batches
     for k, part in enumerate(vlm_batches(windows, batch_size)):
         stopped = stats.get("stopped")
         if k and not stopped:  # a batch boundary
@@ -1460,8 +1463,10 @@ def _describe_batches(
             layer1,
             force=force and not stopped,
             fails=streak,
+            timeouts=timeouts,
         )
         streak = st.pop("streak", 0)  # merge_stats would sum it
+        timeouts = st.pop("timeout_streak", 0)
         results += res
         stats = merge_stats(stats, st) if k else st
         done += len(part)

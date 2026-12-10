@@ -493,3 +493,151 @@ def test_write_private_with_a_fixed_temp_creates_it_exclusively_and_keeps_it_on_
         write_private(target, "new token", temp=stage)
     assert stage.read_text(encoding="utf-8") == "new token"  # kept, as a hard kill leaves it
     assert target.read_text(encoding="utf-8") == "fake token"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows wrappers")
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_windows_wrapper_errors_name_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Bug #1283: an unexpected native failure names the path, not just a generic refusal."""
+
+    def boom(*_args: object) -> None:
+        raise ValueError("native detail")
+
+    monkeypatch.setattr(private_files, "_win_check_ancestors", boom)
+    target = tmp_path / "scratch" / "credential.json"
+    call = private_file if kind == "file" else private_directory
+    with pytest.raises(PermissionError) as excinfo:
+        call(target)
+    assert f'cannot protect private Windows {kind}: "{target}"' in str(excinfo.value)
+    assert "native detail" not in str(excinfo.value)
+
+
+def test_windows_open_failure_names_the_path_and_logs_the_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Bug #1283: a refused open names the path and logs the Windows error code."""
+    invalid_handle = ctypes.c_void_p(-1).value
+    monkeypatch.setattr(
+        private_files,
+        "_windows_api",
+        lambda: (
+            SimpleNamespace(get_last_error=lambda: 5),
+            SimpleNamespace(HANDLE=ctypes.c_void_p),
+            SimpleNamespace(CreateFileW=lambda *args: invalid_handle),
+            None,
+        ),
+    )
+    target = tmp_path / "credential.json"
+    with (
+        caplog.at_level(logging.DEBUG, logger="cutpoint.assistant.private_files"),
+        pytest.raises(PermissionError) as excinfo,
+    ):
+        private_files._win_open(target, False)
+    assert str(target) in str(excinfo.value)
+    assert "Windows error 5" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "raised", ["different owner", "private Windows permissions were not applied"]
+)
+def test_windows_checked_names_the_path_for_any_open_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: str
+) -> None:
+    """Bug #1283: owner, DACL and other refusals inside `_win_open` get the path added once."""
+
+    def refuse(*_args: object) -> None:
+        raise PermissionError(raised)
+
+    monkeypatch.setattr(private_files, "_win_open", refuse)
+    target = tmp_path / "scratch" / "credential.json"
+    with pytest.raises(PermissionError) as excinfo:
+        private_files._win_checked(target, False)
+    assert str(excinfo.value) == f'{raised}: "{target}"'
+
+
+def test_windows_checked_does_not_repeat_a_named_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "credential.json"
+    named = f'cannot safely open private path: cannot open "{target}"'
+
+    def refuse(*_args: object) -> None:
+        raise PermissionError(named)
+
+    monkeypatch.setattr(private_files, "_win_open", refuse)
+    with pytest.raises(PermissionError) as excinfo:
+        private_files._win_checked(target, False)
+    assert str(excinfo.value) == named
+
+
+def _modify_only(path: Path) -> None:
+    """Leave `path` owned by the user with only an inherited-style Modify grant (no WRITE_OWNER)."""
+    user = os.environ["USERNAME"]
+    path.write_text("synthetic", encoding="utf-8")
+    # An elevated token (CI) makes Administrators the owner of a new file.
+    subprocess.run(["icacls", str(path), "/setowner", user], check=True, capture_output=True)
+    subprocess.run(
+        ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:(M)"],
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")
+def test_windows_private_file_needs_no_write_owner_when_the_owner_is_right(tmp_path: Path) -> None:
+    """Bug #1283: an owned file whose ACL gives only Modify (a second drive) is accepted."""
+    target = tmp_path / "credential.json"
+    _modify_only(target)
+    assert private_file(target).st_size == len("synthetic")
+
+
+class _Delegate:
+    """The real module or DLL, with some attributes replaced."""
+
+    def __init__(self, real: object, **replaced: object) -> None:
+        self._real, self._replaced = real, replaced
+
+    def __getattr__(self, name: str) -> object:
+        return self._replaced.get(name, getattr(self._real, name))
+
+
+def _deny_write_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every open that asks for WRITE_OWNER fail with access denied (error 5), whatever
+    privileges the token holds (an elevated CI token may hold SeTakeOwnershipPrivilege)."""
+    real_api = private_files._windows_api
+    ctypes_, wintypes_, kernel32, advapi32 = real_api()
+    real_create = kernel32.CreateFileW
+
+    def create_file(path: str, access: int, *args: object) -> int:
+        if access & 0x00080000:
+            return wintypes_.HANDLE(-1).value
+        return real_create(path, access, *args)
+
+    monkeypatch.setattr(
+        private_files,
+        "_windows_api",
+        lambda: (
+            _Delegate(ctypes_, get_last_error=lambda: 5),
+            wintypes_,
+            _Delegate(kernel32, CreateFileW=create_file),
+            advapi32,
+        ),
+    )
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")
+def test_windows_private_file_names_the_denied_ownership_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug #1283: when the owner must change but WRITE_OWNER is denied, the error says why."""
+    target = tmp_path / "credential.json"
+    _modify_only(target)
+    monkeypatch.setattr(private_files, "_win_owner_needs_normalization", lambda *a: True)
+    _deny_write_owner(monkeypatch)
+    with pytest.raises(PermissionError) as excinfo:
+        private_file(target)
+    message = str(excinfo.value)
+    assert message.startswith(f'cannot take ownership of "{target}"')
+    assert message.count(str(target)) == 1

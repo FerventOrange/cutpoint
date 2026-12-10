@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from cutpoint import cache, folders, projectfiles
 from cutpoint.errors import FFmpegError
-from cutpoint.ffmpeg_utils import ChildScope, child_scope
+from cutpoint.ffmpeg_utils import ChildScope, child_scope, forget_gpu_encode_failure
 from cutpoint.pano import project as pano_project
 from cutpoint.projectfiles import HIGHLIGHTS
 from cutpoint.ui.common import SOURCES_CACHE_MAX, SOURCES_CACHE_S, UI_DIR, finite_number, logger
@@ -448,6 +448,7 @@ class PanoPreviews:
                 job.progress = max(job.progress or 0.0, min(1.0, frac))
 
         try:
+            forget_gpu_encode_failure()  # the UI lives for days: each preview tries the GPU again
             _ui_folder(p, "pano")  # ui or ui/pano a file: a clear refusal, not a traceback
             with child_scope(job.scope):
                 job.scope.check()  # cancelled before it started
