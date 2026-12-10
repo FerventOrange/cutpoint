@@ -111,6 +111,9 @@ PERSISTENT = ("kill_feed", "score", "chat", "webcam")  # on screen most of the t
 MAP_FRAMES = 3  # frames shown, one call each
 MAP_BUDGET = 60  # seconds the map adds to the feed labels' LABEL_BUDGET (one budget per game)
 NUM_PREDICT = 900  # reply tokens: about a dozen elements
+# version of the stored answers: 2 = a reply with elements but none usable is no answer (#1639);
+# entries of another version are asked again
+ANSWER_V = 2
 MATCH_IOU = 0.3  # boxes of one element (frames, proposals, preset regions) overlap this much
 MAX_AREA = 0.15  # a region (a banner: BANNER_MAX_AREA) covers at most this share of the picture
 BANNER_MAX_AREA = 0.25  # a banner covers at most this share (the largest real one: 0.078)
@@ -321,6 +324,8 @@ def parse(
             # its letters only, never logged above DEBUG nor written into the preset
             el["hint"] = letters(e["text_seen"])[:HINT_MAX]
         out.append(el)
+    if els and not any(isinstance(e, dict) and isinstance(e.get("kind"), str) for e in els):
+        return None  # elements with no kind (another key): a wrong answer, not an empty frame
     return out
 
 
@@ -719,6 +724,8 @@ def map_hud(
         key = _key(model, str(f["id"]), context, category)
         hit = store.get(key)
         els = _stored(hit.get("elements")) if isinstance(hit, dict) else None
+        if isinstance(hit, dict) and hit.get("answer_v") != ANSWER_V:
+            els = None  # stored before the answers were checked (#1639): ask again
         if (
             els is not None
             and isinstance(hit, dict)
@@ -744,7 +751,7 @@ def map_hud(
                     break
                 continue
             failed = 0
-            store[key] = {"elements": els, "ref_v": REF_VERSION}
+            store[key] = {"elements": els, "ref_v": REF_VERSION, "answer_v": ANSWER_V}
             cache.save_json(path, store)
         seen.append(els)
         used.append(str(f["id"]))

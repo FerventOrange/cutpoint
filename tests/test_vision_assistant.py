@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from assistant_helpers import Wire, _Resp, an_reply, oa_reply, rs_reply, rs_text
+from assistant_helpers import Wire, _Resp, an_reply, oa_reply, rs_reply, rs_text, tool_use
 from conftest import set_config
 from cutpoint import jsonout, vision, vision_step
 from cutpoint.assistant import providers
@@ -329,10 +329,10 @@ def test_the_official_openai_host_takes_frames_and_schema_over_the_responses_api
     assert "response_format" not in sent["json"]
 
 
-def test_anthropic_sends_frames_as_base64_sources_and_ignores_the_schema(monkeypatch) -> None:
+def test_anthropic_sends_frames_as_base64_sources(monkeypatch) -> None:
     wire = Wire(monkeypatch, an_reply({"type": "text", "text": REPLY}))
     p = AnthropicProvider("", "m", 0, KEY)
-    assert p.chat(MSGS, schema=SCHEMA).text == REPLY  # no error for a schema
+    assert p.chat(MSGS, schema=SCHEMA).text == REPLY  # no error with a schema
     sent = wire.sent[0]["json"]
     assert wire.sent[0]["url"] == "https://api.anthropic.com/v1/messages"
     assert sent["messages"][0]["content"] == [
@@ -340,6 +340,18 @@ def test_anthropic_sends_frames_as_base64_sources_and_ignores_the_schema(monkeyp
         {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": B64}},
     ]
     assert not {"response_format", "schema", "text"} & set(sent)
+
+
+def test_anthropic_enforces_the_schema_as_a_forced_tool_call(monkeypatch) -> None:
+    """Regression for #1639: the Anthropic provider dropped the answer schema, so the overlay,
+    HUD map and feed-label replies came back as prose and were thrown away."""
+    wire = Wire(monkeypatch, an_reply(tool_use("t1", "cutpoint_reply", score=7)))
+    p = AnthropicProvider("", "m", 0, KEY)
+    reply = p.chat(MSGS, schema=SCHEMA)
+    assert json.loads(reply.text) == {"score": 7}  # the tool input, as the JSON reply
+    sent = wire.sent[0]["json"]
+    assert sent["tools"] == [{"name": "cutpoint_reply", "description": "", "input_schema": SCHEMA}]
+    assert sent["tool_choice"] == {"type": "tool", "name": "cutpoint_reply"}
 
 
 # -- ask_json holds hosted replies to the answer schema (#920) ---------------------------------

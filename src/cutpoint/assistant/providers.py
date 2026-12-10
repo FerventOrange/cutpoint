@@ -1527,6 +1527,9 @@ class XAIProvider(OpenAIProvider):
         return "xAI" if keys.official(self.name, self.host) else f"xAI-compatible {self.host}"
 
 
+ANTHROPIC_SCHEMA_TOOL = "cutpoint_reply"  # the forced tool that carries a JSON schema reply
+
+
 class AnthropicProvider(_HttpProvider):
     """Anthropic's Messages API (``/v1/messages``) with tool use.
 
@@ -1559,7 +1562,7 @@ class AnthropicProvider(_HttpProvider):
             resp = self._send("GET", url, None, CHECK_TIMEOUT_S)
             if resp.status_code >= 400:
                 raise self._fail(resp)
-            self._caps = Capabilities(True, False, True)
+            self._caps = Capabilities(True, True, True)
         return self._caps
 
     def list_models(self) -> list[dict[str, str]]:
@@ -1595,7 +1598,7 @@ class AnthropicProvider(_HttpProvider):
         messages: list[dict[str, Any]],
         *,
         tools: list[dict[str, Any]] | None = None,
-        schema: dict[str, Any] | None = None,  # unused: in JSON mode the rules ask for JSON
+        schema: dict[str, Any] | None = None,
         cancelled: Callable[[], bool] | None = None,
         deterministic: bool = False,
     ) -> Reply:
@@ -1618,6 +1621,18 @@ class AnthropicProvider(_HttpProvider):
                 for t in tools
                 if isinstance(fn := t.get("function"), dict)
             ]
+        elif schema and schema.get("type") == "object":
+            # the reply is a forced call of one tool whose input is the schema: its input is
+            # the JSON reply (#1639). The Messages API takes only an object as input_schema; any
+            # other root is sent without it (the caller adds the JSON instruction, see vision)
+            payload["tools"] = [
+                {
+                    "name": ANTHROPIC_SCHEMA_TOOL,
+                    "description": "",
+                    "input_schema": schema,
+                }
+            ]
+            payload["tool_choice"] = {"type": "tool", "name": ANTHROPIC_SCHEMA_TOOL}
         if deterministic and not self._no_temperature:
             payload["temperature"] = 0
         self._stop(cancelled)
@@ -1656,6 +1671,9 @@ class AnthropicProvider(_HttpProvider):
             elif b.get("type") == "tool_use" and isinstance(b.get("name"), str):
                 cid = str(b.get("id") or "")
                 args, error = _arguments(b.get("input"))
+                if not tools and b["name"] == ANTHROPIC_SCHEMA_TOOL and schema:
+                    parts.append(json.dumps(args, ensure_ascii=False))  # the schema's JSON
+                    continue
                 calls.append(ToolCall(b["name"], args, error, cid))
                 blocks.append({"type": "tool_use", "id": cid, "name": b["name"], "input": args})
         return Reply("".join(parts), calls, {"role": "assistant", "content": blocks})

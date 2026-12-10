@@ -386,6 +386,12 @@ class AssistantVision:
         self.sent = True
         self.finish = ""
         try:
+            caps = self.provider.capabilities()
+            if schema and (not (caps and caps.json_schema) or schema.get("type") != "object"):
+                # a provider that does not enforce the schema: the JSON shape is asked in the text
+                parts[0]["text"] += "\n\nReply with JSON only, matching this schema: " + json.dumps(
+                    schema, ensure_ascii=False
+                )
             reply = self.provider.chat([{"role": "user", "content": parts}], schema=schema)
         except (
             providers.ProviderError,

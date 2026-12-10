@@ -460,6 +460,8 @@ def point(
         key = _key(model, f, kinds, context)
         hit = None if force else store.get(key)
         els = _stored(hit.get("elements"), allowed) if isinstance(hit, dict) else None
+        if isinstance(hit, dict) and hit.get("answer_v") != hud_map.ANSWER_V:
+            els = None  # stored before the answers were checked (#1639): ask again
         if els is None:
             try:
                 reply = ask(text, [f["frame"].read_bytes()], sch, NUM_PREDICT)
@@ -475,7 +477,7 @@ def point(
                     break
                 continue
             failed = 0
-            store[key] = {"elements": els}
+            store[key] = {"elements": els, "answer_v": hud_map.ANSWER_V}
             path.parent.mkdir(parents=True, exist_ok=True)
             cache.save_json(path, store)
         seen.append(els)
