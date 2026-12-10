@@ -2441,7 +2441,8 @@ sequence row by its `id` from `sequence show`. The ops:
   stretch of the edited video, in its seconds as `show` gives them; the edges move to the nearest pause.
 - `{"op": "shorten", "seconds", "from"?}` (`start`, `end`, `each` or `evenly`, the default).
   Each edge it moves on a plain clip is sticky, so the export does not finish the utterance it
-  cut into and continuous talk loses the seconds asked.
+  cut into and continuous talk loses the seconds asked; an edge that would fall in a dialogue
+  stretch or event moves to the span's edge, so that clip gives less.
 - `{"op": "tighten", "max_pause"?, "ids"?}`: shortens every pause between words inside a clip
   that is longer than `max_pause` (default 1 s, 0.6-10) to `max_pause`, in the clips `ids`
   (default: all). No word is cut and the breaths before and after the words stay; pauses

@@ -45,7 +45,9 @@ Ops (positions count from 1):
   that cannot give them gives what it can, never another clip's share); ``"evenly"`` (the
   default) takes ``seconds`` in all, in proportion to each clip's free room
   (:func:`amounts.free_room`). Inside a clip the free tail goes first, then the free
-  head, then speech at the end, cut at a pause as a range op's edge (:func:`amounts.snap`).
+  head, then speech at the end, cut at a pause as a range op's edge (:func:`amounts.snap`);
+  on a plain row, a cut the snap leaves inside a dialogue stretch or event moves back to the
+  span's edge, so the clip keeps it whole and gives less (#1692).
   The amount settles within :func:`amounts.tolerance`; exact rows are not touched, and
   ``"exact": true`` cuts at exactly the times worked out and makes the rows cut exact, at
   their planned edges where they were not cut (#1464). Cuts are measured from the clip's
@@ -1948,6 +1950,18 @@ def _shorten(
         off_start = min(x - off_end, head)
         return off_start, off_end, x - off_end - off_start
 
+    def out_of_span(src: str, c: amounts.Cut, side: str) -> amounts.Cut:
+        """A plain row's ``side`` cut ``c`` in ``src``, out of the dialogue stretch or event it
+        falls in, to the span's ``side`` so the clip keeps it whole and gives up less: the snap
+        leaves a cut deep in a span with no side near it, and a sticky edge there would cut
+        through it (#1488, #1692). An edge in a word goes to the gap before (or after) it."""
+        held = amounts.inside(c.t, places.held(src)) if not exact else None
+        if held is None:
+            return c
+        first = side == "start"
+        t = amounts.off_word(held[0] if first else held[1], places.talk(src), before=first)
+        return replace(c, t=t, kinds=held[2])
+
     def cut(
         take: dict[int, float],
         caps: Mapping[int, float] | None = None,
@@ -1989,20 +2003,19 @@ def _shorten(
             own = (ps, pe) if exact else (row["start"], row["end"])
             (start, end), made = own, []
             if off_start > 1e-3:
-                c = places.place(src, ps + off_start)
-                if c.t > ps:
+                c = out_of_span(src, places.place(src, ps + off_start), "start")
+                if c.t > ps:  # a span that starts before the planned start: as it is
                     start = c.t
                     made.append(("start", c))
+                else:
+                    info.kept += c.kinds
             if off_end > 1e-3:
-                c = places.place(src, pe - off_end)
-                held = amounts.inside(c.t, places.held(src)) if not exact else None
-                if held is not None and "event" in held[2]:
-                    # the snap leaves a cut deep in an event; a sticky end there would cut
-                    # through it, where the export's event tail kept it whole (#1488)
-                    c = replace(c, t=held[1], kinds=held[2])
+                c = out_of_span(src, places.place(src, pe - off_end), "end")
                 if c.t < pe:
                     end = c.t
                     made.append(("end", c))
+                else:
+                    info.kept += c.kinds
             if too_short(start, end):  # the pauses met: the opening or close clip goes whole
                 if mode in ("start", "end"):
                     info.removed.append(row["id"])
@@ -2061,8 +2074,9 @@ def _shorten(
         with the takes fixed so far, into ``fixed``, ``gave`` and ``caps`` (each and evenly).
         Its speech goes from its end; when that comes short, what is missing from its start
         too, or all from its start, whichever comes closest: a cut edge is sticky, so the export
-        adds nothing past it, but it snaps to a sentence end or a pause, and an end that falls in
-        an event moves out of it (a cut past the planned end is none). No try may cut more than ``x`` and its tolerance."""
+        adds nothing past it, but it snaps to a sentence end or a pause, and a start or end that
+        falls in a dialogue stretch or event moves out of it to the span's own edge (a cut past
+        the planned edge is none). No try may cut more than ``x`` and its tolerance."""
         tol_x = amounts.tolerance(x)
 
         def settled(cap: float, fits: Callable[[float], bool]) -> tuple[float, float] | None:
@@ -2203,7 +2217,7 @@ def _shorten(
         """Why clip ``i`` cannot lose ``x`` seconds: the spans its edges would cut into, else
         the speech its cuts snap to a pause of."""
         info = cut({i: x})[1]
-        kinds = [KEPT_WHOLE[k] for c in info.cuts for k in c.kinds]
+        kinds = [KEPT_WHOLE[k] for k in [*(k for c in info.cuts for k in c.kinds), *info.kept]]
         return list(dict.fromkeys(kinds)) or ["speech"]
 
     nothing = f"{where}: shortening by {_amount(asked)} s cuts nothing as exported" + (
@@ -2215,12 +2229,15 @@ def _shorten(
     capped = False
     whole: list[int] = []  # each: the clips too short to lose their seconds, left as they are
     why: dict[int, list[str]] = {}  # each: why a clip came short of its seconds
-    if mode == "evenly":
-        settled = amounts.settle(attempt, asked, tol, valid=valid)
+    if mode == "evenly":  # never more than the amount past a pause or span (no other clip's)
+        most = asked + max(tol, amounts.RANGE_SNAP_S)
+        settled = amounts.settle(attempt, asked, tol, valid=lambda t: valid(t) and t[3] <= most)
         if settled is None or abs(settled[1] - asked) > tol:  # clip by clip, if that is closer
             by_clip = evenly_by_clip()
-            if by_clip is not None and (
-                settled is None or abs(by_clip[3] - asked) < abs(settled[1] - asked)
+            if (
+                by_clip is not None
+                and by_clip[3] <= most
+                and (settled is None or abs(by_clip[3] - asked) < abs(settled[1] - asked))
             ):
                 settled = (by_clip, by_clip[3], 0.0)
         if settled is None:
@@ -2282,6 +2299,7 @@ class _Shortened:
     sides: list[str] = field(default_factory=list)
     pins: _Pins = field(default_factory=lambda: _Pins())  # neighbours pinned, hidden rows gone
     sticky: set[StickyEdge] = field(default_factory=set)  # the edges of plain rows it cut
+    kept: list[str] = field(default_factory=list)  # the kinds of spans a cut it left kept
 
 
 @dataclass
@@ -2330,7 +2348,8 @@ def _shorten_line(
     else:
         why: list[str] = list(each.why)
         if mode in ("start", "end") or (got < asked and mode == "evenly"):
-            why = list(dict.fromkeys(KEPT_WHOLE[k] for c in info.cuts for k in c.kinds))
+            kinds = [*(k for c in info.cuts for k in c.kinds), *info.kept]
+            why = list(dict.fromkeys(KEPT_WHOLE[k] for k in kinds))
             why += ["exact clips"] * any(r.get("exact") for r in rows)
             why += ["clips at their shortest"] * capped
             why = why or ["speech"]
