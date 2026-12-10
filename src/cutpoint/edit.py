@@ -23,12 +23,13 @@ from pathlib import Path
 from cutpoint import cache, category, folders, jsonout, progress, runstate, tsrepair
 from cutpoint.assemble import JoinOptions, assemble, temporary_clips
 from cutpoint.clips import ExportOptions, Selection, export_clips
+from cutpoint.config import remap_source
 from cutpoint.kinds import KINDS, Kind
 from cutpoint.planning import report_clips
 from cutpoint.projectfiles import FINAL_VERTICAL, FINAL_VIDEO, HIGHLIGHTS
 from cutpoint.styles import ACTION_CAM, AUTO, AutoRequest, Style, get_style
 from cutpoint.telemetry import has_telemetry
-from cutpoint.utils import file_stamp, find_videos, input_name
+from cutpoint.utils import file_stamp, input_name
 
 logger = logging.getLogger(__name__)
 
@@ -242,8 +243,13 @@ def _edit_targets(
         raise jsonout.ArgumentError(
             f"--format {output_format} references the clips; it cannot go with --no-keep-clips"
         )
-    videos = find_videos(inputs)
-    if any(folders.file_keys(v.parent) & folders.file_keys(project) for v in videos):
+    from cutpoint.analyze import find_inputs  # noqa: PLC0415
+
+    videos = find_inputs(inputs, (), False)  # a moved input is listed through source_remap
+    project_keys = folders.file_keys(project)
+    if any(
+        folders.file_keys(p.parent) & project_keys for v in videos for p in (v, remap_source(v))
+    ):
         raise ValueError(
             f"{project} is the folder of the source videos; give --out a project name "
             "so nothing is written next to them"
@@ -252,7 +258,7 @@ def _edit_targets(
     final_name = FINAL_VERTICAL if vertical else FINAL_VIDEO
     named = (project / f"{edit_name(inputs[0])}-{final_name}").with_suffix(f".{output_format}")
     named_srt = named.with_suffix(".srt")
-    keys = set().union(*(folders.file_keys(v) for v in videos))
+    keys = folders.source_keys([(str(v), remap_source(v), []) for v in videos])
     folders.check_not_sources(project, [named.name, named_srt.name], keys)
     # The checks clips makes, before hours of analysis rather than after.
     # cutpoint resume of a run that finished its clips: they are kept (runstate.clips_kept)

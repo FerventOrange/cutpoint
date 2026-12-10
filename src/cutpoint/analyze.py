@@ -693,7 +693,8 @@ def _settle(kept: list[Candidate], c: Candidate, floor: float, scan: bool = True
     A dialogue stretch (``whole``/``over``) keeps its span and stays over other stretches: the
     ordinary windows it overlaps yield (the earlier ones end where it starts, the later ones
     start where it ends) and go when under ``floor`` long; a stretch overlapping an earlier one
-    only by its lead-in (:data:`DIALOGUE_PRE_ROLL_S`) starts where that one ends. An ordinary
+    only by its lead-in (:data:`DIALOGUE_PRE_ROLL_S`) starts where that one ends, but never
+    after its first word (``peak_t``, which never moves). An ordinary
     ``c`` starts where the furthest-reaching kept window still open at its start ends: False
     when under ``floor`` long then. ``scan`` False (the input has no stretch, so the last kept
     window reaches furthest) looks only at that one."""
@@ -709,8 +710,7 @@ def _settle(kept: list[Candidate], c: Candidate, floor: float, scan: bool = True
             default=c.start,
         )
         if lead > c.start:
-            c.start = lead
-            c.peak_t = min(max(c.peak_t, c.start), c.end)
+            c.start = min(lead, max(c.peak_t, c.start))  # peak_t (first word) never moves
         for m in [
             m for m in kept if not (m.whole or m.over) and m.end > c.start and m.start < c.end
         ]:
@@ -886,11 +886,18 @@ def snap(
     """Snap to nearby scene cuts, then sentence edges (long-form), then word edges.
 
     ``index`` is the :class:`_SnapIndex` of ``segments``: pass one when snapping many
-    candidates of the same part."""
+    candidates of the same part. A dialogue stretch (``c.whole``) only snaps outward: its start
+    never moves past its first word (``peak_t``); its end only grows, and only into the silence after it."""
     ix = index or _SnapIndex(segments)
     for attr in ("start", "end"):
         t = getattr(c, attr)
         near = [x for x in cuts if abs(x - t) <= scene_mod.SNAP_REACH_S]
+        if c.whole:  # a dialogue stretch only grows: its start stays within the lead-in
+            near = [
+                x
+                for x in near
+                if (x <= c.peak_t if attr == "start" else t <= x <= t + ix.gap_after(t))
+            ]
         if near:
             setattr(c, attr, min(near, key=lambda x: abs(x - t)))
     if style.snap_sentences and not c.whole:  # a dialogue stretch ends where the reader said
@@ -1639,7 +1646,8 @@ def nominate_candidates(
     is the exception: its window is the span the dialogue reader marked, :data:`DIALOGUE_PRE_ROLL_S`
     before it, never cut to ``max_len``, merged into another window or trimmed by one (it can
     run for minutes): an ordinary window overlapping it yields, and two stretches stay whole,
-    except that a later one overlapping an earlier by its lead-in only starts where that ends.
+    except that a later one starting within its lead-in before an earlier one's end starts where
+    that one ends, but never after its first word (``peak_t``, which never moves).
     A stretch with ``Seed.over`` also ignores ``taken``: it stays whole over the candidates it overlaps.
     """
     ps, off, span = part.signals, part.offset, part.duration
