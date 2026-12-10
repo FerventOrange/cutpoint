@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A recording wider than 16:9 whose picture fills the frame is no longer treated as having black bars, and its picture rectangle stays inside the frame; such recordings' HUD text is read again once (#1641).
+- `resume` and `edit` find recorded sources that were moved and remapped (#1480).
 - A funny or heated talk stretch keeps its whole span when another moment overlaps it: the other moment is shortened or dropped instead, and a stretch overlapping an earlier one only by its lead-in starts where that ends (#1479).
 - OCR worker threads are shut down when the OCR engine is released (#1480).
 - The subscription proxy reuses its installed binary and closes its connections (#1480).
