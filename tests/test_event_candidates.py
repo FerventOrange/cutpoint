@@ -1428,6 +1428,20 @@ def test_a_dialogue_stretch_after_a_kill_window_keeps_its_start():
     assert kill.start < 92.0 < kill.end <= stretch_start  # the kill yields
 
 
+def test_a_stretch_starting_in_the_lead_in_of_the_last_keeps_its_first_word():
+    # the snap would move the later start past its first word (130.0) onto a cut at 130.5 (#1661)
+    n = 6000
+    ps = analyze.PartSignals(n, {k: np.zeros(n) for k in SIGNALS}, [], [], [], [], [129.6, 130.5])
+    part = analyze.GridPart(Path("game.mp4"), 0, 0.0, n * DT, ps)
+    seeds = [
+        scoring.Seed("dialogue", 81.0, 130.3, 49.3, whole=True),
+        scoring.Seed("dialogue", 130.0, 170.0, 40.0, whole=True),
+    ]
+    out = analyze.nominate_candidates(part, get_style("gaming"), seeds, [])
+    talk = max(out, key=lambda c: c.start)
+    assert (talk.start, talk.end, talk.peak_t) == (130.0, 170.0, 130.0)
+
+
 @SETTLERS
 def test_an_earlier_window_ends_where_the_stretch_starts(settle):
     ordinary = window(80.0, 90.0, peak_t=89.0)
@@ -1472,10 +1486,23 @@ def test_a_stretch_overlapping_the_last_only_by_its_lead_in_starts_where_it_ends
     settle, first, later, lead_in
 ):
     earlier = stretch(80.0, 130.0, **{first: True})
-    talk = stretch(130.0 - lead_in, 170.0, peak_t=130.0 - lead_in, **{later: True})
+    talk = stretch(130.0 - lead_in, 170.0, peak_t=130.0, **{later: True})
     out = settle([earlier, talk], get_style("gaming"))
     assert spans_of(out) == [(80.0, 130.0), (130.0, 170.0)]  # kept, its end unchanged
-    assert out[1].peak_t == 130.0  # the peak was in the lead-in: moved into the span
+    assert out[1].peak_t == 130.0
+
+
+@SETTLERS
+@pytest.mark.parametrize("later", ["whole", "over"])
+@pytest.mark.parametrize("first_word", [0.3, 0.5])
+def test_a_lead_in_trim_never_moves_the_peak_past_the_first_word(settle, later, first_word):
+    # the earlier stretch ends after the later one's first word: the lead-in shrinks only
+    # as far as that word, which stays the peak (#1661)
+    talk = stretch(129.0, 170.0, peak_t=129.0 + first_word, **{later: True})
+    out = settle([stretch(80.0, 130.0), talk], get_style("gaming"))
+    assert out[1].peak_t == 129.0 + first_word
+    assert out[1].start == 129.0 + first_word
+    assert out[1].end == 170.0
 
 
 @SETTLERS
