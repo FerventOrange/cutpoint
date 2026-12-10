@@ -101,6 +101,9 @@ dropped. With such a preset, menu and scoreboard frames produce no OCR events ou
 and icon kills read on menu frames (a settings row such as "Subtitles | Enabled") are dropped too;
 an icon kill first read as a still screen opens is not taken as feed activity, so a still menu
 is still found as one.
+In such a feed, a kill entry that wraps onto two rows (a name, a part in brackets and more text
+over a name and a part in brackets, the rows right below each other and lined up) is read as one
+kill, the top row's name as the killer.
 A region proposed as a `feed` needs a score of at least 0.02, as a banner or notice does (every
 feed that reaches it is kept, however strong another feed is; the label step sorts out chat), and a
 group of text whose rows change text height (stream chat over a battle log) is split into one

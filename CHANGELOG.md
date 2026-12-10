@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Kill entries that wrap onto two rows of an icon kill feed are read as kills, not notices; gameplay footage is interpreted again once (#1601).
 - `360 scan` and `360 analyze --scan` find a moved folder through `source_remap` (#1659).
 - Model reply warnings no longer show the reply text; it is logged with -v (#1648).
 - The visual layer decodes only the keyframe gaps of a source again at 1 fps, not the whole source (#1480).

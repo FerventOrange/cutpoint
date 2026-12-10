@@ -319,6 +319,19 @@ ICON_NAME_MAX = 32
 ICON_HUE_SHARE = 2 / 3
 ICON_HUE_BAND = 25.0
 _ICON_NAME_BAD = re.compile(r"[:%/]")
+# A kill entry of an icon feed that wraps onto two rows (#1601): the killer's name, a group and
+# a trailing part over the victim's name and a group (:meth:`FeedParser._row_pair`). Row 2's top
+# edge lies at most PAIR_ROW_GAP text heights below row 1's bottom edge (PAIR_ROW_OVERLAP above
+# it at most), their left or right edges within PAIR_ALIGN text heights, their heights within
+# PAIR_HEIGHT times each other. Measured on real footage: rows of a feed overlap by 0.1-0.45
+# text heights (0.21-0.42 at wrapped entries), lined up on one side within 0.16 and heights
+# 0.88-1.00 of each other, so every two adjacent rows fit; only the rows' text tells an entry
+PAIR_ROW_GAP = 0.6
+PAIR_ROW_OVERLAP = 0.6
+PAIR_ALIGN = 1.0
+PAIR_HEIGHT = 1.3
+_BRACKETS = "()[]\uff08\uff09"
+_CLOSING_RE = re.compile(r"[\s.,;!?)\]\uff09]*")
 
 
 def column_hues(bgr: np.ndarray) -> list[float | None]:
@@ -976,7 +989,8 @@ class FeedParser:
       default ``"auto"``, reads both);
       without a colour map, in a discovered icon feed (``"row_notices": true``), a
       row of two names split by an icon gap is a kill, left name first
-      (:meth:`_icon_line`).
+      (:meth:`_icon_line`), and so is an entry wrapped onto two rows
+      (:meth:`_row_pair`; not with ``one_line``).
 
     A clock-stamped log's wrapped rows are joined first; only the kill words read them, as a
     log tells much more than kills.
@@ -1263,9 +1277,84 @@ class FeedParser:
                 if ev:
                     out.append(ev)
                     used.add(k)
+        if self.row_notices and not self.colors and self.entry == "auto":
+            k = 0
+            while k < len(lines) - 1:
+                ev = None
+                if not ({k, k + 1} & (used | log)) and k + 1 not in gapped:
+                    ev = self._row_pair(img, lines[k], lines[k + 1])
+                if ev:
+                    out.append(ev)
+                    used |= {k, k + 1}
+                    k += 2
+                else:
+                    k += 1
         if self.row_notices:
             out += self._row_notices(lines, used | gapped | log)
         return out
+
+    def _row_pair(self, img: np.ndarray, top: tuple, below: tuple) -> dict[str, Any] | None:
+        """A kill from an icon feed's entry wrapped onto two rows (#1601), or None: ``top``
+        reads a name, one ``(...)`` group and a trailing part with no bracket of its own (no
+        victim), ``below`` a name and one group with nothing after it but closing punctuation
+        (a leading clan tag allowed on both). ``below`` lies right under ``top``
+        (:data:`PAIR_ROW_GAP`, :data:`PAIR_ROW_OVERLAP`), their left or right edges line up
+        (:data:`PAIR_ALIGN`) and their text heights are alike (:data:`PAIR_HEIGHT`); neither row
+        has a kill word or reads as chat. The top row is the killer, as in one row. Rows are
+        ``(text, confidence, team, boxes)`` of :meth:`parse`."""
+        (t1, c1, _, r1), (t2, c2, _, r2) = top, below
+
+        def ys(row: list[tuple]) -> tuple[float, float]:
+            return min(p[1] for i in row for p in i[0]), max(p[1] for i in row for p in i[0])
+
+        def xs(row: list[tuple]) -> tuple[float, float]:
+            return min(p[0] for i in row for p in i[0]), max(p[0] for i in row for p in i[0])
+
+        def height(row: list[tuple]) -> float:
+            return float(
+                np.median([max(p[1] for p in i[0]) - min(p[1] for p in i[0]) for i in row])
+            )
+
+        h1, h2 = height(r1), height(r2)
+        if min(h1, h2) <= 0 or max(h1, h2) > PAIR_HEIGHT * min(h1, h2):
+            return None
+        h = float(np.median([max(p[1] for p in i[0]) - min(p[1] for p in i[0]) for i in r1 + r2]))
+        gap = ys(r2)[0] - ys(r1)[1]
+        if not -PAIR_ROW_OVERLAP * h <= gap <= PAIR_ROW_GAP * h:
+            return None
+        (l1, e1), (l2, e2) = xs(r1), xs(r2)
+        if abs(l1 - l2) > PAIR_ALIGN * h and abs(e1 - e2) > PAIR_ALIGN * h:
+            return None
+        if any(self._word_split(t) or _is_chat(t) for t in (t1, t2)):
+            return None
+
+        def parts(text: str) -> tuple[str, str] | None:
+            """The name before the row's only group and what follows the group."""
+            t = _CLAN_RE.sub("", text.strip())
+            groups = paren_groups(t)
+            if len(groups) != 1 or groups[0][0] == 0:
+                return None
+            a, b = groups[0]
+            name = t[:a].strip()
+            return (name, t[b:]) if _icon_name(name, self.min_name) else None
+
+        p1, p2 = parts(t1), parts(t2)
+        if p1 is None or p2 is None:
+            return None
+        tail = p1[1]
+        if not _alnum_len(tail) or any(ch in _BRACKETS for ch in tail):
+            return None
+        if not _CLOSING_RE.fullmatch(p2[1]):
+            return None
+        ev = self._event(t1, t2, "kill", None, None, min(c1, c2), f"{t1} | {t2}")
+        if ev:
+
+            def hue(row: list[tuple]) -> str | None:
+                (x0, x1), (y0, y1) = xs(row), ys(row)
+                return text_hue(_box_crop(img, [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]))
+
+            ev |= {"killer_hue": hue(r1), "victim_hue": hue(r2), "entry": "icon"}
+        return ev
 
     def _row_notices(self, lines: list[tuple], skip: set[int]) -> list[dict[str, Any]]:
         """Notices from feed rows that made no event and have no icon gap (not in
