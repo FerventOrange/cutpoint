@@ -1571,6 +1571,7 @@ def test_a_settle_push_moves_the_peak_into_the_new_span_and_fit_free_uses_its_ga
     assert fit(c, [(80.0, 100.0), (120.0, 150.0)])
     assert (c.start, c.end) == (100.0, 120.0)
 
+
 def _talk_segments() -> list[dict[str, Any]]:
     words = [{"word": f"w{i}", "start": 20.0 + i * 0.4, "end": 20.3 + i * 0.4} for i in range(10)]
     return [{"start": 20.0, "end": 23.9, "text": "w", "words": words}]
