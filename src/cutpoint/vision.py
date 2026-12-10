@@ -42,7 +42,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # (host, overridden target) pairs whose "flags win" INFO line was logged: a run builds several raters
-_override_logged: set[tuple[str, str]] = set()
+_override_logged: set[tuple[str, str]] = state.register_container(
+    __name__, "_override_logged", set()
+)
 
 
 def log_ollama_override(host: str, provider: str, chat_host: str | None = None) -> None:

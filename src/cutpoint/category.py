@@ -45,7 +45,7 @@ from typing import Any
 
 import numpy as np
 
-from cutpoint import cache
+from cutpoint import cache, state
 from cutpoint.config import remap_source
 from cutpoint.errors import FFmpegError, LowMemoryError
 from cutpoint.ffmpeg_utils import GRAB_WORKERS
@@ -141,7 +141,9 @@ CLOCK_RE = re.compile(
     re.I,
 )
 
-_TEXT_FAILED: set[Path] = set()  # cache folders whose text check failed in this process
+_TEXT_FAILED: set[Path] = state.register_container(
+    __name__, "_TEXT_FAILED", set()
+)  # cache folders whose text check failed in this process
 
 # ---- the screen-text cue, in place of the HUD text check without OCR (Cutpoint lite, #904)
 # On the text check's frames: pixels that keep their value (against the median frame) and have
@@ -159,7 +161,9 @@ ANCHOR_HEIGHT = (0.008, 0.06)  # share of the frame's height: a text line's
 ANCHOR_MAX_WIDTH = 0.5  # share of the frame's width
 ANCHOR_OUTER = (0.2, 0.25)  # x, y share of each side: an anchor's centre lies in that band
 ANCHOR_WEIGHT = 0.2  # gameplay score of TEXT_ANCHORS anchors (no source is sure from them)
-_ANCHORS_FAILED: set[Path] = set()  # cache folders whose cue failed in this process
+_ANCHORS_FAILED: set[Path] = state.register_container(
+    __name__, "_ANCHORS_FAILED", set()
+)  # cache folders whose cue failed in this process
 
 # ---- the vision question, for a source the rest leaves unsure (#898), or that camera tags
 # alone make general (#958: an action camera without telemetry has the tags of a phone clip)

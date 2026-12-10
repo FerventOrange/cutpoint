@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The visual layer decodes only the keyframe gaps of a source again at 1 fps, not the whole source (#1480).
+- `reset_state` resets the remaining failure and logged-once flags, and each 360 preview tries the GPU encoder again (#1480).
 - `resume` and `edit` find recorded sources that were moved and remapped (#1480).
 - A funny or heated talk stretch keeps its whole span when another moment overlaps it: the other moment is shortened or dropped instead, and a stretch overlapping an earlier one only by its lead-in starts where that ends (#1479).
 - OCR worker threads are shut down when the OCR engine is released (#1480).
