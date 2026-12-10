@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A 360 project keeps the recording copy whose moved file exists (#1670).
 - Model reply warnings no longer show the reply text; it is logged with -v (#1648).
 - The visual layer decodes only the keyframe gaps of a source again at 1 fps, not the whole source (#1480).
 - `reset_state` resets the remaining failure and logged-once flags, and each 360 preview tries the GPU encoder again (#1480).
