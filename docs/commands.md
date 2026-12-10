@@ -2446,7 +2446,7 @@ sequence row by its `id` from `sequence show`. The ops:
   transcript stay as they are; no pause to cut is an error.
 - `{"op": "order", "ids"}`; `{"op": "sort", "by": "time" | "score" | "length", "desc"?}`.
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
-  the times given or worked out; an edge the op did not set keeps its planned lead or tail. Positions count from 1.
+  the times given or worked out; an edge the op did not set keeps its planned lead or tail; a clip an exact op would leave inside an exact clip (a piece it made or a clip it pinned) keeps its planned edges, unless the op grew a clip over it. Positions count from 1.
   A row's pieces keep its `smart_tail` and `speech_aware` settings; an op that moves a sticky edge,
   and a piece's new inner edge, are not sticky (the export plans them). The `color` op of the chat is refused:
   use `clips --color`. So is its `set_output` op: the message names the flags to give

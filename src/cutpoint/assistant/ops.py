@@ -72,7 +72,8 @@ An exact row is not separated from the clips it overlaps, as the export separate
 when a trim, cut_range, keep_range or shorten makes a row exact, a clip next to it that would
 get footage back keeps the edges it had, as an exact row, and a row the export hid that would
 play now goes; an edge the op did not set stops where it was planned, and one it set that runs
-into such a clip is an error (:func:`_pin_neighbours`, #1409). A clip whose range did not
+into such a clip is an error (:func:`_pin_neighbours`, #1409). A plain clip the export would hide inside such an exact row
+is pinned at its planned edges too, unless the row grew over it (#1466). A clip whose range did not
 overlap the row stays plain: the export stops its tail and lead at an exact row, as at a plain
 one, unless it met footage a cut_range or keep_range took out: that stays cut (#1430). The op's
 line says so. A trim, remove, range or shorten op next to an exact row it leaves as it is never
@@ -1309,9 +1310,12 @@ def _pin_neighbours(
     before, made row or not: a tail or lead that filled the gap a removed row left (#1433). A row the export hid before that
     would play now goes. An edge of a made row the op did not set (still its row's raw edge)
     that runs into a pinned or another made row stops at its row's planned edge; then any
-    overlap left sets ``refused``. The rows are planned when ``cut`` has a range, else only
-    when another row of a made row's source meets it or its row (raw or planned, with
-    ``planned``; else within :data:`NEAR_S`)."""
+    overlap left sets ``refused``. A plain clip that played before and lies wholly inside a
+    made or pinned exact row (the export would hide it: ``clips.inside_exact``, #1427) is pinned
+    at its planned edges too, so it keeps playing (#1466), unless a made row grew over it
+    (its range is not within the planned range of the row it came from). The rows are planned when ``cut``
+    has a range, else only when another row of a made row's source meets it or its row (raw
+    or planned, with ``planned``; else within :data:`NEAR_S`)."""
     pins = _Pins()
     if planner is None:
         return after, pins
@@ -1394,6 +1398,18 @@ def _pin_neighbours(
     for _ in range(len(rows) + 1):  # each round pins or drops a row, or stops
         plan = planner.plan(rows)
         guards = [r for r in rows if r["id"] in made or r["id"] in pins.pinned]
+        # a plain clip the export now hides inside a made or pinned exact row keeps playing: it
+        # is pinned at its planned edges (#1466)
+        # unless a made row grew over it on purpose: the clip then plays inside that row
+        covered = set()
+        for i, j in inside_exact(rows).items():
+            cover, clip = rows[j], rows[i]
+            if cover["id"] in pins.pinned:
+                covered.add(clip["id"])
+            elif cover["id"] in made:
+                own = plan0.get(made[cover["id"]]["id"], raw(made[cover["id"]]))
+                if own[0] - 1e-6 <= clip["start"] and clip["end"] <= own[1] + 1e-6:
+                    covered.add(clip["id"])
         changed = False
         out = []
         for r in rows:
@@ -1402,6 +1418,11 @@ def _pin_neighbours(
                 out.append(r)
                 continue
             now, old = plan[sid], plan0[sid]
+            if sid in covered and old[1] - old[0] > EPS:
+                out.append({**r, "start": old[0], "end": old[1], "exact": True})
+                pins.pinned.append(sid)
+                changed = True
+                continue
             if now[1] - now[0] <= EPS:  # hidden: plays nothing
                 out.append(r)
                 continue
