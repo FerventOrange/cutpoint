@@ -922,11 +922,18 @@ def wav_duration(path: Path) -> float:
 # What read_window_ok decodes per probe (s): a failed probe at t had a read error between t and
 # about t + this (find_resume_point's ``unreadable_until``)
 READ_PROBE_S = 3.0
+# Share of the probe window that must decode to audio for the spot to count as readable: a
+# cut-off file can end silently (exit 0, no message) with nothing decoded (#1634)
+READ_PROBE_MIN_FRAC = 0.5
+READ_PROBE_RATE = 8000  # Hz of the probe's decoded mono audio
 READ_PROBE_TIMEOUT_S = 120.0  # a probe decodes seconds: a stalled read fails instead of hanging
 
 
 def read_window_ok(src: Path, t: float, dur: float = READ_PROBE_S) -> bool:
-    """Decode ``dur`` s of audio at ``t``; False if ffmpeg reports a read error.
+    """Decode ``dur`` s of audio at ``t``; False on a read error or too little decoded audio.
+
+    Readable: exit 0, no read-error message and at least :data:`READ_PROBE_MIN_FRAC` of the
+    window decoded (a file cut off mid-way reads to its end without a message).
 
     Used to find where a damaged file becomes readable again. It reads only a
     few MB, so probing a bad region a handful of times stays gentle on the disk.
@@ -943,8 +950,14 @@ def read_window_ok(src: Path, t: float, dur: float = READ_PROBE_S) -> bool:
         "-t",
         f"{dur:.3f}",
         "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(READ_PROBE_RATE),
+        "-c:a",
+        "pcm_s16le",
         "-f",
-        "null",
+        "s16le",
         "-",
     ]
     try:
@@ -955,7 +968,10 @@ def read_window_ok(src: Path, t: float, dur: float = READ_PROBE_S) -> bool:
         logger.warning("%s", err)
         return False
     stderr = (proc.stderr or b"").decode("utf-8", "replace")
-    return proc.returncode == 0 and not READ_ERROR_RE.search(stderr)
+    if proc.returncode != 0 or READ_ERROR_RE.search(stderr):
+        return False
+    samples = len(proc.stdout or b"") // 2
+    return samples >= READ_PROBE_MIN_FRAC * dur * READ_PROBE_RATE
 
 
 def read_pcm_window(src: Path, info: MediaInfo, t0: float, t1: float) -> bytes:
