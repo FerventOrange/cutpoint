@@ -661,8 +661,132 @@ def test_feed_state_from_the_recorded_analysis() -> None:
     assert selfcheck.feed_state(empty, hl) == "not_read"
     quiet = {**hl, "settings": {"self_checks": [{"code": "feed_quiet"}]}}
     assert selfcheck.feed_state({**feed, **tagged}, quiet) == "not_read"
+    nokills = {**hl, "settings": {"self_checks": [{"code": "feed_no_kills"}]}}
+    assert selfcheck.feed_state({**feed, **tagged}, nokills) == "not_read"
     assert selfcheck.feed_state({**feed, **tagged}, {"style_base": "funny"}) == "read"
     # a gameplay project re-ranked to another style keeps its feed
     assert selfcheck.feed_state({**feed, **tagged}, {"style_base": "commentary"}) == "read"
     assert selfcheck.feed_state(tagged, {"style_base": "sport"}) == "none"  # no feed, no kills
     assert selfcheck.feed_state({**feed, **tagged}, None) == "none"
+
+
+# --------------------------------------------------------------------------- feed_no_kills
+SRC = "D:/v/a.mp4"
+
+
+def banners(n: int, region: str = "big") -> list[dict[str, Any]]:
+    return [
+        {
+            "kind": "ocr",
+            "type": "banner",
+            "label": x,
+            "source": SRC,
+            "details": {"region": region},
+        }
+        for x in ["ROUND WON", "VICTORY"] * (n // 2)
+    ]
+
+
+def rows(n: int, kind: str = "kill", region: str = "r0") -> list[dict[str, Any]]:
+    return [
+        {"kind": "ocr", "type": kind, "label": "x", "source": SRC, "details": {"region": region}}
+    ] * n
+
+
+def no_kills(stats: dict[str, Any], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return selfcheck.feed_no_kills(hl_of(), ev_of(stats, events))
+
+
+def test_feed_no_kills_fires_on_a_talky_feed_without_kills_in_a_game_with_kills() -> None:
+    found = no_kills({"a.mp4": stat(300, 1.0)}, banners(6))
+    assert codes(found) == ["feed_no_kills"] and found[0]["files"] == [SRC]
+    assert "a.mp4: region 'r0' 300 lines, 0 kills in 1.0 h of gameplay" in found[0]["message"]
+    assert "kill_words" in found[0]["hint"]
+    assert codes(selfcheck.run(hl_of(), ev_of({"a.mp4": stat(300, 1.0)}, banners(6)))) == [
+        "feed_no_kills"
+    ]
+
+
+def test_feed_no_kills_counts_kills_and_crashes_but_not_notices_multikills_or_popups() -> None:
+    stats = {"a.mp4": stat(300, 1.0)}
+    assert no_kills(stats, banners(6) + rows(5)) == []
+    assert no_kills(stats, banners(6) + rows(3) + rows(2, "crash")) == []
+    for kind in ("notice", "multikill", "assist"):
+        assert codes(no_kills(stats, banners(6) + rows(5, kind))) == ["feed_no_kills"]
+    popups = [{**r, "details": {"region": "r0", "entry": "popup"}} for r in rows(5)]
+    assert codes(no_kills(stats, banners(6) + popups)) == ["feed_no_kills"]
+    assert codes(no_kills(stats, banners(6) + rows(4))) == ["feed_no_kills"]
+
+
+def test_feed_no_kills_needs_kill_game_evidence() -> None:
+    stats = {"a.mp4": stat(300, 1.0)}
+    assert no_kills(stats, []) == []
+    assert no_kills(stats, banners(4)) == []
+    assert no_kills(stats, vlm_kills(selfcheck.KILLS_MIN_VLM_MENTIONS - 1)) == []
+    told = vlm_kills(selfcheck.KILLS_MIN_VLM_MENTIONS)
+    assert codes(no_kills(stats, told)) == ["feed_no_kills"]
+
+
+def test_feed_no_kills_skips_short_gameplay_and_chat_regions() -> None:
+    assert no_kills({"a.mp4": stat(300, 0.4)}, banners(6)) == []
+    assert no_kills({"a.mp4": stat(300, 1.0, frames=100, menu=60)}, banners(6)) == []  # 0.4 h
+    chat = {
+        "a.mp4": {
+            **stat(300, 1.0),
+            "feed_regions": {"r0": {"label": "chat", "lines": 300, "hours": 1.0}},
+        }
+    }
+    assert no_kills(chat, banners(6)) == []
+
+
+def test_a_slow_region_gets_feed_quiet_only() -> None:
+    slow = ev_of({"a.mp4": stat(22, 1.0)}, banners(6))
+    assert codes(selfcheck.feed_quiet(hl_of(), slow)) == ["feed_quiet"]
+    assert selfcheck.feed_no_kills(hl_of(), slow) == []
+    talky = ev_of({"a.mp4": stat(300, 1.0)}, banners(6))
+    assert selfcheck.feed_quiet(hl_of(), talky) == []
+    assert codes(selfcheck.run(hl_of(), slow)) == ["feed_quiet"]
+
+
+def test_feed_no_kills_counts_the_kills_of_all_feed_regions_of_the_source() -> None:
+    def regions(second: int) -> dict[str, Any]:
+        return {
+            "a.mp4": {
+                "frames": 100,
+                "menu_frames": 0,
+                "feed_regions": {
+                    "r0": {"label": "feed", "lines": 300, "hours": 1.0},
+                    "r1": {"label": "feed", "lines": second, "hours": 1.0},
+                },
+            }
+        }
+
+    assert no_kills(regions(300), banners(6) + rows(6, region="r1")) == []
+    both = no_kills(regions(300), banners(6))
+    assert codes(both) == ["feed_no_kills"]
+    assert "region 'r0'" in both[0]["message"] and "region 'r1'" in both[0]["message"]
+    one = no_kills(regions(20), banners(6))  # r1 is slow: feed_quiet's, not named here
+    assert "region 'r0'" in one[0]["message"] and "region 'r1'" not in one[0]["message"]
+
+
+def test_feed_no_kills_of_same_named_sources_uses_their_own_stats_key(home) -> None:
+    from cutpoint.events.menu_spans import ocr_stats_key  # noqa: PLC0415
+
+    x, y = "D:/x/rec.mp4", "D:/y/rec.mp4"
+    kx, ky = ocr_stats_key(x, [x, y]), ocr_stats_key(y, [x, y])
+    told = vlm_kills(selfcheck.KILLS_MIN_VLM_MENTIONS, x)
+    ev = {**ev_of({kx: stat(300, 1.0), ky: stat(300, 1.0)}, told), "sources": [x, y]}
+    found = selfcheck.feed_no_kills(hl_of(sources=[{"path": x}, {"path": y}]), ev)
+    assert codes(found) == ["feed_no_kills"] and found[0]["files"] == [x]
+    assert "rec.mp4: region" in found[0]["message"] and "~" not in found[0]["message"]
+
+
+def test_feed_no_kills_skips_other_styles_and_older_files() -> None:
+    assert (
+        selfcheck.feed_no_kills(
+            hl_of(style="sport", style_base="sport"), ev_of({"a.mp4": stat(300, 1.0)}, banners(6))
+        )
+        == []
+    )
+    older = {"a.mp4": {"frames": 100, "menu_frames": 0}}
+    assert no_kills(older, banners(6)) == []

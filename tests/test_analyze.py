@@ -850,6 +850,82 @@ def test_a_read_that_stopped_early_is_a_json_warning(recovering):
     assert "a.mp4 stopped at 00:01:40.0, resumed at 00:02:16.0" in warning["message"]
 
 
+def _mkv_with_short_audio(path: Path) -> None:
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-threads", "2",
+         "-f", "lavfi", "-t", "6", "-i", "testsrc2=size=160x90:rate=10",
+         "-f", "lavfi", "-t", "3", "-i", "sine=frequency=440:sample_rate=48000",
+         "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+         str(path)],
+        check=True,
+    )  # fmt: skip
+
+
+@needs_ffmpeg
+def test_an_mkv_whose_audio_ends_early_is_not_a_read_error(tmp_path):
+    """#1637: ffprobe gives an MKV stream no duration, so its ``DURATION`` tag is the end of
+    the audio: 3 s less audio than picture gives no read-error record."""
+    src = tmp_path / "early.mkv"
+    _mkv_with_short_audio(src)
+    info = probe(src)
+    assert info.audio_duration is None  # left alone
+    assert info.audio_ends[0] == pytest.approx(3.0, abs=0.2)
+    wav = tmp_path / "audio16k.wav"
+
+    res = extract_audio(src, wav, info)
+
+    assert analyze.check_read(src, info, 0.0, wav, tmp_path, res, (0,)) is None
+    assert not (tmp_path / READ_ERRORS_FILE).exists()
+
+
+@needs_ffmpeg
+def test_an_mkv_audio_end_counts_from_the_container_start(tmp_path):
+    """#1637: the tag is on the file's own clock; with timestamps starting at 3 s the audio
+    still ends at ~3 s from the container start, and gives no read error."""
+    src = tmp_path / "late.mkv"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-threads", "2",
+         "-f", "lavfi", "-t", "6", "-i", "testsrc2=size=160x90:rate=10",
+         "-f", "lavfi", "-t", "3", "-i", "sine=frequency=440:sample_rate=48000",
+         "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+         "-output_ts_offset", "3", str(src)],
+        check=True,
+    )  # fmt: skip
+    info = probe(src)
+    assert info.fstart == pytest.approx(3.0, abs=0.2)
+    assert info.audio_ends[0] == pytest.approx(3.0, abs=0.2)
+    wav = tmp_path / "audio16k.wav"
+    res = extract_audio(src, wav, info)
+    assert analyze.check_read(src, info, 0.0, wav, tmp_path, res, (0,)) is None
+
+
+@needs_ffmpeg
+def test_a_truncated_mkv_is_still_a_read_error(tmp_path):
+    """#1637: a cut-off MKV keeps the header's tag (or has none), and its audio is still short."""
+    full = tmp_path / "full.mkv"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-threads", "2",
+         "-f", "lavfi", "-t", "20", "-i", "testsrc2=size=160x90:rate=10",
+         "-f", "lavfi", "-t", "20", "-i", "sine=frequency=440:sample_rate=48000",
+         "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+         str(full)],
+        check=True,
+    )  # fmt: skip
+    data = full.read_bytes()
+    src = tmp_path / "cut.mkv"
+    src.write_bytes(data[: len(data) // 3])
+    info = probe(src)
+    assert info.audio_ends[0] is None or info.audio_ends[0] > 15  # the header's claim
+    wav = tmp_path / "audio16k.wav"
+
+    res = extract_audio(src, wav, info)
+
+    rec = analyze.check_read(src, info, 0.0, wav, tmp_path, res, (0,))
+    assert rec is not None
+    assert rec["missing_s"] > 2
+    assert analyze._audio_end(dataclasses.replace(info, audio_ends=(None,)), (0,)) == info.duration
+
+
 @needs_ffmpeg
 def test_an_audio_track_that_ends_early_is_not_a_read_error(tmp_path):
     """#1510: an audio track that ends early is not a read error. The WAV of a 6 s recording

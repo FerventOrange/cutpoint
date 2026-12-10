@@ -584,7 +584,9 @@ def test_describe_batches_gives_the_results_of_one_call(monkeypatch, size, unloa
     stats of one call; the model is unloaded at each boundary (2x), never without ``unload``."""
     calls: list[list[str]] = []
 
-    def describe(rater, by_path, part, vlm, prompts, transcript, layer1, force=False, fails=0):
+    def describe(
+        rater, by_path, part, vlm, prompts, transcript, layer1, force=False, fails=0, timeouts=0
+    ):
         calls.append([w.key for w in part])
         res = [{"key": w.key, "source": w.source} for w in part]
         return res, {"requested": len(part), "ok": len(part), "seconds": [1.0] * len(part)}
@@ -611,7 +613,9 @@ def test_describe_batches_after_a_stop_take_only_the_cache(monkeypatch):
     """A stopped first batch: the later ones get no rater, no force and no unload."""
     calls: list[tuple[Any, bool]] = []
 
-    def describe(rater, by_path, part, vlm, prompts, transcript, layer1, force=False, fails=0):
+    def describe(
+        rater, by_path, part, vlm, prompts, transcript, layer1, force=False, fails=0, timeouts=0
+    ):
         calls.append((rater, force))
         return [], ({"stopped": "x"} if len(calls) == 1 else {})
 
@@ -628,12 +632,16 @@ def test_describe_batches_after_a_stop_take_only_the_cache(monkeypatch):
 
 
 def test_describe_batches_carry_the_failure_streak(monkeypatch):
-    """The failures in a row go on across the batches and are not a stat of the call."""
+    """The failures and timeouts in a row go on across the batches, not as a stat of the call."""
     seeds: list[int] = []
+    tseeds: list[int] = []
 
-    def describe(rater, by_path, part, vlm, prompts, transcript, layer1, force=False, fails=0):
+    def describe(
+        rater, by_path, part, vlm, prompts, transcript, layer1, force=False, fails=0, timeouts=0
+    ):
         seeds.append(fails)
-        return [], {"requested": len(part), "streak": fails + 1}
+        tseeds.append(timeouts)
+        return [], {"requested": len(part), "streak": fails + 1, "timeout_streak": timeouts + 1}
 
     rater = SimpleNamespace(unload=lambda: None)
     monkeypatch.setattr(pipeline, "describe_windows", describe)
@@ -642,7 +650,8 @@ def test_describe_batches_carry_the_failure_streak(monkeypatch):
         force=False, batch_size=2, unload=False,
     )  # fmt: skip
     assert seeds == [0, 1, 2]
-    assert "streak" not in stats
+    assert tseeds == [0, 1, 2]
+    assert "streak" not in stats and "timeout_streak" not in stats
 
 
 # -- the memory guard (#109 phase 5) at a batch; the boundary after the cached part --------

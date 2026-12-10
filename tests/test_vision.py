@@ -1478,6 +1478,56 @@ def test_an_ollama_reply_cut_off_is_logged_as_cut_off(monkeypatch, src, caplog, 
     assert len(finals) == 1 and word in finals[0]
 
 
+SECRET = "ZedKiller_99 on screen"
+
+
+def _says_secret_without_json(monkeypatch, where: str) -> vision.VisionRater:
+    rater = vision.VisionRater(url="http://127.0.0.1:1", model="m")
+    monkeypatch.setattr(rater, "check_memory", lambda *_a, **_k: None)
+    if where == "hosted":
+        rater.via = _Via(SECRET)
+    else:
+        monkeypatch.setattr(
+            vision.requests, "post", lambda *_a, **_k: Resp({"message": {"content": SECRET}})
+        )
+    return rater
+
+
+@pytest.mark.parametrize("where", ["hosted", "ollama"])
+def test_a_reply_without_json_warns_without_its_text_and_logs_it_at_debug(
+    monkeypatch, caplog, where
+):
+    """#1648: the WARNING names the failure and the length; the excerpt is a DEBUG line."""
+    rater = _says_secret_without_json(monkeypatch, where)
+    with caplog.at_level(logging.WARNING, logger="cutpoint.vision"):
+        assert rater.describe("q", [], {"type": "object"}) is None
+    assert any("no JSON object" in r.getMessage() for r in caplog.records)
+    assert SECRET not in caplog.text and "ZedKiller" not in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="cutpoint.vision"):
+        assert rater.describe("q", [], {"type": "object"}) is None
+    assert SECRET in caplog.text
+    assert all(SECRET not in r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING)
+
+
+@pytest.mark.parametrize("reason", ["length", "stop"])
+def test_a_rated_reply_that_fails_warns_without_its_text(monkeypatch, src, caplog, reason):
+    def post(url, json, timeout, **_k):
+        return Resp({"message": {"content": SECRET}, "done_reason": reason})
+
+    monkeypatch.setattr(vision.requests, "post", post)
+    monkeypatch.setattr(vision, "grab_frame_jpeg", lambda _src, _t, **_k: b"jpeg")
+    rater = vision.VisionRater(url="http://127.0.0.1:1", model="tiny-vl")
+    rater.check_memory = lambda *a, **k: None
+    with caplog.at_level(logging.WARNING, logger="cutpoint.vision"):
+        assert rater.rate(src, 10.0, 14.0, "gaming") is None
+    assert "ZedKiller" not in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="cutpoint.vision"):
+        assert rater.rate(src, 10.0, 14.0, "gaming") is None
+    assert SECRET in caplog.text
+
+
 # --------------------------------------------------------------------------- --context (#1068)
 CTX = "downhill mtb {chest} <mount>"
 

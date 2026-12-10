@@ -566,15 +566,6 @@ def test_hud_text_makes_an_unsure_screen_recording_sure_gameplay():
     assert det.ambiguous and "no HUD text" in det.reason
 
 
-@pytest.fixture(autouse=True)
-def _reset_failed_text_checks():
-    category._TEXT_FAILED.clear()
-    category._ANCHORS_FAILED.clear()
-    yield
-    category._TEXT_FAILED.clear()
-    category._ANCHORS_FAILED.clear()
-
-
 @pytest.fixture
 def text_check(faked_probe, monkeypatch):
     """``faked_probe`` of a thin-HUD screen recording, with the OCR faked:

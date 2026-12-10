@@ -26,6 +26,7 @@ from cutpoint import (
     projectdelete,
     runstate,
     stage,
+    state,
     winvol,
 )
 from cutpoint.assemble import check_joins, sequence_joins
@@ -93,7 +94,15 @@ def project_dir(pid: str) -> Path:
     if p in DELETING:
         raise bad("this project is being deleted", 409)
     try:
-        ok = p.is_dir() and p.resolve().parent == root.resolve()
+        real = p.resolve()
+        # the exact on-disk name: Windows also opens case and trailing-dot variants, and a
+        # case-insensitive macOS volume keeps the typed case in resolve()
+        ok = (
+            p.is_dir()
+            and real.parent == root.resolve()
+            and real.name == pid
+            and pid in os.listdir(root)  # noqa: PTH208
+        )
     except OSError:
         ok = False
     if not ok or not _is_project(p):
@@ -365,7 +374,9 @@ class MediaLookups:
             self.kept = {k: v for k, v in self.kept.items() if v[1] != p}
 
 
-_REMOTE: dict[str, bool] = {}  # project folder -> stage.is_remote of it, for the page (#1014)
+_REMOTE: dict[str, bool] = state.register_container(
+    __name__, "_REMOTE", {}
+)  # project folder -> stage.is_remote of it, for the page (#1014)
 
 
 def on_network(p: Path) -> bool:

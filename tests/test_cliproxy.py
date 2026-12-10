@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.server
 import io
@@ -21,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from cutpoint import cache, folders, procs
+from cutpoint import cache, folders, procs, state
 from cutpoint.assistant import _proxy_guardian, cliproxy, keys
 from cutpoint.assistant.proxy_credentials import CredentialStore
 from ui_helpers import wait_until
@@ -887,6 +888,136 @@ def test_install_binary_synthetic_zip_valid(
     assert installed.read_bytes() == b"synthetic zip binary"
 
 
+def _counting_install(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, binary: bytes
+) -> tuple[list[int], str]:
+    """A fake pinned zip whose downloads are counted; returns the counter and the bin name."""
+    bin_name = "cli-proxy-api.exe" if sys.platform == "win32" else "cli-proxy-api"
+    zip_path = tmp_path / "valid.zip"
+    _write_zip(zip_path, [(bin_name, binary)])
+    sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    monkeypatch.setattr(cliproxy, "_detect_platform_asset", lambda: ("fake.zip", sha))
+    downloads: list[int] = []
+
+    def fake_download(url: str, dst: Path, sha256: str) -> None:
+        downloads.append(1)
+        dst.write_bytes(zip_path.read_bytes())
+
+    monkeypatch.setattr("cutpoint.events.setup.download", fake_download)
+    return downloads, bin_name
+
+
+def test_install_binary_second_start_does_not_extract_again(
+    temp_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    downloads, _ = _counting_install(monkeypatch, tmp_path, b"binary v1")
+    dst_dir = temp_home / "tools" / "cliproxy"
+    first = cliproxy._install_binary(dst_dir)
+    mtime = first.stat().st_mtime_ns
+    assert cliproxy._install_binary(dst_dir) == first
+    assert downloads == [1]
+    assert first.stat().st_mtime_ns == mtime
+
+
+def test_install_binary_current_binary_is_not_replaced_while_locked(
+    temp_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _counting_install(monkeypatch, tmp_path, b"binary v1")
+    dst_dir = temp_home / "tools" / "cliproxy"
+    cliproxy._install_binary(dst_dir)
+
+    def locked(src: object, dst: object) -> None:
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(cache.os, "replace", locked)
+    cliproxy._install_binary(dst_dir)  # nothing to replace, so nothing is tried
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt", "no_marker", "other_archive"])
+def test_install_binary_changed_or_missing_binary_is_extracted(
+    temp_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, damage: str
+) -> None:
+    downloads, bin_name = _counting_install(monkeypatch, tmp_path, b"binary v1")
+    dst_dir = temp_home / "tools" / "cliproxy"
+    installed = cliproxy._install_binary(dst_dir)
+    marker = dst_dir / cliproxy._INSTALL_MARKER
+    if damage == "missing":
+        installed.unlink()
+    elif damage == "corrupt":
+        installed.write_bytes(b"binary")  # partial
+    elif damage == "no_marker":
+        marker.unlink()
+    else:
+        marker.write_text(json.dumps({"archive_sha256": "old", "binary_sha256": "x"}))
+    assert cliproxy._install_binary(dst_dir).read_bytes() == b"binary v1"
+    assert downloads == [1, 1]
+    assert (dst_dir / bin_name).read_bytes() == b"binary v1"
+
+
+def test_proxy_session_is_created_once_and_closed_on_stop(
+    temp_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created: list[object] = []
+
+    class _Sess:
+        def __init__(self) -> None:
+            self.closed = 0
+            created.append(self)
+
+        def close(self) -> None:
+            self.closed += 1
+
+    monkeypatch.setattr(cliproxy, "_checked_private", lambda path: None)
+    monkeypatch.setattr(cliproxy.requests, "Session", _Sess)
+    monkeypatch.setattr(cliproxy, "_session_cache", None)
+    first = cliproxy._session()
+    assert cliproxy._session() is first
+    assert len(created) == 1
+
+    class _Proc:
+        def poll(self) -> int:
+            return 0
+
+    cliproxy.ProxyProcess(_Proc(), contextlib.ExitStack()).stop()  # type: ignore[arg-type]
+    assert first.closed == 1  # type: ignore[attr-defined]
+    assert cliproxy._session_cache is None
+    assert cliproxy._session() is not first
+
+
+def test_proxy_session_follows_the_home_and_state_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created: list[object] = []
+
+    class _Sess:
+        def __init__(self) -> None:
+            self.closed = 0
+            created.append(self)
+
+        def close(self) -> None:
+            self.closed += 1
+
+    monkeypatch.setattr(cliproxy, "_checked_private", lambda path: None)
+    monkeypatch.setattr(cliproxy.requests, "Session", _Sess)
+    monkeypatch.setattr(cliproxy, "_session_cache", None)
+    homes = [tmp_path / "a", tmp_path / "b"]
+    for home in homes:
+        home.mkdir()
+    current = {"dir": homes[0] / "cliproxy"}
+    monkeypatch.setattr(cliproxy, "cliproxy_dir", lambda: current["dir"])
+    first = cliproxy._session()
+    assert first.verify == str(homes[0] / "cliproxy" / "proxy-cert.pem")  # type: ignore[attr-defined]
+    current["dir"] = homes[1] / "cliproxy"
+    second = cliproxy._session()
+    assert second is not first
+    assert second.verify == str(homes[1] / "cliproxy" / "proxy-cert.pem")  # type: ignore[attr-defined]
+    assert first.closed == 1  # type: ignore[attr-defined]
+    state.reset_state()
+    assert second.closed == 1  # type: ignore[attr-defined]
+    assert cliproxy._session_cache is None
+    assert cliproxy._session() is not second
+
+
 def test_install_binary_failed_rename_changes_neither_file(
     temp_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -963,7 +1094,9 @@ def test_install_binary_removes_temp_files_a_hard_kill_left(
     for name in (f"{bin_name}.tmp", "LICENSE.tmp", f"{bin_name}.1.{cache.host_tag()}.ab12.tmp"):
         (dst_dir / name).write_bytes(b"left over")
     cliproxy._install_binary(dst_dir)
-    assert sorted(p.name for p in dst_dir.iterdir()) == sorted([bin_name, "fake.zip"])
+    assert sorted(p.name for p in dst_dir.iterdir()) == sorted(
+        [bin_name, "fake.zip", cliproxy._INSTALL_MARKER]
+    )
 
 
 @pytest.mark.parametrize(
