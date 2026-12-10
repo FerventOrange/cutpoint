@@ -136,7 +136,9 @@ def test_describe_goes_to_the_hosted_vision_role_with_the_schema(hosted) -> None
     (kw,) = hosted.kwargs
     assert kw["schema"] == vw.RESPONSE_SCHEMA
     (msg,) = msgs
-    assert msg["content"][0] == {"type": "text", "text": "describe"}
+    # the provider takes no schema (FakeSubscription): the prompt asks for it (#1639)
+    text = "describe" + vision.json_only(vw.RESPONSE_SCHEMA)
+    assert msg["content"][0] == {"type": "text", "text": text}
     assert [p["data"] for p in msg["content"][1:]] == [base64.b64encode(j).decode() for j in JPEGS]
 
 
