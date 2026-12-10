@@ -228,7 +228,7 @@ def _rate_vision(
                     continue
                 got.append((c, res.score, res.label))
                 logger.info(
-                    "vision %.1f '%s' for %.1f-%.1f", res.score, res.label, c["start"], c["end"]
+                    "vision %.1f '%.40s' for %.1f-%.1f", res.score, res.label, c["start"], c["end"]
                 )
     finally:  # free the VRAM now, not after Ollama's default 5 min keep_alive
         rater.unload()
