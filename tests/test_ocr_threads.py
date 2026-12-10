@@ -295,3 +295,103 @@ def test_rapidocr_ignores_the_det_side(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert [text for _, text, _ in plain] == ["Alpha downed Bravo", "Charlie 1234 eliminated"]
     assert repr(small) == repr(plain)
+
+
+def _pool_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name.startswith(ocr_engine.POOL_PREFIX)]
+
+
+def _wait_no_pool_threads() -> bool:
+    deadline = time.monotonic() + 5
+    while _pool_threads() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return not _pool_threads()
+
+
+def test_clear_engines_closes_the_lane_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1480: clearing an engine cache shuts the engine's lane threads down."""
+    _fake_rapidocr(monkeypatch)
+    assert _wait_no_pool_threads()
+    make = ocr_engine.engine_cache(lambda: ocr_engine.OcrEngine(lanes=2))
+    engine = make()
+    assert engine.map(lambda x: x * 2, [1, 2, 3]) == [2, 4, 6]
+    assert _pool_threads()
+    ocr_engine.clear_engines(make)
+    assert _wait_no_pool_threads()
+    assert make.cache_info().currsize == 0  # type: ignore[attr-defined]
+    assert make() is not engine  # the next call makes a new engine
+    ocr_engine.clear_engines(make)
+    assert _wait_no_pool_threads()
+
+
+def test_closed_engine_still_maps_and_close_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read still holding a closed engine finishes (on its own thread)."""
+    _fake_rapidocr(monkeypatch)
+    with ocr_engine.OcrEngine(lanes=2) as engine:
+        pass
+    engine.close()
+    assert engine.map(lambda x: x + 1, [1, 2]) == [2, 3]
+    assert _wait_no_pool_threads()
+
+
+def test_map_on_a_shut_down_pool_runs_on_the_calling_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pool closed by another thread between the check and the submit is not an error."""
+    _fake_rapidocr(monkeypatch)
+    engine = ocr_engine.OcrEngine(lanes=2)
+    assert engine._pool is not None
+    engine._pool.shutdown()
+    assert engine.map(lambda x: x + 1, [1, 2, 3]) == [2, 3, 4]
+    engine.close()
+
+
+def test_map_runs_each_item_once_when_fn_raises_runtimeerror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_rapidocr(monkeypatch)
+    calls: list[int] = []
+
+    def fn(x: int) -> int:
+        calls.append(x)
+        raise RuntimeError("boom")
+
+    engine = ocr_engine.OcrEngine(lanes=2)
+    pool = engine._pool
+    with engine, pytest.raises(RuntimeError, match="boom"):
+        engine.map(fn, [1, 2, 3])
+    assert pool is not None
+    pool.shutdown(wait=True)  # close() does not wait for queued items: every one has run now
+    assert sorted(calls) == [1, 2, 3]
+
+
+def test_close_lets_running_work_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_rapidocr(monkeypatch)
+    engine = ocr_engine.OcrEngine(lanes=2)
+    started, go = threading.Event(), threading.Event()
+
+    def slow(x: int) -> int:
+        started.set()
+        go.wait(5)
+        return x
+
+    out: list[list[int]] = []
+    t = threading.Thread(target=lambda: out.append(engine.map(slow, [1, 2])))
+    t.start()
+    assert started.wait(5)
+    engine.close()  # does not wait, does not cancel
+    go.set()
+    t.join(5)
+    assert out == [[1, 2]]
+    assert _wait_no_pool_threads()
+
+
+def test_shared_ocr_release_closes_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_rapidocr(monkeypatch)
+    shared = ocr_engine.SharedOcr(lanes=2)
+    engine = shared()
+    engine.map(lambda x: x, [1, 2])
+    shared.release()
+    assert _wait_no_pool_threads()
