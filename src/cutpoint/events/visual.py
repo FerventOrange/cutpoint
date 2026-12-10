@@ -18,9 +18,10 @@ Frames: GoPro HEVC has a keyframe every 1.001 s, so a keyframe-only decode
 no decode cost; reading the file is the bottleneck. Sources whose keyframes
 are sparser than 1.5 s (gameplay recordings) are decoded fully through
 ``fps=1``. The spacing is probed on the first 12 s, so after a keyframe-only pass the gaps
-between the decoded frames are checked too: a largest gap over 1.5 s (outside the
-avoided ranges; a scene-adaptive encoder that spaces its keyframes out later) decodes the
-source again through ``fps=1``. Frame times come from ``showinfo``.
+between the decoded frames are checked too: each gap over 1.5 s (outside the avoided
+ranges; a scene-adaptive encoder that spaces its keyframes out later) is decoded again
+through ``fps=1`` (only that stretch, #1480) and its frames are merged in. Frame times come
+from ``showinfo``.
 
 Raw outputs are cached per source in ``cache/<source>/visual-<hash>.npz``.
 Everything derived from them (:func:`frame_scores`) is cheap numpy, so the
@@ -225,12 +226,50 @@ def _keyframe_gap(decoded: list[float], avoid: list[tuple[float, float]] | None)
     return max(gaps)
 
 
-def iter_frames(path: Path, width: int, height: int, keyframes: bool, hwaccel: bool) -> Any:
+GAP_JOIN_S = 10.0  # keyframe gaps this close are decoded again in one ffmpeg pass
+
+
+def _gap_ranges(
+    decoded: list[float], avoid: list[tuple[float, float]] | None, max_s: float
+) -> list[tuple[float, float]]:
+    """The gaps over ``max_s`` between the ``decoded`` frame times of a keyframe-only pass
+    (leaving out gaps that overlap an ``avoid`` range, as :func:`_keyframe_gap`), in order."""
+    ts = sorted(decoded)
+    return [
+        (a, b)
+        for a, b in pairwise(ts)
+        if b - a > max_s and not any(lo < b and a < hi for lo, hi in avoid or [])
+    ]
+
+
+def _join_gaps(gaps: list[tuple[float, float]]) -> list[list[tuple[float, float]]]:
+    """``gaps`` (in order) grouped into runs whose neighbours are at most
+    :data:`GAP_JOIN_S` apart: each group is one decode pass over its whole span."""
+    groups: list[list[tuple[float, float]]] = []
+    for gap in gaps:
+        if groups and gap[0] - groups[-1][-1][1] <= GAP_JOIN_S:
+            groups[-1].append(gap)
+        else:
+            groups.append([gap])
+    return groups
+
+
+def iter_frames(
+    path: Path,
+    width: int,
+    height: int,
+    keyframes: bool,
+    hwaccel: bool,
+    *,
+    start: float | None = None,
+    duration: float | None = None,
+) -> Any:
     """Yield ``(t, HxWx3 uint8 frame)`` at ~1 fps from one sequential ffmpeg pass.
 
     Tries the GPU decoder first (NVDEC with ``vf_cuda``, VAAPI with ``vf``) and falls back
     to CPU decoding if it produced nothing. ``t`` is each frame's presentation time
-    (``showinfo``).
+    (``showinfo``); with ``start`` (an input seek) it counts from ``start``. ``duration``
+    decodes only that many seconds.
     """
     find_tool("ffmpeg")  # a missing ffmpeg is an error, not "no frames"
     rate = "" if keyframes else "fps=1,"
@@ -240,6 +279,8 @@ def iter_frames(path: Path, width: int, height: int, keyframes: bool, hwaccel: b
             size=(width, height),
             vf=f"{rate}scale={width}:{height}:flags=area,format=rgb24",
             vf_cuda=f"{rate}scale_cuda={width}:{height}:format=nv12,hwdownload,format=nv12,format=rgb24",
+            start=start,
+            duration=duration,
             keyframes_only=keyframes,
             pts=True,
             hwaccel="auto" if hwaccel else None,
@@ -540,6 +581,77 @@ def _visual_pass(
     return acc, decoded
 
 
+def _gap_pass(
+    src: Source,
+    acc: _FrameBatches,
+    params: VisualParams,
+    size: tuple[int, int],
+    gaps: list[tuple[float, float]],
+) -> int:
+    """Decode the span of ``gaps`` (one group of :func:`_join_gaps`) at 1 fps and run the
+    models on the frames inside a gap, at least 0.5 s from its keyframes and from the last
+    kept frame, adding them to ``acc`` (after its keyframe frames: :func:`_by_time` sorts
+    them). Returns how many frames were added."""
+    start = gaps[0][0]
+    batch_t: list[float] = []
+    batch_f: list[np.ndarray] = []
+    added = 0
+
+    def flush() -> None:
+        acc.add(batch_t, batch_f)
+        batch_t.clear()
+        batch_f.clear()
+
+    last = -1e9
+    frames = iter_frames(
+        src.io_path,
+        size[0],
+        size[1],
+        False,
+        params.hwaccel,
+        start=start,
+        duration=gaps[-1][1] - start,
+    )
+    for rel, frame in frames:
+        t = start + max(0.0, rel)  # showinfo's time counts from the seek
+        if t - last < 0.5 or not any(a + 0.5 <= t <= b - 0.5 for a, b in gaps):
+            continue
+        last = t
+        batch_t.append(t)
+        batch_f.append(frame)
+        added += 1
+        if len(batch_f) >= params.batch:
+            flush()
+    if batch_f:
+        flush()
+    return added
+
+
+def _by_time(data: VisualData) -> VisualData:
+    """``data`` with its frames in time order: the frame index of each detection and the
+    ``det`` row of each person crop follow their frame (rows stay grouped per frame)."""
+    order = np.argsort(data.t, kind="stable")
+    if np.array_equal(order, np.arange(len(order))):
+        return data
+    new_frame = np.empty(len(order), np.int64)
+    new_frame[order] = np.arange(len(order))
+    det = data.det.copy()
+    det[:, 0] = new_frame[det[:, 0].astype(np.int64)]
+    rows = np.argsort(det[:, 0], kind="stable")
+    new_row = np.empty(len(rows), np.int64)
+    new_row[rows] = np.arange(len(rows))
+    box_idx = new_row[data.box_idx]
+    boxes = np.argsort(box_idx, kind="stable")
+    return VisualData(
+        t=data.t[order],
+        emb=data.emb[order],
+        det=det[rows],
+        box_emb=data.box_emb[boxes],
+        box_idx=box_idx[boxes],
+        meta=data.meta,
+    )
+
+
 class _FrameBatches:
     """Runs :meth:`VisualModels.run` on frame batches and assembles a :class:`VisualData`."""
 
@@ -631,30 +743,52 @@ def compute_visual(
     keyframes = spacing is not None and spacing <= params.keyframe_max_s
     acc, decoded = _visual_pass(src, models, params, (width, height), keyframes, avoid)
     gap = _keyframe_gap(decoded, avoid) if keyframes else None
-    if gap is not None and gap > params.keyframe_max_s:
+    gaps = _gap_ranges(decoded, avoid, params.keyframe_max_s) if keyframes else []
+    tail = None
+    if gaps and src.duration - max(decoded) > params.keyframe_max_s:
+        # the whole-source decode this replaces also filled the stretch after the last
+        # keyframe; add it only next to an inner gap, so a source with none is unchanged
+        end = (max(decoded), src.duration)
+        if not any(lo < end[1] and end[0] < hi for lo, hi in avoid or []):
+            tail = end
+            gaps.append(tail)
+    filled = 0
+    if gaps:
         # the probe saw dense keyframes but the file spaces them out later: those stretches
-        # would score 0 (to_grid), so decode the whole source at 1 fps instead
+        # would score 0 (to_grid), so decode only them again at 1 fps (#1480)
         logger.info(
-            "%s: keyframes up to %.1fs apart after the first %.0fs: decoding again at 1 fps",
+            "%s: keyframes up to %.1fs apart after the first %.0fs: decoding %d gap(s) "
+            "(%.0fs) again at 1 fps",
             src.name,
             gap,
             KEYFRAME_PROBE_S,
+            len(gaps),
+            sum(b - a for a, b in gaps),
         )
-        keyframes = False
-        acc, _ = _visual_pass(src, models, params, (width, height), keyframes, avoid)
+        for group in _join_gaps(gaps):
+            added = _gap_pass(src, acc, params, (width, height), group)
+            if not added and any(g != tail for g in group):  # a lone tail may run past the video
+                logger.warning(
+                    "%s: decoding %.1f-%.1fs again at 1 fps gave no frames",
+                    src.name,
+                    group[0][0],
+                    group[-1][1],
+                )
+            filled += added
     ts, gpu_s = acc.ts, acc.gpu_s
     if not ts:
         logger.warning("%s: visual layer decoded no frames", src.name)
         return None
-    data = acc.data()
+    data = _by_time(acc.data()) if filled else acc.data()  # gap frames were added last
     has = data.box_idx
     elapsed = time.perf_counter() - t0
     data.meta = {
         "source": str(src.path),
         "frames": len(ts),
-        "mode": "keyframes" if keyframes else "fps=1",
+        "mode": ("keyframes+fps=1 gaps" if gaps else "keyframes") if keyframes else "fps=1",
         "keyframe_spacing_s": spacing,
         **({"keyframe_gap_s": round(gap, 2)} if gap is not None else {}),
+        **({"gap_frames": filled} if gaps else {}),
         "size": [width, height],
         "elapsed_s": round(elapsed, 1),
         "gpu_s": round(gpu_s, 1),
