@@ -133,6 +133,11 @@ CACHE_FILLERS: dict[str, Callable[[Path, pytest.MonkeyPatch], None]] = {
         "cutpoint.pano.candidates"
     ).code_id(),
     "cutpoint.assistant.cliproxy._CHECKED": _fill_checked,
+    "cutpoint.assistant.cliproxy._session_cache": lambda t, m: m.setattr(
+        importlib.import_module("cutpoint.assistant.cliproxy"),
+        "_session_cache",
+        requests.Session(),
+    ),
     "cutpoint.assistant.context._transcript_rows": lambda t, m: importlib.import_module(
         "cutpoint.assistant.context"
     )._transcript_rows("# a.mp4"),
