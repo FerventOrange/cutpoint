@@ -1025,9 +1025,9 @@ KINDS = ("add", "add_edges", "add_range", "remove", "move", "trim", "order", "so
 KINDS += ("cut_range", "keep_range", "cut_words")
 # old op kinds that break the property today (#1375, which fixes them): an
 # edge the model gives in source seconds stays inside a dialogue stretch or an event span (the
-# speech-aware pass moves it out of an utterance only)
-OLD_BREAKS = {("trim", 0), ("trim", 3), ("trim", 8), ("trim", 15)}
-OLD_BREAKS |= {("add_edges", 0), ("add_edges", 2), ("add_edges", 4), ("add_edges", 16)}
+# speech-aware pass moves it out of an utterance only). A plain trim's edge is sticky where
+# asked, as a drag (#1691): :func:`inside` leaves it out
+OLD_BREAKS = {("add_edges", 0), ("add_edges", 2), ("add_edges", 4), ("add_edges", 16)}
 
 
 def speech(rng: random.Random, t: float) -> list[dict]:
@@ -1140,11 +1140,15 @@ def found_words(planner: PurePlanner, seq: list, op: dict) -> list[tuple[str, fl
 
 
 def inside(planner: PurePlanner, rows: list[dict]) -> list[str]:
-    """Each planned edge of a row that is not exact that falls inside a word or a span."""
+    """Each planned edge of a row that is not exact that falls inside a word or a span; a
+    sticky edge (one a plain trim moved, #1691) stays where it was asked, as a drag."""
     held = [(w["start"], w["end"], "word") for w in planner.said[A]] + planner.protected(A)
     bad = []
     for r in rows:
-        for t in planner.plan([r])[r["id"]] if not r.get("exact") else ():
+        planned = zip(("start", "end"), planner.plan([r])[r["id"]], strict=True)
+        for edge, t in planned if not r.get("exact") else ():
+            if r.get(f"sticky_{edge}") is True:
+                continue
             bad += [f"{r['id']} edge {t:.2f} in {k} {s:.2f}-{e:.2f}" for s, e, k in held
                     if s + EPS < t < e - EPS]  # fmt: skip
     return bad

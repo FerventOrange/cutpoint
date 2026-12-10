@@ -21,7 +21,11 @@ Ops (positions count from 1):
   ``start_delta``/``end_delta`` in seconds added to the current edge (negative: earlier). An end
   moved later is snapped to the end of the utterance it lands in (:data:`Snap`), never past the
   source's end; not that of an exact row. ``"exact": true`` (the chat sets it on a trim to a
-  find_words edge) makes the row exact, as an ``add_range`` row.
+  find_words edge) makes the row exact, as an ``add_range`` row. Each edge it moves on a plain
+  row, inward or outward, is sticky (``sticky_start`` / ``sticky_end``, as a drag in the UI,
+  #1691): the export adds no speech move, padding or tail there, and an end inside an event
+  stays where it was asked. Auto-fill's lengthening (:mod:`cutpoint.assistant.topup`) stays
+  plain: its ends keep their tail.
 * ``{"op": "cut_range" | "keep_range", "edit_from", "edit_to", "exact"?}``: cut (or keep only)
   that stretch of the edited video, in seconds of its planned length (the ``len`` the model
   sees, :mod:`cutpoint.assistant.amounts`). Rows wholly inside it go (keep_range: wholly
@@ -88,7 +92,8 @@ A row's own edge settings (:data:`cutpoint.segments.ROW_FLAGS`, #1467) go with i
 keep ``"smart_tail": false`` and ``"speech_aware": false``, and a sticky edge (one the user
 dragged) stays sticky while it is where it was; an op that moves it, or a piece's new inner
 edge, is not sticky: the export plans it (:func:`_unstick`). The exception is the edges a
-shorten moves on plain rows: they are sticky, and stay so unless a later op moves them.
+shorten or a trim moves on plain rows: they are sticky, and stay so unless a later op other
+than these moves them.
 """
 
 from __future__ import annotations
@@ -552,6 +557,7 @@ def _apply(
                 if exact:
                     row["exact"] = True  # cut where asked, as an add_range row
                 edges = 0
+                moved: set[StickyEdge] = set()
                 for edge in ("start", "end"):
                     absolute = _number(op, edge, where)
                     delta = _number(op, f"{edge}_delta", where)
@@ -588,6 +594,16 @@ def _apply(
                                 row[edge] = max(
                                     asked, min(row[edge], float(first["end"]) + MAX_GROW_S)
                                 )
+                        # a plain row's moved edge stays where it is asked, as a drag (#1691);
+                        # not Auto-fill's lengthening (topup, marked auto: never the model's
+                        # or a sequence apply's, proposing._real_ops), whose end keeps its tail
+                        if (
+                            not row.get("exact")
+                            and op.get("auto") is not True
+                            and round(row[edge], 6) != round(was, 6)
+                        ):
+                            row[f"sticky_{edge}"] = True
+                            moved.add((row["source"], edge, round(float(row[edge]), 6)))
                 if not edges:
                     raise OpsError(f"{where}: needs start, end, start_delta or end_delta")
                 pins = _Pins()
@@ -604,6 +620,7 @@ def _apply(
                 range_removed += pins.dropped
                 if pins.said():
                     adjustments.append(f"Trimmed: {'; '.join(pins.said())}.")
+                held = held | moved
             elif kind in ("cut_range", "keep_range"):
                 rows, line = _range(rows, op, where, durations, planner, words, range_removed)
                 adjustments.append(line)
