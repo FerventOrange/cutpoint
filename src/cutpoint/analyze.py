@@ -693,7 +693,8 @@ def _settle(kept: list[Candidate], c: Candidate, floor: float, scan: bool = True
     A dialogue stretch (``whole``/``over``) keeps its span and stays over other stretches: the
     ordinary windows it overlaps yield (the earlier ones end where it starts, the later ones
     start where it ends) and go when under ``floor`` long; a stretch overlapping an earlier one
-    only by its lead-in (:data:`DIALOGUE_PRE_ROLL_S`) starts where that one ends. An ordinary
+    only by its lead-in (:data:`DIALOGUE_PRE_ROLL_S`) starts where that one ends, but never
+    after its first word (``peak_t``, which never moves). An ordinary
     ``c`` starts where the furthest-reaching kept window still open at its start ends: False
     when under ``floor`` long then. ``scan`` False (the input has no stretch, so the last kept
     window reaches furthest) looks only at that one."""
@@ -709,8 +710,7 @@ def _settle(kept: list[Candidate], c: Candidate, floor: float, scan: bool = True
             default=c.start,
         )
         if lead > c.start:
-            c.start = lead
-            c.peak_t = min(max(c.peak_t, c.start), c.end)
+            c.start = min(lead, max(c.peak_t, c.start))  # peak_t (first word) never moves
         for m in [
             m for m in kept if not (m.whole or m.over) and m.end > c.start and m.start < c.end
         ]:
@@ -1645,7 +1645,8 @@ def nominate_candidates(
     is the exception: its window is the span the dialogue reader marked, :data:`DIALOGUE_PRE_ROLL_S`
     before it, never cut to ``max_len``, merged into another window or trimmed by one (it can
     run for minutes): an ordinary window overlapping it yields, and two stretches stay whole,
-    except that a later one overlapping an earlier by its lead-in only starts where that ends.
+    except that a later one starting within its lead-in before an earlier one's end starts where
+    that one ends, but never after its first word (``peak_t``, which never moves).
     A stretch with ``Seed.over`` also ignores ``taken``: it stays whole over the candidates it overlaps.
     """
     ps, off, span = part.signals, part.offset, part.duration
