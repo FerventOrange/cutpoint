@@ -661,7 +661,7 @@ def test_real_untagged_hd_export_changes_no_pixel(tmp_path, monkeypatch):
 def test_assemble_normalises_each_input_to_bt709():
     infos = [media_info(Path(f"00{i}.mp4"), 2.0, **t) for i, t in enumerate((BT709, {}, BT601))]
     chains, _ = assemble._normalize_inputs(infos)
-    video = [c for c in chains if c.startswith("[") and ":V:0]" in c]
+    video = [c for c in chains if c.startswith("movie=")]
     assert f"fps=30,{encode.TAG_BT709},format=yuv420p," in video[0]  # BT.709: tags only
     assert f"fps=30,{encode.TAG_BT709},format=yuv420p," in video[1]
     conv = "colorspace=all=bt709:iall=smpte170m:irange=tv:range=tv:fast=1"
@@ -673,8 +673,7 @@ def test_assemble_normalises_each_input_to_bt709():
 def test_assemble_reencode_tags_the_output_bt709(monkeypatch, tmp_path):
     calls: list[list[str]] = []
     monkeypatch.setattr(assemble, "run", lambda args, **_kw: calls.append(args) or "")
-    files = [tmp_path / "a.mp4"]
-    assemble._encode_with(VideoEncoder("cpu"), files, "[0:v]null[v]", tmp_path / "o.mp4")
+    assemble._encode_with(VideoEncoder("cpu"), "[0:v]null[v]", tmp_path / "o.mp4")
     args = calls[0]
     i = args.index("-color_range")
     assert args[i : i + 8] == ["-color_range", "tv", *encode.BT709_TAGS]

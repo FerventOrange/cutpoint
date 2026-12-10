@@ -77,11 +77,13 @@ from cutpoint.encode import (
 )
 from cutpoint.errors import FFmpegError, FolderBusyError
 from cutpoint.ffmpeg_utils import (
+    INPUT_PROTOCOLS,
     MediaInfo,
     VideoEncoder,
     clip_momentary,
     encode_with_fallback,
     ffprobe_json,
+    filter_script_args,
     has_soxr,
     measure_loudness,
     probe,
@@ -160,28 +162,48 @@ def peak_filters(
     return [plan.filter(i) for i in range(len(files))]
 
 
+def _movie(info: MediaInfo, stream: str) -> str:
+    """The source filter, and ",", that starts a chain with the first ``stream`` (``V``:
+    video, ``a``: audio) of ``info``'s clip, as ``[<i>:V:0]`` or ``[<i>:a:0]`` would. A join
+    reads its clips inside the filter graph, not with an ``-i`` each, so its command line stays
+    short however many clips it joins (#1480). Local files only, as for ``-i``
+    (:data:`~cutpoint.ffmpeg_utils.INPUT_PROTOCOLS`)."""
+    name = "movie" if stream == "V" else "amovie"
+    # escaped as in filter_path: ":" for the option value, "," for the graph
+    protocols = INPUT_PROTOCOLS.replace(",", "\\,")
+    return (
+        f"{name}={filter_path(info.path.resolve())}:s={stream}\\\\:0"
+        f":format_opts=protocol_whitelist={protocols},"
+    )
+
+
+# The filters that turn a clip's frames upright, as ffmpeg turns an -i input's; a movie source's
+# frames come as stored. The key is MediaInfo.rotation, counter-clockwise like ffprobe's display
+# matrix, and the frame is turned that way: 90 is cclock, and a phone's portrait clip, -90 in
+# ffprobe, is 270 and clock.
+UPRIGHT = {90: "transpose=cclock,", 180: "hflip,vflip,", 270: "transpose=clock,"}
+
+
 def _audio_chain(
     i: int,
     info: MediaInfo,
     fade: float,
-    label: int | None = None,
     peaks: str = "",
     end: float | None = None,
 ) -> str:
-    """``[a<label>]`` (default ``label = i``) from input ``i``: common format, ``peaks``
+    """``[a<i>]`` from ``info``'s clip (:func:`_movie`): common format, ``peaks``
     (:func:`peak_filters`), edge fade, then padded/trimmed to ``end`` s if given.
 
     Only track 0 is used; a multi-track input whose track 0 is shorter than its longest
     track (``audio_duration``) keeps the old fade-out, after track 0 ends.
     """
-    label = i if label is None else label
     if info.audio_streams:
         return (
-            f"[{i}:a:0]asetpts=PTS-STARTPTS,{A_FMT}{peaks}"
+            f"{_movie(info, 'a')}asetpts=PTS-STARTPTS,{A_FMT}{peaks}"
             f"{audio_fade_filter(info.duration, fade, info.audio_duration)}"
-            f"{'' if end is None else f',apad,atrim=end={end:.6f}'}[a{label}]"
+            f"{'' if end is None else f',apad,atrim=end={end:.6f}'}[a{i}]"
         )
-    return f"{SILENCE},atrim=duration={info.vduration:.3f}[a{label}]"
+    return f"{SILENCE},atrim=duration={info.vduration:.3f}[a{i}]"
 
 
 def _normalize_inputs(
@@ -211,32 +233,52 @@ def _normalize_inputs(
     return chains, fps
 
 
-def _video_chain(i: int, info: MediaInfo, ref: MediaInfo, trim: str = "") -> str:
-    """``[v<i>]`` from input ``i``: ``ref``'s size and rate, BT.709 (see
-    :func:`_normalize_inputs`); ``trim`` (a filter and ",") goes right after the rate."""
+def _video_chain(
+    i: int, info: MediaInfo, ref: MediaInfo, trim: str = "", *, from_input: bool = False
+) -> str:
+    """``[v<i>]`` from ``info``'s clip (:func:`_movie`, turned upright), or with ``from_input``
+    from input ``i`` (``-i``): ``ref``'s size and rate, BT.709 (see :func:`_normalize_inputs`);
+    ``trim`` (a filter and ",") goes right after the rate."""
     w, h, fps = ref.width, ref.height, ref.fps
     color = bt709_filter(info) or (TAG_BT709 if info.color_space == "bt709" else "")
+    source = f"[{i}:V:0]"
+    if not from_input:
+        # A movie source keeps the file's timestamps, an -i input starts at the container
+        # start, which sets where fps takes its frames. And a movie source ends where its last
+        # frame starts, an -i input where it ends, so fps would drop that frame: one clone of
+        # it marks the end.
+        shift = f"setpts=PTS-{info.fstart:.6f}/TB," if info.fstart else ""
+        upright = UPRIGHT.get(info.rotation, "")
+        source = f"{_movie(info, 'V')}{shift}{upright}tpad=stop=1:stop_mode=clone,"
     return (
-        f"[{i}:V:0]scale={w}:{h}:force_original_aspect_ratio=decrease:out_range=tv,"
+        f"{source}scale={w}:{h}:force_original_aspect_ratio=decrease:out_range=tv,"
         f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},{trim}"
         f"{color + ',' if color else ''}format=yuv420p,"
         f"settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
     )
 
 
-def _encode(files: list[Path], graph: str, out: Path) -> None:
-    encode_with_fallback(lambda enc: _encode_with(enc, files, graph, out), "assemble")
+def _run_graph(graph: str, out: Path, args: list[str]) -> None:
+    """Run ffmpeg with ``graph`` as its filter graph and ``args`` (inputs and outputs), the
+    graph read from a hidden script file next to ``out``, removed afterwards, also on failure.
+    A join's graph has a chain per clip: inline, about 100 clips took the command past the
+    32,767 characters Windows allows (#1480)."""
+    script = out.with_name(f".{out.stem.lstrip('.')}.graph.txt")
+    script.write_text(graph, encoding="utf-8")
+    try:
+        run(["ffmpeg", "-y", "-v", "error", *filter_script_args(script), *args])
+    finally:
+        script.unlink(missing_ok=True)
 
 
-def _encode_with(enc: VideoEncoder, files: list[Path], graph: str, out: Path) -> None:
+def _encode(graph: str, out: Path) -> None:
+    encode_with_fallback(lambda enc: _encode_with(enc, graph, out), "assemble")
+
+
+def _encode_with(enc: VideoEncoder, graph: str, out: Path) -> None:
     if enc.upload:  # the graphs end in [v]: hand the frames to the GPU encoder
         graph += f";[v]{enc.upload}[vgpu]"
-    args = ["ffmpeg", "-y", "-v", "error"]
-    for f in files:
-        args += ["-i", str(f)]
-    args += [
-        "-filter_complex",
-        graph,
+    args = [
         "-map",
         "[vgpu]" if enc.upload else "[v]",
         "-map",
@@ -252,7 +294,7 @@ def _encode_with(enc: VideoEncoder, files: list[Path], graph: str, out: Path) ->
         "+faststart",
         str(out),
     ]
-    run(args)
+    _run_graph(graph, out, args)
 
 
 def concat_copy(
@@ -271,36 +313,27 @@ def concat_copy(
     each clip's audio is decoded (its edit list applied), given an edge fade where its
     ``fades`` is > 0 and the ``peaks`` filters (:func:`peak_filters`), and padded/trimmed to
     where its video ends on the join (:func:`cut_audio_ends`). ``-copyts`` keeps the first
-    clip's video at 0, as it is in the clip.
+    clip's video at 0, as it is in the clip. The audio is read inside the filter graph
+    (:func:`_movie`), so the command has one input however many clips there are (#1480).
     """
     listing = out.with_name(f".{out.stem}.concat.txt")
     lines = ["file '" + f.resolve().as_posix().replace("'", "'\\''") + "'" for f in files]
     listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    args = ["ffmpeg", "-y", "-v", "error", "-copyts"]
-    args += ["-f", "concat", "-safe", "0", "-i", str(listing)]
     fades = fades or [0.0] * len(files)
     peaks = peaks or [""] * len(files)
-    for f in files:
-        args += ["-i", str(f)]
     ends = cut_audio_ends(infos)
     chains = [
-        _audio_chain(i + 1, info, fades[i], label=i, peaks=peaks[i], end=ends[i])
-        for i, info in enumerate(infos)
+        _audio_chain(i, info, fades[i], peaks=peaks[i], end=ends[i]) for i, info in enumerate(infos)
     ]
     graph = ";".join(chains) + ";" + "".join(f"[a{i}]" for i in range(len(files)))
-    args += [
-        "-filter_complex",
-        f"{graph}concat=n={len(files)}:v=0:a=1[a]",
-        "-map",
-        "0:V:0",
-        "-map",
-        "[a]",
-        "-c:v",
-        "copy",
-        *AUDIO_OUT,
-    ]
+    args = ["-copyts", "-f", "concat", "-safe", "0", "-i", str(listing)]
+    args += ["-map", "0:V:0", "-map", "[a]", "-c:v", "copy", *AUDIO_OUT]
     try:
-        run([*args, "-movflags", "+faststart", str(out)])
+        _run_graph(
+            f"{graph}concat=n={len(files)}:v=0:a=1[a]",
+            out,
+            [*args, "-movflags", "+faststart", str(out)],
+        )
     finally:
         listing.unlink(missing_ok=True)
 
@@ -319,7 +352,7 @@ def concat_reencode(
     ends with its video."""
     chains, _ = _normalize_inputs(infos, fades, peaks, cut_audio_ends(infos))
     pairs = "".join(f"[v{i}][a{i}]" for i in range(len(files)))
-    _encode(files, ";".join(chains) + f";{pairs}concat=n={len(files)}:v=1:a=1[v][a]", out)
+    _encode(";".join(chains) + f";{pairs}concat=n={len(files)}:v=1:a=1[v][a]", out)
 
 
 def cut_audio_ends(infos: list[MediaInfo]) -> list[float]:
@@ -396,7 +429,7 @@ def crossfade(
     :func:`clip_offsets` follow, so audio that runs on cannot push the later clips late.
 
     :func:`crossfade_copy` is the faster join of the same result; this is its fallback."""
-    _encode(files, ";".join(_crossfade_chains(infos, fade, peaks, audio, fades)), out)
+    _encode(";".join(_crossfade_chains(infos, fade, peaks, audio, fades)), out)
     return fade
 
 
@@ -408,23 +441,18 @@ def _crossfade_chains(
     fades: list[float] | None,
     *,
     video: bool = True,
-    base: int = 0,
 ) -> list[str]:
     """The filter chains of :func:`crossfade` (``[v]`` and ``[a]``), to join with ";".
 
-    ``video=False`` leaves out the video chains (``[a]`` only) and ``base`` shifts the input
-    indexes, for :func:`crossfade_copy`, whose input 0 is the joined video: the audio is the
-    same graph, so it decodes to the same samples."""
+    ``video=False`` leaves out the video chains (``[a]`` only), for :func:`crossfade_copy`:
+    the audio is the same graph, so it decodes to the same samples."""
     if video:
         chains, fps = _normalize_inputs(infos, fades if audio == "cut" else None, peaks)
     else:
         fps = infos[0].fps
         edges = (fades if audio == "cut" else None) or [0.0] * len(infos)
         filters = peaks or [""] * len(infos)
-        chains = [
-            _audio_chain(i + base, info, edges[i], label=i, peaks=filters[i])
-            for i, info in enumerate(infos)
-        ]
+        chains = [_audio_chain(i, info, edges[i], peaks=filters[i]) for i, info in enumerate(infos)]
     last = len(infos) - 1
     joins = per_join(fade, len(infos))
     before, after = [0.0, *joins], [*joins, 0.0]  # each clip's crossfades, 0 for a cut or none
@@ -654,20 +682,22 @@ def _encode_run(
 
     The movie time scale is the clips' too: in the default 1000 Hz, a window that is no whole
     number of milliseconds (44 frames at 60 fps) gets a rounded duration, and the concat
-    demuxer starts the next piece that much early."""
+    demuxer starts the next piece that much early. The clips are ``-i`` inputs, for the
+    first one's ``-ss``; a run holds few clips."""
     fps = infos[0].fps
     half = 0.5 / float(fps)
     offsets = clip_offsets(infos, fade)
     join = per_join(fade, len(infos))[run_.i]
     t0 = offsets[run_.i] + run_.s / float(fps)
-    args, chains = ["ffmpeg", "-y", "-v", "error"], []
+    args: list[str] = []
+    chains = []
     for n, k in enumerate(range(run_.i, run_.j + 1)):
         p = packets[k]
         if k == run_.i and run_.s > 0:  # half a frame early: the keyframe is the first kept
             args += ["-ss", f"{p.key_times[p.keys.index(run_.s)] - half:.6f}"]
         args += ["-i", str(files[k])]
         trim = f"trim=end_frame={run_.e}," if k == run_.j and run_.e < p.frames else ""
-        chains.append(_video_chain(n, infos[k], infos[0], trim))
+        chains.append(_video_chain(n, infos[k], infos[0], trim, from_input=True))
     vprev, last = "v0", run_.j - run_.i
     for n in range(1, last + 1):
         offset = max(offsets[run_.i + n] - t0 - half, 0.0)
@@ -682,8 +712,6 @@ def _encode_run(
     frames = [q.frames for q in packets]
     fade_frames = round(join * float(fps))
     args += [
-        "-filter_complex",
-        graph,
         "-map",
         "[vgpu]" if enc.upload else "[v]",
         "-frames:v",
@@ -699,7 +727,7 @@ def _encode_run(
         str(packets[0].time_base.denominator),
         str(out),
     ]
-    run(args)
+    _run_graph(graph, out, args)
 
 
 def _extract_body(file: Path, body: Body, p: VideoPackets, fps: Fraction, out: Path) -> None:
@@ -852,12 +880,10 @@ def crossfade_copy(
                 encoded += want
             pieces.append((piece, item.end - item.start if isinstance(item, Body) else want))
         _write_pieces(listing, pieces, fps)
-        args = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
-        for f in files:
-            args += ["-i", str(f)]
-        graph = ";".join(_crossfade_chains(infos, fade, peaks, audio, fades, video=False, base=1))
-        run([*args, "-filter_complex", graph, "-map", "0:v:0", "-map", "[a]", "-c:v", "copy",
-             *AUDIO_OUT, "-movflags", "+faststart", str(out)])  # fmt: skip
+        graph = ";".join(_crossfade_chains(infos, fade, peaks, audio, fades, video=False))
+        _run_graph(graph, out, ["-f", "concat", "-safe", "0", "-i", str(listing), "-map", "0:v:0",
+                   "-map", "[a]", "-c:v", "copy", *AUDIO_OUT, "-movflags", "+faststart",
+                   str(out)])  # fmt: skip
         total = sum(frames) - sum(fade_frames)
         if not _piece_ok(out, fps, total, ref, timed=False):  # its audio may run on
             out.unlink(missing_ok=True)

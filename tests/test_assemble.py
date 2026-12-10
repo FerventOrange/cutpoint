@@ -12,8 +12,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from assemble_helpers import SHORT, export_clips
 from conftest import media_info, needs_ffmpeg
-from cutpoint import assemble, encode, ffmpeg_utils, jsonout, sources, timeline
+from cutpoint import assemble, encode, ffmpeg_utils, jsonout, reset_state, sources, timeline
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import MediaInfo, VideoEncoder, find_tool
 
@@ -97,7 +98,7 @@ def test_crossfade_duration_is_whole_frames_between_one_and_the_cap(fade, fps, f
 
 def test_crossfade_passes_one_fade_to_xfade_acrossfade_and_offsets(tmp_path, monkeypatch):
     graphs = []
-    monkeypatch.setattr(assemble, "_encode", lambda _files, graph, _out: graphs.append(graph))
+    monkeypatch.setattr(assemble, "_encode", lambda graph, _out: graphs.append(graph))
     fps = Fraction(24)
     infos = [replace(_info(2.0, 2.0), fps=fps) for _ in range(3)]
     files = [tmp_path / f"00{i}_x.mp4" for i in range(3)]
@@ -247,7 +248,7 @@ def test_assemble_crossfade_length_matches_the_srt_offsets(tmp_path, monkeypatch
 
 def test_crossfade_trims_each_clip_audio_to_its_video(tmp_path, monkeypatch):
     graphs = []
-    monkeypatch.setattr(assemble, "_encode", lambda _files, graph, _out: graphs.append(graph))
+    monkeypatch.setattr(assemble, "_encode", lambda graph, _out: graphs.append(graph))
     infos = [_info(2.14, 2.0), _info(2.0, 2.0)]  # the first clip's audio runs 3.5 frames on
     files = [tmp_path / "001_a.mp4", tmp_path / "002_b.mp4"]
     fade = assemble.crossfade_duration(infos, 0.25)
@@ -644,7 +645,7 @@ def test_assemble_refuses_an_audio_crossfade_at_cuts_before_touching_anything(tm
 
 def test_fade_with_audio_cut_joins_the_audio_at_the_cut_point(tmp_path, monkeypatch):
     graphs = []
-    monkeypatch.setattr(assemble, "_encode", lambda _files, graph, _out: graphs.append(graph))
+    monkeypatch.setattr(assemble, "_encode", lambda graph, _out: graphs.append(graph))
     fps = Fraction(24)
     infos = [replace(_info(2.1, 2.0), fps=fps) for _ in range(3)]
     files = [tmp_path / f"00{i}_x.mp4" for i in range(3)]
@@ -678,7 +679,7 @@ def test_fade_with_audio_cut_joins_the_audio_at_the_cut_point(tmp_path, monkeypa
 
 def test_fade_with_audio_cut_adds_the_edge_fades_of_clips_without_baked_ones(tmp_path, monkeypatch):
     graphs = []
-    monkeypatch.setattr(assemble, "_encode", lambda _files, graph, _out: graphs.append(graph))
+    monkeypatch.setattr(assemble, "_encode", lambda graph, _out: graphs.append(graph))
     monkeypatch.setattr(assemble, "baked_fades", lambda _d, files: [0.25, 0.0])
     infos = [_info(2.0, 2.0), _info(2.0, 2.0)]
     files = [tmp_path / "001_a.mp4", tmp_path / "002_b.mp4"]
@@ -1023,3 +1024,127 @@ def test_assemble_has_no_captions_model_option():
         cli.build_parser().parse_args(["assemble", "clips", "--captions", "--model", "small"])
     assert info.value.code == 2
     assert not hasattr(assemble.JoinOptions(), "caption_model")
+
+
+@pytest.mark.parametrize("join", ["copy", "reencode", "crossfade"])
+def test_a_join_of_300_clips_reads_its_graph_from_a_file(tmp_path, monkeypatch, join):
+    """#1480: each clip added an ``-i`` and a filter chain to the ffmpeg command, so about 100
+    clips took it past the 32,767 characters Windows allows (error 206)."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    files = [tmp_path / "clips" / f"{n:03d}_a-long-dialogue-title-label.mp4" for n in range(300)]
+    infos = [media_info(f, 3.0) for f in files]
+    option = ffmpeg_utils.filter_script_args(Path("graph.txt"))[0]
+    seen: list[tuple[str, Path, str]] = []
+
+    def run(args, **_kw):
+        script = Path(args[args.index(option) + 1])
+        line = subprocess.list2cmdline(ffmpeg_utils.limit_protocols(args))
+        seen.append((line, script, script.read_text(encoding="utf-8")))
+        raise FFmpegError("ffmpeg failed")  # the script goes on a failure too
+
+    monkeypatch.setattr(assemble, "run", run)
+    out = tmp_path / "final.mp4"
+    with pytest.raises(FFmpegError):
+        if join == "copy":
+            assemble.concat_copy(files, out, infos)
+        elif join == "reencode":
+            assemble.concat_reencode(files, infos, out)
+        else:
+            assemble.crossfade(files, infos, out, 0.5)
+    [(line, script, graph)] = seen
+    assert len(line) < 8000
+    assert all(f.name in graph for f in files) and files[0].name not in line
+    assert not script.exists()
+
+
+@pytest.mark.parametrize(
+    ("banner", "major"),
+    [
+        ("ffmpeg version 9.0.2-full_build-www.gyan.dev", 9),
+        ("ffmpeg version n7.1", 7),
+        ("ffmpeg version 6.1.1-3ubuntu5", 6),
+        ("ffmpeg version 5.1.6-0+deb12u1", 5),
+        ("ffmpeg version N-118000-gabc", None),
+        ("ffmpeg version 2025-01-02-git-abc-full_build", None),
+    ],
+)
+def test_ffmpeg_major_reads_release_versions_only(banner, major):
+    assert ffmpeg_utils.ffmpeg_major(f"{banner} Copyright (c) 2000-2026 FFmpeg") == major
+
+
+def test_the_graph_script_option_follows_the_ffmpeg_version(monkeypatch):
+    """ffmpeg 6 has no ``-/filter_complex``; an ffmpeg whose version cannot be read counts as new,
+    as ffmpeg 9 has no ``-filter_complex_script``."""
+    script = Path("graph.txt")
+    monkeypatch.setattr(ffmpeg_utils, "run", lambda *_a, **_k: "ffmpeg version 6.1.1-3ubuntu5")
+    assert ffmpeg_utils.filter_script_args(script) == ["-filter_complex_script", str(script)]
+
+    def fail(*_a, **_k):
+        raise FFmpegError("ffmpeg failed")
+
+    monkeypatch.setattr(ffmpeg_utils, "run", fail)
+    reset_state()
+    assert ffmpeg_utils.filter_script_args(script) == ["-/filter_complex", str(script)]
+
+
+def _ffmpeg(*args: str) -> bytes:
+    run = [find_tool("ffmpeg"), "-v", "error", "-y", *args]
+    return subprocess.run(run, capture_output=True, check=True).stdout
+
+
+def _first_frame(path: Path, width: int, height: int) -> np.ndarray:
+    """The first frame of ``path`` as gray pixels, turned upright as ffmpeg turns an input."""
+    raw = _ffmpeg("-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-")
+    return np.frombuffer(raw, np.uint8).reshape(height, width).astype(float)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("angle", [90, 180, 270])
+def test_a_join_turns_a_rotated_clip_upright_as_an_input_is(tmp_path, monkeypatch, angle):
+    """#1480: a join reads its clips in the graph (movie), whose frames come as stored."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    plain, turned = tmp_path / "plain.mp4", tmp_path / "turned.mp4"
+    src = "testsrc2=s=320x240:r=25:d=1"
+    _ffmpeg("-f", "lavfi", "-i", src, "-c:v", "libx264", "-pix_fmt", "yuv420p", str(plain))
+    _ffmpeg("-display_rotation", str(angle), "-i", str(plain), "-c", "copy", str(turned))
+    files = [turned, plain]
+    infos = [ffmpeg_utils.probe(f) for f in files]
+    if infos[0].rotation != angle:
+        pytest.skip("this ffmpeg writes no display rotation")
+    out = tmp_path / "final.mp4"
+    assemble.concat_reencode(files, infos, out)
+    size = (320, 240) if angle == 180 else (240, 320)
+    assert (ffmpeg_utils.probe(out).width, ffmpeg_utils.probe(out).height) == size
+    got, want = _first_frame(out, *size), _first_frame(turned, *size)
+    assert np.abs(got - want).mean() < 4 < np.abs(got - np.rot90(want, 2)).mean()
+
+
+@needs_ffmpeg
+def test_a_clip_that_starts_late_gives_the_frames_an_input_gives(tmp_path):
+    """A clip whose container starts at 1.41 s and video at 1.43 s: read in the graph, it kept
+    those timestamps, so the 24 fps of a join took other frames from it than from an -i."""
+    clip = tmp_path / "late.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x120:r=30:d=2", "-f", "lavfi", "-i", "sine=d=2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-output_ts_offset", "1.43",
+            str(clip))  # fmt: skip
+    info = ffmpeg_utils.probe(clip)
+    assert info.fstart > 1.4 and info.vstart > 0
+    ref = replace(info, fps=Fraction(24))
+    hashes = [
+        _ffmpeg(*inputs, "-filter_complex", assemble._video_chain(0, info, ref, from_input=found),
+                "-map", "[v0]", "-f", "framemd5", "-").decode()
+        for inputs, found in (([], False), (["-i", str(clip)], True))
+    ]  # fmt: skip
+    assert hashes[0] == hashes[1] and hashes[0].count("\n0,") == 48
+
+
+@needs_ffmpeg
+def test_a_join_reads_a_clip_whose_name_has_graph_characters(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    files = sorted(export_clips(tmp_path, spans=SHORT).glob("0*.mp4"))
+    files[1] = files[1].rename(files[1].with_name("002_it's, a [test]; =%d.mp4"))
+    infos = [ffmpeg_utils.probe(f) for f in files]
+    copy, reencode = tmp_path / "copy.mp4", tmp_path / "reencode.mp4"
+    assemble.concat_copy(files, copy, infos)
+    assemble.concat_reencode(files, infos, reencode)
+    assert _frames(copy) == _frames(reencode) == sum(_frames(f) for f in files)
