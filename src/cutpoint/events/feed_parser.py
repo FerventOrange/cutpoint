@@ -649,6 +649,11 @@ def icon_split(
                 for (lo, hi), (x0, x1, end) in zip(spans, sides, strict=True):
                     side = [x for x in hues[x0:x1] if x is not None]
                     own = _own_hue(side) if side else None
+                    # a hue on too few of the side's coloured columns is no colour to trim by (#1615)
+                    if own is not None and sum(_hue_dist(x, own) <= ICON_HUE_BAND for x in side) < (
+                        ICON_HUE_SHARE * len(side)
+                    ):
+                        own = None
                     if own is not None:
                         lo, hi = _trim_to_colour(text, xs, (lo, hi), hues, own, end)
                     trimmed.append(text[lo:hi].strip())

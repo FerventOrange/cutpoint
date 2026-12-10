@@ -434,6 +434,14 @@ def test_characters_without_colour_at_the_end_are_kept() -> None:
     assert sp is not None and sp.left == "Kipperwood"
 
 
+def test_a_side_whose_own_hue_rests_on_few_columns_is_not_trimmed() -> None:
+    """A side's own hue must hold ICON_HUE_SHARE of its coloured columns to cut a name: here
+    it holds 60 of 100 (6 letters of 10), so the 4 letters in another colour stay (#1615)."""
+    img, text, xs = _strip(T("Kipper", 210), T("wood", 60), GAP, VICTIM)
+    sp = icon_split(img, text, xs)
+    assert sp is not None and sp.left == "Kipperwood"
+
+
 def test_a_name_the_trim_leaves_too_short_is_no_kill() -> None:
     parts = (KILLER, GAP, T("41", 60), T("Zo", 350), F(60, _hue(350)))
     img, text, xs = _strip(*parts)
