@@ -367,7 +367,7 @@ def test_anthropic_messages_api_with_tool_use(monkeypatch) -> None:
     )
     p = AnthropicProvider("", "", 0, KEY)
     assert p.model == "claude-sonnet-5-5" and p.url == "https://api.anthropic.com"
-    assert p.capabilities() == providers.Capabilities(True, False, True)
+    assert p.capabilities() == providers.Capabilities(True, True, True)  # schema: forced tool
     check = wire.sent[0]
     assert check["url"] == "https://api.anthropic.com/v1/models/claude-sonnet-5-5"
     assert check["headers"] == {"anthropic-version": "2023-06-01", "x-api-key": KEY}
@@ -394,6 +394,7 @@ def test_anthropic_messages_api_with_tool_use(monkeypatch) -> None:
         }
     ]
     first = body["tools"][0]
+    assert "tool_choice" not in body  # the AI Chat's tools are offered, never forced
     assert first["name"] == "find_moments"
     assert first["input_schema"] == toolcalls.TOOLS[0]["function"]["parameters"]
     assert reply.text == "Looking."

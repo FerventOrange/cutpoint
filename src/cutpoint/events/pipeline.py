@@ -47,7 +47,7 @@ from cutpoint.events.eventtypes import types_for
 from cutpoint.events.killfeed import OcrParams, detect_ocr_events
 from cutpoint.events.layers import ACTION_CAM_LAYERS, DEFAULT_LAYERS
 from cutpoint.events.menu_spans import ocr_stats_key
-from cutpoint.events.ocr_engine import OcrEngine
+from cutpoint.events.ocr_engine import OcrEngine, clear_engines, engine_cache
 from cutpoint.events.ocr_prefetch import OcrPrefetch
 from cutpoint.events.regions import game_key_for_path, load_preset
 from cutpoint.events.report import kept_dialogue, normalize, write_outputs
@@ -757,7 +757,7 @@ def _ocr_layer(
     layers, force, sources = run.layers, run.force, run.sources
     # the OCR model loads only when a source's footage is read (not for a replay)
     if "ocr" in layers:
-        run.make_engine = prefetch.make_engine if prefetch else functools.cache(OcrEngine)
+        run.make_engine = prefetch.make_engine if prefetch else engine_cache(OcrEngine)
     if not ocr.player_tags and sources and ("ocr" in layers or cached_ocr):
         logger.warning(
             "No player_tags set, so kills and deaths in the HUD cannot be "
@@ -805,7 +805,8 @@ def _ocr_layer(
                     if got is None and prefetch.stuck:  # it outlived close(): not its engine
                         prefetch.wait_for(s.path)  # nor the raw cache of the source it is on
                         if run.make_engine is prefetch.make_engine:
-                            run.make_engine = functools.cache(OcrEngine)
+                            _release_engine(prefetch.make_engine)  # close() keeps its read going
+                            run.make_engine = engine_cache(OcrEngine)
                 evs, st = got or detect_ocr_events(
                     s,
                     ocr,
@@ -881,7 +882,8 @@ def _move_feed(
     if prefetch is not None:
         prefetch.close()
     if prefetch is not None and prefetch.stuck and run.make_engine is prefetch.make_engine:
-        run.make_engine = functools.cache(OcrEngine)  # the stuck worker keeps its engine
+        _release_engine(prefetch.make_engine)  # its lanes exit once its read ends
+        run.make_engine = engine_cache(OcrEngine)  # the stuck worker keeps its engine
     elif run.make_engine is not None:
         _release_engine(run.make_engine)
     game = game_key_for_path(str(s.path), ocr.game, run.project)
@@ -1484,12 +1486,10 @@ def vlm_batches(windows: list[Any], size: int) -> list[list[Any]]:
 
 
 def _release_engine(make_engine: Callable[[], OcrEngine] | None) -> None:
-    """Drop the OCR engine ``make_engine`` (a ``functools.cache``) made, if it made one, so
+    """Drop the OCR engine ``make_engine`` (an ``engine_cache``) made, if it made one, so
     its memory is free before the next layers load their models. The next call of
     ``make_engine`` makes a new one."""
-    if getattr(make_engine, "cache_info", None) is None:
-        return
-    make_engine.cache_clear()  # type: ignore[attr-defined]
+    clear_engines(make_engine)
 
 
 def _telemetry_layer(

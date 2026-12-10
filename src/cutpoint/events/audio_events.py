@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 
 from cutpoint import cache, memguard
+from cutpoint.errors import UserError
 from cutpoint.events import paths
 from cutpoint.events.common import Source, free_torch, iter_audio_blocks, layer_cache_path
 
@@ -146,9 +147,8 @@ def _import_panns_models() -> types.ModuleType:
         return sys.modules["panns_inference.models"]
     spec = importlib.util.find_spec("panns_inference")
     if spec is None or not spec.submodule_search_locations:
-        from cutpoint.extras import missing_module_message  # noqa: PLC0415
-
-        raise ImportError(missing_module_message("panns_inference"))
+        # the CLI reports it as missing_extra with the install hint, as a failed import (#1498)
+        raise ModuleNotFoundError("No module named 'panns_inference'", name="panns_inference")
     if "panns_inference" not in sys.modules:
         pkg = types.ModuleType("panns_inference")
         pkg.__path__ = list(spec.submodule_search_locations)
@@ -197,7 +197,7 @@ class PannsDetector:
                 ),
                 "",
             )
-            raise RuntimeError(
+            raise UserError(
                 f"{paths.panns_ckpt()} cannot be loaded safely (it holds more than weights"
                 f"{': ' + detail if detail else ''}); delete it and run cutpoint setup --only panns"
             ) from e

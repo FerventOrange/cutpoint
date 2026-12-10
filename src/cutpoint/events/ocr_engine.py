@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import queue
@@ -63,6 +64,9 @@ def _char_shares(engine: Any, img: np.ndarray) -> list[tuple[str, float, list[fl
         return None
 
 
+POOL_PREFIX = "ocr-lane"  # thread_name_prefix of an engine's lane pool
+
+
 class OcrEngine:
     """Thin wrapper around RapidOCR (onnxruntime, CPU).
 
@@ -100,7 +104,7 @@ class OcrEngine:
         self._free: queue.SimpleQueue[Any] = queue.SimpleQueue()  # the engines not in use
         for e in engines:
             self._free.put(e)
-        self._pool = ThreadPoolExecutor(self.lanes, "ocr-lane") if self.lanes > 1 else None
+        self._pool = ThreadPoolExecutor(self.lanes, POOL_PREFIX) if self.lanes > 1 else None
 
     @contextlib.contextmanager
     def _lane(self) -> Iterator[Any]:
@@ -114,9 +118,32 @@ class OcrEngine:
     def map(self, fn: Callable[[Any], Any], items: Sequence[Any]) -> list[Any]:
         """``fn`` of every item, in order; on the lanes at once when there are several.
         ``fn`` may make OCR calls of this engine but not call :meth:`map` again."""
-        if self._pool is None or len(items) < 2:
+        pool = self._pool
+        if pool is None or len(items) < 2:
             return [fn(x) for x in items]
-        return list(self._pool.map(fn, items))
+        futures = []
+        try:
+            for x in items:
+                futures.append(pool.submit(fn, x))
+        except RuntimeError:  # closed by another thread meanwhile: the rest on this one
+            pass
+        return [f.result() for f in futures] + [fn(x) for x in items[len(futures) :]]
+
+    def close(self) -> None:
+        """Shut the lane pool down (#1480). Idempotent. Work already submitted still
+        finishes (``wait=False, cancel_futures=False``: this never blocks, and an engine
+        another thread is still reading with is not cut off); the idle threads exit, and a
+        later :meth:`map` runs on the calling thread. The OCR engines are freed with the
+        object."""
+        pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=False)
+
+    def __enter__(self) -> OcrEngine:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     def detect(self, bgr: np.ndarray, scale: float = 1.0) -> list[list]:
         """Text boxes only (no recognition), used by the "det" gate.
@@ -211,4 +238,36 @@ class SharedOcr:
     def release(self) -> None:
         """Drop the engine; the next call builds a new one."""
         with self._lock:
-            self._engine = None
+            engine, self._engine = self._engine, None
+        if engine is not None and (close := getattr(engine, "close", None)) is not None:
+            close()
+
+
+def engine_cache(make: Callable[[], Any]) -> Callable[[], Any]:
+    """A ``functools.cache`` of ``make`` that remembers what it made, so
+    :func:`clear_engines` can close it (#1480)."""
+    made: list[Any] = []
+
+    def build() -> Any:
+        engine = make()
+        made.append(engine)
+        return engine
+
+    cached = functools.cache(build)
+    cached.made = made  # type: ignore[attr-defined]
+    return cached
+
+
+def clear_engines(make_engine: Callable[[], Any] | None) -> None:
+    """Drop the engines an :func:`engine_cache` made: close each, then clear the cache, so
+    the next call makes a new one. Does nothing for another callable. An engine a running
+    read still holds finishes its work (:meth:`OcrEngine.close` does not cut it off)."""
+    if getattr(make_engine, "cache_info", None) is None:
+        return
+    made: list[Any] = getattr(make_engine, "made", [])
+    engines, made[:] = list(made), []
+    for engine in engines:
+        close = getattr(engine, "close", None)
+        if close is not None:
+            close()
+    make_engine.cache_clear()  # type: ignore[union-attr]

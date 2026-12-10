@@ -326,6 +326,24 @@ def test_a_broken_reply_is_unusable_not_its_nested_object(text):
     assert vlm_windows.parse_reply(text) is None
 
 
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ('```json\n[{"kind": "scoreboard"}, {"kind": "clock"}]\n```',
+         [{"kind": "scoreboard"}, {"kind": "clock"}]),  # a list, never its first item
+        ('Here they are:\n```\n{"elements": []}\n```\nDone.', {"elements": []}),
+        ('[{"kind": "scoreboard"}] are the overlays.', [{"kind": "scoreboard"}]),
+        ('Rated [0-10]: {"score": 7}', {"score": 7}),  # no JSON at the bracket
+        ('The score is {"score": 7} out of 10.', {"score": 7}),
+        ("I see a scoreboard at the top of the frame.", None),
+        ('{"elements": [{"kind": "gauge"}]}', {"elements": [{"kind": "gauge"}]}),
+    ],
+)  # fmt: skip
+def test_vision_reply_is_the_whole_fenced_or_top_level_value(text, want):
+    """#1639: a fenced block or a top-level list is parsed whole; prose is no JSON."""
+    assert vision._json_object(text) == want
+
+
 def test_vision_reply_object_is_the_one_at_the_first_brace():
     """Review F1: a malformed outer object still raises; what follows a valid one is ignored."""
     with pytest.raises(json.JSONDecodeError):

@@ -491,7 +491,9 @@ def _purge_audio(src: Path, cdir: Path, why: str, extra: tuple[str, ...] = ()) -
     return True
 
 
-def _audio_clock(src: Path, info: MediaInfo, offset: float, cdir: Path) -> None:
+def _audio_clock(
+    src: Path, info: MediaInfo, offset: float, cdir: Path, tracks: Sequence[int] | None = None
+) -> None:
     """Make the cached analysis WAV in ``cdir`` one read on the container's clock (#1056).
 
     A WAV made before :data:`CLOCK_FILE` existed left out the stretch where a forward jump in
@@ -500,12 +502,13 @@ def _audio_clock(src: Path, info: MediaInfo, offset: float, cdir: Path) -> None:
     WAV is removed with every cache made from it and the length-only record, so it is
     extracted again once. A WAV of full length, or one cut short by a read error ffmpeg
     reported, is kept; either way :data:`CLOCK_FILE` is written, so the check is made once.
-    ``info`` is the probe of the file the WAV is read from (the copy of a repaired source).
+    ``info`` is the probe of the file the WAV is read from (the copy of a repaired source);
+    the WAV is measured against the end of the ``tracks`` it mixes (:func:`_audio_end`).
     """
     wav = cdir / "audio16k.wav"
     if not wav.exists() or (cdir / CLOCK_FILE).exists():
         return
-    short = (info.duration - offset) - wav_duration(wav)
+    short = (_audio_end(info, tracks) - offset) - wav_duration(wav)
     saved = load_read_errors(cdir)
     if short > SHORTFALL_FLOOR_S and not (saved and saved.get("messages")):
         why = f"left out {short:.1f} s where the timestamps jump"
@@ -1134,29 +1137,51 @@ class SourceResult:
     avail: frozenset[str] | None = None
 
 
+def _audio_end(info: MediaInfo, tracks: Sequence[int] | None) -> float:
+    """Where the analysis audio mixing ``tracks`` (None: every track) ends, from the container
+    start: the end of its longest track, so a recording whose audio stops before its picture
+    is not short (#1510). The container's length when a track has no probed length (MKV), and
+    never past it. A cut-off file keeps the lengths its header gives, so it is still short."""
+    ends = info.audio_ends
+    picked = [
+        ends[i] if i < len(ends) else None for i in (range(len(ends)) if tracks is None else tracks)
+    ]
+    known = [e for e in picked if e is not None]
+    if not known or len(known) < len(picked):
+        return info.duration
+    return min(max(known), info.duration)
+
+
 def _shortfall_limit(expected: float) -> float:
     """Missing audio (s) that counts as truncation: ~2 s or 1%, whichever is less."""
     return max(SHORTFALL_FLOOR_S, min(SHORTFALL_S, SHORTFALL_FRAC * expected))
 
 
 def check_read(
-    src: Path, info: MediaInfo, offset: float, wav: Path, cdir: Path, res: ProgressResult | None
+    src: Path,
+    info: MediaInfo,
+    offset: float,
+    wav: Path,
+    cdir: Path,
+    res: ProgressResult | None,
+    tracks: Sequence[int] | None = None,
 ) -> dict[str, Any] | None:
     """Detect a read error from ffmpeg's messages and the extracted audio length.
 
     ffmpeg exits 0 after "Error during demuxing" / I/O errors and leaves a
     truncated WAV, so both signals are checked. With a cached WAV (``res`` is
     None) the record saved at extraction time is reused, or, for WAVs cached
-    before this check existed, only the length is compared.
+    before this check existed, only the length is compared. The length expected is the end
+    of the longest of the ``tracks`` the WAV mixes (:func:`_audio_end`).
 
     Returns:
         The read-error record (also saved as ``read_errors.json`` in ``cdir``),
         or None if the audio is complete.
     """
     saved = load_read_errors(cdir)
-    if res is None and saved is not None:
+    if res is None and saved is not None and saved.get("messages"):
         return saved
-    expected = info.duration - offset
+    expected = _audio_end(info, tracks) - offset
     got = wav_duration(wav)
     short = expected - got
     messages = (
@@ -1165,6 +1190,8 @@ def check_read(
     if not messages and short <= _shortfall_limit(expected):
         (cdir / READ_ERRORS_FILE).unlink(missing_ok=True)  # stale record from a bad read
         return None
+    if res is None and saved is not None:
+        return saved  # a length-only record that is still short keeps its resumed_at
     record = {
         "source": str(src),
         "offset": round(offset, 3),
@@ -1323,14 +1350,14 @@ def analyze_source(
                 report(EXTRACT_SHARE + (1 - EXTRACT_SHARE) * at(frac))
 
         tracks = _analysis_tracks(src, io, info, cdir)
-        _audio_clock(src, info, offset, cdir)
+        _audio_clock(src, info, offset, cdir, tracks)
         made = not wav.exists() or cached_transcript(tr, cdir) is None
         if not wav.exists():
             with _watch_extract(wav, span, extracted if report else None):
                 res = extract_audio(io, wav, info, start=offset, tracks=tracks)
             _write_clock(cdir)
         tick("audio_extract_s", t0)
-        read_error = check_read(src, info, offset, wav, cdir, res)
+        read_error = check_read(src, info, offset, wav, cdir, res, tracks)
         if read_error:
             warn_read_error(src, read_error, recover)
             span = read_error["audio_s"]  # analyse only what was actually read
@@ -3222,16 +3249,18 @@ def _summarize_read_errors(results: Sequence[SourceResult], opts: AnalyzeOptions
     if bad:
         for r in bad:
             rec = r.read_error or {}
-            logger.warning(
-                "READ ERROR SUMMARY: %s stopped at %s%s",
-                r.info.path.name,
-                clock(rec["failure_time"]),
+            outcome = (
                 f", resumed at {clock(rec['resumed_at'])}"
                 if rec.get("resumed_at")
                 else " (not recovered; use --recover)"
                 if not opts.recover
-                else " (could not recover)",
+                else " (could not recover)"
             )
+            message = (
+                f"READ ERROR SUMMARY: {r.source.name} stopped at "
+                f"{clock(rec['failure_time'])}{outcome}"
+            )
+            jsonout.log_warn("read_stopped_early", message, [r.source], logger=logger)
 
 
 def _highlights_record(

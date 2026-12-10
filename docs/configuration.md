@@ -298,8 +298,10 @@ and `360 analyze` ends with the pass of `cutpoint cache --max-size` (see
 until the cache folder holds the cap or less. It never removes the folders of projects in the
 projects folder, folders in use or the run's own sources; a removed folder is made again when its
 source is analysed again, which can take minutes to hours. When the cap cannot be met, a
-`cache_over_cap` WARNING says how much is left over and why. An invalid value is a WARNING
-(`cache_cap_failed`) and no pass, and so is a pass that fails; neither fails the command.
+`cache_over_cap` WARNING says how much is left over and why. A value that is not a string or a
+number stops every command with one ERROR (exit 1). A string or number that is not a valid size
+is a WARNING (`cache_cap_failed`) and no pass, and so is a pass that fails; neither fails the
+command.
 
 ### memory_guard
 
