@@ -850,3 +850,97 @@ def test_label_prompts_of_16x9_footage_are_as_before(tmp_path):
     assert got == [feed_labels._PROMPT.format(n=4, where=w) for w in wheres]
     p = {"x": 1500, "y": 100, "w": 300, "h": 100}
     assert feed_labels._key("m", p, [], FULL) == feed_labels._key("m", p, [])
+
+
+# --------------------------------------------------------------------------- the top-up (#1594)
+
+
+def _centre_boxes(pic: Picture) -> list[dict[str, Any]]:
+    """One box in each of the 24 centre cells of the 8 x 6 grid of ``pic`` (a menu's text)."""
+    cw, ch = pic.w / 8, pic.h / 6
+    return [
+        box(
+            "Menu entry", int(pic.x + cw * gx + cw / 2) - 20, int(pic.y + ch * gy + ch / 2) - 10, 40
+        )
+        for gx in range(1, 7)
+        for gy in range(1, 5)
+    ]
+
+
+def _topped_up_frames(
+    home: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], menu: list[dict[str, Any]]
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Run ``pipeline._discover``'s top-up over one source whose saved discovery frames are
+    ``size`` px, with one frame of ``menu`` boxes among six of HUD text along the top. Returns
+    the ids of the frames :func:`hud_map.top_up` gets and the saved records."""
+    from cutpoint import paths  # noqa: PLC0415
+    from cutpoint.events import pipeline  # noqa: PLC0415
+    from cutpoint.imageio import write_jpeg  # noqa: PLC0415
+    from test_hud_map import _hud, _installed, _TopMapper  # noqa: PLC0415
+
+    project = home / "proj"
+    folder = project / "discovery" / "zonewar"
+    (folder / "frames").mkdir(parents=True)
+    src = _src(home, "session.mp4")
+    rng = np.random.default_rng(1594)
+    w, h = size
+    recs = []
+    for k in range(7):
+        img = np.zeros((h, w, 3), np.uint8)
+        if size == LB_SIZE:
+            img[LB_TOP : LB_TOP + LB_H] = rng.integers(40, 255, (LB_H, w, 3), np.uint8)
+        else:
+            img[:] = rng.integers(40, 255, (h, w, 3), np.uint8)
+        write_jpeg(folder / "frames" / f"f{k}.jpg", img, 80)
+        hud = [box("Score", 20 + 60 * i, 10, 40) for i in range(20)]
+        recs.append(
+            {
+                "id": f"{discover.src_key(src)}@{k * 1.5:.1f}",
+                "source": src.name,
+                "src_key": discover.src_key(src),
+                "t": k * 1.5,
+                "burst": 0,
+                "k": k,
+                "frame": f"f{k}.jpg",
+                "boxes": menu if k == 3 else hud,
+            }
+        )
+    (folder / "ocr.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+    _installed(paths.presets_dir())
+
+    def fake(srcs: Any, out: Path, game: str, params: Any, on_frame: Any = None, **kw: Any):
+        disc = {"frames": [r["id"] for r in recs], "hud_map": _hud()}
+        return {"regions": [], "discovery": disc}
+
+    got: list[list[str]] = []
+
+    def spy(data: Any, hud: Any, frames: list[dict[str, Any]]):
+        got.append([f["id"] for f in frames])
+        return data, {}
+
+    monkeypatch.setattr(discover, "discover_regions", fake)
+    monkeypatch.setattr(hud_map, "top_up", spy)
+    pipeline._discover(
+        project, [src], OcrParams(game="zonewar"), None, 1, "user", hud_mapper=_TopMapper()
+    )
+    assert len(got) == 1
+    return got[0], recs
+
+
+def test_the_top_up_finds_a_menu_on_the_letterboxed_picture(home, monkeypatch):
+    """A frame whose text fills the centre of the picture inside the black bars is a menu in
+    the top-up as in the main pass (its records carry no picture on disk)."""
+    ids, recs = _topped_up_frames(home, monkeypatch, LB_SIZE, _centre_boxes(LETTERBOX))
+    assert ids == [r["id"] for r in recs if r["k"] != 3]
+
+
+def test_the_top_up_of_16x9_footage_is_as_before(home, monkeypatch):
+    """No picture is added to 16:9 records: the menu test is the reference grid's, so text
+    that covers only a sixth of its centre (4 of the 24 cells) stays, and a full-frame menu goes."""
+    ids, recs = _topped_up_frames(home, monkeypatch, (1280, 720), _centre_boxes(LETTERBOX))
+    assert ids == [r["id"] for r in recs]
+
+
+def test_the_top_up_of_16x9_footage_still_drops_a_full_frame_menu(home, monkeypatch):
+    ids, recs = _topped_up_frames(home, monkeypatch, (1280, 720), _centre_boxes(FULL))
+    assert ids == [r["id"] for r in recs if r["k"] != 3]

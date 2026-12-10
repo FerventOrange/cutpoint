@@ -893,7 +893,10 @@ class DiscoverRun:
             why = None if proposal is not None else mapper.ready()
             if why is None:
                 why = self._top_up(
-                    game, existing, proposal or self._discover(game, srcs, existing, topping=True)
+                    game,
+                    srcs,
+                    existing,
+                    proposal or self._discover(game, srcs, existing, topping=True),
                 )
         finally:
             mapper.release()
@@ -906,7 +909,9 @@ class DiscoverRun:
                 why,
             )
 
-    def _top_up(self, game: str, existing: Any, proposal: dict[str, Any] | None) -> str | None:
+    def _top_up(
+        self, game: str, srcs: list[Any], existing: Any, proposal: dict[str, Any] | None
+    ) -> str | None:
         """Add the vision HUD map of ``proposal`` (a discovery over the existing preset) to the
         installed discovered preset ``existing`` (:func:`cutpoint.events.hud_map.top_up`),
         written atomically. Returns why there was no map to add (the model answered for no
@@ -925,8 +930,13 @@ class DiscoverRun:
         if mapped is not None and not vision_map.stale_empty_map(mapped):
             return None  # another run topped it up meanwhile
         ids = set(disc.get("frames") or [])
-        recs = discover.read_ocr_samples(self.project / "discovery" / game / "ocr.jsonl")
-        frames = discover.gameplay_frames([f for f in recs if f["id"] in ids], self.params)
+        folder = self.project / "discovery" / game
+        recs = discover.read_ocr_samples(folder / "ocr.jsonl")
+        # the records carry no picture: give a letterboxed source's its own, as the main pass does
+        picked = discover._add_pictures(
+            [f for f in recs if f["id"] in ids], srcs, folder / "frames"
+        )
+        frames = discover.gameplay_frames(picked, self.params)
         new, changes = vision_map.top_up(data, got, frames)
         try:
             cache.save_json(existing.path, new)
