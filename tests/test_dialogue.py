@@ -349,14 +349,84 @@ def test_a_stretch_found_in_two_overlapping_pieces_is_one(tmp_path):
 
     def answer(prompt: str):
         # lines 44-46 are in pieces 0 and 1 only
-        return {"moments": [moment(44, 46)]} if "\n46: " in prompt else {"moments": []}
+        return {"moments": [moment(44, 46)]} if "\n46 [" in prompt else {"moments": []}
 
     backend, prompts = fake_backend(answer, workers=2)
     read = dialogue.read_source(src, lines, backend)
     assert len(prompts) == read.pieces == 3
     assert [(s["first_line"], s["last_line"]) for s in read.stretches] == [(44, 46)]
     assert read.failed == 0 and not read.cached
-    assert prompts[0].startswith(dialogue.PROMPT) and "0: line 0" in prompts[0]
+    assert prompts[0].startswith(dialogue.PROMPT) and "0 [0:00]: line 0" in prompts[0]
+
+
+def test_piece_text_shows_each_line_with_its_time_from_the_pieces_first_line():
+    lines = [(125.0, 128.0, "first"), (130.4, 133.0, "second"), (189.9, 192.0, "third")]
+    assert dialogue.piece_text(lines, [0, 1, 2]) == (
+        "0 [0:00]: first\n1 [0:05]: second\n2 [1:04]: third"
+    )
+    assert dialogue.piece_text(lines, []) == ""
+
+
+def test_piece_times_are_floored_so_a_later_line_never_shows_an_earlier_time():
+    lines = [(10.0, 11.0, "a"), (10.99, 12.0, "b"), (11.0, 12.0, "c"), (69.99, 70.5, "d")]
+    shown = [
+        row.split(" ")[1].rstrip(":")
+        for row in dialogue.piece_text(lines, [0, 1, 2, 3]).split("\n")
+    ]
+    assert shown == ["[0:00]", "[0:00]", "[0:01]", "[0:59]"]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "shown"),
+    [
+        (0, "0:00"),
+        (59.9, "0:59"),
+        (60, "1:00"),
+        (3599, "59:59"),
+        (3600, "1:00:00"),
+        (3725, "1:02:05"),
+    ],
+)
+def test_clock_is_m_ss_and_h_mm_ss_from_an_hour(seconds, shown):
+    assert dialogue._clock(seconds) == shown
+
+
+def test_piece_text_keeps_the_line_ids_and_a_later_piece_starts_at_zero():
+    lines = talk_lines(100)  # lines at 0..990 s
+    later = dialogue.split_pieces(lines)[1]
+    assert later[0] > 0
+    rows = dialogue.piece_text(lines, later).split("\n")
+    assert rows[0] == f"{later[0]} [0:00]: line {later[0]}"
+    assert [r.split(" ")[0] for r in rows] == [str(i) for i in later]
+    gappy = [3, 7, 8]  # ids are line indexes, not positions
+    text = dialogue.piece_text(lines, gappy)
+    assert text == "3 [0:00]: line 3\n7 [0:40]: line 7\n8 [0:50]: line 8"
+
+
+def test_the_prompt_explains_the_times_and_the_reading_sends_the_timed_lines(tmp_path):
+    assert "[m:ss]" in dialogue.PROMPT and "time" in dialogue.PROMPT
+    assert "[m:ss]" in dialogue.prompt("a night with friends")
+    src = write(tmp_path / "a.mp4")
+    lines = talk_lines(3)
+    backend, prompts = fake_backend(lambda _p: {"moments": []})
+    dialogue.read_source(src, lines, backend)
+    (sent,) = prompts
+    assert "[m:ss]" in sent
+    assert "\n0 [0:00]: line 0\n1 [0:10]: line 1\n2 [0:20]: line 2" in sent
+
+
+def test_a_reading_cached_with_untimed_lines_is_read_again(tmp_path, monkeypatch):
+    src = write(tmp_path / "a.mp4")
+    lines = talk_lines(10)
+    backend, prompts = fake_backend(lambda _p: {"moments": [moment(1, 3, rating=9)]})
+    assert dialogue.PROMPT_VERSION == 4
+    with monkeypatch.context() as m:
+        m.setattr(dialogue, "PROMPT_VERSION", 3)  # the version before the times
+        old = dialogue._cache_path(src, lines, backend)
+        cache.save_json(old, {"version": 3, "stretches": [stretch(10.0, 40.0)]})
+    assert dialogue._cache_path(src, lines, backend) != old
+    first = dialogue.read_source(src, lines, backend)
+    assert len(prompts) == 1 and not first.cached
 
 
 def test_a_reading_is_taken_from_the_cache_until_the_transcript_or_model_changes(tmp_path):
@@ -398,7 +468,7 @@ def test_a_failed_piece_is_skipped_and_the_reading_is_not_cached(tmp_path, caplo
     fail = [True]
 
     def answer(prompt: str):
-        if "\n80: " in prompt and "\n40: " not in prompt and fail[0]:  # the last piece
+        if "\n80 [" in prompt and "\n40 [" not in prompt and fail[0]:  # the last piece
             return None
         return {"moments": [moment(2, 4)]}
 
@@ -455,8 +525,8 @@ def test_the_context_goes_before_the_transcript_and_into_the_cache_key():
     words = "a {raid} night <with> friends"
     text = dialogue.prompt(words)
     assert text.count("<description>") == 1 and "a {raid} night with friends" in text
-    assert text.index("<description>") < text.index("Transcript, one numbered line each:")
-    assert text.endswith(dialogue.PROMPT.rpartition("Transcript, one numbered line each:")[2])
+    assert text.index("<description>") < text.index(dialogue.TRANSCRIPT_HEADER)
+    assert text.endswith(dialogue.PROMPT.rpartition(dialogue.TRANSCRIPT_HEADER)[2])
     lines = talk_lines(5)
     key = dialogue.cache_key(lines, "k", words)
     assert key != dialogue.cache_key(lines, "k")
@@ -776,7 +846,7 @@ def test_analyze_without_event_layers_reads_the_dialogue_and_writes_the_events(
     run.segments = SPEECH
     prompts = with_model(monkeypatch, {"moments": [moment(0, 1, rating=9, what="a bit")]})
     run.go("gaming")
-    assert len(prompts) == 1 and "0: something was said" in prompts[0]
+    assert len(prompts) == 1 and "0 [0:00]: something was said" in prompts[0]
     doc = json.loads((run.proj / "events.json").read_text(encoding="utf-8"))
     (ev,) = [e for e in doc["events"] if report.is_dialogue(e)]
     assert (ev["start"], ev["end"], ev["confidence"]) == (1.0, 9.0, 0.9)
