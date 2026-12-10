@@ -1,6 +1,7 @@
 """``analyze.snap`` and ``_snap_sentences`` bisect one index of the part's words and sentence
 edges instead of scanning every word per candidate (#1085, A685): they must snap to the same
-floats as the old scans, frozen here (synthetic transcripts, seeded)."""
+floats as the old scans, frozen here (synthetic transcripts, seeded). Whole stretches snap
+outward only (#1657), mirrored here."""
 
 from __future__ import annotations
 
@@ -64,6 +65,16 @@ def _old_snap(c, cuts, segments, duration, style) -> None:
     for attr in ("start", "end"):
         t = getattr(c, attr)
         near = [x for x in cuts if abs(x - t) <= SNAP_REACH_S]
+        if c.whole:
+            near = [
+                x
+                for x in near
+                if (
+                    x <= c.peak_t
+                    if attr == "start"
+                    else t <= x <= t + _gap_after(t, flat_words(segments))
+                )
+            ]
         if near:
             setattr(c, attr, min(near, key=lambda x: abs(x - t)))
     if style.snap_sentences and not c.whole:

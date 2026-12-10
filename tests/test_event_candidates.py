@@ -1517,3 +1517,56 @@ def test_a_lead_in_trim_leaves_the_peak_that_is_inside_the_span(settle):
     out = settle([stretch(80.0, 130.0), stretch(129.5, 170.0, peak_t=150.0)], get_style("gaming"))
     assert spans_of(out) == [(80.0, 130.0), (130.0, 170.0)]
     assert out[1].peak_t == 150.0
+
+
+def _talk_segments() -> list[dict[str, Any]]:
+    words = [{"word": f"w{i}", "start": 20.0 + i * 0.4, "end": 20.3 + i * 0.4} for i in range(10)]
+    return [{"start": 20.0, "end": 23.9, "text": "w", "words": words}]
+
+
+@pytest.mark.parametrize(
+    ("cut", "start"),
+    [(20.1, 19.2), (19.5, 19.5)],  # after the first word: ignored; inside the lead-in: used
+)
+def test_a_dialogue_stretch_start_snaps_to_a_cut_only_before_its_first_word(cut, start):
+    c = stretch(19.2, 40.0, peak_t=20.0)
+    analyze.snap(c, [cut], [], 60.0, get_style("gaming"))
+    assert c.start == pytest.approx(start)
+
+
+@pytest.mark.parametrize(
+    ("cut", "end"),
+    [(39.5, 40.0), (40.5, 40.5)],  # before where it ends: ignored; after: used
+)
+def test_a_dialogue_stretch_end_snaps_to_a_cut_only_outward(cut, end):
+    c = stretch(19.0, 40.0, peak_t=20.0)
+    analyze.snap(c, [cut], [], 60.0, get_style("gaming"))
+    assert c.end == pytest.approx(end)
+
+
+def test_word_edges_never_move_a_dialogue_stretch_start_past_its_first_word():
+    c = stretch(20.15, 24.0, peak_t=20.0)  # inside the first word
+    analyze.snap(c, [], _talk_segments(), 60.0, get_style("gaming"))
+    assert c.start <= 20.0
+
+
+def test_an_ordinary_window_still_snaps_to_a_cut_after_its_peak():
+    c = window(20.0, 40.0, peak_t=20.0)
+    analyze.snap(c, [20.5, 39.5], [], 60.0, get_style("gaming"))
+    assert (c.start, c.end) == (pytest.approx(20.5), pytest.approx(39.5))
+
+
+def test_a_cut_inside_the_next_stretchs_first_word_does_not_stretch_the_one_before():
+    part = grid()
+    words = [{"word": "w", "start": 30.8, "end": 31.2}]
+    part.signals.segments = [{"start": 30.8, "end": 31.2, "text": "w", "words": words}]
+    part.signals.cuts = [30.85]
+    seeds = [
+        scoring.Seed("dialogue", 10.0, 29.9, 19.9, whole=True),
+        scoring.Seed("dialogue", 30.8, 40.0, 9.2, whole=True),
+    ]
+    a, b = sorted(
+        analyze.nominate_candidates(part, get_style("gaming"), seeds, []), key=lambda c: c.start
+    )
+    assert a.end == pytest.approx(29.9)
+    assert b.start == pytest.approx(29.9)  # its lead-in, trimmed to where A ends
