@@ -92,7 +92,7 @@ So do these combinations:
 
 | `warnings[].code` | Command | Meaning |
 |---|---|---|
-| `resume_sources_changed` | `resume` | Sources of the recorded run are missing now; `files` names them |
+| `resume_sources_changed` | `resume` | Sources of the recorded run are missing now (one found through `source_remap` is not); `files` names them |
 | `resume_clips_kept` | `resume` | The record is a `partial` `edit` whose clips were already exported: they are kept and come from the ranking before the failed step; to export them again run `clips <project> --force` (or `assemble <project>`); `files` names the project |
 | `resume_args_changed` | `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` | The run replaced the `progress.json` of an interrupted or `low_memory` run with a different command or options; `files` names `<project>/progress.json` |
 | `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files the old manifest does not list stayed in the folder (the message names clips renamed during review); `assemble` includes them |
@@ -2491,7 +2491,7 @@ Statuses that are resumed: `interrupted` (also `running` with a dead process), `
 `low_memory` and `partial` (the run finished, but a step ended `failed` while the run went on, for
 example the HUD text of one source could not be read; the others are cached, so the re-run is
 fast). Status `done` logs `nothing to resume` and exits 0. Sources of the record that
-are missing now log a WARNING (`resume_sources_changed`); the run continues. Resuming a
+are missing now (not one found through `source_remap`) log a WARNING (`resume_sources_changed`); the run continues. Resuming a
 `partial` `edit` keeps the clips it already exported and says so (`resume_clips_kept`, also in
 `--dry-run`). A project folder
 from someone else replays their recorded command, whose inputs are paths on your machine that

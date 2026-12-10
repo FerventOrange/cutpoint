@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `reset_state` resets the remaining failure and logged-once flags, and each 360 preview tries the GPU encoder again (#1480).
+- `resume` and `edit` find recorded sources that were moved and remapped (#1480).
+- A funny or heated talk stretch keeps its whole span when another moment overlaps it: the other moment is shortened or dropped instead, and a stretch overlapping an earlier one only by its lead-in starts where that ends (#1479).
 - OCR worker threads are shut down when the OCR engine is released (#1480).
 - The subscription proxy reuses its installed binary and closes its connections (#1480).
 - One slow vision request no longer ends the events VLM layer; two timeouts without an answer between them do (#1480).
