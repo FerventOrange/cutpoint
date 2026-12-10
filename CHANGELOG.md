@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The vision rating's log line shortens the model's label (#1671).
+- A funny or heated talk stretch no longer loses its first or last words to a nearby scene cut (#1657).
 - `360 scan` and `360 analyze --scan` find a moved folder through `source_remap` (#1659).
 - Model reply warnings no longer show the reply text; it is logged with -v (#1648).
 - The visual layer decodes only the keyframe gaps of a source again at 1 fps, not the whole source (#1480).
