@@ -1385,3 +1385,108 @@ def test_repeat_weights_hold_for_a_copy_of_the_events():
         cand, copy.deepcopy(ev), DEFAULT_EVENT_TYPES, style="gaming", repeat=w
     )
     assert same == copied == scoring.event_boost(cand, ev, DEFAULT_EVENT_TYPES, style="gaming")
+
+
+# --- a dialogue stretch keeps its span; ordinary windows yield (#1479)
+def window(
+    start: float, end: float, peak_t: float | None = None, **kind: bool
+) -> analyze.Candidate:
+    return analyze.Candidate(
+        Path(SRC), start, end, (start + end) / 2 if peak_t is None else peak_t, 0.0, {}, **kind
+    )
+
+
+def stretch(start: float, end: float, **kind: bool) -> analyze.Candidate:
+    return window(start, end, **{"whole": True, **kind})
+
+
+def spans_of(cands: list[analyze.Candidate]) -> list[tuple[float, float]]:
+    return [(c.start, c.end) for c in cands]
+
+
+# the floor of both is half the style's min_len (gaming: 4 s)
+SETTLERS = pytest.mark.parametrize("settle", [analyze._merge, analyze._resolve_overlaps])
+
+
+def test_a_dialogue_stretch_after_a_kill_window_keeps_its_start():
+    style = get_style("gaming")
+    stretch_start, stretch_end = 94.0, 120.0
+    seeds = [
+        scoring.Seed("player_kills", 92.0, 93.0, 1.0),
+        scoring.Seed(
+            "dialogue",
+            stretch_start + 1.0,
+            stretch_end,
+            stretch_end - stretch_start - 1.0,
+            whole=True,
+        ),
+    ]
+    out = analyze.nominate_candidates(grid(), style, seeds, [])
+    kill, talk = sorted(out, key=lambda c: c.start)
+    assert talk.whole
+    assert (talk.start, talk.end) == (stretch_start, stretch_end)
+    assert kill.start < 92.0 < kill.end <= stretch_start  # the kill yields
+
+
+@SETTLERS
+def test_an_earlier_window_ends_where_the_stretch_starts(settle):
+    ordinary = window(80.0, 90.0, peak_t=89.0)
+    out = settle([ordinary, stretch(86.0, 130.0)], get_style("gaming"))
+    assert spans_of(out) == [(80.0, 86.0), (86.0, 130.0)]
+    assert 80.0 <= out[0].peak_t <= 86.0  # the peak was in the part it lost
+
+
+@SETTLERS
+def test_an_earlier_window_left_too_short_goes(settle):
+    out = settle([window(80.0, 90.0), stretch(81.0, 130.0)], get_style("gaming"))
+    assert spans_of(out) == [(81.0, 130.0)]
+
+
+@SETTLERS
+def test_a_later_window_starts_where_the_stretch_ends(settle):
+    out = settle([stretch(80.0, 130.0), window(120.0, 136.0)], get_style("gaming"))
+    assert spans_of(out) == [(80.0, 130.0), (130.0, 136.0)]
+
+
+@SETTLERS
+@pytest.mark.parametrize("kind", ["whole", "over"])
+def test_two_overlapping_stretches_both_stay_whole(settle, kind):
+    out = settle([stretch(80.0, 130.0, **{kind: True}), stretch(100.0, 150.0)], get_style("gaming"))
+    assert spans_of(out) == [(80.0, 130.0), (100.0, 150.0)]
+
+
+@SETTLERS
+def test_a_window_after_a_long_stretch_starts_after_its_end_not_the_last_windows(settle):
+    # the last kept window before it (a short stretch inside the long one) ends at 100
+    out = settle(
+        [stretch(80.0, 200.0), stretch(90.0, 100.0), window(110.0, 210.0)], get_style("gaming")
+    )
+    assert spans_of(out) == [(80.0, 200.0), (90.0, 100.0), (200.0, 210.0)]
+
+
+@SETTLERS
+@pytest.mark.parametrize("first", ["whole", "over"])
+@pytest.mark.parametrize("later", ["whole", "over"])
+@pytest.mark.parametrize("lead_in", [0.4, analyze.DIALOGUE_PRE_ROLL_S])  # the limit counts
+def test_a_stretch_overlapping_the_last_only_by_its_lead_in_starts_where_it_ends(
+    settle, first, later, lead_in
+):
+    earlier = stretch(80.0, 130.0, **{first: True})
+    talk = stretch(130.0 - lead_in, 170.0, peak_t=130.0 - lead_in, **{later: True})
+    out = settle([earlier, talk], get_style("gaming"))
+    assert spans_of(out) == [(80.0, 130.0), (130.0, 170.0)]  # kept, its end unchanged
+    assert out[1].peak_t == 130.0  # the peak was in the lead-in: moved into the span
+
+
+@SETTLERS
+@pytest.mark.parametrize("overlap", [1.5, 5.0])
+def test_a_stretch_overlapping_the_last_by_more_than_a_lead_in_stays_whole(settle, overlap):
+    out = settle([stretch(80.0, 130.0), stretch(130.0 - overlap, 170.0)], get_style("gaming"))
+    assert spans_of(out) == [(80.0, 130.0), (130.0 - overlap, 170.0)]
+
+
+@SETTLERS
+def test_a_lead_in_trim_leaves_the_peak_that_is_inside_the_span(settle):
+    out = settle([stretch(80.0, 130.0), stretch(129.5, 170.0, peak_t=150.0)], get_style("gaming"))
+    assert spans_of(out) == [(80.0, 130.0), (130.0, 170.0)]
+    assert out[1].peak_t == 150.0
