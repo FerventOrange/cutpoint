@@ -36,7 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A game log next to stream chat in one discovered region keeps its events (#1532).
+- OCR worker threads are shut down when the OCR engine is released (#1480).
+- A hosted Anthropic Vision model gets the answer format, so the overlay, HUD map and kill-feed labels read its replies (#1639).
 - Score counters close together on a game picture inside black bars are no longer read as one (#1590).
+- `analyze --json` gives a `read_stopped_early` warning naming a source whose read stopped early and where (#1510).
+- A recording whose audio ends before its picture is no longer reported as a READ ERROR (#1510).
 - The Models tab locks its fields while Save models is writing, so an edit made meanwhile is no longer lost when the saved values fill the form (#1619).
 - A new project over footage that already has a HUD preset keeps that preset instead of discovering a duplicate when the short fit check scores low (#1587).
 - The HUD fit check now decides on letterboxed and vertical gameplay, and footage of another picture size than a preset's gets a preset of its own (#1591).
@@ -99,6 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extend padding no longer makes two clips of one source play the same footage twice: the gap between them is shared (#1475).
 - A gameplay source whose kill feed sits elsewhere than its game's preset expects gets its HUD discovered again on its own (#1491).
 - Cut mode on a narrow window keeps the Clip/Cut/Sequence switch under the pictures and above the Jobs bar, and measures again after a resize (#1473).
+- A `cache_max_size` of the wrong type in `config.json` is a config error (#1511).
+- An unknown `--style` is `bad_args` on every command (#1285).
+- An unexpected error is reported as a bug with a traceback; an out-of-memory error stops as `low_memory` (#1498).
 
 ## [0.6.0] - 2026-11-29
 

@@ -111,6 +111,21 @@ def test_parse_keeps_boxes_and_drops_tiny_ones_unknown_kinds_and_junk() -> None:
     assert hud_map.parse(None, (1920, 1080)) is None
 
 
+@pytest.mark.parametrize(
+    "elements",
+    [
+        [{"type": "kill_feed", "label": "A killed B", "box": [781, 92, 979, 222]}],  # own keys
+        [{"kind": "minimap", "box": [0, 0, 500, 500]}],  # no kind of the schema
+        [{"kind": "kill_feed", "box": {"x": 781, "y": 92}}],  # no box of four numbers
+        ["kill feed", "chat"],
+    ],
+)
+def test_parse_of_elements_none_usable_is_no_answer_not_an_empty_frame(elements) -> None:
+    """#1639: the model marked something the parse cannot use; an empty list is an answer."""
+    assert hud_map.parse({"elements": elements}, (1920, 1080)) is None
+    assert hud_map.parse({"elements": []}, (1920, 1080)) == []
+
+
 # ---------------------------------------------------------------- consensus
 
 
@@ -485,8 +500,20 @@ def test_wants_top_up_only_for_a_discovered_preset_in_the_presets_folder(tmp_pat
     assert not hud_map.wants_top_up(preset(None), presets)
     handmade = write(presets, {"regions": []})  # no discovery block: made by hand
     assert not hud_map.wants_top_up(preset(handmade), presets)
-    mapped = write(presets, {"discovery": {"hud_map": {"v": 1}}})
+    mapped = write(
+        presets, {"discovery": {"hud_map": {"v": 1, "elements": [{"kind": "kill_feed"}]}}}
+    )
     assert not hud_map.wants_top_up(preset(mapped), presets)  # already mapped
+    now = hud_map.ANSWER_VERSION
+
+    def mapped_with(hud: dict[str, Any]) -> SimpleNamespace:
+        return preset(write(presets, {"discovery": {"hud_map": hud}}))
+
+    # an empty map from before ANSWER_VERSION (#1639) is made again; nothing else is
+    assert hud_map.wants_top_up(mapped_with({"v": 3, "elements": []}), presets)
+    assert hud_map.wants_top_up(mapped_with({"answer": now - 1, "elements": []}), presets)
+    assert not hud_map.wants_top_up(mapped_with({"v": 3, "elements": [{"kind": "x"}]}), presets)
+    assert not hud_map.wants_top_up(mapped_with({"answer": now, "elements": []}), presets)
 
 
 # ---------------------------------------------------------------- map_hud and the cache
@@ -541,6 +568,31 @@ def test_map_hud_caches_per_model_frame_context_and_category(tmp_path: Path) -> 
     assert len(prompts) == 2
     _, prompts = _map(tmp_path, [_reply(FEED_BOX)] * 2, context="a tank game")
     assert len(prompts) == 2 and "a tank game" in prompts[0]
+
+
+def test_map_hud_caches_no_reply_of_unusable_elements(tmp_path: Path) -> None:
+    """#1639: a reply with its own keys is no answer: not cached, so a later run asks again."""
+    wrong = {"elements": [{"type": "kill_feed", "box": FEED_BOX[1]}]}
+    hud, prompts = _map(tmp_path, [wrong] * 3)
+    assert hud is None and len(prompts) == feed_labels.STOP_AFTER
+    assert not (tmp_path / "hud_map.json").exists()
+    hud, prompts = _map(tmp_path, [_reply(FEED_BOX)] * 2)
+    assert hud is not None and len(prompts) == 2
+
+
+def test_answers_cached_under_an_older_answer_version_are_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1639: an empty answer cached before the reply was read under the right key is asked
+    again, and the real answer is used."""
+    now = hud_map.ANSWER_VERSION
+    monkeypatch.setattr(hud_map, "ANSWER_VERSION", now - 1)
+    old, prompts = _map(tmp_path, [_reply()] * 3)
+    assert old is not None and old["elements"] == [] and len(prompts) == 3
+    monkeypatch.setattr(hud_map, "ANSWER_VERSION", now)
+    hud, prompts = _map(tmp_path, [_reply(FEED_BOX)] * 2)
+    assert len(prompts) == 2 and hud is not None and hud["answer"] == now
+    assert [e["kind"] for e in hud["elements"]] == ["kill_feed"]
 
 
 def test_map_hud_gives_up_after_failed_replies_and_keeps_no_map(tmp_path: Path) -> None:
@@ -817,6 +869,42 @@ def test_a_discovered_preset_is_topped_up_once_and_keeps_what_it_changed(
     # once: the next analysis runs no discovery for it
     _, ran, stopped = _top_up(home, monkeypatch, _TopMapper(), _hud(_el("kill_feed", FEED)))
     assert ran == [] and stopped == []
+
+
+def _install_with_empty_map(folder: Path, empty: dict[str, Any]) -> Path:
+    path, data = _installed(folder)
+    data["discovery"]["hud_map"] = empty
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_a_stale_empty_map_is_topped_up_once_with_the_current_answer(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    stale = {"v": 3, "model": "m", "elements": []}  # no "answer": made under the wrong key (#1639)
+    path = _install_with_empty_map(paths.presets_dir(), stale)
+    hud = _hud(_el("kill_feed", FEED)) | {"answer": hud_map.ANSWER_VERSION}
+    _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), hud)
+    assert len(ran) == 1
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert "vision_feed" in {r["name"] for r in data["regions"]}
+    assert data["discovery"]["hud_map"]["answer"] == hud_map.ANSWER_VERSION
+    _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), hud)
+    assert ran == []
+
+
+def test_a_current_empty_map_is_final_and_not_topped_up(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    current = {"v": 3, "model": "m", "elements": [], "answer": hud_map.ANSWER_VERSION}
+    _install_with_empty_map(paths.presets_dir(), current)
+    hud = _hud(_el("kill_feed", FEED)) | {"answer": hud_map.ANSWER_VERSION}
+    _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), hud)
+    assert ran == []
 
 
 def test_no_map_leaves_the_preset_and_is_not_tried_again_until_it_changes(

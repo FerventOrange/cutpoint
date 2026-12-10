@@ -504,6 +504,9 @@ class MediaInfo:
     # End of the longest audio stream (s, from the container start); None without audio or
     # when a stream has no duration (MKV).
     audio_duration: float | None = None
+    # End of each audio stream (s, from the container start), in track order: None for a
+    # stream without a duration (MKV); empty without audio.
+    audio_ends: tuple[float | None, ...] = ()
     # ffprobe's color tags of the video stream (``color_transfer``, ``color_primaries``,
     # ``color_space``, ``color_range``); None when untagged or "unknown".
     color_transfer: str | None = None
@@ -630,12 +633,14 @@ def _probe(path: Path) -> MediaInfo:
     a0 = audios[0] if audios else {}
     # ``-ss`` seeks from the container start, so a stream starting late ends that much later
     f_start = float(data.get("format", {}).get("start_time") or 0)
-    a_ends = [
+    a_ends = tuple(
         float(s.get("start_time") or f_start) - f_start + float(s["duration"])
-        for s in audios
         if s.get("duration")
-    ]
-    audio_duration = max(a_ends) if audios and len(a_ends) == len(audios) else None
+        else None
+        for s in audios
+    )
+    known = [e for e in a_ends if e is not None]
+    audio_duration = max(known) if audios and len(known) == len(audios) else None
     rotation = stream_rotation(video)
     width, height = int(video["width"]), int(video["height"])
     if rotation in (90, 270):  # decoded frames come out turned: the displayed size
@@ -654,6 +659,7 @@ def _probe(path: Path) -> MediaInfo:
         sample_rate=int(a0["sample_rate"]) if a0.get("sample_rate") else None,
         channels=a0.get("channels"),
         audio_duration=audio_duration,
+        audio_ends=a_ends,
         color_transfer=_color_tag(video, "color_transfer"),
         color_primaries=_color_tag(video, "color_primaries"),
         color_space=_color_tag(video, "color_space"),

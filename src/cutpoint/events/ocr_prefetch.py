@@ -32,7 +32,6 @@ reads, so ``run_events`` drops it at its own batch boundaries too; the results a
 
 from __future__ import annotations
 
-import functools
 import logging
 import queue
 import threading
@@ -50,7 +49,7 @@ from cutpoint.events.killfeed import (
     OcrParams,
     detect_ocr_events,
 )
-from cutpoint.events.ocr_engine import OcrEngine
+from cutpoint.events.ocr_engine import OcrEngine, clear_engines, engine_cache
 from cutpoint.events.regions import HudPreset, game_key_for_path, load_preset
 
 logger = logging.getLogger(__name__)
@@ -138,7 +137,7 @@ class OcrPrefetch:
         self.params = replace(params, project=project)  # a copy: the caller's stays as it is
         self.batch_size = batch_size
         # the engine run_events uses too, so one is made at most
-        self.make_engine: Callable[[], OcrEngine] = functools.cache(lambda: OcrEngine())
+        self.make_engine: Callable[[], OcrEngine] = engine_cache(lambda: OcrEngine())
         self._jobs: dict[str, _Job] = {}
         self._queue: queue.Queue[_Job | None] = queue.Queue()
         self._cancel = threading.Event()
@@ -276,7 +275,7 @@ class OcrPrefetch:
             # --batch-size: the worker is gone, so the engine factory run_events holds is no
             # longer the background reader's; it drops that engine at its batch boundaries
             # (run_events tells the two apart by identity). A stuck worker keeps its own.
-            self.make_engine = functools.cache(lambda: OcrEngine())
+            self.make_engine = engine_cache(lambda: OcrEngine())
 
     @property
     def busy(self) -> bool:
@@ -332,7 +331,7 @@ class OcrPrefetch:
                     continue
                 if self.batch_size and job.index and not job.index % self.batch_size:
                     # a batch boundary (--batch-size): the next read makes a new engine
-                    self.make_engine.cache_clear()  # type: ignore[attr-defined]
+                    clear_engines(self.make_engine)
                 job.preset_key = self._preset_key(job.source.path)
                 with memguard.no_free():  # the main thread's models: freed in its turn
                     job.result = detect_ocr_events(

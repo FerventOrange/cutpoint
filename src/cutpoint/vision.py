@@ -299,6 +299,13 @@ def unreachable_reason(err: Exception) -> str:
     return type(err).__name__
 
 
+def json_only(schema: dict) -> str:
+    """The words that ask for a reply matching ``schema`` (compact JSON), for a provider that
+    cannot constrain its reply to it (#1639)."""
+    shape = json.dumps(schema, separators=(",", ":"), ensure_ascii=False)
+    return f"\n\nReply with JSON only, no other text, matching this schema: {shape}"
+
+
 class AssistantVision:
     """Frames are sent to the configured hosted vision provider (an API key or a subscription
     login) once the user agreed to it for Vision."""
@@ -310,6 +317,9 @@ class AssistantVision:
         self.provider = providers.make_vision(self.settings)
         self.model = self.provider.model
         self._ready: bool | None = None
+        # the provider constrains replies to a schema (Capabilities.json_schema); else ask()
+        # spells the schema out in the prompt (#1639)
+        self.json_schema = False
         self.sent = False  # True once a request went to the provider: unload() asks it
         self.finish = ""  # the finish reason of the last reply, "" when the provider gave none
         # the vision-v2: key the provider still needs; None: on this machine (a local base URL
@@ -336,13 +346,14 @@ class AssistantVision:
             logger.info("%s; skipping vision", keys.redact(missing))
             return False
         try:
-            p.capabilities()
+            caps = p.capabilities()
         except (
             providers.ProviderError,
             keys.KeyringError,
         ) as err:
             logger.info("%s; skipping vision", keys.redact(str(err)))
             return False
+        self.json_schema = caps.json_schema
         # capabilities() resolved an unset model (an OpenAI-compatible server's only one): the
         # caches are keyed on it, not on the placeholder AUTO_SERVER_MODEL
         self.model = p.model
@@ -370,14 +381,16 @@ class AssistantVision:
         accept: Callable[[str], bool] | None = None,
     ) -> str | None:
         """The provider's reply to ``prompt`` with the JPEG frames (constrained to ``schema``
-        where the provider supports it); None (logged) when it is not :meth:`available` or
-        fails. ``accept``: a reply whose text is empty gives its reasoning field instead
-        (:attr:`Reply.reasoning <cutpoint.assistant.providers.Reply.reasoning>`, an
+        where the provider supports it, else asked for in the prompt: :func:`json_only`); None
+        (logged) when it is not :meth:`available` or fails. ``accept``: a reply whose text is
+        empty gives its reasoning field instead (:attr:`Reply.reasoning <cutpoint.assistant.providers.Reply.reasoning>`, an
         OpenAI-compatible thinking model's) when ``accept`` finds the answer in it (#986)."""
         from cutpoint.assistant import keys, providers  # noqa: PLC0415
 
         if not self.available():
             return None
+        if schema and not self.json_schema:
+            prompt += json_only(schema)
         parts: list[dict[str, str]] = [{"type": "text", "text": prompt}]
         parts += [
             {"type": "image", "media_type": "image/jpeg", "data": base64.b64encode(j).decode()}
@@ -1514,21 +1527,40 @@ def _cached(entry: object) -> VisionResult | None:
     return VisionResult(score=float(score), label=label)
 
 
+_FENCE_RE = re.compile(r"```[A-Za-z]*\s*(.*?)```", re.S)  # a fenced block's text
+
+
 def _json_object(content: str) -> object:
-    """A reply's JSON object from its first ``{`` (when a ``}`` follows; what comes after the
-    object is ignored); else the whole reply as JSON (a list, string or number is returned as
-    it is), None if that is no JSON.
+    """A reply's JSON value: the whole reply, or the whole of its first fenced block, when it
+    is JSON; else the JSON array at the first ``[`` when it comes before any ``{`` (a list is
+    returned as a list, never its first item as the answer, #1639); else the JSON object from
+    the first ``{`` (when a ``}`` follows; what comes after the object is ignored); None if
+    there is no JSON.
 
     Raises:
         ValueError: The object at the first ``{`` is malformed (``JSONDecodeError``).
     """
+    decoder = json.JSONDecoder()
+    fence = _FENCE_RE.search(content)
+    for whole in (content, fence[1] if fence else None):
+        if whole is None:
+            continue
+        try:
+            return json.loads(whole.strip())
+        except ValueError:
+            pass
+    bracket, brace = content.find("["), content.find("{")
+    if bracket >= 0 and (brace < 0 or bracket < brace):
+        try:
+            found, _ = decoder.raw_decode(content, bracket)
+        except ValueError:
+            found = None
+        if isinstance(found, list):
+            return found
     if re.search(r"\{.*\}", content, re.S):
-        found, _ = json.JSONDecoder().raw_decode(content, content.index("{"))
+        found, _ = decoder.raw_decode(content, content.index("{"))
         return found
-    try:
-        return json.loads(content.strip())
-    except ValueError:
-        return None
+    return None
 
 
 _NOTHING_RE = re.compile(

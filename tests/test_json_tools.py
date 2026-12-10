@@ -14,6 +14,7 @@ import pytest
 
 from conftest import run_json, warning_codes, write
 from cutpoint import cache, capabilities, cli, insta360, mix, stage
+from cutpoint.errors import DownloadError
 from cutpoint.events import paths as event_paths
 from cutpoint.events import setup
 from cutpoint.mix import Cand
@@ -220,7 +221,7 @@ def test_setup_json_failed_step_still_reports_what_is_there(
     home, fake_installs, monkeypatch, capsys
 ):
     def offline() -> None:
-        raise RuntimeError("Could not download silero_vad.onnx")
+        raise DownloadError("Could not download silero_vad.onnx")
 
     monkeypatch.setattr(setup, "install_voice", offline)
     code, doc = run_json(capsys, ["setup", "--only", "panns", "voice"])

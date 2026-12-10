@@ -17,7 +17,7 @@ import pytest
 
 from conftest import run_json, set_config, warning_codes, write
 from cutpoint import capabilities, clips
-from cutpoint.errors import FolderBusyError
+from cutpoint.errors import FolderBusyError, UserError
 from cutpoint.pano import project as pano_project
 from cutpoint.pano import stitch as pano_stitch
 from cutpoint.pano.x3 import X3Clip
@@ -68,7 +68,7 @@ class Export:
 
     def plan(self, *_a: Any, **_kw: Any) -> None:
         self.planned.append(pano_project.sdk_output(self.clip).is_file())
-        raise RuntimeError(STOP)
+        raise UserError(STOP)  # one ERROR line, not a bug (#1498)
 
     def run(self, capsys: pytest.CaptureFixture, argv: list[str]) -> dict:
         """Run ``argv``; the envelope of a run that reached the export plan."""

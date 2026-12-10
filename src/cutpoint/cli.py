@@ -42,7 +42,15 @@ from cutpoint.config import (
     vision_detect_all_default,
     visual_index_default,
 )
-from cutpoint.errors import FFmpegError, FolderBusyError
+from cutpoint.errors import (
+    FFmpegError,
+    FolderBusyError,
+    LowMemoryError,
+    NeedsAnalyzeError,
+    StaleRankingError,
+    StaleSequenceError,
+    UserError,
+)
 from cutpoint.events import paths as event_paths
 from cutpoint.kinds import KINDS
 from cutpoint.progress import SKIPPABLE
@@ -3174,7 +3182,11 @@ def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     try:
         with _stop_signal_as_interrupt():
             with _recorded(args, argv):
-                code = args.func(args)
+                try:
+                    code = args.func(args)
+                except Exception as err:
+                    _raise_if_out_of_memory(err, args)
+                    raise
             if not code and getattr(args, "json_command", None) in CACHE_CAP_COMMANDS:
                 from cutpoint import cacheprune  # noqa: PLC0415
 
@@ -3184,23 +3196,12 @@ def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
 
         message = missing_module_message(err.name or "") if err.name else None
         if message is None:
-            raise
+            return _report_bug(err)
         logger.debug("missing module", exc_info=True)
         logger.error("%s", message)
         jsonout.fail(jsonout.MISSING_EXTRA, message)
         return 1
-    except (
-        FFmpegError,
-        OSError,
-        ValueError,
-        RuntimeError,
-        ImportError,
-        subprocess.CalledProcessError,
-        shutil.Error,
-        urllib.error.URLError,
-    ) as err:
-        # FileNotFoundError / FileExistsError are OSErrors; URLError too. A wrongly typed or
-        # shaped setting or file is a ValueError, raised where it is read.
+    except _user_errors() as err:
         logger.debug("command failed", exc_info=True)
         message = str(err)
         logger.error("%s", message)
@@ -3210,17 +3211,74 @@ def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
         logger.error("interrupted")
         jsonout.fail(jsonout.INTERRUPTED, "interrupted")
         return 130
-    except Exception as err:
-        logger.error(
-            "Unexpected error, this is a bug in Cutpoint; please report it with this output",
-            exc_info=True,
-        )
-        jsonout.fail(
-            jsonout.ERROR,
-            f"{type(err).__name__}: {err}; this is a bug in Cutpoint, please report it",
-        )
-        return 1
+    except Exception as err:  # noqa: BLE001
+        return _report_bug(err)
     return code if isinstance(code, int) else 0
+
+
+def _raise_if_out_of_memory(err: Exception, args: argparse.Namespace) -> None:
+    """Make a failed allocation no per-source guard caught (a model loaded for the whole run,
+    a :class:`MemoryError`) a :class:`LowMemoryError`, inside :func:`_recorded` so
+    ``progress.json`` says ``low_memory`` and the ERROR line names the resume command.
+
+    Raises:
+        LowMemoryError: If ``err`` is an out-of-memory error (and not one already; an ffmpeg failure keeps its own text).
+    """
+    if isinstance(err, (LowMemoryError, FFmpegError)):
+        return
+    from cutpoint import memguard  # noqa: PLC0415
+
+    command = getattr(args, "json_command", None) or getattr(args, "command", None)
+    what = f"cutpoint {command}" if command else "cutpoint"
+    memguard.raise_if_out_of_memory(err, what, "this run")
+
+
+# The errors _run logs as one ERROR line (#1498): Cutpoint's own and the OS, value, subprocess
+# and download errors. FileNotFoundError / FileExistsError are OSErrors; URLError too. A wrongly
+# typed or shaped setting or file is a ValueError, raised where it is read. Any other error is
+# a bug, logged with its traceback.
+_USER_ERRORS: tuple[type[BaseException], ...] = (
+    FFmpegError,
+    FolderBusyError,
+    LowMemoryError,
+    NeedsAnalyzeError,
+    StaleRankingError,
+    StaleSequenceError,
+    UserError,
+    OSError,
+    ValueError,
+    subprocess.CalledProcessError,
+    shutil.Error,
+    urllib.error.URLError,
+)
+# Cutpoint's own errors of modules only some commands import, as (module, class): one of a
+# module not imported cannot have been raised, so they are looked up, never imported.
+_LAZY_USER_ERRORS = (
+    ("cutpoint.assistant.providers", "ProviderError"),
+    ("cutpoint.assistant.keys", "KeyringError"),
+    ("cutpoint.assistant.store", "StoreError"),
+    ("cutpoint.assistant.cliproxy", "ProxyError"),
+    ("cutpoint.events.vlm_windows", "VlmRequestError"),
+)
+
+
+def _user_errors() -> tuple[type[BaseException], ...]:
+    """:data:`_USER_ERRORS` and those of :data:`_LAZY_USER_ERRORS` already imported."""
+    lazy = (getattr(sys.modules[m], n) for m, n in _LAZY_USER_ERRORS if m in sys.modules)
+    return (*_USER_ERRORS, *lazy)
+
+
+def _report_bug(err: Exception) -> int:
+    """Log ``err`` with its traceback as a bug in Cutpoint and record it for ``--json``."""
+    logger.error(
+        "Unexpected error, this is a bug in Cutpoint; please report it with this output",
+        exc_info=True,
+    )
+    jsonout.fail(
+        jsonout.ERROR,
+        f"{type(err).__name__}: {err}; this is a bug in Cutpoint, please report it",
+    )
+    return 1
 
 
 if __name__ == "__main__":

@@ -921,8 +921,9 @@ class DiscoverRun:
         data = cache.load_json(existing.path)
         if not isinstance(data, dict):
             return None
-        if "hud_map" in (data.get("discovery") or {}):  # another run topped it up meanwhile
-            return None
+        mapped = (data.get("discovery") or {}).get("hud_map")
+        if mapped is not None and not vision_map.stale_empty_map(mapped):
+            return None  # another run topped it up meanwhile
         ids = set(disc.get("frames") or [])
         recs = discover.read_ocr_samples(self.project / "discovery" / game / "ocr.jsonl")
         frames = discover.gameplay_frames([f for f in recs if f["id"] in ids], self.params)
