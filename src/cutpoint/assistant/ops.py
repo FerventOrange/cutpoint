@@ -82,7 +82,9 @@ when a trim, cut_range, keep_range or shorten makes a row exact, a clip next to 
 get footage back keeps the edges it had, as an exact row, and a row the export hid that would
 play now goes; an edge the op did not set stops where it was planned, and one it set that runs
 into such a clip is an error (:func:`_pin_neighbours`, #1409). A plain clip the export would hide inside such an exact row
-is pinned at its planned edges too, unless the row grew over it (#1466). A clip whose range did not
+is pinned at its planned edges too, unless the row grew over it (#1466), as is one the export
+would hide otherwise while no other row plays its footage, and one the export separated from a
+pinned clip whose edges would change (#1694). A clip whose range did not
 overlap the row stays plain: the export stops its tail and lead at an exact row, as at a plain
 one, unless it met footage a cut_range or keep_range took out: that stays cut (#1430). The op's
 line says so. A trim, remove, range or shorten op next to an exact row it leaves as it is never
@@ -1327,7 +1329,8 @@ def _pin_neighbours(
     back: every visible clip of its source whose planned edges change and whose raw range
     overlapped that row, or whose planned range now overlaps a made or pinned row deeper than
     before, is pinned at its planned edges before the op (exact there), until none is left
-    (pinning one frees its other neighbours). A clip only its tail or lead met stays plain: the
+    (pinning one frees its other neighbours: one whose raw range overlapped a pinned row and
+    whose planned edges change is pinned too, #1694). A clip only its tail or lead met stays plain: the
     export stops those at an exact row (``clips._held_at_exact``, #1430), unless its planned
     range met ``cut`` (the source ranges a range op took out, :func:`_removed_spans`: only what
     the cut asked took, or a row it removed whole): grown to the row's new edge it would play
@@ -1338,7 +1341,9 @@ def _pin_neighbours(
     overlap left sets ``refused``. A plain clip that played before and lies wholly inside a
     made or pinned exact row (the export would hide it: ``clips.inside_exact``, #1427) is pinned
     at its planned edges too, so it keeps playing (#1466), unless a made row grew over it
-    (its range is not within the planned range of the row it came from). The rows are planned when ``cut``
+    (its range is not within the planned range of the row it came from). So is a plain clip
+    that played before which the export now hides otherwise (inside a plain neighbour whose
+    lead or tail an exact row holds back) while no other row plays its footage (#1694). The rows are planned when ``cut``
     has a range, else only when another row of a made row's source meets it or its row (raw
     or planned, with ``planned``; else within :data:`NEAR_S`)."""
     pins = _Pins()
@@ -1419,15 +1424,26 @@ def _pin_neighbours(
         o = made.get(x["id"], x)
         return plan0.get(o["id"], raw(o))
 
+    def unplayed(r: dict[str, Any], span: tuple[float, float], plan: dict) -> bool:
+        """Whether no other row of ``r``'s source plays some of ``span`` at ``plan``."""
+        at, left = span[0], 0.0
+        for a, b in sorted(
+            plan[x["id"]] for x in rows if x is not r and x["source"] == r["source"]
+        ):
+            left += max(0.0, min(a, span[1]) - at)
+            at = max(at, b)
+        return left + max(0.0, span[1] - at) > NEW_FOOTAGE_S
+
     rows = [dict(r) for r in after]
     for _ in range(len(rows) + 1):  # each round pins or drops a row, or stops
         plan = planner.plan(rows)
         guards = [r for r in rows if r["id"] in made or r["id"] in pins.pinned]
+        inner = inside_exact(rows)
         # a plain clip the export now hides inside a made or pinned exact row keeps playing: it
         # is pinned at its planned edges (#1466)
         # unless a made row grew over it on purpose: the clip then plays inside that row
         covered = set()
-        for i, j in inside_exact(rows).items():
+        for i, j in inner.items():
             cover, clip = rows[j], rows[i]
             if cover["id"] in pins.pinned:
                 covered.add(clip["id"])
@@ -1437,13 +1453,17 @@ def _pin_neighbours(
                     covered.add(clip["id"])
         changed = False
         out = []
-        for r in rows:
+        for k, r in enumerate(rows):
             sid, src = r["id"], r["source"]
             if r.get("exact") or src not in sources or sid not in plan0:
                 out.append(r)
                 continue
             now, old = plan[sid], plan0[sid]
-            if sid in covered and old[1] - old[0] > EPS:
+            # a clip the export now hides that played footage no other row plays now (dropped
+            # inside a plain neighbour whose lead an exact row holds back, #1694) is pinned too;
+            # one hidden inside an exact row is ``covered``'s (a made row may grow over it)
+            lost = now[1] - now[0] <= EPS and k not in inner and unplayed(r, old, plan)
+            if (sid in covered or lost) and old[1] - old[0] > EPS:
                 out.append({**r, "start": old[0], "end": old[1], "exact": True})
                 pins.pinned.append(sid)
                 changed = True
@@ -1456,7 +1476,17 @@ def _pin_neighbours(
                 changed = True
                 continue
             moved = abs(now[0] - old[0]) > 1e-3 or abs(now[1] - old[1]) > 1e-3
-            separated = moved and sid in held
+            # also a row the export separated from a row pinned since: pinned, that row no
+            # longer holds it where it played (a speech-aware move can take footage, #1694)
+            separated = moved and (
+                sid in held
+                or any(
+                    g["id"] in pins.pinned
+                    and g["source"] == src
+                    and _overlap(raw(was[g["id"]]), raw(r))
+                    for g in guards
+                )
+            )
             # a tail or lead that grows over footage the cut took plays it again (#1433)
             regrown = any(s == src and _deeper((now, (a, b)), (old, (a, b))) for s, a, b in cut)
             if (
