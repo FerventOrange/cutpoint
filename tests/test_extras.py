@@ -64,12 +64,12 @@ def test_main_returns_1_for_missing_known_optional_module(monkeypatch, caplog):
     )
 
 
-def test_main_reraises_for_unknown_missing_module(monkeypatch):
+def test_main_reports_an_unknown_missing_module_as_a_bug(monkeypatch, caplog):
     _patch_paths_command(
         monkeypatch, ModuleNotFoundError("No module named 'bogus_pkg'", name="bogus_pkg")
     )
-    with pytest.raises(ModuleNotFoundError, match="bogus_pkg"):
-        cli.main(["paths"])
+    assert cli.main(["paths"]) == 1
+    assert any("this is a bug" in r.getMessage() for r in caplog.records)
 
 
 # --- install_hint: one row per install kind ------------------------------------------------

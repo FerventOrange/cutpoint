@@ -13,6 +13,7 @@ import pytest
 from conftest import envelope
 from cutpoint import cli, ffmpeg_utils, jsonout, reset_state
 from cutpoint.errors import FFmpegError, FFmpegNotFoundError, FolderBusyError
+from cutpoint.styles import get_style
 
 
 def test_envelope_collects_outputs_project_and_warnings(tmp_path, capsys):
@@ -405,3 +406,11 @@ def test_log_warn_logs_on_the_given_logger_and_records(tmp_path, caplog):
         {"code": "c", "message": "100% sure", "files": [str(tmp_path / "f")]},
         {"code": "d", "message": "plain", "files": []},
     ]
+
+
+def test_unknown_style_is_bad_args():
+    """#1285: a style that is unknown (or deleted) after the command line was parsed is
+    ``bad_args`` like an unknown ``--style`` choice."""
+    with pytest.raises(ValueError, match="Unknown style 'nope'") as err:
+        get_style("nope")
+    assert jsonout.error_code(err.value) == jsonout.BAD_ARGS

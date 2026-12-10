@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from cutpoint.assistant import cliproxy
 from cutpoint.assistant import keys as ai_keys
 from cutpoint.assistant import session as ai_session
+from cutpoint.errors import UserError
 from cutpoint.ui import routes
 from cutpoint.ui.common import LOOPBACK, MAX_BODY_BYTES, WEB_DIR, bad
 from cutpoint.ui.jobs import Jobs
@@ -235,7 +236,7 @@ def listen(port: int) -> socket.socket:
     """A listening socket on 127.0.0.1:``port`` that no other program shares.
 
     Raises:
-        RuntimeError: If the port is already in use.
+        UserError: If the port is already in use.
     """
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -252,7 +253,7 @@ def listen(port: int) -> socket.socket:
             os.name == "nt" and err.errno == getattr(errno, "WSAEACCES", None)
         ):
             other = port + 1 if port < 65535 else port - 1
-            raise RuntimeError(
+            raise UserError(
                 f"Port {port} is already in use on 127.0.0.1; pass --port <n> "
                 f"(for example --port {other})"
             ) from None
