@@ -728,6 +728,7 @@ def _settle(kept: list[Candidate], c: Candidate, floor: float, scan: bool = True
         reach = max((m.end for m in near if m.end > c.start), default=0.0)
         if reach > c.start:
             c.start = reach
+            c.peak_t = min(max(c.peak_t, c.start), c.end)  # _fit_free finds the gap from it (#1649)
             if c.end - c.start < floor:
                 return False
     kept.append(c)
