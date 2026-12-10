@@ -117,7 +117,10 @@ def test_a_later_op_that_moves_a_sticky_edge_makes_it_plain_again(talk) -> None:
     first = shorten(planner, rows, src, **{"from": "each"})
     side = "end" if first.after[0].get("sticky_end") else "start"
     assert first.after[0][f"sticky_{side}"] is True
-    nudge = {"op": "trim", "id": "c1", f"{side}_delta": -0.3 if side == "end" else 0.3}
+    a, b = amounts.edit_map(first.after, planner.plan(first.after))[0]
+    # a plain cut_range moves it (a plain trim would leave it sticky where asked, #1691)
+    at = (b - 1.0, b) if side == "end" else (a, a + 1.0)
+    nudge = {"op": "cut_range", "edit_from": at[0], "edit_to": at[1]}
     out = shorten(planner, rows, src, nudge, **{"from": "each"})
     assert out.error is None, out.error
     now = out.after[0]

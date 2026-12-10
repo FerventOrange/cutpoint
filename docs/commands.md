@@ -781,7 +781,8 @@ A trim that lengthens a clip ends it at the end of the phrase spoken there.
 
 Auto-fill: when the proposal you are shown would still be more than 15% short of the length you
 asked for, Cutpoint fills it in code. It lengthens clips that end mid-speech or are under 5 s
-(at most +10 s per end, to the end of the phrase), then alternates between adding one moment from
+(at most +10 s per end, to the end of the phrase; unlike a trim you ask for, these ends are not
+sticky, so the export still adds its tail there), then alternates between adding one moment from
 each of the assistant's searches in turn and lengthening the next clip, until the length is close
 enough and never more than 15% over. The added ops are marked "Auto-filled" in the preview and
 the summary says how far it got. Without search results it adds the best-scoring unused moments, one in turn from each kind
@@ -1920,7 +1921,7 @@ Optional per-segment keys:
 | `tail` | Extend the end by exactly this many seconds (no detection) |
 | `smart_tail` | `false` disables smart and event tails for the segment |
 | `speech_aware` | `false` keeps both boundaries exactly as given |
-| `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll, and the AI Chat's `shorten` on each edge it moves on a plain clip |
+| `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll, and the AI Chat's `shorten` and `trim` on each edge they move on a plain clip |
 | `crop` | `auto`, `none` or `W:H:X:Y`; overrides `--crop` |
 | `extend`, `extend_start`, `extend_end` | Padding for this segment |
 | `speech_max_extend`, `speech_max_lead` | Speech-aware caps for this segment |
@@ -2434,7 +2435,8 @@ sequence row by its `id` from `sequence show`. The ops:
 
 - `{"op": "add", "id", "at"?, "start"?, "end"?}`; `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
   `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "trim", "id", "start"?, "end"?}`
-  (source seconds, or `start_delta`/`end_delta`).
+  (source seconds, or `start_delta`/`end_delta`). Each edge it moves on a plain clip, inward or
+  outward, is sticky, so the export keeps it where it was asked, also inside an event.
 - `{"op": "cut_range" | "keep_range", "edit_from", "edit_to"}`: cut (or keep only) that
   stretch of the edited video, in its seconds as `show` gives them; the edges move to the nearest pause.
 - `{"op": "shorten", "seconds", "from"?}` (`start`, `end`, `each` or `evenly`, the default).
@@ -2450,7 +2452,7 @@ sequence row by its `id` from `sequence show`. The ops:
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
   the times given or worked out; an edge the op did not set keeps its planned lead or tail; a clip an exact op would leave inside an exact clip (a piece it made or a clip it pinned) keeps its planned edges, unless the op grew a clip over it. Positions count from 1.
   A row's pieces keep its `smart_tail` and `speech_aware` settings; an op that moves a sticky edge,
-  and a piece's new inner edge, are not sticky (the export plans them), except the edges `shorten` moves. The `color` op of the chat is refused:
+  and a piece's new inner edge, are not sticky (the export plans them), except the edges `shorten` and a plain `trim` move. The `color` op of the chat is refused:
   use `clips --color`. So is its `set_output` op: the message names the flags to give
   `clips` or `assemble <project> --sequence` instead (such as `--vertical --captions --transition
   fade --no-smart-tail`).
