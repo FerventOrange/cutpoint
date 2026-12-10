@@ -18,7 +18,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
 from conftest import patch_ui, set_config, write
-from cutpoint import cache, capabilities, cli, errors, ffmpeg_utils, folders, procs, ui
+from cutpoint import cache, capabilities, cli, config, errors, ffmpeg_utils, folders, procs, ui
 from cutpoint.assistant import cliproxy
 from cutpoint.pano import candidates as pano_candidates
 from cutpoint.pano import director as pano_director
@@ -1510,3 +1510,28 @@ def test_a_ui_sub_folder_is_made_with_its_ui_folder_again_but_never_the_project(
     with pytest.raises(FileNotFoundError):
         cache.save_json(tmp_path / "gone" / "ui" / "x.json", {}, remake=True)
     assert not (tmp_path / "gone").exists()
+
+
+def test_project_dir_takes_only_the_exact_folder_name(client: TestClient, tmp_path: Path) -> None:
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    assert client.get(f"/api/projects/{pid}").status_code == 200
+    assert client.get(f"/api/projects/{pid}").json()["id"] == pid
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows opens trailing-dot variants")
+@pytest.mark.parametrize("variant", ["dot", "case_dot"])
+def test_project_dir_refuses_trailing_dot_variants(
+    client: TestClient, tmp_path: Path, variant: str
+) -> None:
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    assert pid.swapcase() != pid
+    name = {"dot": pid + ".", "case_dot": pid.swapcase() + "."}[variant]
+    assert client.get(f"/api/projects/{name}").status_code == 404
+
+
+def test_project_dir_refuses_a_case_variant(client: TestClient, tmp_path: Path) -> None:
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    assert pid.swapcase() != pid
+    if not (config.projects_dir() / pid.swapcase()).exists():
+        pytest.skip("case-sensitive filesystem: a case variant is another name")
+    assert client.get(f"/api/projects/{pid.swapcase()}").status_code == 404
