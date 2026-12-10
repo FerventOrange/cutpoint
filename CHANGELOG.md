@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `resume` and `edit` find recorded sources that were moved and remapped (#1480).
 - OCR worker threads are shut down when the OCR engine is released (#1480).
 - The subscription proxy reuses its installed binary and closes its connections (#1480).
 - One slow vision request no longer ends the events VLM layer; two timeouts without an answer between them do (#1480).
