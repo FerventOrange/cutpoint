@@ -38,6 +38,20 @@ CUT_RULE_ANY = (
     "one clip; code picks the edges."
 )
 
+# The late rule of a turn that gives the whole video a length (:attr:`intent.Intent.target_seconds`,
+# #1370): code fits it, the model does no sums of clip lengths
+FIT_RULE = (
+    '\nThe user asks for {bound} {seconds:g} s: use {{"op": "fit_to", "seconds": {seconds:g}}}; '
+    "code picks what to cut or add, not trim or remove."
+)
+FIT_BOUNDS = {"about": "about", "at_most": "at most", "at_least": "at least"}
+# The late rule of a turn that gives one clip or each clip a length
+# (:attr:`intent.Intent.clip_seconds`, #1369)
+CLIP_RULE = (
+    '\nThe user asks for clips of {seconds:g} s: use {{"op": "shorten", "to": {seconds:g}, '
+    '"ids": [...]}} (ids: only the clips they name), not trim.'
+)
+
 # The late rule of a turn that asks to take the pauses out (:attr:`intent.Intent.tightens`)
 TIGHTEN_RULE = (
     "\nThe user asks to remove pauses: use tighten (ids: only the clips they name), not shorten "
@@ -82,6 +96,25 @@ def color_rule(read: Intent) -> str:
     """:data:`COLOR_RULE` for the intent ``read`` of a turn that asks for a color change and no
     advice; empty for any other turn."""
     return COLOR_RULE if read.color and not read.advice else ""
+
+
+def fit_rule(read: Intent, length: float) -> str:
+    """:data:`FIT_RULE` for the intent ``read`` of a turn that gives the whole video a length and
+    asks no advice, unless the sequence's ``length`` (seconds) already keeps within an at-most
+    limit or meets an at-least one; else :data:`CLIP_RULE` for one that gives a clip a length;
+    empty for any other turn. Either replaces :func:`cut_rule`'s (``Prompting._messages``)."""
+    if read.advice:
+        return ""
+    if read.target_seconds:
+        if (read.length_bound == "at_most" and length <= read.target_seconds) or (
+            read.length_bound == "at_least" and length >= read.target_seconds
+        ):
+            return ""
+        bound = FIT_BOUNDS.get(read.length_bound, "about")
+        return FIT_RULE.format(bound=bound, seconds=read.target_seconds)
+    if read.clip_seconds:
+        return CLIP_RULE.format(seconds=read.clip_seconds)
+    return ""
 
 
 def cut_rule(read: Intent) -> str:
@@ -179,7 +212,9 @@ class Prompting(TurnHost):
             late += lookfor.unindexed_rules(self.project.index_state or {})
         after = watch.RULES.replace("{cap}", watch.views(sheets)) if self._watch else ""
         # last: the rules of this turn
-        after += cut_rule(self.intent) + output_rule(self.intent) + color_rule(self.intent)
+        fit = fit_rule(self.intent, context.sequence_length(self.table))
+        after += (fit or cut_rule(self.intent)) + output_rule(self.intent)
+        after += color_rule(self.intent)
 
         counts: list[int] = []  # earlier turns not shown, per build
 

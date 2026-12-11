@@ -377,8 +377,8 @@ def test_the_rules_say_which_times_are_of_the_edit() -> None:
 
 
 # the rule texts as of main 63f68ab (#1470 leaves them as they are); #1711 changed the tighten
-# line of context.RULES
-CONTEXT_RULES_SHA256 = "9cc13dcd6824e8b394b6cbcc2447b366a81f64b878c46687d9743564d6e90ec2"
+# line of context.RULES; #1369 and #1370 the shorten, fit_to and length lines
+CONTEXT_RULES_SHA256 = "58b2c8b66f7e0a4f560bad56b04f1de42c6b616e8b13deab5aa537b00448cd07"
 WORDS_RULES_SHA256 = "32af6b00de135075581c19662f87371d8bc058f59505901ff42daf4182669469"
 
 

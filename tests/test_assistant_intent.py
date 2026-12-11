@@ -110,6 +110,51 @@ def test_the_length_the_user_asks_for_is_read_from_the_message(
     assert intent.target_seconds(text) == seconds
 
 
+CLIP_LENGTHS = [  # #1369: a length of one named clip, or of each clip, is no target
+    ("shorten the first clip to about 30 seconds", None, 30.0),
+    ("make the second clip 10 seconds", None, 10.0),
+    ("make clip 2 about 20 s long", None, 20.0),
+    ("make each clip 3 seconds", None, 3.0),
+    ("8 seconds per clip", None, 8.0),
+    ("cut it to 2 minutes", 120.0, None),
+    ("remove the last clip and make it 2 minutes", 120.0, None),
+    ("trim the first clip and cut it to 90 s", 90.0, None),
+    ("trim 2 s from each clip", None, None),
+    ("make each clip 2 s longer", None, None),
+    ("remove the 10 s clip", None, None),
+    # a length in another clause, or with a word of the whole edit, is the video's, as on main
+    ("add the next clip, target 3 minutes", 180.0, None),
+    ("drop the last moment and trim to 60 s", 60.0, None),
+    ("cut the opening clip, I want 90 s", 90.0, None),
+    ("remove clip 3, then I need about 2 minutes", 120.0, None),
+    ("start with the first moment, around 90 seconds overall", 90.0, None),
+    ("remove the last clip, about 2 minutes total", 120.0, None),
+    ("shorten the first clip to 30 s", None, 30.0),
+    ("take out every pause, max 90 seconds", None, None),  # "every pause" names no clip
+    ("trim every pause to 1 s", None, None),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "clip"), CLIP_LENGTHS, ids=[t for t, *_ in CLIP_LENGTHS]
+)
+def test_a_clip_length_is_read_apart_from_the_length_of_the_edit(
+    text: str, target: float | None, clip: float | None
+) -> None:
+    read = intent.Intent.from_regex(text)
+    assert (read.target_seconds, read.clip_seconds) == (target, clip)
+    if clip is not None and "each" not in text and "per" not in text:
+        assert read.length_excluded  # the model's reading of a target is dropped too
+    if target is not None:
+        assert not read.length_excluded
+
+
+def test_the_model_reading_keeps_the_clip_length_and_drops_its_target() -> None:
+    read = intent.Intent.from_regex("make the second clip 10 seconds")
+    merged = intent.merge(read, intent.Intent(target_seconds=10.0))
+    assert (merged.target_seconds, merged.clip_seconds) == (None, 10.0)
+
+
 def test_a_long_message_with_many_lengths_is_parsed_fast() -> None:
     text = "each clip about 5 s " * 1000 + "make it 2 min"
     # this thread's CPU time: other processes on a loaded machine do not count, a scan per
@@ -284,7 +329,7 @@ INTENTS = [
     ("make it 4 minutes", {"target_seconds": 240, "edit": True}),
     (
         "make each clip 10 s",
-        {"edit": True, "length_excluded": True, "trim_excluded": True},
+        {"edit": True, "length_excluded": True, "trim_excluded": True, "clip_seconds": 10.0},
     ),  # a clip's, not the video's
     (
         "what would you trim?",

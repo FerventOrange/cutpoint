@@ -650,7 +650,10 @@ def test_shorten_errors_name_the_op_in_plain_words() -> None:
     def error(op: dict, seq=SEQ) -> str | None:
         return ops.apply_ops(seq, [{"op": "shorten", **op}], CANDS, durations()).error
 
-    assert error({}) == "op 1 (shorten): needs seconds, how many seconds to take off (more than 0)"
+    assert error({}) == (
+        "op 1 (shorten): needs seconds, how many seconds to take off (more than 0), or to, each "
+        "clip's length"
+    )
     assert error({"seconds": -2}).startswith("op 1 (shorten): needs seconds")
     assert error({"seconds": 2, "from": "middle"}) == (
         "op 1 (shorten): from must be one of start, end, each, evenly"

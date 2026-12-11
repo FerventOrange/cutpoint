@@ -385,7 +385,7 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
     ) != ai_edges.Timing.from_json(proposal.get("timing")).with_output(op_sets):
         if any(
             isinstance(op, dict)
-            and op.get("op") in ("cut_range", "keep_range", "shorten", "tighten")
+            and op.get("op") in ("cut_range", "keep_range", "shorten", "fit_to", "tighten")
             for op in proposal.get("ops") or []
         ):  # its edit times and amounts were of the sequence and timing it was made with
             what = "the sequence" if moved else TIMING_NAMES
