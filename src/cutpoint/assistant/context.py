@@ -293,28 +293,65 @@ def _local_name(path: str, name: str) -> str:
     return f"{drive}/{name}" if len(drive) == 2 and drive.endswith(":") else f"/{name}"
 
 
-def file_names(paths: list[str], *, local: bool) -> dict[str, str]:
+def _saved_number(path: str, name: str, shown: Any) -> bool:
+    """Whether ``shown`` is a name ``path`` may have kept: its file name, or that and a number
+    of 2 or more (``clip.mp4 (2)``)."""
+    if not isinstance(path, str) or not isinstance(shown, str):
+        return False
+    if shown == name:
+        return True
+    head, _, tail = shown.rpartition(" (")
+    return head == name and tail.endswith(")") and tail[:-1].isdecimal() and int(tail[:-1]) >= 2
+
+
+def numbering(paths: list[str], fixed: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The names of ``paths`` for a model not on this machine, as :func:`file_names` gives
+    them, and the saved ``fixed`` ones of sources no longer in ``paths`` too, so a number is
+    never given to another source. The map to save for the chat (#1291)."""
+    real = {file_name(p) for p in paths}
+    kept: dict[str, str] = {}
+    claimed: set[str] = set()
+    for p, shown in (fixed or {}).items():
+        name = file_name(p) if isinstance(p, str) else ""
+        # a saved name must be of its file, not shared and not the name of a source here
+        if (
+            _saved_number(p, name, shown)
+            and shown not in claimed
+            and (shown == name or shown not in real)
+        ):
+            kept[p] = shown
+            claimed.add(shown)
+    for p in paths:
+        if p in kept:
+            continue
+        f = file_name(p)
+        if f in claimed:
+            n = 2
+            while f"{f} ({n})" in real or f"{f} ({n})" in claimed:
+                n += 1
+            f = f"{f} ({n})"
+        claimed.add(f)
+        kept[p] = f
+    return kept
+
+
+def file_names(
+    paths: list[str], *, local: bool, fixed: Mapping[str, str] | None = None
+) -> dict[str, str]:
     """How the model sees each source: its file name, and when two sources share it, for a
     model on this machine (``local``) ``folder/name``, for any other the name and a number
     (``clip.mp4 (2)``, ...) in the order of ``paths``, so no folder name leaves this machine
-    (#1060). A number never gives the name of another source."""
+    (#1060). A number never gives the name of another source. ``fixed``: names saved for
+    sources earlier (:func:`numbering`; not for ``local``): each keeps its name, whatever the
+    order, and a name saved for a source not in ``paths`` is not given again (#1291)."""
     names = [file_name(p) for p in paths]
     if local:
         twice = {f for f in names if names.count(f) > 1}
         return {
             p: _local_name(p, f) if f in twice else f for p, f in zip(paths, names, strict=True)
         }
-    taken, seen, out = set(names), set(), {}
-    for p, f in zip(paths, names, strict=True):
-        if f in seen:
-            n = 2
-            while f"{f} ({n})" in taken:
-                n += 1
-            f = f"{f} ({n})"
-            taken.add(f)
-        seen.add(f)
-        out[p] = f
-    return out
+    shown = numbering(paths, fixed)
+    return {p: shown[p] for p in paths}
 
 
 def words(text: str) -> list[str]:
@@ -498,6 +535,8 @@ class MomentTable:
         self._files: tuple[tuple[int, ...], dict[str, str]] | None = None  # file(): its key, names
         # the model runs on this machine: file() may tell sources apart by their folder's name
         self.local = False
+        # the names saved for the chat (store.names): a source keeps its number (#1291)
+        self.fixed: dict[str, str] = {}
         # selfcheck.feed_state: whether the kill feed was read ("": unknown, "none": no kills)
         self.kill_feed = ""
         extra = [s["id"] for s in segments if s["id"] not in self.candidates]
@@ -537,9 +576,17 @@ class MomentTable:
             self.local,
         )
         if self._files is None or self._files[0] != key:  # a moment added since: again
-            self._files = (key, file_names(self._sources(), local=self.local))
+            self._files = (key, file_names(self._sources(), local=self.local, fixed=self.fixed))
         shown = self._files[1]
         return shown.get(source, file_name(source)) if isinstance(source, str) else ""
+
+    def numbering(self) -> dict[str, str]:
+        """The names of the sources for a model not on this machine, to save with the chat
+        (:func:`numbering` over :meth:`_sources` and the names saved before)."""
+        try:
+            return numbering(self._sources(), self.fixed)
+        except RuntimeError:  # a cancelled turn saves while its thread adds a moment: keep the old
+            return dict(self.fixed)
 
     def other_names(self) -> dict[str, str]:
         """The names a model of the other kind (on this machine or not) was shown of the
@@ -549,7 +596,10 @@ class MomentTable:
         reaches it; for one on this machine each numbered name (``clip.mp4 (2)``), which it
         could not give back."""
         paths = self._sources()
-        here, away = file_names(paths, local=True), file_names(paths, local=False)
+        here, away = (
+            file_names(paths, local=True),
+            file_names(paths, local=False, fixed=self.fixed),
+        )
         out = {}
         for p in paths:
             if self.local and away[p] != file_name(p):

@@ -314,10 +314,16 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
     viewer = ai_watch.Viewer(p, provider, resolve=remap_source, consent=lambda: frames_given(p))
     reader = ai_intent_reader.reader_for(provider)  # None: assistant.read_intent is false
     turn = ai_session.Turn(
-        provider, project, text.strip(), ai_store.turns(p), viewer=viewer, reader=reader
+        provider,
+        project,
+        text.strip(),
+        ai_store.turns(p),
+        viewer=viewer,
+        reader=reader,
+        names=ai_store.names(p),
     )
     try:
-        turns.start(str(p), turn, lambda t: ai_store.add_turn(p, t.record()))
+        turns.start(str(p), turn, lambda t: ai_store.add_turn(p, t.record(), t.table.numbering()))
     except ai_session.BusyError as err:
         raise bad(str(err), 409) from err
     return turn.view()

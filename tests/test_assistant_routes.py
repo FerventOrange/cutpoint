@@ -229,6 +229,42 @@ def test_a_later_turn_learns_an_earlier_proposal_was_not_applied(
     assert earlier_reply().endswith("(changes: 1 added)")
 
 
+def test_the_numbering_of_same_named_sources_is_saved_and_kept_over_turns(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, tmp_path: Path
+) -> None:
+    """#1291: a source inserted ahead of a same-named one does not renumber it in chat.json."""
+    p = proj[0]
+    day1, day2, day3 = (tmp_path / d / "clip.mp4" for d in ("day1", "day2", "day3"))
+    for f in (day1, day2, day3):
+        f.parent.mkdir()
+        f.write_bytes(b"x")
+
+    def sources(*files: Path) -> None:
+        hl = cache.load_json(p / "highlights.json")
+        hl["sources"] = [{"path": str(f), "duration": 100.0} for f in files]
+        hl["settings"]["inputs"] = [str(f) for f in files]
+        cache.save_json(p / "highlights.json", hl)
+
+    def saved_names(folder: Path, turns: int) -> dict[str, str]:
+        """The names once the turn is saved (it shows as done just before)."""
+        deadline = time.monotonic() + 10
+        while len(ai_store.turns(folder)) < turns and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return ai_store.names(folder)
+
+    plain = Reply("Fine.", [], {"role": "assistant", "content": "Fine."})
+    use(monkeypatch, FakeProvider([plain, plain]))
+    sources(day1, day2)
+    ask(ui_client, "hello", [])
+    saved = saved_names(p, 1)
+    assert saved[str(day1)] == "clip.mp4" and saved[str(day2)] == "clip.mp4 (2)"
+    sources(day3, day1, day2)
+    ask(ui_client, "again", [])
+    after = saved_names(p, 2)
+    assert after[str(day1)] == "clip.mp4" and after[str(day2)] == "clip.mp4 (2)"
+    assert after[str(day3)] not in saved.values()  # the fixture's own clip.mp4 is numbered too
+
+
 def test_an_unexpected_error_of_an_op_on_a_rebase_is_a_409_not_a_500(
     ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
 ) -> None:
