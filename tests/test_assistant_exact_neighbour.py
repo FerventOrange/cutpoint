@@ -2167,6 +2167,107 @@ def test_an_exact_shorten_never_lets_a_clip_run_on_over_new_footage(
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize(
+    ("padded", "seconds", "rows", "line"),
+    [
+        (
+            True,
+            0.52,
+            [(8.41, 9.4), (2.58, 3.51), (6.57, 8.78)],
+            "Shortened 2 clips by 1 s in all (1 s asked, 0.5 s each).",
+        ),
+        (
+            True,
+            0.66,
+            [(7.51, 8.13), (6.67, 8.11), (8.18, 8.51), (5.56, 6.46)],
+            "Shortened 4 clips by 2.6 s in all (2.6 s asked, 0.7 s each).",
+        ),
+        (
+            False,
+            0.64,
+            [(5.28, 7.47), (3.34, 5.6), (1.43, 2.73)],
+            "Shortened 3 clips by 1.9 s in all (1.9 s asked, 0.6 s each).",
+        ),
+        (
+            True,
+            0.52,
+            [(2.44, 3.28), (3.63, 5.26), (5.87, 7.97), (3.34, 5.76)],
+            "Shortened 3 clips and removed 1 by 1.6 s in all (1.6 s asked, 0.5 s each).",
+        ),
+        (
+            False,
+            0.97,
+            [(7.49, 8.7), (5.55, 7.27), (8.55, 8.44)],
+            "Shortened 2 clips and removed 1 by 1.9 s in all (1.9 s asked, 1 s each).",
+        ),
+        (
+            True,
+            0.9,
+            [(7.6, 8.39), (6.61, 8.26), (8.48, 9.14)],
+            "Shortened 3 clips by 2.7 s in all (2.7 s asked, 0.9 s each).",
+        ),
+        (
+            True,
+            0.56,
+            [(7.88, 8.08), (5.74, 7.5), (8.51, 9.14)],
+            "Shortened 3 clips by 1.7 s in all (1.7 s asked, 0.6 s each).",
+        ),
+        (
+            True,
+            0.6,
+            [(2.69, 4.11), (4.7, 6.05)],
+            "Shortened 2 clips by 1.2 s in all (1.2 s asked, 0.6 s each).",
+        ),
+        (
+            True,
+            0.89,
+            [(3.03, 3.51), (5.89, 6.96), (4.57, 6.43), (3.56, 5.06)],
+            "Shortened 4 clips by 3.6 s in all (3.6 s asked, 0.9 s each).",
+        ),
+        (
+            True,
+            0.62,
+            [(2.27, 4.0), (7.23, 9.33), (0.04, 2.23), (6.51, 8.06)],
+            "Shortened 4 clips by 2.5 s in all (2.5 s asked, 0.6 s each).",
+        ),
+        (
+            True,
+            0.87,
+            [(6.93, 8.41), (6.1, 7.24), (8.03, 9.13), (5.19, 6.87)],
+            "Shortened 4 clips by 3.5 s in all (3.5 s asked, 0.9 s each).",
+        ),
+        (
+            True,
+            0.85,
+            [(7.46, 7.92), (6.52, 7.88), (7.99, 8.52), (4.54, 6.39)],
+            "Shortened 4 clips by 3.4 s in all (3.4 s asked, 0.8 s each).",
+        ),
+        (
+            True,
+            0.85,
+            [(7.54, 8.29), (6.58, 7.51), (8.4, 8.53), (5.38, 6.97)],
+            "Shortened 4 clips by 3.4 s in all (3.4 s asked, 0.8 s each).",
+        ),
+    ],
+)
+def test_an_exact_shorten_from_each_blames_no_speech_for_a_clip_next_to_it(
+    planner, video, padded, seconds, rows, line
+) -> None:
+    """Cases of the probe of #1704, found before #1702: cutting one clip let the plain clip next
+    to it grow back over the cut, so the clip came short and the line blamed speech (an exact
+    cut never snaps to speech), as in "Shortened 3 clips by 2 s in all, of the 2.6 s asked
+    (0.7 s each; clip 1 came 0.7 s short in all; the rest would cut into speech); 1 clip next to
+    it keeps its edges." Such a clip keeps its planned edges now: each clip gives what was asked
+    and the line names no shortfall and no reason."""
+    use = padded_no_tail(planner) if padded else planner
+    before = [row(f"r{i}", video, s, e) for i, (s, e) in enumerate(rows)]
+    op = {"op": "shorten", "seconds": seconds, "from": "each", "exact": True}
+    out = apply(before, op, use, video)
+    assert out.error is None, out.error
+    assert out.adjustments == [line]
+
+
+@needs_ffmpeg
 def test_an_exact_shorten_keeps_a_tail_from_growing_over_what_it_cut(planner, video) -> None:
     """With 1.5 s pads r0 5.48-7.82 plays 4.28-9.32, after r1 (2.13-4.28) and r2. Shortening the
     opening by 3.43 s exactly cuts r0 to start at 7.71. r1's tail, held at 4.28 by r0 before,
