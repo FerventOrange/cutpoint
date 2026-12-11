@@ -38,6 +38,17 @@ ICON_EDIT_CHARS = 4
 # few frames while it slides in or fades; at 3 frames a second that is a second or two).
 KILL_ROW_S = 6.0
 KILL_REREAD_GAP_S = 2.0
+# ... within PAIR_ROW_S instead for a kill entry wrapped onto two rows (``_pair``, #1601): such
+# entries stayed 9-13 s on screen on the measured footage, and their reads 7-11 s after the
+# first one became kills of their own. One-row kills keep KILL_ROW_S.
+PAIR_ROW_S = 14.0
+# ... and in such a group a name read cut to its start or end, of at least CUT_MIN_CHARS
+# characters, is that name (:func:`_cut`)
+CUT_MIN_CHARS = 4
+# ... and in such a group a read whose joined names (killer and victim) are PAIR_FUZZY alike is
+# that entry (one-row groups keep FUZZY): on the measured footage a killer read cut and a victim
+# read with its middle or its tag missing were 0.77-0.79 alike
+PAIR_FUZZY = 0.75
 SAME_NAME = 0.9  # a side this similar is the same name, so a mismatch on the other side is a kill
 # ... and a side this little similar (difflib ratio of the folded names) that is neither nested
 # nor misread is clearly another name: a killer's second kill, not an OCR variant of the first
@@ -251,6 +262,8 @@ class EventTracker:
                 e["_times"].append(t)
                 if icon and flat:
                     e.setdefault("_raws", set()).add(flat)
+                if fields.get("_pair"):  # a two-row read of the line, whatever its confidence
+                    e["_pair"] = True
                 if fields.get("confidence", 0) > e.get("confidence", 0):
                     # keep a player flag found in any reading
                     flags = {
@@ -376,6 +389,52 @@ def _same_kill_read(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return joined.ratio() >= FUZZY
 
 
+def _has_pair(group: list[dict[str, Any]]) -> bool:
+    """Whether a group of :func:`merge_kill_reads` holds a kill entry wrapped onto two rows."""
+    return any(x.get("_pair") for x in group)
+
+
+def _cut(a: str, b: str) -> bool:
+    """Whether the shorter of two folded names is the start or the end of the other, at least
+    :data:`CUT_MIN_CHARS` long: a name read cut while its entry slides in or out."""
+    short, long = sorted((a, b), key=len)
+    return (
+        len(short) >= CUT_MIN_CHARS
+        and short != long
+        and (long.startswith(short) or long.endswith(short))
+    )
+
+
+def _pair_read_score(group: list[dict[str, Any]], e: dict[str, Any]) -> float | None:
+    """How close the kill ``e`` is to a group holding a wrapped entry (#1601) by its names:
+    the best ratio of the joined names (killer and victim) over the group's reads that ``e``
+    is a read of, or None when it is a read of none. ``e`` is a read of ``x`` by
+    :func:`_same_kill_read`; when per side the names are nearly the same (:data:`SAME_NAME`) or
+    one is a cut of the other (:func:`_cut`); or when the joined names are similar
+    (:data:`PAIR_FUZZY`, below the one-row :data:`FUZZY`), also when one side is nearly the
+    same name, which :func:`_same_kill_read` takes for a killer's second kill. Names clearly
+    other on one side (under :data:`OTHER_NAME` while the other is nearly the same) stay two
+    kills, unless that side is a cut (a short cut of a long name is that little alike)."""
+    best = None
+    for x in group:
+        sides = [(_fold(x.get(s) or ""), _fold(e.get(s) or "")) for s in ("killer", "victim")]
+        if not all(a and b for a, b in sides):
+            continue
+        ratios = [difflib.SequenceMatcher(None, a, b).ratio() for a, b in sides]
+        joined = difflib.SequenceMatcher(
+            None, sides[0][0] + sides[1][0], sides[0][1] + sides[1][1]
+        ).ratio()
+        cuts = [_cut(a, b) for a, b in sides]
+        low = [r < OTHER_NAME and not c for c, r in zip(cuts, ratios, strict=True)]
+        if max(ratios) >= SAME_NAME and any(low):  # a cut on the other side is no other name
+            continue
+        one = all(c or r >= SAME_NAME for c, r in zip(cuts, ratios, strict=True))
+        one = one or _same_kill_read(x, e) or joined >= PAIR_FUZZY
+        if one and (best is None or joined > best):
+            best = joined
+    return best
+
+
 def merge_kill_reads(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Merge the kill events that are reads of one feed row into one (the events not merged
     away are returned in their order; the merged one is updated in place). Run on the
@@ -385,13 +444,18 @@ def merge_kill_reads(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     The tracker joins sightings of a row when their names match side by side, which fails for
     OCR variants and for a row split at another place ("Mari > goldKip" and "Marigold > Kip"),
     so one row can leave two kills, which would count twice. Reads of one row are
-    close in time (:data:`KILL_ROW_S`, :data:`KILL_REREAD_GAP_S`) and have the same names
+    close in time (:data:`KILL_ROW_S`, or :data:`PAIR_ROW_S` for a group holding a kill entry
+    wrapped onto two rows; :data:`KILL_REREAD_GAP_S`) and have the same names
     (:func:`_same_kill_read`). The read kept is that of the most letters and digits over both
     names among those seen at least twice, or among all when none was (a cut read often has a
     higher confidence than the whole row, as in :meth:`EventTracker._most_complete`; the more
     confident one on a tie). It starts at the first read's start and ends at the last read's end,
     counts all the sightings and keeps any player flag of the reads. Two kills of one killer, or
-    of one victim, with another name on the other side stay two."""
+    of one victim, with another name on the other side stay two.
+
+    A group holding a kill entry wrapped onto two rows (``_pair``, #1601) also takes the reads
+    :func:`_pair_read_score` finds its own, and of several such groups the read joins the one
+    of the most similar joined names (two entries of one killer on screen together)."""
     kills = sorted((e for e in events if e.get("type") == "kill"), key=lambda e: e["t"])
     groups: list[list[dict[str, Any]]] = []
     live: list[list[dict[str, Any]]] = []  # the groups that can still take a read
@@ -399,13 +463,22 @@ def merge_kill_reads(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         live = [
             g
             for g in live
-            if e["t"] - g[0]["t"] <= KILL_ROW_S
+            if e["t"] - g[0]["t"] <= (PAIR_ROW_S if _has_pair(g) else KILL_ROW_S)
             and e["t"] - max(x["end"] for x in g) <= KILL_REREAD_GAP_S
         ]
-        for g in live:
-            if any(_same_kill_read(x, e) for x in g) and not any(
-                set(x.get("_times", ())) & set(e.get("_times", ())) for x in g
-            ):
+        open_ = [
+            g
+            for g in live
+            if not any(set(x.get("_times", ())) & set(e.get("_times", ())) for x in g)
+        ]
+        # a wrapped entry's group (#1601) takes the read it is closest to by its names
+        pairs = [(_pair_read_score(g, e), n) for n, g in enumerate(open_) if _has_pair(g)]
+        scored = [(score, n) for score, n in pairs if score is not None]
+        if scored:
+            open_[max(scored, key=lambda sn: (sn[0], -sn[1]))[1]].append(e)
+            continue
+        for g in open_:
+            if not _has_pair(g) and any(_same_kill_read(x, e) for x in g):
                 g.append(e)
                 break
         else:

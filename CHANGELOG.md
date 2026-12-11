@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat 'shorten' no longer starts or ends a clip in the middle of a dialogue stretch or event: it keeps the stretch whole and takes less from that clip (#1692).
 - An AI Chat trim now stays where it was asked when exported, instead of the export moving the edge again (#1691).
 - Rows of a menu or scoreboard drawn over the kill feed are no longer counted as kills (#1531).
+- Kill entries that wrap onto two rows of an icon kill feed are read as kills, not notices; gameplay footage is interpreted again once (#1601).
 - The audio window read straight from a source (no cached WAV covers it) is on the same clock as the analysis audio, so after a timestamp gap it lands at the same time (#1290).
 - Login and TLS files on a drive without Full control (e.g. a second drive) are no longer refused; errors name the path (#1283).
 - `cutpoint ui` refuses a project name that differs from its folder by case or a trailing dot on Windows (#1286).
