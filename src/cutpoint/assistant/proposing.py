@@ -34,6 +34,7 @@ MAX_EDGE_LINES = 2  # range-op lines a summary shows; the rest is "and N more ch
 MIN_MODEL_TEXT = 60  # characters of the model's own text the edge note leaves room for
 MAX_SUGGESTIONS = 4
 TOLERANCE = 0.15  # a proposal this far over or under an "about" length is sent back
+_PLACEHOLDER = re.compile(r"(?:none|null|n/a|-)\.?", re.I)
 ANSWER_ASKED = (
     "The user asked a question: put your answer to it in the `answer` field of propose_edit "
     "(shown above the proposal), and propose again."
@@ -839,5 +840,6 @@ def _num(v: Any) -> float | None:
 
 def _answer_line(answer: Any) -> str:
     """propose_edit's ``answer`` as its reply line, whole (never cut, #1713): stripped; empty
-    when it is not text."""
-    return answer.strip() if isinstance(answer, str) else ""
+    when it is not text or only a placeholder a model fills a field with ("None", "N/A", "-")."""
+    text = answer.strip() if isinstance(answer, str) else ""
+    return "" if _PLACEHOLDER.fullmatch(text) else text

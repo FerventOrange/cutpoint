@@ -570,3 +570,21 @@ def test_a_card_code_fills_is_not_sent_back_for_an_answer() -> None:
     turn = run(fake, "is there a laugh? make it 60 s")
     assert not any("`answer` field" in json.dumps(r["messages"]) for r in fake.requests)
     assert turn.status == "done", turn.error
+
+
+@pytest.mark.parametrize("text", ["None", "null", "N/A", "n/a.", "-", "none."])
+def test_a_placeholder_answer_shows_nothing(text: str) -> None:
+    turn = run(FakeProvider([call("propose_edit", summary=FLOW, answer=text, ops=MOVE)]), EDIT)
+    assert shown(turn) == [("proposal", FLOW)]
+
+
+def test_a_placeholder_answer_on_a_question_is_sent_back_once() -> None:
+    fake = FakeProvider([call("propose_edit", summary=FLOW, answer="None", ops=MOVE)] * 3)
+    turn = run(fake, QUESTION)
+    assert len(fake.requests) == 2
+    assert shown(turn) == [("proposal", FLOW)]
+
+
+def test_a_short_real_answer_is_not_a_placeholder() -> None:
+    turn = run(FakeProvider([call("propose_edit", summary=FLOW, answer="No.", ops=MOVE)]), QUESTION)
+    assert shown(turn) == [("reply", "No."), ("proposal", FLOW)]
