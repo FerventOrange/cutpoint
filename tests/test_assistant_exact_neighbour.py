@@ -2043,3 +2043,160 @@ def test_a_cut_ending_5_ms_into_a_clip_leaves_that_clip_whole(planner, video) ->
     assert plays_cut(padded, before, out, 6.02, 7.47, (plan0, plan), tol=0.01) == []
     assert replays_cut(padded, before, out, 6.02, 7.47, (plan0, plan), tol=0.01) == []
     assert replayed(padded, out.after, plan) == []
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("padded", "mode", "seconds", "rows", "pinned", "line"),
+    [
+        (
+            True,
+            "start",
+            2.71,
+            [(7.14, 8.63), (6.83, 7.54), (2.17, 4.01)],
+            {"r1": (6.1, 7.34), "r2": (0.67, 5.42)},
+            "Shortened the opening of the edit by 2.7 s (2.7 s asked): removed 1 clip; 2 clips "
+            "next to them keep their edges.",
+        ),
+        (
+            True,
+            "end",
+            1.54,
+            [(0.09, 1.5), (1.74, 3.7)],
+            {"r0": (0.0, 1.62)},
+            "Shortened the close of the edit by 1.5 s (1.5 s asked): shortened 1; 1 clip next "
+            "to it keeps its edges.",
+        ),
+        (
+            True,
+            "each",
+            0.45,
+            [(5.67, 7.87), (3.46, 5.43)],
+            {},
+            "Shortened 2 clips by 0.9 s in all (0.9 s asked, 0.5 s each).",
+        ),
+        (
+            True,
+            "evenly",
+            3.33,
+            [(5.2, 7.31), (0.27, 0.88), (3.44, 5.02), (7.39, 8.33)],
+            {"r0": (5.11, 7.35)},
+            "Shortened 3 clips by 3.3 s in all (3.3 s asked); 1 clip next to it keeps its edges.",
+        ),
+        (
+            False,
+            "each",
+            0.36,
+            [(6.35, 6.87), (1.71, 3.94), (0.54, 1.45), (5.33, 6.63)],
+            {},
+            "Shortened 3 clips and removed 1 by 1.1 s in all (1.1 s asked, 0.4 s each).",
+        ),
+    ],
+)
+def test_an_exact_shorten_never_lets_a_clip_run_on_over_new_footage(
+    planner, video, padded, mode, seconds, rows, pinned, line
+) -> None:
+    """Cases of the probe of #1702. Each clip the shorten makes exact no longer holds back the
+    tail or lead of the plain clip next to it, which ran on over footage the edit did not have
+    (on the padded planner without tails, or the plain one), and the shorten took less than
+    asked: 2.4 of 2.71 s, 0.4 of 0.9 s, 1.1 of 1.54 s, 3.0 of 3.33 s and 0.7 of 1.08 s. Such a
+    clip keeps its planned edges now (pinned) and each takes what was asked."""
+    use = padded_no_tail(planner) if padded else planner
+    before = [row(f"r{i}", video, s, e) for i, (s, e) in enumerate(rows)]
+    plan0 = use.plan(before)
+    op = {"op": "shorten", "seconds": seconds, "from": mode, "exact": True}
+    out = apply(before, op, use, video)
+    assert out.error is None, out.error
+    after = spans(out.after)
+    for rid, edge in pinned.items():
+        assert after[rid] == (*(round(t, 3) for t in plan0[rid]), True) == (*edge, True)
+    plan = use.plan(out.after)
+    assert plays_new(before, plan0, out.after, plan) == []
+    assert replayed(use, out.after, plan) == []
+    asked = seconds * (len(visible(use, before, plan0)) if mode == "each" else 1)  # each clip
+    took = total(use, before, plan0) - total(use, out.after, plan)
+    assert took == pytest.approx(asked, abs=ops.amounts.tolerance(asked))
+    assert out.adjustments == [line]
+
+
+@needs_ffmpeg
+def test_an_exact_shorten_keeps_a_tail_from_growing_over_what_it_cut(planner, video) -> None:
+    """With 1.5 s pads r0 5.48-7.82 plays 4.28-9.32, after r1 (2.13-4.28) and r2. Shortening the
+    opening by 3.43 s exactly cuts r0 to start at 7.71. r1's tail, held at 4.28 by r0 before,
+    grew over 4.28-4.58 of what the shorten cut off r0, so it took 3.13 s (#1702). r1 keeps its
+    planned edges now: the shorten takes the 3.43 s asked."""
+    padded = padded_no_tail(planner)
+    before = [
+        row("r0", video, 5.48, 7.82),
+        row("r1", video, 2.26, 3.08),
+        row("r2", video, 0.89, 1.5),
+    ]
+    plan0 = padded.plan(before)
+    op = {"op": "shorten", "seconds": 3.43, "from": "start", "exact": True}
+    out = apply(before, op, padded, video)
+    assert out.error is None, out.error
+    after = spans(out.after)
+    assert after["r0"] == (7.71, 9.32, True)
+    assert after["r1"] == (*(round(t, 3) for t in plan0["r1"]), True) == (2.13, 4.28, True)
+    plan = padded.plan(out.after)
+    took = total(padded, before, plan0) - total(padded, out.after, plan)
+    assert took == pytest.approx(3.43, abs=0.01)
+    assert replays_cut(padded, before, out, 0.0, took, (plan0, plan), tol=0.01) == []
+    assert plays_cut(padded, before, out, 0.0, took, (plan0, plan), tol=0.01) == []
+    assert plays_new(before, plan0, out.after, plan) == []
+    assert out.adjustments == [
+        "Shortened the opening of the edit by 3.4 s (3.4 s asked): shortened 1; 1 clip next to "
+        "it keeps its edges."
+    ]
+
+
+@needs_ffmpeg
+def test_no_exact_shorten_plays_footage_the_edit_did_not_have(planner, video) -> None:
+    """Seeded, as the probe of #1702: random rows (some exact), one exact shorten each, from the
+    start, the end, each clip or evenly, on the plain planner and the padded one without tails.
+    No plain row plays footage the edit did not have: a clip whose tail or lead would run on to a
+    row the shorten made exact keeps its planned edges, pinned, and nothing plays twice. From the
+    start or end, no row plays footage the shorten took out of another row (0.01 s: an edge
+    that close to a clip's edge is at it): a neighbour's tail or lead does not grow back over
+    what it cut off a clip. Nor out of its own row, while every plain row plays what it did
+    before (else the stretch taken is not the first or last seconds of the edit: a plain
+    row's speech-aware edge may move once the clip next to it is gone). Half of the layouts
+    are three clips that overlap, jittered."""
+    padded = padded_no_tail(planner)
+    rng = random.Random(1702)
+    went = 0
+    for n in range(LAYOUTS * 4):
+        use = padded if n % 2 else planner
+        rows = layout(rng, video)
+        if rng.random() < 0.5:
+            jit = [round(rng.uniform(-0.3, 0.3), 2) for _ in range(6)]
+            base = [(7.48, 8.33), (6.1, 7.83), (8.02, 8.65)]
+            rows = [
+                row(f"r{k}", video, round(s0 + jit[2 * k], 2), round(e0 + jit[2 * k + 1], 2))
+                for k, (s0, e0) in enumerate(base)
+            ]
+        plan0 = use.plan(rows)
+        if replayed(use, rows, plan0):
+            continue
+        t0 = total(use, rows, plan0)
+        mode = rng.choice(ops.SHORTEN_FROM)
+        seconds = round(rng.uniform(0.2, 1.0 if mode == "each" else 0.6 * t0), 2)
+        op = {"op": "shorten", "seconds": seconds, "from": mode, "exact": True}
+        out = apply(rows, op, use, video)
+        if out.error is not None:
+            continue
+        went += 1
+        plan = use.plan(out.after)
+        assert plays_new(rows, plan0, out.after, plan) == [], (op, rows, out.after)
+        assert replayed(use, out.after, plan) == [], (op, rows, out.after)
+        took = t0 - total(use, out.after, plan)
+        kept = all(  # every plain row plays what it did before
+            r.get("exact") or plan[r["id"]] == pytest.approx(plan0[r["id"]], abs=1e-3)
+            for r in out.after
+        )
+        for x0, x1 in {"start": [(0.0, took)], "end": [(t0 - took, t0)]}.get(mode, []):
+            got = (plan0, plan)
+            assert replays_cut(use, rows, out, x0, x1, got, tol=0.01) == [], (op, rows)
+            if kept:
+                assert plays_cut(use, rows, out, x0, x1, got, tol=0.01) == [], (op, rows)
+    assert went >= LAYOUTS * 3

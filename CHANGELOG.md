@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An exact cut no longer hides a clip next to it (#1466).
 - An exact AI Chat cut no longer takes more of the edit than asked when clips are padded (#1694).
+- An exact AI Chat 'shorten' no longer makes a clip next to it play footage the edit did not have, or footage the shorten cut (#1702).
 - AI Chat 'shorten every clip' now takes close to the amount asked from continuous talk: the edges it cuts stay where they are cut (#1488).
 - AI Chat 'shorten' no longer starts or ends a clip in the middle of a dialogue stretch or event: it keeps the stretch whole and takes less from that clip (#1692).
 - An AI Chat trim now stays where it was asked when exported, instead of the export moving the edge again (#1691).
