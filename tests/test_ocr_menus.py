@@ -11,7 +11,8 @@ import pytest
 
 from cutpoint.events import menu_rules as menu_rules_mod
 from cutpoint.events.feed_parser import FeedParser
-from cutpoint.events.menu_rules import menu_rules, text_frames
+from cutpoint.events.menu_rules import MENU, menu_rules, text_frames
+from cutpoint.events.ocr_read import _feed_changed
 from cutpoint.events.tracker import EventTracker
 from ocr_menus_helpers import (
     FEED,
@@ -690,6 +691,150 @@ def test_icon_kill_in_still_gameplay_is_kept(tmp_path: Path, monkeypatch, end: f
     events, _ = _run(tmp_path, monkeypatch, engine, preset, still=lambda t: 20 <= t < 40)
     kills = [(e["killer"], e["victim"], e["t"]) for e in events if e["type"] == "kill"]
     assert kills == [("Alder", "Boxer7", 24.0)]
+
+
+# ------------------------------------------------- feed rows first read inside a menu span (#1531)
+
+_Row = tuple[str, str, float, float]  # killer, victim, shown from, shown to
+
+
+def _menu_feed_screen(rows: list[_Row], menu: tuple[float, float] = (20, 30)):
+    """The options grid over ``menu`` (rule cover) and one kill line "killer destroyed
+    victim" per row of ``rows`` while it is shown, each on a feed line of its own."""
+
+    def screen(t: float) -> list[tuple[str, float, float]]:
+        out = _menu() if menu[0] <= t < menu[1] else [("Hold", 900, 820)]
+        for i, (a, b, start, end) in enumerate(rows):
+            if start <= t < end:
+                y = 60 + 40 * i
+                out += [(a, 1410, y), ("destroyed", 1500, y), (b, 1640, y)]
+        return out
+
+    return screen
+
+
+def _feed_events(
+    tmp_path: Path,
+    monkeypatch,
+    rows: list[_Row],
+    menu: tuple[float, float] = (20, 30),
+    team_colours: bool = False,
+) -> list[dict[str, Any]]:
+    """The kill events of one run; ``team_colours``: every parsed kill is an icon line whose
+    names have two team colours (what a real feed row has), as the parser reads them."""
+    if team_colours:
+        real = FeedParser.parse
+
+        def parse(self, *args, **kwargs):
+            out = real(self, *args, **kwargs)
+            for e in out:
+                if e.get("type") == "kill":
+                    e |= {"entry": "icon", "killer_hue": "red", "victim_hue": "blue"}
+            return out
+
+        monkeypatch.setattr(FeedParser, "parse", parse)
+    engine = _Engine(_menu_feed_screen(rows, menu), (NOTICE, FEED))
+    events, stats = _run(tmp_path, monkeypatch, engine, _feed_preset())
+    assert stats["menu_spans"] == [[float(menu[0]), float(menu[1])]]
+    return [e for e in events if e["type"] == "kill"]
+
+
+def _feed_kills(
+    tmp_path: Path, monkeypatch, rows: list[_Row], menu: tuple[float, float] = (20, 30)
+) -> list[tuple[str, str, float]]:
+    kills = _feed_events(tmp_path, monkeypatch, rows, menu)
+    return [(e["killer"], e["victim"], e["t"]) for e in kills]
+
+
+def test_rows_drawn_with_a_menu_over_the_feed_are_no_kills(tmp_path: Path, monkeypatch) -> None:
+    """A menu opening over the feed area with 3 "X destroyed Y" rows (a scoreboard): none
+    is a kill; a real kill after the menu stays."""
+    rows = [
+        ("Orrin", "Pell", 20, 30),
+        ("Quade", "Sorrel", 20, 30),
+        ("Tamsin", "Ulric", 20, 30),
+        ("Varo", "Wynn", 40, 43),
+    ]
+    assert _feed_kills(tmp_path, monkeypatch, rows) == [("Varo", "Wynn", 40.0)]
+
+
+def test_rows_appearing_together_partway_through_a_menu_are_dropped(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """3 rows first read on one frame at 25 s, no opening: a menu's batch, not a feed."""
+    rows = [("Orrin", "Pell", 25, 30), ("Quade", "Sorrel", 25, 30), ("Tamsin", "Ulric", 25, 30)]
+    assert _feed_kills(tmp_path, monkeypatch, rows) == []
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_one_or_two_rows_appearing_partway_through_a_menu_are_kept(
+    tmp_path: Path, monkeypatch, n: int
+) -> None:
+    """A feed adds a row, or two at once (a double kill), while a menu is open."""
+    pairs = [("Orrin", "Pell"), ("Quade", "Sorrel")][:n]
+    rows = [(a, b, 25, 30) for a, b in pairs]
+    kills = _feed_kills(tmp_path, monkeypatch, rows)
+    assert kills == [(a, b, 25.0) for a, b in pairs]
+
+
+def test_row_read_only_just_after_a_menu_opened_is_dropped(tmp_path: Path, monkeypatch) -> None:
+    """A row first read within the guard of the opening and gone before the menu closes is
+    the menu's; the same row also shown after the menu is a kill, timed after the span."""
+    assert _feed_kills(tmp_path, monkeypatch, [("Orrin", "Pell", 20.5, 30)]) == []
+    (more := tmp_path / "more").mkdir()
+    kills = _feed_kills(more, monkeypatch, [("Orrin", "Pell", 20.5, 35)])
+    assert [(k, v) for k, v, _ in kills] == [("Orrin", "Pell")]
+    assert kills[0][2] >= 30.0
+
+
+def test_row_on_screen_before_a_menu_covers_it_is_one_kill(tmp_path: Path, monkeypatch) -> None:
+    rows = [("Orrin", "Pell", 15, 40)]
+    assert _feed_kills(tmp_path, monkeypatch, rows, menu=(20, 32)) == [("Orrin", "Pell", 15.0)]
+
+
+def test_row_on_screen_before_a_menu_covers_it_keeps_its_menu_sightings(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A row read before the menu span began and still shown inside it is one kill whose
+    sightings on the menu frames are kept: it lasts until the row leaves."""
+    kills = _feed_events(tmp_path, monkeypatch, [("Orrin", "Pell", 15, 25)], menu=(20, 32))
+    assert [(e["killer"], e["victim"], e["t"]) for e in kills] == [("Orrin", "Pell", 15.0)]
+    assert kills[0]["end"] >= 24.0
+
+
+@pytest.mark.parametrize(
+    "rows, kept",
+    [
+        ([("Orrin", "Pell", 25, 30), ("Quade", "Sorrel", 25, 30), ("Tamsin", "Ulric", 25, 30)], []),
+        ([("Orrin", "Pell", 25, 30)], [25.0]),
+        ([("Orrin", "Pell", 20.5, 30)], []),
+    ],
+    ids=["three together", "one later in the span", "one just after the opening"],
+)
+def test_kill_lines_with_team_colours_in_a_menu_span_need_a_changed_feed(
+    tmp_path: Path, monkeypatch, rows: list[_Row], kept: list[float]
+) -> None:
+    """A kill line read only on menu frames needs both team colours and a changed feed (not
+    just a late first read): a batch or a read at the opening is the menu's."""
+    kills = _feed_events(tmp_path, monkeypatch, rows, team_colours=True)
+    assert [e["t"] for e in kills] == kept
+
+
+def test_feed_changed_boundaries() -> None:
+    g, together = MENU.static_feed_guard_s, MENU.text_together
+    spans = [[20.0, 30.0]]
+    assert not _feed_changed(20.0 + g, spans, [], 1)  # not later than the guard after the start
+    assert _feed_changed(20.0 + g + 0.01, spans, [], 1)
+    assert _feed_changed(
+        30.0, spans, [], 1
+    )  # the span's end (one read interval after its last frame) counts, as before
+    assert not _feed_changed(30.01, spans, [], 1)  # outside the span
+    onset = 24.0  # a screen opening inside the span
+    assert not _feed_changed(onset + g, spans, [onset], 1)
+    assert _feed_changed(onset + g + 0.01, spans, [onset], 1)
+    assert _feed_changed(onset - 0.5, spans, [onset], 1)  # an opening after it is no guard
+    assert _feed_changed(25.0, spans, [], together - 1)
+    assert not _feed_changed(25.0, spans, [], together)
 
 
 # --------------------------------------------------------------------------- menu spans (#440)

@@ -153,7 +153,8 @@ class OcrParams:
 # 39: the OCR read's score slots are SCORE_SLOT_PX times the picture's scale (#1590)
 # 40: a discovered feed region at the chat rate keeps the events of its log rows (#1532)
 # 41: a feed row's notice reads are merged into the kill read of the same row (#1600)
-GENERIC_VERSION = 41
+# 42: feed events first read inside a menu span are kept only when the feed changed (#1531)
+GENERIC_VERSION = 42
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
