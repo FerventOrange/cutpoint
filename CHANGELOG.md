@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Action-cam laughter and yells are heard with the same sound classes as the reactions step, now also baby laughter, applause, bellows and battle cries; the next `analyze` reads each source's voice layer again (#1479).
 - `assemble --model` and the Captions model choice of `cutpoint ui` are removed: burned-in captions come from the clips' subtitles, so no model transcribes them (#1481).
 - Cutpoint now needs Python 3.13 (#1487).
 - HUD discovery reads ultrawide and letterboxed gameplay at about the text size of 16:9 footage; such footage's discovery frames are read again once (#1592).
