@@ -266,6 +266,7 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
         "scalpel",
         "output",
         "color",
+        "answer",
     }
     output = [c for c in cases if c["group"] == "output"]
     assert output and all("set_output" in c["tags"] for c in output)

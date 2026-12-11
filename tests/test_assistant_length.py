@@ -1230,7 +1230,7 @@ def test_a_text_only_edit_turn_without_a_target_gets_one_nudge_toward_a_proposal
     )
     ok = propose("Add the laugh", {"op": "add", "id": "m1"})
     fake = FakeProvider([said, ok])
-    assert kinds(run(fake, "add something funny")) == ["proposal"]
+    assert kinds(run(fake, "add something funny")) == ["proposal"]  # #1713: never the nudged text
     assert fake.requests[1]["messages"][-1]["content"] == session.NUDGE
     # once a turn: the answer given again is the reply
     fake = FakeProvider([said, said])
@@ -1662,8 +1662,8 @@ def test_a_turn_that_ends_in_text_gets_a_labelled_fill_to_review() -> None:
     p = session.Project(list(KINDS), list(KSEQ), durations(), "", "key0")
     said = text_reply("I would add a few more views.")
     turn = run(FakeProvider([said, said]), "make it 40 s", proj=p)  # again after the nudge
-    assert kinds(turn) == ["reply", "proposal"]  # the text stays
-    event = turn.view()["events"][1]
+    assert kinds(turn) == ["proposal"]  # code's card: not the text above it (#1713)
+    event = turn.view()["events"][0]
     assert "(the assistant didn't propose an edit)" in event["summary"]
     assert event["summary"].startswith("Auto-filled to reach ~0:40")
     assert event["ops"] and all(op["auto"] is True for op in event["ops"])
@@ -1713,7 +1713,7 @@ def test_the_nudge_and_the_fill_offer_read_a_question_the_same_way(
     turn = run(fake, msg, proj=p)
     assert turn._asks_edit() is request_
     assert (len(fake.requests) == 2) is request_  # the nudge
-    assert kinds(turn) == (["reply", "proposal"] if request_ else ["reply"])  # the fill
+    assert kinds(turn) == (["proposal"] if request_ else ["reply"])  # the fill, no text (#1713)
 
 
 # -- review fixes (PR #737) ---------------------------------------------------------------------------
@@ -2106,7 +2106,8 @@ def test_the_changes_note_survives_the_fill_cut_of_a_long_summary() -> None:
 def test_a_fill_without_searches_names_the_kinds_of_the_sequence() -> None:
     p = session.Project(list(KINDS), list(KSEQ), durations(), "", "key0")
     said = text_reply("I would add a few more views.")
-    event = run(FakeProvider([said, said]), "make it 40 s", proj=p).view()["events"][1]
+    turn = run(FakeProvider([said, said]), "make it 40 s", proj=p)
+    event = next(e for e in turn.view()["events"] if e["kind"] == "proposal")
     added = len(event["auto"]["added"])
     assert added and f"added {added} more of the kinds in the sequence" in event["summary"]
     assert "searches" not in event["summary"]

@@ -34,6 +34,11 @@ MAX_EDGE_LINES = 2  # range-op lines a summary shows; the rest is "and N more ch
 MIN_MODEL_TEXT = 60  # characters of the model's own text the edge note leaves room for
 MAX_SUGGESTIONS = 4
 TOLERANCE = 0.15  # a proposal this far over or under an "about" length is sent back
+_PLACEHOLDER = re.compile(r"(?:none|null|n/a|-)\.?", re.I)
+ANSWER_ASKED = (
+    "The user asked a question: put your answer to it in the `answer` field of propose_edit "
+    "(shown above the proposal), and propose again."
+)
 OUTPUT_NOT_ASKED = (
     "The user did not ask to change the export settings: leave set_output out, or keep it only "
     "if the message asks for it."
@@ -288,6 +293,11 @@ class Proposing(TurnHost):
         return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
 
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
+        # shown only above this call's own proposal; a placeholder ("None") is a real answer to a
+        # question once the answer was asked for
+        asked = self.intent.asks and "answer" in self._sent_back
+        answer = _answer_line(args.get("answer"), asked)
+        unanswered = not answer  # a question's answer is asked for once (below)
         summary = args.get("summary")
         if not isinstance(summary, str) or not summary.strip():
             return "error: summary must be one sentence for the user", False
@@ -308,6 +318,7 @@ class Proposing(TurnHost):
                     f"{page} {plain}".strip(), f"{note} {' '.join(main['notes'])}"
                 )
             return self._rejected(page, note)
+        swapped = False  # the closest sent-back proposal is shown instead of this one
         changed = bool(gap)  # a summary that claims what the ops do not do: see _finished
         raw = args.get("suggestions")
         target = self.intent.target_seconds
@@ -315,7 +326,9 @@ class Proposing(TurnHost):
             was = self._closest()
             if was is not None and self._rank(was[1]) < self._rank(main):
                 summary, main, changed = was
+                swapped = True
                 raw = []  # its suggestions were not kept
+                answer = ""  # it describes this call's proposal, not the one shown
         if target and self._rank(main)[0]:  # never shown over the length asked
             note = (
                 f"This proposal makes {main['length']:.0f} s of the {target:.0f} s asked; "
@@ -324,6 +337,20 @@ class Proposing(TurnHost):
             )
             return self._rejected(self._over_line(main["length"]), note)
         summary, main = self._finished(summary, main, changed)
+        if (
+            unanswered
+            and not swapped
+            and not (main.get("auto") or main.get("pace"))
+            and self.intent.asks
+            and not self._closing
+            and "answer" not in self._sent_back
+        ):
+            self._sent_back.add("answer")  # once a turn, after the length checks above
+            self._unanswered = (summary, main)  # offered if the turn ends without a proposal
+            logger.info("assistant: proposal sent back for the answer to a question")
+            return ANSWER_ASKED, False  # no page line: the model is asked, nobody is told
+        if main.get("auto") or main.get("pace"):  # filled, topped up or spread by code: the
+            answer = ""  # answer describes the model's proposal, not the one shown
         own = self._cut_suggestion(main)
         suggestions = [own] if own is not None else []
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
@@ -335,7 +362,10 @@ class Proposing(TurnHost):
             for key in ("notes", "ignored", "adjustments"):
                 checked.pop(key, None)
             suggestions.append(self._numbered("s", label.strip()[:80], checked))
+        self._unanswered = None
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
+        if answer:  # the answer to a question asked with the edit: a reply line above it, not
+            self._emit({"kind": "reply", "text": answer})  # checked for claims (#1713)
         self._emit({**event, "suggestions": suggestions})
         return "", True
 
@@ -700,6 +730,16 @@ class Proposing(TurnHost):
         best = min(self._candidates, key=lambda c: self._rank(c[1]), default=None)
         return best if best is not None and not self._rank(best[1])[0] else None
 
+    def _offer_unanswered(self) -> bool:
+        """Show the proposal that was sent back only for its answer, when the turn would end
+        without one: finished by code, with no reply line. False when there is none."""
+        if self._unanswered is None:
+            return False
+        summary, main = self._unanswered
+        self._unanswered = None
+        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
+        return self._emit({**event, "suggestions": []})
+
     def _offer_fallback(self) -> bool:
         """Show the closest proposal that was sent back, when the turn would end without one.
         False when there is none."""
@@ -799,3 +839,10 @@ def _num(v: Any) -> float | None:
     """``v`` as a finite number of seconds, else None."""
     ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
     return float(v) if ok else None
+
+
+def _answer_line(answer: Any, placeholder_ok: bool = False) -> str:
+    """propose_edit's ``answer`` as its reply line, whole (never cut, #1713): stripped; empty
+    when it is not text or only a placeholder a model fills a field with ("None", "N/A", "-")."""
+    text = answer.strip() if isinstance(answer, str) else ""
+    return "" if _PLACEHOLDER.fullmatch(text) and not placeholder_ok else text

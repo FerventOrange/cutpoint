@@ -117,6 +117,10 @@ TOOLS = [
         "suggestions: up to 4 follow-up proposals offered as buttons, each {label, ops}.",
         {
             "summary": {"type": "string", "description": "one sentence for the user"},
+            "answer": {
+                "type": "string",
+                "description": "answer to the user's question, shown above the proposal; required for a question",
+            },
             "ops": _OPS,
             "suggestions": {
                 "type": "array",
@@ -164,7 +168,7 @@ _JSON_TOOLS = [
     "get_moment {id}",
     "get_transcript {id, pad?}",
     "show_moments {ids, note?}",
-    "propose_edit {summary, ops (+color, set_output), suggestions?: [{label, ops}]}",
+    "propose_edit {summary, answer?, ops (+color, set_output), suggestions?: [{label, ops}]}",
 ]
 
 

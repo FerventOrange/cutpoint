@@ -692,6 +692,7 @@ def test_text_naming_a_moment_gets_one_nudge_and_may_then_propose(json_mode: boo
     turn = run(fake, "build a montage")
     assert turn.status == "done", turn.error
     assert len(fake.requests) == 2 and len(nudges(fake)) == 1
+    # the nudged text is never the proposal's reply line (#1713)
     assert [e["kind"] for e in turn.events] == ["proposal"]
     if not json_mode:
         assert fake.requests[1]["tools"] == toolcalls.TOOLS  # the nudged request can still propose
@@ -806,7 +807,7 @@ def test_at_8192_earlier_turns_give_way_to_the_minimum_moments_and_the_page_is_t
 
 def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192() -> None:
     """#1478: propose_edit's ops are an anyOf of the ops with their required fields only (no
-    descriptions); a suggestion's ops stay plain objects, so the tools cost 2252 tokens of an
+    descriptions); a suggestion's ops stay plain objects, so the tools cost 2286 tokens of an
     8192 context (1356 with plain objects). set_output lists its six settings as optional, and
     tighten its mode (#1711: 2226 before)."""
     propose = next(t for t in toolcalls.TOOLS if t["function"]["name"] == "propose_edit")
@@ -829,4 +830,4 @@ def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192
     assert tighten["required"] == ["op"]
     assert set(tighten["properties"]) == {"op", "mode"}
     assert tighten["properties"]["mode"] == {"type": "string", "enum": ["dead_air", "every_pause"]}
-    assert context.budget(8192, toolcalls.TOOLS).tools == 2252
+    assert context.budget(8192, toolcalls.TOOLS).tools == 2303

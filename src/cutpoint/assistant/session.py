@@ -142,6 +142,9 @@ class Project:
     kill_feed: str = ""
     # the absolute project folder: given only to a model on this machine (Turn.folder)
     folder: str = ""
+    # the ids of the proposals the user applied (store.history): an earlier turn's proposal not
+    # among them is "not applied" to the model (#1713); None: not known, nothing said
+    applied: frozenset[str] | None = None
 
 
 def _now() -> str:
@@ -204,7 +207,7 @@ class Turn(Prompting, ToolCalls, Proposing):
 
         def reply(t: Mapping[str, Any], i: int) -> str:
             text = _without_names(_earlier_reply(t), renamed)
-            text += self._hits_of(t) if i >= seen else ""
+            text += self._unapplied_of(t) + (self._hits_of(t) if i >= seen else "")
             return _without_folder(text, hidden) if hidden else text
 
         self.earlier = [
@@ -235,6 +238,9 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._sent_back: set[str] = set()  # summary problem sent back already (once a turn)
         self._searches: list[list[str]] = []  # real ids each search found, in order (top-up)
         self._output_sent_back = False  # a set_output nobody asked for sent back (once a turn)
+        self._closing = False  # the closing round is running its calls (no answer send-back)
+        # the proposal sent back only for its answer, finished: offered if the turn ends without one
+        self._unanswered: tuple[str, dict[str, Any]] | None = None
         self._length_backs = 0  # proposals sent back for their length (up to MAX_LENGTH_BACKS)
         # the valid proposals sent back only for their length ((summary, checked, whether the
         # summary says a change the ops do not make)): the closest to the asked length is
@@ -273,6 +279,42 @@ class Turn(Prompting, ToolCalls, Proposing):
             if not [n for n, _ in self._styles if n != self._current]:
                 self._styles = []
 
+    def _unapplied_of(self, record: Mapping[str, Any]) -> str:
+        """`` (not applied; added: m4, m9)`` after an earlier turn's reply when its proposal
+        (the last one of ``record``'s events) was not applied, nor any of its suggestions, with
+        the clips it would have added; empty when it was, it has none, or
+        :attr:`Project.applied` is not known. A later turn (the same message asked again after
+        frames consent) then knows (#1713)."""
+        applied = self.project.applied
+        events = record.get("events")
+        found = [
+            e
+            for e in (events if isinstance(events, list) else [])
+            if isinstance(e, Mapping) and e.get("kind") == "proposal"
+        ]
+        if applied is None or not found:
+            return ""
+        last = found[-1]
+        sugs = last.get("suggestions")
+        # applying one of its suggestions counts as applying it
+        made = {last.get("id"), *(s.get("id") for s in sugs or [] if isinstance(s, Mapping))}
+        if applied & made:
+            return ""
+        added = [
+            r["id"]
+            for r in last.get("diff") or []
+            if isinstance(r, Mapping)
+            and isinstance(r.get("id"), str)
+            and "added" in (r.get("changes") or [])
+        ]
+        # a range or a piece has no short name the model could use: counted, not named
+        names = [self.table.name(i) for i in added if self.table.name(i) != i]
+        ranges = len(added) - len(names)
+        if ranges:
+            names.append(f"{ranges} range{'s' * (ranges != 1)}")
+        listed = " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+        return f" (not applied; added: {listed})" if listed else " (not applied)"
+
     # -- what the page sees ------------------------------------------------------------
     def view(self, after: int = 0) -> dict[str, Any]:
         with self.lock:
@@ -296,21 +338,30 @@ class Turn(Prompting, ToolCalls, Proposing):
         """The finished turn as ``chat.json`` keeps it; ``reply`` is what later turns see."""
         with self.lock:
             reply = self.error or ""
+            said = ""  # a reply line just before a proposal: its answer (#1713)
             for e in self.events:
                 if e["kind"] == "reply":
-                    reply = e["text"]
+                    reply = said = e["text"]
                 elif e["kind"] == "proposal":
                     # what the ops really change, so a later turn does not take the summary's word
                     counts = change_counts(e["diff"], e.get("color"), e.get("output"))
-                    auto = e.get("auto")
-                    if auto:
-                        counts += f"; {len(auto['lengthened']) + len(auto['added'])} auto-filled"
+                    extra = []
+                    if auto := e.get("auto"):
+                        extra.append(f"{len(auto['lengthened']) + len(auto['added'])} auto-filled")
                     if pace := e.get("pace"):
                         n = len({*pace["moved"], *pace["added"], *pace["replaced"]})
-                        counts += f"; {n} auto-spread"
-                    reply = f"Proposed: {e['summary']} (changes: {counts})"
+                        extra.append(f"{n} auto-spread")
+                    # a summary that has the ops' changes already (_finished) gets them once
+                    if "length" in e and self._true_summary(e) in e["summary"]:
+                        listed = f" ({'; '.join(extra)})" if extra else ""
+                    else:
+                        listed = f" (changes: {'; '.join([counts, *extra])})"
+                    proposed = f"Proposed: {e['summary']}{listed}"
+                    reply = f"{said}\n{proposed}" if said else proposed
+                    said = ""
                 elif e["kind"] == "ranking":
                     reply = ranking.reply(e)
+                    said = ""
             out = {
                 "id": self.id,
                 "user": self.text,
@@ -526,17 +577,19 @@ class Turn(Prompting, ToolCalls, Proposing):
                 nudge = None if self._nudged is not None or closing else self._nudge(text)
                 if nudge is not None:
                     # ask once more (the nudge stays in this conversation; the page and chat.json
-                    # never get it, and the reply after it is the answer)
+                    # never get it, and the reply after it is the answer); never a proposal's
+                    # reply line: it may say no change is made (#1713)
                     self._nudged = text
                     messages.append({"role": "user", "content": nudge})
                     continue
-                if self._offer_fallback():  # the earlier proposal beats an answer in text
-                    self._finish("done")
-                    return
-                self._emit({"kind": "reply", "text": text})
-                self._offer_own()  # a short sequence gets the fill to review, next to the text
+                # the earlier proposal beats an answer in text; else a short sequence gets the
+                # fill to review. Either card is code's: the text, which may contradict it ("I
+                # cannot reach it"), is not shown above it (#1713)
+                if not (self._offer_unanswered() or self._offer_fallback() or self._offer_own()):
+                    self._emit({"kind": "reply", "text": text})
                 self._finish("done")
                 return
+            self._closing = closing
             for call in calls:
                 if closing and call.name != FINAL_TOOL:
                     logger.info("assistant: %s in the closing round: not run", call.name)
@@ -563,7 +616,9 @@ class Turn(Prompting, ToolCalls, Proposing):
                 rounds, again = _once_more(rnd, again)
         if self.status != "running":
             return
-        if self._offer_fallback() or self._offer_own():  # the rounds ran out: better than none
+        if (
+            self._offer_unanswered() or self._offer_fallback() or self._offer_own()
+        ):  # the rounds ran out: better than none
             self._finish("done")
             return
         if last_cut is not None:
