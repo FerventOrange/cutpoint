@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In the Models tab, keyboard focus moves to the vision provider after Allow instead of falling to the page, and the volume, chat suggestions, video frames and Other styles groups are native fieldsets (#1620, #1563).
 - The Models tab locks its fields while Save models is writing, so an edit made meanwhile is no longer lost when the saved values fill the form (#1619).
 - A new project over footage that already has a HUD preset keeps that preset instead of discovering a duplicate when the short fit check scores low (#1587).
 - The HUD fit check now decides on letterboxed and vertical gameplay, and footage of another picture size than a preset's gets a preset of its own (#1591).
