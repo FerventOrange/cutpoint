@@ -460,3 +460,23 @@ def test_a_nudged_text_is_hidden_above_a_fill_code_builds() -> None:
     assert turn.status == "done", turn.error
     kinds = [k for k, _ in shown(turn)]
     assert kinds[-1] == "proposal" and "reply" not in kinds
+
+
+def test_a_text_reply_is_not_shown_above_the_fill_code_builds_after_it() -> None:
+    """The model answers an edit in text twice ("I cannot reach it"); code builds its own card
+    (the fill): only the card, and neither the record nor the page's news has the text."""
+    said = Reply("I cannot reach it.", [], {"role": "assistant", "content": "I cannot reach it."})
+    turn = run(FakeProvider([said, said]), "make it 60 s")
+    assert turn.status == "done", turn.error
+    events = [e for e in turn.events if e["kind"] in ("reply", "proposal")]
+    assert [e["kind"] for e in events] == ["proposal"] and events[0]["auto"]
+    assert "cannot reach" not in turn.record()["reply"]
+
+
+def test_a_text_reply_without_a_card_is_shown_as_before() -> None:
+    """The sequence (24 s) already has the length asked: no card, so the text is the reply."""
+    said = Reply("It is 24 s already.", [], {"role": "assistant", "content": "It is 24 s already."})
+    turn = run(FakeProvider([said, said]), "make it 24 s")
+    assert turn.status == "done", turn.error
+    assert shown(turn) == [("reply", "It is 24 s already.")]
+    assert turn.record()["reply"] == "It is 24 s already."

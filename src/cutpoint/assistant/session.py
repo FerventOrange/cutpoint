@@ -579,11 +579,11 @@ class Turn(Prompting, ToolCalls, Proposing):
                     self._nudged = text
                     messages.append({"role": "user", "content": nudge})
                     continue
-                if self._offer_fallback():  # the earlier proposal beats an answer in text
-                    self._finish("done")
-                    return
-                self._emit({"kind": "reply", "text": text})
-                self._offer_own()  # a short sequence gets the fill to review, next to the text
+                # the earlier proposal beats an answer in text; else a short sequence gets the
+                # fill to review. Either card is code's: the text, which may contradict it ("I
+                # cannot reach it"), is not shown above it (#1713)
+                if not (self._offer_fallback() or self._offer_own()):
+                    self._emit({"kind": "reply", "text": text})
                 self._finish("done")
                 return
             for call in calls:
