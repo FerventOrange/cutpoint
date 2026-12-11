@@ -691,7 +691,8 @@ def test_text_naming_a_moment_gets_one_nudge_and_may_then_propose(json_mode: boo
     turn = run(fake, "build a montage")
     assert turn.status == "done", turn.error
     assert len(fake.requests) == 2 and len(nudges(fake)) == 1
-    assert [e["kind"] for e in turn.events] == ["proposal"]
+    # the nudged text is the proposal's reply line (#1713)
+    assert [e["kind"] for e in turn.events] == ["reply", "proposal"]
     if not json_mode:
         assert fake.requests[1]["tools"] == toolcalls.TOOLS  # the nudged request can still propose
 
@@ -765,7 +766,7 @@ def test_a_rejected_proposal_is_not_one_made_so_the_text_after_it_is_nudged() ->
     turn = run(fake, "build a montage")
     assert turn.status == "done", turn.error
     assert len(nudges(fake)) == 1
-    assert [e["kind"] for e in turn.events] == ["rejected", "proposal"]
+    assert [e["kind"] for e in turn.events] == ["rejected", "reply", "proposal"]
 
 
 def test_the_nudge_is_not_an_event_nor_in_the_saved_turn() -> None:
@@ -776,7 +777,7 @@ def test_the_nudge_is_not_an_event_nor_in_the_saved_turn() -> None:
     assert session.NUDGE not in json.dumps(rec)
     assert (
         rec["user"] == "build a montage"
-        and rec["reply"] == "Proposed: Add the laugh (changes: 1 added)"
+        and rec["reply"] == f"{NAMES}\nProposed: Add the laugh (changes: 1 added)"
     )
     # a later turn repeats this one as user and reply only
     table = context.MomentTable(project().candidates, [])
@@ -805,7 +806,7 @@ def test_at_8192_earlier_turns_give_way_to_the_minimum_moments_and_the_page_is_t
 
 def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192() -> None:
     """#1478: propose_edit's ops are an anyOf of the ops with their required fields only (no
-    descriptions); a suggestion's ops stay plain objects, so the tools cost 2226 tokens of an
+    descriptions); a suggestion's ops stay plain objects, so the tools cost 2260 tokens of an
     8192 context (1356 with plain objects). set_output lists its six settings as optional."""
     propose = next(t for t in toolcalls.TOOLS if t["function"]["name"] == "propose_edit")
     props = propose["function"]["parameters"]["properties"]
@@ -823,4 +824,4 @@ def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192
     assert set(out["properties"]) == {"op", *ops.OUTPUT_FIELDS}
     assert len(ops.OUTPUT_FIELDS) == 6
     assert out["properties"]["transition"]["enum"] == ["cut", "fade"]
-    assert context.budget(8192, toolcalls.TOOLS).tools == 2226
+    assert context.budget(8192, toolcalls.TOOLS).tools == 2260

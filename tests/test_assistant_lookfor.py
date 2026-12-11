@@ -769,7 +769,10 @@ def test_the_color_rule_is_sent_only_on_a_turn_that_asks_for_a_color_change(
     assert sent.count('"op": "color"') == int(ruled)
     assert '"op": "color"' not in context.RULES
     assert "color" in str(turn._tools())
-    assert "propose_edit {summary, ops (+color, set_output)" in turn._messages(True)[0]["content"]
+    assert (
+        "propose_edit {summary, answer?, ops (+color, set_output)"
+        in turn._messages(True)[0]["content"]
+    )
 
 
 def test_a_color_only_proposal_is_a_proposal() -> None:

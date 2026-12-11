@@ -1675,6 +1675,46 @@
    "tags": [
     "color"
    ]
+  },
+  {
+   "id": "qa-is-it-there-and-move",
+   "group": "answer",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "is the sock roast in this sequence? and move it to the start",
+   "expect": {
+    "outcome": "proposal",
+    "first": [
+     "h015"
+    ],
+    "removed_count": {
+     "max": 0
+    },
+    "reply_match": "\\b(yes|it is|it's)\\b"
+   },
+   "tags": [
+    "question"
+   ]
+  },
+  {
+   "id": "qa-any-laughs-and-move",
+   "group": "answer",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "are there any laughing clips in here? and move the stomach bug story to the end",
+   "expect": {
+    "outcome": "proposal",
+    "keep": [
+     "h007"
+    ],
+    "removed_count": {
+     "max": 0
+    },
+    "reply_match": "\\b(yes|there are)\\b"
+   },
+   "tags": [
+    "question"
+   ]
   }
  ]
 }

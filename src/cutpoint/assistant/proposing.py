@@ -288,6 +288,9 @@ class Proposing(TurnHost):
         return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
 
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
+        answer = args.get("answer")
+        if isinstance(answer, str) and answer.strip():  # kept when this proposal is not
+            self._answer = answer.strip()
         summary = args.get("summary")
         if not isinstance(summary, str) or not summary.strip():
             return "error: summary must be one sentence for the user", False
@@ -311,11 +314,13 @@ class Proposing(TurnHost):
         changed = bool(gap)  # a summary that claims what the ops do not do: see _finished
         raw = args.get("suggestions")
         target = self.intent.target_seconds
+        mine = True  # the proposal shown is this call's, not an earlier one code falls back to
         if target and self._candidates:  # a sent-back one may be closer than this retry
             was = self._closest()
             if was is not None and self._rank(was[1]) < self._rank(main):
                 summary, main, changed = was
                 raw = []  # its suggestions were not kept
+                mine = False
         if target and self._rank(main)[0]:  # never shown over the length asked
             note = (
                 f"This proposal makes {main['length']:.0f} s of the {target:.0f} s asked; "
@@ -324,6 +329,7 @@ class Proposing(TurnHost):
             )
             return self._rejected(self._over_line(main["length"]), note)
         summary, main = self._finished(summary, main, changed)
+        mine = mine and not main.get("auto") and not main.get("pace")  # not topped up or spread
         own = self._cut_suggestion(main)
         suggestions = [own] if own is not None else []
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
@@ -336,8 +342,20 @@ class Proposing(TurnHost):
                 checked.pop(key, None)
             suggestions.append(self._numbered("s", label.strip()[:80], checked))
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        self._emit({**event, "suggestions": suggestions})
+        self._propose({**event, "suggestions": suggestions}, mine=mine)
         return "", True
+
+    def _propose(self, event: dict[str, Any], mine: bool = False) -> bool:
+        """Add the proposal ``event``, after the turn's reply line when it has one not shown
+        yet: propose_edit's answer, else the latest text the model wrote, next to its tool calls
+        or (``mine``: only before the model's own proposal as it made it, not one code falls
+        back to, fills, tops up or spreads) as a text reply that got the nudge. The line is never cut and never checked for
+        claims, so the answer to a question asked with an edit is not lost (#1713)."""
+        line = self._answer or (mine and self._said_nudged) or self._said
+        if line and not self._answered:
+            self._answered = True
+            self._emit({"kind": "reply", "text": line})
+        return self._emit(event)
 
     @staticmethod
     def _ignored_line(count: int) -> str:
@@ -513,7 +531,7 @@ class Proposing(TurnHost):
             return False
         summary, main = self._paced(summary, main)
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        return self._emit({**event, "suggestions": []})
+        return self._propose({**event, "suggestions": []})
 
     def _filled(
         self, summary: str, main: dict[str, Any], why: str = ""
@@ -709,7 +727,7 @@ class Proposing(TurnHost):
         summary, main = self._finished(*found)
         self._candidates = []
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        return self._emit({**event, "suggestions": []})
+        return self._propose({**event, "suggestions": []})
 
     def _numbered(self, kind: str, summary: str, checked: dict[str, Any]) -> dict[str, Any]:
         self._proposals += 1

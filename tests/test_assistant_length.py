@@ -1039,6 +1039,7 @@ def test_a_model_that_answers_in_text_or_runs_out_of_rounds_gets_the_earlier_pro
     add = propose("Add the laugh", {"op": "add", "id": "m1"})
     text = Reply("I cannot reach it", [], {"role": "assistant", "content": "I cannot reach it"})
     turn = run(FakeProvider([add, text, text]), "make it 60 s")  # the text again after the nudge
+    # the nudged text is not shown above the earlier proposal code falls back to (#1713)
     assert turn.status == "done" and kinds(turn) == ["rejected", "proposal"]
     lookups = [call("find_moments", query="laugh")] * session.MAX_ROUNDS
     turn = run(FakeProvider([add, *lookups]), "make it 60 s")
@@ -1230,7 +1231,7 @@ def test_a_text_only_edit_turn_without_a_target_gets_one_nudge_toward_a_proposal
     )
     ok = propose("Add the laugh", {"op": "add", "id": "m1"})
     fake = FakeProvider([said, ok])
-    assert kinds(run(fake, "add something funny")) == ["proposal"]
+    assert kinds(run(fake, "add something funny")) == ["reply", "proposal"]  # #1713
     assert fake.requests[1]["messages"][-1]["content"] == session.NUDGE
     # once a turn: the answer given again is the reply
     fake = FakeProvider([said, said])
@@ -1298,7 +1299,7 @@ def test_a_question_that_asks_for_an_edit_gets_the_nudge_one_that_asks_advice_no
     )
     fake = FakeProvider([said, propose("Add the laugh", {"op": "add", "id": "m1"})])
     turn = run(fake, msg)
-    assert kinds(turn) == (["proposal"] if nudged else ["reply"])
+    assert kinds(turn) == (["reply", "proposal"] if nudged else ["reply"])  # #1713
     assert (len(fake.requests) == 2) is nudged
 
 

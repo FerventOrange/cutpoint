@@ -142,6 +142,9 @@ class Project:
     kill_feed: str = ""
     # the absolute project folder: given only to a model on this machine (Turn.folder)
     folder: str = ""
+    # the ids of the proposals the user applied (store.history): an earlier turn's proposal not
+    # among them is "not applied" to the model (#1713); None: not known, nothing said
+    applied: frozenset[str] | None = None
 
 
 def _now() -> str:
@@ -204,7 +207,7 @@ class Turn(Prompting, ToolCalls, Proposing):
 
         def reply(t: Mapping[str, Any], i: int) -> str:
             text = _without_names(_earlier_reply(t), renamed)
-            text += self._hits_of(t) if i >= seen else ""
+            text += self._unapplied_of(t) + (self._hits_of(t) if i >= seen else "")
             return _without_folder(text, hidden) if hidden else text
 
         self.earlier = [
@@ -241,6 +244,12 @@ class Turn(Prompting, ToolCalls, Proposing):
         # offered when the retries do not get there
         self._candidates: list[tuple[str, dict[str, Any], bool]] = []
         self._nudged: str | None = None  # the text-only reply that got the nudge (this turn's one)
+        # the reply line shown before a proposal (Proposing._propose): propose_edit's latest
+        # answer, else the latest text written next to tool calls; shown once
+        self._answer = ""
+        self._said = ""
+        self._said_nudged = ""  # a nudged text reply's: only before the model's own proposal
+        self._answered = False
         self._splice: str | None = None  # the add_range ops of a phrase said apart (_apart)
         # find_words found the words, this turn or an earlier one the model is shown
         # (SPLICE_NUDGE)
@@ -273,6 +282,42 @@ class Turn(Prompting, ToolCalls, Proposing):
             if not [n for n, _ in self._styles if n != self._current]:
                 self._styles = []
 
+    def _unapplied_of(self, record: Mapping[str, Any]) -> str:
+        """`` (not applied; added: m4, m9)`` after an earlier turn's reply when its proposal
+        (the last one of ``record``'s events) was not applied, nor any of its suggestions, with
+        the clips it would have added; empty when it was, it has none, or
+        :attr:`Project.applied` is not known. A later turn (the same message asked again after
+        frames consent) then knows (#1713)."""
+        applied = self.project.applied
+        events = record.get("events")
+        found = [
+            e
+            for e in (events if isinstance(events, list) else [])
+            if isinstance(e, Mapping) and e.get("kind") == "proposal"
+        ]
+        if applied is None or not found:
+            return ""
+        last = found[-1]
+        sugs = last.get("suggestions")
+        # applying one of its suggestions counts as applying it
+        made = {last.get("id"), *(s.get("id") for s in sugs or [] if isinstance(s, Mapping))}
+        if applied & made:
+            return ""
+        added = [
+            r["id"]
+            for r in last.get("diff") or []
+            if isinstance(r, Mapping)
+            and isinstance(r.get("id"), str)
+            and "added" in (r.get("changes") or [])
+        ]
+        # a range or a piece has no short name the model could use: counted, not named
+        names = [self.table.name(i) for i in added if self.table.name(i) != i]
+        ranges = len(added) - len(names)
+        if ranges:
+            names.append(f"{ranges} range{'s' * (ranges != 1)}")
+        listed = " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+        return f" (not applied; added: {listed})" if listed else " (not applied)"
+
     # -- what the page sees ------------------------------------------------------------
     def view(self, after: int = 0) -> dict[str, Any]:
         with self.lock:
@@ -296,21 +341,30 @@ class Turn(Prompting, ToolCalls, Proposing):
         """The finished turn as ``chat.json`` keeps it; ``reply`` is what later turns see."""
         with self.lock:
             reply = self.error or ""
+            said = ""  # a reply line just before a proposal: its answer (#1713)
             for e in self.events:
                 if e["kind"] == "reply":
-                    reply = e["text"]
+                    reply = said = e["text"]
                 elif e["kind"] == "proposal":
                     # what the ops really change, so a later turn does not take the summary's word
                     counts = change_counts(e["diff"], e.get("color"), e.get("output"))
-                    auto = e.get("auto")
-                    if auto:
-                        counts += f"; {len(auto['lengthened']) + len(auto['added'])} auto-filled"
+                    extra = []
+                    if auto := e.get("auto"):
+                        extra.append(f"{len(auto['lengthened']) + len(auto['added'])} auto-filled")
                     if pace := e.get("pace"):
                         n = len({*pace["moved"], *pace["added"], *pace["replaced"]})
-                        counts += f"; {n} auto-spread"
-                    reply = f"Proposed: {e['summary']} (changes: {counts})"
+                        extra.append(f"{n} auto-spread")
+                    # a summary that has the ops' changes already (_finished) gets them once
+                    if "length" in e and self._true_summary(e) in e["summary"]:
+                        listed = f" ({'; '.join(extra)})" if extra else ""
+                    else:
+                        listed = f" (changes: {'; '.join([counts, *extra])})"
+                    proposed = f"Proposed: {e['summary']}{listed}"
+                    reply = f"{said}\n{proposed}" if said else proposed
+                    said = ""
                 elif e["kind"] == "ranking":
                     reply = ranking.reply(e)
+                    said = ""
             out = {
                 "id": self.id,
                 "user": self.text,
@@ -526,17 +580,24 @@ class Turn(Prompting, ToolCalls, Proposing):
                 nudge = None if self._nudged is not None or closing else self._nudge(text)
                 if nudge is not None:
                     # ask once more (the nudge stays in this conversation; the page and chat.json
-                    # never get it, and the reply after it is the answer)
+                    # never get it, and the reply after it is the answer); its answer is the
+                    # reply line of the model's own proposal after it, not of a fallback (#1713)
                     self._nudged = text
+                    self._said_nudged = _answer_text(text) or self._said_nudged
                     messages.append({"role": "user", "content": nudge})
                     continue
                 if self._offer_fallback():  # the earlier proposal beats an answer in text
                     self._finish("done")
                     return
+                self._answered = True
                 self._emit({"kind": "reply", "text": text})
                 self._offer_own()  # a short sequence gets the fill to review, next to the text
                 self._finish("done")
                 return
+            # written next to the calls: the reply line of a proposal (#1713), without the
+            # sentences that only announce a lookup
+            if said := _answer_text(text):
+                self._said, self._said_nudged = said, ""  # later than a nudged reply's
             for call in calls:
                 if closing and call.name != FINAL_TOOL:
                     logger.info("assistant: %s in the closing round: not run", call.name)
@@ -636,6 +697,50 @@ class Turn(Prompting, ToolCalls, Proposing):
 
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
+
+
+# A sentence end inside a line: after ., !, ?, an ellipsis (or full-width ones) and space
+_SENTENCE_END = re.compile(r"(?<=[.!?\u2026\u3002\uff01\uff1f\u061f])\s+")
+# A sentence that only narrates a lookup: a looking verb and its object, no clause after it
+# ("Searching for jumps.", "Now checking m5...", not "Checking m5 shows a jump.", "Looking at
+# m5, it has a jump." or a clause after a dash); matched on the stripped sentence, with no
+# trailing space in the pattern, so a long run of spaces stays linear
+_NARRATES = re.compile(
+    r"\s*(?:(?:now|ok|okay|next|first|so|alright)\b,?\s*)?"
+    r"(?:searching|checking|looking|reading|finding|scanning|reviewing|going through|pulling up"
+    r"|opening|fetching|analy[sz]ing)\b"
+    r"(?:(?!\b(?:is|are|was|were|has|have|had|shows?|leaves?|gives?|makes?|means?|keeps?|finds?"
+    r"|found|seems?|does|did|can|will|would|should|gave|got|returned|revealed|turned|came"
+    r"|confirmed|showed|shown|saw|sees?|i|it|there|they|we)\b)[^,;:!?.\n\u2026\u2013\u2014])*"
+    r"(?:\.\.\.|\u2026|[.!?])?",
+    re.I,
+)
+
+
+def _answer_sentence(sentence: str) -> str:
+    """``sentence`` as the reply line keeps it: empty when it only narrates a lookup
+    (:data:`_NARRATES`); before a lookup it announces (:data:`intent.ANNOUNCES`), only the
+    text before it ("Yes, m2 has a jump: let me check the others." keeps "Yes, m2 has a
+    jump")."""
+    if _NARRATES.fullmatch(sentence.strip()):
+        return ""
+    m = intent.ANNOUNCES.search(sentence)
+    before = sentence[: m.start()] if m else sentence
+    return before.strip() if re.search(r"\w", before) else ""
+
+
+def _answer_text(text: str) -> str:
+    """``text`` written next to tool calls, or a text reply that got the nudge, without what
+    only announces or narrates a lookup (:func:`_answer_sentence`); empty when nothing else is
+    left. Each line is split at its sentence ends and keeps its other sentences, and the lines
+    stay lines, so "Yes: m2 is a jump. Let me check the others." and a list keep their answer
+    (#1713)."""
+    lines = []
+    for line in text.splitlines():
+        kept = [k for s in _SENTENCE_END.split(line) if (k := _answer_sentence(s))]
+        if kept:
+            lines.append(" ".join(kept))
+    return "\n".join(lines)
 
 
 def _from_json(text: str) -> tuple[list[ToolCall], str, str | None]:

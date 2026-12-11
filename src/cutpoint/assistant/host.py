@@ -40,6 +40,10 @@ class TurnHost(Protocol):
     _output_sent_back: bool
     _length_backs: int
     _candidates: list[tuple[str, dict[str, Any], bool]]
+    _answer: str  # propose_edit's latest answer this turn
+    _said: str  # the latest text the model wrote next to its tool calls this turn
+    _said_nudged: str  # a nudged text reply's answer when no side text came after it
+    _answered: bool  # the turn's reply line is shown
     _results: list[dict[str, Any]]
     _watch: bool
     _viewed: set[str]
