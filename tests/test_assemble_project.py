@@ -12,6 +12,7 @@ import pytest
 
 from conftest import needs_ffmpeg, run_json
 from cutpoint import assemble, cli, clips, folders, sources
+from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import find_tool
 from cutpoint.pano import stitch
 
@@ -313,7 +314,7 @@ def test_a_folder_that_cannot_be_removed_keeps_the_error_and_is_named(
         return real(path, *a, **k)
 
     def join(*a, **k):
-        raise RuntimeError("join failed")
+        raise FFmpegError("join failed")
 
     monkeypatch.setattr(shutil, "rmtree", rmtree)
     monkeypatch.setattr(assemble, "_join", join)

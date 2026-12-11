@@ -13,7 +13,14 @@ import pytest
 from _tsmedia import PART_S, join_parts, make_part
 from conftest import ffmpeg_found, media_info
 from cutpoint import analyze, cache, envelope, tsrepair
-from cutpoint.ffmpeg_utils import AUDIO_CLOCK, extract_audio, find_tool, probe, wav_duration
+from cutpoint.ffmpeg_utils import (
+    AUDIO_CLOCK,
+    extract_audio,
+    find_tool,
+    probe,
+    read_pcm_window,
+    wav_duration,
+)
 from cutpoint.sources import READ_ERRORS_FILE
 
 pytestmark = [
@@ -95,6 +102,25 @@ def test_a_seeked_extract_is_as_long_as_the_rest_of_the_file(media, tmp_path):
 
     assert wav_duration(wav) == pytest.approx(probed - start, abs=0.15)
     assert _rms(wav, 0.2, 1.5) > 200
+
+
+@pytest.mark.parametrize("name", ["gap5", "gap5_2tr"])
+def test_the_window_fallback_is_at_the_same_time_as_the_wav(media, tmp_path, name):
+    """#1290: a window decoded straight from the source (no cached WAV covers it) puts the
+    sound after a timestamp gap where the analysis WAV puts it."""
+    src = media[name]
+    info = probe(src)
+    wav, _ = _extract(src, tmp_path)
+    t0, t1 = 7.0, 11.0  # the sound resumes at 9 s, inside the window
+    want = _samples(wav)[int(t0 * 16000) : int(t1 * 16000)]
+    got = np.frombuffer(read_pcm_window(src, info, t0, t1), dtype="<i2").astype(np.float64)
+
+    def onset(x: np.ndarray) -> float:
+        return t0 + int(np.argmax(np.abs(x) > 2000)) / 16000
+
+    assert onset(want) == pytest.approx(9.0, abs=0.2)  # the WAV is on the container's clock
+    assert onset(got) == pytest.approx(onset(want), abs=0.05)
+    assert len(got) == pytest.approx(len(want), abs=0.05 * 16000)
 
 
 def test_a_gap_is_no_read_error(media, tmp_path):

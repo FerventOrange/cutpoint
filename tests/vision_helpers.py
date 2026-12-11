@@ -8,7 +8,7 @@ import pytest
 import requests
 
 from cutpoint import vision
-from cutpoint.assistant.providers import Reply
+from cutpoint.assistant.providers import Capabilities, Reply
 
 
 class Resp:
@@ -42,8 +42,8 @@ class FakeSubscription:
         self.sent: list[list[dict[str, Any]]] = []
         self.kwargs: list[dict[str, Any]] = []
 
-    def capabilities(self) -> None:
-        pass
+    def capabilities(self) -> Capabilities:
+        return Capabilities(tool_calls=True, json_schema=False)  # as SubscriptionProvider's
 
     def chat(self, messages, **kw) -> Reply:
         self.sent.append(messages)

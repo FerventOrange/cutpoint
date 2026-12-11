@@ -89,6 +89,9 @@ logger = logging.getLogger(__name__)
 # bump when the prompt, schema or frames change: cached answers are not reused; 2: replay hints;
 # 3: the player's own popup (#1534)
 MAP_VERSION = 3
+# bump when the way the reply is read changes: answers cached under an older reading are asked
+# again; 2: the schema key the hosted vision models answer under (#1639)
+ANSWER_VERSION = 2
 CATEGORY = "gaming"  # the footage the map is for (other categories: #1069 (c))
 KINDS = (
     "kill_feed",
@@ -300,9 +303,17 @@ def parse(
     """The elements of a model ``reply`` (``{"kind", "box"}``, the box in reference px); None
     when the reply has no element list. Elements of kinds not in ``kinds`` (the overlay map of
     :mod:`cutpoint.events.overlays` has its own) or without a usable box are left out; what the
-    model read is logged at DEBUG only, never kept."""
+    model read is logged at DEBUG only, never kept. A non-empty list where no element has a
+    kind of ``kinds`` and a box of four numbers is no answer either (None, #1639): a model that
+    named its keys its own way (``type``, ``label``) marked something, so it is no empty frame."""
     els = reply.get("elements") if isinstance(reply, dict) else None
     if not isinstance(els, list):
+        return None
+    if els and not any(
+        isinstance(e, dict) and e.get("kind") in kinds and _numbers(e.get("box")) is not None
+        for e in els
+    ):
+        logger.debug("HUD map reply has elements but none of a known kind with a box")
         return None
     # one scale for the whole reply: pixels when any box has a value over 1000
     nums = [v for e in els if isinstance(e, dict) for v in (_numbers(e.get("box")) or ())]
@@ -662,6 +673,7 @@ def _key(model: str, frame_id: str, context: str | None, category: str) -> str:
     return cache.params_hash(
         {
             "v": MAP_VERSION,
+            "answer": ANSWER_VERSION,
             "model": model,
             "prompt": cache.params_hash(
                 {"p": _PROMPT, "s": SCHEMA, "w": _WANTED_DEFS, "i": _IGNORE_DEFS}, 8
@@ -766,6 +778,7 @@ def map_hud(
     elements = [recs[i] for i in range(len(groups))]
     return {
         "v": MAP_VERSION,
+        "answer": ANSWER_VERSION,
         "model": model,
         "category": category,
         "frames": used,
@@ -1098,10 +1111,21 @@ def top_up(
     return data, changes
 
 
+def stale_empty_map(hud: Any) -> bool:
+    """Whether a preset's ``discovery.hud_map`` has no elements and was made before
+    :data:`ANSWER_VERSION` (answers read under the wrong key came out empty, #1639). A current
+    empty map is final."""
+    if not isinstance(hud, dict) or hud.get("elements", True):
+        return False  # no map, or one with elements (or none recorded: not a map of ours)
+    v = hud.get("answer")
+    return not isinstance(v, int) or v < ANSWER_VERSION
+
+
 def wants_top_up(preset: Any, presets_dir: Path) -> bool:
     """Whether an existing preset gets the map once (:func:`top_up`): a discovered preset
     installed in the user's presets folder ``presets_dir`` (never a project one)
-    whose ``discovery`` has no ``hud_map`` yet."""
+    whose ``discovery`` has no ``hud_map`` yet, or an empty one from before
+    :data:`ANSWER_VERSION` (:func:`stale_empty_map`)."""
     path = getattr(preset, "path", None)
     if path is None or getattr(preset, "source", "") != "discovered":
         return False
@@ -1112,7 +1136,9 @@ def wants_top_up(preset: Any, presets_dir: Path) -> bool:
         return False
     data = cache.load_json(path)
     disc = data.get("discovery") if isinstance(data, dict) else None
-    return isinstance(disc, dict) and "hud_map" not in disc
+    return isinstance(disc, dict) and (
+        "hud_map" not in disc or stale_empty_map(disc.get("hud_map"))
+    )
 
 
 TRIED_FILE = "hud_map_tried.json"  # in the cache folder: top-ups that gave no map

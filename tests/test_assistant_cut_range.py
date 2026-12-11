@@ -88,10 +88,14 @@ class PurePlanner:
             start, end, src = r["start"], r["end"], r["source"]
             if not r.get("exact"):
                 smap = self._map(src)
-                end = self._tail(src, start, end)
+                # a sticky edge stays where it is: no tail, no speech move (#1467, #1488)
+                if not r.get("sticky_end"):
+                    end = self._tail(src, start, end)
                 hi = max(start, start + FORWARD_INTO_PICK_S)
-                start = fit_start(start, smap, SPEECH, lo=0.0, hi=hi).new
-                end = fit_end(end, smap, SPEECH, lo=start + 1.0, hi=self.length).new
+                if not r.get("sticky_start"):
+                    start = fit_start(start, smap, SPEECH, lo=0.0, hi=hi).new
+                if not r.get("sticky_end"):
+                    end = fit_end(end, smap, SPEECH, lo=start + 1.0, hi=self.length).new
             out[r["id"]] = (round(start, 3), round(end, 3))
         return out
 
@@ -504,12 +508,14 @@ def test_shorten_each_leaves_a_clip_too_short_for_its_seconds_as_it_is_and_names
     ]
 
 
-def test_shorten_each_says_speech_the_export_finishes_kept_a_clip_short() -> None:
+def test_shorten_each_says_speech_kept_a_clip_short_and_marks_the_cut_edges_sticky() -> None:
     talk = {A: said(39.0, *[0.5] * 24) + said(59.0, *[0.5] * 24), B: said(4.0, *[0.5] * 12)}
     out = shorten(2, PurePlanner(talk, {}), **{"from": "each"})  # all talk, no span
     line = out.adjustments[0]
-    assert "came 2.4 s short in all; the rest would cut into speech the export finishes)" in line
-    assert "event" not in line and "dialogue" not in line
+    # each cut lands at a sentence end or a pause, which may be short of its 2 s (#1488)
+    assert "came 1.7 s short in all; the rest would cut into speech)" in line
+    assert "event" not in line and "dialogue" not in line and "finishes" not in line
+    assert all(r.get("sticky_start") or r.get("sticky_end") for r in out.after)
 
 
 def test_shorten_from_the_start_cuts_the_opening_of_the_edit_and_from_the_end_its_close() -> None:
@@ -547,29 +553,55 @@ def test_shorten_exact_keeps_the_tails_at_the_edges_it_did_not_set() -> None:
     assert all(r["exact"] for r in out.after)
 
 
+def test_shorten_from_the_start_cuts_continuous_talk_at_a_word_gap_and_keeps_it_there() -> None:
+    planner = PurePlanner({A: said(39.0, *[0.5] * 24)}, {})  # c2 is all talk
+    out = shorten(2, planner, **{"from": "start"})  # a sticky start: the export adds nothing
+    assert spans(out) == [  # the planned start 38.85 + 2 s, at a pause between words
+        ("c", 40.75, 50.0, False),
+        ("c", 5.0, 9.0, False),
+        ("x", 60.0, 70.0, False),
+    ]
+    assert out.after[0]["sticky_start"] is True and "sticky_end" not in out.after[0]
+    assert out.adjustments == [
+        "Shortened the opening of the edit by 1.9 s (2 s asked): shortened 1; "
+        "1 start moved at a pause between words (-0.1 s)."
+    ]
+
+
+def test_shorten_from_the_start_or_end_moves_only_the_first_edge_and_marks_it_sticky() -> None:
+    planner = PurePlanner({A: said(39.0, *[0.5] * 24)}, {})
+    out = shorten(4, planner, **{"from": "start"})
+    assert spans(out) == [
+        ("c", 42.55, 50.0, False),  # its end stays where it was
+        ("c", 5.0, 9.0, False),
+        ("x", 60.0, 70.0, False),
+    ]
+    assert out.after[0]["sticky_start"] is True and "sticky_end" not in out.after[0]
+    assert out.adjustments == [
+        "Shortened the opening of the edit by 3.7 s (4 s asked): shortened 1; "
+        "1 start moved at a pause between words (-0.3 s)."
+    ]
+
+
 def test_shorten_from_the_start_takes_what_a_blocked_clip_cannot_give_from_the_next() -> None:
-    planner = PurePlanner({A: said(39.0, *[0.5] * 24)}, {})  # c2 is all talk: its head gives
-    out = shorten(2, planner, **{"from": "start"})  # nothing short of 5.15 s, 3.15 s too many
+    events = {A: [{"kind": "audio", "label": "Cheering", "confidence": 0.5, "source": A,
+                   "start": 40.0, "end": 49.0}]}  # fmt: skip
+    out = shorten(2, PurePlanner({}, events), **{"from": "start"})  # c2 is all event and reaction
     assert spans(out) == [
         ("c", 40.0, 50.0, False),
         ("c", 7.0, 9.0, False),  # the 2 s c2 could not give, from the head of c3
         ("x", 60.0, 70.0, False),
     ]
-    assert out.adjustments == ["Shortened the opening of the edit by 2 s (2 s asked): shortened 1."]
 
 
-def test_shorten_from_the_start_or_end_moves_only_the_first_edge_and_says_why_it_overshot() -> None:
-    planner = PurePlanner({A: said(39.0, *[0.5] * 24)}, {})  # 5.5 s is within 3 s of the 4 asked
-    out = shorten(4, planner, **{"from": "start"})
-    assert spans(out) == [
-        ("c", 44.35, 50.0, False),  # its end stays where it was
-        ("c", 5.0, 9.0, False),
-        ("x", 60.0, 70.0, False),
-    ]
-    assert out.adjustments == [
-        "Shortened the opening of the edit by 5.5 s, of the 4 s asked (the rest would cut into "
-        "speech the export finishes): shortened 1; 1 start moved at a pause between words (+1.5 s)."
-    ]
+def test_shorten_never_cuts_an_end_through_an_event_and_its_reaction() -> None:
+    events = {A: [{"kind": "audio", "label": "Cheering", "confidence": 0.5, "source": A,
+                   "start": 40.0, "end": 49.0}]}  # fmt: skip
+    planner = PurePlanner({}, events)
+    for mode in ("each", "evenly"):
+        out = shorten(2, planner, **{"from": mode})
+        c2 = out.after[0]
+        assert c2["end"] == 50.0 and not c2.get("sticky_end"), (mode, c2)
 
 
 def test_shorten_takes_the_free_tail_then_the_free_head_then_a_whole_utterance() -> None:
@@ -605,12 +637,13 @@ def test_shorten_exact_cuts_where_the_amount_says_and_makes_the_rows_exact() -> 
     assert out.adjustments == ["Shortened 1 clip by 3 s in all (3 s asked)."]
 
 
-def test_shorten_says_what_kept_it_short_of_the_amount() -> None:
+def test_shorten_of_continuous_talk_takes_the_amount_asked_and_marks_the_end_sticky() -> None:
     out = shorten(4, PurePlanner({A: said(39.0, *[0.5] * 24)}, {}), [SEQ[0]])  # all talk
     assert out.adjustments == [
-        "Shortened 1 clip by 1.2 s in all, of the 4 s asked (the rest would cut into speech the "
-        "export finishes); 1 end moved at a pause between words (+0.3 s)."
+        "Shortened 1 clip by 4.4 s in all (4 s asked); 1 end moved at a pause between words "
+        "(+0.2 s)."
     ]
+    assert out.after[0]["sticky_end"] is True and "sticky_start" not in out.after[0]
 
 
 def test_shorten_errors_name_the_op_in_plain_words() -> None:
@@ -632,10 +665,11 @@ def test_shorten_errors_name_the_op_in_plain_words() -> None:
     events = {A: [{"kind": "audio", "label": "Cheering", "confidence": 0.5, "source": A,
                    "start": 40.0, "end": 49.0}]}  # fmt: skip
     planner = PurePlanner({}, events)  # c2 is all event and reaction
-    op = {"op": "shorten", "seconds": 2}
+    op = {"op": "shorten", "seconds": 2}  # an end in the event moves out of it: none is made
     assert ops.apply_ops(SEQ[:1], [op], CANDS, durations(), planner=planner).error == (
-        "op 1 (shorten): shortening by 2 s cuts nothing as exported (the export keeps a tail on "
-        'each clip); remove a clip, or give "exact": true'
+        "op 1 (shorten): shortening by 2 s cuts nothing as exported (every cut falls in an "
+        "event or dialogue kept whole, or leaves a clip too short); remove a clip, or give "
+        '"exact": true'
     )
 
 
@@ -800,13 +834,14 @@ def test_the_edit_s_own_start_is_no_edge_and_the_other_edge_decides() -> None:
 
 
 @needs_ffmpeg
-def test_a_range_op_made_exact_at_words_gets_the_new_footage_refusal(
+def test_a_range_op_made_exact_at_words_pins_the_clip_that_would_run_on(
     video: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#1464 through #1470: with 1.5 s pads r0 3.0-4.0 plays 2.1-5.5 and r1 7.0-8.0 plays
     6.45-9.5 (its lead starts a breath before "hey"); that lead held r0's tail at 5.5. A cut of
     "hey" in r1's lead that code made exact leaves r1 an exact stub of that lead, and r0's tail
-    would run on over footage the edit did not play: the op is refused, not cut plain."""
+    would run on over footage the edit did not play. That was refused; r0 keeps its planned
+    edges now (pinned) and the cut goes through, exactly at the words (#1705)."""
     said = [_word("w", s, e) for s, e in [(1.0, 1.5), (1.6, 2.0), (5.0, 5.5), (5.6, 6.0)]]
     said += [_word("hey", 6.6, 6.9), _word("w", 7.1, 7.6)]
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: said)
@@ -827,9 +862,28 @@ def test_a_range_op_made_exact_at_words_gets_the_new_footage_refusal(
     p.edges, p.words = planner, {src: said}.get
     turn = run(range_at_hit("cut_range", "hey"), "cut where he says hey", proj=p)
     events = turn.view()["events"]
-    assert not any(e["kind"] == "proposal" for e in events), events
-    refused = next(e for e in events if e["kind"] == "rejected")
-    assert ops.NEW_FOOTAGE in refused["text"] and refused["text"].endswith(ops.CUT_FIX)
+    assert not any(e["kind"] == "rejected" for e in events), events
+    prop = next(e for e in events if e["kind"] == "proposal")
+    assert prop["ops"][0]["exact"] is True
+    after = {r["id"]: r for r in prop["after"]}
+    assert (after["r0"]["start"], after["r0"]["end"], after["r0"]["exact"]) == pytest.approx(
+        (2.1, 5.5, True)
+    )
+    hey = [(r["start"], r["end"]) for r in prop["after"] if r["id"] != "r0"]
+    assert hey == pytest.approx([(6.45, 6.6), (6.9, 9.5)])  # cut at the words, both pieces exact
+    assert "1 clip next to it keeps its edges" in json.dumps(prop)
+
+
+def pin_new_refusing(before, planned, after, planner, pins):
+    """:func:`ops._pin_new` failing wherever it would pin a clip (#1705's guard)."""
+    rows, got = _PIN_NEW(before, planned, after, planner, pins)
+    if got.pinned:
+        got.refused = True
+        return after, got
+    return rows, got
+
+
+_PIN_NEW = ops._pin_new
 
 
 def at_words(
@@ -846,8 +900,10 @@ def test_the_advised_start_at_a_clip_edge_stays_exact_and_cuts_only_what_was_ask
     video: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#1470 F1: with 1.5 s pads r0 3.0-4.0 plays 2.1-5.5 and r1 7.0-8.0 plays 6.1-9.5 (edit
-    3.4-6.8). A hit 6.3-7.2 cut without exact is made exact and refused (#1469), with the
-    advice to start the cut at edit_from 3.4, where r1 begins. Sent as advised, again without
+    3.4-6.8). A hit 6.3-7.2 cut without exact is made exact; r0, whose tail would run on to
+    r1's stub of its lead (6.1-6.3), keeps its planned edges (#1705). Where pinning r0 fails it
+    is refused (#1469), with the advice to start the cut at edit_from 3.4, where r1 begins.
+    Sent as advised, again without
     exact, that clip edge counts as set and the end is on the word: the op is exact and cuts
     r1's lead up to the word (1.1 s), keeping both clips (r0 pinned at its plan), instead of a
     plain cut that removes r1."""
@@ -870,7 +926,13 @@ def test_the_advised_start_at_a_clip_edge_stays_exact_and_cuts_only_what_was_ask
     d = ops.Durations({src: 10.0}, lambda _p: None)
     first = at_words({"op": "cut_range", "edit_from": 3.6, "edit_to": 4.5}, rows, hits, planner)
     assert first["exact"] is True
-    refused = ops.apply_ops(rows, [first], [], d, planner=planner).error
+    out = ops.apply_ops(rows, [first], [], d, planner=planner)
+    assert out.error is None, out.error
+    got = [(r["start"], r["end"], r.get("exact")) for r in out.after]
+    assert got == pytest.approx([(2.1, 5.5, True), (6.1, 6.3, True), (7.2, 9.5, True)])
+    with monkeypatch.context() as m:
+        m.setattr(ops, "_pin_new", pin_new_refusing)
+        refused = ops.apply_ops(rows, [first], [], d, planner=planner).error
     assert refused is not None and ops.CUT_FIX_START.format(at=3.4) in refused
     advised = {"op": "cut_range", "edit_from": 3.4, "edit_to": 4.5}
     again = at_words(advised, rows, hits, planner)
@@ -959,11 +1021,12 @@ def test_a_trim_on_a_cut_time_turn_comes_with_a_suggestion_to_cut_exactly() -> N
     assert turn.view()["events"][-1]["suggestions"] == []  # one clip trimmed: maybe its cut
     turn = run(FakeProvider([trims(2)]), "trim 2 seconds off the second clip")
     assert turn.view()["events"][-1]["suggestions"] == []  # one clip named: no amount read
-    p = project()  # every clip is all talk: a shorten cuts 3.6 s of the 6 s asked
+    p = project()  # every clip is all talk: its cut edges are sticky, so a shorten takes all 6 s
     talk = {A: said(39.0, *[0.5] * 24) + said(59.0, *[0.5] * 24), B: said(4.0, *[0.5] * 12)}
     p.edges = PurePlanner(talk, {})  # type: ignore[assignment]
     turn = run(FakeProvider([trims(1, 3)]), "trim 6 s", proj=p)
-    assert turn.view()["events"][-1]["suggestions"] == []
+    [suggestion] = turn.view()["events"][-1]["suggestions"]
+    assert suggestion["summary"].startswith("Cut exactly 6 s. Shortened 3 clips by 6 s in all")
 
 
 def test_a_shorten_by_the_minutes_said_is_sent_back_and_the_opening_may_go() -> None:
@@ -990,9 +1053,9 @@ KINDS = ("add", "add_edges", "add_range", "remove", "move", "trim", "order", "so
 KINDS += ("cut_range", "keep_range", "cut_words")
 # old op kinds that break the property today (#1375, which fixes them): an
 # edge the model gives in source seconds stays inside a dialogue stretch or an event span (the
-# speech-aware pass moves it out of an utterance only)
-OLD_BREAKS = {("trim", 0), ("trim", 3), ("trim", 8), ("trim", 15)}
-OLD_BREAKS |= {("add_edges", 0), ("add_edges", 2), ("add_edges", 4), ("add_edges", 16)}
+# speech-aware pass moves it out of an utterance only). A plain trim's edge is sticky where
+# asked, as a drag (#1691): :func:`inside` leaves it out
+OLD_BREAKS = {("add_edges", 0), ("add_edges", 2), ("add_edges", 4), ("add_edges", 16)}
 
 
 def speech(rng: random.Random, t: float) -> list[dict]:
@@ -1105,11 +1168,15 @@ def found_words(planner: PurePlanner, seq: list, op: dict) -> list[tuple[str, fl
 
 
 def inside(planner: PurePlanner, rows: list[dict]) -> list[str]:
-    """Each planned edge of a row that is not exact that falls inside a word or a span."""
+    """Each planned edge of a row that is not exact that falls inside a word or a span; a
+    sticky edge (one a plain trim moved, #1691) stays where it was asked, as a drag."""
     held = [(w["start"], w["end"], "word") for w in planner.said[A]] + planner.protected(A)
     bad = []
     for r in rows:
-        for t in planner.plan([r])[r["id"]] if not r.get("exact") else ():
+        planned = zip(("start", "end"), planner.plan([r])[r["id"]], strict=True)
+        for edge, t in planned if not r.get("exact") else ():
+            if r.get(f"sticky_{edge}") is True:
+                continue
             bad += [f"{r['id']} edge {t:.2f} in {k} {s:.2f}-{e:.2f}" for s, e, k in held
                     if s + EPS < t < e - EPS]  # fmt: skip
     return bad

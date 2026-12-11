@@ -274,6 +274,53 @@ def test_an_overlay_of_a_kind_that_is_not_wanted_is_dropped(world) -> None:
     out, stats = world.run(kinds=("lower_third",))
     assert out == {} and stats["regions"] == [] and stats["elements"] == []
     assert world.decodes == 0
+    assert stats.get("skipped") != "no answer"  # an answer, not a failure
+    assert _answers(world) and all(v == {"elements": []} for v in _answers(world).values())
+
+
+WRONG_KEYS = {"elements": [{"type": "scoreboard", "label": "3 - 5", "box": [450, 25, 560, 110]}]}
+
+
+def _answers(world) -> dict[str, Any]:
+    """The cached vision answers of the world's source (empty when none was written)."""
+    path = Path(world.src.cdir) / overlays.FOLDER / overlays.VISION_FILE
+    return json.loads(path.read_text("utf-8")) if path.is_file() else {}
+
+
+def test_elements_of_no_usable_kind_are_no_answer_and_not_cached(world) -> None:
+    """#1639: a model that marked something with its own keys gave no empty frame."""
+    world.rater.describe = lambda *a, **k: WRONG_KEYS
+    out, stats = world.run()
+    assert out == {} and stats["skipped"] == "no answer"
+    assert _answers(world) == {}
+
+
+def test_a_real_empty_answer_is_cached(world) -> None:
+    asked: list[bool] = []
+    world.rater.describe = lambda *a, **k: asked.append(True) or {"elements": []}
+    world.run()
+    n = len(asked)
+    assert n > 0 and _answers(world)
+    assert all(v == {"elements": []} for v in _answers(world).values())
+    world.run()
+    assert len(asked) == n  # served from the cache
+
+
+def test_answers_cached_under_an_older_answer_version_are_asked_again(world, monkeypatch) -> None:
+    """#1639: an empty answer cached before a reply of unusable elements counted as no answer
+    may be such a reply: it is asked again, and the real answer is taken."""
+    now = overlays.ANSWER_VERSION
+    monkeypatch.setattr(overlays, "ANSWER_VERSION", now - 1)
+    world.rater.describe = lambda *a, **k: {"elements": []}
+    world.run()
+    old = set(_answers(world))
+    monkeypatch.setattr(overlays, "ANSWER_VERSION", now)
+    world.rater = _rater()
+    out, stats = world.run()
+    assert len(world.rater.asked) == overlays.MAP_FRAMES
+    assert [e["kind"] for e in stats["elements"]] == ["scoreboard"]
+    assert len(out[str(world.src.path)]) == 3
+    assert old < set(_answers(world))
 
 
 # --------------------------------------------------------------------------- no model, no consent
@@ -951,7 +998,8 @@ def test_overlay_evidence_keys_only_appear_with_a_count() -> None:
 
 def test_hud_map_parse_keeps_only_the_wanted_kinds() -> None:
     reply = {"elements": [{"kind": "scoreboard", "box": [100, 100, 300, 200], "text_seen": ""}]}
-    assert hud_map.parse(reply, (1280, 720)) == []  # not a gameplay HUD kind
+    # not a gameplay HUD kind: no answer of the HUD map (#1639), not an empty frame
+    assert hud_map.parse(reply, (1280, 720)) is None
     got = hud_map.parse(reply, (1280, 720), ("scoreboard",))
     assert got is not None and [e["kind"] for e in got] == ["scoreboard"]
 

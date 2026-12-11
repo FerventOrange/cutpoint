@@ -28,6 +28,7 @@ from cutpoint.events import (
 )
 from cutpoint.events.common import Source
 from cutpoint.events.discover import (
+    SCORE_SLOT_PX,
     DiscoverParams,
     cluster_regions,
     proposals_to_regions,
@@ -234,6 +235,25 @@ def test_a_wider_number_stays_in_its_slot() -> None:
     assert [e["text"] for e in events] == ["9 > 10"]
 
 
+def _two_counters(gap: float, scale: float, w: float = 10.0) -> list[str]:
+    """Two counters ``gap`` reference px apart, read with a tracker of ``scale``: the slot of each."""
+    tracker = ScoreTracker(scale=scale)
+    for t in range(40):
+        items = [(_box(20.0, w), "1", 0.95), (_box(20.0 + gap, w), "2", 0.95)]
+        tracker.see(float(t), "score", items, REF)
+    _, stats = tracker.finish(set())
+    return sorted(stats)
+
+
+def test_counters_close_together_on_a_small_picture_get_their_own_slots() -> None:
+    assert len(_two_counters(20.0, 0.32)) == 2
+
+
+@pytest.mark.parametrize(("gap", "slots"), [(24.0, 1), (24.5, 2)])
+def test_slot_boundary_at_full_scale_is_half_of_the_slot_width(gap: float, slots: int) -> None:
+    assert len(_two_counters(gap, 1.0)) == slots
+
+
 # --------------------------------------------------------------------------- interpretation
 
 SCORE = Region("score", 100, 20, 80, 60, "score", gate="read", every=1, upscale=2.5)
@@ -398,6 +418,16 @@ def test_menu_frames_drop_score_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_no_score_region_no_score_stats() -> None:
     _, stats = _interpret([(0.0, []), (5.0, [])], (NOTICE,))
     assert "score_slots" not in stats
+
+
+def test_the_interpretation_scores_follow_its_text_scale() -> None:
+    params = OcrParams(game="tilefall", fps=1.0)
+
+    def make(**kw: Any) -> OcrInterpretation:
+        return OcrInterpretation("rec.mp4", params, None, (SCORE,), (1920, 1080), {}, **kw)
+
+    assert make(text_scale=0.32).scores._half == pytest.approx(SCORE_SLOT_PX * 0.32 / 2)
+    assert make().scores._half == SCORE_SLOT_PX / 2
 
 
 # --------------------------------------------------------------------------- reading

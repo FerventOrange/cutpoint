@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, memguard
+from cutpoint import cache, memguard, state
 from cutpoint.errors import LowMemoryError, is_out_of_memory
 from cutpoint.extras import LITE, edition, install_hint
 from cutpoint.ffmpeg_utils import pcm_float
@@ -30,6 +30,18 @@ Segment = dict[str, Any]  # {"start", "end", "text", "words": [{"start","end","w
 _dll_dirs_added = False
 _cpu_notice_logged = False
 _torch_loaded = False
+
+
+def _forget_cpu_notice() -> None:
+    global _cpu_notice_logged
+    _cpu_notice_logged = False
+
+
+state.register(
+    state.Entry(
+        f"{__name__}._cpu_notice_logged", _forget_cpu_notice, lambda: int(_cpu_notice_logged)
+    )
+)
 
 # Libraries ctranslate2 needs for CUDA inference (the 'gpu' extra's wheels or a CUDA
 # 12 / cuDNN 9 install). cuDNN's front library alone is not enough: it loads the
@@ -435,9 +447,20 @@ class Transcriber:
                 raise
             # A model the Hub cannot give (offline, unknown repo) is not there on the CPU either
             if self.device != "cuda" or type(err).__module__.startswith("huggingface_hub"):
+                self._raise_if_out_of_memory(err, wav)
                 raise
             self._fallback_to_cpu(err)
+        try:
             return self._run(wav, audio, on_progress)
+        except RuntimeError as err:
+            self._raise_if_out_of_memory(err, wav)
+            raise
+
+    def _raise_if_out_of_memory(self, err: Exception, wav: Path) -> None:
+        """Whisper short of memory on the CPU (no fallback left) stops the run as
+        ``low_memory``, resumable, not as a bug (#1498)."""
+        if not isinstance(err, LowMemoryError):
+            memguard.raise_if_out_of_memory(err, f"Whisper {self.model_name}", wav.name)
 
     def _run(
         self, wav: Path, audio: Any, on_progress: Callable[[float], None] | None = None

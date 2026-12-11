@@ -15,7 +15,7 @@ from cutpoint.events.regions import RefMap
 
 # Score readout (:class:`ScoreTracker`): the number in a "score" region (a round score, a
 # counter; :func:`~cutpoint.events.discover.score_value`) is read per slot (boxes whose centres
-# lie within half of SCORE_SLOT_PX across). A value counts once read SCORE_CONFIRM times in a
+# lie within half of SCORE_SLOT_PX across, scaled to the game picture). A value counts once read SCORE_CONFIRM times in a
 # row at SCORE_MIN_CONF or more. A change is an event when the new value is one more or one
 # less than the old, the old one held SCORE_HOLD_S, and the HUD showed no number for at most
 # SCORE_MAX_GAP_S between them; each slot keeps the direction of its first change (a counter
@@ -112,10 +112,12 @@ def _join(a: _ScoreRun, b: _ScoreRun) -> _ScoreRun:
 class ScoreTracker:
     """The score readout of "score" regions: their reads per slot during the pass
     (:meth:`see`), the changes of the value as ``score`` events at its end (:meth:`finish`,
-    rules at :data:`SCORE_SLOT_PX`)."""
+    rules at :data:`SCORE_SLOT_PX`, scaled by ``scale``: the game picture's)."""
 
-    def __init__(self, rules: ScoreRules | None = None) -> None:
+    def __init__(self, rules: ScoreRules | None = None, scale: float = 1.0) -> None:
         self.rules = rules or ScoreRules()
+        # half a slot's width (reference px): SCORE_SLOT_PX follows the picture
+        self._half = SCORE_SLOT_PX / 2 if scale == 1 else SCORE_SLOT_PX * scale / 2
         self.reads: dict[tuple[str, int], list[tuple[float, int, float]]] = {}
         self._slots: dict[str, list[float]] = {}  # per region the slots' centre x (reference px)
 
@@ -144,10 +146,10 @@ class ScoreTracker:
 
     def _slot(self, region: str, cx: float) -> int:
         """The slot of a number centred at ``cx`` (reference px): the first one within half
-        of :data:`SCORE_SLOT_PX`, or a new one there; named by its centre x."""
+        of :data:`SCORE_SLOT_PX` (scaled to the picture), or a new one there; named by its centre x."""
         xs = self._slots.setdefault(region, [])
         for x in xs:
-            if abs(cx - x) <= SCORE_SLOT_PX / 2:
+            if abs(cx - x) <= self._half:
                 return round(x)
         xs.append(cx)
         return round(cx)
@@ -235,7 +237,7 @@ def _score_jumps(
 def _score_changes(
     runs: list[_ScoreRun], region: str, slot: int, rules: ScoreRules = GAMEPLAY_SCORE_RULES
 ) -> list[dict[str, Any]]:
-    """The ``score`` events of one slot's confirmed values (:data:`SCORE_SLOT_PX`): at the last
+    """The ``score`` events of one slot's confirmed values: at the last
     read of the old value, ending at the first read of the new one; a change is 1 to
     ``rules.max_step`` points (:class:`ScoreRules`), or a plausible jump (:func:`_score_jumps`);
     up only with ``increase_only``."""

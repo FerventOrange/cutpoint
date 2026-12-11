@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `feed_no_kills` self-check warns when the kill feed reads many lines but almost no kills while the game shows kills (#1512).
 - The Models tab keeps a centred Save models and Discard changes bar pinned at the top, shown only while there are unsaved changes (and for a moment after a save), with an Unsaved changes mark below the buttons; it asks before you leave the tab or close the page with unsaved model changes (#1617).
 
 - The Storyboard shows the AI Chat's suggested clips in place while a proposal is previewed, and marks the clips an applied change added as New until the next edit (#1578).
@@ -27,15 +28,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Action-cam laughter and yells are heard with the same sound classes as the reactions step, now also baby laughter, applause, bellows and battle cries; the next `analyze` reads each source's voice layer again (#1479).
 - `assemble --model` and the Captions model choice of `cutpoint ui` are removed: burned-in captions come from the clips' subtitles, so no model transcribes them (#1481).
 - Cutpoint now needs Python 3.13 (#1487).
+- HUD discovery reads ultrawide and letterboxed gameplay at about the text size of 16:9 footage; such footage's discovery frames are read again once (#1592).
 - An activity-profile discovery the model answered unusably is no longer cached for the footage: the next run asks the model again (#1479).
 - `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
+- With `--vision-detect-all`, footage that looked like gameplay but in which the vision model and the HUD text both see no game is no longer treated as gameplay: `--style auto` picks `action` (or `commentary` for long talk) instead of `gaming` (#1479).
 - When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
 
 ### Fixed
 
 - In the Models tab, keyboard focus moves to the vision provider after Allow instead of falling to the page, and the volume, chat suggestions, video frames and Other styles groups are native fieldsets (#1620, #1563).
+- The dialogue reader sees each transcript line's time, so it sizes talk stretches better, and its stretches no longer overlap or last under 8 s; dialogue is read again once (#1479).
+- Discovery's top-up step recognises menus over letterboxed gameplay the same way the main pass does (#1594).
+- Menus over letterboxed or non-16:9 gameplay are recognised the same way discovery recognises them; such footage is interpreted again once (#1593).
+- A recording wider than 16:9 whose picture fills the frame is no longer treated as having black bars, and its picture rectangle stays inside the frame; such recordings' HUD text is read again once (#1641).
+- A game log next to stream chat in one discovered region keeps its events (#1532).
+- An exact cut no longer hides a clip next to it (#1466).
+- An exact AI Chat cut no longer takes more of the edit than asked when clips are padded (#1694).
+- An exact AI Chat 'shorten' no longer makes a clip next to it play footage the edit did not have, or footage the shorten cut (#1702).
+- An exact AI Chat cut or keep goes through where a clip next to it would run on, which keeps its edges instead (#1705).
+- AI Chat 'shorten every clip' now takes close to the amount asked from continuous talk: the edges it cuts stay where they are cut (#1488).
+- AI Chat 'shorten' no longer starts or ends a clip in the middle of a dialogue stretch or event: it keeps the stretch whole and takes less from that clip (#1692).
+- An AI Chat trim now stays where it was asked when exported, instead of the export moving the edge again (#1691).
+- Rows of a menu or scoreboard drawn over the kill feed are no longer counted as kills (#1531).
+- Kill entries that wrap onto two rows of an icon kill feed are read as kills, not notices; gameplay footage is interpreted again once (#1601).
+- The audio window read straight from a source (no cached WAV covers it) is on the same clock as the analysis audio, so after a timestamp gap it lands at the same time (#1290).
+- Login and TLS files on a drive without Full control (e.g. a second drive) are no longer refused; errors name the path (#1283).
+- `cutpoint ui` refuses a project name that differs from its folder by case or a trailing dot on Windows (#1286).
+- `analyze --recover` on a file cut off mid-way no longer fails when the footage after the damage has no data: it finishes and says the rest could not be recovered (#1634).
+- An MKV whose audio ends before its picture is no longer reported as a read error (#1637).
+- The vision rating's log line shortens the model's label (#1671).
+- A 360 project keeps the recording copy whose moved file exists (#1670).
+- A funny or heated talk stretch no longer loses its first or last words to a nearby scene cut (#1657).
+- `360 scan` and `360 analyze --scan` find a moved folder through `source_remap` (#1659).
+- Model reply warnings no longer show the reply text; it is logged with -v (#1648).
+- The visual layer decodes only the keyframe gaps of a source again at 1 fps, not the whole source (#1480).
+- `reset_state` resets the remaining failure and logged-once flags, and each 360 preview tries the GPU encoder again (#1480).
+- `resume` and `edit` find recorded sources that were moved and remapped (#1480).
+- A funny or heated talk stretch keeps its whole span when another moment overlaps it: the other moment is shortened or dropped instead, and a stretch overlapping an earlier one only by its lead-in starts where that ends (#1479).
+- A talk stretch whose first words begin before the previous stretch ends now starts at its first word instead of after it (#1661).
+- OCR worker threads are shut down when the OCR engine is released (#1480).
+- A kill feed row read as a kill in some frames and as a notice in others is one kill, from the first time the row was seen, not also a notice; gameplay footage is read again once (#1600).
+- The subscription proxy reuses its installed binary and closes its connections (#1480).
+- One slow vision request no longer ends the events VLM layer; two timeouts without an answer between them do (#1480).
+- A hosted Anthropic Vision model gets the answer format, so the overlay, HUD map and kill-feed labels read its replies (#1639).
+- Score counters close together on a game picture inside black bars are no longer read as one (#1590).
+- `analyze --json` gives a `read_stopped_early` warning naming a source whose read stopped early and where (#1510).
+- A recording whose audio ends before its picture is no longer reported as a READ ERROR (#1510).
 - The Models tab locks its fields while Save models is writing, so an edit made meanwhile is no longer lost when the saved values fill the form (#1619).
 - A new project over footage that already has a HUD preset keeps that preset instead of discovering a duplicate when the short fit check scores low (#1587).
 - The HUD fit check now decides on letterboxed and vertical gameplay, and footage of another picture size than a preset's gets a preset of its own (#1591).
@@ -98,6 +139,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extend padding no longer makes two clips of one source play the same footage twice: the gap between them is shared (#1475).
 - A gameplay source whose kill feed sits elsewhere than its game's preset expects gets its HUD discovered again on its own (#1491).
 - Cut mode on a narrow window keeps the Clip/Cut/Sequence switch under the pictures and above the Jobs bar, and measures again after a resize (#1473).
+- A `cache_max_size` of the wrong type in `config.json` is a config error (#1511).
+- An unknown `--style` is `bad_args` on every command (#1285).
+- An unexpected error is reported as a bug with a traceback; an out-of-memory error stops as `low_memory` (#1498).
 
 ## [0.6.0] - 2026-11-29
 

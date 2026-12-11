@@ -924,6 +924,7 @@ def source_name(server: VisionRater, src: Source, number: int) -> str:
 
 
 MAX_FAILS_IN_A_ROW = 3  # windows without a reply in a row after which the layer stops
+MAX_TIMEOUTS_IN_A_ROW = 2  # timed-out windows (a stalled server) after which it stops; #1480
 
 
 def describe_windows(
@@ -936,6 +937,7 @@ def describe_windows(
     layer1: dict[str, list[dict[str, Any]]],
     force: bool = False,
     fails: int = 0,
+    timeouts: int = 0,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Describe every window (cached per source + window + parameters).
 
@@ -951,6 +953,9 @@ def describe_windows(
         force: Ignore cached results (until the layer has stopped).
         fails: Windows in a row without a usable reply before this call (a batch before);
             ``stats["streak"]`` gives the count at its end.
+        timeouts: Windows in a row that timed out before this call, not reset by another
+            failure, only by a reply (``stats["timeout_streak"]`` at its end). A timed-out
+            window is skipped, not asked again; :data:`MAX_TIMEOUTS_IN_A_ROW` stop the layer.
 
     Returns:
         (window results, stats).
@@ -1022,11 +1027,15 @@ def describe_windows(
             logger.warning("%s %s: unusable VLM reply (%s)", src.name, win.key, err)
             fails += 1
             if timed_out:
-                stats["stopped"] = "a request to the vision model timed out"
+                timeouts += 1
+            if timeouts >= MAX_TIMEOUTS_IN_A_ROW:
+                stats["stopped"] = (
+                    f"{timeouts} windows timed out with no answered window between them"
+                )
             elif fails >= MAX_FAILS_IN_A_ROW:
                 stats["stopped"] = f"{fails} requests in a row failed"
             continue
-        fails = 0
+        fails = timeouts = 0
         rec = {
             "source": win.source,
             "start": win.start,
@@ -1056,6 +1065,7 @@ def describe_windows(
             parsed["summary"][:100],
         )
     stats["streak"] = fails
+    stats["timeout_streak"] = timeouts
     return results, stats
 
 

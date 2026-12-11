@@ -62,7 +62,7 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint import __version__, cache, folders, jsonout, projectfiles
-from cutpoint.config import path_key, projects_dir
+from cutpoint.config import path_key, projects_dir, remap_source
 from cutpoint.errors import FolderBusyError, LowMemoryError
 from cutpoint.progress import Run
 from cutpoint.projectfiles import HIGHLIGHTS, MANIFEST, PANO, PROGRESS
@@ -534,7 +534,8 @@ def missing_sources(rec: dict[str, Any]) -> list[str]:
     sources = rec.get("sources")
     if not isinstance(sources, list):
         sources = []
-    return [str(s) for s in sources if not (base / str(s)).exists()]
+    # a moved source is read through the config's source_remap, as every command does
+    return [str(s) for s in sources if not remap_source(base / str(s)).exists()]
 
 
 def step_counts(rec: dict[str, Any]) -> dict[str, dict[str, Any]]:

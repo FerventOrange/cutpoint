@@ -504,6 +504,9 @@ class MediaInfo:
     # End of the longest audio stream (s, from the container start); None without audio or
     # when a stream has no duration (MKV).
     audio_duration: float | None = None
+    # End of each audio stream (s, from the container start), in track order: None for a
+    # stream without a duration (an MKV's ``DURATION`` tag counts, #1637); empty without audio.
+    audio_ends: tuple[float | None, ...] = ()
     # ffprobe's color tags of the video stream (``color_transfer``, ``color_primaries``,
     # ``color_space``, ``color_range``); None when untagged or "unknown".
     color_transfer: str | None = None
@@ -609,6 +612,27 @@ def probe(path: Path) -> MediaInfo:
     return info
 
 
+def _mkv_stream_end(stream: dict[str, Any], container_s: float, f_start: float) -> float | None:
+    """Where a Matroska audio ``stream`` ends (s, from the container start), from its
+    ``DURATION`` tag (``HH:MM:SS.fffffffff``; ffprobe gives no stream duration for MKV, #1637).
+
+    ffmpeg (OBS) writes the tag as the stream's end on the file's own clock, so the container
+    start ``f_start`` is taken off. None without a usable tag, or when it is past the container's length: a file that was
+    not finalised (no tag, or a stale one) is judged by the container, so a cut-off recording
+    is still short.
+    """
+    tag = (stream.get("tags") or {}).get("DURATION")
+    if not isinstance(tag, str):
+        return None
+    try:
+        h, m, sec = tag.split(":")
+        end = int(h) * 3600 + int(m) * 60 + float(sec)
+    except ValueError:
+        return None
+    end -= f_start
+    return end if 0 < end <= container_s + 0.5 else None
+
+
 def _probe(path: Path) -> MediaInfo:
     """:func:`probe` without the memo."""
     data = ffprobe_json(path, show_format=True, show_streams=True)
@@ -630,12 +654,19 @@ def _probe(path: Path) -> MediaInfo:
     a0 = audios[0] if audios else {}
     # ``-ss`` seeks from the container start, so a stream starting late ends that much later
     f_start = float(data.get("format", {}).get("start_time") or 0)
-    a_ends = [
+    a_ends = tuple(
         float(s.get("start_time") or f_start) - f_start + float(s["duration"])
-        for s in audios
         if s.get("duration")
-    ]
-    audio_duration = max(a_ends) if audios and len(a_ends) == len(audios) else None
+        else None
+        for s in audios
+    )
+    known = [e for e in a_ends if e is not None]
+    audio_duration = max(known) if audios and len(known) == len(audios) else None
+    # an MKV's stream tags end only the read check's audio, not ``audio_duration`` (#1637)
+    a_ends = tuple(
+        e if e is not None else _mkv_stream_end(s, duration, f_start)
+        for e, s in zip(a_ends, audios, strict=True)
+    )
     rotation = stream_rotation(video)
     width, height = int(video["width"]), int(video["height"])
     if rotation in (90, 270):  # decoded frames come out turned: the displayed size
@@ -654,6 +685,7 @@ def _probe(path: Path) -> MediaInfo:
         sample_rate=int(a0["sample_rate"]) if a0.get("sample_rate") else None,
         channels=a0.get("channels"),
         audio_duration=audio_duration,
+        audio_ends=a_ends,
         color_transfer=_color_tag(video, "color_transfer"),
         color_primaries=_color_tag(video, "color_primaries"),
         color_space=_color_tag(video, "color_space"),
@@ -916,11 +948,18 @@ def wav_duration(path: Path) -> float:
 # What read_window_ok decodes per probe (s): a failed probe at t had a read error between t and
 # about t + this (find_resume_point's ``unreadable_until``)
 READ_PROBE_S = 3.0
+# Share of the probe window that must decode to audio for the spot to count as readable: a
+# cut-off file can end silently (exit 0, no message) with nothing decoded (#1634)
+READ_PROBE_MIN_FRAC = 0.5
+READ_PROBE_RATE = 8000  # Hz of the probe's decoded mono audio
 READ_PROBE_TIMEOUT_S = 120.0  # a probe decodes seconds: a stalled read fails instead of hanging
 
 
 def read_window_ok(src: Path, t: float, dur: float = READ_PROBE_S) -> bool:
-    """Decode ``dur`` s of audio at ``t``; False if ffmpeg reports a read error.
+    """Decode ``dur`` s of audio at ``t``; False on a read error or too little decoded audio.
+
+    Readable: exit 0, no read-error message and at least :data:`READ_PROBE_MIN_FRAC` of the
+    window decoded (a file cut off mid-way reads to its end without a message).
 
     Used to find where a damaged file becomes readable again. It reads only a
     few MB, so probing a bad region a handful of times stays gentle on the disk.
@@ -937,8 +976,14 @@ def read_window_ok(src: Path, t: float, dur: float = READ_PROBE_S) -> bool:
         "-t",
         f"{dur:.3f}",
         "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(READ_PROBE_RATE),
+        "-c:a",
+        "pcm_s16le",
         "-f",
-        "null",
+        "s16le",
         "-",
     ]
     try:
@@ -949,7 +994,10 @@ def read_window_ok(src: Path, t: float, dur: float = READ_PROBE_S) -> bool:
         logger.warning("%s", err)
         return False
     stderr = (proc.stderr or b"").decode("utf-8", "replace")
-    return proc.returncode == 0 and not READ_ERROR_RE.search(stderr)
+    if proc.returncode != 0 or READ_ERROR_RE.search(stderr):
+        return False
+    samples = len(proc.stdout or b"") // 2
+    return samples >= READ_PROBE_MIN_FRAC * dur * READ_PROBE_RATE
 
 
 def read_pcm_window(src: Path, info: MediaInfo, t0: float, t1: float) -> bytes:
@@ -1224,6 +1272,18 @@ PROBE_OK_TTL_S = 7 * 86400
 PROBE_LOCK_WAIT_S = 5.0
 _PROBE_LOCK = threading.Lock()  # around the file update only, never the probe itself
 _PROBE_FILE_BUSY = False  # the lock timed out once: no later update of this process waits again
+
+
+def _forget_probe_file_busy() -> None:
+    global _PROBE_FILE_BUSY
+    _PROBE_FILE_BUSY = False
+
+
+state.register(
+    state.Entry(
+        f"{__name__}._PROBE_FILE_BUSY", _forget_probe_file_busy, lambda: int(_PROBE_FILE_BUSY)
+    )
+)
 # Where libva looks for its drivers (``<name>_drv_video.so``, Mesa's radeonsi, Intel's iHD) when
 # LIBVA_DRIVERS_PATH is not set; the common distribution folders.
 _VA_DRIVER_DIRS = (
@@ -1689,6 +1749,19 @@ _GPU_ENCODE_FAILED: set[str] = state.register_container(__name__, "_GPU_ENCODE_F
 # such redos: parallel exports starting a clip then use the CPU too, as after the failure.
 _GPU_ENCODE_SUSPECT: dict[str, int] = state.register_container(__name__, "_GPU_ENCODE_SUSPECT", {})
 _GPU_FAILED_LOCK = threading.Lock()
+# Codecs :func:`forget_gpu_encode_failure` took out of _GPU_ENCODE_FAILED: a GPU that fails
+# again is retried on the CPU with an INFO line, not one WARNING per UI preview.
+_GPU_ENCODE_FORGOTTEN: set[str] = state.register_container(__name__, "_GPU_ENCODE_FORGOTTEN", set())
+
+
+def forget_gpu_encode_failure() -> None:
+    """Let the next encode try the GPU encoder again after :func:`encode_with_fallback` moved
+    the process to libx264 (:data:`_GPU_ENCODE_FAILED`): a long-lived process (the UI's 360
+    previews) calls it per job. Encodes still on their CPU redo (:data:`_GPU_ENCODE_SUSPECT`)
+    are left as they are."""
+    with _GPU_FAILED_LOCK:
+        _GPU_ENCODE_FORGOTTEN.update(_GPU_ENCODE_FAILED)
+        _GPU_ENCODE_FAILED.clear()
 
 
 def _unmark_suspect(codec: str) -> None:
@@ -1813,7 +1886,10 @@ def encode_with_fallback[T](encode: Callable[[VideoEncoder], T], what: str) -> T
                 'CUTPOINT_VIDEO_ENCODER=cpu or "video_encoder": "cpu" in config.json to '
                 "encode on the CPU."
             ) from err
-        logger.warning(
+        with _GPU_FAILED_LOCK:
+            again = enc.codec in _GPU_ENCODE_FORGOTTEN
+        logger.log(
+            logging.INFO if again else logging.WARNING,
             "%s: %s failed (%s); retrying on the CPU (libx264)",
             what,
             enc.codec,
@@ -2501,7 +2577,8 @@ def decode_pcm_args(
     duration: float | None = None,
     tracks: Sequence[int] | None = None,
 ) -> list[str]:
-    """ffmpeg arguments (without the executable) for :func:`decode_pcm`."""
+    """ffmpeg arguments (without the executable) for :func:`decode_pcm`; the samples are on
+    the container's clock (:data:`AUDIO_CLOCK`), as in the analysis WAV (#1290)."""
     args = ["-hide_banner", "-v", "error"]
     if start is not None:
         args += ["-ss", f"{start:.3f}"]
@@ -2509,8 +2586,7 @@ def decode_pcm_args(
     if duration is not None:
         args += ["-t", f"{duration:.3f}"]
     args.append("-vn")
-    if tracks is not None:
-        args += _map_tracks(tracks)
+    args += _map_tracks(tracks, AUDIO_CLOCK) if tracks is not None else ["-af", AUDIO_CLOCK]
     return [*args, "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"]
 
 

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 import importlib
+import inspect
 import json
 import os
 import pkgutil
 import sys
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,6 +38,32 @@ from cutpoint.events import common
 for _mod in pkgutil.walk_packages(cutpoint.__path__, "cutpoint."):
     if not _mod.name.endswith("__main__"):
         importlib.import_module(_mod.name)
+
+
+def _module_state() -> dict[str, object]:
+    """Module-level state of every imported Cutpoint module, by ``module.name``: the containers
+    (set, dict, list, deque) that are empty now, on import (a filled one is a constant table),
+    and the globals a function of the module rebinds (``global NAME``: flags, handles)."""
+    found: dict[str, object] = {}
+    for mod in list(sys.modules.values()):
+        if mod is None or not mod.__name__.startswith("cutpoint"):
+            continue
+        for name, obj in list(vars(mod).items()):
+            if isinstance(obj, set | dict | list | deque) and not obj:
+                found[f"{mod.__name__}.{name}"] = obj
+        try:
+            tree = ast.parse(inspect.getsource(mod))
+        except (OSError, TypeError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Global):
+                for name in node.names:
+                    found[f"{mod.__name__}.{name}"] = getattr(mod, name, None)
+    return found
+
+
+# Taken on import, before a test fills anything.
+MODULE_STATE = _module_state()
 
 
 def _fill_find_tool(tmp: Path, mp: pytest.MonkeyPatch) -> None:
@@ -132,7 +161,18 @@ CACHE_FILLERS: dict[str, Callable[[Path, pytest.MonkeyPatch], None]] = {
     "cutpoint.pano.candidates.code_id": lambda t, m: importlib.import_module(
         "cutpoint.pano.candidates"
     ).code_id(),
+    "cutpoint.ffmpeg_utils._PROBE_FILE_BUSY": lambda t, m: m.setattr(
+        ffmpeg_utils, "_PROBE_FILE_BUSY", True
+    ),
+    "cutpoint.transcribe._cpu_notice_logged": lambda t, m: m.setattr(
+        importlib.import_module("cutpoint.transcribe"), "_cpu_notice_logged", True
+    ),
     "cutpoint.assistant.cliproxy._CHECKED": _fill_checked,
+    "cutpoint.assistant.cliproxy._session_cache": lambda t, m: m.setattr(
+        importlib.import_module("cutpoint.assistant.cliproxy"),
+        "_session_cache",
+        requests.Session(),
+    ),
     "cutpoint.assistant.context._transcript_rows": lambda t, m: importlib.import_module(
         "cutpoint.assistant.context"
     )._transcript_rows("# a.mp4"),
@@ -153,6 +193,8 @@ def _fill(name: str, tmp: Path, mp: pytest.MonkeyPatch) -> None:
     obj = getattr(importlib.import_module(module), attr)
     if isinstance(obj, set):
         obj.add("x")
+    elif isinstance(obj, list):
+        obj.append(True)
     else:
         obj["x"] = 1
 
@@ -170,6 +212,53 @@ def test_every_module_cache_is_registered():
     ]
     assert unregistered
     assert [n for n in unregistered if n not in names] == []
+
+
+# Module state that lives for the whole process on purpose: reset_state leaves it.
+PROCESS_STATE = {
+    "cutpoint.folders._HELD_LOCKS": "the folder locks this process holds, until released",
+    "cutpoint.progress._RUNS": "the progress runs active now, innermost last",
+    "cutpoint.cache._HOLDS": "the output holds open now (hold_outputs)",
+    "cutpoint.pano.candidates._LOCKS": "one lock per clip source; a running preview holds one",
+    "cutpoint.ui.projects.DELETING": "projects the UI is deleting now",
+    "cutpoint.ui.projects.RERANKING": "projects the UI is re-ranking now",
+    "cutpoint.runstate._ACTIVE": "the run recorder of the command running now",
+    "cutpoint.runstate._RESUMING": "the record the running `cutpoint resume` replays",
+    "cutpoint.procs._JOB_HANDLE": "the Windows job object that ends the children with the process",
+    "cutpoint.jsonout._active": "the --json result of the command running now",
+    "cutpoint.assistant.keys._SEEN": "every key read, masked in logs for the whole process",
+    "cutpoint.assistant.keys._CAPTURED": "key variables taken out of os.environ; only copy left",
+    "cutpoint.transcribe._dll_dirs_added": "the CUDA DLL folders are added once per process",
+    "cutpoint.transcribe._torch_loaded": "torch is imported once per process",
+    "cutpoint.hub._hub_handler_removed": "huggingface_hub's stderr handler, removed once per process",
+    "cutpoint.events.common._PENDING": "highlights of an analysis in progress (pending_highlights)",
+    "cutpoint.events.common._PENDING_TRANSCRIPTS": "its transcript, popped when the block ends",
+    "cutpoint.assistant.cliproxy._status_gen": "a generation counter: must never go back",
+    "cutpoint.events.visual._text_used": "idle clock of the CLIP text model (registered, model)",
+    "cutpoint.events.visual._text_timer": "its idle-unload timer, which clears itself",
+}
+
+
+def test_every_module_container_is_registered():
+    """#1480: module-level containers and rebound globals (flags such as "failed once" or
+    "logged once") are registered with reset_state, or listed in PROCESS_STATE with a reason."""
+    cleared = {id(getattr(e.clear, "__self__", None)) for e in state._REGISTRY.values()}
+    kept = {id(MODULE_STATE[n]) for n in PROCESS_STATE if n in MODULE_STATE}
+
+    def container(obj: object) -> bool:
+        return isinstance(obj, set | dict | list | deque)
+
+    assert "cutpoint.ffmpeg_utils._PROBE_FILE_BUSY" in MODULE_STATE  # a rebound flag
+    assert "cutpoint.category._TEXT_FAILED" in MODULE_STATE  # a container
+    unregistered = [
+        name
+        for name, obj in MODULE_STATE.items()
+        if name not in state._REGISTRY
+        and name not in PROCESS_STATE
+        and not (container(obj) and (id(obj) in cleared or id(obj) in kept))  # also re-exports
+    ]
+    assert unregistered == []
+    assert [n for n in PROCESS_STATE if n not in MODULE_STATE] == []  # no stale entries
 
 
 @pytest.mark.parametrize("name", sorted(state._REGISTRY))

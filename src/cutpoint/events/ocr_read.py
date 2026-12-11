@@ -13,6 +13,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -43,6 +44,7 @@ from cutpoint.events.menu_rules import (
 from cutpoint.events.menu_rules import logger as menu_logger
 from cutpoint.events.menu_spans import merge_menu_frames
 from cutpoint.events.ocr_engine import OcrEngine
+from cutpoint.events.picture import FULL, Picture
 from cutpoint.events.regions import (
     HudPreset,
     RefMap,
@@ -53,9 +55,11 @@ from cutpoint.events.regions import (
     scaled,
 )
 from cutpoint.events.score_readout import ScoreTracker
+from cutpoint.events.styles import STYLE_ROW, kept_rows, row_size, style_bands
 from cutpoint.events.text import notice_letters
 from cutpoint.events.tracker import (
     FUZZY,
+    KILL_REREAD_GAP_S,
     KILL_ROW_S,
     LINE_ENTRIES,
     PERSIST_S,
@@ -86,6 +90,7 @@ CHAT_UNSURE_LINES_PER_HOUR = 3000  # from here up to CHAT_LINES_PER_HOUR: stays 
 CHAT_MIN_FOOTAGE_S = 600.0
 CHAT_MIN_CONF = 0.6  # text boxes read less surely are not counted
 CHAT_MIN_CHARS = 3  # nor those with fewer letters and digits
+LOG_MIN_LINES = 3  # a kept band of a chat region has this many lines: a row that never changes is no log (#1532)
 # Feed rows read as notices (``row_notices``) that stay longer than this are no feed lines but
 # text that stays in the feed's area (a lobby line: "We're estimating your chances to win..."
 # for 49 s in one VOD); feed lines scroll out within seconds (kill lines and notices
@@ -130,6 +135,23 @@ def _two_hues(e: dict[str, Any]) -> bool:
     return len(hues) == 2 and not hues & {None, "white"}
 
 
+def _feed_changed(
+    t0: float, spans: Iterable[Iterable[float]], onsets: Iterable[float], together: int
+) -> bool:
+    """Whether a feed event first read at ``t0`` on menu frames shows the feed changed (#1531):
+    first read more than :attr:`MenuParams.static_feed_guard_s` after its menu span (``spans``,
+    ``[start, end]``) began and after every screen opening (``onsets``), and fewer than
+    :attr:`MenuParams.text_together` feed events of its region were first read on that frame
+    (``together``, itself included). A menu drawn over the feed opens with all its rows at
+    once; a feed adds one or two (a double kill)."""
+    guard = MENU.static_feed_guard_s
+    return (
+        together < MENU.text_together
+        and any(a + guard < t0 <= b for a, b in spans)
+        and not any(0 <= t0 - o <= guard for o in onsets)
+    )
+
+
 class Interpreter:
     """Turns OCR results of one region into tracked events."""
 
@@ -148,7 +170,8 @@ class Interpreter:
         # per region its crop's left and top in frame px and the frame's RefMap (``ref_box``):
         # set by :class:`OcrInterpretation`; unknown text lines get their height on screen
         # (``_y``: lowest and highest row centre in reference px and the number of reads), for
-        # the menu test's moving lines (:attr:`MenuParams.text_move_px`)
+        # the menu test's moving lines (:attr:`MenuParams.text_move_px`); feed events get their
+        # row's centre in reference px (``_row_y``, for the log rows of a chat region, #1532)
         self.ref: Mapping[str, tuple[float, float, RefMap]] = {}
         self.text_scale = text_scale
         self.preset = preset
@@ -221,10 +244,7 @@ class Interpreter:
             return any(
                 k.get("region") == e.get("region")
                 and e["t"] - KILL_ROW_S <= k["t"] <= e["end"] + KILL_ROW_S
-                and difflib.SequenceMatcher(
-                    None, _fold(k.get("killer") or "") + _fold(k.get("victim") or ""), text
-                ).ratio()
-                >= NOTICE_LINE_SIMILAR
+                and _row_text_ratio(k, text) >= NOTICE_LINE_SIMILAR
                 for k in kills
             )
 
@@ -321,7 +341,12 @@ class Interpreter:
                 )
             return
         if region.kind == "feed":
+            ref = self.ref.get(region.name)
             for ev in self.feed.parse(img, items, xs):
+                if ref is None:
+                    ev.pop("_row_y", None)
+                elif "_row_y" in ev:  # its row in reference px (#1532)
+                    ev["_row_y"] = _plain(ref[2].ref_y(ref[1] + ev["_row_y"]))
                 # exclusive: identical rows on screen at once are separate kills
                 self.tracker.see(
                     t, ev.pop("type"), ev.pop("key"), exclusive=True, region=region.name, **ev
@@ -397,6 +422,105 @@ class Interpreter:
 def _killer_unreadable(e: dict[str, Any]) -> bool:
     """Whether a feed kill's killer name holds no letter or digit."""
     return not any(ch.isalnum() for ch in str(e.get("killer") or ""))
+
+
+def _row_text_ratio(k: dict[str, Any], text: str, raws: bool = False) -> float:
+    """How alike (difflib ratio) the folded notice ``text`` (:func:`_fold`) is to the row of
+    the kill ``k``: its two names joined, folded, and with ``raws`` also each raw read of the
+    row (``_raws``, ``raw``), the best of them."""
+    rows = [_fold(k.get("killer") or "") + _fold(k.get("victim") or "")]
+    if raws:
+        rows += [_fold(r) for r in (*k.get("_raws", ()), k.get("raw") or "") if r]
+    return max(difflib.SequenceMatcher(None, row, text).ratio() for row in rows)
+
+
+def merge_row_notices(events: list[dict[str, Any]], feeds: Iterable[str]) -> list[dict[str, Any]]:
+    """Merge the reads of a kill's own feed row as a notice into that kill (#1600; the events
+    not merged away are returned in their order, the kills and the notices that keep some of
+    their reads are updated in place). Run on the tracker's events, which still have their
+    ``_times``.
+
+    A row read as a kill in some frames is a notice (``row_notices``) in the frames where no
+    icon gap was found. A notice of a ``feeds`` region that is no longer than
+    :data:`ROW_NOTICE_MAX_S` (longer is text that stays there) can hold reads of the feed kills
+    of that region whose folded row reads like it (:func:`_row_text_ratio` over the joined
+    names and the raw reads, at least :data:`NOTICE_LINE_SIMILAR`) and that were never seen in
+    a frame it was seen in (two rows on screen at once). The tracker can chain the notice reads
+    of two rows of one pair into one notice, so each read time of the notice goes to the
+    nearest such kill (its time span before any merge; the most alike on a tie), and a kill
+    takes the times it got only as far as they follow on from its span (as grown by the
+    notices before, taken in time order) without a step longer than
+    :data:`~cutpoint.events.tracker.KILL_REREAD_GAP_S`. The kill then starts at the first
+    time the row was seen, as kill or notice, ends at the last, counts those sightings and
+    keeps its names, confidence and player flags. A notice none of whose times are left is
+    dropped; one with times left keeps only those."""
+    feeds = set(feeds)
+    kills = [
+        e
+        for e in events
+        if e.get("type") == "kill" and e.get("entry") != "popup" and e.get("region") in feeds
+    ]
+    if not kills:
+        return events
+    spans = {id(k): (k["t"], k["end"]) for k in kills}  # the kills' own lifetimes
+
+    def dist(k: dict[str, Any], t: float) -> float:
+        t0, t1 = spans[id(k)]
+        return max(t0 - t, t - t1, 0.0)
+
+    def following(k: dict[str, Any], got: list[float]) -> list[float]:
+        """The times of ``got`` that follow on from the kill's current span (after the merges
+        of earlier notices), both ways."""
+        t0, t1 = k["t"], k["end"]
+        kept = [t for t in got if t0 <= t <= t1]
+        after = sorted(t for t in got if t > t1)
+        before = sorted((t for t in got if t < t0), reverse=True)
+        for side, edge in ((after, t1), (before, t0)):
+            for t in side:
+                if abs(t - edge) > KILL_REREAD_GAP_S:
+                    break
+                kept.append(t)
+                edge = t
+        return kept
+
+    notices = [e for e in events if e.get("type") == "notice" and e.get("region") in feeds]
+    gone: set[int] = set()
+    for n in sorted(notices, key=lambda e: e["t"]):
+        text = _fold(n.get("text") or "")
+        times = sorted(n.get("_times", ()))
+        if not (text and times) or n["end"] - n["t"] > ROW_NOTICE_MAX_S:
+            continue
+        alike = [
+            (r, k)
+            for k in kills
+            if k.get("region") == n.get("region")
+            and not set(times) & set(k.get("_times", ()))
+            and (r := _row_text_ratio(k, text, raws=True)) >= NOTICE_LINE_SIMILAR
+        ]
+        if not alike:
+            continue
+        got: dict[int, list[float]] = {}
+        for t in times:
+            _, k = min(alike, key=lambda x: (dist(x[1], t), -x[0]))
+            got.setdefault(id(k), []).append(t)
+        taken: set[float] = set()
+        for _, k in alike:
+            kept = following(k, got.get(id(k), []))
+            if not kept:
+                continue
+            k["t"] = min(k["t"], round(min(kept), 2))
+            k["end"] = max(k["end"], round(max(kept), 2))
+            k["sightings"] = k.get("sightings", 1) + len(kept)
+            if "_times" in k:
+                k["_times"] = sorted(set(k["_times"]) | set(kept))
+            taken |= set(kept)
+        rest = [t for t in times if t not in taken]
+        if not rest:
+            gone.add(id(n))
+        elif taken:
+            n["_times"], n["sightings"] = rest, len(rest)
+            n["t"], n["end"] = round(rest[0], 2), round(rest[-1], 2)
+    return [e for e in events if id(e) not in gone]
 
 
 def pair_popup_kills(
@@ -840,15 +964,20 @@ class OcrReader:
 # --------------------------------------------------------------------------- interpretation
 
 
-def _chat_lines(items: Iterable[tuple[Any, str, float]]) -> set[str]:
-    """The distinct text lines of one read, for :func:`chat_label`: lower-case letters
-    and digits (any script) and single spaces of the sure enough, long enough text boxes."""
-    out = set()
-    for _box, text, score in items:
+def _chat_boxes(items: Iterable[tuple[Any, str, float]]) -> list[tuple[Any, str]]:
+    """The sure enough, long enough text boxes of one read, for :func:`chat_label`: (box,
+    line), the line its lower-case letters and digits (any script) and single spaces."""
+    out = []
+    for box, text, score in items:
         line = " ".join(re.sub(r"[^\w ]|_", "", text.casefold()).split())
         if score >= CHAT_MIN_CONF and _alnum_len(line) >= CHAT_MIN_CHARS:
-            out.add(line)
+            out.append((box, line))
     return out
+
+
+def _chat_lines(items: Iterable[tuple[Any, str, float]]) -> set[str]:
+    """The distinct text lines of one read (:func:`_chat_boxes`), for :func:`chat_label`."""
+    return {line for _box, line in _chat_boxes(items)}
 
 
 def chat_label(lines: int, hours: float) -> tuple[str, float]:
@@ -881,9 +1010,12 @@ class OcrInterpretation:
         size: tuple[int, int],
         stats: dict[str, Any],
         text_scale: float = 1.0,
+        picture: Picture = FULL,
     ) -> None:
         width, height = size
         self.src_name = src_name
+        # the picture's key goes into the menu test's frame records (None: a 16:9 frame)
+        self.picture_key = None if picture == FULL else picture.key()
         self.regions = regions
         self.interp = Interpreter(params, ref_map(width, height).to_px_y, preset, text_scale)
         rects = {r.name: scaled(r, width, height) for r in regions}
@@ -909,7 +1041,7 @@ class OcrInterpretation:
         if self.menus:
             stats["static_area"] = round(area, 2)
         self.region_events: dict[str, list[dict[str, Any]]] = {}
-        self.scores = ScoreTracker()  # the "score" regions' reads
+        self.scores = ScoreTracker(scale=text_scale)  # the "score" regions' reads
         # the "score" regions' rectangles in frame px: a text line centred in one is a counter
         # read by a text region too, not text
         self.score_zones = [
@@ -922,6 +1054,15 @@ class OcrInterpretation:
         # preset's regions can be labelled chat, a hand-made preset's feed is the user's word
         self.lines: dict[str, set[str]] = {r.name: set() for r in regions if r.kind == "feed"}
         self.discovered = preset is not None and preset.source == "discovered"
+        # what the rows of a discovered preset's feed regions read, for the bands of one that
+        # reads like chat (:meth:`_bands`, #1532): its :func:`_chat_boxes` counted by centre
+        # (reference px below the crop's top, rounded) and height (reference px), and per
+        # distinct line the centres it was read at (one bit per px)
+        self.row_boxes: dict[str, Counter[tuple[int, float]]] = {}
+        self.row_lines: dict[str, dict[str, int]] = {}
+        if self.discovered:
+            self.row_boxes = {name: Counter() for name in self.lines}
+            self.row_lines = {name: {} for name in self.lines}
         # a "row_notices" feed's notice rows count in the menu test (a menu or loading
         # screen's text there), in reference px
         self.feed_notices = bool(preset and preset.feed.get("row_notices"))
@@ -973,7 +1114,10 @@ class OcrInterpretation:
             if self.score_zones:
                 items = self._outside_scores(items, self.ref[r.name])
             if r.name in self.lines:
-                self.lines[r.name].update(_chat_lines(items))
+                boxes = _chat_boxes(items)
+                self.lines[r.name].update(line for _, line in boxes)
+                if r.name in self.row_boxes:
+                    self._see_rows(r.name, boxes)
             n_before = len(tracker.events)
             if r.gate == "det":
                 tracker.reset_touched()
@@ -995,29 +1139,114 @@ class OcrInterpretation:
                 for bs in self.det_boxes.values()
                 for a, b, c, d in bs
             }
-            self.frame_boxes.append(
-                {
-                    "id": rec.n,
-                    "t": rec.t,
-                    "source": self.src_name,
-                    "boxes": [
-                        {"x0": a, "y0": b, "x1": c, "y1": d} for a, b, c, d in spots.values()
-                    ],
-                }
-            )
+            record: dict[str, Any] = {
+                "id": rec.n,
+                "t": rec.t,
+                "source": self.src_name,
+                "boxes": [{"x0": a, "y0": b, "x1": c, "y1": d} for a, b, c, d in spots.values()],
+            }
+            if self.picture_key is not None:
+                record["picture"] = self.picture_key
+            self.frame_boxes.append(record)
             if self.still_runs is not None and rec.thumb is not None:
                 self.frame_boxes[-1]["still"] = self.still_runs.add(rec.t, _grey(rec.thumb))
         return new
 
+    def _see_rows(self, name: str, boxes: list[tuple[Any, str]]) -> None:
+        """Count the :func:`_chat_boxes` of a read of feed region ``name`` by row
+        (:attr:`row_boxes`, :attr:`row_lines`)."""
+        _, ry, m = self.ref[name]
+        top = m.ref_y(ry)
+        counts, seen = self.row_boxes[name], self.row_lines[name]
+        for box, line in boxes:
+            ys = [p[1] for p in box]
+            y0, y1 = m.ref_y(ry + min(ys)), m.ref_y(ry + max(ys))
+            cy = max(0, round((y0 + y1) / 2 - top))
+            counts[cy, round(y1 - y0, 1)] += 1
+            seen[line] = seen.get(line, 0) | 1 << cy
+
+    def _bands(self, name: str, hours: float) -> list[dict[str, Any]]:
+        """The rows of feed region ``name``, which reads like chat over ``hours`` of footage, in
+        bands of one text style (#1532): its boxes (:attr:`row_boxes`) in rows of
+        :func:`~cutpoint.events.styles.row_size` (on the source's picture, from the crop's top)
+        without the noise rows (:func:`~cutpoint.events.styles.kept_rows`), cut where the text
+        height changes or a row's distinct lines per hour cross :data:`CHAT_LINES_PER_HOUR`
+        (:func:`~cutpoint.events.styles.style_bands`; a band may be one row). Each band, top
+        to bottom: ``y0``, ``y1`` (reference px; the cuts between bands halfway between their
+        rows, the first from the crop's top, the last to its bottom), ``text_h`` (median box
+        height, in reference px of text), ``lines``, ``lines_per_hour`` and ``label``: that of
+        :func:`chat_label` (``feed`` or ``unsure``) for a band at the top or the bottom of the
+        region, when there are two or more bands (a log is a block, not stripes; a band of one
+        row only at a ``feed`` rate), else ``chat``. Empty without rows."""
+        counts = self.row_boxes.get(name)
+        if not counts:
+            return []
+        _, ry, m = self.ref[name]
+        top, bottom = m.ref_y(ry), m.ref_y(ry + self.shapes[name][0])
+        scale = self.interp.text_scale
+        heights = [h for (_, h), n in counts.items() for _ in range(n)] if scale < 1 else []
+        step = row_size(STYLE_ROW if scale == 1 else STYLE_ROW * scale, scale, heights)
+        boxes: Counter[int] = Counter()
+        row_h: dict[int, list[tuple[float, int]]] = {}
+        row_mask: dict[int, int] = {}
+        for (cy, h), n in sorted(counts.items()):
+            r = round(cy / step)
+            boxes[r] += n
+            row_h.setdefault(r, []).append((h, n))
+            row_mask[r] = row_mask.get(r, 0) | 1 << cy
+        keep = kept_rows(boxes)
+        if not keep:
+            return []
+        seen = self.row_lines[name].values()
+
+        def text_h(rows: list[int]) -> float:
+            hs = [hn for r in rows for hn in row_h[r]]
+            return float(np.median(np.repeat([h for h, _ in hs], [n for _, n in hs])))
+
+        def n_lines(mask: int) -> int:
+            return sum(1 for v in seen if v & mask)
+
+        height = {r: text_h([r]) for r in keep}
+        rate = {r: n_lines(row_mask[r]) / hours for r in keep}
+        bands = style_bands(
+            keep, height, min_rows=1, rate=rate, rate_cut=CHAT_LINES_PER_HOUR, open_end=True
+        )
+        cuts = [top, *(top + (a[-1] + b[0]) / 2 * step for a, b in pairwise(bands)), bottom]
+        out = []
+        for i, (band, lo, hi) in enumerate(zip(bands, cuts, cuts[1:], strict=False)):
+            mask = 0
+            for r in band:
+                mask |= row_mask[r]
+            lines = n_lines(mask)
+            label, per_hour = chat_label(lines, hours)
+            edge = len(bands) > 1 and i in (0, len(bands) - 1)
+            log = lines >= LOG_MIN_LINES and (
+                label == "feed" or (label == "unsure" and len(band) > 1)
+            )
+            out.append(
+                {
+                    "y0": round(lo),
+                    "y1": round(hi),
+                    "text_h": round(text_h(band) / scale),
+                    "lines": lines,
+                    "lines_per_hour": round(per_hour),
+                    "label": label if edge and log else "chat",
+                }
+            )
+        return out
+
     def _drop_chat(self) -> None:
         """Label the feed regions (:func:`chat_label`) from the lines the whole pass read,
         and forget the events of the ones that are chat. The raw text stays in the raw OCR
-        cache. ``stats["feed_regions"]``: per feed region its ``label``, ``lines_per_hour``,
-        ``lines``, ``hours`` and the ``dropped`` event counts by type."""
+        cache. A discovered region that reads like chat keeps the events of its bands that read
+        like a feed, by the centre of their row (``_row_y``; :meth:`_bands`, #1532).
+        ``stats["feed_regions"]``: per feed region its ``label``, ``lines_per_hour``,
+        ``lines``, ``hours``, for a chat region its ``bands`` and the ``dropped`` event counts by
+        type."""
         tracker, stats = self.interp.tracker, self.stats
         hours = stats["frames"] / self.interp.params.fps / 3600
         report: dict[str, dict[str, Any]] = {}
-        chat: set[str] = set()
+        chat: dict[str, list[tuple[int, int]]] = {}  # chat region -> its bands kept as a feed
         for name, lines in self.lines.items():
             label, rate = chat_label(len(lines), hours)
             info: dict[str, Any] = {
@@ -1037,13 +1266,24 @@ class OcrInterpretation:
                 info["label"] = "feed"
                 info["chat_like"] = True
             elif label == "chat":
-                chat.add(name)
-                logger.info(
-                    "%s: region %r reads like stream chat (%.0f lines/h): no feed events",
-                    self.src_name,
-                    name,
-                    rate,
-                )
+                info["bands"] = self._bands(name, hours)
+                chat[name] = [(b["y0"], b["y1"]) for b in info["bands"] if b["label"] != "chat"]
+                if chat[name]:
+                    logger.info(
+                        "%s: region %r reads like stream chat (%.0f lines/h): feed events only "
+                        "from its rows at y %s (reference px)",
+                        self.src_name,
+                        name,
+                        rate,
+                        ", ".join(f"{a}-{b}" for a, b in chat[name]),
+                    )
+                else:
+                    logger.info(
+                        "%s: region %r reads like stream chat (%.0f lines/h): no feed events",
+                        self.src_name,
+                        name,
+                        rate,
+                    )
             elif label == "short":
                 info["label"] = "feed"
                 info["too_short"] = True
@@ -1065,9 +1305,14 @@ class OcrInterpretation:
                 )
             report[name] = info | {"dropped": {}}
         if chat:
+
+            def in_log(e: dict[str, Any]) -> bool:
+                y = e.get("_row_y")
+                return y is not None and any(a <= y <= b for a, b in chat[e["region"]])
+
             kept = []
             for e in tracker.events:
-                if e.get("region") in chat:
+                if e.get("region") in chat and not in_log(e):
                     dropped = report[e["region"]]["dropped"]
                     dropped[e["type"]] = dropped.get(e["type"], 0) + 1
                 else:
@@ -1086,12 +1331,10 @@ class OcrInterpretation:
             feeds = {r.name for r in self.regions if r.kind == "feed"}
 
             def feed_event(e: dict[str, Any]) -> bool:
-                """Feed sightings and kills (kills come from the feed region): never dropped
-                but icon kills (:func:`kept`, :func:`feed_activity`); feed rows read as
-                notices (``row_notices``) are dropped like other notices. A player popup's
-                kills are no feed events (#1534): :func:`kept` decides on them.
-                This assumes menus do not cover the feed region; a scoreboard drawn over it
-                is kept."""
+                """Feed sightings and kills (kills come from the feed region); :func:`kept`
+                decides which keep their menu sightings. Feed rows read as notices
+                (``row_notices``) are dropped like other notices. A player popup's kills are
+                no feed events (#1534)."""
                 t = e.get("type")
                 return (t == "kill" and e.get("entry") != "popup") or (
                     e.get("region") in feeds and t != "notice"
@@ -1111,27 +1354,32 @@ class OcrInterpretation:
             # rules (``cover``, ``jump``, ``list``) are one kind: a change between them is no
             # opening, as a popup's own text can turn a ``jump`` frame into a ``cover`` one
             onsets: list[float] = []
+            # feed events of one region first read on one frame (see :func:`_feed_changed`)
+            together: Counter[tuple[str | None, float]] = Counter()
 
             def kept(e: dict[str, Any]) -> bool:
-                """Feed events kept on menu frames: not kill lines (:data:`LINE_ENTRIES`), as a
-                menu span can hold rows that are no fresh kill, so a line read only inside one
-                is dropped even if real. Unless the names have two team colours and the menu
-                frames began more than :attr:`MenuParams.static_feed_guard_s` before the line: gameplay
-                can pass as a menu, but a coloured menu row opens with its menu.
+                """Events that keep their sightings on menu frames. A feed event first read
+                before a menu span keeps them; one first read inside it only when the feed
+                changed (:func:`_feed_changed`, #1531): a menu or scoreboard drawn over the
+                feed shows rows that are no fresh event. A kill line (:data:`LINE_ENTRIES`)
+                keeps them only when the feed changed and its names have two team colours:
+                a coloured menu row opens with its menu.
                 A player popup's kill and assist lines (``entry`` ``"popup"``, #1534) are kept
-                when that holds and the line was also first read more than that after the screen
-                it sits on opened (``onsets``): a centre popup sits where pause and results
-                screens draw, and a results screen shows its kill line when it opens, also right
-                after other menu frames, while a popup on gameplay the menu test took for a menu
-                turns up partway through it."""
+                when first read more than :attr:`MenuParams.static_feed_guard_s` after their
+                menu span began and after the screen they sit on opened (``onsets``): a centre
+                popup sits where pause and results screens draw, and a results screen shows its
+                kill line when it opens, also right after other menu frames, while a popup on
+                gameplay the menu test took for a menu turns up partway through it."""
                 t0 = e["_times"][0]
-                late = any(a + MENU.static_feed_guard_s < t0 <= b for a, b in menu_spans)
                 if e.get("entry") == "popup":
-                    guard = MENU.static_feed_guard_s
-                    return late and not any(0 <= t0 - o <= guard for o in onsets)
+                    return _feed_changed(t0, menu_spans, onsets, 1)
                 if not feed_event(e):
                     return False
-                return e.get("entry") not in LINE_ENTRIES or (_two_hues(e) and late)
+                changed = _feed_changed(t0, menu_spans, onsets, together[e.get("region"), t0])
+                if e.get("entry") in LINE_ENTRIES:
+                    return _two_hues(e) and changed
+                inside = any(a <= round(t0, 2) < b for a, b in menu_spans)
+                return not inside or changed
 
             def feed_activity(e: dict[str, Any]) -> bool:
                 """Feed events that guard still frames from the static rule: not icon kills
@@ -1206,6 +1454,9 @@ class OcrInterpretation:
                 last = kind
             menu = {f["t"] for f in frames if rules[f["id"]] != "none"}
             menu_spans = merge_menu_frames(menu, self.interp.params.fps)
+            together.update(
+                (e.get("region"), e["_times"][0]) for e in tracker.events if feed_event(e)
+            )
             tracker.drop_sightings(menu, keep=kept)
             self.interp.digits.drop_sightings(menu)
             stats["menu_frames"] = len(menu)
@@ -1213,6 +1464,9 @@ class OcrInterpretation:
             stats["static_frames"] = sum(r == "static" for r in rules.values())
             stats["text_frames"] = sum(r == "text" for r in rules.values())
         tracker.events = merge_kill_reads(tracker.events)  # needs the sightings' times
+        tracker.events = merge_row_notices(  # needs the sightings' times too
+            tracker.events, (r.name for r in self.regions if r.kind == "feed")
+        )
         tracker.events = pair_popup_kills(tracker.events, self.interp.tags)
         events = tracker.finish()
         if self.feed_notices:

@@ -450,6 +450,7 @@ def test_analyze_source_reports_extract_then_whisper(
     monkeypatch.setattr(analyze, "_watch_extract", watch)
     monkeypatch.setattr(analyze, "extract_audio", lambda *a, **k: write(a[1]))
     monkeypatch.setattr(analyze, "check_read", lambda *a: None)
+    monkeypatch.setattr(analyze, "wav_duration", lambda wav: 50.0)  # the fake WAV is no WAV
     monkeypatch.setattr(analyze, "_loudness", lambda wav, cdir: (np.zeros(1), np.zeros(1)))
 
     class Tr:
