@@ -1,7 +1,8 @@
-"""The answer to a question asked with an edit (#1713): the text a model writes next to its tool
-calls (the latest round's that has some) and propose_edit's ``answer`` are shown as a reply line
-before the proposal, never cut and never checked for claims, and kept in the turn's record; an
-earlier turn's proposal that was not applied says so to later turns.
+"""The answer to a question asked with an edit (#1713): propose_edit's ``answer`` is shown as a
+reply line before the proposal, capped, never checked for claims and kept in the turn's record,
+only above the model's own proposal as it made it (not one code sent back, swapped, filled,
+topped up or spread). Text written next to tool calls is never the reply line: local models
+write working notes there. An earlier turn's proposal that was not applied says so to later turns.
 
 The model is a :class:`FakeProvider`; the Anthropic adapter runs over the ``Wire`` stub. Every
 message and moment is invented.
@@ -11,7 +12,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import time
 from typing import Any
 
 import pytest
@@ -28,10 +28,9 @@ from assistant_helpers import (
     run,
     tool_use,
 )
-from cutpoint.assistant import ops, session
-from cutpoint.assistant.proposing import MAX_SUMMARY
+from cutpoint.assistant import intent, ops, session
+from cutpoint.assistant.proposing import MAX_ANSWER, MAX_SUMMARY
 from cutpoint.assistant.providers import AnthropicProvider, Capabilities, Reply, ToolCall
-from cutpoint.assistant.session import _answer_text
 
 ASK = "do any clips have a jump in them? and reorder it so it flows better"
 ANSWER = "Yes: m2 is a jump."
@@ -62,25 +61,48 @@ def as_json(tool: str, **args: Any) -> Reply:
     return Reply(json.dumps({"tool": tool, "arguments": args}))
 
 
-# -- the reply shapes of the issue's repro ------------------------------------------------------
+# -- the answer field, and never the text beside the calls --------------------------------------
 
-SHAPES = {
+
+def test_the_answer_is_a_reply_line_before_the_proposal_and_in_the_record() -> None:
+    turn = run(FakeProvider([call("propose_edit", summary=FLOW, answer=ANSWER, ops=MOVE)]), ASK)
+    assert turn.status == "done", turn.error
+    assert shown(turn) == [("reply", ANSWER), ("proposal", FLOW)]
+    assert turn.record()["reply"] == f"{ANSWER}\nProposed: {FLOW} (changes: 1 moved)"
+
+
+SIDE = {
     "beside the proposal": [beside(ANSWER, ("propose_edit", {"summary": FLOW, "ops": MOVE}))],
     "beside an earlier lookup": [
-        beside(f"{ANSWER} Let me check the others.", ("find_moments", {"query": "jump"})),
+        beside(ANSWER, ("find_moments", {"query": "jump"})),
         call("propose_edit", summary=FLOW, ops=MOVE),
     ],
-    "the answer field": [call("propose_edit", summary=FLOW, answer=ANSWER, ops=MOVE)],
 }
 
 
-@pytest.mark.parametrize("shape", list(SHAPES))
-def test_the_answer_is_a_reply_line_before_the_proposal_and_in_the_record(shape: str) -> None:
-    turn = run(FakeProvider(SHAPES[shape]), ASK)
+@pytest.mark.parametrize("shape", list(SIDE))
+def test_text_beside_the_calls_is_never_the_reply_line(shape: str) -> None:
+    turn = run(FakeProvider(SIDE[shape]), ASK)
     assert turn.status == "done", turn.error
-    # "Let me check the others." only announces a lookup: not part of the line
-    assert shown(turn) == [("reply", ANSWER), ("proposal", FLOW)]
-    assert turn.record()["reply"] == f"{ANSWER}\nProposed: {FLOW} (changes: 1 moved)"
+    assert shown(turn) == [("proposal", FLOW)]
+    assert turn.record()["reply"] == f"Proposed: {FLOW} (changes: 1 moved)"
+
+
+def test_working_notes_beside_an_accepted_proposal_are_not_shown() -> None:
+    """The local-model shape of the bench: long working notes (a running sum, a rethink, a
+    repair after a hidden send-back) next to the calls, then an accepted proposal."""
+    notes = (
+        "Let's compute a minimal set: m1 12 s + m2 9 s = 21 s, + m4 8 s = 29 s. "
+        "Let me rethink: m3 is closer to the target. I should use positions instead of at values. "
+    ) * 200
+    script = [
+        beside(notes, ("find_moments", {"query": "jump"})),
+        beside(notes, ("propose_edit", {"summary": FLOW, "ops": MOVE})),
+    ]
+    turn = run(FakeProvider(script), ASK)
+    assert turn.status == "done", turn.error
+    assert shown(turn) == [("proposal", FLOW)]
+    assert "rethink" not in turn.record()["reply"]
 
 
 def test_an_answer_inside_the_summary_stays_as_it_was() -> None:
@@ -119,16 +141,24 @@ def test_the_tool_offers_an_optional_answer() -> None:
     assert "answer" not in params["required"]
 
 
-# -- never cut, never checked; the summary is cut first -----------------------------------------
+# -- capped, never checked; the summary is cut on its own ---------------------------------------
 
 
-def test_a_long_answer_is_never_cut_and_the_summary_is() -> None:
-    answer = "Yes. " + "m2 has a jump near its end and it lands cleanly. " * 20
+def test_a_long_answer_under_its_cap_is_whole_and_the_summary_is_cut() -> None:
+    answer = "Yes. " + "m2 has a jump near its end and it lands cleanly. " * 15
     summary = "Reordered so it flows better: " + "the opening builds and the end lands, " * 20
     turn = run(FakeProvider([call("propose_edit", summary=summary, answer=answer, ops=MOVE)]), ASK)
     (reply, proposal) = shown(turn)
-    assert reply == ("reply", answer.strip())
+    assert len(answer) > MAX_SUMMARY and reply == ("reply", answer.strip())  # under its own cap
     assert len(proposal[1]) <= MAX_SUMMARY < len(summary)
+
+
+def test_an_answer_over_its_cap_ends_at_a_sentence_with_an_ellipsis() -> None:
+    answer = "Yes. " + "m2 has a jump near its end and it lands cleanly. " * 40
+    turn = run(FakeProvider([call("propose_edit", summary=FLOW, answer=answer, ops=MOVE)]), ASK)
+    ((_, line), _) = shown(turn)
+    assert len(line) <= MAX_ANSWER + 2 and line.endswith("cleanly. \u2026")
+    assert answer.startswith(line[:-2])
 
 
 def test_the_answer_is_not_checked_for_claims() -> None:
@@ -142,31 +172,7 @@ def test_the_answer_is_not_checked_for_claims() -> None:
     assert not [e for e in turn.events if e["kind"] == "rejected"]
 
 
-def test_text_beside_the_calls_is_not_checked_for_claims() -> None:
-    said = "Nothing was removed; m2 is a jump."
-    turn = run(FakeProvider([beside(said, ("propose_edit", {"summary": FLOW, "ops": MOVE}))]), ASK)
-    assert shown(turn) == [("reply", said), ("proposal", FLOW)]
-
-
-# -- which text: the final round's, else an earlier one's ---------------------------------------
-
-
-def test_the_final_rounds_text_wins_over_an_earlier_one() -> None:
-    script = [
-        beside("First look.", ("find_moments", {"query": "jump"})),
-        beside(ANSWER, ("propose_edit", {"summary": FLOW, "ops": MOVE})),
-    ]
-    assert shown(run(FakeProvider(script), ASK))[0] == ("reply", ANSWER)
-
-
-def test_without_text_in_the_final_round_the_latest_earlier_text_is_the_line() -> None:
-    script = [
-        beside("First look.", ("find_moments", {"query": "jump"})),
-        beside(ANSWER, ("find_moments", {"query": "landing"})),
-        call("find_moments", query="air"),
-        call("propose_edit", summary=FLOW, ops=MOVE),
-    ]
-    assert shown(run(FakeProvider(script), ASK)) == [("reply", ANSWER), ("proposal", FLOW)]
+# -- which proposal: only the model's own, as it made it ----------------------------------------
 
 
 def test_the_answer_field_wins_over_the_text_beside_the_calls() -> None:
@@ -221,18 +227,6 @@ def test_the_text_beside_a_propose_edit_call_that_does_not_parse_is_not_the_repl
     assert shown(turn) == [("proposal", FLOW)]
 
 
-def test_an_earlier_rounds_side_text_survives_a_rejected_proposal() -> None:
-    script = [
-        beside(ANSWER, ("find_moments", {"query": "jump"})),
-        beside(
-            "I cut 45 s from m1.",
-            ("propose_edit", {"summary": "Cut m1", "ops": [{"op": "add", "id": "m99"}]}),
-        ),
-        call("propose_edit", summary=FLOW, ops=MOVE),
-    ]
-    assert shown(run(FakeProvider(script), ASK)) == [("reply", ANSWER), ("proposal", FLOW)]
-
-
 def test_a_plain_proposal_without_any_text_gets_no_reply_line() -> None:
     turn = run(FakeProvider([call("propose_edit", summary=FLOW, ops=MOVE)]), ASK)
     assert shown(turn) == [("proposal", FLOW)]
@@ -241,14 +235,14 @@ def test_a_plain_proposal_without_any_text_gets_no_reply_line() -> None:
 
 def test_a_long_lookup_with_a_counts_only_summary_keeps_the_answer() -> None:
     """The shape seen with a hosted model (#1713): many transcript lookups, the answer written
-    next to the first of them, then a proposal whose summary is only counts."""
+    in the answer field, and a proposal whose summary is only counts."""
     counts = "Changes: 1 moved; 24 s in all."
     lookups = [("get_transcript", {"id": f"m{i}"}) for i in (1, 2, 3)]
     script = [
-        beside(ANSWER, *lookups),
+        beside("Let me read them.", *lookups),
         call("get_transcript", id="m1"),
         call("get_transcript", id="m2"),
-        call("propose_edit", summary=counts, ops=MOVE),
+        call("propose_edit", summary=counts, answer=ANSWER, ops=MOVE),
     ]
     turn = run(FakeProvider(script), ASK)
     assert turn.status == "done", turn.error
@@ -256,7 +250,9 @@ def test_a_long_lookup_with_a_counts_only_summary_keeps_the_answer() -> None:
     assert turn.record()["reply"] == f"{ANSWER}\nProposed: {counts}"  # its counts once
 
 
-def test_anthropic_text_before_tool_use_is_the_reply_line(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_anthropic_text_before_tool_use_is_not_the_reply_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     edit = {"summary": FLOW, "ops": MOVE}
     Wire(
@@ -268,40 +264,7 @@ def test_anthropic_text_before_tool_use_is_the_reply_line(monkeypatch: pytest.Mo
     turn.start()
     assert turn.done.wait(10)
     assert turn.status == "done", turn.error
-    assert shown(turn) == [("reply", ANSWER), ("proposal", FLOW)]
-
-
-@pytest.mark.parametrize(
-    "said",
-    [
-        "Let me check m5's transcript.",
-        "Now let me search for the jumps. I'll check m2 first.",
-        "OK, I'll propose the new order.\nLet me look at the landing.",
-    ],
-)
-def test_text_that_only_announces_lookups_gives_no_reply_line(said: str) -> None:
-    script = [
-        beside(said, ("find_moments", {"query": "jump"})),
-        beside(said, ("propose_edit", {"summary": FLOW, "ops": MOVE})),
-    ]
-    turn = run(FakeProvider(script), ASK)
     assert shown(turn) == [("proposal", FLOW)]
-    assert turn.record()["reply"] == f"Proposed: {FLOW} (changes: 1 moved)"
-
-
-def test_an_announcement_in_the_final_round_leaves_the_earlier_answer() -> None:
-    script = [
-        beside(f"{ANSWER} Let me look at the rest.", ("find_moments", {"query": "jump"})),
-        beside("I'll propose the new order now.", ("propose_edit", {"summary": FLOW, "ops": MOVE})),
-    ]
-    assert shown(run(FakeProvider(script), ASK)) == [("reply", ANSWER), ("proposal", FLOW)]
-
-
-def test_answer_sentences_around_an_announcement_are_kept_in_order() -> None:
-    said = "Yes, two clips have a jump! Let me check m5 too. They are m2 and m3."
-    script = [beside(said, ("propose_edit", {"summary": FLOW, "ops": MOVE}))]
-    line = "Yes, two clips have a jump! They are m2 and m3."
-    assert shown(run(FakeProvider(script), ASK)) == [("reply", line), ("proposal", FLOW)]
 
 
 def test_a_text_answer_after_a_lookup_is_the_reply_once() -> None:
@@ -380,76 +343,7 @@ def test_a_proposal_that_adds_nothing_is_just_not_applied() -> None:
     assert sent == f"{saved['reply']} (not applied)"
 
 
-# -- review cycle 1: lines, a colon, narration, ranges, the nudged reply -------------------------
-
-
-def test_a_list_keeps_its_lines() -> None:
-    said = "Two have a jump:\n- m2 (jump)\n- m5 (drop)\nLet me check the rest."
-    assert _answer_text(said) == "Two have a jump:\n- m2 (jump)\n- m5 (drop)"
-
-
-def test_an_announcement_after_a_colon_keeps_the_answer_before_it() -> None:
-    assert _answer_text("Yes, m2 has a jump: let me check the others.") == "Yes, m2 has a jump"
-
-
-@pytest.mark.parametrize(
-    "said",
-    [
-        "Searching for jumps.",
-        "Checking m5.",
-        "Looking at the transcript\u2026",
-        "Reading m3's lines.",
-        "Finding the quiet parts.",
-        "Now checking the landing...",
-        "OK, scanning m4.",
-        "Going through m1 to m4 now.",
-        "Pulling up the transcript of m2.",
-        "Analysing the pacing.",
-    ],
-)
-def test_a_sentence_that_only_narrates_a_lookup_is_left_out(said: str) -> None:
-    assert _answer_text(said) == ""
-    assert _answer_text(f"{said} {ANSWER}") == ANSWER
-
-
-@pytest.mark.parametrize(
-    "said",
-    [
-        "Cutting m2 leaves 58 s.",
-        "Nothing in m5 is funny.",
-        "Checking m5 shows a jump.",
-        "Looking at m5, it has a jump.",
-        "Reviewing the clips: m2 is the best.",
-        "Searching found no jumps.",
-        "Searching gave nothing.",
-        "Checking m2 revealed a jump.",
-        "Searching for jumps turned up nothing.",
-        "Searching m1-m4 returned two jumps.",
-        "Checking m2 and m5 confirmed jumps.",
-        "Looking at m5 it jumps twice.",
-        "Reading m3 \u2014 no laugh there.",
-        "Searching for the jumps in m2 and m5 I see one in m2.",
-    ],
-)
-def test_an_answer_that_starts_like_narration_is_kept(said: str) -> None:
-    assert _answer_text(said) == said
-
-
-def test_a_long_run_of_spaces_is_read_in_linear_time() -> None:
-    """A sentence that starts like narration and fails late, after 200k spaces, is not matched
-    again from every space (it was quadratic: minutes)."""
-    said = "Searching" + " " * 200_000 + ", it has a jump."
-    began = time.perf_counter()
-    assert _answer_text(said) == said
-    assert time.perf_counter() - began < 2.0
-
-
-def test_narration_beside_the_calls_gives_no_reply_line() -> None:
-    script = [
-        beside("Searching for jumps.", ("find_moments", {"query": "jump"})),
-        beside("Checking m2.", ("propose_edit", {"summary": FLOW, "ops": MOVE})),
-    ]
-    assert shown(run(FakeProvider(script), ASK)) == [("proposal", FLOW)]
+# -- ranges, code's changes, the nudged reply ---------------------------------------------------
 
 
 def test_an_earlier_proposal_names_its_moments_and_counts_its_ranges() -> None:
@@ -467,13 +361,9 @@ def test_an_earlier_proposal_names_its_moments_and_counts_its_ranges() -> None:
     assert sent.endswith(" (not applied; added: m1 and 2 ranges)")
 
 
-@pytest.mark.parametrize("earlier", [False, True])
-def test_the_answer_and_text_of_a_retry_code_swaps_out_are_not_the_reply_line(
-    earlier: bool,
-) -> None:
-    """10 s of the 60 s asked is sent back three times; the retry, a worse 4 s with an answer and
-    text beside it, is accepted, but code shows the closest, the 10 s one: the retry's answer and
-    text describe the 4 s one. Text from a round before both still shows."""
+def test_the_answer_of_a_retry_code_swaps_out_is_not_the_reply_line() -> None:
+    """10 s of the 60 s asked is sent back three times; the retry, a worse 4 s with an answer, is
+    accepted, but code shows the closest, the 10 s one: the answer describes the 4 s one."""
     laugh = {"id": "k1", "source": A, "start": 0.0, "end": 10.0, "label": "laugh"}
     proj = session.Project([laugh], [], ops.Durations({A: 10.0}, lambda _p: None), "", "key0")
     whole = call("propose_edit", summary="Add the laugh", ops=[{"op": "add", "id": "m1"}])
@@ -482,13 +372,62 @@ def test_the_answer_and_text_of_a_retry_code_swaps_out_are_not_the_reply_line(
         "I kept 4 s of the laugh.",
         ("propose_edit", {"summary": "Add part of it", "answer": "Only 4 s fit.", "ops": [part]}),
     )
-    first = [beside(ANSWER, ("find_moments", {"query": "laugh"}))] if earlier else []
-    turn = run(FakeProvider([*first, whole, whole, whole, retry]), "make it 60 s", proj=proj)
+    turn = run(FakeProvider([whole, whole, whole, retry]), "make it 60 s", proj=proj)
     assert turn.status == "done", turn.error
     proposal = next(e for e in turn.events if e["kind"] == "proposal")
     assert proposal["summary"].startswith("Add the laugh")  # the earlier one was swapped in
-    assert shown(turn)[:-1] == ([("reply", ANSWER)] if earlier else [])
+    assert [k for k, _ in shown(turn)] == ["proposal"]
     assert "4 s" not in turn.record()["reply"].split("Proposed:")[0]
+
+
+@pytest.mark.parametrize(
+    ("msg", "segments", "filled"),
+    [("make it 60 s", None, "lengthened"), ("make it 30 s", [], "added")],
+)
+def test_the_answer_above_a_proposal_code_tops_up_or_fills_is_not_shown(
+    msg: str, segments: list | None, filled: str
+) -> None:
+    """The model's own short proposal, repeated until it is taken, comes with an answer; code
+    lengthens its clips (top-up) or adds clips (fill), so the answer is not about the card."""
+    add = call(
+        "propose_edit", summary="Add the laugh", answer="One clip.", ops=[{"op": "add", "id": "m1"}]
+    )
+    proj = project() if segments is None else project(segments=segments)
+    turn = run(FakeProvider([add] * 4), msg, proj=proj)
+    assert turn.status == "done", turn.error
+    events = [e for e in turn.events if e["kind"] in ("reply", "proposal")]
+    assert [e["kind"] for e in events] == ["proposal"] and events[0]["auto"][filled]
+    assert "One clip" not in turn.record()["reply"]
+
+
+class _Mixes:
+    """An intent reader that reads every message as asking to mix kinds."""
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent:
+        return dataclasses.replace(intent.Intent.from_regex(text), mix=True)
+
+
+def test_the_answer_above_a_proposal_code_spreads_is_not_shown() -> None:
+    """6 action clips and 3 laughs in a row with an answer: code spreads the laughs."""
+    labels = ["fast"] * 6 + ["laugh"] * 3
+    cands = [
+        {"id": f"k{i}", "source": A, "start": 10.0 * i, "end": 10.0 * i + 10, "label": label}
+        for i, label in enumerate(labels)
+    ]
+    proj = session.Project(cands, [], ops.Durations({A: 1000.0}, lambda _p: None), "", "key0")
+    build = call(
+        "propose_edit",
+        summary="Build the sequence",
+        answer="The laughs come last.",
+        ops=[{"op": "add", "id": f"m{i + 1}"} for i in range(len(cands))],
+    )
+    turn = session.Turn(FakeProvider([build]), proj, "break up the action", reader=_Mixes())
+    turn.start()
+    assert turn.done.wait(10)
+    assert turn.status == "done", turn.error
+    events = [e for e in turn.events if e["kind"] in ("reply", "proposal")]
+    assert [e["kind"] for e in events] == ["proposal"]
+    assert events[0]["pace"]["moved"] and not events[0].get("auto")
 
 
 def test_a_nudged_text_is_never_the_reply_line_of_the_proposal_after_it() -> None:
@@ -529,13 +468,3 @@ def test_a_nudged_text_is_hidden_above_a_fill_code_builds() -> None:
     assert turn.status == "done", turn.error
     kinds = [k for k, _ in shown(turn)]
     assert kinds[-1] == "proposal" and "reply" not in kinds
-
-
-def test_side_text_after_a_nudge_is_the_later_answer() -> None:
-    script = [
-        Reply(ANSWER, [], {}),  # nudged
-        beside("Two have a jump: m2 and m5.", ("find_moments", {"query": "jump"})),
-        call("propose_edit", summary=FLOW, ops=MOVE),
-    ]
-    line = "Two have a jump: m2 and m5."
-    assert shown(run(FakeProvider(script), ASK)) == [("reply", line), ("proposal", FLOW)]

@@ -244,11 +244,6 @@ class Turn(Prompting, ToolCalls, Proposing):
         # offered when the retries do not get there
         self._candidates: list[tuple[str, dict[str, Any], bool]] = []
         self._nudged: str | None = None  # the text-only reply that got the nudge (this turn's one)
-        # the reply line shown before a proposal (Proposing._propose): the shown propose_edit
-        # call's answer, else the latest text written next to tool calls; shown once
-        self._said = ""
-        self._said_kept = ""  # _said before this round's: a sent-back proposal's round drops it
-        self._answered = False
         self._splice: str | None = None  # the add_range ops of a phrase said apart (_apart)
         # find_words found the words, this turn or an earlier one the model is shown
         # (SPLICE_NUDGE)
@@ -587,16 +582,10 @@ class Turn(Prompting, ToolCalls, Proposing):
                 if self._offer_fallback():  # the earlier proposal beats an answer in text
                     self._finish("done")
                     return
-                self._answered = True
                 self._emit({"kind": "reply", "text": text})
                 self._offer_own()  # a short sequence gets the fill to review, next to the text
                 self._finish("done")
                 return
-            # written next to the calls: the reply line of a proposal (#1713), without the
-            # sentences that only announce a lookup
-            self._said_kept = self._said
-            if said := _answer_text(text):
-                self._said = said
             for call in calls:
                 if closing and call.name != FINAL_TOOL:
                     logger.info("assistant: %s in the closing round: not run", call.name)
@@ -696,50 +685,6 @@ class Turn(Prompting, ToolCalls, Proposing):
 
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
-
-
-# A sentence end inside a line: after ., !, ?, an ellipsis (or full-width ones) and space
-_SENTENCE_END = re.compile(r"(?<=[.!?\u2026\u3002\uff01\uff1f\u061f])\s+")
-# A sentence that only narrates a lookup: a looking verb and its object, no clause after it
-# ("Searching for jumps.", "Now checking m5...", not "Checking m5 shows a jump.", "Looking at
-# m5, it has a jump." or a clause after a dash); matched on the stripped sentence, with no
-# trailing space in the pattern, so a long run of spaces stays linear
-_NARRATES = re.compile(
-    r"\s*(?:(?:now|ok|okay|next|first|so|alright)\b,?\s*)?"
-    r"(?:searching|checking|looking|reading|finding|scanning|reviewing|going through|pulling up"
-    r"|opening|fetching|analy[sz]ing)\b"
-    r"(?:(?!\b(?:is|are|was|were|has|have|had|shows?|leaves?|gives?|makes?|means?|keeps?|finds?"
-    r"|found|seems?|does|did|can|will|would|should|gave|got|returned|revealed|turned|came"
-    r"|confirmed|showed|shown|saw|sees?|i|it|there|they|we)\b)[^,;:!?.\n\u2026\u2013\u2014])*"
-    r"(?:\.\.\.|\u2026|[.!?])?",
-    re.I,
-)
-
-
-def _answer_sentence(sentence: str) -> str:
-    """``sentence`` as the reply line keeps it: empty when it only narrates a lookup
-    (:data:`_NARRATES`); before a lookup it announces (:data:`intent.ANNOUNCES`), only the
-    text before it ("Yes, m2 has a jump: let me check the others." keeps "Yes, m2 has a
-    jump")."""
-    if _NARRATES.fullmatch(sentence.strip()):
-        return ""
-    m = intent.ANNOUNCES.search(sentence)
-    before = sentence[: m.start()] if m else sentence
-    return before.strip() if re.search(r"\w", before) else ""
-
-
-def _answer_text(text: str) -> str:
-    """``text`` written next to tool calls, or a text reply that got the nudge, without what
-    only announces or narrates a lookup (:func:`_answer_sentence`); empty when nothing else is
-    left. Each line is split at its sentence ends and keeps its other sentences, and the lines
-    stay lines, so "Yes: m2 is a jump. Let me check the others." and a list keep their answer
-    (#1713)."""
-    lines = []
-    for line in text.splitlines():
-        kept = [k for s in _SENTENCE_END.split(line) if (k := _answer_sentence(s))]
-        if kept:
-            lines.append(" ".join(kept))
-    return "\n".join(lines)
 
 
 def _from_json(text: str) -> tuple[list[ToolCall], str, str | None]:

@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 MAX_SUMMARY = 500
 MAX_EDGE_LINES = 2  # range-op lines a summary shows; the rest is "and N more changes"
+MAX_ANSWER = 1000  # characters of propose_edit's answer shown above the proposal (#1713)
 MIN_MODEL_TEXT = 60  # characters of the model's own text the edge note leaves room for
 MAX_SUGGESTIONS = 4
 TOLERANCE = 0.15  # a proposal this far over or under an "about" length is sent back
@@ -288,11 +289,9 @@ class Proposing(TurnHost):
         return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
 
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
-        answer = args.get("answer")
-        answer = answer.strip() if isinstance(answer, str) else ""  # only if this one is shown
+        answer = _answer_line(args.get("answer"))  # shown only above this call's own proposal
         summary = args.get("summary")
         if not isinstance(summary, str) or not summary.strip():
-            self._said = self._said_kept  # sent back: its round's text describes it, not a retry
             return "error: summary must be one sentence for the user", False
         proposed, problem = self._checked(args.get("ops"))
         if proposed is None:
@@ -319,8 +318,7 @@ class Proposing(TurnHost):
             if was is not None and self._rank(was[1]) < self._rank(main):
                 summary, main, changed = was
                 raw = []  # its suggestions were not kept
-                answer = ""  # this call's answer and text describe this call's proposal
-                self._said = self._said_kept
+                answer = ""  # it describes this call's proposal, not the one shown
         if target and self._rank(main)[0]:  # never shown over the length asked
             note = (
                 f"This proposal makes {main['length']:.0f} s of the {target:.0f} s asked; "
@@ -329,6 +327,8 @@ class Proposing(TurnHost):
             )
             return self._rejected(self._over_line(main["length"]), note)
         summary, main = self._finished(summary, main, changed)
+        if main.get("auto") or main.get("pace"):  # filled, topped up or spread by code: the
+            answer = ""  # answer describes the model's proposal, not the one shown
         own = self._cut_suggestion(main)
         suggestions = [own] if own is not None else []
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
@@ -341,20 +341,10 @@ class Proposing(TurnHost):
                 checked.pop(key, None)
             suggestions.append(self._numbered("s", label.strip()[:80], checked))
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        self._propose({**event, "suggestions": suggestions}, answer)
+        if answer:  # the answer to a question asked with the edit: a reply line above it, not
+            self._emit({"kind": "reply", "text": answer})  # checked for claims (#1713)
+        self._emit({**event, "suggestions": suggestions})
         return "", True
-
-    def _propose(self, event: dict[str, Any], answer: str = "") -> bool:
-        """Add the proposal ``event``, after the turn's reply line when it has one not shown
-        yet: ``answer`` (the shown propose_edit call's), else the latest text the model wrote
-        next to its tool calls in a round whose proposal was not sent back; never a text reply
-        that got the nudge. The line is never cut and never checked for claims, so the answer to
-        a question asked with an edit is not lost (#1713)."""
-        line = answer or self._said
-        if line and not self._answered:
-            self._answered = True
-            self._emit({"kind": "reply", "text": line})
-        return self._emit(event)
 
     @staticmethod
     def _ignored_line(count: int) -> str:
@@ -392,7 +382,6 @@ class Proposing(TurnHost):
         """Tell the model ``result`` (the turn goes on) and the page ``reason`` (a muted line of
         the chat); logged, so a run that went wrong can be read back."""
         logger.info("assistant: proposal not accepted: %s", reason)
-        self._said = self._said_kept  # its round's text describes it, not the retry (#1713)
         self._emit({"kind": "rejected", "text": reason[:MAX_SUMMARY]})
         return result, False
 
@@ -531,7 +520,7 @@ class Proposing(TurnHost):
             return False
         summary, main = self._paced(summary, main)
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        return self._propose({**event, "suggestions": []})
+        return self._emit({**event, "suggestions": []})
 
     def _filled(
         self, summary: str, main: dict[str, Any], why: str = ""
@@ -727,7 +716,7 @@ class Proposing(TurnHost):
         summary, main = self._finished(*found)
         self._candidates = []
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        return self._propose({**event, "suggestions": []})
+        return self._emit({**event, "suggestions": []})
 
     def _numbered(self, kind: str, summary: str, checked: dict[str, Any]) -> dict[str, Any]:
         self._proposals += 1
@@ -817,3 +806,17 @@ def _num(v: Any) -> float | None:
     """``v`` as a finite number of seconds, else None."""
     ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
     return float(v) if ok else None
+
+
+def _answer_line(answer: Any) -> str:
+    """propose_edit's ``answer`` as its reply line: stripped, and over :data:`MAX_ANSWER` cut at
+    the last sentence end (else word) before it, with an ellipsis; empty when it is not text."""
+    text = answer.strip() if isinstance(answer, str) else ""
+    if len(text) <= MAX_ANSWER:
+        return text
+    head = text[:MAX_ANSWER]
+    ends = [m.end() for m in re.finditer(r"[.!?\u2026](?=\s)|\n", head)]
+    if ends and ends[-1] >= MAX_ANSWER // 2:  # whole sentences, then the ellipsis
+        return head[: ends[-1]].rstrip() + " \u2026"
+    cut = head.rfind(" ")
+    return head[: cut if cut > 0 else MAX_ANSWER].rstrip() + "\u2026"

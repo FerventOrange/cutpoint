@@ -40,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- AI Chat keeps its answer to a question you ask together with an edit, shown above the proposal, and remembers which of its proposals you did not apply (#1713).
+- AI Chat shows its answer to a question you ask together with an edit above the proposal (not its working notes, and not when Cutpoint filled or reordered the proposal), and remembers which of its proposals you did not apply (#1713).
 - In the Models tab, keyboard focus moves to the vision provider after Allow instead of falling to the page, and the volume, chat suggestions, video frames and Other styles groups are native fieldsets (#1620, #1563).
 - The dialogue reader sees each transcript line's time, so it sizes talk stretches better, and its stretches no longer overlap or last under 8 s; dialogue is read again once (#1479).
 - Discovery's top-up step recognises menus over letterboxed gameplay the same way the main pass does (#1594).
