@@ -53,6 +53,18 @@ def _project(name: str, sources: list[str], file: str = "highlights.json") -> Pa
     return project
 
 
+def _current_discovery() -> str:
+    from cutpoint import activity  # noqa: PLC0415
+
+    return json.dumps({"version": activity.DISCOVERY_VERSION})
+
+
+def _current_verdicts() -> str:
+    from cutpoint.pano import vlcheck  # noqa: PLC0415
+
+    return json.dumps({f"{vlcheck.VL_VERSION}|m|h|1.00|0|0|90": {"blocked": False}})
+
+
 @pytest.fixture
 def prune(capsys):
     """Run ``cutpoint cache --prune ARGS --json``; its envelope."""
@@ -70,8 +82,8 @@ def test_removes_old_folders_least_recently_used_first_and_keeps_the_rest(prune)
     older = _folder("b@120-00000000000000bb", 90, size=50)
     recent = _folder("c-00000000000000cc", 5)
     other = [
-        write(paths.cache_dir() / "activity" / "k.json"),
-        write(paths.cache_dir() / "pano_vl" / "d.json"),
+        write(paths.cache_dir() / "activity" / "k.json", _current_discovery()),
+        write(paths.cache_dir() / "pano_vl" / "d.json", _current_verdicts()),
         write(paths.cache_dir() / "timeline-index.json", "{}"),
         write(paths.cache_dir() / "hud_map_tried.json", "{}"),
         write(paths.cache_dir() / "notes" / "mine.txt"),  # not a source cache folder
@@ -390,7 +402,7 @@ def test_library_profiles_survive_a_prune_with_all(tmp_path, monkeypatch, capsys
     for name in ("my-sled", "trail-0123456789abcdef"):  # one named like a source cache folder
         assert cli.main(["profile", "create", name, "--from", str(doc_file), "--json"]) == 0
     library = sorted(paths.profiles_dir().iterdir())
-    found = write(paths.cache_dir() / "activity" / "00000000000000aa.json", "{}")
+    found = write(paths.cache_dir() / "activity" / "00000000000000aa.json", _current_discovery())
     _age(paths.profiles_dir(), 400)
     _age(found.parent, 400)
     folder = _folder("a-00000000000000aa", 400)
@@ -507,3 +519,87 @@ def test_paths_without_a_cache_folder(capsys):
     out = envelope(capsys.readouterr().out)["outputs"]
     assert out["cache_bytes"] is None and "cache" in out["missing"]
     assert not paths.cache_dir().exists()
+
+
+def _stale_files() -> list[Path]:
+    from cutpoint import activity  # noqa: PLC0415
+    from cutpoint.pano import vlcheck  # noqa: PLC0415
+
+    root = paths.cache_dir()
+    old_activity = write(
+        root / "activity" / "a1.json", json.dumps({"version": activity.DISCOVERY_VERSION - 1})
+    )
+    no_version = write(root / "activity" / "a2.json", "{}")
+    old_pano = write(
+        root / "pano_vl" / "p1.json",
+        json.dumps({f"{vlcheck.VL_VERSION - 1}|m|h|1.00|0|0|90": {"blocked": False}}),
+    )
+    broken = write(root / "pano_vl" / "p2.json", "not json")
+    return [old_activity, no_version, old_pano, broken]
+
+
+def test_prune_removes_activity_and_pano_vl_files_of_another_version_at_any_age(prune):
+    stale = _stale_files()
+    keep = [
+        write(paths.cache_dir() / "activity" / "k.json", _current_discovery()),
+        write(paths.cache_dir() / "pano_vl" / "d.json", _current_verdicts()),
+    ]
+    out = prune("30")["outputs"]  # all of them new: age does not matter
+    assert sorted(r["path"] for r in out["stale"]) == sorted(str(p) for p in stale)
+    assert out["count"] == 0 and out["freed_bytes"] == sum(r["bytes"] for r in out["stale"])
+    assert not any(p.exists() for p in stale) and all(p.exists() for p in keep)
+
+
+def test_prune_dry_run_lists_stale_files_and_keeps_them(prune):
+    stale = _stale_files()
+    out = prune("30", "--dry-run")["outputs"]
+    assert len(out["stale"]) == len(stale) and out["freed_bytes"] > 0
+    assert all(p.exists() for p in stale)
+
+
+def test_max_size_leaves_stale_files_alone(capsys):
+    stale = _stale_files()
+    assert cli.main(["cache", "--max-size", "1KB", "--json"]) == 0
+    capsys.readouterr()
+    assert all(p.exists() for p in stale)
+    assert cacheprune.run_configured() is None and all(p.exists() for p in stale)
+
+
+def test_prune_keeps_files_of_a_newer_version_and_unreadable_ones(prune, monkeypatch):
+    from cutpoint import activity  # noqa: PLC0415
+    from cutpoint.pano import vlcheck  # noqa: PLC0415
+
+    root = paths.cache_dir()
+    newer = [
+        write(
+            root / "activity" / "n.json", json.dumps({"version": activity.DISCOVERY_VERSION + 1})
+        ),
+        write(
+            root / "pano_vl" / "n.json",
+            json.dumps({f"{vlcheck.VL_VERSION + 1}|m|h|1.00|0|0|90": {"blocked": False}}),
+        ),
+    ]
+    unreadable = write(root / "activity" / "u.json", "{}")
+    real = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        if self == unreadable:
+            raise PermissionError(13, "denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    out = prune("30")["outputs"]
+    assert out["stale"] == [] and all(p.exists() for p in newer)
+    assert unreadable.exists()
+
+
+def test_a_stale_file_written_meanwhile_is_kept(monkeypatch):
+    path = write(paths.cache_dir() / "activity" / "a.json", "{}")
+    real = cacheprune._stale_entries
+    monkeypatch.setattr(
+        cacheprune,
+        "_stale_entries",
+        lambda root: [(p, size, ns - 1) for p, size, ns in real(root)],  # listed before a write
+    )
+    report = cacheprune.prune(30)
+    assert path.exists() and report.stale == []

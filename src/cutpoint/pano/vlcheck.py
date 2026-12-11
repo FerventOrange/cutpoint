@@ -256,12 +256,30 @@ def sample_times(path: dict[str, Any], every: float = 3.0, max_frames: int = 4) 
     return np.array(sorted(out))
 
 
+VL_DIR = "pano_vl"
+
+
+def _key_version(key: object) -> int | None:
+    """The :data:`VL_VERSION` a :func:`frame_key` starts with (the number before its first
+    ``|``), or None."""
+    head, bar, _ = str(key).partition("|")
+    return int(head) if bar and head.isdecimal() else None
+
+
+def has_current_entries(store: Any) -> bool:
+    """Whether a verdict file holds an entry of :data:`VL_VERSION` or a newer one (another
+    install shares the cache); an unreadable or older file holds none."""
+    return isinstance(store, dict) and any(
+        (v := _key_version(k)) is not None and v >= VL_VERSION for k in store
+    )
+
+
 def _cache_file(clip_id: str, source: str = "") -> Path:
     """The verdict file of one clip of one recording: named by a hash of both, so a path file's
     ``clip`` never becomes a path part (A658) and clip 029 of another recording never shares
     the verdicts (A659)."""
     digest = hashlib.sha1(f"{source}|{clip_id}".encode()).hexdigest()[:16]
-    return cache.cache_root() / "pano_vl" / f"{digest}.json"
+    return cache.cache_root() / VL_DIR / f"{digest}.json"
 
 
 def frame_key(
@@ -304,7 +322,18 @@ def check_preview(
     start = float(path["segment"]["start"])
     file = _cache_file(str(path.get("clip", "clip")), str(path.get("source", "")))
     if str(file) not in _MEMO:
-        _MEMO[str(file)] = cache.load_json(file) or {}
+        loaded = cache.load_json(file)
+        # an entry of an older prompt version is never read: it is dropped at the next save
+        # (a newer one, of a newer install sharing the cache, stays)
+        _MEMO[str(file)] = (
+            {
+                k: v
+                for k, v in loaded.items()
+                if (kv := _key_version(k)) is not None and kv >= VL_VERSION
+            }
+            if isinstance(loaded, dict)
+            else {}
+        )
     store = _MEMO[str(file)]
     tps = sample_times(path, every, max_frames)
     flags: list[VLFlag] = []
