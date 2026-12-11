@@ -543,9 +543,11 @@ def _trim_to_colour(
     text and codes glued to a name). A character's columns (``hues``, a character pitch wide
     round its x) are its own when at least half of the coloured ones are within
     :data:`ICON_HUE_BAND` of ``own``, foreign when fewer are, and none when no column is
-    coloured (a thin or pale glyph, or a character OCR put over the gap: not told). From the
-    end inwards, the characters before the first own one are dropped when one of them is
-    foreign; with none foreign the span stays. An empty span when no character is its own."""
+    coloured (a thin or pale glyph, or a character OCR put over the gap: not told). Trim only
+    when at least half of the visible characters are their own colour; a weaker majority can
+    mean the feed background supplied the side's colour. Then drop the gap-facing characters
+    before the first own one if any are foreign. With no own character and a foreign one, the
+    span is empty."""
     lo, hi = span
     vis = [i for i, ch in enumerate(text) if not ch.isspace()]
     if lo >= hi or len(vis) < 3:
@@ -563,9 +565,16 @@ def _trim_to_colour(
         return 1 if 2 * sum(_hue_dist(h, own) <= ICON_HUE_BAND for h in w) >= len(w) else -1
 
     idx = [i for i in range(lo, hi) if not text[i].isspace()]
+    letter_idx = [i for i in idx if text[i].isalpha()]
+    states = [state(i) for i in idx]
+    own_count = sum(k > 0 for i, k in zip(idx, states, strict=True) if text[i].isalpha())
+    if own_count == 0:
+        return (0, 0) if any(k < 0 for k in states) else span
+    if own_count * 2 < len(letter_idx):
+        return span
+    order = zip(idx[::-1], states[::-1], strict=True) if from_end else zip(idx, states, strict=True)
     foreign = False
-    for i in idx[::-1] if from_end else idx:
-        k = state(i)
+    for i, k in order:
         if k > 0:
             if not foreign:
                 return span
@@ -644,11 +653,12 @@ def icon_split(
     then the line has no icon gap, as no narrower gap is one either. With ``xs`` the gap must hold
     a shape OCR did not read as letters (:func:`_icon_in_gap`), else the line is none, unless
     an unspaced break of its characters lies in the gap (:func:`_unread_break`): it is then cut
-    by width and not trimmed, as without ``xs``, and flagged ``by_width`` (#1596). Each name's colour is the
-    most common one on its side. The text is cut by its characters' x ``xs`` (crop px,
-    :func:`_position_cut`); a gap characters run through is none. Each name then loses the
-    characters at its end facing the gap that are not in its own colour (:func:`_trim_to_colour`;
-    the circular median hue of its coloured columns). Without ``xs`` it is cut at the share of
+    by width and not trimmed, as without ``xs``, and flagged ``by_width`` (#1596). Each name's
+    colour is the most common one on its side. The text is cut by its characters' x ``xs``
+    (crop px, :func:`_position_cut`); a gap characters run through is none. Characters at the
+    gap-facing end are trimmed only when at least half of the visible characters are their own
+    colour (:func:`_trim_to_colour`; the circular median hue of the side's coloured columns).
+    Without ``xs`` it is cut at the share of
     the width left of the gap (:func:`_icon_cut`), and not trimmed. ``gap``: the icon gap of
     :func:`icon_gap` when the caller has it (else found here)."""
     w = bgr.shape[1]
