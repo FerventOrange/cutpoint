@@ -543,9 +543,10 @@ def _trim_to_colour(
     text and codes glued to a name). A character's columns (``hues``, a character pitch wide
     round its x) are its own when at least half of the coloured ones are within
     :data:`ICON_HUE_BAND` of ``own``, foreign when fewer are, and none when no column is
-    coloured (a thin or pale glyph, or a character OCR put over the gap: not told). From the
-    end inwards, the characters before the first own one are dropped when one of them is
-    foreign; with none foreign the span stays. An empty span when no character is its own."""
+    coloured (a thin or pale glyph, or a character OCR put over the gap: not told). After a
+    foreign run, the first character with no coloured column stops the trim. Otherwise, from the
+    end inwards, characters before the first own one are dropped when one of them is foreign;
+    with none foreign the span stays. An empty span when no character is its own."""
     lo, hi = span
     vis = [i for i, ch in enumerate(text) if not ch.isspace()]
     if lo >= hi or len(vis) < 3:
@@ -569,6 +570,8 @@ def _trim_to_colour(
         if k > 0:
             if not foreign:
                 return span
+            return (lo, i + 1) if from_end else (i, hi)
+        if k == 0 and foreign:
             return (lo, i + 1) if from_end else (i, hi)
         foreign = foreign or k < 0
     return (0, 0) if foreign else span
@@ -679,11 +682,6 @@ def icon_split(
                 for (lo, hi), (x0, x1, end) in zip(spans, sides, strict=True):
                     side = [x for x in hues[x0:x1] if x is not None]
                     own = _own_hue(side) if side else None
-                    # a hue on too few of the side's coloured columns is no colour to trim by (#1615)
-                    if own is not None and sum(_hue_dist(x, own) <= ICON_HUE_BAND for x in side) < (
-                        ICON_HUE_SHARE * len(side)
-                    ):
-                        own = None
                     if own is not None:
                         lo, hi = _trim_to_colour(text, xs, (lo, hi), hues, own, end)
                     trimmed.append(text[lo:hi].strip())

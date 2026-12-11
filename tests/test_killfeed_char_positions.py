@@ -434,12 +434,13 @@ def test_characters_without_colour_at_the_end_are_kept() -> None:
     assert sp is not None and sp.left == "Kipperwood"
 
 
-def test_a_side_whose_own_hue_rests_on_few_columns_is_not_trimmed() -> None:
-    """A side's own hue must hold ICON_HUE_SHARE of its coloured columns to cut a name: here
-    it holds 60 of 100 (6 letters of 10), so the 4 letters in another colour stay (#1615)."""
-    img, text, xs = _strip(T("Kipper", 210), T("wood", 60), GAP, VICTIM)
-    sp = icon_split(img, text, xs)
-    assert sp is not None and sp.left == "Kipperwood"
+def test_a_kill_name_keeps_colourless_letters_after_a_foreign_run() -> None:
+    """A hue-less letter after a foreign run ends trimming instead of waiting for the background
+    colour (#1615). The old trim still reports a kill, but drops the name's first four letters."""
+    img, text, xs = _strip(
+        KILLER, GAP, T("Al", 213), T("de", None), T("rwood", 25), F(60, _hue(25))
+    )
+    assert _kills(img, text, xs) == [("Kipperwood", "derwood")]
 
 
 def test_a_name_the_trim_leaves_too_short_is_no_kill() -> None:
