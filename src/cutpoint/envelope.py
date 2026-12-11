@@ -12,7 +12,7 @@ from typing import IO
 
 import numpy as np
 
-from cutpoint.ffmpeg_utils import AUDIO_CLOCK, audio_mix_filter
+from cutpoint.ffmpeg_utils import AUDIO_CLOCK, audio_mix_filter, video_clock_args
 
 RATE = 8000  # Hz: plenty for a level meter
 BASE_S = 0.05  # seconds per bucket as decoded
@@ -21,10 +21,12 @@ PER_BUCKET = round(RATE * BASE_S)  # samples
 READ_BUCKETS = 4096  # buckets per read: about 3.2 MB of PCM at a time
 
 
-def ffmpeg_args(src: str, tracks: int = 1) -> list[str]:
+def ffmpeg_args(src: str, tracks: int = 1, *, video: bool = False) -> list[str]:
     """ffmpeg arguments (first item the tool name) that write ``src``'s audio as raw mono
     16-bit little-endian PCM at ``RATE`` Hz to stdout. ``tracks``: the source's audio streams;
-    2 or more are mixed as the preview proxy mixes them (a game track and a separate mic)."""
+    2 or more are mixed as the preview proxy mixes them (a game track and a separate mic).
+    ``video``: also read the video and discard it, so an MPEG-TS/PS keeps the delay of audio
+    that starts after the video (:func:`~cutpoint.ffmpeg_utils.ts_clock`, #1064)."""
     mix = audio_mix_filter(tracks)
     # on the container's clock, so a gap in the timestamps is silence, not cut out (#1056)
     pick = (
@@ -35,6 +37,7 @@ def ffmpeg_args(src: str, tracks: int = 1) -> list[str]:
     return [
         "ffmpeg", "-v", "error", "-nostdin", "-i", src, "-vn", *pick,
         *("-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"),
+        *(video_clock_args() if video else ()),
     ]  # fmt: skip
 
 

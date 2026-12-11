@@ -526,6 +526,8 @@ class MediaInfo:
     # matrix: 0, 90, 180 or 270). ffmpeg turns decoded frames upright, so ``width`` and
     # ``height`` are the displayed size: a phone clip stored 1920x1080 at 90 is 1080x1920.
     rotation: int = 0
+    # Where the earliest audio stream starts (s, from the container start); 0 without audio.
+    astart: float = 0.0
 
     @property
     def stored_width(self) -> int:
@@ -693,6 +695,7 @@ def _probe(path: Path) -> MediaInfo:
         vstart=float(video.get("start_time") or f_start) - f_start,
         fstart=f_start,
         container=str(data.get("format", {}).get("format_name") or ""),
+        astart=min((float(a.get("start_time") or f_start) - f_start for a in audios), default=0.0),
         vindex=int(video.get("index") or 0),
         rotation=rotation,
     )
@@ -816,6 +819,27 @@ def mix_head(tracks: Sequence[int], input_idx: int = 0) -> str:
 AUDIO_CLOCK = "aresample=async=1:min_hard_comp=0.02:first_pts=0"
 
 
+# Containers whose timestamps may jump (ffprobe's format_name, first name): ffmpeg starts their
+# clock at the earliest stream a command reads, not at the file's start, so an audio-only read
+# loses a delay of the audio after the video (#1064)
+TS_CONTAINERS = ("mpegts", "mpeg")
+
+
+def ts_clock(info: MediaInfo) -> bool:
+    """Whether ``info`` is of an MPEG-TS or MPEG-PS file, whose audio reads also read the video
+    (:func:`video_clock_args`)."""
+    return info.container.split(",")[0] in TS_CONTAINERS
+
+
+def video_clock_args(duration: float | None = None) -> list[str]:
+    """A second ffmpeg output that reads the video stream of input 0 and discards it (a stream
+    copy to ``null``), so an audio read of an MPEG-TS/PS starts on the file's clock, where the
+    video starts, and keeps the delay of audio that starts later (#1064). ``duration``: the
+    output ``-t`` of the audio read, so this output stops there too."""
+    dur = ["-t", f"{duration:.3f}"] if duration is not None else []
+    return ["-map", "0:V:0?", "-c:v", "copy", *dur, "-f", "null", "-"]
+
+
 def _map_tracks(tracks: Sequence[int], chain: str = "") -> list[str]:
     """ffmpeg arguments reading ``tracks`` (audio track indices) of input 0 as one stream:
     several are summed as :func:`audio_mix_filter` sums them, one is mapped directly.
@@ -877,6 +901,8 @@ def extract_audio(
     args = ["ffmpeg", "-y", "-v", "error", *seek, "-i", str(src), "-vn"]
     args += _map_tracks(_tracks_or_every(src, info) if tracks is None else tracks, AUDIO_CLOCK)
     args += ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(tmp)]
+    if ts_clock(info):
+        args += video_clock_args()
     try:
         res = run_progress(args, info.duration - start, f"audio extract {src.name}")
         tmp.replace(dst)
@@ -1013,7 +1039,9 @@ def read_pcm_window(src: Path, info: MediaInfo, t0: float, t1: float) -> bytes:
     start = max(0.0, t0)
     tracks = window_tracks(src, info.audio_streams, info.duration, (start, t1 - start))
     try:
-        pcm = decode_pcm(src, sr=16000, start=start, duration=t1 - start, tracks=tracks)
+        pcm = decode_pcm(
+            src, sr=16000, start=start, duration=t1 - start, tracks=tracks, video=ts_clock(info)
+        )
     except FFmpegError as err:
         raise FFmpegError(f"Audio window {t0:.1f}-{t1:.1f}s of {src.name} failed: {err}") from err
     return pcm.tobytes()
@@ -2602,9 +2630,11 @@ def decode_pcm_args(
     start: float | None = None,
     duration: float | None = None,
     tracks: Sequence[int] | None = None,
+    video: bool = False,
 ) -> list[str]:
     """ffmpeg arguments (without the executable) for :func:`decode_pcm`; the samples are on
-    the container's clock (:data:`AUDIO_CLOCK`), as in the analysis WAV (#1290)."""
+    the container's clock (:data:`AUDIO_CLOCK`), as in the analysis WAV (#1290). ``video``:
+    also read the video and discard it (:func:`video_clock_args`, MPEG-TS/PS)."""
     args = ["-hide_banner", "-v", "error"]
     if start is not None:
         args += ["-ss", f"{start:.3f}"]
@@ -2613,7 +2643,8 @@ def decode_pcm_args(
         args += ["-t", f"{duration:.3f}"]
     args.append("-vn")
     args += _map_tracks(tracks, AUDIO_CLOCK) if tracks is not None else ["-af", AUDIO_CLOCK]
-    return [*args, "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"]
+    args += ["-ac", "1", "-ar", str(sr), "-f", "s16le", "-"]
+    return [*args, *video_clock_args(duration)] if video else args
 
 
 def decode_pcm(
@@ -2624,6 +2655,7 @@ def decode_pcm(
     duration: float | None = None,
     timeout: float | None = None,
     tracks: Sequence[int] | None = None,
+    video: bool = False,
 ) -> np.ndarray:
     """Decode the audio of ``path`` (its staged copy if any) to 16-bit PCM.
 
@@ -2635,6 +2667,8 @@ def decode_pcm(
         timeout: Seconds before ffmpeg is killed.
         tracks: Audio track indices to mix (one is mapped directly); ``None`` leaves the
             choice to ffmpeg's default stream selection.
+        video: Also read the video stream and discard it, so the samples of an MPEG-TS/PS
+            keep the delay of audio that starts after the video (:func:`ts_clock`, #1064).
 
     Returns:
         Read-only ``int16`` samples (1-D); ``pcm_float`` turns them into -1..1 floats.
@@ -2648,6 +2682,7 @@ def decode_pcm(
         start=start,
         duration=duration,
         tracks=tracks,
+        video=video,
     )
     proc = _exec("ffmpeg", args, timeout, path)
     if proc.returncode != 0:
