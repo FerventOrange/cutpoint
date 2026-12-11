@@ -1536,7 +1536,9 @@ def test_no_path_user_or_host_name_reaches_a_hosted_model(
         "/api/assistant/consent", json={"key": "assistant-v3:anthropic@api.anthropic.com"}
     )
     assert ok.status_code == 200, ok.text
-    view = ask(ui_client, "where is the transcript and the final video on my computer?", seq)
+    view = ask(
+        ui_client, "show me where the transcript and the final video are on my computer", seq
+    )
     assert view["status"] == "done" and view["events"][-1]["kind"] == "proposal"
     names = [e.get("name") for e in view["events"] if e["kind"] == "tool"]
     assert {"find_moments", "get_moment", "get_transcript", "find_words", "look_for"} <= set(names)

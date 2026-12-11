@@ -238,6 +238,9 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._sent_back: set[str] = set()  # summary problem sent back already (once a turn)
         self._searches: list[list[str]] = []  # real ids each search found, in order (top-up)
         self._output_sent_back = False  # a set_output nobody asked for sent back (once a turn)
+        self._closing = False  # the closing round is running its calls (no answer send-back)
+        # the proposal sent back only for its answer, finished: offered if the turn ends without one
+        self._unanswered: tuple[str, dict[str, Any]] | None = None
         self._length_backs = 0  # proposals sent back for their length (up to MAX_LENGTH_BACKS)
         # the valid proposals sent back only for their length ((summary, checked, whether the
         # summary says a change the ops do not make)): the closest to the asked length is
@@ -582,10 +585,11 @@ class Turn(Prompting, ToolCalls, Proposing):
                 # the earlier proposal beats an answer in text; else a short sequence gets the
                 # fill to review. Either card is code's: the text, which may contradict it ("I
                 # cannot reach it"), is not shown above it (#1713)
-                if not (self._offer_fallback() or self._offer_own()):
+                if not (self._offer_unanswered() or self._offer_fallback() or self._offer_own()):
                     self._emit({"kind": "reply", "text": text})
                 self._finish("done")
                 return
+            self._closing = closing
             for call in calls:
                 if closing and call.name != FINAL_TOOL:
                     logger.info("assistant: %s in the closing round: not run", call.name)
@@ -612,7 +616,9 @@ class Turn(Prompting, ToolCalls, Proposing):
                 rounds, again = _once_more(rnd, again)
         if self.status != "running":
             return
-        if self._offer_fallback() or self._offer_own():  # the rounds ran out: better than none
+        if (
+            self._offer_unanswered() or self._offer_fallback() or self._offer_own()
+        ):  # the rounds ran out: better than none
             self._finish("done")
             return
         if last_cut is not None:

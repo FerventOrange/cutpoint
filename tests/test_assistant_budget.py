@@ -830,4 +830,4 @@ def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192
     assert tighten["required"] == ["op"]
     assert set(tighten["properties"]) == {"op", "mode"}
     assert tighten["properties"]["mode"] == {"type": "string", "enum": ["dead_air", "every_pause"]}
-    assert context.budget(8192, toolcalls.TOOLS).tools == 2286
+    assert context.budget(8192, toolcalls.TOOLS).tools == 2303

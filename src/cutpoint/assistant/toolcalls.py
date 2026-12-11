@@ -117,7 +117,10 @@ TOOLS = [
         "suggestions: up to 4 follow-up proposals offered as buttons, each {label, ops}.",
         {
             "summary": {"type": "string", "description": "one sentence for the user"},
-            "answer": {"type": "string", "description": "answer to the user's question, if any"},
+            "answer": {
+                "type": "string",
+                "description": "answer to the user's question, shown above the proposal; required for a question",
+            },
             "ops": _OPS,
             "suggestions": {
                 "type": "array",

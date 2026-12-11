@@ -34,6 +34,7 @@ from cutpoint.assistant.providers import AnthropicProvider, Capabilities, Reply,
 
 ASK = "do any clips have a jump in them? and reorder it so it flows better"
 ANSWER = "Yes: m2 is a jump."
+EDIT = "reorder it so it flows better"  # no question
 MOVE = [{"op": "move", "id": "m2", "to": 3}]
 FLOW = "Reordered so it flows better."
 
@@ -252,7 +253,7 @@ def test_anthropic_text_before_tool_use_is_not_the_reply_line(
         _Resp({"id": "claude-x"}),
         an_reply({"type": "text", "text": ANSWER}, tool_use("tu1", "propose_edit", **edit)),
     )
-    turn = session.Turn(AnthropicProvider("", "", 0, KEY), project(), ASK)
+    turn = session.Turn(AnthropicProvider("", "", 0, KEY), project(), EDIT)
     turn.start()
     assert turn.done.wait(10)
     assert turn.status == "done", turn.error
@@ -313,7 +314,7 @@ def test_an_applied_suggestion_counts_as_applying_its_proposal() -> None:
         "ops": add,
         "suggestions": [{"label": "Move it", "ops": MOVE}],
     }
-    saved = run(FakeProvider([call("propose_edit", **edit)]), ASK).record()
+    saved = run(FakeProvider([call("propose_edit", **edit)]), EDIT).record()
     (prop,) = [e for e in saved["events"] if e["kind"] == "proposal"]
     (sug,) = prop["suggestions"]
     fake = FakeProvider([Reply("ok", [], {})])
@@ -427,7 +428,7 @@ def test_a_nudged_text_is_never_the_reply_line_of_the_proposal_after_it() -> Non
     proposes a trim; the text would contradict the card."""
     said = "The edges already sit on the speech, so I'm not proposing any changes."
     fake = FakeProvider([Reply(said, [], {}), call("propose_edit", summary=FLOW, ops=MOVE)])
-    turn = run(fake, ASK)
+    turn = run(fake, EDIT)
     assert len(fake.requests) == 2  # the nudge was sent
     assert shown(turn) == [("proposal", FLOW)]
     assert "not proposing" not in turn.record()["reply"]
@@ -480,3 +481,92 @@ def test_a_text_reply_without_a_card_is_shown_as_before() -> None:
     assert turn.status == "done", turn.error
     assert shown(turn) == [("reply", "It is 24 s already.")]
     assert turn.record()["reply"] == "It is 24 s already."
+
+
+# -- a question needs its answer: asked for once (#1713) ----------------------------------------
+
+QUESTION = "is there a jump in m2? and reorder it so it flows better?"
+
+
+def test_a_question_without_an_answer_is_sent_back_once() -> None:
+    script = [
+        call("propose_edit", summary=FLOW, ops=MOVE),
+        call("propose_edit", summary=FLOW, answer=ANSWER, ops=MOVE),
+    ]
+    fake = FakeProvider(script)
+    turn = run(fake, QUESTION)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 2
+    assert "`answer` field" in json.dumps(fake.requests[1]["messages"])
+    assert shown(turn) == [("reply", ANSWER), ("proposal", FLOW)]
+
+
+def test_a_second_empty_answer_is_accepted_without_a_line() -> None:
+    fake = FakeProvider([call("propose_edit", summary=FLOW, answer="  ", ops=MOVE)] * 3)
+    turn = run(fake, QUESTION)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 2  # one send-back, then accepted
+    assert shown(turn) == [("proposal", FLOW)]
+
+
+def test_a_non_question_without_an_answer_is_not_sent_back() -> None:
+    fake = FakeProvider([call("propose_edit", summary=FLOW, ops=MOVE)])
+    turn = run(fake, EDIT)
+    assert len(fake.requests) == 1
+    assert shown(turn) == [("proposal", FLOW)]
+
+
+def test_a_question_with_an_answer_is_not_sent_back() -> None:
+    fake = FakeProvider([call("propose_edit", summary=FLOW, answer=ANSWER, ops=MOVE)])
+    turn = run(fake, QUESTION)
+    assert len(fake.requests) == 1
+    assert shown(turn) == [("reply", ANSWER), ("proposal", FLOW)]
+
+
+def test_the_answer_is_not_asked_in_the_round_of_a_length_send_back() -> None:
+    """A proposal short of the length asked goes back for it alone; the answer is asked in a
+    later round, never as a second note of the same one."""
+    add = [{"op": "add", "id": "m1"}]
+    fake = FakeProvider([call("propose_edit", summary="Add the laugh", ops=add)] * 6)
+    run(fake, "can you make it 60 s?")
+    sent = [json.dumps(r["messages"][-1]) for r in fake.requests[1:]]
+    assert sent and "`answer` field" not in sent[0]
+
+
+def test_a_question_followed_by_an_edit_is_sent_back() -> None:
+    fake = FakeProvider([call("propose_edit", summary=FLOW, ops=MOVE)] * 2)
+    run(fake, ASK)
+    assert len(fake.requests) == 2
+
+
+@pytest.mark.parametrize("text", ["can you trim the intro?", "add the laugh, ok?"])
+def test_a_polite_request_is_not_a_question(text: str) -> None:
+    fake = FakeProvider([call("propose_edit", summary=FLOW, ops=MOVE)])
+    run(fake, text)
+    assert len(fake.requests) == 1
+
+
+def test_the_sent_back_proposal_is_shown_when_the_model_then_answers_in_text() -> None:
+    said = Reply("Yes, m2 jumps.", [], {"role": "assistant", "content": "Yes, m2 jumps."})
+    turn = run(FakeProvider([call("propose_edit", summary=FLOW, ops=MOVE), said, said]), QUESTION)
+    assert turn.status == "done", turn.error
+    assert shown(turn) == [("proposal", FLOW)]
+
+
+def test_an_empty_answer_in_the_closing_round_is_accepted_at_once() -> None:
+    script = [call("find_moments", query=f"jump {i}") for i in range(session.MAX_ROUNDS - 1)]
+    script.append(call("propose_edit", summary=FLOW, ops=MOVE))
+    fake = FakeProvider(script)
+    turn = run(fake, QUESTION)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == session.MAX_ROUNDS
+    assert shown(turn) == [("proposal", FLOW)]
+
+
+def test_a_card_code_fills_is_not_sent_back_for_an_answer() -> None:
+    fake = FakeProvider(
+        [call("propose_edit", summary="Add the laugh", ops=[{"op": "add", "id": "m1"}])] * 3
+    )
+    turn = run(fake, "is there a laugh? make it 60 s")
+    assert not any("`answer` field" in json.dumps(r["messages"]) for r in fake.requests)
+    assert turn.status == "done", turn.error

@@ -38,6 +38,8 @@ class TurnHost(Protocol):
     _sent_back: set[str]
     _searches: list[list[str]]
     _output_sent_back: bool
+    _closing: bool
+    _unanswered: tuple[str, dict[str, Any]] | None
     _length_backs: int
     _candidates: list[tuple[str, dict[str, Any], bool]]
     _results: list[dict[str, Any]]
