@@ -671,7 +671,6 @@ _WHOLE_AFTER = re.compile(r"\s*(?:total|overall|in all|altogether)\b", re.I)
 # A clip named in an "each ..." phrase: "each clip" is a clip's length, "every pause, max 90 s"
 # is not
 _CLIP_NOUN = re.compile(r"\b(?:clip|moment|segment|shot)s?\b|\bper\s+one\b", re.I)
-_NO_MATCH = re.compile("").match("")
 # A change after a length ("5 s longer", "10 s more"): no clip's length
 _CHANGE_AFTER = re.compile(r"\s*(?:more(?!\s+or\s+less)|extra|longer|shorter)\b", re.I)
 # A clip's length after it: "5 s each", "8 seconds per clip"
@@ -945,7 +944,10 @@ def clip_seconds(text: str) -> float | None:
         seconds = _count(m.group(1)) * (60 if m.group(2).lower().startswith("m") else 1)
         if (
             _ONE_CLIP_REF.search(before)
-            or _CLIP_NOUN.search((_PER_CLIP_STRICT.search(before) or _NO_MATCH).group(0))
+            or (
+                (hit := _PER_CLIP_STRICT.search(before)) is not None
+                and _CLIP_NOUN.search(hit.group(0))
+            )
             or _EACH_AFTER.match(text, m.end())
             or (seconds < 60 and _clips_before(before))
         ):

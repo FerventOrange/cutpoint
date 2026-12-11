@@ -2142,7 +2142,8 @@ def _shortened(
     if not open_:
         raise OpsError(f"{where}: no clip to shorten (exact clips are cut where they are)")
     # each clip's seconds to lose (from each clip): the same, or what it has past to
-    amount = {i: seconds if to is None else sizes[i] - to for i in open_}
+    per = seconds or 0.0
+    amount: dict[int, float] = {i: per if to is None else sizes[i] - to for i in open_}
     if to is not None and all(amount[i] <= LENGTH_EPS for i in open_):
         raise OpsError(
             f"{where}: no clip is longer than {_amount(to)} s; a shorten never lengthens"
@@ -2837,6 +2838,10 @@ def _fit_remove(
     return out, now, gone, pins
 
 
+# a lengthening tried: its rows, their length and the clips the walls pinned
+_Tried = tuple[list[dict[str, Any]], float, _Pins]
+
+
 def _fit_longer(
     rows: list[dict[str, Any]],
     where: str,
@@ -2875,12 +2880,11 @@ def _fit_longer(
             f"{where}: the edit is {_amount(total)} s, {short}, and no clip has room to "
             "lengthen; add moments"
         )
-    Tried = tuple[list[dict[str, Any]], float, _Pins]
     cur, now, pins = rows, total, _Pins()
 
     def tried(
         shift: float, r: dict[str, Any], room: float, share: float, cur: list[dict[str, Any]]
-    ) -> tuple[Tried | None, float]:
+    ) -> tuple[_Tried | None, float]:
         x = min(room, max(0.0, share + shift))
         new = {**r, "end": round(r["end"] + x, 3)}
         if given.snap is not None:  # to its phrase end, within its room
