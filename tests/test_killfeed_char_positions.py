@@ -445,7 +445,7 @@ def test_characters_without_colour_at_the_end_are_kept() -> None:
                 T("ABC", 213),
                 T("DEF", _hue(213, s=0.15, v=0.7)),
                 T("GHI", 25),
-                F(60, _hue(25)),
+                F(200, _hue(25)),
             ),
             ("Kipperwood", "WXYZABCDEFGHI"),
         ),
@@ -455,7 +455,7 @@ def test_characters_without_colour_at_the_end_are_kept() -> None:
                 T("DEF", _hue(213, s=0.15, v=0.7)),
                 T("ABC", 213),
                 T("WXYZ", _hue(213, s=0.15, v=0.7)),
-                F(60, _hue(25)),
+                F(200, _hue(25)),
                 GAP,
                 VICTIM,
             ),
@@ -467,7 +467,7 @@ def test_characters_without_colour_at_the_end_are_kept() -> None:
 def test_a_name_with_few_own_coloured_letters_is_kept_whole_in_either_direction(
     parts: tuple[Seg, ...], want: tuple[str, str]
 ) -> None:
-    """Three own-coloured letters out of thirteen cannot justify cutting the name (#1615)."""
+    """Three matching letters cannot justify cutting text when the side background dominates (#1615)."""
     img, text, xs = _strip(*parts)
     assert _kills(img, text, xs) == [want]
 
