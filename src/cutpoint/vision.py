@@ -74,8 +74,8 @@ _PROMPT = (
     "Rate how highlight-worthy this moment is for a {style} highlight reel "
     "(0 = boring, 10 = must include). Live action scores high: fights, kills, "
     "clutches, chases, big plays. Non-gameplay scores low (0-2): menus, "
-    "operator/character select, post-round or post-match screens, scoreboards, "
-    "loading screens, killcams and replays. Respond with JSON only: "
+    "character or loadout select, post-round or post-match screens, scoreboards, "
+    "loading screens, replays and replays of kills. Respond with JSON only: "
     '{{"score": <0-10 number>, "label": "<2-4 word description>"}}'
 )
 # Action-cam: {video}, {rate_edit}, {rate_high}, {rate_low}, {retry_high} and {retry_low}

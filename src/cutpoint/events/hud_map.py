@@ -87,8 +87,8 @@ from cutpoint.utils import context_block, context_hash, file_stamp
 logger = logging.getLogger(__name__)
 
 # bump when the prompt, schema or frames change: cached answers are not reused; 2: replay hints;
-# 3: the player's own popup (#1534)
-MAP_VERSION = 3
+# 3: the player's own popup (#1534); 4: generic replay wording (#1222)
+MAP_VERSION = 4
 # bump when the way the reply is read changes: answers cached under an older reading are asked
 # again; 2: the schema key the hosted vision models answer under (#1639)
 ANSWER_VERSION = 2
@@ -191,7 +191,7 @@ _WANTED_DEFS = {
         "- score: the round or match score: the numbers of points or rounds each side has.\n"
         "- objective_banner: large text announcing a phase, an objective or a result of the "
         "round or match.\n"
-        "- replay: a marker that the screen shows a replay or a killcam instead of live play.\n"
+        "- replay: a marker that the screen shows a replay, or a replay of a kill, instead of live play.\n"
     ),
 }
 _IGNORE_DEFS = (
