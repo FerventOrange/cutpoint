@@ -38,8 +38,10 @@ Ops (positions count from 1):
   it on a range op whose every edge is at a find_words edge) cuts at exactly these times and
   makes the rows cut exact, each keeping its planned lead and tail at an edge the op did not
   set (#1464). Exact rows are not shortened or split. :attr:`Outcome.adjustments` has a line for the user on each.
-* ``{"op": "shorten", "seconds", "from"?, "exact"?}``: take ``seconds`` of planned length off
-  the edited video. ``from``: ``"start"`` or ``"end"`` takes them off its opening or close,
+* ``{"op": "shorten", "seconds" | "to", "from"?, "ids"?, "exact"?}``: take ``seconds`` of
+  planned length off the edited video, or (``to``, #1369) make each clip ``to`` seconds long,
+  as ``"each"`` with each clip's own amount (one already that short stays as it is: a shorten
+  never lengthens; no ``from``); ``ids`` shortens only those clips. ``from``: ``"start"`` or ``"end"`` takes them off its opening or close,
   clip by clip (a clip that fits wholly in what is left goes; what a clip cannot give, the
   next one gives); ``"each"`` takes ``seconds`` off every clip, each settled on its own (a clip
   that cannot give them gives what it can, never another clip's share); ``"evenly"`` (the
@@ -56,6 +58,15 @@ Ops (positions count from 1):
   there, so continuous talk loses the seconds asked, not what the export would finish again.
   Shortening by the whole edit or more is an error. :attr:`Outcome.adjustments` has a line for
   the user; the ids it removes join :attr:`Outcome.range_removed`.
+* ``{"op": "fit_to", "seconds"}`` (#1370): make the whole edit ``seconds`` long, as planned,
+  landing at or just under it (within :func:`amounts.tolerance`). Over it, when the cut is more
+  than :data:`FIT_REMOVE_SHARE` of the edit, the plain clips with the lowest moment score go
+  first (the later of two as low), one at a time while the edit stays at least ``seconds``;
+  then a shorten from ``"evenly"`` takes the rest, keeping sticky edges where they are. Under
+  it, the ends of the plain clips move later within :func:`end_room`, snapped to a phrase end
+  (plain, as Auto-fill's). Exact clips and sticky edges stay. An edit already within the
+  tolerance, and a fit that changes nothing, is an error; one that comes short says so in its
+  line. The ids it removes join :attr:`Outcome.range_removed`.
 * ``{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`` (#1386, #1711): take the pauses between
   words out of the clips ``ids`` (default: every clip). ``mode`` (:data:`TIGHTEN_MODES`) is
   ``"dead_air"`` (default): each pause longer than ``max_pause`` seconds (default
@@ -130,7 +141,7 @@ logger = logging.getLogger(__name__)
 MAX_OPS = 100  # ops in one proposal
 OPS = (
     *("add", "add_range", "remove", "move", "trim", "cut_range", "keep_range", "shorten"),
-    *("tighten", "order", "sort", "color", "set_output"),
+    *("fit_to", "tighten", "order", "sort", "color", "set_output"),
 )
 # set_output's fields (#1385), as the clips and assemble flags name them, and their values
 OUTPUT_FIELDS: dict[str, tuple[Any, ...]] = {
@@ -218,6 +229,7 @@ _OUTPUT_CLAIM = re.compile(
     re.I,
 )
 MAX_GROW_S = 10.0  # a trim moves an edge outward by at most this much per proposal
+FIT_REMOVE_SHARE = 0.25  # fit_to removes clips first when it cuts more than this share of the edit
 ADD_SLACK_S = 10.0  # an add's start and end stay this close to the moment's own window
 # What a range op's edge was moved out of, in its line for the user
 KEPT_WHOLE = {
@@ -635,8 +647,15 @@ def _apply(
                 rows, line = _range(rows, op, where, durations, planner, words, range_removed)
                 adjustments.append(line)
             elif kind == "shorten":
-                rows, line, moved = _shorten(rows, op, where, planner, words, range_removed)
+                rows, line, moved = _shorten(rows, op, where, planner, words, range_removed, name)
                 held = held | moved  # the edges it moved stay sticky (#1488)
+                adjustments.append(line)
+            elif kind == "fit_to":
+                rows, line, moved = _fit_to(
+                    rows, op, where, planner, words, range_removed,
+                    _Given(cands, origin, durations, snap),
+                )  # fmt: skip
+                held = held | moved  # the edges its shorten moved stay sticky, as shorten's
                 adjustments.append(line)
             elif kind == "tighten":
                 rows, line = _tighten(rows, op, where, durations, planner, name, range_removed)
@@ -2033,29 +2052,103 @@ def _shorten(
     planner: Planner | None,
     words: Sequence[tuple[str, float]],
     removed: list[str],
+    name: Callable[[str], str] = str,
 ) -> tuple[list[dict[str, Any]], str, set[StickyEdge]]:
     """``(rows, line, sticky)`` after a ``shorten`` op (see the module's docstring; the ids it
     removes join ``removed``): the user's line on it (amounts and counts, no ids or names) and
     the edges it moved on plain rows, which are sticky (#1488; :func:`_unstick` keeps them)."""
+    run = _shortened(rows, op, where, planner, words, name)
+    removed += run.info.removed + run.info.pins.dropped
+    line = _shorten_line(
+        run.mode, run.seconds, run.asked, run.got, run.tol, run.info, run.capped, rows, run.each,
+        run.to,
+    )  # fmt: skip
+    return run.out, line, run.info.sticky
+
+
+@dataclass
+class _Run:
+    """What :func:`_shortened` made: the rows ``out`` and what its line tells (``seconds`` and
+    ``to`` as given, ``asked`` in all, ``got``)."""
+
+    out: list[dict[str, Any]]
+    info: _Shortened
+    mode: str
+    seconds: float
+    to: float | None
+    asked: float
+    got: float
+    tol: float
+    capped: bool
+    each: _Each
+
+
+def _shortened(
+    rows: list[dict[str, Any]],
+    op: dict[str, Any],
+    where: str,
+    planner: Planner | None,
+    words: Sequence[tuple[str, float]],
+    name: Callable[[str], str] = str,
+    keep_sticky: bool = False,
+) -> _Run:
+    """A ``shorten`` op on ``rows`` (see the module's docstring), nothing reported yet.
+    ``keep_sticky`` (:func:`_fit_to`): a sticky edge stays where it is, its clip gives its
+    seconds at the other edge, and a clip with both edges sticky is not shortened."""
     seconds = _number(op, "seconds", where)
-    if seconds is None or seconds <= 0:
-        raise OpsError(f"{where}: needs seconds, how many seconds to take off (more than 0)")
-    mode = op.get("from") if op.get("from") is not None else "evenly"
+    to = _number(op, "to", where)
+    if seconds is not None and to is not None:
+        raise OpsError(f"{where}: give seconds (to take off) or to (each clip's length), not both")
+    if to is None and (seconds is None or seconds <= 0):
+        raise OpsError(
+            f"{where}: needs seconds, how many seconds to take off (more than 0), or to, each "
+            "clip's length"
+        )
+    if to is not None and op.get("from") is not None:
+        raise OpsError(f"{where}: to is each clip's length; leave from out")
+    if to is not None and to < MIN_EXPORT_S:
+        raise OpsError(f"{where}: to must be at least {MIN_EXPORT_S:g} s")
+    mode = "each" if to is not None else op.get("from") if op.get("from") is not None else "evenly"
     if mode not in SHORTEN_FROM:
         raise OpsError(f"{where}: from must be one of {', '.join(SHORTEN_FROM)}")
     exact = op.get("exact")
     if exact is not None and not isinstance(exact, bool):
         raise OpsError(f"{where}: exact must be true or false")
+    ids = op.get("ids")
+    if ids is not None:
+        if not isinstance(ids, list) or not ids or not all(isinstance(x, str) for x in ids):
+            raise OpsError(f"{where}: ids must be a list of moment ids in the sequence")
+        unknown = [x for x in ids if all(r["id"] != x for r in rows)]
+        if unknown:
+            raise OpsError(f"{where}: not in the sequence: {', '.join(map(name, unknown))}")
+    chosen = set(ids) if ids is not None else None
     edges = planner.plan(rows) if planner is not None else None
     spans = amounts.edit_map(rows, edges)
     total = spans[-1][1] if spans else 0.0
     sizes = [e - s for s, e in spans]
-    # the clips it may shorten, in edit order: not exact, not dropped by the export
-    open_ = [i for i, r in enumerate(rows) if not r.get("exact") and sizes[i] > 0]
+
+    def pinned(r: dict[str, Any], side: str) -> bool:  # a sticky edge it keeps
+        return keep_sticky and r.get(f"sticky_{side}") is True
+
+    # the clips it may shorten, in edit order: not exact, not dropped by the export, named
+    open_ = [
+        i
+        for i, r in enumerate(rows)
+        if not r.get("exact")
+        and sizes[i] > 0
+        and (chosen is None or r["id"] in chosen)
+        and not (pinned(r, "start") and pinned(r, "end"))
+    ]
     if not open_:
         raise OpsError(f"{where}: no clip to shorten (exact clips are cut where they are)")
-    asked = seconds * len(open_) if mode == "each" else seconds
-    if asked >= total - 1e-6:
+    # each clip's seconds to lose (from each clip): the same, or what it has past to
+    amount = {i: seconds if to is None else sizes[i] - to for i in open_}
+    if to is not None and all(amount[i] <= LENGTH_EPS for i in open_):
+        raise OpsError(
+            f"{where}: no clip is longer than {_amount(to)} s; a shorten never lengthens"
+        )
+    asked = sum(max(0.0, amount[i]) for i in open_) if mode == "each" else seconds or 0.0
+    if to is None and asked >= total - 1e-6:
         raise OpsError(
             f"{where}: {_amount(asked)} s is the whole edit ({total:.1f} s) or more; remove clips "
             "or shorten by less"
@@ -2074,6 +2167,10 @@ def _shorten(
         most = max(0.0, min(sizes[i], base[i][1] - base[i][0]) - MIN_EXPORT_S)
         src = rows[i]["source"]
         head, tail = amounts.free_room(places.talk(src), *base[i], places.held(src))
+        head, tail = (
+            (0.0 if pinned(rows[i], "start") else head),
+            (0.0 if pinned(rows[i], "end") else tail),
+        )
         room[i] = (min(head, most), min(tail, most), most)
 
     def takes(amount: float) -> tuple[dict[int, float], bool]:
@@ -2148,6 +2245,10 @@ def _shorten(
                 continue
             off_start, off_end, speech = split(i, min(x, room[i][2]))
             first = min(speech, (caps or {}).get(i, math.inf))
+            if pinned(row, "end"):  # its speech goes from the edge it may move
+                first = 0.0
+            elif pinned(row, "start"):
+                first = speech
             off_start += speech - first
             off_end += first
             (ps, pe), src = base[i], row["source"]
@@ -2415,13 +2516,15 @@ def _shorten(
         now = total
         if mode == "each":
             for i in open_:
-                if sizes[i] < seconds + MIN_EXPORT_S:  # it would be gone: as it is
+                x = amount[i]
+                # it would be gone, or (to) is that short already: as it is
+                if (sizes[i] < x + MIN_EXPORT_S) if to is None else x <= LENGTH_EPS:
                     whole.append(i)
                     continue
-                settle_clip(i, seconds, now)
+                settle_clip(i, x, now)
                 now -= gave.get(i, 0.0)
-                if gave.get(i, 0.0) < seconds - amounts.tolerance(seconds):
-                    why[i] = blocked(i, seconds)
+                if gave.get(i, 0.0) < x - amounts.tolerance(x):
+                    why[i] = blocked(i, x)
         else:  # from the start or end, clip by clip: a clip that fits in what is left goes,
             left = asked  # the next is cut short at its first edge and ends it (one that gives
             for i in open_ if mode == "start" else open_[::-1]:  # nothing leaves it to the next)
@@ -2442,18 +2545,13 @@ def _shorten(
             raise OpsError(f"{where}: {REPLAYS}")
         if got <= 1e-6 or not (info.shortened or info.removed):
             raise OpsError(nothing)
-    ids = [r["id"] for r in out]
+    order = [r["id"] for r in out]
     each = _Each(  # by edit position
-        whole=[ids.index(rows[i]["id"]) + 1 for i in whole],
-        short=[(ids.index(rows[i]["id"]) + 1, seconds - gave.get(i, 0.0)) for i in why],
+        whole=[order.index(rows[i]["id"]) + 1 for i in whole],
+        short=[(order.index(rows[i]["id"]) + 1, amount[i] - gave.get(i, 0.0)) for i in why],
         why=list(dict.fromkeys(w for i in why for w in why[i])),
     )
-    removed += info.removed + info.pins.dropped
-    return (
-        out,
-        _shorten_line(mode, seconds, asked, got, tol, info, capped, rows, each),
-        info.sticky,
-    )
+    return _Run(out, info, mode, seconds or 0.0, to, asked, got, tol, capped, each)
 
 
 @dataclass
@@ -2491,36 +2589,42 @@ def _shorten_line(
     capped: bool,
     rows: list[dict[str, Any]],
     each: _Each | None = None,
+    to: float | None = None,
 ) -> str:
     """The user's line on a ``shorten`` op: what it shortened and removed, the planned amount
-    against the one asked (from each clip: the clips left as they are and those that came short
-    of their seconds, by edit position), and where its edges moved to a pause or out of a
-    span."""
+    against the one asked (from each clip, or to each clip's length ``to``: the clips left as
+    they are and those that came short of their seconds, by edit position), and where its edges
+    moved to a pause or out of a span."""
     n, gone = info.shortened, len(info.removed)
     each = each or _Each()
-    notes = [f"{_amount(seconds)} s each"] if mode == "each" else []
+    notes = [f"{_amount(seconds)} s each"] if mode == "each" and to is None else []
+    notes += [f"to {_amount(to)} s each"] if to is not None else []
     if each.whole:
         were = "was" if len(each.whole) == 1 else "were"
+        reason = (
+            f"already {_amount(to)} s or shorter"
+            if to is not None
+            else f"too short to lose {_amount(seconds)} s"
+        )
         notes.append(
             f"{_positions(each.whole)} {were} left as {'it is' if were == 'was' else 'they are'}"
-            f", too short to lose {_amount(seconds)} s"
+            f", {reason}"
         )
     if each.short:
         notes.append(
             f"{_positions([p for p, _m in each.short])} came "
             f"{_amount(sum(m for _p, m in each.short))} s short in all"
         )
-    near = abs(got - asked) <= tol if mode != "each" else not (each.short or each.whole)
+    if mode != "each":
+        near = abs(got - asked) <= tol
+    else:  # a clip already short enough is as asked
+        near = not (each.short or (each.whole and to is None))
     if near:
         asked_s = f" ({', '.join([f'{_amount(asked)} s asked', *notes])})"
     else:
         why: list[str] = list(each.why)
         if mode in ("start", "end") or (got < asked and mode == "evenly"):
-            kinds = [*(k for c in info.cuts for k in c.kinds), *info.kept]
-            why = list(dict.fromkeys(KEPT_WHOLE[k] for k in kinds))
-            why += ["exact clips"] * any(r.get("exact") for r in rows)
-            why += ["clips at their shortest"] * capped
-            why = why or ["speech"]
+            why = _why_short(info, capped, rows)
         notes += [f"the rest would cut into {' or '.join(why)}"] if why else []
         asked_s = f", of the {_amount(asked)} s asked" + (f" ({'; '.join(notes)})" if notes else "")
     if mode in ("start", "end"):
@@ -2531,6 +2635,22 @@ def _shorten_line(
     else:
         also = f" and removed {gone}" if gone else ""
         line = f"Shortened {n} clip{'s' * (n != 1)}{also} by {_amount(got)} s in all{asked_s}"
+    return line + "".join(f"; {x}" for x in _moves_said(mode, info)) + "."
+
+
+def _why_short(info: _Shortened, capped: bool, rows: list[dict[str, Any]]) -> list[str]:
+    """What a shorten that cut less than asked would have cut into: the spans its cuts kept
+    whole, exact clips, clips at their shortest, else speech."""
+    kinds = [*(k for c in info.cuts for k in c.kinds), *info.kept]
+    why = list(dict.fromkeys(KEPT_WHOLE[k] for k in kinds))
+    why += ["exact clips"] * any(r.get("exact") for r in rows)
+    why += ["clips at their shortest"] * capped
+    return why or ["speech"]
+
+
+def _moves_said(mode: str, info: _Shortened) -> list[str]:
+    """The parts of a shorten's line on where its edges moved (to a pause, out of a span) and
+    on the clips it pinned or removed hidden."""
     moves: dict[tuple[str, str], list[float]] = {}
     for side, c in zip(info.sides, info.cuts, strict=True):
         if mode in ("start", "end") and abs(c.t - c.asked) > amounts.RANGE_SNAP_S:
@@ -2541,7 +2661,284 @@ def _shorten_line(
     for (side, reason), by in sorted(moves.items(), key=lambda m: -len(m[1]))[:3]:
         shown = ", ".join(f"{d:+.1f} s" for d in by[:3]) + (", ..." if len(by) > 3 else "")
         said.append(f"{len(by)} {side}{'s' * (len(by) != 1)} moved {reason} ({shown})")
-    return line + "".join(f"; {x}" for x in [*said, *info.pins.said()]) + "."
+    return [*said, *info.pins.said()]
+
+
+def end_room(row: Mapping[str, Any], first: Mapping[str, Any], duration: float | None) -> float:
+    """Seconds the end of ``row`` may still move later in a proposal: up to :data:`MAX_GROW_S`
+    past the end of ``first`` (the row before the proposal, else the moment's own), never past
+    its source's ``duration`` (when known). Auto-fill's lengthening
+    (:mod:`cutpoint.assistant.topup`) and ``fit_to`` both stay within it."""
+    room = float(first["end"]) + MAX_GROW_S - float(row["end"])
+    if duration is not None:
+        room = min(room, float(duration) - float(row["end"]))
+    return room
+
+
+@dataclass(frozen=True)
+class _Given:
+    """What ``fit_to`` needs of :func:`_apply` besides the rows: the moments (scores, own
+    ranges), the rows before the proposal, the source durations and where a later end snaps."""
+
+    cands: Mapping[str, dict[str, Any]]
+    origin: Mapping[str, dict[str, Any]]
+    durations: Mapping[str, float | None]
+    snap: Snap | None
+
+
+def _fit_to(
+    rows: list[dict[str, Any]],
+    op: dict[str, Any],
+    where: str,
+    planner: Planner | None,
+    words: Sequence[tuple[str, float]],
+    removed: list[str],
+    given: _Given,
+) -> tuple[list[dict[str, Any]], str, set[StickyEdge]]:
+    """``(rows, line, sticky)`` after a ``fit_to`` op (see the module's docstring; the ids it
+    removes join ``removed``): the user's line on it and the edges its shorten moved, sticky as
+    a shorten's are."""
+    seconds = _number(op, "seconds", where)
+    if seconds is None or seconds < MIN_EXPORT_S:
+        raise OpsError(
+            f"{where}: needs seconds, the length of the whole edit (at least {MIN_EXPORT_S:g} s)"
+        )
+    if not rows:
+        raise OpsError(f"{where}: the sequence is empty; add moments first")
+
+    def total_of(rs: list[dict[str, Any]]) -> float:
+        spans = amounts.edit_map(rs, planner.plan(rs) if planner is not None else None)
+        return spans[-1][1] if spans else 0.0
+
+    total = total_of(rows)
+    tol = amounts.tolerance(seconds)
+    low, high = seconds - tol, seconds + LENGTH_EPS  # at or just under the length asked
+    if low <= total <= high:
+        raise OpsError(
+            f"{where}: the edit is already {_amount(total)} s, within the {_amount(seconds)} s "
+            "asked"
+        )
+    aim = seconds - tol / 2
+    asked = f"{_amount(seconds)} s"
+    if total < low:
+        return _fit_longer(rows, where, planner, given, removed, total_of, (total, aim, seconds))
+    out, now, gone, pins = _fit_remove(rows, planner, given.cands, total_of, total, aim, seconds)
+    run: _Run | None = None
+    if now > high:
+        want = now - aim
+
+        def tried(shift: float) -> tuple[_Run | None, float]:
+            if want + shift <= 0:
+                return None, 0.0
+            try:  # sticky edges stay where the user set them
+                cut = _shortened(
+                    out, {"op": "shorten", "seconds": want + shift}, where, planner, words,
+                    keep_sticky=True,
+                )  # fmt: skip
+            except OpsError:  # it cuts nothing, or the whole edit
+                return None, 0.0
+            return cut, cut.got
+
+        found = amounts.settle(
+            tried, want, tol / 2, valid=lambda r: r is not None and now - r.got >= low - 1e-6
+        )
+        run = found[0] if found is not None else None
+        for k in range(1, amounts.MAX_ROUNDS + 1) if run is None else ():
+            # a shorten asked for more than the clips can give cuts nothing: ask less
+            half, _got = tried(want / 2**k - want)
+            if half is not None and now - half.got >= low - 1e-6:
+                run = half
+                break
+    if run is None and not gone:
+        why = _why_short(_Shortened(), False, rows)
+        why += ["clips with edges you set"] * any(
+            r.get("sticky_start") or r.get("sticky_end") for r in rows
+        )
+        raise OpsError(
+            f"{where}: fitting the edit to {asked} cuts nothing (every cut would cut into "
+            f"{' or '.join(dict.fromkeys(why))}); remove clips"
+        )
+    if run is not None:
+        out, now = run.out, now - run.got
+        removed += run.info.removed + run.info.pins.dropped
+    removed += gone + pins.dropped
+    n = len(gone)
+    lowest = "with the lowest score" if n == 1 else "with the lowest scores"
+    done = [f"removed {n} clip{'s' * (n != 1)} {lowest}"] if n else []
+    if run is not None and run.info.shortened:
+        k = run.info.shortened
+        done.append(f"shortened {k} by {_amount(run.got)} s in all")
+    said = [*pins.said(), *(_moves_said("evenly", run.info) if run is not None else [])]
+    tail = "".join(f"; {x}" for x in said) + "."
+    if now <= high + 0.05:
+        return (
+            out,
+            f"Fit the edit to {asked}: {', '.join(done)}; now {_amount(now)} s{tail}",
+            (run.info.sticky if run is not None else set()),
+        )
+    why = _why_short(run.info, run.capped, out) if run is not None else ["speech"]
+    why += ["clips with edges you set"] * any(
+        r.get("sticky_start") or r.get("sticky_end") for r in rows
+    )
+    line = (
+        f"Fit the edit to {_amount(now)} s, of the {asked} asked (the rest would cut into "
+        f"{' or '.join(dict.fromkeys(why))}): {', '.join(done)}{tail}"
+    )
+    return out, line, run.info.sticky if run is not None else set()
+
+
+def _fit_remove(
+    rows: list[dict[str, Any]],
+    planner: Planner | None,
+    cands: Mapping[str, dict[str, Any]],
+    total_of: Callable[[list[dict[str, Any]]], float],
+    total: float,
+    aim: float,
+    seconds: float,
+) -> tuple[list[dict[str, Any]], float, list[str], _Pins]:
+    """``(rows, length, removed ids, pins)`` of ``fit_to`` over the length: while what is left
+    to cut is more than :data:`FIT_REMOVE_SHARE` of the edit, the plain clip with the lowest
+    moment score goes (of two as low, the later), one at a time, each only while the edit stays
+    at least ``seconds`` long. Exact clips, clips with a sticky edge and clips with no moment
+    score stay."""
+    out, now = rows, total
+    gone: list[str] = []
+    pins = _Pins()
+    if now - aim <= FIT_REMOVE_SHARE * now:
+        return out, now, gone, pins
+    edges = planner.plan(rows) if planner is not None else None
+    sizes = {r["id"]: e - s for r, (s, e) in zip(rows, amounts.edit_map(rows, edges), strict=True)}
+
+    def scored(r: dict[str, Any]) -> bool:
+        v = (cands.get(r["id"]) or {}).get("score")
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    able = [
+        (i, r)
+        for i, r in enumerate(rows)
+        if not r.get("exact")
+        and not r.get("sticky_start")
+        and not r.get("sticky_end")
+        and sizes[r["id"]] > 0
+        and scored(r)
+    ]
+    for _i, r in sorted(able, key=lambda x: (_score(cands.get(x[1]["id"])), -x[0])):
+        if now - aim <= FIT_REMOVE_SHARE * now:
+            break
+        trial, more = _guard_walls(out, [x for x in out if x["id"] != r["id"]], planner)
+        if more.refused:
+            continue
+        length = total_of(trial)
+        if length < seconds - 1e-6:  # it would go under the length asked: stop removing there
+            break
+        out, now = trial, length
+        gone.append(r["id"])
+        pins = _merge(pins, more)
+    return out, now, gone, pins
+
+
+def _fit_longer(
+    rows: list[dict[str, Any]],
+    where: str,
+    planner: Planner | None,
+    given: _Given,
+    removed: list[str],
+    total_of: Callable[[list[dict[str, Any]]], float],
+    lengths: tuple[float, float, float],
+) -> tuple[list[dict[str, Any]], str, set[StickyEdge]]:
+    """``fit_to`` under the length (``lengths``: the edit's now, the one it aims at and the one
+    asked): the ends of the plain clips (not exact, no sticky end) move later within their room
+    (:func:`end_room`, never into an exact clip of their source after them), each snapped to the
+    end of its phrase: one at a time, the least room first, each its share of what is left, until
+    the edit is just under the length asked. Their ends stay plain, as Auto-fill's. An error when
+    no end can move."""
+    total, aim, seconds = lengths
+    high = seconds + LENGTH_EPS
+    grow: dict[int, float] = {}
+    spans = amounts.edit_map(rows, planner.plan(rows) if planner is not None else None)
+    for i, r in enumerate(rows):
+        if r.get("exact") or r.get("sticky_end") or spans[i][1] <= spans[i][0]:
+            continue
+        first = given.origin.get(r["id"]) or given.cands.get(r["id"]) or r
+        room = end_room(r, first, given.durations.get(r["source"]))
+        walls = [
+            x["start"]
+            for x in rows
+            if x.get("exact") and x["source"] == r["source"] and x["start"] >= r["end"] - 1e-6
+        ]
+        room = min([room, *(w - r["end"] for w in walls)])
+        if room > LENGTH_EPS:
+            grow[i] = room
+    short = f"{_amount(seconds - total)} s short of the {_amount(seconds)} s asked"
+    if not grow:
+        raise OpsError(
+            f"{where}: the edit is {_amount(total)} s, {short}, and no clip has room to "
+            "lengthen; add moments"
+        )
+    Tried = tuple[list[dict[str, Any]], float, _Pins]
+    cur, now, pins = rows, total, _Pins()
+
+    def tried(
+        shift: float, r: dict[str, Any], room: float, share: float, cur: list[dict[str, Any]]
+    ) -> tuple[Tried | None, float]:
+        x = min(room, max(0.0, share + shift))
+        new = {**r, "end": round(r["end"] + x, 3)}
+        if given.snap is not None:  # to its phrase end, within its room
+            new["end"] = max(
+                new["end"], min(_snapped(new, given.snap, given.durations), r["end"] + room)
+            )
+        out = [new if c["id"] == r["id"] else c for c in cur]
+        out, more = _guard_walls(cur, out, planner, edited=frozenset((r["id"],)))
+        if more.refused:
+            return None, 0.0
+        t = total_of(out)
+        return (out, t, more), t - total_of(cur)
+
+    # each clip in turn, the least room first, takes its share of what is left (what one clip
+    # cannot take, the clips after it share); then, as a planned end can jump (to an event's
+    # tail), each in turn what is still missing
+    order = sorted(grow, key=lambda i: grow[i])
+    for k, i in [*enumerate(order), *((len(order) - 1, i) for i in order)]:
+        share = (aim - now) / (len(order) - k)
+        if now >= seconds - (seconds - aim) * 2 or share <= LENGTH_EPS:
+            break
+        r = next((c for c in cur if c["id"] == rows[i]["id"]), None)
+        if r is None:  # a hidden clip a guard removed
+            continue
+        room = grow[i] - (r["end"] - rows[i]["end"])  # less what this op lengthened it by
+        if room <= LENGTH_EPS:
+            continue
+        found = amounts.settle(
+            lambda shift, r=r, room=room, share=share, cur=cur: tried(shift, r, room, share, cur),
+            share,
+            amounts.tolerance(share),
+            valid=lambda t: t is not None and t[1] <= high,
+        )
+        if found is not None and found[0] is not None and found[0][1] > now + LENGTH_EPS:
+            cur, now, more = found[0]
+            pins = _merge(pins, more)
+    if now <= total + LENGTH_EPS:
+        raise OpsError(
+            f"{where}: the edit is {_amount(total)} s, {short}, and no clip end can move later "
+            "without going over it; add moments"
+        )
+    out = cur
+    removed += pins.dropped
+    was = {r["id"]: r for r in rows}
+    n = sum(r["id"] in was and r["end"] > was[r["id"]]["end"] + 1e-6 for r in out)
+    done = f"lengthened {n} clip{'s' * (n != 1)} by {_amount(now - total)} s in all"
+    tail = "".join(f"; {x}" for x in pins.said()) + "."
+    if now >= seconds - amounts.tolerance(seconds) - 0.05:
+        return (
+            out,
+            f"Fit the edit to {_amount(seconds)} s: {done}; now {_amount(now)} s{tail}",
+            set(),
+        )
+    line = (
+        f"Fit the edit to {_amount(now)} s, of the {_amount(seconds)} s asked "
+        f"({_amount(seconds - now)} s short: no clip has more room; add moments): {done}{tail}"
+    )
+    return out, line, set()
 
 
 def _positions(positions: Sequence[int]) -> str:

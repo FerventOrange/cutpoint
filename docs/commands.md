@@ -1120,7 +1120,7 @@ unless the page has them so already).
 (`smart_tail` and `speech_aware`, on when not sent, `event_tails`, `event_window`, `tail_min`,
 `tail_max`, `speech_max_*`, `extend_*`; a wrong value is 400); a proposal records them as
 `timing` (none: the defaults). `applied` with other settings plans the proposal again
-(`rebased`) and refuses a `cut_range`, `keep_range`, `shorten` or `tighten` with 409; the
+(`rebased`) and refuses a `cut_range`, `keep_range`, `shorten`, `fit_to` or `tighten` with 409; the
 history entry records the `timing` it was applied with.
 `GET .../assistant` also returns `consent` (`needed`, `key`, `host`, `missing_key`: how to add a missing API key or log in to a subscription, or null, and `missing_kind`: `"login"` for a subscription provider, `"key"` otherwise, null when nothing is missing); `POST .../turns` answers
 409 while `needed` is true. `POST /api/assistant/consent` with that `key` records the consent.
@@ -2442,7 +2442,17 @@ sequence row by its `id` from `sequence show`. The ops:
   outward, is sticky, so the export keeps it where it was asked, also inside an event.
 - `{"op": "cut_range" | "keep_range", "edit_from", "edit_to"}`: cut (or keep only) that
   stretch of the edited video, in its seconds as `show` gives them; the edges move to the nearest pause.
-- `{"op": "shorten", "seconds", "from"?}` (`start`, `end`, `each` or `evenly`, the default).
+- `{"op": "fit_to", "seconds"}`: make the whole edit that long, landing at the length or up to 0.5 s or 3% under it, whichever is more.
+  When the cut is more than about 25% of the edit it removes the lowest-score plain clips first,
+  then shortens the rest evenly by free room, as `shorten` from `evenly`; dialogue stretches and
+  events stay whole. When the edit is shorter, it lengthens clip ends within their room. Exact
+  clips and clips with sticky edges are never removed, and sticky edges are kept. It is an error
+  when the edit is already within that; when it cannot reach the length, the result line says how
+  far short or over it stopped. The AI Chat uses it for a length of the whole video.
+- `{"op": "shorten", "seconds" | "to", "ids"?, "from"?}` (`start`, `end`, `each` or `evenly`, the default).
+  Give exactly one of `seconds` and `to` (each clip's length after the cut; no `from`); `ids`
+  names the clips (default all). A clip already at or under `to` stays as it is and the line says so;
+  a shorten never lengthens.
   Each edge it moves on a plain clip is sticky, so the export does not finish the utterance it
   cut into and continuous talk loses the seconds asked; an edge that would fall in a dialogue
   stretch or event moves to the span's edge, so that clip gives less.

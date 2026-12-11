@@ -35,7 +35,17 @@ from assistant_helpers import (
     run,
 )
 from cutpoint import cache, paths, sources, telemetry
-from cutpoint.assistant import context, edges, intent, ops, providers, session, topup
+from cutpoint.assistant import (
+    context,
+    edges,
+    intent,
+    ops,
+    prompting,
+    proposing,
+    providers,
+    session,
+    topup,
+)
 from cutpoint.clips import EXACT_KEYS
 from cutpoint.events import voice as VO
 from test_assistant_routes import finish, use
@@ -234,17 +244,22 @@ def test_a_turn_gives_the_model_the_exported_lengths() -> None:
 # -- a proposal that falls short of the asked length is sent back once -----------------------------
 
 
-def test_a_proposal_short_of_the_asked_length_is_sent_back_three_times_then_taken() -> None:
+def test_a_proposal_short_of_the_asked_length_is_sent_back_once_naming_fit_to_then_taken() -> None:
+    """#1370: the one length send-back tells the model to use fit_to; a second proposal that
+    still misses the length is taken (the closest) and topped up by code."""
     add = {"op": "add", "id": "m1"}
     fake = FakeProvider([propose("Add the laugh", add)] * 4)
     turn = run(fake, "build about 4 minutes")
     assert turn.status == "done", turn.error
     sent_back = fake.requests[1]["messages"][-1]["content"]
-    assert "makes 34 s of the 240 s asked; add about 206 s more" in sent_back
-    assert kinds(turn) == ["rejected"] * 3 + ["proposal"]  # the fourth is accepted as it is
+    assert (
+        'makes 34 s of the 240 s asked; use {"op": "fit_to", "seconds": 240} instead of trims '
+        "and removes, and propose again." in sent_back
+    )
+    assert kinds(turn) == ["rejected", "proposal"]  # the second is accepted
     assert "was 34 s, short of the 240 s" in turn.view()["events"][0]["text"]
-    assert turn.view()["events"][3]["length"] > 34.0  # topped up by code
-    assert turn.view()["events"][3]["auto"]["lengthened"]
+    assert turn.view()["events"][1]["length"] > 34.0  # topped up by code
+    assert turn.view()["events"][1]["auto"]["lengthened"]
 
 
 def test_a_proposal_that_reaches_the_length_or_a_message_without_one_is_not_sent_back() -> None:
@@ -268,7 +283,7 @@ def test_the_length_checked_is_the_exported_one() -> None:
         "make it 200 s",
         proj=planned_project(20.0),
     )
-    assert kinds(turn) == ["rejected"] * 3 + ["proposal"]
+    assert kinds(turn) == ["rejected", "proposal"]  # sent back once, naming fit_to (#1370)
 
 
 # -- a summary that claims what the ops do not do gets the ops' changes after it ------------------
@@ -1023,14 +1038,14 @@ def test_too_long_is_sent_back_too_and_a_retry_further_off_falls_back_on_the_fir
     )
     turn = run(fake, "make it 60 s")
     sent = fake.requests[1]["messages"][-1]["content"]
-    assert "makes 34 s of the 60 s asked; add about 26 s more" in sent
+    assert 'makes 34 s of the 60 s asked; use {"op": "fit_to", "seconds": 60}' in sent
     final = turn.view()["events"][-1]
     # the retry made 14 s: the first (34 s) is kept and topped up by code to the target
     assert final["kind"] == "proposal" and final["length"] >= 51 and final["auto"]
     fake = FakeProvider([propose("Add the laugh", long_add)] * 2)
     over = run(fake, "make it 20 s")
-    # the model is told what to cut, the page gets a plain line (#1478)
-    assert "cut about 14 s" in fake.requests[1]["messages"][-1]["content"]
+    # the model is told to fit it, the page gets a plain line (#1478, #1370)
+    assert '{"op": "fit_to", "seconds": 20}' in fake.requests[1]["messages"][-1]["content"]
     page = "The proposal was 34 s, over the 20 s asked; asked again."
     assert over.view()["events"][0]["text"] == page
 
@@ -1176,23 +1191,20 @@ def test_malformed_json_ops_are_rejected_with_the_parse_error() -> None:
 # -- round 3 ----------------------------------------------------------------------------------------
 
 
-def test_a_length_is_sent_back_up_to_three_times_then_the_closest_is_offered() -> None:
+def test_a_short_length_is_sent_back_once_then_the_closest_is_offered() -> None:
     def add(end: float) -> Any:
         return propose("Add the laugh", {"op": "add", "id": "m1", "start": 10, "end": end})
 
-    # target 240 s, the sequence is 24 s: 34, 28 and 44 s are sent back; the fourth (29 s) is taken
+    # target 240 s, the sequence is 24 s: 34 s is sent back (naming fit_to, #1370); the second
+    # (28 s) is further off, so the first is offered instead, topped up
     fake = FakeProvider([add(20), add(14), add(30), add(15)])
     turn = run(fake, "make it 240 s")
     texts = [e["text"] for e in turn.view()["events"] if e["kind"] == "rejected"]
-    assert (
-        len(texts) == 3
-        and "The proposal was 34 s, short of the 240 s asked; asked again." in texts[0]
-    )
-    assert "makes 38 s" not in texts[1] and "still" not in texts[0]
+    assert texts == ["The proposal was 34 s, short of the 240 s asked; asked again."]
     final = turn.view()["events"][-1]
     assert final["kind"] == "proposal"
-    # the closest of the four to 240 s is the 44 s one, offered instead of the fourth
-    assert final["length"] > 44.0 and final["auto"]  # topped up from the 44 s one
+    assert final["length"] > 34.0 and final["auto"]  # topped up from the 34 s one
+    assert len(fake.requests) == 2
 
 
 def test_the_fallback_is_never_over_the_tolerance_and_a_false_summary_gets_the_changes() -> None:
@@ -1755,11 +1767,52 @@ def test_a_length_below_the_sequence_may_remove_half_the_clips() -> None:
     assert "proposal" not in kinds(run(fake, "cut it to 5 s"))  # every clip: still refused
 
 
-def test_a_proposal_far_over_the_length_is_never_shown_after_the_send_backs() -> None:
+def test_a_proposal_far_over_the_length_is_shown_with_a_fit_button_after_the_send_backs() -> None:
+    """#1370: the over-length rejection counts toward MAX_LENGTH_BACKS and names fit_to; then
+    the proposal is shown with a code-built "Fit to 20 s" suggestion."""
     big = propose("Add the laugh", {"op": "add", "id": "m1", "start": 0, "end": 30})  # 54 s
+    fake = FakeProvider([big] * 6)
+    turn = run(fake, "make it 20 s")
+    assert kinds(turn) == ["rejected"] * proposing.MAX_LENGTH_BACKS + ["proposal"]
+    for request in fake.requests[1 : proposing.MAX_LENGTH_BACKS + 1]:
+        assert '{"op": "fit_to", "seconds": 20} instead' in request["messages"][-1]["content"]
+    shown = turn.view()["events"][-1]
+    assert shown["length"] == 54.0
+    [fit] = shown["suggestions"]
+    # its add is kept, then fit_to (#1370 F4)
+    assert fit["ops"] == [
+        {"op": "add", "id": "c1", "start": 0, "end": 30},
+        {"op": "fit_to", "seconds": 20.0},
+    ]
+    assert fit["summary"].startswith("Fit to 20 s. Fit the edit to 20 s: ")
+    assert 19.0 <= fit["length"] <= 20.0
+
+
+def test_the_fit_button_keeps_the_adds_and_drops_the_hand_trims_and_removes() -> None:
+    """#1370 F4: a proposal that adds a moment and removes a clip by hand, still over the length
+    after the send-backs: the button adds it too, then fits; the remove is left to fit_to."""
+    big = propose(
+        "Add the laugh",
+        {"op": "add", "id": "m1", "start": 0, "end": 30},
+        {"op": "remove", "id": "m3"},
+    )
     turn = run(FakeProvider([big] * 6), "make it 20 s")
-    assert "proposal" not in kinds(turn)
-    assert [e["kind"] for e in turn.view()["events"]].count("rejected") >= 4
+    shown = turn.view()["events"][-1]
+    assert shown["kind"] == "proposal" and shown["length"] > 20.0
+    [fit] = shown["suggestions"]
+    assert fit["ops"] == [
+        {"op": "add", "id": "c1", "start": 0, "end": 30},
+        {"op": "fit_to", "seconds": 20.0},
+    ]
+    assert 19.0 <= fit["length"] <= 20.0
+
+
+def test_a_proposal_within_an_at_most_limit_already_met_is_not_sent_back() -> None:
+    """The 24 s edit is within "under 30 s": a proposal that removes a clip is shown as it is."""
+    turn = run(
+        FakeProvider([propose("Drop it", {"op": "remove", "id": "m3"})]), "keep it under 30 s"
+    )
+    assert kinds(turn) == ["proposal"]
 
 
 def test_a_trim_after_an_add_in_the_same_proposal_keeps_the_cap() -> None:
@@ -2057,7 +2110,7 @@ def test_an_over_proposal_is_sent_back_with_a_plain_page_line() -> None:
     page = "The proposal was 34 s, over the 30 s asked; asked again."
     first = turn.view()["events"][0]
     assert (first["kind"], first["text"]) == ("rejected", page)
-    assert "cut about 4 s" in fake.requests[1]["messages"][-1]["content"]
+    assert '{"op": "fit_to", "seconds": 30}' in fake.requests[1]["messages"][-1]["content"]
 
 
 def test_at_least_a_length_is_filled_to_a_little_over_it() -> None:
@@ -2119,3 +2172,115 @@ def test_drop_as_a_noun_claims_no_removal() -> None:
     assert ops.summary_gap("Drops of rain on the lens.", adds) is None
     for claim in ("This drops the intro.", "Dropped m3.", "Dropping the crash."):
         assert ops.summary_gap(claim, adds) is not None, claim
+
+
+# -- fit_to: the length asked, fitted by code (#1370) ---------------------------------------------
+
+
+def answer(text: str) -> Reply:
+    return Reply(text, [], {"role": "assistant", "content": text})
+
+
+def test_a_turn_with_a_length_gets_the_fit_rule_instead_of_the_cut_rule() -> None:
+    fake = FakeProvider([answer("ok")])
+    run(fake, "trim it to 2 minutes")  # a trim verb: the cut rule would fire without the length
+    rules = fake.requests[0]["messages"][0]["content"]
+    assert '- {"op": "fit_to", "seconds": 120}' in rules  # in the op list of every turn
+    assert "For a length of the whole video (about 4 minutes) use fit_to" in rules
+    assert (
+        '\nThe user asks for about 120 s: use {"op": "fit_to", "seconds": 120}; code picks what '
+        "to cut or add, not trim or remove." in rules
+    )
+    assert "The user asks to cut time" not in rules
+    goal = fake.requests[0]["messages"][1]["content"]
+    assert "a proposal must reach that length (fit_to does it)." in goal
+    fake = FakeProvider([answer("ok")])
+    run(fake, "keep it under 90 s")  # the 24 s edit is within it: no fit rule, no cut rule
+    rules = fake.requests[0]["messages"][0]["content"]
+    assert "The user asks for at most 90 s" not in rules and "The user asks to cut" not in rules
+    fake = FakeProvider([answer("ok")])
+    run(fake, "cut 10 s from the end, keep it under 2 minutes")  # within: the cut rule fills in
+    rules = fake.requests[0]["messages"][0]["content"]
+    assert "The user asks to cut time" in rules and "The user asks for at most 120 s" not in rules
+    fake = FakeProvider([answer("ok")])
+    run(fake, "take out every pause, max 90 seconds")  # no clip's length, as on main
+    assert "The user asks for clips of" not in fake.requests[0]["messages"][0]["content"]
+    fake = FakeProvider([answer("ok")])
+    run(fake, "trim every pause to 1 s")  # a pause's length, not a clip's: the pauses rule
+    rules = fake.requests[0]["messages"][0]["content"]
+    assert prompting.EVERY_PAUSE_RULE in rules and "The user asks for clips of" not in rules
+    fake = FakeProvider([answer("ok")])
+    run(fake, "make it at least 10 s")  # met
+    assert "The user asks for at least 10 s" not in fake.requests[0]["messages"][0]["content"]
+    fake = FakeProvider([answer("ok")])
+    run(fake, "make it at least 60 s")  # not met yet
+    assert (
+        'The user asks for at least 60 s: use {"op": "fit_to", "seconds": 60}'
+        in fake.requests[0]["messages"][0]["content"]
+    )
+    fake = FakeProvider([answer("ok")])
+    run(fake, "keep it under 30 s")  # 24 s: within, and so is no proposal over it
+    assert "The user asks for at most 30 s" not in fake.requests[0]["messages"][0]["content"]
+    fake = FakeProvider([answer("ok")])
+    run(fake, "what would you cut to reach 2 minutes?")  # advice: no rule
+    assert 'fit_to", "seconds": 120}; code' not in fake.requests[0]["messages"][0]["content"]
+
+
+def test_a_fit_to_proposal_is_not_sent_back_for_its_length_and_a_short_one_is_filled() -> None:
+    """The edit is 24 s; fit_to 100 lengthens the ends within their room (54 s raw), short of
+    the 85 s the window allows: no send-back, and the fill adds a moment."""
+    fit = propose("Fit it to 100 s", {"op": "fit_to", "seconds": 100})
+    fake = FakeProvider([fit])
+    turn = run(fake, "make it 100 s")
+    assert kinds(turn) == ["proposal"], turn.view()["events"]
+    shown = turn.view()["events"][0]
+    assert "Fit the edit to 54 s, of the 100 s asked" in shown["summary"]
+    assert shown["auto"]["added"] == ["c1"] and shown["length"] > 54.0
+    assert not shown["suggestions"]  # no cut or fit suggestion next to a fit_to
+
+
+def test_a_fit_to_far_off_the_length_asked_is_sent_back_once_naming_it() -> None:
+    off = propose("Fit it", {"op": "fit_to", "seconds": 12})
+    fake = FakeProvider([off, off])
+    turn = run(fake, "make it 20 s")
+    assert kinds(turn) == ["rejected", "proposal"]
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert 'The user asked for 20 s, not 12 s: give {"op": "fit_to", "seconds": 20}' in sent
+    assert turn.view()["events"][0]["text"] == (
+        "The proposal fit the edit to 12 s, not the 20 s asked; asked again."
+    )
+    near = propose("Fit it", {"op": "fit_to", "seconds": 18})  # within 15%: taken
+    assert kinds(run(FakeProvider([near]), "make it 20 s")) == ["proposal"]
+
+
+def test_a_fit_to_in_minutes_is_sent_back() -> None:
+    slip = propose("Fit it", {"op": "fit_to", "seconds": 2})
+    fake = FakeProvider([slip, propose("Fit it", {"op": "fit_to", "seconds": 120})])
+    turn = run(fake, "make it 2 minutes")
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert (
+        "op 1 (fit_to): seconds counts seconds, not minutes: the user asked for 120 s, so give "
+        '"seconds": 120' in sent
+    )
+    assert kinds(turn)[0] == "rejected"
+    assert "fit_to" in proposing.CUT_BY  # code picks the cut: no "cut exactly" suggestion
+
+
+def test_fit_to_removals_do_not_trip_the_removed_clips_guard() -> None:
+    """Removing clips for fit_to is the op's own work (Outcome.range_removed), not the model
+    removing clips nobody asked to remove."""
+    seq = [
+        {"id": c["id"], "source": c["source"], "start": c["start"], "end": c["end"],
+         "label": c["label"]}
+        for c in CANDS
+    ]  # fmt: skip
+    fit = propose("Fit it", {"op": "fit_to", "seconds": 10})
+    turn = run(FakeProvider([fit]), "make it 10 s", proj=project(seq))
+    shown = turn.view()["events"][-1]
+    assert shown["kind"] == "proposal", turn.view()["events"]
+    # c2 (70) then c3 (80) go; c1 (90), 10 s, is the length asked
+    assert (
+        "Fit the edit to 10 s: removed 2 clips with the lowest scores; now 10 s."
+        in (shown["summary"])
+    )
+    assert [r["id"] for r in shown["after"]] == ["c1"]

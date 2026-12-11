@@ -163,6 +163,19 @@ def test_cut_range_cuts_edit_time_through_the_planner(
     assert len(review(project)["segments"]) == 3  # the first clip split around the cut
 
 
+def test_fit_to_fits_the_whole_edit_through_the_planner(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#1370: ``fit_to`` works through ``sequence apply`` as in the AI Chat."""
+    monkeypatch.setattr(edges, "EdgePlanner", TailPlanner)
+    items = [{"op": "fit_to", "seconds": 12}]
+    code, doc = run_json(capsys, ["sequence", "apply", "p", ops_file(tmp_path, items)])
+    assert code == 0, doc["error"]
+    out = doc["outputs"]
+    assert out["length_before"] == 16.0 and 11.5 <= out["length"] <= 12.05
+    assert out["adjustments"][0].startswith("Fit the edit to 12 s: ")
+
+
 class WordsPlanner(TailPlanner):
     """:class:`TailPlanner` with invented words: a 1.5 s pause after 41.5 s and a 3 s pause
     after 43.5 s in h002."""

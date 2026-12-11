@@ -96,7 +96,9 @@ Positions count from 1. Ops:
 - {"op": "trim", "id": "m4", "start": 1632.0, "end": 1637.5}  or start_delta / end_delta \
 (seconds; negative: earlier)
 - {"op": "cut_range", "edit_from": 0, "edit_to": 300}  or keep_range; seconds of the edited video
-- {"op": "shorten", "seconds": 30, "from": "start" | "end" | "each" | "evenly"}
+- {"op": "shorten", "seconds": 30, "from": "start" | "end" | "each" | "evenly"}  or "to": 30 \
+(each clip's length; "ids" optional)
+- {"op": "fit_to", "seconds": 120}  the whole video's length; code cuts or lengthens
 - {"op": "tighten", "ids": ["m3"]}  cuts dead air inside clips (ids optional)
 - {"op": "order", "ids": ["m3", "m1", "m2"]}  (every sequence moment once)
 - {"op": "sort", "by": "time" | "score" | "length", "desc": true}
@@ -104,8 +106,8 @@ Every len is seconds as the clip will export, its end at the end of the phrase. 
 have room_before / room_after (seconds of the source before the start and after the \
 end, at most 10); the last line is the total. To lengthen a clip, trim it with end_delta > 0 (or \
 start_delta < 0) within its room, or add moments. A clip that ends abruptly: move its end later. \
-When the user gives a length (about 4 minutes), the sequence must reach it: check the total, \
-then extend or add clips until it does. A trim lengthens each edge by at most 10 s per \
+For a length of the whole video (about 4 minutes) use fit_to, and add moments if it is still \
+short. A trim lengthens each edge by at most 10 s per \
 proposal; add takes source times within 10 s of the moment's own start and end.
 A rejected proposal comes back with the reason: fix the ops and propose again.
 
@@ -1135,7 +1137,8 @@ def build_messages(
         }.get(bound, ("about", "reach that length"))
         goal = (
             f"The user asked for {asked} {target:.0f} s. The sequence is "
-            f"{sequence_length(table):.0f} s now ({state}); a proposal must {must}.\n"
+            f"{sequence_length(table):.0f} s now ({state}); a proposal must {must} (fit_to does "
+            "it).\n"
         )
     context = (
         f"The current sequence and the project's moments ({scores}; seq is the moment's "

@@ -46,7 +46,8 @@ _REQUIRED: dict[str, dict[str, Any]] = {
     "trim": {"id": _STR},
     "cut_range": {"edit_from": _NUM, "edit_to": _NUM},
     "keep_range": {"edit_from": _NUM, "edit_to": _NUM},
-    "shorten": {"seconds": _NUM},
+    "shorten": {},
+    "fit_to": {"seconds": _NUM},
     "tighten": {},
     "order": {"ids": {"type": "array", "items": _STR}},
     "sort": {"by": _STR},
@@ -62,10 +63,16 @@ _OUTPUT_PROPS = {
 # tighten's mode (ops.TIGHTEN_MODES, the default first), optional: a small model sets
 # every_pause only from the schema and the turn's rule (#1711)
 _TIGHTEN_PROPS = {"mode": {"type": "string", "enum": list(ops.TIGHTEN_MODES)}}
-_OPTIONAL: dict[str, dict[str, Any]] = {"set_output": _OUTPUT_PROPS, "tighten": _TIGHTEN_PROPS}
+# shorten takes seconds (to take off) or to (each clip's length, #1369), for ids or every clip
+_SHORTEN_PROPS = {"seconds": _NUM, "to": _NUM, "ids": {"type": "array", "items": _STR}}
+_OPTIONAL: dict[str, dict[str, Any]] = {
+    "set_output": _OUTPUT_PROPS,
+    "tighten": _TIGHTEN_PROPS,
+    "shorten": _SHORTEN_PROPS,
+}
 _OPS_TEXT = (
     "edits in order: add, add_range, remove, move, trim, cut_range, keep_range, shorten, "
-    "tighten, order, sort, color (mode auto fixes dull, washed-out or tinted colors) or "
+    "fit_to (the whole video's length), tighten, order, sort, color (mode auto fixes dull, washed-out or tinted colors) or "
     "set_output ops"
 )
 _OPS = {

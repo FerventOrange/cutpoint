@@ -170,6 +170,13 @@ def length_ask(text: str) -> tuple[float, str] | None:
                 _CLIP_REF.search(before) and not _SEQ_NOUN.search(text[m.start() : m.end()])
             ):
                 continue
+            # a clip named before it ("shorten the first clip to about 30 s"): that clip's (#1369)
+            if (
+                _ONE_CLIP_REF.search(before)
+                and not _SEQ.search(text[m.start() : m.end()])
+                and not _WHOLE_AFTER.match(text, m.end())
+            ):
+                continue
             n, unit = _count(m.group(1)), m.group(2).lower()
             if _PER_CLIP_BEFORE.search(
                 text[max(0, m.start(1) - _LOOKBACK) : m.start(1)]
@@ -597,6 +604,7 @@ def _set_aside(text: str) -> tuple[bool, bool]:
             bool(
                 _CHANGE.search(before, _last_word(before))
                 or _CLIP_REF.search(before)
+                or (_ONE_CLIP_REF.search(before) and not _WHOLE_AFTER.match(text, m.end()))
                 or _PER_CLIP_STRICT.search(before)
                 or _PLACE.search(before, _last_words(before, 2))
                 or _PER_CLIP_AFTER.match(text, m.end())
@@ -648,6 +656,26 @@ _ONE_CLIP = re.compile(
     r"(?:clip|moment|segment|shot)\b",
     re.I,
 )
+
+
+# ... before a length in the same clause with no word of the whole video between them ("shorten
+# the first clip to about 30 s", "make clip 2 10 seconds"; not "remove the last clip and make it 2
+# minutes" or "cut the opening clip, I want 90 s"): the length is that clip's (#1369)
+_ONE_CLIP_REF = re.compile(
+    rf"(?:{_ONE_CLIP.pattern})"
+    rf"(?:(?!{_SEQ_WORD}|\b(?:and|then|but|target|in all)\b)[^.!?;,\n])*$",
+    re.I,
+)
+# A word of the whole edit after a length ("2 minutes total", "90 s overall"): the video's
+_WHOLE_AFTER = re.compile(r"\s*(?:total|overall|in all|altogether)\b", re.I)
+# A clip named in an "each ..." phrase: "each clip" is a clip's length, "every pause, max 90 s"
+# is not
+_CLIP_NOUN = re.compile(r"\b(?:clip|moment|segment|shot)s?\b|\bper\s+one\b", re.I)
+_NO_MATCH = re.compile("").match("")
+# A change after a length ("5 s longer", "10 s more"): no clip's length
+_CHANGE_AFTER = re.compile(r"\s*(?:more(?!\s+or\s+less)|extra|longer|shorter)\b", re.I)
+# A clip's length after it: "5 s each", "8 seconds per clip"
+_EACH_AFTER = re.compile(r"\s*(?:each|per clip|a clip)\b", re.I)
 
 
 def excludes_removal(text: str) -> bool:
@@ -895,6 +923,36 @@ def cut_seconds(text: str) -> float | None:
     return _count(m.group(1)) * (60 if minutes else 1)
 
 
+def clip_seconds(text: str) -> float | None:
+    """The length an English message gives one clip it names or each clip ("shorten the first
+    clip to about 30 seconds" 30, "make each clip 3 s" 3, "make the clips about 5 s long" 5, "8
+    seconds per clip" 8), else None: a length of the whole video wins, and a change ("5 s
+    longer", "by 10 s", "trim 5 s"), a place ("the clip at 3 minutes") or a part taken off ("2 s
+    from each clip") is no clip's length. Such a turn gets a late rule for ``shorten`` with
+    ``to`` (``prompting.clip_rule``, #1369)."""
+    if target_seconds(text) is not None:
+        return None
+    for m in _NUM_UNIT.finditer(text):
+        before = text[max(0, m.start() - _LOOKBACK) : m.start()]
+        if (
+            _CHANGE.search(before, _last_word(before))
+            or _PLACE.search(before, _last_words(before, 2))
+            or _CHANGE_AFTER.match(text, m.end())
+            or _TAKEN_FROM.match(text, m.end())
+            or _WHOLE_AFTER.match(text, m.end())
+        ):
+            continue
+        seconds = _count(m.group(1)) * (60 if m.group(2).lower().startswith("m") else 1)
+        if (
+            _ONE_CLIP_REF.search(before)
+            or _CLIP_NOUN.search((_PER_CLIP_STRICT.search(before) or _NO_MATCH).group(0))
+            or _EACH_AFTER.match(text, m.end())
+            or (seconds < 60 and _clips_before(before))
+        ):
+            return seconds
+    return None
+
+
 def advice_by_default(text: str) -> bool:
     """Whether :func:`asks_advice` reads ``text`` as advice only because it is a question with
     no English word either way: no advice word opens it and no edit word is in it (a polite
@@ -919,7 +977,8 @@ class Intent:
     ``length_excluded`` (:func:`excludes_length`), ``trim_excluded`` (:func:`excludes_removal`) and
     ``advice_default`` (:func:`advice_by_default`) and ``question`` (the message ends in a question mark)
     record how the regexes read the message, for :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
-    ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
+    ``cut_seconds`` (:func:`cut_seconds`) and ``clip_seconds`` (:func:`clip_seconds`) are the
+    regexes' alone too: :func:`merge` keeps them as
     they read them, as are ``tightens`` (:func:`tightens`), ``every_pause``
     (:func:`every_pause`) and ``output`` (:func:`outputs`);
     ``output`` and the regexes' ``color`` (:func:`colors`) also set ``edit``. ``mix`` comes from
@@ -939,6 +998,7 @@ class Intent:
     trim_excluded: bool = False
     trims_time: bool = False
     cut_seconds: float | None = None
+    clip_seconds: float | None = None
     tightens: bool = False
     every_pause: bool = False
     output: bool = False
@@ -963,6 +1023,7 @@ class Intent:
             trim_excluded=excludes_removal(text),
             trims_time=trims_time(text),
             cut_seconds=cut_seconds(text),
+            clip_seconds=clip_seconds(text),
             tightens=tightens(text),
             every_pause=every_pause(text),
             output=outputs(text),
@@ -1015,6 +1076,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         trim_excluded=regex.trim_excluded,
         trims_time=regex.trims_time,
         cut_seconds=regex.cut_seconds,
+        clip_seconds=regex.clip_seconds,
         tightens=regex.tightens,
         every_pause=regex.every_pause,
         output=regex.output,

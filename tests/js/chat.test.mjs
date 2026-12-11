@@ -865,9 +865,9 @@ test('a timing change after a proposal is noted, and card Apply previews it inst
   assert.equal(m.$('#propNote').hidden, true, 'back as it was planned');
 });
 
-test('a cut proposed before a timing change says to ask again, and neither Apply sends it (#1385)', async (t) => {
+for (const op of [{ op: 'shorten', seconds: 3 }, { op: 'fit_to', seconds: 60 }]) test(`a cut (${op.op}) proposed before a timing change says to ask again, and neither Apply sends it (#1385, #1370)`, async (t) => {
   const planned = { smart_tail: true, speech_aware: true, event_tails: 'auto' };
-  const cut = proposal({ timing: planned, ops: [{ op: 'shorten', seconds: 3 }] });
+  const cut = proposal({ timing: planned, ops: [op] });
   const m = await cardPage(t, { events: [cut], routes: { [`POST ${A}/proposals/pr1/applied`]: ENTRY } });
   m.$('#optSmart').checked = false;
   m.$('#optSmart').dispatchEvent(new m.page.window.Event('change'));
