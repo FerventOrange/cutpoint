@@ -56,16 +56,22 @@ Ops (positions count from 1):
   there, so continuous talk loses the seconds asked, not what the export would finish again.
   Shortening by the whole edit or more is an error. :attr:`Outcome.adjustments` has a line for
   the user; the ids it removes join :attr:`Outcome.range_removed`.
-* ``{"op": "tighten", "max_pause"?, "ids"?}`` (#1386): shrink each pause between words inside
-  a clip longer than ``max_pause`` seconds (default :data:`MAX_PAUSE_S`, within
-  :data:`MAX_PAUSE_BOUNDS`) to ``max_pause``, in the clips ``ids`` (default: every clip). The
+* ``{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`` (#1386, #1711): take the pauses between
+  words out of the clips ``ids`` (default: every clip). ``mode`` (:data:`TIGHTEN_MODES`) is
+  ``"dead_air"`` (default): each pause longer than ``max_pause`` seconds (default
+  :data:`DEAD_AIR_S`, within :data:`DEAD_AIR_BOUNDS`) shrinks to a :data:`DEAD_AIR_BEAT_S` beat
+  and no piece is left under :data:`DEAD_AIR_PIECE_S`, so the exchanges stay whole; or
+  ``"every_pause"``, asked for in so many words: each pause longer than ``max_pause`` (default
+  :data:`MAX_PAUSE_S`, within :data:`MAX_PAUSE_BOUNDS`) shrinks to ``max_pause`` and no piece is
+  left under :data:`MIN_PIECE_S`. The
   breath after the word before and the lead breath before the next are kept; a pause in an
   event and its reaction (``planner``) is kept, one in a dialogue stretch shrinks too. A clip is split as a range op splits it
   (the first piece keeps its id, the others get ``add_range`` ids, all keep its label), and
   every piece is exact, cut at the clip's planned edges and at the pauses: the export's tails
   would fill the pauses again. Exact clips, clips the export drops and clips of a source
   without transcript stay as they are. No pause to cut is an error.
-  :attr:`Outcome.adjustments` has a line for the user.
+  :attr:`Outcome.adjustments` has a line for the user: the pauses cut, the seconds, the pieces
+  left and the shortest one.
 * ``{"op": "order", "ids"}``: every sequence id once, in the new order.
 * ``{"op": "sort", "by": "time" | "score" | "length", "desc"?}``.
 * ``{"op": "color", "mode": "off" | "auto" | "underwater", "strength"?}``: the project's Color
@@ -161,8 +167,8 @@ CLAIMS = (
         # always
         r"(?:remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|dropp(?:ed|ing)"
         r"|(?:(?<=\bit )|(?<=\bthis )|(?<=\bthat )|(?<=\bwhich ))drops"
-        r"|cut(?:s|ting)? (?:out|down))(?!(?:\s+(?:the|all|any|some|long|longer|\d+))*"
-        r"\s+(?:pauses?|silences?|dead air)\b"
+        r"|cut(?:s|ting)? (?:out|down))(?!(?:\s+(?:the|all|any|some|long|longer|dead[- ]air|\d+))*"
+        r"\s+(?:pauses?|silences?|dead[ -]air)\b"
         # ... unless the clause goes on to name a clip: "removed the pauses and clip 2", "and
         # the clip with the dog" ("the clips now run 12 s shorter", "the clip now runs
         # shorter", "moments of dead air" name none)
@@ -1726,10 +1732,15 @@ def _longer(where: str, asked: float, exact: bool = False) -> OpsError:
     )
 
 
-MAX_PAUSE_S = 1.0  # a tighten op shrinks a pause inside a clip longer than this to this ...
-MAX_PAUSE_BOUNDS = (0.6, 10.0)  # ... which it takes within these bounds
+TIGHTEN_MODES = ("dead_air", "every_pause")  # a tighten op's mode, the default first
+DEAD_AIR_S = 2.0  # a dead_air tighten cuts each pause inside a clip longer than this ...
+DEAD_AIR_BOUNDS = (2.0, 10.0)  # ... which it takes as max_pause within these bounds ...
+DEAD_AIR_BEAT_S = 1.0  # ... down to this beat ...
+DEAD_AIR_PIECE_S = 4.0  # ... and leaves no piece shorter than this (#1711)
+MAX_PAUSE_S = 1.0  # an every_pause tighten shrinks a pause longer than this to this ...
+MAX_PAUSE_BOUNDS = (0.6, 10.0)  # ... which it takes within these bounds ...
+MIN_PIECE_S = 1.5  # ... and leaves no piece shorter than this
 MIN_TIGHTEN_CUT_S = 0.2  # a tighten cut shorter than this is not made
-MIN_PIECE_S = 0.5  # a tighten piece shorter than this stays joined to its neighbour
 
 
 def _tighten(
@@ -1743,11 +1754,18 @@ def _tighten(
 ) -> tuple[list[dict[str, Any]], str]:
     """``(rows, line)`` after a ``tighten`` op (see the module's docstring; the ids it removes
     join ``removed``) and the user's line on it (counts and seconds, no ids or names)."""
+    mode = op.get("mode") if op.get("mode") is not None else TIGHTEN_MODES[0]
+    if mode not in TIGHTEN_MODES:
+        raise OpsError(f"{where}: mode must be one of {', '.join(TIGHTEN_MODES)}")
+    dead = mode == "dead_air"
     most = _number(op, "max_pause", where)
-    most = MAX_PAUSE_S if most is None else most
-    lo, hi = MAX_PAUSE_BOUNDS
+    most = (DEAD_AIR_S if dead else MAX_PAUSE_S) if most is None else most
+    lo, hi = DEAD_AIR_BOUNDS if dead else MAX_PAUSE_BOUNDS
     if not lo <= most <= hi:
-        raise OpsError(f"{where}: max_pause must be {lo:g} to {hi:g} seconds (got {most:g})")
+        raise OpsError(
+            f"{where}: max_pause must be {lo:g} to {hi:g} seconds in {mode} mode (got {most:g})"
+        )
+    keep, piece = (DEAD_AIR_BEAT_S, DEAD_AIR_PIECE_S) if dead else (most, MIN_PIECE_S)
     ids = op.get("ids")
     if ids is not None:
         if not isinstance(ids, list) or not ids or not all(isinstance(x, str) for x in ids):
@@ -1763,7 +1781,7 @@ def _tighten(
     events: dict[str, list[amounts.Guard]] = {}  # per source
     hidden: set[str] = set()  # ids of the rows the export drops
     found: dict[str, tuple[float, float, list[tuple[float, float]]]] = {}  # id: ps, pe, cuts
-    bare = whole = looked = 0
+    bare = whole = looked = short = 0
     for row, size in zip(rows, sizes, strict=True):
         if size <= 0:  # inside another clip: the export drops it (named or not)
             hidden.add(row["id"])
@@ -1786,9 +1804,11 @@ def _tighten(
         if src not in events:  # guards of the events alone: a dialogue guard merges them in
             kept = planner.protected(src) if planner is not None else []
             events[src] = amounts.guards(x for x in kept if x[2] == "event")
-        cuts = _pause_cuts(talk, events[src], ps, pe, most, lead)
+        cuts = _pause_cuts(talk, events[src], ps, pe, (most, keep, piece), lead)
         if cuts:
             found[row["id"]] = (ps, pe, cuts)
+        elif _pause_cuts(talk, events[src], ps, pe, (most, keep, 0.0), lead):
+            short += 1  # its pauses over most would leave a piece under piece
 
     parents: dict[str, str] = {}  # a piece's id -> its clip's id
 
@@ -1883,6 +1903,11 @@ def _tighten(
                 f"{where}: {scope} are exact pieces already (tightened or cut exactly); "
                 "tell the user"
             )
+        if short and not found:
+            raise OpsError(
+                f"{where}: the pauses over {most:g} s inside {scope} would leave a piece under "
+                f"{piece:g} s" + _tighten_notes(bare, whole) + "; tell the user"
+            )
         smaller = ", or give a smaller max_pause" if looked > overlap and most > lo else ""
         raise OpsError(
             f"{where}: no pause over {most:g} s inside {scope} to cut"
@@ -1891,6 +1916,11 @@ def _tighten(
         )
     tightened = len(active)
     pauses = sum(len(found[x][2]) for x in active)
+    lengths: list[float] = []  # of the pieces of the tightened clips
+    for x in active:
+        ps, pe, cuts = found[x]
+        bounds = [ps, *(t for c in cuts for t in c), pe]
+        lengths += [b - a for a, b in zip(bounds[::2], bounds[1::2], strict=True)]
     after = amounts.edit_map(final, plan)
     before = sum(sizes)
     cut = before - (after[-1][1] if after else 0.0)
@@ -1898,10 +1928,15 @@ def _tighten(
         asked = sum(b - a for x in active for a, b in found[x][2])
         raise _longer(where, asked, exact=True)  # every tightened piece is exact
     removed += went + pins.dropped
+    what = (
+        f"{pauses} dead-air pause{'s' * (pauses != 1)} over {most:g} s"
+        if dead
+        else f"{'all ' * (pauses != 1)}{pauses} pause{'s' * (pauses != 1)} over {most:g} s"
+    )
     line = (
-        f"Tightened {tightened} clip{'s' * (tightened != 1)}: cut {pauses} "
-        f"pause{'s' * (pauses != 1)} over {most:g} s, {_amount(cut)} s in all; each cut "
-        f"splits its clip into exact pieces{_tighten_notes(bare, whole, overlap)}"
+        f"Tightened {tightened} clip{'s' * (tightened != 1)}: cut {what}, {_amount(cut)} s in "
+        f"all, leaving {len(lengths)} pieces (shortest {_amount(min(lengths))} s), each joined "
+        f"by a hard cut{_tighten_notes(bare, whole, overlap)}"
         + "".join(f"; {x}" for x in pins.said())
         + "."
     )
@@ -1913,19 +1948,21 @@ def _pause_cuts(
     held: Sequence[amounts.Guard],
     start: float,
     end: float,
-    most: float,
+    sizes: tuple[float, float, float],
     lead: float,
 ) -> list[tuple[float, float]]:
     """``(from, to)`` in source seconds of the cuts that shrink each pause between words inside
-    ``start``-``end`` longer than ``most`` to ``most``: the breath after the word before and the
-    lead breath before the next are kept; never in a ``held`` span (an event and its reaction,
-    with its breaths). Cuts under :data:`MIN_TIGHTEN_CUT_S` are not made, and a piece
-    left under :data:`MIN_PIECE_S` keeps the cut next to it."""
+    ``start``-``end`` longer than ``most`` to ``keep`` (``sizes`` is ``(most, keep, piece)``):
+    the breath after the word before and the lead breath before the next are kept; never in a
+    ``held`` span (an event and its reaction, with its breaths). Cuts under
+    :data:`MIN_TIGHTEN_CUT_S` are not made, and a piece left under ``piece`` keeps the cut next
+    to it."""
+    most, keep, piece = sizes
     cuts: list[tuple[float, float]] = []
     for a, b, _ends in talk.gaps:
         if a <= start or b >= end or b - a <= most + EPS:
             continue  # the silence before or after the words of the clip is left as it is
-        parts = [(a + most - lead, b - lead)]
+        parts = [(a + keep - lead, b - lead)]
         for g0, g1, _kinds in held:
             parts = [
                 q
@@ -1936,7 +1973,7 @@ def _pause_cuts(
     while cuts:  # a piece too short keeps the cut next to it (the smaller one, inside a clip)
         bounds = [start, *(x for c in cuts for x in c), end]
         pieces = zip(bounds[::2], bounds[1::2], strict=True)
-        short = [i for i, (p0, p1) in enumerate(pieces) if p1 - p0 < MIN_PIECE_S]
+        short = [i for i, (p0, p1) in enumerate(pieces) if p1 - p0 < piece]
         if not short:
             break
         i = short[0]

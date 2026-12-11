@@ -250,8 +250,9 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
      exact source range), `remove` (`id`), `move` (`id`, `to`), `trim` (`id`, `start`?,
      `end`? in source seconds, or `start_delta`/`end_delta`; without `exact` the edges it moves are sticky), `cut_range`/`keep_range`
      (`edit_from`, `edit_to`), `shorten` (`seconds`, `from`?: `start`, `end`, `each`,
-     `evenly`; the edges it moves are sticky; an edge that would fall in a dialogue stretch or event moves to the span's edge, so that clip gives less), `tighten` (`max_pause`? default 1 s, `ids`?: shortens pauses between words
-     inside clips; the clips become exact pieces), `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
+     `evenly`; the edges it moves are sticky; an edge that would fall in a dialogue stretch or event moves to the span's edge, so that clip gives less), `tighten` (`mode`?: `dead_air`, the default, cuts pauses over `max_pause`? (2 s, 2-10) to a 1 s beat
+     and leaves no piece under 4 s, or `every_pause` shrinks each pause over `max_pause` (1 s, 0.6-10) to it, no piece under 1.5 s; `ids`?;
+     the clips become exact pieces), `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
      `desc`?). Ids are `h001` or a row's `id`; positions count from 1; `"exact": true` (on
      `add`, `trim`, the range ops and `shorten`) cuts at exactly the times given.
      `outputs.line` is the result for the user. The AI Chat's `color` and `set_output` ops are

@@ -477,10 +477,11 @@ def test_at_8192_a_plain_turn_keeps_its_moments_and_an_output_turn_pays_for_its_
     every turn; the turn-only rule of a message that names an export setting costs it a row.
     The color op's rule is turn-only too (#1410): 3 more rows on a turn without it, and a color
     turn lists what it did when every turn had the rule (4 and 18). The JSON propose_edit line
-    names both ops, which costs a plain JSON turn a row (21 without). A native turn lists at
-    least context.MIN_MOMENTS (#1478: 7, 5 and 4 before)."""
+    names both ops, which costs a plain JSON turn a row; the shorter tighten line gives it back
+    (#1711: 20 before). A native turn lists at least context.MIN_MOMENTS (#1478: 7, 5 and 4
+    before)."""
     assert listed("x") == context.MIN_MOMENTS == 10
-    assert listed("x", json_mode=True) == 20
+    assert listed("x", json_mode=True) == 21
     assert listed("make it vertical with captions") == 10
     assert listed("make it vertical with captions", json_mode=True) == 19
     assert listed("colour") == 10
@@ -806,8 +807,9 @@ def test_at_8192_earlier_turns_give_way_to_the_minimum_moments_and_the_page_is_t
 
 def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192() -> None:
     """#1478: propose_edit's ops are an anyOf of the ops with their required fields only (no
-    descriptions); a suggestion's ops stay plain objects, so the tools cost 2260 tokens of an
-    8192 context (1356 with plain objects). set_output lists its six settings as optional."""
+    descriptions); a suggestion's ops stay plain objects, so the tools cost 2286 tokens of an
+    8192 context (1356 with plain objects). set_output lists its six settings as optional, and
+    tighten its mode (#1711: 2226 before)."""
     propose = next(t for t in toolcalls.TOOLS if t["function"]["name"] == "propose_edit")
     props = propose["function"]["parameters"]["properties"]
     schemas = {s["properties"]["op"]["enum"][0]: s for s in props["ops"]["items"]["anyOf"]}
@@ -824,4 +826,8 @@ def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192
     assert set(out["properties"]) == {"op", *ops.OUTPUT_FIELDS}
     assert len(ops.OUTPUT_FIELDS) == 6
     assert out["properties"]["transition"]["enum"] == ["cut", "fade"]
-    assert context.budget(8192, toolcalls.TOOLS).tools == 2260
+    tighten = schemas["tighten"]  # its mode is optional, the default first (#1711)
+    assert tighten["required"] == ["op"]
+    assert set(tighten["properties"]) == {"op", "mode"}
+    assert tighten["properties"]["mode"] == {"type": "string", "enum": ["dead_air", "every_pause"]}
+    assert context.budget(8192, toolcalls.TOOLS).tools == 2286

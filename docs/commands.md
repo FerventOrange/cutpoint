@@ -2446,9 +2446,11 @@ sequence row by its `id` from `sequence show`. The ops:
   Each edge it moves on a plain clip is sticky, so the export does not finish the utterance it
   cut into and continuous talk loses the seconds asked; an edge that would fall in a dialogue
   stretch or event moves to the span's edge, so that clip gives less.
-- `{"op": "tighten", "max_pause"?, "ids"?}`: shortens every pause between words inside a clip
-  that is longer than `max_pause` (default 1 s, 0.6-10) to `max_pause`, in the clips `ids`
-  (default: all). No word is cut and the breaths before and after the words stay; pauses
+- `{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`: cuts the pauses between words inside the
+  clips `ids` (default: all). `mode` `dead_air` (the default) cuts each pause longer than
+  `max_pause` (default 2 s, 2-10) down to a 1 s beat and leaves no piece under 4 s, so
+  exchanges stay whole; `every_pause` shrinks each pause longer than `max_pause` (default 1 s,
+  0.6-10) to `max_pause` and leaves no piece under 1.5 s. No word is cut and the breaths before and after the words stay; pauses
   inside an event and its reaction stay too. Each tightened clip becomes exact pieces at its planned edges (the first
   keeps its id, all keep its label), joined with hard cuts. Exact clips and clips without a
   transcript stay as they are; no pause to cut is an error.
