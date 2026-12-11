@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `cutpoint cache --prune` also removes profile discovery and 360 check cache files of an older prompt or format version (answers of another model stay), and the 360 check drops such verdicts (#1284).
+
 - Action-cam laughter and yells are heard with the same sound classes as the reactions step, now also baby laughter, applause, bellows and battle cries; the next `analyze` reads each source's voice layer again (#1479).
 - `assemble --model` and the Captions model choice of `cutpoint ui` are removed: burned-in captions come from the clips' subtitles, so no model transcribes them (#1481).
 - Cutpoint now needs Python 3.13 (#1487).
@@ -41,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Kill feeds and banners in Chinese, Japanese, Thai and Indic scripts, names and words read with or without their accents, and transcript keywords in non-Latin scripts are matched correctly; such footage is interpreted again once (#1095).
+- Vision prompts no longer name screens of particular games, so the event windows of games with kills and the cached vision ratings are read again once (#1222).
+- Transcripts, subtitles and waveforms of .ts and .mpg recordings whose sound starts after the picture line up with the video again; such recordings are transcribed again once (#1064).
 - In the Models tab, keyboard focus moves to the vision provider after Allow instead of falling to the page, and the volume, chat suggestions, video frames and Other styles groups are native fieldsets (#1620, #1563).
 - The dialogue reader sees each transcript line's time, so it sizes talk stretches better, and its stretches no longer overlap or last under 8 s; dialogue is read again once (#1479).
 - Discovery's top-up step recognises menus over letterboxed gameplay the same way the main pass does (#1594).

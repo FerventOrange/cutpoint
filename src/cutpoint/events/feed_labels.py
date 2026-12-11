@@ -100,7 +100,7 @@ _DEFS = (
     "(objective, location name, status line, 'friendly fire active').\n"
     "- banner: large centred text announcing a phase or result (round won, action phase, "
     "1 vs 4).\n"
-    "- menu: menu, lobby, settings or loadout screen text.\n"
+    "- menu: menu, waiting, settings, loadout or spawn select screen text.\n"
     "- readout: numbers that stay in one place and change value (health, ammo, speed, match "
     "score, timer, FPS).\n"
     "- other: anything else, or nothing there.\n"

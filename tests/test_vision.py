@@ -826,7 +826,7 @@ def test_the_keys_of_models_without_a_profile_are_unchanged():
     times = vision._frame_times(0, 4, 3)
     assert vision.rating_key("qwen3-vl:8b", "action-cam", times) == "f6fb7825d9@1.000,2.000,3.000"
     assert vision.rating_key("qwen3-vl:8b", "gaming", times) == (
-        "5c3d81f65e@1.000,2.000,3.000"  # other styles keep theirs
+        "4dbcfc50ab@1.000,2.000,3.000"  # other styles keep theirs
     )
 
 
@@ -1180,7 +1180,9 @@ def test_the_stats_do_not_change_the_rating_or_its_cache_key(monkeypatch, src):
     timed = vision.VisionRater(url="http://127.0.0.1:1", model="m").rate(src, 0, 4, "gaming")
     assert plain == timed == vision.VisionResult(7.0, "big jump")
     key = vision.rating_key("m", "gaming", [1.0, 2.0], provider="ollama", host="h:1")
-    assert key == "4b396e663a@1.000,2.000"  # as before #909 (rating_key is not touched)
+    assert (
+        key == "c933976324@1.000,2.000"
+    )  # #909 changed no key; #1222 reworded the prompt, so it was re-keyed once
 
 
 def test_a_cache_hit_makes_no_call(monkeypatch, src):

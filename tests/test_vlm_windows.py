@@ -196,14 +196,39 @@ V5_KEY = {"frames": 14, "h": 606, "transcript": True, "hints": True, "prompt": 5
 
 def test_both_game_prompts_are_re_keyed_apart():
     """#1085 A164: the prompts no longer ask for audio, so both variants are described again,
-    under numbers they never shared (combat 7, neutral 8)."""
+    under numbers they never shared (combat 7, neutral 8); #1222 moved combat to 9."""
     combat = vw.VlmParams().key(vw.game_prompt("some-game", None, combat=True))
     neutral = vw.VlmParams().key(vw.game_prompt("some-game", None))
-    assert json.dumps(combat) == json.dumps({**V5_KEY, "prompt": 7})
-    assert vw.COMBAT_PROMPT_VERSION == 7
+    assert json.dumps(combat) == json.dumps({**V5_KEY, "prompt": 9})
+    assert vw.COMBAT_PROMPT_VERSION == 9
     assert neutral == {**V5_KEY, "prompt": 8} and neutral != combat
     assert neutral["prompt"] == vw.PROMPT_VERSION == 8
     assert neutral == vw.VlmParams().key()  # no prompt: the neutral one
+
+
+def test_vision_prompts_name_no_game_screens():
+    """#1222: the combat hype line, the rating, HUD map and feed label prompts name no game."""
+    from cutpoint import vision  # noqa: PLC0415
+    from cutpoint.events import feed_labels, hud_map  # noqa: PLC0415
+
+    texts = {
+        "combat hype": vw.HYPE_COMBAT,
+        "rating": vision._PROMPT + vision._RETRY_PROMPT,
+        "hud map": hud_map._PROMPT + "".join(hud_map._WANTED_DEFS.values()) + hud_map._IGNORE_DEFS,
+        "feed labels": feed_labels._PROMPT,
+    }
+    for name, text in texts.items():
+        for word in (
+            "hangar",
+            "killcam",
+            "respawn",
+            "vehicle",
+            "driving",
+            "lobby",
+            "garage",
+            "operator",
+        ):
+            assert word not in text.lower(), (name, word)
 
 
 @pytest.mark.parametrize("combat", [True, False])
@@ -243,7 +268,7 @@ def test_combat_prompt_from_a_project_preset_keeps_the_custom_hash(tmp_path, hom
     gp = vw.game_prompt("verbfeed", load_preset("verbfeed", proj), combat=True)
     assert gp.custom and gp.combat and gp.view == "side-on"
     key = vw.VlmParams().key(gp)
-    assert "gp" in key and "combat" not in key and key["prompt"] == 7
+    assert "gp" in key and "combat" not in key and key["prompt"] == vw.COMBAT_PROMPT_VERSION
 
 
 def test_events_txt_names_the_vision_model(tmp_path: Path):

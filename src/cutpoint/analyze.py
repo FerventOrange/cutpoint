@@ -52,6 +52,7 @@ from cutpoint import (
     runstate,
     scorer,
     selfcheck,
+    stage,
     tsrepair,
     vision_step,
 )
@@ -79,6 +80,7 @@ from cutpoint.ffmpeg_utils import (
     probe,
     read_window_ok,
     source_tracks,
+    ts_clock,
     wav_duration,
 )
 from cutpoint.progress import ANALYZE_STEPS, LABELS, SKIPPABLE
@@ -176,8 +178,13 @@ WAV_HEADER = 44
 # are left out (#685); without it the WAV mixes every track
 MIX_FILE = "audio16k-tracks.json"
 # Written next to the analysis WAV once it is read on the container's clock (a gap in the
-# timestamps is silence, ffmpeg_utils.AUDIO_CLOCK, #1056); a WAV without it is checked once
+# timestamps is silence, ffmpeg_utils.AUDIO_CLOCK, #1056); a WAV without it is checked once.
+# Version 2: an MPEG-TS/PS WAV keeps the delay of audio that starts after the video (#1064)
 CLOCK_FILE = "audio16k-clock.json"
+CLOCK_VERSION = 2
+# A TS/PS WAV of an older version is extracted again when its audio starts this much (s) or more
+# after the video: it starts that much early (#1064)
+CLOCK_DELAY_S = 0.1
 # The caches made from the analysis WAV and, last, the WAV, removed when it mixed other tracks
 # or left out a gap
 AUDIO_CACHES = ("loudness.json", "transcript-*.json", "fallback-transcript-*.json",
@@ -498,32 +505,55 @@ def _purge_audio(src: Path, cdir: Path, why: str, extra: tuple[str, ...] = ()) -
 def _audio_clock(
     src: Path, info: MediaInfo, offset: float, cdir: Path, tracks: Sequence[int] | None = None
 ) -> None:
-    """Make the cached analysis WAV in ``cdir`` one read on the container's clock (#1056).
+    """Make the cached analysis WAV in ``cdir`` one read on the container's clock (#1056, #1064).
 
     A WAV made before :data:`CLOCK_FILE` existed left out the stretch where a forward jump in
     the timestamps (under tsrepair's limit) was: it is shorter than the source, its read-error
     record (if any) has no ffmpeg message, and the transcript after the jump is early. Such a
     WAV is removed with every cache made from it and the length-only record, so it is
     extracted again once. A WAV of full length, or one cut short by a read error ffmpeg
-    reported, is kept; either way :data:`CLOCK_FILE` is written, so the check is made once.
+    reported, is kept.
+    A WAV of an MPEG-TS/PS whose audio starts :data:`CLOCK_DELAY_S` or more after the video,
+    made before :data:`CLOCK_VERSION` 2, left out that delay (:func:`_delay_lost`): it is
+    removed the same way. Otherwise :data:`CLOCK_FILE` is written, so the check is made once.
     ``info`` is the probe of the file the WAV is read from (the copy of a repaired source);
     the WAV is measured against the end of the ``tracks`` it mixes (:func:`_audio_end`).
     """
     wav = cdir / "audio16k.wav"
-    if not wav.exists() or (cdir / CLOCK_FILE).exists():
+    if not wav.exists():
         return
-    short = (_audio_end(info, tracks) - offset) - wav_duration(wav)
-    saved = load_read_errors(cdir)
-    if short > SHORTFALL_FLOOR_S and not (saved and saved.get("messages")):
-        why = f"left out {short:.1f} s where the timestamps jump"
-        _purge_audio(src, cdir, why, extra=(READ_ERRORS_FILE,))
-        return  # gone: its extract writes the record; kept: the next run checks again
+    mark = cdir / CLOCK_FILE
+    record = (cache.load_json(mark) or {}) if mark.exists() else None
+    if isinstance(record, dict) and record.get("version") == CLOCK_VERSION:
+        return
+    if record is None:  # before the clock file: the gap check
+        short = (_audio_end(info, tracks) - offset) - wav_duration(wav)
+        saved = load_read_errors(cdir)
+        if short > SHORTFALL_FLOOR_S and not (saved and saved.get("messages")):
+            why = f"left out {short:.1f} s where the timestamps jump"
+            _purge_audio(src, cdir, why, extra=(READ_ERRORS_FILE,))
+            return  # gone: its extract writes the record; kept: the next run checks again
+    delay = _delay_lost(src, info)
+    if delay:
+        _purge_audio(src, cdir, f"started {delay:.2f} s early (its sound starts after the picture)")
+        return
     _write_clock(cdir)
+
+
+def _delay_lost(src: Path, info: MediaInfo) -> float:
+    """How far (s) the audio of ``src`` starts after its video when an analysis WAV made
+    before :data:`CLOCK_VERSION` 2 left that out (an MPEG-TS/PS, or the timeline copy of one,
+    whose audio starts :data:`CLOCK_DELAY_S` or more late, #1064); 0 otherwise."""
+    delay = info.astart - info.vstart
+    if delay < CLOCK_DELAY_S:
+        return 0.0
+    repaired = stage.timeline_copy(str(remap_source(src))) is not None
+    return delay if ts_clock(info) or repaired else 0.0
 
 
 def _write_clock(cdir: Path) -> None:
     """Record that the WAV in ``cdir`` was read on the container's clock."""
-    cache.save_json(cdir / CLOCK_FILE, {"version": 1})
+    cache.save_json(cdir / CLOCK_FILE, {"version": CLOCK_VERSION})
 
 
 SOURCE_STAGES = ("probe_s", "audio_extract_s", "loudness_s", "transcribe_s", "scenes_s")
