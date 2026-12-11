@@ -376,8 +376,9 @@ def test_the_rules_say_which_times_are_of_the_edit() -> None:
     assert "Times are source seconds; row at, in_edit: edit seconds." in context.RULES
 
 
-# the rule texts as of main 63f68ab (#1470 leaves them as they are)
-CONTEXT_RULES_SHA256 = "c8238956d623b7eb130f69f247e52ba0f566ca6967b4399e3133d59f8054150c"
+# the rule texts as of main 63f68ab (#1470 leaves them as they are); #1711 changed the tighten
+# line of context.RULES
+CONTEXT_RULES_SHA256 = "9cc13dcd6824e8b394b6cbcc2447b366a81f64b878c46687d9743564d6e90ec2"
 WORDS_RULES_SHA256 = "32af6b00de135075581c19662f87371d8bc058f59505901ff42daf4182669469"
 
 

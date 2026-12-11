@@ -97,7 +97,7 @@ Positions count from 1. Ops:
 (seconds; negative: earlier)
 - {"op": "cut_range", "edit_from": 0, "edit_to": 300}  or keep_range; seconds of the edited video
 - {"op": "shorten", "seconds": 30, "from": "start" | "end" | "each" | "evenly"}
-- {"op": "tighten", "max_pause": 1, "ids": ["m3"]}  shortens pauses inside clips (both optional)
+- {"op": "tighten", "ids": ["m3"]}  cuts dead air inside clips (ids optional)
 - {"op": "order", "ids": ["m3", "m1", "m2"]}  (every sequence moment once)
 - {"op": "sort", "by": "time" | "score" | "length", "desc": true}
 Every len is seconds as the clip will export, its end at the end of the phrase. Sequence rows \

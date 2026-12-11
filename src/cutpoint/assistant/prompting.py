@@ -43,6 +43,11 @@ TIGHTEN_RULE = (
     "\nThe user asks to remove pauses: use tighten (ids: only the clips they name), not shorten "
     "or cut_range."
 )
+# The late rule of a turn that asks to cut every pause (:attr:`intent.Intent.every_pause`, #1711)
+EVERY_PAUSE_RULE = (
+    '\nThe user asks to cut every pause: use tighten with "mode": "every_pause" (ids: only the '
+    "clips they name), not shorten or cut_range."
+)
 
 
 # The late rule of a turn that names an export setting (:attr:`intent.Intent.output`, #1385)
@@ -80,10 +85,13 @@ def color_rule(read: Intent) -> str:
 
 
 def cut_rule(read: Intent) -> str:
-    """The late rule for the intent ``read`` of a turn that asks to take the pauses out or time
-    off and no advice (a length to cut wins over the pauses); empty for any other turn."""
+    """The late rule for the intent ``read`` of a turn that asks to cut every pause, take the
+    pauses out or time off and no advice (a length to cut wins over the pauses); empty for any
+    other turn."""
     if read.advice:
         return ""
+    if read.every_pause and read.cut_seconds is None:
+        return EVERY_PAUSE_RULE
     if read.tightens and read.cut_seconds is None:
         return TIGHTEN_RULE
     if not read.trims_time:

@@ -718,6 +718,51 @@ def tightens(text: str) -> bool:
     return _wanted(_TIGHTENS, text) or _wanted(_TIGHTEN_VERB, text)
 
 
+# Word-level tightening asked for in so many words (#1711): every pause or silence after a verb
+# that takes it out in the same clause ("cut every pause", "remove all the pauses", "trim each
+# silence"; not "keep all the pauses"), snappy ("make it snappy"; not "too snappy" or "less
+# snappy"), or jump cuts as a verb ("jump cut it", "jump cut every line") or asked for ("add jump
+# cuts", "more jump cuts"; not "the jump cuts feel awkward", "reduce the jump cuts", "the jump
+# cut between clip 2 and 3", "with jump cuts it looks cheap")
+_EVERY_PAUSE = re.compile(
+    rf"(?<![\w-])(?:{_TAKES_OUT}|tighten(?:s|ed|ing)?)(?![\w-])[^.;,!?\n]{{0,30}}?"
+    r"(?<![\w-])(?:every|each|all)\s+(?:(?:the|of\s+the|single)\s+)*(?:pauses?|silences?)"
+    r"(?![\w-])"
+    r"|(?<![\w-])(?<!too\s)(?<!less\s)snapp(?:y|ier)(?![\w-])"
+    r"|(?<![\w-])(?<!\bthe\s)(?<!\ba\s)(?<!\ban\s)(?<!\bthat\s)(?<!\bthis\s)(?<!\bone\s)"
+    r"(?<!\bany\s)jump[ -]?cut(?:ting)?\s+(?:it|this|that|them|the|every|each|all|between)\b"
+    r"|(?<![\w-])(?:add(?:s|ing)?|use|more)\s+(?:some\s+|more\s+)?jump[ -]?cuts?"
+    r"(?![\w-])",
+    re.I,
+)
+# Below this a pause length the message names ("the pauses down to 1 second", "pauses over 1.5
+# s") cuts word by word: every_pause; the dead_air default's threshold (ops.DEAD_AIR_S)
+WORD_LEVEL_PAUSE_S = 2.0
+
+
+def every_pause(text: str) -> bool:
+    """Whether an English message asks to cut every pause, word by word: "cut every pause",
+    "remove all the pauses", "make it snappy", "jump cut it", or a request to take the pauses
+    out (:func:`tightens`) that names a pause length under :data:`WORD_LEVEL_PAUSE_S` ("trim the
+    pauses down to 1 second"); not negated ("not too snappy", "don't cut every pause") and not
+    with a pause length of :data:`WORD_LEVEL_PAUSE_S` or more ("cut all pauses over 2 s"). Such a
+    turn gets the word-level late rule (``prompting.cut_rule``); dead air alone does not (#1711).
+    A length in English units, other than one of the pauses, takes time off instead, as in
+    :func:`tightens`."""
+    if _NUM_UNIT.search(_PAUSE_LENGTH.sub(" ", text)):  # a length to cut: shorten
+        return False
+    named = [
+        _count(m.group(1) or m.group(3))
+        for m in _PAUSE_LENGTH.finditer(text)
+        if not (m.group(2) or m.group(4)).lower().startswith("m")
+    ]
+    if any(x >= WORD_LEVEL_PAUSE_S for x in named):  # dead air, whatever every or all says
+        return False
+    if tightens(text) and named:
+        return True
+    return _wanted(_EVERY_PAUSE, text)
+
+
 # Words of an export setting the set_output op sets (#1385), read both here (the request) and in
 # a proposal's summary (``ops.summary_gap``). "vertical" is the footage's in "the vertical drop",
 # "a vertical wall" and the like
@@ -875,7 +920,8 @@ class Intent:
     ``advice_default`` (:func:`advice_by_default`) and ``question`` (the message ends in a question mark)
     record how the regexes read the message, for :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
     ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
-    they read them, as are ``tightens`` (:func:`tightens`) and ``output`` (:func:`outputs`);
+    they read them, as are ``tightens`` (:func:`tightens`), ``every_pause``
+    (:func:`every_pause`) and ``output`` (:func:`outputs`);
     ``output`` and the regexes' ``color`` (:func:`colors`) also set ``edit``. ``mix`` comes from
     the model's reading only (#1478). ``length_bound`` says how ``target_seconds`` bounds the
     sequence (:data:`BOUNDS`)."""
@@ -894,6 +940,7 @@ class Intent:
     trims_time: bool = False
     cut_seconds: float | None = None
     tightens: bool = False
+    every_pause: bool = False
     output: bool = False
     color: bool = False
     length_bound: str = ABOUT
@@ -917,6 +964,7 @@ class Intent:
             trims_time=trims_time(text),
             cut_seconds=cut_seconds(text),
             tightens=tightens(text),
+            every_pause=every_pause(text),
             output=outputs(text),
             color=colors(text),
         )
@@ -968,6 +1016,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         trims_time=regex.trims_time,
         cut_seconds=regex.cut_seconds,
         tightens=regex.tightens,
+        every_pause=regex.every_pause,
         output=regex.output,
         color=regex.color or model.color,
         length_bound=bound,

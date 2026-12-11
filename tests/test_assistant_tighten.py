@@ -1,6 +1,8 @@
-"""The ``tighten`` op (#1386): long pauses between words inside a clip shrink to ``max_pause``,
-breaths kept, never inside a word or an event (a dialogue stretch's pauses shrink too); the clip becomes exact pieces
-at its planned edges. Also the chat's intent words, late rule and summary claims for it.
+"""The ``tighten`` op (#1386): long pauses between words inside a clip shrink, breaths kept,
+never inside a word or an event (a dialogue stretch's pauses shrink too); the clip becomes exact
+pieces at its planned edges. By default only dead air goes (#1711): pauses over 2 s keep a 1 s
+beat and no piece is left under 4 s; ``"mode": "every_pause"`` shrinks every pause over
+``max_pause`` to it. Also the chat's intent words, late rules and summary claims for it.
 
 The words, spans and edges are invented; the clips hidden in a tightened clip are planned by the
 real EdgePlanner over a generated video.
@@ -10,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +21,7 @@ import pytest
 from assistant_helpers import A, B, durations
 from conftest import needs_ffmpeg, write
 from cutpoint import sources
-from cutpoint.assistant import edges, intent, ops, prompting
+from cutpoint.assistant import context, edges, intent, ops, prompting
 from cutpoint.assistant.intent import Intent
 from cutpoint.boundaries import SpeechSettings
 
@@ -86,9 +89,14 @@ def row(sid: str = "c1", start: float = 9.5, end: float = 17.5, **kw: Any) -> di
     return {"id": sid, "source": A, "start": start, "end": end, "label": "talk", **kw}
 
 
-def tighten(seq, op=None, planner=None):
+EVERY = {"mode": "every_pause"}
+
+
+def tighten(seq, op=None, planner=None, mode="every_pause"):
+    """The op over ``seq``; every pause unless ``mode`` (None: the op's default, dead air)."""
     planner = planner or Planner({A: WORDS})
-    return ops.apply_ops(seq, [{"op": "tighten", **(op or {})}], [], durations(), planner=planner)
+    item = {"op": "tighten", **({"mode": mode} if mode else {}), **(op or {})}
+    return ops.apply_ops(seq, [item], [], durations(), planner=planner)
 
 
 def total(rows, planner) -> float:
@@ -128,8 +136,8 @@ def test_the_line_counts_pauses_clips_and_the_seconds_removed_as_planned() -> No
     removed = total(seq, planner) - total(out.after, planner)
     assert removed == pytest.approx(2.0)
     assert out.adjustments == [
-        "Tightened 1 clip: cut 1 pause over 1 s, 2 s in all; each cut splits its clip into "
-        "exact pieces."
+        "Tightened 1 clip: cut 1 pause over 1 s, 2 s in all, leaving 2 pieces (shortest "
+        "2.3 s), each joined by a hard cut."
     ]
 
 
@@ -138,15 +146,32 @@ def test_max_pause_sets_what_is_kept_and_a_smaller_one_cuts_more() -> None:
     assert len(out.after) == 3  # the 1.1 s pause loses 0.5 s now
     cut = 17.5 - 9.5 - sum(r["end"] - r["start"] for r in out.after)
     assert cut == pytest.approx((3.0 - 0.6) + (1.1 - 0.6))
-    assert "cut 2 pauses over 0.6 s" in out.adjustments[0]
+    assert "cut all 2 pauses over 0.6 s" in out.adjustments[0]
 
 
-@pytest.mark.parametrize("value", [0.5, 10.5, -1, "1"])
-def test_max_pause_out_of_bounds_is_an_error_naming_them(value: Any) -> None:
-    err = tighten([row()], {"max_pause": value}).error
+@pytest.mark.parametrize(
+    ("mode", "value", "bounds"),
+    [
+        ("every_pause", 0.5, "0.6 to 10 seconds in every_pause mode"),
+        ("every_pause", 10.5, "0.6 to 10 seconds in every_pause mode"),
+        ("every_pause", -1, "0.6 to 10 seconds in every_pause mode"),
+        ("every_pause", "1", None),
+        (None, 1.5, "2 to 10 seconds in dead_air mode"),  # dead air: only upward (#1711)
+        (None, 1.0, "2 to 10 seconds in dead_air mode"),
+        ("dead_air", 10.5, "2 to 10 seconds in dead_air mode"),
+    ],
+)
+def test_max_pause_out_of_bounds_is_an_error_naming_them(mode, value: Any, bounds) -> None:
+    err = tighten([row()], {"max_pause": value}, mode=mode).error
     assert err is not None and "max_pause" in err
-    if not isinstance(value, str):
-        assert "0.6 to 10 seconds" in err
+    if bounds:
+        assert bounds in err
+
+
+@pytest.mark.parametrize("mode", ["word", "", 1, True])
+def test_an_unknown_mode_is_an_error_naming_the_modes(mode: Any) -> None:
+    err = tighten([row()], {"mode": mode}).error
+    assert err == "op 1 (tighten): mode must be one of dead_air, every_pause"
 
 
 def test_a_cut_never_falls_inside_a_word() -> None:
@@ -247,7 +272,7 @@ def test_a_clip_hidden_in_a_tightened_clip_never_plays(
     ]
     before = planner.plan(seq)
     assert before["in"][0] == before["in"][1]  # hidden: the export drops it
-    op = {"op": "tighten"} | ({"ids": ids} if ids else {})
+    op = {"op": "tighten", **EVERY} | ({"ids": ids} if ids else {})
     out = ops.apply_ops(seq, [op], [], _durations(src), planner=planner)
     assert out.error is None
     cut = inside == (3.2, 3.8)  # in the cut pause: it would play, so it goes
@@ -280,8 +305,10 @@ def test_a_clip_another_clip_overlaps_is_left_as_it_was(
     """The export does not separate an exact piece from a clip that overlaps it: "d" would get
     its raw range back and play the pieces' footage again. So "c1" is left as it was, with "d"
     and "in" (still hidden by both); the other clip is tightened and the line counts only its
-    cut. Named alone, "c1" is an error saying why (EdgePlanner, R9)."""
+    cut. Named alone, "c1" is an error saying why (EdgePlanner, R9). Its piece before "d" is
+    1.15 s: the smallest piece is lowered so that it would be cut."""
     planner, src = _real_planner(video, home, monkeypatch)
+    monkeypatch.setattr(ops, "MIN_PIECE_S", 0.5)
     other = str(shutil.copy(video, video.with_name("other.mp4")))
     seq = [
         {"id": "c1", "source": src, "start": 0.5, "end": 8.5, "label": "talk"},
@@ -293,7 +320,7 @@ def test_a_clip_another_clip_overlaps_is_left_as_it_was(
     assert before["d"][1] > before["d"][0] and before["in"][0] == before["in"][1]
     assert before["d"][0] == before["c1"][1]  # "d" overlaps "c1" raw; the plan separates them
     times = ops.Durations({src: 10.0, other: 10.0}, lambda _p: None)
-    out = ops.apply_ops(seq, [{"op": "tighten"}], [], times, planner=planner)
+    out = ops.apply_ops(seq, [{"op": "tighten", **EVERY}], [], times, planner=planner)
     assert out.error is None
     assert out.after[:3] == seq[:3] and out.range_removed == []
     assert [r.get("exact") for r in out.after[3:]] == [True, True]
@@ -301,11 +328,12 @@ def test_a_clip_another_clip_overlaps_is_left_as_it_was(
     assert {k: planned[k] for k in ("c1", "d", "in")} == {k: before[k] for k in ("c1", "d", "in")}
     kept = sum(e - s for s, e in planned.values())
     assert sum(e - s for s, e in before.values()) - kept == pytest.approx(2.0)
-    assert out.adjustments[0] == (
-        "Tightened 1 clip: cut 1 pause over 1 s, 2 s in all; each cut splits its clip into "
-        "exact pieces; 1 clip overlaps another clip, left as it was."
+    assert out.adjustments[0].startswith("Tightened 1 clip: cut 1 pause over 1 s, 2 s in all")
+    assert out.adjustments[0].endswith(
+        "each joined by a hard cut; 1 clip overlaps another clip, left as it was."
     )
-    out = ops.apply_ops(seq, [{"op": "tighten", "ids": ["c1"]}], [], times, planner=planner)
+    item = {"op": "tighten", **EVERY, "ids": ["c1"]}
+    out = ops.apply_ops(seq, [item], [], times, planner=planner)
     assert out.error == (
         "op 1 (tighten): no pause over 1 s inside the clips named to cut; 1 clip overlaps "
         "another clip, left as it was; tell the user"
@@ -327,7 +355,7 @@ def test_a_clip_only_a_gone_hidden_clip_held_goes_too(
     ]
     before = planner.plan(seq)
     assert before["d"][0] == before["d"][1] and before["in"][0] == before["in"][1]
-    op = {"op": "tighten"} | ({"ids": ids} if ids else {})
+    op = {"op": "tighten", **EVERY} | ({"ids": ids} if ids else {})
     out = ops.apply_ops(seq, [op], [], _durations(src), planner=planner)
     assert out.error is None
     assert sorted(out.range_removed) == ["d", "in"]
@@ -369,15 +397,19 @@ def test_ids_tighten_only_those_clips_and_an_unknown_id_is_an_error() -> None:
     assert "ids must be" in (tighten(seq, {"ids": "c2"}).error or "")
 
 
-def test_a_piece_under_half_a_second_keeps_the_cut_next_to_it() -> None:
-    # the clip starts just before a word's end: its first piece would be 0.46 s
+def test_a_piece_under_a_second_and_a_half_keeps_the_cut_next_to_it() -> None:
+    # the cut runs 10.85-13.85: a clip from 9.4 would leave a first piece of 1.45 s
     words = [word(10.0, 10.4), word(14.0, 14.5)]
     planner = Planner({A: words})
-    out = tighten([row(start=10.39, end=15.0)], {"max_pause": 0.6}, planner)
-    assert out.error is not None and "no pause" in out.error
-    out = tighten([row(start=10.3, end=15.0)], {"max_pause": 0.6}, planner)
+    out = tighten([row(start=9.4, end=16.0)], {"max_pause": 0.6}, planner)
+    assert out.error == (
+        "op 1 (tighten): the pauses over 0.6 s inside the clips would leave a piece under 1.5 s; "
+        "tell the user"
+    )
+    out = tighten([row(start=9.3, end=16.0)], {"max_pause": 0.6}, planner)
     assert out.error is None and len(out.after) == 2
-    assert out.after[0]["end"] - out.after[0]["start"] == pytest.approx(0.55)
+    assert out.after[0]["end"] - out.after[0]["start"] == pytest.approx(1.55)
+    assert "(shortest 1.5 s)" in out.adjustments[0]  # 1.55 s
 
 
 def test_the_sequence_cap_is_checked() -> None:
@@ -385,6 +417,85 @@ def test_the_sequence_cap_is_checked() -> None:
     seq = [row(f"k{i}", 9.5, 100.0) for i in range(ops.MAX_SEGMENTS // 20)]
     out = tighten(seq, planner=Planner({A: words}))
     assert out.error == f"the sequence can hold at most {ops.MAX_SEGMENTS} moments"
+
+
+# -- dead air, the default (#1711) -----------------------------------------------------------------
+
+
+def talk(starts_gaps: list[tuple[int, float]], t: float = 20.0) -> list[dict[str, Any]]:
+    """Invented words: per sentence ``(words, pause after it)``, each word 0.3 s with 0.2 s
+    between the words of a sentence; the last word of a sentence ends in a full stop."""
+    out = []
+    for n, after in starts_gaps:
+        for k in range(n):
+            out.append(word(t, t + 0.3, "w." if k == n - 1 else "w"))
+            t += 0.3 + (0.2 if k < n - 1 else after)
+    return out
+
+
+# two exchanges of three sentences (1.5 s between them), 4 s apart, then a 12 s silence and a
+# third exchange, from 20 s of A
+EXCHANGES = talk([(6, 1.5), (5, 1.5), (7, 4.0), (6, 1.5), (4, 1.5), (6, 12.0), (8, 1.5), (5, 0)])
+
+
+def dead_air(seq, op=None, words=EXCHANGES):
+    return tighten(seq, op, Planner({A: words}), mode=None)
+
+
+def gaps(words) -> list[tuple[float, float]]:
+    return [(a["end"], b["start"]) for a, b in pairwise(words)]
+
+
+def test_dead_air_keeps_each_exchange_whole_and_leaves_a_one_second_beat() -> None:
+    clip = row(start=19.5, end=EXCHANGES[-1]["end"] + 0.5)
+    out = dead_air([clip])
+    assert out.error is None
+    pieces = [(r["start"], r["end"]) for r in out.after]
+    assert len(pieces) == 3  # the 4 s gap and the 12 s silence go, the sentences stay
+    assert all(e - s >= ops.DEAD_AIR_PIECE_S for s, e in pieces)
+    for (_s0, e0), (s1, _e1) in pairwise(pieces):
+        a, b = next((a, b) for a, b in gaps(EXCHANGES) if a < e0 and s1 < b)
+        assert b - a > ops.DEAD_AIR_S  # only dead air is cut, never a pause between sentences
+        assert (e0 - a) + (b - s1) == pytest.approx(ops.DEAD_AIR_BEAT_S)
+    cut = (clip["end"] - clip["start"]) - sum(e - s for s, e in pieces)
+    assert cut == pytest.approx((4.0 - 1.0) + (12.0 - 1.0))
+    assert min(e - s for s, e in pieces) == pytest.approx(8.25)
+    assert out.adjustments == [
+        "Tightened 1 clip: cut 2 dead-air pauses over 2 s, 14 s in all, leaving 3 pieces "
+        "(shortest 8.2 s), each joined by a hard cut."
+    ]
+
+
+def test_dead_air_leaves_no_piece_under_four_seconds() -> None:
+    # a 3 s pause with a short line after it: the piece after the cut would be 1.15 s
+    words = talk([(8, 3.0), (2, 0)])
+    out = dead_air([row(start=19.5, end=words[-1]["end"] + 0.2)], words=words)
+    assert out.error == (
+        "op 1 (tighten): the pauses over 2 s inside the clips would leave a piece under 4 s; "
+        "tell the user"
+    )
+    # every pause would cut it, its pieces may be 1.5 s
+    out = tighten([row(start=19.5, end=words[-1]["end"] + 0.7)], planner=Planner({A: words}))
+    assert out.error is None and len(out.after) == 2
+
+
+def test_dead_air_takes_a_longer_max_pause_and_still_keeps_a_one_second_beat() -> None:
+    clip = row(start=19.5, end=EXCHANGES[-1]["end"] + 0.5)
+    out = dead_air([clip], {"max_pause": 5})  # the 4 s gap stays now
+    assert out.error is None and len(out.after) == 2
+    cut = (clip["end"] - clip["start"]) - sum(r["end"] - r["start"] for r in out.after)
+    assert cut == pytest.approx(12.0 - 1.0)
+    assert "cut 1 dead-air pause over 5 s, 11 s in all, leaving 2 pieces" in out.adjustments[0]
+    assert dead_air([clip], {"mode": "dead_air", "max_pause": 2}).after == dead_air([clip]).after
+
+
+def test_every_pause_shrinks_the_sentence_gaps_too() -> None:
+    clip = row(start=19.5, end=EXCHANGES[-1]["end"] + 0.5)
+    out = tighten([clip], planner=Planner({A: EXCHANGES}))
+    assert out.error is None
+    assert len(out.after) > len(dead_air([clip]).after)
+    assert all(r["end"] - r["start"] >= ops.MIN_PIECE_S for r in out.after)
+    assert out.adjustments[0].startswith("Tightened 1 clip: cut all ")
 
 
 # -- the chat --------------------------------------------------------------------------------------
@@ -445,7 +556,7 @@ def test_a_tighten_turn_gets_its_late_rule_and_a_cut_of_seconds_wins() -> None:
         prompting.CUT_RULE.format(seconds=20)
     )
     assert prompting.cut_rule(Intent.from_regex("should I tighten it?")) == ""
-    rule = prompting.cut_rule(Intent.from_regex("trim all pauses down to 1 second"))
+    rule = prompting.cut_rule(Intent.from_regex("remove pauses longer than 3 seconds"))
     assert rule == prompting.TIGHTEN_RULE  # the pauses' length, not time to cut
     assert intent.merge(Intent.from_regex("cut the dead air"), Intent()).tightens
     for text in (
@@ -453,6 +564,19 @@ def test_a_tighten_turn_gets_its_late_rule_and_a_cut_of_seconds_wins() -> None:
         "remove the dead air and shorten it by 30 s",
     ):
         assert prompting.cut_rule(Intent.from_regex(text)) != prompting.TIGHTEN_RULE, text
+
+
+def test_a_dead_air_summary_passes_the_claim_check() -> None:
+    out = dead_air([row(start=19.5, end=EXCHANGES[-1]["end"] + 0.5)])
+    assert out.error is None
+    for summary in (
+        "I removed 2 dead-air pauses.",
+        "Cut out 2 dead-air pauses, 14 s in all.",
+        "Removed the dead air between the exchanges.",
+        "Removed the dead-air pauses.",
+    ):
+        assert ops.summary_gap(summary, out.diff) is None, summary
+    assert ops.summary_gap("Removed the dead air and clip 2.", out.diff) is not None
 
 
 def test_the_summary_of_a_tighten_proposal_passes_the_claim_check() -> None:
@@ -491,3 +615,89 @@ def test_a_tighten_that_makes_the_edit_longer_does_not_suggest_exact() -> None:
         "op 1 (tighten): cutting 2.0 s there makes the exported video longer (the export keeps "
         "a tail on each piece); cut a longer stretch or remove the clip"
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "wanted"),
+    [
+        ("cut every pause", True),
+        ("remove all the pauses", True),
+        ("remove all pauses in clip 2", True),
+        ("trim each silence", True),
+        ("cut every single pause", True),
+        ("make it snappy", True),
+        ("make it snappier", True),
+        ("jump cut the talk", True),
+        ("add jump cuts between the lines", True),
+        ("cut the dead air", False),  # dead air alone: the default
+        ("remove long pauses in clip 3", False),
+        ("tighten it", False),
+        ("make it seamless, not too snappy or boring with dead air", False),
+        ("it's too snappy", False),
+        ("make it less snappy", False),
+        ("don't cut every pause", False),
+        ("remove the jump cuts", False),
+        ("fewer jump cuts please", False),
+        ("there are too many jump cuts", False),
+        ("the jump cuts feel awkward", False),
+        ("I hate the jump cuts", False),
+        ("reduce the jump cuts", False),
+        ("the jump-cuts are too much, put the pauses back", False),
+        ("keep all the pauses and cut clip 2", False),
+        ("leave every pause in, just remove clip 4", False),
+        ("keep every silence but cut the dead air", False),
+        ("jump cut every line", True),
+        ("use more jump cuts", True),
+        # a pause length under the dead-air threshold is word level (#1711), 2 s or more is not
+        ("trim the pauses down to 1 second", True),
+        ("remove pauses over 1.5 s", True),
+        ("cut silences longer than 1 second", True),
+        ("remove pauses longer than 3 seconds", False),
+        ("cut silences over 2 s", False),
+        ("the jump cut between clip 2 and 3 is jarring", False),
+        ("that jump cut it did looks bad", False),
+        ("a jump cut every few seconds is too much", False),
+        ("with jump cuts it looks cheap", False),
+        ("using jump cuts was a mistake", False),
+        # a pause length of 2 s or more is dead air, whatever every or all says (#1711)
+        ("remove all the pauses longer than 2 seconds", False),
+        ("cut all pauses over 2 s", False),
+        ("remove every pause over 3 seconds", False),
+        ("tighten every pause over 2.5 s", False),
+    ],
+)
+def test_the_intent_words_of_every_pause(text: str, wanted: bool) -> None:
+    assert intent.every_pause(text) is wanted
+    assert Intent.from_regex(text).every_pause is wanted
+    assert intent.merge(Intent.from_regex(text), Intent()).every_pause is wanted
+
+
+def test_an_every_pause_turn_gets_the_word_level_rule_and_a_cut_of_seconds_wins() -> None:
+    for text in (
+        "cut every pause",
+        "make it snappy",
+        "trim all pauses down to 1 second",
+        "trim the pauses down to 1 second",
+        "remove pauses over 1.5 s",
+    ):
+        assert prompting.cut_rule(Intent.from_regex(text)) == prompting.EVERY_PAUSE_RULE, text
+    assert '"mode": "every_pause"' in prompting.EVERY_PAUSE_RULE
+    assert "mode" not in prompting.TIGHTEN_RULE
+    assert prompting.cut_rule(Intent.from_regex("cut the dead air")) == prompting.TIGHTEN_RULE
+    for text in (
+        "cut pauses over 3 s",
+        "remove all the pauses longer than 2 seconds",
+        "cut all pauses over 2 s",
+        "remove every pause over 3 seconds",
+        "tighten every pause over 2.5 s",
+    ):
+        assert prompting.cut_rule(Intent.from_regex(text)) == prompting.TIGHTEN_RULE, text
+    assert intent.WORD_LEVEL_PAUSE_S == ops.DEAD_AIR_S
+    for text in ("cut every pause and 20 s off the end", "make it snappy, shorten it by 30 s"):
+        assert prompting.cut_rule(Intent.from_regex(text)) != prompting.EVERY_PAUSE_RULE, text
+    assert prompting.cut_rule(Intent.from_regex("should I cut every pause?")) == ""
+
+
+def test_the_ops_list_shows_tighten_without_max_pause_or_mode() -> None:
+    line = next(x for x in context.RULES.splitlines() if '"tighten"' in x)
+    assert "max_pause" not in line and "mode" not in line
