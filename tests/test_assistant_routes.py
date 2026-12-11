@@ -245,15 +245,22 @@ def test_the_numbering_of_same_named_sources_is_saved_and_kept_over_turns(
         hl["settings"]["inputs"] = [str(f) for f in files]
         cache.save_json(p / "highlights.json", hl)
 
+    def saved_names(folder: Path, turns: int) -> dict[str, str]:
+        """The names once the turn is saved (it shows as done just before)."""
+        deadline = time.monotonic() + 10
+        while len(ai_store.turns(folder)) < turns and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return ai_store.names(folder)
+
     plain = Reply("Fine.", [], {"role": "assistant", "content": "Fine."})
     use(monkeypatch, FakeProvider([plain, plain]))
     sources(day1, day2)
     ask(ui_client, "hello", [])
-    saved = ai_store.names(p)
+    saved = saved_names(p, 1)
     assert saved[str(day1)] == "clip.mp4" and saved[str(day2)] == "clip.mp4 (2)"
     sources(day3, day1, day2)
     ask(ui_client, "again", [])
-    after = ai_store.names(p)
+    after = saved_names(p, 2)
     assert after[str(day1)] == "clip.mp4" and after[str(day2)] == "clip.mp4 (2)"
     assert after[str(day3)] not in saved.values()  # the fixture's own clip.mp4 is numbered too
 
@@ -314,7 +321,7 @@ def test_one_turn_at_a_time_and_cancel_saves_it_without_its_reply(
     )
     # A newer turn finishes while the cancelled one's request is still out: the cancelled
     # turn was saved when it was cancelled, so it stays first.
-    assert ask(ui_client, "again", [])["status"] == "done"
+    assert ask(ui_client, "again", seq)["status"] == "done"
     release.set()
     turn = ui_client.app.state.assistant.get(str(ui.project_dir("cli")), tid)
     assert turn.done.wait(10)
