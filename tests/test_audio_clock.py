@@ -1,5 +1,6 @@
 """The analysis audio and the waveform follow the container's clock: a forward gap in a TS's
-timestamps is silence in them, not cut out (#1056)."""
+timestamps is silence in them, not cut out (#1056), and audio that starts after the video starts
+that late in them, in an MPEG-TS/PS too (#1064)."""
 
 from __future__ import annotations
 
@@ -12,13 +13,15 @@ import pytest
 
 from _tsmedia import PART_S, join_parts, make_part
 from conftest import ffmpeg_found, media_info
-from cutpoint import analyze, cache, envelope, tsrepair
+from cutpoint import analyze, cache, envelope, ffmpeg_utils, stage, tsrepair
 from cutpoint.ffmpeg_utils import (
     AUDIO_CLOCK,
+    decode_pcm_args,
     extract_audio,
     find_tool,
     probe,
     read_pcm_window,
+    video_clock_args,
     wav_duration,
 )
 from cutpoint.sources import READ_ERRORS_FILE
@@ -36,20 +39,30 @@ def media(tmp_path_factory) -> dict[str, Path]:
     d = tmp_path_factory.mktemp("audio-clock-media")
     a, b = make_part(d, "a.ts"), make_part(d, "b.ts")
     a2 = make_part(d, "a2.ts", tracks=2)
-    mkv = d / "delayed.mkv"  # the audio starts 0.5 s after the video
-    subprocess.run(
-        [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-itsoffset", "0.5",
-         "-i", str(a), "-map", "0:v", "-map", "1:a", "-c", "copy", str(mkv)],
-        check=True,
-    )  # fmt: skip
     return {
         "normal": a,
         "back": join_parts(d / "back.ts", a, b),
         "small": join_parts(d / "small.ts", a, make_part(d, "s.ts", off=3.9)),
         "gap5": join_parts(d / "gap5.ts", a, make_part(d, "g.ts", off=9)),
         "gap5_2tr": join_parts(d / "gap5-2tr.ts", a2, make_part(d, "g2.ts", off=9, tracks=2)),
-        "delayed": mkv,
+        # the audio starts 0.5 s after the video
+        "delayed": _delay(a, d / "delayed.mkv"),
+        "delayed_ts": _delay(a, d / "delayed.ts", "mpegts"),
+        "delayed_ps": _delay(make_part(d, "p.mpg", fmt="mpeg"), d / "delayed.mpg", "mpeg"),
+        "delayed_2tr": _delay(a2, d / "delayed-2tr.ts", "mpegts", tracks=2),
     }
+
+
+def _delay(src: Path, out: Path, fmt: str | None = None, tracks: int = 1) -> Path:
+    """A copy of ``src`` whose audio tracks start 0.5 s after its video."""
+    maps = [a for i in range(tracks) for a in ("-map", f"1:a:{i}")]
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(src), "-itsoffset", "0.5",
+         "-i", str(src), "-map", "0:v", *maps, "-c", "copy", *(["-f", fmt] if fmt else []),
+         str(out)],
+        check=True,
+    )  # fmt: skip
+    return out
 
 
 def _samples(wav: Path) -> np.ndarray:
@@ -89,11 +102,62 @@ def test_audio_without_a_forward_gap_is_as_long_as_before(media, tmp_path, name,
     assert _rms(wav, 0.5, PART_S - 0.5) > 200
 
 
-def test_audio_that_starts_after_the_video_starts_with_silence(media, tmp_path):
-    wav, _ = _extract(media["delayed"], tmp_path)
+def _onset(x: np.ndarray, t0: float = 0.0, rate: int = 16000) -> float:
+    """Time (s) of the first loud sample of ``x``, which starts at ``t0``."""
+    return t0 + int(np.argmax(np.abs(x) > 2000)) / rate
+
+
+@pytest.mark.parametrize("name", ["delayed", "delayed_ts", "delayed_ps", "delayed_2tr"])
+def test_audio_that_starts_after_the_video_starts_with_silence(media, tmp_path, name):
+    info = probe(media[name])
+    assert info.astart - info.vstart == pytest.approx(0.5, abs=0.05)
+    wav, _ = _extract(media[name], tmp_path)
 
     assert _rms(wav, 0.0, 0.45) < 5
     assert _rms(wav, 0.7, 3.5) > 200
+    assert _onset(_samples(wav)) == pytest.approx(0.5, abs=0.1)
+    assert wav_duration(wav) == pytest.approx(0.5 + PART_S, abs=0.15)  # to the audio's end
+
+
+def test_a_seeked_read_of_a_ts_keeps_the_delay(media, tmp_path):
+    """#1064: an audio-only read starts the TS's clock where the audio starts, so a seek lands
+    the delay late; the video read with it keeps the seek on the file's clock."""
+    src = media["delayed_ts"]
+    info = probe(src)
+    wav, _ = _extract(src, tmp_path, start=0.2)
+
+    assert _onset(_samples(wav), 0.2) == pytest.approx(0.5, abs=0.1)
+    assert wav_duration(wav) == pytest.approx(0.5 + PART_S - 0.2, abs=0.15)
+    got = np.frombuffer(read_pcm_window(src, info, 0.2, 2.2), dtype="<i2").astype(np.float64)
+    assert _onset(got, 0.2) == pytest.approx(0.5, abs=0.1)
+    assert len(got) == pytest.approx(2.0 * 16000, abs=0.05 * 16000)  # the window, no more
+
+
+def test_only_a_ts_or_ps_read_reads_the_video_too(monkeypatch, tmp_path):
+    """MP4, MKV and the rest keep the commands they had; a TS/PS gets the discarded video, with
+    the window's length on it too."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        ffmpeg_utils, "run_progress", lambda args, *_a, **_k: calls.append(args) or None
+    )
+    monkeypatch.setattr(Path, "replace", lambda self, dst: dst)
+    for container in ("mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "mpegts", "mpeg"):
+        info = media_info(tmp_path / "v", 12.0, container=container)
+        extract_audio(info.path, tmp_path / "audio16k.wav", info, tracks=(0,))
+    plain = ["-map", "0:a:0", "-af", AUDIO_CLOCK, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
+    assert [c[c.index("-vn") + 1 : -1] for c in calls[:2]] == [plain, plain]
+    for c in calls[2:]:
+        assert c[-len(video_clock_args()) :] == video_clock_args()
+        assert c[c.index("-vn") + 1 : -1 - len(video_clock_args())] == plain
+
+    assert "null" not in decode_pcm_args("v.mkv", sr=16000, start=1.0, duration=2.0)
+    ts = decode_pcm_args("v.ts", sr=16000, start=1.0, duration=2.0, video=True)
+    assert ts[-9:] == ["-map", "0:V:0?", "-c:v", "copy", "-t", "2.000", "-f", "null", "-"]
+    assert ts[ts.index("-i") + 1 : ts.index("-i") + 4] == ["v.ts", "-t", "2.000"]
+    assert "null" not in envelope.ffmpeg_args("a.mkv", 2)
+    assert envelope.ffmpeg_args("a.ts", 2, video=True)[-len(video_clock_args()) :] == (
+        video_clock_args()
+    )
 
 
 def test_a_seeked_extract_is_as_long_as_the_rest_of_the_file(media, tmp_path):
@@ -147,6 +211,15 @@ def test_the_waveform_follows_the_clock_too(media):
     assert seconds == pytest.approx(probe(media["gap5"]).duration, abs=0.1)
 
 
+def test_the_waveform_of_a_ts_keeps_the_delay_of_its_audio(media):
+    done = subprocess.run(
+        [find_tool("ffmpeg"), *envelope.ffmpeg_args(str(media["delayed_ts"]), video=True)[1:]],
+        capture_output=True, check=True,
+    )  # fmt: skip
+    pcm = np.frombuffer(done.stdout, dtype="<i2")
+    assert _onset(pcm, rate=envelope.RATE) == pytest.approx(0.5, abs=0.1)
+
+
 # --- caches made before the audio followed the clock --------------------------------------------
 
 
@@ -192,7 +265,7 @@ def test_a_wav_of_full_length_is_kept_and_marked(tmp_path):
     analyze._audio_clock(Path("a.ts"), media_info(Path("a.ts"), 25.0), 0.0, cdir)
 
     assert {p.name for p in cdir.iterdir()} == before | {analyze.CLOCK_FILE}
-    assert cache.load_json(cdir / analyze.CLOCK_FILE) == {"version": 1}
+    assert cache.load_json(cdir / analyze.CLOCK_FILE) == {"version": analyze.CLOCK_VERSION}
 
 
 def test_a_wav_cut_short_by_an_ffmpeg_error_is_kept_and_marked(tmp_path):
@@ -280,3 +353,92 @@ def test_a_gap_free_wav_of_a_gap_source_is_kept(media, tmp_path):
 
     assert (cdir / "audio16k.wav").exists()
     assert (cdir / analyze.CLOCK_FILE).exists()
+
+
+# --- caches made before a TS's audio kept its delay (#1064) -------------------------------------
+
+DELAYED_TS = {"container": "mpegts", "vstart": 0.0, "astart": 0.5}
+
+
+def _marked_cache(cdir: Path, version: int | None = 1) -> set[str]:
+    """A folder of a run that followed the clock (#1056) but read a TS's audio alone; its files."""
+    _old_cache(cdir, 25.0)
+    if version is not None:
+        cache.save_json(cdir / analyze.CLOCK_FILE, {"version": version})
+    return {p.name for p in cdir.iterdir()}
+
+
+@pytest.mark.parametrize("version", [1, None])
+def test_the_wav_of_a_ts_whose_audio_starts_late_is_made_again(tmp_path, caplog, version):
+    cdir = tmp_path / "cdir"
+    _marked_cache(cdir, version)
+    caplog.set_level("INFO", logger="cutpoint.analyze")
+
+    analyze._audio_clock(Path("a.ts"), media_info(Path("a.ts"), 25.0, **DELAYED_TS), 0.0, cdir)
+
+    assert sorted(p.name for p in cdir.iterdir()) == ["scenes-v3.json"]
+    assert "started 0.50 s early" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {**DELAYED_TS, "astart": 0.05},  # a TS whose audio starts within CLOCK_DELAY_S
+        {**DELAYED_TS, "vstart": 0.5, "astart": 0.0},  # audio first (#1725)
+        {**DELAYED_TS, "container": "mpeg", "astart": 0.05},
+        {**DELAYED_TS, "container": "matroska,webm"},  # MKV kept the delay all along
+        {**DELAYED_TS, "container": "mov,mp4,m4a,3gp,3g2,mj2"},
+    ],
+)
+def test_other_wavs_are_kept_and_marked(tmp_path, over):
+    cdir = tmp_path / "cdir"
+    before = _marked_cache(cdir)
+
+    analyze._audio_clock(Path("a.ts"), media_info(Path("a.ts"), 25.0, **over), 0.0, cdir)
+
+    assert {p.name for p in cdir.iterdir()} == before
+    assert cache.load_json(cdir / analyze.CLOCK_FILE) == {"version": analyze.CLOCK_VERSION}
+
+
+def test_a_ps_whose_audio_starts_late_is_made_again(tmp_path):
+    cdir = tmp_path / "cdir"
+    _marked_cache(cdir)
+    info = media_info(Path("a.mpg"), 25.0, **{**DELAYED_TS, "container": "mpeg"})
+
+    analyze._audio_clock(Path("a.mpg"), info, 0.0, cdir)
+
+    assert not (cdir / "audio16k.wav").exists()
+
+
+def test_a_wav_of_the_current_version_is_not_judged_again(tmp_path):
+    cdir = tmp_path / "cdir"
+    before = _marked_cache(cdir, analyze.CLOCK_VERSION)
+
+    analyze._audio_clock(Path("a.ts"), media_info(Path("a.ts"), 25.0, **DELAYED_TS), 0.0, cdir)
+
+    assert {p.name for p in cdir.iterdir()} == before
+
+
+def test_a_repaired_ts_is_judged_by_its_copy(monkeypatch, tmp_path):
+    """A joined TS is read through its MKV copy (``info`` is the copy's probe): its old WAV
+    may be the one kept from the recording itself, read without the delay."""
+    cdir = tmp_path / "cdir"
+    _marked_cache(cdir)
+    copy = {**DELAYED_TS, "container": "matroska,webm"}
+    monkeypatch.setattr(stage, "timeline_copy", lambda path: "timeline.mkv")
+
+    analyze._audio_clock(Path("a.ts"), media_info(Path("a.ts"), 25.0, **copy), 0.0, cdir)
+
+    assert not (cdir / "audio16k.wav").exists()
+
+
+def test_a_ts_extracted_now_keeps_the_delay_and_is_kept(media, tmp_path):
+    src = media["delayed_ts"]
+    cdir = tmp_path / "cdir"
+    cdir.mkdir()
+    extract_audio(src, cdir / "audio16k.wav", probe(src))
+    analyze._write_clock(cdir)
+
+    analyze._audio_clock(src, probe(src), 0.0, cdir)
+
+    assert (cdir / "audio16k.wav").exists()

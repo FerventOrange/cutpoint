@@ -48,7 +48,14 @@ def media(tmp_path_factory) -> dict[str, Path]:
         [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-c", "copy", str(mkv)],
         check=True,
     )
+    delayed = d / "delayed.ts"  # the audio starts 0.5 s after the video (#1064)
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-itsoffset", "0.5",
+         "-i", str(a), "-map", "0:v", "-map", "1:a", "-c", "copy", "-f", "mpegts", str(delayed)],
+        check=True,
+    )  # fmt: skip
     return {
+        "delayed": delayed,
         "back": join_parts(d / "back.ts", a, b),  # the second part starts over: 4 s read as 8
         "three": join_parts(d / "three.ts", a, b, make_part(d, "c.ts")),
         "forward": join_parts(d / "forward.ts", a, make_part(d, "f.ts", off=20)),  # a gap of 20 s
@@ -145,8 +152,16 @@ def test_a_recording_without_audio_is_scanned_on_its_video(media, scans):
     tsrepair.check(media["noaudio"])
     tsrepair.check(media["back"])
 
-    maps = [c[c.index("-map") + 1] for c in scans.scans]
-    assert maps == ["0:V:0", "0:a:0"]
+    maps = [[c[i + 1] for i, a in enumerate(c) if a == "-map"] for c in scans.scans]
+    assert maps == [["0:V:0?"], ["0:V:0?", "0:a:0"]]
+
+
+def test_the_check_reads_the_whole_length_of_audio_that_starts_late(media):
+    """#1064: the video is read with the audio, so a delay of the audio after it is not lost."""
+    verdict = tsrepair.check(media["delayed"])
+
+    assert verdict is not None and not verdict.remux
+    assert verdict.read_s == pytest.approx(0.5 + PART_S, abs=0.15)  # audio alone: PART_S
 
 
 @pytest.mark.parametrize("name", ["normal", "small", "gap5"])

@@ -751,6 +751,38 @@ def test_a_cached_envelope_answers_while_another_source_decodes(
     assert len(list(folder.glob("*.json"))) == 2
 
 
+def test_the_envelope_of_a_repaired_ts_reads_its_video_too(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#1064: the envelope's ffmpeg reads the recording itself, so whether it reads the video too
+    is judged by the recording's probe (MPEG-TS), not by its timeline copy's (MKV); the probe
+    runs without the server-wide lock."""
+    from cutpoint import stage  # noqa: PLC0415
+
+    def probe(path: Path):
+        assert not media.lock.locked()
+        repaired = not getattr(stage._LOCAL, "unrepaired", False)
+        return media_info(path, 8.0, container="matroska,webm" if repaired else "mpegts")
+
+    class Spawned(Exception):
+        pass
+
+    spawned: list[list[str]] = []
+
+    def spawn(args: list[str], **_kw: object):
+        spawned.append(args)
+        raise Spawned
+
+    media = ui.Media()
+    monkeypatch.setattr(media_module, "probe", probe)
+    monkeypatch.setattr(media_module, "spawn", spawn)
+    monkeypatch.setattr(media_module, "_ui_folder", lambda *_a, **_k: None)
+    with pytest.raises(Spawned):
+        media._write_envelope(tmp_path, tmp_path / "rec.ts", 1, tmp_path / "e.json")
+
+    assert spawned[0][-len(ffmpeg_utils.video_clock_args()) :] == ffmpeg_utils.video_clock_args()
+
+
 def test_envelope_ffmpeg_mixes_every_audio_track() -> None:
     from cutpoint import envelope as audio_envelope  # noqa: PLC0415
 
