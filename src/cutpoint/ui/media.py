@@ -23,7 +23,14 @@ from cutpoint import envelope as audio_envelope
 from cutpoint.config import remap_source
 from cutpoint.encode import BT709_TAGS, TV_RANGE, preview_filter, still_filter
 from cutpoint.errors import FFmpegError
-from cutpoint.ffmpeg_utils import VideoEncoder, audio_mix_filter, grab_images, probe, video_encoder
+from cutpoint.ffmpeg_utils import (
+    VideoEncoder,
+    audio_mix_filter,
+    grab_images,
+    probe,
+    ts_clock,
+    video_encoder,
+)
 from cutpoint.ui.common import (
     BROWSER_AUDIO,
     BROWSER_CONTAINERS,
@@ -1063,10 +1070,15 @@ class Media:
 
     def _write_envelope(self, project: Path, real: Path, tracks: int, out: Path) -> None:
         _ui_folder(project, "envelope")
+        # an MPEG-TS/PS reads its video too, to keep a delay of the audio (#1064); judged by the
+        # file ffmpeg reads here, the recording itself, not the timeline copy probe() would see
+        with stage.unrepaired():
+            ts = ts_clock(probe(real))
+        args = audio_envelope.ffmpeg_args(str(real), tracks, video=ts)
         with self.lock:  # as in ``_encode``: shutdown sees the process, or none starts
             if self.closing:
                 raise FFmpegError("the server is shutting down")
-            proc = spawn(audio_envelope.ffmpeg_args(str(real), tracks), binary=True)
+            proc = spawn(args, binary=True)
             self.procs.add(proc)
         timed_out = threading.Event()
 
