@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `cutpoint cache --prune` also removes profile discovery and 360 check cache files of an older prompt or format version (answers of another model stay), and the 360 check drops such verdicts (#1284).
+
 - Action-cam laughter and yells are heard with the same sound classes as the reactions step, now also baby laughter, applause, bellows and battle cries; the next `analyze` reads each source's voice layer again (#1479).
 - `assemble --model` and the Captions model choice of `cutpoint ui` are removed: burned-in captions come from the clips' subtitles, so no model transcribes them (#1481).
 - Cutpoint now needs Python 3.13 (#1487).
@@ -40,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Vision prompts no longer name screens of particular games, so the event windows of games with kills and the cached vision ratings are read again once (#1222).
 - Icon kill names stay whole when fewer than half their visible letters have the side's own
   colour, while clearly foreign glued text is trimmed when enough own-coloured letters identify
   the name (#1615).

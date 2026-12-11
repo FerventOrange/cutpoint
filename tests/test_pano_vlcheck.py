@@ -6,6 +6,7 @@ The vision model is mocked; no network.
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -224,6 +225,36 @@ def test_check_preview_reports_bad_frames_and_reuses_cached_views(
     assert (fake.calls, rec["cached"]) == (4, 2)
 
 
+def test_verdicts_of_another_prompt_version_are_not_read_and_are_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home
+) -> None:
+    monkeypatch.setattr(ffmpeg_utils, "grab_images", lambda video, t, **kw: [b"x"])
+
+    class Fake:
+        model = "fake-vl"
+        provider_name = wording = host = ""
+        calls = 0
+
+        def ask(self, jpeg: bytes) -> dict[str, Any] | None:
+            self.calls += 1
+            return {"blocked": False, "where": "none", "what": "", "low_info": False}
+
+    fake, path = Fake(), path_of([])
+    file = V._cache_file(str(path.get("clip", "clip")), str(path.get("source", "")))
+    old = V.frame_key(path, 2.5, "fake-vl").replace(f"{V.VL_VERSION}|", f"{V.VL_VERSION - 1}|", 1)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        json.dumps({old: {"blocked": True, "where": "left", "what": "", "low_info": False}})
+    )
+    V._MEMO.clear()
+    flags, rec = V.check_preview(fake, tmp_path / "p.mp4", path)  # type: ignore[arg-type]
+    assert rec["cached"] == 0 and fake.calls == rec["frames"] and not flags[0].blocked
+    assert old not in json.loads(file.read_text())
+    file.write_text("[1]")  # an older file of another shape does not crash
+    V._MEMO.clear()
+    V.check_preview(fake, tmp_path / "p.mp4", path)  # type: ignore[arg-type]
+
+
 def test_a_redirect_is_not_followed(monkeypatch: pytest.MonkeyPatch) -> None:
     """#719: a 307 is an Ollama HTTP error like any other: one request, not followed, and
     the server counts as dead."""
@@ -330,3 +361,25 @@ def test_the_check_goes_through_the_vision_rater_s_free_text_turn(
     assert first["options"]["num_ctx"] == V.CHECK_NUM_CTX
     assert first["options"]["num_predict"] == V.NUM_PREDICT[0]
     assert len(probes) == 1 and chk.preloaded is False
+
+
+def test_a_newer_version_key_survives_a_save(tmp_path: Path, monkeypatch, home) -> None:
+    monkeypatch.setattr(ffmpeg_utils, "grab_images", lambda video, t, **kw: [b"x"])
+
+    class Fake:
+        model = "fake-vl"
+        provider_name = wording = host = ""
+
+        def ask(self, jpeg: bytes) -> dict[str, Any] | None:
+            return {"blocked": False, "where": "none", "what": "", "low_info": False}
+
+    path = path_of([])
+    file = V._cache_file(str(path.get("clip", "clip")), str(path.get("source", "")))
+    newer = f"{V.VL_VERSION + 1}|other-model|h|1.00|0|0|90"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps({newer: {"blocked": False}}))
+    assert V.has_current_entries({newer: {}})
+    assert not V.has_current_entries({"junk": {}, f"{V.VL_VERSION - 1}|m": {}})
+    V._MEMO.clear()
+    V.check_preview(Fake(), tmp_path / "p.mp4", path)  # type: ignore[arg-type]
+    assert newer in json.loads(file.read_text())
