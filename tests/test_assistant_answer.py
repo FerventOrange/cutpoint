@@ -28,7 +28,7 @@ from assistant_helpers import (
     run,
     tool_use,
 )
-from cutpoint.assistant import intent, ops, session
+from cutpoint.assistant import ops, session
 from cutpoint.assistant.proposing import MAX_SUMMARY
 from cutpoint.assistant.providers import AnthropicProvider, Capabilities, Reply, ToolCall
 from cutpoint.assistant.session import _answer_text
@@ -176,7 +176,7 @@ def test_the_answer_field_wins_over_the_text_beside_the_calls() -> None:
     assert shown(run(FakeProvider(script), ASK)) == [("reply", ANSWER), ("proposal", FLOW)]
 
 
-def test_the_answer_of_a_rejected_proposal_goes_with_the_next_one() -> None:
+def test_the_answer_of_a_rejected_proposal_is_dropped() -> None:
     script = [
         call("propose_edit", summary=FLOW, answer=ANSWER, ops=[{"op": "add", "id": "m99"}]),
         call("propose_edit", summary="", answer="ignored, no summary", ops=MOVE),
@@ -184,8 +184,37 @@ def test_the_answer_of_a_rejected_proposal_goes_with_the_next_one() -> None:
     ]
     turn = run(FakeProvider(script), ASK)
     assert turn.status == "done", turn.error
-    # an empty summary is still refused; its answer is the latest one
-    assert shown(turn) == [("reply", "ignored, no summary"), ("proposal", FLOW)]
+    # both were sent back (a bad id, an empty summary): their answers describe them, not the retry
+    assert shown(turn) == [("proposal", FLOW)]
+
+
+def test_the_side_text_and_answer_of_a_rejected_proposal_are_not_the_retrys_reply_line() -> None:
+    """The bench shape: one long cut is sent back, the retry trims five clips; the first call's
+    answer and the text beside it describe the cut, so the retry's card stands alone."""
+    cut = [{"op": "add", "id": "m99"}]  # sent back
+    script = [
+        beside(
+            "I cut 45 s from m1.",
+            ("propose_edit", {"summary": "Cut m1", "answer": "One cut.", "ops": cut}),
+        ),
+        call("propose_edit", summary=FLOW, ops=MOVE),
+    ]
+    turn = run(FakeProvider(script), ASK)
+    assert turn.status == "done", turn.error
+    assert shown(turn) == [("proposal", FLOW)]
+    assert "45 s" not in turn.record()["reply"] and "One cut" not in turn.record()["reply"]
+
+
+def test_an_earlier_rounds_side_text_survives_a_rejected_proposal() -> None:
+    script = [
+        beside(ANSWER, ("find_moments", {"query": "jump"})),
+        beside(
+            "I cut 45 s from m1.",
+            ("propose_edit", {"summary": "Cut m1", "ops": [{"op": "add", "id": "m99"}]}),
+        ),
+        call("propose_edit", summary=FLOW, ops=MOVE),
+    ]
+    assert shown(run(FakeProvider(script), ASK)) == [("reply", ANSWER), ("proposal", FLOW)]
 
 
 def test_a_plain_proposal_without_any_text_gets_no_reply_line() -> None:
@@ -422,18 +451,42 @@ def test_an_earlier_proposal_names_its_moments_and_counts_its_ranges() -> None:
     assert sent.endswith(" (not applied; added: m1 and 2 ranges)")
 
 
-def test_a_nudged_text_answer_is_the_reply_line_of_the_proposal_after_it() -> None:
-    script = [
-        Reply(f"{ANSWER} Let me look further.", [], {}),  # an edit asked for in text: nudged
-        call("propose_edit", summary=FLOW, ops=MOVE),
-    ]
-    fake = FakeProvider(script)
+@pytest.mark.parametrize("earlier", [False, True])
+def test_the_answer_and_text_of_a_retry_code_swaps_out_are_not_the_reply_line(
+    earlier: bool,
+) -> None:
+    """10 s of the 60 s asked is sent back three times; the retry, a worse 4 s with an answer and
+    text beside it, is accepted, but code shows the closest, the 10 s one: the retry's answer and
+    text describe the 4 s one. Text from a round before both still shows."""
+    laugh = {"id": "k1", "source": A, "start": 0.0, "end": 10.0, "label": "laugh"}
+    proj = session.Project([laugh], [], ops.Durations({A: 10.0}, lambda _p: None), "", "key0")
+    whole = call("propose_edit", summary="Add the laugh", ops=[{"op": "add", "id": "m1"}])
+    part = {"op": "add", "id": "m1", "start": 2.0, "end": 6.0}
+    retry = beside(
+        "I kept 4 s of the laugh.",
+        ("propose_edit", {"summary": "Add part of it", "answer": "Only 4 s fit.", "ops": [part]}),
+    )
+    first = [beside(ANSWER, ("find_moments", {"query": "laugh"}))] if earlier else []
+    turn = run(FakeProvider([*first, whole, whole, whole, retry]), "make it 60 s", proj=proj)
+    assert turn.status == "done", turn.error
+    proposal = next(e for e in turn.events if e["kind"] == "proposal")
+    assert proposal["summary"].startswith("Add the laugh")  # the earlier one was swapped in
+    assert shown(turn)[:-1] == ([("reply", ANSWER)] if earlier else [])
+    assert "4 s" not in turn.record()["reply"].split("Proposed:")[0]
+
+
+def test_a_nudged_text_is_never_the_reply_line_of_the_proposal_after_it() -> None:
+    """The bench shape: the text reply says no change is made, gets the nudge, and the model then
+    proposes a trim; the text would contradict the card."""
+    said = "The edges already sit on the speech, so I'm not proposing any changes."
+    fake = FakeProvider([Reply(said, [], {}), call("propose_edit", summary=FLOW, ops=MOVE)])
     turn = run(fake, ASK)
     assert len(fake.requests) == 2  # the nudge was sent
-    assert shown(turn) == [("reply", ANSWER), ("proposal", FLOW)]
+    assert shown(turn) == [("proposal", FLOW)]
+    assert "not proposing" not in turn.record()["reply"]
 
 
-def test_the_answer_field_wins_over_a_nudged_text_answer() -> None:
+def test_the_answer_field_still_shows_after_a_nudged_text() -> None:
     script = [
         Reply("Here is what I found.", [], {}),
         call("propose_edit", summary=FLOW, answer=ANSWER, ops=MOVE),
@@ -460,82 +513,6 @@ def test_a_nudged_text_is_hidden_above_a_fill_code_builds() -> None:
     assert turn.status == "done", turn.error
     kinds = [k for k, _ in shown(turn)]
     assert kinds[-1] == "proposal" and "reply" not in kinds
-
-
-def test_a_nudged_text_shows_above_the_models_own_proposal_after_it() -> None:
-    script = [
-        Reply("Two clips have a laugh: m1 and m3.", [], {}),
-        call("propose_edit", summary=FLOW, ops=MOVE),
-    ]
-    turn = run(FakeProvider(script), "make it flow better")
-    assert shown(turn) == [("reply", "Two clips have a laugh: m1 and m3."), ("proposal", FLOW)]
-
-
-def test_a_nudged_text_is_hidden_above_the_models_own_proposal_code_tops_up() -> None:
-    """The model answers in text (nudged), then proposes the same short sequence until it is
-    taken: code tops it up to the length asked, so the text, about the proposal before the
-    top-up, is not shown above it."""
-    said = "Two clips have a laugh: m1 and m3."
-    add = call("propose_edit", summary="Add the laugh", ops=[{"op": "add", "id": "m1"}])
-    turn = run(FakeProvider([Reply(said, [], {}), *[add] * 4]), "build about 4 minutes")
-    assert turn.status == "done", turn.error
-    events = [e for e in turn.events if e["kind"] in ("reply", "proposal")]
-    assert [e["kind"] for e in events] == ["proposal"] and events[0]["auto"]
-    assert said not in turn.record()["reply"]
-
-
-def test_a_nudged_text_is_hidden_above_an_earlier_proposal_code_swaps_in() -> None:
-    """The model answers in text (nudged), proposes 10 s of the 60 s asked three times (sent
-    back), then a worse 4 s: code shows the closest, the 10 s one (nothing to fill it with), and
-    not the text, said before the proposal it shows."""
-    said = "Two clips have a laugh: m1 and m3."
-    laugh = {"id": "k1", "source": A, "start": 0.0, "end": 10.0, "label": "laugh"}
-    proj = session.Project([laugh], [], ops.Durations({A: 10.0}, lambda _p: None), "", "key0")
-    whole = call("propose_edit", summary="Add the laugh", ops=[{"op": "add", "id": "m1"}])
-    part = call(
-        "propose_edit",
-        summary="Add part of the laugh",
-        ops=[{"op": "add", "id": "m1", "start": 2.0, "end": 6.0}],
-    )
-    script = [Reply(said, [], {}), whole, whole, whole, part]
-    turn = run(FakeProvider(script), "make it 60 s", proj=proj)
-    assert turn.status == "done", turn.error
-    events = [e for e in turn.events if e["kind"] in ("reply", "proposal")]
-    assert [e["kind"] for e in events] == ["proposal"]
-    assert events[0]["summary"].startswith("Add the laugh") and not events[0].get("auto")
-
-
-class _Mixes:
-    """An intent reader that reads every message as asking to mix kinds."""
-
-    def read(self, text: str, cancelled: Any = None) -> intent.Intent:
-        return dataclasses.replace(intent.Intent.from_regex(text), mix=True)
-
-
-def test_a_nudged_text_is_hidden_above_the_models_own_proposal_code_spreads() -> None:
-    """The model answers in text (nudged), then builds 6 action clips and 3 laughs in a row: code
-    spreads the laughs between them, so the text is not shown above the spread proposal."""
-    labels = ["fast"] * 6 + ["laugh"] * 3
-    cands = [
-        {"id": f"k{i}", "source": A, "start": 10.0 * i, "end": 10.0 * i + 10, "label": label}
-        for i, label in enumerate(labels)
-    ]
-    proj = session.Project(cands, [], ops.Durations({A: 1000.0}, lambda _p: None), "", "key0")
-    said = "Three clips have a laugh: m7, m8 and m9."
-    build = call(
-        "propose_edit",
-        summary="Build the sequence",
-        ops=[{"op": "add", "id": f"m{i + 1}"} for i in range(len(cands))],
-    )
-    fake = FakeProvider([Reply(said, [], {}), build])
-    turn = session.Turn(fake, proj, "break up the action with the funny moments", reader=_Mixes())
-    turn.start()
-    assert turn.done.wait(10)
-    assert turn.status == "done", turn.error
-    assert len(fake.requests) == 2  # the nudge was sent
-    events = [e for e in turn.events if e["kind"] in ("reply", "proposal")]
-    assert [e["kind"] for e in events] == ["proposal"]
-    assert events[0]["pace"]["moved"] and not events[0].get("auto")
 
 
 def test_side_text_after_a_nudge_is_the_later_answer() -> None:

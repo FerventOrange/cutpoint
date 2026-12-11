@@ -692,8 +692,8 @@ def test_text_naming_a_moment_gets_one_nudge_and_may_then_propose(json_mode: boo
     turn = run(fake, "build a montage")
     assert turn.status == "done", turn.error
     assert len(fake.requests) == 2 and len(nudges(fake)) == 1
-    # the nudged text is the proposal's reply line (#1713)
-    assert [e["kind"] for e in turn.events] == ["reply", "proposal"]
+    # the nudged text is never the proposal's reply line (#1713)
+    assert [e["kind"] for e in turn.events] == ["proposal"]
     if not json_mode:
         assert fake.requests[1]["tools"] == toolcalls.TOOLS  # the nudged request can still propose
 
@@ -767,7 +767,7 @@ def test_a_rejected_proposal_is_not_one_made_so_the_text_after_it_is_nudged() ->
     turn = run(fake, "build a montage")
     assert turn.status == "done", turn.error
     assert len(nudges(fake)) == 1
-    assert [e["kind"] for e in turn.events] == ["rejected", "reply", "proposal"]
+    assert [e["kind"] for e in turn.events] == ["rejected", "proposal"]
 
 
 def test_the_nudge_is_not_an_event_nor_in_the_saved_turn() -> None:
@@ -778,7 +778,7 @@ def test_the_nudge_is_not_an_event_nor_in_the_saved_turn() -> None:
     assert session.NUDGE not in json.dumps(rec)
     assert (
         rec["user"] == "build a montage"
-        and rec["reply"] == f"{NAMES}\nProposed: Add the laugh (changes: 1 added)"
+        and rec["reply"] == "Proposed: Add the laugh (changes: 1 added)"
     )
     # a later turn repeats this one as user and reply only
     table = context.MomentTable(project().candidates, [])

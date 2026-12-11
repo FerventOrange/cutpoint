@@ -244,11 +244,10 @@ class Turn(Prompting, ToolCalls, Proposing):
         # offered when the retries do not get there
         self._candidates: list[tuple[str, dict[str, Any], bool]] = []
         self._nudged: str | None = None  # the text-only reply that got the nudge (this turn's one)
-        # the reply line shown before a proposal (Proposing._propose): propose_edit's latest
-        # answer, else the latest text written next to tool calls; shown once
-        self._answer = ""
+        # the reply line shown before a proposal (Proposing._propose): the shown propose_edit
+        # call's answer, else the latest text written next to tool calls; shown once
         self._said = ""
-        self._said_nudged = ""  # a nudged text reply's: only before the model's own proposal
+        self._said_kept = ""  # _said before this round's: a sent-back proposal's round drops it
         self._answered = False
         self._splice: str | None = None  # the add_range ops of a phrase said apart (_apart)
         # find_words found the words, this turn or an earlier one the model is shown
@@ -580,10 +579,9 @@ class Turn(Prompting, ToolCalls, Proposing):
                 nudge = None if self._nudged is not None or closing else self._nudge(text)
                 if nudge is not None:
                     # ask once more (the nudge stays in this conversation; the page and chat.json
-                    # never get it, and the reply after it is the answer); its answer is the
-                    # reply line of the model's own proposal after it, not of a fallback (#1713)
+                    # never get it, and the reply after it is the answer); never a proposal's
+                    # reply line: it may say no change is made (#1713)
                     self._nudged = text
-                    self._said_nudged = _answer_text(text) or self._said_nudged
                     messages.append({"role": "user", "content": nudge})
                     continue
                 if self._offer_fallback():  # the earlier proposal beats an answer in text
@@ -596,8 +594,9 @@ class Turn(Prompting, ToolCalls, Proposing):
                 return
             # written next to the calls: the reply line of a proposal (#1713), without the
             # sentences that only announce a lookup
+            self._said_kept = self._said
             if said := _answer_text(text):
-                self._said, self._said_nudged = said, ""  # later than a nudged reply's
+                self._said = said
             for call in calls:
                 if closing and call.name != FINAL_TOOL:
                     logger.info("assistant: %s in the closing round: not run", call.name)
