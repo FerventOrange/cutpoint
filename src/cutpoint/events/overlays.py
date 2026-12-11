@@ -77,6 +77,9 @@ OVERLAY_VERSION = 2  # bump when the prompt, schema, samples or read change: cac
 FOLDER = "overlays"  # in each source's cache folder
 SAMPLES_FILE = "samples.json"  # sample frames' OCR
 VISION_FILE = "vision.json"  # the vision model's answers
+# bump when what counts as an answer changes: only the cached answers are asked again (2: an
+# element list of no usable element was cached as an empty frame, #1639)
+ANSWER_VERSION = 2
 RESULT_FILE = "result.json"  # the last run's overlay events of the source
 SAMPLE_FRAMES = 12  # sample frames over the whole footage...
 SAMPLE_MAX = 24  # ...at least one per source, but no more than this
@@ -409,6 +412,7 @@ def _key(model: str, frame: dict[str, Any], kinds: Sequence[str], context: str |
     return cache.params_hash(
         {
             "v": OVERLAY_VERSION,
+            "answer": ANSWER_VERSION,
             "model": model,
             "prompt": cache.params_hash(
                 {"p": _PROMPT, "w": _WANTED_DEFS, "i": _IGNORE_DEFS, "s": schema(kinds)}, 8
@@ -467,7 +471,10 @@ def point(
                 logger.info("Overlays: %s; going on with the frames answered", why)
                 break
             calls += 1
-            els = hud_map.parse(reply, f["size"], allowed)
+            # any overlay kind makes a usable answer (hud_map.parse); the wanted ones are kept
+            els = hud_map.parse(reply, f["size"], (*_WANTED_DEFS, *IGNORE_KINDS))
+            if els is not None:
+                els = [e for e in els if e["kind"] in allowed]
             if els is None:
                 failed += 1
                 if failed >= STOP_AFTER:

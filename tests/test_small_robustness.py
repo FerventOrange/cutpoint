@@ -10,8 +10,9 @@ import numpy as np
 import pytest
 
 from conftest import media_info
-from cutpoint import assemble, cli, crash, ffmpeg_utils, telemetry
-from cutpoint.errors import FFmpegError
+from cutpoint import assemble, cli, crash, ffmpeg_utils, runstate, telemetry
+from cutpoint.assistant.keys import KeyringError
+from cutpoint.errors import DownloadError, FFmpegError
 from cutpoint.events import regions
 from cutpoint.telemetry import DT, TelemetryParams
 
@@ -92,6 +93,91 @@ def test_lookup_attribute_and_type_errors_are_reported_as_bugs_with_a_traceback(
     assert "this is a bug" in doc["error"]["message"]
     (record,) = [r for r in caplog.records if r.name == "cutpoint" and r.levelname == "ERROR"]
     assert "bug" in record.getMessage() and record.exc_info and record.exc_info[1] is err
+
+
+@pytest.mark.parametrize(
+    "err",
+    [
+        NotImplementedError("todo"),
+        ImportError("cannot import name 'x'", name="cutpoint.styles"),
+        RecursionError(),
+        RuntimeError("dictionary changed size during iteration"),
+    ],
+)
+def test_unexpected_runtime_and_import_errors_are_reported_as_bugs(
+    monkeypatch, capsys, caplog, err
+):
+    """#1498: only Cutpoint's own RuntimeErrors are user errors; any other RuntimeError or
+    ImportError is a bug with a traceback, not one ERROR line."""
+
+    def boom(a):
+        raise err
+
+    monkeypatch.setattr(cli, "_cmd_paths", boom)
+    assert cli.main(["paths", "--json"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert "this is a bug" in doc["error"]["message"]
+    assert [r for r in caplog.records if r.levelname == "ERROR" and r.exc_info]
+
+
+@pytest.mark.parametrize(
+    ("err", "code"),
+    [
+        (ModuleNotFoundError("x", name="torch"), "missing_extra"),
+        (DownloadError("panns.pth: sha256 mismatch"), "error"),
+        (KeyringError("the keyring could not read"), "error"),  # a lazily looked-up type
+        (FFmpegError("OpenEncodeSessionEx failed: out of memory (10)"), "error"),
+    ],
+)
+def test_user_errors_stay_one_error_line(monkeypatch, capsys, caplog, err, code):
+    """#1498: a missing extra and Cutpoint's own errors are one ERROR line, no traceback."""
+
+    def boom(a):
+        raise err
+
+    monkeypatch.setattr(cli, "_cmd_paths", boom)
+    assert cli.main(["paths", "--json"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["error"]["code"] == code and "bug" not in doc["error"]["message"]
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "err", [RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB"), MemoryError()]
+)
+def test_out_of_memory_outside_a_source_guard_is_low_memory(monkeypatch, capsys, caplog, err):
+    """#1498: a failed allocation no per-source guard caught (a model loaded for the whole
+    run) is ``low_memory``, one ERROR line, not a bug."""
+
+    def boom(a):
+        raise err
+
+    monkeypatch.setattr(cli, "_cmd_paths", boom)
+    assert cli.main(["paths", "--json"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["error"]["code"] == "low_memory" and "bug" not in doc["error"]["message"]
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+def test_out_of_memory_in_a_recorded_command_writes_low_memory_and_names_resume(
+    home, tmp_path, monkeypatch, capsys, caplog
+):
+    """#1498: the stop is recorded in progress.json and the ERROR names ``cutpoint resume``."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "highlights.json").write_text(json.dumps({"candidates": []}), encoding="utf-8")
+
+    def boom(a):
+        raise MemoryError()
+
+    monkeypatch.setattr(cli, "_cmd_crashes", boom)
+    assert cli.main(["crashes", str(project), "--json"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["error"]["code"] == "low_memory"
+    assert "`cutpoint resume " in doc["error"]["message"]
+    assert json.loads((project / runstate.FILE).read_text(encoding="utf-8"))["status"] == (
+        "low_memory"
+    )
 
 
 @pytest.mark.parametrize(

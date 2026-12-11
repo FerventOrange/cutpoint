@@ -14,7 +14,7 @@ import requests
 from conftest import set_config
 from cutpoint import backends, cache, cli, runstate, vision
 from cutpoint.assistant import providers
-from cutpoint.assistant.providers import Reply
+from cutpoint.assistant.providers import Capabilities, Reply
 from cutpoint.events import vlm_windows as vw
 from cutpoint.events.common import Source
 
@@ -287,8 +287,8 @@ class FakeSubscription:
     def __init__(self) -> None:
         self.sent: list[list[dict[str, Any]]] = []
 
-    def capabilities(self) -> None:
-        pass
+    def capabilities(self) -> Capabilities:
+        return Capabilities(tool_calls=True, json_schema=False)  # as SubscriptionProvider's
 
     def chat(self, messages, **kw) -> Reply:
         self.sent.append(messages)

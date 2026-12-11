@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint import cache, features, paths, state
+from cutpoint.jsonout import ArgumentError
 
 logger = logging.getLogger(__name__)
 
@@ -565,7 +566,9 @@ def get_style(name: str) -> Style:
     """Return the style preset ``name`` (built-in or ``<styles>/<name>.json``).
 
     Raises:
-        ValueError: If the style is unknown, or is
+        ArgumentError: If the style is unknown (a ``ValueError``; ``--json`` reports
+            ``bad_args``).
+        ValueError: If the style is
             :data:`AUTO` (resolved by the caller, see :func:`resolve_auto`).
     """
     if name == AUTO:
@@ -575,7 +578,7 @@ def get_style(name: str) -> Style:
     learned = learned_styles()
     if name in learned:
         return load_learned(learned[name])
-    raise ValueError(f"Unknown style {name!r}; choose from {style_names()}")
+    raise ArgumentError(f"Unknown style {name!r}; choose from {style_names()}")
 
 
 def style_and_base(name: str | None, recorded: object = None) -> tuple[str, ...]:

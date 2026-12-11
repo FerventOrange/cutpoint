@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from assistant_helpers import Wire, _Resp, an_reply, oa_reply, rs_reply, rs_text
+from assistant_helpers import Wire, _Resp, an_reply, oa_reply, rs_reply, rs_text, tool_use
 from conftest import set_config
 from cutpoint import jsonout, vision, vision_step
 from cutpoint.assistant import providers
@@ -329,17 +329,57 @@ def test_the_official_openai_host_takes_frames_and_schema_over_the_responses_api
     assert "response_format" not in sent["json"]
 
 
-def test_anthropic_sends_frames_as_base64_sources_and_ignores_the_schema(monkeypatch) -> None:
-    wire = Wire(monkeypatch, an_reply({"type": "text", "text": REPLY}))
+def test_anthropic_sends_frames_as_base64_sources_and_the_schema_as_a_forced_tool(
+    monkeypatch,
+) -> None:
+    """#1639: the schema is the input schema of a tool the model must call; the call's input is
+    the reply's text, as JSON (any words before it left out). Without a schema, no tool."""
+    answer = {"score": 7, "label": "wave"}
+    wire = Wire(
+        monkeypatch,
+        an_reply({"type": "text", "text": "Here:"}, tool_use("tu1", "cutpoint_reply", **answer)),
+        an_reply({"type": "text", "text": REPLY}),
+    )
     p = AnthropicProvider("", "m", 0, KEY)
-    assert p.chat(MSGS, schema=SCHEMA).text == REPLY  # no error for a schema
+    reply = p.chat(MSGS, schema=SCHEMA)
+    assert json.loads(reply.text) == answer and reply.tool_calls == []
+    assert reply.message == {"role": "assistant", "content": [{"type": "text", "text": reply.text}]}
     sent = wire.sent[0]["json"]
     assert wire.sent[0]["url"] == "https://api.anthropic.com/v1/messages"
     assert sent["messages"][0]["content"] == [
         {"type": "text", "text": "rate"},
         {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": B64}},
     ]
+    assert sent["tools"] == [
+        {"name": "cutpoint_reply", "description": "Give your answer.", "input_schema": SCHEMA}
+    ]
+    assert sent["tool_choice"] == {"type": "tool", "name": "cutpoint_reply"}
     assert not {"response_format", "schema", "text"} & set(sent)
+    assert p.chat(MSGS).text == REPLY
+    assert not {"tools", "tool_choice"} & set(wire.sent[1]["json"])
+
+
+def test_the_prompt_spells_out_the_schema_for_a_provider_without_schema_support(fake) -> None:
+    """#1639: a provider that cannot constrain its reply (json_schema False) is asked for the
+    JSON in the prompt; the schema still goes along."""
+    fake.text = '{"footage": "camera"}'
+    assert vision.VisionRater().ask_json("q", [JPEG], ANSWER) == {"footage": "camera"}
+    text = fake.sent[-1][0]["content"][0]["text"]
+    assert text == "q" + vision.json_only(ANSWER)
+    assert text.endswith(
+        "Reply with JSON only, no other text, matching this schema: "
+        + json.dumps(ANSWER, separators=(",", ":"))
+    )
+    assert fake.kwargs[-1]["schema"] == ANSWER
+
+
+def test_the_prompt_is_unchanged_for_a_provider_that_takes_the_schema(fake, monkeypatch) -> None:
+    monkeypatch.setattr(
+        fake, "capabilities", lambda: providers.Capabilities(tool_calls=True, json_schema=True)
+    )
+    fake.text = '{"footage": "camera"}'
+    assert vision.VisionRater().ask_json("q", [JPEG], ANSWER) == {"footage": "camera"}
+    assert fake.sent[-1][0]["content"][0]["text"] == "q"
 
 
 # -- ask_json holds hosted replies to the answer schema (#920) ---------------------------------
@@ -356,14 +396,18 @@ ANSWER = {
     [
         ("openai", lambda t: rs_reply(rs_text(t)), lambda j: j["text"]["format"]["schema"]),
         ("xai", oa_reply, lambda j: j["response_format"]["json_schema"]["schema"]),
-        ("anthropic", lambda t: an_reply({"type": "text", "text": t}), None),
+        (
+            "anthropic",
+            lambda t: an_reply(tool_use("tu1", "cutpoint_reply", **json.loads(t))),
+            lambda j: j["tools"][0]["input_schema"],
+        ),
     ],
 )
 def test_ask_json_sends_the_schema_to_a_hosted_provider_that_takes_one(
     name, reply, sent_schema, home, no_keys, monkeypatch
 ) -> None:
-    """Anthropic's request has no schema field: the prompt asks for JSON and the reply is
-    checked against the schema like every other."""
+    """Anthropic's schema is a forced tool's input schema (#1639); no provider here gets the
+    schema in the prompt too."""
     host, env, _ = API[name]
     monkeypatch.setenv(env, KEY)
     check = _Resp({"id": "m"} if name == "anthropic" else {"data": [{"id": "m"}]})
@@ -374,10 +418,8 @@ def test_ask_json_sends_the_schema_to_a_hosted_provider_that_takes_one(
     )
     assert vision.VisionRater().ask_json("q", [JPEG], ANSWER) == {"footage": "camera"}
     sent = wire.sent[-1]["json"]
-    if sent_schema is None:
-        assert not {"response_format", "text", "output_format", "output_config"} & set(sent)
-    else:
-        assert sent_schema(sent) == ANSWER
+    assert sent_schema(sent) == ANSWER
+    assert "Reply with JSON only" not in json.dumps(sent)
 
 
 @pytest.mark.parametrize(

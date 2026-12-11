@@ -566,15 +566,6 @@ def test_hud_text_makes_an_unsure_screen_recording_sure_gameplay():
     assert det.ambiguous and "no HUD text" in det.reason
 
 
-@pytest.fixture(autouse=True)
-def _reset_failed_text_checks():
-    category._TEXT_FAILED.clear()
-    category._ANCHORS_FAILED.clear()
-    yield
-    category._TEXT_FAILED.clear()
-    category._ANCHORS_FAILED.clear()
-
-
 @pytest.fixture
 def text_check(faked_probe, monkeypatch):
     """``faked_probe`` of a thin-HUD screen recording, with the OCR faked:
@@ -1627,10 +1618,11 @@ def test_vision_detect_all_is_recorded_only_when_on():
         # sure without the option and the answer agrees: as decided without it
         (GAME, "gameplay", (GAMEPLAY, False, "static HUD")),
         # pixel-sure gameplay the answer and the checked text (or the lite cue) both contradict:
-        # unsure gameplay, never flipped
-        ({**GAME, "hud_text": 0}, "camera", (GAMEPLAY, True, None)),
-        ({**GAME, "hud_text": 0}, "screen", (GAMEPLAY, True, None)),
-        ({**GAME, "hud_text": 0}, "action", (GAMEPLAY, True, None)),
+        # not gameplay, decided as the answer says (#1479)
+        ({**GAME, "hud_text": 0}, "camera", (GENERAL, False, "vision + HUD text")),
+        ({**GAME, "hud_text": 0}, "screen", (GENERAL, False, "vision + HUD text")),
+        ({**GAME, "hud_text": 0}, "action", (ACTION, False, "vision + HUD text")),
+        # the lite cue is no read text: it only doubts, unsure gameplay as before (#1479)
         ({**GAME, "screen_anchors": 0}, "camera", (GAMEPLAY, True, None)),
         # no text to side with the answer (not checked, or it failed): the pixels' sure decision
         (GAME, "camera", (GAMEPLAY, False, "static HUD")),
@@ -1656,6 +1648,69 @@ def test_vision_detect_all_is_recorded_only_when_on():
 def test_vision_detect_all_lets_the_hud_text_tie_break_the_model(fields, answer, expect):
     src = decided(probe(**fields), answer)
     assert (src.category, src.ambiguous, src.decided_by) == expect
+
+
+@pytest.mark.parametrize(
+    ("answer", "category_", "style"),
+    [("action", ACTION, "action"), ("camera", GENERAL, "action"), ("screen", GENERAL, "action")],
+)
+def test_vision_detect_all_two_agreeing_no_game_signals_pick_action(answer, category_, style):
+    """#1479: with the option, sure gameplay the vision answer and the HUD text both see no
+    game in is not gameplay: --style auto picks action, sure (no style_ambiguous)."""
+    det = category.decide([probe(**GAME, hud_text=0, vision=answer)], every_source=True)
+    assert (det.category, det.ambiguous) == (category_, False)
+    assert det.decided_by == ["vision + HUD text"]
+    assert category.choose_style(det, "hype") == (style, None)
+
+
+def test_vision_detect_all_no_game_long_talk_is_talk():
+    """#1479: the not-gameplay source follows the usual rules: long and mostly spoken is talk."""
+    p = probe(**GAME, hud_text=0, vision="screen", duration=category.TALK_MIN_S + 60)
+    det = category.decide([p], {"a.mp4": 0.7}, every_source=True)
+    assert (det.category, det.ambiguous, det.decided_by) == (TALK, False, ["speech"])
+    assert category.choose_style(det, "hype") == ("commentary", None)
+    unsure = category.decide([p], {"a.mp4": 0.45}, every_source=True)  # talk band: unsure
+    assert (unsure.category, unsure.ambiguous) == (TALK, True)
+
+
+@pytest.mark.parametrize("answer", ["action", "camera", "screen"])
+def test_vision_detect_all_the_lite_cue_alone_never_drops_gameplay(answer):
+    """#1479: only read text counts; with the screen-text cue (Cutpoint lite) sure gameplay
+    the answer doubts stays gameplay, unsure, and keeps gaming."""
+    det = category.decide([probe(**GAME, screen_anchors=0, vision=answer)], every_source=True)
+    assert (det.category, det.ambiguous, det.decided_by) == (GAMEPLAY, True, [])
+    assert category.choose_style(det, "hype") == ("gaming", "gaming")
+
+
+@pytest.mark.parametrize("answer", ["action", "camera", "screen"])
+@pytest.mark.parametrize(
+    "text", [{"hud_text": 4}, {"hud_text": category.TEXT_ANCHORS}, {}, {"screen_anchors": 5}]
+)
+def test_vision_detect_all_never_drops_gameplay_on_the_answer_alone(answer, text):
+    """#1479: the HUD text shows a game, or was not read: the answer alone keeps gaming."""
+    det = category.decide([probe(**GAME, **text, vision=answer)], every_source=True)
+    assert (det.category, det.ambiguous) == (GAMEPLAY, False)
+    assert category.choose_style(det, "hype") == ("gaming", None)
+
+
+def test_without_vision_detect_all_no_game_text_keeps_gaming():
+    """#1479: without the option the model is not asked about sure gameplay and no HUD text
+    changes it: gaming, as before."""
+    p = probe(**GAME, hud_text=0)
+    assert not category.needs_vision(p) and not category.needs_text(p)
+    det = category.decide([p])
+    assert (det.category, det.ambiguous, det.decided_by) == (GAMEPLAY, False, ["static HUD"])
+    assert category.choose_style(det, "hype") == ("gaming", None)
+
+
+@pytest.mark.parametrize("answer", [None, "other"])
+def test_vision_detect_all_without_an_answer_keeps_gaming(answer):
+    """#1479: the vision model unreachable (no answer) or unsure: the HUD text alone keeps it."""
+    p = probe(**GAME, hud_text=0, vision=answer)
+    det = category.decide([p], every_source=True)
+    assert (det.category, det.ambiguous) == (GAMEPLAY, False)
+    assert category.choose_style(det, "hype") == ("gaming", None)
+    assert det.sources == category.decide([p]).sources
 
 
 def test_the_hud_text_alone_never_overrides_the_model():

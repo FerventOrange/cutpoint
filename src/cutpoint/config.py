@@ -126,6 +126,12 @@ def _is_bool(value: object) -> bool:
     return isinstance(value, bool)
 
 
+def _is_size(value: object) -> bool:
+    return isinstance(value, str) or (
+        isinstance(value, int | float) and not isinstance(value, bool)
+    )
+
+
 def _is_str_list(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
@@ -203,6 +209,7 @@ def _load_config(path: Path) -> Config:
     _check_type(path, data, "source_remap", _is_str_map, "an object mapping strings to strings")
     _check_type(path, data, "source_remap_exclude", _is_str_list, "a list of strings")
     _check_type(path, data, "player_tags", _is_str_or_list, "a list of names")
+    _check_type(path, data, "cache_max_size", _is_size, "a size such as 50GB or a number of GB")
     _check_type(path, data, "vision", _is_bool, "true or false")
     _check_type(path, data, "visual_index", _is_bool, "true or false")
     _check_type(path, data, "ocr_det_skip", _is_bool, "true or false")

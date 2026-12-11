@@ -133,10 +133,27 @@ def auto_stitch() -> bool:
     return raw
 
 
+def _path_setting(key: str) -> Path | None:
+    """``pano.<key>`` as a path, None when it is not set.
+
+    Raises:
+        ValueError: If it is set but is not a string (#1511).
+    """
+    raw = pano_config().get(key)
+    if not raw:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"{paths.config_file()}: 'pano.{key}' must be a path")
+    return Path(raw)
+
+
 def stitched_dir() -> Path:
-    """Where SDK-stitched equirects go (``pano.stitched_dir``)."""
-    configured = pano_config().get("stitched_dir")
-    return Path(configured) if configured else default_stitched_dir()
+    """Where SDK-stitched equirects go (``pano.stitched_dir``).
+
+    Raises:
+        ValueError: If ``pano.stitched_dir`` is set but is not a path.
+    """
+    return _path_setting("stitched_dir") or default_stitched_dir()
 
 
 def sdk_version(exe: str | Path) -> str | None:
@@ -179,13 +196,16 @@ def sdk_location() -> tuple[Path | None, str]:
     ``origin`` is ``env`` (``CUTPOINT_INSTA360_SDK``),
     ``config`` (``pano.sdk_exe``), ``auto`` (:func:`find_sdk`) or ``none``. A
     configured path is returned even when it does not exist.
+
+    Raises:
+        ValueError: If ``pano.sdk_exe`` is set but is not a path.
     """
     raw = paths.env("INSTA360_SDK")
     if raw:
         return Path(raw), "env"
-    raw = pano_config().get("sdk_exe")
-    if raw:
-        return Path(raw), "config"
+    configured = _path_setting("sdk_exe")
+    if configured:
+        return configured, "config"
     found = find_sdk()
     return (found, "auto") if found else (None, "none")
 
@@ -396,7 +416,7 @@ def _merge_recordings(
                 continue
             part.sort()
             news = [i for i in part if entries[i][1] is not None]
-            alive = [i for i in part if Path(objs[i].source).exists()]
+            alive = [i for i in part if remap_source(objs[i].source).exists()]
             keep = (news or alive or part)[-1]
             meta: dict[str, Any] = {}
             for i in part:  # older entries first, the kept one last: its keys win
@@ -523,8 +543,16 @@ def _camera_dirs(clip: X3Clip) -> list[Path]:
 
 
 def _studio_dirs(clip: X3Clip, extra: list[Path]) -> list[Path]:
+    """The existing folders a Studio export of ``clip`` may be in: ``pano.studio_dirs`` (else
+    the defaults), the camera folders' and ``extra``.
+
+    Raises:
+        ValueError: If ``pano.studio_dirs`` is set but is not a list of folders (#1511).
+    """
     cfg = pano_config().get("studio_dirs")
-    dirs = [Path(d) for d in (cfg if isinstance(cfg, list) else default_studio_dirs())]
+    if cfg is not None and not (isinstance(cfg, list) and all(isinstance(d, str) for d in cfg)):
+        raise ValueError(f"{paths.config_file()}: 'pano.studio_dirs' must be a list of folders")
+    dirs = [Path(d) for d in (cfg if cfg is not None else default_studio_dirs())]
     dirs += _camera_dirs(clip) + extra
     return list(dict.fromkeys(d for d in dirs if d.is_dir()))
 

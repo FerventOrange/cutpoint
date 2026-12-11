@@ -18,7 +18,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
 from conftest import patch_ui, set_config, write
-from cutpoint import cache, capabilities, cli, errors, ffmpeg_utils, folders, procs, ui
+from cutpoint import cache, capabilities, cli, config, errors, ffmpeg_utils, folders, procs, ui
 from cutpoint.assistant import cliproxy
 from cutpoint.pano import candidates as pano_candidates
 from cutpoint.pano import director as pano_director
@@ -1293,6 +1293,38 @@ def test_a_preview_removed_or_added_is_seen_by_the_director_route(
     assert reads.listings <= 3  # at most one rebuild (3 candidates) of what the render changed
 
 
+def test_each_director_preview_tries_the_gpu_encoder_again(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    """#1480: a GPU encode that failed in one preview does not keep the UI server on libx264;
+    the next preview tries the GPU again, and its repeated failure is an INFO line."""
+    caplog.set_level("INFO", logger="cutpoint.ffmpeg_utils")
+    run = DirectorPreviews(client, tmp_path, monkeypatch)
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "auto")
+    ffmpeg_utils.get_config.cache_clear()
+    monkeypatch.setattr(ffmpeg_utils, "video_encoder", lambda: ffmpeg_utils.VideoEncoder("nvenc"))
+    fake, kinds = pano_render.render_segment, []
+
+    def render_segment(clip, path, start, end, out, **kw):
+        def encode(enc):
+            kinds.append(enc.kind)
+            if enc.kind != "cpu":
+                raise errors.FFmpegError("nvenc failed (exit 1)")
+            return fake(clip, path, start, end, out, **kw)
+
+        return ffmpeg_utils.encode_with_fallback(encode, out.name)
+
+    monkeypatch.setattr(pano_render, "render_segment", render_segment)
+    for _ in range(2):
+        for f in (run.p / ui.UI_DIR / "pano").glob("*.mp4"):
+            f.unlink()  # rendered again
+        run.ask("h001")
+        run.wait("h001", "ready")
+    assert kinds == ["nvenc", "cpu", "nvenc", "cpu"]
+    retries = [r.levelname for r in caplog.records if "retrying on the CPU" in r.message]
+    assert retries == ["WARNING", "INFO"]
+
+
 def test_a_changed_render_setting_or_camera_path_stops_serving_the_preview(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
 ) -> None:
@@ -1478,3 +1510,28 @@ def test_a_ui_sub_folder_is_made_with_its_ui_folder_again_but_never_the_project(
     with pytest.raises(FileNotFoundError):
         cache.save_json(tmp_path / "gone" / "ui" / "x.json", {}, remake=True)
     assert not (tmp_path / "gone").exists()
+
+
+def test_project_dir_takes_only_the_exact_folder_name(client: TestClient, tmp_path: Path) -> None:
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    assert client.get(f"/api/projects/{pid}").status_code == 200
+    assert client.get(f"/api/projects/{pid}").json()["id"] == pid
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows opens trailing-dot variants")
+@pytest.mark.parametrize("variant", ["dot", "case_dot"])
+def test_project_dir_refuses_trailing_dot_variants(
+    client: TestClient, tmp_path: Path, variant: str
+) -> None:
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    assert pid.swapcase() != pid
+    name = {"dot": pid + ".", "case_dot": pid.swapcase() + "."}[variant]
+    assert client.get(f"/api/projects/{name}").status_code == 404
+
+
+def test_project_dir_refuses_a_case_variant(client: TestClient, tmp_path: Path) -> None:
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    assert pid.swapcase() != pid
+    if not (config.projects_dir() / pid.swapcase()).exists():
+        pytest.skip("case-sensitive filesystem: a case variant is another name")
+    assert client.get(f"/api/projects/{pid.swapcase()}").status_code == 404

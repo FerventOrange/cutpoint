@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import subprocess
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -12,9 +13,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from conftest import StubTranscriber, media_info, remap, set_config, write
-from cutpoint import analyze, config, extras, features, reanalyze, reset_state
-from cutpoint.ffmpeg_utils import MediaInfo
+from conftest import StubTranscriber, media_info, needs_ffmpeg, remap, set_config, write
+from cutpoint import analyze, config, extras, features, jsonout, reanalyze, reset_state
+from cutpoint.ffmpeg_utils import MediaInfo, extract_audio, find_tool, probe
+from cutpoint.sources import READ_ERRORS_FILE
 from cutpoint.styles import get_style
 
 
@@ -836,3 +838,138 @@ def test_analyze_records_no_vision_for_the_later_runs(home, tmp_path, monkeypatc
     analyze.analyze(tmp_path / "a.mp4", get_style("funny"), proj, vision=vision, use_scenes=False)
     st = json.loads((proj / "highlights.json").read_text(encoding="utf-8"))["settings"]
     assert st.get("vision_off") is off
+
+
+def test_a_read_that_stopped_early_is_a_json_warning(recovering):
+    """#1510: a source whose read stops early gives a ``read_stopped_early`` warning."""
+    recovering.record = {"failure_time": 100.0}
+    with jsonout.run("analyze") as result:
+        recovering.go()
+    (warning,) = [w for w in result.warnings if w["code"] == "read_stopped_early"]
+    assert warning["files"] == [str(recovering.video.absolute())]
+    assert "a.mp4 stopped at 00:01:40.0, resumed at 00:02:16.0" in warning["message"]
+
+
+def _mkv_with_short_audio(path: Path) -> None:
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-threads", "2",
+         "-f", "lavfi", "-t", "6", "-i", "testsrc2=size=160x90:rate=10",
+         "-f", "lavfi", "-t", "3", "-i", "sine=frequency=440:sample_rate=48000",
+         "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+         str(path)],
+        check=True,
+    )  # fmt: skip
+
+
+@needs_ffmpeg
+def test_an_mkv_whose_audio_ends_early_is_not_a_read_error(tmp_path):
+    """#1637: ffprobe gives an MKV stream no duration, so its ``DURATION`` tag is the end of
+    the audio: 3 s less audio than picture gives no read-error record."""
+    src = tmp_path / "early.mkv"
+    _mkv_with_short_audio(src)
+    info = probe(src)
+    assert info.audio_duration is None  # left alone
+    assert info.audio_ends[0] == pytest.approx(3.0, abs=0.2)
+    wav = tmp_path / "audio16k.wav"
+
+    res = extract_audio(src, wav, info)
+
+    assert analyze.check_read(src, info, 0.0, wav, tmp_path, res, (0,)) is None
+    assert not (tmp_path / READ_ERRORS_FILE).exists()
+
+
+@needs_ffmpeg
+def test_an_mkv_audio_end_counts_from_the_container_start(tmp_path):
+    """#1637: the tag is on the file's own clock; with timestamps starting at 3 s the audio
+    still ends at ~3 s from the container start, and gives no read error."""
+    src = tmp_path / "late.mkv"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-threads", "2",
+         "-f", "lavfi", "-t", "6", "-i", "testsrc2=size=160x90:rate=10",
+         "-f", "lavfi", "-t", "3", "-i", "sine=frequency=440:sample_rate=48000",
+         "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+         "-output_ts_offset", "3", str(src)],
+        check=True,
+    )  # fmt: skip
+    info = probe(src)
+    assert info.fstart == pytest.approx(3.0, abs=0.2)
+    assert info.audio_ends[0] == pytest.approx(3.0, abs=0.2)
+    wav = tmp_path / "audio16k.wav"
+    res = extract_audio(src, wav, info)
+    assert analyze.check_read(src, info, 0.0, wav, tmp_path, res, (0,)) is None
+
+
+@needs_ffmpeg
+def test_a_truncated_mkv_is_still_a_read_error(tmp_path):
+    """#1637: a cut-off MKV keeps the header's tag (or has none), and its audio is still short."""
+    full = tmp_path / "full.mkv"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-threads", "2",
+         "-f", "lavfi", "-t", "20", "-i", "testsrc2=size=160x90:rate=10",
+         "-f", "lavfi", "-t", "20", "-i", "sine=frequency=440:sample_rate=48000",
+         "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+         str(full)],
+        check=True,
+    )  # fmt: skip
+    data = full.read_bytes()
+    src = tmp_path / "cut.mkv"
+    src.write_bytes(data[: len(data) // 3])
+    info = probe(src)
+    assert info.audio_ends[0] is None or info.audio_ends[0] > 15  # the header's claim
+    wav = tmp_path / "audio16k.wav"
+
+    res = extract_audio(src, wav, info)
+
+    rec = analyze.check_read(src, info, 0.0, wav, tmp_path, res, (0,))
+    assert rec is not None
+    assert rec["missing_s"] > 2
+    assert analyze._audio_end(dataclasses.replace(info, audio_ends=(None,)), (0,)) == info.duration
+
+
+@needs_ffmpeg
+def test_an_audio_track_that_ends_early_is_not_a_read_error(tmp_path):
+    """#1510: an audio track that ends early is not a read error. The WAV of a 6 s recording
+    whose audio stops at 3 s is measured against the audio's own end, not the container's, so
+    no record is written and the cached WAV is kept."""
+    src = tmp_path / "early.mp4"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y",
+         "-f", "lavfi", "-t", "6", "-i", "testsrc2=size=160x90:rate=10",
+         "-f", "lavfi", "-t", "3", "-i", "sine=frequency=440:sample_rate=48000",
+         "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+         str(src)],
+        check=True,
+    )  # fmt: skip
+    info = probe(src)
+    assert info.duration - info.audio_duration > 2.5  # the audio really ends early
+    wav = tmp_path / "audio16k.wav"
+
+    res = extract_audio(src, wav, info)
+
+    assert analyze.check_read(src, info, 0.0, wav, tmp_path, res, (0,)) is None
+    assert not (tmp_path / READ_ERRORS_FILE).exists()
+    # a length-only record cached before the fix (no ffmpeg messages) is dropped on a re-check
+    stale = {
+        "source": str(src),
+        "offset": 0.0,
+        "expected_audio_s": round(info.duration, 3),
+        "audio_s": 3.0,
+        "missing_s": round(info.duration - 3.0, 3),
+        "failure_time": 3.0,
+        "messages": [],
+        "resumed_at": None,
+    }
+    analyze.cache.save_json(tmp_path / READ_ERRORS_FILE, stale)
+    assert analyze.check_read(src, info, 0.0, wav, tmp_path, None, (0,)) is None
+    assert not (tmp_path / READ_ERRORS_FILE).exists()
+    # a length-only record that is still short is kept as it is, with its resumed_at
+    kept = {**stale, "resumed_at": 5.0, "unreadable_until": 4.0}
+    analyze.cache.save_json(tmp_path / READ_ERRORS_FILE, kept)
+    longer = dataclasses.replace(info, audio_ends=(info.duration,))
+    assert analyze.check_read(src, longer, 0.0, wav, tmp_path, None, (0,)) == kept
+    assert analyze.load_read_errors(tmp_path)["resumed_at"] == 5.0
+    analyze.cache.save_json(tmp_path / READ_ERRORS_FILE, stale)  # as before for the rest
+    assert analyze.check_read(src, info, 0.0, wav, tmp_path, None, (0,)) is None
+    analyze._audio_clock(src, info, 0.0, tmp_path, (0,))
+    assert wav.exists()
+    assert (tmp_path / analyze.CLOCK_FILE).exists()

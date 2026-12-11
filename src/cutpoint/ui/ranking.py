@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
-from cutpoint import jsonout
+from cutpoint import jsonout, state
 from cutpoint.assistant import ranking as ai_ranking
 from cutpoint.pano import project as pano_project
 from cutpoint.projectfiles import HIGHLIGHTS, RERANK_BACKUP
@@ -264,7 +264,9 @@ def ranking_preview(p: Path, style_name: object) -> dict[str, Any]:
 
 
 # the last ranking_undo_view per project: (highlights.json key, backup size and mtime) -> view
-_UNDO_SEEN: dict[Path, tuple[tuple[str, int, int], dict[str, Any] | None]] = {}
+_UNDO_SEEN: dict[Path, tuple[tuple[str, int, int], dict[str, Any] | None]] = (
+    state.register_container(__name__, "_UNDO_SEEN", {})
+)
 
 
 def ranking_undo_view(p: Path, meta: dict[str, Any], raw: bytes | None) -> dict[str, Any] | None:

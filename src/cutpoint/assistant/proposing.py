@@ -751,6 +751,7 @@ def _real_ops(ops: Any, table: context.MomentTable) -> tuple[Any, str]:
             out.append(op)
             continue
         op = dict(op)
+        op.pop("auto", None)  # only code marks its own ops (topup, pacing): never the input's
         if op.get("op") == "add_range":  # a file name, not a moment: no id to map
             op.pop("id", None)
             source, problem = _source_of(op.pop("file", op.get("source")), table, n)

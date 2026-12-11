@@ -446,6 +446,14 @@ def _gap_clip(out: Path) -> None:
     )  # fmt: skip
 
 
+def _raw_pcm(path: Path) -> np.ndarray:
+    """Samples as stored, gaps in the timestamps dropped (no AUDIO_CLOCK)."""
+    out = subprocess.run([find_tool("ffmpeg"), "-v", "error", "-i", str(path), "-vn",
+                          "-ac", "1", "-ar", "48000", "-f", "s16le", "-"],
+                         capture_output=True, check=True).stdout  # fmt: skip
+    return np.frombuffer(out[: len(out) // 2 * 2], dtype="<i2")
+
+
 def _db(pcm: np.ndarray, start: float, end: float) -> float:
     return 20 * np.log10(np.abs(pcm[int(48000 * start) : int(48000 * end)]).max() + 1e-9)
 
@@ -456,11 +464,11 @@ def test_clip_export_fills_source_audio_timestamp_gaps_with_silence(tmp_path):
     ahead of the video after the gap."""
     src = tmp_path / "gap.mp4"
     _gap_clip(src)
-    assert len(ffmpeg_utils.decode_pcm(src, sr=48000)) / 48000 < 2.1  # the gap is real
+    assert len(_raw_pcm(src)) / 48000 < 2.1  # the gap is real
     out = tmp_path / "001.mp4"
     encode.export_clip_checked(src, ffmpeg_utils.probe(src), 0.0, 2.5, out,
                        encode.OutputFormat(64, 48, 25), False)  # fmt: skip
-    pcm = ffmpeg_utils.decode_pcm(out, sr=48000).astype(np.float64) / 32768
+    pcm = _raw_pcm(out).astype(np.float64) / 32768
     assert len(pcm) / 48000 == pytest.approx(2.5, abs=0.03)
     assert _db(pcm, 1.05, 1.45) < -60.0  # the gap is silence
     assert _db(pcm, 1.55, 2.4) > -25.0  # and the tone after it is back on its time
@@ -482,7 +490,7 @@ def test_assemble_fills_clip_audio_timestamp_gaps(tmp_path, monkeypatch):
         clips_dir, join=assemble.JoinOptions(transition="fade", audio_transition="crossfade")
     )
     video = _stream_durations(final)["video"]
-    decoded = len(ffmpeg_utils.decode_pcm(final, sr=48000)) / 48000
+    decoded = len(_raw_pcm(final)) / 48000
     assert decoded == pytest.approx(video, abs=0.04)  # one video frame
 
 

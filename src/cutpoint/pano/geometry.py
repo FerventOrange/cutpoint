@@ -365,7 +365,9 @@ def cached_wearer_direction(source: Path) -> np.ndarray | None:
         return None
 
 
-_AXIS_LOGGED: set[str] = set()  # sources whose non-default forward axis was logged
+_AXIS_LOGGED: set[str] = state.register_container(
+    __name__, "_AXIS_LOGGED", set()
+)  # sources whose non-default forward axis was logged
 
 
 def wearer_yaw(orient: Orientation, times: np.ndarray, axis: np.ndarray = WEARER_V) -> np.ndarray:

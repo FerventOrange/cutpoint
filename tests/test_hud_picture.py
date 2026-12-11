@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import types
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +107,24 @@ def test_a_scope_game_in_a_vertical_frame_is_found():
     assert _near(picture.find_picture(frames), Picture(656, 413, 608, 254))
 
 
+def test_a_21x9_frame_without_bars_is_logged_and_mapped_as_the_whole_frame(tmp_path, caplog):
+    """The scaled frames' rounded height (136, not 135) must not grow the rectangle (#1641)."""
+    rng = np.random.default_rng(1641)
+    frames = [rng.integers(40, 255, (136, 320, 3), np.uint8) for _ in range(6)]
+    whole = picture.frame_picture(2560, 1080)
+    assert whole == Picture(0, 135, 1920, 810)
+    assert picture.find_picture(frames, (2560, 1080)) == whole
+    src = _src(tmp_path)
+    with caplog.at_level("INFO", logger=picture.logger.name):
+        assert picture.source_picture(src, (2560, 1080), lambda: frames) == whole
+    assert "black bars" not in caplog.text
+
+
+def test_a_found_rectangle_never_extends_beyond_the_fitted_frame():
+    got = picture._ref_rect(2560, 1080, (-20, 1100), (0, 2600))
+    assert got == picture.frame_picture(2560, 1080)
+
+
 def test_repeated_frames_count_once_and_give_the_frame(tmp_path):
     """A clip shorter than a keyframe interval: every grab is the same frame, whose dark rows
     would all look like steady bars."""
@@ -184,7 +203,9 @@ def test_discover_regions_clusters_frames_with_their_picture(tmp_path, monkeypat
         return real(frames, params)
 
     monkeypatch.setattr(discover, "_ocr_frames", lambda *_a, **_k: recs)
-    monkeypatch.setattr(discover, "probe", lambda _p: None)
+    monkeypatch.setattr(
+        discover, "probe", lambda _p: types.SimpleNamespace(width=LB_SIZE[0], height=LB_SIZE[1])
+    )
     monkeypatch.setattr(discover, "cluster_regions", cluster)
     discover.discover_regions([tall, wide], out_dir, "zonewar")
     (frames,) = seen
@@ -197,6 +218,30 @@ def test_discover_regions_clusters_frames_with_their_picture(tmp_path, monkeypat
 
 
 # --------------------------------------------------------------------------- discovery limits
+
+
+def test_discovery_fits_the_picture_to_the_sources_real_size(tmp_path, monkeypatch):
+    """The saved frame is 1280 wide with an even height; the rectangle is fitted to the real
+    1918x817 frame, not to that rounded copy."""
+    from cutpoint.imageio import write_jpeg  # noqa: PLC0415
+
+    real, saved = (1918, 817), (1280, 544)
+    src = _src(tmp_path, "odd.mp4")
+    monkeypatch.setattr(
+        discover, "probe", lambda _p: types.SimpleNamespace(width=real[0], height=real[1])
+    )
+    frame_dir = tmp_path / "frames"
+    frame_dir.mkdir()
+    rng = np.random.default_rng(5)
+    recs = []
+    for k in range(6):
+        img = rng.integers(40, 255, (saved[1], saved[0], 3), np.uint8)
+        write_jpeg(frame_dir / f"o{k}.jpg", img, 95)
+        recs.append({"id": f"o{k}", "src_key": discover.src_key(src), "frame": f"o{k}.jpg"})
+    out = discover._add_pictures(recs, [src], frame_dir)
+    want = picture.frame_picture(*real)
+    assert want != picture.frame_picture(*saved)
+    assert {tuple(f["picture"]) for f in out} == {tuple(want.key())}
 
 
 def _names(rng: random.Random) -> str:
@@ -531,6 +576,7 @@ def _read_setup(tmp_path, monkeypatch, size: tuple[int, int], frames: int = 6) -
         def __init__(self, *a, **k):
             super().__init__(*a, **k)
             seen["interp"] = self.interp.text_scale
+            seen["picture"] = self.picture_key
 
     def reader(*a, **_k):
         seen["reader"] = a[-1]
@@ -553,12 +599,14 @@ def test_the_read_scales_min_text_h_for_a_letterboxed_source(tmp_path, monkeypat
     assert seen["key"]["mapping"] == regions.REF_VERSION
     assert seen["key"]["geometry"] == READ_GEOMETRY_VERSION
     assert _near(Picture(*seen["key"]["picture"]), LETTERBOX)
+    assert _near(Picture(*seen["picture"]), LETTERBOX)
 
 
 def test_the_read_of_16x9_footage_is_keyed_and_scaled_as_before(tmp_path, monkeypatch):
     seen = _read_setup(tmp_path, monkeypatch, (1920, 1080))
     assert seen["reader"] == seen["interp"] == 1.0
     assert not {"mapping", "geometry", "picture"} & set(seen["key"])
+    assert seen["picture"] is None
 
 
 def test_the_raw_key_of_a_non_16x9_source_follows_its_picture(tmp_path, monkeypatch):
@@ -850,3 +898,97 @@ def test_label_prompts_of_16x9_footage_are_as_before(tmp_path):
     assert got == [feed_labels._PROMPT.format(n=4, where=w) for w in wheres]
     p = {"x": 1500, "y": 100, "w": 300, "h": 100}
     assert feed_labels._key("m", p, [], FULL) == feed_labels._key("m", p, [])
+
+
+# --------------------------------------------------------------------------- the top-up (#1594)
+
+
+def _centre_boxes(pic: Picture) -> list[dict[str, Any]]:
+    """One box in each of the 24 centre cells of the 8 x 6 grid of ``pic`` (a menu's text)."""
+    cw, ch = pic.w / 8, pic.h / 6
+    return [
+        box(
+            "Menu entry", int(pic.x + cw * gx + cw / 2) - 20, int(pic.y + ch * gy + ch / 2) - 10, 40
+        )
+        for gx in range(1, 7)
+        for gy in range(1, 5)
+    ]
+
+
+def _topped_up_frames(
+    home: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], menu: list[dict[str, Any]]
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Run ``pipeline._discover``'s top-up over one source whose saved discovery frames are
+    ``size`` px, with one frame of ``menu`` boxes among six of HUD text along the top. Returns
+    the ids of the frames :func:`hud_map.top_up` gets and the saved records."""
+    from cutpoint import paths  # noqa: PLC0415
+    from cutpoint.events import pipeline  # noqa: PLC0415
+    from cutpoint.imageio import write_jpeg  # noqa: PLC0415
+    from test_hud_map import _hud, _installed, _TopMapper  # noqa: PLC0415
+
+    project = home / "proj"
+    folder = project / "discovery" / "zonewar"
+    (folder / "frames").mkdir(parents=True)
+    src = _src(home, "session.mp4")
+    rng = np.random.default_rng(1594)
+    w, h = size
+    recs = []
+    for k in range(7):
+        img = np.zeros((h, w, 3), np.uint8)
+        if size == LB_SIZE:
+            img[LB_TOP : LB_TOP + LB_H] = rng.integers(40, 255, (LB_H, w, 3), np.uint8)
+        else:
+            img[:] = rng.integers(40, 255, (h, w, 3), np.uint8)
+        write_jpeg(folder / "frames" / f"f{k}.jpg", img, 80)
+        hud = [box("Score", 20 + 60 * i, 10, 40) for i in range(20)]
+        recs.append(
+            {
+                "id": f"{discover.src_key(src)}@{k * 1.5:.1f}",
+                "source": src.name,
+                "src_key": discover.src_key(src),
+                "t": k * 1.5,
+                "burst": 0,
+                "k": k,
+                "frame": f"f{k}.jpg",
+                "boxes": menu if k == 3 else hud,
+            }
+        )
+    (folder / "ocr.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+    _installed(paths.presets_dir())
+
+    def fake(srcs: Any, out: Path, game: str, params: Any, on_frame: Any = None, **kw: Any):
+        disc = {"frames": [r["id"] for r in recs], "hud_map": _hud()}
+        return {"regions": [], "discovery": disc}
+
+    got: list[list[str]] = []
+
+    def spy(data: Any, hud: Any, frames: list[dict[str, Any]]):
+        got.append([f["id"] for f in frames])
+        return data, {}
+
+    monkeypatch.setattr(discover, "discover_regions", fake)
+    monkeypatch.setattr(hud_map, "top_up", spy)
+    pipeline._discover(
+        project, [src], OcrParams(game="zonewar"), None, 1, "user", hud_mapper=_TopMapper()
+    )
+    assert len(got) == 1
+    return got[0], recs
+
+
+def test_the_top_up_finds_a_menu_on_the_letterboxed_picture(home, monkeypatch):
+    """A frame whose text fills the centre of the picture inside the black bars is a menu in
+    the top-up as in the main pass (its records carry no picture on disk)."""
+    ids, recs = _topped_up_frames(home, monkeypatch, LB_SIZE, _centre_boxes(LETTERBOX))
+    assert ids == [r["id"] for r in recs if r["k"] != 3]
+
+
+def test_the_top_up_of_16x9_footage_is_as_before(home, monkeypatch):
+    """No picture is added to 16:9 records: the menu test is the reference grid's, so text
+    that covers only a sixth of its centre (4 of the 24 cells) stays, and a full-frame menu goes."""
+    ids, recs = _topped_up_frames(home, monkeypatch, (1280, 720), _centre_boxes(LETTERBOX))
+    assert ids == [r["id"] for r in recs]
+
+
+def test_the_top_up_of_16x9_footage_still_drops_a_full_frame_menu(home, monkeypatch):
+    ids, recs = _topped_up_frames(home, monkeypatch, (1280, 720), _centre_boxes(FULL))
+    assert ids == [r["id"] for r in recs if r["k"] != 3]
