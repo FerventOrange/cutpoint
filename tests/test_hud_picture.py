@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import types
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +107,24 @@ def test_a_scope_game_in_a_vertical_frame_is_found():
     assert _near(picture.find_picture(frames), Picture(656, 413, 608, 254))
 
 
+def test_a_21x9_frame_without_bars_is_logged_and_mapped_as_the_whole_frame(tmp_path, caplog):
+    """The scaled frames' rounded height (136, not 135) must not grow the rectangle (#1641)."""
+    rng = np.random.default_rng(1641)
+    frames = [rng.integers(40, 255, (136, 320, 3), np.uint8) for _ in range(6)]
+    whole = picture.frame_picture(2560, 1080)
+    assert whole == Picture(0, 135, 1920, 810)
+    assert picture.find_picture(frames, (2560, 1080)) == whole
+    src = _src(tmp_path)
+    with caplog.at_level("INFO", logger=picture.logger.name):
+        assert picture.source_picture(src, (2560, 1080), lambda: frames) == whole
+    assert "black bars" not in caplog.text
+
+
+def test_a_found_rectangle_never_extends_beyond_the_fitted_frame():
+    got = picture._ref_rect(2560, 1080, (-20, 1100), (0, 2600))
+    assert got == picture.frame_picture(2560, 1080)
+
+
 def test_repeated_frames_count_once_and_give_the_frame(tmp_path):
     """A clip shorter than a keyframe interval: every grab is the same frame, whose dark rows
     would all look like steady bars."""
@@ -184,7 +203,9 @@ def test_discover_regions_clusters_frames_with_their_picture(tmp_path, monkeypat
         return real(frames, params)
 
     monkeypatch.setattr(discover, "_ocr_frames", lambda *_a, **_k: recs)
-    monkeypatch.setattr(discover, "probe", lambda _p: None)
+    monkeypatch.setattr(
+        discover, "probe", lambda _p: types.SimpleNamespace(width=LB_SIZE[0], height=LB_SIZE[1])
+    )
     monkeypatch.setattr(discover, "cluster_regions", cluster)
     discover.discover_regions([tall, wide], out_dir, "zonewar")
     (frames,) = seen
@@ -197,6 +218,30 @@ def test_discover_regions_clusters_frames_with_their_picture(tmp_path, monkeypat
 
 
 # --------------------------------------------------------------------------- discovery limits
+
+
+def test_discovery_fits_the_picture_to_the_sources_real_size(tmp_path, monkeypatch):
+    """The saved frame is 1280 wide with an even height; the rectangle is fitted to the real
+    1918x817 frame, not to that rounded copy."""
+    from cutpoint.imageio import write_jpeg  # noqa: PLC0415
+
+    real, saved = (1918, 817), (1280, 544)
+    src = _src(tmp_path, "odd.mp4")
+    monkeypatch.setattr(
+        discover, "probe", lambda _p: types.SimpleNamespace(width=real[0], height=real[1])
+    )
+    frame_dir = tmp_path / "frames"
+    frame_dir.mkdir()
+    rng = np.random.default_rng(5)
+    recs = []
+    for k in range(6):
+        img = rng.integers(40, 255, (saved[1], saved[0], 3), np.uint8)
+        write_jpeg(frame_dir / f"o{k}.jpg", img, 95)
+        recs.append({"id": f"o{k}", "src_key": discover.src_key(src), "frame": f"o{k}.jpg"})
+    out = discover._add_pictures(recs, [src], frame_dir)
+    want = picture.frame_picture(*real)
+    assert want != picture.frame_picture(*saved)
+    assert {tuple(f["picture"]) for f in out} == {tuple(want.key())}
 
 
 def _names(rng: random.Random) -> str:

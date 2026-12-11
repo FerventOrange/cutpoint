@@ -38,6 +38,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Menus over letterboxed or non-16:9 gameplay are recognised the same way discovery recognises them; such footage is interpreted again once (#1593).
+- A recording wider than 16:9 whose picture fills the frame is no longer treated as having black bars, and its picture rectangle stays inside the frame; such recordings' HUD text is read again once (#1641).
+- A game log next to stream chat in one discovered region keeps its events (#1532).
+- An exact cut no longer hides a clip next to it (#1466).
+- An exact AI Chat cut no longer takes more of the edit than asked when clips are padded (#1694).
+- An exact AI Chat 'shorten' no longer makes a clip next to it play footage the edit did not have, or footage the shorten cut (#1702).
+- AI Chat 'shorten every clip' now takes close to the amount asked from continuous talk: the edges it cuts stay where they are cut (#1488).
+- AI Chat 'shorten' no longer starts or ends a clip in the middle of a dialogue stretch or event: it keeps the stretch whole and takes less from that clip (#1692).
+- An AI Chat trim now stays where it was asked when exported, instead of the export moving the edge again (#1691).
+- Rows of a menu or scoreboard drawn over the kill feed are no longer counted as kills (#1531).
 - The audio window read straight from a source (no cached WAV covers it) is on the same clock as the analysis audio, so after a timestamp gap it lands at the same time (#1290).
 - Login and TLS files on a drive without Full control (e.g. a second drive) are no longer refused; errors name the path (#1283).
 - `cutpoint ui` refuses a project name that differs from its folder by case or a trailing dot on Windows (#1286).
@@ -54,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A funny or heated talk stretch keeps its whole span when another moment overlaps it: the other moment is shortened or dropped instead, and a stretch overlapping an earlier one only by its lead-in starts where that ends (#1479).
 - A talk stretch whose first words begin before the previous stretch ends now starts at its first word instead of after it (#1661).
 - OCR worker threads are shut down when the OCR engine is released (#1480).
+- A kill feed row read as a kill in some frames and as a notice in others is one kill, from the first time the row was seen, not also a notice; gameplay footage is read again once (#1600).
 - The subscription proxy reuses its installed binary and closes its connections (#1480).
 - One slow vision request no longer ends the events VLM layer; two timeouts without an answer between them do (#1480).
 - A hosted Anthropic Vision model gets the answer format, so the overlay, HUD map and kill-feed labels read its replies (#1639).
