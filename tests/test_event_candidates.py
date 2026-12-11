@@ -1517,3 +1517,109 @@ def test_a_lead_in_trim_leaves_the_peak_that_is_inside_the_span(settle):
     out = settle([stretch(80.0, 130.0), stretch(129.5, 170.0, peak_t=150.0)], get_style("gaming"))
     assert spans_of(out) == [(80.0, 130.0), (130.0, 170.0)]
     assert out[1].peak_t == 150.0
+
+
+# --- nominated stretches against the existing candidates (taken) (#1649)
+# Talk covered by an existing candidate is handled in scoring.nominate (over/widened), so
+# _fit_free only trims the lead-in, padding or tail.
+def talk_seed(start: float = 94.0, end: float = 120.0) -> scoring.Seed:
+    return scoring.Seed("dialogue", start + 1.0, end, end - start - 1.0, whole=True)
+
+
+def whole_stretch(start: float, end: float) -> analyze.Candidate:
+    # the nominated shape: peak_t is where its talk starts, after the lead-in
+    return stretch(start, end, peak_t=start + analyze.DIALOGUE_PRE_ROLL_S)
+
+
+def fit(c: analyze.Candidate, taken: list[tuple[float, float]]) -> bool:
+    return analyze._fit_free(c, taken, 200.0, get_style("gaming"))
+
+
+def test_a_stretch_whose_lead_in_only_is_covered_starts_where_the_window_ends():
+    out = analyze.nominate_candidates(grid(), get_style("gaming"), [talk_seed()], [(70.0, 94.5)])
+    (talk,) = out
+    assert talk.whole and not talk.over
+    assert (talk.start, talk.end) == (94.5, 120.0)
+    assert talk.start <= talk.peak_t  # the talk itself is untouched
+
+
+def test_fit_free_moves_the_start_of_a_stretch_covered_only_in_its_lead_in():
+    c = whole_stretch(94.0, 120.0)
+    assert fit(c, [(70.0, 94.5)])
+    assert (c.start, c.end, c.over) == (94.5, 120.0, False)
+
+
+def test_fit_free_leaves_a_stretch_no_window_overlaps():
+    c = whole_stretch(94.0, 120.0)
+    assert fit(c, [(50.0, 90.0), (125.0, 150.0)])
+    assert (c.start, c.end, c.over) == (94.0, 120.0, False)
+
+
+def test_fit_free_still_fits_an_ordinary_window_into_the_free_gap():
+    c = window(48.5, 62.0, peak_t=56.0)
+    assert fit(c, [(0.0, 50.0), (70.0, 100.0)])
+    assert (c.start, c.end, c.over) == (50.0, 62.0, False)
+    assert not fit(window(48.5, 52.0, peak_t=51.0), [(0.0, 50.0), (53.0, 100.0)])  # gap too short
+
+
+def test_a_settle_push_moves_the_peak_into_the_new_span_and_fit_free_uses_its_gap():
+    kept = [window(80.0, 100.0, peak_t=90.0)]
+    c = window(95.0, 130.0, peak_t=96.0)  # the peak lies in the part the push cuts off
+    assert analyze._settle(kept, c, 4.0)
+    assert c.start == 100.0 and c.peak_t == 100.0
+    # fitted again with the gap its peak now sits in (after the kept window, before the next)
+    assert fit(c, [(80.0, 100.0), (120.0, 150.0)])
+    assert (c.start, c.end) == (100.0, 120.0)
+
+
+def _talk_segments() -> list[dict[str, Any]]:
+    words = [{"word": f"w{i}", "start": 20.0 + i * 0.4, "end": 20.3 + i * 0.4} for i in range(10)]
+    return [{"start": 20.0, "end": 23.9, "text": "w", "words": words}]
+
+
+@pytest.mark.parametrize(
+    ("cut", "start"),
+    [(20.1, 19.2), (19.5, 19.5)],  # after the first word: ignored; inside the lead-in: used
+)
+def test_a_dialogue_stretch_start_snaps_to_a_cut_only_before_its_first_word(cut, start):
+    c = stretch(19.2, 40.0, peak_t=20.0)
+    analyze.snap(c, [cut], [], 60.0, get_style("gaming"))
+    assert c.start == pytest.approx(start)
+
+
+@pytest.mark.parametrize(
+    ("cut", "end"),
+    [(39.5, 40.0), (40.5, 40.5)],  # before where it ends: ignored; after: used
+)
+def test_a_dialogue_stretch_end_snaps_to_a_cut_only_outward(cut, end):
+    c = stretch(19.0, 40.0, peak_t=20.0)
+    analyze.snap(c, [cut], [], 60.0, get_style("gaming"))
+    assert c.end == pytest.approx(end)
+
+
+def test_word_edges_never_move_a_dialogue_stretch_start_past_its_first_word():
+    c = stretch(20.15, 24.0, peak_t=20.0)  # inside the first word
+    analyze.snap(c, [], _talk_segments(), 60.0, get_style("gaming"))
+    assert c.start <= 20.0
+
+
+def test_an_ordinary_window_still_snaps_to_a_cut_after_its_peak():
+    c = window(20.0, 40.0, peak_t=20.0)
+    analyze.snap(c, [20.5, 39.5], [], 60.0, get_style("gaming"))
+    assert (c.start, c.end) == (pytest.approx(20.5), pytest.approx(39.5))
+
+
+def test_a_cut_inside_the_next_stretchs_first_word_does_not_stretch_the_one_before():
+    part = grid()
+    words = [{"word": "w", "start": 30.8, "end": 31.2}]
+    part.signals.segments = [{"start": 30.8, "end": 31.2, "text": "w", "words": words}]
+    part.signals.cuts = [30.85]
+    seeds = [
+        scoring.Seed("dialogue", 10.0, 29.9, 19.9, whole=True),
+        scoring.Seed("dialogue", 30.8, 40.0, 9.2, whole=True),
+    ]
+    a, b = sorted(
+        analyze.nominate_candidates(part, get_style("gaming"), seeds, []), key=lambda c: c.start
+    )
+    assert a.end == pytest.approx(29.9)
+    assert b.start == pytest.approx(29.9)  # its lead-in, trimmed to where A ends

@@ -151,8 +151,9 @@ class OcrParams:
 # 38: reads of one icon line are also one kill when their names as cut by width are one line,
 # as before #1575 (identity only; the names kept are those of the cut by positions, #1596)
 # 39: the OCR read's score slots are SCORE_SLOT_PX times the picture's scale (#1590)
-# 43: a feed row's notice reads are merged into the kill read of the same row (#1600)
-GENERIC_VERSION = 43
+# 40: a discovered feed region at the chat rate keeps the events of its log rows (#1532)
+# 41: a feed row's notice reads are merged into the kill read of the same row (#1600)
+GENERIC_VERSION = 41
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 

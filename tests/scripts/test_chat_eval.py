@@ -668,12 +668,7 @@ REPLAYS = [
         "sc-cut-words-in-lead",
         {"op": "cut_range", "edit_from": 178.82, "edit_to": 180.18, "exact": True},
     ),
-    pytest.param(
-        "sc-shorten-every-clip",
-        {"op": "shorten", "seconds": 2, "from": "each"},
-        id="sc-shorten-every-clip-shorten",
-        marks=pytest.mark.xfail(reason="#1488: continuous talk: 3.7 s of 10", strict=True),
-    ),
+    ("sc-shorten-every-clip", {"op": "shorten", "seconds": 2, "from": "each"}),
 ]
 AMOUNT = re.compile(r"(?:; | by )([\d.]+) s(?: cut| kept| in all| \(|,)")
 SPAN = re.compile(r"^(?:Cut|Kept) (\d+):([\d.]+)\u2013(\d+):([\d.]+) ")
@@ -932,6 +927,62 @@ def test_moments_not_in_the_sequence_show_the_length_they_add(work: Path) -> Non
     for cli in ("h009", "h003"):  # back to back: placed, each stops where the next starts
         assert lens[cli] > placed[cli], (cli, lens, placed)
     assert sum(lens.values()) > delta > sum(raw.values())  # 82.3 > 60.3 > 31.0
+
+
+@pytest.mark.parametrize("seconds", [3, 4, 6])
+def test_shorten_each_leaves_no_sticky_end_inside_an_event(work: Path, seconds: int) -> None:
+    """#1488: a cut edge is sticky, so an end the snap left deep in an event and its reaction
+    would cut through it (the export's event tail used to keep it whole): such an end moves
+    out of the event, or is not cut."""
+    from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
+    from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
+
+    durations: dict[str, float] = {}
+    with ce.fixture_stubs(durations):
+        p, seq, view, d = staged(work, "sc-shorten-every-clip", durations)
+        planner = ai_edges.EdgePlanner(p, remap_source)
+        op = {"op": "shorten", "seconds": seconds, "from": "each"}
+        out = ops.apply_ops(seq, [op], view, d, planner=planner)
+        assert out.error is None, out.error
+        events = [(s, e) for r in seq for s, e, k in planner.protected(r["source"]) if k == "event"]
+    ends = [r["end"] for r in out.after if r.get("sticky_end")]
+    assert ends
+    assert not [t for t in ends for s, e in events if s + 0.05 < t < e - 0.05], (ends, events)
+
+
+@pytest.mark.parametrize(
+    "op",
+    [{"from": "each", "seconds": n} for n in (2, 3, 4, 6)]
+    + [{"from": "evenly", "seconds": n} for n in (10, 20, 30)],
+)
+def test_shorten_leaves_no_edge_inside_a_dialogue_stretch_or_event(
+    work: Path, op: dict[str, Any]
+) -> None:
+    """#1692: a start (or end) the snap left deep in a dialogue stretch or event moves back to
+    the span's edge, so the clip keeps it whole; no edge a shorten moves lies inside one."""
+    from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
+    from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
+
+    durations: dict[str, float] = {}
+    with ce.fixture_stubs(durations):
+        p, seq, view, d = staged(work, "sc-shorten-every-clip", durations)
+        planner = ai_edges.EdgePlanner(p, remap_source)
+        out = ops.apply_ops(seq, [{"op": "shorten", **op}], view, d, planner=planner)
+        assert out.error is None, out.error
+        spans = {
+            r["source"]: [(s, e) for s, e, k in planner.protected(r["source"]) if k != "utterance"]
+            for r in seq
+        }
+    was = {r["id"]: r for r in seq}
+    moved = [
+        (r["source"], r[side])
+        for r in out.after
+        for side in ("start", "end")
+        if r.get(f"sticky_{side}") and abs(r[side] - was[r["id"]][side]) > 1e-6
+    ]
+    assert any(t for _src, t in moved)
+    inside = [(t, s, e) for src, t in moved for s, e in spans[src] if s + 0.05 < t < e - 0.05]
+    assert not inside, (inside, out.adjustments)
 
 
 @pytest.mark.parametrize(("cid", "op"), REPLAYS)

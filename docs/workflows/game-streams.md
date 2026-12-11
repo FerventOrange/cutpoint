@@ -416,7 +416,7 @@ hour over the whole OCR pass (text boxes read with low confidence or under 3 let
 not counted):
 
 - 6000 lines per hour or more, on at least 10 minutes of footage: the region is chat and gives no
-  events. An INFO line says so.
+  events, except from log rows at its edge (see below). An INFO line says so.
 - 3000 to 6000 lines per hour, on at least 10 minutes of footage: it stays a feed, with a WARNING
   that it may be chat.
 - Under 10 minutes of decoded footage at the chat rate: it stays a feed, with a WARNING that the
@@ -427,26 +427,37 @@ A hand-made preset is never relabelled: its feed stays a feed, with a WARNING wh
 chat. A preset made by discovery has `"source": "discovered"`; if you edit it by hand it keeps that
 key and is still relabelled, so remove the key to stop it.
 
-A region that mixes chat and the game's log goes wholly to chat for now, so its log events are lost.
+A discovered region at the chat rate can also hold the game's log, above or below the chat. Its
+rows are split where the text height changes or where a row's own rate of distinct lines crosses the
+chat rate, and a block of rows at the top or the bottom of the region that reads at a feed's rate
+keeps its events (one row only below the unsure rate). The other rows stay chat. A chat box that
+mixes log and chat lines in the same rows still goes wholly to chat, so those log events are lost.
+A log whose rows are rarely on screen (a fading kill feed), chat faster than the region is read, or a
+row that never changes (a header, an input line), is not split off: the region goes wholly to chat.
 
 The OCR stats list each feed region under `feed_regions`: `label` (`chat` or `feed`),
 `lines_per_hour`, `lines`, `hours`, and `dropped`, the events removed from a chat region by type.
+A chat region also has `bands`, its rows top to bottom: `y0` and `y1` (reference px), `text_h`,
+`lines`, `lines_per_hour` and `label` (`feed` or `unsure` for the rows whose events are kept, else
+`chat`).
 A kept region can also have `unsure`, `too_short` or `chat_like` (hand-made preset) set to true.
 The raw text stays in the raw OCR cache.
 
 The label and the row rule of [Kill feed rows without a preset](#kill-feed-rows-without-a-preset) are
-separate. The label drops a whole discovered feed at the chat rate. The row rule looks at one row, on
-any feed: a `:` or `;` before the kill word makes that row chat, also on short clips, on feeds below
-the rate and on hand-made presets, where the label removes nothing. Other rows of those feeds are read
-as usual. Cached OCR interpretation is redone once after the update.
+separate. The label drops a discovered feed at the chat rate, all but its log rows. The row rule
+looks at one row, on any feed: a `:` or `;` before the kill word makes that row chat, also on short
+clips, on feeds below the rate and on hand-made presets, where the label removes nothing. Other rows
+of those feeds are read as usual. Cached OCR interpretation is redone once after the update.
 
 ## Limits
 
 - OCR samples 3 frames per second, so event times are accurate to about 0.3 s.
 - Recordings that are not 16:9 (21:9, 4:3, vertical) are fitted whole and centred into the 16:9
-  frame HUD regions are measured in, at one scale, so regions keep their shape. A game shown
-  letterboxed inside a vertical recording is read where it sits, at its smaller size; the black
-  bars are not cropped. Discovery and the OCR read find the picture between such black bars
+  frame HUD regions are measured in, at one scale, so regions keep their shape. Discovery
+  crops the black bars off a letterboxed picture and reads it at about the text size of 16:9
+  footage (ultrawide gets a larger decode, up to the size the OCR detection reads, so 32:9 stays a
+  little smaller; 16:9, 4:3 and 16:10 without bars are read as before);
+  the OCR read still reads the whole frame. Discovery and the OCR read find the picture between such black bars
   (once per recording, cached) and measure feeds at its edges, centred text, region sizes and
   text heights against it, so feeds, banners and notices on such a picture are classed and
   sized as on a 16:9 recording. Discovery's grid, row, slot and padding sizes and its menu test

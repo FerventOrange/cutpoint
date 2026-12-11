@@ -13,6 +13,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -53,6 +54,7 @@ from cutpoint.events.regions import (
     scaled,
 )
 from cutpoint.events.score_readout import ScoreTracker
+from cutpoint.events.styles import STYLE_ROW, kept_rows, row_size, style_bands
 from cutpoint.events.text import notice_letters
 from cutpoint.events.tracker import (
     FUZZY,
@@ -87,6 +89,7 @@ CHAT_UNSURE_LINES_PER_HOUR = 3000  # from here up to CHAT_LINES_PER_HOUR: stays 
 CHAT_MIN_FOOTAGE_S = 600.0
 CHAT_MIN_CONF = 0.6  # text boxes read less surely are not counted
 CHAT_MIN_CHARS = 3  # nor those with fewer letters and digits
+LOG_MIN_LINES = 3  # a kept band of a chat region has this many lines: a row that never changes is no log (#1532)
 # Feed rows read as notices (``row_notices``) that stay longer than this are no feed lines but
 # text that stays in the feed's area (a lobby line: "We're estimating your chances to win..."
 # for 49 s in one VOD); feed lines scroll out within seconds (kill lines and notices
@@ -149,7 +152,8 @@ class Interpreter:
         # per region its crop's left and top in frame px and the frame's RefMap (``ref_box``):
         # set by :class:`OcrInterpretation`; unknown text lines get their height on screen
         # (``_y``: lowest and highest row centre in reference px and the number of reads), for
-        # the menu test's moving lines (:attr:`MenuParams.text_move_px`)
+        # the menu test's moving lines (:attr:`MenuParams.text_move_px`); feed events get their
+        # row's centre in reference px (``_row_y``, for the log rows of a chat region, #1532)
         self.ref: Mapping[str, tuple[float, float, RefMap]] = {}
         self.text_scale = text_scale
         self.preset = preset
@@ -319,7 +323,12 @@ class Interpreter:
                 )
             return
         if region.kind == "feed":
+            ref = self.ref.get(region.name)
             for ev in self.feed.parse(img, items, xs):
+                if ref is None:
+                    ev.pop("_row_y", None)
+                elif "_row_y" in ev:  # its row in reference px (#1532)
+                    ev["_row_y"] = _plain(ref[2].ref_y(ref[1] + ev["_row_y"]))
                 # exclusive: identical rows on screen at once are separate kills
                 self.tracker.see(
                     t, ev.pop("type"), ev.pop("key"), exclusive=True, region=region.name, **ev
@@ -937,15 +946,20 @@ class OcrReader:
 # --------------------------------------------------------------------------- interpretation
 
 
-def _chat_lines(items: Iterable[tuple[Any, str, float]]) -> set[str]:
-    """The distinct text lines of one read, for :func:`chat_label`: lower-case letters
-    and digits (any script) and single spaces of the sure enough, long enough text boxes."""
-    out = set()
-    for _box, text, score in items:
+def _chat_boxes(items: Iterable[tuple[Any, str, float]]) -> list[tuple[Any, str]]:
+    """The sure enough, long enough text boxes of one read, for :func:`chat_label`: (box,
+    line), the line its lower-case letters and digits (any script) and single spaces."""
+    out = []
+    for box, text, score in items:
         line = " ".join(re.sub(r"[^\w ]|_", "", text.casefold()).split())
         if score >= CHAT_MIN_CONF and _alnum_len(line) >= CHAT_MIN_CHARS:
-            out.add(line)
+            out.append((box, line))
     return out
+
+
+def _chat_lines(items: Iterable[tuple[Any, str, float]]) -> set[str]:
+    """The distinct text lines of one read (:func:`_chat_boxes`), for :func:`chat_label`."""
+    return {line for _box, line in _chat_boxes(items)}
 
 
 def chat_label(lines: int, hours: float) -> tuple[str, float]:
@@ -1019,6 +1033,15 @@ class OcrInterpretation:
         # preset's regions can be labelled chat, a hand-made preset's feed is the user's word
         self.lines: dict[str, set[str]] = {r.name: set() for r in regions if r.kind == "feed"}
         self.discovered = preset is not None and preset.source == "discovered"
+        # what the rows of a discovered preset's feed regions read, for the bands of one that
+        # reads like chat (:meth:`_bands`, #1532): its :func:`_chat_boxes` counted by centre
+        # (reference px below the crop's top, rounded) and height (reference px), and per
+        # distinct line the centres it was read at (one bit per px)
+        self.row_boxes: dict[str, Counter[tuple[int, float]]] = {}
+        self.row_lines: dict[str, dict[str, int]] = {}
+        if self.discovered:
+            self.row_boxes = {name: Counter() for name in self.lines}
+            self.row_lines = {name: {} for name in self.lines}
         # a "row_notices" feed's notice rows count in the menu test (a menu or loading
         # screen's text there), in reference px
         self.feed_notices = bool(preset and preset.feed.get("row_notices"))
@@ -1070,7 +1093,10 @@ class OcrInterpretation:
             if self.score_zones:
                 items = self._outside_scores(items, self.ref[r.name])
             if r.name in self.lines:
-                self.lines[r.name].update(_chat_lines(items))
+                boxes = _chat_boxes(items)
+                self.lines[r.name].update(line for _, line in boxes)
+                if r.name in self.row_boxes:
+                    self._see_rows(r.name, boxes)
             n_before = len(tracker.events)
             if r.gate == "det":
                 tracker.reset_touched()
@@ -1106,15 +1132,101 @@ class OcrInterpretation:
                 self.frame_boxes[-1]["still"] = self.still_runs.add(rec.t, _grey(rec.thumb))
         return new
 
+    def _see_rows(self, name: str, boxes: list[tuple[Any, str]]) -> None:
+        """Count the :func:`_chat_boxes` of a read of feed region ``name`` by row
+        (:attr:`row_boxes`, :attr:`row_lines`)."""
+        _, ry, m = self.ref[name]
+        top = m.ref_y(ry)
+        counts, seen = self.row_boxes[name], self.row_lines[name]
+        for box, line in boxes:
+            ys = [p[1] for p in box]
+            y0, y1 = m.ref_y(ry + min(ys)), m.ref_y(ry + max(ys))
+            cy = max(0, round((y0 + y1) / 2 - top))
+            counts[cy, round(y1 - y0, 1)] += 1
+            seen[line] = seen.get(line, 0) | 1 << cy
+
+    def _bands(self, name: str, hours: float) -> list[dict[str, Any]]:
+        """The rows of feed region ``name``, which reads like chat over ``hours`` of footage, in
+        bands of one text style (#1532): its boxes (:attr:`row_boxes`) in rows of
+        :func:`~cutpoint.events.styles.row_size` (on the source's picture, from the crop's top)
+        without the noise rows (:func:`~cutpoint.events.styles.kept_rows`), cut where the text
+        height changes or a row's distinct lines per hour cross :data:`CHAT_LINES_PER_HOUR`
+        (:func:`~cutpoint.events.styles.style_bands`; a band may be one row). Each band, top
+        to bottom: ``y0``, ``y1`` (reference px; the cuts between bands halfway between their
+        rows, the first from the crop's top, the last to its bottom), ``text_h`` (median box
+        height, in reference px of text), ``lines``, ``lines_per_hour`` and ``label``: that of
+        :func:`chat_label` (``feed`` or ``unsure``) for a band at the top or the bottom of the
+        region, when there are two or more bands (a log is a block, not stripes; a band of one
+        row only at a ``feed`` rate), else ``chat``. Empty without rows."""
+        counts = self.row_boxes.get(name)
+        if not counts:
+            return []
+        _, ry, m = self.ref[name]
+        top, bottom = m.ref_y(ry), m.ref_y(ry + self.shapes[name][0])
+        scale = self.interp.text_scale
+        heights = [h for (_, h), n in counts.items() for _ in range(n)] if scale < 1 else []
+        step = row_size(STYLE_ROW if scale == 1 else STYLE_ROW * scale, scale, heights)
+        boxes: Counter[int] = Counter()
+        row_h: dict[int, list[tuple[float, int]]] = {}
+        row_mask: dict[int, int] = {}
+        for (cy, h), n in sorted(counts.items()):
+            r = round(cy / step)
+            boxes[r] += n
+            row_h.setdefault(r, []).append((h, n))
+            row_mask[r] = row_mask.get(r, 0) | 1 << cy
+        keep = kept_rows(boxes)
+        if not keep:
+            return []
+        seen = self.row_lines[name].values()
+
+        def text_h(rows: list[int]) -> float:
+            hs = [hn for r in rows for hn in row_h[r]]
+            return float(np.median(np.repeat([h for h, _ in hs], [n for _, n in hs])))
+
+        def n_lines(mask: int) -> int:
+            return sum(1 for v in seen if v & mask)
+
+        height = {r: text_h([r]) for r in keep}
+        rate = {r: n_lines(row_mask[r]) / hours for r in keep}
+        bands = style_bands(
+            keep, height, min_rows=1, rate=rate, rate_cut=CHAT_LINES_PER_HOUR, open_end=True
+        )
+        cuts = [top, *(top + (a[-1] + b[0]) / 2 * step for a, b in pairwise(bands)), bottom]
+        out = []
+        for i, (band, lo, hi) in enumerate(zip(bands, cuts, cuts[1:], strict=False)):
+            mask = 0
+            for r in band:
+                mask |= row_mask[r]
+            lines = n_lines(mask)
+            label, per_hour = chat_label(lines, hours)
+            edge = len(bands) > 1 and i in (0, len(bands) - 1)
+            log = lines >= LOG_MIN_LINES and (
+                label == "feed" or (label == "unsure" and len(band) > 1)
+            )
+            out.append(
+                {
+                    "y0": round(lo),
+                    "y1": round(hi),
+                    "text_h": round(text_h(band) / scale),
+                    "lines": lines,
+                    "lines_per_hour": round(per_hour),
+                    "label": label if edge and log else "chat",
+                }
+            )
+        return out
+
     def _drop_chat(self) -> None:
         """Label the feed regions (:func:`chat_label`) from the lines the whole pass read,
         and forget the events of the ones that are chat. The raw text stays in the raw OCR
-        cache. ``stats["feed_regions"]``: per feed region its ``label``, ``lines_per_hour``,
-        ``lines``, ``hours`` and the ``dropped`` event counts by type."""
+        cache. A discovered region that reads like chat keeps the events of its bands that read
+        like a feed, by the centre of their row (``_row_y``; :meth:`_bands`, #1532).
+        ``stats["feed_regions"]``: per feed region its ``label``, ``lines_per_hour``,
+        ``lines``, ``hours``, for a chat region its ``bands`` and the ``dropped`` event counts by
+        type."""
         tracker, stats = self.interp.tracker, self.stats
         hours = stats["frames"] / self.interp.params.fps / 3600
         report: dict[str, dict[str, Any]] = {}
-        chat: set[str] = set()
+        chat: dict[str, list[tuple[int, int]]] = {}  # chat region -> its bands kept as a feed
         for name, lines in self.lines.items():
             label, rate = chat_label(len(lines), hours)
             info: dict[str, Any] = {
@@ -1134,13 +1246,24 @@ class OcrInterpretation:
                 info["label"] = "feed"
                 info["chat_like"] = True
             elif label == "chat":
-                chat.add(name)
-                logger.info(
-                    "%s: region %r reads like stream chat (%.0f lines/h): no feed events",
-                    self.src_name,
-                    name,
-                    rate,
-                )
+                info["bands"] = self._bands(name, hours)
+                chat[name] = [(b["y0"], b["y1"]) for b in info["bands"] if b["label"] != "chat"]
+                if chat[name]:
+                    logger.info(
+                        "%s: region %r reads like stream chat (%.0f lines/h): feed events only "
+                        "from its rows at y %s (reference px)",
+                        self.src_name,
+                        name,
+                        rate,
+                        ", ".join(f"{a}-{b}" for a, b in chat[name]),
+                    )
+                else:
+                    logger.info(
+                        "%s: region %r reads like stream chat (%.0f lines/h): no feed events",
+                        self.src_name,
+                        name,
+                        rate,
+                    )
             elif label == "short":
                 info["label"] = "feed"
                 info["too_short"] = True
@@ -1162,9 +1285,14 @@ class OcrInterpretation:
                 )
             report[name] = info | {"dropped": {}}
         if chat:
+
+            def in_log(e: dict[str, Any]) -> bool:
+                y = e.get("_row_y")
+                return y is not None and any(a <= y <= b for a, b in chat[e["region"]])
+
             kept = []
             for e in tracker.events:
-                if e.get("region") in chat:
+                if e.get("region") in chat and not in_log(e):
                     dropped = report[e["region"]]["dropped"]
                     dropped[e["type"]] = dropped.get(e["type"], 0) + 1
                 else:
