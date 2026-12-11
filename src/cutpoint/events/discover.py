@@ -109,6 +109,13 @@ from cutpoint.events.regions import (
     ref_map,
     source_tag,
 )
+from cutpoint.events.styles import (
+    STYLE_MIN_ROWS,
+    STYLE_ROW,
+    kept_rows,
+    row_size,
+    style_bands,
+)
 from cutpoint.events.text import alnum_words, notice_letters
 from cutpoint.ffmpeg_utils import grab_images, probe
 from cutpoint.imageio import read_image, write_jpeg
@@ -255,21 +262,7 @@ MINUTE_MARKS = ("'", "\u2032", "\u2019")  # ', prime, and the right quote OCR re
 MIN_REGION_SCORE = 0.02
 
 # splitting a proposal whose rows differ in text style (stream chat above a battle log): the
-# rows are cut where the median text height changes by STYLE_JUMP or more and holds for
-# STYLE_MIN_ROWS rows; rows with fewer than STYLE_MIN_SHARE of the busiest row's boxes are noise
-STYLE_ROW = 12  # reference pixels per row
-# ...and on a picture smaller than 16:9's (scale below 1), a row is never narrower than the
-# STYLE_ROW_LINE-th percentile of the smaller half of the group's box heights (one line of its
-# smaller text, #1597, #1598):
-# boxes are whole reference px, so a line's centre moves by a px or two between frames however
-# small the picture; in 3.8 px rows (scale 0.32) one feed line spread over two rows, passed as a
-# band of STYLE_MIN_ROWS of its own and cut a kill feed in two. Lines of the smaller text still
-# fall in rows of their own (a line pitch is more than a line), so chat stays apart from a log.
-STYLE_ROW_LINE = 25
-STYLE_JUMP = 0.15
-STYLE_MIN_ROWS = 2
-STYLE_MIN_SHARE = 0.1
-STYLE_MIN_BOXES = 3
+# STYLE_* limits and the cut of :mod:`cutpoint.events.styles` (shared with the read, #1532)
 
 
 @dataclass
@@ -795,7 +788,12 @@ def _add_pictures(
             imgs = (read_image(frame_dir / f["frame"]) for f in pick)
             return [small(img) for img in imgs if img is not None]
 
-        pic = source_picture(src, (first.shape[1], first.shape[0]), saved)
+        try:
+            info = probe(src.io_path)
+            size = (info.width, info.height)
+        except (FFmpegError, OSError):
+            size = (first.shape[1], first.shape[0])
+        pic = source_picture(src, size, saved)
         if pic != FULL:
             found[src_key(src)] = pic.key()
     return [f | {"picture": found[_src(f)]} if _src(f) in found else f for f in frames]
@@ -1313,38 +1311,15 @@ def _style_split(
     pic = _common_picture(_picture(f) for f in seen)
     if (x1 - x0) * (y1 - y0) > 0.25 * pic.w * pic.h:
         return whole
-    step = _pxf(STYLE_ROW, pic)
-    if pic.scale < 1 and inside:
-        # the smaller half of the boxes: when most of the group is tall banner text, the whole
-        # group's percentile would be the banner's height and merge a small log under it (#1598)
-        heights = sorted(b["y1"] - b["y0"] for b in inside)
-        line = float(np.percentile(heights[: (len(heights) + 1) // 2], STYLE_ROW_LINE))
-        step = max(step, line)
+    step = row_size(_pxf(STYLE_ROW, pic), pic.scale, [b["y1"] - b["y0"] for b in inside])
     rows: dict[int, list[dict[str, Any]]] = {}
     for b in inside:
         rows.setdefault(round(((b["y0"] + b["y1"]) / 2 - pic.y) / step), []).append(b)
-    busiest = max((len(bs) for bs in rows.values()), default=0)
-    keep = sorted(
-        r for r, bs in rows.items() if len(bs) >= max(STYLE_MIN_BOXES, STYLE_MIN_SHARE * busiest)
-    )
+    keep = kept_rows({r: len(bs) for r, bs in rows.items()})
     if len(keep) < 2 * STYLE_MIN_ROWS:
         return whole
     height = {r: float(np.median([b["y1"] - b["y0"] for b in rows[r]])) for r in keep}
-
-    def differs(a: float, b: float) -> bool:
-        return abs(a - b) / max(a, b) >= STYLE_JUMP
-
-    bands: list[list[int]] = [[keep[0]]]
-    for i, r in enumerate(keep[1:], 1):
-        ref = float(np.median([height[q] for q in bands[-1]]))
-        nxt = keep[i + 1] if i + 1 < len(keep) else None
-        agrees = nxt is not None and not differs(height[nxt], height[r])
-        if differs(height[r], ref) and agrees and len(bands[-1]) >= STYLE_MIN_ROWS:
-            bands.append([r])
-        else:
-            bands[-1].append(r)
-    if len(bands) > 1 and len(bands[-1]) < STYLE_MIN_ROWS:
-        bands[-2] += bands.pop()
+    bands = style_bands(keep, height)
     if len(bands) < 2:
         return whole
     cuts = [y0] + [round(pic.y + (a[-1] + b[0]) / 2 * step) for a, b in pairwise(bands)] + [y1]
