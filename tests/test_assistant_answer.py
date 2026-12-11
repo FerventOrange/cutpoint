@@ -578,11 +578,11 @@ def test_a_placeholder_answer_shows_nothing(text: str) -> None:
     assert shown(turn) == [("proposal", FLOW)]
 
 
-def test_a_placeholder_answer_on_a_question_is_sent_back_once() -> None:
+def test_a_placeholder_answer_on_a_question_is_sent_back_once_then_shown() -> None:
     fake = FakeProvider([call("propose_edit", summary=FLOW, answer="None", ops=MOVE)] * 3)
     turn = run(fake, QUESTION)
     assert len(fake.requests) == 2
-    assert shown(turn) == [("proposal", FLOW)]
+    assert shown(turn) == [("reply", "None"), ("proposal", FLOW)]  # the second one is the answer
 
 
 def test_a_short_real_answer_is_not_a_placeholder() -> None:

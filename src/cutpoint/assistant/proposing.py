@@ -293,7 +293,10 @@ class Proposing(TurnHost):
         return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
 
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
-        answer = _answer_line(args.get("answer"))  # shown only above this call's own proposal
+        # shown only above this call's own proposal; a placeholder ("None") is a real answer to a
+        # question once the answer was asked for
+        asked = self.intent.asks and "answer" in self._sent_back
+        answer = _answer_line(args.get("answer"), asked)
         unanswered = not answer  # a question's answer is asked for once (below)
         summary = args.get("summary")
         if not isinstance(summary, str) or not summary.strip():
@@ -838,8 +841,8 @@ def _num(v: Any) -> float | None:
     return float(v) if ok else None
 
 
-def _answer_line(answer: Any) -> str:
+def _answer_line(answer: Any, placeholder_ok: bool = False) -> str:
     """propose_edit's ``answer`` as its reply line, whole (never cut, #1713): stripped; empty
     when it is not text or only a placeholder a model fills a field with ("None", "N/A", "-")."""
     text = answer.strip() if isinstance(answer, str) else ""
-    return "" if _PLACEHOLDER.fullmatch(text) else text
+    return "" if _PLACEHOLDER.fullmatch(text) and not placeholder_ok else text
