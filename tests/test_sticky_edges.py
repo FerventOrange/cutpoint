@@ -160,11 +160,21 @@ def test_a_segments_file_takes_the_sticky_keys(tmp_path: Path) -> None:
 # ------------------------------------------------------------------ the AI Chat's ops
 def test_an_op_that_moves_a_sticky_edge_leaves_it_to_the_export() -> None:
     row = _row("a.mp4", 10.0, 20.0, sticky_start=True, sticky_end=True)
-    out = ops.apply_ops([row], [{"op": "trim", "id": row["id"], "end": 18.0}], [], {"a.mp4": 60})
+    cut = {"op": "cut_range", "edit_from": 8.0, "edit_to": 10.0}
+    out = ops.apply_ops([row], [cut], [], {"a.mp4": 60})
     assert out.error is None
     [after] = out.after
     assert after["end"] == 18.0 and "sticky_end" not in after
     assert after["start"] == 10.0 and after["sticky_start"] is True  # the edge it left alone
+
+
+def test_a_plain_trim_leaves_the_edge_it_moves_sticky() -> None:
+    row = _row("a.mp4", 10.0, 20.0, sticky_start=True, sticky_end=True)
+    out = ops.apply_ops([row], [{"op": "trim", "id": row["id"], "end": 18.0}], [], {"a.mp4": 60})
+    assert out.error is None
+    [after] = out.after
+    assert after["end"] == 18.0 and after["sticky_end"] is True  # where asked, as a drag (#1691)
+    assert after["start"] == 10.0 and after["sticky_start"] is True
 
 
 def test_a_cut_row_s_pieces_keep_its_settings_and_only_its_outer_sticky_edges() -> None:

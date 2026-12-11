@@ -33,7 +33,7 @@ from cutpoint.ffmpeg_utils import grab_images
 
 logger = logging.getLogger(__name__)
 
-PICTURE_VERSION = 1  # the cached rectangle's format and rule
+PICTURE_VERSION = 2  # the cached rectangle's format and rule (2: mapped at the source's size)
 PICTURE_FRAMES = 12  # frames the OCR read decodes, spread over PICTURE_SPAN of the source
 PICTURE_SPAN = (0.1, 0.9)
 PICTURE_MIN_FRAMES = 4  # fewer: one dark frame would read as bars; the frame is the picture
@@ -82,26 +82,38 @@ def frame_picture(width: int, height: int) -> Picture:
     return _ref_rect(width, height, (0, height), (0, width))
 
 
-def _ref_rect(width: int, height: int, rows: tuple[int, int], cols: tuple[int, int]) -> Picture:
+def _ref_rect(
+    width: int, height: int, rows: tuple[float, float], cols: tuple[float, float]
+) -> Picture:
     """Frame ``rows`` and ``cols`` (start, stop) of a ``width`` x ``height`` frame in the
     reference."""
     m = ref_map(width, height)
-    x0, x1 = max(0, round(m.ref_x(cols[0]))), min(REF_W, round(m.ref_x(cols[1])))
-    y0, y1 = max(0, round(m.ref_y(rows[0]))), min(REF_H, round(m.ref_y(rows[1])))
+    whole = (
+        round(m.ref_x(0)),
+        round(m.ref_y(0)),
+        round(m.ref_x(width)),
+        round(m.ref_y(height)),
+    )
+    x0, x1 = max(whole[0], round(m.ref_x(cols[0]))), min(whole[2], round(m.ref_x(cols[1])))
+    y0, y1 = max(whole[1], round(m.ref_y(rows[0]))), min(whole[3], round(m.ref_y(rows[1])))
     return Picture(x0, y0, x1 - x0, y1 - y0)
 
 
-def find_picture(frames: Sequence[np.ndarray]) -> Picture:
+def find_picture(frames: Sequence[np.ndarray], size: tuple[int, int] | None = None) -> Picture:
     """The picture inside the black bars that stay over ``frames`` (BGR or grey, one size, of
     one source; :func:`cutpoint.category._bars`). A 16:9 frame is :data:`FULL`, bars or not;
     bars leaving less than :data:`PICTURE_MIN` of a side (all dark) or fewer than
-    :data:`PICTURE_MIN_FRAMES` distinct frames (:func:`_distinct`) give the whole frame."""
+    :data:`PICTURE_MIN_FRAMES` distinct frames (:func:`_distinct`) give the whole frame.
+    ``size`` is the source's ``(width, height)`` when ``frames`` are scaled copies (their
+    height is rounded, so the rectangle is mapped at the source's size); it never extends
+    beyond the fitted frame."""
     h, w = frames[0].shape[:2]
     if is_ref_aspect(w, h):
         return FULL
+    fw, fh = size if size is not None else (w, h)
     frames = _distinct(frames)
     if len(frames) < PICTURE_MIN_FRAMES:
-        return frame_picture(w, h)
+        return frame_picture(fw, fh)
     luma = np.stack(
         [
             (0.114 * f[..., 0] + 0.587 * f[..., 1] + 0.299 * f[..., 2]).astype(np.float32)
@@ -112,8 +124,13 @@ def find_picture(frames: Sequence[np.ndarray]) -> Picture:
     )
     rows, cols = _bars(luma)
     if rows.stop - rows.start < PICTURE_MIN * h or cols.stop - cols.start < PICTURE_MIN * w:
-        return frame_picture(w, h)
-    return _ref_rect(w, h, (rows.start, rows.stop), (cols.start, cols.stop))
+        return frame_picture(fw, fh)
+    return _ref_rect(
+        fw,
+        fh,
+        (rows.start * fh / h, rows.stop * fh / h),
+        (cols.start * fw / w, cols.stop * fw / w),
+    )
 
 
 def _distinct(frames: Sequence[np.ndarray]) -> list[np.ndarray]:
@@ -199,7 +216,7 @@ def source_picture(
     got = _distinct([f for f in got if f.shape == got[0].shape] if got else [])
     if len(got) < PICTURE_MIN_FRAMES:
         return frame_picture(*size)
-    pic = find_picture(got)
+    pic = find_picture(got, size)
     try:
         cache.save_json(_cache_path(src), {"v": PICTURE_VERSION, "picture": pic.key()})
     except OSError as err:  # a read-only cache: found again next time
