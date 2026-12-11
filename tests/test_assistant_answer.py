@@ -205,6 +205,22 @@ def test_the_side_text_and_answer_of_a_rejected_proposal_are_not_the_retrys_repl
     assert "45 s" not in turn.record()["reply"] and "One cut" not in turn.record()["reply"]
 
 
+def test_the_text_beside_a_propose_edit_call_that_does_not_parse_is_not_the_reply_line() -> None:
+    broken = ToolCall("propose_edit", {}, "bad json")
+    raw = {"function": {"name": "propose_edit", "arguments": "{"}}
+    script = [
+        Reply(
+            "I cut 45 s from m1.",
+            [broken],
+            {"role": "assistant", "content": "x", "tool_calls": [raw]},
+        ),
+        call("propose_edit", summary=FLOW, ops=MOVE),
+    ]
+    turn = run(FakeProvider(script), ASK)
+    assert turn.status == "done", turn.error
+    assert shown(turn) == [("proposal", FLOW)]
+
+
 def test_an_earlier_rounds_side_text_survives_a_rejected_proposal() -> None:
     script = [
         beside(ANSWER, ("find_moments", {"query": "jump"})),

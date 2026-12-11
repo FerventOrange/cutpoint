@@ -177,6 +177,8 @@ class ToolCalls(TurnHost):
     def _call(self, call: ToolCall) -> tuple[str, bool]:
         """``(result for the model, whether the turn is over)``."""
         if call.error:
+            if call.name == FINAL_TOOL:  # sent back: its round's text is not the retry's (#1713)
+                self._said = self._said_kept
             return f"error: {call.name}: {call.error}", False
         names = [*self._names(), *self._extra()]
         handler = getattr(self, f"_tool_{call.name}", None) if call.name in names else None
