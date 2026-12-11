@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A funny or heated talk stretch keeps its whole span when another moment overlaps it: the other moment is shortened or dropped instead, and a stretch overlapping an earlier one only by its lead-in starts where that ends (#1479).
 - A talk stretch whose first words begin before the previous stretch ends now starts at its first word instead of after it (#1661).
 - OCR worker threads are shut down when the OCR engine is released (#1480).
+- A kill feed row read as a kill in some frames and as a notice in others is one kill, from the first time the row was seen, not also a notice; gameplay footage is read again once (#1600).
 - The subscription proxy reuses its installed binary and closes its connections (#1480).
 - One slow vision request no longer ends the events VLM layer; two timeouts without an answer between them do (#1480).
 - A hosted Anthropic Vision model gets the answer format, so the overlay, HUD map and kill-feed labels read its replies (#1639).

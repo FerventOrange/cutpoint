@@ -58,6 +58,7 @@ from cutpoint.events.styles import STYLE_ROW, kept_rows, row_size, style_bands
 from cutpoint.events.text import notice_letters
 from cutpoint.events.tracker import (
     FUZZY,
+    KILL_REREAD_GAP_S,
     KILL_ROW_S,
     LINE_ENTRIES,
     PERSIST_S,
@@ -225,10 +226,7 @@ class Interpreter:
             return any(
                 k.get("region") == e.get("region")
                 and e["t"] - KILL_ROW_S <= k["t"] <= e["end"] + KILL_ROW_S
-                and difflib.SequenceMatcher(
-                    None, _fold(k.get("killer") or "") + _fold(k.get("victim") or ""), text
-                ).ratio()
-                >= NOTICE_LINE_SIMILAR
+                and _row_text_ratio(k, text) >= NOTICE_LINE_SIMILAR
                 for k in kills
             )
 
@@ -406,6 +404,105 @@ class Interpreter:
 def _killer_unreadable(e: dict[str, Any]) -> bool:
     """Whether a feed kill's killer name holds no letter or digit."""
     return not any(ch.isalnum() for ch in str(e.get("killer") or ""))
+
+
+def _row_text_ratio(k: dict[str, Any], text: str, raws: bool = False) -> float:
+    """How alike (difflib ratio) the folded notice ``text`` (:func:`_fold`) is to the row of
+    the kill ``k``: its two names joined, folded, and with ``raws`` also each raw read of the
+    row (``_raws``, ``raw``), the best of them."""
+    rows = [_fold(k.get("killer") or "") + _fold(k.get("victim") or "")]
+    if raws:
+        rows += [_fold(r) for r in (*k.get("_raws", ()), k.get("raw") or "") if r]
+    return max(difflib.SequenceMatcher(None, row, text).ratio() for row in rows)
+
+
+def merge_row_notices(events: list[dict[str, Any]], feeds: Iterable[str]) -> list[dict[str, Any]]:
+    """Merge the reads of a kill's own feed row as a notice into that kill (#1600; the events
+    not merged away are returned in their order, the kills and the notices that keep some of
+    their reads are updated in place). Run on the tracker's events, which still have their
+    ``_times``.
+
+    A row read as a kill in some frames is a notice (``row_notices``) in the frames where no
+    icon gap was found. A notice of a ``feeds`` region that is no longer than
+    :data:`ROW_NOTICE_MAX_S` (longer is text that stays there) can hold reads of the feed kills
+    of that region whose folded row reads like it (:func:`_row_text_ratio` over the joined
+    names and the raw reads, at least :data:`NOTICE_LINE_SIMILAR`) and that were never seen in
+    a frame it was seen in (two rows on screen at once). The tracker can chain the notice reads
+    of two rows of one pair into one notice, so each read time of the notice goes to the
+    nearest such kill (its time span before any merge; the most alike on a tie), and a kill
+    takes the times it got only as far as they follow on from its span (as grown by the
+    notices before, taken in time order) without a step longer than
+    :data:`~cutpoint.events.tracker.KILL_REREAD_GAP_S`. The kill then starts at the first
+    time the row was seen, as kill or notice, ends at the last, counts those sightings and
+    keeps its names, confidence and player flags. A notice none of whose times are left is
+    dropped; one with times left keeps only those."""
+    feeds = set(feeds)
+    kills = [
+        e
+        for e in events
+        if e.get("type") == "kill" and e.get("entry") != "popup" and e.get("region") in feeds
+    ]
+    if not kills:
+        return events
+    spans = {id(k): (k["t"], k["end"]) for k in kills}  # the kills' own lifetimes
+
+    def dist(k: dict[str, Any], t: float) -> float:
+        t0, t1 = spans[id(k)]
+        return max(t0 - t, t - t1, 0.0)
+
+    def following(k: dict[str, Any], got: list[float]) -> list[float]:
+        """The times of ``got`` that follow on from the kill's current span (after the merges
+        of earlier notices), both ways."""
+        t0, t1 = k["t"], k["end"]
+        kept = [t for t in got if t0 <= t <= t1]
+        after = sorted(t for t in got if t > t1)
+        before = sorted((t for t in got if t < t0), reverse=True)
+        for side, edge in ((after, t1), (before, t0)):
+            for t in side:
+                if abs(t - edge) > KILL_REREAD_GAP_S:
+                    break
+                kept.append(t)
+                edge = t
+        return kept
+
+    notices = [e for e in events if e.get("type") == "notice" and e.get("region") in feeds]
+    gone: set[int] = set()
+    for n in sorted(notices, key=lambda e: e["t"]):
+        text = _fold(n.get("text") or "")
+        times = sorted(n.get("_times", ()))
+        if not (text and times) or n["end"] - n["t"] > ROW_NOTICE_MAX_S:
+            continue
+        alike = [
+            (r, k)
+            for k in kills
+            if k.get("region") == n.get("region")
+            and not set(times) & set(k.get("_times", ()))
+            and (r := _row_text_ratio(k, text, raws=True)) >= NOTICE_LINE_SIMILAR
+        ]
+        if not alike:
+            continue
+        got: dict[int, list[float]] = {}
+        for t in times:
+            _, k = min(alike, key=lambda x: (dist(x[1], t), -x[0]))
+            got.setdefault(id(k), []).append(t)
+        taken: set[float] = set()
+        for _, k in alike:
+            kept = following(k, got.get(id(k), []))
+            if not kept:
+                continue
+            k["t"] = min(k["t"], round(min(kept), 2))
+            k["end"] = max(k["end"], round(max(kept), 2))
+            k["sightings"] = k.get("sightings", 1) + len(kept)
+            if "_times" in k:
+                k["_times"] = sorted(set(k["_times"]) | set(kept))
+            taken |= set(kept)
+        rest = [t for t in times if t not in taken]
+        if not rest:
+            gone.add(id(n))
+        elif taken:
+            n["_times"], n["sightings"] = rest, len(rest)
+            n["t"], n["end"] = round(rest[0], 2), round(rest[-1], 2)
+    return [e for e in events if id(e) not in gone]
 
 
 def pair_popup_kills(
@@ -1341,6 +1438,9 @@ class OcrInterpretation:
             stats["static_frames"] = sum(r == "static" for r in rules.values())
             stats["text_frames"] = sum(r == "text" for r in rules.values())
         tracker.events = merge_kill_reads(tracker.events)  # needs the sightings' times
+        tracker.events = merge_row_notices(  # needs the sightings' times too
+            tracker.events, (r.name for r in self.regions if r.kind == "feed")
+        )
         tracker.events = pair_popup_kills(tracker.events, self.interp.tags)
         events = tracker.finish()
         if self.feed_notices:

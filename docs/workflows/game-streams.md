@@ -97,7 +97,8 @@ preset then gets `"feed": {"row_notices": true}`. The parser reads icon lines (e
 split by an icon gap) as kills only with a preset whose `feed` has `row_notices` and no team
 `colors`, that is a discovered icon feed; the feed's other rows (a name and text, such as
 "X has found the bombs") become notices; such rows that stay longer than 20 s, like lobby text, are
-dropped. With such a preset, menu and scoreboard frames produce no OCR events outside the kill feed,
+dropped. A kill row read as a notice in the frames where its icon gap was missed is one kill, from
+the first time the row was seen. With such a preset, menu and scoreboard frames produce no OCR events outside the kill feed,
 and icon kills read on menu frames (a settings row such as "Subtitles | Enabled") are dropped too;
 an icon kill first read as a still screen opens is not taken as feed activity, so a still menu
 is still found as one.
