@@ -581,6 +581,15 @@ def test_a_guess_cannot_be_added_until_view_moment_showed_it(clip) -> None:
     assert turn._checked([{"op": "add", "id": "m7"}])[0] is None  # still unviewed
 
 
+def test_an_order_on_an_empty_sequence_cannot_add_a_guess(clip) -> None:
+    """#1372: the order rewritten into adds goes through the same unconfirmed look_for check."""
+    turn = session.Turn(FakeProvider([]), project(segments=[]), "x")
+    turn._tool_look_for({"query": "powder spray"})
+    short = next(iter(unsure_ids(turn)))
+    got, why = turn._checked([{"op": "order", "ids": [short]}])
+    assert got is None and "unconfirmed look_for window" in why
+
+
 def test_a_proposal_with_a_guess_is_refused_and_the_suggestion_is_dropped(clip) -> None:
     fake = FakeProvider(
         [
