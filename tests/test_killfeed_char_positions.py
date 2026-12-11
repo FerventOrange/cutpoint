@@ -451,11 +451,11 @@ def test_characters_without_colour_at_the_end_are_kept() -> None:
         ),
         (
             (
+                F(200, _hue(25)),
                 T("GHI", 25),
                 T("DEF", _hue(213, s=0.15, v=0.7)),
                 T("ABC", 213),
                 T("WXYZ", _hue(213, s=0.15, v=0.7)),
-                F(200, _hue(25)),
                 GAP,
                 VICTIM,
             ),
