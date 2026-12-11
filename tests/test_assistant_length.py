@@ -62,6 +62,12 @@ class Planner:
     def phrase_end(self, _source: str, t: float) -> float:
         return t + 3.0
 
+    def protected(self, _source: str) -> list:
+        return []  # no dialogue stretch or event: an add's edges stay where asked (#1375)
+
+    def words(self, _source: str) -> list:
+        return []
+
 
 def planned_project(extra: float = 0.0, **kw: Any) -> session.Project:
     p = project(**kw)
