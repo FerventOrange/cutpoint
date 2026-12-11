@@ -45,6 +45,10 @@ PAIR_ROW_S = 14.0
 # ... and in such a group a name read cut to its start or end, of at least CUT_MIN_CHARS
 # characters, is that name (:func:`_cut`)
 CUT_MIN_CHARS = 4
+# ... and in such a group a read whose joined names (killer and victim) are PAIR_FUZZY alike is
+# that entry (one-row groups keep FUZZY): on the measured footage a killer read cut and a victim
+# read with its middle or its tag missing were 0.77-0.79 alike
+PAIR_FUZZY = 0.75
 SAME_NAME = 0.9  # a side this similar is the same name, so a mismatch on the other side is a kill
 # ... and a side this little similar (difflib ratio of the folded names) that is neither nested
 # nor misread is clearly another name: a killer's second kill, not an OCR variant of the first
@@ -407,10 +411,10 @@ def _pair_read_score(group: list[dict[str, Any]], e: dict[str, Any]) -> float | 
     is a read of, or None when it is a read of none. ``e`` is a read of ``x`` by
     :func:`_same_kill_read`; when per side the names are nearly the same (:data:`SAME_NAME`) or
     one is a cut of the other (:func:`_cut`); or when the joined names are similar
-    (:data:`FUZZY`) though one side is nearly the same name, which :func:`_same_kill_read`
-    takes for a killer's second kill. Names clearly other on one side (under
-    :data:`OTHER_NAME` while the other is nearly the same) stay two kills, unless that side is
-    a cut (a short cut of a long name is that little alike)."""
+    (:data:`PAIR_FUZZY`, below the one-row :data:`FUZZY`), also when one side is nearly the
+    same name, which :func:`_same_kill_read` takes for a killer's second kill. Names clearly
+    other on one side (under :data:`OTHER_NAME` while the other is nearly the same) stay two
+    kills, unless that side is a cut (a short cut of a long name is that little alike)."""
     best = None
     for x in group:
         sides = [(_fold(x.get(s) or ""), _fold(e.get(s) or "")) for s in ("killer", "victim")]
@@ -425,7 +429,7 @@ def _pair_read_score(group: list[dict[str, Any]], e: dict[str, Any]) -> float | 
         if max(ratios) >= SAME_NAME and any(low):  # a cut on the other side is no other name
             continue
         one = all(c or r >= SAME_NAME for c, r in zip(cuts, ratios, strict=True))
-        one = one or _same_kill_read(x, e) or joined >= FUZZY
+        one = one or _same_kill_read(x, e) or joined >= PAIR_FUZZY
         if one and (best is None or joined > best):
             best = joined
     return best

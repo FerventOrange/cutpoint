@@ -4,6 +4,7 @@ invented names)."""
 
 from __future__ import annotations
 
+import difflib
 from typing import Any
 
 import numpy as np
@@ -14,7 +15,13 @@ from cutpoint.events.feed_parser import FeedParser
 from cutpoint.events.killfeed import OcrParams
 from cutpoint.events.ocr_read import FrameRec, OcrInterpretation
 from cutpoint.events.regions import Region, preset_from_dict
-from cutpoint.events.tracker import KILL_ROW_S, PAIR_ROW_S, merge_kill_reads
+from cutpoint.events.tracker import (
+    KILL_ROW_S,
+    PAIR_FUZZY,
+    PAIR_ROW_S,
+    derive_streaks,
+    merge_kill_reads,
+)
 from ocr_helpers import quad
 
 BLACK, WHITE, ORANGE = (10, 10, 10), (255, 255, 255), (30, 140, 240)
@@ -208,6 +215,54 @@ def test_other_row_shapes_are_no_pair(top: str, below: str) -> None:
     assert not [e for e in evs if e["type"] == "kill" and e["raw"] == f"{top} | {below}"]
 
 
+@pytest.mark.parametrize(
+    ("tag", "player"),
+    [
+        ("QX", "Boxer Reed"),
+        ("QX7", "Boxer Reed"),
+        ("7Q", "Boxer Reed"),
+        ("ABCDE", "Boxer Reed"),
+        ("QX7", "QX7 Boxer Reed"),  # a player tag with the clan tag in it
+        ("QX7", "QX7BoxerReed"),
+    ],
+)
+def test_a_tag_word_before_a_two_word_victim_is_dropped(tag: str, player: str) -> None:
+    """Row 2 reading a clan tag without its brackets (OCR dropped the icons around it, spaces
+    kept) and a two-word name: the name is the two words, a death of the player, also when the
+    player tag holds the clan tag (the row as read is checked too)."""
+    below = f"{tag} Boxer Reed (Jeep)"
+    evs = _parse([TOP, below], tags=(player,))
+    assert [(e["type"], e["killer"], e["victim"]) for e in evs] == [("kill", "Alder", "Boxer Reed")]
+    assert evs[0]["player_death"] and evs[0]["raw"] == f"{TOP} | {below}"
+
+
+@pytest.mark.parametrize(
+    "below",
+    [
+        "bramble Boxer Reed (Jeep)",  # a lower-case word
+        "Qx Boxer Reed (Jeep)",  # mixed case, no digit
+        "QXYZAB Boxer Reed (Jeep)",  # six characters
+        "Q Boxer Reed (Jeep)",  # one
+        "QX Boxer Reed Moss (Jeep)",  # four words
+    ],
+)
+def test_a_three_word_victim_without_a_tag_word_is_no_pair(below: str) -> None:
+    assert "kill" not in [e["type"] for e in _parse([TOP, below])]
+
+
+def test_a_two_word_victim_keeps_both_words() -> None:
+    (ev,) = _parse([TOP, "Boxer Reed (Jeep)"])
+    assert (ev["type"], ev["victim"]) == ("kill", "Boxer Reed")
+
+
+def test_a_tag_word_before_the_killers_name_is_kept() -> None:
+    """Only row 2 drops a tag word: a three-word killer row stays no pair, and a lone row reads
+    as before."""
+    top = "QX7 Alder Wick (Tank) -Shell"
+    assert "kill" not in [e["type"] for e in _parse([top, BELOW])]
+    assert "kill" not in [e["type"] for e in _parse(["QX7 Boxer Reed (Jeep)"])]
+
+
 def test_three_rows_pair_only_the_first_two() -> None:
     evs = _parse([TOP, BELOW, "[EF] Cedar (Boat)"])
     assert _kinds(evs)[0] == ("kill", "Alder > Boxer7")
@@ -374,6 +429,69 @@ def test_a_late_read_joins_the_closest_of_one_killers_two_entries() -> None:
         ("Fernwaldcastlemoor", 59.0),
         ("Fernwaldcastletons", 61.0),
     ]
+
+
+# Late reads of a wrapped entry with the killer read cut and the victim read in part (the
+# measured shapes: joined names 0.77 and 0.79 alike, below FUZZY but at PAIR_FUZZY or more):
+# (killer, victim) first, (killer, victim) read again, the joined names' ratio
+PARTIAL = {
+    # the victim's middle missing
+    "middle": (("Thistledownmarsh7", "Wintergreenhollow42"), ("Thistledown", "Winterllow42"), 0.78),
+    # the victim's tag missing and two letters misread
+    "tag": (("Thistledownmarsh7", "QX7Fernwaldmoor"), ("Thistledown", "Fernwaldnoar"), 0.764),
+    "tag, longer cut": (
+        ("Thistledownmarsh7", "QX7Fernwaldmoor"),
+        ("Thistledownm", "Fernwaldnoar"),
+        0.786,
+    ),
+}
+
+
+@pytest.mark.parametrize("pair", [True, False], ids=["two rows", "one row"])
+@pytest.mark.parametrize("shape", list(PARTIAL))
+def test_a_cut_killer_and_a_partial_victim_join_a_wrapped_entry(shape: str, pair: bool) -> None:
+    """One kill for a wrapped entry (PAIR_FUZZY); a one-row kill's reads stay two (FUZZY)."""
+    (k1, v1), (k2, v2), ratio = PARTIAL[shape]
+    k, v = feed_parser._fold(k1 + v1), feed_parser._fold(k2 + v2)
+    assert difflib.SequenceMatcher(None, k, v).ratio() == pytest.approx(ratio, abs=0.001)
+    first = _read(50.0, 56.0, v1, pair, k1)
+    again = _read(57.0, 58.0, v2, pair, k2)
+    assert len(merge_kill_reads([first, again])) == (1 if pair else 2)
+
+
+def test_joined_names_under_pair_fuzzy_stay_two_kills() -> None:
+    """A killer read cut and a victim read with more missing, the joined names 0.72 alike
+    (under PAIR_FUZZY): two kills."""
+    k = feed_parser._fold("Thistledownmarsh7QX7Fernwaldmoor")
+    v = feed_parser._fold("ThistledoFernwaldnoar")
+    assert difflib.SequenceMatcher(None, k, v).ratio() == pytest.approx(0.717, abs=0.001)
+    assert PAIR_FUZZY > 0.717
+    first = _read(50.0, 56.0, "QX7Fernwaldmoor", True, "Thistledownmarsh7")
+    again = _read(57.0, 58.0, "Fernwaldnoar", True, "Thistledo")
+    assert len(merge_kill_reads([first, again])) == 2
+
+
+def test_two_wrapped_kills_read_again_in_part_are_a_double_kill() -> None:
+    """Two wrapped entries of the player 10 s apart, each read again late with the killer cut
+    and the victim read in part: two kills, a DOUBLE KILL (before PAIR_FUZZY, a 4x)."""
+    killer, cut = "Thistle Downmarsh7", "Thistle Down"
+    a = (f"[AB] {killer} (Tank) -Shell", "[CD] Wintergreenhollow42 (Jeep)")
+    a_late = (f"[AB] {cut} (Tank) -Shell", "[CD] Winterllow42 (Jeep)")
+    b = (f"[AB] {killer} (Tank) -Spark", "[EF] QX7Fernwaldmoor (Boat)")
+    b_late = (f"[AB] {cut} (Tank) -Spark", "[EF] Fernwaldnoar (Boat)")
+    frames: dict[float, dict[str, list[str]]] = {}
+    for start, entry, late in ((20, a, a_late), (30, b, b_late)):
+        frames |= {float(t): {"feed": [*entry]} for t in range(start, start + 7)}
+        frames |= {float(t): {"feed": [*late]} for t in range(start + 7, start + 10)}
+    evs = _interpret(frames, ("Thistle",))
+    kills = [e for e in evs if e["type"] == "kill"]
+    assert [(k["t"], k["victim"], k["player_kill"]) for k in kills] == [
+        (20.0, "Wintergreenhollow42", True),
+        (30.0, "QX7Fernwaldmoor", True),
+    ]
+    derive_streaks(evs)
+    multi = [e for e in evs if e["type"] == "multikill"]
+    assert [(e["kills"], e["text"].split(" (")[0]) for e in multi] == [(2, "DOUBLE KILL")]
 
 
 def test_a_killers_other_kill_after_a_wrapped_entry_stays_a_kill() -> None:

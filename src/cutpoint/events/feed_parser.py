@@ -336,8 +336,19 @@ PAIR_ALIGN = 1.0
 # The taller row's text height is at most PAIR_HEIGHT times the other's: measured 0.88-1.00 of
 # each other, and 1.36 for a row 2 in another script, which OCR boxes lower.
 PAIR_HEIGHT = 1.4
+# On a wrapped entry's victim row a first word of 2-5 letters or digits, all capitals or with a
+# digit, before a two-word name is a clan tag OCR read without its brackets (:func:`_tag_word`)
+_TAG_WORD_RE = re.compile(r"[^\W_]{2,5}")
 _BRACKETS = "()[]\uff08\uff09"
 _CLOSING_RE = re.compile(r"[\s.,;!?)\]\uff09]*")
+
+
+def _tag_word(word: str) -> bool:
+    """Whether ``word`` is tag-shaped (:data:`_TAG_WORD_RE`): 2-5 letters or digits, all
+    capitals or with a digit ("AB", "X7", "42Q"; not "Kip" or "reed")."""
+    return bool(_TAG_WORD_RE.fullmatch(word)) and (
+        word.isupper() or any(ch.isdigit() for ch in word)
+    )
 
 
 def column_hues(bgr: np.ndarray) -> list[float | None]:
@@ -1334,17 +1345,24 @@ class FeedParser:
         if any(self._word_split(t) or _is_chat(t) for t in (t1, t2)):
             return None
 
-        def parts(text: str) -> tuple[str, str] | None:
-            """The name before the row's only group and what follows the group."""
+        def parts(text: str, victim: bool = False) -> tuple[str, str, str] | None:
+            """The name before the row's only group, what follows the group and the row's text
+            (from the name on when a tag word was dropped). On the victim's row (``victim``) a
+            name of three words whose first is tag-shaped (:func:`_tag_word`) is the other two:
+            a clan tag between two icons, which OCR drops, read with spaces kept."""
             t = _CLAN_RE.sub("", text.strip())
             groups = paren_groups(t)
             if len(groups) != 1 or groups[0][0] == 0:
                 return None
             a, b = groups[0]
             name = t[:a].strip()
-            return (name, t[b:]) if _icon_name(name, self.min_name) else None
+            words = name.split()
+            if victim and len(words) == 3 and _tag_word(words[0]):
+                name = " ".join(words[1:])
+                text = f"{name} {t[a:]}"
+            return (name, t[b:], text) if _icon_name(name, self.min_name) else None
 
-        p1, p2 = parts(t1), parts(t2)
+        p1, p2 = parts(t1), parts(t2, victim=True)
         if p1 is None or p2 is None:
             return None
         tail = p1[1]
@@ -1352,7 +1370,14 @@ class FeedParser:
             return None
         if not _CLOSING_RE.fullmatch(p2[1]):
             return None
-        ev = self._event(t1, t2, "kill", None, None, min(c1, c2), f"{t1} | {t2}")
+        ev = self._event(t1, p2[2], "kill", None, None, min(c1, c2), f"{t1} | {t2}")
+        if ev and p2[2] != t2:
+            # a dropped tag word may be part of a player tag: check the rows as read too, as
+            # the one-row path checks the whole text before the vehicle group
+            p_actor, p_target = player_side(_before_group(t1), _before_group(t2), self.tags)
+            ev["player"] = ev["player"] or p_actor or p_target
+            ev["player_kill"] = ev["player_kill"] or p_actor
+            ev["player_death"] = ev["player_death"] or p_target
         if ev:
 
             def hue(row: list[tuple]) -> str | None:
