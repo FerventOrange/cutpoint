@@ -644,12 +644,13 @@ _DIGITS_RE = re.compile(r"[0-9-]+")
 
 def _is_generic(slug: str) -> bool:
     """Whether a slug names no game: one of :data:`GENERIC_FOLDERS`, "game" (also the slug
-    of a name without letters or digits, such as "🎮" or "___"), at most two characters
-    ("a", "b2") or only digits and dashes (a date or a number)."""
+    of a name without letters or digits, such as "🎮" or "___"), at most two ASCII characters
+    ("a", "b2"; two Han characters such as "星海" name a game, #1095) or only digits and dashes
+    (a date or a number)."""
     return (
         slug in GENERIC_FOLDERS
         or slug == "game"
-        or len(slug) <= 2
+        or (len(slug) <= 2 and slug.isascii())
         or bool(_DIGITS_RE.fullmatch(slug))
     )
 

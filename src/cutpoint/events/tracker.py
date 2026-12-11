@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 
 from cutpoint.events.feed_parser import _alnum_len, _fold, norm, similar
+from cutpoint.events.text import alnum_tokens, has_letter_run, letter_runs
 
 # --------------------------------------------------------------------------- tracking
 
@@ -77,7 +78,7 @@ ANNOUNCE_LONG_SHARE = 0.2
 ANNOUNCE_MIN_GAP_S = 30.0
 ANNOUNCE_PART_S = 600.0
 ANNOUNCE_MIN_PARTS = 4
-_ANNOUNCE_WORD_RE = re.compile(r"[^\W\d_]{4,}")  # a word of 4 letters or more, any script
+ANNOUNCE_WORD_LETTERS = 4  # a word of 4 letters or more, any script (a letter's marks are in it)
 
 
 class EventTracker:
@@ -535,7 +536,7 @@ def collapse_banner_bursts(events: list[dict[str, Any]]) -> list[dict[str, Any]]
     return [e for e in events if id(e) not in dropped]
 
 
-_NAME_RUN_RE = re.compile(r"[^\W\d_]{3}")  # three letters in a row, any script
+NAME_RUN = 3  # three letters in a row, any script, make a name (a letter's marks are in it)
 
 
 def _line_rest(raw: str, phrase: str) -> str:
@@ -554,7 +555,7 @@ def _line_rest(raw: str, phrase: str) -> str:
                 best, at = ratio, i
         if best >= FUZZY:
             rest = line[:at] + line[at + len(phrase) :]
-    return rest if _NAME_RUN_RE.search(rest) else ""
+    return rest if has_letter_run(rest, NAME_RUN) else ""
 
 
 def _held_runs(
@@ -587,11 +588,12 @@ def _announce_keys(text: str) -> list[str]:
     each run of digits as "#" ("4 VS 5" is "# VS #"), when it has a word of 2 letters or more
     (none for a bare number: "+100", "12:34", "2 - 3"; none for one letter beside digits, a
     misread counter such as "x10")."""
-    words = [w.upper() for w in _ANNOUNCE_WORD_RE.findall(text)]
+    words = [w.upper() for w in letter_runs(text, ANNOUNCE_WORD_LETTERS)]
     if words:
         return list(dict.fromkeys(words))
-    shape = " ".join(re.sub(r"\d+", "#", w) for w in re.findall(r"[^\W_]+", text.upper()))
-    return [shape] if re.search(r"[^\W\d_]{2,}", shape) else []
+    upper = text.upper()
+    shape = " ".join(re.sub(r"\d+", "#", upper[a:b]) for a, b, _ in alnum_tokens(upper))
+    return [shape] if has_letter_run(shape, 2) else []
 
 
 def _announce_screen(e: dict[str, Any], key: str, learned: set[str], fixed: set[str]) -> str:
@@ -600,12 +602,12 @@ def _announce_screen(e: dict[str, Any], key: str, learned: set[str], fixed: set[
     :func:`norm`) and every ``learned`` word in it when that holds a name (three letters in a
     row, as :func:`_line_rest`), else ""; for a shape, its digits."""
     text = e.get("text") or ""
-    if not _ANNOUNCE_WORD_RE.fullmatch(key):
+    if letter_runs(key, ANNOUNCE_WORD_LETTERS) != [key]:
         return " ".join(re.findall(r"\d+", text))
     line = "".join(w for w in norm(text).split() if w not in fixed)
     for word in sorted(learned.intersection(_announce_keys(text)), key=len, reverse=True):
         line = line.replace(norm(word).replace(" ", ""), "", 1) if norm(word) else line
-    return line if _NAME_RUN_RE.search(line) else ""
+    return line if has_letter_run(line, NAME_RUN) else ""
 
 
 def learn_announcements(
