@@ -31,7 +31,6 @@ logger = logging.getLogger(__name__)
 
 MAX_SUMMARY = 500
 MAX_EDGE_LINES = 2  # range-op lines a summary shows; the rest is "and N more changes"
-MAX_ANSWER = 1000  # characters of propose_edit's answer shown above the proposal (#1713)
 MIN_MODEL_TEXT = 60  # characters of the model's own text the edge note leaves room for
 MAX_SUGGESTIONS = 4
 TOLERANCE = 0.15  # a proposal this far over or under an "about" length is sent back
@@ -809,14 +808,6 @@ def _num(v: Any) -> float | None:
 
 
 def _answer_line(answer: Any) -> str:
-    """propose_edit's ``answer`` as its reply line: stripped, and over :data:`MAX_ANSWER` cut at
-    the last sentence end (else word) before it, with an ellipsis; empty when it is not text."""
-    text = answer.strip() if isinstance(answer, str) else ""
-    if len(text) <= MAX_ANSWER:
-        return text
-    head = text[:MAX_ANSWER]
-    ends = [m.end() for m in re.finditer(r"[.!?\u2026](?=\s)|\n", head)]
-    if ends and ends[-1] >= MAX_ANSWER // 2:  # whole sentences, then the ellipsis
-        return head[: ends[-1]].rstrip() + " \u2026"
-    cut = head.rfind(" ")
-    return head[: cut if cut > 0 else MAX_ANSWER].rstrip() + "\u2026"
+    """propose_edit's ``answer`` as its reply line, whole (never cut, #1713): stripped; empty
+    when it is not text."""
+    return answer.strip() if isinstance(answer, str) else ""

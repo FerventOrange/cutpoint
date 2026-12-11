@@ -1,5 +1,5 @@
 """The answer to a question asked with an edit (#1713): propose_edit's ``answer`` is shown as a
-reply line before the proposal, capped, never checked for claims and kept in the turn's record,
+reply line before the proposal, whole, never checked for claims and kept in the turn's record,
 only above the model's own proposal as it made it (not one code sent back, swapped, filled,
 topped up or spread). Text written next to tool calls is never the reply line: local models
 write working notes there. An earlier turn's proposal that was not applied says so to later turns.
@@ -29,7 +29,7 @@ from assistant_helpers import (
     tool_use,
 )
 from cutpoint.assistant import intent, ops, session
-from cutpoint.assistant.proposing import MAX_ANSWER, MAX_SUMMARY
+from cutpoint.assistant.proposing import MAX_SUMMARY
 from cutpoint.assistant.providers import AnthropicProvider, Capabilities, Reply, ToolCall
 
 ASK = "do any clips have a jump in them? and reorder it so it flows better"
@@ -141,24 +141,16 @@ def test_the_tool_offers_an_optional_answer() -> None:
     assert "answer" not in params["required"]
 
 
-# -- capped, never checked; the summary is cut on its own ---------------------------------------
+# -- never cut, never checked; the summary is cut on its own ---------------------------------------
 
 
-def test_a_long_answer_under_its_cap_is_whole_and_the_summary_is_cut() -> None:
-    answer = "Yes. " + "m2 has a jump near its end and it lands cleanly. " * 15
+def test_a_long_answer_is_shown_whole_and_the_summary_is_cut() -> None:
+    answer = "Yes. " + "m2 has a jump near its end and it lands cleanly. " * 60
     summary = "Reordered so it flows better: " + "the opening builds and the end lands, " * 20
     turn = run(FakeProvider([call("propose_edit", summary=summary, answer=answer, ops=MOVE)]), ASK)
     (reply, proposal) = shown(turn)
-    assert len(answer) > MAX_SUMMARY and reply == ("reply", answer.strip())  # under its own cap
+    assert len(answer) > 2000 and reply == ("reply", answer.strip())  # never cut
     assert len(proposal[1]) <= MAX_SUMMARY < len(summary)
-
-
-def test_an_answer_over_its_cap_ends_at_a_sentence_with_an_ellipsis() -> None:
-    answer = "Yes. " + "m2 has a jump near its end and it lands cleanly. " * 40
-    turn = run(FakeProvider([call("propose_edit", summary=FLOW, answer=answer, ops=MOVE)]), ASK)
-    ((_, line), _) = shown(turn)
-    assert len(line) <= MAX_ANSWER + 2 and line.endswith("cleanly. \u2026")
-    assert answer.startswith(line[:-2])
 
 
 def test_the_answer_is_not_checked_for_claims() -> None:
