@@ -154,6 +154,7 @@ class OcrParams:
 # 40: a discovered feed region at the chat rate keeps the events of its log rows (#1532)
 # 41: a feed row's notice reads are merged into the kill read of the same row (#1600)
 # 42: feed events first read inside a menu span are kept only when the feed changed (#1531)
+# 43: the OCR read's menu test measures centre cover on the picture (#1593)
 # 44: an icon feed's kill entry wrapped onto two rows (killer, group and a trailing part over
 # the victim and a group) is one kill, not a notice (#1601)
 GENERIC_VERSION = 44
@@ -754,7 +755,8 @@ def detect_ocr_events(
         can_read,
     )
     # text-height limits follow the picture's scale (1 for 16:9 footage)
-    text_scale = Picture.from_key(raw.key.get("picture")).scale
+    pic = Picture.from_key(raw.key.get("picture"))
+    text_scale = pic.scale
     key = params.key(game, preset) | ({"avoid": avoid} if avoid else {})
     key["raw"] = cache.params_hash(raw.key)
     cpath = layer_cache_path(src.cdir, "ocr", key)
@@ -788,7 +790,7 @@ def detect_ocr_events(
     if preset is not None and preset.path is not None:
         stats["preset"] = str(preset.path)
     interp = OcrInterpretation(
-        src.name, params, preset, regions, (width, height), stats, text_scale
+        src.name, params, preset, regions, (width, height), stats, text_scale, pic
     )
     t_start = time.perf_counter()
     segments = keep_segments(duration, avoid)
