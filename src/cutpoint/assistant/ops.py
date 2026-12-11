@@ -862,11 +862,16 @@ def _range(
             out, info.pins = _pin_neighbours(rows, out, planner, edges, info.pieces, gone)
             if info.pins.refused:
                 raise OpsError(f"{where}: {REPLAYS}")
+            # a clip that runs on over new footage keeps its planned edges (#1705)
+            settled = _settle_pins(rows, out, planner, edges, info.pieces, gone)
+            if settled is not None:
+                out, info.pins = settled[0], _merge(info.pins, settled[1])
         # the rows it cut or removed next to an exact row it left whole (#1421)
         out, more = _guard_walls(rows, out, planner, edges, info.pieces)
         info.pins = _merge(info.pins, more)
         plan = planner.plan(out) if planner is not None else None
-        if exact and _plays_new(rows, edges, out, plan):  # a plain clip ran on (#1464)
+        # a plain clip ran on that could not be pinned (#1464)
+        if exact and _plays_new(rows, edges, out, plan):
             raise OpsError(
                 f"{where}: {'cutting' if cut else 'keeping'} {last - first:.1f} s {NEW_FOOTAGE}"
                 + (
@@ -1034,7 +1039,7 @@ def _pin_new(
     pins: _Pins,
 ) -> tuple[list[dict[str, Any]], _Pins]:
     """``after`` with each plain row that plays footage no row of ``before`` played (at
-    ``planned``; :func:`_plays_new`: its tail or lead runs on to a row an exact shorten made
+    ``planned``; :func:`_plays_new`: its tail or lead runs on to a row an exact op made
     exact) pinned at its planned edges before the op, until none is left (#1702). ``pins``
     gets the rows pinned, or ``refused`` when such a row played nothing before."""
     if planner is None or planned is None:
@@ -1055,6 +1060,35 @@ def _pin_new(
             pins.pinned.append(r["id"])
     pins.refused = True
     return after, pins
+
+
+def _settle_pins(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    planner: Planner | None,
+    planned: Mapping[str, tuple[float, float]] | None,
+    parents: Mapping[str, str] | None = None,
+    cut: Sequence[tuple[str, float, float]] = (),
+) -> tuple[list[dict[str, Any]], _Pins] | None:
+    """``after`` (an exact op's rows once :func:`_pin_neighbours` ran; ``before`` the rows it
+    was given, planned at ``planned``) with each plain row that runs on over footage the edit
+    did not have pinned (:func:`_pin_new`), then each neighbour such a pin frees
+    (:func:`_pin_neighbours` with ``parents`` and ``cut``: pinned exact, the row no longer
+    holds a clip the export separated from it, #1694), until none is left (#1705). ``(rows,
+    pins)`` with the rows pinned and dropped, or None when a row cannot be pinned so."""
+    rows, pins = after, _Pins()
+    for _ in range(len(after) + 1):  # each round pins a row, or stops
+        new, more = _pin_new(before, planned, rows, planner, _Pins())
+        if more.refused:
+            return None
+        if not more.pinned:
+            return rows, pins
+        rows, freed = _pin_neighbours(before, new, planner, planned, parents, cut)
+        if freed.refused:
+            return None
+        pins.pinned += more.pinned + freed.pinned
+        pins.dropped += freed.dropped
+    return None
 
 
 TAKE_REST = "to take the rest of a clip"
@@ -2117,7 +2151,11 @@ def _shorten(
                 gone += [(r["source"], new["end"], pe)] * (new["end"] < pe - 1e-3)
             kept, info.pins = _pin_neighbours(rows, kept, planner, edges, cut=gone)
             if not info.pins.refused:  # a clip that runs on over new footage is pinned (#1702)
-                kept, info.pins = _pin_new(rows, edges, kept, planner, info.pins)
+                settled = _settle_pins(rows, kept, planner, edges, cut=gone)
+                if settled is None:
+                    info.pins.refused = True
+                else:
+                    kept, info.pins = settled[0], _merge(info.pins, settled[1])
             if info.pins.refused:  # a try that replays footage gives nothing
                 return [dict(r) for r in rows], info
         # the rows it cut or removed next to an exact row it left whole (#1421)
