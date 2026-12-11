@@ -27,9 +27,7 @@ def word(start, end, text="hello", logprob=None):
 def grids(voiced=(), *, n=N):
     """Voice grids: speech (VAD and speech detectors agree) in the ``voiced`` (a, b) seconds,
     nothing else, no wind."""
-    g = {
-        k: np.zeros(n, np.float32) for k in ("vad", "hp_speech", "hp_laugh", "hp_cheer", "hp_boom")
-    }
+    g = {k: np.zeros(n, np.float32) for k in ("vad", "hp_speech", "hp_laugh", "hp_cheer")}
     g["wind_db"] = np.full(n, -120.0, np.float32)
     for a, b in voiced:
         g["vad"][round(a * 10) : round(b * 10)] = 1.0

@@ -207,8 +207,9 @@ this key; this key applies there only when no analysis is recorded. Other values
 
 `true` or `false` (default). With `true`, `--style auto` (`analyze`, `edit`) and `detect` show
 every source to the vision model, not only the unsure ones, as
-[`--vision-detect-all`](commands.md#detect) does. It only settles sources: a sure gameplay
-source becomes unsure when the vision answer and the HUD text both see no game. It costs about one
+[`--vision-detect-all`](commands.md#detect) does. It settles unsure sources and changes a sure
+one only when it is gameplay in which the vision answer and the read HUD text both see no game
+(then Action, General or, long and mostly spoken, Talk); never on the vision answer alone. It costs about one
 vision call per source. `--no-vision-detect-all` turns it off for one run; with `false` or no
 key, only `--vision-detect-all` turns it on. `--no-vision` or `"vision": false` turns it off
 too. The Analysis options of `cutpoint ui` start from it before a project's first Auto
