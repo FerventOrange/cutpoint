@@ -9,8 +9,10 @@ folder and of everything in it: :func:`cutpoint.cache.source_dir` sets the folde
 a run uses it, and every write into it changes it too. Everything else in the cache folder
 stays (the profile discovery and 360 check caches, the timeline index, symlinks, unknown
 files). The profile discovery (``activity/``) and 360 check (``pano_vl/``) caches are a few KB
-per footage or clip and stand for model calls, so they are not pruned. After a prune that
-removed folders, the timeline index (:data:`cutpoint.stage.TIMELINE_INDEX`) drops the entries
+per footage or clip and stand for model calls, so they are not pruned by age; only
+:func:`prune` (``--prune``, not :func:`cap`) removes their files of an older prompt or format
+version (:func:`_stale_entries`; answers of another model stay), whatever their age (#1284). After a
+prune that removed folders, the timeline index (:data:`cutpoint.stage.TIMELINE_INDEX`) drops the entries
 of the copies that were in them.
 
 A folder is kept when it was used within DAYS days, when it belongs to a project in the
@@ -34,6 +36,7 @@ symlink is followed.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import math
 import os
@@ -87,6 +90,7 @@ class Report:
     dry_run: bool
     size: int | None = None  # bytes in the cache folder before (None when it is missing)
     removed: list[Removed] = field(default_factory=list)
+    stale: list[Removed] = field(default_factory=list)  # ``activity/``, ``pano_vl/`` files
     kept: dict[str, int] = field(default_factory=lambda: {RECENT: 0, PROJECT: 0, IN_USE: 0})
     failed: list[Path] = field(default_factory=list)
     leftovers: int = 0  # bytes of unfinished earlier prunes removed
@@ -96,7 +100,7 @@ class Report:
 
     @property
     def freed(self) -> int:
-        return sum(r.bytes for r in self.removed) + self.leftovers
+        return sum(r.bytes for r in (*self.removed, *self.stale)) + self.leftovers
 
 
 SIZE_UNITS = {"kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12}  # decimal, as human_size
@@ -417,8 +421,8 @@ def _remove(
     return Removed(folder, size, newest)
 
 
-def _failed(report: Report, folder: Path, why: str) -> None:
-    message = f"Could not remove the cache folder {folder}: {why}"
+def _failed(report: Report, folder: Path, why: str, what: str = "cache folder") -> None:
+    message = f"Could not remove the {what} {folder}: {why}"
     logger.warning("%s", message)
     report.failed.append(folder)
     jsonout.warn("cache_remove_failed", message, [folder])
@@ -456,11 +460,76 @@ def _prune_lock(root: Path, dry_run: bool) -> Iterator[None]:
         yield
 
 
+def _stale_entries(root: Path) -> list[tuple[Path, int, int]]:
+    """The files of ``activity/`` and ``pano_vl/`` written by an older version than this one,
+    which never reads them: ``(path, bytes, mtime_ns)``. An ``activity/`` file is stale when
+    its ``version`` is below :data:`cutpoint.activity.DISCOVERY_VERSION`; a ``pano_vl/`` file
+    when none of its keys has a version of :data:`cutpoint.pano.vlcheck.VL_VERSION` or more
+    (an unreadable-as-JSON file or one without such keys, as an older file, is stale). A newer
+    install shares this cache, so a newer version's file stays, as does a file that cannot be
+    read. Regular files only."""
+    from cutpoint import activity  # noqa: PLC0415 - only a prune needs the versions
+    from cutpoint.pano import vlcheck  # noqa: PLC0415
+
+    def discovery_current(data: object) -> bool:
+        return (
+            isinstance(data, dict)
+            and isinstance(v := data.get("version"), int)
+            and v >= activity.DISCOVERY_VERSION
+        )
+
+    out: list[tuple[Path, int, int]] = []
+    for folder, current in (
+        (activity.DISCOVERY_DIR, discovery_current),
+        (vlcheck.VL_DIR, vlcheck.has_current_entries),
+    ):
+        try:
+            with os.scandir(root / folder) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        for e in entries:
+            if not e.name.endswith(".json") or not e.is_file(follow_symlinks=False):
+                continue
+            path = Path(e.path)
+            try:
+                st = e.stat(follow_symlinks=False)  # before the read: a later write changes it
+                raw = path.read_bytes()
+            except OSError:
+                continue  # unreadable now: it stays
+            try:
+                data = json.loads(raw.decode("utf-8-sig"))
+            except ValueError:
+                data = None
+            if not current(data):
+                out.append((path, st.st_size, st.st_mtime_ns))
+    return out
+
+
+def _remove_stale(root: Path, report: Report) -> None:
+    """Remove (``dry_run``: list) the files of :func:`_stale_entries` into ``report.stale``."""
+    for path, size, mtime_ns in _stale_entries(root):
+        if not report.dry_run:
+            try:
+                st = path.stat()
+                if (st.st_mtime_ns, st.st_size) != (mtime_ns, size):
+                    continue  # written meanwhile: it may be current now
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as err:
+                _failed(report, path, f"it stays ({err.strerror or err})", "stale cache file")
+                continue
+        report.stale.append(Removed(path, size, mtime_ns / 1e9))
+
+
 def prune(
     days: int, *, include_projects: bool = False, dry_run: bool = False, now: float | None = None
 ) -> Report:
     """Remove the source cache folders not used for ``days`` days, least recently used first
-    (see the module docstring for what is kept).
+    (see the module docstring for what is kept), and the ``activity/`` and ``pano_vl/`` files
+    of an older prompt or format version (``report.stale``), whatever their age or project
+    (answers of another model stay; a newer version's files stay too).
 
     Args:
         days: Days without use (1 or more).
@@ -501,6 +570,7 @@ def prune(
                 report.removed.append(done)
         if not dry_run and report.removed:
             _drop_timeline_entries(root, {os.path.normcase(r.path.name) for r in report.removed})
+        _remove_stale(root, report)
     return report
 
 
