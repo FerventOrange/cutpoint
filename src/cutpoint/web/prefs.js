@@ -265,7 +265,7 @@ export function initVolume() {
   // a Fade (or its dip to black) ramps the stage players itself: those volumes are not the setting
   for (const el of vids) el.addEventListener('volumechange', () => ((blend || dip) && el !== vids.at(-1) ? null : set({ volume: el.volume, muted: el.muted })));
   previewVolume = () => vol.volume;
-  $('.transport-end').append(h('div', { class: 'vol', role: 'group', 'aria-label': 'Preview sound' }, btn, range));
+  $('.transport-end').append(h('fieldset', { class: 'vol', 'aria-label': 'Preview sound' }, btn, range));
   apply();
   return toggleMute;
 }

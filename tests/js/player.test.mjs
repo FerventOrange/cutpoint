@@ -453,6 +453,7 @@ test('preview volume and mute apply to every preview video and are remembered pe
     return { page, d, vids, range: d.querySelector('.vol input[type=range]'), mute: d.querySelector('.vol button'), stored: () => page.window.localStorage.getItem('cutpoint.volume') };
   };
   let p = await open();
+  assert.equal(p.d.querySelector('.vol').tagName, 'FIELDSET');
   assert.ok(p.vids.length >= 2 && p.vids.some((v) => v.id === 'finalVideo'), 'the stage and the final video');
   assert.equal(p.range.value, '100');
   p.range.value = '40';

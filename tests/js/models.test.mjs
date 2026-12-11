@@ -185,6 +185,48 @@ test('an API key: empty is refused locally, a pasted one is sent once and cleare
   assert.match(m.$('#chatRoleKeyStatus').textContent, /set \(keyring\).*Saved in the system keyring/);
 });
 
+test('vision consent: granting moves focus to the vision provider select instead of dropping it (#1620)', async (t) => {
+  const st = settings({ vision_assistant: { ...settings().vision_assistant, provider: 'codex' } });
+  st.vision_consent = { key: 'codex@host', needed: true, host: 'chatgpt.com' };
+  const m = await modelsTab(t, {
+    st, logins: [{ provider: 'codex', title: 'Codex', logged_in: true }], catalog: { codex: [{ id: 'm' }] },
+    routes: {
+      'POST /api/assistant/consent': () => {
+        const away = m.page.document.body.appendChild(m.page.document.createElement('button')); // a browser drops focus from a button that became disabled; jsdom does not
+        away.focus();
+        away.remove();
+        return { consent: { key: 'codex@host', needed: false, host: 'chatgpt.com' } };
+      },
+    },
+  });
+  m.$('#visionConsentOk').focus();
+  await m.click('#visionConsentOk');
+  assert.equal(m.$('#visionConsent').hidden, true);
+  assert.equal(m.page.document.activeElement, m.$('#visionRoleProvider'));
+});
+
+test('vision consent: a failed grant keeps focus on the Allow button and shows the error (#1620)', async (t) => {
+  const st = settings({ vision_assistant: { ...settings().vision_assistant, provider: 'codex' } });
+  st.vision_consent = { key: 'codex@host', needed: true, host: 'chatgpt.com' };
+  const m = await modelsTab(t, {
+    st, logins: [{ provider: 'codex', title: 'Codex', logged_in: true }], catalog: { codex: [{ id: 'm' }] },
+    routes: {
+      'POST /api/assistant/consent': () => {
+        const away = m.page.document.body.appendChild(m.page.document.createElement('button')); // a browser drops focus from a button that became disabled; jsdom does not
+        away.focus();
+        away.remove();
+        return reply(400, { detail: 'consent refused' });
+      },
+    },
+  });
+  m.$('#visionConsentOk').focus();
+  await m.click('#visionConsentOk');
+  assert.equal(m.$('#visionConsent').hidden, false);
+  assert.equal(m.$('#visionConsentOk').disabled, false);
+  assert.equal(m.page.document.activeElement, m.$('#visionConsentOk'));
+  assert.match(m.$('#visionConsentError').textContent, /^Permission grant failed: .+/);
+});
+
 test('vision consent: a hosted provider needs permission before frames are sent, granting posts the consent key', async (t) => {
   const st = settings({ vision_assistant: { ...settings().vision_assistant, provider: 'codex' } });
   st.vision_consent = { key: 'codex@host', needed: true, host: 'chatgpt.com' };
