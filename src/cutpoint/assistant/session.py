@@ -182,6 +182,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         earlier: list[dict[str, Any]] | None = None,
         viewer: watch.Viewer | None = None,
         reader: IntentReader | None = None,
+        names: dict[str, str] | None = None,
     ) -> None:
         self.id = secrets.token_hex(6)
         self.provider = provider
@@ -190,6 +191,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         self.table = context.MomentTable(project.candidates, project.segments, project.windows)
         self.table.kill_feed = project.kill_feed
         self.table.durations = project.durations
+        self.table.fixed = dict(names or {})  # the chat's numbering (store.names)
         self.table.local = self._on_this_machine()  # before the earlier turns name files
         # the edges of the find_words hits of this turn and the earlier ones: an add or trim to
         # one makes its row exact
