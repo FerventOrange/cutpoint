@@ -290,6 +290,7 @@ INTENTS = [
         "what would you trim?",
         {
             "advice": True,
+            "asks": True,
             "edit": True,
             "question": True,
             "trim_excluded": True,
@@ -303,7 +304,7 @@ INTENTS = [
     ("hello there", {}),
     (
         "ok like that?",
-        {"advice": True, "advice_default": True, "question": True},
+        {"advice": True, "advice_default": True, "question": True, "asks": True},
     ),  # only the question mark
     ("turn on captions", {"edit": True, "output": True}),  # an export setting is an edit (#1385)
 ]
@@ -654,3 +655,29 @@ def test_a_full_width_or_arabic_question_mark_ends_a_question(end: str) -> None:
         is False
     )
     assert intent.promises("Now let me search for more beauty shots" + end) is False
+
+
+@pytest.mark.parametrize(
+    ("text", "asks"),
+    [
+        ("do any clips have a jump in them? and reorder it so it flows better", True),
+        ("is m2 too long?", True),
+        ("is m2 too long\uff1f", True),
+        ("\u0647\u0644 \u0647\u0630\u0627 \u0637\u0648\u064a\u0644\u061f", True),
+        ("trim the intro. is it too long?", True),
+        ("m2\u6709\u8df3\u8dc3\u5417\uff1f\u628a\u5b83\u91cd\u65b0\u6392\u5e8f", True),
+        (
+            "m2 \u306b\u30b8\u30e3\u30f3\u30d7\u306f\u3042\u308b\uff1f\u4e26\u3079\u66ff\u3048\u3066",
+            True,
+        ),
+        ("can you trim the intro?", False),
+        ("Hey, could we move m2 to the end?", False),
+        ("add the laugh, ok?", False),
+        ("add the laugh, right?", False),
+        ("reorder it so it flows better", False),
+        ("is m2 too long", False),
+    ],
+)
+def test_asks_reads_a_question_sentence_not_a_polite_request(text: str, asks: bool) -> None:
+    assert intent.Intent.from_regex(text).asks is asks
+    assert intent.merge(intent.Intent.from_regex(text), intent.Intent()).asks is asks

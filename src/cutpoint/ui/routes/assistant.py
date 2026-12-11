@@ -282,6 +282,14 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         ps = ProjectStyle.of(meta, hl)
         current = ps.recorded or ps.chosen or ""
         ranking = RankingHook(p, str(current))
+    # a later turn knows an earlier proposal was not applied (#1713); a full history may have
+    # lost the oldest, so it tells nothing
+    done = ai_store.history(p)
+    applied = (
+        frozenset(str(e.get("proposal")) for e in done)
+        if len(done) < ai_store.MAX_APPLIED
+        else None
+    )
     project = ai_session.Project(
         moments,
         segments,
@@ -298,6 +306,7 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         files=chat_files(p),  # names only
         kill_feed=selfcheck.feed_state(events, hl),  # whether kills could be credited
         folder=str(p),  # only a model on this machine is given it (Turn.folder)
+        applied=applied,
     )
     if ai_providers.is_subscription(provider) and (why := proxy_error(app, logged_in_only=True)):
         raise bad(why, 503)

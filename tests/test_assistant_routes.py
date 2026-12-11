@@ -204,6 +204,31 @@ def test_a_proposal_is_applied_rebased_or_refused_and_kept_in_the_history(
     assert not (p / "ui" / "review.json").exists()
 
 
+def test_a_later_turn_learns_an_earlier_proposal_was_not_applied(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """#1713: a later turn (the same message asked again after frames consent) knows the first
+    proposal was not applied and what it added; once applied, the note is gone."""
+    _p, seq, _ids = proj
+    add = call("propose_edit", summary="Add the fall", ops=[{"op": "add", "id": "m3", "at": 1}])
+    plain = Reply("Fine.", [], {"role": "assistant", "content": "Fine."})
+    fake = use(monkeypatch, FakeProvider([add, plain, plain]))
+    fake.context_tokens = 64000  # room for the earlier turns
+    first = ask(ui_client, "any falls? add them", seq)
+    (prop,) = [e for e in first["events"] if e["kind"] == "proposal"]
+
+    def earlier_reply() -> str:
+        sent = [m["content"] for m in fake.requests[-1]["messages"] if m["role"] == "assistant"]
+        return sent[0]
+
+    ask(ui_client, "what next?", seq)
+    assert earlier_reply().endswith("(changes: 1 added) (not applied; added: m3)")
+    url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
+    assert ui_client.post(url, json={"segments": seq}).status_code == 200
+    ask(ui_client, "what next?", prop["after"])
+    assert earlier_reply().endswith("(changes: 1 added)")
+
+
 def test_an_unexpected_error_of_an_op_on_a_rebase_is_a_409_not_a_500(
     ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
 ) -> None:
@@ -1511,7 +1536,9 @@ def test_no_path_user_or_host_name_reaches_a_hosted_model(
         "/api/assistant/consent", json={"key": "assistant-v3:anthropic@api.anthropic.com"}
     )
     assert ok.status_code == 200, ok.text
-    view = ask(ui_client, "where is the transcript and the final video on my computer?", seq)
+    view = ask(
+        ui_client, "show me where the transcript and the final video are on my computer", seq
+    )
     assert view["status"] == "done" and view["events"][-1]["kind"] == "proposal"
     names = [e.get("name") for e in view["events"] if e["kind"] == "tool"]
     assert {"find_moments", "get_moment", "get_transcript", "find_words", "look_for"} <= set(names)
