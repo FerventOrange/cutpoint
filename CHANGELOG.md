@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The dialogue reader sees each transcript line's time, so it sizes talk stretches better, and its stretches no longer overlap or last under 8 s; dialogue is read again once (#1479).
+- Discovery's top-up step recognises menus over letterboxed gameplay the same way the main pass does (#1594).
 - Menus over letterboxed or non-16:9 gameplay are recognised the same way discovery recognises them; such footage is interpreted again once (#1593).
 - A recording wider than 16:9 whose picture fills the frame is no longer treated as having black bars, and its picture rectangle stays inside the frame; such recordings' HUD text is read again once (#1641).
 - A game log next to stream chat in one discovered region keeps its events (#1532).
@@ -50,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat 'shorten' no longer starts or ends a clip in the middle of a dialogue stretch or event: it keeps the stretch whole and takes less from that clip (#1692).
 - An AI Chat trim now stays where it was asked when exported, instead of the export moving the edge again (#1691).
 - Rows of a menu or scoreboard drawn over the kill feed are no longer counted as kills (#1531).
+- Kill entries that wrap onto two rows of an icon kill feed are read as kills, not notices; gameplay footage is interpreted again once (#1601).
 - The audio window read straight from a source (no cached WAV covers it) is on the same clock as the analysis audio, so after a timestamp gap it lands at the same time (#1290).
 - Login and TLS files on a drive without Full control (e.g. a second drive) are no longer refused; errors name the path (#1283).
 - `cutpoint ui` refuses a project name that differs from its folder by case or a trailing dot on Windows (#1286).

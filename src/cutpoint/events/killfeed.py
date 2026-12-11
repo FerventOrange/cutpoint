@@ -155,7 +155,9 @@ class OcrParams:
 # 41: a feed row's notice reads are merged into the kill read of the same row (#1600)
 # 42: feed events first read inside a menu span are kept only when the feed changed (#1531)
 # 43: the OCR read's menu test measures centre cover on the picture (#1593)
-GENERIC_VERSION = 43
+# 44: an icon feed's kill entry wrapped onto two rows (killer, group and a trailing part over
+# the victim and a group) is one kill, not a notice (#1601)
+GENERIC_VERSION = 44
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 

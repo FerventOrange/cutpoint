@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from cutpoint.events import discover, feed_labels, hud_map
+from cutpoint.events.common import Source
 from cutpoint.events.feed_labels import StopLabelling, VisionCalls
 from cutpoint.events.regions import Region
 from ocr_helpers import box as _box
@@ -832,7 +833,7 @@ def _top_up(
     monkeypatch.setattr(discover, "read_ocr_samples", lambda _p: FEED_FRAMES)
     monkeypatch.setattr(discover, "gameplay_frames", lambda recs, _params: recs)
     stopped: list[int] = []
-    src = SimpleNamespace(path=Path("/synthetic/footage/session.mp4"))
+    src = Source(Path("/synthetic/footage/session.mp4"), 60.0, home / "cache", [])
     stats = pipeline._discover(
         home / "proj",
         [src],
