@@ -358,12 +358,12 @@ def _src(tmp_path: Path) -> Source:
 
 
 HYPE_BOXFEED = boxfeed()["hype"]
-HYPE_COMBAT = "  hype: 0-1 driving/waiting, menus, hangar, loading, vehicle or respawn select, scoreboard, killcam, replay; 3-4 a single ordinary kill; 6-7 a multi-kill, a big explosion, a close call, a match win; 8-10 several kills in quick succession, a spectacular kill or a spectacular death.\n"
+HYPE_COMBAT = "  hype: 0-1 waiting or ordinary travel, menus, loading, loadout or spawn select, scoreboard, replays (including kill replays); 3-4 a single ordinary kill; 6-7 a multi-kill, a big explosion, a close call, a match win; 8-10 several kills in quick succession, a spectacular kill or a spectacular death.\n"
 HYPE_NEUTRAL = vw.HYPE_NEUTRAL
 
 
-# combat 7, neutral 8: no audio is asked for, the transcript and hints are (#1085 A164)
-PROMPT_PIN = {True: (7, "841f24f1d830"), False: (8, "1e2d1b18a902")}
+# combat 7, neutral 8: no audio is asked for, the transcript and hints are (#1085 A164); combat 9: generic hype line (#1222)
+PROMPT_PIN = {True: (9, "841f24f1d830"), False: (8, "1e2d1b18a902")}
 
 
 @pytest.mark.parametrize(
