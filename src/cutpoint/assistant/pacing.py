@@ -140,7 +140,7 @@ def moment_kind(
         was = cand.get("widened_from") or {}
         named = (was.get("label") or cand.get("label"), cand.get("vision_label"))
     text = " ".join([*(str(x) for x in named if x and not _GENERIC.fullmatch(str(x))), kind])
-    tokens = set(re.split(r"[^a-z]+", text.lower()))
+    tokens = set(re.split(r"[\W\d_]+", text.casefold()))  # words in any script (#1095)
     if kind == "view" or tokens & _SCENIC_WORDS:
         return SCENIC
     if tokens & _FUNNY_WORDS:

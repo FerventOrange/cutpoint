@@ -157,7 +157,11 @@ class OcrParams:
 # 43: the OCR read's menu test measures centre cover on the picture (#1593)
 # 44: an icon feed's kill entry wrapped onto two rows (killer, group and a trailing part over
 # the victim and a group) is one kill, not a notice (#1601)
-GENERIC_VERSION = 44
+# 45: each character of an unspaced script (Han, Kana, Thai, Lao, Khmer, Myanmar) is a word for
+# kill words and phrases, a combining mark is part of its letter, camelCase splits in any script
+# and names, texts, kill words and phrases compare without accents (#1095); ASCII text gives
+# the same events
+GENERIC_VERSION = 45
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 

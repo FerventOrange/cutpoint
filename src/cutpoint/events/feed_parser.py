@@ -18,7 +18,17 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from cutpoint import state
-from cutpoint.events.text import alnum_words, notice_letters
+from cutpoint.events.text import (
+    alnum_tokens,
+    alnum_words,
+    camel_split,
+    is_mark,
+    is_unspaced,
+    notice_letters,
+    split_unspaced,
+    strip_accents,
+    strip_accents_mapped,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,9 +45,15 @@ def fuzzy_contains(text: str, phrase: str, thr: float = 0.8) -> bool:
     """Whether ``phrase`` occurs in ``text`` allowing OCR typos.
 
     Words of ``text`` also end at camelCase boundaries ("TargetDestroyed" is
-    "TARGET DESTROYED") and between letters and digits ("ROUND5").
+    "TARGET DESTROYED") and between letters and digits ("ROUND5"), and each character of a
+    script written without spaces (Han, Kana, Thai, Lao, Khmer, Myanmar) is a word of its own
+    (:func:`~cutpoint.events.text.split_unspaced`, #1095), so "击杀" is found in "玩家甲击杀玩家乙"
+    as a phrase of two words. Latin, Greek and Cyrillic accents are left out of both
+    (:func:`~cutpoint.events.text.strip_accents`), as OCR may drop or add one: "ELIMINE" is
+    "ÉLIMINÉ".
 
-    * phrases of <= 4 characters (e.g. "ACE") must equal a whole word;
+    * phrases of <= 4 characters (e.g. "ACE") must equal a whole word; an unspaced phrase of
+      <= 4 letters (its marks do not count: "ฆ่า" is 2) must equal a run of whole words;
     * other single-word phrases must fuzzy-match one word (or two adjacent
       words OCR split apart) of similar length, so "DEF ATK" is not "DEFEAT";
     * multi-word phrases are compared with the text with spaces removed,
@@ -47,10 +63,14 @@ def fuzzy_contains(text: str, phrase: str, thr: float = 0.8) -> bool:
       within a fifth of the phrase's. So "Targetdestroyed" matches "TARGET
       DESTROYED", while "SHIELD UP" is not found inside "BLOCKEDSHIELDUPGRADE".
     """
-    t, p = norm(_CAMEL_RE.sub(" ", text)), norm(phrase)
+    t = split_unspaced(strip_accents(norm(camel_split(text))))
+    whole = strip_accents(norm(phrase))
+    p = split_unspaced(whole)
     if not t or not p:
         return False
     words = t.split()
+    if p != whole and sum(not is_mark(c) for c in whole if c != " ") <= 4:
+        return f" {p} " in f" {t} "  # a short unspaced phrase: whole words, exactly
     if len(p) <= 4:
         return p in words
     if " " not in p:
@@ -69,9 +89,6 @@ def fuzzy_contains(text: str, phrase: str, thr: float = 0.8) -> bool:
         if m.quick_ratio() >= thr and m.ratio() >= thr:  # quick_ratio: an upper bound
             return True
     return False
-
-
-_CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z])")  # "TargetDestroyed": a word boundary
 
 
 def _word_spans(t: str, n: int, tol: int) -> list[str]:
@@ -94,11 +111,17 @@ def _word_spans(t: str, n: int, tol: int) -> list[str]:
 
 def similar(a: str, b: str) -> float:
     """SequenceMatcher ratio of two normalized strings; 0 when both are empty (two texts
-    with no letters or digits are no match)."""
+    with no letters or digits are no match). An accent never makes two texts less alike: the
+    larger of the ratio as read and the ratio without accents
+    (:func:`~cutpoint.events.text.strip_accents`), as OCR may drop one ("José" is "Jose")."""
     x, y = norm(a).replace(" ", ""), norm(b).replace(" ", "")
     if not (x or y):
         return 0.0
-    return difflib.SequenceMatcher(None, x, y).ratio()
+    ratio = difflib.SequenceMatcher(None, x, y).ratio()
+    bx, by = strip_accents(x), strip_accents(y)
+    if (bx, by) == (x, y):
+        return ratio
+    return max(ratio, difflib.SequenceMatcher(None, bx, by).ratio())
 
 
 # Letters OCR reads for one another, folded to one form when names are compared
@@ -113,9 +136,9 @@ TAG_SUBSTITUTE_MIN = 12  # a shorter tag allows no letter read as another ("Moon
 
 
 def _fold(text: str) -> str:
-    """Upper-case letters and digits, no spaces, look-alikes folded ("O0" and "OO" are one
-    form), for comparing two reads of a name."""
-    return norm(text).replace(" ", "").translate(_LOOKALIKES)
+    """Upper-case letters and digits, no spaces, no accents ("JOSÉ" is "JOSE"), look-alikes
+    folded ("O0" and "OO" are one form), for comparing two reads of a name."""
+    return strip_accents(norm(text)).replace(" ", "").translate(_LOOKALIKES)
 
 
 def _tag_edits(n_tag: int) -> int:
@@ -171,7 +194,8 @@ def is_player(name: str, tags: tuple[str, ...]) -> bool:
     long tag also with a letter read as another). A tag of fewer than :data:`TAG_MIN_FUZZY`
     letters and digits must be a whole word: "Kip" is no part of "Skipper"."""
     n = _fold(name)
-    words = {_fold(w) for w in re.findall(r"[^\W_]+", _CAMEL_RE.sub(" ", name))}
+    split = camel_split(name)
+    words = {_fold(split[a:b]) for a, b, _ in alnum_tokens(split)}
     for tag in tags:
         t = _fold(tag)
         if not (n and t):
@@ -972,11 +996,21 @@ def _is_chat(actor: str) -> bool:
 def _is_bound(text: str, i: int) -> bool:
     """Whether position ``i`` of ``text`` is a word boundary, as in
     :func:`fuzzy_contains`: an end of the text, a character that is no letter
-    or digit on either side, a camelCase step ("yA") or a letter/digit step."""
+    or digit on either side, a camelCase step ("yA"), a letter/digit step or a character of a
+    script written without spaces on either side (#1095). A combining mark belongs to the
+    letter before it: no boundary is before a mark, and after one the letter decides."""
     if i <= 0 or i >= len(text):
         return True
-    a, b = text[i - 1], text[i]
+    b = text[i]
+    j = i - 1
+    while j > 0 and is_mark(text[j]):
+        j -= 1
+    a = text[j]
+    if is_mark(b):
+        return not a.isalnum()
     if not (a.isalnum() and b.isalnum()):
+        return True
+    if is_unspaced(a) or is_unspaced(b):
         return True
     return (a.islower() and b.isupper()) or a.isdigit() != b.isdigit()
 
@@ -1117,15 +1151,22 @@ class FeedParser:
         :func:`_is_bound`, so "assist" is not found in "assistance" or "killed"
         in "skilled" but is in "PlayerAssistFoe". A longer one needs a boundary
         on one side only, since OCR often joins a name to it ("Ashdestroyed
-        Kip", "Kiphas crashed").
+        Kip", "Kiphas crashed"). Latin, Greek and Cyrillic accents are left out of the line and
+        the words when they are compared ("ELIMINE" is "ÉLIMINÉ"); the names keep theirs.
         """
+        bare, at = strip_accents_mapped(line)
         for word, verb in sorted((words or self.words).items(), key=lambda kv: -len(kv[0])):
+            word = strip_accents(word)
             pat = r"\s+".join(map(re.escape, word.split()))
             glue = len(word.replace(" ", "")) >= KILL_WORD_GLUE
-            for m in re.finditer(pat, line, re.IGNORECASE):
-                a, b = _is_bound(line, m.start()), _is_bound(line, m.end())
+            for m in re.finditer(pat, bare, re.IGNORECASE):
+                a, b = _is_bound(bare, m.start()), _is_bound(bare, m.end())
                 if (a or b) if glue else (a and b):
-                    return line[: m.start()].strip(), line[m.end() :].strip(), verb
+                    start, end = m.start(), m.end()
+                    if at is not None:  # back to the line as read
+                        start = at[start]
+                        end = at[end] if end < len(at) else len(line)
+                    return line[:start].strip(), line[end:].strip(), verb
         return None
 
     def _icon_line(
