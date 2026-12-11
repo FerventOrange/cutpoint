@@ -34,7 +34,7 @@ from typing import Any
 from cutpoint import cache, folders, jsonout, procs, stage, state
 from cutpoint.config import remap_source
 from cutpoint.errors import FFmpegError, FolderBusyError
-from cutpoint.ffmpeg_utils import MediaInfo, probe, run_progress
+from cutpoint.ffmpeg_utils import TS_CONTAINERS, MediaInfo, probe, run_progress
 
 logger = logging.getLogger(__name__)
 
@@ -43,14 +43,16 @@ TIMELINE_FILE = "timeline.json"  # in the source's cache folder: the verdict
 COPY_FILE = "timeline.mkv"  # in the source's cache folder: the stream copy
 # Containers whose probed length libavformat takes from the first and last timestamp
 # (ffprobe's format_name, first name)
-CONTAINERS = ("mpegts", "mpeg")
+CONTAINERS = TS_CONTAINERS
 MISMATCH_S = 1.0  # read and probed length this far apart (with a jump) make a copy
 FREE_FACTOR = 1.05  # free space the copy needs, times the source's size
 _DISCONTINUITY = re.compile(r"timestamp discontinuity[^\n]*")
 _PART = re.compile(r"timeline\.(\d+)\.[0-9a-f]{8}\.part\.mkv")
 # What a source keeps of its cache when it is first marked for a copy: the audio and what is
 # made of it come out the same from the copy (ffmpeg put the audio on the container's clock when
-# it was extracted, and audio16k-clock.json says so: a WAV without it is checked again, #1056)
+# it was extracted, the video read with it so audio that starts late keeps its delay, as in the
+# copy; audio16k-clock.json says so: a WAV without it, or of an older version, is checked again,
+# #1056, #1064)
 _KEPT = ("audio16k.wav", "audio16k-tracks.json", "audio16k-clock.json", "loudness.json",
          "transcript-*.json",
          "fallback-transcript-*.json", TIMELINE_FILE, COPY_FILE, "timeline.*.part.mkv",
@@ -133,10 +135,12 @@ def check(src: Path, info: MediaInfo | None = None) -> Verdict | None:
             info = probe(io)
         if not scanned(info):
             return None
-        stream = "0:a:0" if info.audio_streams else "0:V:0"
+        # the video too: audio alone would start the clock where the audio starts, so the
+        # read would be short by a delay of the audio after the video (#1064)
+        audio = ["-map", "0:a:0"] if info.audio_streams else []
         # -v debug: ffmpeg 5.1 logs the jump only at debug level (6.1 and later at warning);
         # a stream copy logs no line per packet, so this stays short (about 150 lines for 2 h)
-        args = ["ffmpeg", "-nostdin", "-v", "debug", "-i", str(io), "-map", stream,
+        args = ["ffmpeg", "-nostdin", "-v", "debug", "-i", str(io), "-map", "0:V:0?", *audio,
                 "-c", "copy", "-f", "null", "-"]  # fmt: skip
         try:
             res = run_progress(args, info.duration, f"timestamp check {src.name}")
