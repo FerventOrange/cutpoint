@@ -242,7 +242,7 @@ body {
 
 h1, h2, h3, p, ol, ul, fieldset { margin: 0; padding: 0; }
 /* the groups that are fieldsets (a native group) draw like the divs they replaced: no border, no minimum width; any class rule still wins */
-:where(#filterPop, #kindSeg, #clipNav, #stageMode, #cutTransition, #cutStrip, #zoomPresets, #sbList, #seqBatch, #chatConsent, #visionConsent, .clip-nav, .seq-undo, .prop-bar) { border: 0; min-width: 0; }
+:where(#filterPop, #kindSeg, #clipNav, #stageMode, #cutTransition, #cutStrip, #zoomPresets, #sbList, #seqBatch, #chatConsent, #visionConsent, .clip-nav, .seq-undo, .prop-bar, fieldset.vol, fieldset.msg-acts, fieldset.frames-group, fieldset.style-group) { border: 0; min-width: 0; }
 ol, ul { list-style: none; }
 h2 { font-size: var(--fs-title); font-weight: 650; }
 h3 { font-size: var(--fs-body); font-weight: 650; }

@@ -1,5 +1,5 @@
 """Real clips for the assemble tests: three spans of one synthetic BT.709 source, exported by
-``encode.export_clip_checked`` with a manifest. Needs ffmpeg."""
+``encode.export_clip_checked`` with a manifest (needs ffmpeg), and a fake ``assemble.run``."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import subprocess
 from fractions import Fraction
 from pathlib import Path
 
-from cutpoint import encode
-from cutpoint.ffmpeg_utils import find_tool, probe
+from cutpoint import assemble, encode
+from cutpoint.ffmpeg_utils import filter_script_args, find_tool, probe
 
 SPANS = [(0.5, 5.5), (6.0, 10.2), (10.5, 15.5)]  # source seconds of the three clips
 SHORT = [(0.5, 4.5), (5.0, 8.5), (9.0, 12.0)]  # 4, 3.5 and 3 s
@@ -38,3 +38,21 @@ def export_clips(tmp_path: Path, rate: str = "30", spans=SPANS) -> Path:
         entries.append({"file": name, "source": str(src), "start": a, "end": b, "audio_fade": 0.25})
     (clips / "manifest.json").write_text(json.dumps({"clips": entries}), encoding="utf-8")
     return clips
+
+
+def record_runs(monkeypatch) -> list[list[str]]:
+    """Fake ``assemble.run``: each command it gets, with the graph its script file holds (#1480)
+    read back inline, as ``-filter_complex <graph>``, before the file is removed."""
+    calls: list[list[str]] = []
+    option = filter_script_args(Path("graph.txt"))[0]
+
+    def run(args: list[str], **_kw) -> str:
+        if option in args:
+            i = args.index(option)
+            graph = Path(args[i + 1]).read_text(encoding="utf-8")
+            args = [*args[:i], "-filter_complex", graph, *args[i + 2 :]]
+        calls.append(args)
+        return ""
+
+    monkeypatch.setattr(assemble, "run", run)
+    return calls

@@ -506,7 +506,7 @@ test('the items: Auto, the categories with their style, then Other styles with t
   ]);
   assert.ok(items.every((i) => i.getAttribute('role') === 'menuitemradio'));
   assert.deepEqual(items.map((i) => i.getAttribute('aria-checked')), ['true', 'false', 'false', 'false', 'false', 'false', 'false', 'false']);
-  const group = $('#styleMenu [role=group]');
+  const group = $('#styleMenu fieldset.style-group');
   assert.equal(group.getAttribute('aria-labelledby'), 'styleOtherLabel');
   assert.equal($('#styleOtherLabel').textContent, 'Other styles');
   assert.deepEqual([...group.children].map((i) => i.dataset.style), ['action-cam', 'funny', 'my-cut', 'sport']);
@@ -534,7 +534,7 @@ test('Action cam is a main item when the footage has camera telemetry', async (t
   const { $ } = await openStyle(t, detected({ choices, category: 'action-cam', label: 'Action cam', style: 'action-cam' }));
   $('#styleBtn').click();
   assert.deepEqual(radios($).slice(0, 5).map((i) => i.textContent), ['Auto (detect from footage)', 'Gameplay: gaming', 'Action: action', 'Action cam: action-cam', 'Talk: commentary']);
-  assert.ok(![...$('#styleMenu [role=group]').children].some((i) => i.dataset.style === 'action-cam'));
+  assert.ok(![...$('#styleMenu fieldset.style-group').children].some((i) => i.dataset.style === 'action-cam'));
 });
 
 test('the style menu keys: focus starts on the chosen item; arrows, Home and End move; Escape closes and refocuses', async (t) => {

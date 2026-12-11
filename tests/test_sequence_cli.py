@@ -164,15 +164,16 @@ def test_cut_range_cuts_edit_time_through_the_planner(
 
 
 class WordsPlanner(TailPlanner):
-    """:class:`TailPlanner` with invented words: a 4 s pause after 43.0 s in h002."""
+    """:class:`TailPlanner` with invented words: a 1.5 s pause after 41.5 s and a 3 s pause
+    after 43.5 s in h002."""
 
     def words(self, source: str) -> list:
         if not source.endswith("a.mp4"):
             return []
-        return [{"word": "w", "start": s, "end": s + 0.5} for s in (41.0, 42.5, 47.0, 48.0)]
+        return [{"word": "w", "start": s, "end": s + 0.5} for s in (41.0, 43.0, 46.5, 47.5)]
 
 
-def test_tighten_splits_a_clip_at_its_long_pause_into_exact_pieces(
+def test_tighten_cuts_the_dead_air_of_a_clip_into_exact_pieces_by_default(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     monkeypatch.setattr(edges, "EdgePlanner", WordsPlanner)
@@ -180,16 +181,17 @@ def test_tighten_splits_a_clip_at_its_long_pause_into_exact_pieces(
     code, doc = run_json(capsys, ["sequence", "apply", "p", ops_file(tmp_path, items)])
     assert code == 0, doc["error"]
     out = doc["outputs"]
-    # 43.0-47.0 keeps 1 s: 3 s go; the pieces are exact at h002's planned edges (40-51)
-    assert (out["length_before"], out["length"]) == (16.0, 13.0)
+    # dead air (#1711): 43.5-46.5 keeps a 1 s beat, 2 s go; the 1.5 s pause stays; the pieces
+    # are exact at h002's planned edges (40-51)
+    assert (out["length_before"], out["length"]) == (16.0, 14.0)
     assert out["adjustments"] == [
-        "Tightened 1 clip: cut 1 pause over 1 s, 3 s in all; each cut splits its clip into "
-        "exact pieces; 1 clip has no transcript, left as it was."
+        "Tightened 1 clip: cut 1 dead-air pause over 2 s, 2 s in all, leaving 2 pieces "
+        "(shortest 4.4 s), each joined by a hard cut; 1 clip has no transcript, left as it was."
     ]
     saved = review(project)["segments"]
     assert [(s["start"], s["end"], s.get("exact")) for s in saved[:2]] == [
-        (40.0, pytest.approx(43.85), True),
-        (pytest.approx(46.85), 51.0, True),
+        (40.0, pytest.approx(44.35), True),
+        (pytest.approx(46.35), 51.0, True),
     ]
     assert saved[0]["label"] == saved[1]["label"] == "two" and len(saved) == 3
 

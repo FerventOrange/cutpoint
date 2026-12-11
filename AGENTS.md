@@ -34,7 +34,7 @@ what the footage is, pass their words with `--context "<the user's words>"` on `
 | Activity profiles for crash detection and the action-cam and 360 layers: `cutpoint profile <project>`, `--context` on `profile` and `crashes`. Cutpoint ships only `base` and `generic`; every other profile is discovered from the footage or made by the user or their agent | |
 | Profile library: `cutpoint profile list\|show\|create\|validate\|delete` (`create NAME --from FILE`; `--json`) | |
 | Overlay layer (`overlay` in `cutpoint events --layers`, run by `analyze` and `edit` in the keyframes step) for `sport`, `action`, `action-cam` and `commentary` footage: the vision model points at a scoreboard, speed or altitude gauges or lower-thirds (`commentary` only), OCR confirms and reads them; confirmed changes add at most 3 points per moment, boost only. Needs a vision model to read new frames; without one, or in lite, it reads none, but overlay events found earlier with vision are kept and still count. Recorded as `settings.overlays` | |
-| Footage category detection: `cutpoint detect`, and `--style auto`, the default of `analyze` and `edit` (an explicit `--style NAME` wins; unsure footage, and camera footage without telemetry, is shown to the vision model unless `--no-vision`, and if it is still unsure Auto uses `gaming` when it leans to gameplay, else `action`; `detect` shows `decided_by`). `--vision-detect-all` on `analyze`, `edit` and `detect` (off by default; `"vision_detect_all": true` in `config.json`) shows every source to the vision model, about one call per source; it only settles sources: a sure gameplay source becomes unsure when the vision answer and the HUD text both see no game | |
+| Footage category detection: `cutpoint detect`, and `--style auto`, the default of `analyze` and `edit` (an explicit `--style NAME` wins; unsure footage, and camera footage without telemetry, is shown to the vision model unless `--no-vision`, and if it is still unsure Auto uses `gaming` when it leans to gameplay, else `action`; `detect` shows `decided_by`). `--vision-detect-all` on `analyze`, `edit` and `detect` (off by default; `"vision_detect_all": true` in `config.json`) shows every source to the vision model, about one call per source; it settles unsure sources and changes a sure one only when it is gameplay in which the vision answer and the read HUD text both see no game (then Action, General or, long and mostly spoken, Talk; `decided_by` `vision + HUD text`; in lite, with no text read, it stays unsure gameplay); never on the vision answer alone | |
 | Frame index for the AI Chat's visual search: `--visual-index` on `analyze` and `edit` (off by default; `"visual_index": true` in `config.json`) also writes the CLIP frame embeddings for `gaming`, `funny` and `commentary` footage; `action`, `sport` and `action-cam` always have them. Without a CUDA GPU (full install, CLIP weights present) `analyze`'s keyframes step writes a light index for the chat only instead (CLIP on the CPU, one frame every ~10 s plus a few per moment; same footage rule; `--skip keyframes` skips it); it ranks nothing, and a later GPU index replaces it. An out-of-memory stop is a WARNING and a `step_failed` warning, and `analyze` continues | |
 | VLM layer of `cutpoint events` through the shared vision model: Ollama with `qwen3.5:9b`, or a hosted Vision model the user allowed in the Models tab of `cutpoint ui` | |
 | `--json` result envelope on stdout: `paths`, `cache`, `analyze`, `detect`, `clips`, `assemble`, `edit`, `extend`, `capabilities`, `mix`, `stage`, `setup`, `crashes`, `profile`, `style ...`, `events`, `resume`, `rerank`, `sequence ...`, `360 ...` | |
@@ -237,7 +237,7 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
    - `uv run cutpoint sequence show clip-edit --json`: `rows` (`cli_id` `h001`, `id`, source,
      planned start and end, `len`, `edit_from`/`edit_to` in seconds of the edited video,
      `exact`, `smart_tail` and `speech_aware` (`false`: off for that clip), `sticky_start` and
-     `sticky_end` (`true`: that edge stays where the user dragged or rolled it, or where `shorten` cut it)), `length` and `base_key`.
+     `sticky_end` (`true`: that edge stays where the user dragged or rolled it, or where `shorten` or a plain `trim` moved it)), `length` and `base_key`.
    - `uv run cutpoint sequence apply clip-edit ops.json --base <base_key> --json` (`-` reads
      stdin; `--dry-run` first), ops a JSON list:
 
@@ -248,10 +248,11 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
 
      `add` (`id`, `at`?, `start`?, `end`?), `add_range` (`file`, `start`, `end`, `at`?: an
      exact source range), `remove` (`id`), `move` (`id`, `to`), `trim` (`id`, `start`?,
-     `end`? in source seconds, or `start_delta`/`end_delta`), `cut_range`/`keep_range`
+     `end`? in source seconds, or `start_delta`/`end_delta`; without `exact` the edges it moves are sticky), `cut_range`/`keep_range`
      (`edit_from`, `edit_to`), `shorten` (`seconds`, `from`?: `start`, `end`, `each`,
-     `evenly`; the edges it moves are sticky), `tighten` (`max_pause`? default 1 s, `ids`?: shortens pauses between words
-     inside clips; the clips become exact pieces), `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
+     `evenly`; the edges it moves are sticky; an edge that would fall in a dialogue stretch or event moves to the span's edge, so that clip gives less), `tighten` (`mode`?: `dead_air`, the default, cuts pauses over `max_pause`? (2 s, 2-10) to a 1 s beat
+     and leaves no piece under 4 s, or `every_pause` shrinks each pause over `max_pause` (1 s, 0.6-10) to it, no piece under 1.5 s; `ids`?;
+     the clips become exact pieces), `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
      `desc`?). Ids are `h001` or a row's `id`; positions count from 1; `"exact": true` (on
      `add`, `trim`, the range ops and `shorten`) cuts at exactly the times given.
      `outputs.line` is the result for the user. The AI Chat's `color` and `set_output` ops are

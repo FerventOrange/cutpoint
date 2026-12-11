@@ -164,6 +164,16 @@ def _pause_why(gap: tuple[float, float]) -> str:
     return "to end a sentence" if gap[0] > -math.inf else "before the speech starts"
 
 
+def off_word(t: float, talk: Talk, before: bool) -> float:
+    """``t``, or when it falls in a word of ``talk``, the nearest cut point in a gap between
+    words at or ``before`` it (else at or after it); ``t`` when there is none."""
+    if not talk.in_word(t):
+        return t
+    out = [_into(t, g) for g in talk.pauses(False)]
+    out = [x for x in out if (x <= t if before else x >= t)]
+    return min(out, key=lambda x: abs(x - t), default=t)
+
+
 def inside(t: float, guarded: Sequence[Guard]) -> Guard | None:
     """The guard ``t`` falls in, else None."""
     for g in guarded:
@@ -206,10 +216,8 @@ def snap(
         lo, hi, kinds = held
         first, second = (lo, hi) if t - lo <= hi - t else (hi, lo)
         if abs(first - t) <= RANGE_SNAP_S + 1e-6:
-            if talk.in_word(first):  # the speech beyond the span runs on: its next gap out
-                out = [_into(first, g) for g in talk.pauses(False)]
-                out = [x for x in out if (x <= lo if first == lo else x >= hi)]
-                first = min(out, key=lambda x: abs(x - first), default=first)
+            # the speech beyond the span runs on: its next gap out
+            first = off_word(first, talk, before=first == lo)
             other = second if abs(second - t) <= RANGE_SNAP_S + 1e-6 else None
             return Cut(t, first, kinds=kinds, other=other)
 

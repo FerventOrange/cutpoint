@@ -179,7 +179,7 @@ So do these combinations:
 | `sequence show` | `sequence` (the `ui/review.json` path), `rows` (each `pos`, `id`, `cli_id`, `source`, `start`, `end`, `planned_start`, `planned_end`, `len`, `edit_from`, `edit_to`, `exact`, `smart_tail`, `speech_aware`, `sticky_start`, `sticky_end`, `label`), `length`, `base_key` |
 | `sequence apply` | `sequence` (the file written, or that would be with `--dry-run`), `dry_run`, `base_key_before`, `base_key` (the new sequence's), `rows` (as `sequence show`, after the ops), `diff` (per row `id`, `label`, `changes`, `before`, `after`), `length_before`, `length` (planned seconds), `adjustments` (a line per range op), `line` (the result line), `notes`, `removed` (ids) |
 | `analyze` | `highlights`, `transcript`, `candidates` (count, visual candidates included), `visual_candidates` (count; action-cam, action and sport), `suggested_top` (when set; the number of moments the default `clips` edit picks), `style`; unless `--style` names a style, `detection` (the `highlights.json` block, see [detect](#detect)) |
-| `detect` | `category` (`gameplay`, `action-cam`, `action`, `talk` or `general`), `ambiguous`, `reason`, `scores` (share of the footage per category), `suggest` (`commentary` for talky gameplay, else `null`), `decided_by` (the evidence that decided the sure sources, most footage first: `telemetry`, `static HUD`, `HUD text`, `camera tags`, `360 frame`, `speech` or `vision`; empty when ambiguous), `sources` (each `path`, `duration`, `category`, `ambiguous`, `reason`, `decided_by` (`null` when ambiguous), `gameplay` (score 0-1, `null` with telemetry) and `speech` (share of the source covered by words, `null` before transcription)), `pending` (talk not checked yet: a long source has no transcript), `styles` (`analyze` and `funny-moments`: the style each would use) |
+| `detect` | `category` (`gameplay`, `action-cam`, `action`, `talk` or `general`), `ambiguous`, `reason`, `scores` (share of the footage per category), `suggest` (`commentary` for talky gameplay, else `null`), `decided_by` (the evidence that decided the sure sources, most footage first: `telemetry`, `static HUD`, `HUD text`, `camera tags`, `360 frame`, `speech`, `vision` or `vision + HUD text` (`--vision-detect-all`: the vision answer and the HUD text both saw no game in sure gameplay); empty when ambiguous), `sources` (each `path`, `duration`, `category`, `ambiguous`, `reason`, `decided_by` (`null` when ambiguous), `gameplay` (score 0-1, `null` with telemetry) and `speech` (share of the source covered by words, `null` before transcription)), `pending` (talk not checked yet: a long source has no transcript), `styles` (`analyze` and `funny-moments`: the style each would use) |
 | `clips` | `clips_dir`, `manifest`, `clips` (each `file`, `srt`, `label`, `source`, `start`, `end`, `score`), `count`, `total_seconds`, `taken_over` (finished clips taken over from a stopped export's `.<folder>.cutpoint-resume`, not encoded again; 0 when none, missing for temporary clips) |
 | `extend` | As `clips` (`taken_over` included), and `seconds` (`{"start", "end"}`) |
 | `assemble` | `format` (`mp4`, `fcpxml` or `otio`); the file written: `final` (the video, `mp4`), or `fcpxml` or `otio` (the timeline); `srt` (`null` if none was written), `duration` (of the video or the timeline), `clip_count`, and `joins` with `--joins` (one `{from, to, transition}` per pair in the file that matched, with the transition used: `cut` or `fade`). From a project with `--format fcpxml\|otio`, also the outputs of `clips` for the kept clips; with `mp4`, no clip paths (warning `temporary_clips`) |
@@ -781,7 +781,8 @@ A trim that lengthens a clip ends it at the end of the phrase spoken there.
 
 Auto-fill: when the proposal you are shown would still be more than 15% short of the length you
 asked for, Cutpoint fills it in code. It lengthens clips that end mid-speech or are under 5 s
-(at most +10 s per end, to the end of the phrase), then alternates between adding one moment from
+(at most +10 s per end, to the end of the phrase; unlike a trim you ask for, these ends are not
+sticky, so the export still adds its tail there), then alternates between adding one moment from
 each of the assistant's searches in turn and lengthening the next clip, until the length is close
 enough and never more than 15% over. The added ops are marked "Auto-filled" in the preview and
 the summary says how far it got. Without search results it adds the best-scoring unused moments, one in turn from each kind
@@ -1297,7 +1298,7 @@ A fresh run into an existing project reads the ids from the current `highlights.
 | `--skip STEP ...` | Leave out `reactions`, `keyframes`, `crashes` and/or `dialogue` (give it after the input paths). Default: [`analysis.skip`](configuration.md#analysis) in `config.json`, else none |
 | `--visual-index` / `--no-visual-index` | Also write the frame embeddings (the CLIP visual layer, in the `keyframes` step, before the HUD text for `gaming` and `funny`) that the AI Chat's [`look_for`](#ai-chat) searches, for `gaming`, `funny` and `commentary` footage; `action`, `sport` and `action-cam` footage always has them. They change no ranking. Sources with telemetry: the crashes step also reads them, so `crashes.json` can differ; the ranking does not. Like that layer for the other styles it needs the `events` extra and its model files. Without a CUDA GPU it writes the light frame index instead (see the `keyframes` step). Cached per source like the rest: a later run with the option on computes only what is missing, and one with it off leaves what exists. Default: [`visual_index`](configuration.md#visual_index) in `config.json`, else off |
 | `--ocr-det-skip` / `--no-ocr-det-skip` | Gameplay HUD text (the `keyframes` step): skip the text detection of a HUD region that has not changed since detection last ran there, and keep that result. Faster on footage with a still HUD; on two test clips it saved a third and a tenth of the detection calls and lost no event. A read with it is cached apart from one without it, so switching reads the footage again once. Default: [`ocr_det_skip`](configuration.md#ocr_det_skip) in `config.json`, else off |
-| `--vision-detect-all` / `--no-vision-detect-all` | `--style auto`: show every source with frames and without telemetry to the vision model, not only the unsure ones (about one vision call per source); it only settles sources: a sure gameplay source becomes unsure when the vision answer and the HUD text both see no game (see **Every source** under [`detect`](#detect)). Off with `--no-vision` or `"vision": false` (one INFO line). Recorded as `settings.vision_detect_all` (only when on), which a re-analysis keeps. Default: [`vision_detect_all`](configuration.md#vision_detect_all) in `config.json`, else off |
+| `--vision-detect-all` / `--no-vision-detect-all` | `--style auto`: show every source with frames and without telemetry to the vision model, not only the unsure ones (about one vision call per source); it settles unsure sources and changes a sure one only when it is gameplay in which the vision answer and the read HUD text both see no game (then Action, General or, long and mostly spoken, Talk); never on the vision answer alone (see **Every source** under [`detect`](#detect)). Off with `--no-vision` or `"vision": false` (one INFO line). Recorded as `settings.vision_detect_all` (only when on), which a re-analysis keeps. Default: [`vision_detect_all`](configuration.md#vision_detect_all) in `config.json`, else off |
 | `--no-scenes` | Skip scene detection |
 | `--max-candidates N` | Candidates per source before merging. Default: enough to cover about 3 times the style's target length, at least 30. `gaming` has an open list instead: see [Candidates](#candidates) |
 | `--recover` | After a read error, resume analysis past the bad region |
@@ -1704,18 +1705,21 @@ with frames and without telemetry to the vision model, not only the unsure ones,
 footage (a 2:1 frame), which is asked only when unsure. It costs about one vision call per
 source; the answers share the cache of the unsure-only check (the same question). The HUD
 text check then also runs on every source without camera tags that is not a still picture.
-The option only settles sources, except that it can make sure gameplay unsure (below); it
-never flips a source on the vision answer alone. With a vision answer other than `other`:
+The option only settles sources, except that it can make sure gameplay not gameplay (below);
+it never flips a source on the vision answer alone. With a vision answer other than `other`:
 
 - A source the check without the option leaves unsure is decided as there (the answer
   settles it, `decided_by` `vision`).
 - A source the check without the option makes sure stays as decided there, except sure
   gameplay when the answer is not `gameplay` and the HUD text check found fewer than 3 boxes:
-  the answer and the text both see no game, so it becomes ambiguous gameplay (never General).
-  When the text check did not run or failed, the pixels' decision stands.
+  the answer and the text both see no game, so it is decided as any source the answer says is
+  no game: `action` is Action, `camera` and `screen` are General (both use the `action` style),
+  and a long, mostly spoken source is Talk once transcribed (`commentary`). `decided_by` is
+  `vision + HUD text` (`speech` for Talk). When the text check did not run or failed, the
+  pixels' decision stands.
 - For a camera-tagged source only `action` counts, as in the unsure-only check.
 
-In Cutpoint lite the screen-text cue stands in for the read text in the second rule. Without an answer (no model, no consent, `other`) a source is decided as
+Only text that was read counts in the second rule: in Cutpoint lite, where the screen-text cue takes the place of the read text, sure gameplay whose answer is not `gameplay` and whose cue found fewer than 3 places becomes ambiguous gameplay (still the `gaming` style), never another category. Without an answer (no model, no consent, `other`) a source is decided as
 without the option. `--no-vision` or `"vision": false` turns it off, with one INFO line. The
 `detection` block then has `"vision_detect_all": true`; without the option it has no such key.
 
@@ -1920,7 +1924,7 @@ Optional per-segment keys:
 | `tail` | Extend the end by exactly this many seconds (no detection) |
 | `smart_tail` | `false` disables smart and event tails for the segment |
 | `speech_aware` | `false` keeps both boundaries exactly as given |
-| `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll, and the AI Chat's `shorten` on each edge it moves on a plain clip |
+| `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll, and the AI Chat's `shorten` and `trim` on each edge they move on a plain clip |
 | `crop` | `auto`, `none` or `W:H:X:Y`; overrides `--crop` |
 | `extend`, `extend_start`, `extend_end` | Padding for this segment |
 | `speech_max_extend`, `speech_max_lead` | Speech-aware caps for this segment |
@@ -2434,15 +2438,19 @@ sequence row by its `id` from `sequence show`. The ops:
 
 - `{"op": "add", "id", "at"?, "start"?, "end"?}`; `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
   `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "trim", "id", "start"?, "end"?}`
-  (source seconds, or `start_delta`/`end_delta`).
+  (source seconds, or `start_delta`/`end_delta`). Each edge it moves on a plain clip, inward or
+  outward, is sticky, so the export keeps it where it was asked, also inside an event.
 - `{"op": "cut_range" | "keep_range", "edit_from", "edit_to"}`: cut (or keep only) that
   stretch of the edited video, in its seconds as `show` gives them; the edges move to the nearest pause.
 - `{"op": "shorten", "seconds", "from"?}` (`start`, `end`, `each` or `evenly`, the default).
   Each edge it moves on a plain clip is sticky, so the export does not finish the utterance it
-  cut into and continuous talk loses the seconds asked.
-- `{"op": "tighten", "max_pause"?, "ids"?}`: shortens every pause between words inside a clip
-  that is longer than `max_pause` (default 1 s, 0.6-10) to `max_pause`, in the clips `ids`
-  (default: all). No word is cut and the breaths before and after the words stay; pauses
+  cut into and continuous talk loses the seconds asked; an edge that would fall in a dialogue
+  stretch or event moves to the span's edge, so that clip gives less.
+- `{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`: cuts the pauses between words inside the
+  clips `ids` (default: all). `mode` `dead_air` (the default) cuts each pause longer than
+  `max_pause` (default 2 s, 2-10) down to a 1 s beat and leaves no piece under 4 s, so
+  exchanges stay whole; `every_pause` shrinks each pause longer than `max_pause` (default 1 s,
+  0.6-10) to `max_pause` and leaves no piece under 1.5 s. No word is cut and the breaths before and after the words stay; pauses
   inside an event and its reaction stay too. Each tightened clip becomes exact pieces at its planned edges (the first
   keeps its id, all keep its label), joined with hard cuts. Exact clips and clips without a
   transcript stay as they are; no pause to cut is an error.
@@ -2450,7 +2458,7 @@ sequence row by its `id` from `sequence show`. The ops:
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
   the times given or worked out; an edge the op did not set keeps its planned lead or tail; a clip an exact op would leave inside an exact clip (a piece it made or a clip it pinned) keeps its planned edges, unless the op grew a clip over it. Positions count from 1.
   A row's pieces keep its `smart_tail` and `speech_aware` settings; an op that moves a sticky edge,
-  and a piece's new inner edge, are not sticky (the export plans them), except the edges `shorten` moves. The `color` op of the chat is refused:
+  and a piece's new inner edge, are not sticky (the export plans them), except the edges `shorten` and a plain `trim` move. The `color` op of the chat is refused:
   use `clips --color`. So is its `set_output` op: the message names the flags to give
   `clips` or `assemble <project> --sequence` instead (such as `--vertical --captions --transition
   fade --no-smart-tail`).

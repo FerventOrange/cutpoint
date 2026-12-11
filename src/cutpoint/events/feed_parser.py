@@ -319,6 +319,36 @@ ICON_NAME_MAX = 32
 ICON_HUE_SHARE = 2 / 3
 ICON_HUE_BAND = 25.0
 _ICON_NAME_BAD = re.compile(r"[:%/]")
+# A kill entry of an icon feed that wraps onto two rows (#1601): the killer's name, a group and
+# a trailing part over the victim's name and a group (:meth:`FeedParser._row_pair`). Measured
+# on real footage, the rows of a feed overlap by 0.1-0.45 text heights and line up on one side
+# within 0.16, so the rows' text tells an entry; the geometry only keeps rows apart that are not
+# one entry's two rows.
+# Row 2's top edge lies at most PAIR_ROW_GAP text heights below row 1's bottom edge: the rows
+# touch or overlap. Real wrapped entries measured -0.47 to -0.19; rows of two entries (a one-row
+# kill over a cut-off part of the next, or with a row between them OCR did not read) measured
+# +0.41 to +0.48.
+PAIR_ROW_GAP = 0.0
+# ... and at most PAIR_ROW_OVERLAP text heights above it.
+PAIR_ROW_OVERLAP = 0.6
+# Their left or right edges lie within PAIR_ALIGN text heights of each other.
+PAIR_ALIGN = 1.0
+# The taller row's text height is at most PAIR_HEIGHT times the other's: measured 0.88-1.00 of
+# each other, and 1.36 for a row 2 in another script, which OCR boxes lower.
+PAIR_HEIGHT = 1.4
+# On a wrapped entry's victim row a first word of 2-5 letters or digits, all capitals or with a
+# digit, before a two-word name is a clan tag OCR read without its brackets (:func:`_tag_word`)
+_TAG_WORD_RE = re.compile(r"[^\W_]{2,5}")
+_BRACKETS = "()[]\uff08\uff09"
+_CLOSING_RE = re.compile(r"[\s.,;!?)\]\uff09]*")
+
+
+def _tag_word(word: str) -> bool:
+    """Whether ``word`` is tag-shaped (:data:`_TAG_WORD_RE`): 2-5 letters or digits, all
+    capitals or with a digit ("AB", "X7", "42Q"; not "Kip" or "reed")."""
+    return bool(_TAG_WORD_RE.fullmatch(word)) and (
+        word.isupper() or any(ch.isdigit() for ch in word)
+    )
 
 
 def column_hues(bgr: np.ndarray) -> list[float | None]:
@@ -812,6 +842,13 @@ def _rows(items: list[tuple], tol: float) -> list[list[tuple]]:
     return [sorted(r, key=lambda i: min(p[0] for p in i[0])) for r in rows]
 
 
+def _row_y(row: list[tuple]) -> float:
+    """The vertical centre of a text row's boxes (crop px), an event's ``_row_y`` (#1532)."""
+    return float(
+        (min(min(p[1] for p in i[0]) for i in row) + max(max(p[1] for p in i[0]) for i in row)) / 2
+    )
+
+
 def _merge_adjacent(items: list[tuple], gap: float) -> list[tuple]:
     """Join OCR boxes of one row that touch (no weapon icon between them).
 
@@ -981,7 +1018,8 @@ class FeedParser:
       default ``"auto"``, reads both);
       without a colour map, in a discovered icon feed (``"row_notices": true``), a
       row of two names split by an icon gap is a kill, left name first
-      (:meth:`_icon_line`).
+      (:meth:`_icon_line`), and so is an entry wrapped onto two rows
+      (:meth:`_row_pair`; not with ``one_line``).
 
     A clock-stamped log's wrapped rows are joined first; only the kill words read them, as a
     log tells much more than kills.
@@ -1189,7 +1227,9 @@ class FeedParser:
         xs: list[list[float] | None] | None = None,
     ) -> list[dict[str, Any]]:
         """Events (dicts with ``type`` and ``key``) for one OCR'd feed crop; ``xs``: per item
-        the x of each character of its text (crop px) or None (#1575)."""
+        the x of each character of its text (crop px) or None (#1575). Each event has its row's
+        vertical centre in crop px as ``_row_y`` (:func:`_row_y`; the first row of an entry of
+        two rows), which tells the log rows of a region that reads like chat (#1532)."""
         self._img = img
         at = xs if xs is not None and len(xs) == len(items) else [None] * len(items)
         rows = _rows([(i[0], i[1], i[2], x) for i, x in zip(items, at, strict=True)], self.row_tol)
@@ -1206,7 +1246,7 @@ class FeedParser:
         out: list[dict[str, Any]] = []
         used: set[int] = set()
         gapped: set[int] = set()  # rows split by an icon gap that made no kill
-        for k, (line, conf, team, _row) in enumerate(lines):
+        for k, (line, conf, team, row) in enumerate(lines):
             sp = self._word_split(line)
             if sp is None:
                 continue
@@ -1220,6 +1260,7 @@ class FeedParser:
             if ev:
                 if k in log and verb == "kill":  # two kills of one actor stay on screen long
                     ev["entry"] = "text"
+                ev["_row_y"] = _row_y(row)
                 out.append(ev)
                 used.add(k)
         if self.entry == "auto":
@@ -1241,6 +1282,7 @@ class FeedParser:
                     # actor line may end with the weapon after the icon: keep the name
                     ev = self._event(a, b, "kill", ta, tb, min(ca, cb), f"{a} | {b}")
                     if ev:
+                        ev["_row_y"] = _row_y(lines[k][3])
                         out.append(ev)
                         used |= {k, k + 1}
                         k += 2
@@ -1254,6 +1296,7 @@ class FeedParser:
                 if self.row_notices:  # a discovered icon feed
                     ev, gap = self._icon_line(img, names, line, conf)
                     if ev:
+                        ev["_row_y"] = _row_y(row)
                         out.append(ev)
                         used.add(k)
                     elif gap:
@@ -1266,11 +1309,102 @@ class FeedParser:
             if ka and kb and ka != kb and {ka, kb} <= {"ally", "enemy", "squad", "self"}:
                 ev = self._event(names[0][1], names[-1][1], "kill", ka, kb, conf, line)
                 if ev:
+                    ev["_row_y"] = _row_y(row)
                     out.append(ev)
                     used.add(k)
+        if self.row_notices and not self.colors and self.entry == "auto":
+            k = 0
+            while k < len(lines) - 1:
+                ev = None
+                if not ({k, k + 1} & (used | log)) and k + 1 not in gapped:
+                    ev = self._row_pair(img, lines[k], lines[k + 1])
+                if ev:
+                    out.append(ev)
+                    used |= {k, k + 1}
+                    k += 2
+                else:
+                    k += 1
         if self.row_notices:
             out += self._row_notices(lines, used | gapped | log)
         return out
+
+    def _row_pair(self, img: np.ndarray, top: tuple, below: tuple) -> dict[str, Any] | None:
+        """A kill from an icon feed's entry wrapped onto two rows (#1601), or None: ``top``
+        reads a name, one ``(...)`` group and a trailing part with no bracket of its own (no
+        victim), ``below`` a name and one group with nothing after it but closing punctuation
+        (a leading clan tag allowed on both). ``below`` lies right under ``top``
+        (:data:`PAIR_ROW_GAP`, :data:`PAIR_ROW_OVERLAP`), their left or right edges line up
+        (:data:`PAIR_ALIGN`) and their text heights are alike (:data:`PAIR_HEIGHT`); neither row
+        has a kill word or reads as chat. The top row is the killer, as in one row. Rows are
+        ``(text, confidence, team, boxes)`` of :meth:`parse`."""
+        (t1, c1, _, r1), (t2, c2, _, r2) = top, below
+
+        def ys(row: list[tuple]) -> tuple[float, float]:
+            return min(p[1] for i in row for p in i[0]), max(p[1] for i in row for p in i[0])
+
+        def xs(row: list[tuple]) -> tuple[float, float]:
+            return min(p[0] for i in row for p in i[0]), max(p[0] for i in row for p in i[0])
+
+        def height(row: list[tuple]) -> float:
+            return float(
+                np.median([max(p[1] for p in i[0]) - min(p[1] for p in i[0]) for i in row])
+            )
+
+        h1, h2 = height(r1), height(r2)
+        if min(h1, h2) <= 0 or max(h1, h2) > PAIR_HEIGHT * min(h1, h2):
+            return None
+        h = float(np.median([max(p[1] for p in i[0]) - min(p[1] for p in i[0]) for i in r1 + r2]))
+        gap = ys(r2)[0] - ys(r1)[1]
+        if not -PAIR_ROW_OVERLAP * h <= gap <= PAIR_ROW_GAP * h:
+            return None
+        (l1, e1), (l2, e2) = xs(r1), xs(r2)
+        if abs(l1 - l2) > PAIR_ALIGN * h and abs(e1 - e2) > PAIR_ALIGN * h:
+            return None
+        if any(self._word_split(t) or _is_chat(t) for t in (t1, t2)):
+            return None
+
+        def parts(text: str, victim: bool = False) -> tuple[str, str, str] | None:
+            """The name before the row's only group, what follows the group and the row's text
+            (from the name on when a tag word was dropped). On the victim's row (``victim``) a
+            name of three words whose first is tag-shaped (:func:`_tag_word`) is the other two:
+            a clan tag between two icons, which OCR drops, read with spaces kept."""
+            t = _CLAN_RE.sub("", text.strip())
+            groups = paren_groups(t)
+            if len(groups) != 1 or groups[0][0] == 0:
+                return None
+            a, b = groups[0]
+            name = t[:a].strip()
+            words = name.split()
+            if victim and len(words) == 3 and _tag_word(words[0]):
+                name = " ".join(words[1:])
+                text = f"{name} {t[a:]}"
+            return (name, t[b:], text) if _icon_name(name, self.min_name) else None
+
+        p1, p2 = parts(t1), parts(t2, victim=True)
+        if p1 is None or p2 is None:
+            return None
+        tail = p1[1]
+        if not _alnum_len(tail) or any(ch in _BRACKETS for ch in tail):
+            return None
+        if not _CLOSING_RE.fullmatch(p2[1]):
+            return None
+        ev = self._event(t1, p2[2], "kill", None, None, min(c1, c2), f"{t1} | {t2}")
+        if ev and p2[2] != t2:
+            # a dropped tag word may be part of a player tag: check the rows as read too, as
+            # the one-row path checks the whole text before the vehicle group
+            p_actor, p_target = player_side(_before_group(t1), _before_group(t2), self.tags)
+            ev["player"] = ev["player"] or p_actor or p_target
+            ev["player_kill"] = ev["player_kill"] or p_actor
+            ev["player_death"] = ev["player_death"] or p_target
+        if ev:
+
+            def hue(row: list[tuple]) -> str | None:
+                (x0, x1), (y0, y1) = xs(row), ys(row)
+                return text_hue(_box_crop(img, [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]))
+
+            # ``_pair``: a two-row entry, which stays longer (tracker.PAIR_ROW_S)
+            ev |= {"killer_hue": hue(r1), "victim_hue": hue(r2), "entry": "icon", "_pair": True}
+        return ev
 
     def _row_notices(self, lines: list[tuple], skip: set[int]) -> list[dict[str, Any]]:
         """Notices from feed rows that made no event and have no icon gap (not in
@@ -1293,6 +1427,7 @@ class FeedParser:
                     "confidence": round(conf, 3),
                     "text_h": round(h / self.scale),
                     "unknown": True,
+                    "_row_y": _row_y(row),
                 }
             )
         return out

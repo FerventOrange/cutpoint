@@ -746,7 +746,7 @@ function proposalItem(ev, id) {
       applied || dismissed ? null : h('button', { type: 'button', class: 'btn primary', 'data-act': 'apply', disabled: !!S.applying, onclick: () => applyFromCard(ev) }, S.applying && previewing ? 'Applying…' : 'Apply'),
       h('button', { type: 'button', class: 'btn', 'data-act': 'review', onclick: () => reviewProposal(ev) }, applied ? 'Review again' : 'Preview'),
       applied || dismissed ? null : h('button', { type: 'button', class: 'btn', 'data-act': 'discard', disabled: !!S.applying, onclick: () => discardFromCard(ev) }, 'Discard')),
-    sugs.length ? h('span', { class: 'msg-acts', role: 'group', 'aria-label': 'Suggestions' },
+    sugs.length ? h('fieldset', { class: 'msg-acts', 'aria-label': 'Suggestions' },
       sugs.map((s, i) => h('button', {
         type: 'button', class: `btn small outline${S.proposal?.id === s.id ? ' on' : ''}`, 'data-act': `suggest${i}`,
         title: changeCounts(s.diff, s.color, s.output), onclick: () => reviewProposal(s),
@@ -1047,7 +1047,7 @@ function framesItem(ev, id, t) {
   const allowed = !!f && !f.needed && f.key === ev.key;
   const busy = !!S.turn || S.sending;
   return h('li', { class: 'msg ai frames-consent', 'data-id': id },
-    h('div', { role: 'group', 'aria-label': 'Video frames' },
+    h('fieldset', { class: 'frames-group', 'aria-label': 'Video frames' },
       h('p', { class: 'msg-title', text: allowed ? `Video frames of this project are allowed for ${ev.host}.` : `Let the assistant watch ${momentName(ev.id)}?` }),
       allowed ? null : h('p', { class: 'msg-meta', text: FRAMES_SENDS(ev.host) }),
       h('span', { class: 'msg-acts' },

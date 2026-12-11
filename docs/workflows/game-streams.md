@@ -97,10 +97,14 @@ preset then gets `"feed": {"row_notices": true}`. The parser reads icon lines (e
 split by an icon gap) as kills only with a preset whose `feed` has `row_notices` and no team
 `colors`, that is a discovered icon feed; the feed's other rows (a name and text, such as
 "X has found the bombs") become notices; such rows that stay longer than 20 s, like lobby text, are
-dropped. With such a preset, menu and scoreboard frames produce no OCR events outside the kill feed,
+dropped. A kill row read as a notice in the frames where its icon gap was missed is one kill, from
+the first time the row was seen. With such a preset, menu and scoreboard frames produce no OCR events outside the kill feed,
 and icon kills read on menu frames (a settings row such as "Subtitles | Enabled") are dropped too;
 an icon kill first read as a still screen opens is not taken as feed activity, so a still menu
 is still found as one.
+In such a feed, a kill entry that wraps onto two rows (a name, a part in brackets and more text
+over a name and a part in brackets, the rows right below each other and lined up) is read as one
+kill, the top row's name as the killer.
 A region proposed as a `feed` needs a score of at least 0.02, as a banner or notice does (every
 feed that reaches it is kept, however strong another feed is; the label step sorts out chat), and a
 group of text whose rows change text height (stream chat over a battle log) is split into one
@@ -205,8 +209,10 @@ that are no preset phrase, first read in that stretch or just before it, each on
 least half of it; one gameplay notice is not enough). Without new menu text the screen needs at
 least 10 s plus another menu frame (box, list or text screen) within 15 s, or must hold still
 for at least 45 s, so still gameplay (respawn and spectator waits, a preparation phase, scoped
-moments of about 6 s) keeps its banners. Kills and other feed sightings are never dropped, even in a menu
-frame. Menus that keep moving (lobbies, operator select, deploy maps, result screens with
+moments of about 6 s) keeps its banners. Feed sightings and kills first read before a menu are kept (icon and log kill lines lose their sightings on menu frames); those first read inside a menu
+are kept only when the feed changed: first read more than 2 s (`static_feed_guard_s`) after the menu or a
+screen inside it opened, and fewer than 3 rows (`text_together`) of that feed on the same frame (icon and
+log kill lines also need two team colours). A kill also seen after the menu is kept, timed from there. Menus that keep moving (lobbies, operator select, deploy maps, result screens with
 animated backgrounds) are found by their text: a frame is a text screen when at least 5 lines
 of new menu text are on screen at once, each staying 6 to 60 s, at least 3 of them first read
 within 2 s of each other (a menu opens at once; gameplay labels arrive one by one), for at
@@ -415,7 +421,7 @@ hour over the whole OCR pass (text boxes read with low confidence or under 3 let
 not counted):
 
 - 6000 lines per hour or more, on at least 10 minutes of footage: the region is chat and gives no
-  events. An INFO line says so.
+  events, except from log rows at its edge (see below). An INFO line says so.
 - 3000 to 6000 lines per hour, on at least 10 minutes of footage: it stays a feed, with a WARNING
   that it may be chat.
 - Under 10 minutes of decoded footage at the chat rate: it stays a feed, with a WARNING that the
@@ -426,18 +432,27 @@ A hand-made preset is never relabelled: its feed stays a feed, with a WARNING wh
 chat. A preset made by discovery has `"source": "discovered"`; if you edit it by hand it keeps that
 key and is still relabelled, so remove the key to stop it.
 
-A region that mixes chat and the game's log goes wholly to chat for now, so its log events are lost.
+A discovered region at the chat rate can also hold the game's log, above or below the chat. Its
+rows are split where the text height changes or where a row's own rate of distinct lines crosses the
+chat rate, and a block of rows at the top or the bottom of the region that reads at a feed's rate
+keeps its events (one row only below the unsure rate). The other rows stay chat. A chat box that
+mixes log and chat lines in the same rows still goes wholly to chat, so those log events are lost.
+A log whose rows are rarely on screen (a fading kill feed), chat faster than the region is read, or a
+row that never changes (a header, an input line), is not split off: the region goes wholly to chat.
 
 The OCR stats list each feed region under `feed_regions`: `label` (`chat` or `feed`),
 `lines_per_hour`, `lines`, `hours`, and `dropped`, the events removed from a chat region by type.
+A chat region also has `bands`, its rows top to bottom: `y0` and `y1` (reference px), `text_h`,
+`lines`, `lines_per_hour` and `label` (`feed` or `unsure` for the rows whose events are kept, else
+`chat`).
 A kept region can also have `unsure`, `too_short` or `chat_like` (hand-made preset) set to true.
 The raw text stays in the raw OCR cache.
 
 The label and the row rule of [Kill feed rows without a preset](#kill-feed-rows-without-a-preset) are
-separate. The label drops a whole discovered feed at the chat rate. The row rule looks at one row, on
-any feed: a `:` or `;` before the kill word makes that row chat, also on short clips, on feeds below
-the rate and on hand-made presets, where the label removes nothing. Other rows of those feeds are read
-as usual. Cached OCR interpretation is redone once after the update.
+separate. The label drops a discovered feed at the chat rate, all but its log rows. The row rule
+looks at one row, on any feed: a `:` or `;` before the kill word makes that row chat, also on short
+clips, on feeds below the rate and on hand-made presets, where the label removes nothing. Other rows
+of those feeds are read as usual. Cached OCR interpretation is redone once after the update.
 
 ## Limits
 
@@ -451,7 +466,8 @@ as usual. Cached OCR interpretation is redone once after the update.
   (once per recording, cached) and measure feeds at its edges, centred text, region sizes and
   text heights against it, so feeds, banners and notices on such a picture are classed and
   sized as on a 16:9 recording. Discovery's grid, row, slot and padding sizes and its menu test
-  follow the picture too, as do the spots the OCR read tells score counters apart by. A discovered preset of such footage from an earlier version is
+  follow the picture too, as do the spots the OCR read tells score counters apart by and its
+  menu test's centre cover. A discovered preset of such footage from an earlier version is
   discovered again once in place (your `player_tags`, phrases and `feed` keys are kept, the old
   file is kept as `<game>.json.before-geometry<version>`, `--json` warning
   `preset_rediscovered`; one the vision model labelled only when the model answers), and its HUD

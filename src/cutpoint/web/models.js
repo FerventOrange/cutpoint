@@ -227,6 +227,7 @@ function renderVisionConsent() {
 async function giveVisionConsent() {
   if (!S.visionConsent?.key) return;
   const btn = $('#visionConsentOk');
+  const hadFocus = document.activeElement === btn; // read first: disabling a focused button drops its focus
   btn.disabled = true;
   $('#visionConsentError').textContent = '';
   try {
@@ -235,9 +236,13 @@ async function giveVisionConsent() {
       body: { role: 'vision', key: S.visionConsent.key },
     });
     S.visionConsent = r.consent;
+    // the box with the button hides on success: keep keyboard focus in the role (#1620)
     renderVisionConsent();
+    const at = document.activeElement;
+    if (hadFocus && (at === btn || at === document.body) && $('#visionConsent').hidden) $('#visionRoleProvider')?.focus();
   } catch (e) {
     btn.disabled = false;
+    if (hadFocus && document.activeElement === document.body) btn.focus();
     $('#visionConsentError').textContent = `Permission grant failed: ${e.message}`;
   }
 }

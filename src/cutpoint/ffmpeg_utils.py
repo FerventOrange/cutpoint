@@ -1252,6 +1252,32 @@ def ffmpeg_filters() -> frozenset[str]:
         return frozenset()
 
 
+def ffmpeg_major(version: str) -> int | None:
+    """The major version in ``ffmpeg -version`` output (``ffmpeg version 9.0.2-...``,
+    ``n7.1``); None for a git build (``N-118000-g...``) or text it cannot read."""
+    found = re.search(r"ffmpeg version n?(\d+)\.", version)
+    return int(found.group(1)) if found else None
+
+
+@state.register_cache
+@cache
+def _script_option() -> str:
+    """The option that reads a filter graph from a file: ``-/filter_complex`` from ffmpeg 7 on
+    (``-filter_complex_script`` is gone from ffmpeg 9), ``-filter_complex_script`` before 7,
+    which has no ``-/``. A git build or an unreadable version counts as new."""
+    try:
+        major = ffmpeg_major(run(["ffmpeg", "-hide_banner", "-version"], timeout=30))
+    except FFmpegError:
+        major = None
+    return "-filter_complex_script" if major is not None and major < 7 else "-/filter_complex"
+
+
+def filter_script_args(script: Path) -> list[str]:
+    """The arguments that make ffmpeg read its ``-filter_complex`` graph from ``script``, so a
+    long graph stays off the command line (#1480)."""
+    return [_script_option(), str(script)]
+
+
 def vaapi_devices() -> list[str]:
     """VAAPI render nodes (Linux), in a stable order; each is probed, none is assumed."""
     if not sys.platform.startswith("linux"):

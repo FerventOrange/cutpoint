@@ -207,8 +207,9 @@ this key; this key applies there only when no analysis is recorded. Other values
 
 `true` or `false` (default). With `true`, `--style auto` (`analyze`, `edit`) and `detect` show
 every source to the vision model, not only the unsure ones, as
-[`--vision-detect-all`](commands.md#detect) does. It only settles sources: a sure gameplay
-source becomes unsure when the vision answer and the HUD text both see no game. It costs about one
+[`--vision-detect-all`](commands.md#detect) does. It settles unsure sources and changes a sure
+one only when it is gameplay in which the vision answer and the read HUD text both see no game
+(then Action, General or, long and mostly spoken, Talk); never on the vision answer alone. It costs about one
 vision call per source. `--no-vision-detect-all` turns it off for one run; with `false` or no
 key, only `--vision-detect-all` turns it on. `--no-vision` or `"vision": false` turns it off
 too. The Analysis options of `cutpoint ui` start from it before a project's first Auto
@@ -666,8 +667,11 @@ for at least half of it); without new menu text it needs at least 10 s plus anot
 (box, list or text screen) within 15 s, or at least 45 s of holding still, so still gameplay
 (respawn and spectator waits, a preparation phase, scoped moments of about 6 s) keeps its
 banners; it runs only when the bounding box of the
-preset's regions is at least a quarter of the frame. Feed sightings and kills are never dropped,
-by any menu test. A discovered kill feed takes in the rows above and below
+preset's regions is at least a quarter of the frame. Feed sightings and kills first read before a menu are kept (icon and log kill lines lose
+their sightings on menu frames); those first read inside a menu are kept only when the feed changed: first read
+more than 2 s (`static_feed_guard_s`) after the menu or a screen inside it opened, and fewer than 3 rows
+(`text_together`) of that feed on the same frame (icon and log kill lines also need two team colours).
+A kill also seen after the menu is kept, timed from there. A discovered kill feed takes in the rows above and below
 it that show only when the feed is full (up to twice its height), counted from its outermost
 rows seen in enough frames, so a stray box at its edge does not stop the growth. A row is added
 when it shows in 5% of the feed's frames (at least 2) and in 2 bursts with changing text; as a

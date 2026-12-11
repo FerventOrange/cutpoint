@@ -21,7 +21,11 @@ Ops (positions count from 1):
   ``start_delta``/``end_delta`` in seconds added to the current edge (negative: earlier). An end
   moved later is snapped to the end of the utterance it lands in (:data:`Snap`), never past the
   source's end; not that of an exact row. ``"exact": true`` (the chat sets it on a trim to a
-  find_words edge) makes the row exact, as an ``add_range`` row.
+  find_words edge) makes the row exact, as an ``add_range`` row. Each edge it moves on a plain
+  row, inward or outward, is sticky (``sticky_start`` / ``sticky_end``, as a drag in the UI,
+  #1691): the export adds no speech move, padding or tail there, and an end inside an event
+  stays where it was asked. Auto-fill's lengthening (:mod:`cutpoint.assistant.topup`) stays
+  plain: its ends keep their tail.
 * ``{"op": "cut_range" | "keep_range", "edit_from", "edit_to", "exact"?}``: cut (or keep only)
   that stretch of the edited video, in seconds of its planned length (the ``len`` the model
   sees, :mod:`cutpoint.assistant.amounts`). Rows wholly inside it go (keep_range: wholly
@@ -41,7 +45,9 @@ Ops (positions count from 1):
   that cannot give them gives what it can, never another clip's share); ``"evenly"`` (the
   default) takes ``seconds`` in all, in proportion to each clip's free room
   (:func:`amounts.free_room`). Inside a clip the free tail goes first, then the free
-  head, then speech at the end, cut at a pause as a range op's edge (:func:`amounts.snap`).
+  head, then speech at the end, cut at a pause as a range op's edge (:func:`amounts.snap`);
+  on a plain row, a cut the snap leaves inside a dialogue stretch or event moves back to the
+  span's edge, so the clip keeps it whole and gives less (#1692).
   The amount settles within :func:`amounts.tolerance`; exact rows are not touched, and
   ``"exact": true`` cuts at exactly the times worked out and makes the rows cut exact, at
   their planned edges where they were not cut (#1464). Cuts are measured from the clip's
@@ -50,16 +56,22 @@ Ops (positions count from 1):
   there, so continuous talk loses the seconds asked, not what the export would finish again.
   Shortening by the whole edit or more is an error. :attr:`Outcome.adjustments` has a line for
   the user; the ids it removes join :attr:`Outcome.range_removed`.
-* ``{"op": "tighten", "max_pause"?, "ids"?}`` (#1386): shrink each pause between words inside
-  a clip longer than ``max_pause`` seconds (default :data:`MAX_PAUSE_S`, within
-  :data:`MAX_PAUSE_BOUNDS`) to ``max_pause``, in the clips ``ids`` (default: every clip). The
+* ``{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`` (#1386, #1711): take the pauses between
+  words out of the clips ``ids`` (default: every clip). ``mode`` (:data:`TIGHTEN_MODES`) is
+  ``"dead_air"`` (default): each pause longer than ``max_pause`` seconds (default
+  :data:`DEAD_AIR_S`, within :data:`DEAD_AIR_BOUNDS`) shrinks to a :data:`DEAD_AIR_BEAT_S` beat
+  and no piece is left under :data:`DEAD_AIR_PIECE_S`, so the exchanges stay whole; or
+  ``"every_pause"``, asked for in so many words: each pause longer than ``max_pause`` (default
+  :data:`MAX_PAUSE_S`, within :data:`MAX_PAUSE_BOUNDS`) shrinks to ``max_pause`` and no piece is
+  left under :data:`MIN_PIECE_S`. The
   breath after the word before and the lead breath before the next are kept; a pause in an
   event and its reaction (``planner``) is kept, one in a dialogue stretch shrinks too. A clip is split as a range op splits it
   (the first piece keeps its id, the others get ``add_range`` ids, all keep its label), and
   every piece is exact, cut at the clip's planned edges and at the pauses: the export's tails
   would fill the pauses again. Exact clips, clips the export drops and clips of a source
   without transcript stay as they are. No pause to cut is an error.
-  :attr:`Outcome.adjustments` has a line for the user.
+  :attr:`Outcome.adjustments` has a line for the user: the pauses cut, the seconds, the pieces
+  left and the shortest one.
 * ``{"op": "order", "ids"}``: every sequence id once, in the new order.
 * ``{"op": "sort", "by": "time" | "score" | "length", "desc"?}``.
 * ``{"op": "color", "mode": "off" | "auto" | "underwater", "strength"?}``: the project's Color
@@ -76,7 +88,9 @@ when a trim, cut_range, keep_range or shorten makes a row exact, a clip next to 
 get footage back keeps the edges it had, as an exact row, and a row the export hid that would
 play now goes; an edge the op did not set stops where it was planned, and one it set that runs
 into such a clip is an error (:func:`_pin_neighbours`, #1409). A plain clip the export would hide inside such an exact row
-is pinned at its planned edges too, unless the row grew over it (#1466). A clip whose range did not
+is pinned at its planned edges too, unless the row grew over it (#1466), as is one the export
+would hide otherwise while no other row plays its footage, and one the export separated from a
+pinned clip whose edges would change (#1694). A clip whose range did not
 overlap the row stays plain: the export stops its tail and lead at an exact row, as at a plain
 one, unless it met footage a cut_range or keep_range took out: that stays cut (#1430). The op's
 line says so. A trim, remove, range or shorten op next to an exact row it leaves as it is never
@@ -88,7 +102,8 @@ A row's own edge settings (:data:`cutpoint.segments.ROW_FLAGS`, #1467) go with i
 keep ``"smart_tail": false`` and ``"speech_aware": false``, and a sticky edge (one the user
 dragged) stays sticky while it is where it was; an op that moves it, or a piece's new inner
 edge, is not sticky: the export plans it (:func:`_unstick`). The exception is the edges a
-shorten moves on plain rows: they are sticky, and stay so unless a later op moves them.
+shorten or a trim moves on plain rows: they are sticky, and stay so unless a later op other
+than these moves them.
 """
 
 from __future__ import annotations
@@ -152,8 +167,8 @@ CLAIMS = (
         # always
         r"(?:remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|dropp(?:ed|ing)"
         r"|(?:(?<=\bit )|(?<=\bthis )|(?<=\bthat )|(?<=\bwhich ))drops"
-        r"|cut(?:s|ting)? (?:out|down))(?!(?:\s+(?:the|all|any|some|long|longer|\d+))*"
-        r"\s+(?:pauses?|silences?|dead air)\b"
+        r"|cut(?:s|ting)? (?:out|down))(?!(?:\s+(?:the|all|any|some|long|longer|dead[- ]air|\d+))*"
+        r"\s+(?:pauses?|silences?|dead[ -]air)\b"
         # ... unless the clause goes on to name a clip: "removed the pauses and clip 2", "and
         # the clip with the dog" ("the clips now run 12 s shorter", "the clip now runs
         # shorter", "moments of dead air" name none)
@@ -552,6 +567,7 @@ def _apply(
                 if exact:
                     row["exact"] = True  # cut where asked, as an add_range row
                 edges = 0
+                moved: set[StickyEdge] = set()
                 for edge in ("start", "end"):
                     absolute = _number(op, edge, where)
                     delta = _number(op, f"{edge}_delta", where)
@@ -588,6 +604,16 @@ def _apply(
                                 row[edge] = max(
                                     asked, min(row[edge], float(first["end"]) + MAX_GROW_S)
                                 )
+                        # a plain row's moved edge stays where it is asked, as a drag (#1691);
+                        # not Auto-fill's lengthening (topup, marked auto: never the model's
+                        # or a sequence apply's, proposing._real_ops), whose end keeps its tail
+                        if (
+                            not row.get("exact")
+                            and op.get("auto") is not True
+                            and round(row[edge], 6) != round(was, 6)
+                        ):
+                            row[f"sticky_{edge}"] = True
+                            moved.add((row["source"], edge, round(float(row[edge]), 6)))
                 if not edges:
                     raise OpsError(f"{where}: needs start, end, start_delta or end_delta")
                 pins = _Pins()
@@ -604,6 +630,7 @@ def _apply(
                 range_removed += pins.dropped
                 if pins.said():
                     adjustments.append(f"Trimmed: {'; '.join(pins.said())}.")
+                held = held | moved
             elif kind in ("cut_range", "keep_range"):
                 rows, line = _range(rows, op, where, durations, planner, words, range_removed)
                 adjustments.append(line)
@@ -841,11 +868,16 @@ def _range(
             out, info.pins = _pin_neighbours(rows, out, planner, edges, info.pieces, gone)
             if info.pins.refused:
                 raise OpsError(f"{where}: {REPLAYS}")
+            # a clip that runs on over new footage keeps its planned edges (#1705)
+            settled = _settle_pins(rows, out, planner, edges, info.pieces, gone)
+            if settled is not None:
+                out, info.pins = settled[0], _merge(info.pins, settled[1])
         # the rows it cut or removed next to an exact row it left whole (#1421)
         out, more = _guard_walls(rows, out, planner, edges, info.pieces)
         info.pins = _merge(info.pins, more)
         plan = planner.plan(out) if planner is not None else None
-        if exact and _plays_new(rows, edges, out, plan):  # a plain clip ran on (#1464)
+        # a plain clip ran on that could not be pinned (#1464)
+        if exact and _plays_new(rows, edges, out, plan):
             raise OpsError(
                 f"{where}: {'cutting' if cut else 'keeping'} {last - first:.1f} s {NEW_FOOTAGE}"
                 + (
@@ -1003,6 +1035,66 @@ def _plays_new(
         if new > NEW_FOOTAGE_S:
             return True
     return False
+
+
+def _pin_new(
+    before: list[dict[str, Any]],
+    planned: Mapping[str, tuple[float, float]] | None,
+    after: list[dict[str, Any]],
+    planner: Planner | None,
+    pins: _Pins,
+) -> tuple[list[dict[str, Any]], _Pins]:
+    """``after`` with each plain row that plays footage no row of ``before`` played (at
+    ``planned``; :func:`_plays_new`: its tail or lead runs on to a row an exact op made
+    exact) pinned at its planned edges before the op, until none is left (#1702). ``pins``
+    gets the rows pinned, or ``refused`` when such a row played nothing before."""
+    if planner is None or planned is None:
+        return after, pins
+    rows = list(after)
+    for _ in range(len(rows) + 1):  # each round pins a row, or stops
+        plan = planner.plan(rows)
+        new = [k for k, r in enumerate(rows) if _plays_new(before, planned, [r], plan)]
+        if not new:
+            return rows, pins
+        for k in new:
+            r = rows[k]
+            s, e = planned.get(r["id"], (0.0, 0.0))
+            if e - s <= EPS:  # it played nothing before: no edges to keep
+                pins.refused = True
+                return after, pins
+            rows[k] = {**r, "start": s, "end": e, "exact": True}
+            pins.pinned.append(r["id"])
+    pins.refused = True
+    return after, pins
+
+
+def _settle_pins(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    planner: Planner | None,
+    planned: Mapping[str, tuple[float, float]] | None,
+    parents: Mapping[str, str] | None = None,
+    cut: Sequence[tuple[str, float, float]] = (),
+) -> tuple[list[dict[str, Any]], _Pins] | None:
+    """``after`` (an exact op's rows once :func:`_pin_neighbours` ran; ``before`` the rows it
+    was given, planned at ``planned``) with each plain row that runs on over footage the edit
+    did not have pinned (:func:`_pin_new`), then each neighbour such a pin frees
+    (:func:`_pin_neighbours` with ``parents`` and ``cut``: pinned exact, the row no longer
+    holds a clip the export separated from it, #1694), until none is left (#1705). ``(rows,
+    pins)`` with the rows pinned and dropped, or None when a row cannot be pinned so."""
+    rows, pins = after, _Pins()
+    for _ in range(len(after) + 1):  # each round pins a row, or stops
+        new, more = _pin_new(before, planned, rows, planner, _Pins())
+        if more.refused:
+            return None
+        if not more.pinned:
+            return rows, pins
+        rows, freed = _pin_neighbours(before, new, planner, planned, parents, cut)
+        if freed.refused:
+            return None
+        pins.pinned += more.pinned + freed.pinned
+        pins.dropped += freed.dropped
+    return None
 
 
 TAKE_REST = "to take the rest of a clip"
@@ -1308,7 +1400,8 @@ def _pin_neighbours(
     back: every visible clip of its source whose planned edges change and whose raw range
     overlapped that row, or whose planned range now overlaps a made or pinned row deeper than
     before, is pinned at its planned edges before the op (exact there), until none is left
-    (pinning one frees its other neighbours). A clip only its tail or lead met stays plain: the
+    (pinning one frees its other neighbours: one whose raw range overlapped a pinned row and
+    whose planned edges change is pinned too, #1694). A clip only its tail or lead met stays plain: the
     export stops those at an exact row (``clips._held_at_exact``, #1430), unless its planned
     range met ``cut`` (the source ranges a range op took out, :func:`_removed_spans`: only what
     the cut asked took, or a row it removed whole): grown to the row's new edge it would play
@@ -1319,7 +1412,9 @@ def _pin_neighbours(
     overlap left sets ``refused``. A plain clip that played before and lies wholly inside a
     made or pinned exact row (the export would hide it: ``clips.inside_exact``, #1427) is pinned
     at its planned edges too, so it keeps playing (#1466), unless a made row grew over it
-    (its range is not within the planned range of the row it came from). The rows are planned when ``cut``
+    (its range is not within the planned range of the row it came from). So is a plain clip
+    that played before which the export now hides otherwise (inside a plain neighbour whose
+    lead or tail an exact row holds back) while no other row plays its footage (#1694). The rows are planned when ``cut``
     has a range, else only when another row of a made row's source meets it or its row (raw
     or planned, with ``planned``; else within :data:`NEAR_S`)."""
     pins = _Pins()
@@ -1400,15 +1495,26 @@ def _pin_neighbours(
         o = made.get(x["id"], x)
         return plan0.get(o["id"], raw(o))
 
+    def unplayed(r: dict[str, Any], span: tuple[float, float], plan: dict) -> bool:
+        """Whether no other row of ``r``'s source plays some of ``span`` at ``plan``."""
+        at, left = span[0], 0.0
+        for a, b in sorted(
+            plan[x["id"]] for x in rows if x is not r and x["source"] == r["source"]
+        ):
+            left += max(0.0, min(a, span[1]) - at)
+            at = max(at, b)
+        return left + max(0.0, span[1] - at) > NEW_FOOTAGE_S
+
     rows = [dict(r) for r in after]
     for _ in range(len(rows) + 1):  # each round pins or drops a row, or stops
         plan = planner.plan(rows)
         guards = [r for r in rows if r["id"] in made or r["id"] in pins.pinned]
+        inner = inside_exact(rows)
         # a plain clip the export now hides inside a made or pinned exact row keeps playing: it
         # is pinned at its planned edges (#1466)
         # unless a made row grew over it on purpose: the clip then plays inside that row
         covered = set()
-        for i, j in inside_exact(rows).items():
+        for i, j in inner.items():
             cover, clip = rows[j], rows[i]
             if cover["id"] in pins.pinned:
                 covered.add(clip["id"])
@@ -1418,13 +1524,17 @@ def _pin_neighbours(
                     covered.add(clip["id"])
         changed = False
         out = []
-        for r in rows:
+        for k, r in enumerate(rows):
             sid, src = r["id"], r["source"]
             if r.get("exact") or src not in sources or sid not in plan0:
                 out.append(r)
                 continue
             now, old = plan[sid], plan0[sid]
-            if sid in covered and old[1] - old[0] > EPS:
+            # a clip the export now hides that played footage no other row plays now (dropped
+            # inside a plain neighbour whose lead an exact row holds back, #1694) is pinned too;
+            # one hidden inside an exact row is ``covered``'s (a made row may grow over it)
+            lost = now[1] - now[0] <= EPS and k not in inner and unplayed(r, old, plan)
+            if (sid in covered or lost) and old[1] - old[0] > EPS:
                 out.append({**r, "start": old[0], "end": old[1], "exact": True})
                 pins.pinned.append(sid)
                 changed = True
@@ -1437,7 +1547,17 @@ def _pin_neighbours(
                 changed = True
                 continue
             moved = abs(now[0] - old[0]) > 1e-3 or abs(now[1] - old[1]) > 1e-3
-            separated = moved and sid in held
+            # also a row the export separated from a row pinned since: pinned, that row no
+            # longer holds it where it played (a speech-aware move can take footage, #1694)
+            separated = moved and (
+                sid in held
+                or any(
+                    g["id"] in pins.pinned
+                    and g["source"] == src
+                    and _overlap(raw(was[g["id"]]), raw(r))
+                    for g in guards
+                )
+            )
             # a tail or lead that grows over footage the cut took plays it again (#1433)
             regrown = any(s == src and _deeper((now, (a, b)), (old, (a, b))) for s, a, b in cut)
             if (
@@ -1612,10 +1732,15 @@ def _longer(where: str, asked: float, exact: bool = False) -> OpsError:
     )
 
 
-MAX_PAUSE_S = 1.0  # a tighten op shrinks a pause inside a clip longer than this to this ...
-MAX_PAUSE_BOUNDS = (0.6, 10.0)  # ... which it takes within these bounds
+TIGHTEN_MODES = ("dead_air", "every_pause")  # a tighten op's mode, the default first
+DEAD_AIR_S = 2.0  # a dead_air tighten cuts each pause inside a clip longer than this ...
+DEAD_AIR_BOUNDS = (2.0, 10.0)  # ... which it takes as max_pause within these bounds ...
+DEAD_AIR_BEAT_S = 1.0  # ... down to this beat ...
+DEAD_AIR_PIECE_S = 4.0  # ... and leaves no piece shorter than this (#1711)
+MAX_PAUSE_S = 1.0  # an every_pause tighten shrinks a pause longer than this to this ...
+MAX_PAUSE_BOUNDS = (0.6, 10.0)  # ... which it takes within these bounds ...
+MIN_PIECE_S = 1.5  # ... and leaves no piece shorter than this
 MIN_TIGHTEN_CUT_S = 0.2  # a tighten cut shorter than this is not made
-MIN_PIECE_S = 0.5  # a tighten piece shorter than this stays joined to its neighbour
 
 
 def _tighten(
@@ -1629,11 +1754,18 @@ def _tighten(
 ) -> tuple[list[dict[str, Any]], str]:
     """``(rows, line)`` after a ``tighten`` op (see the module's docstring; the ids it removes
     join ``removed``) and the user's line on it (counts and seconds, no ids or names)."""
+    mode = op.get("mode") if op.get("mode") is not None else TIGHTEN_MODES[0]
+    if mode not in TIGHTEN_MODES:
+        raise OpsError(f"{where}: mode must be one of {', '.join(TIGHTEN_MODES)}")
+    dead = mode == "dead_air"
     most = _number(op, "max_pause", where)
-    most = MAX_PAUSE_S if most is None else most
-    lo, hi = MAX_PAUSE_BOUNDS
+    most = (DEAD_AIR_S if dead else MAX_PAUSE_S) if most is None else most
+    lo, hi = DEAD_AIR_BOUNDS if dead else MAX_PAUSE_BOUNDS
     if not lo <= most <= hi:
-        raise OpsError(f"{where}: max_pause must be {lo:g} to {hi:g} seconds (got {most:g})")
+        raise OpsError(
+            f"{where}: max_pause must be {lo:g} to {hi:g} seconds in {mode} mode (got {most:g})"
+        )
+    keep, piece = (DEAD_AIR_BEAT_S, DEAD_AIR_PIECE_S) if dead else (most, MIN_PIECE_S)
     ids = op.get("ids")
     if ids is not None:
         if not isinstance(ids, list) or not ids or not all(isinstance(x, str) for x in ids):
@@ -1649,7 +1781,7 @@ def _tighten(
     events: dict[str, list[amounts.Guard]] = {}  # per source
     hidden: set[str] = set()  # ids of the rows the export drops
     found: dict[str, tuple[float, float, list[tuple[float, float]]]] = {}  # id: ps, pe, cuts
-    bare = whole = looked = 0
+    bare = whole = looked = short = 0
     for row, size in zip(rows, sizes, strict=True):
         if size <= 0:  # inside another clip: the export drops it (named or not)
             hidden.add(row["id"])
@@ -1672,9 +1804,11 @@ def _tighten(
         if src not in events:  # guards of the events alone: a dialogue guard merges them in
             kept = planner.protected(src) if planner is not None else []
             events[src] = amounts.guards(x for x in kept if x[2] == "event")
-        cuts = _pause_cuts(talk, events[src], ps, pe, most, lead)
+        cuts = _pause_cuts(talk, events[src], ps, pe, (most, keep, piece), lead)
         if cuts:
             found[row["id"]] = (ps, pe, cuts)
+        elif _pause_cuts(talk, events[src], ps, pe, (most, keep, 0.0), lead):
+            short += 1  # its pauses over most would leave a piece under piece
 
     parents: dict[str, str] = {}  # a piece's id -> its clip's id
 
@@ -1769,6 +1903,11 @@ def _tighten(
                 f"{where}: {scope} are exact pieces already (tightened or cut exactly); "
                 "tell the user"
             )
+        if short and not found:
+            raise OpsError(
+                f"{where}: the pauses over {most:g} s inside {scope} would leave a piece under "
+                f"{piece:g} s" + _tighten_notes(bare, whole) + "; tell the user"
+            )
         smaller = ", or give a smaller max_pause" if looked > overlap and most > lo else ""
         raise OpsError(
             f"{where}: no pause over {most:g} s inside {scope} to cut"
@@ -1777,6 +1916,11 @@ def _tighten(
         )
     tightened = len(active)
     pauses = sum(len(found[x][2]) for x in active)
+    lengths: list[float] = []  # of the pieces of the tightened clips
+    for x in active:
+        ps, pe, cuts = found[x]
+        bounds = [ps, *(t for c in cuts for t in c), pe]
+        lengths += [b - a for a, b in zip(bounds[::2], bounds[1::2], strict=True)]
     after = amounts.edit_map(final, plan)
     before = sum(sizes)
     cut = before - (after[-1][1] if after else 0.0)
@@ -1784,10 +1928,15 @@ def _tighten(
         asked = sum(b - a for x in active for a, b in found[x][2])
         raise _longer(where, asked, exact=True)  # every tightened piece is exact
     removed += went + pins.dropped
+    what = (
+        f"{pauses} dead-air pause{'s' * (pauses != 1)} over {most:g} s"
+        if dead
+        else f"{'all ' * (pauses != 1)}{pauses} pause{'s' * (pauses != 1)} over {most:g} s"
+    )
     line = (
-        f"Tightened {tightened} clip{'s' * (tightened != 1)}: cut {pauses} "
-        f"pause{'s' * (pauses != 1)} over {most:g} s, {_amount(cut)} s in all; each cut "
-        f"splits its clip into exact pieces{_tighten_notes(bare, whole, overlap)}"
+        f"Tightened {tightened} clip{'s' * (tightened != 1)}: cut {what}, {_amount(cut)} s in "
+        f"all, leaving {len(lengths)} pieces (shortest {_amount(min(lengths))} s), each joined "
+        f"by a hard cut{_tighten_notes(bare, whole, overlap)}"
         + "".join(f"; {x}" for x in pins.said())
         + "."
     )
@@ -1799,19 +1948,21 @@ def _pause_cuts(
     held: Sequence[amounts.Guard],
     start: float,
     end: float,
-    most: float,
+    sizes: tuple[float, float, float],
     lead: float,
 ) -> list[tuple[float, float]]:
     """``(from, to)`` in source seconds of the cuts that shrink each pause between words inside
-    ``start``-``end`` longer than ``most`` to ``most``: the breath after the word before and the
-    lead breath before the next are kept; never in a ``held`` span (an event and its reaction,
-    with its breaths). Cuts under :data:`MIN_TIGHTEN_CUT_S` are not made, and a piece
-    left under :data:`MIN_PIECE_S` keeps the cut next to it."""
+    ``start``-``end`` longer than ``most`` to ``keep`` (``sizes`` is ``(most, keep, piece)``):
+    the breath after the word before and the lead breath before the next are kept; never in a
+    ``held`` span (an event and its reaction, with its breaths). Cuts under
+    :data:`MIN_TIGHTEN_CUT_S` are not made, and a piece left under ``piece`` keeps the cut next
+    to it."""
+    most, keep, piece = sizes
     cuts: list[tuple[float, float]] = []
     for a, b, _ends in talk.gaps:
         if a <= start or b >= end or b - a <= most + EPS:
             continue  # the silence before or after the words of the clip is left as it is
-        parts = [(a + most - lead, b - lead)]
+        parts = [(a + keep - lead, b - lead)]
         for g0, g1, _kinds in held:
             parts = [
                 q
@@ -1822,7 +1973,7 @@ def _pause_cuts(
     while cuts:  # a piece too short keeps the cut next to it (the smaller one, inside a clip)
         bounds = [start, *(x for c in cuts for x in c), end]
         pieces = zip(bounds[::2], bounds[1::2], strict=True)
-        short = [i for i, (p0, p1) in enumerate(pieces) if p1 - p0 < MIN_PIECE_S]
+        short = [i for i, (p0, p1) in enumerate(pieces) if p1 - p0 < piece]
         if not short:
             break
         i = short[0]
@@ -1931,6 +2082,18 @@ def _shorten(
         off_start = min(x - off_end, head)
         return off_start, off_end, x - off_end - off_start
 
+    def out_of_span(src: str, c: amounts.Cut, side: str) -> amounts.Cut:
+        """A plain row's ``side`` cut ``c`` in ``src``, out of the dialogue stretch or event it
+        falls in, to the span's ``side`` so the clip keeps it whole and gives up less: the snap
+        leaves a cut deep in a span with no side near it, and a sticky edge there would cut
+        through it (#1488, #1692). An edge in a word goes to the gap before (or after) it."""
+        held = amounts.inside(c.t, places.held(src)) if not exact else None
+        if held is None:
+            return c
+        first = side == "start"
+        t = amounts.off_word(held[0] if first else held[1], places.talk(src), before=first)
+        return replace(c, t=t, kinds=held[2])
+
     def cut(
         take: dict[int, float],
         caps: Mapping[int, float] | None = None,
@@ -1972,20 +2135,19 @@ def _shorten(
             own = (ps, pe) if exact else (row["start"], row["end"])
             (start, end), made = own, []
             if off_start > 1e-3:
-                c = places.place(src, ps + off_start)
-                if c.t > ps:
+                c = out_of_span(src, places.place(src, ps + off_start), "start")
+                if c.t > ps:  # a span that starts before the planned start: as it is
                     start = c.t
                     made.append(("start", c))
+                else:
+                    info.kept += c.kinds
             if off_end > 1e-3:
-                c = places.place(src, pe - off_end)
-                held = amounts.inside(c.t, places.held(src)) if not exact else None
-                if held is not None and "event" in held[2]:
-                    # the snap leaves a cut deep in an event; a sticky end there would cut
-                    # through it, where the export's event tail kept it whole (#1488)
-                    c = replace(c, t=held[1], kinds=held[2])
+                c = out_of_span(src, places.place(src, pe - off_end), "end")
                 if c.t < pe:
                     end = c.t
                     made.append(("end", c))
+                else:
+                    info.kept += c.kinds
             if too_short(start, end):  # the pauses met: the opening or close clip goes whole
                 if mode in ("start", "end"):
                     info.removed.append(row["id"])
@@ -2010,11 +2172,27 @@ def _shorten(
                 continue
             kept.append(r)
         if exact:  # rows made exact leave the export's separation: their neighbours are pinned
-            # the footage of the rows it removed whole stays out (#1433)
+            # the footage of the rows it removed whole stays out (#1433), and so does what it cut
+            # off a row it shortened: a neighbour's tail or lead must not grow back over it, as
+            # after an exact range op (_removed_spans, #1702)
             gone = [
                 (r["source"], *edges[r["id"]]) for r in rows if r["id"] in info.removed and edges
             ]
+            now = {r["id"]: r for r in kept}
+            for r in rows:
+                new = now.get(r["id"])
+                if edges is None or new is None or new is r or r["id"] not in edges:
+                    continue
+                ps, pe = edges[r["id"]]
+                gone += [(r["source"], ps, new["start"])] * (new["start"] > ps + 1e-3)
+                gone += [(r["source"], new["end"], pe)] * (new["end"] < pe - 1e-3)
             kept, info.pins = _pin_neighbours(rows, kept, planner, edges, cut=gone)
+            if not info.pins.refused:  # a clip that runs on over new footage is pinned (#1702)
+                settled = _settle_pins(rows, kept, planner, edges, cut=gone)
+                if settled is None:
+                    info.pins.refused = True
+                else:
+                    kept, info.pins = settled[0], _merge(info.pins, settled[1])
             if info.pins.refused:  # a try that replays footage gives nothing
                 return [dict(r) for r in rows], info
         # the rows it cut or removed next to an exact row it left whole (#1421)
@@ -2044,8 +2222,9 @@ def _shorten(
         with the takes fixed so far, into ``fixed``, ``gave`` and ``caps`` (each and evenly).
         Its speech goes from its end; when that comes short, what is missing from its start
         too, or all from its start, whichever comes closest: a cut edge is sticky, so the export
-        adds nothing past it, but it snaps to a sentence end or a pause, and an end that falls in
-        an event moves out of it (a cut past the planned end is none). No try may cut more than ``x`` and its tolerance."""
+        adds nothing past it, but it snaps to a sentence end or a pause, and a start or end that
+        falls in a dialogue stretch or event moves out of it to the span's own edge (a cut past
+        the planned edge is none). No try may cut more than ``x`` and its tolerance."""
         tol_x = amounts.tolerance(x)
 
         def settled(cap: float, fits: Callable[[float], bool]) -> tuple[float, float] | None:
@@ -2186,7 +2365,7 @@ def _shorten(
         """Why clip ``i`` cannot lose ``x`` seconds: the spans its edges would cut into, else
         the speech its cuts snap to a pause of."""
         info = cut({i: x})[1]
-        kinds = [KEPT_WHOLE[k] for c in info.cuts for k in c.kinds]
+        kinds = [KEPT_WHOLE[k] for k in [*(k for c in info.cuts for k in c.kinds), *info.kept]]
         return list(dict.fromkeys(kinds)) or ["speech"]
 
     nothing = f"{where}: shortening by {_amount(asked)} s cuts nothing as exported" + (
@@ -2198,12 +2377,15 @@ def _shorten(
     capped = False
     whole: list[int] = []  # each: the clips too short to lose their seconds, left as they are
     why: dict[int, list[str]] = {}  # each: why a clip came short of its seconds
-    if mode == "evenly":
-        settled = amounts.settle(attempt, asked, tol, valid=valid)
+    if mode == "evenly":  # never more than the amount past a pause or span (no other clip's)
+        most = asked + max(tol, amounts.RANGE_SNAP_S)
+        settled = amounts.settle(attempt, asked, tol, valid=lambda t: valid(t) and t[3] <= most)
         if settled is None or abs(settled[1] - asked) > tol:  # clip by clip, if that is closer
             by_clip = evenly_by_clip()
-            if by_clip is not None and (
-                settled is None or abs(by_clip[3] - asked) < abs(settled[1] - asked)
+            if (
+                by_clip is not None
+                and by_clip[3] <= most
+                and (settled is None or abs(by_clip[3] - asked) < abs(settled[1] - asked))
             ):
                 settled = (by_clip, by_clip[3], 0.0)
         if settled is None:
@@ -2265,6 +2447,7 @@ class _Shortened:
     sides: list[str] = field(default_factory=list)
     pins: _Pins = field(default_factory=lambda: _Pins())  # neighbours pinned, hidden rows gone
     sticky: set[StickyEdge] = field(default_factory=set)  # the edges of plain rows it cut
+    kept: list[str] = field(default_factory=list)  # the kinds of spans a cut it left kept
 
 
 @dataclass
@@ -2313,7 +2496,8 @@ def _shorten_line(
     else:
         why: list[str] = list(each.why)
         if mode in ("start", "end") or (got < asked and mode == "evenly"):
-            why = list(dict.fromkeys(KEPT_WHOLE[k] for c in info.cuts for k in c.kinds))
+            kinds = [*(k for c in info.cuts for k in c.kinds), *info.kept]
+            why = list(dict.fromkeys(KEPT_WHOLE[k] for k in kinds))
             why += ["exact clips"] * any(r.get("exact") for r in rows)
             why += ["clips at their shortest"] * capped
             why = why or ["speech"]
