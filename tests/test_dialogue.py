@@ -179,6 +179,79 @@ def test_merged_stretches_come_by_start():
     assert [s["start"] for s in got] == [10, 200, 500]
 
 
+def spans(stretches):
+    return [(s["start"], s["end"]) for s in stretches]
+
+
+def test_overlapping_stretches_within_the_cap_become_one():
+    a = stretch(100, 150, rating=4, what="early", first=10, last=15)
+    b = stretch(130, 185, rating=7, what="late", first=13, last=18)
+    assert len(dialogue.merge_stretches([a, b])) == 2  # 20 s shared: under half the shorter
+    (got,) = dialogue.settle_stretches(dialogue.merge_stretches([a, b]), talk_lines(30))
+    assert (got["start"], got["end"]) == (100, 185)
+    assert (got["first_line"], got["last_line"]) == (10, 18)
+    assert got["what_happens"] == "late"  # the higher rating's text, as merge_stretches
+
+
+def test_an_overlap_whose_union_passes_the_cap_starts_the_later_one_where_the_earlier_ends():
+    lines = talk_lines(60)  # a line every 10 s, 8 s long
+    a = stretch(370, 478, what="early", first=37, last=47)
+    b = stretch(430, 538, what="late", first=43, last=53)
+    assert len(dialogue.merge_stretches([a, b])) == 2
+    first, later = dialogue.settle_stretches([b, a], lines)
+    assert first == a
+    assert (later["start"], later["end"], later["last_line"]) == (478, 538, 53)
+    assert later["first_line"] == 48  # the first line still spoken after 478 s
+    assert later["what_happens"] == "late"
+
+
+def test_a_merged_pair_that_a_third_would_push_past_the_cap_trims_the_third():
+    lines = talk_lines(30)  # a line every 10 s, 8 s long
+    a = stretch(100, 138, first=10, last=13)
+    b = stretch(120, 168, first=12, last=16)  # 18 s shared: merged with a, 68 s
+    c = stretch(160, 218, first=16, last=21)  # the union of all three would be 118 s
+    first, later = dialogue.settle_stretches([a, b, c], lines)
+    assert spans([first, later]) == [(100, 168), (168, 218)]
+    assert (first["first_line"], first["last_line"]) == (10, 16)
+    assert later["first_line"] == 17  # the first line still spoken after 168 s
+
+
+def test_a_stretch_shorter_than_the_minimum_is_left_out():
+    keep = stretch(100, 100 + dialogue.MIN_STRETCH_S)
+    got = dialogue.settle_stretches([stretch(1556.2, 1559.5), keep], talk_lines(10))
+    assert got == [keep]
+
+
+def test_a_trim_that_leaves_less_than_the_minimum_leaves_the_later_stretch_out():
+    a = stretch(100, 200, first=10, last=19)
+    b = stretch(160, 205, first=16, last=20)  # 5 s after the earlier one's end
+    nxt = stretch(300, 340, first=30, last=33)
+    assert dialogue.settle_stretches([a, b, nxt], talk_lines(40)) == [a, nxt]
+
+
+def test_stretches_that_do_not_overlap_are_kept_as_they_are():
+    got = [stretch(10, 50), stretch(50, 140), stretch(200, 260)]
+    assert dialogue.settle_stretches(list(reversed(got)), talk_lines(30)) == got
+
+
+def test_a_reading_of_neighbouring_pieces_has_no_overlap_and_no_short_stretch(tmp_path):
+    src = write(tmp_path / "a.mp4")
+    lines = [*talk_lines(90), (900.0, 903.3, "the last words")]  # pieces at 0, 420, 840 s
+
+    def answer(prompt: str):
+        if "\n0 [" in prompt:
+            return {"moments": [moment(37, 47, what="early")]}
+        if "\n53 [" in prompt and "\n90 [" not in prompt:
+            return {"moments": [moment(43, 53, what="late")]}
+        return {"moments": [moment(90, 90, what="end")]} if "\n90 [" in prompt else None
+
+    backend, _prompts = fake_backend(answer)
+    read = dialogue.read_source(src, lines, backend)
+    assert spans(read.stretches) == [(370, 478), (478, 538)]
+    again = dialogue.read_source(src, lines, backend)
+    assert again.cached and spans(again.stretches) == spans(read.stretches)
+
+
 # --------------------------------------------------------------------------- strength
 @pytest.mark.parametrize(("rating", "strength"), [(8, 0.8), (15, 1.0)])
 def test_a_hosted_stretch_is_as_strong_as_the_model_rated_it(rating, strength):

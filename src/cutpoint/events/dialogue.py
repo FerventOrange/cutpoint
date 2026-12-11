@@ -26,7 +26,8 @@ The model's raw reading of a source is cached next to the source's other caches
 (:func:`cache_key`), so a re-analysis with the same transcript, model and prompt asks nothing.
 
 The functions that do not ask a model (:func:`split_pieces`, :func:`parse_reply`,
-:func:`merge_stretches`, :func:`reaction_strength`, :func:`to_events`) are pure.
+:func:`merge_stretches`, :func:`settle_stretches`, :func:`reaction_strength`,
+:func:`to_events`) are pure.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint import cache, jsonout, state
-from cutpoint.events.scoring import DIALOGUE_TYPE, REACTION_SOUNDS
+from cutpoint.events.scoring import DIALOGUE_TYPE, DIALOGUE_WIDEN_MAX_S, REACTION_SOUNDS
 from cutpoint.intervals import overlap
 from cutpoint.utils import context_block, context_hash, json_object
 
@@ -54,6 +55,9 @@ OVERLAP_S = 60.0  # of the next piece already read in this one, so a bit on the 
 PROMPT_VERSION = 4  # 4: each line carries its time in the piece (#1479)
 HOSTED_WORKERS = 4  # pieces asked of a hosted model at once
 MERGE_OVERLAP = 0.5  # stretches overlapping by more than this share of the shorter are one
+# A stretch shorter than this is left out: too short to be a bit of talk (as long as the
+# silence a widened candidate drops, :data:`cutpoint.events.scoring.WIDEN_SILENCE_S`).
+MIN_STRETCH_S = 8.0
 BASELINE_STRENGTH = 0.2  # of a stretch with no reaction sound (local backend), 0-1
 DENSITY_FULL = 3.0  # reaction sounds per minute that give the full strength
 MIN_DENSITY_SPAN_S = 30.0  # a shorter stretch counts as this long, so one laugh is not a burst
@@ -302,6 +306,39 @@ def merge_stretches(stretches: Sequence[Stretch]) -> list[Stretch]:
                     break
         out.append(cur)
     return sorted(out, key=lambda s: (s["start"], s["end"]))
+
+
+def settle_stretches(stretches: Sequence[Stretch], lines: Sequence[Line]) -> list[Stretch]:
+    """``stretches`` (of :func:`merge_stretches`, by start) without any overlap or short one.
+
+    One under :data:`MIN_STRETCH_S` is left out. Two that still overlap (neighbouring pieces
+    share :data:`OVERLAP_S`) become their union (:func:`_union`) when it stays
+    :data:`~cutpoint.events.scoring.DIALOGUE_WIDEN_MAX_S` long at most; else the later one
+    starts where the earlier ends (its ``first_line`` the line spoken then), and is left out
+    when that leaves it under :data:`MIN_STRETCH_S`. By start."""
+    out: list[Stretch] = []
+    for s in sorted(stretches, key=lambda s: (s["start"], s["end"])):
+        if s["end"] - s["start"] < MIN_STRETCH_S:
+            continue
+        cur = dict(s)
+        prev = out[-1] if out else None
+        if prev is not None and cur["start"] < prev["end"]:
+            if max(prev["end"], cur["end"]) - prev["start"] <= DIALOGUE_WIDEN_MAX_S:
+                out[-1] = _union(prev, cur)
+                continue
+            cur["start"] = prev["end"]
+            if cur["end"] - cur["start"] < MIN_STRETCH_S:
+                continue
+            cur["first_line"] = next(
+                (
+                    i
+                    for i in range(cur["first_line"], cur["last_line"] + 1)
+                    if lines[i][1] > cur["start"]
+                ),
+                cur["last_line"],
+            )
+        out.append(cur)
+    return out
 
 
 def reaction_times(events: Sequence[dict[str, Any]], source: str | None = None) -> list[float]:
@@ -649,7 +686,8 @@ def choose_backend(ollama_url: str | None = None, ollama_model: str | None = Non
 # --------------------------------------------------------------------------- reading
 @dataclass
 class SourceRead:
-    """The reading of one source: ``stretches`` (merged, :data:`Stretch`) and what it cost."""
+    """The reading of one source: ``stretches`` (merged and settled, :func:`settle_stretches`)
+    and what it cost."""
 
     stretches: list[Stretch] = field(default_factory=list)
     pieces: int = 0
@@ -772,7 +810,7 @@ def read_source(
     hit = _cached_stretches(path)
     if hit is not None:
         logger.info("%s: dialogue reading from the cache (%d stretches)", src.name, len(hit))
-        return SourceRead(hit, cached=True)
+        return SourceRead(settle_stretches(hit, lines), cached=True)
     pieces = split_pieces(lines)
     result = SourceRead(pieces=len(pieces))
     keys = [_piece_key(head + piece_text(lines, idx)) for idx in pieces]
@@ -807,7 +845,8 @@ def read_source(
                 on_piece(done, len(pieces))
     found = [s for k in keys if k in read for s in read[k]["stretches"]]  # in piece order
     result.dropped = sum(read[k]["dropped"] for k in keys if k in read)
-    result.stretches = merge_stretches(found)
+    merged = merge_stretches(found)  # what the cache keeps
+    result.stretches = settle_stretches(merged, lines)
     if result.dropped:
         logger.info("%s: %d invalid dialogue entries dropped", src.name, result.dropped)
     if result.failed:
@@ -833,7 +872,7 @@ def read_source(
                     "model": backend.key,
                     "pieces": result.pieces,
                     "dropped": result.dropped,
-                    "stretches": result.stretches,
+                    "stretches": merged,
                 },
             )
         except OSError as err:  # a cache must not fail the run
