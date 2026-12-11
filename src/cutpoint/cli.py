@@ -1443,7 +1443,11 @@ def _cmd_cache(a: argparse.Namespace) -> None:
         if kept[cacheprune.PROJECT]
         else ""
     )
+    for r in report.stale:
+        logger.info("%s %s (%s, older version)", verb, r.path, cacheprune.human_size(r.bytes))
     removed = f"{verb} {len(report.removed)} cache folder{'' if len(report.removed) == 1 else 's'}"
+    if report.stale:
+        removed += f" and {len(report.stale)} file{'' if len(report.stale) == 1 else 's'} of an older version"
     if a.max_size is not None:
         logger.info(
             "%s for the %s cap (%s); kept %d used more recently%s, %d in use",
@@ -1484,6 +1488,7 @@ def _cmd_cache(a: argparse.Namespace) -> None:
             for r in report.removed
         ],
     )
+    jsonout.output("stale", [{"path": r.path, "bytes": r.bytes} for r in report.stale])
     jsonout.output("count", len(report.removed))
     jsonout.output("freed_bytes", report.freed)
     jsonout.output("kept", report.kept)

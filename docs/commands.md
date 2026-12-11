@@ -173,7 +173,7 @@ So do these combinations:
 | Command | `outputs` |
 |---|---|
 | `paths` | One key per folder printed (`home`, `config`, `cache`, `models`, `tools`, `stage`, `styles`, `presets`, `profiles`, `projects`), `missing`, the keys whose path does not exist, and `cache_bytes`, the size of the cache folder (`null` when it is missing) |
-| `cache` | `cache` (the cache folder), `days` (with `--prune`) or `max_size_bytes` (with `--max-size`), `all`, `dry_run`, `removed` (least recently used first, each `path`, `bytes`, `last_used`: a local ISO time), `count`, `freed_bytes` (with `--dry-run`: what would be freed), `kept` (counts of the folders kept: `recent`, `project`, `in_use`), `failed` (the folders that could not be removed) and `cache_bytes` (the size of the cache folder before; `null` when it is missing) and, with `--max-size`, `cache_bytes_after` (estimated size after the run) |
+| `cache` | `cache` (the cache folder), `days` (with `--prune`) or `max_size_bytes` (with `--max-size`), `all`, `dry_run`, `removed` (least recently used first, each `path`, `bytes`, `last_used`: a local ISO time), `stale` (with `--prune`: the `activity` and `pano_vl` files of an older version, each `path`, `bytes`), `count`, `freed_bytes` (with `--dry-run`: what would be freed), `kept` (counts of the folders kept: `recent`, `project`, `in_use`), `failed` (the folders that could not be removed) and `cache_bytes` (the size of the cache folder before; `null` when it is missing) and, with `--max-size`, `cache_bytes_after` (estimated size after the run) |
 | `resume` | `resume` (`argv`, `status_before`, `done_before`), `resumed`, and the replayed command's outputs |
 | `rerank` | `highlights`, `backup` (`highlights.before-rerank.json` when saved, else `null`), `saved`, `analyzed` (`--analyze` ran analyze), `style`, `from` (the style before), `candidates` (count), `suggested_top`, `top` and `before` (the first `--top` moments after and before: each `rank`, `id`, `source`, `start`, `end`, `score`, `label`; `top` also `was`, the moment's rank before or `null` for a new span), `new_ids`, `dropped_ids`, `notes`, `seconds`. With `needs_analyze`: `missing` (each `feature`, `detail`, `source`) and `analyze_command` |
 | `sequence show` | `sequence` (the `ui/review.json` path), `rows` (each `pos`, `id`, `cli_id`, `source`, `start`, `end`, `planned_start`, `planned_end`, `len`, `edit_from`, `edit_to`, `exact`, `smart_tail`, `speech_aware`, `sticky_start`, `sticky_end`, `label`), `length`, `base_key` |
@@ -2792,9 +2792,10 @@ which can take minutes to hours.
 - A folder in use always stays, also with `--all`: its project's run lock is held, a lock in the
   folder is held, it cannot be read in full, or it was used since the prune started. On Windows a
   folder with an open file stays too.
-- Only source cache folders are removed. The profile discovery cache (`activity`) and the 360
-  check cache (`pano_vl`) stay: their files are a few KB each and hold model answers that would
-  have to be asked again. Your activity profile library (`profiles` in the Cutpoint folder, see
+- Only source cache folders are removed by age. The profile discovery cache (`activity`) and the
+  360 check cache (`pano_vl`) are a few KB per file and hold model answers: `--prune` (not
+  `--max-size`) removes only their files of an older prompt or format version, whatever their age
+  (answers of another model stay; `stale` in `--json`; `--dry-run` lists them). Your activity profile library (`profiles` in the Cutpoint folder, see
   [paths](#paths)) is never touched. Any other file stays too, and symlinks are never followed.
 - The timeline index (`timeline-index.json`) drops the entries of the timeline copies that were
   in the removed folders. When another run is writing the index, it is left as it is.
