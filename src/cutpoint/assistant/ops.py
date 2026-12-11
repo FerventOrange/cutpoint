@@ -1026,6 +1026,37 @@ def _plays_new(
     return False
 
 
+def _pin_new(
+    before: list[dict[str, Any]],
+    planned: Mapping[str, tuple[float, float]] | None,
+    after: list[dict[str, Any]],
+    planner: Planner | None,
+    pins: _Pins,
+) -> tuple[list[dict[str, Any]], _Pins]:
+    """``after`` with each plain row that plays footage no row of ``before`` played (at
+    ``planned``; :func:`_plays_new`: its tail or lead runs on to a row an exact shorten made
+    exact) pinned at its planned edges before the op, until none is left (#1702). ``pins``
+    gets the rows pinned, or ``refused`` when such a row played nothing before."""
+    if planner is None or planned is None:
+        return after, pins
+    rows = list(after)
+    for _ in range(len(rows) + 1):  # each round pins a row, or stops
+        plan = planner.plan(rows)
+        new = [k for k, r in enumerate(rows) if _plays_new(before, planned, [r], plan)]
+        if not new:
+            return rows, pins
+        for k in new:
+            r = rows[k]
+            s, e = planned.get(r["id"], (0.0, 0.0))
+            if e - s <= EPS:  # it played nothing before: no edges to keep
+                pins.refused = True
+                return after, pins
+            rows[k] = {**r, "start": s, "end": e, "exact": True}
+            pins.pinned.append(r["id"])
+    pins.refused = True
+    return after, pins
+
+
 TAKE_REST = "to take the rest of a clip"
 EXACT_WHOLE = "as an exact clip is kept whole"
 
@@ -2070,11 +2101,23 @@ def _shorten(
                 continue
             kept.append(r)
         if exact:  # rows made exact leave the export's separation: their neighbours are pinned
-            # the footage of the rows it removed whole stays out (#1433)
+            # the footage of the rows it removed whole stays out (#1433), and so does what it cut
+            # off a row it shortened: a neighbour's tail or lead must not grow back over it, as
+            # after an exact range op (_removed_spans, #1702)
             gone = [
                 (r["source"], *edges[r["id"]]) for r in rows if r["id"] in info.removed and edges
             ]
+            now = {r["id"]: r for r in kept}
+            for r in rows:
+                new = now.get(r["id"])
+                if edges is None or new is None or new is r or r["id"] not in edges:
+                    continue
+                ps, pe = edges[r["id"]]
+                gone += [(r["source"], ps, new["start"])] * (new["start"] > ps + 1e-3)
+                gone += [(r["source"], new["end"], pe)] * (new["end"] < pe - 1e-3)
             kept, info.pins = _pin_neighbours(rows, kept, planner, edges, cut=gone)
+            if not info.pins.refused:  # a clip that runs on over new footage is pinned (#1702)
+                kept, info.pins = _pin_new(rows, edges, kept, planner, info.pins)
             if info.pins.refused:  # a try that replays footage gives nothing
                 return [dict(r) for r in rows], info
         # the rows it cut or removed next to an exact row it left whole (#1421)
