@@ -138,6 +138,20 @@ def _gameplay_hours(stat: dict[str, Any], region: dict[str, Any]) -> float | Non
     return float(hours)
 
 
+def _feed_lines(region: dict[str, Any]) -> Any:
+    """The lines a feed region read as a feed: its ``lines`` when it is labelled ``feed``; for
+    one labelled ``chat``, those of its ``bands`` kept as a feed (a game log next to stream
+    chat, #1532), None without one."""
+    if region.get("label") == "feed":
+        return region.get("lines")
+    bands = region.get("bands")
+    if region.get("label") != "chat" or not isinstance(bands, list):
+        return None
+    kept = [b for b in bands if isinstance(b, dict) and b.get("label") not in (None, "chat")]
+    lines = [n for b in kept if isinstance(n := b.get("lines"), int)]
+    return sum(lines) if kept and len(lines) == len(kept) else None
+
+
 def feed_quiet(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
     """A gameplay feed region that reads far fewer lines per gameplay hour than a working one.
 
@@ -184,18 +198,13 @@ def feed_quiet(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
 def quiet_feeds(stat: dict[str, Any]) -> list[tuple[int, float]]:
     """The feed regions of one source's OCR stats (``stats.ocr.<key>`` of events.json, or the
     stats :func:`cutpoint.events.killfeed.detect_ocr_events` returns) that read under
-    :data:`FEED_QUIET_LINES_PER_HOUR` over at least :data:`FEED_MIN_GAMEPLAY_H` of gameplay:
-    ``(lines, gameplay hours)`` each."""
+    :data:`FEED_QUIET_LINES_PER_HOUR` over at least :data:`FEED_MIN_GAMEPLAY_H` of gameplay
+    (:func:`_feed_lines`): ``(lines, gameplay hours)`` each."""
     out = []
     for region in _dict(stat.get("feed_regions")).values():
-        lines = _dict(region).get("lines")
+        lines = _feed_lines(_dict(region))
         gameplay = _gameplay_hours(stat, _dict(region))
-        if (
-            _dict(region).get("label") != "feed"
-            or not isinstance(lines, int)
-            or gameplay is None
-            or gameplay < FEED_MIN_GAMEPLAY_H
-        ):
+        if not isinstance(lines, int) or gameplay is None or gameplay < FEED_MIN_GAMEPLAY_H:
             continue
         if lines / gameplay < FEED_QUIET_LINES_PER_HOUR:
             out.append((lines, gameplay))
@@ -480,8 +489,8 @@ def feed_state(ev: dict[str, Any] | None, hl: dict[str, Any] | None) -> str:
         return "not_read"
     for stat in _ocr_stats(ev).values():
         for region in _dict(stat.get("feed_regions")).values():
-            lines = _dict(region).get("lines")
-            if _dict(region).get("label") == "feed" and isinstance(lines, int) and lines > 0:
+            lines = _feed_lines(_dict(region))
+            if isinstance(lines, int) and lines > 0:
                 return "read"
     return "not_read"
 
