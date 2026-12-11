@@ -834,13 +834,14 @@ def test_the_edit_s_own_start_is_no_edge_and_the_other_edge_decides() -> None:
 
 
 @needs_ffmpeg
-def test_a_range_op_made_exact_at_words_gets_the_new_footage_refusal(
+def test_a_range_op_made_exact_at_words_pins_the_clip_that_would_run_on(
     video: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#1464 through #1470: with 1.5 s pads r0 3.0-4.0 plays 2.1-5.5 and r1 7.0-8.0 plays
     6.45-9.5 (its lead starts a breath before "hey"); that lead held r0's tail at 5.5. A cut of
     "hey" in r1's lead that code made exact leaves r1 an exact stub of that lead, and r0's tail
-    would run on over footage the edit did not play: the op is refused, not cut plain."""
+    would run on over footage the edit did not play. That was refused; r0 keeps its planned
+    edges now (pinned) and the cut goes through, exactly at the words (#1705)."""
     said = [_word("w", s, e) for s, e in [(1.0, 1.5), (1.6, 2.0), (5.0, 5.5), (5.6, 6.0)]]
     said += [_word("hey", 6.6, 6.9), _word("w", 7.1, 7.6)]
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: said)
@@ -861,9 +862,28 @@ def test_a_range_op_made_exact_at_words_gets_the_new_footage_refusal(
     p.edges, p.words = planner, {src: said}.get
     turn = run(range_at_hit("cut_range", "hey"), "cut where he says hey", proj=p)
     events = turn.view()["events"]
-    assert not any(e["kind"] == "proposal" for e in events), events
-    refused = next(e for e in events if e["kind"] == "rejected")
-    assert ops.NEW_FOOTAGE in refused["text"] and refused["text"].endswith(ops.CUT_FIX)
+    assert not any(e["kind"] == "rejected" for e in events), events
+    prop = next(e for e in events if e["kind"] == "proposal")
+    assert prop["ops"][0]["exact"] is True
+    after = {r["id"]: r for r in prop["after"]}
+    assert (after["r0"]["start"], after["r0"]["end"], after["r0"]["exact"]) == pytest.approx(
+        (2.1, 5.5, True)
+    )
+    hey = [(r["start"], r["end"]) for r in prop["after"] if r["id"] != "r0"]
+    assert hey == pytest.approx([(6.45, 6.6), (6.9, 9.5)])  # cut at the words, both pieces exact
+    assert "1 clip next to it keeps its edges" in json.dumps(prop)
+
+
+def pin_new_refusing(before, planned, after, planner, pins):
+    """:func:`ops._pin_new` failing wherever it would pin a clip (#1705's guard)."""
+    rows, got = _PIN_NEW(before, planned, after, planner, pins)
+    if got.pinned:
+        got.refused = True
+        return after, got
+    return rows, got
+
+
+_PIN_NEW = ops._pin_new
 
 
 def at_words(
@@ -880,8 +900,10 @@ def test_the_advised_start_at_a_clip_edge_stays_exact_and_cuts_only_what_was_ask
     video: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#1470 F1: with 1.5 s pads r0 3.0-4.0 plays 2.1-5.5 and r1 7.0-8.0 plays 6.1-9.5 (edit
-    3.4-6.8). A hit 6.3-7.2 cut without exact is made exact and refused (#1469), with the
-    advice to start the cut at edit_from 3.4, where r1 begins. Sent as advised, again without
+    3.4-6.8). A hit 6.3-7.2 cut without exact is made exact; r0, whose tail would run on to
+    r1's stub of its lead (6.1-6.3), keeps its planned edges (#1705). Where pinning r0 fails it
+    is refused (#1469), with the advice to start the cut at edit_from 3.4, where r1 begins.
+    Sent as advised, again without
     exact, that clip edge counts as set and the end is on the word: the op is exact and cuts
     r1's lead up to the word (1.1 s), keeping both clips (r0 pinned at its plan), instead of a
     plain cut that removes r1."""
@@ -904,7 +926,13 @@ def test_the_advised_start_at_a_clip_edge_stays_exact_and_cuts_only_what_was_ask
     d = ops.Durations({src: 10.0}, lambda _p: None)
     first = at_words({"op": "cut_range", "edit_from": 3.6, "edit_to": 4.5}, rows, hits, planner)
     assert first["exact"] is True
-    refused = ops.apply_ops(rows, [first], [], d, planner=planner).error
+    out = ops.apply_ops(rows, [first], [], d, planner=planner)
+    assert out.error is None, out.error
+    got = [(r["start"], r["end"], r.get("exact")) for r in out.after]
+    assert got == pytest.approx([(2.1, 5.5, True), (6.1, 6.3, True), (7.2, 9.5, True)])
+    with monkeypatch.context() as m:
+        m.setattr(ops, "_pin_new", pin_new_refusing)
+        refused = ops.apply_ops(rows, [first], [], d, planner=planner).error
     assert refused is not None and ops.CUT_FIX_START.format(at=3.4) in refused
     advised = {"op": "cut_range", "edit_from": 3.4, "edit_to": 4.5}
     again = at_words(advised, rows, hits, planner)

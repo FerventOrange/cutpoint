@@ -69,7 +69,7 @@ export function renderStyleMenu() {
     ...main.map((c) => item(c.style, `${c.label}: ${c.style}`, c.label)),
     ...(others.length ? [h('div', { class: 'proj-sep', role: 'separator' }),
       h('div', { class: 'style-group-label', id: 'styleOtherLabel', role: 'none', text: 'Other styles' }),
-      h('div', { role: 'group', 'aria-labelledby': 'styleOtherLabel', class: 'style-group' },
+      h('fieldset', { 'aria-labelledby': 'styleOtherLabel', class: 'style-group' },
         ...others.map((s) => item(s, styleName(d, s))))] : []),
     ...(busy ? [h('div', { class: 'vh', id: 'styleBusy', role: 'none', text: why })] : []),
   );

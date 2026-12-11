@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In the Models tab, keyboard focus moves to the vision provider after Allow instead of falling to the page, and the volume, chat suggestions, video frames and Other styles groups are native fieldsets (#1620, #1563).
 - The dialogue reader sees each transcript line's time, so it sizes talk stretches better, and its stretches no longer overlap or last under 8 s; dialogue is read again once (#1479).
 - Discovery's top-up step recognises menus over letterboxed gameplay the same way the main pass does (#1594).
 - Menus over letterboxed or non-16:9 gameplay are recognised the same way discovery recognises them; such footage is interpreted again once (#1593).
@@ -48,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An exact cut no longer hides a clip next to it (#1466).
 - An exact AI Chat cut no longer takes more of the edit than asked when clips are padded (#1694).
 - An exact AI Chat 'shorten' no longer makes a clip next to it play footage the edit did not have, or footage the shorten cut (#1702).
+- An exact AI Chat cut or keep goes through where a clip next to it would run on, which keeps its edges instead (#1705).
 - AI Chat 'shorten every clip' now takes close to the amount asked from continuous talk: the edges it cuts stay where they are cut (#1488).
 - AI Chat 'shorten' no longer starts or ends a clip in the middle of a dialogue stretch or event: it keeps the stretch whole and takes less from that clip (#1692).
 - An AI Chat trim now stays where it was asked when exported, instead of the export moving the edge again (#1691).
@@ -138,6 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extend padding no longer makes two clips of one source play the same footage twice: the gap between them is shared (#1475).
 - A gameplay source whose kill feed sits elsewhere than its game's preset expects gets its HUD discovered again on its own (#1491).
 - Cut mode on a narrow window keeps the Clip/Cut/Sequence switch under the pictures and above the Jobs bar, and measures again after a resize (#1473).
+- Joins of 100 or more clips no longer fail on Windows for a too-long command line (#1480).
 - A `cache_max_size` of the wrong type in `config.json` is a config error (#1511).
 - An unknown `--style` is `bad_args` on every command (#1285).
 - An unexpected error is reported as a bug with a traceback; an out-of-memory error stops as `low_memory` (#1498).

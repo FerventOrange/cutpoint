@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from assemble_helpers import SHORT, export_clips
+from assemble_helpers import SHORT, export_clips, record_runs
 from conftest import media_info, needs_ffmpeg
 from cutpoint import assemble, sources
 from cutpoint.ffmpeg_utils import find_tool, probe
@@ -37,8 +37,7 @@ def test_audio_chain_pads_and_trims_to_the_end_only_when_given():
 
 
 def test_concat_copy_trims_the_last_clip_to_its_video_and_keeps_timestamps(monkeypatch, tmp_path):
-    calls: list[list[str]] = []
-    monkeypatch.setattr(assemble, "run", lambda args, **_: calls.append(args) or "")
+    calls = record_runs(monkeypatch)
     files = [tmp_path / "1.mp4", tmp_path / "2.mp4"]
     infos = [media_info(files[0], 3.02, vduration=3.0), media_info(files[1], 4.03, vduration=4.0)]
     assemble.concat_copy(files, tmp_path / "o.mp4", infos, [0.0, 0.0], ["", ""])

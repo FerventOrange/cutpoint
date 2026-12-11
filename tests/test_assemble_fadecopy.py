@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from assemble_helpers import SHORT, export_clips
+from assemble_helpers import SHORT, export_clips, record_runs
 from conftest import media_info, needs_ffmpeg
 from cutpoint import assemble, encode, jsonout, sources, timeline
 from cutpoint.assemble import Body, Run, VideoPackets
@@ -299,8 +299,7 @@ def test_the_total_frames_are_the_clips_less_one_fade_per_join_for_any_plan():
 
 
 def test_a_run_encodes_its_fades_at_the_old_graphs_offsets(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(assemble, "run", lambda args: calls.append(args))
+    calls = record_runs(monkeypatch)
     infos = [_tagged(tmp_path / f"00{i}.mp4", d) for i, d in enumerate([10.0, 40 / 30, 10.0])]
     files = [i.path for i in infos]
     packets = [
@@ -360,13 +359,13 @@ def _graph_infos(n: int = 2):
 
 
 @pytest.mark.parametrize("audio", ["crossfade", "cut"])
-def test_the_audio_only_chains_read_the_shifted_audio_inputs(audio):
+def test_the_audio_only_chains_read_only_the_clips_audio(audio):
     infos = _graph_infos(3)
-    infos[2] = replace(infos[2], audio_streams=0, acodec=None)  # silence, no input index
+    infos[2] = replace(infos[2], audio_streams=0, acodec=None)  # silence, no source
     args = (infos, 1.0, [",acompressor", "", ""], audio, [0.25, 0.0, 0.25])
-    got = ";".join(assemble._crossfade_chains(*args, video=False, base=1))
-    assert ":v:" not in got and "xfade" not in got
-    assert "[1:a:0]" in got and "[2:a:0]" in got and "[0:a:0]" not in got
+    got = ";".join(assemble._crossfade_chains(*args, video=False))
+    assert "movie=" not in got.replace("amovie=", "") and "xfade" not in got
+    assert got.count("amovie=") == 2 and "002.mp4" not in got
 
 
 def test_the_fade_copy_switch_forces_the_old_join(tmp_path, monkeypatch):
