@@ -434,13 +434,42 @@ def test_characters_without_colour_at_the_end_are_kept() -> None:
     assert sp is not None and sp.left == "Kipperwood"
 
 
-def test_a_kill_name_keeps_colourless_letters_after_a_foreign_run() -> None:
-    """A hue-less letter after a foreign run ends trimming instead of waiting for the background
-    colour (#1615). The old trim still reports a kill, but drops the name's first four letters."""
-    img, text, xs = _strip(
-        KILLER, GAP, T("Al", 213), T("de", None), T("rwood", 25), F(60, _hue(25))
-    )
-    assert _kills(img, text, xs) == [("Kipperwood", "derwood")]
+@pytest.mark.parametrize(
+    ("parts", "want"),
+    [
+        (
+            (
+                KILLER,
+                GAP,
+                T("WXYZ", None),
+                T("ABC", 213),
+                T("DEF", None),
+                T("GHI", 25),
+                F(60, _hue(25)),
+            ),
+            ("Kipperwood", "WXYZABCDEFGHI"),
+        ),
+        (
+            (
+                T("GHI", 25),
+                T("DEF", None),
+                T("ABC", 213),
+                T("WXYZ", None),
+                F(60, _hue(25)),
+                GAP,
+                VICTIM,
+            ),
+            ("GHIDEFABCWXYZ", "Alder77"),
+        ),
+    ],
+    ids=["victim", "killer"],
+)
+def test_a_name_with_few_own_coloured_letters_is_kept_whole_in_either_direction(
+    parts: tuple[Seg, ...], want: tuple[str, str]
+) -> None:
+    """Three own-coloured letters out of thirteen cannot justify cutting the name (#1615)."""
+    img, text, xs = _strip(*parts)
+    assert _kills(img, text, xs) == [want]
 
 
 def test_a_name_the_trim_leaves_too_short_is_no_kill() -> None:
@@ -485,6 +514,34 @@ _TRIM = [
     ("Kip41", (100, 100, 100, 200, 200), (0, 5), False, (0, 5)),  # the far end: own first
     ("Kipii", (100, 100, 100, None, None), (0, 5), True, (0, 5)),  # none ones are kept
     ("Kip4i", (100, 100, 100, 200, None), (0, 5), True, (0, 3)),  # ... but not past a foreign
+    (
+        "abcdefghijklm",
+        (25, 25, 25, None, None, None, 213, 213, 213, None, None, None, None),
+        (0, 13),
+        True,
+        (0, 13),
+    ),  # weak own-colour evidence does not justify trimming a name
+    (
+        "abcdefghijklm",
+        (None, None, None, None, 213, 213, 213, None, None, None, 25, 25, 25),
+        (0, 13),
+        False,
+        (0, 13),
+    ),  # the same evidence on the other side of the icon
+    (
+        "KipperwoodMk.II",
+        (25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 213, 213, None, 213, 213),
+        (0, 15),
+        True,
+        (0, 10),
+    ),  # hue-less punctuation after a foreign suffix is trimmed with the suffix
+    (
+        "Kipperwoodx..",
+        (25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 213, None, None),
+        (0, 13),
+        True,
+        (0, 10),
+    ),  # pale punctuation glued to a name is trimmed when own-colour evidence is strong
     ("41ii", (200, 200, None, None), (0, 4), True, (0, 0)),  # no own character: none
     ("iiKip", (None, None, 100, 100, 100), (0, 5), False, (0, 5)),
     ("ab", (200, 200), (0, 2), True, (0, 2)),  # under 3 characters: told nothing

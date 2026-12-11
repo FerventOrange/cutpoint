@@ -40,8 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A colourless letter in an icon kill name after a foreign-colour run stops trimming, rather
-  than losing the rest of the name to the feed background (#1615).
+- Icon kill names stay whole when fewer than half their visible letters have the side's own
+  colour, while clearly foreign glued text is trimmed when enough own-coloured letters identify
+  the name (#1615).
 - In the Models tab, keyboard focus moves to the vision provider after Allow instead of falling to the page, and the volume, chat suggestions, video frames and Other styles groups are native fieldsets (#1620, #1563).
 - The dialogue reader sees each transcript line's time, so it sizes talk stretches better, and its stretches no longer overlap or last under 8 s; dialogue is read again once (#1479).
 - Discovery's top-up step recognises menus over letterboxed gameplay the same way the main pass does (#1594).
