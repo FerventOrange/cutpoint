@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from assemble_helpers import record_runs
 from conftest import media_info, needs_ffmpeg, set_config
 from cutpoint import assemble, cli, clips, config, encode, extend, ffmpeg_utils
 from cutpoint.ffmpeg_utils import VideoEncoder, clip_momentary, has_soxr, measure_loudness
@@ -195,8 +196,7 @@ def test_assemble_chain_puts_peaks_before_the_fade():
 
 
 def test_concat_copy_rebuilds_the_audio_for_peaks_without_fades(monkeypatch, tmp_path):
-    calls: list[list[str]] = []
-    monkeypatch.setattr(assemble, "run", lambda args, **_: calls.append(args) or "")
+    calls = record_runs(monkeypatch)
     files = [tmp_path / "1.mp4", tmp_path / "2.mp4"]
     infos = [media_info(f, 3.0) for f in files]
     assemble.concat_copy(files, tmp_path / "o.mp4", infos, [0.0, 0.0], ["", ""])
@@ -205,7 +205,7 @@ def test_concat_copy_rebuilds_the_audio_for_peaks_without_fades(monkeypatch, tmp
     assert calls[-1][calls[-1].index("-c:v") + 1] == "copy"
     assemble.concat_copy(files, tmp_path / "o.mp4", infos, [0.0, 0.0], [",acompressor=x", ""])
     graph = calls[-1][calls[-1].index("-filter_complex") + 1]
-    assert "[1:a:0]" in graph and graph.count("acompressor=x") == 1
+    assert graph.count("amovie=") == 2 and graph.count("acompressor=x") == 1
     assert calls[-1][calls[-1].index("-c:v") + 1] == "copy"
 
 
