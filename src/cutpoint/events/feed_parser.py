@@ -320,16 +320,22 @@ ICON_HUE_SHARE = 2 / 3
 ICON_HUE_BAND = 25.0
 _ICON_NAME_BAD = re.compile(r"[:%/]")
 # A kill entry of an icon feed that wraps onto two rows (#1601): the killer's name, a group and
-# a trailing part over the victim's name and a group (:meth:`FeedParser._row_pair`). Row 2's top
-# edge lies at most PAIR_ROW_GAP text heights below row 1's bottom edge (PAIR_ROW_OVERLAP above
-# it at most), their left or right edges within PAIR_ALIGN text heights, their heights within
-# PAIR_HEIGHT times each other. Measured on real footage: rows of a feed overlap by 0.1-0.45
-# text heights (0.21-0.42 at wrapped entries), lined up on one side within 0.16 and heights
-# 0.88-1.00 of each other, so every two adjacent rows fit; only the rows' text tells an entry
-PAIR_ROW_GAP = 0.6
+# a trailing part over the victim's name and a group (:meth:`FeedParser._row_pair`). Measured
+# on real footage, the rows of a feed overlap by 0.1-0.45 text heights and line up on one side
+# within 0.16, so the rows' text tells an entry; the geometry only keeps rows apart that are not
+# one entry's two rows.
+# Row 2's top edge lies at most PAIR_ROW_GAP text heights below row 1's bottom edge: the rows
+# touch or overlap. Real wrapped entries measured -0.47 to -0.19; rows of two entries (a one-row
+# kill over a cut-off part of the next, or with a row between them OCR did not read) measured
+# +0.41 to +0.48.
+PAIR_ROW_GAP = 0.0
+# ... and at most PAIR_ROW_OVERLAP text heights above it.
 PAIR_ROW_OVERLAP = 0.6
+# Their left or right edges lie within PAIR_ALIGN text heights of each other.
 PAIR_ALIGN = 1.0
-PAIR_HEIGHT = 1.3
+# The taller row's text height is at most PAIR_HEIGHT times the other's: measured 0.88-1.00 of
+# each other, and 1.36 for a row 2 in another script, which OCR boxes lower.
+PAIR_HEIGHT = 1.4
 _BRACKETS = "()[]\uff08\uff09"
 _CLOSING_RE = re.compile(r"[\s.,;!?)\]\uff09]*")
 
@@ -1353,7 +1359,8 @@ class FeedParser:
                 (x0, x1), (y0, y1) = xs(row), ys(row)
                 return text_hue(_box_crop(img, [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]))
 
-            ev |= {"killer_hue": hue(r1), "victim_hue": hue(r2), "entry": "icon"}
+            # ``_pair``: a two-row entry, which stays longer (tracker.PAIR_ROW_S)
+            ev |= {"killer_hue": hue(r1), "victim_hue": hue(r2), "entry": "icon", "_pair": True}
         return ev
 
     def _row_notices(self, lines: list[tuple], skip: set[int]) -> list[dict[str, Any]]:
