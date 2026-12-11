@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
 - With `--vision-detect-all`, footage that looked like gameplay but in which the vision model and the HUD text both see no game is no longer treated as gameplay: `--style auto` picks `action` (or `commentary` for long talk) instead of `gaming` (#1479).
 - When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
+- Cutting dead air keeps whole exchanges: `tighten` now only cuts pauses over 2 s, leaving a 1 s beat and no piece under 4 s, unless you ask to cut every pause (`"mode": "every_pause"`); its summary says how many pieces it leaves and the shortest (#1711).
 
 ### Fixed
 

@@ -551,10 +551,14 @@ def deepest(planner: edges.EdgePlanner, rows: list[dict[str, Any]], src: str) ->
         [("t", 0.5, 7.9, False), ("r2", 7.55, 9.07, True)],
     ],
 )
-def test_tighten_never_deepens_an_overlap_the_layout_had(planner, video, rows) -> None:
-    """t plans into the exact rows already; its piece after the pause keeps that depth (#1413)."""
+def test_tighten_never_deepens_an_overlap_the_layout_had(
+    planner, video, rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """t plans into the exact rows already; its piece after the pause keeps that depth (#1413).
+    That piece can be 1.15 s: the smallest piece is lowered so that it is cut."""
+    monkeypatch.setattr(ops, "MIN_PIECE_S", 0.5)
     before = [row(r, video, a, b, **({"exact": True} if x else {})) for r, a, b, x in rows]
-    out = apply(before, {"op": "tighten"}, planner, video)
+    out = apply(before, {"op": "tighten", "mode": "every_pause"}, planner, video)
     assert out.error is None and out.adjustments[0].startswith("Tightened 1 clip")
     assert deepest(planner, out.after, str(video)) <= deepest(planner, before, str(video)) + 1e-3
 
@@ -702,7 +706,11 @@ def test_no_tighten_plans_a_source_second_twice(planner, video) -> None:
             rows.append(row(f"r{i}", video, a, end, **exact))
         if replayed(planner, rows):
             continue
-        op: dict[str, Any] = {"op": "tighten", "max_pause": round(rng.uniform(0.6, 1.05), 2)}
+        op: dict[str, Any] = {
+            "op": "tighten",
+            "mode": "every_pause",
+            "max_pause": round(rng.uniform(0.6, 1.05), 2),
+        }
         if rng.random() < 0.3:
             op["ids"] = [rng.choice(rows)["id"]]
         out = apply(rows, op, planner, video)
