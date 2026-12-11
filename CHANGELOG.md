@@ -33,11 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HUD discovery reads ultrawide and letterboxed gameplay at about the text size of 16:9 footage; such footage's discovery frames are read again once (#1592).
 - An activity-profile discovery the model answered unusably is no longer cached for the footage: the next run asks the model again (#1479).
 - `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
+- With `--vision-detect-all`, footage that looked like gameplay but in which the vision model and the HUD text both see no game is no longer treated as gameplay: `--style auto` picks `action` (or `commentary` for long talk) instead of `gaming` (#1479).
 - When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
 
 ### Fixed
 
 - Discovery's top-up step recognises menus over letterboxed gameplay the same way the main pass does (#1594).
+- Menus over letterboxed or non-16:9 gameplay are recognised the same way discovery recognises them; such footage is interpreted again once (#1593).
 - A recording wider than 16:9 whose picture fills the frame is no longer treated as having black bars, and its picture rectangle stays inside the frame; such recordings' HUD text is read again once (#1641).
 - A game log next to stream chat in one discovered region keeps its events (#1532).
 - An exact cut no longer hides a clip next to it (#1466).

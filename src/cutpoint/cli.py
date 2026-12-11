@@ -2007,8 +2007,9 @@ def _add_vision_detect_all_argument(p: argparse.ArgumentParser) -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="--style auto: show every source to the vision model, not only the unsure ones "
-        "(about one vision call per source); it only settles sources: a sure gameplay source "
-        "becomes unsure when the vision answer and the HUD text both see no game. "
+        "(about one vision call per source); it settles unsure sources and changes a sure one "
+        "only when it is gameplay in which the vision answer and the read HUD text both see no "
+        "game (then action, general or talk); never on the vision answer alone. "
         "--no-vision turns it off; "
         "--no-vision-detect-all turns it off when config.json turns it on "
         "(default: vision_detect_all in config.json, else off)",

@@ -25,7 +25,8 @@ unsure after that, or one that camera tags alone make general, is shown to the v
 ``--vision-detect-all`` (#1069, off by default) shows every source with frames and without
 telemetry to the vision model, not only the unsure ones, and runs the HUD text check on every
 source without camera tags. It only settles sources: one decided sure without it stays so,
-unless the vision answer and the read text both disagree with the pixels (:func:`_source`).
+except sure gameplay that the vision answer and the read text both see no game in: not
+gameplay then, never on the answer alone (:func:`_source`, #1479).
 """
 
 from __future__ import annotations
@@ -1206,7 +1207,7 @@ class SourceDecision:
     gameplay: float | None = None  # gameplay score 0-1 (None with telemetry)
     speech: float | None = None  # speech coverage 0-1 (None: not transcribed yet)
     # the evidence that decided (telemetry, static HUD, HUD text, camera tags, 360 frame,
-    # speech, vision); None when ambiguous
+    # speech, vision, vision + HUD text); None when ambiguous
     decided_by: str | None = None
 
 
@@ -1391,9 +1392,11 @@ def _source(p: SourceProbe, speech: float | None, every_source: bool = False) ->
     keeps the HUD text only when :func:`needs_text` and the answer only when
     :func:`needs_vision` say so). With an answer other than ``other``: a source sure without the
     option stays as decided, except sure gameplay that the answer (not ``gameplay``) and the
-    checked HUD text (fewer than :data:`TEXT_ANCHORS` places) both contradict: unsure
-    gameplay. A source unsure without it is decided as there, with the answer. Without such
-    an answer the source is decided as without ``every_source``."""
+    checked HUD text (fewer than :data:`TEXT_ANCHORS` places) both contradict: not gameplay
+    (:func:`_no_game`; never the answer alone, #1479). With the screen-text cue instead of
+    read text (Cutpoint lite), unsure gameplay. A source unsure without it is decided as
+    there, with the answer. Without such an answer the source is decided as without
+    ``every_source``."""
     if p.telemetry:
         return SourceDecision(
             p.path, p.duration, ACTION_CAM, False, "camera telemetry", None, speech, "telemetry"
@@ -1409,7 +1412,7 @@ def _source(p: SourceProbe, speech: float | None, every_source: bool = False) ->
         return _answered(_texted(p), speech, plain, quiet)
     if _tags_stand(p, plain, quiet):
         return plain
-    # it only settles: a sure decision without it stays, unless both disagree; without it
+    # it only settles: a sure decision without it stays, unless both see no game; without it
     # the answer counts only where needs_vision would have asked
     asked = p.frames >= MIN_FRAMES and _asks_vision(p, quiet)
     base = _answered(_texted(p) if asked else unseen, speech, plain, quiet)
@@ -1417,12 +1420,25 @@ def _source(p: SourceProbe, speech: float | None, every_source: bool = False) ->
         text = _text_count(p)
         doubted = p.vision != V_GAMEPLAY and text is not None and text < TEXT_ANCHORS
         if base.category == GAMEPLAY and doubted:  # the answer and the text see no game
+            if p.hud_text is not None:  # read text only: never the lite cue (#1479)
+                return _no_game(p, speech)
             score, why = _evidence(p)
             return SourceDecision(
                 p.path, p.duration, GAMEPLAY, True, ", ".join(why), score, speech, None
             )
         return base
     return _decide(p, speech)
+
+
+def _no_game(p: SourceProbe, speech: float | None) -> SourceDecision:
+    """The decision of ``p`` (``--vision-detect-all``) whose vision answer (not ``gameplay``)
+    and HUD text both see no game: as any other source the answer says is no game (action,
+    general or talk, :func:`_decide`), decided by ``vision + HUD text`` where the answer
+    decided it (#1479)."""
+    found = _decide(p, speech)
+    if found.decided_by != "vision":
+        return found
+    return replace(found, decided_by="vision + HUD text")
 
 
 def _decide(p: SourceProbe, speech: float | None) -> SourceDecision:
