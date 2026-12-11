@@ -463,7 +463,8 @@ of those feeds are read as usual. Cached OCR interpretation is redone once after
   (once per recording, cached) and measure feeds at its edges, centred text, region sizes and
   text heights against it, so feeds, banners and notices on such a picture are classed and
   sized as on a 16:9 recording. Discovery's grid, row, slot and padding sizes and its menu test
-  follow the picture too, as do the spots the OCR read tells score counters apart by. A discovered preset of such footage from an earlier version is
+  follow the picture too, as do the spots the OCR read tells score counters apart by and its
+  menu test's centre cover. A discovered preset of such footage from an earlier version is
   discovered again once in place (your `player_tags`, phrases and `feed` keys are kept, the old
   file is kept as `<game>.json.before-geometry<version>`, `--json` warning
   `preset_rediscovered`; one the vision model labelled only when the model answers), and its HUD
