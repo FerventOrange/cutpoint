@@ -193,6 +193,14 @@ def test_a_crash_moment_is_the_crash_kind(label, cand, want) -> None:
     assert kind(label, cand) == want
 
 
+def test_label_words_are_whole_words_in_any_script() -> None:
+    """#1095: the ASCII split cut "Étalk" into "talk"; a word with an
+    accent or in another script is one word."""
+    assert kind("Étalk") == "action"
+    assert kind("café talk") == "dialogue"
+    assert kind("view2") == "scenic"  # digits still split words, as before
+
+
 def test_crash_moments_are_footage_of_the_activity_for_the_spread() -> None:
     assert pacing.arrange(["crash", "action", "crash", "funny"]) == [0, 1, 3, 2]
     assert pacing.longest_run(["crash", "action", "crash", "funny", "action"]) == 3

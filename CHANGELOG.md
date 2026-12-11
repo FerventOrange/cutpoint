@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - AI Chat keeps the number of a same-named file (`clip.mp4 (2)`) for the whole chat, even when a source is added ahead of it (#1291).
+- Kill feeds and banners in Chinese, Japanese, Thai and Indic scripts, names and words read with or without their accents, and transcript keywords in non-Latin scripts are matched correctly; such footage is interpreted again once (#1095).
 - AI Chat shows its answer to a question you ask together with an edit above the proposal (not its working notes, and not when Cutpoint filled or reordered the proposal), and remembers which of its proposals you did not apply (#1713).
 - Vision prompts no longer name screens of particular games, so the event windows of games with kills and the cached vision ratings are read again once (#1222).
 - Icon kill names stay whole when fewer than half their visible letters have the side's own
