@@ -1753,7 +1753,8 @@ def _tighten(
     removed: list[str],
 ) -> tuple[list[dict[str, Any]], str]:
     """``(rows, line)`` after a ``tighten`` op (see the module's docstring; the ids it removes
-    join ``removed``) and the user's line on it (counts and seconds, no ids or names)."""
+    join ``removed``) and the user's line on it (counts and seconds, no ids or names, and how many longer pauses were
+    kept for the piece size)."""
     mode = op.get("mode") if op.get("mode") is not None else TIGHTEN_MODES[0]
     if mode not in TIGHTEN_MODES:
         raise OpsError(f"{where}: mode must be one of {', '.join(TIGHTEN_MODES)}")
@@ -1764,6 +1765,11 @@ def _tighten(
     if not lo <= most <= hi:
         raise OpsError(
             f"{where}: max_pause must be {lo:g} to {hi:g} seconds in {mode} mode (got {most:g})"
+            + (
+                f'; for pauses under {lo:g} s use "mode": "every_pause"'
+                if dead and most < lo
+                else ""
+            )
         )
     keep, piece = (DEAD_AIR_BEAT_S, DEAD_AIR_PIECE_S) if dead else (most, MIN_PIECE_S)
     ids = op.get("ids")
@@ -1782,6 +1788,7 @@ def _tighten(
     hidden: set[str] = set()  # ids of the rows the export drops
     found: dict[str, tuple[float, float, list[tuple[float, float]]]] = {}  # id: ps, pe, cuts
     bare = whole = looked = short = 0
+    spared: dict[str, int] = {}  # id: pauses over max_pause kept so no piece is under piece
     for row, size in zip(rows, sizes, strict=True):
         if size <= 0:  # inside another clip: the export drops it (named or not)
             hidden.add(row["id"])
@@ -1804,10 +1811,11 @@ def _tighten(
         if src not in events:  # guards of the events alone: a dialogue guard merges them in
             kept = planner.protected(src) if planner is not None else []
             events[src] = amounts.guards(x for x in kept if x[2] == "event")
-        cuts = _pause_cuts(talk, events[src], ps, pe, (most, keep, piece), lead)
+        cuts, left = _pause_cuts(talk, events[src], ps, pe, (most, keep, piece), lead)
+        spared[row["id"]] = left
         if cuts:
             found[row["id"]] = (ps, pe, cuts)
-        elif _pause_cuts(talk, events[src], ps, pe, (most, keep, 0.0), lead):
+        elif _pause_cuts(talk, events[src], ps, pe, (most, keep, 0.0), lead)[0]:
             short += 1  # its pauses over most would leave a piece under piece
 
     parents: dict[str, str] = {}  # a piece's id -> its clip's id
@@ -1933,10 +1941,16 @@ def _tighten(
         if dead
         else f"{'all ' * (pauses != 1)}{pauses} pause{'s' * (pauses != 1)} over {most:g} s"
     )
+    left = sum(n for x, n in spared.items() if x in active or x not in found)
+    spare = (
+        f"; {left} longer pause{'s' * (left != 1)} kept to avoid pieces under {piece:g} s"
+        if left
+        else ""
+    )
     line = (
         f"Tightened {tightened} clip{'s' * (tightened != 1)}: cut {what}, {_amount(cut)} s in "
         f"all, leaving {len(lengths)} pieces (shortest {_amount(min(lengths))} s), each joined "
-        f"by a hard cut{_tighten_notes(bare, whole, overlap)}"
+        f"by a hard cut{spare}{_tighten_notes(bare, whole, overlap)}"
         + "".join(f"; {x}" for x in pins.said())
         + "."
     )
@@ -1950,16 +1964,17 @@ def _pause_cuts(
     end: float,
     sizes: tuple[float, float, float],
     lead: float,
-) -> list[tuple[float, float]]:
-    """``(from, to)`` in source seconds of the cuts that shrink each pause between words inside
+) -> tuple[list[tuple[float, float]], int]:
+    """``(cuts, kept)``: ``(from, to)`` in source seconds of the cuts that shrink each pause between words inside
     ``start``-``end`` longer than ``most`` to ``keep`` (``sizes`` is ``(most, keep, piece)``):
     the breath after the word before and the lead breath before the next are kept; never in a
     ``held`` span (an event and its reaction, with its breaths). Cuts under
     :data:`MIN_TIGHTEN_CUT_S` are not made, and a piece left under ``piece`` keeps the cut next
-    to it."""
+    to it; ``kept`` is how many pauses over ``most`` that left without a cut."""
     most, keep, piece = sizes
     cuts: list[tuple[float, float]] = []
-    for a, b, _ends in talk.gaps:
+    owner: list[int] = []  # the pause of each cut
+    for n, (a, b, _ends) in enumerate(talk.gaps):
         if a <= start or b >= end or b - a <= most + EPS:
             continue  # the silence before or after the words of the clip is left as it is
         parts = [(a + keep - lead, b - lead)]
@@ -1969,7 +1984,10 @@ def _pause_cuts(
                 for p0, p1 in parts
                 for q in ([(p0, p1)] if g1 <= p0 or g0 >= p1 else [(p0, g0), (g1, p1)])
             ]
-        cuts += [(p0, p1) for p0, p1 in parts if p1 - p0 >= MIN_TIGHTEN_CUT_S]
+        made = [(p0, p1) for p0, p1 in parts if p1 - p0 >= MIN_TIGHTEN_CUT_S]
+        cuts += made
+        owner += [n] * len(made)
+    first = len(set(owner))
     while cuts:  # a piece too short keeps the cut next to it (the smaller one, inside a clip)
         bounds = [start, *(x for c in cuts for x in c), end]
         pieces = zip(bounds[::2], bounds[1::2], strict=True)
@@ -1978,13 +1996,15 @@ def _pause_cuts(
             break
         i = short[0]
         if i == 0:
-            cuts.pop(0)
+            j = 0
         elif i == len(cuts):
-            cuts.pop()
+            j = i - 1
         else:
             before, after = cuts[i - 1], cuts[i]
-            cuts.pop(i - 1 if before[1] - before[0] <= after[1] - after[0] else i)
-    return cuts
+            j = i - 1 if before[1] - before[0] <= after[1] - after[0] else i
+        cuts.pop(j)
+        owner.pop(j)
+    return cuts, first - len(set(owner))
 
 
 def _tighten_notes(bare: int, whole: int, overlap: int = 0) -> str:

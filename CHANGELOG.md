@@ -36,13 +36,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--color underwater` also grades clips that do not look underwater, such as blue water; a clip its grade would wash out, such as very deep blue water, is still left as it is (#1479).
 - With `--vision-detect-all`, footage that looked like gameplay but in which the vision model and the HUD text both see no game is no longer treated as gameplay: `--style auto` picks `action` (or `commentary` for long talk) instead of `gaming` (#1479).
 - When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
-- Cutting dead air keeps whole exchanges: `tighten` now only cuts pauses over 2 s, leaving a 1 s beat and no piece under 4 s, unless you ask to cut every pause (`"mode": "every_pause"`); its summary says how many pieces it leaves and the shortest (#1711).
+- Cutting dead air keeps whole exchanges: `tighten` now only cuts pauses over 2 s, leaving a 1 s beat and no piece under 4 s, unless you ask to cut every pause (`"mode": "every_pause"`); its summary says how many pieces it leaves, the shortest, and how many longer pauses it kept to avoid pieces under 4 s (1.5 s with `every_pause`) (#1711).
 
 ### Fixed
 
 - Icon kill names stay whole when fewer than half their visible letters have the side's own
   colour, while clearly foreign glued text is trimmed when enough own-coloured letters identify
   the name (#1615).
+- Transcripts, subtitles and waveforms of .ts and .mpg recordings whose sound starts after the picture line up with the video again; such recordings are transcribed again once (#1064).
 - In the Models tab, keyboard focus moves to the vision provider after Allow instead of falling to the page, and the volume, chat suggestions, video frames and Other styles groups are native fieldsets (#1620, #1563).
 - The dialogue reader sees each transcript line's time, so it sizes talk stretches better, and its stretches no longer overlap or last under 8 s; dialogue is read again once (#1479).
 - Discovery's top-up step recognises menus over letterboxed gameplay the same way the main pass does (#1594).

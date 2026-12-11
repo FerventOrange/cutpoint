@@ -156,9 +156,13 @@ def test_max_pause_sets_what_is_kept_and_a_smaller_one_cuts_more() -> None:
         ("every_pause", 10.5, "0.6 to 10 seconds in every_pause mode"),
         ("every_pause", -1, "0.6 to 10 seconds in every_pause mode"),
         ("every_pause", "1", None),
-        (None, 1.5, "2 to 10 seconds in dead_air mode"),  # dead air: only upward (#1711)
-        (None, 1.0, "2 to 10 seconds in dead_air mode"),
-        ("dead_air", 10.5, "2 to 10 seconds in dead_air mode"),
+        (
+            None,
+            1.5,
+            '2 to 10 seconds in dead_air mode (got 1.5); for pauses under 2 s use "mode": "every_pause"',
+        ),  # dead air: only upward (#1711)
+        (None, 1.0, 'for pauses under 2 s use "mode": "every_pause"'),
+        ("dead_air", 10.5, "2 to 10 seconds in dead_air mode (got 10.5)"),
     ],
 )
 def test_max_pause_out_of_bounds_is_an_error_naming_them(mode, value: Any, bounds) -> None:
@@ -477,6 +481,55 @@ def test_dead_air_leaves_no_piece_under_four_seconds() -> None:
     # every pause would cut it, its pieces may be 1.5 s
     out = tighten([row(start=19.5, end=words[-1]["end"] + 0.7)], planner=Planner({A: words}))
     assert out.error is None and len(out.after) == 2
+
+
+def test_dead_air_says_how_many_longer_pauses_it_kept_for_the_piece_size() -> None:
+    # the 3 s pause before the short last line is kept, the other cuts
+    words = talk([(12, 3.0), (12, 3.0), (2, 0)])
+    out = dead_air([row(start=19.5, end=words[-1]["end"] + 0.2)], words=words)
+    assert out.error is None and len(out.after) == 2
+    assert out.adjustments[0].endswith(
+        "each joined by a hard cut; 1 longer pause kept to avoid pieces under 4 s."
+    )
+    # two kept: two short lines between two long ones
+    words = talk([(12, 3.0), (2, 3.0), (2, 3.0), (12, 0)])
+    out = dead_air([row(start=19.5, end=words[-1]["end"] + 0.2)], words=words)
+    assert out.error is None
+    assert "; 2 longer pauses kept to avoid pieces under 4 s." in out.adjustments[0]
+    # nothing kept: no clause
+    out = dead_air([row(start=19.5, end=EXCHANGES[-1]["end"] + 0.5)])
+    assert "kept" not in out.adjustments[0]
+
+
+def test_the_kept_pauses_of_a_clip_with_no_cut_are_counted_too() -> None:
+    cut = talk([(12, 3.0), (12, 3.0), (2, 0)], t=20.0)  # one cut, one pause kept
+    blocked = talk([(8, 3.0), (2, 0)], t=60.0)  # its only pause is kept
+    seq = [
+        row("c1", 19.5, cut[-1]["end"] + 0.2),
+        row("c2", 59.5, blocked[-1]["end"] + 0.2),
+    ]
+    out = dead_air(seq, words=cut + blocked)
+    assert out.error is None
+    assert "Tightened 1 clip:" in out.adjustments[0]
+    assert "; 2 longer pauses kept to avoid pieces under 4 s." in out.adjustments[0]
+
+
+def test_every_pause_says_how_many_longer_pauses_it_kept_for_the_piece_size() -> None:
+    # a 1.3 s pause after a 2-word line would leave a 1.4 s piece before it: kept
+    words = talk([(8, 1.3), (1, 1.3), (8, 0)])
+    out = tighten([row(start=19.5, end=words[-1]["end"] + 0.2)], planner=Planner({A: words}))
+    assert out.error is None
+    assert "; 1 longer pause kept to avoid pieces under 1.5 s." in out.adjustments[0]
+    assert "kept" not in tighten([row()]).adjustments[0]
+
+
+def test_a_summary_echoing_the_kept_pauses_clause_passes_the_claim_check() -> None:
+    out = dead_air([row(start=19.5, end=EXCHANGES[-1]["end"] + 0.5)])
+    for summary in (
+        "Cut 2 dead-air pauses; 25 longer pauses kept to avoid pieces under 4 s.",
+        "Tightened 3 clips; 1 longer pause kept to avoid pieces under 1.5 s.",
+    ):
+        assert ops.summary_gap(summary, out.diff) is None, summary
 
 
 def test_dead_air_takes_a_longer_max_pause_and_still_keeps_a_one_second_beat() -> None:
