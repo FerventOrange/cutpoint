@@ -1582,19 +1582,28 @@ def test_an_exact_cut_inside_a_rows_tail_keeps_the_rest_of_the_tail(planner, vid
 
 
 @needs_ffmpeg
-def test_an_exact_cut_inside_a_lead_that_frees_a_neighbours_tail_is_refused(planner, video) -> None:
+def test_an_exact_cut_inside_a_lead_that_frees_a_neighbours_tail_pins_it(planner, video) -> None:
     """With 1.5 s pads r0 3.0-4.0 plans 2.1-5.5 and r1 7.0-8.0 plans from 6.1; the cut (edit
     3.6-4.0) takes 6.3-6.7 of r1's lead. r1 keeps the lead before it (6.1-6.3) and its padded
     tail (#1464), so r0's tail, which the export stopped at 5.5, would run on to 6.1 over
-    footage the edit never played: refused. Before #1464 the rest of the lead and
-    r1's padded tail went too (2.1 s cut of the 0.4 s asked). Cutting the whole lead (edit
-    3.4-4.0) goes through: r0's tail meets the cut footage, so it keeps its edges (#1461), and
-    the edit is the 0.6 s asked shorter."""
+    footage the edit never played: refused before #1705, r0 keeps its planned edges now. Before
+    #1464 the rest of the lead and r1's padded tail went too (2.1 s cut of the 0.4 s asked).
+    Cutting the whole lead (edit 3.4-4.0) goes through: r0's tail meets the cut footage, so it
+    keeps its edges (#1461), and the edit is the 0.6 s asked shorter."""
     padded = padded_no_tail(planner)
     before = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
     op = {"op": "cut_range", "edit_from": 3.6, "edit_to": 4.0, "exact": True}
     out = apply(before, op, padded, video)
-    assert out.error == refusal(op, 0.4, 3.4)
+    assert out.error is None, out.error
+    after = spans(out.after)
+    piece = next(rid for rid in after if rid not in ("r0", "r1"))
+    assert after == {"r0": (2.1, 5.5, True), "r1": (6.1, 6.3, True), piece: (6.7, 9.5, True)}
+    assert total(padded, before) - total(padded, out.after) == pytest.approx(0.4, abs=0.01)
+    assert plays_cut(padded, before, out, 3.6, 4.0) == []
+    assert out.adjustments == [
+        "Cut 0:03.6\u20130:04.0 of the edit: shortened 1, split 1; 0.4 s cut; 1 clip next to "
+        "it keeps its edges."
+    ]
     op = {"op": "cut_range", "edit_from": 3.4, "edit_to": 4.0, "exact": True}
     out = apply(before, op, padded, video)
     assert out.error is None
@@ -1651,19 +1660,35 @@ def test_an_exact_shorten_keeps_the_planned_edge_it_did_not_set(planner, video, 
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("last", [4.5, 4.7, 5.0, 6.0])
-def test_an_exact_cut_from_a_lead_into_the_clip_is_refused_when_a_neighbour_runs_on(
+@pytest.mark.parametrize("last", [4.5, 4.7, 5.0, 6.0, 6.8])
+def test_an_exact_cut_from_a_lead_into_the_clip_pins_the_neighbour_that_runs_on(
     planner, video, last
 ) -> None:
     """With 1.5 s pads r0 3.0-4.0 plays 2.1-5.5 and r1 7.0-8.0 plays 6.1-9.5. A cut from inside
     r1's lead (edit 3.6) into its body leaves r1 an exact stub of that lead (6.1-6.3); r0's
     tail, held at 5.5 by r1's lead before, would run on to 6.1 over footage the edit never
-    played, and the edit would lose 0.6 s less than asked: refused (#1464 R1)."""
+    played. That was refused (#1464 R1); r0 keeps its planned edges now (pinned) and the cut
+    takes what was asked (#1705)."""
     padded = padded_no_tail(planner)
     before = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
+    plan0 = padded.plan(before)
     op = {"op": "cut_range", "edit_from": 3.6, "edit_to": last, "exact": True}
     out = apply(before, op, padded, video)
-    assert out.error == refusal(op, last - 3.6, 3.4)
+    assert out.error is None, out.error
+    after = spans(out.after)
+    assert after["r0"] == (2.1, 5.5, True) and after["r1"] == (6.1, 6.3, True)
+    rest = {rid: v for rid, v in after.items() if rid not in ("r0", "r1")}
+    assert list(rest.values()) == ([] if last >= 6.8 else [(round(last + 2.7, 3), 9.5, True)])
+    plan = padded.plan(out.after)
+    assert plays_new(before, plan0, out.after, plan) == []
+    assert plays_cut(padded, before, out, 3.6, last, (plan0, plan)) == []
+    assert replays_cut(padded, before, out, 3.6, last, (plan0, plan)) == []
+    assert replayed(padded, out.after, plan) == []
+    took = total(padded, before, plan0) - total(padded, out.after, plan)
+    assert took == pytest.approx(last - 3.6, abs=0.01)
+    assert len(out.adjustments) == 1 and out.adjustments[0].endswith(
+        "; 1 clip next to it keeps its edges."
+    ), out.adjustments
 
 
 def refusal(op: dict[str, Any], seconds: float, start: float | None = None) -> str:
@@ -1689,9 +1714,28 @@ def goes_through(pl: Any, before: list[dict[str, Any]], op: dict[str, Any], *pat
     return out
 
 
+@pytest.fixture
+def pinning_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pinning a clip that runs on over new footage fails (as for a clip that played nothing
+    before): the op that needs it is refused with NEW_FOOTAGE and its advice (#1705)."""
+    real = ops._pin_new
+
+    def refuse(before, planned, after, planner, pins):
+        rows, got = real(before, planned, after, planner, pins)
+        if got.pinned:
+            got.refused = True
+            return after, got
+        return rows, got
+
+    monkeypatch.setattr(ops, "_pin_new", refuse)
+
+
 @needs_ffmpeg
-def test_each_remedy_the_new_footage_advice_names_goes_through(planner, video, tmp_path):
-    """The advice of the refusal (#1465 F4, #1469), on the three layouts that refuse.
+def test_each_remedy_the_new_footage_advice_names_goes_through(
+    planner, video, tmp_path, pinning_fails
+):
+    """The advice of the refusal (#1465 F4, #1469), on three layouts that refuse when the clip
+    that runs on cannot be pinned (``pinning_fails``; #1705 pins it otherwise).
 
     - F1, 1.5 s pads: r1 7.0-8.0 plans 6.1-9.5 (edit 3.4-6.8) with a padded lead; the exact
       piece of that lead a cut from inside it leaves lets r0's tail run on from 5.5.
@@ -1752,11 +1796,14 @@ def test_each_remedy_the_new_footage_advice_names_goes_through(planner, video, t
 
 
 @needs_ffmpeg
-def test_a_turn_gives_the_model_the_new_footage_refusal_and_then_its_reply(planner, video):
-    """Through a chat turn (a scripted model): the exact cut that frees r0's tail is rejected
-    and the model is told why and what to do instead; its next proposal, which starts the cut
-    where r1 begins as the advice says, goes through. A model that proposes the refused cut
-    again ends the turn with the refusal as the reply the user reads."""
+def test_a_turn_gives_the_model_the_new_footage_refusal_and_then_its_reply(
+    planner, video, pinning_fails
+):
+    """Through a chat turn (a scripted model), with r0 that cannot be pinned (#1705): the exact
+    cut that frees r0's tail is rejected and the model is told why and what to do instead; its
+    next proposal, which starts the cut where r1 begins as the advice says, goes through. A
+    model that proposes the refused cut again ends the turn with the refusal as the reply the
+    user reads."""
     padded = padded_no_tail(planner)
     rows = [row("r0", video, 3.0, 4.0), row("r1", video, 7.0, 8.0)]
 
@@ -2301,3 +2348,120 @@ def test_no_exact_shorten_plays_footage_the_edit_did_not_have(planner, video) ->
             if kept:
                 assert plays_cut(use, rows, out, x0, x1, got, tol=0.01) == [], (op, rows)
     assert went >= LAYOUTS * 3
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("timing", "rows", "op", "line"),
+    [
+        (
+            "padded",
+            [(5.65, 7.21), (0.15, 2.19), (3.55, 5.08), (3.68, 5.58)],
+            ("cut_range", 0.481, 2.276),
+            "Cut 0:00.5\u20130:02.3 of the edit: shortened 1, split 1; 1.8 s cut; 2 clips next "
+            "to them keep their edges.",
+        ),
+        (
+            "padded",
+            [(2.14, 3.9), (7.12, 9.05)],
+            ("keep_range", 0.0, 5.75),
+            "Kept 0:00.0\u20130:05.8 of the edit: shortened 1; 5.8 s kept; 1 clip next to it "
+            "keeps its edges.",
+        ),
+        (
+            "padded",
+            [(7.31, 9.4), (0.2, 2.49), (0.42, 1.58), (3.76, 4.29)],
+            ("cut_range", 3.716, 6.681),
+            "Cut 0:03.7\u20130:06.7 of the edit: removed 1 clip, shortened 2; 3 s cut; 1 clip "
+            "next to it keeps its edges.",
+        ),
+        (
+            "plain",
+            [(4.56, 5.44), (5.61, 7.79)],
+            ("cut_range", 1.831, 3.641),
+            "Cut 0:01.8\u20130:03.6 of the edit: shortened 1, split 1; 1.8 s cut; 1 clip next "
+            "to it keeps its edges.",
+        ),
+        (
+            "nosmart",
+            [(0.98, 1.76), (1.9, 3.9)],
+            ("cut_range", 1.38, 1.9),
+            "Cut 0:01.4\u20130:01.9 of the edit: shortened 1, split 1; 0.5 s cut; 1 clip next "
+            "to it keeps its edges.",
+        ),
+        (
+            "nosmart",
+            [(3.31, 3.96), (3.11, 5.22), (0.16, 1.15), (1.77, 3.27)],
+            ("keep_range", 2.762, 5.29),
+            "Kept 0:02.8\u20130:05.3 of the edit: removed 1 clip, shortened 1; 2.5 s kept; 2 "
+            "clips next to them keep their edges.",
+        ),
+        (
+            "padded",
+            [(5.22, 5.9), (5.9, 8.12), (2.7, 4.71), (2.67, 3.22)],
+            ("cut_range", 2.746, 3.219),
+            "Cut 0:02.7\u20130:03.2 of the edit: shortened 1, split 1; 0.5 s cut; 3 clips next "
+            "to them keep their edges.",
+        ),
+        (
+            "padded",
+            [(6.54, 7.83), (3.49, 4.41), (6.62, 7.81), (6.82, 8.76)],
+            ("cut_range", 4.875, 7.006),
+            "Cut 0:04.9\u20130:07.0 of the edit: shortened 1, split 1; 2.1 s cut; 2 clips next "
+            "to them keep their edges; removed 1 hidden clip.",
+        ),
+        (
+            "nosmart",
+            [(5.69, 7.41), (2.0, 4.44), (3.65, 5.1), (7.66, 10.0)],
+            ("cut_range", 0.697, 1.537),
+            "Cut 0:00.7\u20130:01.6 of the edit: shortened 1; 0.9 s cut; 2 clips next to them "
+            "keep their edges.",
+        ),
+        # pinned alone, the clip that ran on frees a neighbour the export had kept apart from
+        # it, which would play into it (#1694): that neighbour is pinned too
+        ("plain", [(6.37, 7.65), (3.89, 6.28), (3.52, 4.86), (6.18, 6.71)], ("cut_range", 0.39, 2.016), None),
+        ("plain", [(5.76, 7.24), (2.07, 3.21), (4.45, 5.47), (3.88, 4.79)], ("cut_range", 0.983, 2.751), None),
+        ("padded", [(2.27, 3.6), (3.42, 4.17), (0.84, 2.51), (6.56, 8.22)], ("cut_range", 5.551, 7.84), None),
+        ("padded", [(5.17, 5.68), (7.13, 8.81), (5.7, 8.06), (3.26, 4.16)], ("cut_range", 6.429, 7.24), None),
+        ("padded", [(3.15, 4.11), (3.91, 5.11), (1.46, 2.12), (5.9, 8.27)], ("cut_range", 8.33, 10.78), None),
+    ],
+)  # fmt: skip
+def test_an_exact_range_op_pins_a_clip_that_would_run_on_over_new_footage(
+    planner, video, timing, rows, op, line
+) -> None:
+    """Cases of the probe of #1705: each exact cut or keep made a clip exact (a piece, or a
+    clip pinned) that held back a plain clip's tail or lead, which ran on over footage the edit
+    did not have, and was refused (NEW_FOOTAGE). Such a clip keeps its planned edges now
+    (pinned), and so does each neighbour pinning it frees, until none is left: no clip plays
+    footage the edit did not have, footage the op took or footage twice, and the op takes what
+    was asked within 0.1 s."""
+    use = {
+        "plain": planner,
+        "padded": padded_no_tail(planner),
+        "nosmart": timed(planner, False, True),
+    }[timing]
+    before = [row(f"r{i}", video, s, e) for i, (s, e) in enumerate(rows)]
+    plan0 = use.plan(before)
+    t0 = total(use, before, plan0)
+    kind, first, last = op
+    out = apply(
+        before, {"op": kind, "edit_from": first, "edit_to": last, "exact": True}, use, video
+    )
+    assert out.error is None, out.error
+    plan = use.plan(out.after)
+    assert plays_new(before, plan0, out.after, plan) == []
+    assert replayed(use, out.after, plan) == []
+    last = min(last, t0)
+    for x0, x1 in [(first, last)] if kind == "cut_range" else [(0.0, first), (last, t0)]:
+        if x1 - x0 > 1e-3:
+            assert plays_cut(use, before, out, x0, x1, (plan0, plan), tol=0.01) == []
+            assert replays_cut(use, before, out, x0, x1, (plan0, plan), tol=0.01) == []
+    asked = last - first if kind == "cut_range" else t0 - (last - first)
+    took = t0 - total(use, out.after, plan)
+    assert took == pytest.approx(asked, abs=MORE_S)
+    if line is not None:
+        assert out.adjustments == [line]
+    else:
+        assert re.search(
+            r"; \d clips? next to (it|them) keeps? (its|their) edges", out.adjustments[0]
+        )
