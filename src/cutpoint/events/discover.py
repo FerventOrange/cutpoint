@@ -788,7 +788,12 @@ def _add_pictures(
             imgs = (read_image(frame_dir / f["frame"]) for f in pick)
             return [small(img) for img in imgs if img is not None]
 
-        pic = source_picture(src, (first.shape[1], first.shape[0]), saved)
+        try:
+            info = probe(src.io_path)
+            size = (info.width, info.height)
+        except (FFmpegError, OSError):
+            size = (first.shape[1], first.shape[0])
+        pic = source_picture(src, size, saved)
         if pic != FULL:
             found[src_key(src)] = pic.key()
     return [f | {"picture": found[_src(f)]} if _src(f) in found else f for f in frames]
