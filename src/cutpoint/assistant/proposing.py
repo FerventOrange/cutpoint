@@ -61,6 +61,7 @@ class Proposing(TurnHost):
 
     def _checked_real(self, mapped: Any) -> tuple[dict[str, Any] | None, str]:
         """:meth:`_checked` for ops that already have real ids."""
+        mapped = _orders_as_adds(mapped, bool(self.project.segments))
         # a guess of look_for goes into the sequence only once view_moment showed it; the user
         # can add it themself from the chat
         blocked = self._unsure - self._viewed
@@ -762,6 +763,26 @@ class Proposing(TurnHost):
             # the settings it was planned with: Apply plans it again under others (#1385)
             "timing": (edges.timing if edges is not None else Timing()).to_json(),
         }
+
+
+def _orders_as_adds(ops: Any, has_rows: bool) -> Any:
+    """On an empty sequence (not ``has_rows``), the first ``order`` with a non-empty ``ids``
+    list that no earlier ``add`` or ``add_range`` comes before becomes one ``add`` per id, in
+    that order, keeping the first of any duplicate (#1372). Any other ops are left as they are."""
+    if has_rows or not isinstance(ops, list):
+        return ops
+    out: list[Any] = []
+    added = False
+    for op in ops:
+        name = op.get("op") if isinstance(op, dict) else None
+        ids = op.get("ids") if isinstance(op, dict) else None
+        if name == "order" and not added and isinstance(ids, list) and ids:
+            out.extend({"op": "add", "id": x} for x in dict.fromkeys(ids))
+            added = True
+            continue
+        added = added or name in ("add", "add_range")
+        out.append(op)
+    return out
 
 
 def _real_ops(ops: Any, table: context.MomentTable) -> tuple[Any, str]:
