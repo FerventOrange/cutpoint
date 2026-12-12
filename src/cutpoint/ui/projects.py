@@ -652,6 +652,7 @@ def _crash_events(p: Path, have: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The ``crashes.json`` entries as telemetry crash events for the rail, without those within
     CRASH_SAME_S of a telemetry crash in ``have`` (same source) and those below the confidence
     floor (:func:`cutpoint.crash.crash_floor` of every confidence in the file)."""
+    from cutpoint.config import fingerprint_matches  # noqa: PLC0415
     from cutpoint.crash import crash_floor  # noqa: PLC0415
 
     doc = _load(p, CRASHES)
@@ -667,6 +668,7 @@ def _crash_events(p: Path, have: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if isinstance(c, dict)
         and isinstance(c.get("source"), str)
         and finite_number(c.get("confidence")) is not None
+        and fingerprint_matches(c)
     ]
     floor = crash_floor(c["confidence"] for c in entries)
     out = []
