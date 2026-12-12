@@ -247,7 +247,8 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
      ```
 
      `add` (`id`, `at`?, `start`?, `end`?; without `exact` an edge that would fall in a dialogue stretch or event moves to the span's nearer edge), `add_range` (`file`, `start`, `end`, `at`?: an
-     exact source range), `remove` (`id`), `move` (`id`, `to`), `trim` (`id`, `start`?,
+     exact source range), `remove` (`id`), `move` (`id`, `to`), `rename` (`id`, `label`: the clip's new name, 1-200
+     characters of one line, as a rename in `cutpoint ui`; the exported file name is its slug), `trim` (`id`, `start`?,
      `end`? in source seconds, or `start_delta`/`end_delta`; without `exact` the edges it moves are sticky), `cut_range`/`keep_range`
      (`edit_from`, `edit_to`), `shorten` (`seconds` or `to`, each clip's length after the cut (exactly one; `to` takes no `from`; a clip at or under it stays), `ids`?, `from`?: `start`, `end`, `each`,
      `evenly`; never lengthens; the edges it moves are sticky; an edge that would fall in a dialogue stretch or event moves to the span's edge, so that clip gives less), `fit_to` (`seconds`: the whole edit's length, landing at the length or up to 0.5 s or 3% under it, whichever is more: removes the lowest-score plain clips first when the cut is over about 25% of the edit, shortens the rest evenly, lengthens clip ends when the edit is shorter; exact clips, sticky edges, dialogue stretches and events stay; an error when already within that; the line says how far short or over it stopped), `tighten` (`mode`?: `dead_air`, the default, cuts pauses over `max_pause`? (2 s, 2-10) to a 1 s beat

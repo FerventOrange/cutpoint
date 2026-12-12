@@ -44,6 +44,7 @@ _REQUIRED: dict[str, dict[str, Any]] = {
     "remove": {"id": _STR},
     "move": {"id": _STR, "to": {"type": "integer"}},
     "trim": {"id": _STR},
+    "rename": {"id": _STR, "label": _STR},
     "cut_range": {"edit_from": _NUM, "edit_to": _NUM},
     "keep_range": {"edit_from": _NUM, "edit_to": _NUM},
     "shorten": {},
@@ -71,7 +72,7 @@ _OPTIONAL: dict[str, dict[str, Any]] = {
     "shorten": _SHORTEN_PROPS,
 }
 _OPS_TEXT = (
-    "edits in order: add, add_range, remove, move, trim, cut_range, keep_range, shorten, "
+    "edits in order: add, add_range, remove, move, trim, rename, cut_range, keep_range, shorten, "
     "fit_to (the whole video's length), tighten, order, sort, color (mode auto fixes dull, washed-out or tinted colors) or "
     "set_output ops"
 )
@@ -175,7 +176,8 @@ _JSON_TOOLS = [
     "get_moment {id}",
     "get_transcript {id, pad?}",
     "show_moments {ids, note?}",
-    "propose_edit {summary, answer?, ops (+color, set_output), suggestions?: [{label, ops}]}",
+    "propose_edit {summary, answer?, ops (+color, set_output, rename {id, label}), "
+    "suggestions?: [{label, ops}]}",
 ]
 
 
