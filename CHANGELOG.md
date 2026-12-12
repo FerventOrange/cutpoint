@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In Cut mode, "Play across the cut" shows a Fade between clips of two slow files on the first press: the first clip waits up to 5 s for the second (#1288).
 - An AI Chat add with its own start or end no longer leaves an edge inside a dialogue stretch or an event; the edge moves out and the summary says so (#1375).
 - AI Chat adds the moments when the model sends `order` for an empty sequence (#1372).
 - AI Chat keeps the number of a same-named file (`clip.mp4 (2)`) for the whole chat, even when a source is added ahead of it (#1291).

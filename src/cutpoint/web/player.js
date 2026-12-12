@@ -28,11 +28,13 @@ export const setWasIn = (on) => {
   wasIn = on;
 };
 
-function screenMsg(text) {
+export function screenMsg(text) {
   const el = $('#screenMsg');
   if (el.textContent !== text) el.textContent = text; // the same text again (a poll): not re-announced
   el.hidden = !text;
 }
+
+export const BUFFERING = 'Buffering…'; // the stage player waits for data, or "Play across the cut" holds clip 1 for clip 2 (holdForSpare)
 
 // A player that waits for data this long says why it may be slow (#1014), until it plays.
 const STALL_NOTE_MS = 5000;
@@ -540,10 +542,10 @@ export function bindPlayer() {
     if (t != null) seekTo(t);
   });
   onStage('canplay', () => {
-    screenMsg('');
+    screenMsg(S.seqPlay?.hold ? BUFFERING : ''); // clip 1 is there; a hold still waits for clip 2
     if (S.seqPlay?.wait) { // the clip's video the sequence waited for is ready
       S.seqPlay.wait = false;
-      v.play().catch(() => {});
+      if (!S.seqPlay.hold) v.play().catch(() => {}); // a hold starts it (holdForSpare)
     } else if (resumeAt && v.dataset.url !== resumeAt.url && current()?.source === resumeAt.source && pendingSeek == null && inLoaded(resumeAt.t, durOf(current()))) {
       resumeAt = null; // the file after the window playback stopped at: play on
       v.play().catch(() => showPlaying(false));
@@ -556,7 +558,7 @@ export function bindPlayer() {
   });
   onStage('timeupdate', () => document.hidden && seqCheck()); // frames stop in a hidden tab; timeupdate still fires
   onStage('waiting', () => {
-    screenMsg('Buffering…');
+    screenMsg(BUFFERING);
     watchStall();
   });
   onStage('pause', clearStall); // a pause while it waits: the user is not waiting for it
