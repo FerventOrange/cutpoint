@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from assistant_helpers import A, B
-from cutpoint.assistant import amounts, ops
+from assistant_helpers import A, B, FakeProvider, call, run
+from cutpoint.assistant import amounts, intent, ops
 from test_assistant_cut_range import PurePlanner
 from test_assistant_output import TimedPlanner
 
@@ -359,3 +359,138 @@ def test_a_fit_kept_from_before_a_removal_round_takes_none_of_its_pins(monkeypat
     assert out.range_removed == []
     assert "keep their edges" not in out.adjustments[0]
     assert "hidden clip" not in out.adjustments[0]
+
+
+# fit_to sets the length of the WHOLE edit: edge-trim and range wording is no such length, also
+# where the model's reading gives one (a local model reads "trim the first 5 min" as 300 s)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "trim the first 5 min",
+        "trim the last minute",
+        "cut the last minute",
+        "remove the opening 2 minutes",
+        "cut the ending 30 s",
+        "trim the last 1:00",
+        "keep only 2:00 to 3:00",
+        "keep only 2:00-3:00",
+        "keep only 2 to 3 minutes",
+    ],
+)
+def test_edge_trim_and_range_wording_is_no_length_of_the_edit(text: str) -> None:
+    regex = intent.Intent.from_regex(text)
+    assert regex.target_seconds is None and regex.length_excluded
+    model = intent.Intent(target_seconds=300.0)
+    assert intent.merge(regex, model).target_seconds is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "make it 60 seconds",
+        "cut it down to 90 seconds",
+        "make it 2-3 minutes long",
+        "make it 2 to 3 minutes",
+        "get it down from 4:00 to 2:30",
+        "shorten it from 5 to 3 minutes",
+        "cut the end, make it 1:30 to 2:00 long",
+        "make it 2 minutes, keep the first goal",
+        "make it 2 minutes and drop the last minute",
+        "trim the last minute so it's 3 min",
+    ],
+)
+def test_a_length_of_the_whole_edit_still_is_one(text: str) -> None:
+    regex = intent.Intent.from_regex(text)
+    assert not regex.length_excluded
+    assert intent.merge(regex, intent.Intent(target_seconds=300.0)).target_seconds == 300.0
+
+
+# a fit_to op where the message names only a part of the video is sent back once (the model of a
+# local setup reads "trim the first 5 min" as a length); hosted models never hit it
+FIT_300 = {"op": "fit_to", "seconds": 300}
+CUT_5 = {"op": "cut_range", "edit_from": 0, "edit_to": 5}
+
+
+def _kinds(turn: Any) -> list[str]:
+    return [e["kind"] for e in turn.view()["events"]]
+
+
+def test_a_fit_to_for_an_edge_trim_is_sent_back_once_and_the_second_reply_applied() -> None:
+    fake = FakeProvider(
+        [
+            call("propose_edit", summary="Fit", ops=[FIT_300]),
+            call("propose_edit", summary="Cut the start", ops=[CUT_5]),
+        ]
+    )
+    turn = run(fake, "trim the first 5 min")
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 2
+    assert "fit_to sets the length of the whole edit" in fake.requests[1]["messages"][-1]["content"]
+    assert _kinds(turn) == ["rejected", "proposal"]
+    assert turn.view()["events"][1]["ops"] == [CUT_5]
+
+
+def test_a_second_fit_to_after_the_send_back_goes_through() -> None:
+    fake = FakeProvider([call("propose_edit", summary="Fit", ops=[FIT_300])] * 3)
+    turn = run(fake, "keep only 2:00 to 3:00")
+    assert len(fake.requests) == 2  # sent back once, as the other send-backs of a turn
+    assert _kinds(turn) == ["rejected", "proposal"]
+
+
+def test_a_fit_to_for_a_length_or_a_cut_range_for_an_edge_trim_is_not_sent_back() -> None:
+    fake = FakeProvider([call("propose_edit", summary="Fit", ops=[FIT_300])])
+    turn = run(fake, "make it 5 minutes")
+    assert len(fake.requests) == 1 and "rejected" not in _kinds(turn)
+    fake = FakeProvider([call("propose_edit", summary="Cut the start", ops=[CUT_5])])
+    turn = run(fake, "trim the first 5 min")
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+
+
+NOT_A_PART = [
+    "make it 30 seconds longer",
+    "lengthen it by 20 s",
+    "make it 10 seconds shorter",
+    "make each clip 5 s",
+    "make every clip 8 seconds",
+    "cut 2 minutes from the intro",
+]
+
+
+@pytest.mark.parametrize("text", NOT_A_PART)
+def test_change_and_per_clip_wording_names_no_part_so_a_fit_to_is_not_sent_back(text: str) -> None:
+    assert not intent.Intent.from_regex(text).names_part
+    fake = FakeProvider(
+        [call("propose_edit", summary="Fit", ops=[{"op": "fit_to", "seconds": 40}])]
+    )
+    turn = run(fake, text)
+    assert turn.status == "done", turn.error
+    assert not any(
+        "fit_to sets the length of the whole edit" in str(r["messages"]) for r in fake.requests
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "trim the first 5 min",
+        "cut the last minute",
+        "keep only 2:00 to 3:00",
+        "keep only 2 to 3 minutes",
+    ],
+)
+def test_edge_and_range_wording_names_a_part(text: str) -> None:
+    regex = intent.Intent.from_regex(text)
+    assert regex.names_part
+    assert intent.merge(regex, intent.Intent(target_seconds=300.0)).names_part
+
+
+def test_the_page_line_of_the_edge_send_back_is_plain() -> None:
+    fake = FakeProvider(
+        [
+            call("propose_edit", summary="Fit", ops=[FIT_300]),
+            call("propose_edit", summary="Cut the start", ops=[CUT_5]),
+        ]
+    )
+    turn = run(fake, "trim the first 5 min")
+    page = turn.view()["events"][0]["text"]
+    assert "you named a part of it" in page and "fit_to" not in page

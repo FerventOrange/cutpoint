@@ -47,6 +47,12 @@ OUTPUT_NOT_ASKED = (
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
 CUT_BY = ("shorten", "cut_range", "keep_range", "fit_to")  # ops where code picks a cut's edges
 FIT_OFF = 0.15  # a fit_to this far off the length asked is sent back once, naming it
+FIT_EDGE = (
+    "fit_to sets the length of the whole edit, which the user did not ask for: for the first or "
+    'last N use {"op": "cut_range", "edit_from": ..., "edit_to": ...}, for X to Y keep_range; '
+    "propose again."
+)  # a fit_to op sent back once where the message names only a part of the video
+FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part of it; asked again."
 
 
 class Proposing(TurnHost):
@@ -800,6 +806,12 @@ class Proposing(TurnHost):
             page.append(
                 f"The proposal fit the edit to {off[0]:g} s, not the {target:g} s asked; asked again."
             )
+        # a fit_to op where every length of the message names a part of the video ("trim
+        # the first 5 min", "keep only 2:00 to 3:00"): asked once, the second proposal goes through
+        if fits and not target and self.intent.names_part and "fit_edge" not in self._sent_back:
+            self._sent_back.add("fit_edge")
+            notes.append(FIT_EDGE)
+            page.append(FIT_EDGE_PAGE)
         if by_length and gap and "summary" not in self._sent_back:
             self._sent_back.add("summary")
             notes.append(gap)

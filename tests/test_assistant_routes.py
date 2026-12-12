@@ -104,7 +104,9 @@ def test_a_range_cut_is_applied_as_made_but_never_rebased(
 ) -> None:
     _p, seq, _ids = proj
     use(monkeypatch, FakeProvider([call("propose_edit", summary="Cut the start", ops=[cut])]))
-    prop = ask(ui_client, "cut the first 3 seconds", seq)["events"][-1]
+    # a fit_to for "cut the first 3 seconds" is sent back once: ask for the length it fits
+    text = "make it 12 seconds" if cut["op"] == "fit_to" else "cut the first 3 seconds"
+    prop = ask(ui_client, text, seq)["events"][-1]
     assert prop["kind"] == "proposal", prop
     url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
     res = ui_client.post(url, json={"segments": seq[1:]})  # its edit times were of seq

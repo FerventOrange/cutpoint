@@ -573,9 +573,23 @@ _ANY_CLOCK = re.compile(r"(?<![\w:.])\d{1,2}:[0-5]\d(?![\w:])")
 # Before a length: a place or a part of the video in English ("at 3 minutes", "the first 5
 # minutes", "after 2 minutes"); before a clock time also "around 4:20", "from 1:30"
 _AT = r"\b(?:at|after|before|until|till)\s+"
-_PLACE = re.compile(rf"(?:{_AT}|\bthe\s+(?:first|last|opening|final|next)\s+)$", re.I)
+_EDGE = r"(?:first|last|opening|closing|final|ending|beginning|next)"
+_PLACE = re.compile(rf"(?:{_AT}|\bthe\s+{_EDGE}\s+)$", re.I)
+# "the last minute", "the final second": an edge of the video with no number, no length of it
+_EDGE_UNIT = re.compile(rf"\bthe\s+{_EDGE}\s+(?:minutes?|mins?|seconds?|secs?)\b", re.I)
+# A range of the video ("keep only 2:00 to 3:00", "remove 2 to 3 minutes"): a keep, cut, remove,
+# delete, trim or drop verb directly before it (no "it": "make it 2 to 3 minutes", "get it down
+# from 4:00 to 2:30" ask for a length) and no length word after it ("2-3 minutes long")
+_RANGE_VERB = r"\b(?:keep|only|cut|remove|delete|trim|drop)\s+(?:(?:only|just|from)\s+)*"
+_RANGE_SEP = r"\s*(?:to|until|till|through|[-\u2013])\s*"
+_RANGE_BEFORE = re.compile(rf"{_RANGE_VERB}{_NUM}(?::[0-5]\d)?{_RANGE_SEP}$", re.I)
+_RANGE_VERB_END = re.compile(rf"{_RANGE_VERB}$", re.I)
+_CLOCK_RANGE_AFTER = re.compile(rf"{_RANGE_SEP}\d{{1,2}}:[0-5]\d", re.I)
+_LENGTH_AFTER = re.compile(r"\s*(?:long|in length|total|overall|in all|altogether)\b", re.I)
 _AT_PLACE = re.compile(rf"{_AT}$", re.I)  # a moment's place only ("the clip at 3 minutes")
-_CLOCK_PLACE = re.compile(r"\b(?:at|around|near|after|before|from|until|till)\s+$", re.I)
+_CLOCK_PLACE = re.compile(
+    rf"\b(?:at|around|near|after|before|from|until|till)\s+$|\bthe\s+{_EDGE}\s+$", re.I
+)
 # After a length: the part it is taken from ("2 minutes from the intro", "10 s off the end")
 _TAKEN_FROM = re.compile(r"\s+(?:from|off|out\s+of)\b", re.I)
 
@@ -610,6 +624,17 @@ def _last_words(text: str, n: int) -> int:
     return len(parts[0]) if len(parts) > n else 0
 
 
+def _clock_range_start(text: str, before: str, end: int) -> bool:
+    """Whether the clock time that ends at ``end`` starts a range of the video ("keep only 2:00
+    to 3:00"): a range verb directly before it and no length word after the range."""
+    to = _CLOCK_RANGE_AFTER.match(text, end)
+    return bool(
+        to
+        and _RANGE_VERB_END.search(before, _last_words(before, 5))
+        and not _LENGTH_AFTER.match(text, to.end())
+    )
+
+
 # Read up to five times per message (Intent.from_regex). Per length, the checks of the text
 # before it search only from where a match can start: from the window start, a message with many
 # lengths took a second (#1408).
@@ -636,6 +661,10 @@ def _set_aside(text: str) -> tuple[bool, bool]:
                 )
                 or _PER_CLIP_STRICT.search(before)
                 or _PLACE.search(before, _last_words(before, 2))
+                or (
+                    _RANGE_BEFORE.search(before, _last_words(before, 5))
+                    and not _LENGTH_AFTER.match(text, m.end())
+                )
                 or _PER_CLIP_AFTER.match(text, m.end())
                 or _TAKEN_FROM.match(text, m.end())
                 or (not m.group(2).lower().startswith("m") and _clips_before(before))
@@ -647,10 +676,66 @@ def _set_aside(text: str) -> tuple[bool, bool]:
             bool(
                 _CHANGE.search(before, _last_word(before))
                 or _CLIP_REF.search(before)
-                or _CLOCK_PLACE.search(before, _last_words(before, 1))
+                or _CLOCK_PLACE.search(before, _last_words(before, 2))
+                or (
+                    _RANGE_BEFORE.search(before, _last_words(before, 5))
+                    and not _LENGTH_AFTER.match(text, m.end())
+                )
+                or _clock_range_start(text, before, m.end())
             )
         )
+    found.extend(True for _ in _EDGE_UNIT.finditer(text))
     return any(found), bool(found) and all(found)
+
+
+# The edge of the video before a length ("the first 5 minutes"): _PLACE without its "at" and
+# "after" places
+_EDGE_PLACE = re.compile(rf"\bthe\s+{_EDGE}\s+$", re.I)
+
+
+@state.register_cache
+@lru_cache(maxsize=4)
+def names_part(text: str) -> bool:
+    """Whether every length in English units or clock time in ``text`` is set aside only as a
+    part of the video: an edge ("trim the first 5 minutes", "the last minute") or a range ("keep
+    only 2:00 to 3:00"), none as a change ("30 s longer"), a clip's length ("each clip 5 s") or a
+    part taken from it ("cut 2 minutes from the intro"). False without any length."""
+    found: list[bool] = []
+    one_clip = bool(_ONE_CLIP_HINT.search(text))
+    for m in _NUM_UNIT.finditer(text):
+        before = text[max(0, m.start() - _LOOKBACK) : m.start()]
+        part = _EDGE_PLACE.search(before, _last_words(before, 2)) or (
+            _RANGE_BEFORE.search(before, _last_words(before, 5))
+            and not _LENGTH_AFTER.match(text, m.end())
+        )
+        other = (
+            _CHANGE.search(before, _last_word(before))
+            or _CLIP_REF.search(before)
+            or (one_clip and _names_clip_before(before))
+            or _PER_CLIP_STRICT.search(before)
+            or _PER_CLIP_AFTER.match(text, m.end())
+            or _TAKEN_FROM.match(text, m.end())
+            or (not m.group(2).lower().startswith("m") and _clips_before(before))
+        )
+        found.append(bool(part and not other))
+    for m in _ANY_CLOCK.finditer(text):
+        before = text[max(0, m.start() - _LOOKBACK) : m.start()]
+        part = (
+            _EDGE_PLACE.search(before, _last_words(before, 2))
+            or (
+                _RANGE_BEFORE.search(before, _last_words(before, 5))
+                and not _LENGTH_AFTER.match(text, m.end())
+            )
+            or _clock_range_start(text, before, m.end())
+        )
+        found.append(
+            bool(
+                part
+                and not (_CHANGE.search(before, _last_word(before)) or _CLIP_REF.search(before))
+            )
+        )
+    found.extend(True for _ in _EDGE_UNIT.finditer(text))
+    return bool(found) and all(found)
 
 
 def excludes_length(text: str) -> bool:
@@ -1072,7 +1157,7 @@ class Intent:
     (an export setting named, :func:`outputs`, counts): an advice question cancels it where a
     turn uses it (``Turn._asks_edit``), not here.
 
-    ``length_excluded`` (:func:`excludes_length`), ``trim_excluded`` (:func:`excludes_removal`) and
+    ``length_excluded`` (:func:`excludes_length`), ``names_part`` (:func:`names_part`), ``trim_excluded`` (:func:`excludes_removal`) and
     ``advice_default`` (:func:`advice_by_default`) and ``question`` (the message ends in a question mark)
     record how the regexes read the message, for :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
     ``cut_seconds`` (:func:`cut_seconds`) and ``clip_seconds`` (:func:`clip_seconds`) are the
@@ -1091,6 +1176,7 @@ class Intent:
     mix: bool = False
     dialogue: bool = False
     length_excluded: bool = False
+    names_part: bool = False
     advice_default: bool = False
     question: bool = False
     asks: bool = (
@@ -1120,6 +1206,7 @@ class Intent:
             clear=wants_clear(text),
             dialogue=names_dialogue(text),
             length_excluded=excludes_length(text),
+            names_part=names_part(text),
             advice_default=advice_by_default(text),
             question=ends_question(text),
             asks=asks_question(text),
@@ -1176,6 +1263,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         mix=model.mix,
         dialogue=regex.dialogue or model.dialogue,
         length_excluded=regex.length_excluded,
+        names_part=regex.names_part,
         advice_default=regex.advice_default and not overruled,
         question=regex.question,
         asks=regex.asks,
