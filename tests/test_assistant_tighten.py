@@ -754,3 +754,11 @@ def test_an_every_pause_turn_gets_the_word_level_rule_and_a_cut_of_seconds_wins(
 def test_the_ops_list_shows_tighten_without_max_pause_or_mode() -> None:
     line = next(x for x in context.RULES.splitlines() if '"tighten"' in x)
     assert "max_pause" not in line and "mode" not in line
+
+
+def test_a_pause_split_by_an_event_counts_as_one_pause() -> None:
+    words = [word(10.0, 10.5), word(10.6, 11.0), word(16.0, 16.5), word(16.6, 17.0)]
+    planner = Planner({A: words}, {A: [(13.0, 14.0, "event")]})
+    out = tighten([row()], planner=planner)
+    assert len(out.after) == 3  # the 5 s pause became two cuts around the event
+    assert out.adjustments[0].startswith("Tightened 1 clip: cut 1 pause over 1 s, ")
