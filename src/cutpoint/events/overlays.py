@@ -1194,10 +1194,15 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
         return [], stats
     events = []
     rotating = 0
+    times = [float(t) for t, _ in reads]
+    gap = float(np.median(np.diff(times))) if len(times) > 1 else 0.0
+    # Reads at least LT_GAP_S apart (keyframes) can never hold a run under LT_GAP_S: scale the gap
+    # as gauges do. Denser footage keeps LT_GAP_S, so its output does not change.
+    run_gap = max(LT_GAP_S, GAUGE_RUN_GAPS * gap) if gap >= LT_GAP_S else LT_GAP_S
     for first, idx in come:
         runs: list[list[int]] = []
         for i in idx:
-            if runs and float(reads[i][0]) - float(reads[runs[-1][-1]][0]) < LT_GAP_S:
+            if runs and float(reads[i][0]) - float(reads[runs[-1][-1]][0]) < run_gap:
                 runs[-1].append(i)
             else:
                 runs.append([i])

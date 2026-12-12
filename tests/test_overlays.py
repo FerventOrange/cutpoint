@@ -927,6 +927,17 @@ def test_numbers_are_no_lower_third() -> None:
     assert overlays.lower_thirds("lt", _lt_reads(shown))[0] == []
 
 
+def test_a_lower_third_is_an_event_when_reads_are_9_s_apart() -> None:
+    """Bug #1764: lower-thirds need reads less than LT_GAP_S apart, so footage whose keyframes
+    are 8 s or more apart never gave one; the gap now scales with the read spacing."""
+    shown = {18, 27}
+    reads = [
+        [float(t), [["Jane Doe Host", 0.9, 100.0]] if t in shown else []] for t in range(0, 90, 9)
+    ]
+    events, _ = overlays.lower_thirds("lt", reads)
+    assert [(e["t"], e["end"], e["text"]) for e in events] == [(18.0, 27.0, "Jane Doe Host")]
+
+
 # --------------------------------------------------------------------------- styles and the boost
 
 
