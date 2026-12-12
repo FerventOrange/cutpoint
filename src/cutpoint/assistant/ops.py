@@ -10,6 +10,11 @@ Ops (positions count from 1):
 * ``{"op": "add", "id", "at"?, "start"?, "end"?, "exact"?}``: a moment into the sequence
   (default: last, the moment's own range). ``"exact": true`` (the chat sets it on an add at a
   find_words edge) makes the row exact, as an ``add_range`` row, unless its edges were ignored.
+  Without it, an edge given in a dialogue stretch or an event and its reaction (``planner``)
+  moves to the span's nearer side, however far, within the source (:func:`amounts.leave`,
+  #1375), unless that leaves the clip under :data:`MIN_EXPORT_S` (or flips it), or runs it into
+  an exact clip of the source it did not overlap: then those edges stay as asked, with a note
+  and a line for the user.
 * ``{"op": "add_range", "source", "start", "end", "at"?, "label"?}``: an exact source range
   (a word splice), not tied to a moment: any range of a project source, as often as asked. Its
   row has ``"exact": true``: the export cuts it at exactly ``start`` and ``end`` (no tails,
@@ -526,6 +531,24 @@ def _apply(
                 exact = op.get("exact")
                 if exact is not None and not isinstance(exact, bool):
                     raise OpsError(f"{where}: exact must be true or false")
+                moves: list[str] = []
+                if planner is not None and not exact and (start, end) != (None, None):
+                    # a plain edge leaves a dialogue stretch or an event for its nearer side,
+                    # however far: the export's speech pass moves it out of an utterance only
+                    places, src = _Places(planner, (), exact=False), cand["source"]
+                    out = {
+                        e: c
+                        for e, v in (("start", start), ("end", end))
+                        if v is not None
+                        and (c := amounts.leave(v, places.held(src), places.talk(src)))
+                    }
+                    if out:
+                        shifted, told, said_notes = _add_out_of_spans(
+                            out, rows, src, (first, last), durations.get(src), said
+                        )
+                        start, end = shifted.get("start", start), shifted.get("end", end)
+                        moves += told
+                        notes += said_notes
                 label = lb if isinstance(lb := cand.get("label"), str) else ""
                 given = list(rows)
                 if sid in origin:  # removed earlier in the proposal: its overlap is not the add's
@@ -549,8 +572,9 @@ def _apply(
                     if pins.refused:
                         raise OpsError(f"{where}: {REPLAYS_PLAIN}")
                     range_removed += pins.dropped
-                    if pins.said():
-                        adjustments.append(f"Added: {'; '.join(pins.said())}.")
+                    moves += pins.said()
+                if moves:
+                    adjustments.append(f"Added: {'; '.join(moves)}.")
             elif kind == "add_range":
                 rows.insert(*_range_row(op, rows, durations, where))
             elif kind == "remove":
@@ -692,6 +716,65 @@ def _apply(
 
 
 StickyEdge = tuple[str, str, float]  # (source, "start" | "end", source seconds)
+
+
+def _add_out_of_spans(
+    out: Mapping[str, amounts.Cut],
+    rows: Sequence[dict[str, Any]],
+    source: str,
+    asked: tuple[float, float],
+    duration: float | None,
+    said: str,
+) -> tuple[dict[str, float], list[str], list[str]]:
+    """``(edges, lines, notes)`` of an ``add``'s edges ``out`` of the dialogue stretches and
+    events they fell in (:func:`amounts.leave`; the clip ``asked`` from-to): the edges that move,
+    kept within the source, and the user's line and the model's note on each. An edge whose move
+    would run into an exact clip of ``source`` in ``rows`` the asked clip did not overlap stays as
+    asked, and so do the edges that would leave the clip under :data:`MIN_EXPORT_S` or flip it
+    (#1375)."""
+    limit = math.inf if duration is None else duration
+    out = {e: replace(c, t=min(max(c.t, 0.0), limit)) for e, c in out.items()}
+    first, last = asked
+    lines: list[str] = []
+    notes: list[str] = []
+
+    def walls(a: float, b: float) -> bool:
+        return any(
+            r.get("exact") and r["source"] == source and r["start"] < b and a < r["end"]
+            for r in rows
+        )
+
+    def kept(edges: Sequence[str], why: str) -> None:
+        kinds = dict.fromkeys(KEPT_WHOLE[k] for e in edges for k in out[e].kinds)
+        given = " and ".join(f"{e} {out[e].asked:g}" for e in edges)
+        notes.append(
+            f"{said}: {given} kept as asked inside {' and '.join(kinds)} "
+            f"(moving out of it would {why})"
+        )
+        lines.append(
+            f"{' and '.join(edges)} kept as asked inside {' and '.join(kinds)}; "
+            f"moving out would {why}"
+        )
+
+    walled = [
+        e
+        for e in out
+        if not walls(first, last)
+        and walls(*((out[e].t, last) if e == "start" else (first, out[e].t)))
+    ]
+    if walled:
+        kept(walled, "run into an exact clip next to it")
+    go = {e: c for e, c in out.items() if e not in walled}
+    new = (go["start"].t if "start" in go else first, go["end"].t if "end" in go else last)
+    if go and too_short(*new):  # under the shortest clip, or flipped
+        kept(list(go), f"leave the clip under {MIN_EXPORT_S:g} s")
+        go = {}
+    lines += [
+        f"{e} moved {c.t - c.asked:+.1f} s {_snap_why(c)}"
+        for e, c in go.items()
+        if abs(c.t - c.asked) >= 0.05
+    ]
+    return {e: c.t for e, c in go.items()}, lines, notes
 
 
 def _sticky_edges(rows: list[dict[str, Any]]) -> set[StickyEdge]:

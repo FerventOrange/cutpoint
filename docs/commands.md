@@ -2436,7 +2436,7 @@ cut's edges) and saves the result in `ui/review.json`, keeping its target length
 any other key. An op names a moment by its id (`h001`, as `clips --ids` takes it) or a
 sequence row by its `id` from `sequence show`. The ops:
 
-- `{"op": "add", "id", "at"?, "start"?, "end"?}`; `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
+- `{"op": "add", "id", "at"?, "start"?, "end"?}` (on a plain clip, an edge that would fall in a dialogue stretch or event moves to the span's nearer edge); `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
   `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "rename", "id", "label"}` (the
   clip's new name, trimmed, 1-200 characters of one line, as a rename in `cutpoint ui`; the exported
   file name is its slug); `{"op": "trim", "id", "start"?, "end"?}`

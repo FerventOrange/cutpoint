@@ -246,7 +246,7 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
       {"op": "trim", "id": "h002", "end": 1219.5}, {"op": "cut_range", "edit_from": 30, "edit_to": 34.5}]
      ```
 
-     `add` (`id`, `at`?, `start`?, `end`?), `add_range` (`file`, `start`, `end`, `at`?: an
+     `add` (`id`, `at`?, `start`?, `end`?; without `exact` an edge that would fall in a dialogue stretch or event moves to the span's nearer edge), `add_range` (`file`, `start`, `end`, `at`?: an
      exact source range), `remove` (`id`), `move` (`id`, `to`), `rename` (`id`, `label`: the clip's new name, 1-200
      characters of one line, as a rename in `cutpoint ui`; the exported file name is its slug), `trim` (`id`, `start`?,
      `end`? in source seconds, or `start_delta`/`end_delta`; without `exact` the edges it moves are sticky), `cut_range`/`keep_range`
