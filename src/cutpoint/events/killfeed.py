@@ -162,7 +162,9 @@ class OcrParams:
 # kill words and phrases, a combining mark is part of its letter, camelCase splits in any script
 # and names, texts, kill words and phrases compare without accents (#1095); ASCII text gives
 # the same events
-GENERIC_VERSION = 46
+# 47: an icon line's bracket groups are its vehicles, pale text far over the gap at the start of
+# its victim's name is left out, and "*TAG*" is a clan tag (#1349)
+GENERIC_VERSION = 47
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 

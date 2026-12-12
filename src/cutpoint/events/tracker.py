@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from cutpoint.events.feed_parser import _alnum_len, _fold, norm, similar
+from cutpoint.events.feed_parser import _alnum_len, _fold, kill_text, norm, similar
 from cutpoint.events.text import alnum_tokens, has_letter_run, letter_runs
 
 # --------------------------------------------------------------------------- tracking
@@ -25,6 +25,7 @@ FUZZY = 0.8  # SequenceMatcher ratio for phrase / dedupe matches
 PERSIST_S = 8.0  # an entry seen again within this is the same event
 # Kill lines tracked by their two names: icon lines and the kills of a clock-stamped log
 LINE_ENTRIES = ("icon", "text")
+VEHICLES = ("killer_vehicle", "victim_vehicle")
 # Two reads of an icon kill line's name are one name when the shorter shares a run of
 # ICON_PART of its characters with the longer (a cut read with noise at the cut)
 ICON_PART = 0.8
@@ -79,6 +80,11 @@ ANNOUNCE_MIN_GAP_S = 30.0
 ANNOUNCE_PART_S = 600.0
 ANNOUNCE_MIN_PARTS = 4
 ANNOUNCE_WORD_LETTERS = 4  # a word of 4 letters or more, any script (a letter's marks are in it)
+
+
+def _read_info(fields: dict[str, Any]) -> dict[str, Any]:
+    """What a kill line's read keeps besides its count: its names' colours and vehicles."""
+    return {k: fields.get(k) for k in ("killer_hue", "victim_hue", *VEHICLES)}
 
 
 class EventTracker:
@@ -206,15 +212,22 @@ class EventTracker:
         glued on, seen once, does not win; both names from one read, so two bad splits are
         not combined; a tie keeps the earlier read). Only reads of one line
         (:meth:`_same_line`) get here. Measured on one VOD: a cut read ("dramati", 0.95)
-        often has a higher confidence than the whole line ("dramatic_rail39", 0.91)."""
+        often has a higher confidence than the whole line ("dramatic_rail39", 0.91). The
+        vehicles are those of that read, or of the most seen read that has one (#1349)."""
         read = (fields.get("killer"), fields.get("victim"))
-        hues = {k: fields.get(k) for k in ("killer_hue", "victim_hue")}
         # a kill first read with no entry (a log row before its clock showed) has no reads yet
-        e.setdefault("_reads", {}).setdefault(read, {"n": 0} | hues)["n"] += 1
+        seen = e.setdefault("_reads", {}).setdefault(read, {"n": 0} | _read_info(fields))
+        seen["n"] += 1
+        for k in VEHICLES:
+            seen[k] = seen[k] or fields.get(k)
         killer, victim = EventTracker._best_read(e["_reads"])
         best = e["_reads"][(killer, victim)]
-        e |= {"killer": killer, "victim": victim, "text": f"{killer} > {victim}"}
         e |= {k: best[k] for k in ("killer_hue", "victim_hue")}
+        by_count = sorted(e["_reads"].values(), key=lambda r: -r["n"])
+        for k in VEHICLES:
+            e[k] = best[k] or next((r[k] for r in by_count if r[k]), None)
+        e |= {"killer": killer, "victim": victim}
+        e["text"] = kill_text(e)
 
     def see(
         self, t: float, etype: str, key: str, exclusive: bool = False, **fields: Any
@@ -296,8 +309,7 @@ class EventTracker:
         }
         if fields.get("entry") in LINE_ENTRIES:  # the reads of a kill line (_most_complete)
             read = (fields.get("killer"), fields.get("victim"))
-            hues = {k: fields.get(k) for k in ("killer_hue", "victim_hue")}
-            ev["_reads"] = {read: {"n": 1} | hues}
+            ev["_reads"] = {read: {"n": 1} | _read_info(fields)}
             ev["_raws"] = {flat} if flat else set()
             if wide is not None:
                 self._see_wide(ev, wide)

@@ -1039,8 +1039,8 @@ def test_a_text_row_without_a_gap_is_still_a_notice(h: int) -> None:
 def _pale_bracket_row() -> tuple[np.ndarray, str, list[float], list[float]]:
     """One feed row (invented names; the victim has a tag in brackets) read twice with the same raw text and pixels but two sets
     of character positions: the first cuts it right, the second cuts the killer inside its name
-    ("Corva|@Tilbury") and leads the victim with the pale weapon text, whose bracket group
-    makes the victim's name drop to "Hx7"."""
+    ("Corva|@Tilbury") and leads the victim with the pale weapon text, which is left out of the
+    victim's name as far over the gap (#1349; before it, its bracket group made the name "Hx7")."""
     killer, shell, victim = "Corva@Tilbury", "Hx7(Ap)", "Brisko(Fen4)"
     wa = PITCH * len(killer) + 10
     gap = ICON_W + 20 + PITCH * len(shell) + 15
@@ -1076,7 +1076,8 @@ def test_a_row_read_again_with_another_cut_stays_one_kill() -> None:
         tracker.keep_alive(tracker.events, t + 1.0)  # the row stays on screen between reads
     # the cuts differ (the test would prove nothing otherwise), the raw text does not
     assert reads[0]["killer"] == "Corva@Tilbury" and reads[0]["victim"] == "Brisko"
-    assert len(reads[1]["killer"]) == 5 and reads[1]["victim"] == "Hx7"
+    # the pale weapon text over the gap is no part of the victim's name in either read (#1349)
+    assert len(reads[1]["killer"]) == 5 and reads[1]["victim"] == "Brisko"
     assert reads[0]["raw"] == reads[1]["raw"]
     kills = [e for e in tracker.events if e["type"] == "kill"]
     assert len(kills) == 1
