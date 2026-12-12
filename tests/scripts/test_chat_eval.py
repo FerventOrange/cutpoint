@@ -243,6 +243,16 @@ def test_text_tool_intent_and_request_checks() -> None:
     assert ce.check_max_requests(0, out) == "1 requests"
 
 
+def test_a_ranking_card_counts_as_a_preview_ranking_call() -> None:
+    """#1371: a preview that showed its card leaves a ``ranking`` event, not a ``tool`` one."""
+    out = outcome(None, [{"kind": "ranking", "style": "funny", "from": "gaming"}])
+    assert ce.check_tools_required([{"name": "preview_ranking"}], out) is None
+    assert ce.check_tools_required([{"name": "preview_ranking", "style": "funny"}], out) is None
+    assert "no tool call" in ce.check_tools_required([{"name": "find_moments"}], out)
+    assert ce.check_tools_forbidden(["preview_ranking"], out) == "called ['preview_ranking']"
+    assert ce.check_tools_required([{"name": "preview_ranking"}], outcome(None)) is not None
+
+
 def test_evaluate_fails_a_turn_that_did_not_finish() -> None:
     bad = outcome(None, status="failed", error="model timed out")
     assert ce.evaluate({"outcome": "proposal"}, bad) == {"turn": "failed: model timed out"}

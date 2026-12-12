@@ -128,7 +128,7 @@ frames, is a results screen's line and is dropped. The labels are saved in the p
 and `label` on the regions, `discovery.label_v` their version), so this runs once per game. A
 discovered preset labelled by an older version is discovered again once, the next time the vision
 model answers (your `player_tags`, phrases and `feed` keys are kept, the old file is kept as
-`<game>.json.before-label<version>`, `--json` warning `preset_relabelled`); without a model it stays as it is. The preset of a game with a `kill_feed` region also gets
+`<game>.json.before-label<version>`, `--json` warning `preset_relabelled`); without a model it stays as it is. A call that times out is skipped, and 2 in a row stop the calls for that game; such a discovery gives the `discovery_timed_out` warning and is discovered again on the next run where the model answers (up to 3 tries per preset and model; delete the preset to try again). The preset of a game with a `kill_feed` region also gets
 `"feed": {"row_notices": true}`, so icon lines in it are read as kills. It runs whenever the vision model
 answers: a local Ollama, or an Ollama on another machine or a hosted provider only with your
 Vision consent (otherwise the `vision_consent_needed` warning). Without a model an INFO line says
@@ -374,7 +374,10 @@ Without a preset (or with one that sets no `kill_words`), these generic kill wor
 `has crashed`, `wrecked`, `set afire`, ...) are not default words, so `Kip shot down Alder` is not
 read unless a preset's `kill_words` lists the word (`"crashed": "crash"` for a crash verb). Region
 discovery does not learn kill words: write them into the preset's `feed`. A name's bracket group
-(`Kip (Tiger II)`) is kept as the vehicle of the kill only with the preset's own `kill_words`.
+(`Kip (Tiger II)`) is kept as the vehicle of the kill only with the preset's own `kill_words`. On an
+icon feed (`Kip (Tiger II) [icon] Alder (Zeta)`, no kill word) the groups are always the
+`killer_vehicle` and `victim_vehicle`, and pale text after the icon that OCR glued to the victim's
+name (a weapon's name) is left out of it.
 
 A clock-stamped log
 (`2:20 Name destroyed` over a wrapped line) is joined into one row first; only the kill words read

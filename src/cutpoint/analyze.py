@@ -179,9 +179,11 @@ WAV_HEADER = 44
 MIX_FILE = "audio16k-tracks.json"
 # Written next to the analysis WAV once it is read on the container's clock (a gap in the
 # timestamps is silence, ffmpeg_utils.AUDIO_CLOCK, #1056); a WAV without it is checked once.
-# Version 2: an MPEG-TS/PS WAV keeps the delay of audio that starts after the video (#1064)
+# Version 2: an MPEG-TS/PS WAV keeps the delay of audio that starts after the video (#1064).
+# Version 3: a WAV mixing several tracks keeps the delay of a track that starts after another
+# (#1724)
 CLOCK_FILE = "audio16k-clock.json"
-CLOCK_VERSION = 2
+CLOCK_VERSION = 3
 # A TS/PS WAV of an older version is extracted again when its audio starts this much (s) or more
 # after the video: it starts that much early (#1064)
 CLOCK_DELAY_S = 0.1
@@ -515,7 +517,9 @@ def _audio_clock(
     reported, is kept.
     A WAV of an MPEG-TS/PS whose audio starts :data:`CLOCK_DELAY_S` or more after the video,
     made before :data:`CLOCK_VERSION` 2, left out that delay (:func:`_delay_lost`): it is
-    removed the same way. Otherwise :data:`CLOCK_FILE` is written, so the check is made once.
+    removed the same way, as is a WAV made before version 3 that mixes a track starting
+    :data:`CLOCK_DELAY_S` or more after another one (:func:`_offset_lost`). Otherwise
+    :data:`CLOCK_FILE` is written, so the check is made once.
     ``info`` is the probe of the file the WAV is read from (the copy of a repaired source);
     the WAV is measured against the end of the ``tracks`` it mixes (:func:`_audio_end`).
     """
@@ -524,7 +528,8 @@ def _audio_clock(
         return
     mark = cdir / CLOCK_FILE
     record = (cache.load_json(mark) or {}) if mark.exists() else None
-    if isinstance(record, dict) and record.get("version") == CLOCK_VERSION:
+    version = record.get("version") if isinstance(record, dict) else None
+    if version == CLOCK_VERSION:
         return
     if record is None:  # before the clock file: the gap check
         short = (_audio_end(info, tracks) - offset) - wav_duration(wav)
@@ -533,9 +538,15 @@ def _audio_clock(
             why = f"left out {short:.1f} s where the timestamps jump"
             _purge_audio(src, cdir, why, extra=(READ_ERRORS_FILE,))
             return  # gone: its extract writes the record; kept: the next run checks again
-    delay = _delay_lost(src, info)
-    if delay:
-        _purge_audio(src, cdir, f"started {delay:.2f} s early (its sound starts after the picture)")
+    if not (isinstance(version, int) and version >= 2):
+        delay = _delay_lost(src, info)
+        if delay:
+            why = f"started {delay:.2f} s early (its sound starts after the picture)"
+            _purge_audio(src, cdir, why)
+            return
+    lost = _offset_lost(info, offset, tracks)
+    if lost:
+        _purge_audio(src, cdir, f"put an audio track {lost:.2f} s early (it starts later)")
         return
     _write_clock(cdir)
 
@@ -549,6 +560,23 @@ def _delay_lost(src: Path, info: MediaInfo) -> float:
         return 0.0
     repaired = stage.timeline_copy(str(remap_source(src))) is not None
     return delay if ts_clock(info) or repaired else 0.0
+
+
+def _offset_lost(info: MediaInfo, offset: float, tracks: Sequence[int] | None) -> float:
+    """How far (s) an analysis WAV of ``info`` read from ``offset``, made before
+    :data:`CLOCK_VERSION` 3, put a track it mixes early: the mix lined its ``tracks`` (None:
+    every track) up at their first samples, so a track that starts :data:`CLOCK_DELAY_S` or more
+    after another one lost that delay (#1724); 0 otherwise, one track included."""
+    starts = info.astarts
+    picked = [
+        max(starts[i], offset)
+        for i in (range(len(starts)) if tracks is None else tracks)
+        if i < len(starts)
+    ]
+    if len(picked) < 2:
+        return 0.0
+    lost = max(picked) - min(picked)
+    return lost if lost >= CLOCK_DELAY_S else 0.0
 
 
 def _write_clock(cdir: Path) -> None:

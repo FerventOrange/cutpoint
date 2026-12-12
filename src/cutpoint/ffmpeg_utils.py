@@ -528,6 +528,9 @@ class MediaInfo:
     rotation: int = 0
     # Where the earliest audio stream starts (s, from the container start); 0 without audio.
     astart: float = 0.0
+    # Where each audio stream starts (s, from the container start), in track order; empty
+    # without audio.
+    astarts: tuple[float, ...] = ()
 
     @property
     def stored_width(self) -> int:
@@ -656,11 +659,10 @@ def _probe(path: Path) -> MediaInfo:
     a0 = audios[0] if audios else {}
     # ``-ss`` seeks from the container start, so a stream starting late ends that much later
     f_start = float(data.get("format", {}).get("start_time") or 0)
+    a_starts = tuple(float(s.get("start_time") or f_start) - f_start for s in audios)
     a_ends = tuple(
-        float(s.get("start_time") or f_start) - f_start + float(s["duration"])
-        if s.get("duration")
-        else None
-        for s in audios
+        t0 + float(s["duration"]) if s.get("duration") else None
+        for t0, s in zip(a_starts, audios, strict=True)
     )
     known = [e for e in a_ends if e is not None]
     audio_duration = max(known) if audios and len(known) == len(audios) else None
@@ -695,7 +697,8 @@ def _probe(path: Path) -> MediaInfo:
         vstart=float(video.get("start_time") or f_start) - f_start,
         fstart=f_start,
         container=str(data.get("format", {}).get("format_name") or ""),
-        astart=min((float(a.get("start_time") or f_start) - f_start for a in audios), default=0.0),
+        astart=min(a_starts, default=0.0),
+        astarts=a_starts,
         vindex=int(video.get("index") or 0),
         rotation=rotation,
     )
@@ -790,33 +793,44 @@ def _color_tag(stream: dict[str, Any], key: str) -> str | None:
     return None if value in ("", "unknown") else value
 
 
-def audio_mix_filter(n_streams: int, input_idx: int = 0) -> str | None:
-    """Return a filter mixing all audio tracks (e.g. game + separate mic track).
-
-    Returns ``None`` when there is at most one audio stream.
-    """
-    if n_streams < 2:
-        return None
-    ins = "".join(f"[{input_idx}:a:{i}]" for i in range(n_streams))
-    return f"{ins}amix=inputs={n_streams}:normalize=0:duration=longest"
-
-
-def mix_head(tracks: Sequence[int], input_idx: int = 0) -> str:
-    """Start of a filter chain reading ``tracks`` (audio track indices) of input ``input_idx``.
-
-    One track gives its pad (``[0:a:0]``); several are summed (``amix``, no normalisation, so
-    a game and a separate mic track both keep their level), with a trailing comma. Either way
-    the next filter follows directly.
-    """
-    ins = "".join(f"[{input_idx}:a:{i}]" for i in tracks)
-    return f"{ins}amix=inputs={len(tracks)}:normalize=0," if len(tracks) > 1 else ins
-
-
 # Puts the samples of an audio read on the container's clock: a forward gap in the timestamps
 # (a TS with a jump under tsrepair's 10 s) is filled with silence, not dropped, so the WAV and
 # the waveform are as long as the video (#1056). The settings of encode.A_FMT, which clip export
 # already uses (keep the two in step); the rate is left to the caller's ``-ar``.
 AUDIO_CLOCK = "aresample=async=1:min_hard_comp=0.02:first_pts=0"
+
+
+# AUDIO_CLOCK of each track of a mix read as 16-bit mono PCM (:func:`_map_tracks`, the waveform).
+# ffmpeg may make the downmix to mono in these filters, in float, where it is not scaled down as
+# the conversion to 16-bit scales it (a stereo track would come out 3 dB louder);
+# ``rematrix_maxval=1`` scales it as that conversion does, so each track comes in at the level it
+# has when read alone. That is the level of a downmix after the sum when the tracks have the same
+# layout; that downmix was in the first track's layout, so with mixed layouts a later track
+# differs from it by up to 3 dB (a mono track after a stereo one 3 dB louder, a stereo track
+# after a mono one 3 dB quieter) (#1724).
+PCM_MIX_CLOCK = f"{AUDIO_CLOCK}:rematrix_maxval=1"
+
+
+def clocked_mix(tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CLOCK) -> str:
+    """Filters summing ``tracks`` (two or more audio track indices) of input ``input_idx``,
+    each put on the container's clock (``clock``, :data:`AUDIO_CLOCK`) first: ``amix`` lines its
+    inputs up by sample count, so a track that starts later than another keeps its delay only
+    when it is padded to the clock before the sum (#1724). No normalisation, so a game and a
+    separate mic track both keep their level; the output pad is left open for the next filter."""
+    pads = "".join(f"[{input_idx}:a:{i}]{clock}[ck{input_idx}_{i}];" for i in tracks)
+    ins = "".join(f"[ck{input_idx}_{i}]" for i in tracks)
+    return f"{pads}{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest"
+
+
+def mix_head(tracks: Sequence[int], input_idx: int = 0) -> str:
+    """Start of a filter chain reading ``tracks`` (audio track indices) of input ``input_idx``.
+
+    One track gives its pad (``[0:a:0]``); several are summed on the container's clock
+    (:func:`clocked_mix`), with a trailing comma. Either way the next filter follows directly.
+    """
+    if len(tracks) > 1:
+        return f"{clocked_mix(tracks, input_idx)},"
+    return "".join(f"[{input_idx}:a:{i}]" for i in tracks)
 
 
 # Containers whose timestamps may jump (ffprobe's format_name, first name): ffmpeg starts their
@@ -840,18 +854,14 @@ def video_clock_args(duration: float | None = None) -> list[str]:
     return ["-map", "0:V:0?", "-c:v", "copy", *dur, "-f", "null", "-"]
 
 
-def _map_tracks(tracks: Sequence[int], chain: str = "") -> list[str]:
-    """ffmpeg arguments reading ``tracks`` (audio track indices) of input 0 as one stream:
-    several are summed as :func:`audio_mix_filter` sums them, one is mapped directly.
-    ``chain`` (filters, no leading comma) is applied to the result: as ``-af`` after one
-    track, inside the graph after the sum."""
+def _map_tracks(tracks: Sequence[int]) -> list[str]:
+    """ffmpeg arguments reading ``tracks`` (audio track indices) of input 0 as one stream on
+    the container's clock (:data:`AUDIO_CLOCK`) for 16-bit PCM: one is mapped directly, several
+    are each put on the clock and summed (:func:`clocked_mix`, :data:`PCM_MIX_CLOCK`), so a
+    track that starts later keeps its delay (#1724)."""
     if len(tracks) < 2:  # none: ffmpeg reports the missing stream, as before
-        return ["-map", f"0:a:{tracks[0] if tracks else 0}", *(["-af", chain] if chain else [])]
-    ins = "".join(f"[0:a:{i}]" for i in tracks)
-    tail = f",{chain}" if chain else ""
-    return ["-filter_complex",
-            f"{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest{tail}[a]",
-            "-map", "[a]"]  # fmt: skip
+        return ["-map", f"0:a:{tracks[0] if tracks else 0}", "-af", AUDIO_CLOCK]
+    return ["-filter_complex", f"{clocked_mix(tracks, clock=PCM_MIX_CLOCK)}[a]", "-map", "[a]"]
 
 
 def source_tracks(src: Path, info: MediaInfo) -> tuple[int, ...] | None:
@@ -899,7 +909,7 @@ def extract_audio(
     tmp = unique_tmp(dst)
     seek = ["-ss", f"{start:.3f}"] if start > 0 else []
     args = ["ffmpeg", "-y", "-v", "error", *seek, "-i", str(src), "-vn"]
-    args += _map_tracks(_tracks_or_every(src, info) if tracks is None else tracks, AUDIO_CLOCK)
+    args += _map_tracks(_tracks_or_every(src, info) if tracks is None else tracks)
     args += ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(tmp)]
     if ts_clock(info):
         args += video_clock_args()
@@ -2642,7 +2652,7 @@ def decode_pcm_args(
     if duration is not None:
         args += ["-t", f"{duration:.3f}"]
     args.append("-vn")
-    args += _map_tracks(tracks, AUDIO_CLOCK) if tracks is not None else ["-af", AUDIO_CLOCK]
+    args += _map_tracks(tracks) if tracks is not None else ["-af", AUDIO_CLOCK]
     args += ["-ac", "1", "-ar", str(sr), "-f", "s16le", "-"]
     return [*args, *video_clock_args(duration)] if video else args
 

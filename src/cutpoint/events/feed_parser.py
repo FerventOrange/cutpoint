@@ -333,6 +333,16 @@ ICON_SNAP = 2.5
 # step of the line) is a space OCR did not write: synthetic lines measured 1.0-1.4 inside words
 # and 2 or more at a space or an icon (#1575)
 ICON_JUMP = 1.6
+# Hue-less characters at the start of an icon line's victim name that reach more than ICON_REACH
+# character pitches over the icon gap are pale text after the icon (a weapon's name, glued by
+# OCR to the victim's name, #1349): those of them more than ICON_OVER pitches over the gap are no
+# part of the name. On an air-combat feed such text reached 4-10 pitches over the gap and its
+# last character lay 0.1-1.5 from the gap's edge, the tag opener or first character of the name
+# within 1.0; one or two glyphs OCR put just over the gap (1.5 pitches or less) stay (#1575).
+# The killer's side keeps its hue-less letters (a name's letters on terrain lose their colour):
+# text after its bracket group is left out of its name anyway (:func:`split_name`)
+ICON_OVER = 1.0
+ICON_REACH = 2.0
 # A name of an icon line: at most ICON_NAME_MAX letters and digits (a clan tag, two words and a
 # vehicle in brackets fit), ICON_HUE_SHARE or more of its coloured columns within ICON_HUE_BAND
 # degrees of its own colour (the circular median hue of those columns: no fixed bands, whose
@@ -561,6 +571,7 @@ def _trim_to_colour(
     hues: list[float | None],
     own: float,
     from_end: bool,
+    edge: float | None = None,
 ) -> tuple[int, int]:
     """``span`` of ``text`` without the characters at its gap-facing end (the end when
     ``from_end``, else the start) that are not in the name's own colour ``own`` (pale weapon
@@ -568,15 +579,24 @@ def _trim_to_colour(
     round its x) are its own when at least half of the coloured ones are within
     :data:`ICON_HUE_BAND` of ``own``, foreign when fewer are, and none when no column is
     coloured (a thin or pale glyph, or a character OCR put over the gap: not told). Trim only
-    when at least half of the visible characters are their own colour; a weaker majority can
-    mean the feed background supplied the side's colour. Then drop the gap-facing characters
-    before the first own one if any are foreign. With no own character and a foreign one, the
+    when at least half of the visible characters are their own colour (those over the gap
+    left out); a weaker majority can mean the feed background supplied the side's colour. Then
+    drop the gap-facing characters before the first own one if any are foreign; else drop
+    those with no colour that lie more than :data:`ICON_OVER` pitches over the gap when such
+    characters reach more than :data:`ICON_REACH` over it; the gap's edge on this side is at x
+    ``edge`` (#1349; None: none is dropped so). With no own character and a foreign one, the
     span is empty."""
     lo, hi = span
     vis = [i for i, ch in enumerate(text) if not ch.isspace()]
     if lo >= hi or len(vis) < 3:
         return span
     half = _pitch(xs, vis) / 2
+
+    def over(i: int) -> float:
+        """How many pitches character ``i`` lies over the gap (0 without ``edge``)."""
+        if edge is None:
+            return 0.0
+        return (xs[i] - edge if from_end else edge - xs[i]) / (2 * half)
 
     def state(i: int) -> int:
         w = [
@@ -589,8 +609,11 @@ def _trim_to_colour(
         return 1 if 2 * sum(_hue_dist(h, own) <= ICON_HUE_BAND for h in w) >= len(w) else -1
 
     idx = [i for i in range(lo, hi) if not text[i].isspace()]
-    letter_idx = [i for i in idx if text[i].isalpha()]
     states = [state(i) for i in idx]
+    pale = {i for i, k in zip(idx, states, strict=True) if k == 0 and over(i) > ICON_OVER}
+    if not any(over(i) > ICON_REACH for i in pale):
+        pale = set()
+    letter_idx = [i for i in idx if text[i].isalpha() and i not in pale]
     own_count = sum(k > 0 for i, k in zip(idx, states, strict=True) if text[i].isalpha())
     if own_count == 0:
         return (0, 0) if any(k < 0 for k in states) else span
@@ -598,12 +621,15 @@ def _trim_to_colour(
         return span
     order = zip(idx[::-1], states[::-1], strict=True) if from_end else zip(idx, states, strict=True)
     foreign = False
+    cut = span  # without the hue-less characters over the gap seen so far
     for i, k in order:
         if k > 0:
             if not foreign:
-                return span
+                return cut
             return (lo, i + 1) if from_end else (i, hi)
         foreign = foreign or k < 0
+        if not foreign and i in pale:
+            cut = (lo, i) if from_end else (i + 1, hi)
     return (0, 0) if foreign else span
 
 
@@ -681,7 +707,9 @@ def icon_split(
     colour is the most common one on its side. The text is cut by its characters' x ``xs``
     (crop px, :func:`_position_cut`); a gap characters run through is none. Characters at the
     gap-facing end are trimmed only when at least half of the visible characters are their own
-    colour (:func:`_trim_to_colour`; the circular median hue of the side's coloured columns).
+    colour (:func:`_trim_to_colour`; the circular median hue of the side's coloured columns),
+    and at the victim's start hue-less ones far over the gap (pale weapon text glued to the
+    name, :data:`ICON_OVER`, #1349).
     Without ``xs`` it is cut at the share of
     the width left of the gap (:func:`_icon_cut`), and not trimmed. ``gap``: the icon gap of
     :func:`icon_gap` when the caller has it (else found here)."""
@@ -714,7 +742,8 @@ def icon_split(
                     side = [x for x in hues[x0:x1] if x is not None]
                     own = _own_hue(side) if side else None
                     if own is not None:
-                        lo, hi = _trim_to_colour(text, xs, (lo, hi), hues, own, end)
+                        edge = None if end else b  # the victim's side only (ICON_OVER)
+                        lo, hi = _trim_to_colour(text, xs, (lo, hi), hues, own, end, edge)
                     trimmed.append(text[lo:hi].strip())
                 names = (trimmed[0], trimmed[1])
     if names is None:
@@ -910,7 +939,9 @@ def _box_crop(img: np.ndarray, box: list) -> np.ndarray:
     return img[max(0, min(ys)) : max(ys), max(0, min(xs)) : max(xs)]
 
 
-_CLAN_RE = re.compile(r"^\s*(\[[^\]]{1,8}\]|\^[^\^]{1,8}\^|=[^=]{1,8}=|-[^-]{1,8}-)\s*")
+_CLAN_RE = re.compile(
+    r"^\s*(\[[^\]]{1,8}\]|\^[^\^]{1,8}\^|=[^=]{1,8}=|-[^-]{1,8}-|\*[^*]{1,8}\*)\s*"
+)
 # Generic words that work from the first row on; no game's phrases belong here: a preset's
 # ``kill_words`` lists them ("shot down": "kill", "crashed": "crash", ...)
 DEFAULT_KILL_WORDS = {
@@ -1025,6 +1056,15 @@ def _is_bound(text: str, i: int) -> bool:
     return (a.islower() and b.isupper()) or a.isdigit() != b.isdigit()
 
 
+def kill_text(e: dict[str, Any]) -> str:
+    """A kill's ``text``: ``"Kip (Tiger) > Alder (Zeta)"``, each vehicle when it has one."""
+
+    def side(name: str, veh: str) -> str:
+        return f"{e.get(name) or ''}{f' ({e[veh]})' if e.get(veh) else ''}"
+
+    return f"{side('killer', 'killer_vehicle')} > {side('victim', 'victim_vehicle')}"
+
+
 def _join_log_rows(lines: list[tuple]) -> tuple[list[tuple], set[int]]:
     """The entries of a clock-stamped log ("2:20 Kip destroyed" over "Alder (Tank)"): with two
     or more rows that start with a clock, each such row and the rows up to the next one are
@@ -1067,8 +1107,10 @@ class FeedParser:
     "ally", ...}``, keyed by the colour names :func:`text_hue` returns). A kill
     is the player's when the actor matches one of the player tags (fuzzy,
     ignoring ``_ . -``). Without the preset's own ``kill_words`` the generic
-    :data:`DEFAULT_KILL_WORDS` read the rows, and a ``"Name (group)"`` group fills no
-    ``killer_vehicle`` or ``victim_vehicle``.
+    :data:`DEFAULT_KILL_WORDS` read the rows, and a ``"Name (group)"`` group of such a row
+    fills no ``killer_vehicle`` or ``victim_vehicle``. An icon feed's kill line (``"entry":
+    "icon"``) has no words to mistake for one: its names' trailing groups are the vehicles
+    (#1349).
     """
 
     def __init__(self, cfg: dict[str, Any], tags: tuple[str, ...], scale: float) -> None:
@@ -1076,8 +1118,9 @@ class FeedParser:
         self.words = {k.upper(): v for k, v in (own or DEFAULT_KILL_WORDS).items()}
         # a player popup's line (:meth:`popup_verb`): the generic words and the preset's own
         self.popup_words = {k.upper(): v for k, v in (DEFAULT_KILL_WORDS | dict(own or {})).items()}
-        # "Name (Vehicle)": the group is a vehicle only in a feed whose preset words it
-        # (its own kill_words); else it is left out of the event's fields
+        # "Name (Vehicle)": the group of a kill-word row is a vehicle only in a feed whose preset
+        # words it (its own kill_words); else it is left out of the event's fields. An icon
+        # line's groups are its vehicles (#1349)
         self.vehicles = bool(own)
         self.colors: dict[str, str] = dict(cfg.get("colors") or {})
         # "one_line" or "auto"; older entry names ("two_line", "paren") read as "auto"
@@ -1107,10 +1150,13 @@ class FeedParser:
         t_team: str | None,
         conf: float,
         raw: str,
+        vehicles: bool = False,
     ) -> dict[str, Any] | None:
+        """A kill or other event of ``actor`` and ``target``; their ``"Name (group)"`` groups
+        are the vehicles with the preset's own kill words or with ``vehicles`` (an icon line)."""
         a_name, a_veh = split_name(actor)
         t_name, t_veh = split_name(target)
-        if not self.vehicles:
+        if not (self.vehicles or vehicles):
             a_veh = t_veh = None
         if _alnum_len(t_name) < self.min_name:
             return None
@@ -1122,7 +1168,14 @@ class FeedParser:
         p_actor, p_target = player_side(_before_group(actor), _before_group(target), self.tags)
         etype = "kill" if verb == "kill" else verb
         text = (
-            f"{a_name}{f' ({a_veh})' if a_veh else ''} > {t_name}{f' ({t_veh})' if t_veh else ''}"
+            kill_text(
+                {
+                    "killer": a_name,
+                    "killer_vehicle": a_veh,
+                    "victim": t_name,
+                    "victim_vehicle": t_veh,
+                }
+            )
             if verb == "kill"
             else raw[:120]
         )
@@ -1231,7 +1284,7 @@ class FeedParser:
             and _icon_name(tb, self.min_name, cols_b, h_b, blank_b)
         ):
             return None, True
-        ev = self._event(ta, tb, "kill", None, None, conf, line)
+        ev = self._event(ta, tb, "kill", None, None, conf, line, vehicles=True)
         if ev:
             ev |= {"killer_hue": ha, "victim_hue": hb, "entry": "icon"}
             # the names as cut by width, for the tracker only (EventTracker.see, #1596), when
@@ -1434,7 +1487,7 @@ class FeedParser:
             return None
         if not _CLOSING_RE.fullmatch(p2[1]):
             return None
-        ev = self._event(t1, p2[2], "kill", None, None, min(c1, c2), f"{t1} | {t2}")
+        ev = self._event(t1, p2[2], "kill", None, None, min(c1, c2), f"{t1} | {t2}", vehicles=True)
         if ev and p2[2] != t2:
             # a dropped tag word may be part of a player tag: check the rows as read too, as
             # the one-row path checks the whole text before the vehicle group
