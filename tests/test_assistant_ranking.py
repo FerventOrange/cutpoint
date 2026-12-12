@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from assistant_helpers import FakeProvider, call, project, run
 from conftest import patch_ui, write
 from cutpoint import paths, ui
-from cutpoint.assistant import context, providers, ranking, session, toolcalls
+from cutpoint.assistant import context, intent, providers, ranking, session, toolcalls
 from cutpoint.assistant import store as ai_store
 from cutpoint.assistant.providers import Capabilities, OllamaProvider
 from cutpoint.pano import project as pano_project
@@ -136,6 +136,117 @@ def test_a_failing_hook_offers_no_tool_and_the_turn_goes_on() -> None:
     fake = FakeProvider([call("find_moments", query="x")])
     run(fake, proj=with_hook(Broken()))
     assert fake.requests[0]["tools"] == toolcalls.TOOLS
+
+
+# #1371: a message that gives a length gets an edit, never a ranking preview; other edit asks
+# keep it (the bench: "show me the funny bits first", read as a reorder, needs the preview)
+LENGTH_ASKS = [
+    "make a 60 second cut of the funniest bits",
+    "make it 2 minutes long",
+    "rerank by funny and make it 60 seconds",  # a ranking word with a length: still hidden
+    "make a 60 second cut in funny style",
+]
+
+
+@pytest.mark.parametrize("text", LENGTH_ASKS)
+def test_a_length_ask_is_not_offered_the_ranking_tool_or_its_rules(text: str) -> None:
+    fake = FakeProvider([call("find_moments", query="x")])
+    turn = run(fake, text, proj=with_hook(Hook()))
+    assert turn._styles == []
+    assert fake.requests[0]["tools"] == toolcalls.TOOLS
+    assert "preview_ranking" not in json.dumps(fake.requests[0]["messages"])
+
+
+@pytest.mark.parametrize("text", LENGTH_ASKS)
+def test_json_mode_a_length_ask_has_no_ranking_line_or_schema_entry(text: str) -> None:
+    fake = FakeProvider([as_json("find_moments", query="x")], JSON_ONLY)
+    run(fake, text, proj=with_hook(Hook()))
+    assert fake.requests[0]["schema"] == toolcalls.JSON_SCHEMA
+    assert "preview_ranking" not in json.dumps(fake.requests[0]["messages"])
+
+
+def test_a_called_preview_on_a_length_ask_is_an_unknown_tool() -> None:
+    hook = Hook()
+    fake = roomy([call("preview_ranking", style="funny"), call("find_moments", query="x")])
+    turn = run(fake, "make it 60 seconds", proj=with_hook(hook))
+    assert hook.previewed == [] and not [e for e in turn.events if e["kind"] == "ranking"]
+    assert "unknown tool 'preview_ranking'" in result_of(fake)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "show me the funny bits first",  # a re-rank
+        "put the funny bits first",  # an order edit without a length
+        "sort by funniest",
+        "drop the last clip",
+        "add more clips in this style",
+        "trim the clips but keep the style",
+        "drop the low-ranked clips",
+        "use the funny style",
+        "change the ranking to funny",
+        "rank it by funny",
+        "rerank by funny then trim it",
+        "tidy up",  # neutral
+        "what would you trim?",  # advice
+    ],
+)
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_a_message_without_a_length_is_still_offered_the_tool(text: str, json_mode: bool) -> None:
+    if json_mode:
+        fake = FakeProvider([as_json("find_moments", query="x")], JSON_ONLY)
+    else:
+        fake = FakeProvider([call("find_moments", query="x")])
+    run(fake, text, proj=with_hook(Hook()))
+    req = fake.requests[0]
+    if json_mode:
+        assert ranking.JSON_TOOL in req["messages"][0]["content"]
+        assert "preview_ranking" in req["schema"]["properties"]["tool"]["enum"]
+    else:
+        assert "preview_ranking" in names(req)
+    assert "ranked as gaming now" in req["messages"][0]["content"]
+
+
+class _Reads:
+    """An intent reader with a fixed reading."""
+
+    def __init__(self, reading: intent.Intent) -> None:
+        self.reading = reading
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent:
+        return self.reading
+
+
+def _read_turn(fake: FakeProvider, text: str, reading: intent.Intent) -> session.Turn:
+    turn = session.Turn(fake, with_hook(Hook()), text, reader=_Reads(reading))
+    turn.start()
+    assert turn.done.wait(10)
+    return turn
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_a_length_the_model_reads_also_hides_the_ranking_tool(json_mode: bool) -> None:
+    """No English length word: the intent reader's reading counts as well."""
+    if json_mode:
+        fake = FakeProvider([as_json("find_moments", query="x")], JSON_ONLY)
+    else:
+        fake = FakeProvider([call("find_moments", query="x")])
+    reading = intent.Intent(target_seconds=60.0, edit=True)
+    turn = _read_turn(fake, "die lustigsten Stellen, eine Minute", reading)
+    assert turn.intent.target_seconds == 60.0
+    if json_mode:
+        assert fake.requests[0]["schema"] == toolcalls.JSON_SCHEMA
+    else:
+        assert fake.requests[0]["tools"] == toolcalls.TOOLS
+    assert "preview_ranking" not in json.dumps(fake.requests[0]["messages"])
+
+
+def test_an_edit_the_model_reads_without_a_length_keeps_the_ranking_tool() -> None:
+    """The bench case: the reader reads "show me the funny bits first" as a reorder edit."""
+    fake = FakeProvider([call("find_moments", query="x")])
+    turn = _read_turn(fake, "show me the funny bits first", intent.Intent(edit=True))
+    assert turn.intent.edit and not turn.intent.target_seconds
+    assert "preview_ranking" in names(fake.requests[0])
 
 
 # -- the tool call -------------------------------------------------------------------------------

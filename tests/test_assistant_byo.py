@@ -6,6 +6,7 @@ HTTP is stubbed (:class:`Wire`); the keyring is a fake; no request leaves the ma
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import logging
@@ -819,6 +820,228 @@ def test_an_anthropic_reply_cut_off_or_refused_is_an_error(monkeypatch, stop, wh
     Wire(monkeypatch, reply)
     with pytest.raises(ProviderError, match=why):
         AnthropicProvider("", "m", 0, KEY).chat(HI)
+
+
+# -- Anthropic: a model that refuses forced tool use (#1733) --------------------------------
+
+
+NO_FORCED = _Resp(
+    {"error": {"message": 'tool_choice: type "tool" and "any" are not supported for this model.'}},
+    400,
+)
+NO_TEMPERATURE = _Resp({"error": {"message": "temperature is not supported for this model"}}, 400)
+# shaped like a frame rating: a closed object, every property required
+RATING = {
+    "type": "object",
+    "properties": {"score": {"type": "integer"}, "label": {"type": "string"}},
+    "required": ["score", "label"],
+    "additionalProperties": False,
+}
+
+
+def an_text(text: str) -> _Resp:
+    return an_reply({"type": "text", "text": text})
+
+
+def test_a_refused_forced_tool_is_asked_once_with_structured_output_then_remembered(
+    monkeypatch, caplog
+) -> None:
+    wire = Wire(monkeypatch, NO_FORCED, an_text('{ "score": 7,\n "label": "wave" }'), an_text("{}"))
+    p = AnthropicProvider("", "claude-sonnet-5-5", 0, KEY)
+    with caplog.at_level(logging.INFO, logger=providers.logger.name):
+        reply = p.chat(HI, schema=RATING)
+        p.chat(HI, schema=RATING)
+    first, retry, later = (s["json"] for s in wire.sent)
+    assert first["tool_choice"] == {"type": "tool", "name": providers.SCHEMA_TOOL}
+    assert "output_config" not in first
+    for body in (retry, later):  # the next schema request skips the forced tool at once
+        assert not {"tools", "tool_choice"} & set(body)
+        assert body["output_config"] == {"format": {"type": "json_schema", "schema": RATING}}
+    # the same reply as the forced tool's: compact JSON text, one text block
+    assert reply.text == '{"score": 7, "label": "wave"}' and reply.tool_calls == []
+    assert reply.message == {"role": "assistant", "content": [{"type": "text", "text": reply.text}]}
+    notes = [r.getMessage() for r in caplog.records if "forced tool" in r.getMessage()]
+    assert notes == [
+        "Anthropic API: claude-sonnet-5-5 refuses forced tool use; using structured output instead"
+    ]
+
+
+def test_a_refusal_holds_for_every_provider_of_that_host_and_model(monkeypatch, caplog) -> None:
+    """The UI makes a provider per request: a refusal is kept for the process, per host and
+    model, and logged once."""
+    forced = an_reply(tool_use("tu1", providers.SCHEMA_TOOL, score=1, label="a"))
+    wire = Wire(monkeypatch, NO_FORCED, an_text("{}"), an_text("{}"), forced)
+    with caplog.at_level(logging.INFO, logger=providers.logger.name):
+        AnthropicProvider("", "claude-sonnet-5-5", 0, KEY).chat(HI, schema=RATING)
+        AnthropicProvider("", "claude-sonnet-5-5", 0, KEY).chat(HI, schema=RATING)
+        AnthropicProvider("", "claude-other", 0, KEY).chat(HI, schema=RATING)
+    forcing = [s["json"]["model"] for s in wire.sent if "tool_choice" in s["json"]]
+    assert forcing == ["claude-sonnet-5-5", "claude-other"]
+    assert "output_config" in wire.sent[2]["json"]
+    assert sum("forced tool" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_a_model_that_takes_the_forced_tool_keeps_it(monkeypatch) -> None:
+    answer = tool_use("tu1", providers.SCHEMA_TOOL, score=7, label="wave")
+    wire = Wire(monkeypatch, an_reply(answer), an_reply(answer))
+    p = AnthropicProvider("", "m", 0, KEY)
+    assert json.loads(p.chat(HI, schema=RATING).text) == {"score": 7, "label": "wave"}
+    p.chat(HI, schema=RATING)
+    for s in wire.sent:
+        assert s["json"]["tool_choice"] == {"type": "tool", "name": providers.SCHEMA_TOOL}
+        assert s["json"]["tools"][0]["input_schema"] == RATING
+        assert "output_config" not in s["json"]
+
+
+def test_a_refused_structured_retry_is_raised_without_a_loop(monkeypatch) -> None:
+    """Structured output is not available everywhere (customer-managed keys): its 400 is
+    raised as any other."""
+    refused = _Resp({"error": {"message": "output_config.format is not available"}}, 400)
+    wire = Wire(monkeypatch, NO_FORCED, refused)
+    with pytest.raises(ProviderError, match=r"answered 400: output_config\.format"):
+        AnthropicProvider("", "m", 0, KEY).chat(HI, schema=RATING)
+    assert len(wire.sent) == 2
+
+
+@pytest.mark.parametrize("order", ["temperature first", "forced tool first"])
+def test_temperature_and_forced_tool_refusals_are_both_learned(monkeypatch, order) -> None:
+    refusals = [NO_TEMPERATURE, NO_FORCED]
+    if order == "forced tool first":
+        refusals.reverse()
+    wire = Wire(monkeypatch, *refusals, an_text('{"score": 1, "label": "a"}'), an_text("{}"))
+    p = AnthropicProvider("", "m", 0, KEY)
+    assert json.loads(p.chat(HI, schema=RATING, deterministic=True).text)["score"] == 1
+    p.chat(HI, schema=RATING, deterministic=True)
+    bodies = [s["json"] for s in wire.sent]
+    assert len(bodies) == 4  # three for the first request, one for the next
+    for body in bodies[2:]:
+        assert not {"temperature", "tools", "tool_choice"} & set(body)
+        assert body["output_config"]["format"]["schema"] == RATING
+
+
+def test_a_third_refusal_is_raised_not_retried(monkeypatch) -> None:
+    wire = Wire(monkeypatch, NO_TEMPERATURE, NO_FORCED, NO_FORCED)
+    with pytest.raises(ProviderError, match="answered 400: tool_choice"):
+        AnthropicProvider("", "m", 0, KEY).chat(HI, schema=RATING, deterministic=True)
+    assert len(wire.sent) == 3
+
+
+def test_text_and_tool_requests_are_unchanged_after_a_forced_tool_refusal(monkeypatch) -> None:
+    wire = Wire(monkeypatch, NO_FORCED, an_text("{}"), an_text("hello"), an_text("ok"))
+    p = AnthropicProvider("", "m", 0, KEY)
+    p.chat(HI, schema=RATING)
+    assert p.chat(HI).text == "hello"
+    p.chat(HI, tools=toolcalls.TOOLS)
+    plain, tools = wire.sent[2]["json"], wire.sent[3]["json"]
+    assert not {"tools", "tool_choice", "output_config"} & set(plain)
+    assert "tool_choice" not in tools and "output_config" not in tools
+    assert tools["tools"][0]["name"] == toolcalls.TOOLS[0]["function"]["name"]
+
+
+def test_structured_output_gets_a_closed_copy_of_the_schema(monkeypatch) -> None:
+    """Objects without additionalProperties are closed and every property required (an
+    optional one too), on the structured path only; the caller's schema is not changed."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "extra": {"type": "object", "properties": {"pos": {"type": "string"}}},
+        },
+        "required": ["name"],
+    }
+    before = copy.deepcopy(schema)
+    wire = Wire(monkeypatch, NO_FORCED, an_text('{"name": "a", "extra": {"pos": "b"}}'))
+    AnthropicProvider("", "m", 0, KEY).chat(HI, schema=schema)
+    assert schema == before
+    assert wire.sent[0]["json"]["tools"][0]["input_schema"] == before  # the forced tool: as is
+    assert wire.sent[1]["json"]["output_config"]["format"]["schema"] == {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "extra": {
+                "type": "object",
+                "properties": {"pos": {"type": "string"}},
+                "additionalProperties": False,
+                "required": ["pos"],
+            },
+        },
+        "required": ["name", "extra"],
+        "additionalProperties": False,
+    }
+
+
+def test_structured_output_leaves_out_the_limits_it_does_not_take() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "events": {
+                "type": "array",
+                "maxItems": 10,
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "box": {"type": "array", "items": {"type": "number"}, "minItems": 4},
+                        "what": {"type": "string", "maxLength": 200, "description": "short"},
+                        "score": {"type": "integer", "minimum": 0, "maximum": 10},
+                        "kind": {"type": "string", "enum": ["a", "b"]},
+                    },
+                    "required": ["box", "what", "score", "kind"],
+                },
+            },
+            "maximum": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        },
+        "required": ["events", "maximum"],
+    }
+    before = copy.deepcopy(schema)
+    strict = providers.structured_schema(schema)
+    assert schema == before
+    assert strict is not None
+    events = strict["properties"]["events"]
+    assert events["minItems"] == 1 and "maxItems" not in events
+    item = events["items"]["properties"]
+    assert item["box"] == {"type": "array", "items": {"type": "number"}}
+    assert item["what"] == {"type": "string", "description": "short"}
+    assert item["score"] == {"type": "integer"} and item["kind"]["enum"] == ["a", "b"]
+    # a property named like a keyword stays; its own limits go
+    assert strict["properties"]["maximum"] == {"anyOf": [{"type": "string"}, {"type": "null"}]}
+
+
+def test_a_map_schema_goes_without_structured_output_or_a_forced_tool(monkeypatch) -> None:
+    """An object of free keys (word -> weight) has no closed form: the prompt asks for the
+    JSON, and the caller checks the reply."""
+    schema = {
+        "type": "object",
+        "properties": {"words": {"type": "object", "additionalProperties": {"type": "number"}}},
+        "required": ["words"],
+    }
+    assert providers.structured_schema(schema) is None
+    wire = Wire(monkeypatch, NO_FORCED, an_text('{"words": {"a": 1}}'), an_text("{}"))
+    p = AnthropicProvider("", "m", 0, KEY)
+    assert p.chat(HI, schema=schema).text == '{"words": {"a": 1}}'
+    p.chat(HI, schema=schema)
+    for s in wire.sent[1:]:
+        assert not {"tools", "tool_choice", "output_config"} & set(s["json"])
+
+
+def test_the_intent_readers_schema_goes_as_it_is() -> None:
+    """Already closed, every property required: structured output takes it unchanged."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    assert providers.structured_schema(intent_reader.SCHEMA) == intent_reader.SCHEMA
+
+
+@pytest.mark.parametrize(
+    ("why", "refused"),
+    [
+        ('tool_choice: type "tool" and "any" are not supported for this model.', True),
+        ("tool_choice is unsupported here", True),
+        ("tool_choice.name: Field required", False),
+        ("temperature is not supported for this model", False),
+    ],
+)
+def test_a_forced_tool_refusal_is_read_from_its_words(why: str, refused: bool) -> None:
+    assert providers.refuses_forced_tool(why) is refused
 
 
 def test_messages_never_show_the_password_of_a_url(monkeypatch) -> None:
