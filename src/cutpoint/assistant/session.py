@@ -101,11 +101,13 @@ PROMISE_NUDGE = (
     "you already have what you need, give your answer instead."
 )
 _MOMENT_ID = re.compile(r"\bm\d+\b")
-# A message that asks for a ranking or names a style ("use the funny style", "change the ranking
-# to funny", "rank it by funny") keeps preview_ranking even with an edit word; "in this style" or
-# "the low-ranked clips" do not, and a length still hides it (#1371)
+# A message that asks for a ranking or names a style ("use (the) funny style", "change the
+# rankings to funny", "rank it by funny") keeps preview_ranking even with an edit word; "in this
+# style", "keep the same style" or "the low-ranked clips" do not, and a length still hides it (#1371)
 _RANKS = re.compile(
-    r"\b(?:re-?rank\w*|ranking|rank\s+(?:it|them|by)|(?:the|a)\s+\w+\s+style)\b", re.I
+    r"\b(?:re-?rank\w*|ranking\w*|rank\s+(?:it|them|by)"
+    r"|(?:(?:the|a)\s+)?(?!(?:this|that|the|same|its|my|your|our)\b)\w+\s+style)\b",
+    re.I,
 )
 SHORT_REPLY = (
     "Your reply was too long. Reply shorter: call propose_edit now with only the ops "

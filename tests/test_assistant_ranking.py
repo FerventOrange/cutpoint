@@ -149,6 +149,7 @@ EDIT_ASKS = [
     "trim the clips but keep the style",
     "cut the ranked match intro",
     "drop the low-ranked clips",
+    "trim it but keep the same style",  # "keep the same style" alone asks no edit
 ]
 
 
@@ -185,6 +186,9 @@ def test_a_called_preview_on_an_edit_ask_is_an_unknown_tool() -> None:
         "change the ranking to funny",  # an edit word, but it names the ranking
         "rank it by funny",
         "rerank by funny then trim it",
+        "use funny style",
+        "change the rankings to funny",
+        "make the cut in funny style",
         "tidy up",  # neutral
         "what would you trim?",  # advice: an edit word in a question that asks for advice
     ],
