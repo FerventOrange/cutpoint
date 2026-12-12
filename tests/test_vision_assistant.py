@@ -382,6 +382,23 @@ def test_the_prompt_is_unchanged_for_a_provider_that_takes_the_schema(fake, monk
     assert fake.sent[-1][0]["content"][0]["text"] == "q"
 
 
+def test_the_prompt_spells_out_a_schema_without_a_strict_form(fake, monkeypatch) -> None:
+    """#1733: a map object (free keys) has no strict form a provider may need: the prompt asks
+    for the JSON too, and the schema still goes along."""
+    monkeypatch.setattr(
+        fake, "capabilities", lambda: providers.Capabilities(tool_calls=True, json_schema=True)
+    )
+    words = {
+        "type": "object",
+        "properties": {"words": {"type": "object", "additionalProperties": {"type": "number"}}},
+        "required": ["words"],
+    }
+    fake.text = '{"words": {"a": 1}}'
+    assert vision.VisionRater().ask_json("q", [JPEG], words) == {"words": {"a": 1}}
+    assert fake.sent[-1][0]["content"][0]["text"] == "q" + vision.json_only(words)
+    assert fake.kwargs[-1]["schema"] == words
+
+
 # -- ask_json holds hosted replies to the answer schema (#920) ---------------------------------
 
 ANSWER = {

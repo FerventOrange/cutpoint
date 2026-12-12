@@ -383,7 +383,8 @@ class AssistantVision:
         accept: Callable[[str], bool] | None = None,
     ) -> str | None:
         """The provider's reply to ``prompt`` with the JPEG frames (constrained to ``schema``
-        where the provider supports it, else asked for in the prompt: :func:`json_only`); None
+        where the provider supports it, and asked for in the prompt (:func:`json_only`) where it
+        does not or the schema has no strict form (:func:`~cutpoint.assistant.providers.structured_schema`)); None
         (logged) when it is not :meth:`available` or fails. ``accept``: a reply whose text is
         empty gives its reasoning field instead (:attr:`Reply.reasoning <cutpoint.assistant.providers.Reply.reasoning>`, an
         OpenAI-compatible thinking model's) when ``accept`` finds the answer in it (#986)."""
@@ -391,7 +392,8 @@ class AssistantVision:
 
         if not self.available():
             return None
-        if schema and not self.json_schema:
+        # also when the provider may not hold the schema strictly (a map object, #1733)
+        if schema and (not self.json_schema or providers.structured_schema(schema) is None):
             prompt += json_only(schema)
         parts: list[dict[str, str]] = [{"type": "text", "text": prompt}]
         parts += [

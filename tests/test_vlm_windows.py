@@ -29,6 +29,16 @@ def _source(tmp_path: Path) -> Source:
     return Source(tmp_path / "game.mp4", 30.0, tmp_path, [AudioPart(0.0, wav, 30.0)])
 
 
+def test_a_reply_keeps_at_most_max_events():
+    """#1733: a provider that cannot hold maxItems may send more events; the rest are left
+    out, and events without words do not count."""
+    events = [{"t": 0, "what": ""}] + [{"t": i, "what": f"e{i}"} for i in range(15)]
+    out = vw.parse_reply({"events": events})
+    assert out is not None
+    assert [e["what"] for e in out["events"]] == [f"e{i}" for i in range(vw.MAX_EVENTS)]
+    assert vw.RESPONSE_SCHEMA["properties"]["events"]["maxItems"] == vw.MAX_EVENTS == 10
+
+
 def test_build_messages_uses_media_content(tmp_path: Path):
     src = _source(tmp_path)
     win = vw.Window(src.path.name, 5.0, 20.0, 1.0, ["seed"])

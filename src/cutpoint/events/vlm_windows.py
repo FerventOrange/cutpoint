@@ -69,6 +69,7 @@ COMBAT_PROMPT_VERSION = 9
 # is versioned by ``ACTION_CAM_PROMPT_VERSION``, so a generic change does not re-key them.
 ACTION_CAM_BASE_PROMPT = 5
 
+MAX_EVENTS = 10  # events read of one window's reply (a provider may not hold maxItems, #1733)
 # Property order matters: structured output emits keys in this order, so the
 # model describes the events before it commits to the scores.
 RESPONSE_SCHEMA: dict[str, Any] = {
@@ -76,7 +77,7 @@ RESPONSE_SCHEMA: dict[str, Any] = {
     "properties": {
         "events": {
             "type": "array",
-            "maxItems": 10,
+            "maxItems": MAX_EVENTS,
             "items": {
                 "type": "object",
                 "properties": {
@@ -844,6 +845,8 @@ def parse_reply(reply: str | dict[str, Any]) -> dict[str, Any] | None:
 
     events = []
     for ev in data.get("events") or []:
+        if len(events) >= MAX_EVENTS:
+            break
         if isinstance(ev, dict) and ev.get("what"):
             try:
                 t = float(ev.get("t", 0))

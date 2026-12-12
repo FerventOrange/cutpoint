@@ -1534,7 +1534,9 @@ class AnthropicProvider(_HttpProvider):
     System messages become ``system``; consecutive messages of one role are merged, so the
     results of one reply's tool calls go back in one user message. A reply ``schema`` (without
     ``tools``) is enforced as a forced call of the tool :data:`SCHEMA_TOOL` whose input schema
-    it is; its input is the reply's text, as JSON (#1639).
+    it is; its input is the reply's text, as JSON (#1639). A model that refuses forced tool use
+    gets the schema as structured output (``output_config.format``) instead, in the stricter
+    form :func:`structured_schema` makes, or none when it has no such form (#1733).
     """
 
     name = "anthropic"
@@ -1546,6 +1548,25 @@ class AnthropicProvider(_HttpProvider):
     @property
     def model(self) -> str:
         return self._model or DEFAULT_ANTHROPIC_MODEL
+
+    @property
+    def _no_forced_tool(self) -> bool:
+        """The model refused a forced tool_choice in this process: a schema goes as structured
+        output (#1733). Kept per host and model, as the UI makes a provider per request."""
+        with _NO_FORCED_TOOL_LOCK:
+            return (self.host, self.model) in _NO_FORCED_TOOL
+
+    def _refused_forced_tool(self) -> None:
+        """Remember :attr:`_no_forced_tool`; logged once per host and model."""
+        with _NO_FORCED_TOOL_LOCK:
+            new = (self.host, self.model) not in _NO_FORCED_TOOL
+            _NO_FORCED_TOOL.add((self.host, self.model))
+        if new:
+            logger.info(
+                "%s: %s refuses forced tool use; using structured output instead",
+                self.title,
+                self.model,
+            )
 
     def _headers(self) -> dict[str, str]:
         out = {"anthropic-version": ANTHROPIC_VERSION}
@@ -1622,6 +1643,8 @@ class AnthropicProvider(_HttpProvider):
                 for t in tools
                 if isinstance(fn := t.get("function"), dict)
             ]
+        elif forced and self._no_forced_tool:
+            self._structured(payload, schema or {})
         elif forced:
             payload["tools"] = [
                 {
@@ -1637,10 +1660,21 @@ class AnthropicProvider(_HttpProvider):
         timeout = max(self.timeout, ANTHROPIC_TIMEOUT_S)  # a whole MAX_TOKENS reply
         resp = self._send("POST", f"{self.url}/v1/messages", payload, timeout)
         self._stop(cancelled)
-        if resp.status_code == 400 and refused_field(self._why(resp), payload) == "temperature":
-            logger.info("%s refused temperature: asking without it", self.title)
-            self._no_temperature = True
-            del payload["temperature"]
+        # each refusal is learned once and its field dropped: at most two more requests
+        for _ in range(2):
+            if resp.status_code != 400:
+                break
+            why = self._why(resp)
+            if refused_field(why, payload) == "temperature":
+                logger.info("%s refused temperature: asking without it", self.title)
+                self._no_temperature = True
+                del payload["temperature"]
+            elif "tool_choice" in payload and refuses_forced_tool(why):
+                self._refused_forced_tool()
+                del payload["tools"], payload["tool_choice"]
+                self._structured(payload, schema or {})
+            else:
+                break
             resp = self._send("POST", f"{self.url}/v1/messages", payload, timeout)
             self._stop(cancelled)
         if resp.status_code >= 400:
@@ -1676,7 +1710,24 @@ class AnthropicProvider(_HttpProvider):
                 args, error = _arguments(b.get("input"))
                 calls.append(ToolCall(b["name"], args, error, cid))
                 blocks.append({"type": "tool_use", "id": cid, "name": b["name"], "input": args})
+        if "format" in payload.get("output_config", {}) and parts:  # as the forced tool's
+            try:
+                answer = json.dumps(json.loads("".join(parts)), ensure_ascii=False)
+            except ValueError:  # not JSON after all: the caller checks the text
+                answer = None
+            if answer is not None:
+                parts, blocks = [answer], [{"type": "text", "text": answer}]
         return Reply("".join(parts), calls, {"role": "assistant", "content": blocks})
+
+    @staticmethod
+    def _structured(payload: dict[str, Any], schema: dict[str, Any]) -> None:
+        """``schema`` as structured output in ``payload`` (``output_config.format``, merged
+        into any ``output_config``); none when it has no form structured output takes: the
+        prompt asks for the JSON and the caller checks the reply."""
+        strict = structured_schema(schema)
+        if strict is not None:
+            config = payload.setdefault("output_config", {})
+            config["format"] = {"type": "json_schema", "schema": strict}
 
     def tool_result(self, call: ToolCall, content: str) -> dict[str, Any]:
         block = {"type": "tool_result", "tool_use_id": call.id, "content": content}
@@ -1684,6 +1735,85 @@ class AnthropicProvider(_HttpProvider):
 
 
 SCHEMA_TOOL = "cutpoint_reply"  # AnthropicProvider: the forced tool a reply schema is
+
+# Words of a model's 400 refusal of a forced tool_choice ("tool_choice: type "tool" and "any"
+# are not supported for this model"): the field and any of these (#1733).
+_FORCED_TOOL_REFUSAL = ("not supported", "unsupported", "does not support")
+# (host, model) of the models that refused a forced tool_choice, for this process only (#1733)
+_NO_FORCED_TOOL: set[tuple[str, str]] = state.register_container(__name__, "_NO_FORCED_TOOL", set())
+_NO_FORCED_TOOL_LOCK = threading.Lock()
+
+# What Anthropic's structured output (``output_config.format``) takes of JSON Schema (#1733),
+# in one place to adjust when the API changes. These keywords are left out of the copy sent
+# (the callers check and clamp the reply)...
+STRUCTURED_DROPPED = frozenset(
+    {
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+        "maxItems",
+        "minProperties",
+        "maxProperties",
+    }
+)
+STRUCTURED_MAX_MIN_ITEMS = 1  # ... and ``minItems`` above this.
+# Every object gets ``additionalProperties: false`` and every property in ``required``; an
+# object with ``additionalProperties`` other than false (a map) or ``patternProperties`` has
+# no such form.
+_SCHEMA_MAPS = ("properties", "$defs", "definitions")  # keywords whose values are schemas
+_SCHEMA_ONE = ("items", "not", "additionalItems", "contains")
+_SCHEMA_LISTS = ("anyOf", "allOf", "oneOf", "prefixItems")
+
+
+def refuses_forced_tool(why: str) -> bool:
+    """Whether the 400 error text ``why`` refuses a forced ``tool_choice`` (#1733)."""
+    low = why.lower()
+    return "tool_choice" in low and any(w in low for w in _FORCED_TOOL_REFUSAL)
+
+
+class _NoStrictForm(ValueError):
+    """The schema has no form Anthropic's structured output takes."""
+
+
+def structured_schema(schema: dict[str, Any]) -> dict[str, Any] | None:
+    """A copy of ``schema`` as Anthropic's structured output takes it: the keywords of
+    :data:`STRUCTURED_DROPPED` (and ``minItems`` above :data:`STRUCTURED_MAX_MIN_ITEMS`) left
+    out, every object closed (``additionalProperties: false``) with every property required.
+    None: it has a map object, which has no such form. ``schema`` is never changed."""
+    try:
+        return _strict(schema)
+    except _NoStrictForm:
+        return None
+
+
+def _strict(node: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in node.items():
+        if k in STRUCTURED_DROPPED:
+            continue
+        if k == "minItems" and isinstance(v, int) and v > STRUCTURED_MAX_MIN_ITEMS:
+            continue
+        if k == "patternProperties" or (k == "additionalProperties" and v is not False):
+            raise _NoStrictForm(k)
+        if k in _SCHEMA_MAPS and isinstance(v, dict):
+            out[k] = {n: _strict(sub) if isinstance(sub, dict) else sub for n, sub in v.items()}
+        elif k in _SCHEMA_ONE and isinstance(v, dict):
+            out[k] = _strict(v)
+        elif k in _SCHEMA_LISTS and isinstance(v, list):
+            out[k] = [_strict(sub) if isinstance(sub, dict) else sub for sub in v]
+        else:  # a value, not a schema (enum, description, ...): a deep copy
+            out[k] = json.loads(json.dumps(v))
+    kind = node.get("type")
+    if kind == "object" or (isinstance(kind, list) and "object" in kind) or "properties" in node:
+        out["additionalProperties"] = False
+        props = out.get("properties")
+        if isinstance(props, dict):
+            out["required"] = list(props)
+    return out
 
 
 def _anthropic_block(b: dict[str, Any]) -> dict[str, Any]:
