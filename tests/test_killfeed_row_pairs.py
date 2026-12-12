@@ -265,7 +265,8 @@ def test_a_tag_word_before_the_killers_name_is_kept() -> None:
 
 def test_three_rows_pair_only_the_first_two() -> None:
     evs = _parse([TOP, BELOW, "[EF] Cedar (Boat)"])
-    assert _kinds(evs)[0] == ("kill", "Alder > Boxer7")
+    # an icon entry's groups are its vehicles (#1349)
+    assert _kinds(evs)[0] == ("kill", "Alder (Tank) > Boxer7 (Jeep)")
     assert all(e["type"] != "kill" for e in evs[1:])
 
 
