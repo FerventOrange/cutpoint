@@ -749,7 +749,7 @@ class DiscoverRun:
         backup = path.with_name(f"{path.name}.before-label{feed_labels.LABEL_VERSION}")
         try:
             cache.save_json(backup, old)
-            cache.save_json(path, discover.installable(_user_keys(old, proposal)))
+            cache.save_json(path, discover.installable(_refs_of(old, _user_keys(old, proposal))))
         except OSError as err:
             logger.warning(
                 "Could not write the HUD preset '%s' discovered again (%s): %s", game, path, err
@@ -851,7 +851,7 @@ class DiscoverRun:
         backup = path.with_name(f"{path.name}.before-geometry{discover.GEOMETRY_VERSION}")
         try:
             cache.save_json(backup, old)
-            cache.save_json(path, discover.installable(_user_keys(old, proposal)))
+            cache.save_json(path, discover.installable(_refs_of(old, _user_keys(old, proposal))))
         except OSError as err:
             logger.warning(
                 "Could not write the HUD preset '%s' discovered again (%s): %s; it is not "
@@ -1232,6 +1232,21 @@ def _model_labelled(data: Any) -> bool:
     return any(
         isinstance(r, dict) and r.get("origin") == "vision" for r in data.get("regions") or []
     )
+
+
+def _refs_of(old: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
+    """``proposal`` with the ``fit_ref`` of the preset ``old`` it replaces (#1603). The fit
+    check of the run that discovers it tests its sources against the old reference: the new
+    ``fit_ref`` (made from this run's own frames) would score every source 1.0. Without an old
+    one, the new discovery's is dropped, so the sources are checked against each other."""
+    disc = proposal.get("discovery")
+    if not isinstance(disc, dict):
+        return proposal
+    old_disc = old.get("discovery")
+    disc = {k: v for k, v in disc.items() if k != "fit_ref"}
+    if isinstance(old_disc, dict) and "fit_ref" in old_disc:
+        disc["fit_ref"] = old_disc["fit_ref"]
+    return proposal | {"discovery": disc}
 
 
 def _user_keys(old: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
