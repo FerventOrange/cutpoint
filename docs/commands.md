@@ -2436,7 +2436,7 @@ cut's edges) and saves the result in `ui/review.json`, keeping its target length
 any other key. An op names a moment by its id (`h001`, as `clips --ids` takes it) or a
 sequence row by its `id` from `sequence show`. The ops:
 
-- `{"op": "add", "id", "at"?, "start"?, "end"?}`; `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
+- `{"op": "add", "id", "at"?, "start"?, "end"?}` (on a plain clip, an edge that would fall in a dialogue stretch or event moves to the span's nearer edge); `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
   `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "trim", "id", "start"?, "end"?}`
   (source seconds, or `start_delta`/`end_delta`). Each edge it moves on a plain clip, inward or
   outward, is sticky, so the export keeps it where it was asked, also inside an event.

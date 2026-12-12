@@ -673,6 +673,145 @@ def test_shorten_errors_name_the_op_in_plain_words() -> None:
     )
 
 
+# -- add's edges out of a dialogue stretch or an event (#1375) -------------------------------------
+
+DIALOGUE = {"kind": "text", "type": "dialogue", "source": A, "start": 20.0, "end": 40.0}
+CHEER = {"kind": "audio", "label": "Cheering", "confidence": 0.5, "source": A, "start": 60.0,
+         "end": 62.0}  # fmt: skip
+MOMENTS = [
+    {"id": "k1", "source": A, "start": 12.0, "end": 30.0, "label": "x", "score": 50},
+    {"id": "k2", "source": A, "start": 56.0, "end": 70.0, "label": "y", "score": 50},
+]
+
+
+def add_world() -> tuple[PurePlanner, list[amounts.Guard]]:
+    """A dialogue stretch at 20-40 s with its words and a cheer at 60 s with its reaction."""
+    words = said(20.0, *[0.5] * 8) + said(26.0, *[0.5] * 8) + said(34.0, *[0.5] * 8)
+    words[-1]["end"] = 40.0
+    planner = PurePlanner({A: words}, {A: [DIALOGUE, CHEER]})
+    guards = amounts.guards(s for s in planner.protected(A) if s[2] != "utterance")
+    return planner, guards
+
+
+def add(planner: PurePlanner | None, moments: list[dict] = MOMENTS, **op: Any) -> ops.Outcome:
+    d = ops.Durations({A: 100.0}, lambda _p: None)
+    out = ops.apply_ops([], [{"op": "add", **op}], moments, d, planner=planner)
+    assert out.error is None, out.error
+    return out
+
+
+def test_an_add_edge_in_a_dialogue_stretch_moves_to_its_nearer_side_and_the_line_says_so() -> None:
+    planner, guards = add_world()
+    _lo, hi, kinds = next(g for g in guards if "dialogue" in g[2])
+    out = add(planner, id="k1", start=14.0, end=38.0)  # end 2 s before the stretch ends
+    (row,) = out.after or []
+    assert (row["start"], row["end"]) == (14.0, pytest.approx(hi)) and kinds == ("dialogue",)
+    assert out.adjustments == [
+        f"Added: end moved +{hi - 38.0:.1f} s to keep a dialogue stretch whole."
+    ]
+    assert out.notes == [] and inside(planner, out.after or []) == []
+
+
+def test_an_add_edge_far_inside_a_stretch_moves_anyway_to_the_nearer_side() -> None:
+    planner, guards = add_world()
+    lo, hi, _kinds = next(g for g in guards if "dialogue" in g[2])
+    assert 28.0 - lo > amounts.RANGE_SNAP_S and hi - 28.0 > 28.0 - lo  # no side within 3 s
+    (row,) = add(planner, id="k1", start=12.0, end=28.0).after or []
+    assert (row["start"], row["end"]) == (12.0, pytest.approx(lo))
+
+
+def test_an_add_edge_in_an_event_and_its_reaction_moves_out() -> None:
+    planner, guards = add_world()
+    lo, hi, kinds = next(g for g in guards if "event" in g[2])
+    asked = lo + 0.4 * (hi - lo)  # nearer its start
+    out = add(planner, id="k2", start=asked, end=70.0)
+    (row,) = out.after or []
+    assert row["start"] == pytest.approx(lo) and row["end"] == 70.0 and kinds == ("event",)
+    assert out.adjustments == [
+        f"Added: start moved {lo - asked:+.1f} s to keep an event and its reaction whole."
+    ]
+    assert inside(planner, out.after or []) == []
+
+
+def test_an_exact_add_edge_and_one_without_a_planner_stay_where_asked() -> None:
+    planner, _guards = add_world()
+    for out in (add(planner, id="k1", start=14.0, end=38.0, exact=True), add(None, id="k1",
+                start=14.0, end=38.0)):  # fmt: skip
+        (row,) = out.after or []
+        assert (row["start"], row["end"]) == (14.0, 38.0)
+        assert out.adjustments == [] and out.notes == []
+
+
+def test_an_add_whose_move_would_leave_it_too_short_keeps_the_edges_asked_with_a_note() -> None:
+    planner, _guards = add_world()
+    out = add(planner, id="k1", start=22.0, end=24.0)  # both edges go to the stretch's start
+    (row,) = out.after or []
+    assert (row["start"], row["end"]) == (22.0, 24.0)
+    assert out.notes == [
+        "add k1: start 22 and end 24 kept as asked inside a dialogue stretch (moving out of it "
+        "would leave the clip under 0.1 s)"
+    ]
+    assert out.adjustments == [  # the user's line: the notes go to the model only
+        "Added: start and end kept as asked inside a dialogue stretch; moving out would leave "
+        "the clip under 0.1 s."
+    ]
+    assert out.ignored == []
+
+
+def test_an_add_edge_whose_move_would_run_into_an_exact_clip_stays_where_asked() -> None:
+    planner, guards = add_world()
+    lo, hi, _kinds = next(g for g in guards if "event" in g[2])
+    assert (lo, hi) == pytest.approx((59.85, 63.9))
+    exact = {"id": "r1", "source": A, "start": 63.6, "end": 67.9, "label": "w", "exact": True}
+    d = ops.Durations({A: 100.0}, lambda _p: None)
+    op = {"op": "add", "id": "k2", "start": 56.0, "end": 62.9}
+    out = ops.apply_ops([exact], [op], MOMENTS, d, planner=planner)
+    assert out.error is None, out.error
+    assert [(r["id"], r["start"], r["end"]) for r in out.after or []] == [
+        ("r1", 63.6, 67.9),
+        ("k2", 56.0, 62.9),
+    ]
+    assert out.notes == [
+        "add k2: end 62.9 kept as asked inside an event and its reaction (moving out of it "
+        "would run into an exact clip next to it)"
+    ]
+    assert out.adjustments == [
+        "Added: end kept as asked inside an event and its reaction; moving out would run into "
+        "an exact clip next to it."
+    ]
+
+
+def test_an_add_edge_moved_out_of_a_span_stops_at_the_source_s_start_or_end() -> None:
+    """A stretch from 0.05 s has its lead breath before 0, a reaction near the end runs past it."""
+    words = said(0.05, *[0.5] * 8) + said(90.0, *[0.5] * 8)
+    opening = {**DIALOGUE, "start": 0.05, "end": 10.0}
+    closing = {**DIALOGUE, "start": 90.0, "end": 99.95}
+    planner = PurePlanner({A: words}, {A: [opening, closing]})
+    guards = amounts.guards(s for s in planner.protected(A) if s[2] != "utterance")
+    assert guards[0][0] < 0 and guards[-1][1] > 100.0
+    moments = [
+        {"id": "k0", "source": A, "start": 0.5, "end": 20.0, "label": "x", "score": 50},
+        {"id": "k9", "source": A, "start": 80.0, "end": 98.0, "label": "y", "score": 50},
+    ]
+    out = add(planner, moments, id="k0", start=2.0, end=20.0)
+    assert [(r["start"], r["end"]) for r in out.after or []] == [(0.0, 20.0)]
+    assert out.notes == [] and out.adjustments == [
+        "Added: start moved -2.0 s to keep a dialogue stretch whole."
+    ]
+    out = add(planner, moments, id="k9", start=80.0, end=99.0)
+    assert [(r["start"], r["end"]) for r in out.after or []] == [(80.0, 100.0)]
+    assert out.notes == [] and out.adjustments == [
+        "Added: end moved +1.0 s to keep a dialogue stretch whole."
+    ]
+
+
+def test_an_add_without_edges_keeps_the_moment_s_own() -> None:
+    planner, _guards = add_world()
+    out = add(planner, id="k1")
+    (row,) = out.after or []
+    assert (row["start"], row["end"]) == (12.0, 30.0) and out.adjustments == []
+
+
 # -- through a turn -------------------------------------------------------------------------------
 
 
@@ -1051,11 +1190,9 @@ def test_a_shorten_by_the_minutes_said_is_sent_back_and_the_opening_may_go() -> 
 LENGTH = 300.0
 KINDS = ("add", "add_edges", "add_range", "remove", "move", "trim", "order", "sort", "color")
 KINDS += ("cut_range", "keep_range", "cut_words")
-# old op kinds that break the property today (#1375, which fixes them): an
-# edge the model gives in source seconds stays inside a dialogue stretch or an event span (the
-# speech-aware pass moves it out of an utterance only). A plain trim's edge is sticky where
-# asked, as a drag (#1691): :func:`inside` leaves it out
-OLD_BREAKS = {("add_edges", 0), ("add_edges", 2), ("add_edges", 4), ("add_edges", 16)}
+# an add's edges in source seconds leave a dialogue stretch or an event span for its nearer
+# side (#1375; the speech-aware pass moves them out of an utterance only). A plain trim's edge is
+# sticky where asked, as a drag (#1691): :func:`inside` leaves it out
 
 
 def speech(rng: random.Random, t: float) -> list[dict]:
@@ -1185,18 +1322,11 @@ def inside(planner: PurePlanner, rows: list[dict]) -> list[str]:
 SHORTEN_KINDS = ("shorten_start", "shorten_end", "shorten_each", "shorten_evenly")
 RANGE_KINDS = ("cut_range", "keep_range", "cut_words", *SHORTEN_KINDS)
 CASES = [
-    pytest.param(
-        kind, seed,
-        marks=pytest.mark.xfail(
-            reason=f"#1375: {kind} keeps a source time inside a dialogue stretch or event",
-            strict=True,
-        ) if (kind, seed) in OLD_BREAKS else (),
-        id=f"{kind}-{seed}",
-    )
+    pytest.param(kind, seed, id=f"{kind}-{seed}")
     for seed in range(18)
     for kind in KINDS
     if kind not in RANGE_KINDS
-]  # fmt: skip
+]
 
 
 @pytest.mark.parametrize(("kind", "seed"), CASES)
