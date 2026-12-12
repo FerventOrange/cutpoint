@@ -100,7 +100,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         src=src,
         rater=_rater(),
         sample_words=False,
-        crop_only=[],  # items (sample px) only the OCR of a crop reads, not the whole frame's
+        crop_only=[],
+        crop_ocr=0,  # OCR calls on a crop of a sample frame  # items (sample px) only the OCR of a crop reads, not the whole frame's
         grabs=0,
         decodes=0,
         engines=0,
@@ -129,6 +130,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         if img.shape[1] == 1280:
             return _sample_items(w.sample_words)
         if int(img[0, 0, 2]) == SAMPLE_MARK:  # a crop of a sample frame: its items inside
+            w.crop_ocr += 1
             return _crop_items(img, _sample_items(w.sample_words) + w.crop_only)
         a, b = SCORES[round(float(img.mean()) / 40) - 1]
         return [(quad(14, 10, 28, 40), a, 0.95), (quad(84, 10, 28, 40), b, 0.95)]
@@ -1256,7 +1258,8 @@ def test_a_score_only_the_crop_reads_confirms_the_scoreboard_and_gives_its_chang
     assert [(e["before"], e["after"]) for e in events] == [(3, 4), (4, 7), (7, 13)]
     assert [e["confirmed"] for e in stats["elements"]] == [True]
     crops = json.loads((world.src.cdir / overlays.FOLDER / overlays.CROPS_FILE).read_text())
-    assert crops["v"] == overlays.OVERLAY_VERSION and len(crops["crops"]) == stats["samples"]
+    assert crops["v"] == overlays.OVERLAY_VERSION and crops["read"] == overlays.READ_VERSION
+    assert len(crops["crops"]) == stats["samples"]
     engines = world.engines
     world.run()  # the crops' OCR is cached (the vision answers and the reads too)
     assert world.engines == engines
@@ -1402,6 +1405,83 @@ def test_a_name_line_misread_in_its_first_read_still_comes_on_screen() -> None:
     names = {30: "Jxqv Zzk Hqst"} | dict.fromkeys(range(31, 37), "Jane Doe Host")
     events, _ = overlays.lower_thirds("lt", _band_reads(names))
     assert [(e["t"], e["text"]) for e in events] == [(31.0, "Jane Doe Host")]
+
+
+def test_crop_boxes_of_another_read_version_are_read_again(world, monkeypatch) -> None:
+    """F3: a new read version drops the crops' boxes, as it drops the reads."""
+    world.sample_words = True
+    world.crop_only = [(quad(640, 60, 20, 30), "3", 0.95), (quad(690, 60, 20, 30), "5", 0.95)]
+    world.run()
+    crops = world.crop_ocr
+    world.run()
+    assert world.crop_ocr == crops  # cached
+    monkeypatch.setattr(overlays, "READ_VERSION", overlays.READ_VERSION + 1)
+    world.run()
+    assert world.crop_ocr == 2 * crops
+
+
+def _old_word_ids(lines: list[list[str]]) -> list[tuple[str, list[int]]]:
+    """:func:`overlays._word_ids` asked line by line: every line against every one before."""
+    ids: list[tuple[str, list[int]]] = []
+    for i, texts in enumerate(lines):
+        for text in texts:
+            hit = next(
+                (got for first, got in ids if got[-1] != i and overlays._same_words(text, first)),
+                None,
+            )
+            if hit is None:
+                ids.append((text, [i]))
+            else:
+                hit.append(i)
+    return ids
+
+
+def test_word_ids_match_asking_every_line() -> None:
+    """F1: the fast grouping gives what comparing each line with every earlier one gives
+    (misreads, the same line twice in one read, no letters, other scripts)."""
+    import random  # noqa: PLC0415
+
+    rnd = random.Random(3)
+    base = [
+        "Jane Doe Host",
+        "John Roe Guest",
+        "Breaking Story",
+        "Ana Bee",
+        "x",
+        "",
+        "-- ..",
+        "Ünïcödé Ж",
+    ]
+
+    def misread(t: str) -> str:
+        chars = list(t)
+        for _ in range(rnd.randint(0, 4)):
+            if chars and rnd.random() < 0.5:
+                chars[rnd.randrange(len(chars))] = rnd.choice("abcXYZ 01é")
+            else:
+                chars.insert(rnd.randrange(len(chars) + 1), rnd.choice("abq "))
+        return "".join(chars)
+
+    for _ in range(100):
+        lines = [
+            [misread(rnd.choice(base)) for _ in range(rnd.randint(0, 3))]
+            for _ in range(rnd.randint(1, 40))
+        ]
+        assert overlays._word_ids(lines) == _old_word_ids(lines)
+
+
+def test_an_hour_of_lines_that_never_repeat_is_grouped_fast() -> None:
+    """F1: 3600 reads, each with a line never seen before (a ticker, misreads), take well
+    under 30 s (asking every line against every earlier one took minutes)."""
+    import random  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    rnd = random.Random(5)
+    abc = "abcdefghijklmnopqrstuvwxyz0123456789"
+    lines = [["".join(rnd.choice(abc) for _ in range(rnd.randint(12, 40)))] for _ in range(3600)]
+    t0 = time.perf_counter()
+    ids = overlays._word_ids(lines)
+    assert len(ids) == 3600 and time.perf_counter() - t0 < 30.0
 
 
 def test_a_band_whose_lines_all_stay_is_no_lower_third() -> None:

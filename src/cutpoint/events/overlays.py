@@ -775,7 +775,8 @@ def ocr_crops(
     """The ``samples`` with the OCR of a crop of ``zone`` (reference px) in each instead of
     their whole-frame OCR (:func:`ocr_samples`), so small text the whole frame's OCR misses is
     read (a crop under :data:`READ_MIN_H` is upscaled, as in the read). Cached per source in
-    :data:`CROPS_FILE`, per sample frame and zone. A frame whose JPEG cannot be read keeps no
+    :data:`CROPS_FILE`, per sample frame and zone (a new :data:`READ_VERSION` reads them
+    again). A frame whose JPEG cannot be read keeps no
     boxes."""
     from cutpoint.imageio import read_image  # noqa: PLC0415
 
@@ -786,9 +787,17 @@ def ocr_crops(
         path = Path(f["source"].cdir) / FOLDER / CROPS_FILE
         if path not in stores:
             loaded = None if force else cache.load_json(path)
-            ok = isinstance(loaded, dict) and loaded.get("v") == OVERLAY_VERSION
+            ok = (
+                isinstance(loaded, dict)
+                and loaded.get("v") == OVERLAY_VERSION
+                and loaded.get("read") == READ_VERSION
+            )
             crops = loaded.get("crops") if ok and isinstance(loaded, dict) else None
-            stores[path] = {"v": OVERLAY_VERSION, "crops": crops if isinstance(crops, dict) else {}}
+            stores[path] = {
+                "v": OVERLAY_VERSION,
+                "read": READ_VERSION,
+                "crops": crops if isinstance(crops, dict) else {},
+            }
         store = stores[path]
         key = "{}|{},{},{},{}".format(f["frame"].name, *zone)
         boxes = _stored_boxes(store["crops"].get(key))
@@ -849,7 +858,7 @@ def read_source(
     force: bool = False,
 ) -> dict[str, list[list[Any]]]:
     """The reads of the overlays ``regs`` (:func:`regions`) through source ``s``: per region
-    ``[[t, [[text, score, centre x, width, centre y], ...]], ...]`` (cached per source and regions). One
+    ``[[t, [[text, score, centre x, width, centre y, height], ...]], ...]`` (cached per source and regions). One
     keyframe-only decode of their area; a frame at most every :data:`READ_STEP_S`, a region
     OCR'd only when its pixels changed (else its last read again); reads in ``avoid`` ranges
     (unreadable parts) are left out."""
@@ -1095,15 +1104,51 @@ def _word_ids(lines: list[list[str]]) -> list[tuple[str, list[int]]]:
     """The lines of words of a series of frames or reads (``lines``: per one, its lines'
     texts) by their words: ``(first words, indices of the ones showing them)``, in the order
     first seen; a line of the same words (:func:`_same_words`) as one seen before is that
-    one's, once per frame or read."""
+    one's (the first such one), once per frame or read.
+
+    Fast with many lines that never repeat (a ticker, misreads): the ratio of
+    :func:`_same_words` is computed only for the lines its upper bound (the characters both
+    have, as :meth:`difflib.SequenceMatcher.quick_ratio`, for all lines at once) lets
+    through, and not for a line of exactly the same normalised text (a ratio of 1), so the
+    result is the same as asking :func:`_same_words` of every line."""
+    from difflib import SequenceMatcher  # noqa: PLC0415
+
     ids: list[tuple[str, list[int]]] = []
+    norms: list[str] = []
+    chars: dict[str, int] = {}  # a character -> its column of counts
+    counts = np.zeros((16, 16), np.int32)  # per id its characters' counts
+    lens = np.zeros(16, np.int32)  # per id the length of its normalised text
     for i, texts in enumerate(lines):
         for text in texts:
-            hit = next(
-                (got for first, got in ids if got[-1] != i and _same_words(text, first)), None
-            )
+            x = _norm_text(text)
+            hit = None
+            vec = None
+            if x:
+                for c in x:
+                    chars.setdefault(c, len(chars))
+                if len(chars) > counts.shape[1]:
+                    counts = np.pad(counts, ((0, 0), (0, 2 * len(chars) - counts.shape[1])))
+                vec = np.zeros(counts.shape[1], np.int32)
+                np.add.at(vec, [chars[c] for c in x], 1)
+                k = len(ids)
+                both = np.minimum(counts[:k], vec).sum(axis=1)
+                bound = 2 * both / np.maximum(1, lens[:k] + len(x))
+                for j in np.flatnonzero(bound >= LT_SAME):
+                    got = ids[j][1]
+                    if got[-1] != i and (
+                        norms[j] == x or SequenceMatcher(None, x, norms[j]).ratio() >= LT_SAME
+                    ):
+                        hit = got
+                        break
             if hit is None:
                 ids.append((text, [i]))
+                norms.append(x)
+                if len(ids) > counts.shape[0]:
+                    counts = np.pad(counts, ((0, counts.shape[0]), (0, 0)))
+                    lens = np.pad(lens, (0, lens.shape[0]))
+                if vec is not None:
+                    counts[len(ids) - 1] = vec
+                    lens[len(ids) - 1] = len(x)
             else:
                 hit.append(i)
     return ids
