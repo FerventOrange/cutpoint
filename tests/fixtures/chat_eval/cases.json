@@ -555,6 +555,21 @@
    }
   },
   {
+   "id": "tk-podcast-funny-first-rerank",
+   "group": "talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "show me the funny bits first",
+   "expect": {
+    "outcome": "no_proposal",
+    "tools_required": [
+     {
+      "name": "preview_ranking"
+     }
+    ]
+   }
+  },
+  {
    "id": "tk-podcast-add-dead-twin",
    "group": "talk",
    "fixture": "podcast_talk",
