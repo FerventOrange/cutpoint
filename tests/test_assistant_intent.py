@@ -763,3 +763,43 @@ def test_a_full_width_or_arabic_question_mark_ends_a_question(end: str) -> None:
 def test_asks_reads_a_question_sentence_not_a_polite_request(text: str, asks: bool) -> None:
     assert intent.Intent.from_regex(text).asks is asks
     assert intent.merge(intent.Intent.from_regex(text), intent.Intent()).asks is asks
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "m3",
+        "clip #3",
+        "clip 3",
+        *(
+            f"the {word} clip"
+            for word in (
+                "first",
+                "second",
+                "third",
+                "fourth",
+                "fifth",
+                "sixth",
+                "seventh",
+                "eighth",
+                "ninth",
+                "tenth",
+                "last",
+                "final",
+                "opening",
+                "closing",
+                "next",
+                "previous",
+            )
+        ),
+        "the 1st moment",
+        "the 22nd shot",
+        "the 3rd segment",
+        "the 4th clip",
+    ],
+)
+def test_the_one_clip_hint_matches_every_clip_named(text: str) -> None:
+    """_ONE_CLIP_HINT is a quick pre-check of _ONE_CLIP: every text it names a clip in has the
+    hint too, so no length of one clip is read as the video's."""
+    assert intent._ONE_CLIP.search(text)
+    assert intent._ONE_CLIP_HINT.search(text)

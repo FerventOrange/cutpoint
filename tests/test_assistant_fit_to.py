@@ -5,6 +5,8 @@ invented: raw ranges (no planner) or :class:`PurePlanner` over invented words an
 
 from __future__ import annotations
 
+import inspect
+import re
 from typing import Any
 
 import pytest
@@ -210,3 +212,150 @@ def test_a_tiny_length_removes_all_but_the_best_clip_and_shortens_it() -> None:
     assert out.error is None, out.error
     assert len(out.range_removed) == 19 and [r["id"] for r in out.after] == ["t19"]
     assert within(length(out.after), 1.0)
+
+
+# -- a fit the snap took over the length is corrected (#1370) ------------------------------------
+
+
+def speech(start: float, end: float, every: int) -> list[dict[str, Any]]:
+    """Talk from ``start`` to ``end``: a 1 s word every 1.15 s, a 0.9 s pause after each
+    ``every`` words, so a cut lands at a pause and a plain end at a sentence's end."""
+    out, t, n = [], start, 0
+    while t < end:
+        out.append({"word": "w", "start": round(t, 3), "end": round(t + 1.0, 3)})
+        n += 1
+        t += 1.0 + (0.9 if n % every == 0 else 0.15)
+    return out
+
+
+def talk_world(lens: tuple[float, ...], every: int, dialogue: bool = False, whole: bool = False):
+    """Clips of A ``lens`` long, 60 s apart, scores 10, 20, ... in order, over continuous talk
+    from 4 s before each to 8 s after it; with ``dialogue`` every other clip is mostly a
+    dialogue stretch, with ``whole`` every clip is one from 1 s in to 1 s before its end."""
+    rows, said, events = [], [], []
+    for k, n in enumerate(lens):
+        s = 20.0 + 60.0 * k
+        rows.append({"id": f"c{k}", "source": A, "start": s, "end": s + n, "label": f"c{k}"})
+        said += speech(s - 4, s + n + 8, every)
+        if (dialogue and k % 2 == 0) or whole:
+            end = s + n - (1 if whole else 3)
+            events.append(
+                {"kind": "text", "type": "dialogue", "source": A, "start": s + 1, "end": end}
+            )
+    cands = [{**r, "score": 10.0 * (k + 1)} for k, r in enumerate(rows)]
+    planner = PurePlanner({A: said}, {A: events}, 2000.0)
+    return rows, cands, planner
+
+
+def fit_far(rows: list[dict], seconds: float, cands: list[dict], planner: Any) -> ops.Outcome:
+    """:func:`fit` over a source long enough for the talk world."""
+    op = {"op": "fit_to", "seconds": seconds}
+    far = ops.Durations({A: 2000.0}, lambda _p: None)
+    return ops.apply_ops(rows, [op], cands, far, planner=planner)
+
+
+def stated(line: str) -> float:
+    """The length a fit_to line gives the edit: "now N s", or "Fit the edit to N s, of"."""
+    m = re.search(r"; now ([\d.]+) s", line) or re.match(r"Fit the edit to ([\d.]+) s, of", line)
+    assert m is not None, line
+    return float(m.group(1))
+
+
+@pytest.mark.parametrize(
+    ("lens", "every", "dialogue", "seconds"),
+    [
+        # the shorten's cuts at pauses and the sentence-end snap left 62.1 s of 60 s
+        ((15.0,) * 6, 4, False, 60.0),
+        # a short length: 46.7 s of 45 s, the rest of each clip speech
+        ((30.0, 30.0, 30.0), 8, False, 45.0),
+        # dialogue stretches kept whole: 47 s of 45 s
+        ((30.0, 30.0, 30.0), 4, True, 45.0),
+    ],
+    ids=["snap", "short-length", "dialogue"],
+)
+def test_a_fit_left_over_the_length_is_corrected_into_the_window(
+    lens: tuple[float, ...], every: int, dialogue: bool, seconds: float
+) -> None:
+    """Each fit stopped over the length before: one more clip goes and the rest is shortened
+    or lengthened back, measured as planned (snaps and all), until it is at or up to 3 % under
+    the length asked, and the line says the length the edit has."""
+    rows, cands, planner = talk_world(lens, every, dialogue)
+    out = fit_far(rows, seconds, cands, planner)
+    assert out.error is None, out.error
+    got = length(out.after, planner)
+    assert 0.97 * seconds <= got <= seconds + ops.LENGTH_EPS, (got, out.adjustments)
+    line = out.adjustments[0]
+    assert line.startswith(f"Fit the edit to {seconds:g} s: "), line
+    assert stated(line) == pytest.approx(got, abs=0.05)
+
+
+def test_a_fit_that_cannot_land_in_the_window_keeps_the_closest_under_within_a_tenth() -> None:
+    """90.4 s of 90 s before: every cut lands at a pause, none in the window, so the closest
+    fit at or under the length is kept, as it keeps more than ops.FIT_UNDER_SHARE of it
+    (Auto-fill can top it up), and the line says how long it is and how short."""
+    rows, cands, planner = talk_world((12.0, 26.0, 19.0, 23.0), 6)
+    out = fit_far(rows, 90.0, cands, planner)
+    assert out.error is None, out.error
+    got = length(out.after, planner)
+    assert ops.FIT_UNDER_SHARE * 90.0 <= got <= 90.0 + ops.LENGTH_EPS
+    line = out.adjustments[0]
+    assert line.startswith(f"Fit the edit to {got:.1f} s, of the 90 s asked ("), line
+    assert "s short: no clip has more room; add moments)" in line
+    assert stated(line) == pytest.approx(got, abs=0.05)
+
+
+def test_a_fit_far_under_gives_way_to_a_nearer_one_over_the_length(monkeypatch) -> None:
+    """Dialogue stretches fill every clip: the closest fit under 60 s is 49.2 s, under
+    ops.FIT_UNDER_SHARE of it, and one over it is nearer, 67.1 s, so that one is kept, and the
+    line says it is over and why."""
+    rows, cands, planner = talk_world((35.0,) * 4, 4, whole=True)
+    out = fit_far(rows, 60.0, cands, planner)
+    assert out.error is None, out.error
+    got = length(out.after, planner)
+    assert got == pytest.approx(67.1, abs=0.05)
+    line = out.adjustments[0]
+    assert line.startswith("Fit the edit to 67.1 s, of the 60 s asked (the rest would cut into "), (
+        line
+    )
+    assert "a dialogue stretch" in line
+    monkeypatch.setattr(ops, "FIT_UNDER_SHARE", 0.0)  # under at any length: the far one
+    under = fit_far(rows, 60.0, cands, planner)
+    assert length(under.after, planner) == pytest.approx(49.15, abs=0.05)
+
+
+def test_a_fit_under_within_a_tenth_is_kept_though_one_over_is_nearer(monkeypatch) -> None:
+    """The closest fit under 60 s is 58 s, within ops.FIT_UNDER_SHARE of it: it is kept, never
+    over, though 60.7 s is nearer (the nearer of the two once the share is out of reach)."""
+    rows, cands, planner = talk_world((40.0, 25.0, 35.0), 4, whole=True)
+    out = fit_far(rows, 60.0, cands, planner)
+    assert out.error is None, out.error
+    got = length(out.after, planner)
+    assert got == pytest.approx(57.98, abs=0.05) and got >= ops.FIT_UNDER_SHARE * 60.0
+    line = out.adjustments[0]
+    assert line.startswith("Fit the edit to 58 s, of the 60 s asked (2 s short: "), line
+    monkeypatch.setattr(ops, "FIT_UNDER_SHARE", 2.0)  # never in reach: the nearer of the two
+    nearest = fit_far(rows, 60.0, cands, planner)
+    assert length(nearest.after, planner) == pytest.approx(60.68, abs=0.05)
+
+
+def test_a_fit_kept_from_before_a_removal_round_takes_none_of_its_pins(monkeypatch) -> None:
+    """A removal round's guard pins a clip and drops a hidden one, but the fit kept is one from
+    before that round (87.1 s of 90 s, all four clips): it carries none of those pins, as fits
+    tried side by side never share them (#1370 review)."""
+    guard = ops._guard_walls
+
+    def walls(before, after, planner, *args, **kwargs):
+        rows, pins = guard(before, after, planner, *args, **kwargs)
+        if inspect.stack()[1].function == "_fit_to":  # a removal round's guard only
+            pins.pinned.append("c3")
+            pins.dropped.append("c2")
+        return rows, pins
+
+    monkeypatch.setattr(ops, "_guard_walls", walls)
+    rows, cands, planner = talk_world((12.0, 26.0, 19.0, 23.0), 6)
+    out = fit_far(rows, 90.0, cands, planner)
+    assert out.error is None, out.error
+    assert [r["id"] for r in out.after] == ["c0", "c1", "c2", "c3"]
+    assert out.range_removed == []
+    assert "keep their edges" not in out.adjustments[0]
+    assert "hidden clip" not in out.adjustments[0]

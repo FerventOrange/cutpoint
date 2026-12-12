@@ -163,6 +163,7 @@ def length_ask(text: str) -> tuple[float, str] | None:
     """``(seconds, bound)``: the length of :func:`target_seconds` and how it bounds the sequence
     (:data:`BOUNDS`: "under 2 minutes" and "2 minutes or less" at most, "at least 2 minutes"
     at least, else about); None without one."""
+    one_clip = bool(_ONE_CLIP_HINT.search(text))
     for pattern in (_BEFORE, _AFTER):
         for m in pattern.finditer(text):
             before = text[max(0, m.start() - _LOOKBACK) : m.start()]
@@ -172,7 +173,8 @@ def length_ask(text: str) -> tuple[float, str] | None:
                 continue
             # a clip named before it ("shorten the first clip to about 30 s"): that clip's (#1369)
             if (
-                _ONE_CLIP_REF.search(before)
+                one_clip
+                and _names_clip_before(before)
                 and not _SEQ.search(text[m.start() : m.end()])
                 and not _WHOLE_AFTER.match(text, m.end())
             ):
@@ -620,13 +622,18 @@ def _set_aside(text: str) -> tuple[bool, bool]:
     place ("m3 at 1:30", "the clip at 3 minutes", "the first 5 minutes") or a part taken off ("cut
     2 minutes from the intro"). (False, False) without any."""
     found: list[bool] = []
+    one_clip = bool(_ONE_CLIP_HINT.search(text))
     for m in _NUM_UNIT.finditer(text):
         before = text[max(0, m.start() - _LOOKBACK) : m.start()]
         found.append(
             bool(
                 _CHANGE.search(before, _last_word(before))
                 or _CLIP_REF.search(before)
-                or (_ONE_CLIP_REF.search(before) and not _WHOLE_AFTER.match(text, m.end()))
+                or (
+                    one_clip
+                    and _names_clip_before(before)
+                    and not _WHOLE_AFTER.match(text, m.end())
+                )
                 or _PER_CLIP_STRICT.search(before)
                 or _PLACE.search(before, _last_words(before, 2))
                 or _PER_CLIP_AFTER.match(text, m.end())
@@ -671,7 +678,7 @@ _TAKES_OFF = re.compile(
 )
 _LONGER = re.compile(r"\blonger\b", re.I)
 # One clip named anywhere ("m3", "clip 3", "the second clip", "the last clip"): its time is that
-# clip's, not the edit's
+# clip's, not the edit's. Keep _ONE_CLIP_HINT in step: every match of this must match it too
 _ONE_CLIP = re.compile(
     r"\bm\d+\b|\bclip\s*#?\d+\b|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth"
     r"|ninth|tenth|last|final|opening|closing|next|previous|\d+(?:st|nd|rd|th))\s+"
@@ -697,6 +704,21 @@ _CLIP_NOUN = re.compile(r"\b(?:clip|moment|segment|shot)s?\b|\bper\s+one\b", re.
 _CHANGE_AFTER = re.compile(r"\s*(?:more(?!\s+or\s+less)|extra|longer|shorter)\b", re.I)
 # A clip's length after it: "5 s each", "8 seconds per clip"
 _EACH_AFTER = re.compile(r"\s*(?:each|per clip|a clip)\b", re.I)
+# Text every match of _ONE_CLIP contains, in any slice of a message ("m3", "clip 3", an ordinal's
+# last letters and a clip noun): text without it names no clip, so its lengths skip the slower
+# _ONE_CLIP_REF search
+_ONE_CLIP_HINT = re.compile(
+    r"m\d|clip\s*#?\d|(?:st|nd|rd|th|al|ng|xt|us)\s+(?:clip|moment|segment|shot)", re.I
+)
+# Text every clip's length (:func:`clip_seconds`) needs: a clip noun, "each" or "per one"
+_CLIP_LENGTH_HINT = re.compile(r"m\d|clip|moment|segment|shot|each|per\s+one", re.I)
+
+
+def _names_clip_before(before: str) -> bool:
+    """Whether :data:`_ONE_CLIP_REF` finds a clip named in the clause that ends ``before``. Its
+    match has no ``.!?;,``, so the search starts after the last of them."""
+    start = max(before.rfind(c) for c in ".!?;,") + 1
+    return bool(_ONE_CLIP_HINT.search(before, start) and _ONE_CLIP_REF.search(before, start))
 
 
 def excludes_removal(text: str) -> bool:
@@ -997,8 +1019,14 @@ def clip_seconds(text: str) -> float | None:
     longer", "by 10 s", "trim 5 s"), a place ("the clip at 3 minutes") or a part taken off ("2 s
     from each clip") is no clip's length. Such a turn gets a late rule for ``shorten`` with
     ``to`` (``prompting.clip_rule``, #1369)."""
-    if target_seconds(text) is not None:
+    return None if target_seconds(text) is not None else _clip_length(text)
+
+
+def _clip_length(text: str) -> float | None:
+    """:func:`clip_seconds` of a message with no length of the whole video."""
+    if not _CLIP_LENGTH_HINT.search(text):  # no clip named, no "each": no clip's length
         return None
+    one_clip = bool(_ONE_CLIP_HINT.search(text))
     for m in _NUM_UNIT.finditer(text):
         before = text[max(0, m.start() - _LOOKBACK) : m.start()]
         if (
@@ -1011,7 +1039,7 @@ def clip_seconds(text: str) -> float | None:
             continue
         seconds = _count(m.group(1)) * (60 if m.group(2).lower().startswith("m") else 1)
         if (
-            _ONE_CLIP_REF.search(before)
+            (one_clip and _names_clip_before(before))
             or (
                 (hit := _PER_CLIP_STRICT.search(before)) is not None
                 and _CLIP_NOUN.search(hit.group(0))
@@ -1098,7 +1126,8 @@ class Intent:
             trim_excluded=excludes_removal(text),
             trims_time=trims_time(text),
             cut_seconds=cut_seconds(text),
-            clip_seconds=clip_seconds(text),
+            # a length of the whole video wins (clip_seconds), read once
+            clip_seconds=None if length else _clip_length(text),
             tightens=tightens(text),
             every_pause=every_pause(text),
             output=outputs(text),
