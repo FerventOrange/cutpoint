@@ -18,8 +18,12 @@ of its own: a scoreboard counts once OCR confirms one.
 * **OCR confirms.** The boxes of all answers are grouped (one kind, overlapping boxes: the union
   of what the model saw in each frame) and each group counts only when the OCR of the samples
   reads text of its kind in it (:func:`judge`): a scoreboard small score numbers, a gauge
-  numbers that change, a lower-third a line of words that comes and goes. A group the model
-  marked in one frame needs more OCR evidence (:data:`STRONG_FRAMES`).
+  numbers that change, a lower-third a line of words that comes and goes (in a band whose
+  other lines stay, too). A group the model
+  marked in one frame needs more OCR evidence (:data:`STRONG_FRAMES`). A group the OCR of the
+  whole frames does not confirm is OCR'd again on a crop of its box in each sample frame
+  (:func:`ocr_crops`): small text such as a score digit in a box of its own is missed when the
+  whole frame is read.
 * **OCR reads.** The confirmed boxes are read through the footage (one keyframe-only decode of
   their area per source, at most one read every :data:`READ_STEP_S`, OCR only when the pixels
   changed), cached per source and boxes.
@@ -81,6 +85,8 @@ VISION_FILE = "vision.json"  # the vision model's answers
 # element list of no usable element was cached as an empty frame, #1639)
 ANSWER_VERSION = 2
 RESULT_FILE = "result.json"  # the last run's overlay events of the source
+READ_VERSION = 2  # bump when a read's items change (2: their height, #1348): reads not reused
+CROPS_FILE = "crops.json"  # the samples' OCR on a crop of each overlay OCR did not confirm
 SAMPLE_FRAMES = 12  # sample frames over the whole footage...
 SAMPLE_MAX = 24  # ...at least one per source, but no more than this
 SAMPLE_SPAN = (0.1, 0.9)  # share of a source the samples are spread over
@@ -100,7 +106,9 @@ GAUGE_MAX_ALPHA = 0.5  # ...and mostly digits
 LT_MIN_LETTERS = 4  # lower-third: a line of at least this many letters...
 LT_MIN_ALPHA = 0.6  # ...mostly letters...
 LT_MIN_FRAMES = 1  # ...in this many sample frames...
-LT_MAX_SHARE = 0.6  # ...but not in more than this share of them (a title that stays)
+# ...but not in more than this share of them (a title that stays); per line of words, so a
+# band that always shows a title or a headline counts when a name line comes and goes in it
+LT_MAX_SHARE = 0.6
 # the read: one keyframe-only decode; a frame at most every READ_STEP_S is looked at, and OCR'd
 # only when the overlay's pixels changed since its last read (the HUD OCR's det skip measure)
 READ_STEP_S = 1.0
@@ -108,13 +116,17 @@ READ_MIN_H = 64  # px: a smaller crop is upscaled to this height for OCR
 CHANGE_SCALE = 4
 CHANGE_TILE = 8
 CHANGE_MAX_DIFF = 8.0
-# gauge peaks (gauge_peaks): a read counts when another within GAUGE_RUN_S agrees within
-# GAUGE_RUN_TOL (a misread digit is no peak); a gauge with fewer than GAUGE_MIN_READS reads or
-# GAUGE_MIN_DISTINCT values does not move: no peaks. A peak is a counted read at least the
+# gauge peaks (gauge_peaks): the numbers of a gauge's box are split into slots by place (a
+# gauge drawn with a heading, scale marks or a second readout next to its value) and the
+# tallest slot that moves is the gauge. A read counts when another within GAUGE_RUN_S, or
+# GAUGE_RUN_GAPS times the median time between the reads (keyframes far apart), agrees within
+# GAUGE_RUN_TOL (a misread digit is no peak); a gauge with fewer than GAUGE_MIN_READS counted
+# reads or GAUGE_MIN_DISTINCT values does not move: no peaks. A peak is a counted read at least the
 # GAUGE_TOP quantile of the source's reads that is the highest within GAUGE_WINDOW_S and stands
 # GAUGE_RISE of the gauge's range (5th to 95th percentile) above the lowest read there; peaks
 # are GAUGE_GAP_S apart at least, the highest kept
 GAUGE_RUN_S = 3.0
+GAUGE_RUN_GAPS = 1.5
 GAUGE_RUN_TOL = 0.2
 GAUGE_MIN_READS = 20
 GAUGE_MIN_DISTINCT = 5
@@ -123,9 +135,9 @@ GAUGE_WINDOW_S = 20.0
 GAUGE_RISE = 0.15
 GAUGE_GAP_S = 30.0
 # lower-thirds (lower_thirds): a line of words (LT_MIN_LETTERS, LT_MIN_ALPHA) read in
-# LT_CONFIRM reads in a row is on screen; it comes on screen after LT_GAP_S without it (or with
-# other words). A box with words in more than LT_MAX_READ_SHARE of its reads is a title that
-# stays: no events
+# LT_CONFIRM reads in a row is on screen; it comes on screen after LT_GAP_S without it. Each
+# line of a box is followed on its own (the same words: LT_SAME); words in more than
+# LT_MAX_READ_SHARE of its reads are a title that stays: no events
 LT_CONFIRM = 2
 LT_GAP_S = 8.0
 LT_SAME = 0.7  # share of letters two reads share at least to be the same words
@@ -514,7 +526,9 @@ def ocr_stats(
     """What the samples' OCR read in ``zone`` (counts only): frames with text and their share,
     frames with a score number and its values (no box centred in one of ``clocks``, the grown
     boxes of the clocks the model marked: a match minute is no score), frames with a gauge
-    number and its values, frames with a line of words, the letter share."""
+    number and its values, frames with a line of words and frames with a line of words that
+    comes and goes (:func:`_word_ids`: in at most :data:`LT_MAX_SHARE` of the frames), the
+    letter share."""
     x, y, w, h = zone
     per = [boxes_in(f, x, y, w, h) for f in frames]
     inside = [bs for bs in per if bs]
@@ -527,6 +541,8 @@ def ocr_stats(
     scores = [[b for b in bs if score_numbers(b["text"]) and not clock(b)] for bs in inside]
     gauges = [[b for b in bs if gauge_value(b["text"]) is not None] for bs in inside]
     words = [[ln for ln in _lines(bs) if _words(" ".join(b["text"] for b in ln))] for bs in inside]
+    ids = _word_ids([[" ".join(b["text"] for b in ln) for ln in ls] for ls in words])
+    come = {i for _, got in ids if len(got) <= LT_MAX_SHARE * max(1, len(frames)) for i in got}
     return {
         "frames": len(inside),
         "share": round(len(inside) / max(1, len(frames)), 3),
@@ -536,6 +552,7 @@ def ocr_stats(
         "gauge_frames": sum(bool(bs) for bs in gauges),
         "gauge_values": len({gauge_value(b["text"]) for bs in gauges for b in bs}),
         "word_frames": sum(bool(ls) for ls in words),
+        "come_frames": len(come),
         "_boxes": {
             "scoreboard": [b for bs in scores for b in bs],
             "gauge": [b for bs in gauges for b in bs],
@@ -559,7 +576,7 @@ def _test(kind: str, st: dict[str, Any]) -> str | None:
     if kind == "lower_third":
         if st["word_frames"] < LT_MIN_FRAMES:
             return "OCR reads no words"
-        if st["share"] > LT_MAX_SHARE:
+        if not st["come_frames"]:
             return "text there most of the time, no lower-third"
         return None
     return "not a wanted kind"
@@ -637,12 +654,16 @@ def map_overlays(
     kinds: Sequence[str],
     ask: Ask,
     model: str,
+    make_engine: Callable[[], Any],
     context: str | None = None,
     force: bool = False,
 ) -> dict[str, Any] | None:
     """Vision points at the overlays on up to :data:`MAP_FRAMES` sample frames, OCR of all
-    ``samples`` confirms them. Returns ``{"model", "frames" (answered), "calls", "elements"}``
-    (each as :func:`judge` makes it), or None when the model answered for no frame."""
+    ``samples`` confirms them: their whole-frame OCR, else the OCR of a crop of the group's
+    grown box in each (:func:`ocr_crops`; the element then has ``"crop": True`` and that box,
+    within :data:`MAX_AREA`, as its ``rect``: it is read as it was confirmed). Returns ``{"model",
+    "frames" (answered), "calls", "elements"}`` (each as :func:`judge` makes it), or None when
+    the model answered for no frame."""
     shown = pick_frames(samples)
     if not shown:
         return None
@@ -651,7 +672,18 @@ def map_overlays(
         return None
     groups = hud_map.group(seen)
     clocks = [hud_map._grow(g["box"]) for g in groups if g["kind"] == "clock"]
-    elements = [judge(g, samples, clocks) for g in groups]
+    elements = []
+    for g in groups:
+        rec = judge(g, samples, clocks)
+        if not rec["confirmed"] and g["kind"] in _WANTED_DEFS:
+            zone = hud_map._grow(g["box"])
+            again = judge(g, ocr_crops(samples, zone, make_engine, force), clocks)
+            if again["confirmed"]:
+                # read on the crop OCR confirmed it on: a tighter one around the numbers loses
+                # a narrow digit (a "1") that the crop with the box around it reads
+                big = zone[2] * zone[3] > MAX_AREA[g["kind"]] * REF_W * REF_H
+                rec = again | {"crop": True} | ({} if big else {"rect": list(zone)})
+        elements.append(rec)
     return {"model": model, "frames": len(seen), "calls": calls, "elements": elements}
 
 
@@ -702,8 +734,8 @@ def _changed(a: np.ndarray, b: np.ndarray) -> bool:
 def _ocr_crop(
     engine: Any, crop: np.ndarray, sx: float, ox: float, sy: float = 0.0, oy: float = 0.0
 ) -> list[list[Any]]:
-    """OCR of one overlay crop: ``[text, score, centre x, width, centre y]`` per box, in
-    reference px (``sx``/``sy``: crop px to reference px, ``ox``/``oy``: the crop's left and
+    """OCR of one overlay crop: ``[text, score, centre x, width, centre y, height]`` per box,
+    in reference px (``sx``/``sy``: crop px to reference px, ``ox``/``oy``: the crop's left and
     top edge in reference px)."""
     scale = 1.0
     if crop.shape[0] < READ_MIN_H:
@@ -714,16 +746,72 @@ def _ocr_crop(
     out = []
     for box, text, score in engine(crop, MIN_SCORE):
         x0, x1 = min(p[0] for p in box) / scale, max(p[0] for p in box) / scale
-        cy = (min(p[1] for p in box) + max(p[1] for p in box)) / 2 / scale
+        y0, y1 = min(p[1] for p in box) / scale, max(p[1] for p in box) / scale
         out.append(
             [
                 str(text),
                 round(float(score), 3),
                 round(ox + (x0 + x1) / 2 * sx, 1),
                 round((x1 - x0) * sx, 1),
-                round(oy + cy * sy, 1),
+                round(oy + (y0 + y1) / 2 * sy, 1),
+                round((y1 - y0) * sy, 1),
             ]
         )
+    return out
+
+
+def ocr_crops(
+    samples: list[dict[str, Any]],
+    zone: Rect,
+    make_engine: Callable[[], Any],
+    force: bool = False,
+) -> list[dict[str, Any]]:
+    """The ``samples`` with the OCR of a crop of ``zone`` (reference px) in each instead of
+    their whole-frame OCR (:func:`ocr_samples`), so small text the whole frame's OCR misses is
+    read (a crop under :data:`READ_MIN_H` is upscaled, as in the read). Cached per source in
+    :data:`CROPS_FILE`, per sample frame and zone. A frame whose JPEG cannot be read keeps no
+    boxes."""
+    from cutpoint.imageio import read_image  # noqa: PLC0415
+
+    stores: dict[Path, dict[str, Any]] = {}
+    out = []
+    engine = None
+    for f in samples:
+        path = Path(f["source"].cdir) / FOLDER / CROPS_FILE
+        if path not in stores:
+            loaded = None if force else cache.load_json(path)
+            ok = isinstance(loaded, dict) and loaded.get("v") == OVERLAY_VERSION
+            crops = loaded.get("crops") if ok and isinstance(loaded, dict) else None
+            stores[path] = {"v": OVERLAY_VERSION, "crops": crops if isinstance(crops, dict) else {}}
+        store = stores[path]
+        key = "{}|{},{},{},{}".format(f["frame"].name, *zone)
+        boxes = _stored_boxes(store["crops"].get(key))
+        if boxes is None:
+            img = read_image(f["frame"])
+            boxes = []
+            if img is not None:
+                h, w = img.shape[:2]
+                x, y, cw, ch = _px(zone, w, h)
+                if cw > 0 and ch > 0:
+                    m = ref_map(w, h)
+                    engine = engine or make_engine()
+                    crop = np.ascontiguousarray(img[y : y + ch, x : x + cw])
+                    items = _ocr_crop(engine, crop, m.to_ref_x, m.ref_x(x), m.to_ref_y, m.ref_y(y))
+                    boxes = [
+                        {
+                            "x0": round(cx - bw / 2),
+                            "y0": round(cy - bh / 2),
+                            "x1": round(cx + bw / 2),
+                            "y1": round(cy + bh / 2),
+                            "text": text,
+                            "score": sc,
+                        }
+                        for text, sc, cx, bw, cy, bh in items
+                    ]
+            store["crops"][key] = boxes
+            path.parent.mkdir(parents=True, exist_ok=True)
+            cache.save_json(path, store)
+        out.append(f | {"boxes": boxes})
     return out
 
 
@@ -734,6 +822,7 @@ def _read_key(s: Any, regs: list[dict[str, Any]], avoid: Sequence[tuple[float, f
     return (
         {
             "v": OVERLAY_VERSION,
+            "read": READ_VERSION,
             "regions": [[r["name"], r["kind"], list(r["rect"])] for r in regs],
             "step": READ_STEP_S,
             "engine": engine_version(),
@@ -837,47 +926,123 @@ def _score_items(
     return out
 
 
+def _row_of(rows: list[float], cy: float | None) -> int:
+    """The row (:func:`_score_rows`) of a number centred at ``cy`` (none: the first)."""
+    if cy is None:
+        return 0
+    return min(range(len(rows)), key=lambda k: abs(rows[k] - cy), default=0)
+
+
+def _score_rows(reads: list[list[Any]]) -> list[float]:
+    """The centre y of the rows of a scoreboard's numbers over all its ``reads``: numbers
+    whose centres are within half of :data:`SCORE_SLOT_PX` of a row's first share it (one side
+    per row on a scoreboard whose sides are stacked)."""
+    rows: list[float] = []
+    for cy in sorted(
+        float(it[4]) for _, items in reads for it in items if len(it) > 4 and score_numbers(it[0])
+    ):
+        if not rows or cy - rows[-1] > SCORE_SLOT_PX / 2:
+            rows.append(cy)
+    return rows
+
+
 def score_changes(
     name: str, reads: list[list[Any]], clocks: Sequence[Sequence[int]] = ()
 ) -> tuple[list[dict[str, Any]], dict]:
     """The ``score`` events of a scoreboard's reads, by the HUD's score readout rules under
     the overlay rules (:class:`~cutpoint.events.score_readout.ScoreTracker`,
     :data:`~cutpoint.events.score_readout.OVERLAY_SCORE_RULES`), and its per-slot stats.
-    ``clocks``: the clock boxes inside it (:func:`judge`), never read as scores."""
+    ``clocks``: the clock boxes inside it (:func:`judge`), never read as scores. A scoreboard
+    whose numbers sit in more than one row (:func:`_score_rows`: sides stacked) is read per
+    row, as ``<name>.<row>`` (the tracker's slots go by x alone)."""
     tracker = ScoreTracker(OVERLAY_SCORE_RULES)
+    rows = _score_rows(reads)
     for t, items in reads:
-        tracker.see(float(t), name, _score_items(items, clocks), (0.0, 0.0, IDENTITY))
+        per: dict[int, list[list[Any]]] = {}
+        for it in items:
+            per.setdefault(_row_of(rows, it[4] if len(it) > 4 else None), []).append(it)
+        for k, got in per.items():
+            region = f"{name}.{k + 1}" if len(rows) > 1 else name
+            tracker.see(float(t), region, _score_items(got, clocks), (0.0, 0.0, IDENTITY))
     return tracker.finish(set())
 
 
-def _counted(reads: list[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
-    """The gauge reads ``(t, value, score)`` another read within :data:`GAUGE_RUN_S` agrees
-    with (within :data:`GAUGE_RUN_TOL`)."""
+def _counted(
+    reads: list[tuple[float, float, float]], run_s: float = GAUGE_RUN_S
+) -> list[tuple[float, float, float]]:
+    """The gauge reads ``(t, value, score)`` another read within ``run_s`` agrees with
+    (within :data:`GAUGE_RUN_TOL`)."""
     out = []
     for i, (t, v, c) in enumerate(reads):
         for j in (i - 1, i + 1):
             if 0 <= j < len(reads):
                 t2, v2, _ = reads[j]
-                if abs(t2 - t) <= GAUGE_RUN_S and abs(v2 - v) <= GAUGE_RUN_TOL * max(1.0, abs(v)):
+                if abs(t2 - t) <= run_s and abs(v2 - v) <= GAUGE_RUN_TOL * max(1.0, abs(v)):
                     out.append((t, v, c))
                     break
     return out
 
 
+def _in_slot(slot: dict[str, Any], cy: float | None, x0: float, x1: float) -> bool:
+    """Whether a number centred at ``cy`` and spanning ``x0``-``x1`` is in a gauge ``slot``
+    (:func:`_gauge_slots`)."""
+    half = SCORE_SLOT_PX / 2
+    row = cy is None or slot["cy"] is None or abs(cy - slot["cy"]) <= half
+    across = (x0 <= slot["x1"] and slot["x0"] <= x1) or abs(
+        (x0 + x1) / 2 - (slot["x0"] + slot["x1"]) / 2
+    ) <= half
+    return row and across
+
+
+def _gauge_slots(reads: list[list[Any]]) -> list[list[tuple[float, float, float, float]]]:
+    """A gauge's numbers (:func:`gauge_value`) by place: per slot its reads ``(t, value,
+    score, height)``, the surest number of a read in it. A number is in a slot when its centre
+    y is within half of :data:`SCORE_SLOT_PX` of the slot's and its x range overlaps the
+    slot's or its centre x is that near (an item without a centre y or a size: x alone)."""
+    slots: list[dict[str, Any]] = []  # {"cy", "x0", "x1", "reads": {t: (v, score, height)}}
+    for t, items in reads:
+        for text, sc, cx, *more in items:
+            v = gauge_value(text)
+            if v is None:
+                continue
+            w = float(more[0]) if more else 0.0
+            cy = float(more[1]) if len(more) > 1 else None
+            hgt = float(more[2]) if len(more) > 2 else 0.0
+            x0, x1 = cx - w / 2, cx + w / 2
+
+            slot = next((sl for sl in slots if _in_slot(sl, cy, x0, x1)), None)
+            if slot is None:
+                slot = {"cy": cy, "x0": x0, "x1": x1, "reads": {}}
+                slots.append(slot)
+            slot["x0"], slot["x1"] = min(slot["x0"], x0), max(slot["x1"], x1)
+            got = slot["reads"].get(t)
+            if got is None or sc > got[1]:
+                slot["reads"][t] = (v, float(sc), hgt)
+    return [[(float(t), v, c, h) for t, (v, c, h) in sorted(s["reads"].items())] for s in slots]
+
+
 def gauge_peaks(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]], dict]:
     """The ``gauge_peak`` events of a gauge's reads (rules at :data:`GAUGE_RUN_S`) and its
-    stats. A read's value is its surest number (:func:`gauge_value`)."""
-    vals: list[tuple[float, float, float]] = []
-    for t, items in reads:
-        best = max(
-            ((v, sc) for text, sc, *_ in items if (v := gauge_value(text)) is not None),
-            key=lambda x: x[1],
-            default=None,
-        )
-        if best is not None:
-            vals.append((float(t), best[0], float(best[1])))
-    counted = _counted(vals)
-    stats: dict[str, Any] = {"reads": len(vals), "counted": len(counted), "peaks": 0}
+    stats. The gauge is the slot (:func:`_gauge_slots`) of the tallest numbers among those
+    showing :data:`GAUGE_MIN_DISTINCT` values or more (the most reads among equals); a read's
+    value is its surest number there."""
+    slots = _gauge_slots(reads)
+    moving = [sl for sl in slots if len({v for _, v, _, _ in sl}) >= GAUGE_MIN_DISTINCT]
+    slot = max(
+        moving or slots,
+        key=lambda sl: (float(np.median([h for *_, h in sl])), len(sl)),
+        default=[],
+    )
+    vals = [(t, v, c) for t, v, c, _ in slot]
+    times = [float(t) for t, _ in reads]
+    gap = float(np.median(np.diff(times))) if len(times) > 1 else 0.0
+    counted = _counted(vals, max(GAUGE_RUN_S, GAUGE_RUN_GAPS * gap))
+    stats: dict[str, Any] = {
+        "reads": len(vals),
+        "counted": len(counted),
+        "peaks": 0,
+        "slots": len(slots),
+    }
     if len(counted) < GAUGE_MIN_READS or len({v for _, v, _ in counted}) < GAUGE_MIN_DISTINCT:
         stats["disabled"] = True
         return [], stats
@@ -920,41 +1085,84 @@ def _same_words(a: str, b: str) -> bool:
     return bool(x and y) and SequenceMatcher(None, x, y).ratio() >= LT_SAME
 
 
+def _word_ids(lines: list[list[str]]) -> list[tuple[str, list[int]]]:
+    """The lines of words of a series of frames or reads (``lines``: per one, its lines'
+    texts) by their words: ``(first words, indices of the ones showing them)``, in the order
+    first seen; a line of the same words (:func:`_same_words`) as one seen before is that
+    one's, once per frame or read."""
+    ids: list[tuple[str, list[int]]] = []
+    for i, texts in enumerate(lines):
+        for text in texts:
+            hit = next(
+                (got for first, got in ids if got[-1] != i and _same_words(text, first)), None
+            )
+            if hit is None:
+                ids.append((text, [i]))
+            else:
+                hit.append(i)
+    return ids
+
+
+def _read_lines(items: list[list[Any]]) -> list[list[list[Any]]]:
+    """The items of one read in lines, each in x order: an item whose centre y is within half
+    the shorter height of a line's first item is on that line (stacked lines of a band touch,
+    so their boxes overlap; items without a centre y and height: one line)."""
+    if not all(len(it) > 5 for it in items):
+        return [sorted(items, key=lambda i: i[2])] if items else []
+    lines: list[list[list[Any]]] = []
+    for it in sorted(items, key=lambda i: i[4]):
+        ln = next((ln for ln in lines if abs(it[4] - ln[0][4]) <= min(it[5], ln[0][5]) / 2), None)
+        if ln is None:
+            lines.append([it])
+        else:
+            ln.append(it)
+    return [sorted(ln, key=lambda i: i[2]) for ln in lines]
+
+
 def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]], dict]:
     """The ``lower_third`` events of a lower-third's reads (rules at :data:`LT_CONFIRM`): one
-    when its words come on screen, ending at their last read, and its stats."""
-    seen: list[tuple[float, str, float]] = []  # reads with words: (t, words, mean score)
-    for t, items in reads:
-        line = " ".join(text for text, *_ in sorted(items, key=lambda i: i[2]))
-        words = _words(line)
-        if words is not None:
-            seen.append((float(t), words, float(np.mean([sc for _, sc, *_ in items]))))
-    stats: dict[str, Any] = {"reads": len(reads), "with_words": len(seen), "shown": 0}
-    if not reads or len(seen) > LT_MAX_READ_SHARE * len(reads):
-        stats["disabled"] = bool(reads)
+    when a line of its words comes on screen, ending at their last read, and its stats. Each
+    line of words is followed on its own (:func:`_word_ids`), so a title or headline that
+    stays in the box does not hide a name line that comes and goes."""
+    per: list[list[tuple[str, float]]] = []  # per read its lines of words: (words, mean score)
+    for _, items in reads:
+        got = []
+        for ln in _read_lines(items):
+            words = _words(" ".join(str(it[0]) for it in ln))
+            if words is not None:
+                got.append((words, float(np.mean([it[1] for it in ln]))))
+        per.append(got)
+    ids = _word_ids([[w for w, _ in got] for got in per])
+    with_words = sum(bool(got) for got in per)
+    stats: dict[str, Any] = {"reads": len(reads), "with_words": with_words, "shown": 0}
+    come = [(first, idx) for first, idx in ids if len(idx) <= LT_MAX_READ_SHARE * len(reads)]
+    if not come:
+        stats["disabled"] = bool(with_words)
         return [], stats
-    runs: list[list[tuple[float, str, float]]] = []
-    for r in seen:
-        last = runs[-1][-1] if runs else None
-        if last is not None and r[0] - last[0] < LT_GAP_S and _same_words(r[1], last[1]):
-            runs[-1].append(r)
-        else:
-            runs.append([r])
     events = []
-    for run in runs:
-        if len(run) < LT_CONFIRM:
-            continue
-        text = Counter(w for _, w, _ in run).most_common(1)[0][0]
-        events.append(
-            {
-                "t": round(run[0][0], 2),
-                "end": round(run[-1][0], 2),
-                "type": "lower_third",
-                "text": text[:LT_TEXT_MAX],
-                "confidence": round(float(np.mean([c for _, _, c in run])), 3),
-                "region": name,
-            }
-        )
+    for first, idx in come:
+        runs: list[list[int]] = []
+        for i in idx:
+            if runs and float(reads[i][0]) - float(reads[runs[-1][-1]][0]) < LT_GAP_S:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+        for run in runs:
+            if len(run) < LT_CONFIRM:
+                continue
+            seen = [w for i in run for w, _ in per[i] if _same_words(w, first)]
+            confs = [c for i in run for w, c in per[i] if _same_words(w, first)]
+            events.append(
+                {
+                    "t": round(float(reads[run[0]][0]), 2),
+                    "end": round(float(reads[run[-1]][0]), 2),
+                    "type": "lower_third",
+                    "text": Counter(seen).most_common(1)[0][0][:LT_TEXT_MAX],
+                    "confidence": round(float(np.mean(confs)), 3),
+                    "region": name,
+                }
+            )
+    events.sort(key=lambda e: e["t"])
     stats["shown"] = len(events)
     return events, stats
 
@@ -1083,7 +1291,7 @@ def run_overlays(
     model = model_key(rater)
     calls.begin(("overlays", tuple(str(s.path) for s in sources)), MAP_BUDGET)
     try:
-        found = map_overlays(samples, kinds, calls.ask, model, context, force)
+        found = map_overlays(samples, kinds, calls.ask, model, make_engine, context, force)
     finally:
         calls.release()
     if found is None:

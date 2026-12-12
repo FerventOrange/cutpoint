@@ -36,6 +36,25 @@ SCOREBOARD_ANSWER = {
 }
 
 
+SAMPLE_MARK = 200  # red of the fake sample frame (a read's frames are grey)
+
+
+def _crop_items(img: np.ndarray, items: list[tuple[list, str, float]]) -> list:
+    """The ``items`` of the fake sample frame centred in ``img``, a crop of it (perhaps
+    upscaled), in its px: where it came from is coded in its blue (x) and green (y)."""
+    h, w = img.shape[:2]
+    x0, y0 = int(img[0, 0, 0]) * 1279 / 255, int(img[0, 0, 1]) * 719 / 255
+    sx = (int(img[0, -1, 0]) - int(img[0, 0, 0])) * 1279 / 255 / max(1, w - 1)
+    sy = (int(img[-1, 0, 1]) - int(img[0, 0, 1])) * 719 / 255 / max(1, h - 1)
+    out = []
+    for box, text, score in items:
+        pts = [[(px - x0) / sx, (py - y0) / sy] for px, py in box]
+        cx, cy = (pts[0][0] + pts[2][0]) / 2, (pts[0][1] + pts[2][1]) / 2
+        if 0 <= cx < w and 0 <= cy < h:
+            out.append((pts, text, score))
+    return out
+
+
 def _sample_items(words: bool = False) -> list[tuple[list, str, float]]:
     """What the OCR reads on a 1280 x 720 sample frame: two score numbers (or words)."""
     if words:
@@ -81,13 +100,19 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         src=src,
         rater=_rater(),
         sample_words=False,
+        crop_only=[],  # items (sample px) only the OCR of a crop reads, not the whole frame's
         grabs=0,
         decodes=0,
         engines=0,
         timeline=lambda t: sum(t >= x for x in CHANGES_AT),
     )
-    gray = np.full((720, 1280, 3), 90, np.uint8)
-    jpeg = cv2.imencode(".jpg", gray)[1].tobytes()
+    # the sample frame tells where a crop of it came from: blue x, green y, red SAMPLE_MARK
+    # (lossless PNG bytes; the frame is read by its content, not its name)
+    pic = np.zeros((720, 1280, 3), np.uint8)
+    pic[..., 0] = np.round(np.arange(1280) * 255 / 1279)[None, :]
+    pic[..., 1] = np.round(np.arange(720) * 255 / 719)[:, None]
+    pic[..., 2] = SAMPLE_MARK
+    jpeg = cv2.imencode(".png", pic)[1].tobytes()
 
     def grab_images(*a: Any, **k: Any) -> list[bytes]:
         w.grabs += 1
@@ -103,6 +128,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         w.engines += 1
         if img.shape[1] == 1280:
             return _sample_items(w.sample_words)
+        if int(img[0, 0, 2]) == SAMPLE_MARK:  # a crop of a sample frame: its items inside
+            return _crop_items(img, _sample_items(w.sample_words) + w.crop_only)
         a, b = SCORES[round(float(img.mean()) / 40) - 1]
         return [(quad(14, 10, 28, 40), a, 0.95), (quad(84, 10, 28, 40), b, 0.95)]
 
@@ -1214,3 +1241,162 @@ def test_no_vision_gives_the_hud_discovery_no_vision_map(
         assert "no HUD map or top-up" in lines[0] and "no feed labels" in lines[1]
     else:
         assert got == [("lab", "mapper")] and len(made) == len(labelers) == 1 and lines == []
+
+
+# --------------------------------------------------------------------------- real overlays (#1348)
+
+
+def test_a_score_only_the_crop_reads_confirms_the_scoreboard_and_gives_its_changes(world) -> None:
+    """a) The whole frame's OCR reads the names but misses the digits in their boxes; the OCR
+    of a crop of the marked box reads them, so the scoreboard is confirmed and read."""
+    world.sample_words = True
+    world.crop_only = [(quad(640, 60, 20, 30), "3", 0.95), (quad(690, 60, 20, 30), "5", 0.95)]
+    out, stats = world.run()
+    events = out[str(world.src.path)]
+    assert [(e["before"], e["after"]) for e in events] == [(3, 4), (4, 7), (7, 13)]
+    assert [e["confirmed"] for e in stats["elements"]] == [True]
+    crops = json.loads((world.src.cdir / overlays.FOLDER / overlays.CROPS_FILE).read_text())
+    assert crops["v"] == overlays.OVERLAY_VERSION and len(crops["crops"]) == stats["samples"]
+    engines = world.engines
+    world.run()  # the crops' OCR is cached (the vision answers and the reads too)
+    assert world.engines == engines
+
+
+def test_the_crop_reads_no_score_numbers_and_the_guess_stays_rejected(world) -> None:
+    """a) The crop is a second chance for OCR, not for the model: words only, no scoreboard."""
+    world.sample_words = True
+    out, stats = world.run()
+    assert out == {} and [e["confirmed"] for e in stats["elements"]] == [False]
+    assert stats["elements"][0]["why"] == "OCR reads no score numbers"
+    assert (world.src.cdir / overlays.FOLDER / overlays.CROPS_FILE).is_file()
+
+
+def test_a_confirmed_overlay_needs_no_crop(world) -> None:
+    """a) The whole frame's OCR confirms it: no crop is OCR'd."""
+    out, stats = world.run()
+    assert out and [e["confirmed"] for e in stats["elements"]] == [True]
+    assert not (world.src.cdir / overlays.FOLDER / overlays.CROPS_FILE).exists()
+
+
+def _stacked_reads(changes_at: int = 60, n: int = 120) -> list[list[Any]]:
+    """A scoreboard whose sides are stacked: both numbers at one x, a row each; the top one
+    goes 1 -> 2 at ``changes_at``."""
+    return [
+        [
+            float(t),
+            [
+                ["1" if t < changes_at else "2", 0.95, 640.0, 20.0, 120.0, 30.0],
+                ["0", 0.95, 640.0, 20.0, 170.0, 30.0],
+            ],
+        ]
+        for t in range(n)
+    ]
+
+
+def test_a_stacked_scoreboard_is_read_per_row() -> None:
+    """a) Two sides one above the other share their x: each row is its own slot."""
+    events, stats = overlays.score_changes("sb", _stacked_reads())
+    assert [(e["before"], e["after"], e["t"]) for e in events] == [(1, 2, 59.0)]
+    assert sorted(stats) == ["sb.1@640", "sb.2@640"]
+    assert all(not st["disabled"] for st in stats.values())
+
+
+def test_a_scoreboard_in_one_row_keeps_its_region_name() -> None:
+    reads = [
+        [
+            float(t),
+            [["0" if t < 60 else "1", 0.95, 500.0, 20.0, 50.0], ["0", 0.95, 640.0, 20.0, 50.0]],
+        ]
+        for t in range(120)
+    ]
+    events, stats = overlays.score_changes("sb", reads)
+    assert sorted(stats) == ["sb@500", "sb@640"] and [e["region"] for e in events] == ["sb"]
+
+
+def _dial_reads(speed: dict[int, float], step: int = 5, n: int = 400) -> list[list[Any]]:
+    """A gauge drawn as a dial: a small heading ("215°") above a tall speed, a scale mark
+    beside them; one read every ``step`` seconds (keyframes far apart)."""
+    reads = []
+    for t in range(0, n, step):
+        items = [
+            [f"{(t * 37) % 360}°", 0.95, 322.0, 60.0, 894.0, 24.0],  # heading: jumps around
+            [f"{speed.get(t, 6):g}", 0.99, 327.0, 50.0, 948.0, 45.0],  # speed
+            ["10", 0.9, 386.0, 12.0, 872.0, 10.0],  # a scale mark
+        ]
+        reads.append([float(t), items])
+    return reads
+
+
+def test_a_dial_gauge_peaks_on_its_tallest_number_with_keyframes_far_apart() -> None:
+    """b) Reads 5 s apart still count (the run window follows the read spacing), and the
+    gauge's value is its tallest moving number, not the heading or the scale mark."""
+    speed = {95: 10, 100: 11, 105: 12, 110: 11, 115: 10, 295: 9, 300: 10, 305: 11}
+    events, stats = overlays.gauge_peaks("g1", _dial_reads(speed))
+    assert [(e["t"], e["value"]) for e in events] == [(105.0, 12.0), (305.0, 11.0)]
+    assert stats["slots"] == 3 and stats["counted"] >= overlays.GAUGE_MIN_READS
+    assert "disabled" not in stats
+
+
+def test_reads_far_apart_that_do_not_agree_still_count_nothing() -> None:
+    """b) The wider run window keeps the misread rule: a lone value no neighbour agrees with
+    is no peak."""
+    speed = dict.fromkeys(range(0, 400, 5), 5.0) | {200: 90.0}
+    events, _ = overlays.gauge_peaks("g1", _dial_reads(speed))
+    assert all(e["value"] != 90.0 for e in events)
+
+
+def _band_reads(names: dict[int, str], n: int = 100) -> list[list[Any]]:
+    """A news band: a tag line and a headline that stay, a name line that comes and goes."""
+    reads = []
+    for t in range(n):
+        items = [
+            ["Breaking Story", 0.99, 300.0, 400.0, 806.0, 40.0],
+            ["Headline Words Stay Here", 0.95, 800.0, 1400.0, 914.0, 60.0],
+        ]
+        if t in names:
+            items.append([names[t], 0.97, 600.0, 1000.0, 950.0, 50.0])
+        reads.append([float(t), items])
+    return reads
+
+
+def test_a_band_whose_name_line_comes_and_goes_gives_lower_thirds() -> None:
+    """c) The band always shows words, but its name line changes: one event per name."""
+    names = dict.fromkeys(range(20, 26), "Jane Doe Host") | dict.fromkeys(
+        range(60, 65), "John Roe Guest"
+    )
+    events, stats = overlays.lower_thirds("lt", _band_reads(names))
+    assert [(e["t"], e["end"], e["text"]) for e in events] == [
+        (20.0, 25.0, "Jane Doe Host"),
+        (60.0, 64.0, "John Roe Guest"),
+    ]
+    assert stats["shown"] == 2 and "disabled" not in stats
+
+
+def test_a_band_whose_lines_all_stay_is_no_lower_third() -> None:
+    events, stats = overlays.lower_thirds("lt", _band_reads({}))
+    assert events == [] and stats["disabled"] is True
+
+
+def _band_frames(names: dict[int, str], n: int = 12) -> list[dict[str, Any]]:
+    def box(text: str, x0: int, y0: int, x1: int, y1: int) -> dict[str, Any]:
+        return {"text": text, "x0": x0, "y0": y0, "x1": x1, "y1": y1}
+
+    return [
+        {
+            "boxes": [
+                box("Breaking Story", 120, 786, 550, 826),
+                box("Headline Words Stay Here", 120, 880, 1580, 948),
+            ]
+            + ([box(names[i], 120, 952, 1300, 990)] if i in names else [])
+        }
+        for i in range(n)
+    ]
+
+
+def test_a_band_confirms_as_a_lower_third_when_a_line_in_it_comes_and_goes() -> None:
+    """c) Text in the band in every sample, but a name line in a few: confirmed."""
+    group = {"kind": "lower_third", "box": (90, 780, 1760, 220), "frames": {0, 1, 2}}
+    rec = overlays.judge(group, _band_frames({2: "Jane Doe Host", 7: "John Roe Guest"}))
+    assert rec["confirmed"] and rec["evidence"]["come_frames"] == 2
+    rec = overlays.judge(group, _band_frames({}))
+    assert not rec["confirmed"] and rec["why"] == "text there most of the time, no lower-third"
