@@ -1060,6 +1060,17 @@ def test_a_top_up_a_timeout_cut_short_is_not_added_and_asked_again(
     assert len(ran) == 1 and "vision_feed" in path.read_text(encoding="utf-8")
 
 
+def test_an_incomplete_preset_is_not_topped_up(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path, data = _installed(paths.presets_dir())
+    data["discovery"]["vision_incomplete"] = ["HUD map"]  # rediscovered whole, not topped up
+    path.write_text(json.dumps(data), encoding="utf-8")
+    _, ran, stopped = _top_up(home, monkeypatch, _TopMapper(), _hud(_el("kill_feed", FEED)))
+    assert ran == [] and stopped == []
+    assert not (paths.cache_dir() / hud_map.TRIED_FILE).is_file()
+
+
 def test_a_model_that_cannot_answer_runs_no_discovery(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

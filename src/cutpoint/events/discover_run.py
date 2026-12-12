@@ -775,6 +775,15 @@ class DiscoverRun:
             return False
         tried_as = f"{mapper.model}|label{feed_labels.LABEL_VERSION}"
         if vision_map.tried(game, tried_as, existing.path):
+            if feed_labels.incomplete(cache.load_json(existing.path)):
+                logger.info(
+                    "The HUD preset '%s' (%s) was discovered while the vision model timed out, "
+                    "and is not discovered again with this model after %d tries; delete it to "
+                    "discover it again",
+                    game,
+                    existing.path,
+                    vision_map.TIMEOUT_TRIES,
+                )
             return False
         retry = bool(feed_labels.incomplete(cache.load_json(existing.path)))
         self.make_ocr.release()
@@ -842,9 +851,8 @@ class DiscoverRun:
             vision_map.mark_tried(game, tried_as, path, str(err))
             return False
         self.out[game].update(installed=True, preset=str(path), relabelled=True)
-        if feed_labels.incomplete(
-            old
-        ):  # the first discovery's vision calls timed out: now complete
+        # the first discovery's vision calls timed out: now complete
+        if feed_labels.incomplete(old):
             logger.info(
                 "Discovered the HUD preset for %r again now that the vision model answers (the "
                 "discovery before timed out): %s; the file before is kept as %s",
@@ -976,8 +984,12 @@ class DiscoverRun:
     def _maybe_top_up(
         self, game: str, srcs: list[Any], existing: Any, proposal: dict[str, Any] | None
     ) -> None:
-        """An installed discovered preset without a vision HUD map gets one, once (#1069)."""
+        """An installed discovered preset without a vision HUD map gets one, once (#1069). A
+        preset a vision timeout left incomplete is not topped up: it is discovered again whole
+        (:meth:`_maybe_relabel`, #1086)."""
         mapper = self.hud_mapper
+        if existing.path is not None and feed_labels.incomplete(cache.load_json(existing.path)):
+            return
         if not (
             mapper is not None
             and vision_map.wants_top_up(existing, cutpoint_paths.presets_dir())
@@ -1330,7 +1342,7 @@ def _in_reference(got: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[s
 
 def _no_labels(proposal: dict[str, Any]) -> str | None:
     """Why a discovery made anew for the vision model's labels cannot replace a preset: a vision
-    timeout (:func:`_incomplete`), or no labels; None when it can."""
+    timeout (:func:`~cutpoint.events.feed_labels.incomplete`), or no labels; None when it can."""
     if feed_labels.incomplete(proposal):
         return "the vision model timed out"
     if (proposal.get("discovery") or {}).get("label_v") != feed_labels.LABEL_VERSION:

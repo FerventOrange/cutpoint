@@ -863,16 +863,19 @@ def test_a_relabel_that_times_out_keeps_the_preset_and_is_tried_again(
 
 
 def test_discoveries_a_timeout_cuts_short_stop_after_a_few_tries(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     from cutpoint import paths  # noqa: PLC0415
 
-    _installed(paths.presets_dir(), label_v=2, hud_map={})
+    _installed(paths.presets_dir(), vision_incomplete=["feed labels"])
     for _ in range(hud_map.TIMEOUT_TRIES):
         _, ran = _run(home, monkeypatch, _Mapper(), incomplete=["feed labels"])
         assert len(ran) == 1
+    caplog.set_level("INFO")
     _, ran = _run(home, monkeypatch, _Mapper(), incomplete=["feed labels"])
     assert ran == []  # capped while the preset file stays the same
+    (line,) = [r for r in caplog.records if "not discovered again" in r.getMessage()]
+    assert line.levelname == "INFO" and "delete it" in line.getMessage()
     other = _Mapper()
     other.model = "ollama@localhost:11434:other"
     _, ran = _run(home, monkeypatch, other)
