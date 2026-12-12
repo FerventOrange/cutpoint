@@ -2437,7 +2437,9 @@ any other key. An op names a moment by its id (`h001`, as `clips --ids` takes it
 sequence row by its `id` from `sequence show`. The ops:
 
 - `{"op": "add", "id", "at"?, "start"?, "end"?}`; `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
-  `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "trim", "id", "start"?, "end"?}`
+  `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "rename", "id", "label"}` (the
+  clip's new name, trimmed, 1-200 characters of one line, as a rename in `cutpoint ui`; the exported
+  file name is its slug); `{"op": "trim", "id", "start"?, "end"?}`
   (source seconds, or `start_delta`/`end_delta`). Each edge it moves on a plain clip, inward or
   outward, is sticky, so the export keeps it where it was asked, also inside an event.
 - `{"op": "cut_range" | "keep_range", "edit_from", "edit_to"}`: cut (or keep only) that
