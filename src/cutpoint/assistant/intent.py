@@ -505,8 +505,9 @@ _REMOVES = re.compile(
 
 
 def wants_removal(text: str) -> bool:
-    """Whether a message asks to take clips out (so a proposal may drop half of them)."""
-    return bool(_REMOVES.search(text) or CLEARS.search(text))
+    """Whether a message asks to take clips out (so a proposal may drop half of them); a clear
+    counts only when not negated (:func:`wants_clear`)."""
+    return bool(_REMOVES.search(text)) or wants_clear(text)
 
 
 # A message that asks to empty the sequence: only then may a proposal remove every clip.
@@ -543,6 +544,12 @@ def _wanted(pattern: re.Pattern[str], text: str) -> bool:
         if not _NEG.search(before):
             return True
     return False
+
+
+def wants_clear(text: str) -> bool:
+    """Whether the message asks to empty the sequence (:data:`CLEARS`), unless the words before
+    it in its clause negate it ("don't start over", "please do not remove all clips")."""
+    return _wanted(CLEARS, text)
 
 
 def names_dialogue(text: str) -> bool:
@@ -973,7 +980,7 @@ class Intent:
             edit=edits(text) or outputs(text) or colors(text),
             advice=asks_advice(text),
             remove=wants_removal(text),
-            clear=bool(CLEARS.search(text)),
+            clear=wants_clear(text),
             dialogue=names_dialogue(text),
             length_excluded=excludes_length(text),
             advice_default=advice_by_default(text),

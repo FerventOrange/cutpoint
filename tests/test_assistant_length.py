@@ -1722,6 +1722,105 @@ def test_the_nudge_and_the_fill_offer_read_a_question_the_same_way(
     assert kinds(turn) == (["proposal"] if request_ else ["reply"])  # the fill, no text (#1713)
 
 
+# -- a start over the model answers with a question (#1368) -----------------------------------
+
+
+def start_over_project(target_total: float | None = 12.0, segments=KSEQ) -> session.Project:
+    return session.Project(
+        list(KINDS), list(segments), durations(), "", "key0", target_total=target_total
+    )
+
+
+def test_a_start_over_answered_with_a_question_gets_the_codes_clear_and_a_rebuild() -> None:
+    asked = text_reply("What would you like to do?")
+    turn = run(FakeProvider([asked, asked]), "start over", proj=start_over_project())
+    assert kinds(turn) == ["proposal"]  # code's card: not the question above it (#1713)
+    event = turn.view()["events"][0]
+    assert event["summary"] == (
+        "Remove all 2 clips to start over (the assistant didn't propose an edit)."
+    )
+    assert event["after"] == [] and event["length"] == 0
+    assert all(op["op"] == "remove" for op in event["ops"])
+    assert ops.apply_ops(KSEQ, event["ops"], KINDS, durations()).after == []
+    [rebuild] = event["suggestions"]
+    assert rebuild["summary"] == "Rebuild from the best moments (~0:12)"
+    # the best that fit 12 s (l1 99, v1 90, c2 70), in the order of the footage
+    assert [r["id"] for r in rebuild["after"]] == ["l1", "c2", "v1"]
+    again = ops.apply_ops(KSEQ, rebuild["ops"], KINDS, durations())  # the normal apply path
+    assert again.error is None and again.after == rebuild["after"]
+    assert turn.status == "done"
+
+
+def test_the_rounds_running_out_on_a_start_over_get_the_clear_too() -> None:
+    lookups = [call("find_moments", query="v1")] * session.MAX_ROUNDS
+    turn = run(FakeProvider(lookups), "start over", proj=start_over_project())
+    assert turn.status == "done" and kinds(turn)[-1] == "proposal"
+    assert turn.view()["events"][-1]["after"] == []
+
+
+def test_a_length_in_the_message_is_the_length_the_rebuild_aims_for() -> None:
+    asked = text_reply("What would you like to do?")
+    p = start_over_project(target_total=8.0)  # alone: only the best moment (l1) fits
+    turn = run(FakeProvider([asked, asked]), "start over and make it 12 s", proj=p)
+    assert kinds(turn) == ["proposal"]  # the clear, not the fill of the clips there
+    event = turn.view()["events"][0]
+    assert event["after"] == []
+    [rebuild] = event["suggestions"]
+    assert rebuild["summary"] == "Rebuild from the best moments (~0:12)"
+    assert [r["id"] for r in rebuild["after"]] == ["l1", "c2", "v1"]
+    turn = run(FakeProvider([asked, asked]), "start over", proj=p)
+    [rebuild] = turn.view()["events"][0]["suggestions"]
+    assert [r["id"] for r in rebuild["after"]] == ["l1"]
+
+
+def test_a_start_over_without_a_known_length_gets_no_rebuild() -> None:
+    asked = text_reply("What would you like to do?")
+    turn = run(FakeProvider([asked, asked]), "start over", proj=start_over_project(None))
+    assert kinds(turn) == ["proposal"]
+    event = turn.view()["events"][0]
+    assert event["after"] == [] and event["suggestions"] == []
+
+
+def test_the_models_own_start_over_proposal_is_shown_and_code_offers_none() -> None:
+    wipe = [{"op": "remove", "id": i} for i in ("m2", "m3", "m4")]
+    turn = run(FakeProvider([propose("Remove them all", *wipe)]), "start over")
+    assert kinds(turn) == ["proposal"]
+    event = turn.view()["events"][0]
+    assert event["summary"] == "Remove them all" and event["suggestions"] == []
+
+
+def test_no_clear_for_an_empty_sequence_or_an_advice_question() -> None:
+    asked = text_reply("What would you like to do?")
+    empty = start_over_project(segments=[])
+    assert kinds(run(FakeProvider([asked, asked]), "start over", proj=empty)) == ["reply"]
+    said = text_reply("Starting over helps when the order no longer works.")
+    p = start_over_project()
+    assert kinds(run(FakeProvider([said, said]), "should I start over?", proj=p)) == ["reply"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "don't start over, which clip is the best one",
+        "I do not want to start over. Is clip 2 too long",
+        "please do not remove all clips",
+    ],
+)
+def test_a_clear_said_not_to_be_wanted_keeps_the_models_text(text: str) -> None:
+    said = text_reply("The laugh is the best one.")
+    turn = run(FakeProvider([said, said]), text, proj=start_over_project())
+    assert kinds(turn) == ["reply"]
+
+
+def test_a_start_over_with_only_some_moments_gets_the_clear_but_no_rebuild() -> None:
+    asked = text_reply("Which dialogue bits do you mean?")
+    msg = "start over with only the dialogue bits"
+    turn = run(FakeProvider([asked, asked]), msg, proj=start_over_project())
+    assert kinds(turn) == ["proposal"]
+    event = turn.view()["events"][0]
+    assert event["after"] == [] and event["suggestions"] == []  # the best moments: not asked
+
+
 # -- review fixes (PR #737) ---------------------------------------------------------------------------
 
 
