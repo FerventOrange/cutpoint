@@ -145,6 +145,9 @@ class Project:
     # the ids of the proposals the user applied (store.history): an earlier turn's proposal not
     # among them is "not applied" to the model (#1713); None: not known, nothing said
     applied: frozenset[str] | None = None
+    # highlights.json settings.target_total: the length a start over rebuilds to when the message
+    # gives none (#1368); None: no rebuild is suggested
+    target_total: float | None = None
 
 
 def _now() -> str:
@@ -584,10 +587,10 @@ class Turn(Prompting, ToolCalls, Proposing):
                     self._nudged = text
                     messages.append({"role": "user", "content": nudge})
                     continue
-                # the earlier proposal beats an answer in text; else a short sequence gets the
-                # fill to review. Either card is code's: the text, which may contradict it ("I
+                # the earlier proposal beats an answer in text; else a start over gets the
+                # clear, a short sequence the fill to review. Any card is code's: the text, which may contradict it ("I
                 # cannot reach it"), is not shown above it (#1713)
-                if not (self._offer_unanswered() or self._offer_fallback() or self._offer_own()):
+                if not self._offer_end():
                     self._emit({"kind": "reply", "text": text})
                 self._finish("done")
                 return
@@ -618,9 +621,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                 rounds, again = _once_more(rnd, again)
         if self.status != "running":
             return
-        if (
-            self._offer_unanswered() or self._offer_fallback() or self._offer_own()
-        ):  # the rounds ran out: better than none
+        if self._offer_end():  # the rounds ran out: better than none
             self._finish("done")
             return
         if last_cut is not None:
