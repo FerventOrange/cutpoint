@@ -1101,9 +1101,36 @@ def _ffmpeg(*args: str) -> bytes:
 
 
 def _first_frame(path: Path, width: int, height: int) -> np.ndarray:
-    """The first frame of ``path`` as gray pixels, turned upright as ffmpeg turns an input."""
-    raw = _ffmpeg("-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-")
+    """The first frame of ``path`` as gray pixels, turned upright as ffmpeg turns an input.
+
+    Read as a player shows it, through RGB with the file's matrix: a join converts an untagged
+    SD clip to BT.709 (#290), which changes the luma of saturated colours, and ffmpeg 6.1 makes
+    ``gray`` from the luma alone, whatever the matrix (#1730)."""
+    args = ["-i", str(path), "-frames:v", "1", "-vf", "format=rgb24"]
+    raw = _ffmpeg(*args, "-f", "rawvideo", "-pix_fmt", "gray", "-")
     return np.frombuffer(raw, np.uint8).reshape(height, width).astype(float)
+
+
+@needs_ffmpeg
+def test_a_join_keeps_the_levels_of_an_untagged_clip(tmp_path, monkeypatch):
+    """#1730: a re-encoded join keeps TV range; it does not stretch it to full range."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    ramp = tmp_path / "ramp.mp4"  # untagged SD: the join converts it from BT.601 (#290)
+    src = "color=gray:s=320x240:r=25:d=1,format=yuv420p,geq=lum='16+X*219/319':cb=128:cr=128"
+    _ffmpeg("-f", "lavfi", "-i", src, "-c:v", "libx264", "-qp", "0", str(ramp))
+    out = tmp_path / "final.mp4"
+    assemble.concat_reencode([ramp], [ffmpeg_utils.probe(ramp)], out)
+    assert ffmpeg_utils.probe(out).color_range == "tv"
+
+    def luma(path: Path) -> np.ndarray:  # gray has no chroma: its luma is that of any matrix
+        raw = _ffmpeg(
+            "-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"
+        )
+        return np.frombuffer(raw, np.uint8)[: 320 * 240].reshape(240, 320).astype(float)
+
+    got, want = luma(out).mean(axis=0), luma(ramp).mean(axis=0)
+    assert want[0] < 18 and want[-1] > 233  # the ramp spans TV range
+    assert np.abs(got - want).max() < 3
 
 
 @needs_ffmpeg
