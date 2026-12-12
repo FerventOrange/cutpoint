@@ -72,6 +72,9 @@ class Planner:
     def phrase_end(self, _source: str, t: float) -> float:
         return t + 3.0
 
+    def sounds(self, _source=None):
+        return []
+
     def protected(self, _source: str) -> list:
         return []  # no dialogue stretch or event: an add's edges stay where asked (#1375)
 

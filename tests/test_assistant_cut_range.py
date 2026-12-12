@@ -99,6 +99,9 @@ class PurePlanner:
             out[r["id"]] = (round(start, 3), round(end, 3))
         return out
 
+    def sounds(self, _source=None):
+        return []
+
     def protected(self, source: str) -> list[tuple[float, float, str]]:
         smap, settings = self._map(source), EventTailSettings()
         spans = [(c.start, c.end, "utterance") for c in (smap.chains if smap else [])]
