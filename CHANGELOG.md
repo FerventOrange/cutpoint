@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A HUD discovery whose vision calls time out now warns (`discovery_timed_out`) and is discovered again on the next run, instead of silently keeping a preset without the kill feed (#1086).
 - AI Chat no longer offers a ranking preview when you ask for a length ("a 60 second cut of the funniest bits"), and its moment search finds funny and laughing moments by "funniest", "funnier" or "laughing" (#1371).
 - Hosted Claude models that refuse forced tool use, such as Claude Sonnet 5.5, answer the AI Chat's intent reading and hosted Vision requests again, through structured output (#1733).
 - Asking AI Chat to start over now gets a proposal to remove every clip, with a button to rebuild from the best moments, instead of a question back (#1368).

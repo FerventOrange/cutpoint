@@ -68,14 +68,24 @@ FIRST_ASK_TIMEOUT = 300
 LABEL_NUM_CTX = 16384  # the load and every call ask for the same context (no reload)
 # all the calls of one discovery together (the model load not counted): a slow model labels the
 # best guesses for a kill feed (candidates() asks them first) and the rules decide the rest.
-# A call that runs out of its timeout stops the labelling: the next one would too (#845)
 LABEL_BUDGET = 120
 MIN_ASK = 15  # seconds of budget a call needs at least; with less left nothing more is asked
+# A call that runs out of its timeout is skipped (its frame or crop gets no answer); this many
+# in a row, with no answered call between them, end the calls of the game: a stalled server
+# (#845, #1086). Counted across the HUD map and the feed labels of one game, as the VLM layer's
+# vlm_windows.MAX_TIMEOUTS_IN_A_ROW (#1480)
+MAX_TIMEOUTS_IN_A_ROW = 2
 
 
 class StopLabelling(Exception):
     """Raised by a :data:`Labeler`'s ``ask`` when no more calls should go out (the model is
     too slow, or the budget is spent); the labels so far are kept."""
+
+
+class SkipCall(StopLabelling):
+    """Raised by :meth:`VisionCalls.ask` when a call timed out but the next may still be asked:
+    its frame or crop is skipped. A caller that does not catch it stops as for
+    :class:`StopLabelling`."""
 
 
 SCHEMA = {
@@ -236,7 +246,8 @@ def label_proposals(
         frame_dir: Folder of their JPEGs (``frames/``); the cache file is next to it.
         ask: ``(prompt, jpegs, schema) -> reply dict or None``.
         model: The model's cache key (provider, host and model id). ``ask`` may raise
-            :class:`StopLabelling` to end the labelling; the labels so far are kept.
+            :class:`StopLabelling` to end the labelling; the labels so far are kept, or
+            :class:`SkipCall` to skip the proposal it asked about.
 
     Returns:
         ``{proposal name: {"label": ..., "model": ...}}`` for the proposals the model
@@ -293,6 +304,9 @@ def label_proposals(
                     # what the model read (names, chat) is not kept: only its labels
                     logger.debug("Feed label %s: %s, then %s; no label", p["name"], label, again)
                     continue
+        except SkipCall as why:
+            logger.info("Feed labels: %s; %s is left to the rules", why, p["name"])
+            continue
         except StopLabelling as why:
             logger.info("Feed labels: %s; the rules decide the rest", why)
             break
@@ -303,22 +317,36 @@ def label_proposals(
     return out
 
 
-def wants_relabel(preset: Any, presets_dir: Path) -> bool:
+def incomplete(data: Any) -> list[str]:
+    """The steps a vision timeout left without answers in a preset's or a proposal's discovery
+    (``discovery.vision_incomplete``, #1086); none for an older file."""
+    disc = data.get("discovery") if isinstance(data, dict) else None
+    steps = disc.get("vision_incomplete") if isinstance(disc, dict) else None
+    return [str(s) for s in steps] if isinstance(steps, list) else []
+
+
+def wants_relabel(preset: Any, presets_dir: Path, project_dir: Path | None = None) -> bool:
     """Whether an existing preset is discovered again once for its labels (#1534): a discovered
-    preset installed in the user's presets folder ``presets_dir`` (never a project one) whose
-    ``discovery.label_v`` is not :data:`LABEL_VERSION` (none: labelled by an older version, or
-    discovered without the vision model)."""
+    preset installed in the user's presets folder ``presets_dir`` whose ``discovery.label_v`` is
+    not :data:`LABEL_VERSION` (none: labelled by an older version, or discovered without the
+    vision model), or whose discovery a vision timeout left incomplete (:func:`incomplete`,
+    #1086). A project preset (in ``project_dir``) is discovered again only for the latter."""
     path = getattr(preset, "path", None)
     if path is None or getattr(preset, "source", "") != "discovered":
         return False
     try:
-        if Path(path).resolve().parent != Path(presets_dir).resolve():
-            return False
+        folder = Path(path).resolve().parent
+        user = folder == Path(presets_dir).resolve()
+        project = project_dir is not None and folder == Path(project_dir).resolve()
     except OSError:
+        return False
+    if not (user or project):
         return False
     data = cache.load_json(path)
     disc = data.get("discovery") if isinstance(data, dict) else None
-    return isinstance(disc, dict) and disc.get("label_v") != LABEL_VERSION
+    if not isinstance(disc, dict):
+        return False
+    return bool(incomplete(data)) or (user and disc.get("label_v") != LABEL_VERSION)
 
 
 def model_key(rater: Any) -> str:
@@ -342,8 +370,10 @@ class VisionCalls:
     Ollama model is loaded by a request of its own first; when ``/api/ps`` shows it on the CPU
     alone nothing is asked: it takes minutes per call (#845: 4 crops, about 3 min on a
     4-core CPU), so the rules decide. The calls of one game share a budget
-    (:meth:`begin`), and one that times out ends the calls of that game (:class:`StopLabelling`);
-    a model that loads on the CPU alone or does not load in time ends those of the run.
+    (:meth:`begin`); one that times out is skipped (:class:`SkipCall`) and
+    :data:`MAX_TIMEOUTS_IN_A_ROW` in a row end the calls of that game (:class:`StopLabelling`);
+    a model that loads on the CPU alone or does not load in time ends those of the run. The steps
+    (:attr:`step`) of a game a timeout left without answers are :meth:`timed_out_steps`.
     """
 
     def __init__(self, rater: Any) -> None:
@@ -355,6 +385,11 @@ class VisionCalls:
         self.budget: float = LABEL_BUDGET
         self.carry: object = None  # the game whose next begin() keeps the budget (carry_over)
         self.cold = False  # the load request was refused: the next call loads the model
+        self.step = "vision calls"  # what the calls are for, in the timeout record
+        self.game = ""  # the game of the calls (begin)
+        self.in_a_row = 0  # timed-out calls of this game with no answered one since
+        self.timed_out: dict[str, list[str]] = {}  # game -> steps with a timed-out call
+        self.load_timed_out = False  # the model did not load in time: no call of the run
 
     def usable(self) -> bool:
         """Whether the model answers (asked once per run)."""
@@ -378,6 +413,20 @@ class VisionCalls:
         self.carry = None
         self.budget = budget
         self.deadline.clear()
+        self.game = str(game)
+        self.in_a_row = 0
+        self.timed_out[self.game] = []
+
+    def timed_out_steps(self, game: object) -> list[str]:
+        """The steps (:attr:`step`) of ``game``'s calls since its :meth:`begin` that a timeout
+        left without answers: a call that ran out of its time, or a model that did not load in
+        time."""
+        return list(self.timed_out.get(str(game), []))
+
+    def _note_timeout(self) -> None:
+        steps = self.timed_out.setdefault(self.game, [])
+        if self.step not in steps:
+            steps.append(self.step)
 
     def carry_over(self, game: object) -> None:
         """Let the next :meth:`begin` for ``game`` go on with what is left of this budget."""
@@ -396,6 +445,7 @@ class VisionCalls:
                     self.stop.append(f"{rater.model} runs on the CPU only, too slow to label")
                     raise StopLabelling(self.stop[0])
             elif rater.timed_out:
+                self.load_timed_out = True
                 self.stop.append(f"the vision model did not load within {FIRST_ASK_TIMEOUT}s")
                 raise StopLabelling(self.stop[0])
             else:
@@ -416,10 +466,19 @@ class VisionCalls:
     def ask(
         self, prompt: str, jpegs: list[bytes], schema: dict[str, Any], num_predict: int = 500
     ) -> dict[str, Any] | None:
-        """One call: the reply dict or None. Raises :class:`StopLabelling` when no more calls
-        should go out."""
+        """One call: the reply dict or None. Raises :class:`SkipCall` when it timed out, and
+        :class:`StopLabelling` when no more calls should go out (after
+        :data:`MAX_TIMEOUTS_IN_A_ROW` timeouts in a row too)."""
         rater = self.rater
-        self._warm()
+        if self.in_a_row >= MAX_TIMEOUTS_IN_A_ROW:
+            self._note_timeout()  # this step gets no answer either
+            raise StopLabelling(f"{self.in_a_row} calls in a row ran out of their time")
+        try:
+            self._warm()
+        except StopLabelling:
+            if self.load_timed_out:
+                self._note_timeout()
+            raise
         cold, self.cold = self.cold, False  # this call also loads the model
         if cold:
             timeout: float = FIRST_ASK_TIMEOUT
@@ -440,7 +499,16 @@ class VisionCalls:
             timeout=timeout,
         )
         if reply is None and getattr(rater, "timed_out", False) is True:
-            raise StopLabelling(f"a call ran out of its {timeout:.0f}s")
+            if not cold and timeout < ASK_TIMEOUT:  # cut short by the budget: a slow model,
+                # not a stalled one (no timeout recorded)
+                raise StopLabelling(f"the {self.budget:.0f}s for the vision model are spent")
+            self._note_timeout()
+            self.in_a_row += 1
+            if self.in_a_row >= MAX_TIMEOUTS_IN_A_ROW:
+                raise StopLabelling(f"{self.in_a_row} calls in a row ran out of their time")
+            raise SkipCall(f"a call ran out of its {timeout:.0f}s")
+        if reply is not None:
+            self.in_a_row = 0
         return reply
 
     def release(self) -> None:
@@ -459,8 +527,8 @@ def make_labeler(rater: Any, calls: VisionCalls | None = None) -> Labeler:
     It asks nothing, and gives no labels, when the model is not there (see
     :class:`VisionCalls`) or with too little free memory (a WARNING). The rules then decide
     alone. The calls of one game share :data:`LABEL_BUDGET` (with the HUD map's, when it ran
-    first), and one that times out ends the labelling (an INFO line); the labels so far are
-    kept. The model is freed after the last call unless it is hosted.
+    first); one that times out is skipped and :data:`MAX_TIMEOUTS_IN_A_ROW` in a row end the
+    labelling (an INFO line); the labels so far are kept. The model is freed after the last call unless it is hosted.
     """
     calls = calls or VisionCalls(rater)
 
@@ -473,6 +541,7 @@ def make_labeler(rater: Any, calls: VisionCalls | None = None) -> Labeler:
         if not calls.usable():
             return {}
         calls.begin(frame_dir, LABEL_BUDGET)  # each game has its own budget
+        calls.step = "feed labels"
         progress.update(detail="labelling HUD regions with the vision model")
         try:
             labels = label_proposals(proposals, frames, frame_dir, calls.ask, model_key(rater))

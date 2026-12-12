@@ -629,6 +629,7 @@ REFINE_WARNINGS = (
     "vlm_unavailable",
     "context_not_applied",
     "step_failed",
+    "discovery_timed_out",  # the HUD discovery's vision calls timed out: kills may be missing
     *selfcheck.CODES,  # the analysis self-checks (#1073): a detection that silently failed
 )
 

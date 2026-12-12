@@ -68,6 +68,7 @@ from cutpoint.events.discover import (
 from cutpoint.events.feed_labels import (
     LABEL_BUDGET,
     STOP_AFTER,
+    SkipCall,
     StopLabelling,
     VisionCalls,
     model_key,
@@ -703,7 +704,8 @@ def map_hud(
         frames: The gameplay frames discovery OCR'd.
         frame_dir: Folder of their JPEGs (``frames/``); the cache file is next to it.
         ask: ``(prompt, jpegs, schema, num_predict) -> reply dict or None``; may raise
-            :class:`~cutpoint.events.feed_labels.StopLabelling`.
+            :class:`~cutpoint.events.feed_labels.StopLabelling`, or
+            :class:`~cutpoint.events.feed_labels.SkipCall` to skip that frame.
         model: The model's cache key (provider, host and model id).
         context: The user's ``--context`` words, a hint in the prompt.
         category: The footage category (:data:`CATEGORY`).
@@ -744,6 +746,9 @@ def map_hud(
                 continue
             try:
                 reply = ask(text, [(frame_dir / f["frame"]).read_bytes()], SCHEMA, NUM_PREDICT)
+            except SkipCall as why:
+                logger.info("HUD map: %s; skipping that frame", why)
+                continue
             except StopLabelling as why:
                 logger.info("HUD map: %s; going on with the frames answered", why)
                 break
@@ -1142,6 +1147,9 @@ def wants_top_up(preset: Any, presets_dir: Path) -> bool:
 
 
 TRIED_FILE = "hud_map_tried.json"  # in the cache folder: top-ups that gave no map
+# discoveries a vision timeout cut short (#1086) for one preset file and model, after which it
+# is not discovered again until the preset or the model changes
+TIMEOUT_TRIES = 3
 
 
 def _tried_key(game: str, model: str) -> str:
@@ -1155,13 +1163,17 @@ def _stamp(path: Any) -> list[int] | None:
 
 def tried(game: str, model: str, preset_path: Any) -> bool:
     """Whether a top-up of ``game``'s preset with ``model`` gave no map before
-    (:func:`mark_tried`) and the preset file is unchanged since: not tried again then."""
+    (:func:`mark_tried`), or a timeout cut it short :data:`TIMEOUT_TRIES` times
+    (:func:`mark_timed_out`), and the preset file is unchanged since: not tried again then."""
     from cutpoint import paths as cutpoint_paths  # noqa: PLC0415
 
     data = cache.load_json(cutpoint_paths.cache_dir() / TRIED_FILE)
     rec = data.get(_tried_key(game, model)) if isinstance(data, dict) else None
     stamp = _stamp(preset_path)
-    return isinstance(rec, dict) and stamp is not None and rec.get("preset") == stamp
+    if not (isinstance(rec, dict) and stamp is not None and rec.get("preset") == stamp):
+        return False
+    n = rec.get("timeouts")
+    return not isinstance(n, int) or n >= TIMEOUT_TRIES
 
 
 def mark_tried(game: str, model: str, preset_path: Any, why: str) -> None:
@@ -1179,6 +1191,28 @@ def mark_tried(game: str, model: str, preset_path: Any, why: str) -> None:
         cache.save_json(path, data)
     except OSError:
         logger.debug("Could not record the HUD map attempt in %s", path, exc_info=True)
+
+
+def mark_timed_out(game: str, model: str, preset_path: Any, why: str) -> int:
+    """Count a discovery for ``game``'s preset with ``model`` that a vision timeout cut short
+    (``why``); returns the count for this preset file. At :data:`TIMEOUT_TRIES` it is not tried
+    again (:func:`tried`) while the preset file stays as it is."""
+    from cutpoint import paths as cutpoint_paths  # noqa: PLC0415
+
+    path = cutpoint_paths.cache_dir() / TRIED_FILE
+    data = cache.load_json(path)
+    data = dict(data) if isinstance(data, dict) else {}
+    key = _tried_key(game, model)
+    rec, stamp = data.get(key), _stamp(preset_path)
+    before = rec.get("timeouts") if isinstance(rec, dict) and rec.get("preset") == stamp else 0
+    n = (before if isinstance(before, int) else 0) + 1
+    data[key] = {"preset": stamp, "why": why, "timeouts": n}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cache.save_json(path, data)
+    except OSError:
+        logger.debug("Could not record the timed-out discovery in %s", path, exc_info=True)
+    return n
 
 
 def describe(hud: dict[str, Any]) -> str:
@@ -1238,6 +1272,7 @@ class HudMapper:
         if not frames or not self.calls.usable():
             return None
         self.calls.begin(frame_dir, LABEL_BUDGET + MAP_BUDGET)
+        self.calls.step = "HUD map"
         progress.update(detail="mapping the HUD with the vision model")
         try:
             hud = map_hud(
@@ -1255,6 +1290,17 @@ class HudMapper:
     def release(self) -> None:
         """Free an Ollama model after the discovery's last call."""
         self.calls.release()
+
+    def timed_out(self, frame_dir: Path) -> list[str]:
+        """The steps of the discovery with the frames in ``frame_dir`` (the HUD map, the feed
+        labels) that a vision timeout left without answers
+        (:meth:`~cutpoint.events.feed_labels.VisionCalls.timed_out_steps`)."""
+        return self.calls.timed_out_steps(frame_dir)
+
+    @property
+    def load_timed_out(self) -> bool:
+        """Whether the model did not load in time this run (no call went out)."""
+        return self.calls.load_timed_out
 
 
 def make_mapper(

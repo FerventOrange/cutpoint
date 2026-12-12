@@ -88,6 +88,7 @@ class DiscoverRun:
         self.shown = 0.0  # the discovery part's pct never goes back
         self.keep_pct = False  # a discovery inside the OCR step (#1491): its detail only
         self.out: dict[str, Any] = {}
+        self.warned_timeout: set[str] = set()  # games whose vision timeout was warned (#1086)
 
     def run(self) -> dict[str, Any]:
         """Group the sources per game, then discover and check each game in turn."""
@@ -538,6 +539,7 @@ class DiscoverRun:
         topping: bool = False,
         relabel: bool = False,
         regeometry: bool = False,
+        retry: bool = False,
     ) -> dict[str, Any]:
         """Discovery for ``game`` on ``srcs`` and its install, as a record in ``out``;
         ``keep``: cluster again from these sources' records only (no OCR, no "No HUD
@@ -547,7 +549,10 @@ class DiscoverRun:
         existing preset only (no feed labels: the preset's regions stay); ``relabel``: a
         discovery of a game with a preset, made anew for its labels (:meth:`_maybe_relabel`);
         ``regeometry``: one made anew for the px limits on the picture
-        (:meth:`_maybe_regeometry`)."""
+        (:meth:`_maybe_regeometry`); ``retry``: with ``relabel``, the preset's discovery was left
+        incomplete by a vision timeout (#1086). A discovery whose vision calls timed out is a
+        ``discovery_timed_out`` warning (once per game) and ``vision_incomplete`` in its
+        record."""
         gi = self.started
         if keep is None:
             self.started += 1
@@ -559,6 +564,14 @@ class DiscoverRun:
             logger.info(
                 "The HUD preset for %r has no vision HUD map yet; making one from %s "
                 "(once per game)",
+                game,
+                srcs[0].path,
+            )
+        elif relabel and retry:
+            progress.update(detail="discovering HUD regions again for the vision labels")
+            logger.info(
+                "The HUD preset for %r was discovered while the vision model timed out; "
+                "discovering it again from %s for the vision model's answers",
                 game,
                 srcs[0].path,
             )
@@ -609,6 +622,10 @@ class DiscoverRun:
             _mark_ocr_failure(err, self.sources, discovery=True, games=self.total)
             raise
         rec = self._record(game, proposal, t0, keep is not None)
+        steps = feed_labels.incomplete(proposal)
+        if steps:
+            rec["vision_incomplete"] = steps
+            self._warn_timeout(game, steps)
         if existing is None:
             if install:
                 self._install_marked(game, proposal)
@@ -659,6 +676,60 @@ class DiscoverRun:
         self.out[game] = rec
         return rec
 
+    def _warn_timeout(self, game: str, steps: list[str]) -> None:
+        """The ``discovery_timed_out`` warning of ``game``, once per run."""
+        if game in self.warned_timeout:
+            return
+        self.warned_timeout.add(game)
+        jsonout.log_warn(
+            "discovery_timed_out",
+            f"The vision model timed out in the HUD discovery for {game!r} "
+            f"({', '.join(steps)}): its kill feed and other HUD regions may be missing or "
+            "wrong, so this run may read no kills. The next run with a vision model that "
+            "answers asks again",
+            logger=logger,
+        )
+
+    def _timed_out(self, proposal: dict[str, Any] | None) -> bool:
+        """Whether a vision attempt gave nothing because of a timeout (the discovery's calls, or
+        a model that did not load in time), not because the model found nothing: such an
+        attempt is not recorded with :func:`cutpoint.events.hud_map.mark_tried` (#1086)."""
+        return bool(feed_labels.incomplete(proposal)) or (
+            getattr(self.hud_mapper, "load_timed_out", False) is True
+        )
+
+    def _not_tried(self, game: str, tried_as: str, path: Any, why: str, done: str) -> None:
+        """Record a vision attempt for ``game`` that gave nothing (``why``) for another reason
+        than a timeout (:meth:`_timed_out`), so it is not tried again while the preset file and
+        the model stay the same; ``done``: the INFO line's start."""
+        vision_map.mark_tried(game, tried_as, path, why)
+        logger.info(
+            "%s (%s); not tried again until the preset or the vision model changes", done, why
+        )
+
+    @staticmethod
+    def _retry_later(
+        game: str, tried_as: str, path: Any, why: str, proposal: dict[str, Any] | None, done: str
+    ) -> None:
+        """A vision attempt for ``game`` that a timeout cut short: asked again on the next run,
+        but a discovery cut short :data:`~cutpoint.events.hud_map.TIMEOUT_TRIES` times for the
+        same preset file is not run again until the preset or the model changes
+        (:func:`cutpoint.events.hud_map.mark_timed_out`); a model that did not load in time ran
+        no discovery and is not counted."""
+        if not feed_labels.incomplete(proposal):
+            logger.info("%s (%s); asked again on the next run", done, why)
+            return
+        n = vision_map.mark_timed_out(game, tried_as, path, why)
+        if n >= vision_map.TIMEOUT_TRIES:
+            logger.info(
+                "%s (%s, %d times); not tried again until the preset or the vision model changes",
+                done,
+                why,
+                n,
+            )
+        else:
+            logger.info("%s (%s); asked again on the next run", done, why)
+
     @staticmethod
     def _suggest(game: str, rec: dict[str, Any], proposal: dict[str, Any]) -> None:
         """The INFO lines of a discovery over a kept preset, and its suggested regions."""
@@ -696,13 +767,25 @@ class DiscoverRun:
         if not (
             self.labeler is not None
             and mapper is not None
-            and feed_labels.wants_relabel(existing, cutpoint_paths.presets_dir())
+            and feed_labels.wants_relabel(
+                existing, cutpoint_paths.presets_dir(), self.project / "hud_presets"
+            )
             and mapper.usable(top_up=True)
         ):
             return False
         tried_as = f"{mapper.model}|label{feed_labels.LABEL_VERSION}"
         if vision_map.tried(game, tried_as, existing.path):
+            if feed_labels.incomplete(cache.load_json(existing.path)):
+                logger.info(
+                    "The HUD preset '%s' (%s) was discovered while the vision model timed out, "
+                    "and is not discovered again with this model after %d tries; delete it to "
+                    "discover it again",
+                    game,
+                    existing.path,
+                    vision_map.TIMEOUT_TRIES,
+                )
             return False
+        retry = bool(feed_labels.incomplete(cache.load_json(existing.path)))
         self.make_ocr.release()
         if self.before_top_up is not None:
             self.before_top_up()
@@ -711,9 +794,10 @@ class DiscoverRun:
             # the model is loaded (on a GPU) before the minutes of discovery it is for
             why = mapper.ready()
             if why is None:
-                proposal = self._discover(game, srcs, None, install=False, relabel=True)
-                if (proposal.get("discovery") or {}).get("label_v") != feed_labels.LABEL_VERSION:
-                    why = "the vision model gave no labels"
+                proposal = self._discover(
+                    game, srcs, None, install=False, relabel=True, retry=retry
+                )
+                why = _no_labels(proposal)
         finally:
             mapper.release()
         if (
@@ -722,13 +806,21 @@ class DiscoverRun:
             and self._install_relabelled(game, existing, proposal, tried_as)
         ):
             return proposal
-        if why is not None:
-            vision_map.mark_tried(game, tried_as, existing.path, why)
-            logger.info(
-                "The HUD preset '%s' keeps its labels (%s); not tried again until the preset "
-                "or the vision model changes",
+        if why is not None and self._timed_out(proposal):
+            if retry:  # still incomplete: this run reads with it again (#1086)
+                old = feed_labels.incomplete(cache.load_json(existing.path))
+                self._warn_timeout(game, old or ["vision calls"])
+            self._retry_later(
                 game,
+                tried_as,
+                existing.path,
                 why,
+                proposal,
+                f"The HUD preset '{game}' stays as it is",
+            )
+        elif why is not None:
+            self._not_tried(
+                game, tried_as, existing.path, why, f"The HUD preset '{game}' keeps its labels"
             )
         return True
 
@@ -744,7 +836,9 @@ class DiscoverRun:
         old = cache.load_json(path)
         if not isinstance(old, dict):
             return False
-        if (old.get("discovery") or {}).get("label_v") == feed_labels.LABEL_VERSION:
+        if (old.get("discovery") or {}).get(
+            "label_v"
+        ) == feed_labels.LABEL_VERSION and not feed_labels.incomplete(old):
             return False  # another run labelled it meanwhile
         backup = path.with_name(f"{path.name}.before-label{feed_labels.LABEL_VERSION}")
         try:
@@ -757,6 +851,16 @@ class DiscoverRun:
             vision_map.mark_tried(game, tried_as, path, str(err))
             return False
         self.out[game].update(installed=True, preset=str(path), relabelled=True)
+        # the first discovery's vision calls timed out: now complete
+        if feed_labels.incomplete(old):
+            logger.info(
+                "Discovered the HUD preset for %r again now that the vision model answers (the "
+                "discovery before timed out): %s; the file before is kept as %s",
+                game,
+                path,
+                backup,
+            )
+            return True
         jsonout.log_warn(
             "preset_relabelled",
             f"Replaced the HUD preset for {game!r} with one labelled by the vision model (your "
@@ -817,21 +921,25 @@ class DiscoverRun:
             why = mapper.ready()
             if why is None:
                 proposal = self._discover(game, srcs, None, install=False, regeometry=True)
-                if (proposal.get("discovery") or {}).get("label_v") != feed_labels.LABEL_VERSION:
-                    why = "the vision model gave no labels"
+                why = _no_labels(proposal)
         finally:
             mapper.release()
         if why is None and proposal is not None:
             return (
                 proposal if self._install_regeometry(game, existing, proposal, tried_as) else True
             )
-        if why is not None:
-            vision_map.mark_tried(game, tried_as, path, why)
-            logger.info(
-                "The HUD preset '%s' stays as it was discovered (%s); not discovered again on "
-                "its picture until the preset or the vision model changes",
+        if why is not None and self._timed_out(proposal):
+            self._retry_later(
                 game,
+                tried_as,
+                path,
                 why,
+                proposal,
+                f"The HUD preset '{game}' stays as it was discovered",
+            )
+        elif why is not None:
+            self._not_tried(
+                game, tried_as, path, why, f"The HUD preset '{game}' stays as it was discovered"
             )
         return True
 
@@ -876,8 +984,12 @@ class DiscoverRun:
     def _maybe_top_up(
         self, game: str, srcs: list[Any], existing: Any, proposal: dict[str, Any] | None
     ) -> None:
-        """An installed discovered preset without a vision HUD map gets one, once (#1069)."""
+        """An installed discovered preset without a vision HUD map gets one, once (#1069). A
+        preset a vision timeout left incomplete is not topped up: it is discovered again whole
+        (:meth:`_maybe_relabel`, #1086)."""
         mapper = self.hud_mapper
+        if existing.path is not None and feed_labels.incomplete(cache.load_json(existing.path)):
+            return
         if not (
             mapper is not None
             and vision_map.wants_top_up(existing, cutpoint_paths.presets_dir())
@@ -888,25 +1000,32 @@ class DiscoverRun:
         self.make_ocr.release()
         if self.before_top_up is not None:
             self.before_top_up()
+        got = proposal
         try:
             # the model is loaded (on a GPU) before the minutes of discovery it is for
             why = None if proposal is not None else mapper.ready()
             if why is None:
-                why = self._top_up(
-                    game,
-                    srcs,
-                    existing,
-                    proposal or self._discover(game, srcs, existing, topping=True),
+                got = proposal or self._discover(game, srcs, existing, topping=True)
+                # a map from answers a timeout cut short is not added: asked again (#1086)
+                why = (
+                    "the vision model timed out"
+                    if feed_labels.incomplete(got)
+                    else self._top_up(game, srcs, existing, got)
                 )
         finally:
             mapper.release()
-        if why is not None:
-            vision_map.mark_tried(game, mapper.model, existing.path, why)
-            logger.info(
-                "No vision HUD map for the preset '%s' (%s); not tried again until the "
-                "preset or the vision model changes",
+        if why is not None and self._timed_out(got):
+            self._retry_later(
                 game,
+                mapper.model,
+                existing.path,
                 why,
+                got,
+                f"No vision HUD map for the preset '{game}'",
+            )
+        elif why is not None:
+            self._not_tried(
+                game, mapper.model, existing.path, why, f"No vision HUD map for the preset '{game}'"
             )
 
     def _top_up(
@@ -1219,6 +1338,16 @@ def _in_reference(got: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[s
         path: [{k: v for k, v in f.items() if k != "picture"} for f in frames]
         for path, frames in got.items()
     }
+
+
+def _no_labels(proposal: dict[str, Any]) -> str | None:
+    """Why a discovery made anew for the vision model's labels cannot replace a preset: a vision
+    timeout (:func:`~cutpoint.events.feed_labels.incomplete`), or no labels; None when it can."""
+    if feed_labels.incomplete(proposal):
+        return "the vision model timed out"
+    if (proposal.get("discovery") or {}).get("label_v") != feed_labels.LABEL_VERSION:
+        return "the vision model gave no labels"
+    return None
 
 
 def _model_labelled(data: Any) -> bool:
