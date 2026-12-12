@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- AI Chat makes the edit you ask for ("a 60 second cut of the funniest bits") instead of offering a ranking preview, and its moment search finds funny and laughing moments by "funniest", "funnier" or "laughing" (#1371).
+- AI Chat no longer offers a ranking preview when you ask for a length ("a 60 second cut of the funniest bits"), and its moment search finds funny and laughing moments by "funniest", "funnier" or "laughing" (#1371).
 - Asking AI Chat to start over now gets a proposal to remove every clip, with a button to rebuild from the best moments, instead of a question back (#1368).
 - An AI Chat add with its own start or end no longer leaves an edge inside a dialogue stretch or an event; the edge moves out and the summary says so (#1375).
 - AI Chat adds the moments when the model sends `order` for an empty sequence (#1372).

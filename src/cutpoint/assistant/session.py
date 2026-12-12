@@ -101,14 +101,6 @@ PROMISE_NUDGE = (
     "you already have what you need, give your answer instead."
 )
 _MOMENT_ID = re.compile(r"\bm\d+\b")
-# A message that asks for a ranking or names a style ("use (the) funny style", "change the
-# rankings to funny", "rank it by funny") keeps preview_ranking even with an edit word; "in this
-# style", "keep the same style" or "the low-ranked clips" do not, and a length still hides it (#1371)
-_RANKS = re.compile(
-    r"\b(?:re-?rank\w*|ranking\w*|rank\s+(?:it|them|by)"
-    r"|(?:(?:the|a)\s+)?(?!(?:this|that|the|same|its|my|your|our)\b)\w+\s+style)\b",
-    re.I,
-)
 SHORT_REPLY = (
     "Your reply was too long. Reply shorter: call propose_edit now with only the ops "
     "(a one-sentence summary), or answer in a few lines."
@@ -464,14 +456,13 @@ class Turn(Prompting, ToolCalls, Proposing):
         :attr:`intent` (:func:`intent.merge`), before the chat loop. No reader, or no reading (an
         error, the deadline, an invalid reply, a cancel): the regexes' reading stands.
 
-        A message that gives a length, or asks for an edit without naming a ranking or a style
-        (:data:`_RANKS`), is not offered ``preview_ranking``: its tool, rules and schema entry
-        all follow :attr:`_styles` (#1371)."""
+        A message that gives a length (also one only the reader found) is not offered
+        ``preview_ranking``, even with a ranking or style word: its tool, rules and schema
+        entry all follow :attr:`_styles` (#1371). Other edit asks keep it."""
         if self.reader is not None:
             model = self.reader.read(self.text, cancelled=lambda: self.status != "running")
             self.intent = intent.merge(self.intent, model)
-        edit = self.intent.edit and not self.intent.advice and not _RANKS.search(self.text)
-        if self.intent.target_seconds or edit:
+        if self.intent.target_seconds:
             self._styles = []
 
     def _ask(self, messages: list[dict[str, Any]], json_mode: bool, closing: bool = False) -> Reply:
