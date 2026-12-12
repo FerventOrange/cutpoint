@@ -170,7 +170,7 @@ class Proposing(TurnHost):
         trims or removes more than one clip for it instead of letting code pick the edges; None
         for any other proposal, or when the shorten does not apply or its planned amount is not
         within :func:`amounts.tolerance` of the seconds asked. Its line follows the label. It keeps
-        ``main``'s set_output op; one that sets Smart tails or Speech-aware cuts gets none (the
+        ``main``'s rename ops and set_output op; one that sets Smart tails or Speech-aware cuts gets none (the
         seconds asked are then of either timing)."""
         cut = self.intent.cut_seconds
         ops = [op for op in main["ops"] if isinstance(op, dict)]
@@ -180,10 +180,13 @@ class Proposing(TurnHost):
         output = [op for op in ops if op.get("op") == "set_output"]
         if any(k in op for op in output for k in TIMING_FIELDS):
             return None
+        # first, as shorten may drop a clip; only of clips in the sequence: the adds are not kept
+        present = {s["id"] for s in self.project.segments}
+        names = [op for op in ops if op.get("op") == "rename" and op.get("id") in present]
         rows = {op.get("id") for op in ops if op.get("op") in ("trim", "remove")}
         if len(rows) <= 1:  # one clip trimmed or removed: the user's cut may be that clip's
             return None
-        checked = self._checked_real([{"op": "shorten", "seconds": cut}, *output])[0]
+        checked = self._checked_real([*names, {"op": "shorten", "seconds": cut}, *output])[0]
         if checked is None:
             return None
         p = self.project
