@@ -372,7 +372,7 @@ _ADVICE = re.compile(
 _EDIT_ASK = re.compile(
     r"\b(?:make|build|add|put|place|change|extend|lengthen|trim|shorten|remove|delete|move|reorder"
     r"|sort|create|assemble|cut|fix|longer|shorter|arrange|include|insert|swap|replace|color|grade"
-    r"|stitch|splice|tighten)\b",
+    r"|stitch|splice|tighten|rename)\b",
     re.I,
 )
 # Edit words that are common in help questions too ("how do I use the timeline?", "can it use my
@@ -490,7 +490,7 @@ def asks_advice(text: str) -> bool:
     text = text.rstrip()
     if not ends_question(text):
         return False
-    if _ADVICE.match(text) or _EDIT_ASK.search(text) or colors(text):
+    if _ADVICE.match(text) or _EDIT_ASK.search(text) or colors(text) or renames(text):
         return bool(_ADVICE.match(text))
     if not _EDIT_LEAD.search(text):
         return True
@@ -505,8 +505,9 @@ _REMOVES = re.compile(
 
 
 def wants_removal(text: str) -> bool:
-    """Whether a message asks to take clips out (so a proposal may drop half of them)."""
-    return bool(_REMOVES.search(text) or CLEARS.search(text))
+    """Whether a message asks to take clips out (so a proposal may drop half of them); a clear
+    counts only when not negated (:func:`wants_clear`)."""
+    return bool(_REMOVES.search(text)) or wants_clear(text)
 
 
 # A message that asks to empty the sequence: only then may a proposal remove every clip.
@@ -543,6 +544,12 @@ def _wanted(pattern: re.Pattern[str], text: str) -> bool:
         if not _NEG.search(before):
             return True
     return False
+
+
+def wants_clear(text: str) -> bool:
+    """Whether the message asks to empty the sequence (:data:`CLEARS`), unless the words before
+    it in its clause negate it ("don't start over", "please do not remove all clips")."""
+    return _wanted(CLEARS, text)
 
 
 def names_dialogue(text: str) -> bool:
@@ -861,6 +868,52 @@ def colors(text: str) -> bool:
     return bool(_COLORS.search(text) or _COLORS_OTHER.search(text) or _COLORS_JA.search(text))
 
 
+# A request to rename or name clips (#1712): English rename, retitle or relabel (not of the
+# project or a file), "name it" (not a file name), "call clip 3 arrival", "call this one
+# 'arrival'", "label m3 as arrival", "give the clips better names", "change the clip names"
+# ("the new names are fine" and "keep the new names" ask nothing), and the rename words of other
+# languages (German umbenennen, benennen and "ändere die Namen", French renommer, Spanish
+# renombrar and "cambia los nombres", Portuguese renomear, Dutch hernoemen, Italian
+# rinominare; not French renommée or Spanish renombre, fame). Every repeat is bounded.
+_NAMES = r"(?:names?|titles?|labels?)"
+_NAME_ADJ = r"(?:better|new|good|nicer|clearer|shorter|proper|descriptive|funnier|real|other)"
+# Not the on-screen text or its look: "a new title card", "the titles on screen", "the label
+# colours" (#1712)
+_NOT_NAMES = r"(?!\s+(?:cards?|on[\s-]+screen|colou?rs?|fonts?|sizes?|styles?)\b)"
+_RENAMES = re.compile(
+    r"(?<![\w-])(?:(?:re-?nam(?:e|es|ed|ing)|retitl\w*|relabel\w*)"
+    r"(?![^\S\n]+(?:(?:my|the|this|that|your|our)[^\S\n]+)?(?:projects?|files?|folders?|videos?"
+    r"|exports?|final)\b)"
+    r"|name\s+(?:it|this|that|them|the|each|every|all|clips?|m\d+)\b(?!\s+[\w-]+\.\w{2,4}\b)"
+    # not an order or a time: "call clip 3 first", "call m3 at 2 min"
+    r"|call\s+(?:(?:the\s+\w+\s+)?clip(?:\s+\d+)?|m\d+)\b"
+    r"(?!\s+(?:\d+\s+)?(?:first|last|next|at|after|before|to)\b)"
+    r"|call\s+(?:it|this|that|them)(?:\s+(?:one|clip))?(?=\s+[\"'\u201c\u2018])"
+    r"|label\s+(?:it|this|that|them|m\d+|clip\s+\d+|the\s+\w+\s+clip)\s+as\b"
+    r"|give\s+(?:(?:the|each|every|all|my|these|those)\s+)?(?:\w+\s+)?(?:clips?|moments?|it|them|m\d+)"
+    rf"\s+(?:(?:a|some|their|its)\s+)?(?:{_NAME_ADJ}\s+)?{_NAMES}{_NOT_NAMES}"
+    r"|(?:want|need|suggest|come\s+up\s+with|pick|find|write|use)\s+(?:some\s+)?"
+    rf"{_NAME_ADJ}\s+(?:clip\s+)?{_NAMES}{_NOT_NAMES}"
+    r"|(?:change|fix|update|edit|improve|redo)\s+(?:(?:the|their|its)\s+)?(?:clips?['\u2019]?\s+)?"
+    rf"{_NAMES}{_NOT_NAMES}"
+    r"|umbenenn\w*|umbenannt\w*|benenn\w*|(?:änder|aender)\w*\s+(?:die\s+)?(?:clip-?)?(?:namen|titel)"
+    r"|renomm(?!ée)\w*|renombr(?!es?(?![\w-]))\w*|cambi\w*\s+(?:los\s+|i\s+)?(?:nombres|nomi)"
+    r"|renome\w*|hernoem\w*|rinomin\w*)(?![\w-])",
+    re.I,
+)
+# Japanese, not negated (名前を変えないで: leave the names)
+_RENAMES_JA = re.compile(
+    r"(?:リネーム|改名|クリップ名を(?:変更|変え)|名前を(?:変更|変え|かえ|付け|つけ))(?!し?な[いく])"
+)
+
+
+def renames(text: str) -> bool:
+    """Whether a message asks to rename or name clips (:data:`_RENAMES`, :data:`_RENAMES_JA`),
+    not negated ("don't rename them"). Such a turn gets a late rule for the rename op
+    (``prompting.rename_rule``) and counts as asking for an edit."""
+    return _wanted(_RENAMES, text) or bool(_RENAMES_JA.search(text))
+
+
 def names_one_clip(text: str) -> bool:
     """Whether ``text`` names one clip anywhere ("m3", "clip 3", "the second clip", "the last
     clip"): a time to cut is then that clip's (:func:`cut_seconds` reads none)."""
@@ -936,7 +989,7 @@ class Intent:
     record how the regexes read the message, for :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
     ``cut_seconds`` (:func:`cut_seconds`) are the regexes' alone too: :func:`merge` keeps them as
     they read them, as are ``tightens`` (:func:`tightens`), ``every_pause``
-    (:func:`every_pause`) and ``output`` (:func:`outputs`);
+    (:func:`every_pause`), ``output`` (:func:`outputs`) and ``renames`` (:func:`renames`);
     ``output`` and the regexes' ``color`` (:func:`colors`) also set ``edit``. ``mix`` comes from
     the model's reading only (#1478). ``length_bound`` says how ``target_seconds`` bounds the
     sequence (:data:`BOUNDS`)."""
@@ -961,6 +1014,7 @@ class Intent:
     every_pause: bool = False
     output: bool = False
     color: bool = False
+    renames: bool = False
     length_bound: str = ABOUT
 
     @classmethod
@@ -970,10 +1024,10 @@ class Intent:
         return cls(
             target_seconds=length[0] if length else None,
             length_bound=length[1] if length else ABOUT,
-            edit=edits(text) or outputs(text) or colors(text),
+            edit=edits(text) or outputs(text) or colors(text) or renames(text),
             advice=asks_advice(text),
             remove=wants_removal(text),
-            clear=bool(CLEARS.search(text)),
+            clear=wants_clear(text),
             dialogue=names_dialogue(text),
             length_excluded=excludes_length(text),
             advice_default=advice_by_default(text),
@@ -986,6 +1040,7 @@ class Intent:
             every_pause=every_pause(text),
             output=outputs(text),
             color=colors(text),
+            renames=renames(text),
         )
 
 
@@ -1039,5 +1094,6 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         every_pause=regex.every_pause,
         output=regex.output,
         color=regex.color or model.color,
+        renames=regex.renames,
         length_bound=bound,
     )

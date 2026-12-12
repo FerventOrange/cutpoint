@@ -124,6 +124,7 @@ So do these combinations:
 | `clips_without_captions` | `assemble --captions` (so `edit --kind funny-moments`) | Clips without subtitles (no cached transcript of their source and no `.srt`) got no burned-in captions; `files` names them |
 | `stale_srt` | `assemble`, `edit` | No clip has subtitles, so the `final.srt` (or `<name>-final.srt`) of an earlier run was left and does not match the new video; `files` names it |
 | `preset_unreadable` | `analyze`, `events`, `rerank`, `clips` (so `edit`) | A source's HUD preset could not be read when the events were scored, so its events were scored with the default event types instead of the preset's; `files` names the source. Given once per game and error. Fix or remove the preset of the game the message names (`<presets>/<game>.json` or the project's `hud_presets/<game>.json`) and run `cutpoint events <project>` again |
+| `discovery_timed_out` | `analyze`, `events` (so `edit`) | The vision model timed out during a game's HUD discovery (the message names the game and the HUD map or feed labels): its kill feed and other HUD regions may be missing, so the run may read no kills. The preset is marked and discovered again on the next run where the vision model answers, up to 3 times per preset and model (then delete the preset to try again) |
 | `preset_relabelled` | `analyze`, `events` (so `edit`) | A discovered HUD preset labelled by an older version was labelled again by the vision model and replaced (once); `player_tags`, phrases and feed keys were kept. `files` names the new preset and the old file, kept next to it as `<game>.json.before-label<n>`: regions edited by hand are only in that old file |
 | `preset_rediscovered` | `analyze`, `events` (so `edit`) | A discovered HUD preset of footage that is not 16:9, made before discovery measured it on the picture inside the black bars, was discovered again and replaced (once; one the vision model labelled only when the model answered); `player_tags`, phrases and feed keys were kept. `files` names the new preset and the old file, kept next to it as `<game>.json.before-geometry<n>`: regions edited by hand are only in that old file |
 | `kept_srt` | `clips`, `extend` (so `edit`) | `.srt` files the old manifest does not list were not replaced, so those clips got no new subtitles; `files` names them |
@@ -1662,7 +1663,7 @@ check (below) for unsure sources (the vision check also for camera-tagged source
 | Category | Evidence | `analyze --style auto` | `edit --kind funny-moments --style auto` |
 |---|---|---|---|
 | Action cam | Camera telemetry (GoPro GPMF, Insta360 X3 IMU) in at least half of the footage | `action-cam` | `funny` |
-| Gameplay | A static HUD: overlay pixels that stay put while the picture moves, or HUD text that stays in place (the HUD text check below); screen-recorder tags help | `gaming` | `funny` |
+| Gameplay | A static HUD: overlay pixels that stay put while the picture moves, or HUD text that stays in place (the HUD text check below). Sure only with a screen recorder's own tags (NVIDIA ShadowPlay's) or the vision answer `gameplay`: a broadcast's score bug, a chyron, a logo or an FPV OSD looks the same to the frames | `gaming` | `funny` |
 | Talk | Not gameplay, and speech covers at least 55% of a source of 8 minutes or more | `commentary` | `funny` |
 | Action | A sport or fast physical activity filmed by a camera that rides along or follows the person, without telemetry. Only the vision answer `action` tells | `action` | `funny` |
 | General | Anything else. Sure only with camera tags (a phone or camera make; the vision answer `action` still makes such a source Action), a 2:1 frame of a 360 camera, or the vision answer | `action` | `funny` |
@@ -1672,7 +1673,7 @@ The other kinds of `edit` (`highlights`, `montage`, `clips`) use the `analyze` c
 The project gets one category, by the share of the footage duration; a source is only talk once
 it has a transcript (`detect` uses one from an earlier `analyze`; `analyze` decides talk after
 transcribing). A category with weak evidence (no HUD, only screen-recorder tags, which re-encoded
-camera footage also has, or speech coverage between 40% and 55%) is ambiguous: `--style auto`
+camera footage also has, a static HUD or HUD text without a screen recorder's own tags, which broadcast and camera overlays also have, or speech coverage between 40% and 55%) is ambiguous: `--style auto`
 then asks the vision model (below); if that does not decide, it uses `gaming` when the best guess is gameplay, else the General style (`action`), with a `style_ambiguous` warning that names the style (`funny` for `funny-moments` either way). Talk is not followed yet: an unsure talk guess gets the General style. Gameplay with a lot of speech stays
 gameplay; an INFO line suggests `--style commentary`. An opaque box across most of the bottom
 of the picture (a news lower third or ticker) is not a HUD: its text counts for neither the
@@ -1727,9 +1728,9 @@ without the option. `--no-vision` or `"vision": false` turns it off, with one IN
 Battlefield) is too small to show in the small frames. So a source those leave unsure between
 gameplay and general, with no camera tags and not a still picture, also gets the HUD text check:
 the HUD OCR engine of `analyze` finds the text on 8 frames at 1280 px and reads each text box that
-stays in the same place in most of them. Text alone is not enough to make a source sure: at least 3 such boxes count as HUD text, and
-when the gameplay score without that text is below 0.4 the source stays unsure and goes to the
-vision check. Clocks, dates, speeds, GPS positions (a camera's or dashcam's burned-in overlay) and the subtitle
+stays in the same place in most of them. Text alone never makes a source sure without a screen recorder's own tags (see Gameplay above):
+at least 3 such boxes count as HUD text and leave the source unsure gameplay for the vision
+check. Clocks, dates, speeds, GPS positions (a camera's or dashcam's burned-in overlay) and the subtitle
 band at the bottom centre do not count. It takes a few seconds per unsure source, is cached as
 `category-text-v1.json` (read again when the OCR engine changes) and runs only for `detect` and
 `--style auto`. In Cutpoint lite, which has no OCR engine, the screen-text cue takes its place on the same 8 frames: no reading, only shapes. Edges
@@ -2437,7 +2438,9 @@ any other key. An op names a moment by its id (`h001`, as `clips --ids` takes it
 sequence row by its `id` from `sequence show`. The ops:
 
 - `{"op": "add", "id", "at"?, "start"?, "end"?}` (on a plain clip, an edge that would fall in a dialogue stretch or event moves to the span's nearer edge); `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
-  `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "trim", "id", "start"?, "end"?}`
+  `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "rename", "id", "label"}` (the
+  clip's new name, trimmed, 1-200 characters of one line, as a rename in `cutpoint ui`; the exported
+  file name is its slug); `{"op": "trim", "id", "start"?, "end"?}`
   (source seconds, or `start_delta`/`end_delta`). Each edge it moves on a plain clip, inward or
   outward, is sticky, so the export keeps it where it was asked, also inside an event.
 - `{"op": "cut_range" | "keep_range", "edit_from", "edit_to"}`: cut (or keep only) that

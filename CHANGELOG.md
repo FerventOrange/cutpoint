@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The AI Chat can rename clips in the sequence, and `cutpoint sequence apply` takes the same `rename` op (#1712).
 - The `feed_no_kills` self-check warns when the kill feed reads many lines but almost no kills while the game shows kills (#1512).
 - The Models tab keeps a centred Save models and Discard changes bar pinned at the top, shown only while there are unsaved changes (and for a moment after a save), with an Unsaved changes mark below the buttons; it asks before you leave the tab or close the page with unsaved model changes (#1617).
 
@@ -43,6 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - In Cut mode, "Play across the cut" shows a Fade between clips of two slow files on the first press: the first clip waits up to 5 s for the second (#1288).
+- `--style auto` no longer calls broadcast or camera footage gameplay from a static overlay alone (a score bug, chyron, logo or FPV OSD): without a screen recorder's tags the vision model decides; game recordings without such tags (OBS) are asked once too, and get `style_ambiguous` without a vision model (#1347).
+- An audio track that starts later than another keeps its delay in the analysis audio, exported clips, the waveform and the preview; analysis audio and previews of such recordings are made again once (#1724).
+- A HUD discovery whose vision calls time out now warns (`discovery_timed_out`) and is discovered again on the next run, instead of silently keeping a preset without the kill feed (#1086).
+- AI Chat no longer offers a ranking preview when you ask for a length ("a 60 second cut of the funniest bits"), and its moment search finds funny and laughing moments by "funniest", "funnier" or "laughing" (#1371).
+- Hosted Claude models that refuse forced tool use, such as Claude Sonnet 5.5, answer the AI Chat's intent reading and hosted Vision requests again, through structured output (#1733).
+- Asking AI Chat to start over now gets a proposal to remove every clip, with a button to rebuild from the best moments, instead of a question back (#1368).
 - An AI Chat add with its own start or end no longer leaves an edge inside a dialogue stretch or an event; the edge moves out and the summary says so (#1375).
 - AI Chat adds the moments when the model sends `order` for an empty sequence (#1372).
 - AI Chat keeps the number of a same-named file (`clip.mp4 (2)`) for the whole chat, even when a source is added ahead of it (#1291).

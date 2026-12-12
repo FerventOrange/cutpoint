@@ -153,6 +153,10 @@ CUE_WORDS = {
     "spray": ("splash",),
     "fast_open": ("open",),
 }
+# Stems a search word that starts with one names the cue by: "funniest", "funnier" and
+# "laughing" find the funny and laughter cues and a heard laugh (#1371)
+_FUNNY = ("funny", "funni", "laugh")
+CUE_STEMS = {"funny": _FUNNY, "laughter": _FUNNY, "voice_laughter": _FUNNY}
 # Searches the rules spell out: (name, any of these cues is high, with one of these, without
 # these). Each is sent only when the project has one of its first cues, naming only the cues it
 # has (the rest of the rules stay short for a small local model).
@@ -482,10 +486,13 @@ def moment_look(cand: dict[str, Any], windows: list[dict[str, Any]]) -> Look:
 def _names(word: str, cue: str) -> bool:
     """Whether search ``word`` names ``cue``: a part of the cue name (split at ``_``) starts
     with it, or ends with it for words of 4+ letters, so ``air`` names airtime and jump_air
-    but not transit, while ``trans`` names transit."""
+    but not transit, while ``trans`` names transit. A word of :data:`CUE_WORDS` that starts
+    with it names its cue, as does a stem of :data:`CUE_STEMS` it starts with (``funniest``)."""
     parts = cue.split("_")
-    return any(p.startswith(word) or (len(word) >= 4 and p.endswith(word)) for p in parts) or any(
-        w.startswith(word) for w in CUE_WORDS.get(cue, ())
+    return (
+        any(p.startswith(word) or (len(word) >= 4 and p.endswith(word)) for p in parts)
+        or any(w.startswith(word) for w in CUE_WORDS.get(cue, ()))
+        or any(word.startswith(s) for s in CUE_STEMS.get(cue, ()))
     )
 
 
@@ -722,8 +729,9 @@ class MomentTable:
     def find(self, query: str, limit: int = MAX_FOUND) -> list[str]:
         """Real ids of the moments with the most words of ``query`` in their label, transcript
         or kind, in what the vision model saw (vision label, VLM window labels, descriptions
-        and named moments), their heard sounds or the names of their cues of :data:`CUE_MATCH`
-        or more (:func:`_names`: ``crash`` finds crash and crash_fall); ties go to the stronger
+        and named moments), their heard sounds (also by :data:`CUE_STEMS`) or the names of
+        their cues of :data:`CUE_MATCH` or more (:func:`_names`: ``crash`` finds crash and
+        crash_fall, ``funniest`` finds funny and laughter); ties go to the stronger
         cues the words name, then to the rank, where a moment with a transcript (commentary) goes first only among equal shown scores. In the text a word matches the start of a word
         (``air`` finds air, airs and airtime, not chair); a word in a script written without
         spaces (Chinese, Japanese, Korean, Thai, ...) matches anywhere. None when no word
@@ -755,7 +763,13 @@ class MomentTable:
             strong = [k for k, v in look.cues.items() if v >= CUE_MATCH]
             own = [str(c.get(k) or "") for k in ("label", "transcript", "kind")]
             text = " ".join([*own, look.label, look.text, *look.heard]).lower()
-            n = sum(bool(starts[w].search(text)) or any(_names(w, k) for k in strong) for w in want)
+            n = sum(
+                bool(starts[w].search(text))
+                or any(_names(w, k) for k in strong)
+                # a heard sound by its stems: "laughing" finds a heard laugh (#1371)
+                or any(w.startswith(s) for k in look.heard for s in CUE_STEMS.get(k, ()))
+                for w in want
+            )
             if n:
                 power = sum(v for k, v in look.cues.items() if any(_names(w, k) for w in want))
                 # commentary over the moment only orders hits of equal shown score

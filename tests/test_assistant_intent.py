@@ -310,6 +310,43 @@ INTENTS = [
 ]
 
 
+# -- a clear said not to be wanted (#1368) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "clear"),
+    [
+        ("start over", True),
+        ("clear the sequence", True),
+        ("start over with only the dialogue bits", True),
+        ("I said no to the crash, so start over", True),  # the "no" is in another clause
+        ("don't start over, which clip is the best one", False),
+        ("I do not want to start over. Is clip 2 too long", False),
+        ("please do not remove all clips", False),
+        ("no need to start over", False),
+        ("never clear the timeline", False),
+    ],
+)
+def test_a_negated_clear_reads_no_clear(text: str, clear: bool) -> None:
+    assert intent.wants_clear(text) is clear
+    assert intent.Intent.from_regex(text).clear is clear
+
+
+@pytest.mark.parametrize(
+    ("text", "remove"),
+    [
+        ("begin again", True),
+        ("empty the sequence", True),
+        ("no need to begin again", False),  # only the clear pattern matches: negated
+        ("don't empty the sequence", False),
+        ("I do not want to start fresh", False),
+    ],
+)
+def test_a_negated_clear_unlocks_no_removal(text: str, remove: bool) -> None:
+    assert intent.wants_removal(text) is remove
+    assert intent.Intent.from_regex(text).remove is remove
+
+
 # -- an export setting of the set_output op (#1385) -------------------------------------------------
 
 OUTPUTS = [

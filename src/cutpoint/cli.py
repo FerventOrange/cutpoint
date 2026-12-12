@@ -2705,8 +2705,9 @@ def _add_sequence_parsers(sub: argparse._SubParsersAction) -> None:
 
     ap = verbs.add_parser(
         "apply",
-        help="apply a JSON list of edit ops (add, remove, move, trim, cut_range, keep_range, "
-        "shorten, tighten, ...; ids h001 or span ids) and save the sequence in ui/review.json",
+        help="apply a JSON list of edit ops (add, remove, move, trim, rename, cut_range, "
+        "keep_range, shorten, tighten, ...; ids h001 or span ids) and save the sequence in "
+        "ui/review.json",
     )
     ap.add_argument("project", help="analysed project (bare name = projects folder)")
     ap.add_argument("ops", metavar="OPS", help="the ops JSON file (- reads standard input)")

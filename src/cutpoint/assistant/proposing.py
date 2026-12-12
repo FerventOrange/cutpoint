@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from cutpoint import default_fit, pool_record
 from cutpoint.assistant import context, intent, pacing
 from cutpoint.assistant.amounts import WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import Timing, length
@@ -169,7 +170,7 @@ class Proposing(TurnHost):
         trims or removes more than one clip for it instead of letting code pick the edges; None
         for any other proposal, or when the shorten does not apply or its planned amount is not
         within :func:`amounts.tolerance` of the seconds asked. Its line follows the label. It keeps
-        ``main``'s set_output op; one that sets Smart tails or Speech-aware cuts gets none (the
+        ``main``'s rename ops and set_output op; one that sets Smart tails or Speech-aware cuts gets none (the
         seconds asked are then of either timing)."""
         cut = self.intent.cut_seconds
         ops = [op for op in main["ops"] if isinstance(op, dict)]
@@ -179,10 +180,13 @@ class Proposing(TurnHost):
         output = [op for op in ops if op.get("op") == "set_output"]
         if any(k in op for op in output for k in TIMING_FIELDS):
             return None
+        # first, as shorten may drop a clip; only of clips in the sequence: the adds are not kept
+        present = {s["id"] for s in self.project.segments}
+        names = [op for op in ops if op.get("op") == "rename" and op.get("id") in present]
         rows = {op.get("id") for op in ops if op.get("op") in ("trim", "remove")}
         if len(rows) <= 1:  # one clip trimmed or removed: the user's cut may be that clip's
             return None
-        checked = self._checked_real([{"op": "shorten", "seconds": cut}, *output])[0]
+        checked = self._checked_real([*names, {"op": "shorten", "seconds": cut}, *output])[0]
         if checked is None:
             return None
         p = self.project
@@ -546,6 +550,48 @@ class Proposing(TurnHost):
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         return self._emit({**event, "suggestions": []})
 
+    def _offer_clear(self) -> bool:
+        """The turn ends with no proposal of the model's to a message that asks to start over
+        or clear the sequence (:attr:`intent.Intent.clear`): offer one that code builds, every
+        clip removed, with a suggestion to rebuild from the best moments (:meth:`_rebuilt`).
+        False for an advice question, an empty sequence or ops that do not apply (#1368)."""
+        p = self.project
+        if not self.intent.clear or self.intent.advice or not p.segments:
+            return False
+        ids = list(dict.fromkeys(s["id"] for s in p.segments))
+        main = self._checked_real([{"op": "remove", "id": i} for i in ids])[0]
+        if main is None:
+            logger.info("assistant: the code's clear does not apply")
+            return False
+        self._noted(main)
+        what = "the clip" if len(ids) == 1 else f"all {len(ids)} clips"
+        summary = f"Remove {what} to start over (the assistant didn't propose an edit)."
+        rebuilt = self._rebuilt(ids)
+        event = {"kind": "proposal", **self._numbered("p", summary, main)}
+        return self._emit({**event, "suggestions": [rebuilt] if rebuilt is not None else []})
+
+    def _rebuilt(self, ids: list[str]) -> dict[str, Any] | None:
+        """The suggestion of :meth:`_offer_clear`: the rows ``ids`` removed and the best moments
+        that fit the length asked, else ``project.target_total``
+        (:func:`default_fit.fit_target`, as ``clips`` picks them), added in the order of the
+        footage. None without a length, for a message that asks for dialogue (the best
+        moments are not what it asks for) or when the ops do not apply."""
+        if self.intent.dialogue:
+            return None
+        target = self.intent.target_seconds or self.project.target_total
+        moments = [c for c in self.project.candidates if not pool_record.is_pool(c)]
+        if not target or not moments:
+            return None
+        picks = default_fit.fit_target(moments, target)
+        picks.sort(key=lambda c: (str(c["source"]), c["start"]))
+        adds = [{"op": "add", "id": c["id"]} for c in picks]
+        checked = self._checked_real([*({"op": "remove", "id": i} for i in ids), *adds])[0]
+        if checked is None:
+            return None
+        self._noted(checked)
+        goal = f"~{int(target) // 60}:{int(target) % 60:02d}"
+        return self._numbered("s", f"Rebuild from the best moments ({goal})", checked)
+
     def _filled(
         self, summary: str, main: dict[str, Any], why: str = ""
     ) -> tuple[str, dict[str, Any]]:
@@ -730,6 +776,18 @@ class Proposing(TurnHost):
         the proposal and whether the summary says a change the ops do not make."""
         best = min(self._candidates, key=lambda c: self._rank(c[1]), default=None)
         return best if best is not None and not self._rank(best[1])[0] else None
+
+    def _offer_end(self) -> bool:
+        """At the end of a turn with no proposal, offer the first of: the proposal sent back for
+        its answer (:meth:`_offer_unanswered`), the closest one sent back for its length
+        (:meth:`_offer_fallback`), the clear asked for (:meth:`_offer_clear`; before the fill,
+        which would keep the clips) and the fill (:meth:`_offer_own`). False for none."""
+        return (
+            self._offer_unanswered()
+            or self._offer_fallback()
+            or self._offer_clear()
+            or self._offer_own()
+        )
 
     def _offer_unanswered(self) -> bool:
         """Show the proposal that was sent back only for its answer, when the turn would end

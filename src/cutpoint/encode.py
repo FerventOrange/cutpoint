@@ -892,7 +892,8 @@ def _encode(
     if info.audio_streams == 0:
         args += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", SILENCE]
         af = f"[1:a]{a_fmt}[a]"
-    else:  # several tracks are summed (e.g. ShadowPlay game + mic), duplicates left out
+    else:  # several tracks are summed (e.g. ShadowPlay game + mic), duplicates left out, each
+        # on the clock first so a track that starts later keeps its delay (mix_head, #1724)
         length = info.audio_duration or info.duration
         tracks = export_tracks(src, info.audio_streams, length, (start, dur))
         af = f"{mix_head(tracks)}{a_fmt}[a]"

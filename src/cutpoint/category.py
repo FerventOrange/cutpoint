@@ -4,7 +4,9 @@ A source is one of five categories (#513):
 
     action-cam  camera telemetry in the file (a GoPro GPMF track, an Insta360 X3 IMU trailer)
     gameplay    a screen recording: overlay pixels that never change (the HUD), helped by
-                screen-recorder marks in the container
+                screen-recorder marks in the container; sure from the picture alone only
+                with a screen recorder's own tags, as broadcast and camera overlays (a
+                score bug, a chyron, a logo, an FPV OSD) look the same (#1347)
     action      a sport or other fast physical activity filmed by a camera that rides along or
                 follows the person, without telemetry (only the vision model tells)
     talk        speech covers most of a long recording (known after transcription)
@@ -1315,6 +1317,14 @@ def _text_alone(p: SourceProbe) -> bool:
     return lifted and gameplay_score(_bare(p))[0] < TEXT_SUPPORT
 
 
+def _overlay_alone(p: SourceProbe) -> bool:
+    """``p``'s gameplay evidence is the picture alone (its static HUD, HUD text or screen-text
+    cue), without a screen recorder's own tags: a broadcast's score bug, a chyron, a podcast's
+    logo or an FPV OSD stays in place and reads as a game's HUD does, at the same share
+    (#1347), so only the vision answer makes it sure gameplay."""
+    return not p.screen_marks
+
+
 def _gameplay_evidence(p: SourceProbe) -> str:
     """What made ``p`` sure gameplay without the vision model: ``HUD text`` when the source
     is sure only with it, else ``static HUD``."""
@@ -1447,7 +1457,9 @@ def _decide(p: SourceProbe, speech: float | None) -> SourceDecision:
     score, why = _evidence(p)
     seen = p.vision if p.vision in (V_GAMEPLAY, V_ACTION, V_CAMERA, V_SCREEN) else None
     if (score >= GAMEPLAY_MIN) if seen is None else seen == V_GAMEPLAY:
-        ambiguous = seen is None and (score < GAMEPLAY_SURE or _text_alone(p) or _cue_lifted(p))
+        ambiguous = seen is None and (
+            score < GAMEPLAY_SURE or _overlay_alone(p) or _text_alone(p) or _cue_lifted(p)
+        )
         decided = None if ambiguous else "vision" if seen else _gameplay_evidence(p)
         return SourceDecision(
             p.path, p.duration, GAMEPLAY, ambiguous, ", ".join(why), score, speech, decided

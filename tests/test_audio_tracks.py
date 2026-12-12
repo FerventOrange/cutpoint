@@ -285,13 +285,13 @@ def test_clip_export_audio_graph_per_track_selection(monkeypatch):
     a_fmt = encode.A_FMT
     # single track: the graph as before #365, and no track comparison
     assert _audio_graph(monkeypatch, 1) == f"[0:a:0]{a_fmt}[a]"
-    # nothing to compare (no such file): every track, as before #365
-    assert _audio_graph(monkeypatch, 2) == f"[0:a:0][0:a:1]amix=inputs=2:normalize=0,{a_fmt}[a]"
+    # nothing to compare (no such file): every track, as before #365, each on the clock (#1724)
+    assert _audio_graph(monkeypatch, 2) == f"{ffmpeg_utils.clocked_mix((0, 1))},{a_fmt}[a]"
     # duplicates left out: the kept track alone, as a single-track source
     assert _audio_graph(monkeypatch, 5, (0,)) == f"[0:a:0]{a_fmt}[a]"
     # distinct tracks are still summed at full level
     assert _audio_graph(monkeypatch, 3, (0, 2)) == (
-        f"[0:a:0][0:a:2]amix=inputs=2:normalize=0,{a_fmt}[a]"
+        f"{ffmpeg_utils.clocked_mix((0, 2))},{a_fmt}[a]"
     )
 
 
@@ -332,17 +332,20 @@ def _extract_args(monkeypatch, streams: int, kept: tuple[int, ...] | None = None
 def test_analysis_audio_mixes_the_tracks_exports_mix(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     clock = ffmpeg_utils.AUDIO_CLOCK  # on the container's clock (#1056)
+    clock16 = f"{clock}:rematrix_maxval=1"  # each track at its level read alone (#1724)
     # single track: the command line as before #685
     assert _extract_args(monkeypatch, 1) == ["-map", "0:a:0", "-af", clock]
-    # every track differs: summed as before #685
+    # every track differs: summed as before #685, each put on the clock first (#1724)
     assert _extract_args(monkeypatch, 3, (0, 1, 2)) == [
-        "-filter_complex", f"{ffmpeg_utils.audio_mix_filter(3)},{clock}[a]", "-map", "[a]",
+        "-filter_complex", f"{ffmpeg_utils.clocked_mix((0, 1, 2), clock=clock16)}[a]",
+        "-map", "[a]",
     ]  # fmt: skip
     # copies left out: the kept track alone, or the kept ones summed at full level
     assert _extract_args(monkeypatch, 5, (0,)) == ["-map", "0:a:0", "-af", clock]
     assert _extract_args(monkeypatch, 3, (0, 2)) == [
         "-filter_complex",
-        f"[0:a:0][0:a:2]amix=inputs=2:normalize=0:duration=longest,{clock}[a]",
+        f"[0:a:0]{clock16}[ck0_0];[0:a:2]{clock16}[ck0_2];"
+        "[ck0_0][ck0_2]amix=inputs=2:normalize=0:duration=longest[a]",
         "-map", "[a]",
     ]  # fmt: skip
 
