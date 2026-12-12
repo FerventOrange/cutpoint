@@ -419,17 +419,18 @@ def test_a_wav_of_the_current_version_is_not_judged_again(tmp_path):
     assert {p.name for p in cdir.iterdir()} == before
 
 
-def test_a_repaired_ts_is_judged_by_its_copy(monkeypatch, tmp_path):
-    """A joined TS is read through its MKV copy (``info`` is the copy's probe): its old WAV
-    may be the one kept from the recording itself, read without the delay."""
+def test_a_repaired_ts_read_through_its_copy_is_kept(monkeypatch, tmp_path):
+    """#1735: a joined TS is read through its MKV timeline copy (``info`` is the copy's probe),
+    which keeps the audio delay; its WAV made before CLOCK_VERSION 2 is not extracted again."""
     cdir = tmp_path / "cdir"
-    _marked_cache(cdir)
+    before = _marked_cache(cdir)
     copy = {**DELAYED_TS, "container": "matroska,webm"}
     monkeypatch.setattr(stage, "timeline_copy", lambda path: "timeline.mkv")
 
     analyze._audio_clock(Path("a.ts"), media_info(Path("a.ts"), 25.0, **copy), 0.0, cdir)
 
-    assert not (cdir / "audio16k.wav").exists()
+    assert {p.name for p in cdir.iterdir()} == before
+    assert cache.load_json(cdir / analyze.CLOCK_FILE) == {"version": analyze.CLOCK_VERSION}
 
 
 def test_a_ts_extracted_now_keeps_the_delay_and_is_kept(media, tmp_path):

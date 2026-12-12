@@ -52,7 +52,6 @@ from cutpoint import (
     runstate,
     scorer,
     selfcheck,
-    stage,
     tsrepair,
     vision_step,
 )
@@ -542,13 +541,14 @@ def _audio_clock(
 
 def _delay_lost(src: Path, info: MediaInfo) -> float:
     """How far (s) the audio of ``src`` starts after its video when an analysis WAV made
-    before :data:`CLOCK_VERSION` 2 left that out (an MPEG-TS/PS, or the timeline copy of one,
-    whose audio starts :data:`CLOCK_DELAY_S` or more late, #1064); 0 otherwise."""
+    before :data:`CLOCK_VERSION` 2 left that out (an MPEG-TS/PS whose audio starts
+    :data:`CLOCK_DELAY_S` or more late, #1064); 0 otherwise. ``info`` is the probe of the file
+    read: a joined TS read through its MKV timeline copy keeps the delay, so it is not counted
+    (#1735)."""
     delay = info.astart - info.vstart
     if delay < CLOCK_DELAY_S:
         return 0.0
-    repaired = stage.timeline_copy(str(remap_source(src))) is not None
-    return delay if ts_clock(info) or repaired else 0.0
+    return delay if ts_clock(info) else 0.0
 
 
 def _write_clock(cdir: Path) -> None:
