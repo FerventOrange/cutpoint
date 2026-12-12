@@ -1372,6 +1372,38 @@ def test_a_band_whose_name_line_comes_and_goes_gives_lower_thirds() -> None:
     assert stats["shown"] == 2 and "disabled" not in stats
 
 
+def test_rotating_headlines_give_no_events_but_a_name_line_does() -> None:
+    """c) Two headlines take turns in one line (a rotating title): no events; a name line
+    that comes on screen below them: one event each time."""
+    reads = []
+    names = dict.fromkeys(range(30, 36), "Jane Doe Host") | dict.fromkeys(
+        range(130, 136), "John Roe Guest"
+    )
+    for t in range(200):
+        head = "Headline One Words Here" if (t // 20) % 2 == 0 else "Other Story Second Words"
+        items = [
+            ["Breaking Story", 0.99, 300.0, 400.0, 806.0, 40.0],
+            [head, 0.95, 800.0, 1400.0, 914.0, 60.0],
+        ]
+        if t in names:
+            items.append([names[t], 0.97, 600.0, 1000.0, 980.0, 50.0])
+        reads.append([float(t), items])
+    events, stats = overlays.lower_thirds("lt", reads)
+    assert [(e["t"], e["text"]) for e in events] == [
+        (30.0, "Jane Doe Host"),
+        (130.0, "John Roe Guest"),
+    ]
+    assert stats["rotating"] == 2
+
+
+def test_a_name_line_misread_in_its_first_read_still_comes_on_screen() -> None:
+    """c) The first read of a name line has other words (a misread): its run starts a read
+    later, beside a line already there, and still counts as coming on screen."""
+    names = {30: "Jxqv Zzk Hqst"} | dict.fromkeys(range(31, 37), "Jane Doe Host")
+    events, _ = overlays.lower_thirds("lt", _band_reads(names))
+    assert [(e["t"], e["text"]) for e in events] == [(31.0, "Jane Doe Host")]
+
+
 def test_a_band_whose_lines_all_stay_is_no_lower_third() -> None:
     events, stats = overlays.lower_thirds("lt", _band_reads({}))
     assert events == [] and stats["disabled"] is True

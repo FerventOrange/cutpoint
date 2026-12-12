@@ -137,11 +137,17 @@ GAUGE_GAP_S = 30.0
 # lower-thirds (lower_thirds): a line of words (LT_MIN_LETTERS, LT_MIN_ALPHA) read in
 # LT_CONFIRM reads in a row is on screen; it comes on screen after LT_GAP_S without it. Each
 # line of a box is followed on its own (the same words: LT_SAME); words in more than
-# LT_MAX_READ_SHARE of its reads are a title that stays: no events
+# LT_MAX_READ_SHARE of its reads are a title that stays: no events. A line comes on screen
+# when the box showed fewer lines of words at the nearest read before with another count of
+# lines, within LT_APPEAR_S (a first read of it misread as other words still counts); one that mostly comes on
+# screen in place of another (as many lines as before) is a rotating title, such as a
+# headline that flips between a few values: no events. A shown run that is no appearance
+# (it took another line's place) gives none either
 LT_CONFIRM = 2
 LT_GAP_S = 8.0
 LT_SAME = 0.7  # share of letters two reads share at least to be the same words
 LT_MAX_READ_SHARE = 0.6
+LT_APPEAR_S = 16.0
 LT_TEXT_MAX = 60  # characters of a lower-third's words kept in its event
 
 IGNORE_KINDS = ("clock", "logo", "caption", "other")
@@ -1123,7 +1129,9 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
     """The ``lower_third`` events of a lower-third's reads (rules at :data:`LT_CONFIRM`): one
     when a line of its words comes on screen, ending at their last read, and its stats. Each
     line of words is followed on its own (:func:`_word_ids`), so a title or headline that
-    stays in the box does not hide a name line that comes and goes."""
+    stays in the box does not hide a name line that comes and goes; a line that mostly takes
+    another's place when it comes on screen (:func:`_appears`) is a rotating title, no
+    lower-third."""
     per: list[list[tuple[str, float]]] = []  # per read its lines of words: (words, mean score)
     for _, items in reads:
         got = []
@@ -1140,6 +1148,7 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
         stats["disabled"] = bool(with_words)
         return [], stats
     events = []
+    rotating = 0
     for first, idx in come:
         runs: list[list[int]] = []
         for i in idx:
@@ -1147,9 +1156,12 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
                 runs[-1].append(i)
             else:
                 runs.append([i])
-        for run in runs:
-            if len(run) < LT_CONFIRM:
-                continue
+        runs = [run for run in runs if len(run) >= LT_CONFIRM]
+        shown = [run for run in runs if _appears(reads, per, run[0])]
+        if 2 * len(shown) < len(runs):  # it mostly takes another line's place
+            rotating += 1
+            continue
+        for run in shown:
             seen = [w for i in run for w, _ in per[i] if _same_words(w, first)]
             confs = [c for i in run for w, c in per[i] if _same_words(w, first)]
             events.append(
@@ -1164,7 +1176,22 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
             )
     events.sort(key=lambda e: e["t"])
     stats["shown"] = len(events)
+    if rotating:
+        stats["rotating"] = rotating
     return events, stats
+
+
+def _appears(reads: list[list[Any]], per: list[list[Any]], i: int) -> bool:
+    """Whether a line came on screen at read ``i`` rather than took another's place: the
+    nearest read before it with another number of lines of words (``per``), within
+    :data:`LT_APPEAR_S`, shows fewer (before the first read: none)."""
+    n, t = len(per[i]), float(reads[i][0])
+    for j in range(i - 1, -1, -1):
+        if t - float(reads[j][0]) > LT_APPEAR_S:
+            return False
+        if len(per[j]) != n:
+            return len(per[j]) < n
+    return n > 0
 
 
 _READERS = {"scoreboard": score_changes, "gauge": gauge_peaks, "lower_third": lower_thirds}
