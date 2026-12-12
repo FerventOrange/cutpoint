@@ -805,8 +805,9 @@ AUDIO_CLOCK = "aresample=async=1:min_hard_comp=0.02:first_pts=0"
 # the conversion to 16-bit scales it (a stereo track would come out 3 dB louder);
 # ``rematrix_maxval=1`` scales it as that conversion does, so each track comes in at the level it
 # has when read alone. That is the level of a downmix after the sum when the tracks have the same
-# layout; with mixed layouts a track differs from it by up to 3 dB (a mono track beside a stereo
-# one 3 dB louder, a stereo track beside a mono one 3 dB quieter) (#1724).
+# layout; that downmix was in the first track's layout, so with mixed layouts a later track
+# differs from it by up to 3 dB (a mono track after a stereo one 3 dB louder, a stereo track
+# after a mono one 3 dB quieter) (#1724).
 PCM_MIX_CLOCK = f"{AUDIO_CLOCK}:rematrix_maxval=1"
 
 

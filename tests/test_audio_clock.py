@@ -531,23 +531,35 @@ def test_other_version_2_wavs_are_kept_and_marked(tmp_path, over, offset, tracks
 
 
 @pytest.mark.parametrize(
-    ("tone", "other"), [("stereo", "stereo"), ("stereo", "mono"), ("mono", "stereo")]
+    ("layouts", "toned"),
+    [
+        (("stereo", "stereo"), 0),
+        (("stereo", "mono"), 0),
+        (("mono", "stereo"), 0),
+        (("stereo", "mono"), 1),  # a mono tone after a stereo track: 3 dB quieter before
+        (("mono", "stereo"), 1),  # a stereo tone after a mono track: 3 dB louder before
+    ],
 )
-def test_a_mix_of_stereo_tracks_keeps_the_level_of_one_track(tmp_path, tone, other):
+def test_each_track_of_a_mix_keeps_its_level_read_alone(tmp_path, layouts, toned):
     """The tracks of a mix are put on the clock one by one (#1724): each comes in at the level
-    of its downmix to mono read alone, not 3 dB louder. With mixed layouts that differs from a
-    downmix after the sum (main's level) by up to 3 dB, the price of the per-track clock."""
-    src = tmp_path / "stereo.mp4"
+    of its own downmix to mono read alone. Before, the downmix came after the sum, in the first
+    track's layout, so with mixed layouts a later track was up to 3 dB off its level alone."""
+    src = tmp_path / "tracks.mp4"
+    audio = [
+        f"sine=f=300:d=4:sample_rate=48000,aformat=channel_layouts={layout}"
+        if i == toned
+        else f"anullsrc=r=48000:cl={layout}"
+        for i, layout in enumerate(layouts)
+    ]
     subprocess.run(
         [find_tool("ffmpeg"), "-v", "error", "-y",
          "-f", "lavfi", "-i", "testsrc=d=4:r=25:s=160x120",
-         "-f", "lavfi", "-i", f"sine=f=300:d=4:sample_rate=48000,aformat=channel_layouts={tone}",
-         "-f", "lavfi", "-i", f"anullsrc=r=48000:cl={other}", "-t", "4",
+         *[a for chain in audio for a in ("-f", "lavfi", "-i", chain)], "-t", "4",
          "-map", "0:v", "-map", "1:a", "-map", "2:a",
          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)],
         check=True,
     )  # fmt: skip
-    one, _ = _extract(src, tmp_path / "one", tracks=(0,))
+    one, _ = _extract(src, tmp_path / "one", tracks=(toned,))
     both, _ = _extract(src, tmp_path / "both", tracks=(0, 1))
 
     assert _rms(both, 0.5, 3.5) == pytest.approx(_rms(one, 0.5, 3.5), rel=0.02)
