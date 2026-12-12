@@ -140,6 +140,27 @@ def test_a_tighten_is_applied_as_made_but_never_rebased(
     assert same["rebased"] is False and same["after"] == prop["after"]
 
 
+def test_a_start_over_rebuilds_to_the_projects_target_total(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """#1368: the rebuild of the code's clear aims for highlights.json settings.target_total,
+    and the page applies it as any suggestion."""
+    p, seq, ids = proj
+    hl = json.loads((p / "highlights.json").read_text(encoding="utf-8"))
+    hl["settings"]["target_total"] = 24.0  # the three 8 s moments
+    cache.save_json(p / "highlights.json", hl)
+    asked = Reply("What would you like to do?")
+    use(monkeypatch, FakeProvider([asked, asked]))
+    prop = ask(ui_client, "start over", seq)["events"][-1]
+    assert prop["kind"] == "proposal" and prop["after"] == [], prop
+    [rebuild] = prop["suggestions"]
+    assert [r["id"] for r in rebuild["after"]] == ids
+    url = f"/api/projects/cli/assistant/proposals/{rebuild['id']}/applied"
+    res = ui_client.post(url, json={"segments": seq})
+    assert res.status_code == 200, res.text
+    assert [r["id"] for r in res.json()["after"]] == ids
+
+
 def files(p: Path) -> dict[str, int]:
     return {str(f.relative_to(p)): f.stat().st_mtime_ns for f in p.rglob("*") if f.is_file()}
 

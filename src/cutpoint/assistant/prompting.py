@@ -84,6 +84,20 @@ def color_rule(read: Intent) -> str:
     return COLOR_RULE if read.color and not read.advice else ""
 
 
+# The late rule of a turn that asks to rename or name clips (:attr:`intent.Intent.renames`,
+# #1712); other turns know the rename op from the propose_edit tool's ops or its JSON-mode line
+RENAME_RULE = (
+    '\nThe user asks to name clips: one {"op": "rename", "id", "label"} per clip; write the names '
+    "yourself from each clip's transcript, label and events, in the user's language."
+)
+
+
+def rename_rule(read: Intent) -> str:
+    """:data:`RENAME_RULE` for the intent ``read`` of a turn that asks to rename clips and no
+    advice; empty for any other turn."""
+    return RENAME_RULE if read.renames and not read.advice else ""
+
+
 def cut_rule(read: Intent) -> str:
     """The late rule for the intent ``read`` of a turn that asks to cut every pause, take the
     pauses out or time off and no advice (a length to cut wins over the pauses); empty for any
@@ -180,6 +194,7 @@ class Prompting(TurnHost):
         after = watch.RULES.replace("{cap}", watch.views(sheets)) if self._watch else ""
         # last: the rules of this turn
         after += cut_rule(self.intent) + output_rule(self.intent) + color_rule(self.intent)
+        after += rename_rule(self.intent)
 
         counts: list[int] = []  # earlier turns not shown, per build
 
