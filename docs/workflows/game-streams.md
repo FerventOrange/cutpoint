@@ -374,7 +374,10 @@ Without a preset (or with one that sets no `kill_words`), these generic kill wor
 `has crashed`, `wrecked`, `set afire`, ...) are not default words, so `Kip shot down Alder` is not
 read unless a preset's `kill_words` lists the word (`"crashed": "crash"` for a crash verb). Region
 discovery does not learn kill words: write them into the preset's `feed`. A name's bracket group
-(`Kip (Tiger II)`) is kept as the vehicle of the kill only with the preset's own `kill_words`.
+(`Kip (Tiger II)`) is kept as the vehicle of the kill only with the preset's own `kill_words`. On an
+icon feed (`Kip (Tiger II) [icon] Alder (Zeta)`, no kill word) the groups are always the
+`killer_vehicle` and `victim_vehicle`, and pale text after the icon that OCR glued to the victim's
+name (a weapon's name) is left out of it.
 
 A clock-stamped log
 (`2:20 Name destroyed` over a wrapped line) is joined into one row first; only the kill words read
