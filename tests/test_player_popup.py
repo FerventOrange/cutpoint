@@ -823,6 +823,12 @@ def test_a_discovery_a_vision_timeout_cut_short_warns_and_is_discovered_again(
         SimpleNamespace(path=path, source="discovered"), paths.presets_dir()
     )
     assert not (paths.cache_dir() / hud_map.TRIED_FILE).is_file()
+    from cutpoint.ui import Job, _note_warnings  # noqa: PLC0415
+
+    job = Job("p", "analyze")  # the UI's refine job shows it
+    job.result = {"warnings": [code]}
+    _note_warnings(job)
+    assert any(code["message"] in line for line in job.logs)
     # the next run with a model that answers discovers it again: no "older version" warning
     caplog.clear()
     caplog.set_level("INFO")
@@ -850,9 +856,50 @@ def test_a_relabel_that_times_out_keeps_the_preset_and_is_tried_again(
         _, ran = _run(home, monkeypatch, _Mapper(), incomplete=["feed labels"])
     assert len(ran) == 1 and path.read_text(encoding="utf-8") == old  # partial: not installed
     assert [w["code"] for w in res.warnings] == ["discovery_timed_out"]
-    assert not (paths.cache_dir() / hud_map.TRIED_FILE).is_file()  # no mark_tried
+    tried_as = f"{_Mapper.model}|label{feed_labels.LABEL_VERSION}"
+    assert not hud_map.tried("zonewar", tried_as, path)  # no mark_tried
     stats, ran = _run(home, monkeypatch, _Mapper())
     assert len(ran) == 1 and stats["zonewar"]["relabelled"] is True
+
+
+def test_discoveries_a_timeout_cuts_short_stop_after_a_few_tries(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    _installed(paths.presets_dir(), label_v=2, hud_map={})
+    for _ in range(hud_map.TIMEOUT_TRIES):
+        _, ran = _run(home, monkeypatch, _Mapper(), incomplete=["feed labels"])
+        assert len(ran) == 1
+    _, ran = _run(home, monkeypatch, _Mapper(), incomplete=["feed labels"])
+    assert ran == []  # capped while the preset file stays the same
+    other = _Mapper()
+    other.model = "ollama@localhost:11434:other"
+    _, ran = _run(home, monkeypatch, other)
+    assert len(ran) == 1  # another model is tried
+
+
+def test_a_retry_whose_model_does_not_load_warns_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    _installed(paths.presets_dir(), vision_incomplete=["HUD map"])
+    slow = _Mapper(ready="the vision model did not load within 300s", load_timed_out=True)
+    with jsonout.run("analyze") as res:
+        _, ran = _run(home, monkeypatch, slow)
+    assert ran == []
+    (code,) = [w for w in res.warnings if w["code"] == "discovery_timed_out"]
+    assert "(HUD map)" in code["message"]
+
+
+def test_an_incomplete_project_preset_is_discovered_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _installed(home / "proj" / "hud_presets", vision_incomplete=["feed labels"])
+    stats, ran = _run(home, monkeypatch, _Mapper())
+    assert len(ran) == 1 and stats["zonewar"]["relabelled"] is True
+    assert "vision_incomplete" not in json.loads(path.read_text(encoding="utf-8"))["discovery"]
 
 
 def test_a_model_that_did_not_load_in_time_is_asked_again_next_run(

@@ -707,6 +707,30 @@ def test_timed_out_calls_are_skipped_and_two_in_a_row_end_the_calls_of_the_game(
     assert calls.timed_out_steps("h") == ["feed labels"] and len(sent) == 3
 
 
+def test_a_call_the_budget_cut_short_is_no_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow model that answers in 25 s, asked with 20 s of the budget left: the budget is
+    spent, but no vision timeout is recorded (no warning, no re-discovery)."""
+    clock = [0.0]
+    monkeypatch.setattr(feed_labels.time, "monotonic", lambda: clock[0])
+    rater = _rater()
+    timeouts: list[float] = []
+
+    def describe(*_a: Any, timeout: float, **_k: Any) -> Any:
+        timeouts.append(timeout)
+        rater.timed_out = timeout < 25
+        return None if rater.timed_out else {"elements": []}
+
+    rater.describe = describe
+    calls = VisionCalls(rater)
+    calls.begin("g", 100)
+    assert calls.ask("p", [], {}) == {"elements": []}
+    clock[0] = 80.0  # 20 s left
+    with pytest.raises(StopLabelling, match="100s for the vision model are spent") as why:
+        calls.ask("p", [], {})
+    assert not isinstance(why.value, SkipCall) and timeouts == [feed_labels.ASK_TIMEOUT, 20.0]
+    assert calls.timed_out_steps("g") == [] and calls.in_a_row == 0
+
+
 def test_an_answer_between_timeouts_starts_the_count_again() -> None:
     replies = iter([None, {"elements": []}, None, None])
     rater = _rater()
@@ -1031,7 +1055,7 @@ def test_a_top_up_a_timeout_cut_short_is_not_added_and_asked_again(
     hud = _hud(_el("kill_feed", FEED))
     _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), hud, incomplete=["HUD map"])
     assert len(ran) == 1 and path.read_text(encoding="utf-8") == text  # a partial map: not added
-    assert not (paths.cache_dir() / hud_map.TRIED_FILE).is_file()
+    assert not hud_map.tried("zonewar", _TopMapper.model, path)
     _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), hud)  # asked again, added
     assert len(ran) == 1 and "vision_feed" in path.read_text(encoding="utf-8")
 
