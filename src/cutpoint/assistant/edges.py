@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import bisect
 import logging
+import math
+import statistics
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
@@ -34,6 +36,7 @@ from cutpoint.boundaries import SpeechSettings, speech_map_stamps
 from cutpoint.clips import EXACT_KEYS, plan_edges
 from cutpoint.config import remap_source
 from cutpoint.events import eventtypes
+from cutpoint.events.audio_events import REACTION_GROUPS
 from cutpoint.events.report import is_dialogue
 from cutpoint.events.tails import EventTailSettings, group_events, is_payoff, payoff_span
 from cutpoint.ffmpeg_utils import probe
@@ -53,6 +56,10 @@ MAX_CACHED = 64  # planned sequences kept per project
 # so they push neither the sequences' plans out of MAX_CACHED nor each other out turn after turn
 MAX_ALONE = 512
 _SPEECH = SpeechSettings()  # the pass's built-in gaps and breath
+SOUND_MIN_S = 0.3  # a stretch this long ...
+SOUND_BELOW_SPEECH_LU = 10.0  # ... within this many LU of the speech's median loudness is sound
+LOUDNESS_STEP_S = 0.1  # the cached momentary loudness is sampled at 10 Hz
+LOUDNESS_SHIFT_S = 0.2  # analysis centres each 400 ms window (its stamp is the window's end)
 
 Edges = dict[str, tuple[float, float]]  # row id -> exported (start, end), source seconds
 Span = tuple[float, float, str]  # (start, end, kind) in source seconds, see EdgePlanner.protected
@@ -195,6 +202,7 @@ class EdgePlanner:
         # caches them)
         self._chains: dict[str, tuple[tuple[Any, ...], list[tuple[float, float]]]] = {}
         self._words: dict[str, tuple[tuple[Any, ...], list[dict[str, Any]]]] = {}
+        self._loud: dict[str, tuple[tuple[Any, ...], list[Span]]] = {}
         # the analysis files as last parsed, by name: (file_stamp, parsed JSON), and the events
         # grouped for the export (tails.load_events) with the event types they were grouped by;
         # used under _lock only
@@ -497,6 +505,80 @@ class EdgePlanner:
             grouped = self._events() or {}
         return list(grouped.get(str(Path(source)), []))
 
+    def sounds(self, source: str) -> list[Span]:
+        """What is sound, not silence, in ``source`` when a cut looks for pauses (#1721):
+        the laughter, cheering and screams the analysis found (events.json, any confidence) and
+        the stretches of at least :data:`SOUND_MIN_S` whose cached loudness is within
+        :data:`SOUND_BELOW_SPEECH_LU` of the speech's median; ``(start, end, "sound")``,
+        sorted."""
+        heard = [
+            (float(e["start"]), max(float(e["start"]), float(e.get("end") or e["start"])), "sound")
+            for e in self.events(source)
+            if e.get("kind") == "audio" and e.get("label") in REACTION_GROUPS
+        ]
+        return sorted(heard + self._loud_spans(source))
+
+    def _loud_spans(self, source: str) -> list[Span]:
+        """The loud stretches of ``source`` (see :meth:`sounds`) from the cached
+        ``loudness.json`` of its parts; [] without one or without words to give the speech
+        level. Held while the loudness files and the transcripts stay as they are."""
+        try:
+            parts = sources.parts(self.resolve(source))
+            key = (
+                self._key(source),
+                tuple(file_stamp(part.cdir / "loudness.json") for part in parts),
+            )
+            held = self._loud.get(key[0][0])
+            if held is None or held[0] != key:
+                held = (key, self._read_loudness(source, parts))
+                self._loud[key[0][0]] = held
+            return list(held[1])
+        except Exception as err:  # noqa: BLE001  no readable loudness: no loud spans
+            logger.debug("no loudness for %s: %s", source, err)
+            return []
+
+    def _read_loudness(self, source: str, parts: Sequence[Any]) -> list[Span]:
+        times: list[float] = []
+        levels: list[float] = []
+        for part in parts:
+            data = cache.load_json(part.cdir / "loudness.json")
+            if not isinstance(data, dict):
+                continue
+            for t, m in zip(data["t"], data["m"], strict=True):
+                times.append(float(t) - LOUDNESS_SHIFT_S + part.offset)
+                levels.append(float(m))
+        if not times:
+            return []
+        said = sorted((float(w["start"]), float(w["end"])) for w in self.words(source))
+        starts = [a for a, _ in said]
+        reach = [said[0][1]] if said else []  # the latest word end among the first i + 1 words
+        for _a, b in said[1:]:
+            reach.append(max(reach[-1], b))
+        spoken: list[float] = []
+        for t, m in zip(times, levels, strict=True):
+            i = bisect.bisect_right(starts, t) - 1
+            if i >= 0 and t <= said[i][1]:
+                spoken.append(m)
+        if not spoken:
+            return []
+        floor = statistics.median(spoken) - SOUND_BELOW_SPEECH_LU
+        half = LOUDNESS_STEP_S / 2
+        out: list[Span] = []
+        run: tuple[float, float] | None = None
+        for t, m in zip(times, levels, strict=True):
+            # the 400 ms window of a sample that touches a word carries its speech into the gap
+            i = bisect.bisect_right(starts, t + LOUDNESS_SHIFT_S) - 1
+            m = -math.inf if i >= 0 and reach[i] >= t - LOUDNESS_SHIFT_S else m
+            if m >= floor and run is not None and t - run[1] <= LOUDNESS_STEP_S * 1.5:
+                run = (run[0], t)
+                continue
+            if run is not None and run[1] - run[0] + LOUDNESS_STEP_S >= SOUND_MIN_S - 1e-9:
+                out.append((run[0] - half, run[1] + half, "sound"))
+            run = (t, t) if m >= floor else None
+        if run is not None and run[1] - run[0] + LOUDNESS_STEP_S >= SOUND_MIN_S - 1e-9:
+            out.append((run[0] - half, run[1] + half, "sound"))
+        return out
+
     def protected(self, source: str) -> list[Span]:
         """The stretches of ``source`` a cut must not fall in, sorted: ``utterance`` (speech
         that runs on, :meth:`_phrases`), ``dialogue`` (a talk stretch the dialogue reader
@@ -581,6 +663,7 @@ class TimedPlanner:
     def __init__(self, base: EdgePlanner, timing: Timing) -> None:
         self.base, self.timing = base, timing
         self.protected = base.protected
+        self.sounds = base.sounds
         self.words = base.words
         self.phrase_end = base.phrase_end
         self.unreadable = base.unreadable

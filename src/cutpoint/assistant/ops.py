@@ -273,6 +273,8 @@ class Planner(Protocol):
 
     def protected(self, source: str) -> list[tuple[float, float, str]]: ...
 
+    def sounds(self, source: str) -> list[tuple[float, float, str]]: ...
+
     def words(self, source: str) -> list[dict[str, Any]]: ...
 
     def phrase_end(self, source: str, t: float) -> float: ...
@@ -1923,7 +1925,8 @@ def _tighten(
         # and breaths stay, its silences shrink as any other
         if src not in events:  # guards of the events alone: a dialogue guard merges them in
             kept = planner.protected(src) if planner is not None else []
-            events[src] = amounts.guards(x for x in kept if x[2] == "event")
+            sounds = planner.sounds(src) if planner is not None else []  # not silence (#1721)
+            events[src] = amounts.guards([*(x for x in kept if x[2] == "event"), *sounds])
         cuts, left, n = _pause_cuts(talk, events[src], ps, pe, (most, keep, piece), lead)
         spared[row["id"]] = left
         if cuts:

@@ -11,6 +11,7 @@ real EdgePlanner over a generated video.
 from __future__ import annotations
 
 import json
+import math
 import shutil
 from itertools import pairwise
 from pathlib import Path
@@ -77,6 +78,9 @@ class Planner:
 
     def protected(self, source):
         return list(self.spans.get(source, []))
+
+    def sounds(self, _source):
+        return []
 
     def words(self, source):
         return list(self.said.get(source, []))
@@ -195,6 +199,184 @@ def test_a_pause_in_an_event_is_kept() -> None:
     assert out.error is None
     assert out.after[0]["end"] == pytest.approx(12.5 + SpeechSettings().breath)
     assert out.after[1]["start"] == pytest.approx(14.0 - LEAD)
+
+
+class Hearing(Planner):
+    """A planner that knows the sounds (laughter, cheering, screams) found in each source."""
+
+    def __init__(self, words, heard, spans=None):
+        super().__init__(words, spans)
+        self.heard = heard
+
+    def sounds(self, source):
+        return list(self.heard.get(source, []))
+
+
+def test_a_pause_split_by_an_event_counts_as_one_pause() -> None:
+    words = [word(10.0, 10.5), word(10.6, 11.0), word(16.0, 16.5), word(16.6, 17.0)]
+    planner = Planner({A: words}, {A: [(13.0, 14.0, "event")]})
+    out = tighten([row()], planner=planner)
+    assert len(out.after) == 3  # the 5 s pause became two cuts around the event
+    assert out.adjustments[0].startswith("Tightened 1 clip: cut 1 pause over 1 s, ")
+
+
+def test_a_laughter_in_a_pause_is_sound_not_silence() -> None:
+    laugh = [(11.0, 14.0, "sound")]
+    out = tighten([row()], planner=Hearing({A: WORDS}, {A: laugh}))
+    assert out.error is not None and "no pause over 1 s" in out.error
+    # laughter over part of the pause: the cut stays outside it and its breath
+    out = tighten([row()], planner=Hearing({A: WORDS}, {A: [(11.0, 12.5, "sound")]}))
+    assert out.error is None
+    assert out.after[0]["end"] == pytest.approx(12.5 + SpeechSettings().breath)
+    assert out.adjustments[0].startswith("Tightened 1 clip: cut 1 pause over 1 s, ")
+
+
+def test_without_cached_sounds_a_pause_is_cut_as_before() -> None:
+    plain = tighten([row()])
+    assert tighten([row()], planner=Hearing({A: WORDS}, {})).after == plain.after
+    assert tighten([row()], planner=Hearing({A: WORDS}, {B: [(11.0, 14.0, "sound")]})).after == (
+        plain.after
+    )
+
+
+def test_the_edge_planner_reads_laughter_cheering_and_screams_at_any_confidence(
+    tmp_path: Path,
+) -> None:
+    def ev(label, start, end, kind="audio", conf=0.01):
+        return {
+            "source": A,
+            "kind": kind,
+            "label": label,
+            "start": start,
+            "end": end,
+            "confidence": conf,
+        }
+
+    write(
+        tmp_path / "events.json",
+        json.dumps(
+            {
+                "events": [
+                    ev("Laughter", 11.0, 12.0),
+                    ev("Cheering", 20.0, 21.0),
+                    ev("Speech", 30.0, 31.0),
+                    ev("Laughter", 40.0, 41.0, kind="ocr"),
+                ]
+            }
+        ),
+    )
+    planner = edges.EdgePlanner(tmp_path, resolve=Path)
+    assert planner.sounds(A) == [(11.0, 12.0, "sound"), (20.0, 21.0, "sound")]
+    assert planner.sounds(B) == []
+
+
+def loud_planner(tmp_path: Path, monkeypatch, levels: list[tuple[float, float, float]]):
+    """A real EdgePlanner over invented words (WORDS, speech at -20 LUFS) and a cached
+    loudness.json: ``levels`` are ``(from, to, LUFS)`` stretches, 10 Hz, silence elsewhere."""
+    times = [round(0.1 * i, 1) for i in range(1, 250)]  # the window ends, 0.2 s after centres
+
+    def at(t: float) -> float:
+        for a, b, m in levels:
+            if a <= t - 0.2 < b:
+                return m
+        return -120.0
+
+    write(
+        tmp_path / "loud" / "loudness.json", json.dumps({"t": times, "m": [at(t) for t in times]})
+    )
+    monkeypatch.setattr(sources, "parts", lambda _p: [sources.Part(0.0, tmp_path / "loud", None)])
+    planner = edges.EdgePlanner(tmp_path, resolve=Path)
+    monkeypatch.setattr(planner, "words", lambda _s: WORDS)
+    return planner
+
+
+def covers(planner, t: float) -> bool:
+    return any(a <= t <= b for a, b, _k in planner.sounds(A))
+
+
+SPEECH = [(10.0, 11.0, -20.0), (14.0, 15.0, -20.0)]  # over the words of WORDS
+
+
+def test_a_loud_stretch_without_an_event_is_sound_and_blocks_the_cut(
+    tmp_path: Path, monkeypatch
+) -> None:
+    planner = loud_planner(tmp_path, monkeypatch, [*SPEECH, (11.0, 14.0, -28.0)])
+    assert covers(planner, 12.5)
+    out = tighten([row()], planner=planner)
+    assert out.error is not None and "no pause over 1 s" in out.error
+
+
+def test_a_quiet_gap_twenty_lu_under_speech_is_still_cut(tmp_path: Path, monkeypatch) -> None:
+    planner = loud_planner(tmp_path, monkeypatch, [*SPEECH, (11.0, 14.0, -40.0)])
+    assert not covers(planner, 12.5)
+    assert tighten([row()], planner=planner).error is None
+
+
+def test_the_loudness_threshold_is_ten_lu_under_the_speech_median(
+    tmp_path: Path, monkeypatch
+) -> None:
+    near = loud_planner(tmp_path, monkeypatch, [*SPEECH, (11.0, 14.0, -29.5)])
+    assert covers(near, 12.5)
+    far = loud_planner(tmp_path, monkeypatch, [*SPEECH, (11.0, 14.0, -30.5)])
+    assert not covers(far, 12.5)
+
+
+def test_a_loud_run_under_three_tenths_of_a_second_is_ignored(tmp_path: Path, monkeypatch) -> None:
+    planner = loud_planner(tmp_path, monkeypatch, [*SPEECH, (12.0, 12.2, -22.0)])
+    assert not covers(planner, 12.1)
+    assert tighten([row()], planner=planner).error is None
+
+
+def smeared_planner(tmp_path: Path, monkeypatch, extra: tuple[float, float, float] | None = None):
+    """A real EdgePlanner whose loudness.json is a 400 ms momentary window (as ebur128 stamps
+    it, at its end) over WORDS: speech at -20 LUFS inside words, -70 elsewhere, and ``extra``
+    (from, to, LUFS) a steady sound."""
+
+    def energy(t: float) -> float:
+        if any(w["start"] <= t < w["end"] for w in WORDS):
+            return 10 ** (-20.0 / 10)
+        if extra and extra[0] <= t < extra[1]:
+            return 10 ** (extra[2] / 10)
+        return 10 ** (-70.0 / 10)
+
+    times = [round(0.1 * i, 1) for i in range(1, 250)]
+    levels = [
+        10 * math.log10(sum(energy(t - 0.4 + k * 0.001) for k in range(400)) / 400) for t in times
+    ]
+    write(tmp_path / "loud" / "loudness.json", json.dumps({"t": times, "m": levels}))
+    monkeypatch.setattr(sources, "parts", lambda _p: [sources.Part(0.0, tmp_path / "loud", None)])
+    planner = edges.EdgePlanner(tmp_path, resolve=Path)
+    monkeypatch.setattr(planner, "words", lambda _s: WORDS)
+    return planner
+
+
+def test_the_loudness_of_a_word_smeared_into_its_gap_does_not_move_the_cut(
+    tmp_path: Path, monkeypatch
+) -> None:
+    planner = smeared_planner(tmp_path, monkeypatch)
+    assert planner.sounds(A) == []
+    plain = tighten([row()])
+    assert tighten([row()], planner=planner).after == plain.after
+
+
+def test_a_steady_sound_eight_lu_under_speech_in_the_gap_still_blocks_the_cut(
+    tmp_path: Path, monkeypatch
+) -> None:
+    planner = smeared_planner(tmp_path, monkeypatch, (12.0, 13.0, -28.0))
+    assert covers(planner, 12.5) and not covers(planner, 11.2)
+    out = tighten([row()], planner=planner)
+    assert out.error is None
+    assert not any(12.0 < r["start"] < 13.0 or 12.0 < r["end"] < 13.0 for r in out.after)
+    assert out.after != tighten([row()]).after
+
+
+def test_without_a_loudness_file_the_edge_planner_has_no_loud_spans(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(sources, "parts", lambda _p: [sources.Part(0.0, tmp_path / "none", None)])
+    planner = edges.EdgePlanner(tmp_path, resolve=Path)
+    monkeypatch.setattr(planner, "words", lambda _s: WORDS)
+    assert planner.sounds(A) == []
 
 
 def test_a_dialogue_pause_is_cut_keeping_its_words_and_breaths() -> None:
@@ -754,11 +936,3 @@ def test_an_every_pause_turn_gets_the_word_level_rule_and_a_cut_of_seconds_wins(
 def test_the_ops_list_shows_tighten_without_max_pause_or_mode() -> None:
     line = next(x for x in context.RULES.splitlines() if '"tighten"' in x)
     assert "max_pause" not in line and "mode" not in line
-
-
-def test_a_pause_split_by_an_event_counts_as_one_pause() -> None:
-    words = [word(10.0, 10.5), word(10.6, 11.0), word(16.0, 16.5), word(16.6, 17.0)]
-    planner = Planner({A: words}, {A: [(13.0, 14.0, "event")]})
-    out = tighten([row()], planner=planner)
-    assert len(out.after) == 3  # the 5 s pause became two cuts around the event
-    assert out.adjustments[0].startswith("Tightened 1 clip: cut 1 pause over 1 s, ")

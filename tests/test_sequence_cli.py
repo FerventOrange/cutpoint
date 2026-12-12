@@ -37,6 +37,9 @@ class TailPlanner:
     def plan(self, rows, **_kw):
         return {r["id"]: (r["start"], r["end"] + (0 if r.get("exact") else 1.0)) for r in rows}
 
+    def sounds(self, _source=None):
+        return []
+
     def protected(self, source: str) -> list:
         return []
 
