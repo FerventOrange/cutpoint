@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from cutpoint.events.feed_parser import FeedParser, split_name
-from cutpoint.events.tracker import FUZZY, PERSIST_S, EventTracker
+from cutpoint.events.tracker import FUZZY, PERSIST_S, EventTracker, merge_kill_reads
 
 BLUE, ORANGE, BLACK, WHITE = (230, 140, 30), (30, 140, 240), (10, 10, 10), (255, 255, 255)
 CREAM = (200, 225, 240)  # pale text: too little saturation to count as colour
@@ -139,3 +139,84 @@ def test_a_tracked_line_keeps_the_vehicles_of_its_most_complete_read() -> None:
     (ev,) = tracker.finish()
     assert (ev["killer"], ev["killer_vehicle"], ev["victim_vehicle"]) == ("Kipper", "Lark", "Fen")
     assert ev["text"] == "Kipper (Lark) > Alder (Fen)"
+
+
+def _see(
+    tracker: EventTracker, t: float, killer: str, kv: str | None = "Lark", vv: str | None = "Fen"
+) -> None:
+    tracker.see(
+        t,
+        "kill",
+        killer,
+        exclusive=True,
+        region="feed",
+        entry="icon",
+        killer=killer,
+        victim="Alder",
+        killer_vehicle=kv,
+        victim_vehicle=vv,
+        raw=f"{killer} Alder",
+        confidence=0.9,
+    )
+
+
+def test_two_killers_of_one_victim_and_vehicle_are_two_kills() -> None:
+    """A victim's name and vehicle read again with a clearly other killer is another kill, not
+    a misread of the first (an icon line always has the victim's vehicle, #1349)."""
+    tracker = EventTracker(PERSIST_S, FUZZY)
+    _see(tracker, 1.0, "Kipper")
+    _see(tracker, 4.0, "Boxer7")
+    assert [e["killer"] for e in tracker.finish()] == ["Kipper", "Boxer7"]
+
+
+def test_a_misread_killer_of_one_victim_and_vehicle_stays_one_kill() -> None:
+    tracker = EventTracker(PERSIST_S, FUZZY)
+    _see(tracker, 1.0, "Kipper")
+    _see(tracker, 1.3, "Kippor")
+    assert len(tracker.finish()) == 1
+
+
+def test_a_cut_vehicle_read_first_gives_way_to_the_most_seen_one() -> None:
+    tracker = EventTracker(PERSIST_S, FUZZY)
+    _see(tracker, 1.0, "Kipper", vv="Fe")
+    for i in range(5):
+        _see(tracker, 1.3 + 0.3 * i, "Kipper", vv="Fenwick")
+    (ev,) = tracker.finish()
+    assert ev["victim_vehicle"] == "Fenwick"
+
+
+def test_vehicle_reads_seen_as_often_keep_the_longest() -> None:
+    tracker = EventTracker(PERSIST_S, FUZZY)
+    _see(tracker, 1.0, "Kipper", vv="Fen")
+    _see(tracker, 1.3, "Kipper", vv="Fenwick")
+    (ev,) = tracker.finish()
+    assert ev["victim_vehicle"] == "Fenwick"
+
+
+def test_merged_reads_of_one_row_keep_a_vehicle_only_another_read_had() -> None:
+    kept = {
+        "type": "kill",
+        "t": 1.0,
+        "end": 2.0,
+        "_times": [1.0, 2.0],
+        "sightings": 3,
+        "confidence": 0.9,
+        "killer": "Marigold",
+        "victim": "Kipper",
+        "killer_vehicle": None,
+        "victim_vehicle": "Fen",
+        "text": "Marigold > Kipper (Fen)",
+    }
+    other = kept | {
+        "t": 2.5,
+        "end": 3.0,
+        "_times": [2.5, 3.0],
+        "sightings": 2,
+        "killer": "Mari",
+        "killer_vehicle": "Lark",
+        "text": "Mari (Lark) > Kipper (Fen)",
+    }
+    (ev,) = merge_kill_reads([kept, other])
+    assert ev is kept and ev["killer"] == "Marigold"
+    assert (ev["killer_vehicle"], ev["victim_vehicle"]) == ("Lark", "Fen")
+    assert ev["text"] == "Marigold (Lark) > Kipper (Fen)"

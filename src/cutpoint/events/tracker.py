@@ -82,9 +82,24 @@ ANNOUNCE_MIN_PARTS = 4
 ANNOUNCE_WORD_LETTERS = 4  # a word of 4 letters or more, any script (a letter's marks are in it)
 
 
-def _read_info(fields: dict[str, Any]) -> dict[str, Any]:
-    """What a kill line's read keeps besides its count: its names' colours and vehicles."""
-    return {k: fields.get(k) for k in ("killer_hue", "victim_hue", *VEHICLES)}
+def _count_read(reads: dict[tuple, dict[str, Any]], fields: dict[str, Any]) -> dict[str, Any]:
+    """Count a kill line's read ``fields`` in ``reads`` (keyed by its names): its count ``n``,
+    its names' colours (of its first sighting) and per side the vehicle read most often, the
+    longest of equals (a cut read such as "Fe" of "Fenwick" does not stick, #1349); each
+    vehicle's reads are counted in ``_vehicles``. Returns the read's entry."""
+    read = (fields.get("killer"), fields.get("victim"))
+    seen = reads.setdefault(
+        read,
+        {"n": 0, "_vehicles": {k: {} for k in VEHICLES}}
+        | {k: fields.get(k) for k in ("killer_hue", "victim_hue")},
+    )
+    seen["n"] += 1
+    for k in VEHICLES:
+        counts = seen["_vehicles"][k]
+        if fields.get(k):
+            counts[fields[k]] = counts.get(fields[k], 0) + 1
+        seen[k] = max(counts, key=lambda v: (counts[v], len(v))) if counts else None
+    return seen
 
 
 class EventTracker:
@@ -214,12 +229,8 @@ class EventTracker:
         (:meth:`_same_line`) get here. Measured on one VOD: a cut read ("dramati", 0.95)
         often has a higher confidence than the whole line ("dramatic_rail39", 0.91). The
         vehicles are those of that read, or of the most seen read that has one (#1349)."""
-        read = (fields.get("killer"), fields.get("victim"))
         # a kill first read with no entry (a log row before its clock showed) has no reads yet
-        seen = e.setdefault("_reads", {}).setdefault(read, {"n": 0} | _read_info(fields))
-        seen["n"] += 1
-        for k in VEHICLES:
-            seen[k] = seen[k] or fields.get(k)
+        _count_read(e.setdefault("_reads", {}), fields)
         killer, victim = EventTracker._best_read(e["_reads"])
         best = e["_reads"][(killer, victim)]
         e |= {k: best[k] for k in ("killer_hue", "victim_hue")}
@@ -262,7 +273,17 @@ class EventTracker:
                     else self._same_line(e, fields)
                     or (bool(flat) and flat in e.get("_raws", ()))
                     or (wide is not None and "_wide" in e and self._same_names(e["_wide"], wide))
-                    or (exclusive and self._same_victim(e, fields))
+                    # one victim (name and vehicle) with a misread killer; on icon lines, which
+                    # always read the victim's vehicle, not with a clearly other killer: two
+                    # players can shoot down one victim's vehicle (#1349)
+                    or (
+                        exclusive
+                        and self._same_victim(e, fields)
+                        and not (
+                            e.get("entry") == fields.get("entry") == "icon"
+                            and _other_name(e.get("killer") or "", fields.get("killer") or "")
+                        )
+                    )
                 )
             else:
                 match = (
@@ -308,8 +329,8 @@ class EventTracker:
             **fields,
         }
         if fields.get("entry") in LINE_ENTRIES:  # the reads of a kill line (_most_complete)
-            read = (fields.get("killer"), fields.get("victim"))
-            ev["_reads"] = {read: {"n": 1} | _read_info(fields)}
+            ev["_reads"] = {}
+            _count_read(ev["_reads"], fields)
             ev["_raws"] = {flat} if flat else set()
             if wide is not None:
                 self._see_wide(ev, wide)
@@ -517,6 +538,16 @@ def merge_kill_reads(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for k in ("player", "player_kill", "player_death"):
             if k in best:
                 best[k] = any(bool(x.get(k)) for x in g)
+        # a vehicle the kept read lacks, from the group's other reads (most sightings first)
+        others = sorted((x for x in g if x is not best), key=lambda x: -x.get("sightings", 1))
+        filled = False
+        for k in VEHICLES:
+            if not best.get(k):
+                veh = next((x[k] for x in others if x.get(k)), None)
+                if veh:
+                    best[k], filled = veh, True
+        if filled and best.get("type") == "kill":
+            best["text"] = kill_text(best)
         dropped |= {id(x) for x in g if x is not best}
     return [e for e in events if id(e) not in dropped]
 
