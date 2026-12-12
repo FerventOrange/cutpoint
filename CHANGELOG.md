@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - In Cut mode, "Play across the cut" shows a Fade between clips of two slow files on the first press: the first clip waits up to 5 s for the second (#1288).
+- The overlay layer reads scoreboards whose digits sit in boxes of their own or stacked in rows, gauge peaks on footage with keyframes seconds apart, and name lines inside a news band (#1348).
 - `--style auto` no longer calls broadcast or camera footage gameplay from a static overlay alone (a score bug, chyron, logo or FPV OSD): without a screen recorder's tags the vision model decides; game recordings without such tags (OBS) are asked once too, and get `style_ambiguous` without a vision model (#1347).
 - An audio track that starts later than another keeps its delay in the analysis audio, exported clips, the waveform and the preview; analysis audio and previews of such recordings are made again once (#1724).
 - A HUD discovery whose vision calls time out now warns (`discovery_timed_out`) and is discovered again on the next run, instead of silently keeping a preset without the kill feed (#1086).
