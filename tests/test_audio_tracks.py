@@ -332,7 +332,7 @@ def _extract_args(monkeypatch, streams: int, kept: tuple[int, ...] | None = None
 def test_analysis_audio_mixes_the_tracks_exports_mix(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     clock = ffmpeg_utils.AUDIO_CLOCK  # on the container's clock (#1056)
-    clock16 = f"{clock}:rematrix_maxval=1"  # each track of a mix, at the level of before (#1724)
+    clock16 = f"{clock}:rematrix_maxval=1"  # each track at its level read alone (#1724)
     # single track: the command line as before #685
     assert _extract_args(monkeypatch, 1) == ["-map", "0:a:0", "-af", clock]
     # every track differs: summed as before #685, each put on the clock first (#1724)

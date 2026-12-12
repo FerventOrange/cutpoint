@@ -530,15 +530,19 @@ def test_other_version_2_wavs_are_kept_and_marked(tmp_path, over, offset, tracks
     assert cache.load_json(cdir / analyze.CLOCK_FILE) == {"version": analyze.CLOCK_VERSION}
 
 
-def test_a_mix_of_stereo_tracks_keeps_the_level_of_one_track(tmp_path):
-    """The tracks of a mix are put on the clock one by one (#1724): their downmix to mono is as
-    loud as the one of a track read alone, not 3 dB louder."""
+@pytest.mark.parametrize(
+    ("tone", "other"), [("stereo", "stereo"), ("stereo", "mono"), ("mono", "stereo")]
+)
+def test_a_mix_of_stereo_tracks_keeps_the_level_of_one_track(tmp_path, tone, other):
+    """The tracks of a mix are put on the clock one by one (#1724): each comes in at the level
+    of its downmix to mono read alone, not 3 dB louder. With mixed layouts that differs from a
+    downmix after the sum (main's level) by up to 3 dB, the price of the per-track clock."""
     src = tmp_path / "stereo.mp4"
     subprocess.run(
         [find_tool("ffmpeg"), "-v", "error", "-y",
          "-f", "lavfi", "-i", "testsrc=d=4:r=25:s=160x120",
-         "-f", "lavfi", "-i", "sine=f=300:d=4:sample_rate=48000,aformat=channel_layouts=stereo",
-         "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "4",
+         "-f", "lavfi", "-i", f"sine=f=300:d=4:sample_rate=48000,aformat=channel_layouts={tone}",
+         "-f", "lavfi", "-i", f"anullsrc=r=48000:cl={other}", "-t", "4",
          "-map", "0:v", "-map", "1:a", "-map", "2:a",
          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)],
         check=True,
