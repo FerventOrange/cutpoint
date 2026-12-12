@@ -81,10 +81,10 @@ def analyze_run(home, tmp_path, monkeypatch):
     def outputs() -> tuple[dict, bytes]:
         hl = cache.load_json(project / "highlights.json")
         hl = _without(hl, "created", "timings")
-        # the vision step's own seconds (#909) and the time budget made of them differ per run
+        # the vision step's own seconds (#909) differ per run
         if isinstance(hl["settings"].get("vision"), dict):
             hl["settings"] = hl["settings"] | {
-                "vision": _without(hl["settings"]["vision"], "vision_s", "pre_vision_s", "budget_s")
+                "vision": _without(hl["settings"]["vision"], "vision_s", "pre_vision_s")
             }
         return hl, (project / "transcript.txt").read_bytes()
 

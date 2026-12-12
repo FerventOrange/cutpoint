@@ -109,7 +109,7 @@ So do these combinations:
 | `temporary_clips` | `assemble <project>`, `edit --no-keep-clips` | The clips were exported into a temporary folder and removed after the join; `outputs` lists no clips. Export them with `clips` to keep them |
 | `temporary_clips_left` | `assemble <project>`, `edit --no-keep-clips` | A temporary clips folder could not be removed (a file in it is open in another program); `files` names it. Delete it, or the next such run in the project removes it |
 | `skipped_clips` | `extend` | Files without a manifest entry were not re-exported; the message says why for each (a source, renamed during review, or added by hand) |
-| `vision_unavailable` | `analyze` | Vision rating was requested (`--vision` or `"vision": true` in `config.json`) but Ollama or the model is not available, or the port of `OLLAMA_HOST` or `ollama_url` is invalid (the step is skipped, the rest of the run goes on); if some of the moments to rate have cached ratings those are used (the message gives the counts), otherwise no vision rating ran. Also when the model gave no usable reply (empty, cut off, unparseable, or a failed request) for 3 moments in a row: the message names the provider and model, the rating stops there, the moments rated before keep their ratings and the rest get only cached ones; check the Vision model in the Models tab of `cutpoint ui` (or `--ollama-model`) |
+| `vision_unavailable` | `analyze` | Vision rating was requested (`--vision` or `"vision": true` in `config.json`) but Ollama or the model is not available, or the port of `OLLAMA_HOST` or `ollama_url` is invalid (the step is skipped, the rest of the run goes on); if some of the moments to rate have cached ratings those are used (the message gives the counts), otherwise no vision rating ran. Also when the model gave no usable reply (empty, cut off, unparseable, or a failed request) for 3 moments in a row: the message names the provider and model, the rating stops there, the moments rated before keep their ratings and the rest get only cached ones; check the Vision model in the Models tab of `cutpoint ui` (or `--ollama-model`). Also when a single rating call took over 120 s (a stuck model): the moments rated by then keep their ratings, the rest stay unrated, and the run's scores can differ from another run's |
 | `vision_consent_needed` | `analyze`, `detect`, `events`, `360 director` (so `edit`, `360 analyze`), `profile`, `crashes` | The Vision role's provider needs the Vision consent and it was not given, so nothing was sent to it: a hosted provider (an API key or a subscription login), or an Ollama on another machine (`--ollama-url`, `vision_assistant.url`, `OLLAMA_HOST` or `ollama_url` is not `localhost` or a loopback address, or is on the Cutpoint proxy's port; `profile` and `crashes` use only that Ollama). Vision was skipped, or the activity profile fell back without the model; allow vision requests in the Models tab of `cutpoint ui` (Vision role), or add the key the message names (`vision-v2:<provider>@<host>[:port]`, such as `vision-v2:ollama@10.0.0.5:11434` or `vision-v2:openai@api.openai.com`) to the [`vision_assistant.consent`](configuration.md#vision_assistant) list in `config.json`. For the footage check of `--style auto` and `detect`, only when vision was asked for (`--vision` or `"vision": true`); by default the check is skipped with an INFO line |
 | `chat_consent_needed` | `analyze` (so `edit`) | The dialogue step found no usable text model and the AI Chat model is hosted (an API key, a subscription login, or an Ollama on another machine) without the AI Chat consent, so no transcript was sent. The step was skipped; allow it in the AI Chat tab of `cutpoint ui`, or add the key the message names (`assistant-v3:<provider>@<host>`) to [`assistant.consent`](configuration.md#assistant) in `config.json`. The Vision consent does not count. It is not given when a local Ollama answers instead |
 | `vlm_unavailable` | `events` (so `edit --events`) | The VLM layer ran but the vision model (Ollama or the hosted Vision role) is not available, or the port of `OLLAMA_HOST` or `ollama_url` is invalid (only the VLM layer is skipped, with a WARNING), or 2 windows timed out with no answered window between them or 3 windows in a row got no usable reply (the layer stops; a timed-out window is skipped, not asked again, and one timeout alone does not stop the layer); windows not described yet stayed undescribed and cached descriptions were used (the message gives the count) |
@@ -1304,7 +1304,7 @@ A fresh run into an existing project reads the ids from the current `highlights.
 | `--max-candidates N` | Candidates per source before merging. Default: enough to cover about 3 times the style's target length, at least 30. `gaming` has an open list instead: see [Candidates](#candidates) |
 | `--recover` | After a read error, resume analysis past the bad region |
 | `--must-include-crash CONF` | Crashes in `crashes.json` with at least this confidence, 0 to 1, become must-include moments with their reaction: they replace the moments they overlap and rank first. Every style; default 0.6; 0 forces none. Weaker crashes at or above the project floor (max(0.2, 0.6 x the strongest crash)) are ranked like any moment, and one overlapping a moment only marks it. See [Crash moments](#crash-moments) |
-| `--batch-size N` | Close each model (Whisper, the step models, the background HUD OCR engine and the `--vision` rating's Ollama model, which then rates the candidates of N sources at a time) after N sources and load it again for the next ones, to give memory back on long runs; the results are the same (once the vision time cap is reached, which moments near the cut get rated can differ). Default 0: keep it loaded. Also on `360 analyze` (its view layer, analysis and events) |
+| `--batch-size N` | Close each model (Whisper, the step models, the background HUD OCR engine and the `--vision` rating's Ollama model, which then rates the candidates of N sources at a time) after N sources and load it again for the next ones, to give memory back on long runs; the results are the same. Default 0: keep it loaded. Also on `360 analyze` (its view layer, analysis and events) |
 | `--json` | Result as one [JSON envelope](#json-output) on stdout |
 
 **Vision rating.** The model rates the moments of the default edit (what `clips` takes
@@ -1326,15 +1326,15 @@ unless the two neighbours tie), so rated moments can only change places among th
 with those skipped moments; with the whole edit rated, a weak pick can fall to just above the
 first unrated moment under the band. A skipped moment is marked `vision_skipped` (its `start`
 and `end` then) and counts as a neighbour again once `events` widens or trims it, or once a
-re-rank puts it in the default edit of the ranking without vision (the mark is then removed). The step stops
-asking the model once it has taken [`vision_time_share`](configuration.md#vision_time_share)
-of the analyze time before it (default 30%; a re-rank measures against the first analysis or at least 300 s, and
-an analysis against at least the longest analysis the project recorded (`timings.total_s` or
-`timings.analysis_max_s`) and at least 300 s,
-so a run over cached sources still rates several moments).
-It makes at least one call, the call under way finishes (so it can run over by one call), and
-moments with a cached rating are still taken; one INFO line says how many moments near the cut
-were not rated.
+re-rank puts it in the default edit of the ranking without vision (the mark is then removed). The step
+asks the model about every moment of the band, however fast the model is and however many
+ratings are cached, so the same ranking rates the same moments (#1708); `--vision-top` caps how
+many. A new rating is sampled by the model, so two runs on an empty cache can still differ
+slightly; cached ratings repeat exactly. A slow model takes longer but rates them all; there is
+no limit on the step's total time. Only a stuck model is stopped: once a single call took over
+120 s, the later moments without a cached rating are left unrated (cached ratings are still
+taken), with a WARNING (a `vision_unavailable` warning with `--json`) that names how many were
+rated; that run's scores can differ from another run's.
 The model's description goes to `vision_label` and never changes the label or the clip name. A local model is unloaded
 from GPU memory right after rating (with `--batch-size N` also after the candidates of every N
 sources). Ollama ratings are cached per source
@@ -1407,10 +1407,6 @@ snippet could be rebuilt for its new span; where the reader ran, `signals.events
 the strength of the stretch that boosted it. `timings` holds the seconds each step took and `total_s`, the whole
 analysis; a re-rank of an earlier analysis (`events` on action-cam projects, `360 analyze`,
 `crashes --reanalyze`) keeps that `total_s` and records its own time as `rerank_s`.
-`analysis_max_s` is the longest analysis of the project so far (the largest `total_s` any
-analysis recorded, or the time of a re-analysis (`rerank --analyze`, `events` on action-cam,
-`360 analyze`, `crashes --reanalyze`) when longer); a plain re-rank, with no new analysis, keeps it, and a later `--vision` run over cached sources measures
-its vision time cap against it.
 `timings.sources` breaks the same run down per source (one entry per recovered part, with its
 `offset`): `source` (the path as in `sources[].path`), `probe_s`, `audio_extract_s`,
 `loudness_s`, `transcribe_s`, `scenes_s`, `ocr_wait_s` (seconds the analysis waited for the
@@ -1443,13 +1439,11 @@ request counts as a call with its wall time), `vision_s` (the step's seconds), `
 analyze time before it), `grab_s` (frame grabs), `load_s`, `prompt_s` and `reply_s` (Ollama's own
 timings of model load, prompt reading and reply), `prompt_tokens`, `reply_tokens`, `model` and
 `provider`. A re-rank of an earlier analysis adds `"rerank": true`: its `pre_vision_s` is only
-the cached re-run, not the full analysis. The band and the cap add `cut` (the default edit's
+the cached re-run, not the full analysis. The band adds `cut` (the default edit's
 cut, 1 + the rank of its last pick before vision), `band_k` (moments below the cut),
 `rated_by_kind` (`speech` and `frames` counts), `centre` (`speech` and `frames`, `null` for a
-kind not rated), `share` (`vision_time_share`), `budget_s`, `budget_base` (`pre_vision_s`,
-`recorded_total_s` (the project's earlier `timings.total_s` or `analysis_max_s`), `floor` (300 s, when it is
-larger), or `earlier_total_s` for a re-rank), `capped` (the cap stopped the calls), `skipped_by_cap`
-(moments it left unrated), `stopped` (why fewer than `requested` were tried: `"time_cap"`, or
+kind not rated), `skipped_by_limit` (moments left unrated after a call over 120 s),
+`stopped` (why fewer than `requested` were tried: `"stuck_call"`, or
 `"unavailable"` when Ollama was down and only cached ratings were used; `null` for a run that
 asked for every moment of the band; `rated` below `requested` with `stopped` `null` means
 failed requests, see `failed`) and `clamped` (rated moments whose score the clamp changed; each

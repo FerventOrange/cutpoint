@@ -141,7 +141,8 @@ REF_COST = {"vision_s": 50.0, "calls": 5, "pre_vision_s": 100.0}  # 10 s per cal
         ({"rated": 4, "share": 0.3}, 0.30),  # 40 s of calls, the cap is 30 s
         ({"rated": 2, "share": 0.3}, 0.20),  # under the cap
         ({"rated": 4, "share": 0.0}, 0.10),  # one call at least
-        ({"rated": 4}, 0.30),  # no share recorded: the 0.3 default
+        ({"rated": 4}, 0.40),  # no share (#1708): no time cap, 40 s of calls
+        ({"rated": 70}, 7.0),  # ... and no limit on the total
         ({"share": 0.3}, None),  # nothing rated recorded
     ],
 )

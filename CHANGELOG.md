@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two analyses of the same footage with `--vision` rate the same moments however fast the model is (no `vision_time_share` time cap any more, a stuck model is stopped only when one call takes over 120 s) (#1708).
 - Icon kill feeds read the vehicle in brackets into `killer_vehicle` and `victim_vehicle` and keep weapon text out of the victim's name (#1349).
 - In Cut mode, "Play across the cut" shows a Fade between clips of two slow files on the first press: the first clip waits up to 5 s for the second (#1288).
 - The overlay layer reads scoreboards whose digits sit in boxes of their own or stacked in rows, gauge peaks on footage with keyframes seconds apart, and name lines inside a news band (#1348).

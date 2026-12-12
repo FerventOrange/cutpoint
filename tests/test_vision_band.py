@@ -1,5 +1,5 @@
-"""The vision band, the per-kind centring and the time cap, as pure functions (#909 part 3):
-which moments the vision model rates, how its ratings are put on one scale and when it stops.
+"""The vision band and the per-kind centring, as pure functions (#909 part 3): which moments
+the vision model rates and how its ratings are put on one scale.
 """
 
 from __future__ import annotations
@@ -205,86 +205,3 @@ def test_the_prior_is_one_constant_per_group_and_kind_for_every_model():
 )
 def test_centred_rating_moves_the_centre_to_5_within_0_and_10(rating, centre, want):
     assert vision_step.centred_rating(rating, centre) == pytest.approx(want)
-
-
-# ---- the time cap
-
-
-@pytest.mark.parametrize(
-    ("now", "deadline", "calls", "want"),
-    [
-        (0.0, 10.0, 0, False),  # before the deadline
-        (10.0, 10.0, 1, True),  # at it
-        (11.0, 10.0, 3, True),
-        (9.9, 10.0, 5, False),
-        (50.0, 10.0, 0, False),  # past it but no call yet: one call is always made
-        (0.0, 0.0, 0, False),  # share 0: the first call still goes
-        (0.0, 0.0, 1, True),  # ... and then it stops
-    ],
-)
-def test_the_cap_stops_calls_only_after_one_was_made_and_the_deadline_passed(
-    now, deadline, calls, want
-):
-    assert vision_step.cap_reached(now, deadline, calls) is want
-
-
-def test_the_budget_is_a_share_of_the_time_before_vision():
-    assert vision_step.vision_budget(0.3, 1000.0, None) == (pytest.approx(300.0), "pre_vision_s")
-    # sources added since: this run's own time is longer than the one recorded
-    assert vision_step.vision_budget(0.3, 1000.0, None, 600.0)[1] == "pre_vision_s"
-
-
-def test_a_rerank_of_a_short_analysis_gets_the_floor():
-    budget, base = vision_step.vision_budget(0.3, 1.0, 20.0)
-    assert (budget, base) == (pytest.approx(0.3 * vision_step.BUDGET_FLOOR_S), "floor")
-
-
-def test_an_analysis_over_cached_sources_measures_against_the_recorded_total():
-    """#1479: a cached run's second before vision would give one call; the project's recorded
-    timings.total_s gives several (about 5 s a call)."""
-    budget, base = vision_step.vision_budget(0.3, 1.0, None, 600.0)
-    assert (budget, base) == (pytest.approx(180.0), "recorded_total_s")
-    assert budget >= 10 * 5.0
-
-
-def test_without_a_recorded_total_the_floor_applies():
-    budget, base = vision_step.vision_budget(0.3, 1.0, None)
-    assert (budget, base) == (pytest.approx(0.3 * vision_step.BUDGET_FLOOR_S), "floor")
-    assert budget >= 10 * 5.0
-
-
-def test_a_rerank_measures_against_the_first_analysis():
-    budget, base = vision_step.vision_budget(0.3, 5.0, 1000.0)  # this run's 5 s is mostly cached
-    assert (budget, base) == (pytest.approx(300.0), "earlier_total_s")
-
-
-@pytest.mark.parametrize(
-    ("text", "want"),
-    [
-        (None, None),  # no highlights.json
-        ("{not json", None),
-        ('{"timings": [600]}', None),
-        ('{"timings": {"total_s": true}}', None),
-        ('{"timings": {"total_s": "600"}}', None),
-        ('{"timings": {"total_s": NaN}}', None),
-        ('{"timings": {"total_s": Infinity}}', None),
-        ('{"timings": {"total_s": 0}}', None),
-        ('{"timings": {"total_s": -5}}', None),
-        ('{"timings": {"total_s": 600}}', 600.0),
-        ('{"timings": {"total_s": 5, "analysis_max_s": 1200}}', 1200.0),
-        ('{"timings": {"total_s": 600, "analysis_max_s": NaN}}', 600.0),
-        ('{"timings": {"analysis_max_s": 1200}}', 1200.0),
-    ],
-)
-def test_the_recorded_total_is_a_finite_time_above_0(tmp_path, text, want):
-    from cutpoint import reanalyze  # noqa: PLC0415
-
-    if text is not None:
-        (tmp_path / "highlights.json").write_text(text, encoding="utf-8")
-    got = reanalyze.project_total_s(tmp_path)
-    assert got == want and (want is None or type(got) is float)
-
-
-def test_a_share_of_0_is_a_budget_of_0():
-    assert vision_step.vision_budget(0.0, 100.0, None)[0] == 0.0
-    assert vision_step.vision_budget(0.0, 100.0, 300.0)[0] == 0.0

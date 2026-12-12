@@ -132,14 +132,7 @@ def run(home, tmp_path, monkeypatch):
     monkeypatch.setattr(analyze.cache, "save_json", save)
 
     def go(style="funny", **kw):
-        # vision_time_share: a cap no fake run reaches (the real clock decides the deadline);
-        # the tests of the cap pass their own share or clock
-        kw = {
-            "vision": False,
-            "use_scenes": False,
-            "layers": True,
-            "vision_time_share": 1000.0,
-        } | kw
+        kw = {"vision": False, "use_scenes": False, "layers": True} | kw
         return analyze.analyze(
             video, get_style(style) if isinstance(style, str) else style, proj, **kw
         )
