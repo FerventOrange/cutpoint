@@ -56,7 +56,7 @@ from cutpoint.events.regions import (
 )
 from cutpoint.events.score_readout import ScoreTracker
 from cutpoint.events.styles import STYLE_ROW, kept_rows, row_size, style_bands
-from cutpoint.events.text import notice_letters
+from cutpoint.events.text import alnum_tokens, alnum_words, is_mark, notice_letters, strip_accents
 from cutpoint.events.tracker import (
     FUZZY,
     KILL_REREAD_GAP_S,
@@ -150,6 +150,29 @@ def _feed_changed(
         and any(a + guard < t0 <= b for a, b in spans)
         and not any(0 <= t0 - o <= guard for o in onsets)
     )
+
+
+def _phrase_end(text: str, last: str) -> int:
+    """Where in ``text`` the first read of ``last`` (a phrase's last word, as :func:`norm` gives
+    it) ends, or -1: found in the :func:`norm` form of a run of letters and digits, and mapped
+    back to ``text`` though NFKC or case folding changed it (fullwidth letters, decomposed
+    accents, "ß" read as "SS"); the marks after the end belong to it (#1095). Latin, Greek and
+    Cyrillic accents are left out of both, as :func:`fuzzy_contains` leaves them out."""
+    last = strip_accents(last)
+    for a, b, form in alnum_tokens(text):
+        at = strip_accents(form).find(last)
+        if at < 0:
+            continue
+        need = at + len(last)
+        if text.isascii():
+            return a + need
+        end = next(
+            j for j in range(a + 1, b + 1) if len(strip_accents(alnum_words(text[a:j]))) >= need
+        )
+        while end < len(text) and is_mark(text[end]):
+            end += 1
+        return end
+    return -1
 
 
 class Interpreter:
@@ -283,9 +306,8 @@ class Interpreter:
         hits = [ph for ph in self.phrases if fuzzy_contains(text, ph, FUZZY)]
         hits = [ph for ph in hits if not any(ph != o and norm(ph) in norm(o) for o in hits)]
         for ph in hits:
-            last = norm(ph).split()[-1]
-            i = text.upper().find(last)
-            detail = text[i + len(last) :].strip(" :.-")[:80] if i >= 0 else ""
+            end = _phrase_end(text, norm(ph).split()[-1])
+            detail = text[end:].strip(" :.-")[:80] if end >= 0 else ""
             self.tracker.see(
                 t,
                 "banner",

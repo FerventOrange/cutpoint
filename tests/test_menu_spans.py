@@ -286,6 +286,14 @@ def test_label_for_follows_the_hint_then_laughter_then_loudness():
     assert label_for({}, style) == "gaming-moment"
 
 
+def test_a_hint_with_no_latin_letters_falls_through_to_the_signals():
+    """#1095: such a hint left the slug's default "moment"; file names stay ASCII."""
+    style = get_style("gaming")
+    assert label_for({"laughter": 1.0}, style, "ура") == "laugh"  # noqa: RUF001
+    assert label_for({}, style, "击杀") == "gaming-moment"
+    assert label_for({}, style, "Café!") == "cafe"
+
+
 def test_same_named_sources_have_menu_spans_of_their_own(tmp_path, caplog) -> None:
     # A148: the OCR stats of two sources of one file name are keyed apart
     a, b = write(tmp_path / "x" / "rec.mp4"), write(tmp_path / "y" / "rec.mp4")

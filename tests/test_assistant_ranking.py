@@ -141,6 +141,14 @@ def test_a_failing_hook_offers_no_tool_and_the_turn_goes_on() -> None:
 # -- the tool call -------------------------------------------------------------------------------
 
 
+def roomy(script: list[Any]) -> FakeProvider:
+    """A fake with room for every tool result: at 8192 tokens the tools take most of the
+    context, and the budget leaves a result out in place ("earlier result left out")."""
+    fake = FakeProvider(script)
+    fake.context_tokens = 64000
+    return fake
+
+
 def result_of(fake: FakeProvider, round_: int = 1) -> str:
     return fake.requests[round_]["messages"][-1]["content"]
 
@@ -148,7 +156,7 @@ def result_of(fake: FakeProvider, round_: int = 1) -> str:
 @pytest.mark.parametrize("style", ["nope", "gaming", None, 3])
 def test_an_unknown_or_current_style_goes_back_to_the_model_with_the_list(style: Any) -> None:
     hook = Hook()
-    fake = FakeProvider([call("preview_ranking", style=style), call("propose_edit", summary="s")])
+    fake = roomy([call("preview_ranking", style=style), call("propose_edit", summary="s")])
     run(fake, proj=with_hook(hook))
     text = result_of(fake)
     assert text.startswith("error: style must be one of funny, mine")
@@ -163,7 +171,7 @@ def test_an_unknown_or_current_style_goes_back_to_the_model_with_the_list(style:
     ],
 )
 def test_a_refused_preview_is_a_non_final_error(error: Exception, want: str) -> None:
-    fake = FakeProvider([call("preview_ranking", style="funny"), call("find_moments", query="x")])
+    fake = roomy([call("preview_ranking", style="funny"), call("find_moments", query="x")])
     hook = Hook(error=error)
     turn = run(fake, proj=with_hook(hook))
     assert want in result_of(fake) and hook.previewed[0] == "funny"
@@ -192,7 +200,7 @@ def test_every_refused_preview_emits_a_tool_event_for_the_page(error: Exception,
 
 def test_a_preview_that_raises_an_os_error_keeps_the_path_from_the_model_and_the_reply() -> None:
     err = PermissionError(13, "denied", "C:\\p\\highlights.json")
-    fake = FakeProvider([call("preview_ranking", style="funny"), call("find_moments", query="x")])
+    fake = roomy([call("preview_ranking", style="funny"), call("find_moments", query="x")])
     turn = run(fake, proj=with_hook(Hook(error=err)))
     assert turn.status != "failed" and turn.error is None  # the turn went on
     assert len(fake.requests) >= 2
@@ -203,7 +211,7 @@ def test_a_preview_that_raises_an_os_error_keeps_the_path_from_the_model_and_the
 
 def test_a_refused_preview_with_a_path_reaches_neither_the_model_nor_the_page_with_it() -> None:
     err = ranking.RankingError("cannot read /home/u/secret/highlights.json")
-    fake = FakeProvider([call("preview_ranking", style="funny"), call("find_moments", query="x")])
+    fake = roomy([call("preview_ranking", style="funny"), call("find_moments", query="x")])
     turn = run(fake, proj=with_hook(Hook(error=err)))
     assert "could not be previewed: cannot read highlights.json" in result_of(fake)
     (event,) = tool_events(turn)

@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from cutpoint.styles import LAUGHTER
-from cutpoint.transcribe import is_laugh, keyword_hits, laughter_hits
+from cutpoint.transcribe import _is_repeat_loop, _norm_text, is_laugh, keyword_hits, laughter_hits
 
 
 def _said(*pieces: str, step: float = 1.0) -> list[dict]:
@@ -107,3 +107,46 @@ def test_marker_stems_count_only_inside_brackets_for_is_laugh_too():
     """``giggl``/``chuckl`` are marker stems of laughter_hits, no is_laugh stems."""
     assert laughter_hits(_said("[giggles]")) == [(0.0, 1.0, "giggles")]
     assert not is_laugh("giggles") and not is_laugh("[chuckles]")
+
+
+def test_keywords_in_any_script_match_their_own_words_only():
+    """#1095: a Cyrillic keyword was emptied by the ASCII rule and hit every word."""
+    hits = keyword_hits(_said("привет", "Ура!", "мир"), {"ура": 1.0, "über*": 0.5})  # noqa: RUF001
+    assert [(t, p) for t, _, p in hits] == [(1.0, "ура")]  # noqa: RUF001
+    assert [p for _, _, p in keyword_hits(_said("Überall"), {"über*": 0.5})] == ["über"]
+    assert [p for _, _, p in keyword_hits(_said("नमस्ते"), {"नमस्ते": 1.0})] == ["नमस्ते"]
+
+
+@pytest.mark.parametrize("pattern", ["!!", "* *", "—"])
+def test_a_keyword_with_no_letters_or_digits_never_matches(pattern):
+    assert keyword_hits(_said("so", "!!", "—", "anyway"), {pattern: 1.0}) == []
+
+
+def test_a_repeated_phrase_in_any_script_is_a_loop():
+    assert _is_repeat_loop("раз два, раз два, раз два, раз два")
+    assert not _is_repeat_loop("раз два три четыре пять шесть семь восемь")
+    assert _norm_text("Ура, МИР!") == "ура  мир"  # noqa: RUF001
+    assert _norm_text("Don't stop, now!") == "don't stop  now"  # ASCII as before
+
+
+def test_keywords_in_unspaced_scripts_are_found_inside_words():
+    """The owner's answer on #1095: Han, Kana, Thai, Lao, Khmer and Myanmar words are split into
+    characters, as in HUD text; a keyword is a run of them, one hit per run."""
+    hits = keyword_hits(_said("我", "击杀了", "他击杀击杀"), {"击杀": 1.0})
+    assert [t for t, _, _ in hits] == [1.0, 2.0, 2.0]
+    assert [p for _, _, p in keyword_hits(_said("击", "杀"), {"击杀": 1.0})] == ["击杀"]
+    assert keyword_hits(_said("杀击"), {"击杀": 1.0}) == []
+    assert [p for _, _, p in keyword_hits(_said("ฆ่าแล้ว"), {"ฆ่า": 1.0})] == ["ฆ่า"]
+    assert [p for _, _, p in keyword_hits(_said("击杀了"), {"击*": 1.0})] == ["击"]
+
+
+def test_one_word_counts_once_for_keywords_at_different_characters():
+    hits = keyword_hits(_said("击杀了", "杀"), {"杀": 1.0, "击杀": 2.0}, once=True)
+    assert [(t, w, p) for t, w, p in hits] == [(0.0, 2.0, "击杀"), (1.0, 1.0, "杀")]
+    assert len(keyword_hits(_said("击杀了"), {"杀": 1.0, "击杀": 2.0})) == 2  # without once
+
+
+def test_unspaced_laughter_is_no_repeat_loop():
+    """_norm_text keeps an unspaced segment as one word: nine characters of laughter are no loop."""
+    assert not _is_repeat_loop("哈哈哈哈哈哈哈哈哈")
+    assert _is_repeat_loop("谢谢 谢谢 谢谢 谢谢 谢谢 谢谢 谢谢 谢谢 谢谢")

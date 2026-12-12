@@ -98,6 +98,18 @@ test('no earlier message left out shows no line', async (t) => {
   assert.ok(!none.log().some((l) => /not sent to the model/.test(l)));
 });
 
+test('an answer before a proposal is shown above its card and read out with it (#1713)', async (t) => {
+  const answer = { kind: 'reply', n: 0, text: 'Yes: m2 is a jump.' };
+  const m = await chatPage(t, { routes: turnRoutes([answer, proposal()]) });
+  await m.send('any jumps? and reorder it');
+  await m.tick(1000);
+  const log = m.log();
+  const at = log.findIndex((l) => l.includes('Yes: m2 is a jump.'));
+  assert.ok(at >= 0 && at < log.findIndex((l) => l.includes('Add the two best moments')));
+  assert.equal(m.$('#chatLive').textContent, 'Yes: m2 is a jump. Proposed: Add the two best moments. It is previewed in the Sequence tab.');
+  m.page.assertNoUnhandled();
+});
+
 test('a saved turn keeps its left-out note after a reload', async (t) => {
   const saved = { id: 's1', user: 'hi', status: 'done', error: null, events: [{ kind: 'reply', n: 1, text: 'Saved.' }], earlier_left_out: 2 };
   const m = await chatPage(t, { assistant: { turns: [saved] } });

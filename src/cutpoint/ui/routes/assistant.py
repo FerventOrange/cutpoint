@@ -117,6 +117,16 @@ def _output_back(entry: dict[str, Any], now: dict[str, Any] | None) -> dict[str,
     return back
 
 
+def _target_total(hl: dict[str, Any] | None) -> float | None:
+    """highlights.json ``settings.target_total`` (the style's length in seconds), or None
+    when there is no positive number."""
+    settings = (hl or {}).get("settings")
+    total = settings.get("target_total") if isinstance(settings, dict) else None
+    if isinstance(total, bool) or not isinstance(total, (int, float)) or total <= 0:
+        return None
+    return float(total)
+
+
 def edge_planner(app: FastAPI, p: Path) -> ai_edges.EdgePlanner:
     planners = app.state.planners
     planner = planners.get(p)
@@ -282,6 +292,14 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         ps = ProjectStyle.of(meta, hl)
         current = ps.recorded or ps.chosen or ""
         ranking = RankingHook(p, str(current))
+    # a later turn knows an earlier proposal was not applied (#1713); a full history may have
+    # lost the oldest, so it tells nothing
+    done = ai_store.history(p)
+    applied = (
+        frozenset(str(e.get("proposal")) for e in done)
+        if len(done) < ai_store.MAX_APPLIED
+        else None
+    )
     project = ai_session.Project(
         moments,
         segments,
@@ -298,6 +316,8 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         files=chat_files(p),  # names only
         kill_feed=selfcheck.feed_state(events, hl),  # whether kills could be credited
         folder=str(p),  # only a model on this machine is given it (Turn.folder)
+        applied=applied,
+        target_total=_target_total(hl),  # a start over rebuilds to it (#1368)
     )
     if ai_providers.is_subscription(provider) and (why := proxy_error(app, logged_in_only=True)):
         raise bad(why, 503)
@@ -305,10 +325,16 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
     viewer = ai_watch.Viewer(p, provider, resolve=remap_source, consent=lambda: frames_given(p))
     reader = ai_intent_reader.reader_for(provider)  # None: assistant.read_intent is false
     turn = ai_session.Turn(
-        provider, project, text.strip(), ai_store.turns(p), viewer=viewer, reader=reader
+        provider,
+        project,
+        text.strip(),
+        ai_store.turns(p),
+        viewer=viewer,
+        reader=reader,
+        names=ai_store.names(p),
     )
     try:
-        turns.start(str(p), turn, lambda t: ai_store.add_turn(p, t.record()))
+        turns.start(str(p), turn, lambda t: ai_store.add_turn(p, t.record(), t.table.numbering()))
     except ai_session.BusyError as err:
         raise bad(str(err), 409) from err
     return turn.view()

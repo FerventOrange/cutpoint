@@ -841,6 +841,8 @@ def test_find_moments_credited_puts_query_matches_first_and_needs_no_query() -> 
             call("find_moments", query="kill", credited="true"),  # a weak model's string
         ]
     )
+    # room for every result: a later round leaves out old results in the recorded messages
+    fake.context_tokens = 64000
     turn = run(fake, "my kills", proj=_credited_project())
     t = turn.table
     first, second = (fake.requests[i]["messages"][-1]["content"] for i in (1, 2))

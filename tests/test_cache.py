@@ -38,7 +38,7 @@ def test_params_hash_is_pinned(params, digest10, digest16):
 @pytest.mark.parametrize(
     ("key", "digest"),
     [
-        (crash.CrashParams().with_profile(_GENERIC).key(), "cf4939e715"),  # the default profile
+        (crash.CrashParams().with_profile(_GENERIC).key(), "ac8d969f23"),  # the default profile
         (crash.CrashParams().with_profile(_GENERIC).dense_key(), "ccbc2d50ef"),
         (telemetry.TelemetryParams().key(), "7f1993ba30"),
         (common.params_key({"fps": 3.0, "game": "boxfeed", "tags": ["x"]}), "4183f1e1b3"),

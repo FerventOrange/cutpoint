@@ -273,7 +273,10 @@ function onChatEvent(ev) {
 function turnNews(t) {
   const last = [...t.events].reverse().find((e) => ['reply', 'proposal', 'ranking', 'error'].includes(e.kind));
   if (t.status === 'cancelled') return 'Reply cancelled.';
-  if (last?.kind === 'proposal') return `Proposed: ${last.summary}. It is previewed in the Sequence tab.`;
+  if (last?.kind === 'proposal') {
+    const answer = t.events[t.events.indexOf(last) - 1]; // the reply line just before it (#1713)
+    return `${answer?.kind === 'reply' ? `${answer.text} ` : ''}Proposed: ${last.summary}. It is previewed in the Sequence tab.`;
+  }
   if (last?.kind === 'ranking') return `Previewed a ${styleTitle(last.style)} ranking. Use it or dismiss it from its card in the chat.`;
   if (last) return last.text;
   return t.error || 'The assistant gave no answer.';

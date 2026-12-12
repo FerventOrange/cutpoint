@@ -428,6 +428,25 @@ def test_a_german_question_asking_for_a_length_gets_the_auto_fill_offer() -> Non
     assert offers and "didn't propose an edit" in offers[0]["summary"]
 
 
+def test_a_german_start_over_answered_with_a_question_gets_the_codes_clear() -> None:
+    text = "Fang bitte nochmal ganz von vorne an"  # invented
+    assert not Intent.from_regex(text).clear  # the regexes read no clear
+    p = project()
+    p.target_total = 20.0
+    fake = FakeProvider(
+        [reply(remove=True, clear=True), Reply("Was möchtest du tun?"), Reply("Was?")]
+    )
+    turn = session.Turn(fake, p, text, reader=IntentReader(fake))
+    turn.start()
+    assert turn.done.wait(10)
+    assert turn.status == "done" and turn.intent.clear
+    events = turn.view()["events"]
+    assert [e["kind"] for e in events] == ["proposal"]  # not the question above it
+    assert events[0]["after"] == [] and "start over" in events[0]["summary"]
+    [rebuild] = events[0]["suggestions"]
+    assert rebuild["after"]  # the best moments that fit 20 s
+
+
 def test_the_reader_asks_for_a_deterministic_reply_and_the_chat_does_not() -> None:
     fake = FakeProvider([reply(), Reply("Gut.")])
     run_turn(fake, "zeig mir die Momente", IntentReader(fake))

@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -18,6 +19,7 @@ from typing import Any
 
 from cutpoint import cache, memguard, state
 from cutpoint.errors import LowMemoryError, is_out_of_memory
+from cutpoint.events.text import split_unspaced
 from cutpoint.extras import LITE, edition, install_hint
 from cutpoint.ffmpeg_utils import pcm_float
 from cutpoint.hub import quiet_hub_handler
@@ -682,22 +684,50 @@ def split_markers(segments: list[Segment]) -> list[Segment]:
     return out
 
 
+def _keep(c: str, extra: str) -> bool:
+    """Whether a transcript character stays in a compared form: a letter, a digit or a
+    combining mark of any script, or one of ``extra``."""
+    return c.isalnum() or c in extra or unicodedata.category(c).startswith("M")
+
+
 def _norm_token(word: str) -> str:
-    return re.sub(r"[^a-z0-9*]", "", word.lower())
+    """A transcript word or keyword as compared: its letters, digits and marks in any script
+    (NFKC, case-folded) and a ``*``; ASCII gives a-z, 0-9 and ``*`` (#1095)."""
+    if word.isascii():
+        return re.sub(r"[^a-z0-9*]", "", word.lower())
+    return "".join(c for c in unicodedata.normalize("NFKC", word).casefold() if _keep(c, "*"))
 
 
 def keyword_hits(
     words: list[dict[str, Any]], patterns: dict[str, float], *, once: bool = False
 ) -> list[tuple[float, float, str]]:
     """Find (time, weight, phrase) matches; ``*`` suffix = prefix match. ``once``: a word that
-    several patterns match (``haha`` for ``haha*`` and ``hah*``) counts once, for the strongest."""
+    several patterns match (``haha`` for ``haha*`` and ``hah*``) counts once, for the strongest,
+    also when they start at different characters of it ("击杀" and "杀" in "击杀了").
+
+    Each character of a script written without spaces (Han, Kana, Thai, Lao, Khmer, Myanmar)
+    is a word of its own in the transcript and the patterns (:func:`_tokens`), so "击杀" is
+    found in "击杀了" as two characters in a row: one hit, at the time of the word it starts in.
+    """
     compiled: dict[tuple[str, ...], tuple[float, str]] = {}
     for phrase, weight in patterns.items():
-        parts = tuple(_norm_token(p) for p in phrase.split())
+        parts = tuple(t for p in phrase.split() for t in _tokens(p))
+        if not parts or any(p in ("", "*") for p in parts):
+            continue  # a word with no letters or digits would match any word
         compiled[parts] = (weight, phrase.rstrip("*"))
-    toks = [_norm_token(w["word"]) for w in words]
+    toks: list[str] = []
+    at: list[int] = []  # the transcript word of each token
+    ends: list[int] = []  # the last token of that word
+    for k, w in enumerate(words):
+        pieces = _tokens(w["word"])
+        toks += pieces
+        at += [k] * len(pieces)
+        ends += [len(toks) - 1] * len(pieces)
     hits = []
+    inside = -1  # with ``once``: the last token of the word the last hit was found in
     for i in range(len(toks)):
+        if once and i <= inside:
+            continue
         found = []
         for parts, (weight, phrase) in compiled.items():
             if i + len(parts) > len(toks):
@@ -706,9 +736,28 @@ def keyword_hits(
                 toks[i + j].startswith(p[:-1]) if p.endswith("*") else toks[i + j] == p
                 for j, p in enumerate(parts)
             ):
-                found.append((float(words[i]["start"]), weight, phrase))
-        hits += [max(found, key=lambda h: h[1])] if once and found else found
+                found.append((float(words[at[i]]["start"]), weight, phrase))
+        if once and found:
+            hits.append(max(found, key=lambda h: h[1]))
+            inside = ends[i]
+        else:
+            hits += found
     return hits
+
+
+def _tokens(word: str) -> list[str]:
+    """The compared tokens of a transcript word or keyword word (:func:`_norm_token`): one, or
+    for a word with characters of a script written without spaces each of those characters with
+    its marks (:func:`~cutpoint.events.text.split_unspaced`; "击杀了" is "击", "杀", "了"). A
+    keyword's ``*`` stays with its last token ("击杀*" is "击", "杀*")."""
+    tok = _norm_token(word)
+    if tok.isascii():
+        return [tok]
+    star = "*" if tok.endswith("*") else ""
+    pieces = split_unspaced(tok.rstrip("*")).split()
+    if not pieces:
+        return [tok]
+    return [*pieces[:-1], pieces[-1] + star]
 
 
 # What counts as laughter in a transcript. Two kinds of evidence, kept apart on purpose:
@@ -774,7 +823,17 @@ _EXCITED_REPEAT_WORDS = 8  # "No! No! No! No!" is speech; a loop of more words i
 
 
 def _norm_text(text: str) -> str:
-    return re.sub(r"[^a-z0-9' ]+", " ", text.lower()).strip()
+    """A segment's text as compared: its letters, digits and marks in any script (NFKC,
+    case-folded), apostrophes and spaces, every other run of characters a space (#1095)."""
+    if text.isascii():
+        return re.sub(r"[^a-z0-9' ]+", " ", text.lower()).strip()
+    out: list[str] = []
+    for c in unicodedata.normalize("NFKC", text).casefold():
+        if _keep(c, "' "):
+            out.append(c)
+        elif not out or out[-1] != "\0":
+            out.append("\0")  # a run of other characters is one space, as for ASCII
+    return "".join(out).replace("\0", " ").strip()
 
 
 def _is_repeat_loop(text: str) -> bool:

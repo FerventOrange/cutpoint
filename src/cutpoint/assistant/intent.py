@@ -442,6 +442,21 @@ def ends_question(text: str) -> bool:
     return text.rstrip().endswith(QUESTION_MARKS)
 
 
+_ASK_SPLIT = re.compile(r"(?<=[.!?])\s+|(?<=[\u3002\uff01\uff1f\u061f])\s*|\n+")
+_REQUEST = re.compile(r"(?:hey,?\s*)?(?:can|could|would|will)\s+(?:you|we)\b", re.I)
+_TAG = re.compile(r",\s*(?:ok|okay|right)\s*[?\uff1f\u061f]+$", re.I)
+
+
+def asks_question(text: str) -> bool:
+    """Whether some sentence of ``text`` ends in a question mark (:data:`QUESTION_MARKS`) and is a
+    question, not a polite request ("can you trim it?", "add the laugh, ok?"). A question followed
+    by an edit counts; a question with no mark does not."""
+    return any(
+        ends_question(part) and not _REQUEST.match(part) and not _TAG.search(part.rstrip())
+        for part in _ASK_SPLIT.split(text.strip())
+    )
+
+
 def promises(text: str) -> bool:
     """Whether a reply ends in a promise of a lookup (:data:`_PROMISES`), or in a colon with
     nothing after it in any language: work announced and not done. A question is no promise."""
@@ -497,8 +512,9 @@ _REMOVES = re.compile(
 
 
 def wants_removal(text: str) -> bool:
-    """Whether a message asks to take clips out (so a proposal may drop half of them)."""
-    return bool(_REMOVES.search(text) or CLEARS.search(text))
+    """Whether a message asks to take clips out (so a proposal may drop half of them); a clear
+    counts only when not negated (:func:`wants_clear`)."""
+    return bool(_REMOVES.search(text)) or wants_clear(text)
 
 
 # A message that asks to empty the sequence: only then may a proposal remove every clip.
@@ -535,6 +551,12 @@ def _wanted(pattern: re.Pattern[str], text: str) -> bool:
         if not _NEG.search(before):
             return True
     return False
+
+
+def wants_clear(text: str) -> bool:
+    """Whether the message asks to empty the sequence (:data:`CLEARS`), unless the words before
+    it in its clause negate it ("don't start over", "please do not remove all clips")."""
+    return _wanted(CLEARS, text)
 
 
 def names_dialogue(text: str) -> bool:
@@ -997,6 +1019,9 @@ class Intent:
     length_excluded: bool = False
     advice_default: bool = False
     question: bool = False
+    asks: bool = (
+        False  # a sentence of the message is a question (:func:`asks_question`); regexes only
+    )
     trim_excluded: bool = False
     trims_time: bool = False
     cut_seconds: float | None = None
@@ -1017,11 +1042,12 @@ class Intent:
             edit=edits(text) or outputs(text) or colors(text),
             advice=asks_advice(text),
             remove=wants_removal(text),
-            clear=bool(CLEARS.search(text)),
+            clear=wants_clear(text),
             dialogue=names_dialogue(text),
             length_excluded=excludes_length(text),
             advice_default=advice_by_default(text),
             question=ends_question(text),
+            asks=asks_question(text),
             trim_excluded=excludes_removal(text),
             trims_time=trims_time(text),
             cut_seconds=cut_seconds(text),
@@ -1075,6 +1101,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         length_excluded=regex.length_excluded,
         advice_default=regex.advice_default and not overruled,
         question=regex.question,
+        asks=regex.asks,
         trim_excluded=regex.trim_excluded,
         trims_time=regex.trims_time,
         cut_seconds=regex.cut_seconds,
