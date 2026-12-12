@@ -22,6 +22,9 @@ Ops (positions count from 1):
   hash of the range (a suffix for a repeat), so the same ops give the same ids again.
 * ``{"op": "remove", "id"}``.
 * ``{"op": "move", "id", "to"}``.
+* ``{"op": "rename", "id", "label"}`` (#1712): the clip's new label, as the editor's rename
+  sets it: trimmed, not empty, at most :data:`LABEL_MAX` characters of printable text and plain
+  spaces. Its edges and length stay; the diff calls it ``relabelled`` (none for the same label).
 * ``{"op": "trim", "id", "start"?, "end"?, "exact"?}`` in source seconds, or
   ``start_delta``/``end_delta`` in seconds added to the current edge (negative: earlier). An end
   moved later is snapped to the end of the utterance it lands in (:data:`Snap`), never past the
@@ -134,8 +137,8 @@ logger = logging.getLogger(__name__)
 
 MAX_OPS = 100  # ops in one proposal
 OPS = (
-    *("add", "add_range", "remove", "move", "trim", "cut_range", "keep_range", "shorten"),
-    *("tighten", "order", "sort", "color", "set_output"),
+    *("add", "add_range", "remove", "move", "trim", "rename", "cut_range", "keep_range"),
+    *("shorten", "tighten", "order", "sort", "color", "set_output"),
 )
 # set_output's fields (#1385), as the clips and assemble flags name them, and their values
 OUTPUT_FIELDS: dict[str, tuple[Any, ...]] = {
@@ -188,6 +191,15 @@ CLAIMS = (
     ),
     # "sorted by time" over clips just added is true: they are in that order
     ("sorted", r"sort(?:s|ed|ing)?|order(?:ed|ing)", ("moved", "added")),
+    # "named" only before the clips it names and not after a noun: "the clip named arrival" and
+    # "the clip named m2" claim nothing (#1712)
+    (
+        "renamed",
+        r"re-?nam(?:e|es|ed|ing)|relabel(?:s|led|ed|ling|ing)?"
+        r"|(?<!\bclip\s)(?<!\bclips\s)(?<!\bmoment\s)(?<!\bmoments\s)(?<!\bone\s)"
+        r"nam(?:e|ed|ing)(?=\s+(?:it|them|each|every|all|the\s+(?:clips?|moments?)|clips?|m\d+)\b)",
+        ("relabelled",),
+    ),
 )
 _CLAIM_WORDS = [(n, re.compile(rf"(?<![\w-])(?:{w})(?![\w-])", re.I), c) for n, w, c in CLAIMS]
 _COLOR_WORDS = re.compile(
@@ -579,6 +591,9 @@ def _apply(
                 if to is None:
                     raise OpsError(f"{where}: needs to, a position from 1 to {len(rows)}")
                 rows.insert(to - 1, rows.pop(i))
+            elif kind == "rename":
+                i = index(sid, where, kind)
+                rows[i] = {**rows[i], "label": _new_label(op.get("label"), where)}
             elif kind == "trim":
                 row = rows[index(sid, where, kind)]
                 exact = op.get("exact")
@@ -794,7 +809,22 @@ _ABSENT = {
     "trim": "add it first (add, then trim, in one proposal), or add_range a find_words hit",
     "move": "add it with add (at puts it in place)",
     "remove": "there is nothing to remove",
+    "rename": "only a clip in the sequence can be renamed",
 }
+
+
+def _new_label(label: Any, where: str) -> str:
+    """A rename op's ``label``, trimmed, with the rules of the editor's rename (app.js
+    labelError): not empty, at most :data:`LABEL_MAX` characters, printable text and plain
+    spaces only."""
+    text = label.strip() if isinstance(label, str) else ""
+    if not text:
+        raise OpsError(f"{where}: label must be the clip's new name, not empty")
+    if len(text) > LABEL_MAX:
+        raise OpsError(f"{where}: label must be at most {LABEL_MAX} characters")
+    if not text.isprintable():
+        raise OpsError(f"{where}: label must be one line of text (no tabs or control characters)")
+    return text
 
 
 def _at_error(count: int) -> str:
@@ -2835,6 +2865,8 @@ def _in_order(ids: list[str], old: dict[str, tuple[int, Any]]) -> set[str]:
 
 
 CHANGE_ORDER = ("added", "removed", "moved", "lengthened", "shortened", "trimmed", "relabelled")
+# How change_counts names a diff change for the user (chat.js CHANGE_NAMES), where not as is
+CHANGE_WORDS = {"relabelled": "renamed"}
 
 
 # How change_counts names set_output's fields
@@ -2871,7 +2903,7 @@ def change_counts(
     for row in rows:
         for c in row.get("changes", []):
             n[c] = n.get(c, 0) + 1
-    parts = [f"{n[c]} {c}" for c in CHANGE_ORDER if n.get(c)]
+    parts = [f"{n[c]} {CHANGE_WORDS.get(c, c)}" for c in CHANGE_ORDER if n.get(c)]
     if color:
         parts.append(f"color {color.get('mode')}")
     parts += output_parts(output)

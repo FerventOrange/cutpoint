@@ -1223,6 +1223,9 @@ def test_a_row_removed_and_added_back_keeps_the_overlap_it_had(
         assert spans(out.after)["m"] == (*span, False)
 
 
+FLOAT_S = 1e-9  # an overlap of exactly ``tol`` is within it, despite float noise (#1714)
+
+
 def replays_cut(
     planner: Any,
     before: list[dict[str, Any]],
@@ -1259,7 +1262,7 @@ def replays_cut(
         for rid, src, a, b in taken
         if x["source"] == src
         and parents.get(x["id"]) != rid
-        and min(b, plan[x["id"]][1]) - max(a, plan[x["id"]][0]) > tol
+        and min(b, plan[x["id"]][1]) - max(a, plan[x["id"]][0]) > tol + FLOAT_S
     ]
 
 
@@ -1290,7 +1293,8 @@ def plays_cut(
         (x["id"], max(a, plan[x["id"]][0]), min(b, plan[x["id"]][1]))
         for x in out.after
         for src, a, b in taken
-        if x["source"] == src and min(b, plan[x["id"]][1]) - max(a, plan[x["id"]][0]) > tol
+        if x["source"] == src
+        and min(b, plan[x["id"]][1]) - max(a, plan[x["id"]][0]) > tol + FLOAT_S
     ]
 
 
@@ -2424,6 +2428,14 @@ def test_no_exact_shorten_plays_footage_the_edit_did_not_have(planner, video) ->
             ("cut_range", 0.697, 1.537),
             "Cut 0:00.7\u20130:01.6 of the edit: shortened 1; 0.9 s cut; 2 clips next to them "
             "keep their edges.",
+        ),
+        # the cut starts 0.01 s (EDGE_S) before r0's end: r0 stays whole, its last 10 ms counted
+        # as at the edge, not as cut footage (#1714)
+        (
+            "nosmart",
+            [(0.27, 0.78), (1.92, 4.27), (7.55, 7.95), (4.8, 7.07)],
+            ("cut_range", 0.5, 3.1),
+            "Cut 0:00.5\u20130:03.1 of the edit: removed 2 clips, shortened 1; 2.6 s cut.",
         ),
         # pinned alone, the clip that ran on frees a neighbour the export had kept apart from
         # it, which would play into it (#1694): that neighbour is pinned too

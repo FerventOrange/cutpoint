@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The AI Chat can rename clips in the sequence, and `cutpoint sequence apply` takes the same `rename` op (#1712).
 - The `feed_no_kills` self-check warns when the kill feed reads many lines but almost no kills while the game shows kills (#1512).
 - The Models tab keeps a centred Save models and Discard changes bar pinned at the top, shown only while there are unsaved changes (and for a moment after a save), with an Unsaved changes mark below the buttons; it asks before you leave the tab or close the page with unsaved model changes (#1617).
 
@@ -43,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - AI Chat no longer offers a ranking preview when you ask for a length ("a 60 second cut of the funniest bits"), and its moment search finds funny and laughing moments by "funniest", "funnier" or "laughing" (#1371).
+- Hosted Claude models that refuse forced tool use, such as Claude Sonnet 5.5, answer the AI Chat's intent reading and hosted Vision requests again, through structured output (#1733).
 - Asking AI Chat to start over now gets a proposal to remove every clip, with a button to rebuild from the best moments, instead of a question back (#1368).
 - An AI Chat add with its own start or end no longer leaves an edge inside a dialogue stretch or an event; the edge moves out and the summary says so (#1375).
 - AI Chat adds the moments when the model sends `order` for an empty sequence (#1372).

@@ -69,7 +69,8 @@ Choosing the moments yourself:
    then `cutpoint sequence apply <project> ops.json --base <base_key> --dry-run`, then without
    `--dry-run`. Ops are a JSON list such as `[{"op": "add", "id": "h001"}, {"op": "remove",
    "id": "h004"}, {"op": "move", "id": "h007", "to": 1}, {"op": "trim", "id": "h002", "end":
-   1219.5}]`; also `cut_range`, `keep_range`, `shorten`, `tighten` (long pauses inside clips),
+   1219.5}]`; also `rename` (`{"op": "rename", "id": "h002", "label": "arrival"}`: the clip's
+   new name), `cut_range`, `keep_range`, `shorten`, `tighten` (long pauses inside clips),
    `order`, `sort`, `add_range` and `"exact": true` (`cutpoint guide` lists them; the AI Chat's
    `color` and `set_output` ops are refused: use the flags the message names). Export it
    with `cutpoint clips <project> --sequence` (`--force` over the clips folder: ask first).

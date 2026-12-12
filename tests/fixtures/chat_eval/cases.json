@@ -1017,6 +1017,36 @@
    }
   },
   {
+   "id": "ed-rename-clips",
+   "group": "edit",
+   "fixture": "podcast_talk",
+   "sequence": [
+    "h015",
+    "h007",
+    "h004",
+    "h002"
+   ],
+   "message": "give the clips better names",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "rename"
+    ],
+    "unchanged": [
+     "h015",
+     "h007",
+     "h004",
+     "h002"
+    ],
+    "removed_count": {
+     "max": 0
+    }
+   },
+   "tags": [
+    "rename"
+   ]
+  },
+  {
    "id": "ed-followup-bit-shorter",
    "group": "edit",
    "fixture": "podcast_talk",
