@@ -68,6 +68,7 @@ from cutpoint.events.discover import (
 from cutpoint.events.feed_labels import (
     LABEL_BUDGET,
     STOP_AFTER,
+    SkipCall,
     StopLabelling,
     VisionCalls,
     model_key,
@@ -703,7 +704,8 @@ def map_hud(
         frames: The gameplay frames discovery OCR'd.
         frame_dir: Folder of their JPEGs (``frames/``); the cache file is next to it.
         ask: ``(prompt, jpegs, schema, num_predict) -> reply dict or None``; may raise
-            :class:`~cutpoint.events.feed_labels.StopLabelling`.
+            :class:`~cutpoint.events.feed_labels.StopLabelling`, or
+            :class:`~cutpoint.events.feed_labels.SkipCall` to skip that frame.
         model: The model's cache key (provider, host and model id).
         context: The user's ``--context`` words, a hint in the prompt.
         category: The footage category (:data:`CATEGORY`).
@@ -744,6 +746,9 @@ def map_hud(
                 continue
             try:
                 reply = ask(text, [(frame_dir / f["frame"]).read_bytes()], SCHEMA, NUM_PREDICT)
+            except SkipCall as why:
+                logger.info("HUD map: %s; skipping that frame", why)
+                continue
             except StopLabelling as why:
                 logger.info("HUD map: %s; going on with the frames answered", why)
                 break
@@ -1238,6 +1243,7 @@ class HudMapper:
         if not frames or not self.calls.usable():
             return None
         self.calls.begin(frame_dir, LABEL_BUDGET + MAP_BUDGET)
+        self.calls.step = "HUD map"
         progress.update(detail="mapping the HUD with the vision model")
         try:
             hud = map_hud(
@@ -1255,6 +1261,17 @@ class HudMapper:
     def release(self) -> None:
         """Free an Ollama model after the discovery's last call."""
         self.calls.release()
+
+    def timed_out(self, frame_dir: Path) -> list[str]:
+        """The steps of the discovery with the frames in ``frame_dir`` (the HUD map, the feed
+        labels) that a vision timeout left without answers
+        (:meth:`~cutpoint.events.feed_labels.VisionCalls.timed_out_steps`)."""
+        return self.calls.timed_out_steps(frame_dir)
+
+    @property
+    def load_timed_out(self) -> bool:
+        """Whether the model did not load in time this run (no call went out)."""
+        return self.calls.load_timed_out
 
 
 def make_mapper(

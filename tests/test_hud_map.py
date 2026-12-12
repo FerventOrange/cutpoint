@@ -17,7 +17,7 @@ import pytest
 
 from cutpoint.events import discover, feed_labels, hud_map
 from cutpoint.events.common import Source
-from cutpoint.events.feed_labels import StopLabelling, VisionCalls
+from cutpoint.events.feed_labels import SkipCall, StopLabelling, VisionCalls
 from cutpoint.events.regions import Region
 from ocr_helpers import box as _box
 from ocr_helpers import stacked_feed_frames
@@ -680,11 +680,82 @@ def test_a_carry_over_is_for_one_game_only(monkeypatch: pytest.MonkeyPatch) -> N
     assert calls.ask("p", [], {}) == {"elements": []}
 
 
-def test_a_timed_out_call_ends_the_calls_of_its_game() -> None:
-    calls = VisionCalls(_rater(describe=lambda *a, **k: None, timed_out=True))
+def test_timed_out_calls_are_skipped_and_two_in_a_row_end_the_calls_of_the_game() -> None:
+    sent: list[int] = []
+
+    def describe(*_a: Any, **_k: Any) -> None:
+        sent.append(1)
+
+    calls = VisionCalls(_rater(describe=describe, timed_out=True))
     calls.begin("g", 100)
-    with pytest.raises(StopLabelling, match="ran out of its"):
+    calls.step = "HUD map"
+    with pytest.raises(SkipCall, match="ran out of its"):
         calls.ask("p", [], {})
+    calls.carry_over("g")
+    calls.begin("g", 100)  # the feed labels of the same game: the count goes on
+    calls.step = "feed labels"
+    with pytest.raises(StopLabelling, match="2 calls in a row") as why:
+        calls.ask("p", [], {})
+    assert not isinstance(why.value, SkipCall)
+    with pytest.raises(StopLabelling, match="2 calls in a row"):
+        calls.ask("p", [], {})
+    assert len(sent) == 2  # the third is not sent
+    assert calls.timed_out_steps("g") == ["HUD map", "feed labels"]
+    calls.begin("h", 100)  # another game: asked again, its own record
+    with pytest.raises(SkipCall):
+        calls.ask("p", [], {})
+    assert calls.timed_out_steps("h") == ["feed labels"] and len(sent) == 3
+
+
+def test_an_answer_between_timeouts_starts_the_count_again() -> None:
+    replies = iter([None, {"elements": []}, None, None])
+    rater = _rater()
+
+    def describe(*_a: Any, **_k: Any) -> Any:
+        reply = next(replies)
+        rater.timed_out = reply is None
+        return reply
+
+    rater.describe = describe
+    calls = VisionCalls(rater)
+    calls.begin("g", 100)
+    with pytest.raises(SkipCall):
+        calls.ask("p", [], {})
+    assert calls.ask("p", [], {}) == {"elements": []}
+    with pytest.raises(SkipCall):  # one in a row again
+        calls.ask("p", [], {})
+    with pytest.raises(StopLabelling, match="2 calls in a row"):
+        calls.ask("p", [], {})
+
+
+def test_a_model_that_does_not_load_in_time_is_a_timeout_of_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rater = _rater(provider_name="ollama", url="http://localhost:11434", used=False)
+    rater.load = lambda *_a, **_k: False
+    rater.timed_out = True
+    calls = VisionCalls(rater)
+    calls.begin("g", 100)
+    calls.step = "HUD map"
+    with pytest.raises(StopLabelling, match="did not load"):
+        calls.ask("p", [], {})
+    assert calls.load_timed_out and calls.timed_out_steps("g") == ["HUD map"]
+
+
+def test_map_hud_skips_a_frame_whose_call_timed_out(tmp_path: Path) -> None:
+    frames = _frames(4, 2, lambda _b, n: _feed_rows(n))
+    _write_images(tmp_path / "frames", frames)
+    n = [0]
+
+    def ask(*_a: Any) -> dict[str, Any]:
+        n[0] += 1
+        if n[0] == 1:
+            raise SkipCall("a call ran out of its 60s")
+        return _reply(FEED_BOX)
+
+    hud = hud_map.map_hud([], frames, tmp_path / "frames", ask, "m")
+    assert hud is not None and n[0] == 3 and len(hud["frames"]) == 2
+    assert hud["calls"] == 2 and hud["elements"][0]["confirmed"]
 
 
 def test_a_top_up_without_vision_consent_gives_one_info_line(
@@ -752,6 +823,25 @@ def test_discovery_without_a_map_is_what_it_was(
     assert mapper.released == 1  # asked once, freed once
 
 
+def test_discovery_records_the_steps_a_vision_timeout_cut_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mapper = _Mapper(lambda _p: None)
+    folders: list[Path] = []
+
+    def timed_out(frame_dir: Path) -> list[str]:
+        folders.append(frame_dir)
+        return ["HUD map", "feed labels"]
+
+    mapper.timed_out = timed_out  # type: ignore[attr-defined]
+    got = _discover(tmp_path / "a", monkeypatch, hud_mapper=mapper)
+    assert got["discovery"]["vision_incomplete"] == ["HUD map", "feed labels"]
+    assert folders == [tmp_path / "a" / "disc" / "frames"]
+    mapper.timed_out = lambda _d: []  # type: ignore[attr-defined]
+    got = _discover(tmp_path / "b", monkeypatch, hud_mapper=mapper)
+    assert "vision_incomplete" not in got["discovery"]
+
+
 def test_a_map_labels_proposals_adds_regions_and_spares_the_labeler(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -815,7 +905,11 @@ def _installed(folder: Path) -> tuple[Path, dict[str, Any]]:
 
 
 def _top_up(
-    home: Path, monkeypatch: pytest.MonkeyPatch, mapper: Any, hud: dict[str, Any] | None
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mapper: Any,
+    hud: dict[str, Any] | None,
+    incomplete: list[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[int]]:
     """Run ``pipeline._discover`` over one source of the game "zonewar"; returns its stats,
     the discoveries it ran (their keyword arguments) and the before-top-up hook's calls."""
@@ -827,6 +921,8 @@ def _top_up(
     def fake(srcs: Any, out: Path, game: str, params: Any, on_frame: Any = None, **kw: Any):
         ran.append(kw)
         disc: dict[str, Any] = {"frames": [f["id"] for f in FEED_FRAMES]}
+        if incomplete:
+            disc["vision_incomplete"] = incomplete
         return {"regions": [], "discovery": disc | ({"hud_map": hud} if hud else {})}
 
     monkeypatch.setattr(discover, "discover_regions", fake)
@@ -923,6 +1019,21 @@ def test_no_map_leaves_the_preset_and_is_not_tried_again_until_it_changes(
     path.write_text(text + "\n", encoding="utf-8")  # the user edits the preset
     _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), None)
     assert len(ran) == 1
+
+
+def test_a_top_up_a_timeout_cut_short_is_not_added_and_asked_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path, _ = _installed(paths.presets_dir())
+    text = path.read_text(encoding="utf-8")
+    hud = _hud(_el("kill_feed", FEED))
+    _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), hud, incomplete=["HUD map"])
+    assert len(ran) == 1 and path.read_text(encoding="utf-8") == text  # a partial map: not added
+    assert not (paths.cache_dir() / hud_map.TRIED_FILE).is_file()
+    _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), hud)  # asked again, added
+    assert len(ran) == 1 and "vision_feed" in path.read_text(encoding="utf-8")
 
 
 def test_a_model_that_cannot_answer_runs_no_discovery(

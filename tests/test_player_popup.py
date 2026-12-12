@@ -611,8 +611,11 @@ def test_popup_kills_are_kill_game_evidence_for_a_quiet_feed() -> None:
 class _Mapper:
     model = "ollama@localhost:11434:m"
 
-    def __init__(self, usable: bool = True, ready: str | None = None) -> None:
+    def __init__(
+        self, usable: bool = True, ready: str | None = None, load_timed_out: bool = False
+    ) -> None:
         self._usable, self._ready, self.released = usable, ready, 0
+        self.load_timed_out = load_timed_out
 
     def usable(self, *, top_up: bool = False) -> bool:
         return self._usable
@@ -643,10 +646,15 @@ def _installed(folder: Path, **disc: Any) -> Path:
 
 
 def _run(
-    home: Path, monkeypatch: pytest.MonkeyPatch, mapper: Any, labelled: bool = True
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mapper: Any,
+    labelled: bool = True,
+    incomplete: list[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """``pipeline._discover`` over one source of "zonewar" with a labeler; the discovery is
-    stubbed (labelled: the model answered)."""
+    stubbed (labelled: the model answered; ``incomplete``: the steps a vision timeout cut
+    short)."""
     from cutpoint.events import pipeline  # noqa: PLC0415
 
     ran: list[dict[str, Any]] = []
@@ -656,7 +664,11 @@ def _run(
         if on_frame is not None:
             on_frame(1, 1)
         region = OLD_REGION | {"kind": "player_popup", "every": 3, "label": "player_popup"}
-        disc = {"label_v": feed_labels.LABEL_VERSION, "hud_map": {}} if labelled else {}
+        disc: dict[str, Any] = (
+            {"label_v": feed_labels.LABEL_VERSION, "hud_map": {}} if labelled else {}
+        )
+        if incomplete:
+            disc["vision_incomplete"] = incomplete
         return {
             "game": game,
             "source": "discovered",
@@ -784,6 +796,78 @@ def test_a_current_or_project_preset_is_not_labelled_again(
     _installed(home / "proj" / "hud_presets", hud_map={})
     _, ran = _run(home, monkeypatch, _Mapper())
     assert ran == []
+
+
+# --------------------------------------------------------------------------- vision timeouts (#1086)
+
+
+@pytest.mark.parametrize("answered", [False, True], ids=["no-answer", "partial-answers"])
+def test_a_discovery_a_vision_timeout_cut_short_warns_and_is_discovered_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, answered: bool
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    steps = ["HUD map", "feed labels"]
+    with jsonout.run("analyze") as res:
+        stats, ran = _run(home, monkeypatch, _Mapper(), labelled=answered, incomplete=steps)
+    assert len(ran) == 1 and stats["zonewar"]["vision_incomplete"] == steps
+    (code,) = [w for w in res.warnings if w["code"] == "discovery_timed_out"]
+    assert "'zonewar'" in code["message"] and "HUD map, feed labels" in code["message"]
+    assert any(
+        r.levelname == "WARNING" and r.getMessage() == code["message"] for r in caplog.records
+    )
+    path = paths.presets_dir() / "zonewar.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["discovery"]["vision_incomplete"] == steps  # installed, marked incomplete
+    assert feed_labels.wants_relabel(
+        SimpleNamespace(path=path, source="discovered"), paths.presets_dir()
+    )
+    assert not (paths.cache_dir() / hud_map.TRIED_FILE).is_file()
+    # the next run with a model that answers discovers it again: no "older version" warning
+    caplog.clear()
+    caplog.set_level("INFO")
+    with jsonout.run("analyze") as res:
+        stats, ran = _run(home, monkeypatch, _Mapper())
+    assert len(ran) == 1 and stats["zonewar"]["relabelled"] is True
+    assert [w["code"] for w in res.warnings] == []
+    assert any("discovery before timed out" in r.getMessage() for r in caplog.records)
+    assert not any("older version" in r.getMessage() for r in caplog.records)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert "vision_incomplete" not in data["discovery"]
+    assert data["discovery"]["label_v"] == feed_labels.LABEL_VERSION
+    _, ran = _run(home, monkeypatch, _Mapper())  # complete now: once
+    assert ran == []
+
+
+def test_a_relabel_that_times_out_keeps_the_preset_and_is_tried_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path = _installed(paths.presets_dir(), label_v=2, hud_map={})
+    old = path.read_text(encoding="utf-8")
+    with jsonout.run("analyze") as res:
+        _, ran = _run(home, monkeypatch, _Mapper(), incomplete=["feed labels"])
+    assert len(ran) == 1 and path.read_text(encoding="utf-8") == old  # partial: not installed
+    assert [w["code"] for w in res.warnings] == ["discovery_timed_out"]
+    assert not (paths.cache_dir() / hud_map.TRIED_FILE).is_file()  # no mark_tried
+    stats, ran = _run(home, monkeypatch, _Mapper())
+    assert len(ran) == 1 and stats["zonewar"]["relabelled"] is True
+
+
+def test_a_model_that_did_not_load_in_time_is_asked_again_next_run(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path = _installed(paths.presets_dir(), label_v=2, hud_map={})
+    old = path.read_text(encoding="utf-8")
+    slow = _Mapper(ready="the vision model did not load within 300s", load_timed_out=True)
+    _, ran = _run(home, monkeypatch, slow)
+    assert ran == [] and path.read_text(encoding="utf-8") == old
+    assert not (paths.cache_dir() / hud_map.TRIED_FILE).is_file()
+    stats, ran = _run(home, monkeypatch, _Mapper())
+    assert len(ran) == 1 and stats["zonewar"]["relabelled"] is True
 
 
 def test_popup_kills_make_a_streak_without_names() -> None:

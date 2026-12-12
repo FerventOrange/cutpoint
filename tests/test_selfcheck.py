@@ -633,6 +633,10 @@ def test_every_self_check_code_is_a_refine_warning(code: str) -> None:
     assert code in REFINE_WARNINGS
 
 
+def test_a_timed_out_discovery_is_a_refine_warning() -> None:
+    assert "discovery_timed_out" in REFINE_WARNINGS
+
+
 def test_a_self_check_warning_reaches_the_job_log() -> None:
     job = Job("p", "analyze")
     job.result = {
