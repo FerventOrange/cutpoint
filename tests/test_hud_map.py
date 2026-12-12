@@ -286,7 +286,11 @@ def test_settle_labels_a_proposal_and_makes_a_region_for_an_element_on_none() ->
             {"kind": "score", "box": [0, 0, 9, 9], "seen": 1, "confirmed": False},
         ],
     }
-    props = [_prop("feed", "feed", 1510, 105), _prop("chatfeed", "feed", 20, 320, 300, 200)]
+    # the feed proposal holds the element, less than FEED_PART_SHARE of it inside: labelled
+    props = [
+        _prop("feed", "feed", 1450, 80, 500, 220),
+        _prop("chatfeed", "feed", 20, 320, 300, 200),
+    ]
     taken = {"feed", "chatfeed"}
     labels, regions, excl = hud_map.settle(hud, props, taken)
     assert labels["feed"] == {"label": "kill_feed", "model": "ollama@h:m", "from": "hud_map"}
@@ -295,6 +299,158 @@ def test_settle_labels_a_proposal_and_makes_a_region_for_an_element_on_none() ->
     assert regions[0].gate == "det" and regions[1].every == 1
     assert excl == [(0, 300, 400, 300)]
     assert {"vision_feed", "replay"} <= taken
+
+
+SPLIT_FEED = (1480, 80, 380, 100)  # a confirmed kill feed; discovery cut its rows in two
+
+
+def _split_feed(
+    props: list[dict[str, Any]], extra: list[dict[str, Any]], feed: tuple[int, ...] = SPLIT_FEED
+) -> tuple[Any, ...]:
+    """Discovery's regions after the map of the kill feed ``feed`` (settle, the labels, apply)."""
+    hud = {"model": "m", "elements": [_el("kill_feed", feed)]}
+    taken = {p["name"] for p in props}
+    labels, new, excl = hud_map.settle(hud, props, taken)
+    regions = discover.proposals_to_regions(props)
+    regions, extra = discover.apply_labels(props, labels, regions, extra)
+    got, extra = hud_map.apply(regions, extra, new, excl, labels, [])
+    return labels, got, extra
+
+
+def test_a_kill_feed_split_in_halves_is_read_over_the_map_rectangle_and_its_parts() -> None:
+    props = [
+        _prop("notice", "notice", 700, 150, 400, 80),
+        _prop("left", "dynamic", 1490, 90, 170, 70),  # the killer half
+        _prop("right", "dynamic", 1700, 90, 150, 70),  # the victim half
+        _prop("outer", "notice", 1660, 85, 200, 90) | {"evidence": {"outside": True}},
+    ]
+    outer = {"name": "outer", "x": 1660, "y": 85, "w": 200, "h": 90, "kind": "notice"}
+    labels, got, extra = _split_feed(props, [outer | {"origin": "outside"}])
+    feeds = [r for r in got if r.kind == "feed"]
+    # the map's rectangle and the parts as regions (padded by REGION_PAD; "outer" already is)
+    assert [(r.name, (r.x, r.y, r.w, r.h)) for r in feeds] == [
+        ("vision_feed", (1478, 78, 384, 102))
+    ]
+    assert feeds[0].every == 1 and feeds[0].gate == "det"
+    assert {r.name for r in got} == {"vision_feed", "notice"} and extra == []
+    for part in ("left", "right", "outer"):
+        assert labels[part] == {
+            "label": "kill_feed",
+            "model": "m",
+            "from": "hud_map",
+            "into": "vision_feed",
+        }
+    assert "notice" not in labels
+
+
+def test_a_proposal_mostly_outside_the_map_kill_feed_stays() -> None:
+    # 40 of its 100 px of width inside the feed: under FEED_PART_SHARE
+    props = [
+        _prop("left", "dynamic", 1490, 90, 170, 70),
+        _prop("beside", "notice", 1820, 90, 100, 70),
+    ]
+    labels, got, _ = _split_feed(props, [])
+    assert [(r.name, r.kind) for r in got] == [("vision_feed", "feed"), ("beside", "notice")]
+    assert "beside" not in labels and labels["left"]["into"] == "vision_feed"
+
+
+def test_a_part_reaching_below_the_map_kill_feed_grows_the_region_but_takes_no_more() -> None:
+    props = [
+        _prop("rows", "feed", 1490, 120, 360, 100),  # 60 of its 100 px of height inside
+        _prop("below", "notice", 1500, 200, 300, 40),  # in the grown region, not the map's
+    ]
+    labels, got, _ = _split_feed(props, [])
+    by = {r.name: (r.kind, (r.x, r.y, r.w, r.h)) for r in got}
+    assert by["vision_feed"] == ("feed", (1478, 80, 384, 152))  # down to the padded rows
+    assert "rows" not in by and labels["rows"]["into"] == "vision_feed"
+    assert by["below"][0] == "notice" and "below" not in labels
+
+
+def test_the_grown_kill_feed_region_stays_on_the_picture() -> None:
+    pic = [240, 0, 1440, 1080]  # a picture between bars at the sides
+    hud = {"model": "m", "picture": pic, "elements": [_el("kill_feed", (1500, 80, 170, 100))]}
+    props = [_prop("right", "dynamic", 1560, 90, 140, 70)]  # padded, it reaches past 1680
+    _, new, _ = hud_map.settle(hud, props, {"right"})
+    assert [(r.name, (r.x, r.y, r.w, r.h)) for r in new] == [("vision_feed", (1500, 78, 180, 102))]
+
+
+@pytest.mark.parametrize("small_first", [False, True])
+def test_two_kill_feed_boxes_over_a_split_feed_make_one_feed(small_first: bool) -> None:
+    halves = [
+        _prop("left", "dynamic", 1490, 90, 170, 70),
+        _prop("right", "dynamic", 1700, 90, 150, 70),
+    ]
+    els = [_el("kill_feed", SPLIT_FEED), _el("kill_feed", (1485, 85, 180, 80))]
+    hud = {"model": "m", "elements": els[::-1] if small_first else els}
+    labels, new, _ = hud_map.settle(hud, halves, {"left", "right"})
+    assert [(r.name, r.kind) for r in new] == [("vision_feed", "feed")]
+    assert labels["left"]["into"] == labels["right"]["into"] == "vision_feed"
+    # a kill feed box over the region on no proposal makes no second one
+    hud = {"model": "m", "elements": [*els, _el("kill_feed", (1600, 150, 200, 30))]}
+    _, new, _ = hud_map.settle(hud, halves, {"left", "right"})
+    assert [r.name for r in new] == ["vision_feed"]
+
+
+def test_a_large_proposal_over_the_map_kill_feed_is_left_out_and_grows_nothing() -> None:
+    props = [
+        _prop("big", "feed", 1400, 40, 560, 260),  # IoU over MATCH_IOU, under half inside
+        _prop("small", "dynamic", 1490, 90, 170, 70),
+    ]
+    feed = (1480, 80, 380, 140)
+    els = [_el("kill_feed", feed), _el("kill_feed", (1485, 85, 200, 85))]
+    hud = {"model": "m", "elements": els}
+    labels, new, _ = hud_map.settle(hud, props, {"big", "small"})
+    # the map's box and the padded small part; the big proposal grows nothing
+    assert [(r.name, (r.x, r.y, r.w, r.h)) for r in new] == [("vision_feed", (1478, 78, 382, 142))]
+    assert labels["big"]["into"] == labels["small"]["into"] == "vision_feed"
+    regions = discover.proposals_to_regions(props)
+    regions, extra = discover.apply_labels(props, labels, regions, [])
+    got, _ = hud_map.apply(regions, extra, new, [], labels, [])
+    assert [(r.name, r.kind) for r in got] == [("vision_feed", "feed")]
+
+
+def test_a_part_keeps_its_feed_when_another_element_lies_on_it() -> None:
+    halves = [
+        _prop("left", "notice", 1490, 90, 170, 70),
+        _prop("right", "notice", 1700, 90, 150, 70),
+    ]
+    els = [_el("kill_feed", SPLIT_FEED), _el("objective_banner", (1488, 88, 175, 75))]
+    labels, new, _ = hud_map.settle({"model": "m", "elements": els}, halves, {"left", "right"})
+    assert labels["left"]["into"] == "vision_feed" and [r.name for r in new] == ["vision_feed"]
+
+
+def test_a_too_large_union_leaves_the_kill_feed_in_the_map_rectangle() -> None:
+    feed = (1480, 80, 380, 780)  # just under the kill feed's area cap
+    wide = _prop("wide", "notice", 1400, 90, 440, 780)  # mostly inside, reaching left
+    cap = hud_map.MAX_AREA * 1920 * 1080
+    assert feed[2] * feed[3] <= cap < (1860 - 1388) * (882 - 78)  # the union would pass it
+    hud = {"model": "m", "elements": [_el("kill_feed", feed)]}
+    labels, new, _ = hud_map.settle(hud, [wide], {"wide"})
+    assert [(r.name, (r.x, r.y, r.w, r.h)) for r in new] == [("vision_feed", feed)]
+    assert labels["wide"]["into"] == "vision_feed"
+
+
+def test_stale_feed_parts_only_for_a_discovered_preset_with_a_map_kill_feed() -> None:
+    kill = {"elements": [_el("kill_feed", FEED)]}
+    assert hud_map.stale_feed_parts({"source": "discovered", "discovery": {"hud_map": kill}})
+    current = {"hud_map": kill, "feed_parts": hud_map.FEED_PARTS_VERSION}
+    assert not hud_map.stale_feed_parts({"source": "discovered", "discovery": current})
+    score = {"hud_map": {"elements": [_el("score", (800, 30, 300, 50))]}}
+    assert not hud_map.stale_feed_parts({"source": "discovered", "discovery": score})
+    assert not hud_map.stale_feed_parts({"source": "builtin", "discovery": {"hud_map": kill}})
+    assert not hud_map.stale_feed_parts(None)
+
+
+def test_an_unconfirmed_kill_feed_leaves_the_proposals_as_they_were() -> None:
+    props = [
+        _prop("left", "notice", 1490, 90, 170, 70),
+        _prop("right", "notice", 1700, 90, 150, 70),
+    ]
+    hud = {"model": "m", "elements": [_el("kill_feed", SPLIT_FEED) | {"confirmed": False}]}
+    labels, new, excl = hud_map.settle(hud, props, {"left", "right"})
+    assert (labels, new, excl) == ({}, [], [])
+    regions = discover.proposals_to_regions(props)
+    assert discover.apply_labels(props, labels, regions, []) == (regions, [])
 
 
 def test_settle_labels_a_score_proposal_inside_a_wide_score_element() -> None:
@@ -869,9 +1025,12 @@ def test_discovery_records_the_steps_a_vision_timeout_cut_short(
 def test_a_map_labels_proposals_adds_regions_and_spares_the_labeler(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    seen: dict[str, Any] = {}
+
     def make(proposals: list[dict[str, Any]]) -> dict[str, Any]:
         top = min((p for p in proposals if p["kind"] == "feed"), key=lambda p: p["y"])
         on = (top["x"], top["y"], top["w"], top["h"])
+        seen.update(name=top["name"], on=on)
         return {"model": "m", "elements": [_el("kill_feed", on), _el("replay", (800, 60, 300, 60))]}
 
     asked: list[list[str]] = []
@@ -884,6 +1043,19 @@ def test_a_map_labels_proposals_adds_regions_and_spares_the_labeler(
     preset = _discover(tmp_path, monkeypatch, hud_mapper=mapper, labeler=labeler)
     settled = [r for r in preset["regions"] if r.get("label") == "kill_feed"]
     assert len(settled) == 1 and settled[0]["name"] not in asked[0]
+    # the feed is read over the map's rectangle and its part, padded as a region (#1706)
+    feed = settled[0]
+    x, y, w, h = seen["on"]
+    pad = discover.REGION_PAD
+    assert (feed["x"], feed["y"], feed["w"], feed["h"]) == (
+        x - pad,
+        y - pad,
+        w + 2 * pad,
+        h + 2 * pad,
+    )
+    assert feed["kind"] == "feed" and feed["origin"] == "vision"
+    assert seen["name"] not in asked[0] + [r["name"] for r in preset["regions"]]
+    assert preset["discovery"]["labels"][seen["name"]]["into"] == feed["name"]
     replay = [r for r in preset["regions"] if r["kind"] == "replay"]
     assert len(replay) == 1 and replay[0]["origin"] == "vision"
     assert preset["discovery"]["hud_map"]["model"] == "m"

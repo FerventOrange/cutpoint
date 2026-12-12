@@ -757,7 +757,9 @@ class DiscoverRun:
         (:func:`~cutpoint.events.feed_labels.wants_relabel`) is discovered again, once, when the
         vision model answers (#1534): a new discovery (the OCR of the earlier one is cached),
         whose preset replaces it, keeping what the user set (:data:`USER_PRESET_KEYS` and the
-        ``feed`` keys) and the old file as ``<game>.json.before-label<LABEL_VERSION>``. A run
+        ``feed`` keys) and the old file as ``<game>.json.before-label<LABEL_VERSION>``
+        (``before-feedparts<FEED_PARTS_VERSION>`` when only its kill feed is older,
+        :func:`~cutpoint.events.hud_map.stale_feed_parts`, #1706). A run
         without the model leaves the preset alone, so its labels are not lost. Attempts that give
         no labels or cannot write the relabelled preset are recorded
         (:func:`cutpoint.events.hud_map.mark_tried`) and not tried again while the preset file
@@ -773,7 +775,8 @@ class DiscoverRun:
             and mapper.usable(top_up=True)
         ):
             return False
-        tried_as = f"{mapper.model}|label{feed_labels.LABEL_VERSION}"
+        stamp = _relabel_stamp(cache.load_json(existing.path))
+        tried_as = f"{mapper.model}|{stamp}"
         if vision_map.tried(game, tried_as, existing.path):
             if feed_labels.incomplete(cache.load_json(existing.path)):
                 logger.info(
@@ -803,7 +806,7 @@ class DiscoverRun:
         if (
             why is None
             and proposal is not None
-            and self._install_relabelled(game, existing, proposal, tried_as)
+            and self._install_relabelled(game, existing, proposal, tried_as, stamp)
         ):
             return proposal
         if why is not None and self._timed_out(proposal):
@@ -825,7 +828,7 @@ class DiscoverRun:
         return True
 
     def _install_relabelled(
-        self, game: str, existing: Any, proposal: dict[str, Any], tried_as: str
+        self, game: str, existing: Any, proposal: dict[str, Any], tried_as: str, stamp: str
     ) -> bool:
         """Write the preset of a discovery for the labels (:meth:`_maybe_relabel`) over the
         installed one at ``existing.path``, with what the user set in it, and keep the old file
@@ -836,11 +839,13 @@ class DiscoverRun:
         old = cache.load_json(path)
         if not isinstance(old, dict):
             return False
-        if (old.get("discovery") or {}).get(
-            "label_v"
-        ) == feed_labels.LABEL_VERSION and not feed_labels.incomplete(old):
+        if (
+            (old.get("discovery") or {}).get("label_v") == feed_labels.LABEL_VERSION
+            and not feed_labels.incomplete(old)
+            and not vision_map.stale_feed_parts(old)
+        ):
             return False  # another run labelled it meanwhile
-        backup = path.with_name(f"{path.name}.before-label{feed_labels.LABEL_VERSION}")
+        backup = path.with_name(f"{path.name}.before-{stamp}")
         try:
             cache.save_json(backup, old)
             cache.save_json(path, discover.installable(_user_keys(old, proposal)))
@@ -1338,6 +1343,22 @@ def _in_reference(got: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[s
         path: [{k: v for k, v in f.items() if k != "picture"} for f in frames]
         for path, frames in got.items()
     }
+
+
+def _relabel_stamp(data: Any) -> str:
+    """What a preset is discovered again for (:meth:`DiscoverRun._maybe_relabel`), as its attempt
+    record and backup name say it: ``feedparts<FEED_PARTS_VERSION>`` when only its kill feed is
+    older (:func:`~cutpoint.events.hud_map.stale_feed_parts`, #1706), else
+    ``label<LABEL_VERSION>``."""
+    disc = data.get("discovery") if isinstance(data, dict) else None
+    current = (
+        isinstance(disc, dict)
+        and disc.get("label_v") == feed_labels.LABEL_VERSION
+        and not feed_labels.incomplete(data)
+    )
+    if current and vision_map.stale_feed_parts(data):
+        return f"feedparts{vision_map.FEED_PARTS_VERSION}"
+    return f"label{feed_labels.LABEL_VERSION}"
 
 
 def _no_labels(proposal: dict[str, Any]) -> str | None:

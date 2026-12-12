@@ -150,7 +150,14 @@ at most 15% of the screen (a banner 25%, and its text shows in at most half the 
 that overlaps a proposal names it, and a score readout names every score proposal at least half
 inside it (it is not
 asked again in the labels); one that does not becomes a region of its own (`"origin": "vision"`
-in the preset: `vision_feed`, `vision_score`, `vision_banner`, `replay`). With a vision kill feed,
+in the preset: `vision_feed`, `vision_score`, `vision_banner`, `replay`). A kill feed with
+proposals at least half inside its box (discovery can split a feed's rows at the icon between
+the names) becomes `vision_feed` over its box and those proposals (on the picture; its box alone
+when that would cover more than the kill feed's 15% cap), and those proposals are left out, so
+the feed is read once and in full. A discovered preset whose vision HUD map found a kill feed,
+made before this rule, is discovered again once when the vision model answers; the cached model
+answers are reused, the `preset_relabelled` warning names the old file, kept as
+`<game>.json.before-feedparts1`, and regions you edited by hand are only in that file. With a vision kill feed,
 a rule `feed` region in which OCR finds no feed lines becomes a `notice`, while a feed inside a
 chat box is labelled `chat` and left out (one in a webcam or caption box is labelled `other` and
 becomes a `notice`). A replay marker counts only when the discovery OCR
