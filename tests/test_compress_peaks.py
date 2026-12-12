@@ -146,7 +146,7 @@ def test_clip_momentary_applies_the_chain_before_the_meter(monkeypatch):
     ffmpeg_utils.clip_momentary(Path("v.mp4"), 1)
     graphs = [c[c.index("-filter_complex") + 1] for c in calls]
     assert graphs[0] == "[0:a:0]acompressor=x,ebur128=peak=none"
-    assert graphs[1].endswith("normalize=0,acompressor=x,ebur128=peak=none")
+    assert graphs[1] == f"{ffmpeg_utils.clocked_mix((0, 1))},acompressor=x,ebur128=peak=none"
     assert graphs[2] == "[0:a:0]ebur128=peak=none"
 
 

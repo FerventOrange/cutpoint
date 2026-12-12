@@ -13,9 +13,10 @@ import pytest
 
 from _tsmedia import PART_S, join_parts, make_part
 from conftest import ffmpeg_found, media_info
-from cutpoint import analyze, cache, envelope, ffmpeg_utils, stage, tsrepair
+from cutpoint import analyze, cache, encode, envelope, ffmpeg_utils, stage, tsrepair
 from cutpoint.ffmpeg_utils import (
     AUDIO_CLOCK,
+    decode_pcm,
     decode_pcm_args,
     extract_audio,
     find_tool,
@@ -202,7 +203,7 @@ def test_the_waveform_follows_the_clock_too(media):
     assert one[one.index("-af") + 1] == AUDIO_CLOCK
     two = envelope.ffmpeg_args("a.ts", 2)
     graph = two[two.index("-filter_complex") + 1]
-    assert graph.endswith(f"normalize=0:duration=longest,{AUDIO_CLOCK}[a]")
+    assert graph == f"{ffmpeg_utils.clocked_mix((0, 1), clock=ffmpeg_utils.PCM_MIX_CLOCK)}[a]"
     done = subprocess.run(
         [find_tool("ffmpeg"), *envelope.ffmpeg_args(str(media["gap5"]))[1:]],
         capture_output=True, check=True,
@@ -442,3 +443,128 @@ def test_a_ts_extracted_now_keeps_the_delay_and_is_kept(media, tmp_path):
     analyze._audio_clock(src, probe(src), 0.0, cdir)
 
     assert (cdir / "audio16k.wav").exists()
+
+
+# --- tracks that start at different times (#1724) -----------------------------------------------
+
+BEEP_S = 8.0  # on the second track, from the file's start
+
+
+def _late_track(out: Path) -> Path:
+    """A 12 s file with two audio tracks: a quiet tone from 0 s, under the onset threshold, and
+    a track that starts 0.5 s later, silent but for a beep at :data:`BEEP_S`."""
+    at = f"{BEEP_S - 0.5}\\,{BEEP_S - 0.3}"
+    beep = f"aevalsrc='if(between(t\\,{at})\\,0.5*sin(2*PI*1000*t)\\,0)':d=11.5:s=48000"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc=d=12:r=25:s=160x120",
+         "-f", "lavfi", "-i", "sine=f=300:d=12:sample_rate=48000,volume=0.02",
+         "-itsoffset", "0.5", "-f", "lavfi", "-i", beep,
+         "-map", "0:v", "-map", "1:a", "-map", "2:a",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(out)],
+        check=True,
+    )  # fmt: skip
+    return out
+
+
+@pytest.fixture(scope="module")
+def late(tmp_path_factory) -> dict[str, Path]:
+    d = tmp_path_factory.mktemp("late-track-media")
+    return {fmt: _late_track(d / f"late.{fmt}") for fmt in ("mp4", "ts")}
+
+
+@pytest.mark.parametrize("fmt", ["mp4", "ts"])
+def test_a_track_that_starts_later_keeps_its_delay_in_the_wav(late, tmp_path, fmt):
+    info = probe(late[fmt])
+    assert info.astarts[1] - info.astarts[0] == pytest.approx(0.5, abs=0.05)
+    wav, _ = _extract(late[fmt], tmp_path)
+
+    assert _onset(_samples(wav)) == pytest.approx(BEEP_S, abs=0.03)
+
+
+@pytest.mark.parametrize("start", [0.0, 0.2])
+@pytest.mark.parametrize("fmt", ["mp4", "ts"])
+def test_a_track_that_starts_later_keeps_its_delay_in_a_clip(late, tmp_path, fmt, start):
+    src = late[fmt]
+    out = tmp_path / "clip.mp4"
+    encode.export_clip_checked(
+        src, probe(src), start, 10.0, out, encode.OutputFormat(64, 48, 25), False
+    )
+    pcm = decode_pcm(out, sr=16000).astype(np.float64)
+
+    assert _onset(pcm, start) == pytest.approx(BEEP_S, abs=0.03)
+
+
+LATE_MP4 = {"audio_streams": 2, "astarts": (0.0, 0.5), "container": "mov,mp4,m4a,3gp,3g2,mj2"}
+
+
+@pytest.mark.parametrize("version", [2, 1, None])
+def test_the_wav_of_a_mix_with_a_later_track_is_made_again(tmp_path, caplog, version):
+    cdir = tmp_path / "cdir"
+    _marked_cache(cdir, version)
+    caplog.set_level("INFO", logger="cutpoint.analyze")
+
+    analyze._audio_clock(Path("a.mp4"), media_info(Path("a.mp4"), 25.0, **LATE_MP4), 0.0, cdir)
+
+    assert sorted(p.name for p in cdir.iterdir()) == ["scenes-v3.json"]
+    assert "put an audio track 0.50 s early" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("over", "offset", "tracks"),
+    [
+        (LATE_MP4, 0.0, (0,)),  # one track mixed: nothing to line up
+        ({**LATE_MP4, "astarts": (0.0, 0.05)}, 0.0, None),  # within CLOCK_DELAY_S
+        (LATE_MP4, 10.0, None),  # a part read from past both starts
+        (DELAYED_TS, 0.0, None),  # a version 2 TS kept its delay (#1064): not judged again
+    ],
+)
+def test_other_version_2_wavs_are_kept_and_marked(tmp_path, over, offset, tracks):
+    cdir = tmp_path / "cdir"
+    before = _marked_cache(cdir, 2)
+
+    info = media_info(Path("a.ts"), 25.0, **over)
+    analyze._audio_clock(Path("a.ts"), info, offset, cdir, tracks)
+
+    assert {p.name for p in cdir.iterdir()} == before
+    assert cache.load_json(cdir / analyze.CLOCK_FILE) == {"version": analyze.CLOCK_VERSION}
+
+
+def test_a_mix_of_stereo_tracks_keeps_the_level_of_one_track(tmp_path):
+    """The tracks of a mix are put on the clock one by one (#1724): their downmix to mono is as
+    loud as the one of a track read alone, not 3 dB louder."""
+    src = tmp_path / "stereo.mp4"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc=d=4:r=25:s=160x120",
+         "-f", "lavfi", "-i", "sine=f=300:d=4:sample_rate=48000,aformat=channel_layouts=stereo",
+         "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "4",
+         "-map", "0:v", "-map", "1:a", "-map", "2:a",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)],
+        check=True,
+    )  # fmt: skip
+    one, _ = _extract(src, tmp_path / "one", tracks=(0,))
+    both, _ = _extract(src, tmp_path / "both", tracks=(0, 1))
+
+    assert _rms(both, 0.5, 3.5) == pytest.approx(_rms(one, 0.5, 3.5), rel=0.02)
+
+
+@pytest.mark.parametrize("fmt", ["mp4", "ts"])
+def test_a_track_that_starts_later_keeps_its_delay_in_the_waveform(late, fmt):
+    src = late[fmt]
+    args = envelope.ffmpeg_args(str(src), 2, video=ffmpeg_utils.ts_clock(probe(src)))
+    done = subprocess.run([find_tool("ffmpeg"), *args[1:]], capture_output=True, check=True)
+    pcm = np.frombuffer(done.stdout, dtype="<i2").astype(np.float64)
+
+    assert _onset(pcm, rate=envelope.RATE) == pytest.approx(BEEP_S, abs=0.03)
+
+
+@pytest.mark.parametrize("fmt", ["mp4", "ts"])
+def test_a_track_that_starts_later_keeps_its_delay_in_the_preview_proxy(late, tmp_path, fmt):
+    pytest.importorskip("fastapi")
+    from cutpoint.ui.media import proxy_args  # noqa: PLC0415 - the ui extra
+
+    out = tmp_path / "proxy.mp4"
+    subprocess.run([find_tool("ffmpeg"), *proxy_args(late[fmt], out, 2)[1:]], check=True)
+
+    assert _onset(decode_pcm(out, sr=16000).astype(np.float64)) == pytest.approx(BEEP_S, abs=0.03)
