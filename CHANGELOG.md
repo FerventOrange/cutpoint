@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Asking AI Chat to start over now gets a proposal to remove every clip, with a button to rebuild from the best moments, instead of a question back (#1368).
 - An AI Chat add with its own start or end no longer leaves an edge inside a dialogue stretch or an event; the edge moves out and the summary says so (#1375).
 - AI Chat adds the moments when the model sends `order` for an empty sequence (#1372).
 - AI Chat keeps the number of a same-named file (`clip.mp4 (2)`) for the whole chat, even when a source is added ahead of it (#1291).
