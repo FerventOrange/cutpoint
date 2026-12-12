@@ -118,7 +118,11 @@ STUDIO_LOGO = {"frames": 16, "hud_static": 0.2, "static_share": 0.0, "box": [0.8
 OSD = {"frames": 16, "hud_static": 0.03, "static_share": 0.005, "width": 606, "height": 480}
 
 
-@pytest.mark.parametrize("fields", [SCORE_BUG, CHYRON, {**STUDIO_LOGO, "hud_box": 0.01}, OSD])
+@pytest.mark.parametrize("every", [False, True])
+@pytest.mark.parametrize(
+    "fields",
+    [SCORE_BUG, CHYRON, {**STUDIO_LOGO, "hud_box": 0.01}, OSD, {**OSD, "hud_text": 5}],
+)
 @pytest.mark.parametrize(
     ("answer", "speech", "expect"),
     [
@@ -130,13 +134,14 @@ OSD = {"frames": 16, "hud_static": 0.03, "static_share": 0.005, "width": 606, "h
         ("screen", {"a.mp4": 0.8}, (TALK, False, ["speech"], "commentary")),
     ],
 )
-def test_a_static_overlay_alone_is_not_sure_gameplay(fields, answer, speech, expect):
+def test_a_static_overlay_alone_is_not_sure_gameplay(fields, answer, speech, expect, every):
     """#1347: a score bug, a chyron, a studio logo or an FPV OSD stays in place as a HUD does,
     at a game HUD's share too: without a screen recorder's tags the source is unsure gameplay,
-    shown to the vision model, whose answer settles it; talk then reaches commentary."""
+    shown to the vision model, whose answer settles it; talk then reaches commentary. Read
+    HUD text with it changes nothing, nor does --vision-detect-all (``every``)."""
     src = probe(duration=1800.0, **fields)
-    assert category.needs_vision(src)
-    det = category.decide([replace(src, vision=answer)], speech)
+    assert category.needs_vision(src, every)
+    det = category.decide([replace(src, vision=answer)], speech, every_source=every)
     style, _ = category.choose_style(det, styles.HYPE)
     assert (det.category, det.ambiguous, det.decided_by, style) == expect
 

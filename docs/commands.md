@@ -1728,9 +1728,9 @@ without the option. `--no-vision` or `"vision": false` turns it off, with one IN
 Battlefield) is too small to show in the small frames. So a source those leave unsure between
 gameplay and general, with no camera tags and not a still picture, also gets the HUD text check:
 the HUD OCR engine of `analyze` finds the text on 8 frames at 1280 px and reads each text box that
-stays in the same place in most of them. Text alone is not enough to make a source sure: at least 3 such boxes count as HUD text, and
-when the gameplay score without that text is below 0.4 the source stays unsure and goes to the
-vision check. Clocks, dates, speeds, GPS positions (a camera's or dashcam's burned-in overlay) and the subtitle
+stays in the same place in most of them. Text alone never makes a source sure without a screen recorder's own tags (see Gameplay above):
+at least 3 such boxes count as HUD text and leave the source unsure gameplay for the vision
+check. Clocks, dates, speeds, GPS positions (a camera's or dashcam's burned-in overlay) and the subtitle
 band at the bottom centre do not count. It takes a few seconds per unsure source, is cached as
 `category-text-v1.json` (read again when the OCR engine changes) and runs only for `detect` and
 `--style auto`. In Cutpoint lite, which has no OCR engine, the screen-text cue takes its place on the same 8 frames: no reading, only shapes. Edges
