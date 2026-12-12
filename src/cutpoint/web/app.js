@@ -4,7 +4,7 @@ import { initNewProject, pickPath } from './picker.js';
 import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab, modelsDirty } from './models.js';
-import { bindPlayer, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
+import { bindPlayer, BUFFERING, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, screenMsg, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
 import { ADV, initKindFilter, initMomentFilters, initMomentOrder, initSideTabs, initSplitters, initCaptions, initTheme, initVolume, KEYS, NERD, previewVolume, renderAdvInUse, setTheme, showAdvExport, syncFilterMenu, theme, VERBOSE } from './prefs.js';
 import { initStyleMenu, renderStyleMenu } from './style.js';
 // what chat.js, models.js, prefs.js, player.js and style.js use from here
@@ -53,6 +53,7 @@ const LINKED_AUDIO = { cut: 'cut', fade: 'crossfade' }; // Link Transitions: the
 const FRAME = 0.04; // seconds: "Play sequence" moves on this close to a clip's end
 const GAP = 0.05; // seconds: a clip starting this close to the previous one's end plays on without a cut
 const PRECUE_WAIT = 500; // ms a Fade cut rests in Cut mode, its stage player idle, before the spare player opens clip 2 (precueCut)
+const SPARE_WAIT = 5000; // ms "Play across the cut" holds clip 1 at its start, at most, for the spare player to open clip 2 of a Fade from another file (holdForSpare)
 const TRIM_PREROLL = 2; // seconds: Play sequence shows this much before an end moved by hand (#1577)
 const CUT_PLAY = 3; // seconds: "Play across the cut" plays this much of each clip; the roll track shows as much on each side
 const FADE_DUR = 0.25; // seconds: Fade length left blank (assemble --fade-dur's default)
@@ -575,7 +576,10 @@ async function refreshProject() {
   if (!id) return;
   try {
     const p = await api(`/api/projects/${encodeURIComponent(id)}`);
-    if (p.id === S.id) adopt(p, false);
+    if (p.id !== S.id) return;
+    adopt(p, false);
+    // a probe's reply (seqPrepare asks for it): the next clip opens in the spare player now, not at the next seqPoll (#1288)
+    if (S.seqPlay?.i >= 0) cueNext();
   } catch (e) {
     fail(e);
   }
@@ -3997,17 +4001,21 @@ function seqStart(from, order = S.segments.map((s) => s.id), across = null) {
     el.play().catch(() => {}); // inside the click: lets later play() calls start it (Safari)
     el.pause();
   }
-  S.seqPlay = { order, i: -1, wait: false, across };
+  endHold(false); // a play before it held its clip 1
+  S.seqPlay = { order, i: -1, wait: false, across, hold: null };
+  if (needsSpare()) S.seqPlay.hold = {}; // seqGo leaves clip 1 paused; holdForSpare starts it
   banner('');
   renderSeqPlay();
   seqGo(Math.max(0, S.seqPlay.order.indexOf(from)));
-  if (S.seqPlay) seqPrepare(); // seqGo may have stopped it: nothing could be previewed
+  if (S.seqPlay) holdForSpare(); // seqGo cued clip 2, or stopped: nothing could be previewed
+  if (S.seqPlay) seqPrepare();
 }
 
 /** ``back``: over a cut, the clip selected before it is selected again, so the cut stays the current one. */
 function seqStop(msg = S.seqPlay?.across ? 'Stopped playing across the cut' : 'Sequence stopped', back = true) {
   if (!S.seqPlay) return;
   const { across } = S.seqPlay;
+  endHold(false);
   S.seqPlay = null;
   endBlend();
   endDip();
@@ -4220,11 +4228,11 @@ function seqGo(j, lap = 0) {
   } else if (!lap && url && v.dataset.url === url && !v.error) {
     showMoment(seg.id, true); // the visible player's own file: a seek, not a new open (#1020)
     seekTo(dip ? seg.start + dip.lap / 2 : seg.start); // a dip comes back half the Fade in, so the play keeps its length
-    v.play().catch(() => {});
+    if (!sp.hold) v.play().catch(() => {}); // a hold starts it (holdForSpare)
   } else {
     showMoment(seg.id); // loads the source (or a window proxy covering the clip), or waits for one
-    if (url && v.dataset.url === url) v.play().catch(() => {});
-    else sp.wait = true; // canplay starts it
+    if (!url || v.dataset.url !== url) sp.wait = true; // canplay starts it
+    else if (!sp.hold) v.play().catch(() => {}); // a hold starts it (holdForSpare)
   }
   cued = null;
   markPlaying();
@@ -4244,6 +4252,68 @@ function dipFits() {
   const seg = seqSeg(1);
   const src = srcOf(seg?.source);
   return !!seg && !v.error && readyFor(src, seg) && fileFor(src, seg).url === v.dataset.url;
+}
+
+/**
+ * The playing cut is a Fade into a clip of another file than clip 1's: no seek reaches clip 2, so
+ * no dip can stand in (dipFits) and only the spare player shows the Fade. Before a source is
+ * probed its file is unknown: clips of two sources count as two files.
+ */
+function needsSpare() {
+  if (!S.seqPlay?.across || !seqLap()) return false;
+  const [a, b] = [seqSeg(0), seqSeg(1)];
+  if (!a || !b) return false;
+  const file = (s) => {
+    const src = srcOf(s.source);
+    return (readyFor(src, s) && fileFor(src, s)?.url) || null;
+  };
+  const [fa, fb] = [file(a), file(b)];
+  return fa && fb ? fa !== fb : a.source !== b.source;
+}
+
+/**
+ * Over such a Fade (needsSpare), hold clip 1 paused at its start until the spare player is ready
+ * with clip 2 (spareReady), so the Fade starts on time at the first press (#1288): a slow file
+ * otherwise leaves a cut or a late Fade. Waits at most SPARE_WAIT ms, then plays as without the
+ * hold. A play of the player (Space, a click) or a seek away from clip 1's start ends the hold
+ * at once; seqStop and a new play drop it (endHold). Called once seqGo has cued clip 2.
+ */
+function holdForSpare() {
+  const sp = S.seqPlay;
+  const hold = sp.hold;
+  if (!hold) return;
+  if (sp.i !== 0 || spareReady()) return endHold(true); // clip 1 was skipped, or clip 2 is there already
+  const o = spare();
+  const el = v;
+  const check = () => spareReady() && endHold(true);
+  const played = () => !el.paused && endHold(false); // not the paused play() of seqStart's unlock
+  const sought = () => { // seqGo's own seek to clip 1's start, and loadedmetadata applying it, hold on
+    const a = seqSeg(0);
+    if (a && Math.abs(playhead() - a.start) > FRAME + GAP) endHold(true);
+  };
+  const ready = ['loadeddata', 'canplay', 'canplaythrough', 'seeked'];
+  for (const type of ready) o.addEventListener(type, check);
+  el.addEventListener('play', played);
+  el.addEventListener('seeking', sought);
+  hold.off = () => {
+    for (const type of ready) o.removeEventListener(type, check);
+    el.removeEventListener('play', played);
+    el.removeEventListener('seeking', sought);
+  };
+  hold.timer = setTimeout(() => endHold(true), SPARE_WAIT);
+  if (!$('#screenMsg').textContent) screenMsg(BUFFERING); // a clip 1 still opening says so first; canplay says this then
+}
+
+/** End the hold of clip 1 (holdForSpare): its timer and listeners go. ``play``: clip 1 starts now, or on canplay while its file still opens. */
+function endHold(play) {
+  const sp = S.seqPlay;
+  const hold = sp?.hold;
+  if (!hold) return;
+  sp.hold = null;
+  clearTimeout(hold.timer);
+  hold.off?.();
+  if ($('#screenMsg').textContent === BUFFERING) screenMsg('');
+  if (play && !sp.wait) v.play().catch(() => {});
 }
 
 /**
