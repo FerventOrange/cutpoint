@@ -11,7 +11,6 @@ real EdgePlanner over a generated video.
 from __future__ import annotations
 
 import json
-import math
 import shutil
 from itertools import pairwise
 from pathlib import Path
@@ -270,109 +269,94 @@ def test_the_edge_planner_reads_laughter_cheering_and_screams_at_any_confidence(
     assert planner.sounds(B) == []
 
 
-def loud_planner(tmp_path: Path, monkeypatch, levels: list[tuple[float, float, float]]):
-    """A real EdgePlanner over invented words (WORDS, speech at -20 LUFS) and a cached
-    loudness.json: ``levels`` are ``(from, to, LUFS)`` stretches, 10 Hz, silence elsewhere."""
-    times = [round(0.1 * i, 1) for i in range(1, 250)]  # the window ends, 0.2 s after centres
-
-    def at(t: float) -> float:
-        for a, b, m in levels:
-            if a <= t - 0.2 < b:
-                return m
-        return -120.0
-
-    write(
-        tmp_path / "loud" / "loudness.json", json.dumps({"t": times, "m": [at(t) for t in times]})
-    )
-    monkeypatch.setattr(sources, "parts", lambda _p: [sources.Part(0.0, tmp_path / "loud", None)])
+def marker_planner(tmp_path: Path, monkeypatch, *parts: tuple[float, list[dict[str, Any]]]):
+    """A real EdgePlanner over invented words (WORDS) and one cached transcript per
+    ``(offset, segments)`` part."""
+    made = []
+    for n, (offset, segments) in enumerate(parts):
+        cdir = tmp_path / f"part{n}"
+        write(cdir / "transcript-small.json", json.dumps(segments))
+        made.append(sources.Part(offset, cdir, None))
+    monkeypatch.setattr(sources, "parts", lambda _p: list(made))
     planner = edges.EdgePlanner(tmp_path, resolve=Path)
     monkeypatch.setattr(planner, "words", lambda _s: WORDS)
     return planner
+
+
+def tag(start: float, end: float, text: str = "(laughing)") -> dict[str, Any]:
+    """A transcript segment holding only a non-speech tag, as Whisper writes one."""
+    return {"start": start, "end": end, "text": text, "words": [word(start, end, text)]}
 
 
 def covers(planner, t: float) -> bool:
     return any(a <= t <= b for a, b, _k in planner.sounds(A))
 
 
-SPEECH = [(10.0, 11.0, -20.0), (14.0, 15.0, -20.0)]  # over the words of WORDS
-
-
-def test_a_loud_stretch_without_an_event_is_sound_and_blocks_the_cut(
-    tmp_path: Path, monkeypatch
-) -> None:
-    planner = loud_planner(tmp_path, monkeypatch, [*SPEECH, (11.0, 14.0, -28.0)])
-    assert covers(planner, 12.5)
-    out = tighten([row()], planner=planner)
-    assert out.error is not None and "no pause over 1 s" in out.error
-
-
-def test_a_quiet_gap_twenty_lu_under_speech_is_still_cut(tmp_path: Path, monkeypatch) -> None:
-    planner = loud_planner(tmp_path, monkeypatch, [*SPEECH, (11.0, 14.0, -40.0)])
-    assert not covers(planner, 12.5)
-    assert tighten([row()], planner=planner).error is None
-
-
-def test_the_loudness_threshold_is_ten_lu_under_the_speech_median(
-    tmp_path: Path, monkeypatch
-) -> None:
-    near = loud_planner(tmp_path, monkeypatch, [*SPEECH, (11.0, 14.0, -29.5)])
-    assert covers(near, 12.5)
-    far = loud_planner(tmp_path, monkeypatch, [*SPEECH, (11.0, 14.0, -30.5)])
-    assert not covers(far, 12.5)
-
-
-def test_a_loud_run_under_three_tenths_of_a_second_is_ignored(tmp_path: Path, monkeypatch) -> None:
-    planner = loud_planner(tmp_path, monkeypatch, [*SPEECH, (12.0, 12.2, -22.0)])
-    assert not covers(planner, 12.1)
-    assert tighten([row()], planner=planner).error is None
-
-
-def smeared_planner(tmp_path: Path, monkeypatch, extra: tuple[float, float, float] | None = None):
-    """A real EdgePlanner whose loudness.json is a 400 ms momentary window (as ebur128 stamps
-    it, at its end) over WORDS: speech at -20 LUFS inside words, -70 elsewhere, and ``extra``
-    (from, to, LUFS) a steady sound."""
-
-    def energy(t: float) -> float:
-        if any(w["start"] <= t < w["end"] for w in WORDS):
-            return 10 ** (-20.0 / 10)
-        if extra and extra[0] <= t < extra[1]:
-            return 10 ** (extra[2] / 10)
-        return 10 ** (-70.0 / 10)
-
-    times = [round(0.1 * i, 1) for i in range(1, 250)]
-    levels = [
-        10 * math.log10(sum(energy(t - 0.4 + k * 0.001) for k in range(400)) / 400) for t in times
-    ]
-    write(tmp_path / "loud" / "loudness.json", json.dumps({"t": times, "m": levels}))
-    monkeypatch.setattr(sources, "parts", lambda _p: [sources.Part(0.0, tmp_path / "loud", None)])
-    planner = edges.EdgePlanner(tmp_path, resolve=Path)
-    monkeypatch.setattr(planner, "words", lambda _s: WORDS)
-    return planner
-
-
-def test_the_loudness_of_a_word_smeared_into_its_gap_does_not_move_the_cut(
-    tmp_path: Path, monkeypatch
-) -> None:
-    planner = smeared_planner(tmp_path, monkeypatch)
-    assert planner.sounds(A) == []
-    plain = tighten([row()])
-    assert tighten([row()], planner=planner).after == plain.after
-
-
-def test_a_steady_sound_eight_lu_under_speech_in_the_gap_still_blocks_the_cut(
-    tmp_path: Path, monkeypatch
-) -> None:
-    planner = smeared_planner(tmp_path, monkeypatch, (12.0, 13.0, -28.0))
-    assert covers(planner, 12.5) and not covers(planner, 11.2)
+def test_a_gap_holding_a_transcript_marker_is_not_cut_through(tmp_path: Path, monkeypatch) -> None:
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, [tag(12.0, 13.0)]))
+    assert planner.sounds(A) == [(12.0, 13.0, "sound")]
     out = tighten([row()], planner=planner)
     assert out.error is None
-    assert not any(12.0 < r["start"] < 13.0 or 12.0 < r["end"] < 13.0 for r in out.after)
+    # only the pause after the marker and its breath is cut
+    assert [(r["start"], r["end"]) for r in out.after] == [
+        (9.5, pytest.approx(13.0 + SpeechSettings().breath)),
+        (pytest.approx(14.0 - LEAD), 17.5),
+    ]
     assert out.after != tighten([row()]).after
 
 
-def test_without_a_loudness_file_the_edge_planner_has_no_loud_spans(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_three_laughter_tags_in_a_row_are_all_sound(tmp_path: Path, monkeypatch) -> None:
+    run = [tag(12.0, 12.4), tag(12.4, 12.8), tag(12.8, 13.2)]  # the filter drops the third
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, run))
+    assert planner.sounds(A) == [
+        (12.0, 12.4, "sound"),
+        (12.4, 12.8, "sound"),
+        (12.8, 13.2, "sound"),
+    ]
+
+
+def test_a_music_tag_dropped_as_a_hallucination_is_not_sound(tmp_path: Path, monkeypatch) -> None:
+    music = {**tag(12.0, 13.0, "[Music]"), "avg_logprob": -3.0}  # the score drops it, no repeat
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, [music]))
+    assert planner.sounds(A) == []
+    assert tighten([row()], planner=planner).after == tighten([row()]).after
+
+
+def test_a_repeated_music_tag_run_is_sound(tmp_path: Path, monkeypatch) -> None:
+    run = [tag(12.0, 12.4, "[Music]"), tag(12.4, 12.8, "[Music]"), tag(12.8, 13.2, "[Music]")]
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, run))
+    assert len(planner.sounds(A)) == 3
+    assert tighten([row()], planner=planner).after != tighten([row()]).after
+
+
+@pytest.mark.parametrize("text", ["[silence]", "(pause)", "[BLANK_AUDIO]", "[ Silence ]"])
+def test_a_silence_tag_never_blocks_a_cut(tmp_path: Path, monkeypatch, text: str) -> None:
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, [tag(12.0, 13.0, text)]))
+    assert planner.sounds(A) == []
+    assert tighten([row()], planner=planner).after == tighten([row()]).after
+
+
+def test_every_kind_of_marker_counts_as_sound(tmp_path: Path, monkeypatch) -> None:
+    segments = [tag(12.0, 12.5, "[Music]"), tag(13.0, 13.4, "(applause)")]
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, segments))
+    assert planner.sounds(A) == [(12.0, 12.5, "sound"), (13.0, 13.4, "sound")]
+
+
+def test_a_gap_without_markers_or_events_is_cut_as_before(tmp_path: Path, monkeypatch) -> None:
+    speech = {"start": 10.0, "end": 11.0, "text": "hello", "words": [word(10.0, 11.0, "hello")]}
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, [speech]))
+    assert planner.sounds(A) == []
+    assert tighten([row()], planner=planner).after == tighten([row()]).after
+
+
+def test_markers_of_a_later_part_are_shifted_by_its_offset(tmp_path: Path, monkeypatch) -> None:
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, [tag(1.0, 2.0)]), (10.0, [tag(2.0, 3.0)]))
+    assert planner.sounds(A) == [(1.0, 2.0, "sound"), (12.0, 13.0, "sound")]
+    out = tighten([row()], planner=planner)
+    assert out.after != tighten([row()]).after
+
+
+def test_without_a_transcript_the_edge_planner_has_no_markers(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(sources, "parts", lambda _p: [sources.Part(0.0, tmp_path / "none", None)])
     planner = edges.EdgePlanner(tmp_path, resolve=Path)
     monkeypatch.setattr(planner, "words", lambda _s: WORDS)
