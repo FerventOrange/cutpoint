@@ -1663,7 +1663,7 @@ check (below) for unsure sources (the vision check also for camera-tagged source
 | Category | Evidence | `analyze --style auto` | `edit --kind funny-moments --style auto` |
 |---|---|---|---|
 | Action cam | Camera telemetry (GoPro GPMF, Insta360 X3 IMU) in at least half of the footage | `action-cam` | `funny` |
-| Gameplay | A static HUD: overlay pixels that stay put while the picture moves, or HUD text that stays in place (the HUD text check below); screen-recorder tags help | `gaming` | `funny` |
+| Gameplay | A static HUD: overlay pixels that stay put while the picture moves, or HUD text that stays in place (the HUD text check below). Sure only with a screen recorder's own tags (NVIDIA ShadowPlay's) or the vision answer `gameplay`: a broadcast's score bug, a chyron, a logo or an FPV OSD looks the same to the frames | `gaming` | `funny` |
 | Talk | Not gameplay, and speech covers at least 55% of a source of 8 minutes or more | `commentary` | `funny` |
 | Action | A sport or fast physical activity filmed by a camera that rides along or follows the person, without telemetry. Only the vision answer `action` tells | `action` | `funny` |
 | General | Anything else. Sure only with camera tags (a phone or camera make; the vision answer `action` still makes such a source Action), a 2:1 frame of a 360 camera, or the vision answer | `action` | `funny` |
@@ -1673,7 +1673,7 @@ The other kinds of `edit` (`highlights`, `montage`, `clips`) use the `analyze` c
 The project gets one category, by the share of the footage duration; a source is only talk once
 it has a transcript (`detect` uses one from an earlier `analyze`; `analyze` decides talk after
 transcribing). A category with weak evidence (no HUD, only screen-recorder tags, which re-encoded
-camera footage also has, or speech coverage between 40% and 55%) is ambiguous: `--style auto`
+camera footage also has, a static HUD or HUD text without a screen recorder's own tags, which broadcast and camera overlays also have, or speech coverage between 40% and 55%) is ambiguous: `--style auto`
 then asks the vision model (below); if that does not decide, it uses `gaming` when the best guess is gameplay, else the General style (`action`), with a `style_ambiguous` warning that names the style (`funny` for `funny-moments` either way). Talk is not followed yet: an unsure talk guess gets the General style. Gameplay with a lot of speech stays
 gameplay; an INFO line suggests `--style commentary`. An opaque box across most of the bottom
 of the picture (a news lower third or ticker) is not a HUD: its text counts for neither the
