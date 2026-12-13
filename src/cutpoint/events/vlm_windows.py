@@ -14,7 +14,8 @@ tab's Vision role.
 Window selection merges three seed sources: highlights.json candidates,
 layer-1 audio events (laughter/scream/cheer) and OCR events (kills, banners).
 Windows extend ``pre_s`` before and ``post_s`` after a seed, overlapping
-windows are merged up to :data:`MAX_LEN_S`, and the best ``max_windows`` are kept.
+windows are merged up to :data:`MAX_LEN_S` (a forced ``--window-at`` window never is), and the
+best ``max_windows`` are kept.
 """
 
 from __future__ import annotations
@@ -63,8 +64,10 @@ class VlmRequestError(RuntimeError):
 # transcript and detector hints for laughter and tone (#1085 A164). The two never share a
 # number, so a source's windows are never read under the other variant.
 # Combat 9 (not 8, the neutral number): the combat hype line names no game screens (#1222).
+# Combat 10: death screens score 0-1, and a non-play screen's events stay 0-1 whatever kills
+# the hints list (NON_PLAY_COMBAT, #1739).
 PROMPT_VERSION = 8
-COMBAT_PROMPT_VERSION = 9
+COMBAT_PROMPT_VERSION = 10
 # The generic version the action-cam caches were keyed with; the action-cam text itself
 # is versioned by ``ACTION_CAM_PROMPT_VERSION``, so a generic change does not re-key them.
 ACTION_CAM_BASE_PROMPT = 5
@@ -181,9 +184,18 @@ def default_wording() -> ActionCamWording:
 # model does not invent kills or enemies in a game without combat (#596).
 HYPE_COMBAT = (
     "  hype: 0-1 waiting or ordinary travel, menus, loading, loadout or spawn "
-    "select, scoreboard, replays (including kill replays); 3-4 a single ordinary kill; 6-7 a "
+    "select, death screens, scoreboard, replays (including kill replays); 3-4 a single "
+    "ordinary kill; 6-7 a "
     "multi-kill, a big explosion, a close call, a match win; 8-10 several "
     "kills in quick succession, a spectacular kill or a spectacular death.\n"
+)
+# After the hype line of the combat prompt (also a preset's own): the kill feed and the hints
+# go on listing kills while the player sees a menu or a death screen, and those kills are not
+# the player's live play (#1739).
+NON_PLAY_COMBAT = (
+    "  While a menu, loadout or spawn select, death screen, full-screen scoreboard or replay "
+    "replaces the live view, every event there has hype 0-1, even when the hints or the HUD "
+    "list kills; a score bar or kill feed over live play is not such a screen.\n"
 )
 HYPE_NEUTRAL = (
     "  hype: 0-1 menus, loading, waiting, standing around or ordinary travel, "
@@ -576,23 +588,26 @@ def select_windows(
         w.start, w.end = max(0.0, w.start), min(d, w.end)
     raw = [w for w in raw if w.end - w.start >= 3.0]
     fill = [w for w in raw if any(r.endswith(GAP_FILL_TYPES) for r in w.reasons)]
-    raw = [w for w in raw if w not in fill]
+    # --window-at windows stay exactly as asked: never merged, so the model sees only that
+    # stretch; seed windows overlapping one stay as they are (#1739)
+    exact = [w for w in raw if any(r.startswith("forced") for r in w.reasons)]
+    raw = [w for w in raw if w not in fill and w not in exact]
     raw.sort(key=lambda w: (w.source, w.start))
     merged: list[Window] = []
     for w in raw:
         prev = merged[-1] if merged else None
-        forced = any(r.startswith("forced") for r in (prev.reasons if prev else []) + w.reasons)
         if (
             prev
             and prev.source == w.source
             and w.start <= prev.end
-            and (max(prev.end, w.end) - prev.start <= MAX_LEN_S or (forced and w.end <= prev.end))
+            and max(prev.end, w.end) - prev.start <= MAX_LEN_S
         ):
             prev.end = max(prev.end, w.end)
             prev.priority = max(prev.priority, w.priority) + 0.15 * min(prev.priority, w.priority)
             prev.reasons += w.reasons
         else:
             merged.append(Window(w.source, w.start, w.end, w.priority, list(w.reasons)))
+    merged += exact
     merged.sort(key=lambda w: -w.priority)
     chosen = merged[: DEFAULT_MAX_WINDOWS if params.max_windows is None else params.max_windows]
     extra = 0
@@ -734,6 +749,7 @@ def build_messages(
                 + "Use on-screen HUD text only as context; do not transcribe it.\n"
                 "Scoring rubric (integers 0-10):\n"
                 + game.hype
+                + (NON_PLAY_COMBAT if game.combat else "")
                 + (FUNNY_COMBAT if game.combat else FUNNY_NEUTRAL)
                 + "  highlight_score: how much this window deserves a place in a highlight "
                 "montage (max of the best moment's hype and funny, plus 1 if both).\n"

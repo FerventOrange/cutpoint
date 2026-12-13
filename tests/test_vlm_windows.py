@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import wave
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -63,6 +64,26 @@ def test_select_windows_quiet_logs_counts_at_debug_only(tmp_path: Path, caplog):
     with caplog.at_level("INFO"):
         vw.select_windows([src], [], {}, vw.VlmParams())
     assert "VLM windows" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("at", "forced"),
+    [
+        (10.0, (12.0, 16.0)),  # inside the seed window 7-22
+        (14.0, (5.0, 13.0)),  # overlapping the seed window 11-26 at its start
+    ],
+)
+def test_a_forced_window_stays_exact(tmp_path: Path, at, forced):
+    """#1739: a --window-at window is never merged with a seed window, so the model sees
+    only the stretch asked for; the seed window stays as it is."""
+    src = _source(tmp_path)
+    kill = {"kind": "ocr", "type": "multikill", "t": at, "text": "x"}
+    params = vw.VlmParams(forced=(("game.mp4", *forced),))
+    got = vw.select_windows([src], [], {str(src.path): [kill]}, params, quiet=True)
+    spans = {(w.start, w.end): w.reasons for w in got}
+    assert spans[forced] == [f"forced game.mp4@{forced[0]:g}-{forced[1]:g}"]
+    assert spans[(at - 3.0, at + 12.0)] == ["ocr:x"]
+    assert len(got) == 2
 
 
 def test_hints_kill_says_whose_kill():
@@ -186,6 +207,27 @@ def test_combat_prompt_keeps_the_kill_wording(tmp_path: Path):
     assert "who kills whom" in text and "a single ordinary kill" in text
 
 
+def test_combat_prompt_keeps_non_play_screens_at_0_1(tmp_path: Path):
+    """#1739: death screens are in the 0-1 list, and the line after the hype rubric (a preset's
+    own too) keeps a non-play screen's events at 0-1 whatever kills the hints list; the
+    neutral prompt, which has no kills, does not get it."""
+    assert "death screens" in vw.HYPE_COMBAT.split("; 3-4")[0]
+    for gp in (
+        vw.game_prompt("some-game", None, combat=True),
+        replace(vw.game_prompt("some-game", None, combat=True), hype="  hype: own line\n"),
+    ):
+        text = _prompt_text(tmp_path, gp)
+        assert gp.hype + vw.NON_PLAY_COMBAT + vw.FUNNY_COMBAT in text
+    rule = vw.NON_PLAY_COMBAT.lower()
+    for screen in ("menu", "loadout", "spawn select", "death screen", "scoreboard", "replay"):
+        assert screen in rule, screen
+    assert "hype 0-1" in rule and "hints" in rule
+    assert (
+        "replaces the live view" in rule and "over live play is not" in rule
+    )  # live score bars and kill feeds keep their kills
+    assert vw.NON_PLAY_COMBAT not in _prompt_text(tmp_path, vw.game_prompt("some-game", None))
+
+
 def test_has_kills_from_ocr_events_or_preset_kill_words(tmp_path: Path, home):
     ocr = {"kind": "ocr", "t": 1.0, "text": "a > b"}
     assert not vw.has_kills(None, [])
@@ -206,11 +248,11 @@ V5_KEY = {"frames": 14, "h": 606, "transcript": True, "hints": True, "prompt": 5
 
 def test_both_game_prompts_are_re_keyed_apart():
     """#1085 A164: the prompts no longer ask for audio, so both variants are described again,
-    under numbers they never shared (combat 7, neutral 8); #1222 moved combat to 9."""
+    under numbers they never shared (combat 7, neutral 8); #1222 moved combat to 9, #1739 to 10."""
     combat = vw.VlmParams().key(vw.game_prompt("some-game", None, combat=True))
     neutral = vw.VlmParams().key(vw.game_prompt("some-game", None))
-    assert json.dumps(combat) == json.dumps({**V5_KEY, "prompt": 9})
-    assert vw.COMBAT_PROMPT_VERSION == 9
+    assert json.dumps(combat) == json.dumps({**V5_KEY, "prompt": 10})
+    assert vw.COMBAT_PROMPT_VERSION == 10
     assert neutral == {**V5_KEY, "prompt": 8} and neutral != combat
     assert neutral["prompt"] == vw.PROMPT_VERSION == 8
     assert neutral == vw.VlmParams().key()  # no prompt: the neutral one
@@ -222,8 +264,9 @@ def test_vision_prompts_name_no_game_screens():
     from cutpoint.events import feed_labels, hud_map  # noqa: PLC0415
 
     texts = {
-        "combat hype": vw.HYPE_COMBAT,
+        "combat hype": vw.HYPE_COMBAT + vw.NON_PLAY_COMBAT,
         "rating": vision._PROMPT + vision._RETRY_PROMPT,
+        "speech rating": vision._PROMPT_SPEECH + vision._RETRY_PROMPT_SPEECH,
         "hud map": hud_map._PROMPT + "".join(hud_map._WANTED_DEFS.values()) + hud_map._IGNORE_DEFS,
         "feed labels": feed_labels._PROMPT,
     }
