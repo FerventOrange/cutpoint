@@ -806,7 +806,6 @@ def vision_run(analyze_run, monkeypatch):
     keeps the five closest to the cut: the five lowest."""
     _Rater.calls, _Rater.store, _Rater.stop = [], {}, None
     monkeypatch.setattr(vision_step, "VisionRater", _Rater)
-    monkeypatch.setattr(config, "vision_time_share", lambda: 1000.0)  # no run is capped
     base = cutpoint.analyze.analyze_source
 
     def with_fillers(src, *a, **kw):

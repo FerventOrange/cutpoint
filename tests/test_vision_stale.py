@@ -51,7 +51,7 @@ def talk(start: float, end: float) -> dict[str, Any]:
 
 
 def rate(c: dict[str, Any]) -> None:
-    vision_step._rate_vision([c], _Rater(), STYLE, None, 0, deadline=float("inf"))  # type: ignore[arg-type]
+    vision_step._rate_vision([c], _Rater(), STYLE, None, 0)  # type: ignore[arg-type]
 
 
 BLENDED = vision_record.vision_blend(40.0, 10.0, STYLE.vision_weight)
