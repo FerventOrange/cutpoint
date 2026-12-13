@@ -54,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The AI Chat's tighten counts pauses, not cuts, when an event splits one (#1716).
 - The AI Chat's tighten no longer cuts laughter or other sounds the transcript or analysis heard between words (#1721).
 - Icon kill feeds read the vehicle in brackets into `killer_vehicle` and `victim_vehicle` and keep weapon text out of the victim's name (#1349).
-- Lower-thirds are read on footage whose keyframes are 8 s or more apart (#1764).
+- Lower-thirds are read on footage whose keyframes are 8 to 30 s apart (#1764).
 - In Cut mode, "Play across the cut" shows a Fade between clips of two slow files on the first press: the first clip waits up to 5 s for the second (#1288).
 - The overlay layer reads scoreboards whose digits sit in boxes of their own or stacked in rows, gauge peaks on footage with keyframes seconds apart, and name lines inside a news band (#1348).
 - `--style auto` no longer calls broadcast or camera footage gameplay from a static overlay alone (a score bug, chyron, logo or FPV OSD): without a screen recorder's tags the vision model decides; game recordings without such tags (OBS) are asked once too, and get `style_ambiguous` without a vision model (#1347).

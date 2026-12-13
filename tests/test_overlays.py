@@ -956,6 +956,19 @@ def test_two_showings_of_a_name_more_than_32_s_apart_stay_two_events() -> None:
     assert [e["t"] for e in events] == [17.0, 102.0]
 
 
+def test_a_gap_over_the_cap_splits_a_name_even_when_the_scaled_gap_would_join_it() -> None:
+    # median spacing 30 s: the scaled gap would be 45 s, the cap holds it to 32 s; the 40 s gap splits
+    times = (0, 30, 60, 100, 130, 160, 190, 220, 250)
+    reads = [
+        [float(t), [["Jane Doe Host", 0.9, 100.0]] if t in (30, 60, 100, 130) else []]
+        for t in times
+    ]
+    events, _ = overlays.lower_thirds("lt", reads)
+    # the second run (100, 130) follows a read with the line, so it is no appearance and is dropped;
+    # uncapped, the 40 s gap would join the two into one event ending at 130
+    assert [(e["t"], e["end"]) for e in events] == [(30.0, 60.0)]
+
+
 def test_rotating_headlines_17_s_apart_give_no_event() -> None:
     # each headline on screen for two reads, then the other: it takes the place of the last
     shown = {k: ("Breaking Story" if (k // 2) % 2 == 0 else "Weather Update") for k in range(10)}
@@ -973,6 +986,12 @@ def test_a_lower_third_is_an_event_when_reads_are_9_s_apart() -> None:
     ]
     events, _ = overlays.lower_thirds("lt", reads)
     assert [(e["t"], e["end"], e["text"]) for e in events] == [(18.0, 27.0, "Jane Doe Host")]
+
+
+def test_a_misread_first_read_of_a_lower_third_9_s_apart_still_counts() -> None:
+    reads = _spaced_reads({2: "Jxne Dge Hqst", 3: "Jane Doe Host", 4: "Jane Doe Host"}, 9.0, 10)
+    events, _ = overlays.lower_thirds("lt", reads)
+    assert [(e["t"], e["text"]) for e in events] == [(18.0, "Jane Doe Host")]
 
 
 # --------------------------------------------------------------------------- styles and the boost
