@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Event windows of footage that is not gameplay are no longer described as a video game; they are read again once (#1796).
 - Menus and death screens also score low in gameplay whose kills can't be read; its event windows are read again once (#1795).
 - Vision ratings score menus, loadout and spawn screens, death screens, scoreboards and replays low, and the event windows of games with kills cap the hype of a window the model says is not live play at 1; both are read again once, and a `--window-at` window is described exactly as asked (#1739).
 - A quiet chat panel no longer turns a chat line into a kill in feeds with coloured plates (#1793).
