@@ -82,14 +82,22 @@ MIN_TEXT_SCORE = 0.6  # recognised text below this score is dropped
 # Chat overlays (Twitch VODs): a discovered "feed" region that shows this many text lines per
 # hour of footage is chat, not a kill feed. The limits apply to the lines once their close OCR
 # variants are merged (:func:`merged_lines`, #1611). Measured on real footage, merged: chat about
-# 10600-34000 lines/h, the busiest event logs about 2400-4300 (9406 and 6604 before the merge),
-# kill feeds and game logs 30-2200 distinct. Neither the share of frames with text nor colons or
-# name counts separate them.
+# 10600-34000 lines/h, the busiest event logs about 2400-4300 (9406 before the merge); a quiet
+# chat panel can read in that range too (2404 after the merge), kill feeds and game logs 30-2200
+# distinct. Neither the share of frames with text nor colons or name counts separate them.
 CHAT_LINES_PER_HOUR = 6000  # at or above: label "chat" (no events)
 CHAT_UNSURE_LINES_PER_HOUR = 3000  # from here up to CHAT_LINES_PER_HOUR: stays "feed", warned
 # A short sample says too little (a menu in the region can read as many lines in minutes):
 # at least 10 minutes of footage.
 CHAT_MIN_FOOTAGE_S = 600.0
+# A real kill feed turns most of its lines into kills; a chat panel read as a feed read 3 kills
+# over 549 merged lines, one of them a false plate kill (#1793). In a region whose kills (read by
+# any rule, not only plate_split) are under PLATE_MIN_KILL_SHARE of its merged lines, the kills
+# only plate_split read (``_plate``) are dropped; that needs more than 50 merged lines per plate
+# kill. Kills over merged lines, measured: plate feed 47%, icon feed 7.6%, text log 12%, sparse
+# chat panel 0.55%; 0.02 is the geometric midpoint of the icon feed's and the chat panel's.
+# Notice regions read no kills (0 of 61 lines) and hold no plate kills.
+PLATE_MIN_KILL_SHARE = 0.02
 CHAT_MIN_CONF = 0.6  # text boxes read less surely are not counted
 CHAT_MIN_CHARS = 3  # nor those with fewer letters and digits
 # A row that stays on screen is read again on every frame, each read garbled a little
@@ -1365,7 +1373,8 @@ class OcrInterpretation:
         ``merged`` lines, :func:`merged_lines`), ``lines`` (the distinct lines), ``merged``,
         ``hours``, for a chat region its ``bands`` and the ``dropped`` event counts by type. Kills
         only :func:`~cutpoint.events.feed_parser.plate_split` read (``_plate``, #1789) are
-        dropped in a region labelled chat, unsure or too short to tell, its log bands too."""
+        dropped in a region labelled chat, unsure or too short to tell, its log bands too, and in
+        one whose kills are under PLATE_MIN_KILL_SHARE of its merged lines (#1793)."""
         tracker, stats = self.interp.tracker, self.stats
         hours = stats["frames"] / self.interp.params.fps / 3600
         report: dict[str, dict[str, Any]] = {}
@@ -1437,7 +1446,16 @@ class OcrInterpretation:
             for n, r in report.items()
             if r["label"] == "chat" or any(r.get(k) for k in ("chat_like", "unsure", "too_short"))
         }
-        if chat or chatty:
+        # ... or in a region whose kills are a tiny share of its merged lines (#1793)
+        kills: dict[str, int] = {}
+        for e in tracker.events:
+            if e["type"] == "kill" and e.get("region") in report:
+                kills[e["region"]] = kills.get(e["region"], 0) + 1
+        sparse = {
+            n for n, r in report.items() if kills.get(n, 0) < PLATE_MIN_KILL_SHARE * r["merged"]
+        }
+        plate_out = chatty | sparse
+        if chat or plate_out:
 
             def in_log(e: dict[str, Any]) -> bool:
                 y = e.get("_row_y")
@@ -1446,21 +1464,30 @@ class OcrInterpretation:
             kept = []
             for e in tracker.events:
                 if (e.get("region") in chat and not in_log(e)) or (
-                    e.get("_plate") and e.get("region") in chatty
+                    e.get("_plate") and e.get("region") in plate_out
                 ):
                     dropped = report[e["region"]]["dropped"]
                     dropped[e["type"]] = dropped.get(e["type"], 0) + 1
                 else:
                     kept.append(e)
             tracker.events = kept
-            for name in sorted(chatty - set(chat)):
+            for name in sorted(plate_out - set(chat)):
                 n = report[name]["dropped"].get("kill", 0)
-                if n:
+                if n and name in chatty:
                     logger.info(
                         "%s: region %r may be stream chat: %d kill(s) read only at an icon on a "
                         "plate left out",
                         self.src_name,
                         name,
+                        n,
+                    )
+                elif n:
+                    logger.info(
+                        "%s: region %r reads few kills for its %d lines: %d kill(s) read only "
+                        "at an icon on a plate left out",
+                        self.src_name,
+                        name,
+                        report[name]["merged"],
                         n,
                     )
         stats["feed_regions"] = report  # empty: the pass had no feed region (self-checks, #1073)

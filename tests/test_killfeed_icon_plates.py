@@ -148,11 +148,14 @@ EMOTE = {"killer_bg": DARK, "plate": YELLOW, "victim_bg": DARK}  # white text on
 SAME_BLUE = {"killer_bg": BLUE, "plate": GREEN, "victim_bg": BLUE}  # both names on one blue
 
 
-def _pass(row: dict, chat_lines: int, source: str | None) -> tuple[list[dict], dict]:
+def _pass(
+    row: dict, chat_lines: int, source: str | None, every: int = 1, word: bool = False
+) -> tuple[list[dict], dict]:
     """A pass over one feed region of 640 frames at 1 fps (over the 10 minutes the chat label
     needs): ``row`` (the :func:`_row` options) rendered as its top row on frames 300-304, and
-    ``chat_lines`` invented chat lines of their own on each frame below it. ``source``: the
-    preset's (``"discovered"``, or None for a hand-made one)."""
+    ``chat_lines`` invented chat lines of their own on every ``every``-th frame below it.
+    ``word``: the kill counts as read by another rule (no ``_plate``). ``source``: the preset's
+    (``"discovered"``, or None for a hand-made one)."""
     row_img, text, xs = _row("Wobblyfin", "Heyall", **row)
     w = row_img.shape[1]
     img = np.zeros((H, 400, 3), np.uint8)
@@ -174,7 +177,7 @@ def _pass(row: dict, chat_lines: int, source: str | None) -> tuple[list[dict], d
         shown = 300 <= n < 305
         items: list = [[[[0, 0], [w, 0], [w, H], [0, H]], text, 0.95]] if shown else []
         all_xs: list = [xs] if shown else []
-        for k in range(chat_lines):
+        for k in range(chat_lines if n % every == 0 else 0):
             y = 60 + 30 * k
             words = " ".join("".join(rng.choices("abcdefghij", k=6)) for _ in range(3))
             items.append([[[0, y], [200, y], [200, y + 20], [0, y + 20]], words, 0.9])
@@ -182,6 +185,9 @@ def _pass(row: dict, chat_lines: int, source: str | None) -> tuple[list[dict], d
         regions = {"box": {"g": "read", "items": items, "xs": all_xs, "rows": [[0, H]]}}
         bands = {"box": img if shown else np.zeros_like(img)}
         interp.add(FrameRec(n=n, t=float(n), regions=regions, bands=bands))
+    if word:
+        for e in interp.interp.tracker.events:
+            e.pop("_plate", None)
     return interp.finish(), stats["feed_regions"]["box"]
 
 
@@ -250,3 +256,27 @@ def test_coloured_name_plates_keep_the_gap_rule(monkeypatch: pytest.MonkeyPatch)
     assert [(e["killer"], e["victim"], e["killer_hue"]) for e in evs] == [
         ("Alder", "Boxer7", "blue")
     ]
+
+
+def test_a_plate_kill_in_a_region_with_few_kills_for_its_lines_is_dropped(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("INFO"):
+        events, info = _pass(EMOTE, 1, "discovered", every=4)
+    assert info["label"] == "feed" and not info.get("unsure")
+    assert info["merged"] >= 100
+    assert [e for e in events if e["type"] == "kill"] == []
+    assert info["dropped"].get("kill") == 1
+    assert "reads few kills" in caplog.text
+
+
+def test_a_plate_feed_of_mostly_kills_keeps_them() -> None:
+    events, info = _pass(EMOTE, 0, "discovered")
+    assert info["dropped"] == {}
+    assert len([e for e in events if e["type"] == "kill"]) == 1
+
+
+def test_word_kills_in_a_region_with_a_low_share_stay() -> None:
+    events, info = _pass(EMOTE, 1, "discovered", every=4, word=True)
+    assert info["merged"] >= 100 and info["dropped"] == {}
+    assert len([e for e in events if e["type"] == "kill"]) == 1
