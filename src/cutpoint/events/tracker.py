@@ -291,6 +291,8 @@ class EventTracker:
                 ) and not self._other_victim(e, fields)
                 match = match or (exclusive and self._same_victim(e, fields))
             if e["type"] == etype and match:
+                # only plate_split's reads (``_plate``, #1789): every read of the event was one
+                plate = bool(e.get("_plate")) and bool(fields.get("_plate"))
                 e["end"] = round(t, 2)
                 e["sightings"] += 1
                 e["_seen_t"] = t
@@ -316,6 +318,9 @@ class EventTracker:
                     for k in ("player", "player_kill", "player_death"):
                         if k in fields:
                             e[k] = bool(e.get(k)) or bool(fields[k])
+                e.pop("_plate", None)
+                if plate:
+                    e["_plate"] = True
                 self.touched.append(e)
                 return None
         ev = {

@@ -46,8 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Vision ratings score menus, loadout and spawn screens, death screens, scoreboards and replays low, and the event windows of games with kills cap the hype of a window the model says is not live play at 1; both are read again once, and a `--window-at` window is described exactly as asked (#1739).
+- A quiet chat panel no longer turns a chat line into a kill in feeds with coloured plates (#1793).
+- Icon kill feeds that draw the weapon icon and the victim's name on team-coloured plates read their kills (#1789).
 - A kill feed that HUD discovery split into killer and victim halves is read as one feed where the vision HUD map found it, so its kills count again; games whose HUD map found a kill feed are discovered again once (#1706).
 - Two analyses of the same footage with `--vision` rate the same moments however fast the model is (no `vision_time_share` time cap any more, a stuck model is stopped only when one call takes over 120 s) (#1708).
+- Laughter on a quiet track of a multi-track recording is found (#1709).
+- Dialogue stretches of a source with no laughter, scream or cheering are ranked by the dialogue model's rating (#1709).
 - A busy game log in a discovered feed region is no longer taken for stream chat and keeps its events: a line misread a little differently on each frame counts once (#1611).
 - The AI Chat's tighten counts pauses, not cuts, when an event splits one (#1716).
 - The AI Chat's tighten no longer cuts laughter or other sounds the transcript or analysis heard between words (#1721).

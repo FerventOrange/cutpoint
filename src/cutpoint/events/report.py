@@ -52,6 +52,7 @@ def normalize(source: str, ev: dict[str, Any]) -> dict[str, Any]:
             f"{ev['top_class']} peak {ev['confidence']:.2f} at "
             f"{clock(ev['peak_t'])}"
             + (" (relative to local baseline)" if ev.get("relative") else "")
+            + (f" on audio track {ev['track']}" if ev.get("track") else "")
         )
         out["details"] = {
             k: ev[k]
@@ -61,6 +62,7 @@ def normalize(source: str, ev: dict[str, Any]) -> dict[str, Any]:
                 "baseline",
                 "top_class",
                 "relative",
+                "track",
                 "loud_jump",
                 "backing",
                 "confirmed",
