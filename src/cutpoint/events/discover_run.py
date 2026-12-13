@@ -1242,10 +1242,13 @@ def _refs_of(old: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
     disc = proposal.get("discovery")
     if not isinstance(disc, dict):
         return proposal
-    old_disc = old.get("discovery")
+    old_disc = old.get("discovery") if isinstance(old.get("discovery"), dict) else {}
     disc = {k: v for k, v in disc.items() if k != "fit_ref"}
-    if isinstance(old_disc, dict) and "fit_ref" in old_disc:
-        disc["fit_ref"] = old_disc["fit_ref"]
+    ref = old_disc.get("fit_ref")
+    # Only a reference the fit check can use: not the per-region ``occ`` of an earlier version,
+    # and no picture-less ref of a preset not made on 16:9 (it would be read as 16:9).
+    if game_fit.valid_ref(ref) and ("picture" in ref or _made_on_16_9(old_disc)):
+        disc["fit_ref"] = ref
     return proposal | {"discovery": disc}
 
 
