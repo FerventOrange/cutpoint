@@ -463,11 +463,23 @@ def feed_missing(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]
     ]
 
 
+def _feed_read_no_kills(ev: dict[str, Any]) -> bool:
+    """The feed parsed no kill event although the vision model's descriptions mention at least
+    :data:`KILLS_MIN_VLM_MENTIONS` kills (shared by ``feed_state`` and ``kills_uncredited``)."""
+    read = any(
+        isinstance(e, dict) and e.get("kind") == "ocr" and e.get("type") in KILL_TYPES
+        for e in ev.get("events") or []
+    )
+    return not read and sum(_vlm_kills(ev).values()) >= KILLS_MIN_VLM_MENTIONS
+
+
 def feed_state(ev: dict[str, Any] | None, hl: dict[str, Any] | None) -> str:
     """Whether the kill feed was read, for the AI Chat, from what the analysis recorded: ``none``
     (not a gameplay or funny analysis, and no feed region recorded: kills are no concern), ``""`` (no events.json), ``no_tags``
     (``player_tags`` unset: no kill can be credited to the player), ``not_read`` (no feed region
-    with lines, or the self-checks ``feed_missing``, ``feed_quiet`` or ``feed_no_kills`` found it) or ``read``."""
+    with lines, the self-checks ``feed_missing``, ``feed_quiet`` or ``feed_no_kills`` found it, or
+    the feed parsed no kill although the vision model's descriptions mention many: see
+    :func:`_feed_read_no_kills`) or ``read``."""
     if not isinstance(hl, dict):
         return "none"
     # a gameplay project re-ranked to another style (rerank writes its base) keeps its feed
@@ -486,6 +498,8 @@ def feed_state(ev: dict[str, Any] | None, hl: dict[str, Any] | None) -> str:
         {f.get("code") for f in found if isinstance(f, dict)} if isinstance(found, list) else set()
     )
     if codes & {"feed_quiet", "feed_no_kills", "feed_missing"}:
+        return "not_read"
+    if _feed_read_no_kills(ev):
         return "not_read"
     for stat in _ocr_stats(ev).values():
         for region in _dict(stat.get("feed_regions")).values():
@@ -516,7 +530,7 @@ def kills_uncredited(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, A
     told = sum(_vlm_kills(ev).values())
     if len(read) < KILLS_MIN_READ and told < KILLS_MIN_VLM_MENTIONS:
         return []
-    if not read:
+    if _feed_read_no_kills(ev):
         return [
             _finding(
                 "kills_uncredited",
