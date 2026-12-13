@@ -193,7 +193,7 @@ def test_describe_windows_with_the_vision_client(ollama, tmp_path, monkeypatch) 
     ollama.replies = [REPLY]
     src, params, results, stats = _describe(tmp_path, monkeypatch, vision.VisionRater())
     (body,) = ollama.chats
-    assert body["format"] == vw.RESPONSE_SCHEMA
+    assert body["format"] == vw.RESPONSE_SCHEMA_PLAY
     # Ollama indents structured output: twice the token budget of a compact reply
     assert body["options"] == {
         "temperature": 0.2,

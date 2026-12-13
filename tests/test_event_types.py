@@ -362,9 +362,9 @@ HYPE_COMBAT = "  hype: 0-1 waiting or ordinary travel, menus, loading, loadout o
 HYPE_NEUTRAL = vw.HYPE_NEUTRAL
 
 
-# combat 7, neutral 8: no audio is asked for, the transcript and hints are (#1085 A164); combat 9: generic hype line (#1222);
+# combat 7, neutral 8 (9: the live_play answer, #1795): no audio is asked for, the transcript and hints are (#1085 A164); combat 9: generic hype line (#1222);
 # combat 11: the non-play line after the hype rubric and the live_play answer (#1739)
-PROMPT_PIN = {True: (11, "88d49d82e402"), False: (8, "1e2d1b18a902")}
+PROMPT_PIN = {True: (11, "88d49d82e402"), False: (9, "5e846fbaadde")}
 
 
 @pytest.mark.parametrize(
@@ -422,6 +422,25 @@ def test_prompt(tmp_path, home, game, intro, hype, bare, combat):
     assert (version, digest) == PROMPT_PIN[combat], (
         "prompt text changed: bump its version and update the digest"
     )
+
+
+def test_a_non_gameplay_neutral_prompt_is_the_one_before_live_play(tmp_path, home):
+    """#1795: footage that is not gameplay keeps the neutral text and key of version 8."""
+    win = vw.Window("game.mp4", 5.0, 20.0, 1.0, [])
+    gp = vw.game_prompt("some-game", None, play=False)
+    msgs = vw.build_messages(_src(tmp_path), win, [], vw.VlmParams(), gp, [], [])
+    intro_part, transcript_part, rubric_part = (c["text"] for c in msgs[0]["content"])
+    assert "live_play" not in rubric_part
+    fixed = "\n".join(
+        [
+            intro_part.removeprefix("This is a 15-second window of a Some Game"),
+            transcript_part,
+            rubric_part.replace(HYPE_NEUTRAL, "<hype>"),
+        ]
+    )
+    digest = hashlib.sha1(fixed.encode("utf-8")).hexdigest()[:12]
+    assert (vw.NO_PLAY_PROMPT_VERSION, digest) == (8, "1e2d1b18a902")
+    assert vw.VlmParams().key(gp)["prompt"] == 8
 
 
 @pytest.mark.parametrize("name", list(LAYER))

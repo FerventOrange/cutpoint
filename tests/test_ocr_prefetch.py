@@ -833,7 +833,7 @@ def test_cached_ocr_kills_of_a_vlm_only_run_reach_the_game_prompt(
     whether the prompt asks about kills."""
     seen: list[bool] = []
 
-    def game_prompt(game, preset, combat=False):
+    def game_prompt(game, preset, combat=False, play=True):
         seen.append(combat)
         raise _Stop
 

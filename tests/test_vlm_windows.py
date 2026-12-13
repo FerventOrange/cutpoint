@@ -105,21 +105,36 @@ NON_PLAY_REPLY: dict[str, Any] = {
 
 
 def test_the_combat_reply_asks_for_live_play(tmp_path: Path):
-    schema = vw.RESPONSE_SCHEMA_COMBAT
+    schema = vw.RESPONSE_SCHEMA_PLAY
     assert schema["properties"]["live_play"] == {"type": "boolean"}
     assert "live_play" in schema["required"]
     keys = list(schema["properties"])
     assert keys.index("summary") < keys.index("live_play") < keys.index("funny_score")
     assert set(keys) - {"live_play"} == set(vw.RESPONSE_SCHEMA["properties"])
-    assert "live_play" not in vw.RESPONSE_SCHEMA["properties"]  # neutral: as before
+    assert "live_play" not in vw.RESPONSE_SCHEMA["properties"]  # the base of the others
     assert "live_play" not in vw.RESPONSE_SCHEMA_ACTION_CAM["properties"]
     combat = _prompt_text(tmp_path, vw.game_prompt("some-game", None, combat=True))
     assert vw.LIVE_PLAY_COMBAT in combat and '"live_play": bool' in combat
     assert vw.NON_PLAY_COMBAT in combat  # the line stays
-    neutral = _prompt_text(tmp_path, vw.game_prompt("some-game", None))
-    assert "live_play" not in neutral
     rule = vw.LIVE_PLAY_COMBAT.lower()
     for screen in ("menu", "loadout", "spawn select", "death", "spectator", "vote", "replay"):
+        assert screen in rule, screen
+
+
+def test_the_neutral_reply_asks_for_live_play_too(tmp_path: Path):
+    schema = vw.RESPONSE_SCHEMA_PLAY
+    assert schema["properties"]["live_play"] == {"type": "boolean"}
+    assert "live_play" in schema["required"]
+    keys = list(schema["properties"])
+    assert keys.index("summary") < keys.index("live_play") < keys.index("funny_score")
+    for game in (None, vw.game_prompt("some-game", None)):
+        neutral = _prompt_text(tmp_path, game)
+        assert vw.LIVE_PLAY_NEUTRAL in neutral and '"live_play": bool' in neutral
+        assert vw.LIVE_PLAY_COMBAT not in neutral and vw.NON_PLAY_COMBAT not in neutral
+    rule = vw.LIVE_PLAY_NEUTRAL.lower()
+    for screen in ("menu", "loadout", "spawn select", "spectator", "vote", "map", "loading"):
+        assert screen in rule, screen
+    for screen in ("scoreboard", "replay", "cutscene"):
         assert screen in rule, screen
 
 
@@ -197,7 +212,7 @@ def test_a_forced_non_play_window_is_clamped_and_recorded(tmp_path: Path, monkey
     results, stats = vw.describe_windows(
         rater, {str(src.path): src}, [win], params, {str(src.path): combat}, [], {}
     )
-    assert rater.schemas == [vw.RESPONSE_SCHEMA_COMBAT] and stats["ok"] == 1
+    assert rater.schemas == [vw.RESPONSE_SCHEMA_PLAY] and stats["ok"] == 1
     (rec,) = results
     assert rec["live_play"] is False and rec["clamped"] == 2
     assert rec["highlight_score"] == 4 and rec["highlight_before"] == 6
@@ -219,24 +234,89 @@ def test_a_forced_non_play_window_is_clamped_and_recorded(tmp_path: Path, monkey
     assert again[0]["highlight_score"] == 4 and again[0]["clamped"] == 2
 
 
-@pytest.mark.parametrize("said", [None, False])
-def test_a_neutral_window_asks_without_live_play(tmp_path: Path, monkeypatch, said):
-    """Only combat windows are clamped: a neutral reply that says live_play false anyway keeps
-    its hype, fresh and from the cache, and the field is not kept."""
+@pytest.mark.parametrize("generic", [True, False])
+@pytest.mark.parametrize("live", [False, True])
+def test_a_neutral_non_play_window_is_clamped_fresh_and_cached(
+    tmp_path: Path, monkeypatch, live, generic
+):
+    """A neutral window's live_play false clamps its events like a combat one, fresh and on a
+    cache hit; true keeps the reply as it came (#1795)."""
     src = _source(tmp_path)
     monkeypatch.setattr(vw, "grab_frames", lambda *a, **k: [b"jpg"])
     win = vw.Window(str(src.path), 0.0, 15.0, 1.0, ["s"])
-    reply = {k: v for k, v in NON_PLAY_REPLY.items() if k != "live_play"}
-    if said is not None:
-        reply["live_play"] = said
-    rater = _Rater(reply)
+    rater = _Rater({**NON_PLAY_REPLY, "live_play": live})
     sources = {str(src.path): src}
-    results, _ = vw.describe_windows(rater, sources, [win], vw.VlmParams(), {}, [], {})
-    assert rater.schemas == [vw.RESPONSE_SCHEMA]
-    again, _ = vw.describe_windows(None, sources, [win], vw.VlmParams(), {}, [], {})
+    prompts = {} if generic else {str(src.path): vw.game_prompt("some-game", None)}
+    params = vw.VlmParams()
+    results, _ = vw.describe_windows(rater, sources, [win], params, prompts, [], {})
+    assert rater.schemas == [vw.RESPONSE_SCHEMA_PLAY]
+    again, _ = vw.describe_windows(None, sources, [win], params, prompts, [], {})
     for got in (results, again):
+        (rec,) = got
+        events = vw.windows_to_events(got)
+        assert rec["live_play"] is live
+        if live:
+            assert [e["hype"] for e in events] == [6, 3, 1] and rec["highlight_score"] == 6
+            assert "clamped" not in rec and "highlight_before" not in rec
+        else:
+            assert [e["hype"] for e in events] == [1, 1, 1]
+            assert [e["funny"] for e in events] == [4, 0, 0]
+            assert rec["clamped"] == 2 and rec["highlight_score"] == 4
+            assert rec["highlight_before"] == 6
+    store = cache.load_json(layer_cache_path(src.cdir, "vlm", params.key()))
+    stored = store["windows"][win.key]
+    assert [e["hype"] for e in stored["events"]] == [6, 3, 1] and stored["live_play"] is live
+    assert "clamped" not in stored
+
+
+def test_a_non_gameplay_source_is_not_asked_or_clamped(tmp_path: Path, monkeypatch):
+    """play=False: the reply and prompt are those before #1795, a stored live_play false is
+    not clamped, and the cache key is the one a gameplay source's windows are not stored under."""
+    src = _source(tmp_path)
+    monkeypatch.setattr(vw, "grab_frames", lambda *a, **k: [b"jpg"])
+    win = vw.Window(str(src.path), 0.0, 15.0, 1.0, ["s"])
+    other = vw.game_prompt("some-game", None, play=False)
+    gameplay = vw.game_prompt("some-game", None)
+    assert other.play is False and gameplay.play is True
+    assert vw.game_prompt("some-game", None, combat=True, play=False).play  # combat is play
+    text = _prompt_text(tmp_path, other)
+    assert "live_play" not in text and vw.LIVE_PLAY_NEUTRAL not in text
+    params = vw.VlmParams()
+    assert params.key(other) != params.key(gameplay)
+    assert params.key(other)["prompt"] == vw.NO_PLAY_PROMPT_VERSION == 8
+    assert params.key(other) == {**V5_KEY, "prompt": 8}  # as before: no window is described again
+    rater = _Rater({**NON_PLAY_REPLY})  # a reply that says live_play false anyway
+    sources, prompts = {str(src.path): src}, {str(src.path): other}
+    results, _ = vw.describe_windows(rater, sources, [win], params, prompts, [], {})
+    assert rater.schemas == [vw.RESPONSE_SCHEMA]
+    again, _ = vw.describe_windows(None, sources, [win], params, prompts, [], {})
+    for got in (results, again):
+        assert "live_play" not in got[0] and "clamped" not in got[0]
         assert [e["hype"] for e in vw.windows_to_events(got)] == [6, 3, 1]
-        assert "live_play" not in got[0] and got[0]["highlight_score"] == 6
+    store = cache.load_json(layer_cache_path(src.cdir, "vlm", params.key(other)))
+    assert store["windows"][win.key]["highlight_score"] == 6
+    stored = {**store["windows"][win.key], "live_play": False}  # a stored one: still not clamped
+    store["windows"][win.key] = stored
+    cache.save_json(layer_cache_path(src.cdir, "vlm", params.key(other)), store)
+    cached, _ = vw.describe_windows(None, sources, [win], params, prompts, [], {})
+    assert "clamped" not in cached[0] and cached[0]["highlight_score"] == 6
+
+
+def test_the_action_cam_prompt_has_no_live_play(tmp_path: Path, monkeypatch):
+    """Prompts outside gameplay are unchanged: no live_play in the action-cam reply or text,
+    and a window it describes is never clamped."""
+    assert "live_play" not in vw.RESPONSE_SCHEMA_ACTION_CAM["properties"]
+    src = _source(tmp_path)
+    monkeypatch.setattr(vw, "grab_frames", lambda *a, **k: [b"jpg"])
+    win = vw.Window(str(src.path), 0.0, 15.0, 1.0, ["s"])
+    params = vw.VlmParams(action_cam=vw.default_wording())
+    msgs = vw.build_messages(src, win, [], params, None, [], [])
+    assert "live_play" not in json.dumps(msgs)
+    rater = _Rater({**NON_PLAY_REPLY, "tags": {}})
+    results, _ = vw.describe_windows(rater, {str(src.path): src}, [win], params, {}, [], {})
+    assert rater.schemas == [vw.RESPONSE_SCHEMA_ACTION_CAM]
+    assert "live_play" not in results[0] and "clamped" not in results[0]
+    assert [e["hype"] for e in vw.windows_to_events(results)] == [6, 3, 1]
 
 
 def test_hints_kill_says_whose_kill():
@@ -402,14 +482,14 @@ V5_KEY = {"frames": 14, "h": 606, "transcript": True, "hints": True, "prompt": 5
 
 def test_both_game_prompts_are_re_keyed_apart():
     """#1085 A164: the prompts no longer ask for audio, so both variants are described again,
-    under numbers they never shared (combat 7, neutral 8); #1222 moved combat to 9, #1739 to 11
+    under numbers they never shared (combat 7, neutral 8); #1222 moved combat to 9, #1739 to 11, #1795 neutral to 9
     (10 had the non-play line without ``live_play``; it was never released)."""
     combat = vw.VlmParams().key(vw.game_prompt("some-game", None, combat=True))
     neutral = vw.VlmParams().key(vw.game_prompt("some-game", None))
     assert json.dumps(combat) == json.dumps({**V5_KEY, "prompt": 11})
     assert vw.COMBAT_PROMPT_VERSION == 11
-    assert neutral == {**V5_KEY, "prompt": 8} and neutral != combat
-    assert neutral["prompt"] == vw.PROMPT_VERSION == 8
+    assert neutral == {**V5_KEY, "prompt": 9} and neutral != combat
+    assert neutral["prompt"] == vw.PROMPT_VERSION == 9
     assert neutral == vw.VlmParams().key()  # no prompt: the neutral one
 
 
@@ -457,7 +537,7 @@ def test_game_prompts_ask_for_no_audio(combat):
 def test_the_default_key_is_pinned_byte_for_byte():
     """Selection and request settings moved to module constants (#1085 A32); the key of the
     default params must not change, or every cached window is described again."""
-    key = {"frames": 14, "h": 606, "transcript": True, "hints": True, "prompt": 8, "model": ""}
+    key = {"frames": 14, "h": 606, "transcript": True, "hints": True, "prompt": 9, "model": ""}
     assert json.dumps(vw.VlmParams().key()) == json.dumps(key)
 
 
