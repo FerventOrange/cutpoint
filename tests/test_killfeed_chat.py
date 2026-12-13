@@ -571,6 +571,61 @@ def test_short_footage_keeps_the_feed_with_a_warning_and_its_events(
     assert any("too short to tell" in m for m in warned)
 
 
+@pytest.mark.parametrize(
+    ("rate", "source", "sec", "kills"),
+    [
+        (1, "discovered", SEC, 3),  # unsure
+        (3, "discovered", 500, 2),  # too short to tell
+        (3, None, SEC, 3),  # chat-like, but a hand-made preset
+    ],
+)
+def test_plate_kills_are_dropped_where_the_region_may_be_chat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rate: int,
+    source: str | None,
+    sec: int,
+    kills: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # every kill read as plate_split reads one (#1789): the chat region's go, the feed's stay
+    parse = FeedParser.parse
+
+    def plate_parse(self: FeedParser, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [e | {"_plate": True} if e["type"] == "kill" else e for e in parse(self, *a, **k)]
+
+    monkeypatch.setattr(FeedParser, "parse", plate_parse)
+    caplog.set_level(logging.INFO, logger="cutpoint.events.ocr_read")
+    events, stats = _run(tmp_path, {"chat_box": rate, "game_feed": 0}, source=source, sec=sec)
+    assert _kills(events) == {"game_feed": kills}
+    assert stats["feed_regions"]["chat_box"]["dropped"] == {"kill": kills}
+    assert stats["feed_regions"]["game_feed"]["dropped"] == {}
+    assert not [k for e in events for k in e if k.startswith("_")]
+    said = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    line = f"region 'chat_box' may be stream chat: {kills} kill(s) read only at an icon on a plate"
+    assert sum(line in m for m in said) == 1
+    assert not any("'game_feed' may be stream chat" in m for m in said)
+
+
+def test_a_plate_kill_in_a_log_band_of_chat_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a chat region keeps its log band's kills (#1532), but not those only plate_split read
+    flagged = f"Pilot{LOG_KILLS[0]}"
+    parse = FeedParser.parse
+
+    def plate_parse(self: FeedParser, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        evs = parse(self, *a, **k)
+        return [e | {"_plate": True} if e.get("killer") == flagged else e for e in evs]
+
+    monkeypatch.setattr(FeedParser, "parse", plate_parse)
+    events, stats = _bands_run(tmp_path, log_h=24)
+    assert _band_labels(stats) == ["chat", "feed"]
+    pilots = sorted(e["killer"] for e in events if e["type"] == "kill")
+    assert pilots == sorted(f"Pilot{n}" for n in LOG_KILLS[1:])
+    assert stats["feed_regions"]["box"]["dropped"] == {"kill": 4}  # the chat's 3 and the plate's
+
+
 # ------------------------------------------- "det" gate: order against the later passes
 
 

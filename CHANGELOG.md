@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Icon kill feeds that draw the weapon icon and the victim's name on team-coloured plates read their kills (#1789).
 - A kill feed that HUD discovery split into killer and victim halves is read as one feed where the vision HUD map found it, so its kills count again; games whose HUD map found a kill feed are discovered again once (#1706).
 - Two analyses of the same footage with `--vision` rate the same moments however fast the model is (no `vision_time_share` time cap any more, a stuck model is stopped only when one call takes over 120 s) (#1708).
 - Laughter on a quiet track of a multi-track recording is found (#1709).

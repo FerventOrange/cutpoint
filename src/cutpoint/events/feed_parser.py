@@ -478,20 +478,13 @@ def _icon_in_gap(bgr: np.ndarray, text: str, xs: list[float], a: int, b: int) ->
     most :data:`ICON_UNREAD` of that part's columns lie under a character's box (its x plus or
     minus half the character pitch; a quarter of the crop height with one character). Parts
     from the crop's top row to its bottom row are background and are left out. ``xs``: the x of each character of ``text``."""
-    import cv2  # noqa: PLC0415
-
     h, w = bgr.shape[:2]
     grey = np.ascontiguousarray(bgr).astype(np.int32).mean(axis=2)
     light = _coloured(bgr) | (grey - np.median(grey[:, a:b]) >= ICON_INK)
-    stats = cv2.connectedComponentsWithStats(light[:, a:b].astype(np.uint8), connectivity=8)[2]
-    parts = [
-        (int(pw), int(area), int(x))
-        for x, y, pw, ph, area in stats[1:, :5]
-        if not (y == 0 and y + ph == h)
-    ]
-    if not parts:
+    part = _widest_part(light[:, a:b])
+    if part is None:
         return False
-    pw, _, x = max(parts, key=lambda p: (p[0], p[1]))
+    pw, x = part
     if pw < ICON_PART * h:
         return False
     vis = [i for i, ch in enumerate(text) if not ch.isspace()]
@@ -500,6 +493,25 @@ def _icon_in_gap(bgr: np.ndarray, text: str, xs: list[float], a: int, b: int) ->
     for i in vis:
         boxed[max(0, int(np.floor(xs[i] - half))) : max(0, int(np.ceil(xs[i] + half)))] = True
     return float(boxed[a + x : a + x + pw].mean()) <= ICON_UNREAD
+
+
+def _widest_part(mask: np.ndarray) -> tuple[int, int] | None:
+    """The width and left column of the widest 8-connected part of ``mask`` (the larger of
+    equals), or None: parts from its top row to its bottom row (background or a plate's edge)
+    are left out."""
+    import cv2  # noqa: PLC0415
+
+    h = mask.shape[0]
+    stats = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)[2]
+    parts = [
+        (int(pw), int(area), int(x))
+        for x, y, pw, ph, area in stats[1:, :5]
+        if not (y == 0 and y + ph == h)
+    ]
+    if not parts:
+        return None
+    pw, _, x = max(parts, key=lambda p: (p[0], p[1]))
+    return pw, x
 
 
 def _char_runs(text: str, xs: list[float]) -> list[list[int]] | None:
@@ -638,7 +650,7 @@ class IconSplit(NamedTuple):
     and the hue of each of their columns (:func:`column_hues`) and whether it is blank
     (:func:`_blank_columns`). ``by_width``: the line was cut by width because the coverage rule
     rejected it at an unspaced break (:func:`_unread_break`); its names are judged by their text
-    only, as before #1575 (#1596). ``wide``: the two names as the cut by width
+    only, as before #1575 (#1596); so are those of :func:`plate_split` (#1789). ``wide``: the two names as the cut by width
     (:func:`_icon_cut`) gives them, whatever the cut used: the tracker tells reads of one line
     by them too, as before #1575 (identity only, #1596)."""
 
@@ -666,6 +678,8 @@ def icon_gap(bgr: np.ndarray, hues: list[float | None] | None = None) -> tuple[i
     sides, unless the crop's top and bottom rows both show patchy colour over the gap or
     beside it (:func:`_terrain`). ``hues``: ``column_hues(bgr)`` when the caller has it."""
     h, w = bgr.shape[:2]
+    if bgr.size == 0:
+        return None
     if hues is None:
         hues = column_hues(bgr)
     on = np.array([_hue_name(x) is not None for x in hues])
@@ -718,7 +732,6 @@ def icon_split(
     best = icon_gap(bgr, hues) if gap is None else gap
     if best is None:
         return None
-    cols = [_hue_name(x) for x in hues]
     a, b = best
     t = text.strip()
     cut = _icon_cut(t, len(t) * a / max(1, a + w - b))
@@ -754,6 +767,22 @@ def icon_split(
     left, right = names
     if not left or not right:
         return None
+    return _split(bgr, hues, (a, b), (left, right), by_width, wide)
+
+
+def _split(
+    bgr: np.ndarray,
+    hues: list[float | None],
+    gap: tuple[int, int],
+    names: tuple[str, str],
+    by_width: bool,
+    wide: tuple[str, str],
+) -> IconSplit:
+    """The :class:`IconSplit` of a line's crop ``bgr`` (``hues``: its :func:`column_hues`) cut
+    into ``names`` at the gap ``(a, b)``: each name's most common colour, and its columns' hues
+    and blankness, on its side of the gap."""
+    a, b = gap
+    cols = [_hue_name(x) for x in hues]
 
     def common(side: list[str | None]) -> str | None:
         named = [c for c in side if c]
@@ -761,8 +790,8 @@ def icon_split(
 
     blank = _blank_columns(bgr)
     return IconSplit(
-        left,
-        right,
+        names[0],
+        names[1],
         common(cols[:a]),
         common(cols[b:]),
         hues[:a],
@@ -772,6 +801,77 @@ def icon_split(
         by_width,
         wide,
     )
+
+
+def _plate_icon(bgr: np.ndarray, a: int, b: int) -> float | None:
+    """The hue of the plate an icon sits on in the gap ``a:b`` of a line's crop ``bgr``
+    (:func:`plate_split`), or None when the gap is none: :data:`ICON_HUE_SHARE` or more of its
+    columns coloured (:func:`column_hues`), as many of those within :data:`ICON_HUE_BAND`
+    degrees of their own hue (one plate, not terrain; that hue is the plate's), and light ink on
+    it: pixels :data:`ICON_INK` grey levels or more over the plate's median grey whose widest
+    part (:func:`_widest_part`) is :data:`ICON_PART` crop heights wide or more. Parts from the
+    crop's top row to its bottom row are left out: the plate's own edge, not an icon."""
+    import cv2  # noqa: PLC0415
+
+    h = bgr.shape[0]
+    gap = np.ascontiguousarray(bgr[:, a:b])
+    hsv = cv2.cvtColor(gap, cv2.COLOR_BGR2HSV)
+    coloured = _coloured(gap, hsv)
+    named = [x for x in _hues(hsv, coloured) if x is not None]
+    if len(named) < ICON_HUE_SHARE * (b - a):
+        return None
+    own = _own_hue(named)
+    if sum(_hue_dist(x, own) <= ICON_HUE_BAND for x in named) < ICON_HUE_SHARE * len(named):
+        return None
+    grey = gap.astype(np.int32).mean(axis=2)
+    part = _widest_part(grey - np.median(grey[coloured]) >= ICON_INK)
+    return own if part is not None and part[0] >= ICON_PART * h else None
+
+
+def _on_plate(side: list[float | None], plate: float) -> bool:
+    """Whether the columns ``side`` (:func:`column_hues`) lie on a plate of hue ``plate``:
+    :data:`ICON_HUE_SHARE` or more of them coloured, their own hue within
+    :data:`ICON_HUE_BAND` of it."""
+    named = [x for x in side if x is not None]
+    return (
+        bool(named)
+        and len(named) >= ICON_HUE_SHARE * len(side)
+        and _hue_dist(_own_hue(named), plate) <= ICON_HUE_BAND
+    )
+
+
+def plate_split(bgr: np.ndarray, text: str, xs: list[float]) -> IconSplit | None:
+    """The two names of one OCR box ``text`` (crop ``bgr``, ``xs``: the x of each character in
+    crop px) that spans an icon kill line whose icon sits on a coloured plate, or None: the
+    layout :func:`icon_gap` finds no gap in, as its killer's name is drawn without colour and
+    its icon and victim's name on coloured plates (#1789). The gap is the widest step between
+    two neighbouring characters, less a character pitch (:func:`_pitch`), when it is
+    :data:`ICON_GAP` crop heights wide or more and holds an icon on a plate
+    (:func:`_plate_icon`) that the names on both sides do not lie on too (:func:`_on_plate`: a
+    card in one colour, not a kill line). The text is cut there; the names are judged by their
+    text only, as a line cut by width (``by_width``). The names' own colours are not checked
+    further: on real rows (two-row stacks among them) they were too unreliable, and rejected
+    real kills (#1789). A chat line with an emote can pass, so its kill is flagged ``_plate``
+    and dropped where the region reads like chat (:meth:`FeedParser._icon_line`)."""
+    vis = [i for i, ch in enumerate(text) if not ch.isspace()]
+    if bgr.size == 0 or len(vis) < 3 or len(xs) != len(text):
+        return None
+    steps = np.diff([xs[i] for i in vis])
+    k = int(np.argmax(steps))
+    half = _pitch(xs, vis) / 2
+    w = bgr.shape[1]
+    a = max(0, int(xs[vis[k]] + half))
+    b = min(w, int(xs[vis[k + 1]] - half))
+    if b - a < ICON_GAP * bgr.shape[0]:
+        return None
+    plate = _plate_icon(bgr, a, b)
+    if plate is None:
+        return None
+    hues = column_hues(bgr)
+    if _on_plate(hues[:a], plate) and _on_plate(hues[b:], plate):
+        return None
+    names = text[: vis[k] + 1].strip(), text[vis[k + 1] :].strip()
+    return _split(bgr, hues, (a, b), names, True, names)
 
 
 def _terrain(bgr: np.ndarray, a: int, b: int) -> bool:
@@ -1238,7 +1338,9 @@ class FeedParser:
         """A kill from an icon kill line ("name [weapon icon] name", no kill word) when the
         preset maps no colours to teams and its feed has ``row_notices`` (a feed discovery
         found as an icon feed): exactly two name boxes ``names`` at least
-        :data:`ICON_PAIR_GAP` text heights apart, or one box split by :func:`icon_split`. The
+        :data:`ICON_PAIR_GAP` text heights apart, or one box split by :func:`icon_split` (or, when
+        :func:`icon_gap` finds no gap, by :func:`plate_split`, #1789: its kill is flagged
+        ``_plate``, and a row it makes no kill of has no icon gap). The
         left name is the killer (the usual order); both must read as names
         (:func:`_icon_name`: by their text, and for a one-box line their columns' colours too). Returns the kill (or
         None) and whether the row has an icon gap (one :func:`icon_split` rejects, for want of an
@@ -1254,6 +1356,7 @@ class FeedParser:
             return None, False
         if len(names) > 2:  # menu rows ("ZUNO | KARVE | TESSAMINEX"), no name pair
             return None, False
+        plate = False  # split by plate_split: a row it makes no kill of stays a notice
         if len(names) == 2:
             (ba, ta, *_), (bb, tb, *_) = names
             h = float(np.median([max(p[1] for p in b) - min(p[1] for p in b) for b in (ba, bb)]))
@@ -1268,12 +1371,17 @@ class FeedParser:
             box, text, _, xs = names[0]
             crop = _box_crop(img, box)
             x0 = max(0, min(int(p[0]) for p in box))
+            local = None if xs is None else [x - x0 for x in xs]
             gap = icon_gap(crop)
-            if gap is None:
-                return None, False
-            sp = icon_split(crop, text, None if xs is None else [x - x0 for x in xs], gap)
-            if sp is None:  # a gap, but no kill: no notice either
-                return None, True
+            if gap is None:  # an icon on a coloured plate? (#1789)
+                sp = None if local is None else plate_split(crop, text, local)
+                if sp is None:
+                    return None, False
+                plate = True
+            else:
+                sp = icon_split(crop, text, local, gap)
+                if sp is None:  # a gap, but no kill: no notice either
+                    return None, True
             ta, tb, ha, hb, cols_a, cols_b, blank_a, blank_b, by_width, wide = sp
             if by_width:  # cut by width: judged by the text only, as before #1575 (#1596)
                 cols_a = cols_b = blank_a = blank_b = None
@@ -1283,10 +1391,12 @@ class FeedParser:
             _icon_name(ta, self.min_name, cols_a, h_a, blank_a)
             and _icon_name(tb, self.min_name, cols_b, h_b, blank_b)
         ):
-            return None, True
+            return None, not plate
         ev = self._event(ta, tb, "kill", None, None, conf, line, vehicles=True)
         if ev:
             ev |= {"killer_hue": ha, "victim_hue": hb, "entry": "icon"}
+            if plate:  # no kill where the region reads like chat (OcrInterpretation._drop_chat)
+                ev["_plate"] = True
             # the names as cut by width, for the tracker only (EventTracker.see, #1596), when
             # that cut makes a kill as before #1575: both sides names by their text and long
             # enough once their groups are split off (as _event checks them)
@@ -1298,7 +1408,7 @@ class FeedParser:
                 and all(_alnum_len(x) >= self.min_name for x in pair)
             ):
                 ev["_wide"] = pair
-        return ev, True
+        return ev, ev is not None or not plate
 
     def popup_verb(self, line: str) -> str | None:
         """The verb of a line of the player's own popup (a ``player_popup`` region: "Unit

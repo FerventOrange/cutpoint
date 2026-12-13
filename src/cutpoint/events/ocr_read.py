@@ -1363,7 +1363,9 @@ class OcrInterpretation:
         like a feed, by the centre of their row (``_row_y``; :meth:`_bands`, #1532).
         ``stats["feed_regions"]``: per feed region its ``label``, ``lines_per_hour`` (of the
         ``merged`` lines, :func:`merged_lines`), ``lines`` (the distinct lines), ``merged``,
-        ``hours``, for a chat region its ``bands`` and the ``dropped`` event counts by type."""
+        ``hours``, for a chat region its ``bands`` and the ``dropped`` event counts by type. Kills
+        only :func:`~cutpoint.events.feed_parser.plate_split` read (``_plate``, #1789) are
+        dropped in a region labelled chat, unsure or too short to tell, its log bands too."""
         tracker, stats = self.interp.tracker, self.stats
         hours = stats["frames"] / self.interp.params.fps / 3600
         report: dict[str, dict[str, Any]] = {}
@@ -1428,7 +1430,14 @@ class OcrInterpretation:
                     rate,
                 )
             report[name] = info | {"dropped": {}}
-        if chat:
+        # kills read only by plate_split (``_plate``, #1789) in a region that reads like chat,
+        # or may: a chat line with an emote can look like a name, an icon on a plate and a name
+        chatty = {
+            n
+            for n, r in report.items()
+            if r["label"] == "chat" or any(r.get(k) for k in ("chat_like", "unsure", "too_short"))
+        }
+        if chat or chatty:
 
             def in_log(e: dict[str, Any]) -> bool:
                 y = e.get("_row_y")
@@ -1436,12 +1445,24 @@ class OcrInterpretation:
 
             kept = []
             for e in tracker.events:
-                if e.get("region") in chat and not in_log(e):
+                if (e.get("region") in chat and not in_log(e)) or (
+                    e.get("_plate") and e.get("region") in chatty
+                ):
                     dropped = report[e["region"]]["dropped"]
                     dropped[e["type"]] = dropped.get(e["type"], 0) + 1
                 else:
                     kept.append(e)
             tracker.events = kept
+            for name in sorted(chatty - set(chat)):
+                n = report[name]["dropped"].get("kill", 0)
+                if n:
+                    logger.info(
+                        "%s: region %r may be stream chat: %d kill(s) read only at an icon on a "
+                        "plate left out",
+                        self.src_name,
+                        name,
+                        n,
+                    )
         stats["feed_regions"] = report  # empty: the pass had no feed region (self-checks, #1073)
 
     def finish(self) -> list[dict[str, Any]]:
