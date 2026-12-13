@@ -113,7 +113,6 @@ def run_edit(
     vision_detect_all: bool = False,
     keep_clips: bool = True,
     output_format: str = "mp4",
-    vision_time_share: float | None = None,
     context: str | None = None,
 ) -> Path:
     """Analyze ``inputs`` into ``project``, export clips and assemble them as ``kind`` says.
@@ -132,8 +131,8 @@ def run_edit(
     defaults), such as ``vertical``, ``lut`` and ``color``; its ``compress_peaks``
     (``clips``/``assemble --compress-peaks``) is baked into the clips, so the final keeps it
     without compressing twice, and the final keeps the grade.
-    ``vision_time_share`` is analyze's (None: config.json's ``vision_time_share``), and so is
-    ``context`` (``--context``, #1068; also the hint of this run's footage question).
+    ``context`` is analyze's (``--context``, #1068; also the hint of this run's footage
+    question).
 
     ``keep_clips`` False exports the clips into a temporary folder in ``project``, removed
     after the join (also on a failure or Ctrl+C), and leaves the clips folder alone.
@@ -189,7 +188,6 @@ def run_edit(
                 visual_index=visual_index,
                 ocr_det_skip=bool(ocr_det_skip),
                 footage=footage,
-                vision_time_share=vision_time_share,
                 context=context,
             )
         if events:

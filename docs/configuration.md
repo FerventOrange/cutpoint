@@ -79,7 +79,6 @@ with `_` are ignored.
   "video_encoder": "auto",
   "export_workers": "auto",
   "memory_guard": 2,
-  "vision_time_share": 0.3,
   "visual_index": false,
   "ocr_det_skip": false,
   "vision_detect_all": false,
@@ -166,18 +165,6 @@ consent already covers these transcript excerpts).
 `events`, `crashes`, `profile`) still asks a local Ollama model to describe a few frames when no
 library profile matches, and without one uses the nearest library profile, the best CLIP
 activity term or the `generic` profile.
-
-### vision_time_share
-
-The time cap of the vision rating, as a share of the analyze time before it (default `0.3`).
-`analyze` and `edit` rate the moments near the cut first and stop asking the model once the
-step has taken this share; moments with a cached rating still get it. The call under way
-finishes, so the step can run over by one call. `0` allows one call; there is no value that
-turns the cap off. A re-rank of an earlier analysis measures against that analysis's
-`timings.total_s`, at least 300 s. An analysis measures against the longest of its own time before vision, the
-longest analysis the project recorded before it (`timings.total_s` or `timings.analysis_max_s`;
-a run over cached sources takes only seconds) and 300 s. A number, 0 or more; other values are rejected. Not in the UI. See
-[docs/commands.md](commands.md#analyze), **Vision rating**.
 
 ### visual_index
 

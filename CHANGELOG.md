@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two analyses of the same footage with `--vision` rate the same moments however fast the model is (no `vision_time_share` time cap any more, a stuck model is stopped only when one call takes over 120 s) (#1708).
 - A busy game log in a discovered feed region is no longer taken for stream chat and keeps its events: a line misread a little differently on each frame counts once (#1611).
 - The AI Chat's tighten counts pauses, not cuts, when an event splits one (#1716).
 - The AI Chat's tighten no longer cuts laughter or other sounds the transcript or analysis heard between words (#1721).
