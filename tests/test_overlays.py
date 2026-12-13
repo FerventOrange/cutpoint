@@ -927,6 +927,43 @@ def test_numbers_are_no_lower_third() -> None:
     assert overlays.lower_thirds("lt", _lt_reads(shown))[0] == []
 
 
+def _spaced_reads(shown: dict[int, str], spacing: float, n: int) -> list[list[Any]]:
+    """Reads ``spacing`` s apart; ``shown`` maps a read's index to the line on screen then."""
+    return [[k * spacing, [[shown[k], 0.9, 100.0]] if k in shown else []] for k in range(n)]
+
+
+def test_a_lower_third_is_an_event_when_reads_are_17_s_apart() -> None:
+    reads = _spaced_reads({1: "Jane Doe Host", 2: "Jane Doe Host"}, 17.0, 8)
+    events, _ = overlays.lower_thirds("lt", reads)
+    assert [(e["t"], e["end"]) for e in events] == [(17.0, 34.0)]
+
+
+def test_a_lower_third_is_an_event_when_reads_are_30_s_apart() -> None:
+    reads = _spaced_reads({1: "Jane Doe Host", 2: "Jane Doe Host"}, 30.0, 6)
+    events, _ = overlays.lower_thirds("lt", reads)
+    assert [(e["t"], e["end"]) for e in events] == [(30.0, 60.0)]
+
+
+def test_a_misread_first_read_of_a_lower_third_17_s_apart_still_counts() -> None:
+    reads = _spaced_reads({1: "Jxne Dge Hqst", 2: "Jane Doe Host", 3: "Jane Doe Host"}, 17.0, 8)
+    events, _ = overlays.lower_thirds("lt", reads)
+    assert [(e["t"], e["text"]) for e in events] == [(17.0, "Jane Doe Host")]
+
+
+def test_two_showings_of_a_name_more_than_32_s_apart_stay_two_events() -> None:
+    shown = {1: "Jane Doe Host", 2: "Jane Doe Host", 6: "Jane Doe Host", 7: "Jane Doe Host"}
+    events, _ = overlays.lower_thirds("lt", _spaced_reads(shown, 17.0, 10))
+    assert [e["t"] for e in events] == [17.0, 102.0]
+
+
+def test_rotating_headlines_17_s_apart_give_no_event() -> None:
+    # each headline on screen for two reads, then the other: it takes the place of the last
+    shown = {k: ("Breaking Story" if (k // 2) % 2 == 0 else "Weather Update") for k in range(10)}
+    events, stats = overlays.lower_thirds("lt", _spaced_reads(shown, 17.0, 10))
+    assert events == []
+    assert stats.get("rotating", 0) >= 1
+
+
 def test_a_lower_third_is_an_event_when_reads_are_9_s_apart() -> None:
     """Bug #1764: lower-thirds need reads less than LT_GAP_S apart, so footage whose keyframes
     are 8 s or more apart never gave one; the gap now scales with the read spacing."""
