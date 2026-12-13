@@ -1103,7 +1103,7 @@ test('a Fade whose spare player is not ready at its start dips to black in the o
   await m.click('#cutPlayBtn'); // Stop
 });
 
-test('a Fade into a clip of another file whose spare player is late stays a cut, as before (#1028)', async (t) => {
+test('a Fade into a clip of another file whose spare player is still not ready after 5 s plays clip 1 and stays a cut, as before (#1028, #1288)', async (t) => {
   const m = await inCut(t, { project: withOtherFile('h002', 'h001', 'h002') }); // a.mp4, then b.mp4
   m.t = t;
   await m.click('#cutTransition button[data-value=fade]');
@@ -1111,11 +1111,177 @@ test('a Fade into a clip of another file whose spare player is late stays a cut,
   const first = m.active();
   first.__media.loaded(600);
   await m.page.settle();
+  t.mock.timers.tick(4990);
+  await m.page.settle();
+  assert.equal(first.__media.paused, true, 'clip 1 holds for clip 2');
+  t.mock.timers.tick(10); // the hold's cap
+  await m.page.settle();
+  assert.equal(first.__media.paused, false, 'clip 1 plays without clip 2');
+  assert.equal(m.$('#screenMsg').textContent, '');
   await advance(m, first, 17.8);
   assert.equal(first.style.opacity, '', 'no dip: a seek cannot reach another file');
   await advance(m, first, 17.97);
   assert.match(m.live(), /Playing clip 2 of 2/);
   assert.match(m.$('#cutRollMsg').textContent, /shows a cut in place of the Fade/);
+  await m.click('#cutPlayBtn'); // Stop
+});
+
+// #1288: over a Fade into another file, clip 1 holds at its start until the spare player has clip 2
+const holdFade = async (t, project = withOtherFile('h002', 'h001', 'h002')) => {
+  const m = await inCut(t, { project });
+  m.t = t;
+  await m.click('#cutTransition button[data-value=fade]');
+  return m;
+};
+
+test('a Fade into another file holds clip 1 at its start until the spare player has clip 2, then fades on time (#1288)', async (t) => {
+  const m = await holdFade(t);
+  await m.click('#cutPlayBtn');
+  const first = m.active();
+  const spare = spareOf(m, first);
+  assert.match(spare.dataset.url, /\/sources\/s2\?/, 'the spare player opens clip 2');
+  first.__media.loaded(600);
+  await m.page.settle();
+  assert.equal(first.__media.currentTime, 15, 'at clip 1\'s start');
+  assert.equal(first.__media.paused, true, 'clip 1 waits for clip 2');
+  assert.equal(m.$('#screenMsg').textContent, 'Buffering…');
+  assert.equal(m.$('#cutPlayBtn').textContent, 'Stop', 'the play is on');
+  t.mock.timers.tick(3000);
+  await m.page.settle();
+  assert.equal(first.__media.paused, true, 'still waiting');
+  spare.__media.loaded(600); // clip 2 is there
+  await m.page.settle();
+  assert.equal(first.__media.paused, false, 'clip 1 plays');
+  assert.equal(spare.__media.currentTime, 100);
+  assert.equal(m.$('#screenMsg').textContent, '');
+  await advance(m, first, 17.8);
+  assert.match(m.live(), /Playing clip 2 of 2/);
+  assert.equal(m.active(), spare, 'the Fade runs on the spare player');
+  assert.equal(first.__media.paused, false, 'under the outgoing clip');
+  assert.equal(m.$('#cutRollMsg').textContent, '', 'no note of a missed Fade');
+  t.mock.timers.tick(5000); // the hold's cap is gone with it
+  await m.page.settle();
+  assert.equal(m.active(), spare);
+  await m.click('#cutPlayBtn'); // Stop
+});
+
+test('a spare player already ready with clip 2 holds nothing (#1288)', async (t) => {
+  const m = await holdFade(t);
+  const stageV = m.active();
+  spareOf(m, stageV).__media.readyState = 4; // as a file the browser opens at once
+  await m.click('#cutPlayBtn');
+  const first = m.active();
+  assert.equal(first, stageV);
+  assert.equal(first.__media.paused, false, 'clip 1 plays at once');
+  assert.notEqual(m.$('#screenMsg').textContent, 'Buffering…');
+  await m.click('#cutPlayBtn'); // Stop
+});
+
+test('a Fade within one file holds nothing: clip 1 plays at once and the late spare player still dips (#1288)', async (t) => {
+  const m = await holdFade(t, withSegments('h001', 'h002')); // both in a.mp4
+  await m.click('#cutPlayBtn');
+  const first = m.active();
+  first.__media.loaded(600); // the spare player is still opening the file
+  await m.page.settle();
+  assert.equal(first.__media.paused, false);
+  assert.notEqual(m.$('#screenMsg').textContent, 'Buffering…');
+  await advance(m, first, 17.8);
+  assert.notEqual(first.style.opacity, '', 'the dip of #1028');
+  await m.click('#cutPlayBtn'); // Stop
+});
+
+test('Stop, Escape, a play of the player and Cut mode\'s end drop the hold with its timer and listeners (#1288)', async (t) => {
+  const m = await holdFade(t);
+  const videos = [...m.d.querySelectorAll('.screen video')];
+  // the listeners the hold adds to the players: every one is removed again
+  const live = new Set();
+  for (const el of videos) {
+    const [add, remove] = [el.addEventListener, el.removeEventListener];
+    el.addEventListener = function (type, fn, ...rest) { live.add(fn); return add.call(this, type, fn, ...rest); };
+    el.removeEventListener = function (type, fn, ...rest) { live.delete(fn); return remove.call(this, type, fn, ...rest); };
+  }
+  const held = async () => {
+    await m.click('#cutPlayBtn');
+    const first = m.active();
+    first.__media.loaded(600);
+    await m.page.settle();
+    assert.equal(first.__media.paused, true, 'held');
+    assert.ok(live.size > 0, 'the hold listens');
+    t.mock.timers.tick(3000);
+    await m.page.settle();
+    return first;
+  };
+  const dropped = async (first, why) => {
+    assert.equal(live.size, 0, `${why}: no listener left`);
+    assert.notEqual(m.$('#screenMsg').textContent, 'Buffering…', why);
+    const plays = first.__media.calls.filter((c) => c === 'play').length;
+    t.mock.timers.tick(5000); // past the cap of the dropped hold
+    await m.page.settle();
+    assert.equal(first.__media.calls.filter((c) => c === 'play').length, plays, `${why}: no late play from its timer`);
+  };
+
+  let first = await held(); // 3 s into the hold
+  await m.click('#cutPlayBtn'); // Stop
+  assert.equal(live.size, 0, 'Stop: no listener left');
+  first = await held(); // a new play holds afresh: 6 s after the first, whose timer is gone
+  assert.equal(first.__media.paused, true, 'a new play has its own 5 s');
+  await m.click('#cutPlayBtn'); // Stop
+  await dropped(first, 'Stop');
+
+  first = await held();
+  await m.key(m.d.body, 'Escape');
+  assert.equal(m.$('#cutPlayBtn').textContent, 'Play across the cut');
+  await dropped(first, 'Escape');
+
+  first = await held();
+  await m.key(m.d.body, ' '); // Space plays clip 1 now, as without the hold
+  assert.equal(first.__media.paused, false);
+  assert.equal(m.$('#cutPlayBtn').textContent, 'Stop', 'the play goes on');
+  assert.equal(live.size, 0, 'Space: no listener left');
+  await m.click('#cutPlayBtn'); // Stop
+
+  first = await held();
+  await m.click(m.clipBtn()); // Clip mode
+  await dropped(first, 'leaving Cut mode');
+});
+
+test('a seek away from clip 1\'s start ends the hold and plays from there (#1288)', async (t) => {
+  const m = await holdFade(t);
+  await m.click('#cutPlayBtn');
+  const first = m.active();
+  first.__media.loaded(600);
+  await m.page.settle();
+  assert.equal(first.__media.paused, true);
+  first.currentTime = 16;
+  await m.page.settle();
+  assert.equal(first.__media.paused, false);
+  await m.click('#cutPlayBtn'); // Stop
+});
+
+test('the reply to the probe of clip 2\'s source opens it in the spare player at once, not at the next poll (#1288)', async (t) => {
+  const p = withOtherFile('h002', 'h001', 'h002');
+  const b = p.sources[1];
+  b.status = 'unknown';
+  const m = await inCut(t, {
+    project: p,
+    routes: {
+      'GET /api/projects/p1': () => p,
+      'POST /api/projects/p1/sources/s2/prepare': () => { b.status = 'ready'; return { status: 'ready' }; },
+    },
+  });
+  m.t = t;
+  await m.click('#cutTransition button[data-value=fade]');
+  await m.click('#cutPlayBtn');
+  const first = m.active();
+  first.__media.loaded(600);
+  await m.page.settle();
+  assert.ok(m.page.requests.some((r) => r.method === 'POST' && r.path === '/api/projects/p1/sources/s2/prepare'), 'the source is probed');
+  const spare = spareOf(m, first);
+  assert.match(spare.dataset.url ?? '', /\/sources\/s2\?/, 'clip 2 opens before any 2 s poll');
+  assert.equal(first.__media.paused, true, 'clip 1 holds for it');
+  spare.__media.loaded(600);
+  await m.page.settle();
+  assert.equal(first.__media.paused, false);
   await m.click('#cutPlayBtn'); // Stop
 });
 

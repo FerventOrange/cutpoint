@@ -179,9 +179,11 @@ WAV_HEADER = 44
 MIX_FILE = "audio16k-tracks.json"
 # Written next to the analysis WAV once it is read on the container's clock (a gap in the
 # timestamps is silence, ffmpeg_utils.AUDIO_CLOCK, #1056); a WAV without it is checked once.
-# Version 2: an MPEG-TS/PS WAV keeps the delay of audio that starts after the video (#1064)
+# Version 2: an MPEG-TS/PS WAV keeps the delay of audio that starts after the video (#1064).
+# Version 3: a WAV mixing several tracks keeps the delay of a track that starts after another
+# (#1724)
 CLOCK_FILE = "audio16k-clock.json"
-CLOCK_VERSION = 2
+CLOCK_VERSION = 3
 # A TS/PS WAV of an older version is extracted again when its audio starts this much (s) or more
 # after the video: it starts that much early (#1064)
 CLOCK_DELAY_S = 0.1
@@ -515,7 +517,9 @@ def _audio_clock(
     reported, is kept.
     A WAV of an MPEG-TS/PS whose audio starts :data:`CLOCK_DELAY_S` or more after the video,
     made before :data:`CLOCK_VERSION` 2, left out that delay (:func:`_delay_lost`): it is
-    removed the same way. Otherwise :data:`CLOCK_FILE` is written, so the check is made once.
+    removed the same way, as is a WAV made before version 3 that mixes a track starting
+    :data:`CLOCK_DELAY_S` or more after another one (:func:`_offset_lost`). Otherwise
+    :data:`CLOCK_FILE` is written, so the check is made once.
     ``info`` is the probe of the file the WAV is read from (the copy of a repaired source);
     the WAV is measured against the end of the ``tracks`` it mixes (:func:`_audio_end`).
     """
@@ -524,7 +528,8 @@ def _audio_clock(
         return
     mark = cdir / CLOCK_FILE
     record = (cache.load_json(mark) or {}) if mark.exists() else None
-    if isinstance(record, dict) and record.get("version") == CLOCK_VERSION:
+    version = record.get("version") if isinstance(record, dict) else None
+    if version == CLOCK_VERSION:
         return
     if record is None:  # before the clock file: the gap check
         short = (_audio_end(info, tracks) - offset) - wav_duration(wav)
@@ -533,9 +538,15 @@ def _audio_clock(
             why = f"left out {short:.1f} s where the timestamps jump"
             _purge_audio(src, cdir, why, extra=(READ_ERRORS_FILE,))
             return  # gone: its extract writes the record; kept: the next run checks again
-    delay = _delay_lost(src, info)
-    if delay:
-        _purge_audio(src, cdir, f"started {delay:.2f} s early (its sound starts after the picture)")
+    if not (isinstance(version, int) and version >= 2):
+        delay = _delay_lost(src, info)
+        if delay:
+            why = f"started {delay:.2f} s early (its sound starts after the picture)"
+            _purge_audio(src, cdir, why)
+            return
+    lost = _offset_lost(info, offset, tracks)
+    if lost:
+        _purge_audio(src, cdir, f"put an audio track {lost:.2f} s early (it starts later)")
         return
     _write_clock(cdir)
 
@@ -549,6 +560,23 @@ def _delay_lost(src: Path, info: MediaInfo) -> float:
         return 0.0
     repaired = stage.timeline_copy(str(remap_source(src))) is not None
     return delay if ts_clock(info) or repaired else 0.0
+
+
+def _offset_lost(info: MediaInfo, offset: float, tracks: Sequence[int] | None) -> float:
+    """How far (s) an analysis WAV of ``info`` read from ``offset``, made before
+    :data:`CLOCK_VERSION` 3, put a track it mixes early: the mix lined its ``tracks`` (None:
+    every track) up at their first samples, so a track that starts :data:`CLOCK_DELAY_S` or more
+    after another one lost that delay (#1724); 0 otherwise, one track included."""
+    starts = info.astarts
+    picked = [
+        max(starts[i], offset)
+        for i in (range(len(starts)) if tracks is None else tracks)
+        if i < len(starts)
+    ]
+    if len(picked) < 2:
+        return 0.0
+    lost = max(picked) - min(picked)
+    return lost if lost >= CLOCK_DELAY_S else 0.0
 
 
 def _write_clock(cdir: Path) -> None:
@@ -2713,7 +2741,6 @@ def analyze(
     ocr_det_skip: bool | None = None,
     crash_moments: bool = True,
     footage: category.FootageVision | None = None,
-    vision_time_share: float | None = None,
     telemetry_fallback: bool = True,
     reranked: dict[str, Any] | None = None,
     rerank_backup: str | None = None,
@@ -2792,9 +2819,6 @@ def analyze(
             ``settings.crash_moments`` false, which :func:`~cutpoint.reanalyze.reanalyze` keeps.
         footage: The caller's :class:`~cutpoint.category.FootageVision` for ``--style auto``
             (shared with its own detection; not closed here). None: one of this run.
-        vision_time_share: The vision step's time cap, a share of the analysis before it
-            (:func:`~cutpoint.vision_step.vision_budget`); None = ``vision_time_share`` in
-            config.json.
         telemetry_fallback: An action-cam ``style`` (built-in or a style file over it) whose
             sources all lack camera telemetry (:func:`has_telemetry`) runs as ``action``
             instead, recorded as ``settings.style_requested`` and ``settings.style_fallback``
@@ -2859,16 +2883,12 @@ def analyze(
             layers=layers,
             skip=skip,
             earlier_total_s=earlier_total_s,
-            recorded_total_s=reanalyze.project_total_s(out_dir)
-            if earlier_total_s is None
-            else None,
             detection=detection,
             batch_size=batch_size,
             visual_index=bool(visual_index),
             ocr_det_skip=bool(ocr_det_skip),
             crash_moments=crash_moments,
             footage=footage,
-            vision_time_share=vision_time_share,
             telemetry_fallback=telemetry_fallback,
             reranked=reranked,
             rerank_backup=rerank_backup,
@@ -2905,16 +2925,12 @@ class AnalyzeOptions:
     layers: bool
     skip: Collection[str]
     earlier_total_s: float | None
-    # the longest analysis the project recorded (``timings.total_s`` or
-    # ``timings.analysis_max_s``, :func:`~cutpoint.reanalyze.project_total_s`; vision budget)
-    recorded_total_s: float | None
     detection: dict[str, Any] | None
     batch_size: int
     visual_index: bool
     ocr_det_skip: bool
     crash_moments: bool
     footage: category.FootageVision | None
-    vision_time_share: float | None
     telemetry_fallback: bool
     reranked: dict[str, Any] | None
     rerank_backup: str | None
@@ -3556,9 +3572,7 @@ def _rank_results(
         ollama_url=opts.ollama_url,
         ollama_model=opts.ollama_model,
         batch_size=opts.batch_size,
-        vision_time_share=opts.vision_time_share,
         earlier_total_s=opts.earlier_total_s,
-        recorded_total_s=opts.recorded_total_s,
         ids=opts.ids,
     )
 
@@ -3589,11 +3603,6 @@ def _write_outputs(
     else:  # a re-rank: the analysis itself took what it took the first time
         timings["total_s"] = earlier_total_s
         timings["rerank_s"] = took
-    # the longest analysis time of the project so far (#1479), for the vision budget of a later
-    # run over cached sources; read before highlights.json is replaced. A re-analysis
-    # ran an analysis of ``took`` too, whatever total_s keeps.
-    earlier = reanalyze.project_total_s(out_dir)
-    timings["analysis_max_s"] = max(timings["total_s"], took, earlier or 0.0)
     # Text mode's line endings, as a plain write_text gave them; highlights.json last, so
     # the commit renames it last.
     cache.save_bytes(out_dir / TRANSCRIPT, transcript.replace("\n", os.linesep).encode("utf-8"))
@@ -3628,11 +3637,9 @@ def rank_parts(
     ollama_url: str | None,
     ollama_model: str | None,
     batch_size: int,
-    vision_time_share: float | None,
     earlier_total_s: float | None,
     ids: Mapping[tuple[str, float, float], str] | None = None,
     vision_cache_only: bool = False,
-    recorded_total_s: float | None = None,
 ) -> Any:
     """The ranking tail of an analysis: the candidates of ``parts`` (picked already) ranked
     into ``hl`` (a highlights.json object with its ``settings`` and ``timings``), in place.
@@ -3641,11 +3648,8 @@ def rank_parts(
     the project's crashes.json (``crash_moments``, any style but action-cam), the records, the
     bonus stage of the project's events.json (menu time, then :func:`rescore`: nominees,
     widening, bonus), the ``vision`` step (the rating of the default edit and the band
-    below its cut, blended in and clamped; its time budget counts from ``t_start``, or
-    ``earlier_total_s`` for a re-rank (at least the floor); an analysis at least
-    ``recorded_total_s``, the longest analysis the project recorded (``timings.total_s`` or
-    ``timings.analysis_max_s``, :func:`~cutpoint.reanalyze.project_total_s`), and the floor,
-    :func:`~cutpoint.vision_step.vision_budget`), the final order with the ids ``h001``... and
+    below its cut, blended in and clamped; ``earlier_total_s`` marks a re-rank,
+    :func:`~cutpoint.vision_step.vision_step`), the final order with the ids ``h001``... and
     ``settings.last_candidate_id``, and the visual pool. It writes no file.
 
     ``parts`` are one per entry of ``hl["sources"]``, in that order (a candidate's
@@ -3695,10 +3699,8 @@ def rank_parts(
         ollama_url=ollama_url,
         ollama_model=ollama_model,
         batch_size=batch_size,
-        vision_time_share=vision_time_share,
         earlier_total_s=earlier_total_s,
         vision_cache_only=vision_cache_only,
-        recorded_total_s=recorded_total_s,
     )
 
     cands = hl["candidates"]

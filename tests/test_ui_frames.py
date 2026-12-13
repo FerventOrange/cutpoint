@@ -789,7 +789,8 @@ def test_envelope_ffmpeg_mixes_every_audio_track() -> None:
     one = audio_envelope.ffmpeg_args("a.mp4")
     assert "-filter_complex" not in one
     two = audio_envelope.ffmpeg_args("a.mp4", 2)
-    assert two[two.index("-filter_complex") + 1].startswith("[0:a:0][0:a:1]amix=inputs=2")
+    mix = ffmpeg_utils.clocked_mix((0, 1), clock=ffmpeg_utils.PCM_MIX_CLOCK)
+    assert two[two.index("-filter_complex") + 1] == f"{mix}[a]"  # each on the clock (#1724)
     assert two[two.index("-map") + 1] == "[a]"
 
 

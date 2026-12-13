@@ -28,6 +28,7 @@ from cutpoint.ffmpeg_utils import MediaInfo, pcm_float, read_pcm_window, wav_dur
 from cutpoint.transcribe import (
     filter_hallucinations,
     flat_words,
+    hallucination_verdicts,
     shift_segments,
     split_markers,
     transcript_name,
@@ -242,6 +243,25 @@ def source_segments(
         segments, _ = filter_hallucinations(segments)
         out.extend(shift_segments(split_markers(segments), p.offset))
     return out if found else None
+
+
+def source_markers(src: Path, language: str | None = None) -> list[dict[str, Any]]:
+    """The non-speech markers (``[Music]``, ``(laughs)``) of the cached transcript of ``src`` in
+    absolute time, also those of segments the hallucination filter drops (``source_segments``
+    loses them); [] when untranscribed. Each is ``{"start", "end", "text", "dropped"}``:
+    ``dropped`` is None when its segment survived the filter, else why it was dropped
+    (:func:`cutpoint.transcribe.hallucination_verdicts`: ``"repeat"`` or ``"score"``)."""
+    out: list[dict[str, Any]] = []
+    for p in parts(src):
+        f = _transcript_file(p.cdir, language)
+        segments = cache.load_json(f) if f is not None else None
+        if segments is None:
+            continue
+        verdicts = hallucination_verdicts(segments)
+        split = shift_segments(split_markers(segments), p.offset)
+        for seg, why in zip(split, verdicts, strict=True):
+            out.extend({**m, "dropped": why} for m in seg.get("markers", []))
+    return sorted(out, key=lambda m: m["start"])
 
 
 def source_words(src: Path, language: str | None = None) -> list[dict[str, Any]] | None:

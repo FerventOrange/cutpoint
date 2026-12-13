@@ -454,11 +454,16 @@ class Turn(Prompting, ToolCalls, Proposing):
     def _read_intent(self) -> None:
         """Join the model's reading of the message (:class:`IntentReader`) to the regexes' in
         :attr:`intent` (:func:`intent.merge`), before the chat loop. No reader, or no reading (an
-        error, the deadline, an invalid reply, a cancel): the regexes' reading stands."""
-        if self.reader is None:
-            return
-        model = self.reader.read(self.text, cancelled=lambda: self.status != "running")
-        self.intent = intent.merge(self.intent, model)
+        error, the deadline, an invalid reply, a cancel): the regexes' reading stands.
+
+        A message that gives a length (also one only the reader found) is not offered
+        ``preview_ranking``, even with a ranking or style word: its tool, rules and schema
+        entry all follow :attr:`_styles` (#1371). Other edit asks keep it."""
+        if self.reader is not None:
+            model = self.reader.read(self.text, cancelled=lambda: self.status != "running")
+            self.intent = intent.merge(self.intent, model)
+        if self.intent.target_seconds:
+            self._styles = []
 
     def _ask(self, messages: list[dict[str, Any]], json_mode: bool, closing: bool = False) -> Reply:
         """One reply. A model that refuses the sheets sent (:func:`watch.rejected_image`) is

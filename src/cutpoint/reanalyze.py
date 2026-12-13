@@ -109,25 +109,9 @@ def _seconds(value: object) -> float | None:
 
 def earlier_total_s(hl: dict[str, Any]) -> float | None:
     """The ``timings.total_s`` of the analysis ``hl`` (a re-rank keeps it as its own), or None
-    without a finite one above 0 (#1479: an Infinity would lift the vision time cap)."""
+    without a finite one above 0 (#1479)."""
     timings = hl.get("timings")
     return _seconds(timings.get("total_s")) if isinstance(timings, dict) else None
-
-
-def project_total_s(project: Path) -> float | None:
-    """The longest analysis time ``project``'s highlights.json records: the larger of its
-    ``timings.total_s`` and ``timings.analysis_max_s`` (#1479: the vision budget of a fresh
-    analysis over cached sources), each only when finite and above 0; None without either."""
-    hl = cache.load_json(project / HIGHLIGHTS)
-    timings = hl.get("timings") if isinstance(hl, dict) else None
-    if not isinstance(timings, dict):
-        return None
-    found = [
-        t
-        for t in (_seconds(timings.get("total_s")), _seconds(timings.get("analysis_max_s")))
-        if t is not None
-    ]
-    return max(found) if found else None
 
 
 def project_backup_link(project: Path) -> str | None:

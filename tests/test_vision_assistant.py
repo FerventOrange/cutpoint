@@ -528,9 +528,7 @@ def test_three_moments_of_empty_replies_stop_the_rating_with_one_warning(
     assert rater.available()
     cands = moments(6)
     with caplog.at_level(logging.WARNING, logger="cutpoint.vision"), jsonout.run("x") as res:
-        out = vision_step._rate_vision(
-            cands, rater, get_style("gaming"), None, 0, deadline=float("inf")
-        )
+        out = vision_step._rate_vision(cands, rater, get_style("gaming"), None, 0)
     assert len(provider.sent) == 7 and provider.texts == []
     assert rater.stopped and rater.asked == 4
     assert cands[0]["signals"]["vision"] == 8.0 and out.used

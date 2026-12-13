@@ -25,7 +25,7 @@ from cutpoint.encode import BT709_TAGS, TV_RANGE, preview_filter, still_filter
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
     VideoEncoder,
-    audio_mix_filter,
+    clocked_mix,
     grab_images,
     probe,
     ts_clock,
@@ -61,6 +61,9 @@ PROXY_FPS_MAX = 30
 # libx264's size, so it needs no cap. AMF was not measured (no Windows machine): AMF proxies
 # stay on libx264 (Media._gpu_encoder).
 PROXY_GPU_QUALITY = 32  # NVENC CQ; the same number as QP for VAAPI
+# A source whose audio tracks start this far (s) or more apart has proxies of a key of their
+# own: one made before each track was put on the clock lost the later track's delay (#1724)
+PROXY_TRACK_OFFSET_S = 0.1
 PROXY_NVENC_RATE = ["-maxrate", "1500k", "-bufsize", "3000k"]
 # Window proxies (#323): while the whole proxy builds, the focused moment plays from a short
 # proxy of [start - BEFORE, end + AFTER], its edges rounded outward to STEP so nearby requests
@@ -103,7 +106,8 @@ def proxy_args(
     lo: float | None = None,
     hi: float | None = None,
 ) -> list[str]:
-    """ffmpeg command for a 720p H.264/AAC preview; several audio tracks are mixed as in exports.
+    """ffmpeg command for a 720p H.264/AAC preview; several audio tracks are mixed as in exports,
+    each on the container's clock first, so a track that starts later keeps its delay (#1724).
 
     ``encoder``: a GPU encoder (NVENC, VAAPI or AMF), else libx264. Decoding stays on the CPU:
     ``-hwaccel cuda`` halved the CPU time but made the build two to three times slower on an RTX 3080.
@@ -111,8 +115,11 @@ def proxy_args(
     Rec.709, tagged so; full-range BT.601 becomes TV range, its tags kept). ``lo``/``hi``: only
     that part of the source, in seconds (a window proxy, whose 0 is ``lo``).
     """
-    mix = audio_mix_filter(audio_streams)
-    audio = ["-filter_complex", f"{mix}[a]", "-map", "[a]"] if mix else ["-map", "0:a:0?"]
+    audio = (
+        ["-filter_complex", f"{clocked_mix(range(audio_streams))}[a]", "-map", "[a]"]
+        if audio_streams > 1
+        else ["-map", "0:a:0?"]
+    )
     video = (
         [*encoder.args(PROXY_GPU_QUALITY), *(PROXY_NVENC_RATE if encoder.kind == "nvenc" else [])]
         if encoder
@@ -275,6 +282,8 @@ class Media:
         # key -> still_filter of its stills (#412, #441): also for a source the browser plays
         # as is
         self.still_color: dict[str, str] = {}
+        # keys of sources whose audio tracks start PROXY_TRACK_OFFSET_S or more apart (#1724)
+        self.offset_tracks: set[str] = set()
         # source path -> whether the probed file the browser plays as is is a fragmented MP4
         # (#1014), for the page's slow-start notice; the last probe of that path wins
         self.fragmented: dict[str, bool] = {}
@@ -328,6 +337,8 @@ class Media:
             )
             color = preview_filter(i)
             self.still_color[key] = still_filter(i)
+            if len(i.astarts) > 1 and max(i.astarts) - min(i.astarts) >= PROXY_TRACK_OFFSET_S:
+                self.offset_tracks.add(key)
             self.fragmented[str(real)] = ok and fragmented_mp4(real)
             self.probed[key] = (ok, i.duration, i.audio_streams, "" if ok else color)
         except (FFmpegError, OSError, ValueError, KeyError):
@@ -340,12 +351,14 @@ class Media:
     def _proxy_key(self, key: str | None) -> str | None:
         """The key naming a source's proxies (whole, windows, builds): its content key, mixed
         with the colour filter of a probed source that has one (HDR, BT.2020, full-range
-        BT.601), so a changed filter rebuilds its proxies while the others keep their names.
-        Never runs ffprobe."""
+        BT.601), so a changed filter rebuilds its proxies while the others keep their names;
+        also with a mark for a source whose audio tracks start apart, whose proxies made before
+        #1724 lost a track's delay. Never runs ffprobe."""
         res = self.probed.get(key) if key else None
-        if res is None or not res[3]:
+        tag = (res[3] if res else "") + ("|tracks-clock" if key in self.offset_tracks else "")
+        if not tag:
             return key
-        return hashlib.sha1(f"{key}|{res[3]}".encode()).hexdigest()[:16]
+        return hashlib.sha1(f"{key}|{tag}".encode()).hexdigest()[:16]
 
     def _lookup(
         self, real: Path, key: str | None = None

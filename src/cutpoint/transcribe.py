@@ -867,7 +867,16 @@ def filter_hallucinations(segments: list[Segment]) -> tuple[list[Segment], int]:
     Returns:
         The kept segments and the number dropped.
     """
-    kept: list[Segment] = []
+    verdicts = hallucination_verdicts(segments)
+    kept = [seg for seg, why in zip(segments, verdicts, strict=True) if why is None]
+    return kept, len(segments) - len(kept)
+
+
+def hallucination_verdicts(segments: list[Segment]) -> list[str | None]:
+    """Why :func:`filter_hallucinations` drops each of ``segments``: ``"repeat"`` (a repeated
+    short phrase, or the same short text 3+ times in a row), ``"score"`` (its logprob,
+    no-speech or compression fields) or None (kept)."""
+    out: list[str | None] = []
     run_text, run_len = "", 0
     for seg in segments:
         text = _norm_text(seg.get("text", ""))
@@ -878,15 +887,34 @@ def filter_hallucinations(segments: list[Segment]) -> tuple[list[Segment], int]:
         no_speech = seg.get("no_speech_prob")
         compression = seg.get("compression_ratio")
         if _is_repeat_loop(seg.get("text", "")) or (short and run_len >= 3):
-            continue
-        if logprob is not None and (
-            logprob < MIN_AVG_LOGPROB
-            or (
-                no_speech is not None and no_speech > NO_SPEECH_PROB and logprob < NO_SPEECH_LOGPROB
+            out.append("repeat")
+        elif (
+            logprob is not None
+            and (
+                logprob < MIN_AVG_LOGPROB
+                or (
+                    no_speech is not None
+                    and no_speech > NO_SPEECH_PROB
+                    and logprob < NO_SPEECH_LOGPROB
+                )
             )
-        ):
-            continue
-        if compression is not None and compression > MAX_COMPRESSION:
-            continue
-        kept.append(seg)
-    return kept, len(segments) - len(kept)
+        ) or (compression is not None and compression > MAX_COMPRESSION):
+            out.append("score")
+        else:
+            out.append(None)
+    return out
+
+
+_SILENCE_MARKERS = ("silence", "pause", "blankaudio", "nospeech", "quiet")
+
+
+def is_silence_marker(text: str) -> bool:
+    """Whether a marker's text (``[silence]``, ``(pause)``, ``[BLANK_AUDIO]``) says nothing was
+    heard."""
+    inner = _norm_text(re.sub(r"[\[\]()*_]", " ", text)).replace(" ", "")
+    return inner in _SILENCE_MARKERS
+
+
+def is_laugh_marker(text: str) -> bool:
+    """Whether a marker's text is one for laughing (``[laughter]``, ``(laughs)``)."""
+    return _LAUGH_MARKER.search(text) is not None

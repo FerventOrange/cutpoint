@@ -339,17 +339,26 @@ def check_reply_forbid(want: str, out: dict[str, Any]) -> str | None:
     return f"reply says {m.group(0)!r}" if m else None
 
 
+def _tool_events(out: dict[str, Any]) -> list[dict[str, Any]]:
+    """The turn's tool calls; a ranking card is a ``preview_ranking`` call that showed one."""
+    return [
+        {**e, "kind": "tool", "name": "preview_ranking"} if e.get("kind") == "ranking" else e
+        for e in out["events"]
+        if e.get("kind") in ("tool", "ranking")
+    ]
+
+
 def _tool_matches(spec: dict[str, Any], event: dict[str, Any]) -> bool:
-    return event.get("kind") == "tool" and all(event.get(k) == v for k, v in spec.items())
+    return all(event.get(k) == v for k, v in spec.items())
 
 
 def check_tools_required(want: list[dict[str, Any]], out: dict[str, Any]) -> str | None:
-    missing = [s for s in want if not any(_tool_matches(s, e) for e in out["events"])]
+    missing = [s for s in want if not any(_tool_matches(s, e) for e in _tool_events(out))]
     return f"no tool call like {missing}" if missing else None
 
 
 def check_tools_forbidden(want: list[str], out: dict[str, Any]) -> str | None:
-    used = sorted({e.get("name") for e in out["events"] if e.get("kind") == "tool"} & set(want))
+    used = sorted({e.get("name") for e in _tool_events(out)} & set(want))
     return f"called {used}" if used else None
 
 

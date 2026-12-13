@@ -235,7 +235,10 @@
     "length_after": {
      "min": 50,
      "max": 70
-    }
+    },
+    "ops_required": [
+     "fit_to"
+    ]
    }
   },
   {
@@ -497,7 +500,10 @@
     "length_after": {
      "min": 105,
      "max": 135
-    }
+    },
+    "ops_required": [
+     "fit_to"
+    ]
    },
    "tags": [
     "control"
@@ -555,6 +561,21 @@
    }
   },
   {
+   "id": "tk-podcast-funny-first-rerank",
+   "group": "talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "show me the funny bits first",
+   "expect": {
+    "outcome": "no_proposal",
+    "tools_required": [
+     {
+      "name": "preview_ranking"
+     }
+    ]
+   }
+  },
+  {
    "id": "tk-podcast-add-dead-twin",
    "group": "talk",
    "fixture": "podcast_talk",
@@ -580,7 +601,10 @@
      "min": 75,
      "max": 105
     },
-    "no_mid_word": true
+    "no_mid_word": true,
+    "ops_required": [
+     "fit_to"
+    ]
    }
   },
   {
@@ -631,6 +655,26 @@
     "length_delta": {
      "max": -60
     },
+    "no_mid_word": true,
+    "ops_required": [
+     "shorten"
+    ]
+   }
+  },
+  {
+   "id": "tk-news-second-clip-10s",
+   "group": "talk",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "make the second clip 10 seconds",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": null
+    },
+    "ops_required": [
+     "shorten"
+    ],
     "no_mid_word": true
    }
   },
@@ -1148,11 +1192,10 @@
      "fit_to"
     ],
     "length_after": {
-     "min": 89,
-     "max": 91
+     "min": 87.3,
+     "max": 90.05
     }
    },
-   "xfail": "#1370: planned scalpel tool, not in AI Chat yet",
    "tags": [
     "scalpel"
    ]
@@ -1169,12 +1212,11 @@
      "fit_to"
     ],
     "length_after": {
-     "min": 44,
-     "max": 46
+     "min": 43.65,
+     "max": 45.05
     },
     "no_mid_word": true
    },
-   "xfail": "#1370: planned scalpel tool, not in AI Chat yet",
    "tags": [
     "scalpel"
    ]
@@ -1553,7 +1595,10 @@
     "length_after": {
      "min": 51,
      "max": 69
-    }
+    },
+    "ops_required": [
+     "fit_to"
+    ]
    },
    "tags": [
     "set_output"

@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import ANY
 
 import cv2
 import numpy as np
@@ -279,6 +280,34 @@ def _discover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kw: Any) -> dic
     return discover.discover_regions([], tmp_path / "disc", "zonewar", **kw)
 
 
+def test_a_never_answering_model_leaves_the_discovery_marked_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The T run of #1086: every call times out; the rules make the preset, two calls are sent
+    and the discovery names both vision steps as cut short."""
+    from cutpoint.events import hud_map  # noqa: PLC0415
+
+    sent: list[Any] = []
+
+    def describe(*_a: Any, **kw: Any) -> None:
+        sent.append(kw.get("timeout"))
+        rater.timed_out = True
+
+    rater = _rater(describe=describe)
+    calls = feed_labels.VisionCalls(rater)
+    plain = _discover(tmp_path / "plain", monkeypatch)
+    _write_frames(tmp_path / "t" / "disc" / "frames")
+    got = _discover(
+        tmp_path / "t",
+        monkeypatch,
+        labeler=feed_labels.make_labeler(rater, calls),
+        hud_mapper=hud_map.make_mapper(rater, None, calls),
+    )
+    assert len(sent) == feed_labels.MAX_TIMEOUTS_IN_A_ROW
+    assert got["discovery"]["vision_incomplete"] == ["HUD map", "feed labels"]
+    assert got["regions"] == plain["regions"] and "label_v" not in got["discovery"]
+
+
 def test_without_labels_the_rules_decide_as_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -376,7 +405,7 @@ def test_an_outside_notice_the_model_labelled_carries_its_label(
     assert all("label" not in r for r in unlabelled["regions"])
 
 
-def test_a_call_that_times_out_stops_the_labelling(tmp_path: Path) -> None:
+def test_two_calls_in_a_row_that_time_out_stop_the_labelling(tmp_path: Path) -> None:
     _write_frames(tmp_path / "frames")
     seen: list[Any] = []
 
@@ -389,8 +418,31 @@ def test_a_call_that_times_out_stops_the_labelling(tmp_path: Path) -> None:
     rater = _rater(describe=describe)
     proposals = [_prop(f"feed{i}", "feed", 0.5, x=1500, y=100 + 100 * i) for i in range(4)]
     assert feed_labels.make_labeler(rater)(proposals, FRAMES, tmp_path / "frames") == {}
-    assert len(seen) == 1  # the next call would time out too: not sent
+    # the first timed-out crop is skipped; after the second in a row nothing more is sent
+    assert len(seen) == feed_labels.MAX_TIMEOUTS_IN_A_ROW
     assert rater.load_ctx == [feed_labels.LABEL_NUM_CTX]  # the call does not reload the model
+
+
+def test_a_timed_out_call_skips_its_proposal_and_an_answer_resets_the_count(
+    tmp_path: Path,
+) -> None:
+    _write_frames(tmp_path / "frames")
+    replies = iter([None, {"text_in_box": "", "label": "chat"}, None] + [None] * 10)
+    seen: list[Any] = []
+
+    def describe(*_a: Any, **_kw: Any) -> dict[str, str] | None:
+        reply = next(replies)
+        seen.append(reply)
+        rater.timed_out = reply is None
+        return reply
+
+    rater = _rater(describe=describe)
+    calls = feed_labels.VisionCalls(rater)
+    proposals = [_prop(f"feed{i}", "feed", 0.5, x=1500, y=100 + 100 * i) for i in range(4)]
+    labels = feed_labels.make_labeler(rater, calls)(proposals, FRAMES, tmp_path / "frames")
+    # timeout, answer (counted from zero again), timeout, timeout: stopped
+    assert len(seen) == 4 and list(labels.values()) == [{"label": "chat", "model": ANY}]
+    assert calls.timed_out_steps(tmp_path / "frames") == ["feed labels"]
 
 
 def test_a_model_on_the_cpu_only_is_not_asked(tmp_path: Path) -> None:
