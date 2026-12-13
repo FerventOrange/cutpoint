@@ -27,7 +27,9 @@ Vision points, OCR reads:
 * **Merge** (:func:`settle`, :func:`apply`). An element on a pixel proposal (IoU at least
   :data:`MATCH_IOU`) gives it its label (a kill feed: the feed region, as a ``kill_feed`` label
   of the feed labels does); one on no proposal becomes a region of its own, marked
-  ``"origin": "vision"``. With a vision kill feed, a rule-made feed elsewhere stays only when its
+  ``"origin": "vision"``. A kill feed with proposals mostly inside it (:data:`FEED_PART_SHARE`;
+  a feed discovery split at the icon between its names) is a region of its own over the map's
+  rectangle and those proposals, which are left out (#1706). With a vision kill feed, a rule-made feed elsewhere stays only when its
   OCR reads feed-like lines ("union, OCR judges"). The feed labels then ask only about the
   proposals the map did not settle.
 
@@ -55,6 +57,7 @@ from cutpoint.events.discover import (
     _icon_lines,
     _lines,
     _norm_text,
+    _padded,
     _picture,
     _picture_note,
     _px,
@@ -116,6 +119,15 @@ MAP_FRAMES = 3  # frames shown, one call each
 MAP_BUDGET = 60  # seconds the map adds to the feed labels' LABEL_BUDGET (one budget per game)
 NUM_PREDICT = 900  # reply tokens: about a dozen elements
 MATCH_IOU = 0.3  # boxes of one element (frames, proposals, preset regions) overlap this much
+# a proposal with at least this share of its area inside a confirmed kill feed's rectangle is a
+# part of that feed: the feed is read over the map's rectangle and its parts, and the parts are
+# left out (#1706)
+FEED_PART_SHARE = 0.5
+# bump when :func:`settle` makes a kill feed's region otherwise: an installed discovered preset
+# whose map confirmed a kill feed and whose ``discovery.feed_parts`` is older is discovered again
+# once (:mod:`cutpoint.events.discover_run`; the cached map and label answers are reused);
+# 1: a kill feed over the proposals it holds (#1706)
+FEED_PARTS_VERSION = 1
 MAX_AREA = 0.15  # a region (a banner: BANNER_MAX_AREA) covers at most this share of the picture
 BANNER_MAX_AREA = 0.25  # a banner covers at most this share (the largest real one: 0.078)
 PAD = 12  # reference px around the OCR boxes on a 16:9 frame, as discover._padded (#1571)
@@ -251,6 +263,35 @@ def _inside(r: Rect, zone: Rect) -> bool:
     """Whether the centre of ``r`` lies in ``zone``."""
     cx, cy = r[0] + r[2] / 2, r[1] + r[3] / 2
     return zone[0] <= cx <= zone[0] + zone[2] and zone[1] <= cy <= zone[1] + zone[3]
+
+
+def _area(r: Rect) -> int:
+    return max(0, r[2]) * max(0, r[3])
+
+
+def _share_inside(zone: Rect, r: Rect) -> float:
+    """The share of the area of ``r`` that lies inside ``zone``."""
+    w = min(zone[0] + zone[2], r[0] + r[2]) - max(zone[0], r[0])
+    h = min(zone[1] + zone[3], r[1] + r[3]) - max(zone[1], r[1])
+    area = r[2] * r[3]
+    return max(0, w) * max(0, h) / area if area > 0 else 0.0
+
+
+def _part_rect(p: dict[str, Any]) -> Rect:
+    """The rectangle proposal ``p`` is read in as a region: padded as
+    :func:`~cutpoint.events.discover.apply_labels` pads it (an outside notice is padded
+    already)."""
+    if (p.get("evidence") or {}).get("outside"):
+        return _rect(p)
+    return _rect(_padded(p, "feed"))
+
+
+def _in_picture(r: Rect, pic: Picture) -> Rect | None:
+    """The part of ``r`` on the picture ``pic`` (the whole frame on 16:9 footage); None when
+    none of it is."""
+    x0, y0 = max(r[0], pic.x), max(r[1], pic.y)
+    x1, y1 = min(r[0] + r[2], pic.x + pic.w), min(r[1] + r[3], pic.y + pic.h)
+    return clamp_box(x0, y0, x1 - x0, y1 - y0)
 
 
 def _covers(big: Rect, small: Rect) -> bool:
@@ -867,9 +908,19 @@ def settle(
         ``"from": "hud_map"``), new regions (``"origin": "vision"`` in the preset) for elements
         on no proposal (a player popup makes none: it only labels the feed, notice, score popup
         or other proposal it lies on, else the banner one, which then is no kill feed; a later
-        element on a proposal labelled the player's popup keeps that label and makes nothing),
-        and the chat, webcam and caption boxes. ``taken``: names in use (the
-        new regions' names are added).
+        element on a proposal labelled the player's popup keeps that label and makes nothing)
+        and for a kill feed with proposals at least :data:`FEED_PART_SHARE` inside its
+        rectangle (a feed discovery split into halves, #1706), and the chat, webcam and caption
+        boxes. ``taken``: names in use (the new regions' names are added).
+
+        Such a kill feed's region covers the map's rectangle and those proposals, its parts
+        (their rows the frames shown to the model missed; on the picture, the map's rectangle
+        alone when that is too large). The parts are those of the map's rectangle, found once;
+        they and any other proposal on it (IoU at least :data:`MATCH_IOU`, which does not grow
+        the region) are labelled ``kill_feed`` with ``"into"`` naming the region, so they are left out
+        (not read twice, not asked about again); no later element relabels them. The kill feeds
+        are settled largest first, and one mostly inside a feed region made before
+        (:data:`FEED_PART_SHARE`) is that feed.
     """
     labels: dict[str, dict[str, str]] = {}
     regions: list[Region] = []
@@ -890,7 +941,16 @@ def settle(
     # the player's popup first (no kill feed takes it), then the other wanted kinds: a proposal
     # a kill feed lies on keeps that label
     confirmed = [e for e in hud.get("elements") or [] if e.get("confirmed")]
-    for e in sorted(confirmed, key=lambda e: (e["kind"] in EXCLUDE, e["kind"] not in LABEL_ONLY)):
+    ordered = sorted(confirmed, key=lambda e: (e["kind"] in EXCLUDE, e["kind"] not in LABEL_ONLY))
+    # the kill feeds largest first, in their places: a smaller box inside one is that feed
+    big_first = iter(
+        sorted(
+            (e for e in ordered if e["kind"] == "kill_feed"),
+            key=lambda e: -_area(tuple(e.get("rect") or e["box"])),
+        )
+    )
+    ordered = [next(big_first) if e["kind"] == "kill_feed" else e for e in ordered]
+    for e in ordered:
         kind = e["kind"]
         if kind in EXCLUDE:
             excl.append(tuple(e["box"]))
@@ -908,6 +968,53 @@ def settle(
             continue
         if kind == "kill_feed" and _on_popup(rect, proposals, labels):
             continue  # the box the map also calls the player's popup: no feed region over it
+        if kind == "kill_feed" and any(
+            r.kind == "feed" and _share_inside(_rect(r), rect) >= FEED_PART_SHARE for r in regions
+        ):
+            continue  # inside a feed region this map made: that feed
+        if kind == "kill_feed":  # the map's rectangle is the feed; proposals in it are its parts
+            parts = [
+                p
+                for p in proposals
+                if fits[kind](p)
+                and p["name"] not in labels
+                and _share_inside(rect, _rect(p)) >= FEED_PART_SHARE
+            ]
+            if parts:
+                # the parts' rows the model's frames missed: the parts come from the map's
+                # rectangle alone, so the larger one takes in no further proposal
+                whole: Rect = rect
+                for p in parts:
+                    whole = _union(whole, _part_rect(p))
+                got = _in_picture(whole, pic)
+                if got is not None and not _too_large(got, kind, pic):
+                    e = e | {"rect": list(got)}
+                feed = new_region(e, _name(_BASE_NAMES[kind], taken), pic)
+                # a larger proposal over the map's box is that feed too: left out, not grown into
+                parts += [
+                    p
+                    for p in proposals
+                    if fits[kind](p)
+                    and p["name"] not in labels
+                    and p not in parts
+                    and iou(_rect(p), rect) >= MATCH_IOU
+                ]
+                for p in parts:
+                    labels[p["name"]] = {
+                        "label": LABEL_OF[kind],
+                        "model": model,
+                        "from": "hud_map",
+                        "into": feed.name,
+                    }
+                logger.info(
+                    "HUD map: the kill feed %s@%d,%d %dx%d is read as one region; %s left out "
+                    "(part of it)",
+                    feed.name,
+                    *_rect(feed),
+                    ", ".join(p["name"] for p in parts),
+                )
+                regions.append(feed)
+                continue
         on = [(iou(_rect(p), rect), p) for p in proposals if fits[kind](p)]
         if kind == "score":  # score proposals inside a wide readout are it: all labelled
             inner = [p for p in proposals if fits[kind](p) and _covers(rect, _rect(p))]
@@ -922,8 +1029,10 @@ def settle(
             on = [(iou(_rect(p), rect), p) for p in proposals if p["kind"] == "banner"]
             best = max(on, key=lambda t: t[0], default=None)
         if best is not None and best[0] >= MATCH_IOU:
-            # the player's popup keeps its label: an element on it labels nothing (#1571)
-            if labels.get(best[1]["name"], {}).get("label") != "player_popup":
+            # the player's popup keeps its label: an element on it labels nothing (#1571); so
+            # does a part of a kill feed region (#1706)
+            had = labels.get(best[1]["name"], {})
+            if had.get("label") != "player_popup" and not had.get("into"):
                 labels[best[1]["name"]] = {
                     "label": LABEL_OF[kind],
                     "model": model,
@@ -1114,6 +1223,24 @@ def top_up(
     disc = dict(data.get("discovery") or {}) if isinstance(data.get("discovery"), dict) else {}
     data["discovery"] = disc | {"hud_map": hud | {"top_up": changes | {"originals": originals}}}
     return data, changes
+
+
+def stale_feed_parts(data: Any) -> bool:
+    """Whether ``data`` is a discovered preset whose ``discovery.hud_map`` confirmed a kill feed
+    and whose ``discovery.feed_parts`` is not :data:`FEED_PARTS_VERSION` (made before the kill
+    feed took in the proposals it holds, #1706)."""
+    if not isinstance(data, dict) or data.get("source") != "discovered":
+        return False
+    disc = data.get("discovery")
+    if not isinstance(disc, dict) or disc.get("feed_parts") == FEED_PARTS_VERSION:
+        return False
+    hud = disc.get("hud_map")
+    if not isinstance(hud, dict):
+        return False
+    return any(
+        isinstance(e, dict) and e.get("kind") == "kill_feed" and e.get("confirmed")
+        for e in hud.get("elements") or []
+    )
 
 
 def stale_empty_map(hud: Any) -> bool:
