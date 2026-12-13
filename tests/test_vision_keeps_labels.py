@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-import cutpoint.analyze
 from conftest import needs_ffmpeg
 from cutpoint import cli, scorer, vision, vision_record, vision_step
 from cutpoint.styles import get_style
@@ -71,7 +70,6 @@ def test_analyze_with_vision_gives_the_labels_and_clip_names_of_a_run_without(
     video, home, monkeypatch
 ):
     monkeypatch.setattr(vision_step, "VisionRater", _HighRater)
-    monkeypatch.setattr(cutpoint.config, "vision_time_share", lambda: 1000.0)  # never capped
     assert cli.main(_argv(video, "plain")) == 0
     assert cli.main(_argv(video, "seen", "--vision")) == 0
     plain, seen = _load(home, "plain"), _load(home, "seen")
@@ -103,7 +101,6 @@ def test_a_candidate_keeps_its_label_whatever_the_rating(rating):
         get_style("action-cam"),
         None,
         0,
-        deadline=float("inf"),
     )
     assert c["label"] == "gaming-moment"
     assert c["vision_label"] == "big jump"
@@ -178,11 +175,10 @@ def test_the_vision_info_line_caps_a_long_model_label(caplog):
     with caplog.at_level("INFO", logger="cutpoint"):
         vision_step._rate_vision(
             [c],
-            _Long(),
+            _Long(),  # type: ignore[arg-type]
             get_style("action-cam"),
             None,
             0,
-            deadline=float("inf"),  # type: ignore[arg-type]
         )
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("vision 8.0")]
     assert lines and "x" * 41 not in lines[0] and "x" * 40 in lines[0]
