@@ -150,7 +150,14 @@ at most 15% of the screen (a banner 25%, and its text shows in at most half the 
 that overlaps a proposal names it, and a score readout names every score proposal at least half
 inside it (it is not
 asked again in the labels); one that does not becomes a region of its own (`"origin": "vision"`
-in the preset: `vision_feed`, `vision_score`, `vision_banner`, `replay`). With a vision kill feed,
+in the preset: `vision_feed`, `vision_score`, `vision_banner`, `replay`). A kill feed with
+proposals at least half inside its box (discovery can split a feed's rows at the icon between
+the names) becomes `vision_feed` over its box and those proposals (on the picture; its box alone
+when that would cover more than the kill feed's 15% cap), and those proposals are left out, so
+the feed is read once and in full. A discovered preset whose vision HUD map found a kill feed,
+made before this rule, is discovered again once when the vision model answers; the cached model
+answers are reused, the `preset_relabelled` warning names the old file, kept as
+`<game>.json.before-feedparts1`, and regions you edited by hand are only in that file. With a vision kill feed,
 a rule `feed` region in which OCR finds no feed lines becomes a `notice`, while a feed inside a
 chat box is labelled `chat` and left out (one in a webcam or caption box is labelled `other` and
 becomes a `notice`). A replay marker counts only when the discovery OCR
@@ -421,7 +428,7 @@ this keeps the region, labelled `chat`, but it is not read). Without it, or for 
 did not see, a chat shows far more different
 text lines than a kill feed, so a discovered feed region is judged by the distinct lines it read per
 hour over the whole OCR pass (text boxes read with low confidence or under 3 letters and digits are
-not counted):
+not counted, and a line read again with a few letters misread counts once):
 
 - 6000 lines per hour or more, on at least 10 minutes of footage: the region is chat and gives no
   events, except from log rows at its edge (see below). An INFO line says so.
@@ -436,7 +443,7 @@ chat. A preset made by discovery has `"source": "discovered"`; if you edit it by
 key and is still relabelled, so remove the key to stop it.
 
 A discovered region at the chat rate can also hold the game's log, above or below the chat. Its
-rows are split where the text height changes or where a row's own rate of distinct lines crosses the
+rows are split where the text height changes or where a row's own rate of lines crosses the
 chat rate, and a block of rows at the top or the bottom of the region that reads at a feed's rate
 keeps its events (one row only below the unsure rate). The other rows stay chat. A chat box that
 mixes log and chat lines in the same rows still goes wholly to chat, so those log events are lost.
@@ -444,9 +451,11 @@ A log whose rows are rarely on screen (a fading kill feed), chat faster than the
 row that never changes (a header, an input line), is not split off: the region goes wholly to chat.
 
 The OCR stats list each feed region under `feed_regions`: `label` (`chat` or `feed`),
-`lines_per_hour`, `lines`, `hours`, and `dropped`, the events removed from a chat region by type.
+`lines_per_hour`, `lines` (the distinct lines read), `merged` (those lines once the close OCR
+variants of one line, read again within 20 s, count once; `lines_per_hour` is of these), `hours`,
+and `dropped`, the events removed from a chat region by type.
 A chat region also has `bands`, its rows top to bottom: `y0` and `y1` (reference px), `text_h`,
-`lines`, `lines_per_hour` and `label` (`feed` or `unsure` for the rows whose events are kept, else
+`lines`, `merged`, `lines_per_hour` and `label` (`feed` or `unsure` for the rows whose events are kept, else
 `chat`).
 A kept region can also have `unsure`, `too_short` or `chat_like` (hand-made preset) set to true.
 The raw text stays in the raw OCR cache.

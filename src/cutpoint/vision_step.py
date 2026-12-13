@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cutpoint import config, default_fit, jsonout, pool_record, progress, scorer
+from cutpoint import default_fit, jsonout, pool_record, progress, scorer
 from cutpoint.config import remap_source
 from cutpoint.events.scoring import heard_laughter, rescore
 from cutpoint.styles import ACTION_CAM, ACTION_STYLES, Style
@@ -29,12 +29,13 @@ logger = logging.getLogger(__name__)
 # the vision band (#909): the default edit plus k below its cut, k = this share of the edit's
 # moments, at least VISION_BAND_MIN and at most VISION_BAND_MAX
 VISION_BAND_SHARE, VISION_BAND_MIN, VISION_BAND_MAX = 0.3, 2, 24
-# the least analysis time the vision budget measures against (#1479): an analysis over cached
-# sources takes seconds before vision, and a share of that is one call. At the default
-# vision_time_share (0.3) this is 90 s, about 40 calls of qwen3.5:9b at the ~2 s per call
-# measured in #1535 (about 25 on long sources read over the network) and more for a hosted
-# model; a default highlights edit plus the band below its cut needs about 11 to 26 ratings
-BUDGET_FLOOR_S = 300.0
+# the vision step's stuck-model check (#1708): a single rating call that takes longer than this
+# stops the rating; there is no limit on the run's total. The moments rated are the band
+# (:func:`vision_band`, cut to --vision-top), the same for the same ranking whatever the model's
+# speed or the cache; a call takes a few seconds (~2-7 s for qwen3.5:9b, #1535). The HTTP
+# timeouts are longer (Ollama 300 s per attempt, hosted at least 180 s) and cannot be cut short
+# here: a hung request ends at its timeout and the check then stops the rest
+VISION_CALL_LIMIT_S = 120.0
 
 
 def prior_group(base: str) -> str:
@@ -104,50 +105,17 @@ def vision_band(
     return (order if max_n is None else order[:max_n]), cut, k
 
 
-def vision_budget(
-    share: float,
-    pre_vision_s: float,
-    earlier_total_s: float | None,
-    recorded_total_s: float | None = None,
-) -> tuple[float, str]:
-    """The vision step's time budget (#909): ``share`` (``vision_time_share``) of the analysis
-    before it. A re-rank measures against the first analysis (``earlier_total_s``, its
-    ``timings.total_s``), as its own run before vision is mostly cached, or against
-    :data:`BUDGET_FLOOR_S` when that is larger. An analysis measures
-    against the largest of its own time before vision, ``recorded_total_s`` (the longest
-    analysis the project recorded, ``timings.total_s`` or ``timings.analysis_max_s``,
-    :func:`~cutpoint.reanalyze.project_total_s`; its sources' caches make this run's own time
-    short) and :data:`BUDGET_FLOOR_S` (#1479). Returns ``(budget_s, the name of
-    the base)``: ``"earlier_total_s"``, ``"pre_vision_s"``, ``"recorded_total_s"`` or
-    ``"floor"``."""
-    if earlier_total_s is not None:
-        if earlier_total_s >= BUDGET_FLOOR_S:
-            return share * earlier_total_s, "earlier_total_s"
-        return share * BUDGET_FLOOR_S, "floor"
-    bases = [(pre_vision_s, "pre_vision_s"), (BUDGET_FLOOR_S, "floor")]
-    if recorded_total_s is not None:
-        bases.insert(1, (recorded_total_s, "recorded_total_s"))
-    base_s, name = max(bases, key=lambda b: b[0])  # the first of equal ones
-    return share * base_s, name
-
-
-def cap_reached(now: float, deadline: float, calls: int) -> bool:
-    """Whether the vision time cap stops further model calls: at least one call was made and
-    the clock ``now`` is at or past the ``deadline``."""
-    return calls >= 1 and now >= deadline
-
-
 @dataclass
 class VisionOutcome:
     """What :func:`_rate_vision` did: ``used`` any rating applied; ``failed`` moments without a
-    rating (cache misses of a ``cache_only`` rater included); ``capped`` the time cap stopped
-    the model calls and ``skipped_by_cap`` moments were left unrated for it; ``centres`` per
-    prompt kind (:func:`rating_centres`); ``by_kind`` the moments rated per prompt kind."""
+    rating (cache misses of a ``cache_only`` rater included); ``skipped_by_limit`` moments left
+    unrated because a call over :data:`VISION_CALL_LIMIT_S` stopped the model calls;
+    ``centres`` per prompt kind (:func:`rating_centres`); ``by_kind`` the moments rated per
+    prompt kind."""
 
     used: bool = False
     failed: int = 0
-    capped: bool = False
-    skipped_by_cap: int = 0
+    skipped_by_limit: int = 0
     centres: dict[str, float] = field(default_factory=dict)
     by_kind: dict[str, int] = field(default_factory=dict)
 
@@ -174,17 +142,17 @@ def _rate_vision(
     activity: Prompts | None = None,
     batch_size: int = 0,
     *,
-    deadline: float,
     clock: Callable[[], float] = time.perf_counter,
 ) -> VisionOutcome:
     """Rate the candidates of ``order`` (the vision band, closest to the cut first,
     :func:`vision_band`) with the vision model and apply the ratings to their analysis score
     (``score_pre_events`` once events rescored them).
 
-    The model is asked in ``order`` until the time cap: once a call was made and ``clock()``
-    reached ``deadline`` (:func:`cap_reached`), a moment without a cached rating is skipped; a
-    cached one is still taken (it costs nothing). A call under way when the deadline passes
-    finishes, so the step can overrun its budget by one call.
+    The model is asked about every moment of ``order``, so the same ``order`` rates the same
+    moments however long the calls take or how many are cached (#1708). Only a stuck model is
+    stopped: once one call took longer than :data:`VISION_CALL_LIMIT_S` on ``clock`` (its
+    rating is kept), every later moment without a cached rating is skipped
+    (``skipped_by_limit``); a cached one is still taken.
 
     Then each prompt kind's ratings (``"speech"`` when the moment has speech to send with its
     frames, :func:`~cutpoint.vision.speech_excerpt`, else ``"frames"``) are centred on their
@@ -197,9 +165,9 @@ def _rate_vision(
     blend, the prompt kind and its centre) for :func:`~cutpoint.vision_record.sync_vision`.
     ``activity`` words the action-cam prompt (the project's activity
     prompt set). ``batch_size``: ``--batch-size`` (#713), the model is unloaded after the
-    candidates of every this many sources (:func:`_vision_batches`); the ratings are the same,
-    but once the time cap is reached, which moments near the cut get rated can differ."""
+    candidates of every this many sources (:func:`_vision_batches`); the ratings are the same."""
     out = VisionOutcome()
+    stuck = False
 
     def cached(c: dict[str, Any]) -> bool:
         return _ask_rater(rater.cached, c, style, activity) is not None
@@ -207,7 +175,7 @@ def _rate_vision(
     if not rater.cache_only:  # a resumed run: the ratings made before are cached
         progress.continuing("vision", sum(cached(c) for c in order), len(order))
     got: list[tuple[dict[str, Any], float, str | None]] = []
-    done = calls = 0
+    done = 0
     try:
         for k, part in enumerate(_vision_batches(order, batch_size)):
             if k:  # a batch boundary: memory back until the next request loads the model
@@ -216,13 +184,12 @@ def _rate_vision(
             for c in part:
                 progress.update(progress.fraction(done, len(order)))
                 done += 1
-                if cap_reached(clock(), deadline, calls) and not cached(c):
-                    out.skipped_by_cap += 1
+                if stuck and not cached(c):
+                    out.skipped_by_limit += 1
                     continue
-                hits = rater.hits
+                t_call = clock()
                 res = _ask_rater(rater.rate, c, style, activity)
-                if rater.hits == hits and not rater.cache_only:
-                    calls += 1
+                stuck = stuck or clock() - t_call > VISION_CALL_LIMIT_S
                 if res is None:
                     out.failed += 1
                     continue
@@ -232,7 +199,6 @@ def _rate_vision(
                 )
     finally:  # free the VRAM now, not after Ollama's default 5 min keep_alive
         rater.unload()
-    out.capped = out.skipped_by_cap > 0
     logger.info("Vision: %d ratings from the cache, %d asked the model", rater.hits, rater.asked)
     # each prompt kind centred on this run's ratings of it
     kinds = [
@@ -345,15 +311,14 @@ def vision_step(
     ollama_url: str | None,
     ollama_model: str | None,
     batch_size: int,
-    vision_time_share: float | None,
     earlier_total_s: float | None,
     vision_cache_only: bool,
-    recorded_total_s: float | None = None,
 ) -> None:
     """:func:`~cutpoint.analyze.rank_parts`'s vision step, in place: the rating of the default edit
     and the band below its cut (:func:`vision_band`), blended in and clamped; ``hl["timings"]`` gets
-    ``vision_s`` and ``hl["settings"]`` the ``vision`` record. ``earlier_total_s`` and
-    ``recorded_total_s``: see :func:`vision_budget`."""
+    ``vision_s`` and ``hl["settings"]`` the ``vision`` record. ``earlier_total_s``: the
+    ``timings.total_s`` of the analysis a re-rank re-ranks (recorded as ``rerank``), None for an
+    analysis."""
     timings = hl["timings"]
     cands = hl["candidates"]
     rater: VisionRater | None = None
@@ -439,12 +404,6 @@ def vision_step(
             with steps.step("vision"):
                 t0 = time.perf_counter()
                 pre_vision_s = t0 - t_start
-                share = (
-                    config.vision_time_share() if vision_time_share is None else vision_time_share
-                )
-                budget_s, budget_base = vision_budget(
-                    share, pre_vision_s, earlier_total_s, recorded_total_s
-                )
                 n_edit = sum(id(c) in in_edit for c in order)
                 logger.info(
                     "Vision: rating %d moments (%d of the default edit, %d below the cut at "
@@ -455,9 +414,7 @@ def vision_step(
                     cut,
                     len(cands),
                 )
-                outcome = _rate_vision(
-                    order, rater, style, wording, batch_size, deadline=t0 + budget_s
-                )
+                outcome = _rate_vision(order, rater, style, wording, batch_size)
                 if ev:  # the blended analysis scores plus the event boosts again
                     hl["settings"]["vision"] = {}  # rescore_events records the clamp here
                     rescore(hl, ev, project, grids)
@@ -468,22 +425,16 @@ def vision_step(
                         [c["vision_rated"]["base"] if "vision_rated" in c else None for c in cands],
                     )
                 timings["vision_s"] = round(time.perf_counter() - t0, 2)
-                if outcome.capped:
-                    logger.info(
-                        "Vision: time cap reached after %d calls (%.0f s, budget %.0f s = "
-                        "%d%% of %.0f s); %d moments near the cut not rated",
-                        int(rater.stats["calls"]),
-                        timings["vision_s"],
-                        budget_s,
-                        round(100 * share),
-                        {
-                            "earlier_total_s": earlier_total_s,
-                            "pre_vision_s": pre_vision_s,
-                            "recorded_total_s": recorded_total_s,
-                            "floor": BUDGET_FLOOR_S,
-                        }[budget_base],
-                        outcome.skipped_by_cap,
+                rated = len(order) - outcome.failed - outcome.skipped_by_limit
+                if outcome.skipped_by_limit:
+                    message = (
+                        f"vision model stuck: a call took over {VISION_CALL_LIMIT_S:.0f} s; "
+                        f"{rated} of {len(order)} moments rated, the other "
+                        f"{outcome.skipped_by_limit} stay unrated, so this run's scores can "
+                        "differ from another run's"
                     )
+                    logger.warning("%s", message)
+                    jsonout.warn("vision_unavailable", message)
                 hl["settings"]["vision_used"] = outcome.used
                 hl["settings"]["vision"] = {
                     "requested": len(order),
@@ -491,7 +442,7 @@ def vision_step(
                     **({} if online else {"uncached": rater.missed}),
                     **_vision_stats(
                         rater,
-                        rated=len(order) - outcome.failed - outcome.skipped_by_cap,
+                        rated=rated,
                         vision_s=timings["vision_s"],
                         pre_vision_s=pre_vision_s,
                         rerank=earlier_total_s is not None,
@@ -503,18 +454,14 @@ def vision_step(
                         kind: (round(outcome.centres[kind], 2) if kind in outcome.centres else None)
                         for kind in ("speech", "frames")
                     },
-                    "share": share,
-                    "budget_s": round(budget_s, 2),
-                    "budget_base": budget_base,
-                    "capped": outcome.capped,
                     "stopped": (
-                        "time_cap"
-                        if outcome.capped
+                        "stuck_call"
+                        if outcome.skipped_by_limit
                         else "unavailable"
                         if rater.missed and not online and not vision_cache_only
                         else None
                     ),
-                    "skipped_by_cap": outcome.skipped_by_cap,
+                    "skipped_by_limit": outcome.skipped_by_limit,
                     "clamped": n_clamped,
                 }
         elif vision_cache_only:

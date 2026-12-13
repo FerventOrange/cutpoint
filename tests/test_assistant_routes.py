@@ -95,15 +95,18 @@ def ask(ui_client: TestClient, text: str, segments: list[dict[str, Any]]) -> dic
         {"op": "cut_range", "edit_from": 0, "edit_to": 3},
         {"op": "keep_range", "edit_from": 3, "edit_to": 16},
         {"op": "shorten", "seconds": 3},
+        {"op": "fit_to", "seconds": 12},
     ],
-    ids=["cut_range", "keep_range", "shorten"],
+    ids=["cut_range", "keep_range", "shorten", "fit_to"],
 )
 def test_a_range_cut_is_applied_as_made_but_never_rebased(
     ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, cut: dict[str, Any]
 ) -> None:
     _p, seq, _ids = proj
     use(monkeypatch, FakeProvider([call("propose_edit", summary="Cut the start", ops=[cut])]))
-    prop = ask(ui_client, "cut the first 3 seconds", seq)["events"][-1]
+    # a fit_to for "cut the first 3 seconds" is sent back once: ask for the length it fits
+    text = "make it 12 seconds" if cut["op"] == "fit_to" else "cut the first 3 seconds"
+    prop = ask(ui_client, text, seq)["events"][-1]
     assert prop["kind"] == "proposal", prop
     url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
     res = ui_client.post(url, json={"segments": seq[1:]})  # its edit times were of seq

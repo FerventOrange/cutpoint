@@ -20,7 +20,6 @@ import numpy as np
 import pytest
 import requests
 
-import cutpoint.analyze
 from conftest import HOP, SLED, needs_ffmpeg
 from cutpoint import activity, backends, cache, cli, errors, vision, vision_record, vision_step
 from cutpoint.styles import get_style
@@ -292,12 +291,9 @@ def test_vision_blend_stays_within_0_100(score, rating, weight):
     assert 0.0 <= vision_record.vision_blend(score, rating, weight) <= 100.0
 
 
-NO_CAP = float("inf")  # a deadline that never passes: these tests are not about the time cap
-
-
 def rate_all(cands, rater, style, activity=None, batch_size=0):
-    """``_rate_vision`` over ``cands`` in the order given, with no time cap."""
-    return vision_step._rate_vision(cands, rater, style, activity, batch_size, deadline=NO_CAP)
+    """``_rate_vision`` over ``cands`` in the order given."""
+    return vision_step._rate_vision(cands, rater, style, activity, batch_size)
 
 
 class _ByStartRater:
@@ -476,7 +472,6 @@ class _FakeRater:
 def rater(monkeypatch) -> type[_FakeRater]:
     monkeypatch.setattr(vision_step, "VisionRater", _FakeRater)
     monkeypatch.setattr(_FakeRater, "calls", [])
-    monkeypatch.setattr(cutpoint.config, "vision_time_share", lambda: 1000.0)  # never capped
     return _FakeRater
 
 
@@ -536,7 +531,7 @@ def test_rerun_asks_the_model_nothing_and_gives_the_same_ratings(posts, src, cap
     first = cands()
     rater = vision.VisionRater(url="http://127.0.0.1:1", model="m")
     out = rate_all(first, rater, style)
-    assert (out.used, out.failed, out.capped) == (True, 0, False)
+    assert (out.used, out.failed, out.skipped_by_limit) == (True, 0, 0)
     assert (rater.hits, rater.asked) == (0, 3) and _chats(posts) == 6
     posts.clear()
     again = cands()
