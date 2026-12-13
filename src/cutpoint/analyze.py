@@ -52,6 +52,7 @@ from cutpoint import (
     runstate,
     scorer,
     selfcheck,
+    stage,
     tsrepair,
     vision_step,
 )
@@ -532,23 +533,30 @@ def _audio_clock(
             why = f"left out {short:.1f} s where the timestamps jump"
             _purge_audio(src, cdir, why, extra=(READ_ERRORS_FILE,))
             return  # gone: its extract writes the record; kept: the next run checks again
-    delay = _delay_lost(src, info)
+    delay = _delay_lost(src, info, cdir)
     if delay:
         _purge_audio(src, cdir, f"started {delay:.2f} s early (its sound starts after the picture)")
         return
     _write_clock(cdir)
 
 
-def _delay_lost(src: Path, info: MediaInfo) -> float:
+def _delay_lost(src: Path, info: MediaInfo, cdir: Path) -> float:
     """How far (s) the audio of ``src`` starts after its video when an analysis WAV made
     before :data:`CLOCK_VERSION` 2 left that out (an MPEG-TS/PS whose audio starts
     :data:`CLOCK_DELAY_S` or more late, #1064); 0 otherwise. ``info`` is the probe of the file
-    read: a joined TS read through its MKV timeline copy keeps the delay, so it is not counted
-    (#1735)."""
+    read. A joined TS read through its MKV timeline copy (#1735) lost the delay only when the
+    WAV in ``cdir`` was extracted from the raw TS before that copy existed, i.e. it is older
+    than the copy; a WAV made after the copy was read through it and kept the delay."""
     delay = info.astart - info.vstart
     if delay < CLOCK_DELAY_S:
         return 0.0
-    return delay if ts_clock(info) else 0.0
+    if ts_clock(info):
+        return delay
+    copy = stage.timeline_copy(str(remap_source(src)))
+    if copy is None:
+        return 0.0
+    wav = cdir / "audio16k.wav"
+    return delay if wav.stat().st_mtime < Path(copy).stat().st_mtime else 0.0
 
 
 def _write_clock(cdir: Path) -> None:
