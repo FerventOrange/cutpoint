@@ -4,6 +4,7 @@ that late in them, in an MPEG-TS/PS too (#1064)."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import wave
 from pathlib import Path
@@ -420,17 +421,45 @@ def test_a_wav_of_the_current_version_is_not_judged_again(tmp_path):
     assert {p.name for p in cdir.iterdir()} == before
 
 
-def test_a_repaired_ts_is_judged_by_its_copy(monkeypatch, tmp_path):
-    """A joined TS is read through its MKV copy (``info`` is the copy's probe): its old WAV
-    may be the one kept from the recording itself, read without the delay."""
+def _copy_made(monkeypatch, tmp_path, cdir, *, older):
+    """A timeline copy next to the WAV in ``cdir``, older or newer than it (mtimes), read by
+    :func:`stage.timeline_copy`; returns the names in ``cdir`` before the check."""
+    before = _marked_cache(cdir)
+    mkv = tmp_path / "timeline.mkv"
+    mkv.write_bytes(b"")
+    wav_time = (cdir / "audio16k.wav").stat().st_mtime
+    copy_time = wav_time - 100 if older else wav_time + 100
+    os.utime(mkv, (copy_time, copy_time))
+    monkeypatch.setattr(stage, "timeline_copy", lambda path: str(mkv))
+    return before
+
+
+def test_a_repaired_ts_whose_wav_is_older_than_its_copy_is_kept(monkeypatch, tmp_path):
+    """#1735: a joined TS read through its MKV timeline copy (``info`` is the copy's probe),
+    which keeps the audio delay; a WAV older than the copy was read from the raw TS before the
+    copy existed, so it is not extracted again here (the copy's read kept the delay)."""
     cdir = tmp_path / "cdir"
-    _marked_cache(cdir)
+    before = _copy_made(monkeypatch, tmp_path, cdir, older=True)
     copy = {**DELAYED_TS, "container": "matroska,webm"}
-    monkeypatch.setattr(stage, "timeline_copy", lambda path: "timeline.mkv")
+
+    analyze._audio_clock(Path("a.ts"), media_info(Path("a.ts"), 25.0, **copy), 0.0, cdir)
+
+    assert {p.name for p in cdir.iterdir()} == before
+    assert cache.load_json(cdir / analyze.CLOCK_FILE) == {"version": analyze.CLOCK_VERSION}
+
+
+def test_a_repaired_ts_whose_wav_is_older_than_its_copy_is_made_again(monkeypatch, tmp_path):
+    """#1735 review: a WAV older than the copy may have been read from the raw TS before the
+    copy existed, so it lost the audio delay; it is removed and extracted again, and no clock
+    record is written until that extract."""
+    cdir = tmp_path / "cdir"
+    _copy_made(monkeypatch, tmp_path, cdir, older=False)
+    copy = {**DELAYED_TS, "container": "matroska,webm"}
 
     analyze._audio_clock(Path("a.ts"), media_info(Path("a.ts"), 25.0, **copy), 0.0, cdir)
 
     assert not (cdir / "audio16k.wav").exists()
+    assert not (cdir / analyze.CLOCK_FILE).exists()
 
 
 def test_a_ts_extracted_now_keeps_the_delay_and_is_kept(media, tmp_path):

@@ -73,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Icon kill names stay whole when fewer than half their visible letters have the side's own
   colour, while clearly foreign glued text is trimmed when enough own-coloured letters identify
   the name (#1615).
+- A joined `.ts` or `.mpg` read through its timeline copy is no longer transcribed again after the #1064 fix, and a fresh analysis matches main (#1735).
 - Transcripts, subtitles and waveforms of .ts and .mpg recordings whose sound starts after the picture line up with the video again; such recordings are transcribed again once (#1064).
 - In the Models tab, keyboard focus moves to the vision provider after Allow instead of falling to the page, and the volume, chat suggestions, video frames and Other styles groups are native fieldsets (#1620, #1563).
 - The dialogue reader sees each transcript line's time, so it sizes talk stretches better, and its stretches no longer overlap or last under 8 s; dialogue is read again once (#1479).
