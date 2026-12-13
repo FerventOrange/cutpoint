@@ -3,7 +3,7 @@ FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b10886893
 
 # ubuntu 24.04, pinned by multi-arch index digest so a rebuild at the same commit starts from the same base.
 # Dependabot (docker ecosystem) proposes updates.
-FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS base
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base
 
 # ffmpeg: the same pinned BtbN static GPL build n9.0.2 that Linux CI uses, mirrored as an asset of this repo's
 # `ffmpeg-n9.0.2` release (BtbN prunes old tags), verified by SHA256.
