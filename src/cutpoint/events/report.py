@@ -172,8 +172,11 @@ def write_outputs(
                     "label",
                     "summary",
                     "highlight_score",
+                    "highlight_before",
                     "funny_score",
                     "tags",
+                    "live_play",
+                    "clamped",
                     "events",
                     "reasons",
                 )

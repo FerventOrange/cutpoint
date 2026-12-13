@@ -61,6 +61,7 @@ from cutpoint.events.vlm_windows import (
     describe_windows,
     game_prompt,
     has_kills,
+    log_non_play,
     resolve_counts,
     select_windows,
     windows_to_events,
@@ -1137,6 +1138,7 @@ def _vlm_layer(
         results = _describe(run, vlm, windows, prompts, rater, hosted, online, by_path, transcript)
     else:
         results, _ = describe_windows(None, by_path, windows, vlm, prompts, transcript, layer1)
+    log_non_play(results)
     run.timings["vlm_s"] = round(time.perf_counter() - t0, 1)
     return results
 

@@ -8,14 +8,15 @@ import re
 import wave
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 from conftest import HOP, SLED
-from cutpoint import activity, paths
+from cutpoint import activity, cache, paths
 from cutpoint.events import vlm_windows as vw
-from cutpoint.events.common import WAV_SR, AudioPart, Source
+from cutpoint.events.common import WAV_SR, AudioPart, Source, layer_cache_path
 from cutpoint.events.regions import load_preset
 from hud_fixtures import verbfeed, write_preset
 
@@ -84,6 +85,158 @@ def test_a_forced_window_stays_exact(tmp_path: Path, at, forced):
     assert spans[forced] == [f"forced game.mp4@{forced[0]:g}-{forced[1]:g}"]
     assert spans[(at - 3.0, at + 12.0)] == ["ocr:x"]
     assert len(got) == 2
+
+
+# -- live play (#1739): the combat reply says whether the window shows live play, and the
+# events of a window that does not are clamped to hype 1 in code
+
+NON_PLAY_REPLY: dict[str, Any] = {
+    "events": [
+        {"t": 1.0, "what": "angry talk on the loadout screen", "funny": 4, "hype": 6},
+        {"t": 5.0, "what": "a kill listed in the feed", "funny": 0, "hype": 3},
+        {"t": 9.0, "what": "waiting", "funny": 0, "hype": 1},
+    ],
+    "summary": "The player picks a loadout while the team argues.",
+    "live_play": False,
+    "funny_score": 4,
+    "highlight_score": 6,
+    "label": "loadout argument",
+}
+
+
+def test_the_combat_reply_asks_for_live_play(tmp_path: Path):
+    schema = vw.RESPONSE_SCHEMA_COMBAT
+    assert schema["properties"]["live_play"] == {"type": "boolean"}
+    assert "live_play" in schema["required"]
+    keys = list(schema["properties"])
+    assert keys.index("summary") < keys.index("live_play") < keys.index("funny_score")
+    assert set(keys) - {"live_play"} == set(vw.RESPONSE_SCHEMA["properties"])
+    assert "live_play" not in vw.RESPONSE_SCHEMA["properties"]  # neutral: as before
+    assert "live_play" not in vw.RESPONSE_SCHEMA_ACTION_CAM["properties"]
+    combat = _prompt_text(tmp_path, vw.game_prompt("some-game", None, combat=True))
+    assert vw.LIVE_PLAY_COMBAT in combat and '"live_play": bool' in combat
+    assert vw.NON_PLAY_COMBAT in combat  # the line stays
+    neutral = _prompt_text(tmp_path, vw.game_prompt("some-game", None))
+    assert "live_play" not in neutral
+    rule = vw.LIVE_PLAY_COMBAT.lower()
+    for screen in ("menu", "loadout", "spawn select", "death", "spectator", "vote", "replay"):
+        assert screen in rule, screen
+
+
+@pytest.mark.parametrize(
+    ("said", "kept"),
+    [(False, False), (True, True), ("false", None), (0, None), (None, None), ("missing", None)],
+)
+def test_parse_reply_keeps_only_a_boolean_live_play(said, kept):
+    data = {**NON_PLAY_REPLY}
+    if said == "missing":
+        del data["live_play"]
+    else:
+        data["live_play"] = said
+    out = vw.parse_reply(data)
+    assert out is not None and out.get("live_play") == kept
+    assert ("live_play" in out) == (kept is not None)
+
+
+@pytest.mark.parametrize(
+    ("funny", "highlight", "capped"),
+    [
+        (4, 6, 4),  # capped at its funny score
+        (0, 6, 1),  # nothing funny: capped at 1
+        (8, 9, 8),  # a funny non-play window keeps its funny-based score
+        (7, 7, None),  # already within the cap: as given, no highlight_before
+    ],
+)
+def test_a_non_play_window_is_clamped_and_funny_stays(funny, highlight, capped):
+    parsed = vw.parse_reply({**NON_PLAY_REPLY, "funny_score": funny, "highlight_score": highlight})
+    assert parsed is not None
+    out = vw.clamp_non_play(parsed)
+    assert [e["hype"] for e in out["events"]] == [1, 1, 1]
+    assert [e["funny"] for e in out["events"]] == [4, 0, 0]
+    assert out["clamped"] == 2 and out["live_play"] is False and out["funny_score"] == funny
+    if capped is None:
+        assert out["highlight_score"] == highlight and "highlight_before" not in out
+    else:
+        assert out["highlight_score"] == capped and out["highlight_before"] == highlight
+
+
+@pytest.mark.parametrize("live", [True, "missing"])
+def test_a_live_or_unsaid_window_is_not_clamped(live):
+    data = {**NON_PLAY_REPLY, "live_play": live}
+    if live == "missing":
+        del data["live_play"]
+    parsed = vw.parse_reply(data)
+    assert parsed is not None
+    out = vw.clamp_non_play(parsed)
+    assert out == parsed and "clamped" not in out and "highlight_before" not in out
+    assert [e["hype"] for e in out["events"]] == [6, 3, 1] and out["highlight_score"] == 6
+
+
+class _Rater:
+    last_prompt_tokens = 1
+    timed_out = False
+
+    def __init__(self, reply: dict[str, Any]) -> None:
+        self.reply, self.schemas = reply, []
+
+    def describe(self, prompt: str, images: Any, schema: Any, **_kw: Any) -> Any:
+        self.schemas.append(schema)
+        return self.reply
+
+
+def test_a_forced_non_play_window_is_clamped_and_recorded(tmp_path: Path, monkeypatch, caplog):
+    """A --window-at window stays exact and is clamped like any other: the clamp is about
+    what the window shows, not its bounds."""
+    src = _source(tmp_path)
+    monkeypatch.setattr(vw, "grab_frames", lambda *a, **k: [b"jpg"])
+    params = vw.VlmParams(forced=(("game.mp4", 12.0, 16.0),))
+    (win,) = vw.select_windows([src], [], {}, params, quiet=True)
+    assert (win.start, win.end) == (12.0, 16.0)
+    rater = _Rater(NON_PLAY_REPLY)
+    combat = vw.game_prompt("some-game", None, combat=True)
+    results, stats = vw.describe_windows(
+        rater, {str(src.path): src}, [win], params, {str(src.path): combat}, [], {}
+    )
+    assert rater.schemas == [vw.RESPONSE_SCHEMA_COMBAT] and stats["ok"] == 1
+    (rec,) = results
+    assert rec["live_play"] is False and rec["clamped"] == 2
+    assert rec["highlight_score"] == 4 and rec["highlight_before"] == 6
+    events = vw.windows_to_events(results)
+    assert [e["hype"] for e in events] == [1, 1, 1] and [e["funny"] for e in events] == [4, 0, 0]
+    with caplog.at_level("INFO"):
+        vw.log_non_play(results)
+    assert "game.mp4: 1 window(s) not live play, 2 event(s) clamped to hype 1" in caplog.text
+    # the cache keeps the reply as it came; a cached run clamps it again on the way out
+    store = cache.load_json(layer_cache_path(src.cdir, "vlm", params.key(combat)))
+    stored = store["windows"][win.key]
+    assert [e["hype"] for e in stored["events"]] == [6, 3, 1]
+    assert stored["highlight_score"] == 6 and stored["live_play"] is False
+    assert "clamped" not in stored and "highlight_before" not in stored
+    again, _ = vw.describe_windows(
+        None, {str(src.path): src}, [win], params, {str(src.path): combat}, [], {}
+    )
+    assert vw.windows_to_events(again) == events
+    assert again[0]["highlight_score"] == 4 and again[0]["clamped"] == 2
+
+
+@pytest.mark.parametrize("said", [None, False])
+def test_a_neutral_window_asks_without_live_play(tmp_path: Path, monkeypatch, said):
+    """Only combat windows are clamped: a neutral reply that says live_play false anyway keeps
+    its hype, fresh and from the cache, and the field is not kept."""
+    src = _source(tmp_path)
+    monkeypatch.setattr(vw, "grab_frames", lambda *a, **k: [b"jpg"])
+    win = vw.Window(str(src.path), 0.0, 15.0, 1.0, ["s"])
+    reply = {k: v for k, v in NON_PLAY_REPLY.items() if k != "live_play"}
+    if said is not None:
+        reply["live_play"] = said
+    rater = _Rater(reply)
+    sources = {str(src.path): src}
+    results, _ = vw.describe_windows(rater, sources, [win], vw.VlmParams(), {}, [], {})
+    assert rater.schemas == [vw.RESPONSE_SCHEMA]
+    again, _ = vw.describe_windows(None, sources, [win], vw.VlmParams(), {}, [], {})
+    for got in (results, again):
+        assert [e["hype"] for e in vw.windows_to_events(got)] == [6, 3, 1]
+        assert "live_play" not in got[0] and got[0]["highlight_score"] == 6
 
 
 def test_hints_kill_says_whose_kill():
@@ -249,11 +402,12 @@ V5_KEY = {"frames": 14, "h": 606, "transcript": True, "hints": True, "prompt": 5
 
 def test_both_game_prompts_are_re_keyed_apart():
     """#1085 A164: the prompts no longer ask for audio, so both variants are described again,
-    under numbers they never shared (combat 7, neutral 8); #1222 moved combat to 9, #1739 to 10."""
+    under numbers they never shared (combat 7, neutral 8); #1222 moved combat to 9, #1739 to 11
+    (10 had the non-play line without ``live_play``; it was never released)."""
     combat = vw.VlmParams().key(vw.game_prompt("some-game", None, combat=True))
     neutral = vw.VlmParams().key(vw.game_prompt("some-game", None))
-    assert json.dumps(combat) == json.dumps({**V5_KEY, "prompt": 10})
-    assert vw.COMBAT_PROMPT_VERSION == 10
+    assert json.dumps(combat) == json.dumps({**V5_KEY, "prompt": 11})
+    assert vw.COMBAT_PROMPT_VERSION == 11
     assert neutral == {**V5_KEY, "prompt": 8} and neutral != combat
     assert neutral["prompt"] == vw.PROMPT_VERSION == 8
     assert neutral == vw.VlmParams().key()  # no prompt: the neutral one
