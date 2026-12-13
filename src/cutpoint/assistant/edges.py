@@ -34,6 +34,7 @@ from cutpoint.boundaries import SpeechSettings, speech_map_stamps
 from cutpoint.clips import EXACT_KEYS, plan_edges
 from cutpoint.config import remap_source
 from cutpoint.events import eventtypes
+from cutpoint.events.audio_events import REACTION_GROUPS
 from cutpoint.events.report import is_dialogue
 from cutpoint.events.tails import EventTailSettings, group_events, is_payoff, payoff_span
 from cutpoint.ffmpeg_utils import probe
@@ -42,6 +43,7 @@ from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS
 from cutpoint.segments import own_padding
 from cutpoint.styles import STYLES, analysis_style, style_name
 from cutpoint.tail import TailSettings
+from cutpoint.transcribe import is_laugh_marker, is_silence_marker
 from cutpoint.utils import file_stamp
 
 logger = logging.getLogger(__name__)
@@ -195,6 +197,7 @@ class EdgePlanner:
         # caches them)
         self._chains: dict[str, tuple[tuple[Any, ...], list[tuple[float, float]]]] = {}
         self._words: dict[str, tuple[tuple[Any, ...], list[dict[str, Any]]]] = {}
+        self._marks: dict[str, tuple[tuple[Any, ...], list[Span]]] = {}
         # the analysis files as last parsed, by name: (file_stamp, parsed JSON), and the events
         # grouped for the export (tails.load_events) with the event types they were grouped by;
         # used under _lock only
@@ -497,6 +500,39 @@ class EdgePlanner:
             grouped = self._events() or {}
         return list(grouped.get(str(Path(source)), []))
 
+    def sounds(self, source: str) -> list[Span]:
+        """What was heard, so is not silence, in ``source`` when a cut looks for pauses
+        (#1721): the laughter, cheering and screams the analysis found (events.json, any
+        confidence) and the non-speech markers the transcript took out of the words
+        (``[Music]``, ``(laughs)``); ``(start, end, "sound")``, sorted."""
+        heard = [
+            (float(e["start"]), max(float(e["start"]), float(e.get("end") or e["start"])), "sound")
+            for e in self.events(source)
+            if e.get("kind") == "audio" and e.get("label") in REACTION_GROUPS
+        ]
+        return sorted(heard + self._marker_spans(source))
+
+    def _marker_spans(self, source: str) -> list[Span]:
+        """The transcript markers of ``source`` in absolute time (every part shifted by its
+        offset); [] without a transcript. Held while the cached transcripts stay as they are."""
+        try:
+            key = self._key(source)
+            held = self._marks.get(key[0])
+            if held is None or held[0] != key:
+                # heard: kept by the filter, any laughter, or a run of the same tag (a repeat);
+                # a silence tag never, a tag only a score dropped (hallucinated) not
+                spans: list[Span] = [
+                    (float(m["start"]), max(float(m["start"]), float(m["end"])), "sound")
+                    for m in sources.source_markers(self.resolve(source), key[1])
+                    if not is_silence_marker(m["text"])
+                    and (m["dropped"] in (None, "repeat") or is_laugh_marker(m["text"]))
+                ]
+                held = self._marks[key[0]] = (key, spans)
+            return list(held[1])
+        except Exception as err:  # noqa: BLE001  no readable transcript: no markers
+            logger.debug("no markers for %s: %s", source, err)
+            return []
+
     def protected(self, source: str) -> list[Span]:
         """The stretches of ``source`` a cut must not fall in, sorted: ``utterance`` (speech
         that runs on, :meth:`_phrases`), ``dialogue`` (a talk stretch the dialogue reader
@@ -581,6 +617,7 @@ class TimedPlanner:
     def __init__(self, base: EdgePlanner, timing: Timing) -> None:
         self.base, self.timing = base, timing
         self.protected = base.protected
+        self.sounds = base.sounds
         self.words = base.words
         self.phrase_end = base.phrase_end
         self.unreadable = base.unreadable

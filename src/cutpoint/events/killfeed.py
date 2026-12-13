@@ -164,7 +164,8 @@ class OcrParams:
 # the same events
 # 47: an icon line's bracket groups are its vehicles, pale text far over the gap at the start of
 # its victim's name is left out, and "*TAG*" is a clan tag (#1349)
-GENERIC_VERSION = 47
+# 48: a feed region's chat rate counts the close OCR variants of one line once (#1611)
+GENERIC_VERSION = 48
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
