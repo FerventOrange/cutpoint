@@ -525,7 +525,7 @@ def test_two_popups_and_a_banner_on_a_letterbox_picture_make_two_popup_regions()
         _el("player_popup", (920, 441, 79, 48)),
         _el("objective_banner", (907, 439, 105, 50)),
     ]
-    labels, _ = _settle(elements, proposals)
+    labels, new = _settle(elements, proposals)
     regions = [
         Region(
             p["name"],
@@ -542,7 +542,9 @@ def test_two_popups_and_a_banner_on_a_letterbox_picture_make_two_popup_regions()
     out, _ = apply_labels(proposals, labels, regions, [])
     popups = sorted(r.name for r in out if r.kind == "player_popup")
     assert popups == ["banner", "notice"]
-    assert {r.name: r.kind for r in out}["feed"] == "feed"
+    # the feed proposal lies in the map's kill feed: read as the map's feed region (#1706)
+    assert "feed" not in {r.name for r in out} and labels["feed"]["into"] == "vision_feed"
+    assert [(r.name, r.kind) for r in new] == [("vision_feed", "feed")]
 
 
 def test_the_map_confirms_a_popup_by_its_brief_lines() -> None:
@@ -723,6 +725,49 @@ def test_a_preset_labelled_by_an_older_version_is_labelled_again_once(
     assert code["message"] == warned.getMessage() and code["files"] == [str(path), str(backup)]
     _, ran = _run(home, monkeypatch, _Mapper())  # once
     assert ran == []
+
+
+KILL_FEED_MAP = {
+    "elements": [{"kind": "kill_feed", "box": [660, 760, 600, 160], "confirmed": True}]
+}
+
+
+def test_a_preset_whose_map_confirmed_a_kill_feed_is_discovered_again_once_for_its_parts(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path = _installed(paths.presets_dir(), label_v=feed_labels.LABEL_VERSION, hud_map=KILL_FEED_MAP)
+    old = path.read_text(encoding="utf-8")
+    with jsonout.run("analyze") as res:
+        stats, ran = _run(home, monkeypatch, _Mapper())
+    assert len(ran) == 1 and stats["zonewar"]["relabelled"] is True
+    backup = path.with_name(f"zonewar.json.before-feedparts{hud_map.FEED_PARTS_VERSION}")
+    assert json.loads(backup.read_text(encoding="utf-8")) == json.loads(old)
+    assert not path.with_name(f"zonewar.json.before-label{feed_labels.LABEL_VERSION}").exists()
+    (code,) = [w for w in res.warnings if w["code"] == "preset_relabelled"]
+    assert code["files"] == [str(path), str(backup)]
+    _, ran = _run(home, monkeypatch, _Mapper())  # once
+    assert ran == []
+
+
+@pytest.mark.parametrize(
+    "disc",
+    [
+        {"hud_map": {"elements": [{"kind": "score", "box": [0, 0, 9, 9], "confirmed": True}]}},
+        {"hud_map": KILL_FEED_MAP, "feed_parts": hud_map.FEED_PARTS_VERSION},
+    ],
+    ids=["no-kill-feed", "current"],
+)
+def test_a_preset_without_a_kill_feed_or_with_current_parts_is_not_discovered_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch, disc: dict[str, Any]
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path = _installed(paths.presets_dir(), label_v=feed_labels.LABEL_VERSION, **disc)
+    old = path.read_text(encoding="utf-8")
+    _, ran = _run(home, monkeypatch, _Mapper())
+    assert ran == [] and path.read_text(encoding="utf-8") == old
 
 
 @pytest.mark.parametrize(

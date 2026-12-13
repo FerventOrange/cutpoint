@@ -244,13 +244,19 @@ def _saved(reply: str, error: str | None) -> dict[str, Any]:
     return {"user": "earlier", "reply": reply, "error": error, "status": "failed"}
 
 
+def _roomy(fake: FakeProvider) -> FakeProvider:
+    """The fake with room for the earlier turn next to the rules and the moment table."""
+    fake.context_tokens = 50000
+    return fake
+
+
 def _sent(fake: FakeProvider) -> str:
     return str(fake.requests[0]["messages"])
 
 
 def test_an_old_failed_turn_loses_its_path_when_sent_to_the_model() -> None:
     raw = f"the assistant stopped: [Errno 13] Permission denied: '{WIN}'"
-    fake = FakeProvider([Reply("ok")])
+    fake = _roomy(FakeProvider([Reply("ok")]))
     turn = session.Turn(fake, project(), "again", earlier=[_saved(raw, raw)])
     turn.start()
     assert turn.done.wait(10)
@@ -260,7 +266,7 @@ def test_an_old_failed_turn_loses_its_path_when_sent_to_the_model() -> None:
 
 def test_a_model_answer_with_a_path_like_text_is_sent_unchanged() -> None:
     answer = "Open C:/Users/Travis/clip.mp4 or /home/u/x.json, and/or 1/2."
-    fake = FakeProvider([Reply("ok")])
+    fake = _roomy(FakeProvider([Reply("ok")]))
     turn = session.Turn(fake, project(), "again", earlier=[_saved(answer, None)])
     turn.start()
     assert turn.done.wait(10)

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import logging
+import random
+import string
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,12 +20,14 @@ from cutpoint.events.feed_parser import FeedParser
 from cutpoint.events.killfeed import OcrParams, detect_ocr_events
 from cutpoint.events.ocr_read import (
     CHAT_LINES_PER_HOUR,
+    CHAT_MERGE_WITHIN_S,
     CHAT_MIN_FOOTAGE_S,
     CHAT_UNSURE_LINES_PER_HOUR,
     FrameRec,
     OcrInterpretation,
     _chat_lines,
     chat_label,
+    merged_lines,
 )
 from cutpoint.events.regions import Region, preset_from_dict
 
@@ -80,6 +84,38 @@ def test_chat_lines_count_non_latin_text() -> None:
     assert len(_chat_lines(items)) == 3
 
 
+# --------------------------------------------------------------------- merged_lines (#1611)
+
+
+def test_merged_lines_count_close_ocr_variants_of_a_line_once() -> None:
+    first = {
+        "nova joined the blue team": 0.0,
+        "nova joincd the blue team": 0.3,  # OCR variants of the same row, read again
+        "nova jo1ned the blue tearn": 0.7,
+        "rook left the match early": 0.7,  # another line, at the same time
+        "rook 1eft the match early": 1.0,
+    }
+    assert merged_lines(first) == 2
+    assert merged_lines({}) == 0
+
+
+def test_merged_lines_keep_a_group_open_while_its_variants_come() -> None:
+    step = CHAT_MERGE_WITHIN_S * 0.75
+    line = "nova joined the blue team"
+    # each variant comes within the window of the one before: one group, though the last
+    # comes long after the first
+    chained = {line: 0.0, "nova joincd the blue team": step, "nova jo1ned the blue team": 2 * step}
+    assert merged_lines(chained) == 1
+    # the same variant after a gap longer than the window is a new line
+    assert merged_lines({line: 0.0, "nova joincd the blue team": CHAT_MERGE_WITHIN_S + 1}) == 2
+
+
+def test_merged_lines_keep_varied_lines_apart() -> None:
+    # 2000 varied lines read within seconds of each other: many open groups at once
+    first = {_chat(n): n / 100 for n in range(2000)}
+    assert merged_lines(first) == len(first)
+
+
 # ------------------------------------------------------ OcrInterpretation drops chat
 
 FPS = 1.0
@@ -89,6 +125,18 @@ KILL_AT = (100, 400, 700)
 CHAT_BOX = Region("chat_box", 0, 0, 400, 400, "feed")
 GAME_FEED = Region("game_feed", 1500, 0, 400, 400, "feed")
 BOX = [[0, 0], [100, 0], [100, 20], [0, 20]]
+
+
+def _chat(*key: int) -> str:
+    """An invented chat line of 2-6 words of random letters, the same for the same ``key``:
+    varied text like real chat, so the close OCR variants merge
+    (:func:`~cutpoint.events.ocr_read.merged_lines`) leaves its lines apart."""
+    rng = random.Random(":".join(map(str, key)))
+    words = (
+        "".join(rng.choices(string.ascii_lowercase, k=rng.randint(2, 8)))
+        for _ in range(rng.randint(2, 6))
+    )
+    return f"user{rng.randint(1, 999)}: " + " ".join(words)
 
 
 def _kill(n: int) -> list[tuple[Any, str, float]]:
@@ -125,7 +173,7 @@ def _run(
     for n in range(sec):
         recs = {}
         for r in regions:
-            items = [(BOX, f"viewer{n}x{k} says hello{n}x{k}", 0.9) for k in range(rates[r.name])]
+            items = [(BOX, _chat(n, k), 0.9) for k in range(rates[r.name])]
             recs[r.name] = {"g": "read", "items": (_kill(n) if n in KILL_AT else []) + items}
         interp.add(FrameRec(n=n, t=n / FPS, regions=recs))
     return interp.finish(), stats
@@ -149,6 +197,7 @@ def test_chat_region_gives_no_events_and_other_regions_keep_theirs(tmp_path: Pat
         "label",
         "lines_per_hour",
         "lines",
+        "merged",
         "hours",
         "bands",
         "dropped",
@@ -156,16 +205,93 @@ def test_chat_region_gives_no_events_and_other_regions_keep_theirs(tmp_path: Pat
     assert info["chat_box"]["label"] == "chat"
     assert info["chat_box"]["dropped"] == {"kill": 3}
     assert info["chat_box"]["lines"] >= 3 * SEC
+    assert info["chat_box"]["merged"] == info["chat_box"]["lines"]  # varied chat: none merge
     assert info["chat_box"]["lines_per_hour"] >= CHAT_LINES_PER_HOUR
     assert info["chat_box"]["hours"] == round(HOURS, 3)
     assert info["game_feed"]["label"] == "feed"
     assert info["game_feed"]["dropped"] == {}
 
 
+# --------------------------------- close OCR variants of rows read again count once (#1611)
+
+
+def _garble(text: str, rng: random.Random) -> str:
+    """``text`` with one or two letters misread, as OCR does on a frame now and then."""
+    chars = list(text)
+    for _ in range(rng.randint(1, 2)):
+        chars[rng.randrange(len(chars))] = rng.choice(string.ascii_lowercase)
+    return "".join(chars)
+
+
+def _scroll_run(
+    tmp_path: Path, every_s: float, kills: bool = False
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """15 minutes at 3 fps of one discovered region that scrolls: a new line at the bottom every
+    ``every_s`` s, the last 6 lines on screen and read again on each frame, half of the reads
+    with one or two letters misread. With ``kills`` the first lines at or after KILL_AT s are
+    kill lines, read whole."""
+    fps, sec, rows = 3.0, 900, 6
+    rng = random.Random(1611)
+    region = Region("box", 0, 0, 400, 400, "feed")
+    stats: dict[str, Any] = {}
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="tilefall", fps=fps),
+        _preset(tmp_path, "discovered"),
+        (region,),
+        (1920, 1080),
+        stats,
+    )
+    shown: list[str] = []
+    made = 0
+    todo = list(KILL_AT) if kills else []
+    for n in range(int(sec * fps)):
+        t = n / fps
+        while made * every_s <= t:
+            line = _chat(made, 7)
+            if todo and made * every_s >= todo[0]:
+                at = todo.pop(0)
+                line = f"Pilot{at} destroyed Target{at}"
+            shown = [*shown, line][-rows:]
+            made += 1
+        items = [
+            (
+                _box(20 + 30 * i),
+                line if "destroyed" in line or rng.random() < 0.5 else _garble(line, rng),
+                0.9,
+            )
+            for i, line in enumerate(shown)
+        ]
+        interp.add(FrameRec(n=n, t=t, regions={"box": {"g": "read", "items": items}}))
+    return interp.finish(), stats
+
+
+def test_a_log_read_again_with_ocr_variants_is_no_chat(tmp_path: Path) -> None:
+    # a log row every 4 s (900 lines/h), each read again with misread letters for 24 s
+    events, stats = _scroll_run(tmp_path, 4.0, kills=True)
+    info = stats["feed_regions"]["box"]
+    assert info["lines"] / info["hours"] >= CHAT_LINES_PER_HOUR  # counted raw: chat
+    assert info["lines_per_hour"] < CHAT_UNSURE_LINES_PER_HOUR  # its variants merged: a feed
+    assert info["label"] == "feed"
+    assert "bands" not in info
+    assert _kills(events) == {"box": len(KILL_AT)}
+
+
+def test_fast_varied_chat_with_ocr_variants_stays_chat(tmp_path: Path) -> None:
+    # 8000 different messages per hour, each read again with misread letters while on screen
+    events, stats = _scroll_run(tmp_path, 3600 / 8000, kills=True)
+    info = stats["feed_regions"]["box"]
+    assert info["label"] == "chat"
+    assert info["merged"] < info["lines"]
+    assert info["lines_per_hour"] >= CHAT_LINES_PER_HOUR
+    assert info["dropped"] == {"kill": len(KILL_AT)}
+    assert _kills(events) == {}
+
+
 # ----------------------------------------------- a game log under stream chat (#1532)
 
 LOG_FPS = 3.0  # a chat row shows a new line at each frame: over the chat rate at 3 fps
-LOG_SEC = SEC  # seconds of footage
+LOG_SEC = 780  # seconds of footage: over CHAT_MIN_FOOTAGE_S, the last of LOG_KILLS inside
 LOG_KILLS = tuple(3 * s for s in KILL_AT)  # frames
 
 
@@ -182,6 +308,7 @@ def _bands_run(
     log_ys: tuple[int, ...] = (340, 370),
     log_h: int = 20,
     log_lines_per_frame: int = 0,
+    log_misread: float = 0.0,
     stripe_ys: tuple[int, ...] = (),
     source: str | None = "discovered",
     sec: int = LOG_SEC,
@@ -189,12 +316,13 @@ def _bands_run(
     text_scale: float = 1.0,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """One discovered region: stream chat rows (a new line each frame), log rows (a line that
-    changes every 3 minutes, or ``log_lines_per_frame`` new lines each frame) of ``log_h``
-    px and ``stripe_ys`` rows of a line that never changes; at LOG_KILLS a kill by a Pilot on
+    changes every 3 minutes, or ``log_lines_per_frame`` new lines each frame; a
+    ``log_misread`` share of its reads with one or two letters misread) of ``log_h`` px and ``stripe_ys`` rows of a line that never changes; at LOG_KILLS a kill by a Pilot on
     the last log row and one by a Viewer on the second chat row. ``size`` is the frame size
     (boxes scale with its height over 1080) and ``text_scale`` scales row positions and heights."""
     k = size[1] / 1080
     sc = k * text_scale
+    rng = random.Random(1611)
     region = Region("box", 0, 0, 400, 400, "feed")
     stats: dict[str, Any] = {}
     interp = OcrInterpretation(
@@ -209,14 +337,18 @@ def _bands_run(
         kill = n in LOG_KILLS
         items: list[tuple[Any, str, float]] = []
         for k, y in enumerate(chat_ys):
-            text = f"Viewer{n} destroyed Chatter{n}" if kill and k == 1 else f"v{n}x{k} says hi{n}"
+            text = f"Viewer{n} destroyed Chatter{n}" if kill and k == 1 else _chat(n, k)
             items.append((_box(y, 20, sc), text, 0.95))
         for k, y in enumerate(stripe_ys):
             items.append((_box(y, 20, sc), f"stripe{k} never changes", 0.9))
         for j, y in enumerate(log_ys):
             text = f"logline {n // 540 + j} state"
             if log_lines_per_frame:
-                text = f"fast{n}x{j} log text{n}"
+                text = _chat(n, j, 1)
+            elif log_misread:
+                text = _chat(n // 540 + j, 9)  # a log line, unlike the next one
+                if rng.random() < log_misread:
+                    text = _garble(text, rng)
             if kill and j == len(log_ys) - 1:
                 text = f"Pilot{n} destroyed Target{n}"
             items.append((_box(y, log_h, sc), text, 0.95))
@@ -243,10 +375,33 @@ def test_log_under_chat_with_another_text_height_keeps_its_kills(tmp_path: Path)
     assert info["label"] == "chat"
     assert _who(events) == {"log"}
     assert _band_labels(stats) == ["chat", "feed"]
-    assert set(info["bands"][0]) == {"y0", "y1", "text_h", "lines", "lines_per_hour", "label"}
+    assert set(info["bands"][0]) == {
+        "y0",
+        "y1",
+        "text_h",
+        "lines",
+        "merged",
+        "lines_per_hour",
+        "label",
+    }
     assert info["bands"][0]["lines_per_hour"] >= CHAT_LINES_PER_HOUR
     assert info["bands"][1]["lines_per_hour"] < CHAT_UNSURE_LINES_PER_HOUR
     assert info["bands"][0]["y1"] == info["bands"][1]["y0"]
+    assert info["dropped"] == {"kill": 3}  # the chat's kills only
+
+
+def test_a_log_band_read_again_with_ocr_variants_keeps_its_kills(tmp_path: Path) -> None:
+    # the log rows are read again with misread letters: counted raw they read like chat, their
+    # variants merged like a log (#1611)
+    events, stats = _bands_run(tmp_path, log_h=24, log_misread=0.8)
+    info = stats["feed_regions"]["box"]
+    assert info["label"] == "chat"
+    assert _band_labels(stats) == ["chat", "feed"]
+    log = info["bands"][1]
+    assert log["lines"] / info["hours"] >= CHAT_LINES_PER_HOUR
+    assert log["merged"] < log["lines"]
+    assert log["lines_per_hour"] < CHAT_UNSURE_LINES_PER_HOUR
+    assert _who(events) == {"log"}
     assert info["dropped"] == {"kill": 3}  # the chat's kills only
 
 
@@ -416,6 +571,61 @@ def test_short_footage_keeps_the_feed_with_a_warning_and_its_events(
     assert any("too short to tell" in m for m in warned)
 
 
+@pytest.mark.parametrize(
+    ("rate", "source", "sec", "kills"),
+    [
+        (1, "discovered", SEC, 3),  # unsure
+        (3, "discovered", 500, 2),  # too short to tell
+        (3, None, SEC, 3),  # chat-like, but a hand-made preset
+    ],
+)
+def test_plate_kills_are_dropped_where_the_region_may_be_chat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rate: int,
+    source: str | None,
+    sec: int,
+    kills: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # every kill read as plate_split reads one (#1789): the chat region's go, the feed's stay
+    parse = FeedParser.parse
+
+    def plate_parse(self: FeedParser, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [e | {"_plate": True} if e["type"] == "kill" else e for e in parse(self, *a, **k)]
+
+    monkeypatch.setattr(FeedParser, "parse", plate_parse)
+    caplog.set_level(logging.INFO, logger="cutpoint.events.ocr_read")
+    events, stats = _run(tmp_path, {"chat_box": rate, "game_feed": 0}, source=source, sec=sec)
+    assert _kills(events) == {"game_feed": kills}
+    assert stats["feed_regions"]["chat_box"]["dropped"] == {"kill": kills}
+    assert stats["feed_regions"]["game_feed"]["dropped"] == {}
+    assert not [k for e in events for k in e if k.startswith("_")]
+    said = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    line = f"region 'chat_box' may be stream chat: {kills} kill(s) read only at an icon on a plate"
+    assert sum(line in m for m in said) == 1
+    assert not any("'game_feed' may be stream chat" in m for m in said)
+
+
+def test_a_plate_kill_in_a_log_band_of_chat_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a chat region keeps its log band's kills (#1532), but not those only plate_split read
+    flagged = f"Pilot{LOG_KILLS[0]}"
+    parse = FeedParser.parse
+
+    def plate_parse(self: FeedParser, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        evs = parse(self, *a, **k)
+        return [e | {"_plate": True} if e.get("killer") == flagged else e for e in evs]
+
+    monkeypatch.setattr(FeedParser, "parse", plate_parse)
+    events, stats = _bands_run(tmp_path, log_h=24)
+    assert _band_labels(stats) == ["chat", "feed"]
+    pilots = sorted(e["killer"] for e in events if e["type"] == "kill")
+    assert pilots == sorted(f"Pilot{n}" for n in LOG_KILLS[1:])
+    assert stats["feed_regions"]["box"]["dropped"] == {"kill": 4}  # the chat's 3 and the plate's
+
+
 # ------------------------------------------- "det" gate: order against the later passes
 
 
@@ -450,7 +660,7 @@ def _det_run(
         stats,
     )
     for n in range(SEC):
-        items = [(BOX, f"viewer{n}x{k} says hello{n}x{k}", 0.9) for k in range(3)]
+        items = [(BOX, _chat(n, k), 0.9) for k in range(3)]
         chat_rec = {"g": "read", "items": (_kill(n) if n in KILL_AT else []) + items}
         game_rec = {"g": "read", "items": _kill(n + 1) if n == 300 else []}
         interp.add(FrameRec(n=n, t=n / FPS, regions={"chat_box": chat_rec, "game_feed": game_rec}))
@@ -493,7 +703,7 @@ class _Engine:
             n = round(self.t)
             out = []
             for k in range(4):
-                text = f"viewer{n}x{k} says hello{n}x{k}"
+                text = _chat(n, k)
                 if n in (100, 700) and k == 0:
                     text = f"Alder{n} destroyed Kip{n}"
                 x1 = 300 + (n % 7) * 12 if k == 3 else 300

@@ -329,8 +329,10 @@ def wants_relabel(preset: Any, presets_dir: Path, project_dir: Path | None = Non
     """Whether an existing preset is discovered again once for its labels (#1534): a discovered
     preset installed in the user's presets folder ``presets_dir`` whose ``discovery.label_v`` is
     not :data:`LABEL_VERSION` (none: labelled by an older version, or discovered without the
-    vision model), or whose discovery a vision timeout left incomplete (:func:`incomplete`,
-    #1086). A project preset (in ``project_dir``) is discovered again only for the latter."""
+    vision model) or whose kill feed was made before it took in the proposals it holds
+    (:func:`cutpoint.events.hud_map.stale_feed_parts`, #1706), or whose discovery a vision
+    timeout left incomplete (:func:`incomplete`, #1086). A project preset (in ``project_dir``)
+    is discovered again only for the latter."""
     path = getattr(preset, "path", None)
     if path is None or getattr(preset, "source", "") != "discovered":
         return False
@@ -346,7 +348,11 @@ def wants_relabel(preset: Any, presets_dir: Path, project_dir: Path | None = Non
     disc = data.get("discovery") if isinstance(data, dict) else None
     if not isinstance(disc, dict):
         return False
-    return bool(incomplete(data)) or (user and disc.get("label_v") != LABEL_VERSION)
+    from cutpoint.events.hud_map import stale_feed_parts  # noqa: PLC0415 (it imports this module)
+
+    return bool(incomplete(data)) or (
+        user and (disc.get("label_v") != LABEL_VERSION or stale_feed_parts(data))
+    )
 
 
 def model_key(rater: Any) -> str:

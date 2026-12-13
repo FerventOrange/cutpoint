@@ -2134,11 +2134,19 @@ def apply_labels(
     * A rule-made ``feed`` region labelled ``chat`` is left out: chat is no kill feed and none
       of its text is HUD (#1479). One labelled anything else but ``kill_feed`` becomes a
       ``notice`` (read as text, not as kills); one labelled ``player_popup`` is that region.
+    * A proposal whose label has ``"into"`` is a part of the HUD map's kill feed region of that
+      name (:func:`cutpoint.events.hud_map.settle`, #1706): its region, a rule-made or an
+      outside notice one, is left out.
     * Every other region stays as the rules made it. Each region keeps its model label as
       ``label`` in the preset (:func:`discover_regions`), ignored when it is read.
     """
     by_name = {p["name"]: p for p in proposals}
-    feeds = [n for n, v in labels.items() if v["label"] == "kill_feed" and n in by_name]
+    parts = {n for n, v in labels.items() if v.get("into")}
+    feeds = [
+        n
+        for n, v in labels.items()
+        if v["label"] == "kill_feed" and n in by_name and n not in parts
+    ]
 
     out: list[Region] = []
     for n in feeds:
@@ -2152,7 +2160,7 @@ def apply_labels(
             out.append(r)
     popups = {n for n, v in labels.items() if v["label"] == "player_popup"}
     for r in regions:
-        if r.name in feeds:
+        if r.name in feeds or r.name in parts:
             continue
         got = labels.get(r.name, {}).get("label")
         if r.kind == "feed" and got == "chat":
@@ -2171,7 +2179,7 @@ def apply_labels(
     extra = [
         e | ({"kind": "player_popup"} if e["name"] in popups else {})
         for e in extra_regions
-        if e["name"] not in feeds
+        if e["name"] not in feeds and e["name"] not in parts
     ]
     return out, extra
 
@@ -2422,6 +2430,7 @@ def discover_regions(
     if newest == "top":  # the feed parser reads the bottom row as the newest by default
         feed_cfg["newest"] = "top"
     from cutpoint.events.feed_labels import LABEL_VERSION  # noqa: PLC0415 (it imports this module)
+    from cutpoint.events.hud_map import FEED_PARTS_VERSION  # noqa: PLC0415
 
     preset = {
         "game": game,
@@ -2448,6 +2457,9 @@ def discover_regions(
             # answers, and records no attempt (#1086)
             **({"vision_incomplete": incomplete} if incomplete else {}),
             **({"hud_map": hud} if hud else {}),
+            # the map's kill feed took in the proposals it holds (discover_run discovers a
+            # preset with an older one again once, #1706)
+            **({"feed_parts": FEED_PARTS_VERSION} if hud else {}),
             "params": asdict(params),
             "elapsed_s": round(time.perf_counter() - t0, 1),
             "source_resolution": [info.width, info.height] if info else None,

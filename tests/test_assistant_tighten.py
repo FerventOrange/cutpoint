@@ -78,6 +78,9 @@ class Planner:
     def protected(self, source):
         return list(self.spans.get(source, []))
 
+    def sounds(self, _source):
+        return []
+
     def words(self, source):
         return list(self.said.get(source, []))
 
@@ -195,6 +198,169 @@ def test_a_pause_in_an_event_is_kept() -> None:
     assert out.error is None
     assert out.after[0]["end"] == pytest.approx(12.5 + SpeechSettings().breath)
     assert out.after[1]["start"] == pytest.approx(14.0 - LEAD)
+
+
+class Hearing(Planner):
+    """A planner that knows the sounds (laughter, cheering, screams) found in each source."""
+
+    def __init__(self, words, heard, spans=None):
+        super().__init__(words, spans)
+        self.heard = heard
+
+    def sounds(self, source):
+        return list(self.heard.get(source, []))
+
+
+def test_a_pause_split_by_an_event_counts_as_one_pause() -> None:
+    words = [word(10.0, 10.5), word(10.6, 11.0), word(16.0, 16.5), word(16.6, 17.0)]
+    planner = Planner({A: words}, {A: [(13.0, 14.0, "event")]})
+    out = tighten([row()], planner=planner)
+    assert len(out.after) == 3  # the 5 s pause became two cuts around the event
+    assert out.adjustments[0].startswith("Tightened 1 clip: cut 1 pause over 1 s, ")
+
+
+def test_a_laughter_in_a_pause_is_sound_not_silence() -> None:
+    laugh = [(11.0, 14.0, "sound")]
+    out = tighten([row()], planner=Hearing({A: WORDS}, {A: laugh}))
+    assert out.error is not None and "no pause over 1 s" in out.error
+    # laughter over part of the pause: the cut stays outside it and its breath
+    out = tighten([row()], planner=Hearing({A: WORDS}, {A: [(11.0, 12.5, "sound")]}))
+    assert out.error is None
+    assert out.after[0]["end"] == pytest.approx(12.5 + SpeechSettings().breath)
+    assert out.adjustments[0].startswith("Tightened 1 clip: cut 1 pause over 1 s, ")
+
+
+def test_without_cached_sounds_a_pause_is_cut_as_before() -> None:
+    plain = tighten([row()])
+    assert tighten([row()], planner=Hearing({A: WORDS}, {})).after == plain.after
+    assert tighten([row()], planner=Hearing({A: WORDS}, {B: [(11.0, 14.0, "sound")]})).after == (
+        plain.after
+    )
+
+
+def test_the_edge_planner_reads_laughter_cheering_and_screams_at_any_confidence(
+    tmp_path: Path,
+) -> None:
+    def ev(label, start, end, kind="audio", conf=0.01):
+        return {
+            "source": A,
+            "kind": kind,
+            "label": label,
+            "start": start,
+            "end": end,
+            "confidence": conf,
+        }
+
+    write(
+        tmp_path / "events.json",
+        json.dumps(
+            {
+                "events": [
+                    ev("Laughter", 11.0, 12.0),
+                    ev("Cheering", 20.0, 21.0),
+                    ev("Speech", 30.0, 31.0),
+                    ev("Laughter", 40.0, 41.0, kind="ocr"),
+                ]
+            }
+        ),
+    )
+    planner = edges.EdgePlanner(tmp_path, resolve=Path)
+    assert planner.sounds(A) == [(11.0, 12.0, "sound"), (20.0, 21.0, "sound")]
+    assert planner.sounds(B) == []
+
+
+def marker_planner(tmp_path: Path, monkeypatch, *parts: tuple[float, list[dict[str, Any]]]):
+    """A real EdgePlanner over invented words (WORDS) and one cached transcript per
+    ``(offset, segments)`` part."""
+    made = []
+    for n, (offset, segments) in enumerate(parts):
+        cdir = tmp_path / f"part{n}"
+        write(cdir / "transcript-small.json", json.dumps(segments))
+        made.append(sources.Part(offset, cdir, None))
+    monkeypatch.setattr(sources, "parts", lambda _p: list(made))
+    planner = edges.EdgePlanner(tmp_path, resolve=Path)
+    monkeypatch.setattr(planner, "words", lambda _s: WORDS)
+    return planner
+
+
+def tag(start: float, end: float, text: str = "(laughing)") -> dict[str, Any]:
+    """A transcript segment holding only a non-speech tag, as Whisper writes one."""
+    return {"start": start, "end": end, "text": text, "words": [word(start, end, text)]}
+
+
+def covers(planner, t: float) -> bool:
+    return any(a <= t <= b for a, b, _k in planner.sounds(A))
+
+
+def test_a_gap_holding_a_transcript_marker_is_not_cut_through(tmp_path: Path, monkeypatch) -> None:
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, [tag(12.0, 13.0)]))
+    assert planner.sounds(A) == [(12.0, 13.0, "sound")]
+    out = tighten([row()], planner=planner)
+    assert out.error is None
+    # only the pause after the marker and its breath is cut
+    assert [(r["start"], r["end"]) for r in out.after] == [
+        (9.5, pytest.approx(13.0 + SpeechSettings().breath)),
+        (pytest.approx(14.0 - LEAD), 17.5),
+    ]
+    assert out.after != tighten([row()]).after
+
+
+def test_three_laughter_tags_in_a_row_are_all_sound(tmp_path: Path, monkeypatch) -> None:
+    run = [tag(12.0, 12.4), tag(12.4, 12.8), tag(12.8, 13.2)]  # the filter drops the third
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, run))
+    assert planner.sounds(A) == [
+        (12.0, 12.4, "sound"),
+        (12.4, 12.8, "sound"),
+        (12.8, 13.2, "sound"),
+    ]
+
+
+def test_a_music_tag_dropped_as_a_hallucination_is_not_sound(tmp_path: Path, monkeypatch) -> None:
+    music = {**tag(12.0, 13.0, "[Music]"), "avg_logprob": -3.0}  # the score drops it, no repeat
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, [music]))
+    assert planner.sounds(A) == []
+    assert tighten([row()], planner=planner).after == tighten([row()]).after
+
+
+def test_a_repeated_music_tag_run_is_sound(tmp_path: Path, monkeypatch) -> None:
+    run = [tag(12.0, 12.4, "[Music]"), tag(12.4, 12.8, "[Music]"), tag(12.8, 13.2, "[Music]")]
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, run))
+    assert len(planner.sounds(A)) == 3
+    assert tighten([row()], planner=planner).after != tighten([row()]).after
+
+
+@pytest.mark.parametrize("text", ["[silence]", "(pause)", "[BLANK_AUDIO]", "[ Silence ]"])
+def test_a_silence_tag_never_blocks_a_cut(tmp_path: Path, monkeypatch, text: str) -> None:
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, [tag(12.0, 13.0, text)]))
+    assert planner.sounds(A) == []
+    assert tighten([row()], planner=planner).after == tighten([row()]).after
+
+
+def test_every_kind_of_marker_counts_as_sound(tmp_path: Path, monkeypatch) -> None:
+    segments = [tag(12.0, 12.5, "[Music]"), tag(13.0, 13.4, "(applause)")]
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, segments))
+    assert planner.sounds(A) == [(12.0, 12.5, "sound"), (13.0, 13.4, "sound")]
+
+
+def test_a_gap_without_markers_or_events_is_cut_as_before(tmp_path: Path, monkeypatch) -> None:
+    speech = {"start": 10.0, "end": 11.0, "text": "hello", "words": [word(10.0, 11.0, "hello")]}
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, [speech]))
+    assert planner.sounds(A) == []
+    assert tighten([row()], planner=planner).after == tighten([row()]).after
+
+
+def test_markers_of_a_later_part_are_shifted_by_its_offset(tmp_path: Path, monkeypatch) -> None:
+    planner = marker_planner(tmp_path, monkeypatch, (0.0, [tag(1.0, 2.0)]), (10.0, [tag(2.0, 3.0)]))
+    assert planner.sounds(A) == [(1.0, 2.0, "sound"), (12.0, 13.0, "sound")]
+    out = tighten([row()], planner=planner)
+    assert out.after != tighten([row()]).after
+
+
+def test_without_a_transcript_the_edge_planner_has_no_markers(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(sources, "parts", lambda _p: [sources.Part(0.0, tmp_path / "none", None)])
+    planner = edges.EdgePlanner(tmp_path, resolve=Path)
+    monkeypatch.setattr(planner, "words", lambda _s: WORDS)
+    assert planner.sounds(A) == []
 
 
 def test_a_dialogue_pause_is_cut_keeping_its_words_and_breaths() -> None:
