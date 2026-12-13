@@ -516,6 +516,21 @@ def kills_uncredited(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, A
     told = sum(_vlm_kills(ev).values())
     if len(read) < KILLS_MIN_READ and told < KILLS_MIN_VLM_MENTIONS:
         return []
+    if not read:
+        return [
+            _finding(
+                "kills_uncredited",
+                "The kill feed region read no kills although the vision model's descriptions "
+                f"mention {told} kill(s), so there was nothing to credit to {', '.join(tags)}",
+                "Check the kill feed region in the HUD preset: the feed may be missing from the "
+                "preset, misread, or hidden by an overlay such as a webcam or chat; or copy the "
+                "`feed` region from the `proposal.json` of `cutpoint events <project> "
+                "--discover-regions` into the preset (see feed_quiet and feed_no_kills); a game "
+                "that shows the player's kills in a popup near the centre needs that region "
+                "labelled player_popup",
+                _source_paths(hl, ev, [_name(str(s)) for s in ev.get("sources") or []]),
+            )
+        ]
     seen = (
         f"the feed read {len(read)} kill(s)"
         if len(read) >= KILLS_MIN_READ

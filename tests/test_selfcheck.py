@@ -276,6 +276,26 @@ def test_kills_uncredited_triggers_on_vlm_kill_descriptions() -> None:
     assert codes(found) == ["kills_uncredited"] and "vision model" in found[0]["message"]
 
 
+def test_kills_uncredited_hint_names_the_feed_when_it_read_no_kills() -> None:
+    vlm = [{"kind": "vlm", "description": "He killed two players"} for _ in range(10)]
+    hl = hl_of()
+    before = json.dumps(hl, sort_keys=True)
+    found = selfcheck.kills_uncredited(hl, ev_of(events=vlm))
+    assert codes(found) == ["kills_uncredited"]
+    assert "read no kills" in found[0]["message"]
+    assert "HUD preset" in found[0]["hint"] and "webcam" in found[0]["hint"]
+    assert "player_tags" not in found[0]["hint"] and "player_popup" in found[0]["hint"]
+    assert json.dumps(hl, sort_keys=True) == before  # the ranking is unchanged
+
+
+def test_kills_uncredited_hint_names_player_tags_when_the_feed_read_kills() -> None:
+    vlm = [{"kind": "vlm", "description": "He killed two players"} for _ in range(10)]
+    found = selfcheck.kills_uncredited(hl_of(), ev_of(events=[kill(), *vlm]))
+    assert codes(found) == ["kills_uncredited"]
+    assert "player_tags" in found[0]["hint"]
+    assert "read no kills" not in found[0]["message"]
+
+
 @pytest.mark.parametrize(
     "ev, hl",
     [
