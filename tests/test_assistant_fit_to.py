@@ -1,0 +1,496 @@
+"""AI Chat's ``fit_to`` op (#1370): the whole edit fitted to a length by code. Over it, the
+plain clips with the lowest moment scores go first when the cut is large, then a shorten takes
+the rest evenly; under it, the plain ends move later within their room. The worlds are
+invented: raw ranges (no planner) or :class:`PurePlanner` over invented words and events."""
+
+from __future__ import annotations
+
+import inspect
+import re
+from typing import Any
+
+import pytest
+
+from assistant_helpers import A, B, FakeProvider, call, run
+from cutpoint.assistant import amounts, intent, ops
+from test_assistant_cut_range import PurePlanner
+from test_assistant_output import TimedPlanner
+
+STARTS = (10.0, 50.0, 90.0, 130.0, 170.0)  # five 20 s clips of A, scores 10 to 50
+
+
+def world(score: dict[str, float] | None = None) -> tuple[list[dict], list[dict]]:
+    rows = [
+        {"id": f"k{n}", "source": A, "start": s, "end": s + 20.0, "label": f"k{n}"}
+        for n, s in enumerate(STARTS, 1)
+    ]
+    cands = [{**r, "score": (score or {}).get(r["id"], 10.0 * n)} for n, r in enumerate(rows, 1)]
+    return rows, cands
+
+
+def durations() -> ops.Durations:
+    return ops.Durations({A: 300.0, B: 30.0}, lambda _p: None)
+
+
+def fit(rows: list[dict], seconds: float, cands: list[dict], planner: Any = None, *more: dict):
+    op = {"op": "fit_to", "seconds": seconds}
+    return ops.apply_ops(rows, [*more, op], cands, durations(), planner=planner)
+
+
+def length(rows: list[dict], planner: Any = None) -> float:
+    return amounts.edit_map(rows, planner.plan(rows) if planner is not None else None)[-1][1]
+
+
+def within(got: float, seconds: float) -> bool:
+    """At or just under the length asked."""
+    return seconds - amounts.tolerance(seconds) - 0.05 <= got <= seconds + 0.05
+
+
+def test_over_the_length_a_small_cut_shortens_every_clip_and_removes_none() -> None:
+    rows, cands = world()
+    out = fit(rows, 90.0, cands)  # 100 s: 10 s off, under a quarter of the edit
+    assert out.error is None, out.error
+    assert [r["id"] for r in out.after] == [r["id"] for r in rows]
+    assert within(length(out.after), 90.0)
+    line = out.adjustments[0]
+    assert line.startswith("Fit the edit to 90 s: shortened 5 by ") and "now " in line, line
+    assert out.range_removed == []
+
+
+def test_over_the_length_a_big_cut_removes_the_lowest_scores_then_shortens() -> None:
+    rows, cands = world()
+    out = fit(rows, 50.0, cands)  # 100 s to 50 s: k1 (10) and k2 (20) go, then a shorten
+    assert out.error is None, out.error
+    assert [r["id"] for r in out.after] == ["k3", "k4", "k5"]
+    assert out.range_removed == ["k1", "k2"]  # not the "you removed N clips" guard's
+    assert within(length(out.after), 50.0)
+    line = out.adjustments[0]
+    assert line.startswith(
+        "Fit the edit to 50 s: removed 2 clips with the lowest scores, shortened 3 by "
+    ), line
+
+
+def test_a_tie_of_scores_removes_the_later_clip() -> None:
+    rows, cands = world({"k2": 10.0, "k4": 10.0, "k1": 90.0, "k3": 90.0, "k5": 90.0})
+    out = fit(rows, 75.0, cands)  # 100 s: one 20 s clip goes, the later of the two tied
+    assert out.error is None, out.error
+    assert out.range_removed[0] == "k4"
+
+
+def test_exact_clips_sticky_edges_and_unscored_clips_are_never_removed() -> None:
+    rows, cands = world()
+    rows[0] = {**rows[0], "exact": True}
+    rows[1] = {**rows[1], "sticky_start": True}
+    cands = [c for c in cands if c["id"] != "k3"]  # no moment score
+    out = fit(rows, 50.0, cands)
+    assert out.error is None, out.error
+    assert set(out.range_removed) <= {"k4", "k5"}
+    after = {r["id"]: r for r in out.after}
+    assert after["k1"] == rows[0]  # exact: as it is
+    assert after["k2"]["start"] == rows[1]["start"] and after["k2"]["sticky_start"] is True
+
+
+def test_a_sticky_edge_stays_and_its_clip_gives_at_the_other_edge() -> None:
+    rows, cands = world()
+    rows = [{**r, "sticky_end": True} for r in rows]
+    out = fit(rows, 90.0, cands)
+    assert out.error is None, out.error
+    for old, new in zip(rows, out.after, strict=True):
+        assert new["end"] == old["end"] and new["sticky_end"] is True
+    assert within(length(out.after), 90.0)
+
+
+def test_under_the_length_the_ends_move_later_within_their_room_and_stay_plain() -> None:
+    rows, cands = world()
+    out = fit(rows, 130.0, cands)  # 100 s: 30 s more, 10 s of room per end
+    assert out.error is None, out.error
+    assert within(length(out.after), 130.0)
+    for old, new in zip(rows, out.after, strict=True):
+        assert new["start"] == old["start"]
+        assert old["end"] <= new["end"] <= old["end"] + ops.MAX_GROW_S + 1e-6
+        assert "sticky_end" not in new  # plain, as Auto-fill's
+    assert out.adjustments[0].startswith("Fit the edit to 130 s: lengthened 5 clips by ")
+
+
+def test_under_the_length_with_too_little_room_says_how_short_it_is() -> None:
+    rows, cands = world()
+    out = fit(rows, 200.0, cands)  # 50 s of room at most
+    assert out.error is None, out.error
+    assert length(out.after) == pytest.approx(150.0, abs=0.01)
+    assert out.adjustments[0] == (
+        "Fit the edit to 150 s, of the 200 s asked (50 s short: no clip has more room; add "
+        "moments): lengthened 5 clips by 50 s in all."
+    )
+    exact = [{**r, "exact": True} for r in rows]
+    assert fit(exact, 200.0, cands).error == (
+        "op 1 (fit_to): the edit is 100 s, 100 s short of the 200 s asked, and no clip has room "
+        "to lengthen; add moments"
+    )
+
+
+def test_an_edit_already_within_the_tolerance_is_an_error() -> None:
+    rows, cands = world()
+    assert fit(rows, 101.0, cands).error == (
+        "op 1 (fit_to): the edit is already 100 s, within the 101 s asked"
+    )
+    assert fit(rows, 0.0, cands).error == (
+        "op 1 (fit_to): needs seconds, the length of the whole edit (at least 0.1 s)"
+    )
+
+
+def test_a_fit_blocked_by_exact_clips_and_dialogue_says_what_it_reached() -> None:
+    """k1-k3 exact, k4 and k5 mostly a dialogue stretch and without a moment score: nothing
+    can go, only the free room outside the stretches is cut, and the line says so. The shorten
+    of the whole 50 s cuts nothing here, so fit_to asks for less, halving until one cuts."""
+    rows, cands = world()
+    rows = [{**r, "exact": True} for r in rows[:3]] + rows[3:]
+    events = {A: [{"kind": "text", "type": "dialogue", "source": A, "start": s + 4, "end": s + 17}
+                  for s in STARTS[3:]]}  # fmt: skip
+    planner = PurePlanner({}, events, 300.0)
+    out = fit(rows, 50.0, cands[:3], planner)
+    assert out.error is None, out.error
+    assert out.range_removed == []
+    line = out.adjustments[0]
+    assert line.startswith("Fit the edit to "), line
+    assert ", of the 50 s asked (the rest would cut into a dialogue stretch or exact clips)" in line
+    for old, new in zip(rows[3:], out.after[3:], strict=True):  # each keeps its stretch whole
+        assert new["start"] <= old["start"] + 4 - 0.1 and new["end"] >= old["start"] + 17
+
+
+def test_fit_to_measures_with_the_planner_it_is_given() -> None:
+    """With smart tails the ends are 2 s later: 110 s; without them 100 s. Each fit lands at
+    the length asked as that planner plans it, as a proposal with a set_output timing does."""
+    rows, cands = world()
+    on, off = TimedPlanner(), TimedPlanner().timed(TimedPlanner().timing.with_output(
+        {"smart_tail": False}))  # fmt: skip
+    for planner in (on, off):
+        out = fit(rows, 80.0, cands, planner)
+        assert out.error is None, out.error
+        assert within(length(out.after, planner), 80.0)
+
+
+def test_fit_to_after_other_ops_of_the_proposal_counts_their_rows() -> None:
+    rows, cands = world()
+    out = fit(rows, 70.0, cands, None, {"op": "remove", "id": "k5"})  # 80 s after the remove
+    assert out.error is None, out.error
+    assert "k5" not in {r["id"] for r in out.after}
+    assert within(length(out.after), 70.0)
+
+
+def test_removing_stops_at_the_first_clip_that_would_take_the_edit_under_the_length() -> None:
+    """80 s to 45 s: the lowest score (big, 60 s) would leave 20 s, so nothing is removed, not
+    the next clips in score order, and the three are shortened evenly."""
+    rows = [
+        {"id": "big", "source": A, "start": 10.0, "end": 70.0, "label": "big"},
+        {"id": "s1", "source": A, "start": 100.0, "end": 110.0, "label": "s1"},
+        {"id": "s2", "source": A, "start": 130.0, "end": 140.0, "label": "s2"},
+    ]
+    scores = {"big": 1.0, "s1": 5.0, "s2": 9.0}
+    cands = [{**r, "score": scores[r["id"]]} for r in rows]
+    out = fit(rows, 45.0, cands)
+    assert out.error is None, out.error
+    assert out.range_removed == [] and [r["id"] for r in out.after] == ["big", "s1", "s2"]
+    assert within(length(out.after), 45.0)
+    assert all(r["end"] - r["start"] < 60.0 for r in out.after[:1])
+
+
+def test_a_single_clip_is_shortened_to_the_length() -> None:
+    rows, cands = world()
+    out = fit(rows[:1], 5.0, cands[:1])
+    assert out.error is None, out.error
+    assert out.range_removed == [] and len(out.after) == 1
+    assert within(length(out.after), 5.0)
+
+
+def test_a_tiny_length_removes_all_but_the_best_clip_and_shortens_it() -> None:
+    rows = [
+        {"id": f"t{n:02d}", "source": A, "start": 10.0 + 14 * n, "end": 18.0 + 14 * n, "label": "t"}
+        for n in range(20)
+    ]
+    cands = [{**r, "score": float(n)} for n, r in enumerate(rows)]
+    out = fit(rows, 1.0, cands)
+    assert out.error is None, out.error
+    assert len(out.range_removed) == 19 and [r["id"] for r in out.after] == ["t19"]
+    assert within(length(out.after), 1.0)
+
+
+# -- a fit the snap took over the length is corrected (#1370) ------------------------------------
+
+
+def speech(start: float, end: float, every: int) -> list[dict[str, Any]]:
+    """Talk from ``start`` to ``end``: a 1 s word every 1.15 s, a 0.9 s pause after each
+    ``every`` words, so a cut lands at a pause and a plain end at a sentence's end."""
+    out, t, n = [], start, 0
+    while t < end:
+        out.append({"word": "w", "start": round(t, 3), "end": round(t + 1.0, 3)})
+        n += 1
+        t += 1.0 + (0.9 if n % every == 0 else 0.15)
+    return out
+
+
+def talk_world(lens: tuple[float, ...], every: int, dialogue: bool = False, whole: bool = False):
+    """Clips of A ``lens`` long, 60 s apart, scores 10, 20, ... in order, over continuous talk
+    from 4 s before each to 8 s after it; with ``dialogue`` every other clip is mostly a
+    dialogue stretch, with ``whole`` every clip is one from 1 s in to 1 s before its end."""
+    rows, said, events = [], [], []
+    for k, n in enumerate(lens):
+        s = 20.0 + 60.0 * k
+        rows.append({"id": f"c{k}", "source": A, "start": s, "end": s + n, "label": f"c{k}"})
+        said += speech(s - 4, s + n + 8, every)
+        if (dialogue and k % 2 == 0) or whole:
+            end = s + n - (1 if whole else 3)
+            events.append(
+                {"kind": "text", "type": "dialogue", "source": A, "start": s + 1, "end": end}
+            )
+    cands = [{**r, "score": 10.0 * (k + 1)} for k, r in enumerate(rows)]
+    planner = PurePlanner({A: said}, {A: events}, 2000.0)
+    return rows, cands, planner
+
+
+def fit_far(rows: list[dict], seconds: float, cands: list[dict], planner: Any) -> ops.Outcome:
+    """:func:`fit` over a source long enough for the talk world."""
+    op = {"op": "fit_to", "seconds": seconds}
+    far = ops.Durations({A: 2000.0}, lambda _p: None)
+    return ops.apply_ops(rows, [op], cands, far, planner=planner)
+
+
+def stated(line: str) -> float:
+    """The length a fit_to line gives the edit: "now N s", or "Fit the edit to N s, of"."""
+    m = re.search(r"; now ([\d.]+) s", line) or re.match(r"Fit the edit to ([\d.]+) s, of", line)
+    assert m is not None, line
+    return float(m.group(1))
+
+
+@pytest.mark.parametrize(
+    ("lens", "every", "dialogue", "seconds"),
+    [
+        # the shorten's cuts at pauses and the sentence-end snap left 62.1 s of 60 s
+        ((15.0,) * 6, 4, False, 60.0),
+        # a short length: 46.7 s of 45 s, the rest of each clip speech
+        ((30.0, 30.0, 30.0), 8, False, 45.0),
+        # dialogue stretches kept whole: 47 s of 45 s
+        ((30.0, 30.0, 30.0), 4, True, 45.0),
+    ],
+    ids=["snap", "short-length", "dialogue"],
+)
+def test_a_fit_left_over_the_length_is_corrected_into_the_window(
+    lens: tuple[float, ...], every: int, dialogue: bool, seconds: float
+) -> None:
+    """Each fit stopped over the length before: one more clip goes and the rest is shortened
+    or lengthened back, measured as planned (snaps and all), until it is at or up to 3 % under
+    the length asked, and the line says the length the edit has."""
+    rows, cands, planner = talk_world(lens, every, dialogue)
+    out = fit_far(rows, seconds, cands, planner)
+    assert out.error is None, out.error
+    got = length(out.after, planner)
+    assert 0.97 * seconds <= got <= seconds + ops.LENGTH_EPS, (got, out.adjustments)
+    line = out.adjustments[0]
+    assert line.startswith(f"Fit the edit to {seconds:g} s: "), line
+    assert stated(line) == pytest.approx(got, abs=0.05)
+
+
+def test_a_fit_that_cannot_land_in_the_window_keeps_the_closest_under_within_a_tenth() -> None:
+    """90.4 s of 90 s before: every cut lands at a pause, none in the window, so the closest
+    fit at or under the length is kept, as it keeps more than ops.FIT_UNDER_SHARE of it
+    (Auto-fill can top it up), and the line says how long it is and how short."""
+    rows, cands, planner = talk_world((12.0, 26.0, 19.0, 23.0), 6)
+    out = fit_far(rows, 90.0, cands, planner)
+    assert out.error is None, out.error
+    got = length(out.after, planner)
+    assert ops.FIT_UNDER_SHARE * 90.0 <= got <= 90.0 + ops.LENGTH_EPS
+    line = out.adjustments[0]
+    assert line.startswith(f"Fit the edit to {got:.1f} s, of the 90 s asked ("), line
+    assert "s short: no clip has more room; add moments)" in line
+    assert stated(line) == pytest.approx(got, abs=0.05)
+
+
+def test_a_fit_far_under_gives_way_to_a_nearer_one_over_the_length(monkeypatch) -> None:
+    """Dialogue stretches fill every clip: the closest fit under 60 s is 49.2 s, under
+    ops.FIT_UNDER_SHARE of it, and one over it is nearer, 67.1 s, so that one is kept, and the
+    line says it is over and why."""
+    rows, cands, planner = talk_world((35.0,) * 4, 4, whole=True)
+    out = fit_far(rows, 60.0, cands, planner)
+    assert out.error is None, out.error
+    got = length(out.after, planner)
+    assert got == pytest.approx(67.1, abs=0.05)
+    line = out.adjustments[0]
+    assert line.startswith("Fit the edit to 67.1 s, of the 60 s asked (the rest would cut into "), (
+        line
+    )
+    assert "a dialogue stretch" in line
+    monkeypatch.setattr(ops, "FIT_UNDER_SHARE", 0.0)  # under at any length: the far one
+    under = fit_far(rows, 60.0, cands, planner)
+    assert length(under.after, planner) == pytest.approx(49.15, abs=0.05)
+
+
+def test_a_fit_under_within_a_tenth_is_kept_though_one_over_is_nearer(monkeypatch) -> None:
+    """The closest fit under 60 s is 58 s, within ops.FIT_UNDER_SHARE of it: it is kept, never
+    over, though 60.7 s is nearer (the nearer of the two once the share is out of reach)."""
+    rows, cands, planner = talk_world((40.0, 25.0, 35.0), 4, whole=True)
+    out = fit_far(rows, 60.0, cands, planner)
+    assert out.error is None, out.error
+    got = length(out.after, planner)
+    assert got == pytest.approx(57.98, abs=0.05) and got >= ops.FIT_UNDER_SHARE * 60.0
+    line = out.adjustments[0]
+    assert line.startswith("Fit the edit to 58 s, of the 60 s asked (2 s short: "), line
+    monkeypatch.setattr(ops, "FIT_UNDER_SHARE", 2.0)  # never in reach: the nearer of the two
+    nearest = fit_far(rows, 60.0, cands, planner)
+    assert length(nearest.after, planner) == pytest.approx(60.68, abs=0.05)
+
+
+def test_a_fit_kept_from_before_a_removal_round_takes_none_of_its_pins(monkeypatch) -> None:
+    """A removal round's guard pins a clip and drops a hidden one, but the fit kept is one from
+    before that round (87.1 s of 90 s, all four clips): it carries none of those pins, as fits
+    tried side by side never share them (#1370 review)."""
+    guard = ops._guard_walls
+
+    def walls(before, after, planner, *args, **kwargs):
+        rows, pins = guard(before, after, planner, *args, **kwargs)
+        if inspect.stack()[1].function == "_fit_to":  # a removal round's guard only
+            pins.pinned.append("c3")
+            pins.dropped.append("c2")
+        return rows, pins
+
+    monkeypatch.setattr(ops, "_guard_walls", walls)
+    rows, cands, planner = talk_world((12.0, 26.0, 19.0, 23.0), 6)
+    out = fit_far(rows, 90.0, cands, planner)
+    assert out.error is None, out.error
+    assert [r["id"] for r in out.after] == ["c0", "c1", "c2", "c3"]
+    assert out.range_removed == []
+    assert "keep their edges" not in out.adjustments[0]
+    assert "hidden clip" not in out.adjustments[0]
+
+
+# fit_to sets the length of the WHOLE edit: edge-trim and range wording is no such length, also
+# where the model's reading gives one (a local model reads "trim the first 5 min" as 300 s)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "trim the first 5 min",
+        "trim the last minute",
+        "cut the last minute",
+        "remove the opening 2 minutes",
+        "cut the ending 30 s",
+        "trim the last 1:00",
+        "keep only 2:00 to 3:00",
+        "keep only 2:00-3:00",
+        "keep only 2 to 3 minutes",
+    ],
+)
+def test_edge_trim_and_range_wording_is_no_length_of_the_edit(text: str) -> None:
+    regex = intent.Intent.from_regex(text)
+    assert regex.target_seconds is None and regex.length_excluded
+    model = intent.Intent(target_seconds=300.0)
+    assert intent.merge(regex, model).target_seconds is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "make it 60 seconds",
+        "cut it down to 90 seconds",
+        "make it 2-3 minutes long",
+        "make it 2 to 3 minutes",
+        "get it down from 4:00 to 2:30",
+        "shorten it from 5 to 3 minutes",
+        "cut the end, make it 1:30 to 2:00 long",
+        "make it 2 minutes, keep the first goal",
+        "make it 2 minutes and drop the last minute",
+        "trim the last minute so it's 3 min",
+    ],
+)
+def test_a_length_of_the_whole_edit_still_is_one(text: str) -> None:
+    regex = intent.Intent.from_regex(text)
+    assert not regex.length_excluded
+    assert intent.merge(regex, intent.Intent(target_seconds=300.0)).target_seconds == 300.0
+
+
+# a fit_to op where the message names only a part of the video is sent back once (the model of a
+# local setup reads "trim the first 5 min" as a length); hosted models never hit it
+FIT_300 = {"op": "fit_to", "seconds": 300}
+CUT_5 = {"op": "cut_range", "edit_from": 0, "edit_to": 5}
+
+
+def _kinds(turn: Any) -> list[str]:
+    return [e["kind"] for e in turn.view()["events"]]
+
+
+def test_a_fit_to_for_an_edge_trim_is_sent_back_once_and_the_second_reply_applied() -> None:
+    fake = FakeProvider(
+        [
+            call("propose_edit", summary="Fit", ops=[FIT_300]),
+            call("propose_edit", summary="Cut the start", ops=[CUT_5]),
+        ]
+    )
+    turn = run(fake, "trim the first 5 min")
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 2
+    assert "fit_to sets the length of the whole edit" in fake.requests[1]["messages"][-1]["content"]
+    assert _kinds(turn) == ["rejected", "proposal"]
+    assert turn.view()["events"][1]["ops"] == [CUT_5]
+
+
+def test_a_second_fit_to_after_the_send_back_goes_through() -> None:
+    fake = FakeProvider([call("propose_edit", summary="Fit", ops=[FIT_300])] * 3)
+    turn = run(fake, "keep only 2:00 to 3:00")
+    assert len(fake.requests) == 2  # sent back once, as the other send-backs of a turn
+    assert _kinds(turn) == ["rejected", "proposal"]
+
+
+def test_a_fit_to_for_a_length_or_a_cut_range_for_an_edge_trim_is_not_sent_back() -> None:
+    fake = FakeProvider([call("propose_edit", summary="Fit", ops=[FIT_300])])
+    turn = run(fake, "make it 5 minutes")
+    assert len(fake.requests) == 1 and "rejected" not in _kinds(turn)
+    fake = FakeProvider([call("propose_edit", summary="Cut the start", ops=[CUT_5])])
+    turn = run(fake, "trim the first 5 min")
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+
+
+NOT_A_PART = [
+    "make it 30 seconds longer",
+    "lengthen it by 20 s",
+    "make it 10 seconds shorter",
+    "make each clip 5 s",
+    "make every clip 8 seconds",
+    "cut 2 minutes from the intro",
+]
+
+
+@pytest.mark.parametrize("text", NOT_A_PART)
+def test_change_and_per_clip_wording_names_no_part_so_a_fit_to_is_not_sent_back(text: str) -> None:
+    assert not intent.Intent.from_regex(text).names_part
+    fake = FakeProvider(
+        [call("propose_edit", summary="Fit", ops=[{"op": "fit_to", "seconds": 40}])]
+    )
+    turn = run(fake, text)
+    assert turn.status == "done", turn.error
+    assert not any(
+        "fit_to sets the length of the whole edit" in str(r["messages"]) for r in fake.requests
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "trim the first 5 min",
+        "cut the last minute",
+        "keep only 2:00 to 3:00",
+        "keep only 2 to 3 minutes",
+    ],
+)
+def test_edge_and_range_wording_names_a_part(text: str) -> None:
+    regex = intent.Intent.from_regex(text)
+    assert regex.names_part
+    assert intent.merge(regex, intent.Intent(target_seconds=300.0)).names_part
+
+
+def test_the_page_line_of_the_edge_send_back_is_plain() -> None:
+    fake = FakeProvider(
+        [
+            call("propose_edit", summary="Fit", ops=[FIT_300]),
+            call("propose_edit", summary="Cut the start", ops=[CUT_5]),
+        ]
+    )
+    turn = run(fake, "trim the first 5 min")
+    page = turn.view()["events"][0]["text"]
+    assert "you named a part of it" in page and "fit_to" not in page

@@ -12,7 +12,7 @@ import pytest
 
 import test_killfeed_chat
 from cutpoint.events.ocr_read import CHAT_LINES_PER_HOUR, CHAT_MIN_FOOTAGE_S
-from test_killfeed_chat import CHAT_RECT, _detect
+from test_killfeed_chat import CHAT_RECT, _chat, _detect
 
 FPS = 1.0  # one frame a second; a chat row shows two new lines (two boxes) per frame: 7200 lines/h
 DUR = CHAT_MIN_FOOTAGE_S  # the shortest footage a chat label is given for: 10 minutes
@@ -53,11 +53,11 @@ class _Engine:
         sec = int(self.t)
         out = []
         for k, y in enumerate(self.chat_ys):
-            text = f"viewer{n}x{k} says hello{n}"
+            text = _chat(n, k)
             if self.t in KILLS and k == 1:
                 text = f"Viewer{n} destroyed Chatter{n}"
             out.append((text, _row(y, w=190)))
-            out.append((f"viewer{n}x{k} again{n}", _row(y, x=200, w=390)))  # a second line
+            out.append((_chat(n, k, 1), _row(y, x=200, w=390)))  # a second line
         starts = [k for k in KILLS if k <= self.t < k + (self.log_on or 1)]
         for j, y in enumerate(self.log_ys):
             # a fading feed's rows are there only for a while after a kill

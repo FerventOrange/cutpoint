@@ -5,9 +5,8 @@ proposal is still more than the tolerance under the target, :func:`top_up` appen
 marked ``"auto": true``, so the user reviews and applies them like any other:
 
 1. lengthen the ends of the sequence's clips that end in the middle of speech or are very short,
-   each within the per-edge cap of a proposal
-   (``ops.MAX_GROW_S``) and never past its source, snapped to the end of the phrase there by the
-   trim op;
+   each within the per-edge cap of a proposal and never past its source (:func:`ops.end_room`,
+   which ``fit_to`` shares), snapped to the end of the phrase there by the trim op;
 2. then take turns: add one of this turn's search results (``find_moments`` / ``look_for``, one
    from each search in turn) that is not in the sequence and does not overlap a clip of the same
    source, and lengthen the next clip.
@@ -24,7 +23,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from cutpoint.assistant.ops import MAX_GROW_S
+from cutpoint.assistant.ops import end_room
 from cutpoint.intervals import overlaps
 
 STOP_SHARE = 0.95  # of the target: close enough, stop filling
@@ -147,10 +146,7 @@ def top_up(
 
     def lengthen(row: Mapping[str, Any]) -> bool:
         first = origin.get(row["id"]) or candidates.get(row["id"]) or row
-        room = float(first["end"]) + MAX_GROW_S - float(row["end"])
-        source_end = durations.get(row["source"])
-        if source_end is not None:
-            room = min(room, float(source_end) - float(row["end"]))
+        room = end_room(row, first, durations.get(row["source"]))
         want = min(room, target - cur["length"])
         if want < MIN_STEP_S:
             return False
