@@ -191,11 +191,13 @@ HYPE_COMBAT = (
 )
 # After the hype line of the combat prompt (also a preset's own): the kill feed and the hints
 # go on listing kills while the player sees a menu or a death screen, and those kills are not
-# the player's live play (#1739).
+# the player's live play; talk over such a screen (from the transcript block) is not combat
+# either (#1739).
 NON_PLAY_COMBAT = (
     "  While a menu, loadout or spawn select, death screen, full-screen scoreboard or replay "
     "replaces the live view, every event there has hype 0-1, even when the hints or the HUD "
-    "list kills; a score bar or kill feed over live play is not such a screen.\n"
+    "list kills or people talk (talk there can still raise funny); a score bar or kill feed "
+    "over live play is not such a screen.\n"
 )
 HYPE_NEUTRAL = (
     "  hype: 0-1 menus, loading, waiting, standing around or ordinary travel, "

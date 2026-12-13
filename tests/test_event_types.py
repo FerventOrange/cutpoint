@@ -364,7 +364,7 @@ HYPE_NEUTRAL = vw.HYPE_NEUTRAL
 
 # combat 7, neutral 8: no audio is asked for, the transcript and hints are (#1085 A164); combat 9: generic hype line (#1222);
 # combat 10: the non-play line after the hype rubric (#1739)
-PROMPT_PIN = {True: (10, "48c45f6ca451"), False: (8, "1e2d1b18a902")}
+PROMPT_PIN = {True: (10, "97421073446b"), False: (8, "1e2d1b18a902")}
 
 
 @pytest.mark.parametrize(

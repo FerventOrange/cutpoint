@@ -222,6 +222,7 @@ def test_combat_prompt_keeps_non_play_screens_at_0_1(tmp_path: Path):
     for screen in ("menu", "loadout", "spawn select", "death screen", "scoreboard", "replay"):
         assert screen in rule, screen
     assert "hype 0-1" in rule and "hints" in rule
+    assert "or people talk" in rule and "can still raise funny" in rule
     assert (
         "replaces the live view" in rule and "over live play is not" in rule
     )  # live score bars and kill feeds keep their kills
