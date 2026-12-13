@@ -5,11 +5,16 @@ icon on a plate. Synthetic crops, invented names, character positions as OCR wou
 
 from __future__ import annotations
 
+import random
+
 import numpy as np
 import pytest
 
 from cutpoint.events import feed_parser
 from cutpoint.events.feed_parser import FeedParser, icon_gap, plate_split
+from cutpoint.events.killfeed import OcrParams
+from cutpoint.events.ocr_read import FrameRec, OcrInterpretation
+from cutpoint.events.regions import Region, preset_from_dict
 from cutpoint.events.tracker import FUZZY, PERSIST_S, EventTracker
 
 Colour = tuple[int, int, int]
@@ -135,18 +140,76 @@ def test_a_plate_row_without_two_names_stays_a_notice() -> None:
     assert [e["type"] for e in _events(img, text, xs)] == ["notice"]
 
 
-def test_a_chat_line_with_an_emote_is_no_kill() -> None:
-    # white text on dark chat, a wide step over a yellow emote with a white shine: the "plate"
-    # is the emote alone, nothing coloured under the names
-    img, text, xs = _row("Wobblyfin", "Heyall", killer_bg=DARK, plate=YELLOW, victim_bg=DARK)
-    assert _kills(_events(img, text, xs)) == []
+# A chat line with an emote, or a card in one colour with a picture between two words, can
+# read as a plate kill: the parser cannot tell it from a kill line on the names' colours (real
+# rows measured too unreliable, #1789), so such kills are flagged ``_plate`` and dropped where
+# the region reads like chat, may be chat or is too short to tell (OcrInterpretation._drop_chat)
+EMOTE = {"killer_bg": DARK, "plate": YELLOW, "victim_bg": DARK}  # white text on dark chat
+SAME_BLUE = {"killer_bg": BLUE, "plate": GREEN, "victim_bg": BLUE}  # both names on one blue
 
 
-def test_both_sides_in_one_blue_are_no_kill() -> None:
-    img, text, xs = _row("Kipwren", "Ashmoor", killer_bg=BLUE, victim_bg=BLUE)
-    assert _kills(_events(img, text, xs)) == []
-    img, text, xs = _row("Kipwren", "Ashmoor", plate=BLUE, victim_bg=BLUE)
-    assert _kills(_events(img, text, xs)) == []
+def _pass(row: dict, chat_lines: int, source: str | None) -> tuple[list[dict], dict]:
+    """A pass over one feed region of 640 frames at 1 fps (over the 10 minutes the chat label
+    needs): ``row`` (the :func:`_row` options) rendered as its top row on frames 300-304, and
+    ``chat_lines`` invented chat lines of their own on each frame below it. ``source``: the
+    preset's (``"discovered"``, or None for a hand-made one)."""
+    row_img, text, xs = _row("Wobblyfin", "Heyall", **row)
+    w = row_img.shape[1]
+    img = np.zeros((H, 400, 3), np.uint8)
+    img[:, :w] = row_img
+    data: dict = {"game": "tilefall", "regions": [], "feed": {"row_notices": True}}
+    if source is not None:
+        data["source"] = source
+    stats: dict = {}
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="tilefall", fps=1.0),
+        preset_from_dict(data, None),
+        (Region("box", 0, 0, 400, 400, "feed"),),
+        (1920, 1080),
+        stats,
+    )
+    rng = random.Random(1789)
+    for n in range(640):
+        shown = 300 <= n < 305
+        items: list = [[[[0, 0], [w, 0], [w, H], [0, H]], text, 0.95]] if shown else []
+        all_xs: list = [xs] if shown else []
+        for k in range(chat_lines):
+            y = 60 + 30 * k
+            words = " ".join("".join(rng.choices("abcdefghij", k=6)) for _ in range(3))
+            items.append([[[0, y], [200, y], [200, y + 20], [0, y + 20]], words, 0.9])
+            all_xs.append(None)
+        regions = {"box": {"g": "read", "items": items, "xs": all_xs, "rows": [[0, H]]}}
+        bands = {"box": img if shown else np.zeros_like(img)}
+        interp.add(FrameRec(n=n, t=float(n), regions=regions, bands=bands))
+    return interp.finish(), stats["feed_regions"]["box"]
+
+
+@pytest.mark.parametrize("row", [EMOTE, SAME_BLUE], ids=["emote", "same_blue"])
+def test_a_plate_read_kill_is_flagged(row: dict) -> None:
+    img, text, xs = _row("Wobblyfin", "Heyall", **row)
+    assert [(e["type"], e.get("_plate")) for e in _events(img, text, xs)] == [("kill", True)]
+
+
+@pytest.mark.parametrize("row", [EMOTE, SAME_BLUE], ids=["emote", "same_blue"])
+@pytest.mark.parametrize(
+    ("source", "label"), [("discovered", "chat"), (None, "chat_like")], ids=["chat", "chat_like"]
+)
+def test_a_plate_read_kill_in_a_chat_region_is_no_kill(
+    row: dict, source: str | None, label: str
+) -> None:
+    events, info = _pass(row, 2, source)
+    assert info["label"] == "chat" or info.get(label)
+    assert [e for e in events if e["type"] == "kill"] == []
+    assert info["dropped"].get("kill") == 1
+
+
+def test_a_plate_read_kill_in_a_feed_region_stays() -> None:
+    events, info = _pass(EMOTE, 0, "discovered")
+    assert info["label"] == "feed" and info["dropped"] == {}
+    assert [(e["killer"], e["victim"]) for e in events if e["type"] == "kill"] == [
+        ("Wobblyfin", "Heyall")
+    ]
 
 
 def test_a_coloured_killer_of_its_own_hue_still_splits() -> None:

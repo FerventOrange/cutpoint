@@ -828,11 +828,16 @@ def _plate_icon(bgr: np.ndarray, a: int, b: int) -> float | None:
     return own if part is not None and part[0] >= ICON_PART * h else None
 
 
-def _span_hue(hues: list[float | None]) -> tuple[float, float | None]:
-    """The share of the columns ``hues`` (:func:`column_hues`) that are coloured, and the own
-    hue of those (:func:`_own_hue`; None without any)."""
-    named = [x for x in hues if x is not None]
-    return len(named) / max(1, len(hues)), (_own_hue(named) if named else None)
+def _on_plate(side: list[float | None], plate: float) -> bool:
+    """Whether the columns ``side`` (:func:`column_hues`) lie on a plate of hue ``plate``:
+    :data:`ICON_HUE_SHARE` or more of them coloured, their own hue within
+    :data:`ICON_HUE_BAND` of it."""
+    named = [x for x in side if x is not None]
+    return (
+        bool(named)
+        and len(named) >= ICON_HUE_SHARE * len(side)
+        and _hue_dist(_own_hue(named), plate) <= ICON_HUE_BAND
+    )
 
 
 def plate_split(bgr: np.ndarray, text: str, xs: list[float]) -> IconSplit | None:
@@ -842,15 +847,12 @@ def plate_split(bgr: np.ndarray, text: str, xs: list[float]) -> IconSplit | None
     its icon and victim's name on coloured plates (#1789). The gap is the widest step between
     two neighbouring characters, less a character pitch (:func:`_pitch`), when it is
     :data:`ICON_GAP` crop heights wide or more and holds an icon on a plate
-    (:func:`_plate_icon`). The names' columns (their characters' x plus or minus half a pitch)
-    must tell the layout, not a chat line with an emote or a card in one colour: the victim's
-    :data:`ICON_PLATE` or more coloured, its own hue more than :data:`ICON_HUE_BAND` from the
-    plate's (a plate of its own), and the killer's at most ``1 - ICON_HUE_SHARE`` coloured (no
-    colour) or its own hue more than :data:`ICON_HUE_BAND` from both. The text is cut there; the
-    names are judged by their text only, as a line cut by width (``by_width``). Not read
-    (accepted): a kill whose victim's plate has the icon plate's colour, such as a team kill on
-    a feed that colours the icon by team; it stays a notice
-    (``test_both_sides_in_one_blue_are_no_kill``)."""
+    (:func:`_plate_icon`) that the names on both sides do not lie on too (:func:`_on_plate`: a
+    card in one colour, not a kill line). The text is cut there; the names are judged by their
+    text only, as a line cut by width (``by_width``). The names' own colours are not checked
+    further: on real rows (two-row stacks among them) they were too unreliable, and rejected
+    real kills (#1789). A chat line with an emote can pass, so its kill is flagged ``_plate``
+    and dropped where the region reads like chat (:meth:`FeedParser._icon_line`)."""
     vis = [i for i, ch in enumerate(text) if not ch.isspace()]
     if bgr.size == 0 or len(vis) < 3 or len(xs) != len(text):
         return None
@@ -866,19 +868,7 @@ def plate_split(bgr: np.ndarray, text: str, xs: list[float]) -> IconSplit | None
     if plate is None:
         return None
     hues = column_hues(bgr)
-
-    def span(i: int, j: int) -> tuple[float, float | None]:
-        return _span_hue(hues[max(0, int(xs[i] - half)) : max(0, int(xs[j] + half))])
-
-    v_share, victim = span(vis[k + 1], vis[-1])
-    if victim is None or v_share < ICON_PLATE or _hue_dist(victim, plate) <= ICON_HUE_BAND:
-        return None
-    k_share, killer = span(vis[0], vis[k])
-    if (
-        killer is not None
-        and k_share > 1 - ICON_HUE_SHARE
-        and min(_hue_dist(killer, plate), _hue_dist(killer, victim)) <= ICON_HUE_BAND
-    ):
+    if _on_plate(hues[:a], plate) and _on_plate(hues[b:], plate):
         return None
     names = text[: vis[k] + 1].strip(), text[vis[k + 1] :].strip()
     return _split(bgr, hues, (a, b), names, True, names)

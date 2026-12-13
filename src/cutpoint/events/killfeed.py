@@ -169,7 +169,9 @@ class OcrParams:
 # widest step between its characters (:func:`~cutpoint.events.feed_parser.plate_split`, #1789)
 # 50: plate_split needs the victim on its own plate and an uncoloured or distinct killer; its
 # kills are dropped from regions that read like chat, may be chat or are too short to tell (#1789)
-GENERIC_VERSION = 50
+# 51: plate_split checks the names' colours only against a card in one colour again (50 rejected
+# real kills); its kills are still dropped from regions that may be chat (#1789)
+GENERIC_VERSION = 51
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
