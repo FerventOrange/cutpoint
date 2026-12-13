@@ -407,7 +407,7 @@ def test_fixture_moment_edges_fall_between_words() -> None:
 
 
 def test_kill_credit_fixtures_differ_in_credit() -> None:
-    """Both read their kill feed with a player tag; only War Thunder credits kills (#1072)."""
+    """Both have a player tag; only aircombat_credited reads and credits kills (#1072)."""
     from cutpoint import selfcheck  # noqa: PLC0415
 
     def load(name: str, f: str) -> Any:
@@ -420,10 +420,12 @@ def test_kill_credit_fixtures_differ_in_credit() -> None:
             if ((c.get("signals") or {}).get("events") or {}).get("player_kills")
         )
 
-    for name in ("aircombat_credited", "shooter_uncredited"):
-        assert (
-            selfcheck.feed_state(load(name, "events.json"), load(name, "highlights.json")) == "read"
-        )
+    def state(name: str) -> str:
+        return selfcheck.feed_state(load(name, "events.json"), load(name, "highlights.json"))
+
+    assert state("aircombat_credited") == "read"
+    # its feed region has lines but parsed no kill while the vision model describes many (#1799)
+    assert state("shooter_uncredited") == "not_read"
     assert credited("aircombat_credited") == ["h001", "h004"]
     assert credited("shooter_uncredited") == []
 

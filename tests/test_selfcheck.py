@@ -843,3 +843,18 @@ def test_feed_no_kills_skips_other_styles_and_older_files() -> None:
     )
     older = {"a.mp4": {"frames": 100, "menu_frames": 0}}
     assert no_kills(older, banners(6)) == []
+
+
+def test_feed_state_not_read_when_the_feed_parsed_no_kills_but_the_vision_model_saw_many() -> None:
+    region = {"label": "feed", "lines": 40}
+    stats = {"a.mp4": {"feed_regions": {"r": region}}}
+    hl = {"style_base": "gaming"}
+
+    def vlm(n: int) -> list[dict[str, Any]]:
+        return [{"kind": "vlm", "description": "He killed a player"} for _ in range(n)]
+
+    many = selfcheck.KILLS_MIN_VLM_MENTIONS
+    assert selfcheck.feed_state(ev_of(stats, vlm(many)), hl) == "not_read"
+    assert selfcheck.feed_state(ev_of(stats, vlm(many - 1)), hl) == "read"
+    assert selfcheck.feed_state(ev_of(stats, [kill(), *vlm(many * 3)]), hl) == "read"
+    assert selfcheck.feed_state(ev_of(stats, vlm(many), tags=None), hl) == "no_tags"
