@@ -74,8 +74,8 @@ _PROMPT = (
     "Rate how highlight-worthy this moment is for a {style} highlight reel "
     "(0 = boring, 10 = must include). Live action scores high: fights, kills, "
     "clutches, chases, big plays. Non-gameplay scores low (0-2): menus, "
-    "character or loadout select, post-round or post-match screens, scoreboards, "
-    "loading screens, replays and replays of kills. Respond with JSON only: "
+    "character, loadout or spawn select, death screens, post-round or post-match screens, "
+    "scoreboards, loading screens, replays and replays of kills. Respond with JSON only: "
     '{{"score": <0-10 number>, "label": "<2-4 word description>"}}'
 )
 # Action-cam: {video}, {rate_edit}, {rate_high}, {rate_low}, {retry_high} and {retry_low}
@@ -94,8 +94,8 @@ _WORDING_RE = re.compile(r"\{(" + "|".join(_WORDING_KEYS) + r")\}")
 # default 4096-token context and the reply came back empty (done_reason=length).
 _RETRY_PROMPT = (
     "{n} frames from a {style} video moment. Answer immediately, no reasoning. "
-    "Score 0-10 for a highlight reel; menus, scoreboards, loading screens and "
-    "replays score 0-2. Output only JSON: "
+    "Score 0-10 for a highlight reel; menus, loadout or spawn select, death screens, "
+    "scoreboards, loading screens and replays score 0-2. Output only JSON: "
     '{{"score": <number>, "label": "<2-4 words>"}}'
 )
 _RETRY_PROMPT_ACTION_CAM = (
@@ -105,7 +105,9 @@ _RETRY_PROMPT_ACTION_CAM = (
 )
 # The default pair for a moment with speech: frames and transcript rated together. {speech} is
 # the transcript block (_SPEECH_BLOCK), put in after format() so its braces stay as they are.
-# Worded for any footage: no game names, no combat wording.
+# Worded for any footage: no game names, no combat wording. The non-play list follows the
+# frames-only prompt's, without its kill words (#1739); a changed text re-keys the cached
+# ratings (rating_key).
 _PROMPT_SPEECH = (
     "These are {n} frames, in order, from one short moment of a {style} video, with what "
     "was said during it. Rate how highlight-worthy this moment is for a {style} highlight "
@@ -114,15 +116,17 @@ _PROMPT_SPEECH = (
     "with what is on screen: a funny, excited or surprised reaction to what is happening, or "
     "a notable remark about it. Talk that is unrelated to the screen, or only mentions "
     "something that is not happening, does not raise the score; frames alone can still score "
-    "high. Menus, selection screens, result or score screens, loading screens and replays "
-    "score low (0-2). {speech}Respond with JSON only: "
+    "high. Non-play screens score low (0-2): menus, character, loadout or spawn select, "
+    "death screens, post-round or post-match screens, scoreboards, loading screens and "
+    "replays. {speech}Respond with JSON only: "
     '{{"score": <0-10 number>, "label": "<2-4 word description>"}}'
 )
 _RETRY_PROMPT_SPEECH = (
     "{n} frames from a {style} video moment, with what was said. Answer immediately, no "
     "reasoning. Score 0-10 for a highlight reel, judging frames and speech together: speech "
     "that reacts to or comments on what is on screen raises the score, unrelated talk does "
-    "not; menus, selection, result and loading screens and replays score 0-2. {speech}"
+    "not; menus, loadout or spawn select, death screens, result screens, scoreboards, "
+    "loading screens and replays score 0-2. {speech}"
     'Output only JSON: {{"score": <number>, "label": "<2-4 words>"}}'
 )
 # Added to the default prompts (not action-cam) of a moment where laughter was heard: the model

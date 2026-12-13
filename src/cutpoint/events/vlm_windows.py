@@ -14,7 +14,8 @@ tab's Vision role.
 Window selection merges three seed sources: highlights.json candidates,
 layer-1 audio events (laughter/scream/cheer) and OCR events (kills, banners).
 Windows extend ``pre_s`` before and ``post_s`` after a seed, overlapping
-windows are merged up to :data:`MAX_LEN_S`, and the best ``max_windows`` are kept.
+windows are merged up to :data:`MAX_LEN_S` (a forced ``--window-at`` window never is), and the
+best ``max_windows`` are kept.
 """
 
 from __future__ import annotations
@@ -63,8 +64,12 @@ class VlmRequestError(RuntimeError):
 # transcript and detector hints for laughter and tone (#1085 A164). The two never share a
 # number, so a source's windows are never read under the other variant.
 # Combat 9 (not 8, the neutral number): the combat hype line names no game screens (#1222).
+# Combat 10: death screens score 0-1, and a non-play screen's events stay 0-1 whatever kills
+# the hints list (NON_PLAY_COMBAT, #1739).
 PROMPT_VERSION = 8
-COMBAT_PROMPT_VERSION = 9
+# Combat 11: the reply says whether the window shows live play (``live_play``), and the events
+# of a window that does not are clamped to hype 1 in code (:func:`clamp_non_play`, #1739).
+COMBAT_PROMPT_VERSION = 11
 # The generic version the action-cam caches were keyed with; the action-cam text itself
 # is versioned by ``ACTION_CAM_PROMPT_VERSION``, so a generic change does not re-key them.
 ACTION_CAM_BASE_PROMPT = 5
@@ -95,6 +100,22 @@ RESPONSE_SCHEMA: dict[str, Any] = {
         "label": {"type": "string"},
     },
     "required": ["events", "summary", "funny_score", "highlight_score", "label"],
+}
+# The combat prompt's reply adds ``live_play`` after the summary, once the model has described
+# the window: false clamps its events' hype in code (:func:`clamp_non_play`, #1739). The model
+# names a non-play screen right in its summary but still rates talk or kills over it as combat.
+_SCHEMA_PROPS = RESPONSE_SCHEMA["properties"]
+RESPONSE_SCHEMA_COMBAT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "events": _SCHEMA_PROPS["events"],
+        "summary": _SCHEMA_PROPS["summary"],
+        "live_play": {"type": "boolean"},
+        "funny_score": _SCHEMA_PROPS["funny_score"],
+        "highlight_score": _SCHEMA_PROPS["highlight_score"],
+        "label": _SCHEMA_PROPS["label"],
+    },
+    "required": [*RESPONSE_SCHEMA["required"], "live_play"],
 }
 
 # Action-cam (``style_kind == "action-cam"``): per-window tag strengths for the action-cam
@@ -181,9 +202,26 @@ def default_wording() -> ActionCamWording:
 # model does not invent kills or enemies in a game without combat (#596).
 HYPE_COMBAT = (
     "  hype: 0-1 waiting or ordinary travel, menus, loading, loadout or spawn "
-    "select, scoreboard, replays (including kill replays); 3-4 a single ordinary kill; 6-7 a "
+    "select, death screens, scoreboard, replays (including kill replays); 3-4 a single "
+    "ordinary kill; 6-7 a "
     "multi-kill, a big explosion, a close call, a match win; 8-10 several "
     "kills in quick succession, a spectacular kill or a spectacular death.\n"
+)
+# After the hype line of the combat prompt (also a preset's own): the kill feed and the hints
+# go on listing kills while the player sees a menu or a death screen, and those kills are not
+# the player's live play; talk over such a screen (from the transcript block) is not combat
+# either (#1739).
+NON_PLAY_COMBAT = (
+    "  While a menu, loadout or spawn select, death screen, full-screen scoreboard or replay "
+    "replaces the live view, every event there has hype 0-1, even when the hints or the HUD "
+    "list kills or people talk (talk there can still raise funny); a score bar or kill feed "
+    "over live play is not such a screen.\n"
+)
+# The combat reply's ``live_play`` (RESPONSE_SCHEMA_COMBAT), after the rubric (#1739).
+LIVE_PLAY_COMBAT = (
+    "live_play: true when the frames mostly show the player's own live view of play; false "
+    "when they mostly show a menu, loadout or spawn select, a death or spectator view, a vote "
+    "or map screen, a full-screen scoreboard or a replay.\n"
 )
 HYPE_NEUTRAL = (
     "  hype: 0-1 menus, loading, waiting, standing around or ordinary travel, "
@@ -576,23 +614,26 @@ def select_windows(
         w.start, w.end = max(0.0, w.start), min(d, w.end)
     raw = [w for w in raw if w.end - w.start >= 3.0]
     fill = [w for w in raw if any(r.endswith(GAP_FILL_TYPES) for r in w.reasons)]
-    raw = [w for w in raw if w not in fill]
+    # --window-at windows stay exactly as asked: never merged, so the model sees only that
+    # stretch; seed windows overlapping one stay as they are (#1739)
+    exact = [w for w in raw if any(r.startswith("forced") for r in w.reasons)]
+    raw = [w for w in raw if w not in fill and w not in exact]
     raw.sort(key=lambda w: (w.source, w.start))
     merged: list[Window] = []
     for w in raw:
         prev = merged[-1] if merged else None
-        forced = any(r.startswith("forced") for r in (prev.reasons if prev else []) + w.reasons)
         if (
             prev
             and prev.source == w.source
             and w.start <= prev.end
-            and (max(prev.end, w.end) - prev.start <= MAX_LEN_S or (forced and w.end <= prev.end))
+            and max(prev.end, w.end) - prev.start <= MAX_LEN_S
         ):
             prev.end = max(prev.end, w.end)
             prev.priority = max(prev.priority, w.priority) + 0.15 * min(prev.priority, w.priority)
             prev.reasons += w.reasons
         else:
             merged.append(Window(w.source, w.start, w.end, w.priority, list(w.reasons)))
+    merged += exact
     merged.sort(key=lambda w: -w.priority)
     chosen = merged[: DEFAULT_MAX_WINDOWS if params.max_windows is None else params.max_windows]
     extra = 0
@@ -734,12 +775,16 @@ def build_messages(
                 + "Use on-screen HUD text only as context; do not transcribe it.\n"
                 "Scoring rubric (integers 0-10):\n"
                 + game.hype
+                + (NON_PLAY_COMBAT if game.combat else "")
                 + (FUNNY_COMBAT if game.combat else FUNNY_NEUTRAL)
                 + "  highlight_score: how much this window deserves a place in a highlight "
                 "montage (max of the best moment's hype and funny, plus 1 if both).\n"
-                "Event 't' is seconds from the window start. Reply with JSON only: "
+                + (LIVE_PLAY_COMBAT if game.combat else "")
+                + "Event 't' is seconds from the window start. Reply with JSON only: "
                 '{"events": [{"t": number, "what": str, "funny": int, '
-                '"hype": int}], "summary": str, "funny_score": int, '
+                '"hype": int}], "summary": str, '
+                + ('"live_play": bool, ' if game.combat else "")
+                + '"funny_score": int, '
                 '"highlight_score": int, "label": "2-4 word slug"}'
             ),
         }
@@ -870,7 +915,48 @@ def parse_reply(reply: str | dict[str, Any]) -> dict[str, Any] | None:
     }
     if isinstance(data.get("tags"), dict):
         out["tags"] = {t: score(data["tags"].get(t)) for t in ACTION_CAM_TAGS}
+    if isinstance(data.get("live_play"), bool):  # anything else: not said, so no clamp
+        out["live_play"] = data["live_play"]
     return out
+
+
+NON_PLAY_HYPE = 1  # the highest event hype of a window whose reply says it is not live play
+
+
+def clamp_non_play(parsed: dict[str, Any]) -> dict[str, Any]:
+    """``parsed`` (:func:`parse_reply`) with its events' hype at most :data:`NON_PLAY_HYPE`
+    when the reply says the window is not live play (``live_play`` false; missing: as it is),
+    and ``clamped``, the number of events lowered. The window's ``highlight_score`` is capped
+    at the larger of :data:`NON_PLAY_HYPE` and its ``funny_score`` (the score before, when
+    lowered, in ``highlight_before``), so a funny window keeps its place; funny stays (#1739)."""
+    if parsed.get("live_play") is not False:
+        return parsed
+    events = [{**ev, "hype": min(ev["hype"], NON_PLAY_HYPE)} for ev in parsed["events"]]
+    lowered = sum(ev["hype"] > NON_PLAY_HYPE for ev in parsed["events"])
+    out = {**parsed, "events": events, "clamped": lowered}
+    cap = max(NON_PLAY_HYPE, parsed["funny_score"])
+    if parsed["highlight_score"] > cap:
+        out["highlight_score"], out["highlight_before"] = cap, parsed["highlight_score"]
+    return out
+
+
+def log_non_play(results: list[dict[str, Any]]) -> None:
+    """One INFO line per source with windows whose reply said they are not live play: how
+    many, and how many of their events :func:`clamp_non_play` lowered."""
+    by_source: dict[str, list[int]] = {}
+    for r in results:
+        if r.get("live_play") is False:
+            counts = by_source.setdefault(r["source"], [0, 0])
+            counts[0] += 1
+            counts[1] += r.get("clamped", 0)
+    for src, (windows, lowered) in by_source.items():
+        logger.info(
+            "VLM %s: %d window(s) not live play, %d event(s) clamped to hype %d",
+            source_path(src).name,
+            windows,
+            lowered,
+            NON_PLAY_HYPE,
+        )
 
 
 # --------------------------------------------------------------------------- driver
@@ -899,11 +985,18 @@ def vision_request(messages: list[dict[str, Any]]) -> tuple[str, list[bytes]]:
 
 
 def _ask(
-    rater: VisionRater, msgs: list[dict[str, Any]], params: VlmParams, attempt: int
+    rater: VisionRater,
+    msgs: list[dict[str, Any]],
+    params: VlmParams,
+    attempt: int,
+    combat: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """One request for a window: (reply object, usage). Raises :class:`VlmRequestError` when
-    it fails."""
-    schema = RESPONSE_SCHEMA_ACTION_CAM if params.action_cam is not None else RESPONSE_SCHEMA
+    """One request for a window: (reply object, usage); ``combat``: the combat prompt's reply,
+    with ``live_play``. Raises :class:`VlmRequestError` when it fails."""
+    if params.action_cam is not None:
+        schema = RESPONSE_SCHEMA_ACTION_CAM
+    else:
+        schema = RESPONSE_SCHEMA_COMBAT if combat else RESPONSE_SCHEMA
     prompt, images = vision_request(msgs)
     data = rater.describe(
         prompt,
@@ -978,6 +1071,9 @@ def describe_windows(
     for win in windows:
         src = sources[win.source]
         prompt = prompts.get(win.source)
+        # only the combat reply has live_play; the cache keeps the reply as it came, and its
+        # non-play clamp is applied on the way out (#1739)
+        combat = params.action_cam is None and prompt is not None and prompt.combat
         if win.source not in caches:
             cpath = layer_cache_path(src.cdir, "vlm", params.key(prompt))
             caches[win.source] = (cpath, cache.load_json(cpath) or {"windows": {}})
@@ -985,7 +1081,8 @@ def describe_windows(
         hit = store["windows"].get(win.key)
         if hit and (not force or "stopped" in stats):
             stats["cached"] += 1
-            results.append({**hit, "reasons": win.reasons, "priority": win.priority})
+            got = clamp_non_play(hit) if combat else hit
+            results.append({**got, "reasons": win.reasons, "priority": win.priority})
             continue
         if server is None or "stopped" in stats:  # a stopped layer keeps only the cache
             continue
@@ -1015,7 +1112,7 @@ def describe_windows(
         timed_out = False
         for attempt in range(2):
             try:
-                reply, usage = _ask(server, msgs, params, attempt)
+                reply, usage = _ask(server, msgs, params, attempt, combat)
                 parsed = parse_reply(reply)
                 if parsed:
                     break
@@ -1040,6 +1137,8 @@ def describe_windows(
                 stats["stopped"] = f"{fails} requests in a row failed"
             continue
         fails = timeouts = 0
+        if not combat:  # asked for only in the combat reply
+            parsed.pop("live_play", None)
         rec = {
             "source": win.source,
             "start": win.start,
@@ -1054,7 +1153,8 @@ def describe_windows(
         stats["ok"] += 1
         stats["seconds"].append(elapsed)
         stats["prompt_tokens"].append(usage.get("prompt_tokens"))
-        results.append({**rec, "reasons": win.reasons, "priority": win.priority})
+        shown = clamp_non_play(rec) if combat else rec
+        results.append({**shown, "reasons": win.reasons, "priority": win.priority})
         tokens = usage.get("prompt_tokens")
         logger.info(
             "VLM %s %s-%s (%.1fs%s): hl %d funny %d '%s' %s",
@@ -1063,7 +1163,7 @@ def describe_windows(
             clock(win.end),
             elapsed,
             "" if tokens is None else f", {tokens} tok",
-            parsed["highlight_score"],
+            shown["highlight_score"],
             parsed["funny_score"],
             parsed["label"],
             parsed["summary"][:100],
