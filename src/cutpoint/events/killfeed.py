@@ -171,7 +171,9 @@ class OcrParams:
 # kills are dropped from regions that read like chat, may be chat or are too short to tell (#1789)
 # 51: plate_split checks the names' colours only against a card in one colour again (50 rejected
 # real kills); its kills are still dropped from regions that may be chat (#1789)
-GENERIC_VERSION = 51
+# 52: plate_split's kills are also dropped from a region whose kills are a tiny share of its
+# merged lines, as a quiet chat panel read as a feed (#1793)
+GENERIC_VERSION = 52
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
