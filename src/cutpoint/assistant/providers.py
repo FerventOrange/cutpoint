@@ -277,6 +277,15 @@ _TOOL_CALL_PARSE = re.compile(
 )
 
 
+class RepeatLimitError(ProviderError):
+    """Ollama stopped a reply because the model got stuck repeating a token ("prediction
+    aborted, token repeat limit reached", #987). The message is Ollama's raw text, for the log:
+    :meth:`OllamaProvider.chat` asks once more and raises a plain message for the user."""
+
+
+_REPEAT_LIMIT = re.compile(r"token repeat limit", re.IGNORECASE)
+
+
 class CancelledError(ProviderError):
     """The turn was cancelled while the reply came in; the request was closed."""
 
@@ -701,6 +710,11 @@ def _arguments(raw: Any) -> tuple[dict[str, Any], str | None]:
     return raw, None
 
 
+_REPEAT_MESSAGE = (
+    "The local model got stuck repeating itself, so Ollama stopped the reply. "
+    "Try again, or reword your message."
+)
+
 _TOOL_CALL_MESSAGE = (
     "The local model wrote a tool call Ollama could not read{}. Try again, "
     "or pick another model in the Models tab."
@@ -843,7 +857,34 @@ class OllamaProvider:
         waiting for the whole reply. With tools, a reply Ollama could not parse as a tool call
         (:class:`ToolCallParseError`, about one round in five on qwen3.5 with ``think: false``)
         is asked once more with the ``think`` key left out (the model's default) and the same
-        sampling; nothing of the first try is kept, and a cancel is never retried."""
+        sampling; nothing of the first try is kept, and a cancel is never retried. A reply Ollama
+        aborted because the model repeated a token (:class:`RepeatLimitError`) is asked once
+        more the same way (not a deterministic one), then fails with a plain message (#987)."""
+        try:
+            return self._chat_parsed(messages, tools, schema, cancelled, deterministic)
+        except RepeatLimitError as err:
+            if cancelled is not None and cancelled():
+                raise CancelledError("cancelled") from err
+            if deterministic:  # the same request at temperature 0 would abort again
+                raise ProviderError(_REPEAT_MESSAGE) from err
+            logger.info("assistant: Ollama stopped a repeating reply; asking again")
+            logger.debug("assistant: repeat limit error: %s", err)
+        try:
+            return self._chat_parsed(messages, tools, schema, cancelled, deterministic)
+        except RepeatLimitError as err:
+            logger.info("assistant: Ollama stopped a repeating reply again")
+            logger.debug("assistant: repeat limit error: %s", err)
+            raise ProviderError(_REPEAT_MESSAGE) from err
+
+    def _chat_parsed(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        schema: dict[str, Any] | None,
+        cancelled: Callable[[], bool] | None,
+        deterministic: bool,
+    ) -> Reply:
+        """One ask with the tool-call retry of :meth:`chat`."""
         try:
             return self._chat_once(messages, tools, schema, cancelled, deterministic, False)
         except ToolCallParseError as err:
@@ -894,6 +935,8 @@ class OllamaProvider:
                     raise ToolsUnsupportedError(why)
                 if tools and _TOOL_CALL_PARSE.search(why):
                     raise ToolCallParseError(f"Ollama answered {resp.status_code}: {why}")
+                if _REPEAT_LIMIT.search(why):
+                    raise RepeatLimitError(f"Ollama answered {resp.status_code}: {why}")
                 raise ProviderError(f"Ollama answered {resp.status_code}: {why}")
             text, raw_calls = self._read_stream(
                 resp, cancelled, self.options().get("num_predict"), bool(tools)
@@ -941,6 +984,8 @@ class OllamaProvider:
                     why = str(chunk["error"])[:300]
                     if tools and _TOOL_CALL_PARSE.search(why):
                         raise ToolCallParseError(f"Ollama: {why}")
+                    if _REPEAT_LIMIT.search(why):
+                        raise RepeatLimitError(f"Ollama: {why}")
                     raise ProviderError(f"Ollama: {why}")
                 msg = chunk.get("message")
                 if isinstance(msg, dict):

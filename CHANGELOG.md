@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The AI Chat's fit line names what stopped it (exact clips, edges you set) when it only removed clips, not always speech (#1768, #1780).
 - An AI Chat proposal applied after the sequence changed keeps its Auto-filled marks (#1699).
+- A local model that Ollama stops for repeating itself is asked once more, then the chat says so in plain words instead of showing Ollama's error (#987).
 - The `kills_uncredited` self-check names each recording whose kill feed read no kills although the vision model saw many, also when another recording's kills are credited (#1798).
 - The AI Chat no longer takes a kill feed that read no kills, while the vision model saw many, for a working one (#1799).
 - Menus and death screens also score low in gameplay whose kills can't be read; its event windows are read again once (#1795).
