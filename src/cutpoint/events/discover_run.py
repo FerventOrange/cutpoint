@@ -1392,7 +1392,9 @@ def _refs_of(old: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
     disc = proposal.get("discovery")
     if not isinstance(disc, dict):
         return proposal
-    old_disc = old.get("discovery") if isinstance(old.get("discovery"), dict) else {}
+    old_disc = old.get("discovery")
+    if not isinstance(old_disc, dict):
+        old_disc = {}
     disc = {k: v for k, v in disc.items() if k != "fit_ref"}
     ref = old_disc.get("fit_ref")
     # Only a reference the fit check can use: not the per-region ``occ`` of an earlier version,
