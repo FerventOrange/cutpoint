@@ -133,3 +133,62 @@ def test_settle_probing_a_zero_or_negative_shift_does_not_divide() -> None:
     slope) ends with the best try, not an exception."""
     found = amounts.settle(lambda shift: (shift, 0.0), 2.0, 0.1)
     assert found is not None and found[1] == 0.0
+
+
+# -- to: each clip's length, ids: the clips it shortens (#1369) ----------------------------------
+
+
+def to_world() -> list[dict]:
+    """Five invented clips of A, 20 s each but the fourth (8 s), no words: all free room."""
+    rows = [
+        {"id": f"k{n}", "source": A, "start": s, "end": s + 20.0, "label": f"k{n}"}
+        for n, s in enumerate((10.0, 50.0, 90.0, 130.0, 170.0), 1)
+    ]
+    rows[3]["end"] = rows[3]["start"] + 8.0
+    return rows
+
+
+def shorten_to(**op) -> ops.Outcome:
+    d = ops.Durations({A: 300.0, B: 30.0}, lambda _p: None)
+    return ops.apply_ops(to_world(), [{"op": "shorten", **op}], [], d)
+
+
+def lengths(out: ops.Outcome) -> list[float]:
+    return [round(r["end"] - r["start"], 1) for r in out.after]
+
+
+def test_shorten_to_makes_each_clip_that_long_and_leaves_a_shorter_one_as_it_is() -> None:
+    out = shorten_to(to=12)
+    assert out.error is None, out.error
+    assert lengths(out) == [12.0, 12.0, 12.0, 8.0, 12.0]  # never lengthened
+    assert out.adjustments == [
+        "Shortened 4 clips by 32 s in all (32 s asked, to 12 s each, clip 4 was left as it is, "
+        "already 12 s or shorter)."
+    ]
+
+
+def test_shorten_ids_scopes_the_clips_it_shortens() -> None:
+    one = shorten_to(to=12, ids=["k2"])
+    assert lengths(one) == [20.0, 12.0, 20.0, 8.0, 20.0]
+    assert one.adjustments == ["Shortened 1 clip by 8 s in all (8 s asked, to 12 s each)."]
+    some = shorten_to(seconds=3, ids=["k1", "k3"])  # evenly over those two
+    assert lengths(some) == [18.5, 20.0, 18.5, 8.0, 20.0]
+
+
+@pytest.mark.parametrize(
+    ("op", "error"),
+    [
+        (
+            {"to": 12, "seconds": 3},
+            "give seconds (to take off) or to (each clip's length), not both",
+        ),
+        ({"to": 12, "from": "each"}, "to is each clip's length; leave from out"),
+        ({"to": 0.05}, "to must be at least 0.1 s"),
+        ({"to": 25}, "no clip is longer than 25 s; a shorten never lengthens"),
+        ({"to": 12, "ids": ["k4"]}, "no clip is longer than 12 s; a shorten never lengthens"),
+        ({"to": 5, "ids": ["zz"]}, "not in the sequence: zz"),
+        ({"to": 5, "ids": []}, "ids must be a list of moment ids in the sequence"),
+    ],
+)
+def test_shorten_to_and_ids_errors(op: dict, error: str) -> None:
+    assert shorten_to(**op).error == f"op 1 (shorten): {error}"

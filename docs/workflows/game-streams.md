@@ -428,7 +428,7 @@ this keeps the region, labelled `chat`, but it is not read). Without it, or for 
 did not see, a chat shows far more different
 text lines than a kill feed, so a discovered feed region is judged by the distinct lines it read per
 hour over the whole OCR pass (text boxes read with low confidence or under 3 letters and digits are
-not counted):
+not counted, and a line read again with a few letters misread counts once):
 
 - 6000 lines per hour or more, on at least 10 minutes of footage: the region is chat and gives no
   events, except from log rows at its edge (see below). An INFO line says so.
@@ -443,7 +443,7 @@ chat. A preset made by discovery has `"source": "discovered"`; if you edit it by
 key and is still relabelled, so remove the key to stop it.
 
 A discovered region at the chat rate can also hold the game's log, above or below the chat. Its
-rows are split where the text height changes or where a row's own rate of distinct lines crosses the
+rows are split where the text height changes or where a row's own rate of lines crosses the
 chat rate, and a block of rows at the top or the bottom of the region that reads at a feed's rate
 keeps its events (one row only below the unsure rate). The other rows stay chat. A chat box that
 mixes log and chat lines in the same rows still goes wholly to chat, so those log events are lost.
@@ -451,9 +451,11 @@ A log whose rows are rarely on screen (a fading kill feed), chat faster than the
 row that never changes (a header, an input line), is not split off: the region goes wholly to chat.
 
 The OCR stats list each feed region under `feed_regions`: `label` (`chat` or `feed`),
-`lines_per_hour`, `lines`, `hours`, and `dropped`, the events removed from a chat region by type.
+`lines_per_hour`, `lines` (the distinct lines read), `merged` (those lines once the close OCR
+variants of one line, read again within 20 s, count once; `lines_per_hour` is of these), `hours`,
+and `dropped`, the events removed from a chat region by type.
 A chat region also has `bands`, its rows top to bottom: `y0` and `y1` (reference px), `text_h`,
-`lines`, `lines_per_hour` and `label` (`feed` or `unsure` for the rows whose events are kept, else
+`lines`, `merged`, `lines_per_hour` and `label` (`feed` or `unsure` for the rows whose events are kept, else
 `chat`).
 A kept region can also have `unsure`, `too_short` or `chat_like` (hand-made preset) set to true.
 The raw text stays in the raw OCR cache.
