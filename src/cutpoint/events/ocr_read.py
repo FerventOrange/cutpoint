@@ -79,11 +79,12 @@ logger = logging.getLogger(__name__)
 
 MIN_TEXT_SCORE = 0.6  # recognised text below this score is dropped
 
-# Chat overlays (Twitch VODs): a discovered "feed" region that shows this many distinct text
-# lines per hour of footage is chat, not a kill feed. Measured on real footage (distinct lines,
-# before the variants merged, :func:`merged_lines`): chat 9000-40000 lines/h, kill feeds and game
-# logs 30-2200, one busy game log 9406 (4297 merged, #1611). Neither the share of frames with
-# text nor colons or name counts separate them.
+# Chat overlays (Twitch VODs): a discovered "feed" region that shows this many text lines per
+# hour of footage is chat, not a kill feed. The limits apply to the lines once their close OCR
+# variants are merged (:func:`merged_lines`, #1611). Measured on real footage, merged: chat about
+# 10600-34000 lines/h, the busiest event logs about 2400-4300 (9406 and 6604 before the merge),
+# kill feeds and game logs 30-2200 distinct. Neither the share of frames with text nor colons or
+# name counts separate them.
 CHAT_LINES_PER_HOUR = 6000  # at or above: label "chat" (no events)
 CHAT_UNSURE_LINES_PER_HOUR = 3000  # from here up to CHAT_LINES_PER_HOUR: stays "feed", warned
 # A short sample says too little (a menu in the region can read as many lines in minutes):
