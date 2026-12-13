@@ -848,7 +848,7 @@ class DiscoverRun:
         backup = path.with_name(f"{path.name}.before-{stamp}")
         try:
             cache.save_json(backup, old)
-            cache.save_json(path, discover.installable(_user_keys(old, proposal)))
+            cache.save_json(path, discover.installable(_refs_of(old, _user_keys(old, proposal))))
         except OSError as err:
             logger.warning(
                 "Could not write the HUD preset '%s' discovered again (%s): %s", game, path, err
@@ -964,7 +964,7 @@ class DiscoverRun:
         backup = path.with_name(f"{path.name}.before-geometry{discover.GEOMETRY_VERSION}")
         try:
             cache.save_json(backup, old)
-            cache.save_json(path, discover.installable(_user_keys(old, proposal)))
+            cache.save_json(path, discover.installable(_refs_of(old, _user_keys(old, proposal))))
         except OSError as err:
             logger.warning(
                 "Could not write the HUD preset '%s' discovered again (%s): %s; it is not "
@@ -1382,6 +1382,26 @@ def _model_labelled(data: Any) -> bool:
     return any(
         isinstance(r, dict) and r.get("origin") == "vision" for r in data.get("regions") or []
     )
+
+
+def _refs_of(old: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
+    """``proposal`` with the ``fit_ref`` of the preset ``old`` it replaces (#1603). The fit
+    check of the run that discovers it tests its sources against the old reference: the new
+    ``fit_ref`` (made from this run's own frames) would score every source 1.0. Without an old
+    one, the new discovery's is dropped, so the sources are checked against each other."""
+    disc = proposal.get("discovery")
+    if not isinstance(disc, dict):
+        return proposal
+    old_disc = old.get("discovery")
+    if not isinstance(old_disc, dict):
+        old_disc = {}
+    disc = {k: v for k, v in disc.items() if k != "fit_ref"}
+    ref = old_disc.get("fit_ref")
+    # Only a reference the fit check can use: not the per-region ``occ`` of an earlier version,
+    # and no picture-less ref of a preset not made on 16:9 (it would be read as 16:9).
+    if game_fit.valid_ref(ref) and ("picture" in ref or _made_on_16_9(old_disc)):
+        disc["fit_ref"] = ref
+    return proposal | {"discovery": disc}
 
 
 def _user_keys(old: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
