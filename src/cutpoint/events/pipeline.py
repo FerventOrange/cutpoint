@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 
 from cutpoint import cache, jsonout, memguard, progress, projectfiles, selfcheck, tsrepair
 from cutpoint import paths as cutpoint_paths
+from cutpoint.category import GAMEPLAY
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import explosions, paths
 from cutpoint.events import regions as hud
@@ -1143,6 +1144,22 @@ def _vlm_layer(
     return results
 
 
+def _gameplay_sources(run: _Run) -> dict[str, bool]:
+    """Per source path: whether it is gameplay, so its windows are asked about live play
+    (#1795). The source's category in the project's ``detection`` record; a source it does not
+    list (or a project without one) is gameplay when the project's style is based on
+    ``gaming``."""
+    det = run.hl.get("detection")
+    listed = det.get("sources") if isinstance(det, dict) else None
+    seen = {
+        str(Path(e["path"])): e.get("category") == GAMEPLAY
+        for e in listed or []
+        if isinstance(e, dict) and isinstance(e.get("path"), str)
+    }
+    fallback = selfcheck.base_style(run.hl) == "gaming"
+    return {str(s.path): seen.get(str(Path(s.path)), fallback) for s in run.sources}
+
+
 def _vlm_windows(run: _Run, vlm: VlmParams, ocr_game: str) -> tuple[list[Any], dict[str, Any]]:
     """The VLM windows of this run and the game prompt per source path."""
     project = run.project
@@ -1153,8 +1170,9 @@ def _vlm_windows(run: _Run, vlm: VlmParams, ocr_game: str) -> tuple[list[Any], d
     # Game prompt and event types (custom seeds) from each source's HUD preset; action-cam has none.
     # The prompt asks about kills only for footage with kills (#596).
     presets = {} if run.is_cam else {src: load_preset(g, project) for src, g in games.items()}
+    gameplay = _gameplay_sources(run)
     prompts = {
-        src: game_prompt(games[src], p, has_kills(p, run.layer1.get(src, [])))
+        src: game_prompt(games[src], p, has_kills(p, run.layer1.get(src, [])), gameplay[src])
         for src, p in presets.items()
     }
     seed_types = {src: types_for(p) for src, p in presets.items()}

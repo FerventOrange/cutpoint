@@ -276,3 +276,34 @@ def test_confirm_gives_the_same_after_black_from_the_cache(tmp_path: Path):
     cached = explosions.CachedLuma(tmp_path / "a.mp4", tmp_path, lambda a, b: pytest.fail("read"))
     explosions.confirm(second, None, loudness=(t, m), cuts=[], luma=cached)
     assert first == second and first[0]["after_black"] is True
+
+
+@pytest.mark.parametrize(
+    ("hl", "expected"),
+    [
+        # the detection record decides per source
+        (
+            {
+                "style": "talk",
+                "detection": {
+                    "sources": [
+                        {"path": "a.mp4", "category": "gameplay"},
+                        {"path": "b.mp4", "category": "action"},
+                    ]
+                },
+            },
+            {"a.mp4": True, "b.mp4": False, "c.mp4": False},
+        ),
+        # no record: the project's style decides (a user style by its base)
+        ({"style": "gaming"}, {"a.mp4": True, "b.mp4": True, "c.mp4": True}),
+        ({"style": "mine", "style_base": "gaming"}, {"a.mp4": True, "b.mp4": True}),
+        ({"style": "sport"}, {"a.mp4": False, "b.mp4": False}),
+    ],
+)
+def test_gameplay_sources_follow_detection_then_style(hl, expected):
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from cutpoint.events import pipeline  # noqa: PLC0415
+
+    run = SimpleNamespace(hl=hl, sources=[SimpleNamespace(path=Path(p)) for p in expected])
+    assert pipeline._gameplay_sources(run) == expected  # type: ignore[arg-type]

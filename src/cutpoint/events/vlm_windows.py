@@ -66,7 +66,10 @@ class VlmRequestError(RuntimeError):
 # Combat 9 (not 8, the neutral number): the combat hype line names no game screens (#1222).
 # Combat 10: death screens score 0-1, and a non-play screen's events stay 0-1 whatever kills
 # the hints list (NON_PLAY_COMBAT, #1739).
-PROMPT_VERSION = 8
+# Neutral 9: the reply says whether the window shows live play too (LIVE_PLAY_NEUTRAL, #1795),
+# for gameplay sources (``GamePrompt.play``); any other source keeps 8's text and key.
+PROMPT_VERSION = 9
+NO_PLAY_PROMPT_VERSION = 8
 # Combat 11: the reply says whether the window shows live play (``live_play``), and the events
 # of a window that does not are clamped to hype 1 in code (:func:`clamp_non_play`, #1739).
 COMBAT_PROMPT_VERSION = 11
@@ -101,22 +104,29 @@ RESPONSE_SCHEMA: dict[str, Any] = {
     },
     "required": ["events", "summary", "funny_score", "highlight_score", "label"],
 }
-# The combat prompt's reply adds ``live_play`` after the summary, once the model has described
-# the window: false clamps its events' hype in code (:func:`clamp_non_play`, #1739). The model
-# names a non-play screen right in its summary but still rates talk or kills over it as combat.
+# The gameplay prompts' replies (combat, and neutral for gameplay sources) add ``live_play`` after the summary, once the model
+# has described the window: false clamps its events' hype in code (:func:`clamp_non_play`,
+# #1739, #1795). The model names a non-play screen right in its summary but still rates talk
+# or kills over it as play. The action-cam reply (``RESPONSE_SCHEMA_ACTION_CAM``) has none.
 _SCHEMA_PROPS = RESPONSE_SCHEMA["properties"]
-RESPONSE_SCHEMA_COMBAT: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "events": _SCHEMA_PROPS["events"],
-        "summary": _SCHEMA_PROPS["summary"],
-        "live_play": {"type": "boolean"},
-        "funny_score": _SCHEMA_PROPS["funny_score"],
-        "highlight_score": _SCHEMA_PROPS["highlight_score"],
-        "label": _SCHEMA_PROPS["label"],
-    },
-    "required": [*RESPONSE_SCHEMA["required"], "live_play"],
-}
+
+
+def _with_live_play() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "events": _SCHEMA_PROPS["events"],
+            "summary": _SCHEMA_PROPS["summary"],
+            "live_play": {"type": "boolean"},
+            "funny_score": _SCHEMA_PROPS["funny_score"],
+            "highlight_score": _SCHEMA_PROPS["highlight_score"],
+            "label": _SCHEMA_PROPS["label"],
+        },
+        "required": [*RESPONSE_SCHEMA["required"], "live_play"],
+    }
+
+
+RESPONSE_SCHEMA_PLAY: dict[str, Any] = _with_live_play()
 
 # Action-cam (``style_kind == "action-cam"``): per-window tag strengths for the action-cam
 # scorer (cutpoint.actioncam). The tag keys are stored (events.json, the VLM cache) and read by
@@ -217,11 +227,20 @@ NON_PLAY_COMBAT = (
     "list kills or people talk (talk there can still raise funny); a score bar or kill feed "
     "over live play is not such a screen.\n"
 )
-# The combat reply's ``live_play`` (RESPONSE_SCHEMA_COMBAT), after the rubric (#1739).
-LIVE_PLAY_COMBAT = (
+# The reply's ``live_play`` (RESPONSE_SCHEMA_PLAY), after the rubric (#1739, #1795).
+_LIVE_PLAY = (
     "live_play: true when the frames mostly show the player's own live view of play; false "
-    "when they mostly show a menu, loadout or spawn select, a death or spectator view, a vote "
-    "or map screen, a full-screen scoreboard or a replay.\n"
+    "when they mostly show a menu, loadout or spawn select, "
+)
+LIVE_PLAY_COMBAT = (
+    _LIVE_PLAY
+    + "a death or spectator view, a vote or map screen, a full-screen scoreboard or a replay.\n"
+)
+# the neutral prompt names no combat words (test_neutral_prompt_has_no_combat_words)
+LIVE_PLAY_NEUTRAL = (
+    _LIVE_PLAY
+    + "a game-over or spectator view, a vote or map screen, a loading screen, a scoreboard, "
+    "a replay or a cutscene.\n"
 )
 HYPE_NEUTRAL = (
     "  hype: 0-1 menus, loading, waiting, standing around or ordinary travel, "
@@ -285,6 +304,9 @@ class GamePrompt:
         hype: The hype rubric line.
         combat: The footage has kills (see :func:`has_kills`): the prompt asks about
             kills and deaths; else it describes hype in neutral terms.
+        play: The source is gameplay: the reply says whether a window shows live play and
+            the events of one that does not are clamped (:func:`clamp_non_play`). Always
+            true with ``combat``; the neutral prompt of any other footage stays without it.
         custom: A project preset (not an installed user one) gives a
             prompt (name, view, hype) that differs from the reference prompt of its
             game key (the installed preset's, else the derived default), so the VLM
@@ -297,6 +319,7 @@ class GamePrompt:
     hype: str = HYPE_NEUTRAL
     combat: bool = False
     custom: bool = False
+    play: bool = True
 
     def key(self) -> str:
         """Short hash of the prompt fields (VLM cache key ``gp``)."""
@@ -304,25 +327,29 @@ class GamePrompt:
         return hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
 
 
-def _prompt_of(name: str, preset: HudPreset | None, combat: bool) -> GamePrompt:
+def _prompt_of(name: str, preset: HudPreset | None, combat: bool, play: bool = True) -> GamePrompt:
     """Prompt fields of ``preset`` (``name``: the derived game name); a ``hype`` line
     is normalised to two leading spaces and one trailing newline."""
     default = HYPE_COMBAT if combat else HYPE_NEUTRAL
     if preset is None:
-        return GamePrompt(name, hype=default, combat=combat)
+        return GamePrompt(name, hype=default, combat=combat, play=play or combat)
     hype = preset.hype.strip()
     return GamePrompt(
         name=preset.title or name,
         view=preset.view,
         hype=f"  {hype}\n" if hype else default,
         combat=combat,
+        play=play or combat,
     )
 
 
-def game_prompt(game: str | None, preset: HudPreset | None, combat: bool = False) -> GamePrompt:
+def game_prompt(
+    game: str | None, preset: HudPreset | None, combat: bool = False, play: bool = True
+) -> GamePrompt:
     """The prompt fields for ``game``: the preset's ``title``/``view``/``hype``, else
     the game key as a name ("some-game" -> "Some Game") and the generic rubric
-    (the combat one when ``combat``, see :func:`has_kills`; else the neutral one).
+    (the combat one when ``combat``, see :func:`has_kills`; else the neutral one); ``play``:
+    the source is gameplay (see :attr:`GamePrompt.play`; combat is always).
 
     ``custom`` is set for a project preset whose prompt differs from the
     reference: the installed (user) preset of the same game key,
@@ -330,10 +357,10 @@ def game_prompt(game: str | None, preset: HudPreset | None, combat: bool = False
     Presets without prompt fields (e.g. written by discovery) keep their VLM cache keys.
     """
     name = (game or "").replace("-", " ").title() or "video game"
-    prompt = _prompt_of(name, preset, combat)
+    prompt = _prompt_of(name, preset, combat, play)
     if preset is None or is_installed_path(preset.path):
         return prompt
-    ref = _prompt_of(name, load_preset(game), combat)
+    ref = _prompt_of(name, load_preset(game), combat, play)
     if prompt == ref:
         return prompt
     return replace(prompt, custom=True)
@@ -375,7 +402,8 @@ class VlmParams:
 
         ``prompt`` is the generic version of the text in use: ``ACTION_CAM_BASE_PROMPT``
         for action-cam windows, ``COMBAT_PROMPT_VERSION`` for a combat ``prompt`` (the
-        same key as before #596), else ``PROMPT_VERSION``. A ``prompt`` from a custom
+        same key as before #596), ``NO_PLAY_PROMPT_VERSION`` for a neutral one that is not
+        gameplay, else ``PROMPT_VERSION``. A ``prompt`` from a custom
         project preset adds its hash as ``gp``; an action-cam wording adds its hash as
         ``aw``; the user's ``context`` words add theirs as ``uc`` (only when given).
         """
@@ -384,6 +412,8 @@ class VlmParams:
             version = ACTION_CAM_BASE_PROMPT
         elif prompt is not None and prompt.combat:
             version = COMBAT_PROMPT_VERSION
+        elif prompt is not None and not prompt.play:
+            version = NO_PLAY_PROMPT_VERSION
         else:
             version = PROMPT_VERSION
         wording = cam.key() if cam is not None else ""
@@ -779,11 +809,11 @@ def build_messages(
                 + (FUNNY_COMBAT if game.combat else FUNNY_NEUTRAL)
                 + "  highlight_score: how much this window deserves a place in a highlight "
                 "montage (max of the best moment's hype and funny, plus 1 if both).\n"
-                + (LIVE_PLAY_COMBAT if game.combat else "")
+                + (LIVE_PLAY_COMBAT if game.combat else LIVE_PLAY_NEUTRAL if game.play else "")
                 + "Event 't' is seconds from the window start. Reply with JSON only: "
                 '{"events": [{"t": number, "what": str, "funny": int, '
                 '"hype": int}], "summary": str, '
-                + ('"live_play": bool, ' if game.combat else "")
+                + ('"live_play": bool, ' if game.play else "")
                 + '"funny_score": int, '
                 '"highlight_score": int, "label": "2-4 word slug"}'
             ),
@@ -989,14 +1019,14 @@ def _ask(
     msgs: list[dict[str, Any]],
     params: VlmParams,
     attempt: int,
-    combat: bool = False,
+    play: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """One request for a window: (reply object, usage); ``combat``: the combat prompt's reply,
+    """One request for a window: (reply object, usage); ``play``: the gameplay prompts' reply,
     with ``live_play``. Raises :class:`VlmRequestError` when it fails."""
     if params.action_cam is not None:
         schema = RESPONSE_SCHEMA_ACTION_CAM
     else:
-        schema = RESPONSE_SCHEMA_COMBAT if combat else RESPONSE_SCHEMA
+        schema = RESPONSE_SCHEMA_PLAY if play else RESPONSE_SCHEMA
     prompt, images = vision_request(msgs)
     data = rater.describe(
         prompt,
@@ -1071,9 +1101,10 @@ def describe_windows(
     for win in windows:
         src = sources[win.source]
         prompt = prompts.get(win.source)
-        # only the combat reply has live_play; the cache keeps the reply as it came, and its
-        # non-play clamp is applied on the way out (#1739)
-        combat = params.action_cam is None and prompt is not None and prompt.combat
+        # a gameplay reply has live_play (not the action-cam one, nor that of footage that is
+        # not gameplay); no prompt is the generic gameplay one. The cache keeps the reply as it
+        # came, and its non-play clamp is applied on the way out (#1739, #1795)
+        play = params.action_cam is None and (prompt is None or prompt.play)
         if win.source not in caches:
             cpath = layer_cache_path(src.cdir, "vlm", params.key(prompt))
             caches[win.source] = (cpath, cache.load_json(cpath) or {"windows": {}})
@@ -1081,7 +1112,7 @@ def describe_windows(
         hit = store["windows"].get(win.key)
         if hit and (not force or "stopped" in stats):
             stats["cached"] += 1
-            got = clamp_non_play(hit) if combat else hit
+            got = clamp_non_play(hit) if play else hit
             results.append({**got, "reasons": win.reasons, "priority": win.priority})
             continue
         if server is None or "stopped" in stats:  # a stopped layer keeps only the cache
@@ -1112,7 +1143,7 @@ def describe_windows(
         timed_out = False
         for attempt in range(2):
             try:
-                reply, usage = _ask(server, msgs, params, attempt, combat)
+                reply, usage = _ask(server, msgs, params, attempt, play)
                 parsed = parse_reply(reply)
                 if parsed:
                     break
@@ -1137,7 +1168,7 @@ def describe_windows(
                 stats["stopped"] = f"{fails} requests in a row failed"
             continue
         fails = timeouts = 0
-        if not combat:  # asked for only in the combat reply
+        if not play:  # asked for in a gameplay reply only
             parsed.pop("live_play", None)
         rec = {
             "source": win.source,
@@ -1153,7 +1184,7 @@ def describe_windows(
         stats["ok"] += 1
         stats["seconds"].append(elapsed)
         stats["prompt_tokens"].append(usage.get("prompt_tokens"))
-        shown = clamp_non_play(rec) if combat else rec
+        shown = clamp_non_play(rec) if play else rec
         results.append({**shown, "reasons": win.reasons, "priority": win.priority})
         tokens = usage.get("prompt_tokens")
         logger.info(
