@@ -220,9 +220,9 @@ def test_the_rating_key_tells_hosts_apart() -> None:
 
 
 def test_hosted_rating_keys_are_unchanged() -> None:
-    # Pinned: a change here drops every user's cached hosted ratings (#621)
-    assert _rating_key("openai", "a.example:1") == "89335c0665@1.000,2.000"
-    assert _rating_key("openai", "") == "4b4446f1ba@1.000,2.000"
+    # Pinned: a change here drops every user's cached hosted ratings (#621); re-keyed once by the generic prompt wording (#1222)
+    assert _rating_key("openai", "a.example:1") == "46c3de29e7@1.000,2.000"
+    assert _rating_key("openai", "") == "6b4c43481a@1.000,2.000"
 
 
 # -- VisionRater ------------------------------------------------------------------------------

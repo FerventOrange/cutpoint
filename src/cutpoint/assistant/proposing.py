@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from cutpoint import default_fit, pool_record
 from cutpoint.assistant import context, intent, pacing
 from cutpoint.assistant.amounts import WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import Timing, length
@@ -34,12 +35,24 @@ MAX_EDGE_LINES = 2  # range-op lines a summary shows; the rest is "and N more ch
 MIN_MODEL_TEXT = 60  # characters of the model's own text the edge note leaves room for
 MAX_SUGGESTIONS = 4
 TOLERANCE = 0.15  # a proposal this far over or under an "about" length is sent back
+_PLACEHOLDER = re.compile(r"(?:none|null|n/a|-)\.?", re.I)
+ANSWER_ASKED = (
+    "The user asked a question: put your answer to it in the `answer` field of propose_edit "
+    "(shown above the proposal), and propose again."
+)
 OUTPUT_NOT_ASKED = (
     "The user did not ask to change the export settings: leave set_output out, or keep it only "
     "if the message asks for it."
 )
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
-CUT_BY = ("shorten", "cut_range", "keep_range")  # ops where code picks the edges of a cut
+CUT_BY = ("shorten", "cut_range", "keep_range", "fit_to")  # ops where code picks a cut's edges
+FIT_OFF = 0.15  # a fit_to this far off the length asked is sent back once, naming it
+FIT_EDGE = (
+    "fit_to sets the length of the whole edit, which the user did not ask for: for the first or "
+    'last N use {"op": "cut_range", "edit_from": ..., "edit_to": ...}, for X to Y keep_range; '
+    "propose again."
+)  # a fit_to op sent back once where the message names only a part of the video
+FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part of it; asked again."
 
 
 class Proposing(TurnHost):
@@ -56,6 +69,7 @@ class Proposing(TurnHost):
 
     def _checked_real(self, mapped: Any) -> tuple[dict[str, Any] | None, str]:
         """:meth:`_checked` for ops that already have real ids."""
+        mapped = _orders_as_adds(mapped, bool(self.project.segments))
         # a guess of look_for goes into the sequence only once view_moment showed it; the user
         # can add it themself from the chat
         blocked = self._unsure - self._viewed
@@ -67,7 +81,7 @@ class Proposing(TurnHost):
                     "(they can add it from the chat)"
                 )
             if slip := self._in_minutes(op):
-                return None, f"op {n} (shorten): {slip}"
+                return None, f"op {n} ({op['op']}): {slip}"
         p = self.project
         known = [c for c in self.found if c["id"] not in blocked]
         mapped = self._at_words(mapped, [*p.candidates, *known])
@@ -142,20 +156,62 @@ class Proposing(TurnHost):
 
     def _in_minutes(self, op: Any) -> str | None:
         """Why a ``shorten`` op gives the minutes the user said as its seconds (``seconds`` x 60
-        is the :attr:`intent.Intent.cut_seconds` read: "cut 2 minutes", ``"seconds": 2``); None
-        for any other op."""
-        cut = self.intent.cut_seconds
-        if not isinstance(op, dict) or op.get("op") != "shorten" or cut is None:
+        is the :attr:`intent.Intent.cut_seconds` read: "cut 2 minutes", ``"seconds": 2``), or a
+        ``fit_to`` op the length asked (:attr:`intent.Intent.target_seconds`: "make it 2
+        minutes"); None for any other op."""
+        kind = op.get("op") if isinstance(op, dict) else None
+        cut = {"shorten": self.intent.cut_seconds, "fit_to": self.intent.target_seconds}.get(
+            str(kind)
+        )
+        if cut is None:
             return None
         seconds = _num(op.get("seconds"))
         if seconds is None:
             return None
         if abs(seconds * 60 - cut) > 1e-6:
             return None
+        asked = f"to cut {cut:g} s" if kind == "shorten" else f"for {cut:g} s"
         return (
-            f"seconds counts seconds, not minutes: the user asked to cut {cut:g} s, so give "
+            f"seconds counts seconds, not minutes: the user asked {asked}, so give "
             f'"seconds": {cut:g}'
         )
+
+    def _fit_note(self, have: float) -> str:
+        """The model's note on a proposal of ``have`` seconds outside the length asked that does
+        not fit it with ``fit_to`` (#1370)."""
+        target = self.intent.target_seconds or 0.0
+        return (
+            f"This proposal makes {have:.0f} s of the {target:.0f} s asked; use "
+            f'{{"op": "fit_to", "seconds": {target:g}}} instead of trims and removes, and propose '
+            "again."
+        )
+
+    def _fit_suggestion(self, main: dict[str, Any]) -> dict[str, Any] | None:
+        """A "Fit to T s" suggestion for a proposal ``main`` still outside the length asked after
+        the send-back that named ``fit_to`` (#1370): ``main``'s ops but its trims and removes,
+        then ``fit_to`` the length asked (when those do not apply, ``fit_to`` with ``main``'s
+        set_output op alone); None for any other proposal, or when the fit does not apply or
+        comes no closer to the length asked than ``main``."""
+        target = self.intent.target_seconds
+        if not target or "fit_to" not in self._sent_back or _fits(main["ops"]):
+            return None
+        if not (self._short(main["length"]) or self._over(main["length"])):
+            return None
+        fit = {"op": "fit_to", "seconds": target}
+        ops = [op for op in main["ops"] if isinstance(op, dict)]
+        # main's adds, moves and settings, its hand trims and removes left to fit_to
+        kept = [op for op in ops if op.get("op") not in ("trim", "remove")]
+        checked = self._checked_real([*kept, fit])[0]
+        if checked is None:  # the bare fit, with main's settings
+            checked = self._checked_real(
+                [fit, *(op for op in ops if op.get("op") == "set_output")]
+            )[0]
+        if checked is None or self._rank(checked) >= self._rank(main):  # only a closer one
+            return None
+        line = " ".join(checked.pop("adjustments", []))
+        for key in ("notes", "ignored"):
+            checked.pop(key, None)
+        return self._numbered("s", f"Fit to {target:g} s. {line}".strip(), checked)
 
     def _cut_suggestion(self, main: dict[str, Any]) -> dict[str, Any] | None:
         """A suggestion to cut exactly the seconds the user asked to take off
@@ -163,7 +219,7 @@ class Proposing(TurnHost):
         trims or removes more than one clip for it instead of letting code pick the edges; None
         for any other proposal, or when the shorten does not apply or its planned amount is not
         within :func:`amounts.tolerance` of the seconds asked. Its line follows the label. It keeps
-        ``main``'s set_output op; one that sets Smart tails or Speech-aware cuts gets none (the
+        ``main``'s rename ops and set_output op; one that sets Smart tails or Speech-aware cuts gets none (the
         seconds asked are then of either timing)."""
         cut = self.intent.cut_seconds
         ops = [op for op in main["ops"] if isinstance(op, dict)]
@@ -173,10 +229,13 @@ class Proposing(TurnHost):
         output = [op for op in ops if op.get("op") == "set_output"]
         if any(k in op for op in output for k in TIMING_FIELDS):
             return None
+        # first, as shorten may drop a clip; only of clips in the sequence: the adds are not kept
+        present = {s["id"] for s in self.project.segments}
+        names = [op for op in ops if op.get("op") == "rename" and op.get("id") in present]
         rows = {op.get("id") for op in ops if op.get("op") in ("trim", "remove")}
         if len(rows) <= 1:  # one clip trimmed or removed: the user's cut may be that clip's
             return None
-        checked = self._checked_real([{"op": "shorten", "seconds": cut}, *output])[0]
+        checked = self._checked_real([*names, {"op": "shorten", "seconds": cut}, *output])[0]
         if checked is None:
             return None
         p = self.project
@@ -288,6 +347,11 @@ class Proposing(TurnHost):
         return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
 
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
+        # shown only above this call's own proposal; a placeholder ("None") is a real answer to a
+        # question once the answer was asked for
+        asked = self.intent.asks and "answer" in self._sent_back
+        answer = _answer_line(args.get("answer"), asked)
+        unanswered = not answer  # a question's answer is asked for once (below)
         summary = args.get("summary")
         if not isinstance(summary, str) or not summary.strip():
             return "error: summary must be one sentence for the user", False
@@ -308,6 +372,7 @@ class Proposing(TurnHost):
                     f"{page} {plain}".strip(), f"{note} {' '.join(main['notes'])}"
                 )
             return self._rejected(page, note)
+        swapped = False  # the closest sent-back proposal is shown instead of this one
         changed = bool(gap)  # a summary that claims what the ops do not do: see _finished
         raw = args.get("suggestions")
         target = self.intent.target_seconds
@@ -315,16 +380,29 @@ class Proposing(TurnHost):
             was = self._closest()
             if was is not None and self._rank(was[1]) < self._rank(main):
                 summary, main, changed = was
+                swapped = True
                 raw = []  # its suggestions were not kept
-        if target and self._rank(main)[0]:  # never shown over the length asked
-            note = (
-                f"This proposal makes {main['length']:.0f} s of the {target:.0f} s asked; "
-                f"cut about {main['length'] - target:.0f} s (shorten or remove clips) and "
-                "propose again."
-            )
-            return self._rejected(self._over_line(main["length"]), note)
+                answer = ""  # it describes this call's proposal, not the one shown
+        over = target and self._rank(main)[0] and not _fits(main["ops"])
+        if over and self._length_backs < MAX_LENGTH_BACKS:  # over the length asked: fit_to
+            self._length_backs += 1
+            return self._rejected(self._over_line(main["length"]), self._fit_note(main["length"]))
         summary, main = self._finished(summary, main, changed)
-        own = self._cut_suggestion(main)
+        if (
+            unanswered
+            and not swapped
+            and not (main.get("auto") or main.get("pace"))
+            and self.intent.asks
+            and not self._closing
+            and "answer" not in self._sent_back
+        ):
+            self._sent_back.add("answer")  # once a turn, after the length checks above
+            self._unanswered = (summary, main)  # offered if the turn ends without a proposal
+            logger.info("assistant: proposal sent back for the answer to a question")
+            return ANSWER_ASKED, False  # no page line: the model is asked, nobody is told
+        if main.get("auto") or main.get("pace"):  # filled, topped up or spread by code: the
+            answer = ""  # answer describes the model's proposal, not the one shown
+        own = self._cut_suggestion(main) or self._fit_suggestion(main)
         suggestions = [own] if own is not None else []
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
             label = sug.get("label") if isinstance(sug, dict) else None
@@ -335,7 +413,10 @@ class Proposing(TurnHost):
             for key in ("notes", "ignored", "adjustments"):
                 checked.pop(key, None)
             suggestions.append(self._numbered("s", label.strip()[:80], checked))
+        self._unanswered = None
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
+        if answer:  # the answer to a question asked with the edit: a reply line above it, not
+            self._emit({"kind": "reply", "text": answer})  # checked for claims (#1713)
         self._emit({**event, "suggestions": suggestions})
         return "", True
 
@@ -515,6 +596,48 @@ class Proposing(TurnHost):
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         return self._emit({**event, "suggestions": []})
 
+    def _offer_clear(self) -> bool:
+        """The turn ends with no proposal of the model's to a message that asks to start over
+        or clear the sequence (:attr:`intent.Intent.clear`): offer one that code builds, every
+        clip removed, with a suggestion to rebuild from the best moments (:meth:`_rebuilt`).
+        False for an advice question, an empty sequence or ops that do not apply (#1368)."""
+        p = self.project
+        if not self.intent.clear or self.intent.advice or not p.segments:
+            return False
+        ids = list(dict.fromkeys(s["id"] for s in p.segments))
+        main = self._checked_real([{"op": "remove", "id": i} for i in ids])[0]
+        if main is None:
+            logger.info("assistant: the code's clear does not apply")
+            return False
+        self._noted(main)
+        what = "the clip" if len(ids) == 1 else f"all {len(ids)} clips"
+        summary = f"Remove {what} to start over (the assistant didn't propose an edit)."
+        rebuilt = self._rebuilt(ids)
+        event = {"kind": "proposal", **self._numbered("p", summary, main)}
+        return self._emit({**event, "suggestions": [rebuilt] if rebuilt is not None else []})
+
+    def _rebuilt(self, ids: list[str]) -> dict[str, Any] | None:
+        """The suggestion of :meth:`_offer_clear`: the rows ``ids`` removed and the best moments
+        that fit the length asked, else ``project.target_total``
+        (:func:`default_fit.fit_target`, as ``clips`` picks them), added in the order of the
+        footage. None without a length, for a message that asks for dialogue (the best
+        moments are not what it asks for) or when the ops do not apply."""
+        if self.intent.dialogue:
+            return None
+        target = self.intent.target_seconds or self.project.target_total
+        moments = [c for c in self.project.candidates if not pool_record.is_pool(c)]
+        if not target or not moments:
+            return None
+        picks = default_fit.fit_target(moments, target)
+        picks.sort(key=lambda c: (str(c["source"]), c["start"]))
+        adds = [{"op": "add", "id": c["id"]} for c in picks]
+        checked = self._checked_real([*({"op": "remove", "id": i} for i in ids), *adds])[0]
+        if checked is None:
+            return None
+        self._noted(checked)
+        goal = f"~{int(target) // 60}:{int(target) % 60:02d}"
+        return self._numbered("s", f"Rebuild from the best moments ({goal})", checked)
+
     def _filled(
         self, summary: str, main: dict[str, Any], why: str = ""
     ) -> tuple[str, dict[str, Any]]:
@@ -645,30 +768,50 @@ class Proposing(TurnHost):
         self, summary: str, main: dict[str, Any], gap: str | None = None
     ) -> tuple[str, str] | None:
         """``(for the model, for the page)``: why a valid proposal goes back to the model, or
-        None to accept it. It goes back when it is outside the length asked (:meth:`_window`),
-        up to :data:`MAX_LENGTH_BACKS` times a turn; then also for a summary that says a change
-        the ops do not make (once a turn: a summary alone sends nothing back, it gets the ops'
-        changes next to it instead); and, once a turn, for a set_output op the message did not
-        ask for (#1385). The page's line for a proposal over the length is a plain one."""
+        None to accept it. It goes back once a turn when it is outside the length asked
+        (:meth:`_window`) without a ``fit_to`` op, told to use one (#1370; it counts toward
+        :data:`MAX_LENGTH_BACKS`); once a turn for a ``fit_to`` more than :data:`FIT_OFF` off
+        the length asked; then also for a summary that says a change the ops do not make (once
+        a turn: a summary alone sends nothing back, it gets the ops' changes next to it
+        instead); and, once a turn, for a set_output op the message did not ask for (#1385). The
+        page's line for a proposal over the length is a plain one."""
         notes: list[str] = []
         page: list[str] = []
         have = main["length"]
         by_length = False
         target = self.intent.target_seconds
-        if target and self._length_backs < MAX_LENGTH_BACKS:
-            short, over = self._short(have), self._over(have)
-            if short or over:
-                self._length_backs += 1
-                by_length = True
-                need = target - have
-                fix = (
-                    f"add about {need:.0f} s more (extend clips within their room or add moments)"
-                    if short
-                    else f"cut about {-need:.0f} s (shorten or remove clips)"
-                )
-                note = f"This proposal makes {have:.0f} s of the {target:.0f} s asked; {fix} and propose again."
-                notes.append(note)
-                page.append(self._over_line(have) if over else self._short_line(have))
+        fits = _fits(main["ops"])
+        once = target and not fits and "fit_to" not in self._sent_back
+        if (
+            once
+            and self._length_backs < MAX_LENGTH_BACKS
+            and (self._short(have) or self._over(have))
+        ):
+            self._length_backs += 1
+            self._sent_back.add("fit_to")
+            by_length = True
+            notes.append(self._fit_note(have))
+            page.append(self._over_line(have) if self._over(have) else self._short_line(have))
+        asked = [_num(op.get("seconds")) for op in fits]
+        off = [
+            x for x in asked if x is not None and abs(x - (target or 0)) > FIT_OFF * (target or 0)
+        ]
+        if target and off and "fit_seconds" not in self._sent_back:
+            self._sent_back.add("fit_seconds")
+            note = (
+                f"The user asked for {target:g} s, not {off[0]:g} s: give "
+                f'{{"op": "fit_to", "seconds": {target:g}}} and propose again.'
+            )
+            notes.append(note)
+            page.append(
+                f"The proposal fit the edit to {off[0]:g} s, not the {target:g} s asked; asked again."
+            )
+        # a fit_to op where every length of the message names a part of the video ("trim
+        # the first 5 min", "keep only 2:00 to 3:00"): asked once, the second proposal goes through
+        if fits and not target and self.intent.names_part and "fit_edge" not in self._sent_back:
+            self._sent_back.add("fit_edge")
+            notes.append(FIT_EDGE)
+            page.append(FIT_EDGE_PAGE)
         if by_length and gap and "summary" not in self._sent_back:
             self._sent_back.add("summary")
             notes.append(gap)
@@ -700,6 +843,28 @@ class Proposing(TurnHost):
         best = min(self._candidates, key=lambda c: self._rank(c[1]), default=None)
         return best if best is not None and not self._rank(best[1])[0] else None
 
+    def _offer_end(self) -> bool:
+        """At the end of a turn with no proposal, offer the first of: the proposal sent back for
+        its answer (:meth:`_offer_unanswered`), the closest one sent back for its length
+        (:meth:`_offer_fallback`), the clear asked for (:meth:`_offer_clear`; before the fill,
+        which would keep the clips) and the fill (:meth:`_offer_own`). False for none."""
+        return (
+            self._offer_unanswered()
+            or self._offer_fallback()
+            or self._offer_clear()
+            or self._offer_own()
+        )
+
+    def _offer_unanswered(self) -> bool:
+        """Show the proposal that was sent back only for its answer, when the turn would end
+        without one: finished by code, with no reply line. False when there is none."""
+        if self._unanswered is None:
+            return False
+        summary, main = self._unanswered
+        self._unanswered = None
+        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
+        return self._emit({**event, "suggestions": []})
+
     def _offer_fallback(self) -> bool:
         """Show the closest proposal that was sent back, when the turn would end without one.
         False when there is none."""
@@ -722,6 +887,26 @@ class Proposing(TurnHost):
             # the settings it was planned with: Apply plans it again under others (#1385)
             "timing": (edges.timing if edges is not None else Timing()).to_json(),
         }
+
+
+def _orders_as_adds(ops: Any, has_rows: bool) -> Any:
+    """On an empty sequence (not ``has_rows``), the first ``order`` with a non-empty ``ids``
+    list that no earlier ``add`` or ``add_range`` comes before becomes one ``add`` per id, in
+    that order, keeping the first of any duplicate (#1372). Any other ops are left as they are."""
+    if has_rows or not isinstance(ops, list):
+        return ops
+    out: list[Any] = []
+    added = False
+    for op in ops:
+        name = op.get("op") if isinstance(op, dict) else None
+        ids = op.get("ids") if isinstance(op, dict) else None
+        if name == "order" and not added and isinstance(ids, list) and ids:
+            out.extend({"op": "add", "id": x} for x in dict.fromkeys(ids))
+            added = True
+            continue
+        added = added or name in ("add", "add_range")
+        out.append(op)
+    return out
 
 
 def _real_ops(ops: Any, table: context.MomentTable) -> tuple[Any, str]:
@@ -795,7 +980,23 @@ def _source_of(name: Any, table: context.MomentTable, n: int) -> tuple[str | Non
     return None, f"op {n}: add_range needs file, one of the project's files ({listed})"
 
 
+def _fits(ops: Any) -> list[dict[str, Any]]:
+    """The ``fit_to`` ops of ``ops``."""
+    return (
+        [op for op in ops if isinstance(op, dict) and op.get("op") == "fit_to"]
+        if isinstance(ops, list)
+        else []
+    )
+
+
 def _num(v: Any) -> float | None:
     """``v`` as a finite number of seconds, else None."""
     ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
     return float(v) if ok else None
+
+
+def _answer_line(answer: Any, placeholder_ok: bool = False) -> str:
+    """propose_edit's ``answer`` as its reply line, whole (never cut, #1713): stripped; empty
+    when it is not text or only a placeholder a model fills a field with ("None", "N/A", "-")."""
+    text = answer.strip() if isinstance(answer, str) else ""
+    return "" if _PLACEHOLDER.fullmatch(text) and not placeholder_ok else text

@@ -61,7 +61,9 @@ class FakeProvider:
     ) -> Reply:
         self.requests.append(
             {
-                "messages": list(messages),
+                "messages": copy.deepcopy(
+                    list(messages)
+                ),  # as sent: a later trim edits the live dicts
                 "tools": tools,
                 "schema": schema,
                 "deterministic": deterministic,

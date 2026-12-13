@@ -201,3 +201,10 @@ def test_replay_buffer_names_name_no_game(tmp_path) -> None:
     os.utime(folder, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
     assert game_key_for_path(str(plain)) == "2026-11-08-18-00-00"
     assert game_key_for_path(str(replays[0])) == "2026-11-08-18-00-00"
+
+
+def test_a_two_letter_name_in_another_script_names_a_game() -> None:
+    """#1095: "two characters or fewer names no game" holds for ASCII slugs only."""
+    assert game_key_for_path("/rec/星海/session 1.mp4") == "星海"
+    assert game_key_for_path("/rec/b2/星海.mp4") == "星海"
+    assert regions._is_generic("b2") and not regions._is_generic("星海")

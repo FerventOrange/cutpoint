@@ -20,7 +20,6 @@ import numpy as np
 import pytest
 import requests
 
-import cutpoint.analyze
 from conftest import HOP, SLED, needs_ffmpeg
 from cutpoint import activity, backends, cache, cli, errors, vision, vision_record, vision_step
 from cutpoint.styles import get_style
@@ -292,12 +291,9 @@ def test_vision_blend_stays_within_0_100(score, rating, weight):
     assert 0.0 <= vision_record.vision_blend(score, rating, weight) <= 100.0
 
 
-NO_CAP = float("inf")  # a deadline that never passes: these tests are not about the time cap
-
-
 def rate_all(cands, rater, style, activity=None, batch_size=0):
-    """``_rate_vision`` over ``cands`` in the order given, with no time cap."""
-    return vision_step._rate_vision(cands, rater, style, activity, batch_size, deadline=NO_CAP)
+    """``_rate_vision`` over ``cands`` in the order given."""
+    return vision_step._rate_vision(cands, rater, style, activity, batch_size)
 
 
 class _ByStartRater:
@@ -476,7 +472,6 @@ class _FakeRater:
 def rater(monkeypatch) -> type[_FakeRater]:
     monkeypatch.setattr(vision_step, "VisionRater", _FakeRater)
     monkeypatch.setattr(_FakeRater, "calls", [])
-    monkeypatch.setattr(cutpoint.config, "vision_time_share", lambda: 1000.0)  # never capped
     return _FakeRater
 
 
@@ -536,7 +531,7 @@ def test_rerun_asks_the_model_nothing_and_gives_the_same_ratings(posts, src, cap
     first = cands()
     rater = vision.VisionRater(url="http://127.0.0.1:1", model="m")
     out = rate_all(first, rater, style)
-    assert (out.used, out.failed, out.capped) == (True, 0, False)
+    assert (out.used, out.failed, out.skipped_by_limit) == (True, 0, 0)
     assert (rater.hits, rater.asked) == (0, 3) and _chats(posts) == 6
     posts.clear()
     again = cands()
@@ -826,7 +821,7 @@ def test_the_keys_of_models_without_a_profile_are_unchanged():
     times = vision._frame_times(0, 4, 3)
     assert vision.rating_key("qwen3-vl:8b", "action-cam", times) == "f6fb7825d9@1.000,2.000,3.000"
     assert vision.rating_key("qwen3-vl:8b", "gaming", times) == (
-        "5c3d81f65e@1.000,2.000,3.000"  # other styles keep theirs
+        "4dbcfc50ab@1.000,2.000,3.000"  # other styles keep theirs
     )
 
 
@@ -1180,7 +1175,9 @@ def test_the_stats_do_not_change_the_rating_or_its_cache_key(monkeypatch, src):
     timed = vision.VisionRater(url="http://127.0.0.1:1", model="m").rate(src, 0, 4, "gaming")
     assert plain == timed == vision.VisionResult(7.0, "big jump")
     key = vision.rating_key("m", "gaming", [1.0, 2.0], provider="ollama", host="h:1")
-    assert key == "4b396e663a@1.000,2.000"  # as before #909 (rating_key is not touched)
+    assert (
+        key == "c933976324@1.000,2.000"
+    )  # #909 changed no key; #1222 reworded the prompt, so it was re-keyed once
 
 
 def test_a_cache_hit_makes_no_call(monkeypatch, src):

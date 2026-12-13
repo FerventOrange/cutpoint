@@ -62,12 +62,14 @@ class VlmRequestError(RuntimeError):
 # the prompts no longer ask the model to listen to audio it is never sent, but to use the
 # transcript and detector hints for laughter and tone (#1085 A164). The two never share a
 # number, so a source's windows are never read under the other variant.
+# Combat 9 (not 8, the neutral number): the combat hype line names no game screens (#1222).
 PROMPT_VERSION = 8
-COMBAT_PROMPT_VERSION = 7
+COMBAT_PROMPT_VERSION = 9
 # The generic version the action-cam caches were keyed with; the action-cam text itself
 # is versioned by ``ACTION_CAM_PROMPT_VERSION``, so a generic change does not re-key them.
 ACTION_CAM_BASE_PROMPT = 5
 
+MAX_EVENTS = 10  # events read of one window's reply (a provider may not hold maxItems, #1733)
 # Property order matters: structured output emits keys in this order, so the
 # model describes the events before it commits to the scores.
 RESPONSE_SCHEMA: dict[str, Any] = {
@@ -75,7 +77,7 @@ RESPONSE_SCHEMA: dict[str, Any] = {
     "properties": {
         "events": {
             "type": "array",
-            "maxItems": 10,
+            "maxItems": MAX_EVENTS,
             "items": {
                 "type": "object",
                 "properties": {
@@ -178,8 +180,8 @@ def default_wording() -> ActionCamWording:
 # events, or a preset with kill words) and a neutral one for every other game, so the
 # model does not invent kills or enemies in a game without combat (#596).
 HYPE_COMBAT = (
-    "  hype: 0-1 driving/waiting, menus, hangar, loading, vehicle or respawn "
-    "select, scoreboard, killcam, replay; 3-4 a single ordinary kill; 6-7 a "
+    "  hype: 0-1 waiting or ordinary travel, menus, loading, loadout or spawn "
+    "select, scoreboard, replays (including kill replays); 3-4 a single ordinary kill; 6-7 a "
     "multi-kill, a big explosion, a close call, a match win; 8-10 several "
     "kills in quick succession, a spectacular kill or a spectacular death.\n"
 )
@@ -843,6 +845,8 @@ def parse_reply(reply: str | dict[str, Any]) -> dict[str, Any] | None:
 
     events = []
     for ev in data.get("events") or []:
+        if len(events) >= MAX_EVENTS:
+            break
         if isinstance(ev, dict) and ev.get("what"):
             try:
                 t = float(ev.get("t", 0))

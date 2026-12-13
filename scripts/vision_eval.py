@@ -22,8 +22,9 @@ Per variant:
 - ``est``: the cold cost the variant would have on the reference's run, from the reference's
   seconds per model call (``vision_s`` / ``calls``) and analyze time ``pre_vision_s``:
   ``min(rated * s_per_call, max(s_per_call, share * pre_vision_s)) / pre_vision_s``, with the
-  variant's ``rated`` and ``share`` (``vision_time_share``, 0.3 when not recorded). A time cap
-  stops after the budget, at least one call. "-" without those numbers. A reference analyzed on
+  variant's ``rated`` and ``share`` (``vision_time_share`` of a project analysed before #1708). A
+  time cap stops after the budget, at least one call. A project without ``share`` has no time
+  cap: ``rated * s_per_call / pre_vision_s``. "-" without those numbers. A reference analyzed on
   a warm cache has a small ``pre_vision_s`` that inflates ``est``; ``--cold-pre`` gives a cold
   one instead: a number of seconds, or a project analyzed on a cold cache (its
   ``settings.vision.pre_vision_s``, else its ``timings.total_s``, as a no-vision run has).
@@ -64,7 +65,6 @@ SCHEMA = 1
 MIN_OVERLAP = 0.5
 TOPS = (5, 10)
 TAU_TOP = 20
-DEFAULT_SHARE = 0.3  # vision_time_share when a project does not record it
 
 Moment = dict[str, Any]
 
@@ -197,18 +197,21 @@ def est_ratio(
     max(s_per_call, share * pre)) / pre``, ``s_per_call`` the reference's seconds per model call,
     ``pre`` ``pre_s`` (a cold analyze time before vision, :func:`cold_pre`) or else the
     reference's ``pre_vision_s``, ``rated`` and ``share`` the variant's (``vision`` its
-    ``settings.vision``). None without those numbers."""
+    ``settings.vision``). Without ``share`` (no time cap since #1708): ``rated * s_per_call /
+    pre``. None without those numbers."""
     v, calls, pre = (ref_vision.get(k) for k in ("vision_s", "calls", "pre_vision_s"))
     if pre_s is not None:
         pre = pre_s
     rated = vision.get("rated")
-    share_ = vision.get("share", DEFAULT_SHARE)
-    nums = (v, calls, pre, rated, share_)
+    share_ = vision.get("share")
+    nums = (v, calls, pre, rated) + (() if share_ is None else (share_,))
     if not all(isinstance(x, int | float) and not isinstance(x, bool) for x in nums):
         return None
     if calls <= 0 or pre <= 0:
         return None
     per_call = v / calls
+    if share_ is None:
+        return rated * per_call / pre
     return min(rated * per_call, max(per_call, share_ * pre)) / pre
 
 

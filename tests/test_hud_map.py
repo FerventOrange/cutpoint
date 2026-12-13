@@ -17,7 +17,7 @@ import pytest
 
 from cutpoint.events import discover, feed_labels, hud_map
 from cutpoint.events.common import Source
-from cutpoint.events.feed_labels import StopLabelling, VisionCalls
+from cutpoint.events.feed_labels import SkipCall, StopLabelling, VisionCalls
 from cutpoint.events.regions import Region
 from ocr_helpers import box as _box
 from ocr_helpers import stacked_feed_frames
@@ -286,7 +286,11 @@ def test_settle_labels_a_proposal_and_makes_a_region_for_an_element_on_none() ->
             {"kind": "score", "box": [0, 0, 9, 9], "seen": 1, "confirmed": False},
         ],
     }
-    props = [_prop("feed", "feed", 1510, 105), _prop("chatfeed", "feed", 20, 320, 300, 200)]
+    # the feed proposal holds the element, less than FEED_PART_SHARE of it inside: labelled
+    props = [
+        _prop("feed", "feed", 1450, 80, 500, 220),
+        _prop("chatfeed", "feed", 20, 320, 300, 200),
+    ]
     taken = {"feed", "chatfeed"}
     labels, regions, excl = hud_map.settle(hud, props, taken)
     assert labels["feed"] == {"label": "kill_feed", "model": "ollama@h:m", "from": "hud_map"}
@@ -295,6 +299,158 @@ def test_settle_labels_a_proposal_and_makes_a_region_for_an_element_on_none() ->
     assert regions[0].gate == "det" and regions[1].every == 1
     assert excl == [(0, 300, 400, 300)]
     assert {"vision_feed", "replay"} <= taken
+
+
+SPLIT_FEED = (1480, 80, 380, 100)  # a confirmed kill feed; discovery cut its rows in two
+
+
+def _split_feed(
+    props: list[dict[str, Any]], extra: list[dict[str, Any]], feed: tuple[int, ...] = SPLIT_FEED
+) -> tuple[Any, ...]:
+    """Discovery's regions after the map of the kill feed ``feed`` (settle, the labels, apply)."""
+    hud = {"model": "m", "elements": [_el("kill_feed", feed)]}
+    taken = {p["name"] for p in props}
+    labels, new, excl = hud_map.settle(hud, props, taken)
+    regions = discover.proposals_to_regions(props)
+    regions, extra = discover.apply_labels(props, labels, regions, extra)
+    got, extra = hud_map.apply(regions, extra, new, excl, labels, [])
+    return labels, got, extra
+
+
+def test_a_kill_feed_split_in_halves_is_read_over_the_map_rectangle_and_its_parts() -> None:
+    props = [
+        _prop("notice", "notice", 700, 150, 400, 80),
+        _prop("left", "dynamic", 1490, 90, 170, 70),  # the killer half
+        _prop("right", "dynamic", 1700, 90, 150, 70),  # the victim half
+        _prop("outer", "notice", 1660, 85, 200, 90) | {"evidence": {"outside": True}},
+    ]
+    outer = {"name": "outer", "x": 1660, "y": 85, "w": 200, "h": 90, "kind": "notice"}
+    labels, got, extra = _split_feed(props, [outer | {"origin": "outside"}])
+    feeds = [r for r in got if r.kind == "feed"]
+    # the map's rectangle and the parts as regions (padded by REGION_PAD; "outer" already is)
+    assert [(r.name, (r.x, r.y, r.w, r.h)) for r in feeds] == [
+        ("vision_feed", (1478, 78, 384, 102))
+    ]
+    assert feeds[0].every == 1 and feeds[0].gate == "det"
+    assert {r.name for r in got} == {"vision_feed", "notice"} and extra == []
+    for part in ("left", "right", "outer"):
+        assert labels[part] == {
+            "label": "kill_feed",
+            "model": "m",
+            "from": "hud_map",
+            "into": "vision_feed",
+        }
+    assert "notice" not in labels
+
+
+def test_a_proposal_mostly_outside_the_map_kill_feed_stays() -> None:
+    # 40 of its 100 px of width inside the feed: under FEED_PART_SHARE
+    props = [
+        _prop("left", "dynamic", 1490, 90, 170, 70),
+        _prop("beside", "notice", 1820, 90, 100, 70),
+    ]
+    labels, got, _ = _split_feed(props, [])
+    assert [(r.name, r.kind) for r in got] == [("vision_feed", "feed"), ("beside", "notice")]
+    assert "beside" not in labels and labels["left"]["into"] == "vision_feed"
+
+
+def test_a_part_reaching_below_the_map_kill_feed_grows_the_region_but_takes_no_more() -> None:
+    props = [
+        _prop("rows", "feed", 1490, 120, 360, 100),  # 60 of its 100 px of height inside
+        _prop("below", "notice", 1500, 200, 300, 40),  # in the grown region, not the map's
+    ]
+    labels, got, _ = _split_feed(props, [])
+    by = {r.name: (r.kind, (r.x, r.y, r.w, r.h)) for r in got}
+    assert by["vision_feed"] == ("feed", (1478, 80, 384, 152))  # down to the padded rows
+    assert "rows" not in by and labels["rows"]["into"] == "vision_feed"
+    assert by["below"][0] == "notice" and "below" not in labels
+
+
+def test_the_grown_kill_feed_region_stays_on_the_picture() -> None:
+    pic = [240, 0, 1440, 1080]  # a picture between bars at the sides
+    hud = {"model": "m", "picture": pic, "elements": [_el("kill_feed", (1500, 80, 170, 100))]}
+    props = [_prop("right", "dynamic", 1560, 90, 140, 70)]  # padded, it reaches past 1680
+    _, new, _ = hud_map.settle(hud, props, {"right"})
+    assert [(r.name, (r.x, r.y, r.w, r.h)) for r in new] == [("vision_feed", (1500, 78, 180, 102))]
+
+
+@pytest.mark.parametrize("small_first", [False, True])
+def test_two_kill_feed_boxes_over_a_split_feed_make_one_feed(small_first: bool) -> None:
+    halves = [
+        _prop("left", "dynamic", 1490, 90, 170, 70),
+        _prop("right", "dynamic", 1700, 90, 150, 70),
+    ]
+    els = [_el("kill_feed", SPLIT_FEED), _el("kill_feed", (1485, 85, 180, 80))]
+    hud = {"model": "m", "elements": els[::-1] if small_first else els}
+    labels, new, _ = hud_map.settle(hud, halves, {"left", "right"})
+    assert [(r.name, r.kind) for r in new] == [("vision_feed", "feed")]
+    assert labels["left"]["into"] == labels["right"]["into"] == "vision_feed"
+    # a kill feed box over the region on no proposal makes no second one
+    hud = {"model": "m", "elements": [*els, _el("kill_feed", (1600, 150, 200, 30))]}
+    _, new, _ = hud_map.settle(hud, halves, {"left", "right"})
+    assert [r.name for r in new] == ["vision_feed"]
+
+
+def test_a_large_proposal_over_the_map_kill_feed_is_left_out_and_grows_nothing() -> None:
+    props = [
+        _prop("big", "feed", 1400, 40, 560, 260),  # IoU over MATCH_IOU, under half inside
+        _prop("small", "dynamic", 1490, 90, 170, 70),
+    ]
+    feed = (1480, 80, 380, 140)
+    els = [_el("kill_feed", feed), _el("kill_feed", (1485, 85, 200, 85))]
+    hud = {"model": "m", "elements": els}
+    labels, new, _ = hud_map.settle(hud, props, {"big", "small"})
+    # the map's box and the padded small part; the big proposal grows nothing
+    assert [(r.name, (r.x, r.y, r.w, r.h)) for r in new] == [("vision_feed", (1478, 78, 382, 142))]
+    assert labels["big"]["into"] == labels["small"]["into"] == "vision_feed"
+    regions = discover.proposals_to_regions(props)
+    regions, extra = discover.apply_labels(props, labels, regions, [])
+    got, _ = hud_map.apply(regions, extra, new, [], labels, [])
+    assert [(r.name, r.kind) for r in got] == [("vision_feed", "feed")]
+
+
+def test_a_part_keeps_its_feed_when_another_element_lies_on_it() -> None:
+    halves = [
+        _prop("left", "notice", 1490, 90, 170, 70),
+        _prop("right", "notice", 1700, 90, 150, 70),
+    ]
+    els = [_el("kill_feed", SPLIT_FEED), _el("objective_banner", (1488, 88, 175, 75))]
+    labels, new, _ = hud_map.settle({"model": "m", "elements": els}, halves, {"left", "right"})
+    assert labels["left"]["into"] == "vision_feed" and [r.name for r in new] == ["vision_feed"]
+
+
+def test_a_too_large_union_leaves_the_kill_feed_in_the_map_rectangle() -> None:
+    feed = (1480, 80, 380, 780)  # just under the kill feed's area cap
+    wide = _prop("wide", "notice", 1400, 90, 440, 780)  # mostly inside, reaching left
+    cap = hud_map.MAX_AREA * 1920 * 1080
+    assert feed[2] * feed[3] <= cap < (1860 - 1388) * (882 - 78)  # the union would pass it
+    hud = {"model": "m", "elements": [_el("kill_feed", feed)]}
+    labels, new, _ = hud_map.settle(hud, [wide], {"wide"})
+    assert [(r.name, (r.x, r.y, r.w, r.h)) for r in new] == [("vision_feed", feed)]
+    assert labels["wide"]["into"] == "vision_feed"
+
+
+def test_stale_feed_parts_only_for_a_discovered_preset_with_a_map_kill_feed() -> None:
+    kill = {"elements": [_el("kill_feed", FEED)]}
+    assert hud_map.stale_feed_parts({"source": "discovered", "discovery": {"hud_map": kill}})
+    current = {"hud_map": kill, "feed_parts": hud_map.FEED_PARTS_VERSION}
+    assert not hud_map.stale_feed_parts({"source": "discovered", "discovery": current})
+    score = {"hud_map": {"elements": [_el("score", (800, 30, 300, 50))]}}
+    assert not hud_map.stale_feed_parts({"source": "discovered", "discovery": score})
+    assert not hud_map.stale_feed_parts({"source": "builtin", "discovery": {"hud_map": kill}})
+    assert not hud_map.stale_feed_parts(None)
+
+
+def test_an_unconfirmed_kill_feed_leaves_the_proposals_as_they_were() -> None:
+    props = [
+        _prop("left", "notice", 1490, 90, 170, 70),
+        _prop("right", "notice", 1700, 90, 150, 70),
+    ]
+    hud = {"model": "m", "elements": [_el("kill_feed", SPLIT_FEED) | {"confirmed": False}]}
+    labels, new, excl = hud_map.settle(hud, props, {"left", "right"})
+    assert (labels, new, excl) == ({}, [], [])
+    regions = discover.proposals_to_regions(props)
+    assert discover.apply_labels(props, labels, regions, []) == (regions, [])
 
 
 def test_settle_labels_a_score_proposal_inside_a_wide_score_element() -> None:
@@ -680,11 +836,106 @@ def test_a_carry_over_is_for_one_game_only(monkeypatch: pytest.MonkeyPatch) -> N
     assert calls.ask("p", [], {}) == {"elements": []}
 
 
-def test_a_timed_out_call_ends_the_calls_of_its_game() -> None:
-    calls = VisionCalls(_rater(describe=lambda *a, **k: None, timed_out=True))
+def test_timed_out_calls_are_skipped_and_two_in_a_row_end_the_calls_of_the_game() -> None:
+    sent: list[int] = []
+
+    def describe(*_a: Any, **_k: Any) -> None:
+        sent.append(1)
+
+    calls = VisionCalls(_rater(describe=describe, timed_out=True))
     calls.begin("g", 100)
-    with pytest.raises(StopLabelling, match="ran out of its"):
+    calls.step = "HUD map"
+    with pytest.raises(SkipCall, match="ran out of its"):
         calls.ask("p", [], {})
+    calls.carry_over("g")
+    calls.begin("g", 100)  # the feed labels of the same game: the count goes on
+    calls.step = "feed labels"
+    with pytest.raises(StopLabelling, match="2 calls in a row") as why:
+        calls.ask("p", [], {})
+    assert not isinstance(why.value, SkipCall)
+    with pytest.raises(StopLabelling, match="2 calls in a row"):
+        calls.ask("p", [], {})
+    assert len(sent) == 2  # the third is not sent
+    assert calls.timed_out_steps("g") == ["HUD map", "feed labels"]
+    calls.begin("h", 100)  # another game: asked again, its own record
+    with pytest.raises(SkipCall):
+        calls.ask("p", [], {})
+    assert calls.timed_out_steps("h") == ["feed labels"] and len(sent) == 3
+
+
+def test_a_call_the_budget_cut_short_is_no_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow model that answers in 25 s, asked with 20 s of the budget left: the budget is
+    spent, but no vision timeout is recorded (no warning, no re-discovery)."""
+    clock = [0.0]
+    monkeypatch.setattr(feed_labels.time, "monotonic", lambda: clock[0])
+    rater = _rater()
+    timeouts: list[float] = []
+
+    def describe(*_a: Any, timeout: float, **_k: Any) -> Any:
+        timeouts.append(timeout)
+        rater.timed_out = timeout < 25
+        return None if rater.timed_out else {"elements": []}
+
+    rater.describe = describe
+    calls = VisionCalls(rater)
+    calls.begin("g", 100)
+    assert calls.ask("p", [], {}) == {"elements": []}
+    clock[0] = 80.0  # 20 s left
+    with pytest.raises(StopLabelling, match="100s for the vision model are spent") as why:
+        calls.ask("p", [], {})
+    assert not isinstance(why.value, SkipCall) and timeouts == [feed_labels.ASK_TIMEOUT, 20.0]
+    assert calls.timed_out_steps("g") == [] and calls.in_a_row == 0
+
+
+def test_an_answer_between_timeouts_starts_the_count_again() -> None:
+    replies = iter([None, {"elements": []}, None, None])
+    rater = _rater()
+
+    def describe(*_a: Any, **_k: Any) -> Any:
+        reply = next(replies)
+        rater.timed_out = reply is None
+        return reply
+
+    rater.describe = describe
+    calls = VisionCalls(rater)
+    calls.begin("g", 100)
+    with pytest.raises(SkipCall):
+        calls.ask("p", [], {})
+    assert calls.ask("p", [], {}) == {"elements": []}
+    with pytest.raises(SkipCall):  # one in a row again
+        calls.ask("p", [], {})
+    with pytest.raises(StopLabelling, match="2 calls in a row"):
+        calls.ask("p", [], {})
+
+
+def test_a_model_that_does_not_load_in_time_is_a_timeout_of_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rater = _rater(provider_name="ollama", url="http://localhost:11434", used=False)
+    rater.load = lambda *_a, **_k: False
+    rater.timed_out = True
+    calls = VisionCalls(rater)
+    calls.begin("g", 100)
+    calls.step = "HUD map"
+    with pytest.raises(StopLabelling, match="did not load"):
+        calls.ask("p", [], {})
+    assert calls.load_timed_out and calls.timed_out_steps("g") == ["HUD map"]
+
+
+def test_map_hud_skips_a_frame_whose_call_timed_out(tmp_path: Path) -> None:
+    frames = _frames(4, 2, lambda _b, n: _feed_rows(n))
+    _write_images(tmp_path / "frames", frames)
+    n = [0]
+
+    def ask(*_a: Any) -> dict[str, Any]:
+        n[0] += 1
+        if n[0] == 1:
+            raise SkipCall("a call ran out of its 60s")
+        return _reply(FEED_BOX)
+
+    hud = hud_map.map_hud([], frames, tmp_path / "frames", ask, "m")
+    assert hud is not None and n[0] == 3 and len(hud["frames"]) == 2
+    assert hud["calls"] == 2 and hud["elements"][0]["confirmed"]
 
 
 def test_a_top_up_without_vision_consent_gives_one_info_line(
@@ -752,12 +1003,34 @@ def test_discovery_without_a_map_is_what_it_was(
     assert mapper.released == 1  # asked once, freed once
 
 
+def test_discovery_records_the_steps_a_vision_timeout_cut_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mapper = _Mapper(lambda _p: None)
+    folders: list[Path] = []
+
+    def timed_out(frame_dir: Path) -> list[str]:
+        folders.append(frame_dir)
+        return ["HUD map", "feed labels"]
+
+    mapper.timed_out = timed_out  # type: ignore[attr-defined]
+    got = _discover(tmp_path / "a", monkeypatch, hud_mapper=mapper)
+    assert got["discovery"]["vision_incomplete"] == ["HUD map", "feed labels"]
+    assert folders == [tmp_path / "a" / "disc" / "frames"]
+    mapper.timed_out = lambda _d: []  # type: ignore[attr-defined]
+    got = _discover(tmp_path / "b", monkeypatch, hud_mapper=mapper)
+    assert "vision_incomplete" not in got["discovery"]
+
+
 def test_a_map_labels_proposals_adds_regions_and_spares_the_labeler(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    seen: dict[str, Any] = {}
+
     def make(proposals: list[dict[str, Any]]) -> dict[str, Any]:
         top = min((p for p in proposals if p["kind"] == "feed"), key=lambda p: p["y"])
         on = (top["x"], top["y"], top["w"], top["h"])
+        seen.update(name=top["name"], on=on)
         return {"model": "m", "elements": [_el("kill_feed", on), _el("replay", (800, 60, 300, 60))]}
 
     asked: list[list[str]] = []
@@ -770,6 +1043,19 @@ def test_a_map_labels_proposals_adds_regions_and_spares_the_labeler(
     preset = _discover(tmp_path, monkeypatch, hud_mapper=mapper, labeler=labeler)
     settled = [r for r in preset["regions"] if r.get("label") == "kill_feed"]
     assert len(settled) == 1 and settled[0]["name"] not in asked[0]
+    # the feed is read over the map's rectangle and its part, padded as a region (#1706)
+    feed = settled[0]
+    x, y, w, h = seen["on"]
+    pad = discover.REGION_PAD
+    assert (feed["x"], feed["y"], feed["w"], feed["h"]) == (
+        x - pad,
+        y - pad,
+        w + 2 * pad,
+        h + 2 * pad,
+    )
+    assert feed["kind"] == "feed" and feed["origin"] == "vision"
+    assert seen["name"] not in asked[0] + [r["name"] for r in preset["regions"]]
+    assert preset["discovery"]["labels"][seen["name"]]["into"] == feed["name"]
     replay = [r for r in preset["regions"] if r["kind"] == "replay"]
     assert len(replay) == 1 and replay[0]["origin"] == "vision"
     assert preset["discovery"]["hud_map"]["model"] == "m"
@@ -815,7 +1101,11 @@ def _installed(folder: Path) -> tuple[Path, dict[str, Any]]:
 
 
 def _top_up(
-    home: Path, monkeypatch: pytest.MonkeyPatch, mapper: Any, hud: dict[str, Any] | None
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mapper: Any,
+    hud: dict[str, Any] | None,
+    incomplete: list[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[int]]:
     """Run ``pipeline._discover`` over one source of the game "zonewar"; returns its stats,
     the discoveries it ran (their keyword arguments) and the before-top-up hook's calls."""
@@ -827,6 +1117,8 @@ def _top_up(
     def fake(srcs: Any, out: Path, game: str, params: Any, on_frame: Any = None, **kw: Any):
         ran.append(kw)
         disc: dict[str, Any] = {"frames": [f["id"] for f in FEED_FRAMES]}
+        if incomplete:
+            disc["vision_incomplete"] = incomplete
         return {"regions": [], "discovery": disc | ({"hud_map": hud} if hud else {})}
 
     monkeypatch.setattr(discover, "discover_regions", fake)
@@ -923,6 +1215,32 @@ def test_no_map_leaves_the_preset_and_is_not_tried_again_until_it_changes(
     path.write_text(text + "\n", encoding="utf-8")  # the user edits the preset
     _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), None)
     assert len(ran) == 1
+
+
+def test_a_top_up_a_timeout_cut_short_is_not_added_and_asked_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path, _ = _installed(paths.presets_dir())
+    text = path.read_text(encoding="utf-8")
+    hud = _hud(_el("kill_feed", FEED))
+    _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), hud, incomplete=["HUD map"])
+    assert len(ran) == 1 and path.read_text(encoding="utf-8") == text  # a partial map: not added
+    assert not hud_map.tried("zonewar", _TopMapper.model, path)
+    _, ran, _ = _top_up(home, monkeypatch, _TopMapper(), hud)  # asked again, added
+    assert len(ran) == 1 and "vision_feed" in path.read_text(encoding="utf-8")
+
+
+def test_an_incomplete_preset_is_not_topped_up(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path, data = _installed(paths.presets_dir())
+    data["discovery"]["vision_incomplete"] = ["HUD map"]  # rediscovered whole, not topped up
+    path.write_text(json.dumps(data), encoding="utf-8")
+    _, ran, stopped = _top_up(home, monkeypatch, _TopMapper(), _hud(_el("kill_feed", FEED)))
+    assert ran == [] and stopped == []
+    assert not (paths.cache_dir() / hud_map.TRIED_FILE).is_file()
 
 
 def test_a_model_that_cannot_answer_runs_no_discovery(

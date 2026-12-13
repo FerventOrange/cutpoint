@@ -2,7 +2,9 @@
 
 ``chat.json``
     ``{"turns": [...]}``: the finished turns, oldest first (:meth:`cutpoint.assistant.session.Turn.record`).
-    Clear chat empties it.
+    ``"names"`` (next to it): source path -> the name shown to a model not on this machine
+    (``clip.mp4 (2)``), so a number stays with its file for the whole chat
+    (:func:`cutpoint.assistant.context.numbering`). Clear chat empties both.
 ``history.json``
     ``{"applied": [...]}``: each proposal the user applied, with the sequence before and after,
     so it can be reverted after a reload. Clear chat keeps it.
@@ -105,14 +107,27 @@ def turns(p: Path) -> list[dict[str, Any]]:
     return _items(p, CHAT, "turns")
 
 
-def add_turn(p: Path, record: dict[str, Any]) -> None:
+def names(p: Path) -> dict[str, str]:
+    """The saved source names of the chat (path -> shown name); {} when none or unreadable."""
+    try:
+        data = _load(_file(p, CHAT))
+    except StoreError:
+        return {}
+    saved = data.get("names") if isinstance(data, dict) else None
+    if not isinstance(saved, dict):
+        return {}
+    return {k: v for k, v in saved.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def add_turn(p: Path, record: dict[str, Any], shown: dict[str, str] | None = None) -> None:
+    """Save a finished turn; ``shown`` replaces the saved source names (None keeps them)."""
     with _LOCK:
         kept = [*turns(p), record][-MAX_TURNS:]
-        _save(_file(p, CHAT), {"turns": kept})
+        _save(_file(p, CHAT), {"turns": kept, "names": names(p) if shown is None else shown})
 
 
 def clear_chat(p: Path) -> None:
-    """Forget the chat; the history of applied proposals stays."""
+    """Forget the chat and its source numbering; the history of applied proposals stays."""
     with _LOCK:
         _save(_file(p, CHAT), {"turns": []})
 

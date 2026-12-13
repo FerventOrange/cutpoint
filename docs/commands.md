@@ -109,7 +109,7 @@ So do these combinations:
 | `temporary_clips` | `assemble <project>`, `edit --no-keep-clips` | The clips were exported into a temporary folder and removed after the join; `outputs` lists no clips. Export them with `clips` to keep them |
 | `temporary_clips_left` | `assemble <project>`, `edit --no-keep-clips` | A temporary clips folder could not be removed (a file in it is open in another program); `files` names it. Delete it, or the next such run in the project removes it |
 | `skipped_clips` | `extend` | Files without a manifest entry were not re-exported; the message says why for each (a source, renamed during review, or added by hand) |
-| `vision_unavailable` | `analyze` | Vision rating was requested (`--vision` or `"vision": true` in `config.json`) but Ollama or the model is not available, or the port of `OLLAMA_HOST` or `ollama_url` is invalid (the step is skipped, the rest of the run goes on); if some of the moments to rate have cached ratings those are used (the message gives the counts), otherwise no vision rating ran. Also when the model gave no usable reply (empty, cut off, unparseable, or a failed request) for 3 moments in a row: the message names the provider and model, the rating stops there, the moments rated before keep their ratings and the rest get only cached ones; check the Vision model in the Models tab of `cutpoint ui` (or `--ollama-model`) |
+| `vision_unavailable` | `analyze` | Vision rating was requested (`--vision` or `"vision": true` in `config.json`) but Ollama or the model is not available, or the port of `OLLAMA_HOST` or `ollama_url` is invalid (the step is skipped, the rest of the run goes on); if some of the moments to rate have cached ratings those are used (the message gives the counts), otherwise no vision rating ran. Also when the model gave no usable reply (empty, cut off, unparseable, or a failed request) for 3 moments in a row: the message names the provider and model, the rating stops there, the moments rated before keep their ratings and the rest get only cached ones; check the Vision model in the Models tab of `cutpoint ui` (or `--ollama-model`). Also when a single rating call took over 120 s (a stuck model): the moments rated by then keep their ratings, the rest stay unrated, and the run's scores can differ from another run's |
 | `vision_consent_needed` | `analyze`, `detect`, `events`, `360 director` (so `edit`, `360 analyze`), `profile`, `crashes` | The Vision role's provider needs the Vision consent and it was not given, so nothing was sent to it: a hosted provider (an API key or a subscription login), or an Ollama on another machine (`--ollama-url`, `vision_assistant.url`, `OLLAMA_HOST` or `ollama_url` is not `localhost` or a loopback address, or is on the Cutpoint proxy's port; `profile` and `crashes` use only that Ollama). Vision was skipped, or the activity profile fell back without the model; allow vision requests in the Models tab of `cutpoint ui` (Vision role), or add the key the message names (`vision-v2:<provider>@<host>[:port]`, such as `vision-v2:ollama@10.0.0.5:11434` or `vision-v2:openai@api.openai.com`) to the [`vision_assistant.consent`](configuration.md#vision_assistant) list in `config.json`. For the footage check of `--style auto` and `detect`, only when vision was asked for (`--vision` or `"vision": true`); by default the check is skipped with an INFO line |
 | `chat_consent_needed` | `analyze` (so `edit`) | The dialogue step found no usable text model and the AI Chat model is hosted (an API key, a subscription login, or an Ollama on another machine) without the AI Chat consent, so no transcript was sent. The step was skipped; allow it in the AI Chat tab of `cutpoint ui`, or add the key the message names (`assistant-v3:<provider>@<host>`) to [`assistant.consent`](configuration.md#assistant) in `config.json`. The Vision consent does not count. It is not given when a local Ollama answers instead |
 | `vlm_unavailable` | `events` (so `edit --events`) | The VLM layer ran but the vision model (Ollama or the hosted Vision role) is not available, or the port of `OLLAMA_HOST` or `ollama_url` is invalid (only the VLM layer is skipped, with a WARNING), or 2 windows timed out with no answered window between them or 3 windows in a row got no usable reply (the layer stops; a timed-out window is skipped, not asked again, and one timeout alone does not stop the layer); windows not described yet stayed undescribed and cached descriptions were used (the message gives the count) |
@@ -124,6 +124,7 @@ So do these combinations:
 | `clips_without_captions` | `assemble --captions` (so `edit --kind funny-moments`) | Clips without subtitles (no cached transcript of their source and no `.srt`) got no burned-in captions; `files` names them |
 | `stale_srt` | `assemble`, `edit` | No clip has subtitles, so the `final.srt` (or `<name>-final.srt`) of an earlier run was left and does not match the new video; `files` names it |
 | `preset_unreadable` | `analyze`, `events`, `rerank`, `clips` (so `edit`) | A source's HUD preset could not be read when the events were scored, so its events were scored with the default event types instead of the preset's; `files` names the source. Given once per game and error. Fix or remove the preset of the game the message names (`<presets>/<game>.json` or the project's `hud_presets/<game>.json`) and run `cutpoint events <project>` again |
+| `discovery_timed_out` | `analyze`, `events` (so `edit`) | The vision model timed out during a game's HUD discovery (the message names the game and the HUD map or feed labels): its kill feed and other HUD regions may be missing, so the run may read no kills. The preset is marked and discovered again on the next run where the vision model answers, up to 3 times per preset and model (then delete the preset to try again) |
 | `preset_relabelled` | `analyze`, `events` (so `edit`) | A discovered HUD preset labelled by an older version was labelled again by the vision model and replaced (once); `player_tags`, phrases and feed keys were kept. `files` names the new preset and the old file, kept next to it as `<game>.json.before-label<n>`: regions edited by hand are only in that old file |
 | `preset_rediscovered` | `analyze`, `events` (so `edit`) | A discovered HUD preset of footage that is not 16:9, made before discovery measured it on the picture inside the black bars, was discovered again and replaced (once; one the vision model labelled only when the model answered); `player_tags`, phrases and feed keys were kept. `files` names the new preset and the old file, kept next to it as `<game>.json.before-geometry<n>`: regions edited by hand are only in that old file |
 | `kept_srt` | `clips`, `extend` (so `edit`) | `.srt` files the old manifest does not list were not replaced, so those clips got no new subtitles; `files` names them |
@@ -1120,7 +1121,7 @@ unless the page has them so already).
 (`smart_tail` and `speech_aware`, on when not sent, `event_tails`, `event_window`, `tail_min`,
 `tail_max`, `speech_max_*`, `extend_*`; a wrong value is 400); a proposal records them as
 `timing` (none: the defaults). `applied` with other settings plans the proposal again
-(`rebased`) and refuses a `cut_range`, `keep_range`, `shorten` or `tighten` with 409; the
+(`rebased`) and refuses a `cut_range`, `keep_range`, `shorten`, `fit_to` or `tighten` with 409; the
 history entry records the `timing` it was applied with.
 `GET .../assistant` also returns `consent` (`needed`, `key`, `host`, `missing_key`: how to add a missing API key or log in to a subscription, or null, and `missing_kind`: `"login"` for a subscription provider, `"key"` otherwise, null when nothing is missing); `POST .../turns` answers
 409 while `needed` is true. `POST /api/assistant/consent` with that `key` records the consent.
@@ -1303,7 +1304,7 @@ A fresh run into an existing project reads the ids from the current `highlights.
 | `--max-candidates N` | Candidates per source before merging. Default: enough to cover about 3 times the style's target length, at least 30. `gaming` has an open list instead: see [Candidates](#candidates) |
 | `--recover` | After a read error, resume analysis past the bad region |
 | `--must-include-crash CONF` | Crashes in `crashes.json` with at least this confidence, 0 to 1, become must-include moments with their reaction: they replace the moments they overlap and rank first. Every style; default 0.6; 0 forces none. Weaker crashes at or above the project floor (max(0.2, 0.6 x the strongest crash)) are ranked like any moment, and one overlapping a moment only marks it. See [Crash moments](#crash-moments) |
-| `--batch-size N` | Close each model (Whisper, the step models, the background HUD OCR engine and the `--vision` rating's Ollama model, which then rates the candidates of N sources at a time) after N sources and load it again for the next ones, to give memory back on long runs; the results are the same (once the vision time cap is reached, which moments near the cut get rated can differ). Default 0: keep it loaded. Also on `360 analyze` (its view layer, analysis and events) |
+| `--batch-size N` | Close each model (Whisper, the step models, the background HUD OCR engine and the `--vision` rating's Ollama model, which then rates the candidates of N sources at a time) after N sources and load it again for the next ones, to give memory back on long runs; the results are the same. Default 0: keep it loaded. Also on `360 analyze` (its view layer, analysis and events) |
 | `--json` | Result as one [JSON envelope](#json-output) on stdout |
 
 **Vision rating.** The model rates the moments of the default edit (what `clips` takes
@@ -1325,15 +1326,15 @@ unless the two neighbours tie), so rated moments can only change places among th
 with those skipped moments; with the whole edit rated, a weak pick can fall to just above the
 first unrated moment under the band. A skipped moment is marked `vision_skipped` (its `start`
 and `end` then) and counts as a neighbour again once `events` widens or trims it, or once a
-re-rank puts it in the default edit of the ranking without vision (the mark is then removed). The step stops
-asking the model once it has taken [`vision_time_share`](configuration.md#vision_time_share)
-of the analyze time before it (default 30%; a re-rank measures against the first analysis or at least 300 s, and
-an analysis against at least the longest analysis the project recorded (`timings.total_s` or
-`timings.analysis_max_s`) and at least 300 s,
-so a run over cached sources still rates several moments).
-It makes at least one call, the call under way finishes (so it can run over by one call), and
-moments with a cached rating are still taken; one INFO line says how many moments near the cut
-were not rated.
+re-rank puts it in the default edit of the ranking without vision (the mark is then removed). The step
+asks the model about every moment of the band, however fast the model is and however many
+ratings are cached, so the same ranking rates the same moments (#1708); `--vision-top` caps how
+many. A new rating is sampled by the model, so two runs on an empty cache can still differ
+slightly; cached ratings repeat exactly. A slow model takes longer but rates them all; there is
+no limit on the step's total time. Only a stuck model is stopped: once a single call took over
+120 s, the later moments without a cached rating are left unrated (cached ratings are still
+taken), with a WARNING (a `vision_unavailable` warning with `--json`) that names how many were
+rated; that run's scores can differ from another run's.
 The model's description goes to `vision_label` and never changes the label or the clip name. A local model is unloaded
 from GPU memory right after rating (with `--batch-size N` also after the candidates of every N
 sources). Ollama ratings are cached per source
@@ -1406,10 +1407,6 @@ snippet could be rebuilt for its new span; where the reader ran, `signals.events
 the strength of the stretch that boosted it. `timings` holds the seconds each step took and `total_s`, the whole
 analysis; a re-rank of an earlier analysis (`events` on action-cam projects, `360 analyze`,
 `crashes --reanalyze`) keeps that `total_s` and records its own time as `rerank_s`.
-`analysis_max_s` is the longest analysis of the project so far (the largest `total_s` any
-analysis recorded, or the time of a re-analysis (`rerank --analyze`, `events` on action-cam,
-`360 analyze`, `crashes --reanalyze`) when longer); a plain re-rank, with no new analysis, keeps it, and a later `--vision` run over cached sources measures
-its vision time cap against it.
 `timings.sources` breaks the same run down per source (one entry per recovered part, with its
 `offset`): `source` (the path as in `sources[].path`), `probe_s`, `audio_extract_s`,
 `loudness_s`, `transcribe_s`, `scenes_s`, `ocr_wait_s` (seconds the analysis waited for the
@@ -1442,13 +1439,11 @@ request counts as a call with its wall time), `vision_s` (the step's seconds), `
 analyze time before it), `grab_s` (frame grabs), `load_s`, `prompt_s` and `reply_s` (Ollama's own
 timings of model load, prompt reading and reply), `prompt_tokens`, `reply_tokens`, `model` and
 `provider`. A re-rank of an earlier analysis adds `"rerank": true`: its `pre_vision_s` is only
-the cached re-run, not the full analysis. The band and the cap add `cut` (the default edit's
+the cached re-run, not the full analysis. The band adds `cut` (the default edit's
 cut, 1 + the rank of its last pick before vision), `band_k` (moments below the cut),
 `rated_by_kind` (`speech` and `frames` counts), `centre` (`speech` and `frames`, `null` for a
-kind not rated), `share` (`vision_time_share`), `budget_s`, `budget_base` (`pre_vision_s`,
-`recorded_total_s` (the project's earlier `timings.total_s` or `analysis_max_s`), `floor` (300 s, when it is
-larger), or `earlier_total_s` for a re-rank), `capped` (the cap stopped the calls), `skipped_by_cap`
-(moments it left unrated), `stopped` (why fewer than `requested` were tried: `"time_cap"`, or
+kind not rated), `skipped_by_limit` (moments left unrated after a call over 120 s),
+`stopped` (why fewer than `requested` were tried: `"stuck_call"`, or
 `"unavailable"` when Ollama was down and only cached ratings were used; `null` for a run that
 asked for every moment of the band; `rated` below `requested` with `stopped` `null` means
 failed requests, see `failed`) and `clamped` (rated moments whose score the clamp changed; each
@@ -1522,7 +1517,7 @@ The model is chosen once per run:
 |---|---|
 | An explicit `--ollama-url` and/or `--ollama-model` on `analyze` or `edit` (wins over the AI Chat model, hosted or Ollama; a flag left out takes its default; an Ollama on another machine needs the AI Chat consent, else the step is skipped with a `chat_consent_needed` warning and nothing goes to a hosted model) | As the Ollama row below |
 | The AI Chat model, when it is a hosted API or subscription and you gave the [AI Chat consent](configuration.md#assistant) (`assistant-v3:`) | The model's own 1 to 10 rating |
-| A local Ollama (the AI Chat model when that is an Ollama, else `qwen3.5:9b`), or an Ollama on another machine you gave the AI Chat consent for | Reaction sounds (laughter, screams, cheering) per minute inside the stretch; a stretch with none still counts, at a low baseline |
+| A local Ollama (the AI Chat model when that is an Ollama, else `qwen3.5:9b`), or an Ollama on another machine you gave the AI Chat consent for | Reaction sounds (laughter, screams, cheering) per minute inside the stretch; a stretch with none still counts, at a low baseline. A source with no reaction sound at all (reactions step skipped or none found; explosions do not count) is ranked by the model's own 1 to 10 rating instead; the INFO line of each source names the ranking |
 | A hosted AI Chat model without the consent, and no local model | The step is skipped with a `chat_consent_needed` warning |
 | No model | The step is skipped with an INFO line |
 | Not enough free memory for the model | The step is skipped with a `step_failed` warning |
@@ -1662,7 +1657,7 @@ check (below) for unsure sources (the vision check also for camera-tagged source
 | Category | Evidence | `analyze --style auto` | `edit --kind funny-moments --style auto` |
 |---|---|---|---|
 | Action cam | Camera telemetry (GoPro GPMF, Insta360 X3 IMU) in at least half of the footage | `action-cam` | `funny` |
-| Gameplay | A static HUD: overlay pixels that stay put while the picture moves, or HUD text that stays in place (the HUD text check below); screen-recorder tags help | `gaming` | `funny` |
+| Gameplay | A static HUD: overlay pixels that stay put while the picture moves, or HUD text that stays in place (the HUD text check below). Sure only with a screen recorder's own tags (NVIDIA ShadowPlay's) or the vision answer `gameplay`: a broadcast's score bug, a chyron, a logo or an FPV OSD looks the same to the frames | `gaming` | `funny` |
 | Talk | Not gameplay, and speech covers at least 55% of a source of 8 minutes or more | `commentary` | `funny` |
 | Action | A sport or fast physical activity filmed by a camera that rides along or follows the person, without telemetry. Only the vision answer `action` tells | `action` | `funny` |
 | General | Anything else. Sure only with camera tags (a phone or camera make; the vision answer `action` still makes such a source Action), a 2:1 frame of a 360 camera, or the vision answer | `action` | `funny` |
@@ -1672,7 +1667,7 @@ The other kinds of `edit` (`highlights`, `montage`, `clips`) use the `analyze` c
 The project gets one category, by the share of the footage duration; a source is only talk once
 it has a transcript (`detect` uses one from an earlier `analyze`; `analyze` decides talk after
 transcribing). A category with weak evidence (no HUD, only screen-recorder tags, which re-encoded
-camera footage also has, or speech coverage between 40% and 55%) is ambiguous: `--style auto`
+camera footage also has, a static HUD or HUD text without a screen recorder's own tags, which broadcast and camera overlays also have, or speech coverage between 40% and 55%) is ambiguous: `--style auto`
 then asks the vision model (below); if that does not decide, it uses `gaming` when the best guess is gameplay, else the General style (`action`), with a `style_ambiguous` warning that names the style (`funny` for `funny-moments` either way). Talk is not followed yet: an unsure talk guess gets the General style. Gameplay with a lot of speech stays
 gameplay; an INFO line suggests `--style commentary`. An opaque box across most of the bottom
 of the picture (a news lower third or ticker) is not a HUD: its text counts for neither the
@@ -1727,9 +1722,9 @@ without the option. `--no-vision` or `"vision": false` turns it off, with one IN
 Battlefield) is too small to show in the small frames. So a source those leave unsure between
 gameplay and general, with no camera tags and not a still picture, also gets the HUD text check:
 the HUD OCR engine of `analyze` finds the text on 8 frames at 1280 px and reads each text box that
-stays in the same place in most of them. Text alone is not enough to make a source sure: at least 3 such boxes count as HUD text, and
-when the gameplay score without that text is below 0.4 the source stays unsure and goes to the
-vision check. Clocks, dates, speeds, GPS positions (a camera's or dashcam's burned-in overlay) and the subtitle
+stays in the same place in most of them. Text alone never makes a source sure without a screen recorder's own tags (see Gameplay above):
+at least 3 such boxes count as HUD text and leave the source unsure gameplay for the vision
+check. Clocks, dates, speeds, GPS positions (a camera's or dashcam's burned-in overlay) and the subtitle
 band at the bottom centre do not count. It takes a few seconds per unsure source, is cached as
 `category-text-v1.json` (read again when the OCR engine changes) and runs only for `detect` and
 `--style auto`. In Cutpoint lite, which has no OCR engine, the screen-text cue takes its place on the same 8 frames: no reading, only shapes. Edges
@@ -1765,12 +1760,12 @@ The footage `events` reads is the one `highlights.json` names (`settings.inputs`
 
 | Layer | What |
 |---|---|
-| `audio` | PANNs sound events: laughter, screams, cheering |
+| `audio` | PANNs sound events: laughter, screams, cheering. A source with several audio tracks is also read track by track (silent tracks and copies of another track left out), so a quiet voice on its own track is heard; an event found on one track has its number from 1 in `details.track` |
 | `ocr` | Game HUD text: kill feeds, round banners (see [game streams](workflows/game-streams.md)) |
 | `voice` | Wind-robust speech and laughter (Silero VAD + PANNs) |
 | `visual` | CLIP frame embeddings, person detection, beauty and group scores |
 | `crash` | Runs `cutpoint crashes` (action-cam projects) |
-| `overlay` | On-screen overlays of footage that is not gameplay: the vision model points at a scoreboard (`sport`, `action`), speed or altitude gauges (`action`, `sport`, `action-cam`) or lower-thirds (`commentary` only), and OCR confirms and reads them. Confirmed changes add at most 3 points to a moment through the existing scoring: a scoreboard change 3, a gauge peak 2, a lower-third 1. It only boosts: the vision model never scores on its own. Scoreboards count increases only (a drop is a reset; steps of 1 to 6, or a larger jump that holds such as tennis 0, 15, 30, 40; up to 3 digits; a one-box score such as `2-1` is read as two numbers; clocks inside a scoreboard and a trailing minute mark such as `65'` are ignored); gauges accept thousands separators. Results are cached. A hosted Vision model is used only under the Vision consent and gets no file paths. For gameplay styles it reads nothing; in Cutpoint lite, with `--no-vision` or without a vision model it reads no new frames, and overlay events an earlier run found with vision are kept (cached per source) and still count. A failure gives a WARNING and a `step_failed` warning, and the run goes on without it. A summary is recorded as `settings.overlays` in `highlights.json` (`v`, `kinds`, `model`, `calls`, `events`, `confirmed`, and `skipped` with the reason when it read nothing: earlier events kept, vision off, no vision client or no vision consent) |
+| `overlay` | On-screen overlays of footage that is not gameplay: the vision model points at a scoreboard (`sport`, `action`), speed or altitude gauges (`action`, `sport`, `action-cam`) or lower-thirds (`commentary` only), and OCR confirms and reads them (when the OCR of the whole frame misses the text, such as score digits in boxes of their own, it reads a crop of the marked box). Confirmed changes add at most 3 points to a moment through the existing scoring: a scoreboard change 3, a gauge peak 2, a lower-third 1. It only boosts: the vision model never scores on its own. Scoreboards count increases only (a drop is a reset; steps of 1 to 6, or a larger jump that holds such as tennis 0, 15, 30, 40; up to 3 digits; a one-box score such as `2-1` is read as two numbers; clocks inside a scoreboard and a trailing minute mark such as `65'` are ignored; sides stacked in rows are read per row); gauges accept thousands separators, and a gauge drawn with other numbers (a heading, scale marks) is read on its tallest changing number; a lower-third is a line of words that comes on screen, also inside a band whose title or headline stays; a line that only takes turns with another (a rotating headline) is no lower-third. Results are cached. A hosted Vision model is used only under the Vision consent and gets no file paths. For gameplay styles it reads nothing; in Cutpoint lite, with `--no-vision` or without a vision model it reads no new frames, and overlay events an earlier run found with vision are kept (cached per source) and still count. A failure gives a WARNING and a `step_failed` warning, and the run goes on without it. A summary is recorded as `settings.overlays` in `highlights.json` (`v`, `kinds`, `model`, `calls`, `events`, `confirmed`, and `skipped` with the reason when it read nothing: earlier events kept, vision off, no vision client or no vision consent) |
 | `vlm` | The shared vision model describes candidate windows from frames, the transcript and the other layers' hints (no audio is sent): Ollama with `qwen3.5:9b` (`CUTPOINT_VISION_MODEL` changes it), or the hosted (API or subscription) Vision model of the Models tab in `cutpoint ui` ([`vision_assistant`](configuration.md#vision_assistant)) once you allowed vision requests there. If the model does not answer, the layer keeps its cached descriptions; without the Vision consent for the provider it uses none of them and warns (`vision_consent_needed`) |
 
 Default layers: `audio ocr overlay vlm`; action-cam projects: `audio voice visual crash overlay vlm`.
@@ -2436,13 +2431,25 @@ cut's edges) and saves the result in `ui/review.json`, keeping its target length
 any other key. An op names a moment by its id (`h001`, as `clips --ids` takes it) or a
 sequence row by its `id` from `sequence show`. The ops:
 
-- `{"op": "add", "id", "at"?, "start"?, "end"?}`; `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
-  `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "trim", "id", "start"?, "end"?}`
+- `{"op": "add", "id", "at"?, "start"?, "end"?}` (on a plain clip, an edge that would fall in a dialogue stretch or event moves to the span's nearer edge); `{"op": "add_range", "file", "start", "end", "at"?, "label"?}` (an exact source range);
+  `{"op": "remove", "id"}`; `{"op": "move", "id", "to"}`; `{"op": "rename", "id", "label"}` (the
+  clip's new name, trimmed, 1-200 characters of one line, as a rename in `cutpoint ui`; the exported
+  file name is its slug); `{"op": "trim", "id", "start"?, "end"?}`
   (source seconds, or `start_delta`/`end_delta`). Each edge it moves on a plain clip, inward or
   outward, is sticky, so the export keeps it where it was asked, also inside an event.
 - `{"op": "cut_range" | "keep_range", "edit_from", "edit_to"}`: cut (or keep only) that
   stretch of the edited video, in its seconds as `show` gives them; the edges move to the nearest pause.
-- `{"op": "shorten", "seconds", "from"?}` (`start`, `end`, `each` or `evenly`, the default).
+- `{"op": "fit_to", "seconds"}`: make the whole edit that long, landing at the length or up to 0.5 s or 3% under it, whichever is more.
+  When the cut is more than about 25% of the edit it removes the lowest-score plain clips first,
+  then shortens the rest evenly by free room, as `shorten` from `evenly`; dialogue stretches and
+  events stay whole. When the edit is shorter, it lengthens clip ends within their room. Exact
+  clips and clips with sticky edges are never removed, and sticky edges are kept. It is an error
+  when the edit is already within that; when it cannot reach the length, the result line says how
+  far short or over it stopped. The AI Chat uses it for a length of the whole video.
+- `{"op": "shorten", "seconds" | "to", "ids"?, "from"?}` (`start`, `end`, `each` or `evenly`, the default).
+  Give exactly one of `seconds` and `to` (each clip's length after the cut; no `from`); `ids`
+  names the clips (default all). A clip already at or under `to` stays as it is and the line says so;
+  a shorten never lengthens.
   Each edge it moves on a plain clip is sticky, so the export does not finish the utterance it
   cut into and continuous talk loses the seconds asked; an edge that would fall in a dialogue
   stretch or event moves to the span's edge, so that clip gives less.

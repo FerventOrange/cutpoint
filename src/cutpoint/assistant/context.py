@@ -96,7 +96,10 @@ Positions count from 1. Ops:
 - {"op": "trim", "id": "m4", "start": 1632.0, "end": 1637.5}  or start_delta / end_delta \
 (seconds; negative: earlier)
 - {"op": "cut_range", "edit_from": 0, "edit_to": 300}  or keep_range; seconds of the edited video
-- {"op": "shorten", "seconds": 30, "from": "start" | "end" | "each" | "evenly"}
+- {"op": "shorten", "seconds": 30, "from": "start" | "end" | "each" | "evenly"}  or "to": 30 \
+per clip ("ids" optional)
+- {"op": "fit_to", "seconds": 120}  the video's length: code cuts or lengthens; add moments if \
+short
 - {"op": "tighten", "ids": ["m3"]}  cuts dead air inside clips (ids optional)
 - {"op": "order", "ids": ["m3", "m1", "m2"]}  (every sequence moment once)
 - {"op": "sort", "by": "time" | "score" | "length", "desc": true}
@@ -104,8 +107,7 @@ Every len is seconds as the clip will export, its end at the end of the phrase. 
 have room_before / room_after (seconds of the source before the start and after the \
 end, at most 10); the last line is the total. To lengthen a clip, trim it with end_delta > 0 (or \
 start_delta < 0) within its room, or add moments. A clip that ends abruptly: move its end later. \
-When the user gives a length (about 4 minutes), the sequence must reach it: check the total, \
-then extend or add clips until it does. A trim lengthens each edge by at most 10 s per \
+A trim lengthens each edge by at most 10 s per \
 proposal; add takes source times within 10 s of the moment's own start and end.
 A rejected proposal comes back with the reason: fix the ops and propose again.
 
@@ -153,6 +155,10 @@ CUE_WORDS = {
     "spray": ("splash",),
     "fast_open": ("open",),
 }
+# Stems a search word that starts with one names the cue by: "funniest", "funnier" and
+# "laughing" find the funny and laughter cues and a heard laugh (#1371)
+_FUNNY = ("funny", "funni", "laugh")
+CUE_STEMS = {"funny": _FUNNY, "laughter": _FUNNY, "voice_laughter": _FUNNY}
 # Searches the rules spell out: (name, any of these cues is high, with one of these, without
 # these). Each is sent only when the project has one of its first cues, naming only the cues it
 # has (the rest of the rules stay short for a small local model).
@@ -293,28 +299,65 @@ def _local_name(path: str, name: str) -> str:
     return f"{drive}/{name}" if len(drive) == 2 and drive.endswith(":") else f"/{name}"
 
 
-def file_names(paths: list[str], *, local: bool) -> dict[str, str]:
+def _saved_number(path: str, name: str, shown: Any) -> bool:
+    """Whether ``shown`` is a name ``path`` may have kept: its file name, or that and a number
+    of 2 or more (``clip.mp4 (2)``)."""
+    if not isinstance(path, str) or not isinstance(shown, str):
+        return False
+    if shown == name:
+        return True
+    head, _, tail = shown.rpartition(" (")
+    return head == name and tail.endswith(")") and tail[:-1].isdecimal() and int(tail[:-1]) >= 2
+
+
+def numbering(paths: list[str], fixed: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The names of ``paths`` for a model not on this machine, as :func:`file_names` gives
+    them, and the saved ``fixed`` ones of sources no longer in ``paths`` too, so a number is
+    never given to another source. The map to save for the chat (#1291)."""
+    real = {file_name(p) for p in paths}
+    kept: dict[str, str] = {}
+    claimed: set[str] = set()
+    for p, shown in (fixed or {}).items():
+        name = file_name(p) if isinstance(p, str) else ""
+        # a saved name must be of its file, not shared and not the name of a source here
+        if (
+            _saved_number(p, name, shown)
+            and shown not in claimed
+            and (shown == name or shown not in real)
+        ):
+            kept[p] = shown
+            claimed.add(shown)
+    for p in paths:
+        if p in kept:
+            continue
+        f = file_name(p)
+        if f in claimed:
+            n = 2
+            while f"{f} ({n})" in real or f"{f} ({n})" in claimed:
+                n += 1
+            f = f"{f} ({n})"
+        claimed.add(f)
+        kept[p] = f
+    return kept
+
+
+def file_names(
+    paths: list[str], *, local: bool, fixed: Mapping[str, str] | None = None
+) -> dict[str, str]:
     """How the model sees each source: its file name, and when two sources share it, for a
     model on this machine (``local``) ``folder/name``, for any other the name and a number
     (``clip.mp4 (2)``, ...) in the order of ``paths``, so no folder name leaves this machine
-    (#1060). A number never gives the name of another source."""
+    (#1060). A number never gives the name of another source. ``fixed``: names saved for
+    sources earlier (:func:`numbering`; not for ``local``): each keeps its name, whatever the
+    order, and a name saved for a source not in ``paths`` is not given again (#1291)."""
     names = [file_name(p) for p in paths]
     if local:
         twice = {f for f in names if names.count(f) > 1}
         return {
             p: _local_name(p, f) if f in twice else f for p, f in zip(paths, names, strict=True)
         }
-    taken, seen, out = set(names), set(), {}
-    for p, f in zip(paths, names, strict=True):
-        if f in seen:
-            n = 2
-            while f"{f} ({n})" in taken:
-                n += 1
-            f = f"{f} ({n})"
-            taken.add(f)
-        seen.add(f)
-        out[p] = f
-    return out
+    shown = numbering(paths, fixed)
+    return {p: shown[p] for p in paths}
 
 
 def words(text: str) -> list[str]:
@@ -445,10 +488,13 @@ def moment_look(cand: dict[str, Any], windows: list[dict[str, Any]]) -> Look:
 def _names(word: str, cue: str) -> bool:
     """Whether search ``word`` names ``cue``: a part of the cue name (split at ``_``) starts
     with it, or ends with it for words of 4+ letters, so ``air`` names airtime and jump_air
-    but not transit, while ``trans`` names transit."""
+    but not transit, while ``trans`` names transit. A word of :data:`CUE_WORDS` that starts
+    with it names its cue, as does a stem of :data:`CUE_STEMS` it starts with (``funniest``)."""
     parts = cue.split("_")
-    return any(p.startswith(word) or (len(word) >= 4 and p.endswith(word)) for p in parts) or any(
-        w.startswith(word) for w in CUE_WORDS.get(cue, ())
+    return (
+        any(p.startswith(word) or (len(word) >= 4 and p.endswith(word)) for p in parts)
+        or any(w.startswith(word) for w in CUE_WORDS.get(cue, ()))
+        or any(word.startswith(s) for s in CUE_STEMS.get(cue, ()))
     )
 
 
@@ -498,6 +544,8 @@ class MomentTable:
         self._files: tuple[tuple[int, ...], dict[str, str]] | None = None  # file(): its key, names
         # the model runs on this machine: file() may tell sources apart by their folder's name
         self.local = False
+        # the names saved for the chat (store.names): a source keeps its number (#1291)
+        self.fixed: dict[str, str] = {}
         # selfcheck.feed_state: whether the kill feed was read ("": unknown, "none": no kills)
         self.kill_feed = ""
         extra = [s["id"] for s in segments if s["id"] not in self.candidates]
@@ -537,9 +585,17 @@ class MomentTable:
             self.local,
         )
         if self._files is None or self._files[0] != key:  # a moment added since: again
-            self._files = (key, file_names(self._sources(), local=self.local))
+            self._files = (key, file_names(self._sources(), local=self.local, fixed=self.fixed))
         shown = self._files[1]
         return shown.get(source, file_name(source)) if isinstance(source, str) else ""
+
+    def numbering(self) -> dict[str, str]:
+        """The names of the sources for a model not on this machine, to save with the chat
+        (:func:`numbering` over :meth:`_sources` and the names saved before)."""
+        try:
+            return numbering(self._sources(), self.fixed)
+        except RuntimeError:  # a cancelled turn saves while its thread adds a moment: keep the old
+            return dict(self.fixed)
 
     def other_names(self) -> dict[str, str]:
         """The names a model of the other kind (on this machine or not) was shown of the
@@ -549,7 +605,10 @@ class MomentTable:
         reaches it; for one on this machine each numbered name (``clip.mp4 (2)``), which it
         could not give back."""
         paths = self._sources()
-        here, away = file_names(paths, local=True), file_names(paths, local=False)
+        here, away = (
+            file_names(paths, local=True),
+            file_names(paths, local=False, fixed=self.fixed),
+        )
         out = {}
         for p in paths:
             if self.local and away[p] != file_name(p):
@@ -672,8 +731,9 @@ class MomentTable:
     def find(self, query: str, limit: int = MAX_FOUND) -> list[str]:
         """Real ids of the moments with the most words of ``query`` in their label, transcript
         or kind, in what the vision model saw (vision label, VLM window labels, descriptions
-        and named moments), their heard sounds or the names of their cues of :data:`CUE_MATCH`
-        or more (:func:`_names`: ``crash`` finds crash and crash_fall); ties go to the stronger
+        and named moments), their heard sounds (also by :data:`CUE_STEMS`) or the names of
+        their cues of :data:`CUE_MATCH` or more (:func:`_names`: ``crash`` finds crash and
+        crash_fall, ``funniest`` finds funny and laughter); ties go to the stronger
         cues the words name, then to the rank, where a moment with a transcript (commentary) goes first only among equal shown scores. In the text a word matches the start of a word
         (``air`` finds air, airs and airtime, not chair); a word in a script written without
         spaces (Chinese, Japanese, Korean, Thai, ...) matches anywhere. None when no word
@@ -705,7 +765,13 @@ class MomentTable:
             strong = [k for k, v in look.cues.items() if v >= CUE_MATCH]
             own = [str(c.get(k) or "") for k in ("label", "transcript", "kind")]
             text = " ".join([*own, look.label, look.text, *look.heard]).lower()
-            n = sum(bool(starts[w].search(text)) or any(_names(w, k) for k in strong) for w in want)
+            n = sum(
+                bool(starts[w].search(text))
+                or any(_names(w, k) for k in strong)
+                # a heard sound by its stems: "laughing" finds a heard laugh (#1371)
+                or any(w.startswith(s) for k in look.heard for s in CUE_STEMS.get(k, ()))
+                for w in want
+            )
             if n:
                 power = sum(v for k, v in look.cues.items() if any(_names(w, k) for w in want))
                 # commentary over the moment only orders hits of equal shown score
@@ -1135,7 +1201,8 @@ def build_messages(
         }.get(bound, ("about", "reach that length"))
         goal = (
             f"The user asked for {asked} {target:.0f} s. The sequence is "
-            f"{sequence_length(table):.0f} s now ({state}); a proposal must {must}.\n"
+            f"{sequence_length(table):.0f} s now ({state}); a proposal must {must} (fit_to does "
+            "it).\n"
         )
     context = (
         f"The current sequence and the project's moments ({scores}; seq is the moment's "

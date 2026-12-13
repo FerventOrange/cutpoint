@@ -29,7 +29,7 @@ const CHANGE_NAMES = { added: 'added', removed: 'removed', moved: 'moved', lengt
 const TIMING_NOTE = 'The timing settings (Smart edges or Cut Timing) changed since this was proposed: Apply plans it again with them.';
 // the same for a proposal whose cut times or amounts were of the old timing: the server refuses to plan it again (routes/assistant.py)
 const TIMING_CUT_NOTE = 'The timing settings (Smart edges or Cut Timing) changed since this cut was proposed: ask the assistant again.';
-const CUT_OPS = new Set(['cut_range', 'keep_range', 'shorten', 'tighten']);
+const CUT_OPS = new Set(['cut_range', 'keep_range', 'shorten', 'fit_to', 'tighten']);
 const SMALL_MODEL_NOTE = 'A small local model can miss moments or misread a request. Check each change in the preview before you apply it.';
 /** The one line under the chat header when its visual search cannot run: why, and what adds it (GET assistant's ``frame_index``). */
 const indexNote = (idx) => `${sentence(idx.why || 'Visual search isn’t available for this project')} To add it: ${idx.fix || 'analyze the project again'}.`;
@@ -273,7 +273,10 @@ function onChatEvent(ev) {
 function turnNews(t) {
   const last = [...t.events].reverse().find((e) => ['reply', 'proposal', 'ranking', 'error'].includes(e.kind));
   if (t.status === 'cancelled') return 'Reply cancelled.';
-  if (last?.kind === 'proposal') return `Proposed: ${last.summary}. It is previewed in the Sequence tab.`;
+  if (last?.kind === 'proposal') {
+    const answer = t.events[t.events.indexOf(last) - 1]; // the reply line just before it (#1713)
+    return `${answer?.kind === 'reply' ? `${answer.text} ` : ''}Proposed: ${last.summary}. It is previewed in the Sequence tab.`;
+  }
   if (last?.kind === 'ranking') return `Previewed a ${styleTitle(last.style)} ranking. Use it or dismiss it from its card in the chat.`;
   if (last) return last.text;
   return t.error || 'The assistant gave no answer.';

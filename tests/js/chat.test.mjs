@@ -98,6 +98,18 @@ test('no earlier message left out shows no line', async (t) => {
   assert.ok(!none.log().some((l) => /not sent to the model/.test(l)));
 });
 
+test('an answer before a proposal is shown above its card and read out with it (#1713)', async (t) => {
+  const answer = { kind: 'reply', n: 0, text: 'Yes: m2 is a jump.' };
+  const m = await chatPage(t, { routes: turnRoutes([answer, proposal()]) });
+  await m.send('any jumps? and reorder it');
+  await m.tick(1000);
+  const log = m.log();
+  const at = log.findIndex((l) => l.includes('Yes: m2 is a jump.'));
+  assert.ok(at >= 0 && at < log.findIndex((l) => l.includes('Add the two best moments')));
+  assert.equal(m.$('#chatLive').textContent, 'Yes: m2 is a jump. Proposed: Add the two best moments. It is previewed in the Sequence tab.');
+  m.page.assertNoUnhandled();
+});
+
 test('a saved turn keeps its left-out note after a reload', async (t) => {
   const saved = { id: 's1', user: 'hi', status: 'done', error: null, events: [{ kind: 'reply', n: 1, text: 'Saved.' }], earlier_left_out: 2 };
   const m = await chatPage(t, { assistant: { turns: [saved] } });
@@ -865,9 +877,9 @@ test('a timing change after a proposal is noted, and card Apply previews it inst
   assert.equal(m.$('#propNote').hidden, true, 'back as it was planned');
 });
 
-test('a cut proposed before a timing change says to ask again, and neither Apply sends it (#1385)', async (t) => {
+for (const op of [{ op: 'shorten', seconds: 3 }, { op: 'fit_to', seconds: 60 }]) test(`a cut (${op.op}) proposed before a timing change says to ask again, and neither Apply sends it (#1385, #1370)`, async (t) => {
   const planned = { smart_tail: true, speech_aware: true, event_tails: 'auto' };
-  const cut = proposal({ timing: planned, ops: [{ op: 'shorten', seconds: 3 }] });
+  const cut = proposal({ timing: planned, ops: [op] });
   const m = await cardPage(t, { events: [cut], routes: { [`POST ${A}/proposals/pr1/applied`]: ENTRY } });
   m.$('#optSmart').checked = false;
   m.$('#optSmart').dispatchEvent(new m.page.window.Event('change'));

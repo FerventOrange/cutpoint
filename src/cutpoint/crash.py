@@ -91,7 +91,8 @@ G = 9.80665
 # 2: CLIP built with QuickGELU (dense scores and crash keys changed); 3: the crash share is
 # at least generic's (floor prompts), a profile without negatives takes generic's (#932)
 # 4: without an IMU the confidence is fused over the signals that exist, not 0.4 short
-CRASH_VERSION = 4
+# 5: transcript words in any script are compared, a word with no letters or digits matches nothing (#1095)
+CRASH_VERSION = 5
 DENSE_VERSION = 3  # the dense cache's own version: the crash confidence change did not touch it
 IMU_VERSION = 1
 # Crops of a dense window's frames, kept in each window of the store; 2: portrait frames are

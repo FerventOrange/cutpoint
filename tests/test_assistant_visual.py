@@ -164,6 +164,49 @@ def test_a_cue_word_matches_parts_of_cue_names_by_prefix() -> None:
     assert context._names("crash", "crash_fall") and not context._names("air", "transit")
 
 
+def funny_table() -> context.MomentTable:
+    base = {"source": A, "score": 50, "label": "ride"}
+    cands = [
+        {**base, "id": "fun", "start": 0.0, "end": 8.0},  # the VLM window's funny score
+        {**base, "id": "said", "start": 20.0, "end": 28.0, "signals": {"laughter": 0.8}},
+        {**base, "id": "voice", "start": 40.0, "end": 48.0, "signals": {"voice_laughter": 0.7}},
+        {**base, "id": "heard", "start": 60.0, "end": 68.0,
+         "signals": {"events": {"laughter": 0.9}}},
+        {**base, "id": "fast", "start": 80.0, "end": 88.0, "signals": {"speed": 0.9}},
+    ]  # fmt: skip
+    wins = context.vlm_windows(
+        {"windows": [{"source": A, "start": 0.0, "end": 8.0, "funny_score": 8}]}
+    )
+    return context.MomentTable(cands, [], wins)
+
+
+def test_funniest_funnier_and_laughing_find_the_funny_and_laughter_moments() -> None:
+    """#1371: a form of funny or laugh finds the funny, laughter and voice_laughter cues and a
+    heard laugh, whatever the form; "funniest" alone found nothing."""
+    t = funny_table()
+    for word in ("funniest", "funnier", "funny", "laughing", "laughs", "laugh"):
+        assert set(t.find(f"the {word} bits")) == {"fun", "said", "voice", "heard"}, word
+    for cue in ("funny", "laughter", "voice_laughter"):
+        assert context._names("funniest", cue) and context._names("laughing", cue)
+    assert t.find("speed") == ["fast"]  # the other moment is found by its own cue
+
+
+def test_words_like_funny_or_laugh_that_are_not_them_find_nothing_funny() -> None:
+    t = funny_table()
+    assert t.find("funnel") == [] and t.find("refund") == [] and t.find("slaughter") == []
+    assert not context._names("funding", "funny") and not context._names("speed", "laughter")
+    assert not context._names("funniest", "speed") and not context._names("laughing", "transit")
+    # #1371 F3: only the marked stems match by the search word's prefix
+    assert not context._names("opener", "fast_open") and not context._names("opening", "fast_open")
+    assert not context._names("cabinet", "indoor_break")
+    assert not context._names("insider", "indoor_break")
+    assert not context._names("lifting", "transit") and not context._names("lifted", "transit")
+    heard = {"id": "yell", "source": A, "start": 0.0, "end": 8.0, "score": 50, "label": "ride",
+             "signals": {"events": {"scream": 0.9}}}  # fmt: skip
+    yell = context.MomentTable([heard], [])
+    assert yell.find("cream") == [] and yell.find("scream") == ["yell"]
+
+
 def test_a_text_word_matches_whole_words_by_prefix() -> None:
     """#663: "air" in a summary or transcript finds air, airs and airtime, not chair."""
     base = {"source": A, "start": 0.0, "end": 8.0, "score": 50, "label": "ride"}

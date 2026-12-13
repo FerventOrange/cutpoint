@@ -184,6 +184,17 @@ def test_a_crash_of_a_replaced_source_is_not_used(tmp_path):
     assert r.candidates == []
 
 
+def test_the_rail_leaves_out_a_crash_of_a_replaced_source(tmp_path):
+    """Issue #1496: the UI rail showed the crashes of a source file replaced at the same path."""
+    video = tmp_path / "a.mp4"
+    video.write_bytes(b"old take")
+    stored = {**record("c1", 50.0, 0.9, video), "fingerprint": config.source_fingerprint(video)}
+    cache.save_json(tmp_path / "crashes.json", {"crashes": [stored]})
+    assert [e["start"] for e in ui._crash_events(tmp_path, [])] == [50.0]
+    video.write_bytes(b"another take, other bytes")
+    assert ui._crash_events(tmp_path, []) == []
+
+
 def test_a_crash_without_a_usable_reaction_is_skipped():
     bad = record("c1", 50.0, 0.9)
     bad["clip"]["reaction"] = {"text": "no times"}

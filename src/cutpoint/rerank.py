@@ -586,7 +586,6 @@ def ranked(
             ollama_url=st.get("ollama_url"),
             ollama_model=st.get("ollama_model"),
             batch_size=0,
-            vision_time_share=None,
             earlier_total_s=reanalyze.earlier_total_s(hl),
             ids=ids,
             vision_cache_only=True,

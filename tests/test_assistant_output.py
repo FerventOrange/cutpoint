@@ -305,6 +305,9 @@ class TimedPlanner:
     def phrase_end(self, _source: str, t: float) -> float:
         return t
 
+    def sounds(self, _source=None):
+        return []
+
     def protected(self, _source: str) -> list:
         return []
 

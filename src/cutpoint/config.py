@@ -50,7 +50,6 @@ ASSISTANT_PROVIDERS = (
     "antigravity",
 )
 MEMORY_GUARD_GB = 2.0  # memory_guard default: GB of RAM left free when a model loads (#109)
-VISION_TIME_SHARE = 0.3  # vision_time_share default: the vision rating's share of analyze (#909)
 MIN_CONTEXT_TOKENS = 2048  # room for the rules, a few moments and one reply
 
 
@@ -88,7 +87,6 @@ class Config:
     memory_guard: float = MEMORY_GUARD_GB  # GB of RAM left free when a model loads (0: off)
     visual_index: bool = False  # analyze writes frame embeddings for every style, not just action
     ocr_det_skip: bool = False  # HUD OCR skips the det gate of unchanged regions (#807)
-    vision_time_share: float = VISION_TIME_SHARE  # vision time cap, share of analyze (#909)
     vision_detect_all: bool = False  # --style auto shows every source to the vision model (#1069)
     # cache size cap of the automatic pass, as written (#1058); cacheprune.run_configured
     # parses it and warns about a bad value instead of failing every command
@@ -260,7 +258,6 @@ def _load_config(path: Path) -> Config:
         memory_guard=_memory_guard(path, data),
         visual_index=data.get("visual_index") is True,
         ocr_det_skip=data.get("ocr_det_skip") is True,
-        vision_time_share=_vision_time_share(path, data),
         vision_detect_all=data.get("vision_detect_all") is True,
         cache_max_size=data.get("cache_max_size"),
     )
@@ -275,21 +272,6 @@ def _memory_guard(path: Path, data: dict) -> float:
     bad = isinstance(value, bool) or not isinstance(value, int | float)
     if bad or (isinstance(value, float) and not math.isfinite(value)) or value < 0:
         raise ValueError(f"{path}: memory_guard is {value!r}; expected GB of RAM, 0 or more")
-    return float(value)
-
-
-def _vision_time_share(path: Path, data: dict) -> float:
-    """``vision_time_share``: the vision rating's time cap, a share of the analysis before it
-    (:func:`cutpoint.vision_step.vision_budget`), 0 or more; 0 allows one model call. Default
-    :data:`VISION_TIME_SHARE`."""
-    value = data.get("vision_time_share")
-    if value is None:
-        return VISION_TIME_SHARE
-    bad = isinstance(value, bool) or not isinstance(value, int | float)
-    if bad or (isinstance(value, float) and not math.isfinite(value)) or value < 0:
-        raise ValueError(
-            f"{path}: vision_time_share is {value!r}; expected a share of the analyze time, 0 or more"
-        )
     return float(value)
 
 
@@ -524,12 +506,6 @@ def vision_detect_all_default() -> bool:
     vision model when neither ``--vision-detect-all`` nor ``--no-vision-detect-all`` is given
     (``vision_detect_all`` in ``config.json``; default False: only the unsure sources)."""
     return get_config().vision_detect_all
-
-
-def vision_time_share() -> float:
-    """The vision rating's time cap as a share of the analysis before it (``vision_time_share``
-    in ``config.json``; default :data:`VISION_TIME_SHARE`)."""
-    return get_config().vision_time_share
 
 
 def analysis_skip() -> tuple[str, ...]:

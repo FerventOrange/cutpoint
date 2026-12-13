@@ -98,12 +98,61 @@ def test_a_lower_third_box_is_found_and_its_text_is_no_hud():
 def test_a_lower_third_and_a_channel_logo_are_not_sure_gameplay():
     """#701: an untagged news clip (a lower third, a channel logo) was sure gameplay from
     its static text alone. The box's text no longer counts, so it is unsure (and gets the
-    text check); the same static share without a box stays sure gameplay."""
+    text check); the same static share without a box is unsure gameplay too, for the vision
+    model (#1347), and sure only with a screen recorder's tags."""
     det = category.decide([probe(**NEWS)])
     assert det.ambiguous and "lower-third box" in det.reason
     assert category.needs_text(probe(**NEWS))
-    det = category.decide([probe(**{**NEWS, "box": None, "hud_box": None})])
+    boxless = probe(**{**NEWS, "box": None, "hud_box": None})
+    det = category.decide([boxless])
+    assert (det.category, det.ambiguous) == (GAMEPLAY, True)
+    assert category.needs_vision(boxless)
+    det = category.decide([replace(boxless, handler="VideoHandle")])
     assert (det.category, det.ambiguous) == (GAMEPLAY, False)
+
+
+# #1347: untagged broadcast and camera overlays measure as a game's HUD does
+SCORE_BUG = {"frames": 16, "hud_static": 0.003, "static_share": 0.003}  # a game HUD's share too
+CHYRON = {"frames": 16, "hud_static": 0.037, "static_share": 0.07}
+STUDIO_LOGO = {"frames": 16, "hud_static": 0.2, "static_share": 0.0, "box": [0.87, 0.92]}
+OSD = {"frames": 16, "hud_static": 0.03, "static_share": 0.005, "width": 606, "height": 480}
+
+
+@pytest.mark.parametrize("every", [False, True])
+@pytest.mark.parametrize(
+    "fields",
+    [SCORE_BUG, CHYRON, {**STUDIO_LOGO, "hud_box": 0.01}, OSD, {**OSD, "hud_text": 5}],
+)
+@pytest.mark.parametrize(
+    ("answer", "speech", "expect"),
+    [
+        (None, None, (GAMEPLAY, True, [], "gaming")),  # no answer: it leans gameplay (#896)
+        ("other", None, (GAMEPLAY, True, [], "gaming")),
+        ("gameplay", None, (GAMEPLAY, False, ["vision"], "gaming")),
+        ("camera", None, (GENERAL, False, ["vision"], "action")),
+        ("action", None, (ACTION, False, ["vision"], "action")),
+        ("screen", {"a.mp4": 0.8}, (TALK, False, ["speech"], "commentary")),
+    ],
+)
+def test_a_static_overlay_alone_is_not_sure_gameplay(fields, answer, speech, expect, every):
+    """#1347: a score bug, a chyron, a studio logo or an FPV OSD stays in place as a HUD does,
+    at a game HUD's share too: without a screen recorder's tags the source is unsure gameplay,
+    shown to the vision model, whose answer settles it; talk then reaches commentary. Read
+    HUD text with it changes nothing, nor does --vision-detect-all (``every``)."""
+    src = probe(duration=1800.0, **fields)
+    assert category.needs_vision(src, every)
+    det = category.decide([replace(src, vision=answer)], speech, every_source=every)
+    style, _ = category.choose_style(det, styles.HYPE)
+    assert (det.category, det.ambiguous, det.decided_by, style) == expect
+
+
+def test_a_screen_recorder_s_tags_keep_a_static_hud_sure_gameplay():
+    """#1347: the second sign without the vision model is the recorder's own tags."""
+    for overlay in (SCORE_BUG, CHYRON, OSD):
+        src = probe(**{**overlay, "handler": "VideoHandle"})
+        assert not category.needs_vision(src)
+        det = category.decide([src])
+        assert (det.category, det.ambiguous, det.decided_by) == (GAMEPLAY, False, ["static HUD"])
 
 
 def test_a_talky_box_source_stays_unsure():
@@ -1270,18 +1319,18 @@ def test_an_odd_answer_is_no_answer(stub_rater):
 
 def test_hud_text_alone_leaves_untagged_footage_unsure():
     """#513: a podcast's fixed cameras show fixed signs and labels: text anchors with no static
-    HUD and no recorder tags. That alone is unsure gameplay, so the vision model is asked; a
-    recorder's tags or some static HUD with the text stay sure."""
+    HUD and no recorder tags. That alone is unsure gameplay, so the vision model is asked, as
+    with some static HUD too (#1347: an overlay reads as a HUD); a recorder's tags stay sure."""
     many = category.TEXT_ANCHORS + 2
     alone = probe(**{**GAME, "handler": "", "hud_static": 0.0, "hud_text": many})
-    det = category.decide([alone], {"a.mp4": 0.9})
-    assert (det.category, det.ambiguous) == (GAMEPLAY, True)
-    assert category.needs_vision(alone)
+    for unsure in (alone, replace(alone, hud_static=0.002)):
+        det = category.decide([unsure], {"a.mp4": 0.9})
+        assert (det.category, det.ambiguous) == (GAMEPLAY, True)
+        assert category.needs_vision(unsure)
     det = category.decide([replace(alone, vision=category.V_CAMERA)], {"a.mp4": 0.9})
     assert (det.category, det.ambiguous) == (TALK, False)
-    for sure in (replace(alone, handler="VideoHandle"), replace(alone, hud_static=0.002)):
-        det = category.decide([sure])
-        assert (det.category, det.ambiguous, det.decided_by) == (GAMEPLAY, False, ["HUD text"])
+    det = category.decide([replace(alone, handler="VideoHandle")])
+    assert (det.category, det.ambiguous, det.decided_by) == (GAMEPLAY, False, ["HUD text"])
 
 
 # ---- the Action category: a sport filmed by a riding or following camera, no telemetry
@@ -1833,6 +1882,8 @@ def test_vision_detect_all_reads_the_text_of_sure_footage(text_check):
 def test_vision_detect_all_asks_sure_footage_and_shares_the_answer_cache(faked_probe, monkeypatch):
     frame = {"frames": 16, "hud_static": 0.01, "static_share": 0.05}
     monkeypatch.setattr(category, "_frame_probe", lambda *a: dict(frame))
+    shadowplay = {"handler": "VideoHandle", "encoder": "", "make": "", "model": ""}
+    monkeypatch.setattr(category, "_metadata", lambda data: dict(shadowplay))  # sure gameplay
     src = faked_probe.src
     plain = FakeVision("gameplay")
     assert category.probe_source(src, plain).vision is None and plain.asked == 0

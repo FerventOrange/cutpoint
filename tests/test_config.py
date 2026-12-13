@@ -145,23 +145,11 @@ def test_edit_hands_the_option_on(home, tmp_path, monkeypatch, opt, cfg):
 # -- vision ---------------------------------------------------------------------------
 
 
-def test_vision_time_share_accepts_0_or_more(home):
-    assert config.get_config().vision_time_share == config.vision_time_share()
-    for value, want in ((0, 0.0), (0.5, 0.5), (2, 2.0)):  # 0 allows one model call
-        set_config(home, vision_time_share=value)
-        assert config.vision_time_share() == want
-        assert isinstance(config.vision_time_share(), float)
-
-
-@pytest.mark.parametrize("value", [-0.1, "0.3", True, False, [0.3], float("nan"), float("inf")])
-def test_vision_time_share_must_be_a_number_of_0_or_more(home, value):
+@pytest.mark.parametrize("value", [0.3, -0.1, "0.3", [0.3]])
+def test_an_old_vision_time_share_is_ignored(home, value):
+    """#1708: the vision time cap is gone; a config.json that still has the key loads."""
     set_config(home, vision_time_share=value)
-    with pytest.raises(
-        ValueError,
-        match=r"vision_time_share is .*; expected a share of the analyze time, 0 or more",
-    ) as exc:
-        config.get_config()
-    assert str(home / "config.json") in str(exc.value)
+    assert not hasattr(config.get_config(), "vision_time_share")
 
 
 def test_vision_is_read_from_cutpoint_config(home, tmp_path, monkeypatch):

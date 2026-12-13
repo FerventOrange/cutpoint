@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `fit_to` sequence op and the AI Chat fit the whole edit to a length you ask for, and `shorten` can set each clip's length with `to` (#1370, #1369).
+
+- The AI Chat can rename clips in the sequence, and `cutpoint sequence apply` takes the same `rename` op (#1712).
 - The `feed_no_kills` self-check warns when the kill feed reads many lines but almost no kills while the game shows kills (#1512).
 - The Models tab keeps a centred Save models and Discard changes bar pinned at the top, shown only while there are unsaved changes (and for a moment after a save), with an Unsaved changes mark below the buttons; it asks before you leave the tab or close the page with unsaved model changes (#1617).
 
@@ -42,8 +45,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A quiet chat panel no longer turns a chat line into a kill in feeds with coloured plates (#1793).
+- Icon kill feeds that draw the weapon icon and the victim's name on team-coloured plates read their kills (#1789).
+- A kill feed that HUD discovery split into killer and victim halves is read as one feed where the vision HUD map found it, so its kills count again; games whose HUD map found a kill feed are discovered again once (#1706).
+- Two analyses of the same footage with `--vision` rate the same moments however fast the model is (no `vision_time_share` time cap any more, a stuck model is stopped only when one call takes over 120 s) (#1708).
+- Laughter on a quiet track of a multi-track recording is found (#1709).
+- Dialogue stretches of a source with no laughter, scream or cheering are ranked by the dialogue model's rating (#1709).
+- A busy game log in a discovered feed region is no longer taken for stream chat and keeps its events: a line misread a little differently on each frame counts once (#1611).
+- The AI Chat's tighten counts pauses, not cuts, when an event splits one (#1716).
+- The AI Chat's tighten no longer cuts laughter or other sounds the transcript or analysis heard between words (#1721).
+- Icon kill feeds read the vehicle in brackets into `killer_vehicle` and `victim_vehicle` and keep weapon text out of the victim's name (#1349).
+- In Cut mode, "Play across the cut" shows a Fade between clips of two slow files on the first press: the first clip waits up to 5 s for the second (#1288).
+- The overlay layer reads scoreboards whose digits sit in boxes of their own or stacked in rows, gauge peaks on footage with keyframes seconds apart, and name lines inside a news band (#1348).
+- `--style auto` no longer calls broadcast or camera footage gameplay from a static overlay alone (a score bug, chyron, logo or FPV OSD): without a screen recorder's tags the vision model decides; game recordings without such tags (OBS) are asked once too, and get `style_ambiguous` without a vision model (#1347).
+- An audio track that starts later than another keeps its delay in the analysis audio, exported clips, the waveform and the preview; analysis audio and previews of such recordings are made again once (#1724).
+- A HUD discovery whose vision calls time out now warns (`discovery_timed_out`) and is discovered again on the next run, instead of silently keeping a preset without the kill feed (#1086).
+- AI Chat no longer offers a ranking preview when you ask for a length ("a 60 second cut of the funniest bits"), and its moment search finds funny and laughing moments by "funniest", "funnier" or "laughing" (#1371).
+- Hosted Claude models that refuse forced tool use, such as Claude Sonnet 5.5, answer the AI Chat's intent reading and hosted Vision requests again, through structured output (#1733).
+- Asking AI Chat to start over now gets a proposal to remove every clip, with a button to rebuild from the best moments, instead of a question back (#1368).
+- An AI Chat add with its own start or end no longer leaves an edge inside a dialogue stretch or an event; the edge moves out and the summary says so (#1375).
+- AI Chat adds the moments when the model sends `order` for an empty sequence (#1372).
+- AI Chat keeps the number of a same-named file (`clip.mp4 (2)`) for the whole chat, even when a source is added ahead of it (#1291).
+- Kill feeds and banners in Chinese, Japanese, Thai and Indic scripts, names and words read with or without their accents, and transcript keywords in non-Latin scripts are matched correctly; such footage is interpreted again once (#1095).
+- AI Chat shows its answer to a question you ask together with an edit above the proposal (not its working notes, and not when Cutpoint filled or reordered the proposal), and remembers which of its proposals you did not apply (#1713).
+- Vision prompts no longer name screens of particular games, so the event windows of games with kills and the cached vision ratings are read again once (#1222).
+- Icon kill names stay whole when fewer than half their visible letters have the side's own
+  colour, while clearly foreign glued text is trimmed when enough own-coloured letters identify
+  the name (#1615).
 - A joined `.ts` or `.mpg` read through its timeline copy is no longer transcribed again after the #1064 fix, and a fresh analysis matches main (#1735).
-
 - Transcripts, subtitles and waveforms of .ts and .mpg recordings whose sound starts after the picture line up with the video again; such recordings are transcribed again once (#1064).
 - In the Models tab, keyboard focus moves to the vision provider after Allow instead of falling to the page, and the volume, chat suggestions, video frames and Other styles groups are native fieldsets (#1620, #1563).
 - The dialogue reader sees each transcript line's time, so it sizes talk stretches better, and its stretches no longer overlap or last under 8 s; dialogue is read again once (#1479).

@@ -184,6 +184,24 @@ def inside(t: float, guarded: Sequence[Guard]) -> Guard | None:
     return None
 
 
+def leave(
+    t: float, guarded: Sequence[Guard], talk: Talk | None = None, reach: float = math.inf
+) -> Cut | None:
+    """The cut at ``t`` out of the :func:`guards` span it falls in, to the span's nearer side
+    when that is within ``reach`` (then off a word of ``talk``: the speech beyond the span runs
+    on, so its next gap out); None when ``t`` is in no span or no side is that close."""
+    held = inside(t, guarded)
+    if held is None:
+        return None
+    lo, hi, kinds = held
+    first, second = (lo, hi) if t - lo <= hi - t else (hi, lo)
+    if abs(first - t) > reach + 1e-6:
+        return None
+    first = off_word(first, talk or Talk(), before=first == lo)
+    other = second if abs(second - t) <= RANGE_SNAP_S + 1e-6 else None
+    return Cut(t, first, kinds=kinds, other=other)
+
+
 @dataclass(frozen=True)
 class Cut:
     """Where a cut asked at ``asked`` (source seconds) goes: ``t``. ``exact``: onto a found word;
@@ -212,14 +230,9 @@ def snap(
         return Cut(t, near, exact=True)
     talk = talk or Talk()
     held = inside(t, guarded)
-    if held is not None:
-        lo, hi, kinds = held
-        first, second = (lo, hi) if t - lo <= hi - t else (hi, lo)
-        if abs(first - t) <= RANGE_SNAP_S + 1e-6:
-            # the speech beyond the span runs on: its next gap out
-            first = off_word(first, talk, before=first == lo)
-            other = second if abs(second - t) <= RANGE_SNAP_S + 1e-6 else None
-            return Cut(t, first, kinds=kinds, other=other)
+    out = leave(t, guarded, talk, RANGE_SNAP_S)
+    if out is not None:
+        return out
 
     def allowed(x: float) -> bool:  # out of the spans, unless no side of t's span is close
         return held is not None or inside(x, guarded) is None

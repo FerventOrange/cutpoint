@@ -95,15 +95,18 @@ def ask(ui_client: TestClient, text: str, segments: list[dict[str, Any]]) -> dic
         {"op": "cut_range", "edit_from": 0, "edit_to": 3},
         {"op": "keep_range", "edit_from": 3, "edit_to": 16},
         {"op": "shorten", "seconds": 3},
+        {"op": "fit_to", "seconds": 12},
     ],
-    ids=["cut_range", "keep_range", "shorten"],
+    ids=["cut_range", "keep_range", "shorten", "fit_to"],
 )
 def test_a_range_cut_is_applied_as_made_but_never_rebased(
     ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, cut: dict[str, Any]
 ) -> None:
     _p, seq, _ids = proj
     use(monkeypatch, FakeProvider([call("propose_edit", summary="Cut the start", ops=[cut])]))
-    prop = ask(ui_client, "cut the first 3 seconds", seq)["events"][-1]
+    # a fit_to for "cut the first 3 seconds" is sent back once: ask for the length it fits
+    text = "make it 12 seconds" if cut["op"] == "fit_to" else "cut the first 3 seconds"
+    prop = ask(ui_client, text, seq)["events"][-1]
     assert prop["kind"] == "proposal", prop
     url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
     res = ui_client.post(url, json={"segments": seq[1:]})  # its edit times were of seq
@@ -138,6 +141,27 @@ def test_a_tighten_is_applied_as_made_but_never_rebased(
     assert res.status_code == 409 and res.json()["detail"] == TIMING_CHANGED
     same = ui_client.post(url, json={"segments": seq}).json()
     assert same["rebased"] is False and same["after"] == prop["after"]
+
+
+def test_a_start_over_rebuilds_to_the_projects_target_total(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """#1368: the rebuild of the code's clear aims for highlights.json settings.target_total,
+    and the page applies it as any suggestion."""
+    p, seq, ids = proj
+    hl = json.loads((p / "highlights.json").read_text(encoding="utf-8"))
+    hl["settings"]["target_total"] = 24.0  # the three 8 s moments
+    cache.save_json(p / "highlights.json", hl)
+    asked = Reply("What would you like to do?")
+    use(monkeypatch, FakeProvider([asked, asked]))
+    prop = ask(ui_client, "start over", seq)["events"][-1]
+    assert prop["kind"] == "proposal" and prop["after"] == [], prop
+    [rebuild] = prop["suggestions"]
+    assert [r["id"] for r in rebuild["after"]] == ids
+    url = f"/api/projects/cli/assistant/proposals/{rebuild['id']}/applied"
+    res = ui_client.post(url, json={"segments": seq})
+    assert res.status_code == 200, res.text
+    assert [r["id"] for r in res.json()["after"]] == ids
 
 
 def files(p: Path) -> dict[str, int]:
@@ -202,6 +226,67 @@ def test_a_proposal_is_applied_rebased_or_refused_and_kept_in_the_history(
     assert len(ui_client.get("/api/projects/cli/assistant/history").json()["applied"]) == 2
     assert ui_client.post(url, json={"segments": seq}).status_code == 404
     assert not (p / "ui" / "review.json").exists()
+
+
+def test_a_later_turn_learns_an_earlier_proposal_was_not_applied(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """#1713: a later turn (the same message asked again after frames consent) knows the first
+    proposal was not applied and what it added; once applied, the note is gone."""
+    _p, seq, _ids = proj
+    add = call("propose_edit", summary="Add the fall", ops=[{"op": "add", "id": "m3", "at": 1}])
+    plain = Reply("Fine.", [], {"role": "assistant", "content": "Fine."})
+    fake = use(monkeypatch, FakeProvider([add, plain, plain]))
+    fake.context_tokens = 64000  # room for the earlier turns
+    first = ask(ui_client, "any falls? add them", seq)
+    (prop,) = [e for e in first["events"] if e["kind"] == "proposal"]
+
+    def earlier_reply() -> str:
+        sent = [m["content"] for m in fake.requests[-1]["messages"] if m["role"] == "assistant"]
+        return sent[0]
+
+    ask(ui_client, "what next?", seq)
+    assert earlier_reply().endswith("(changes: 1 added) (not applied; added: m3)")
+    url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
+    assert ui_client.post(url, json={"segments": seq}).status_code == 200
+    ask(ui_client, "what next?", prop["after"])
+    assert earlier_reply().endswith("(changes: 1 added)")
+
+
+def test_the_numbering_of_same_named_sources_is_saved_and_kept_over_turns(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, tmp_path: Path
+) -> None:
+    """#1291: a source inserted ahead of a same-named one does not renumber it in chat.json."""
+    p = proj[0]
+    day1, day2, day3 = (tmp_path / d / "clip.mp4" for d in ("day1", "day2", "day3"))
+    for f in (day1, day2, day3):
+        f.parent.mkdir()
+        f.write_bytes(b"x")
+
+    def sources(*files: Path) -> None:
+        hl = cache.load_json(p / "highlights.json")
+        hl["sources"] = [{"path": str(f), "duration": 100.0} for f in files]
+        hl["settings"]["inputs"] = [str(f) for f in files]
+        cache.save_json(p / "highlights.json", hl)
+
+    def saved_names(folder: Path, turns: int) -> dict[str, str]:
+        """The names once the turn is saved (it shows as done just before)."""
+        deadline = time.monotonic() + 10
+        while len(ai_store.turns(folder)) < turns and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return ai_store.names(folder)
+
+    plain = Reply("Fine.", [], {"role": "assistant", "content": "Fine."})
+    use(monkeypatch, FakeProvider([plain, plain]))
+    sources(day1, day2)
+    ask(ui_client, "hello", [])
+    saved = saved_names(p, 1)
+    assert saved[str(day1)] == "clip.mp4" and saved[str(day2)] == "clip.mp4 (2)"
+    sources(day3, day1, day2)
+    ask(ui_client, "again", [])
+    after = saved_names(p, 2)
+    assert after[str(day1)] == "clip.mp4" and after[str(day2)] == "clip.mp4 (2)"
+    assert after[str(day3)] not in saved.values()  # the fixture's own clip.mp4 is numbered too
 
 
 def test_an_unexpected_error_of_an_op_on_a_rebase_is_a_409_not_a_500(
@@ -1511,7 +1596,9 @@ def test_no_path_user_or_host_name_reaches_a_hosted_model(
         "/api/assistant/consent", json={"key": "assistant-v3:anthropic@api.anthropic.com"}
     )
     assert ok.status_code == 200, ok.text
-    view = ask(ui_client, "where is the transcript and the final video on my computer?", seq)
+    view = ask(
+        ui_client, "show me where the transcript and the final video are on my computer", seq
+    )
     assert view["status"] == "done" and view["events"][-1]["kind"] == "proposal"
     names = [e.get("name") for e in view["events"] if e["kind"] == "tool"]
     assert {"find_moments", "get_moment", "get_transcript", "find_words", "look_for"} <= set(names)

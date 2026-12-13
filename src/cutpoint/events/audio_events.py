@@ -10,28 +10,49 @@ Detection on single-track gameplay mixes: laughter under gunfire scores low in
 absolute terms, so each class fires when its pooled probability exceeds
 EITHER an absolute threshold OR a relative one (``rel_factor`` times the local
 rolling median over ``baseline_s`` plus ``rel_margin``) with a lower floor.
+
+Multi-track sources (#1709): a voice recorded quietly on a track of its own can stay under
+every threshold in the mix, so each track the analysis WAV mixes
+(:func:`cutpoint.audio_tracks.analysis_tracks`) is also run on its own, unless it is silent
+(:data:`SILENT_TRACK_DB`), and its events are merged with the mix's
+(:func:`merge_track_events`). A single-track source runs the mix only.
 """
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import importlib.machinery
 import importlib.util
 import logging
+import os
 import pickle
 import re
+import shutil
 import sys
+import tempfile
 import time
 import types
+import wave
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from cutpoint import cache, memguard
-from cutpoint.errors import UserError
+from cutpoint import cache, memguard, procs
+from cutpoint.audio_tracks import SILENT_DB
+from cutpoint.errors import FFmpegError, UserError
 from cutpoint.events import paths
-from cutpoint.events.common import Source, free_torch, iter_audio_blocks, layer_cache_path
+from cutpoint.events.common import (
+    AudioPart,
+    Source,
+    free_torch,
+    iter_audio_blocks,
+    layer_cache_path,
+)
+from cutpoint.ffmpeg_utils import extract_tracks, probe, source_tracks, wav_duration
+from cutpoint.intervals import overlaps
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +60,16 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 MODEL_SR = 32000
 FRAME_S = 0.01  # framewise output resolution of Cnn14_DecisionLevelMax (hop 320 @ 32 kHz)
+# The version of the cached result's track handling (``tracks_v``, not in the cache key): 1, a
+# multi-track source's events of each track merged with the mix's (#1709). An older file holds
+# the mix's events only; a multi-track source detects again (:func:`cached_audio_events`).
+TRACKS_VERSION = 1
+# A track whose peak (dBFS) stays under this across the source is silent and is not run on its
+# own (the silence level of :mod:`cutpoint.audio_tracks`)
+SILENT_TRACK_DB = SILENT_DB
+# The temporary folder of the single tracks' WAVs, in the source's cache folder:
+# ``<prefix><pid>.<host tag>.<random>`` (:func:`_sweep_track_tmp`)
+TRACK_TMP_PREFIX = ".audio-tracks-"
 
 
 @dataclass(frozen=True)
@@ -316,34 +347,70 @@ def pooled_probabilities(
     return grid
 
 
+def track_list(src: Source) -> tuple[int, ...]:
+    """The audio tracks of ``src`` also run on their own: those its analysis WAV mixes (copies
+    of another track left out, :func:`cutpoint.ffmpeg_utils.source_tracks`), when it mixes two
+    or more; () otherwise, or when the source cannot be probed (the mix only)."""
+    try:
+        info = probe(src.io_path)
+    except (FFmpegError, OSError) as err:
+        logger.debug(
+            "%s: audio tracks not probed (%s); audio events of the mix only", src.name, err
+        )
+        return ()
+    if info.audio_streams < 2:
+        return ()
+    found = source_tracks(src.io_path, info)
+    tracks = tuple(range(info.audio_streams)) if found is None else tuple(found)
+    return tracks if len(tracks) > 1 else ()
+
+
 def cached_audio_events(src: Source, params: AudioParams) -> list[dict[str, Any]] | None:
-    """Cached audio events of one source, or None on a cache miss (a hit may be empty)."""
+    """Cached audio events of one source, or None on a cache miss (a hit may be empty).
+
+    A file older than :data:`TRACKS_VERSION` is a miss for a source with tracks to run on their
+    own (:func:`track_list`): it holds the mix's events only."""
     hit = cache.load_json(layer_cache_path(src.cdir, "audio", params.key()))
-    return None if hit is None else hit["events"]
+    if hit is None:
+        return None
+    if hit.get("tracks_v") != TRACKS_VERSION and track_list(src):
+        return None
+    return hit["events"]
 
 
-def detect_audio_events(
-    src: Source, det: PannsDetector | None, params: AudioParams, force: bool = False
-) -> list[dict[str, Any]]:
-    """Detect audio events in one source (cached per source + parameters).
+def merge_track_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``events`` of the mix and of single tracks (``track``) with one per moment: of events
+    of the same ``label`` that overlap, the one with the highest confidence is kept (the mix's
+    on a tie). By start."""
+    kept: list[dict[str, Any]] = []
+    for e in sorted(events, key=lambda e: (-e["confidence"], "track" in e, e["t"])):
+        if not any(
+            k["label"] == e["label"] and overlaps(k["t"], k["end"], e["t"], e["end"]) for k in kept
+        ):
+            kept.append(e)
+    return sorted(kept, key=lambda e: e["t"])
 
-    Args:
-        src: Source with cached 16 kHz audio.
-        det: Loaded detector, or None to only read the cache (returns [] on miss).
-        params: Detection parameters.
-        force: Ignore the cache.
 
-    Returns:
-        Events ``{t, end, type: "audio", label, confidence, top_class, ...}``.
-    """
-    cpath = layer_cache_path(src.cdir, "audio", params.key())
-    if not force and (hit := cached_audio_events(src, params)) is not None:
-        return hit
-    if det is None:
-        return []
-    if not src.audio_parts:
-        logger.warning("%s: no cached 16 kHz audio; run `cutpoint analyze` first", src.name)
-        return []
+def peak_db(src: Source) -> float:
+    """The peak level (dBFS) of the cached audio of ``src`` (-inf when it is all zeros)."""
+    peak = 0.0
+    for _t, block, _first, _last in iter_audio_blocks(src, 60.0):
+        if len(block):
+            peak = max(peak, float(np.abs(block).max()))
+    return 20 * float(np.log10(peak)) if peak > 0 else float("-inf")
+
+
+@dataclass(frozen=True)
+class _Classes:
+    """The AudioSet classes :func:`detect_audio_events` reads: their labels, model indices and
+    the group each belongs to."""
+
+    labels: list[str]
+    idx: list[int]
+    owner: list[int]
+
+
+def _classes(params: AudioParams) -> _Classes:
     labels = load_labels()
     class_idx: list[int] = []
     owner: list[int] = []  # group index of each selected class
@@ -353,12 +420,18 @@ def detect_audio_events(
                 raise ValueError(f"AudioSet label {lab!r} not in {paths.panns_labels()}")
             class_idx.append(labels.index(lab))
             owner.append(gi)
-    t_start = time.perf_counter()
-    probs = pooled_probabilities(src, det, params, class_idx)
+    return _Classes(labels, class_idx, owner)
+
+
+def _classify(
+    src: Source, det: PannsDetector, params: AudioParams, cls: _Classes
+) -> list[dict[str, Any]]:
+    """The audio events of the cached audio of ``src`` (uncached, unlogged), by start."""
+    probs = pooled_probabilities(src, det, params, cls.idx)
     dt = max(1, round(params.pool_s / FRAME_S)) * FRAME_S
     win = max(3, int(params.baseline_s / dt))
     events: list[dict[str, Any]] = []
-    owner_arr = np.array(owner)
+    owner_arr = np.array(cls.owner)
     for gi, g in enumerate(params.groups):
         cols = np.flatnonzero(owner_arr == gi)
         gp = probs[:, cols].max(axis=1)
@@ -379,13 +452,127 @@ def detect_audio_events(
                     "confidence": sp["peak"],
                     "mean": sp["mean"],
                     "peak_t": sp["peak_t"],
-                    "top_class": labels[class_idx[cols[top[i_peak]]]],
+                    "top_class": cls.labels[cls.idx[cols[top[i_peak]]]],
                     "baseline": round(float(base[i_peak]), 3),
                     "relative": bool(sp["peak"] < g.abs_thr),
                     "seed": g.seed,
                 }
             )
     events.sort(key=lambda e: e["t"])
+    return events
+
+
+def _sweep_track_tmp(cdir: Path) -> None:
+    """Remove the temporary track folders in ``cdir`` that runs which are gone left behind (a
+    hard kill cannot clean up), as :func:`cutpoint.ffmpeg_utils.sweep_tmp` does for files:
+    only those of dead processes of this computer; a live process's stay, and so do those of
+    another computer (its processes cannot be told)."""
+    for tmp in cdir.glob(f"{TRACK_TMP_PREFIX}*"):
+        fields = tmp.name[len(TRACK_TMP_PREFIX) :].split(".")
+        if len(fields) < 3 or not fields[0].isdigit() or fields[1] != cache.host_tag():
+            continue
+        with contextlib.suppress(OSError):
+            if not tmp.is_dir() or procs.pid_alive(int(fields[0]), tmp.stat().st_mtime):
+                continue
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _track_events(
+    src: Source, det: PannsDetector, params: AudioParams, cls: _Classes, tracks: tuple[int, ...]
+) -> tuple[list[dict[str, Any]], bool]:
+    """The audio events of each of ``tracks`` (indices) of ``src`` on its own, with its number
+    from 1 (``track``, as the log lines count tracks), and whether the tracks could be read.
+
+    Every track is extracted in one read per audio part (16 kHz mono, as the analysis WAV,
+    into a temporary folder in the source's cache folder, removed after), and a silent one
+    (:data:`SILENT_TRACK_DB`) is not run. A read that fails gives none (WARNING) and False."""
+    io = src.io_path
+    out: list[dict[str, Any]] = []
+    silent: list[int] = []
+    src.cdir.mkdir(parents=True, exist_ok=True)
+    _sweep_track_tmp(src.cdir)
+    with tempfile.TemporaryDirectory(
+        prefix=f"{TRACK_TMP_PREFIX}{os.getpid()}.{cache.host_tag()}.",
+        dir=src.cdir,
+        ignore_cleanup_errors=True,
+    ) as tmp:
+        parts: dict[int, list[AudioPart]] = {i: [] for i in tracks}
+        try:
+            info = probe(io)
+            for k, part in enumerate(src.audio_parts):
+                dsts = {i: Path(tmp) / f"part{k}-track{i}.wav" for i in tracks}
+                extract_tracks(io, dsts, info, start=part.offset, duration=part.duration)
+                for i, wav in dsts.items():
+                    parts[i].append(AudioPart(part.offset, wav, wav_duration(wav)))
+        except (FFmpegError, OSError, EOFError, wave.Error) as err:
+            logger.warning(
+                "%s: its audio tracks could not be read one by one (%s); audio events of the "
+                "mix only",
+                src.name,
+                err,
+            )
+            return [], False
+        for i in tracks:
+            one = Source(path=src.path, duration=src.duration, cdir=src.cdir, audio_parts=parts[i])
+            if peak_db(one) < SILENT_TRACK_DB:
+                silent.append(i)
+                continue
+            out += [{**e, "track": i + 1} for e in _classify(one, det, params, cls)]
+    if silent:
+        logger.info(
+            "%s: audio track%s %s silent; not run on %s own",
+            src.name,
+            "s" if len(silent) > 1 else "",
+            ", ".join(str(i + 1) for i in silent),
+            "their" if len(silent) > 1 else "its",
+        )
+    return out, True
+
+
+def detect_audio_events(
+    src: Source, det: PannsDetector | None, params: AudioParams, force: bool = False
+) -> list[dict[str, Any]]:
+    """Detect audio events in one source (cached per source + parameters).
+
+    A source whose analysis WAV mixes several tracks (:func:`track_list`) is also run on each
+    track and the events are merged (:func:`merge_track_events`); a track's own carry its
+    number from 1 (``track``).
+
+    Args:
+        src: Source with cached 16 kHz audio.
+        det: Loaded detector, or None to only read the cache (returns [] on miss; a file older
+            than :data:`TRACKS_VERSION` is read as it is).
+        params: Detection parameters.
+        force: Ignore the cache.
+
+    Returns:
+        Events ``{t, end, type: "audio", label, confidence, top_class, ...}``.
+    """
+    cpath = layer_cache_path(src.cdir, "audio", params.key())
+    if not force and (hit := cached_audio_events(src, params)) is not None:
+        return hit
+    if det is None:
+        old = None if force else cache.load_json(cpath)  # the mix's events: better than none
+        return [] if old is None else old["events"]
+    if not src.audio_parts:
+        logger.warning("%s: no cached 16 kHz audio; run `cutpoint analyze` first", src.name)
+        return []
+    cls = _classes(params)
+    t_start = time.perf_counter()
+    events = _classify(src, det, params, cls)
+    tracks = track_list(src)
+    complete = True  # every track read: the file counts as of TRACKS_VERSION
+    if tracks:
+        own, complete = _track_events(src, det, params, cls, tracks)
+        events = merge_track_events(events + own)
+    if tracks and complete:
+        logger.info(
+            "%s: audio tracks %s also run one by one; %d of %d audio events are from one track",
+            src.name,
+            ", ".join(str(i + 1) for i in tracks),
+            sum("track" in e for e in events),
+            len(events),
+        )
     elapsed = time.perf_counter() - t_start
     logger.info(
         "%s: %d audio events in %.1fs (%.0fx realtime)",
@@ -399,6 +586,8 @@ def detect_audio_events(
         {
             "source": str(src.path),
             "params": params.key(),
+            "tracks_v": TRACKS_VERSION if complete else None,  # None: read the tracks again
+            "tracks": list(tracks),
             "elapsed_s": round(elapsed, 2),
             "events": events,
         },

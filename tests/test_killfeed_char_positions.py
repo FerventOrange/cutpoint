@@ -276,9 +276,9 @@ def _hue(deg: float, s: float = 0.8, v: float = 0.95) -> Colour:
     return int(b), int(g), int(r)
 
 
-def T(text: str, hue: float | None, thin: bool = False) -> Seg:
-    """Characters of a name in a plate of hue ``hue`` (None: dark, no colour), 10 px each;
-    ``thin``: only the 2 middle columns of each are coloured, as a thin glyph."""
+def T(text: str, hue: float | Colour | None, thin: bool = False) -> Seg:
+    """Characters of a name in a plate of hue ``hue`` (None: dark, no colour; Colour: pale);
+    10 px each; ``thin``: only the 2 middle columns of each are coloured, as a thin glyph."""
     return ("t", text, hue, thin)
 
 
@@ -298,7 +298,7 @@ def _strip(*parts: Seg) -> tuple[np.ndarray, str, list[float]]:
         if kind in "fi":
             cols += [colour or BLACK] * what
             continue
-        paint = BLACK if colour is None else _hue(colour)
+        paint = BLACK if colour is None else colour if isinstance(colour, tuple) else _hue(colour)
         for ch in what:
             text += ch
             xs.append(len(cols) + PITCH / 2)
@@ -434,6 +434,44 @@ def test_characters_without_colour_at_the_end_are_kept() -> None:
     assert sp is not None and sp.left == "Kipperwood"
 
 
+@pytest.mark.parametrize(
+    ("parts", "want"),
+    [
+        (
+            (
+                KILLER,
+                GAP,
+                T("WXYZ", _hue(213, s=0.15, v=0.7)),
+                T("ABC", 213),
+                T("DEF", _hue(213, s=0.15, v=0.7)),
+                T("GHI", 25),
+                F(200, _hue(25)),
+            ),
+            ("Kipperwood", "WXYZABCDEFGHI"),
+        ),
+        (
+            (
+                F(200, _hue(25)),
+                T("GHI", 25),
+                T("DEF", _hue(213, s=0.15, v=0.7)),
+                T("ABC", 213),
+                T("WXYZ", _hue(213, s=0.15, v=0.7)),
+                GAP,
+                VICTIM,
+            ),
+            ("GHIDEFABCWXYZ", "Alder77"),
+        ),
+    ],
+    ids=["victim", "killer"],
+)
+def test_a_name_with_few_own_coloured_letters_is_kept_whole_in_either_direction(
+    parts: tuple[Seg, ...], want: tuple[str, str]
+) -> None:
+    """Three matching letters cannot justify cutting text when the side background dominates (#1615)."""
+    img, text, xs = _strip(*parts)
+    assert _kills(img, text, xs) == [want]
+
+
 def test_a_name_the_trim_leaves_too_short_is_no_kill() -> None:
     parts = (KILLER, GAP, T("41", 60), T("Zo", 350), F(60, _hue(350)))
     img, text, xs = _strip(*parts)
@@ -476,11 +514,45 @@ _TRIM = [
     ("Kip41", (100, 100, 100, 200, 200), (0, 5), False, (0, 5)),  # the far end: own first
     ("Kipii", (100, 100, 100, None, None), (0, 5), True, (0, 5)),  # none ones are kept
     ("Kip4i", (100, 100, 100, 200, None), (0, 5), True, (0, 3)),  # ... but not past a foreign
+    (
+        "KipperwoodMk.II",
+        (100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 200, 200, None, 200, 200),
+        (0, 15),
+        True,
+        (0, 10),
+    ),  # hue-less punctuation after a foreign suffix is trimmed with the suffix
+    (
+        "Kipperwoodx..",
+        (100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 200, None, None),
+        (0, 13),
+        True,
+        (0, 10),
+    ),  # pale punctuation glued to a name is trimmed when own-colour evidence is strong
     ("41ii", (200, 200, None, None), (0, 4), True, (0, 0)),  # no own character: none
     ("iiKip", (None, None, 100, 100, 100), (0, 5), False, (0, 5)),
     ("ab", (200, 200), (0, 2), True, (0, 2)),  # under 3 characters: told nothing
     ("Kip41", (100, 100, 100, 200, 200), (0, 0), True, (0, 0)),  # an empty span
 ]
+
+
+@pytest.mark.parametrize(
+    ("states", "from_end"),
+    [
+        ((25, 25, 25, None, None, None, 213, 213, 213, None, None, None, None), True),
+        ((None, None, None, None, 213, 213, 213, None, None, None, 25, 25, 25), False),
+    ],
+    ids=["killer", "victim"],
+)
+def test_trim_to_colour_keeps_a_name_with_too_few_own_coloured_letters(
+    states: tuple[float | None, ...], from_end: bool
+) -> None:
+    """Three own-coloured letters out of thirteen cannot justify cutting the name (#1615)."""
+    text = "abcdefghijklm"
+    xs = [5.0 + PITCH * i for i in range(len(text))]
+    assert _trim_to_colour(text, xs, (0, len(text)), _blocks(*states), 25.0, from_end) == (
+        0,
+        len(text),
+    )
 
 
 @pytest.mark.parametrize(("text", "states", "span", "from_end", "want"), _TRIM)
@@ -967,8 +1039,8 @@ def test_a_text_row_without_a_gap_is_still_a_notice(h: int) -> None:
 def _pale_bracket_row() -> tuple[np.ndarray, str, list[float], list[float]]:
     """One feed row (invented names; the victim has a tag in brackets) read twice with the same raw text and pixels but two sets
     of character positions: the first cuts it right, the second cuts the killer inside its name
-    ("Corva|@Tilbury") and leads the victim with the pale weapon text, whose bracket group
-    makes the victim's name drop to "Hx7"."""
+    ("Corva|@Tilbury") and leads the victim with the pale weapon text, which is left out of the
+    victim's name as far over the gap (#1349; before it, its bracket group made the name "Hx7")."""
     killer, shell, victim = "Corva@Tilbury", "Hx7(Ap)", "Brisko(Fen4)"
     wa = PITCH * len(killer) + 10
     gap = ICON_W + 20 + PITCH * len(shell) + 15
@@ -1004,7 +1076,8 @@ def test_a_row_read_again_with_another_cut_stays_one_kill() -> None:
         tracker.keep_alive(tracker.events, t + 1.0)  # the row stays on screen between reads
     # the cuts differ (the test would prove nothing otherwise), the raw text does not
     assert reads[0]["killer"] == "Corva@Tilbury" and reads[0]["victim"] == "Brisko"
-    assert len(reads[1]["killer"]) == 5 and reads[1]["victim"] == "Hx7"
+    # the pale weapon text over the gap is no part of the victim's name in either read (#1349)
+    assert len(reads[1]["killer"]) == 5 and reads[1]["victim"] == "Brisko"
     assert reads[0]["raw"] == reads[1]["raw"]
     kills = [e for e in tracker.events if e["type"] == "kill"]
     assert len(kills) == 1

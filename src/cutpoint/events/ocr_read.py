@@ -56,7 +56,7 @@ from cutpoint.events.regions import (
 )
 from cutpoint.events.score_readout import ScoreTracker
 from cutpoint.events.styles import STYLE_ROW, kept_rows, row_size, style_bands
-from cutpoint.events.text import notice_letters
+from cutpoint.events.text import alnum_tokens, alnum_words, is_mark, notice_letters, strip_accents
 from cutpoint.events.tracker import (
     FUZZY,
     KILL_REREAD_GAP_S,
@@ -79,17 +79,40 @@ logger = logging.getLogger(__name__)
 
 MIN_TEXT_SCORE = 0.6  # recognised text below this score is dropped
 
-# Chat overlays (Twitch VODs): a discovered "feed" region that shows this many distinct text
-# lines per hour of footage is chat, not a kill feed. Measured on real footage: chat 9000-40000
-# lines/h, kill feeds and game logs 30-2200. Neither the share of frames with text nor colons
-# or name counts separate them.
+# Chat overlays (Twitch VODs): a discovered "feed" region that shows this many text lines per
+# hour of footage is chat, not a kill feed. The limits apply to the lines once their close OCR
+# variants are merged (:func:`merged_lines`, #1611). Measured on real footage, merged: chat about
+# 10600-34000 lines/h, the busiest event logs about 2400-4300 (9406 before the merge); a quiet
+# chat panel can read in that range too (2404 after the merge), kill feeds and game logs 30-2200
+# distinct. Neither the share of frames with text nor colons or name counts separate them.
 CHAT_LINES_PER_HOUR = 6000  # at or above: label "chat" (no events)
 CHAT_UNSURE_LINES_PER_HOUR = 3000  # from here up to CHAT_LINES_PER_HOUR: stays "feed", warned
 # A short sample says too little (a menu in the region can read as many lines in minutes):
 # at least 10 minutes of footage.
 CHAT_MIN_FOOTAGE_S = 600.0
+# A real kill feed turns most of its lines into kills; a chat panel read as a feed read 3 kills
+# over 549 merged lines, one of them a false plate kill (#1793). In a region whose kills (read by
+# any rule, not only plate_split) are under PLATE_MIN_KILL_SHARE of its merged lines, the kills
+# only plate_split read (``_plate``) are dropped; that needs more than 50 merged lines per plate
+# kill. Kills over merged lines, measured: plate feed 47%, icon feed 7.6%, text log 12%, sparse
+# chat panel 0.55%; 0.02 is the geometric midpoint of the icon feed's and the chat panel's.
+# Notice regions read no kills (0 of 61 lines) and hold no plate kills.
+PLATE_MIN_KILL_SHARE = 0.02
 CHAT_MIN_CONF = 0.6  # text boxes read less surely are not counted
 CHAT_MIN_CHARS = 3  # nor those with fewer letters and digits
+# A row that stays on screen is read again on every frame, each read garbled a little
+# differently: those variants are one line (:func:`merged_lines`, #1611). A line joins a
+# group whose first line it matches by CHAT_MERGE_SIMILAR (difflib ratio) when the group last
+# got a line at most CHAT_MERGE_WITHIN_S before it was first read, trying the likeliest groups
+# first (CHAT_MERGE_TRIES). A region's rows and bands count the groups of the region's lines.
+# Measured: a busy game log of 1782 distinct lines in 11 min was 813 groups (9406 -> 4291
+# lines/h); chat lines are varied text and stay apart. Cost per footage hour, once per region:
+# about 1 s for that log, 7 s for chat of 40000 short lines/h, 23 s for chat of 20000 lines/h of
+# 60-120 characters (62 s with 32 tries instead of 4, the same groups on that log).
+CHAT_MERGE_SIMILAR = 0.8
+CHAT_MERGE_WITHIN_S = 20.0
+CHAT_MERGE_BINS = 127  # character count bins of the quick test (ASCII letters and digits apart)
+CHAT_MERGE_TRIES = 4  # difflib ratios per line at most, the likeliest groups first
 LOG_MIN_LINES = 3  # a kept band of a chat region has this many lines: a row that never changes is no log (#1532)
 # Feed rows read as notices (``row_notices``) that stay longer than this are no feed lines but
 # text that stays in the feed's area (a lobby line: "We're estimating your chances to win..."
@@ -150,6 +173,29 @@ def _feed_changed(
         and any(a + guard < t0 <= b for a, b in spans)
         and not any(0 <= t0 - o <= guard for o in onsets)
     )
+
+
+def _phrase_end(text: str, last: str) -> int:
+    """Where in ``text`` the first read of ``last`` (a phrase's last word, as :func:`norm` gives
+    it) ends, or -1: found in the :func:`norm` form of a run of letters and digits, and mapped
+    back to ``text`` though NFKC or case folding changed it (fullwidth letters, decomposed
+    accents, "ß" read as "SS"); the marks after the end belong to it (#1095). Latin, Greek and
+    Cyrillic accents are left out of both, as :func:`fuzzy_contains` leaves them out."""
+    last = strip_accents(last)
+    for a, b, form in alnum_tokens(text):
+        at = strip_accents(form).find(last)
+        if at < 0:
+            continue
+        need = at + len(last)
+        if text.isascii():
+            return a + need
+        end = next(
+            j for j in range(a + 1, b + 1) if len(strip_accents(alnum_words(text[a:j]))) >= need
+        )
+        while end < len(text) and is_mark(text[end]):
+            end += 1
+        return end
+    return -1
 
 
 class Interpreter:
@@ -283,9 +329,8 @@ class Interpreter:
         hits = [ph for ph in self.phrases if fuzzy_contains(text, ph, FUZZY)]
         hits = [ph for ph in hits if not any(ph != o and norm(ph) in norm(o) for o in hits)]
         for ph in hits:
-            last = norm(ph).split()[-1]
-            i = text.upper().find(last)
-            detail = text[i + len(last) :].strip(" :.-")[:80] if i >= 0 else ""
+            end = _phrase_end(text, norm(ph).split()[-1])
+            detail = text[end:].strip(" :.-")[:80] if end >= 0 else ""
             self.tracker.see(
                 t,
                 "banner",
@@ -980,10 +1025,84 @@ def _chat_lines(items: Iterable[tuple[Any, str, float]]) -> set[str]:
     return {line for _box, line in _chat_boxes(items)}
 
 
+def _char_counts(line: str) -> np.ndarray:
+    """``line``'s characters counted in :data:`CHAT_MERGE_BINS` bins (code point modulo)."""
+    codes = np.fromiter(map(ord, line), dtype=np.int64, count=len(line))
+    return np.bincount(codes % CHAT_MERGE_BINS, minlength=CHAT_MERGE_BINS).astype(np.int32)
+
+
+def merged_lines(first_seen: Mapping[str, float]) -> int:
+    """How many lines the distinct text lines ``first_seen`` (line -> time it was first read,
+    s) are once the close OCR variants of one row count once: their groups
+    (:func:`line_groups`)."""
+    return len(set(line_groups(first_seen).values()))
+
+
+def line_groups(first_seen: Mapping[str, float]) -> dict[str, int]:
+    """The group (numbered from 0) of each of the distinct text lines ``first_seen`` (line ->
+    time it was first read, s), the close OCR variants of one row in one group
+    (:data:`CHAT_MERGE_SIMILAR`, :data:`CHAT_MERGE_WITHIN_S`): lines in the order first read (ties in ``first_seen``'s order),
+    each joining an open group whose first line it matches, else beginning one. Only the groups
+    that got a line in the last :data:`CHAT_MERGE_WITHIN_S` are compared, and difflib's ratio
+    is computed only for those whose characters (:func:`_char_counts`, an upper bound of
+    difflib's ``quick_ratio``, all open groups at once) allow it: at most
+    :data:`CHAT_MERGE_TRIES` of them, the highest bound first (ties: the group begun first),
+    the first that matches taking the line."""
+    reps: list[str] = []  # the open groups' first lines, in the order they began
+    ids: list[int] = []  # their numbers
+    out: dict[str, int] = {}
+    made = 0  # groups begun
+    cap = 256  # rows of the arrays below; the first len(reps) are the open groups
+    counts = np.zeros((cap, CHAT_MERGE_BINS), dtype=np.int32)  # their :func:`_char_counts`
+    sizes = np.zeros(cap, dtype=np.int64)  # their lengths
+    last = np.zeros(cap)  # when each last got a line
+    work = np.zeros_like(counts)
+    now: float | None = None
+    sm = difflib.SequenceMatcher(autojunk=False)
+    for line, t in sorted(first_seen.items(), key=lambda kv: kv[1]):
+        g = len(reps)
+        if t != now:  # the lines of one read share their time: close groups once per read
+            now = t
+            keep = t - last[:g] <= CHAT_MERGE_WITHIN_S
+            if not keep.all():
+                reps = [r for r, k in zip(reps, keep, strict=True) if k]
+                ids = [i for i, k in zip(ids, keep, strict=True) if k]
+                n = len(reps)
+                counts[:n], sizes[:n] = counts[:g][keep], sizes[:g][keep]
+                last[:n] = last[:g][keep]
+                g = n
+        chars = _char_counts(line)
+        matches = np.minimum(counts[:g], chars, out=work[:g]).sum(axis=1)
+        bound = 2 * matches / (sizes[:g] + len(line))
+        maybe = np.flatnonzero(bound >= CHAT_MERGE_SIMILAR)
+        # the likeliest first (ties: the older group), at most CHAT_MERGE_TRIES of them
+        maybe = maybe[np.argsort(-bound[maybe], kind="stable")[:CHAT_MERGE_TRIES]]
+        if len(maybe):
+            sm.set_seq2(line)  # seq2's index is built once per line
+        for k in maybe:
+            sm.set_seq1(reps[k])
+            if sm.ratio() >= CHAT_MERGE_SIMILAR:
+                last[k] = t
+                out[line] = ids[k]
+                break
+        else:
+            if g == cap:
+                cap *= 2
+                counts = np.resize(counts, (cap, CHAT_MERGE_BINS))
+                work = np.zeros_like(counts)
+                sizes, last = np.resize(sizes, cap), np.resize(last, cap)
+            reps.append(line)
+            ids.append(made)
+            counts[g], sizes[g], last[g] = chars, len(line), t
+            out[line] = made
+            made += 1
+    return out
+
+
 def chat_label(lines: int, hours: float) -> tuple[str, float]:
-    """How a feed region reads, from the ``lines`` distinct text lines it showed in
-    ``hours`` of footage: ("chat" | "unsure" | "short" | "feed", lines per hour). A chat
-    overlay shows far more different lines than a kill feed. Footage under
+    """How a feed region reads, from the ``lines`` text lines it showed in ``hours`` of
+    footage (:func:`merged_lines`): ("chat" | "unsure" | "short" | "feed", lines per hour). A
+    chat overlay shows far more different lines than a kill feed. Footage under
     :data:`CHAT_MIN_FOOTAGE_S` is too short to tell: "short" at the chat rate, else "feed".
     """
     rate = lines / hours if hours > 0 else 0.0
@@ -1050,9 +1169,10 @@ class OcrInterpretation:
             if r.kind == "score"
             for x, y, w, h in [rects[r.name]]
         ]
-        # distinct text lines read per feed region (:func:`chat_label`); only a discovered
-        # preset's regions can be labelled chat, a hand-made preset's feed is the user's word
-        self.lines: dict[str, set[str]] = {r.name: set() for r in regions if r.kind == "feed"}
+        # distinct text lines read per feed region and the time each was first read
+        # (:func:`chat_label`, :func:`merged_lines`); only a discovered preset's regions can be
+        # labelled chat, a hand-made preset's feed is the user's word
+        self.lines: dict[str, dict[str, float]] = {r.name: {} for r in regions if r.kind == "feed"}
         self.discovered = preset is not None and preset.source == "discovered"
         # what the rows of a discovered preset's feed regions read, for the bands of one that
         # reads like chat (:meth:`_bands`, #1532): its :func:`_chat_boxes` counted by centre
@@ -1115,7 +1235,9 @@ class OcrInterpretation:
                 items = self._outside_scores(items, self.ref[r.name])
             if r.name in self.lines:
                 boxes = _chat_boxes(items)
-                self.lines[r.name].update(line for _, line in boxes)
+                first = self.lines[r.name]
+                for _, line in boxes:
+                    first.setdefault(line, rec.t)
                 if r.name in self.row_boxes:
                     self._see_rows(r.name, boxes)
             n_before = len(tracker.events)
@@ -1165,16 +1287,18 @@ class OcrInterpretation:
             counts[cy, round(y1 - y0, 1)] += 1
             seen[line] = seen.get(line, 0) | 1 << cy
 
-    def _bands(self, name: str, hours: float) -> list[dict[str, Any]]:
+    def _bands(self, name: str, hours: float, groups: dict[str, int]) -> list[dict[str, Any]]:
         """The rows of feed region ``name``, which reads like chat over ``hours`` of footage, in
-        bands of one text style (#1532): its boxes (:attr:`row_boxes`) in rows of
+        bands of one text style (#1532), ``groups`` its lines' :func:`line_groups`: its boxes (:attr:`row_boxes`) in rows of
         :func:`~cutpoint.events.styles.row_size` (on the source's picture, from the crop's top)
         without the noise rows (:func:`~cutpoint.events.styles.kept_rows`), cut where the text
-        height changes or a row's distinct lines per hour cross :data:`CHAT_LINES_PER_HOUR`
+        height changes or a row's lines per hour (the ``groups`` of its lines) cross
+        :data:`CHAT_LINES_PER_HOUR`
         (:func:`~cutpoint.events.styles.style_bands`; a band may be one row). Each band, top
         to bottom: ``y0``, ``y1`` (reference px; the cuts between bands halfway between their
         rows, the first from the crop's top, the last to its bottom), ``text_h`` (median box
-        height, in reference px of text), ``lines``, ``lines_per_hour`` and ``label``: that of
+        height, in reference px of text), ``lines`` (distinct), ``merged`` (the ``groups`` of
+        those lines), ``lines_per_hour`` (of ``merged``) and ``label``: that of
         :func:`chat_label` (``feed`` or ``unsure``) for a band at the top or the bottom of the
         region, when there are two or more bands (a log is a block, not stripes; a band of one
         row only at a ``feed`` rate), else ``chat``. Empty without rows."""
@@ -1197,17 +1321,20 @@ class OcrInterpretation:
         keep = kept_rows(boxes)
         if not keep:
             return []
-        seen = self.row_lines[name].values()
+        seen = self.row_lines[name]
 
         def text_h(rows: list[int]) -> float:
             hs = [hn for r in rows for hn in row_h[r]]
             return float(np.median(np.repeat([h for h, _ in hs], [n for _, n in hs])))
 
-        def n_lines(mask: int) -> int:
-            return sum(1 for v in seen if v & mask)
+        def in_rows(mask: int) -> list[str]:
+            return [line for line, rows in seen.items() if rows & mask]
+
+        def merged(lines: list[str]) -> int:
+            return len({groups[line] for line in lines})
 
         height = {r: text_h([r]) for r in keep}
-        rate = {r: n_lines(row_mask[r]) / hours for r in keep}
+        rate = {r: merged(in_rows(row_mask[r])) / hours for r in keep}
         bands = style_bands(
             keep, height, min_rows=1, rate=rate, rate_cut=CHAT_LINES_PER_HOUR, open_end=True
         )
@@ -1217,10 +1344,11 @@ class OcrInterpretation:
             mask = 0
             for r in band:
                 mask |= row_mask[r]
-            lines = n_lines(mask)
-            label, per_hour = chat_label(lines, hours)
+            lines = in_rows(mask)
+            n_merged = merged(lines)
+            label, per_hour = chat_label(n_merged, hours)
             edge = len(bands) > 1 and i in (0, len(bands) - 1)
-            log = lines >= LOG_MIN_LINES and (
+            log = n_merged >= LOG_MIN_LINES and (
                 label == "feed" or (label == "unsure" and len(band) > 1)
             )
             out.append(
@@ -1228,7 +1356,8 @@ class OcrInterpretation:
                     "y0": round(lo),
                     "y1": round(hi),
                     "text_h": round(text_h(band) / scale),
-                    "lines": lines,
+                    "lines": len(lines),
+                    "merged": n_merged,
                     "lines_per_hour": round(per_hour),
                     "label": label if edge and log else "chat",
                 }
@@ -1240,19 +1369,25 @@ class OcrInterpretation:
         and forget the events of the ones that are chat. The raw text stays in the raw OCR
         cache. A discovered region that reads like chat keeps the events of its bands that read
         like a feed, by the centre of their row (``_row_y``; :meth:`_bands`, #1532).
-        ``stats["feed_regions"]``: per feed region its ``label``, ``lines_per_hour``,
-        ``lines``, ``hours``, for a chat region its ``bands`` and the ``dropped`` event counts by
-        type."""
+        ``stats["feed_regions"]``: per feed region its ``label``, ``lines_per_hour`` (of the
+        ``merged`` lines, :func:`merged_lines`), ``lines`` (the distinct lines), ``merged``,
+        ``hours``, for a chat region its ``bands`` and the ``dropped`` event counts by type. Kills
+        only :func:`~cutpoint.events.feed_parser.plate_split` read (``_plate``, #1789) are
+        dropped in a region labelled chat, unsure or too short to tell, its log bands too, and in
+        one whose kills are under PLATE_MIN_KILL_SHARE of its merged lines (#1793)."""
         tracker, stats = self.interp.tracker, self.stats
         hours = stats["frames"] / self.interp.params.fps / 3600
         report: dict[str, dict[str, Any]] = {}
         chat: dict[str, list[tuple[int, int]]] = {}  # chat region -> its bands kept as a feed
         for name, lines in self.lines.items():
-            label, rate = chat_label(len(lines), hours)
+            groups = line_groups(lines)
+            merged = len(set(groups.values()))
+            label, rate = chat_label(merged, hours)
             info: dict[str, Any] = {
                 "label": label,
                 "lines_per_hour": round(rate),
                 "lines": len(lines),
+                "merged": merged,
                 "hours": round(hours, 3),
             }
             if label == "chat" and not self.discovered:
@@ -1266,7 +1401,7 @@ class OcrInterpretation:
                 info["label"] = "feed"
                 info["chat_like"] = True
             elif label == "chat":
-                info["bands"] = self._bands(name, hours)
+                info["bands"] = self._bands(name, hours, groups)
                 chat[name] = [(b["y0"], b["y1"]) for b in info["bands"] if b["label"] != "chat"]
                 if chat[name]:
                     logger.info(
@@ -1304,7 +1439,23 @@ class OcrInterpretation:
                     rate,
                 )
             report[name] = info | {"dropped": {}}
-        if chat:
+        # kills read only by plate_split (``_plate``, #1789) in a region that reads like chat,
+        # or may: a chat line with an emote can look like a name, an icon on a plate and a name
+        chatty = {
+            n
+            for n, r in report.items()
+            if r["label"] == "chat" or any(r.get(k) for k in ("chat_like", "unsure", "too_short"))
+        }
+        # ... or in a region whose kills are a tiny share of its merged lines (#1793)
+        kills: dict[str, int] = {}
+        for e in tracker.events:
+            if e["type"] == "kill" and e.get("region") in report:
+                kills[e["region"]] = kills.get(e["region"], 0) + 1
+        sparse = {
+            n for n, r in report.items() if kills.get(n, 0) < PLATE_MIN_KILL_SHARE * r["merged"]
+        }
+        plate_out = chatty | sparse
+        if chat or plate_out:
 
             def in_log(e: dict[str, Any]) -> bool:
                 y = e.get("_row_y")
@@ -1312,12 +1463,33 @@ class OcrInterpretation:
 
             kept = []
             for e in tracker.events:
-                if e.get("region") in chat and not in_log(e):
+                if (e.get("region") in chat and not in_log(e)) or (
+                    e.get("_plate") and e.get("region") in plate_out
+                ):
                     dropped = report[e["region"]]["dropped"]
                     dropped[e["type"]] = dropped.get(e["type"], 0) + 1
                 else:
                     kept.append(e)
             tracker.events = kept
+            for name in sorted(plate_out - set(chat)):
+                n = report[name]["dropped"].get("kill", 0)
+                if n and name in chatty:
+                    logger.info(
+                        "%s: region %r may be stream chat: %d kill(s) read only at an icon on a "
+                        "plate left out",
+                        self.src_name,
+                        name,
+                        n,
+                    )
+                elif n:
+                    logger.info(
+                        "%s: region %r reads few kills for its %d lines: %d kill(s) read only "
+                        "at an icon on a plate left out",
+                        self.src_name,
+                        name,
+                        report[name]["merged"],
+                        n,
+                    )
         stats["feed_regions"] = report  # empty: the pass had no feed region (self-checks, #1073)
 
     def finish(self) -> list[dict[str, Any]]:

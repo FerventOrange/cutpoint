@@ -478,14 +478,25 @@ def test_at_8192_a_plain_turn_keeps_its_moments_and_an_output_turn_pays_for_its_
     The color op's rule is turn-only too (#1410): 3 more rows on a turn without it, and a color
     turn lists what it did when every turn had the rule (4 and 18). The JSON propose_edit line
     names both ops, which costs a plain JSON turn a row; the shorter tighten line gives it back
-    (#1711: 20 before). A native turn lists at least context.MIN_MOMENTS (#1478: 7, 5 and 4
-    before)."""
+    (#1711: 20 before); naming the rename op there costs it again (#1712: 21 before). The
+    fit_to and shorten lines cost a color JSON turn a row (#1370: 18 before). A native turn
+    lists at least context.MIN_MOMENTS (#1478: 7, 5 and 4 before)."""
     assert listed("x") == context.MIN_MOMENTS == 10
-    assert listed("x", json_mode=True) == 21
+    assert listed("x", json_mode=True) == 20
     assert listed("make it vertical with captions") == 10
     assert listed("make it vertical with captions", json_mode=True) == 19
     assert listed("colour") == 10
-    assert listed("colour", json_mode=True) == 18
+    assert listed("colour", json_mode=True) == 17
+
+
+def test_at_8192_the_name_rule_costs_only_a_rename_turn() -> None:
+    """#1712: the rename op's rule is a late rule of a turn that asks to rename clips, as the
+    color rule is (#1410): a rename JSON turn lists a row fewer than a plain one (20), with 3
+    sequence rows too (16); a native turn keeps context.MIN_MOMENTS."""
+    assert listed("rename the clips") == context.MIN_MOMENTS == 10
+    assert listed("rename the clips", json_mode=True) == 19
+    assert listed("rename the clips", rows=3, json_mode=True) == 15
+    assert listed("rename the clips", rows=12, json_mode=True) == 10
 
 
 def test_at_8192_edit_time_at_on_sequence_rows_costs_a_long_sequence_one_json_row() -> None:
@@ -692,6 +703,7 @@ def test_text_naming_a_moment_gets_one_nudge_and_may_then_propose(json_mode: boo
     turn = run(fake, "build a montage")
     assert turn.status == "done", turn.error
     assert len(fake.requests) == 2 and len(nudges(fake)) == 1
+    # the nudged text is never the proposal's reply line (#1713)
     assert [e["kind"] for e in turn.events] == ["proposal"]
     if not json_mode:
         assert fake.requests[1]["tools"] == toolcalls.TOOLS  # the nudged request can still propose
@@ -806,9 +818,9 @@ def test_at_8192_earlier_turns_give_way_to_the_minimum_moments_and_the_page_is_t
 
 def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192() -> None:
     """#1478: propose_edit's ops are an anyOf of the ops with their required fields only (no
-    descriptions); a suggestion's ops stay plain objects, so the tools cost 2252 tokens of an
+    descriptions); a suggestion's ops stay plain objects, so the tools cost 2492 tokens of an
     8192 context (1356 with plain objects). set_output lists its six settings as optional, and
-    tighten its mode (#1711: 2226 before)."""
+    tighten its mode (#1711: 2226 before); rename takes its id and label (#1712: 2303 before)."""
     propose = next(t for t in toolcalls.TOOLS if t["function"]["name"] == "propose_edit")
     props = propose["function"]["parameters"]["properties"]
     schemas = {s["properties"]["op"]["enum"][0]: s for s in props["ops"]["items"]["anyOf"]}
@@ -829,4 +841,9 @@ def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192
     assert tighten["required"] == ["op"]
     assert set(tighten["properties"]) == {"op", "mode"}
     assert tighten["properties"]["mode"] == {"type": "string", "enum": ["dead_air", "every_pause"]}
-    assert context.budget(8192, toolcalls.TOOLS).tools == 2252
+    shorten = schemas["shorten"]  # seconds or to, both optional in the schema (#1369)
+    assert shorten["required"] == ["op"]
+    assert {"seconds", "to", "ids"} <= set(shorten["properties"])
+    assert schemas["fit_to"]["required"] == ["op", "seconds"]  # #1370
+    assert schemas["rename"]["required"] == ["op", "id", "label"]
+    assert context.budget(8192, toolcalls.TOOLS).tools == 2492

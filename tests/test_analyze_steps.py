@@ -311,8 +311,7 @@ def test_the_vision_settings_carry_the_run_stats(run, monkeypatch):
     assert set(v) == {
         "requested", "failed", "rated", "cached", "calls", "vision_s", "pre_vision_s", "grab_s",
         "load_s", "prompt_s", "reply_s", "prompt_tokens", "reply_tokens", "model", "provider",
-        "cut", "band_k", "rated_by_kind", "centre", "share", "budget_s", "budget_base", "capped",
-        "stopped", "skipped_by_cap", "clamped",
+        "cut", "band_k", "rated_by_kind", "centre", "stopped", "skipped_by_limit", "clamped",
     }  # fmt: skip
     assert (v["requested"], v["failed"], v["rated"]) == (2, 0, 2)
     # both moments fit the edit's target: the cut is after the 2nd, k = band_k(2) = 2
@@ -320,10 +319,7 @@ def test_the_vision_settings_carry_the_run_stats(run, monkeypatch):
     assert v["rated_by_kind"] == {"frames": 2}
     # (9 + 4 + 3 * 3.2) / 5: two frames ratings, shrunk toward the prior
     assert v["centre"] == {"speech": None, "frames": 4.52}
-    # a fake analysis takes less than the floor (#1479)
-    assert (v["share"], v["budget_base"]) == (1000.0, "floor")
-    assert v["budget_s"] == pytest.approx(1000.0 * vision_step.BUDGET_FLOOR_S)
-    assert (v["capped"], v["skipped_by_cap"], v["clamped"]) == (False, 0, 0)
+    assert (v["skipped_by_limit"], v["clamped"]) == (0, 0)
     assert v["stopped"] is None
     assert (v["cached"], v["calls"]) == (1, 1)  # the hit is not a call
     assert (v["grab_s"], v["load_s"], v["prompt_s"], v["reply_s"]) == (0.25, 3.0, 1.0, 2.0)
@@ -3146,9 +3142,7 @@ def test_the_prompt_kind_is_speech_only_when_there_are_words(
         def unload(self):
             pass
 
-    out = vision_step._rate_vision(
-        [cand], Rater(), get_style(style), None, 0, deadline=float("inf")
-    )
+    out = vision_step._rate_vision([cand], Rater(), get_style(style), None, 0)
     assert out.used is True and out.by_kind == {kind: 1}
     assert out.centres == {kind: pytest.approx(centre)}
     assert cand["vision_rated"]["kind"] == kind and cand["vision_rated"]["centre"] == centre
@@ -3224,9 +3218,9 @@ def test_prefetch_and_layers_get_the_same_ocr_params(run, monkeypatch) -> None:
     assert pre == kw["ocr"]  # else the prefetch's read is thrown away
 
 
-# ----------------------------------------------------------------- the vision band and its cap (#909)
+# ----------------------------------------------------------------- the vision band (#909)
 class _Clock:
-    """A fake clock: it moves only when the fake model is asked (a call takes 10 s)."""
+    """A fake clock: it moves only when the fake model is asked (a call takes ``call_s``)."""
 
     now = 0.0
 
@@ -3255,11 +3249,13 @@ def _start(rank: int) -> float:
 @pytest.fixture
 def band_run(run, monkeypatch):
     """``run`` over :func:`_twelve` with a fake model that rates every moment ``rating`` (10),
-    or ``ratings[start]`` when given, takes 10 s of the fake clock per call and answers the
-    start times in ``cached`` for free.
-    ``deadline`` replaces the real deadline with a point on the fake clock (None: the real
-    clock and budget). ``asked`` lists, in order, the starts the model was asked about."""
-    state = SimpleNamespace(asked=[], cached=set(), rating=10.0, ratings={}, deadline=None)
+    or ``ratings[start]`` when given, takes ``call_s`` (10) seconds of the fake clock per call
+    (``slow[start]`` when given), fails the starts in ``fail`` (None, as at a request's
+    timeout) and answers the start times in ``cached`` for free. The vision step runs on the
+    fake clock. ``asked`` lists, in order, the starts the model was asked about."""
+    state = SimpleNamespace(
+        asked=[], cached=set(), rating=10.0, ratings={}, call_s=10.0, slow={}, fail=set()
+    )
     _Clock.now = 0.0
 
     class Rater:
@@ -3290,7 +3286,9 @@ def band_run(run, monkeypatch):
             else:
                 state.asked.append(start)
                 self.stats["calls"] += 1
-                _Clock.now += 10.0
+                _Clock.now += state.slow.get(start, state.call_s)
+                if start in state.fail:
+                    return None
             return SimpleNamespace(score=state.ratings.get(start, state.rating), label="nice")
 
         def unload(self):
@@ -3298,13 +3296,8 @@ def band_run(run, monkeypatch):
 
     real = vision_step._rate_vision
 
-    def rate_vision(order, rater, style, activity, batch_size, *, deadline, clock=None):
-        if state.deadline is None:  # the real clock and the real deadline
-            return real(order, rater, style, activity, batch_size, deadline=deadline)
-        return real(
-            order, rater, style, activity, batch_size,
-            deadline=state.deadline, clock=lambda: _Clock.now,
-        )  # fmt: skip
+    def rate_vision(order, rater, style, activity, batch_size, *, clock=None):
+        return real(order, rater, style, activity, batch_size, clock=lambda: _Clock.now)
 
     monkeypatch.setattr(analyze, "analyze_source", _twelve)
     monkeypatch.setattr(vision_step, "VisionRater", Rater)
@@ -3327,7 +3320,7 @@ def _rated_starts(hl) -> list[float]:
 
 
 def test_vision_rates_the_edit_and_the_band_below_its_cut_closest_first(band_run):
-    hl, v = band_run.go(vision_time_share=1000.0)
+    hl, v = band_run.go()
     # the edit takes ranks 0-5 (6 x 9 s <= 60 s): cut 6, k = band_k(6) = 2, so ranks 0-7
     assert (v["cut"], v["band_k"], v["requested"], v["rated"]) == (6, 2, 8, 8)
     # the last pick, the first below, the pick before, the second below, then the other picks
@@ -3337,81 +3330,80 @@ def test_vision_rates_the_edit_and_the_band_below_its_cut_closest_first(band_run
 
 
 def test_vision_top_caps_the_band_keeping_the_moments_closest_to_the_cut(band_run):
-    _, v = band_run.go(vision_time_share=1000.0, vision_top=3)
+    _, v = band_run.go(vision_top=3)
     assert band_run.asked == [_start(5), _start(6), _start(4)]
     assert (v["requested"], v["rated"]) == (3, 3)
     assert (v["cut"], v["band_k"]) == (6, 2)
 
 
-def test_the_time_cap_leaves_the_far_moments_unrated(band_run):
-    band_run.deadline = 15.0  # the fake clock: a call at 0 s, one at 10 s, then 20 s is past it
-    hl, v = band_run.go(vision_time_share=0.3)
-    assert band_run.asked == [_start(5), _start(6)]  # the two closest to the cut
+def _scores(hl) -> dict[float, float]:
+    return {c["start"]: c["score"] for c in hl["candidates"]}
+
+
+def test_a_slow_and_a_fast_model_rate_the_same_moments(band_run):
+    """#1708: the moments rated depend on the ranking, not on the model's speed. 8 calls of
+    110 s (880 s, no limit on the total) rate the whole band, as 8 calls of 1 s do."""
+    band_run.call_s = 1.0
+    fast, v_fast = band_run.go()
+    band_run.asked, band_run.call_s = [], 110.0
+    slow, v_slow = band_run.go()
+    assert _rated_starts(fast) == _rated_starts(slow) == [_start(r) for r in range(8)]
+    assert _scores(fast) == _scores(slow)
+    for v in (v_fast, v_slow):
+        assert (v["rated"], v["requested"], v["skipped_by_limit"], v["stopped"]) == (8, 8, 0, None)
+
+
+def test_a_cache_warm_run_rates_the_same_moments_as_a_cold_one(band_run):
+    """#1708: cached ratings change nothing about which moments are rated. A cold run of 8
+    calls of 40 s rates the whole band; a run with three of them cached does too."""
+    band_run.call_s = 40.0
+    cold, _ = band_run.go()
+    band_run.asked, band_run.cached = [], {_start(5), _start(6), _start(4)}
+    warm, v = band_run.go()
+    assert band_run.asked == [_start(r) for r in (7, 3, 2, 1, 0)]  # the rest asked again
+    assert _rated_starts(cold) == _rated_starts(warm) == [_start(r) for r in range(8)]
+    assert _scores(cold) == _scores(warm)
+    assert (v["cached"], v["calls"], v["rated"], v["stopped"]) == (3, 5, 8, None)
+
+
+def test_a_stuck_call_stops_the_rating_and_warns(band_run, caplog):
+    """#1708: one call over VISION_CALL_LIMIT_S (120 s; rank 4, third in line, takes 130 s)
+    keeps its rating, then the model is asked no more. A cached rating is still taken after it
+    (rank 3, fifth in line). One WARNING says the run's scores can differ; settings.vision
+    records it."""
+    band_run.slow = {_start(4): 130.0}
+    band_run.cached = {_start(3)}
+    with (
+        caplog.at_level(logging.WARNING, logger="cutpoint.vision_step"),
+        jsonout.run("analyze") as result,
+    ):
+        hl, v = band_run.go()
+    assert band_run.asked == [_start(5), _start(6), _start(4)]
+    assert _rated_starts(hl) == sorted(_start(r) for r in (5, 6, 4, 3))
+    assert (v["rated"], v["requested"], v["skipped_by_limit"]) == (4, 8, 4)
+    assert v["stopped"] == "stuck_call"
+    want = "vision model stuck: a call took over 120 s; 4 of 8 moments rated, the other 4 stay"
+    assert [r.levelno for r in caplog.records if want in r.getMessage()] == [logging.WARNING]
+    assert [w["code"] for w in result.warnings if want in w["message"]] == ["vision_unavailable"]
+
+
+def test_a_call_that_fails_at_its_timeout_also_stops_the_rating(band_run):
+    """#1708: a request that runs out of its 300 s HTTP timeout (rank 4, third in line, gives
+    no rating) is a stuck call too: the five moments after it are not asked about."""
+    band_run.slow = {_start(4): 300.0}
+    band_run.fail = {_start(4)}
+    hl, v = band_run.go()
+    assert band_run.asked == [_start(5), _start(6), _start(4)]
     assert _rated_starts(hl) == [_start(5), _start(6)]
-    assert (v["capped"], v["skipped_by_cap"], v["rated"], v["requested"]) == (True, 6, 2, 8)
-    assert v["stopped"] == "time_cap"  # #1034
-    assert v["calls"] == 2 and v["share"] == 0.3
+    assert (v["failed"], v["skipped_by_limit"], v["rated"]) == (1, 5, 2)
+    assert v["stopped"] == "stuck_call"
 
 
-def test_a_cached_rating_is_still_taken_after_the_cap(band_run):
-    band_run.deadline = 15.0
-    band_run.cached = {_start(4)}  # third in line: after the cap, but free
-    hl, v = band_run.go(vision_time_share=0.3)
-    assert band_run.asked == [_start(5), _start(6)]  # the model is not asked for the rest
-    assert _rated_starts(hl) == [_start(4), _start(5), _start(6)]
-    assert (v["capped"], v["skipped_by_cap"], v["rated"]) == (True, 5, 3)
-    assert v["cached"] == 1 and v["calls"] == 2
-
-
-def test_a_share_of_0_still_makes_one_call(band_run):
-    _, v = band_run.go(vision_time_share=0.0)  # the real clock: the deadline is the step's start
-    assert band_run.asked == [_start(5)]
-    assert (v["share"], v["budget_s"]) == (0.0, 0.0)
-    assert (v["capped"], v["skipped_by_cap"], v["rated"]) == (True, 7, 1)
-
-
-def test_a_rerank_takes_its_budget_from_the_first_analysis(band_run):
-    _, v = band_run.go(vision_time_share=0.5, earlier_total_s=1000.0)
-    assert (v["budget_base"], v["budget_s"], v["share"]) == ("earlier_total_s", 500.0, 0.5)
-    assert v["rerank"] is True and v["capped"] is False
-
-    _, v = band_run.go(vision_time_share=0.5)
-    # the re-rank kept the first analysis's 1000 s as timings.total_s
-    assert v["budget_base"] == "recorded_total_s" and "rerank" not in v
-
-
-def test_an_analysis_takes_its_budget_from_the_project_s_recorded_total(band_run):
-    """#1479: analyze --vision over cached sources measures against the timings.total_s the
-    project recorded, not its own few seconds."""
-    band_run.go(vision_time_share=0.5)
-    hl = band_run.load()
-    hl["timings"]["total_s"] = 1200.0  # the first, uncached analysis
-    (band_run.run.proj / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
-    _, v = band_run.go(vision_time_share=0.5)
-    assert (v["budget_base"], v["budget_s"]) == ("recorded_total_s", 600.0)
+def test_a_rerank_is_recorded_as_one(band_run):
+    _, v = band_run.go(earlier_total_s=1000.0)
+    assert v["rerank"] is True and v["stopped"] is None
+    _, v = band_run.go()
     assert "rerank" not in v
-    assert band_run.load()["timings"]["total_s"] < 1200.0  # this run's own time
-
-
-def test_the_longest_analysis_carries_over_cached_runs(band_run):
-    """#1479: a cached run records its own short total_s, but analysis_max_s keeps the full
-    analysis's time, so the next cached run gets it as well."""
-    band_run.go(vision_time_share=0.5)
-    hl = band_run.load()
-    hl["timings"]["total_s"] = 1200.0  # the full analysis (its own analysis_max_s is shorter)
-    (band_run.run.proj / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
-    for _ in range(2):  # two cached runs
-        _, v = band_run.go(vision_time_share=0.5)
-        assert (v["budget_base"], v["budget_s"]) == ("recorded_total_s", 600.0)
-        timings = band_run.load()["timings"]
-        assert timings["total_s"] < 1200.0 and timings["analysis_max_s"] == 1200.0
-
-
-def test_the_share_comes_from_config_json_when_not_given(band_run, home):
-    set_config(home, vision_time_share=0.0)
-    band_run.run.go(vision=True, vision_time_share=None)
-    v = band_run.load()["settings"]["vision"]
-    assert v["share"] == 0.0 and band_run.asked == [_start(5)]
 
 
 def _twelve_long3(*args, **kw):
@@ -3429,7 +3421,7 @@ def test_a_moment_the_edit_skipped_above_the_cut_is_no_neighbour(band_run, monke
     it. The unrated moment under the band (rank 9) still bounds every rated one."""
     monkeypatch.setattr(analyze, "analyze_source", _twelve_long3)
     band_run.ratings = {_start(r): 0.0 for r in (0, 1, 2)}  # so 10 is above the centre
-    hl, v = band_run.go(vision_time_share=1000.0)
+    hl, v = band_run.go()
     assert (v["cut"], v["band_k"], v["requested"]) == (7, 2, 8)
     by_start = {c["start"]: c for c in hl["candidates"]}
     skipped = by_start[_start(3)]
@@ -3461,7 +3453,7 @@ def test_the_rescore_after_vision_keeps_the_skipped_mark_of_a_moment_the_edit_sk
         "player_death": False, "teamkill": False,
     }  # fmt: skip
     write(band_run.run.proj / "events.json", json.dumps({"created": "t", "events": [kill]}))
-    hl, v = band_run.go(vision_time_share=1000.0)
+    hl, v = band_run.go()
     assert hl["settings"]["events_rescored"] == "t"  # the rescore ran, not the plain clamp
     assert (v["cut"], v["requested"]) == (7, 8)
     by_start = {c["start"]: c for c in hl["candidates"]}
@@ -3514,7 +3506,7 @@ def test_moments_that_tie_before_vision_are_taken_alike_by_analyze_and_its_resco
         "player_death": False, "teamkill": False,
     }  # fmt: skip
     write(band_run.run.proj / "events.json", json.dumps({"created": "t", "events": [kill]}))
-    hl, _ = band_run.go(vision_time_share=1000.0)
+    hl, _ = band_run.go()
     assert hl["settings"]["events_rescored"] == "t"  # the rescore ran, not the plain clamp
     by_start = {c["start"]: c for c in hl["candidates"]}
     skipped = by_start[100.0]
@@ -3538,7 +3530,7 @@ def test_a_weak_pick_above_a_skipped_moment_can_leave_the_edit(band_run, monkeyp
     of the edit, held only by the first unrated moment under the band (rank 9)."""
     monkeypatch.setattr(analyze, "analyze_source", _twelve_long3)
     band_run.ratings = {_start(0): 0.0}
-    hl, _ = band_run.go(vision_time_share=1000.0)
+    hl, _ = band_run.go()
     by_start = {c["start"]: c for c in hl["candidates"]}
     weak, skipped, floor = by_start[_start(0)], by_start[_start(3)], by_start[_start(9)]
     assert weak["score"] < skipped["score"]
@@ -3551,7 +3543,7 @@ def test_an_unrated_pick_is_still_a_neighbour(band_run, monkeypatch):
     """With ``--vision-top 3`` only ranks 6, 7 and 5 are rated: the picks left unrated (ranks
     0-2 and 4) bound them as before; only rank 3, which the edit skipped, does not count."""
     monkeypatch.setattr(analyze, "analyze_source", _twelve_long3)
-    hl, _ = band_run.go(vision_time_share=1000.0, vision_top=3)
+    hl, _ = band_run.go(vision_top=3)
     assert band_run.asked == [_start(6), _start(7), _start(5)]
     by_start = {c["start"]: c for c in hl["candidates"]}
     order = [c["start"] for c in hl["candidates"]]
@@ -3570,7 +3562,7 @@ def test_a_weak_pick_falls_below_the_cut(band_run):
     the last pick but one, rated 0 while the rest get 10, falls under ranks 6 and 7 below the
     cut, held only by the first unrated moment under the band (rank 8)."""
     band_run.ratings = {_start(5): 0.0}
-    hl, v = band_run.go(vision_time_share=1000.0)
+    hl, v = band_run.go()
     assert v["requested"] == 8
     order = [c["start"] for c in hl["candidates"]]
     by_start = {c["start"]: c for c in hl["candidates"]}

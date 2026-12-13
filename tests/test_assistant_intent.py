@@ -110,6 +110,51 @@ def test_the_length_the_user_asks_for_is_read_from_the_message(
     assert intent.target_seconds(text) == seconds
 
 
+CLIP_LENGTHS = [  # #1369: a length of one named clip, or of each clip, is no target
+    ("shorten the first clip to about 30 seconds", None, 30.0),
+    ("make the second clip 10 seconds", None, 10.0),
+    ("make clip 2 about 20 s long", None, 20.0),
+    ("make each clip 3 seconds", None, 3.0),
+    ("8 seconds per clip", None, 8.0),
+    ("cut it to 2 minutes", 120.0, None),
+    ("remove the last clip and make it 2 minutes", 120.0, None),
+    ("trim the first clip and cut it to 90 s", 90.0, None),
+    ("trim 2 s from each clip", None, None),
+    ("make each clip 2 s longer", None, None),
+    ("remove the 10 s clip", None, None),
+    # a length in another clause, or with a word of the whole edit, is the video's, as on main
+    ("add the next clip, target 3 minutes", 180.0, None),
+    ("drop the last moment and trim to 60 s", 60.0, None),
+    ("cut the opening clip, I want 90 s", 90.0, None),
+    ("remove clip 3, then I need about 2 minutes", 120.0, None),
+    ("start with the first moment, around 90 seconds overall", 90.0, None),
+    ("remove the last clip, about 2 minutes total", 120.0, None),
+    ("shorten the first clip to 30 s", None, 30.0),
+    ("take out every pause, max 90 seconds", None, None),  # "every pause" names no clip
+    ("trim every pause to 1 s", None, None),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "clip"), CLIP_LENGTHS, ids=[t for t, *_ in CLIP_LENGTHS]
+)
+def test_a_clip_length_is_read_apart_from_the_length_of_the_edit(
+    text: str, target: float | None, clip: float | None
+) -> None:
+    read = intent.Intent.from_regex(text)
+    assert (read.target_seconds, read.clip_seconds) == (target, clip)
+    if clip is not None and "each" not in text and "per" not in text:
+        assert read.length_excluded  # the model's reading of a target is dropped too
+    if target is not None:
+        assert not read.length_excluded
+
+
+def test_the_model_reading_keeps_the_clip_length_and_drops_its_target() -> None:
+    read = intent.Intent.from_regex("make the second clip 10 seconds")
+    merged = intent.merge(read, intent.Intent(target_seconds=10.0))
+    assert (merged.target_seconds, merged.clip_seconds) == (None, 10.0)
+
+
 def test_a_long_message_with_many_lengths_is_parsed_fast() -> None:
     text = "each clip about 5 s " * 1000 + "make it 2 min"
     # this thread's CPU time: other processes on a loaded machine do not count, a scan per
@@ -284,12 +329,13 @@ INTENTS = [
     ("make it 4 minutes", {"target_seconds": 240, "edit": True}),
     (
         "make each clip 10 s",
-        {"edit": True, "length_excluded": True, "trim_excluded": True},
+        {"edit": True, "length_excluded": True, "trim_excluded": True, "clip_seconds": 10.0},
     ),  # a clip's, not the video's
     (
         "what would you trim?",
         {
             "advice": True,
+            "asks": True,
             "edit": True,
             "question": True,
             "trim_excluded": True,
@@ -303,10 +349,47 @@ INTENTS = [
     ("hello there", {}),
     (
         "ok like that?",
-        {"advice": True, "advice_default": True, "question": True},
+        {"advice": True, "advice_default": True, "question": True, "asks": True},
     ),  # only the question mark
     ("turn on captions", {"edit": True, "output": True}),  # an export setting is an edit (#1385)
 ]
+
+
+# -- a clear said not to be wanted (#1368) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "clear"),
+    [
+        ("start over", True),
+        ("clear the sequence", True),
+        ("start over with only the dialogue bits", True),
+        ("I said no to the crash, so start over", True),  # the "no" is in another clause
+        ("don't start over, which clip is the best one", False),
+        ("I do not want to start over. Is clip 2 too long", False),
+        ("please do not remove all clips", False),
+        ("no need to start over", False),
+        ("never clear the timeline", False),
+    ],
+)
+def test_a_negated_clear_reads_no_clear(text: str, clear: bool) -> None:
+    assert intent.wants_clear(text) is clear
+    assert intent.Intent.from_regex(text).clear is clear
+
+
+@pytest.mark.parametrize(
+    ("text", "remove"),
+    [
+        ("begin again", True),
+        ("empty the sequence", True),
+        ("no need to begin again", False),  # only the clear pattern matches: negated
+        ("don't empty the sequence", False),
+        ("I do not want to start fresh", False),
+    ],
+)
+def test_a_negated_clear_unlocks_no_removal(text: str, remove: bool) -> None:
+    assert intent.wants_removal(text) is remove
+    assert intent.Intent.from_regex(text).remove is remove
 
 
 # -- an export setting of the set_output op (#1385) -------------------------------------------------
@@ -654,3 +737,69 @@ def test_a_full_width_or_arabic_question_mark_ends_a_question(end: str) -> None:
         is False
     )
     assert intent.promises("Now let me search for more beauty shots" + end) is False
+
+
+@pytest.mark.parametrize(
+    ("text", "asks"),
+    [
+        ("do any clips have a jump in them? and reorder it so it flows better", True),
+        ("is m2 too long?", True),
+        ("is m2 too long\uff1f", True),
+        ("\u0647\u0644 \u0647\u0630\u0627 \u0637\u0648\u064a\u0644\u061f", True),
+        ("trim the intro. is it too long?", True),
+        ("m2\u6709\u8df3\u8dc3\u5417\uff1f\u628a\u5b83\u91cd\u65b0\u6392\u5e8f", True),
+        (
+            "m2 \u306b\u30b8\u30e3\u30f3\u30d7\u306f\u3042\u308b\uff1f\u4e26\u3079\u66ff\u3048\u3066",
+            True,
+        ),
+        ("can you trim the intro?", False),
+        ("Hey, could we move m2 to the end?", False),
+        ("add the laugh, ok?", False),
+        ("add the laugh, right?", False),
+        ("reorder it so it flows better", False),
+        ("is m2 too long", False),
+    ],
+)
+def test_asks_reads_a_question_sentence_not_a_polite_request(text: str, asks: bool) -> None:
+    assert intent.Intent.from_regex(text).asks is asks
+    assert intent.merge(intent.Intent.from_regex(text), intent.Intent()).asks is asks
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "m3",
+        "clip #3",
+        "clip 3",
+        *(
+            f"the {word} clip"
+            for word in (
+                "first",
+                "second",
+                "third",
+                "fourth",
+                "fifth",
+                "sixth",
+                "seventh",
+                "eighth",
+                "ninth",
+                "tenth",
+                "last",
+                "final",
+                "opening",
+                "closing",
+                "next",
+                "previous",
+            )
+        ),
+        "the 1st moment",
+        "the 22nd shot",
+        "the 3rd segment",
+        "the 4th clip",
+    ],
+)
+def test_the_one_clip_hint_matches_every_clip_named(text: str) -> None:
+    """_ONE_CLIP_HINT is a quick pre-check of _ONE_CLIP: every text it names a clip in has the
+    hint too, so no length of one clip is read as the video's."""
+    assert intent._ONE_CLIP.search(text)
+    assert intent._ONE_CLIP_HINT.search(text)

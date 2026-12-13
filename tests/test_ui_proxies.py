@@ -399,6 +399,24 @@ def test_proxy_key_mixes_in_the_colour_filter_only_when_the_source_has_one() -> 
     assert media._proxy_key("hdr") not in (old, "hdr")
 
 
+@pytest.mark.parametrize(
+    ("astarts", "own"), [((0.0, 0.5), True), ((0.0, 0.05), False), ((0.3,), False)]
+)
+def test_a_source_whose_tracks_start_apart_gets_proxies_of_a_new_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, astarts: tuple[float, ...], own: bool
+) -> None:
+    """#1724: proxies made before each track was put on the clock lost a later track's delay,
+    so such a source's proxies are built again under a new key; the others keep theirs."""
+    src = tmp_path / "a.mkv"
+    src.write_bytes(b"x")
+    info = media_info(duration=10.0, audio_streams=len(astarts), astarts=astarts)
+    patch_ui(monkeypatch, "probe", lambda _path: info)
+    media = ui.Media()
+    media.info(src, "k")
+
+    assert (media._proxy_key("k") != "k") == own
+
+
 def test_hlg_proxy_built_with_another_tone_map_is_not_served_but_rebuilt(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
