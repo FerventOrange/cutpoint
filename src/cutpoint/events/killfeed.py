@@ -165,7 +165,9 @@ class OcrParams:
 # 47: an icon line's bracket groups are its vehicles, pale text far over the gap at the start of
 # its victim's name is left out, and "*TAG*" is a clan tag (#1349)
 # 48: a feed region's chat rate counts the close OCR variants of one line once (#1611)
-GENERIC_VERSION = 48
+# 49: an icon line whose icon sits on a coloured plate, with no uncoloured gap, is cut at the
+# widest step between its characters (:func:`~cutpoint.events.feed_parser.plate_split`, #1789)
+GENERIC_VERSION = 49
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
