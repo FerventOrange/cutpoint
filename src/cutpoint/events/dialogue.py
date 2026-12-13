@@ -18,7 +18,9 @@ Backend, chosen once per run (:func:`choose_backend`):
   Vision consent does not count), on another one (backend ``remote``). Its ratings rank about
   like chance, so they are ignored: a stretch's strength is how many reaction sounds (laughter, screams, cheering) fall
   inside it per minute (:func:`reaction_strength`); one without any still nominates, at
-  :data:`BASELINE_STRENGTH`.
+  :data:`BASELINE_STRENGTH`. A source with no reaction sound at all (the reactions step
+  skipped, or none found; explosions do not count) is ranked by the model's rating instead, so
+  its stretches are not all equal (#1709).
 * none: the step is skipped. A hosted model the user has not agreed to gives a
   ``chat_consent_needed`` warning, as Vision's ``vision_consent_needed``.
 
@@ -381,14 +383,14 @@ def to_events(
     ``label`` is the stretch's kind and ``title`` its :func:`clean_title` ("" without one);
     :func:`cutpoint.events.scoring.nominate` gives the candidate the title.
 
-    Strength (``confidence``): the model's rating for the ``hosted`` backend, else the reaction
-    density (:func:`reaction_strength`, ``sounds`` None: no audio events, every stretch at the
-    baseline)."""
+    Strength (``confidence``): the model's rating for the ``hosted`` backend and, for the
+    others, when ``sounds`` is None (the source has no reaction sound, #1709); else the
+    reaction density (:func:`reaction_strength`)."""
     from cutpoint.config import source_fingerprint  # noqa: PLC0415
 
     out = []
     for s in stretches:
-        if backend == "hosted":
+        if backend == "hosted" or sounds is None:
             strength = rating_strength(s["rating"])
         else:
             strength = reaction_strength(s["start"], s["end"], sounds or ())
@@ -915,13 +917,13 @@ def read_all(
     Args:
         transcripts: Whisper segments (absolute time) per source path.
         audio_events: The audio events of events.json (``start``, ``label``, ``confidence``,
-            ``source``) the local backend ranks by; None or without any, the stretches are
-            unranked (an INFO line says so).
+            ``source``) the local backend ranks by their reaction sounds; a source without
+            any reaction sound is ranked by the model's rating (the per-source INFO line names
+            the ranking).
         backend: From :func:`choose_backend`; its model is freed at the end.
         on_progress: ``(share of the step done 0-100, source name)``.
         context: The user's ``--context`` words about the recording (#1068), in the prompt.
     """
-    sounds_any = any(e.get("kind") == "audio" for e in audio_events or ())
     out: list[dict[str, Any]] = []
     total = len(transcripts)
     try:
@@ -938,20 +940,25 @@ def read_all(
                     on_progress(100 * (n + done / of) / total, name)
 
             read = read_source(Path(src), lines, backend, piece, context)
-            sounds = reaction_times(audio_events or (), src) if sounds_any else None
+            sounds = reaction_times(audio_events or (), src) or None  # none: by the rating
             out += to_events(src, read.stretches, sounds, backend.name, backend.model)
+            if backend.name == "hosted":
+                ranked = "the model's rating"
+            elif sounds is None:
+                ranked = (
+                    "the model's rating: no laughter, scream or cheering events (reactions "
+                    "step skipped or none found)"
+                )
+            else:
+                ranked = "reaction sounds"
             logger.info(
-                "%s: %d dialogue stretch(es) from %d piece(s) (%s)",
+                "%s: %d dialogue stretch(es) from %d piece(s) (%s), ranked by %s",
                 name,
                 len(read.stretches),
                 read.pieces,
                 backend.model,
+                ranked,
             )
     finally:
         backend.close()
-    if out and backend.name != "hosted" and not sounds_any:
-        logger.info(
-            "Dialogue stretches are unranked: no audio events (reactions step skipped or "
-            "unavailable) to rank them by"
-        )
     return out

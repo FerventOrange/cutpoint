@@ -923,6 +923,38 @@ def extract_audio(
     return res
 
 
+def extract_tracks(
+    src: Path,
+    dsts: dict[int, Path],
+    info: MediaInfo,
+    start: float = 0.0,
+    duration: float | None = None,
+) -> ProgressResult:
+    """Extract audio tracks of ``src`` each to its own 16 kHz mono WAV, in one read (#1709).
+
+    Each track is read as :func:`extract_audio` reads a single one (on the container's clock,
+    :data:`AUDIO_CLOCK`, and with the video's clock for an MPEG-TS/PS), so its WAV lines up
+    with the analysis WAV.
+
+    Args:
+        src: Source video.
+        dsts: Output WAV path per audio track index.
+        info: Probe result for ``src``.
+        start: Seek here first (input seek, so each WAV starts at ``start``).
+        duration: Read at most this long (s); None: to the end.
+    """
+    seek = ["-ss", f"{start:.3f}"] if start > 0 else []
+    dur = ["-t", f"{duration:.3f}"] if duration is not None else []
+    args = ["ffmpeg", "-y", "-v", "error", *seek, "-i", str(src)]
+    for i, dst in dsts.items():
+        args += ["-map", f"0:a:{i}", "-af", AUDIO_CLOCK, *dur]
+        args += ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(dst)]
+    if ts_clock(info):
+        args += video_clock_args(duration)
+    total = duration if duration is not None else info.duration - start
+    return run_progress(args, total, f"audio track extract {src.name}")
+
+
 def unique_tmp(dst: Path) -> Path:
     """A temp file name beside ``dst`` that no other run uses (the per-source cache is shared
     by every project of that source, maybe from several computers):
