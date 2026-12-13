@@ -10,9 +10,11 @@ import pytest
 
 from cutpoint.events import feed_parser
 from cutpoint.events.feed_parser import FeedParser, icon_gap, plate_split
+from cutpoint.events.tracker import FUZZY, PERSIST_S, EventTracker
 
 Colour = tuple[int, int, int]
 GREY, GREEN, RED = (60, 60, 60), (120, 160, 40), (50, 50, 200)  # BGR
+DARK, YELLOW = (25, 25, 25), (20, 200, 240)
 BLUE, ORANGE, BLACK, WHITE = (230, 140, 30), (30, 140, 240), (10, 10, 10), (255, 255, 255)
 ICON = {"row_notices": True}  # a discovered icon feed's preset ``feed``
 H = 30
@@ -126,9 +128,44 @@ def test_a_two_word_notice_is_no_kill() -> None:
     assert [e["type"] for e in evs] == ["notice"]
 
 
-def test_a_plate_icon_between_no_names_is_no_kill_and_no_notice() -> None:
-    img, text, xs = _row("Kipwren", "12/40")
-    assert [e["type"] for e in _events(img, text, xs)] == []
+def test_a_plate_row_without_two_names_stays_a_notice() -> None:
+    # no kill, and no icon gap either: the row reads as it did before #1789
+    img, text, xs = _row("Kipwren", "joined: team")
+    assert plate_split(img, text, xs) is not None  # an icon on a plate, but no victim's name
+    assert [e["type"] for e in _events(img, text, xs)] == ["notice"]
+
+
+def test_a_chat_line_with_an_emote_is_no_kill() -> None:
+    # white text on dark chat, a wide step over a yellow emote with a white shine: the "plate"
+    # is the emote alone, nothing coloured under the names
+    img, text, xs = _row("Wobblyfin", "Heyall", killer_bg=DARK, plate=YELLOW, victim_bg=DARK)
+    assert _kills(_events(img, text, xs)) == []
+
+
+def test_both_sides_in_one_blue_are_no_kill() -> None:
+    img, text, xs = _row("Kipwren", "Ashmoor", killer_bg=BLUE, victim_bg=BLUE)
+    assert _kills(_events(img, text, xs)) == []
+    img, text, xs = _row("Kipwren", "Ashmoor", plate=BLUE, victim_bg=BLUE)
+    assert _kills(_events(img, text, xs)) == []
+
+
+def test_a_coloured_killer_of_its_own_hue_still_splits() -> None:
+    img, text, xs = _row("Kipwren", "Ashmoor", killer_bg=BLUE)
+    assert _kills(_events(img, text, xs)) == [("Kipwren", "Ashmoor")]
+
+
+def test_plate_kills_are_flagged_and_a_gap_rule_read_clears_the_flag() -> None:
+    img, text, xs = _row("Kipwren", "Ashmoor")
+    (ev,) = _events(img, text, xs)
+    assert ev["_plate"] is True
+    tracker = EventTracker(PERSIST_S, FUZZY)
+    fields = {k: v for k, v in ev.items() if k not in ("type", "key")}
+    tracker.see(1.0, "kill", ev["key"], exclusive=True, **fields)
+    tracker.see(1.5, "kill", ev["key"], exclusive=True, **fields)
+    assert tracker.events[0]["_plate"] is True  # read only by plate_split so far
+    tracker.see(2.0, "kill", ev["key"], exclusive=True, **(fields | {"_plate": False}))
+    tracker.see(2.5, "kill", ev["key"], exclusive=True, **fields)
+    assert "_plate" not in tracker.events[0]  # once read by another rule, it stays a kill
 
 
 def test_coloured_name_plates_keep_the_gap_rule(monkeypatch: pytest.MonkeyPatch) -> None:

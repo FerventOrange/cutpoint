@@ -828,16 +828,11 @@ def _plate_icon(bgr: np.ndarray, a: int, b: int) -> float | None:
     return own if part is not None and part[0] >= ICON_PART * h else None
 
 
-def _on_plate(side: list[float | None], plate: float) -> bool:
-    """Whether the columns ``side`` (:func:`column_hues`) lie on a plate of hue ``plate``:
-    :data:`ICON_HUE_SHARE` or more of them coloured, their own hue within
-    :data:`ICON_HUE_BAND` of it."""
-    named = [x for x in side if x is not None]
-    return (
-        bool(named)
-        and len(named) >= ICON_HUE_SHARE * len(side)
-        and _hue_dist(_own_hue(named), plate) <= ICON_HUE_BAND
-    )
+def _span_hue(hues: list[float | None]) -> tuple[float, float | None]:
+    """The share of the columns ``hues`` (:func:`column_hues`) that are coloured, and the own
+    hue of those (:func:`_own_hue`; None without any)."""
+    named = [x for x in hues if x is not None]
+    return len(named) / max(1, len(hues)), (_own_hue(named) if named else None)
 
 
 def plate_split(bgr: np.ndarray, text: str, xs: list[float]) -> IconSplit | None:
@@ -847,9 +842,15 @@ def plate_split(bgr: np.ndarray, text: str, xs: list[float]) -> IconSplit | None
     its icon and victim's name on coloured plates (#1789). The gap is the widest step between
     two neighbouring characters, less a character pitch (:func:`_pitch`), when it is
     :data:`ICON_GAP` crop heights wide or more and holds an icon on a plate
-    (:func:`_plate_icon`) that the names on both sides do not lie on too (:func:`_on_plate`: a
-    card in one colour, not a kill line). The text is cut there; the names are judged by their
-    text only, as a line cut by width (``by_width``)."""
+    (:func:`_plate_icon`). The names' columns (their characters' x plus or minus half a pitch)
+    must tell the layout, not a chat line with an emote or a card in one colour: the victim's
+    :data:`ICON_PLATE` or more coloured, its own hue more than :data:`ICON_HUE_BAND` from the
+    plate's (a plate of its own), and the killer's at most ``1 - ICON_HUE_SHARE`` coloured (no
+    colour) or its own hue more than :data:`ICON_HUE_BAND` from both. The text is cut there; the
+    names are judged by their text only, as a line cut by width (``by_width``). Not read
+    (accepted): a kill whose victim's plate has the icon plate's colour, such as a team kill on
+    a feed that colours the icon by team; it stays a notice
+    (``test_both_sides_in_one_blue_are_no_kill``)."""
     vis = [i for i, ch in enumerate(text) if not ch.isspace()]
     if bgr.size == 0 or len(vis) < 3 or len(xs) != len(text):
         return None
@@ -865,7 +866,19 @@ def plate_split(bgr: np.ndarray, text: str, xs: list[float]) -> IconSplit | None
     if plate is None:
         return None
     hues = column_hues(bgr)
-    if _on_plate(hues[:a], plate) and _on_plate(hues[b:], plate):
+
+    def span(i: int, j: int) -> tuple[float, float | None]:
+        return _span_hue(hues[max(0, int(xs[i] - half)) : max(0, int(xs[j] + half))])
+
+    v_share, victim = span(vis[k + 1], vis[-1])
+    if victim is None or v_share < ICON_PLATE or _hue_dist(victim, plate) <= ICON_HUE_BAND:
+        return None
+    k_share, killer = span(vis[0], vis[k])
+    if (
+        killer is not None
+        and k_share > 1 - ICON_HUE_SHARE
+        and min(_hue_dist(killer, plate), _hue_dist(killer, victim)) <= ICON_HUE_BAND
+    ):
         return None
     names = text[: vis[k] + 1].strip(), text[vis[k + 1] :].strip()
     return _split(bgr, hues, (a, b), names, True, names)
@@ -1336,7 +1349,8 @@ class FeedParser:
         preset maps no colours to teams and its feed has ``row_notices`` (a feed discovery
         found as an icon feed): exactly two name boxes ``names`` at least
         :data:`ICON_PAIR_GAP` text heights apart, or one box split by :func:`icon_split` (or, when
-        :func:`icon_gap` finds no gap, by :func:`plate_split`, #1789). The
+        :func:`icon_gap` finds no gap, by :func:`plate_split`, #1789: its kill is flagged
+        ``_plate``, and a row it makes no kill of has no icon gap). The
         left name is the killer (the usual order); both must read as names
         (:func:`_icon_name`: by their text, and for a one-box line their columns' colours too). Returns the kill (or
         None) and whether the row has an icon gap (one :func:`icon_split` rejects, for want of an
@@ -1352,6 +1366,7 @@ class FeedParser:
             return None, False
         if len(names) > 2:  # menu rows ("ZUNO | KARVE | TESSAMINEX"), no name pair
             return None, False
+        plate = False  # split by plate_split: a row it makes no kill of stays a notice
         if len(names) == 2:
             (ba, ta, *_), (bb, tb, *_) = names
             h = float(np.median([max(p[1] for p in b) - min(p[1] for p in b) for b in (ba, bb)]))
@@ -1372,6 +1387,7 @@ class FeedParser:
                 sp = None if local is None else plate_split(crop, text, local)
                 if sp is None:
                     return None, False
+                plate = True
             else:
                 sp = icon_split(crop, text, local, gap)
                 if sp is None:  # a gap, but no kill: no notice either
@@ -1385,10 +1401,12 @@ class FeedParser:
             _icon_name(ta, self.min_name, cols_a, h_a, blank_a)
             and _icon_name(tb, self.min_name, cols_b, h_b, blank_b)
         ):
-            return None, True
+            return None, not plate
         ev = self._event(ta, tb, "kill", None, None, conf, line, vehicles=True)
         if ev:
             ev |= {"killer_hue": ha, "victim_hue": hb, "entry": "icon"}
+            if plate:  # no kill where the region reads like chat (OcrInterpretation._drop_chat)
+                ev["_plate"] = True
             # the names as cut by width, for the tracker only (EventTracker.see, #1596), when
             # that cut makes a kill as before #1575: both sides names by their text and long
             # enough once their groups are split off (as _event checks them)
@@ -1400,7 +1418,7 @@ class FeedParser:
                 and all(_alnum_len(x) >= self.min_name for x in pair)
             ):
                 ev["_wide"] = pair
-        return ev, True
+        return ev, ev is not None or not plate
 
     def popup_verb(self, line: str) -> str | None:
         """The verb of a line of the player's own popup (a ``player_popup`` region: "Unit
