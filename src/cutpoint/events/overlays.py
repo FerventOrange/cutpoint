@@ -144,10 +144,13 @@ GAUGE_GAP_S = 30.0
 # headline that flips between a few values: no events. A shown run that is no appearance
 # (it took another line's place) gives none either
 LT_CONFIRM = 2
+# LT_GAP_S and LT_APPEAR_S scale with the median time between the reads (keyframes far apart,
+# as GAUGE_RUN_GAPS does for gauges), both capped at LT_SPAN_MAX_S
 LT_GAP_S = 8.0
 LT_SAME = 0.7  # share of letters two reads share at least to be the same words
 LT_MAX_READ_SHARE = 0.6
 LT_APPEAR_S = 16.0
+LT_SPAN_MAX_S = 2 * LT_APPEAR_S  # the most a run gap or look-back scales to
 LT_TEXT_MAX = 60  # characters of a lower-third's words kept in its event
 
 IGNORE_KINDS = ("clock", "logo", "caption", "other")
@@ -1049,9 +1052,7 @@ def gauge_peaks(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]]
         default=[],
     )
     vals = [(t, v, c) for t, v, c, _ in slot]
-    times = [float(t) for t, _ in reads]
-    gap = float(np.median(np.diff(times))) if len(times) > 1 else 0.0
-    counted = _counted(vals, max(GAUGE_RUN_S, GAUGE_RUN_GAPS * gap))
+    counted = _counted(vals, max(GAUGE_RUN_S, GAUGE_RUN_GAPS * _read_spacing(reads)))
     stats: dict[str, Any] = {
         "reads": len(vals),
         "counted": len(counted),
@@ -1170,6 +1171,13 @@ def _read_lines(items: list[list[Any]]) -> list[list[list[Any]]]:
     return [sorted(ln, key=lambda i: i[2]) for ln in lines]
 
 
+def _read_spacing(reads: list[list[Any]]) -> float:
+    """The median time (s) between the reads; 0 with fewer than two."""
+    if len(reads) < 2:
+        return 0.0
+    return float(np.median(np.diff([float(t) for t, _ in reads])))
+
+
 def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]], dict]:
     """The ``lower_third`` events of a lower-third's reads (rules at :data:`LT_CONFIRM`): one
     when a line of its words comes on screen, ending at their last read, and its stats. Each
@@ -1194,15 +1202,21 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
         return [], stats
     events = []
     rotating = 0
+    # Reads far apart (keyframes) cannot hold a run under LT_GAP_S: the run gap and the look-back
+    # of _appears scale with the spacing, as gauges' do. Denser footage keeps LT_GAP_S and
+    # LT_APPEAR_S, so its output does not change.
+    spacing = _read_spacing(reads)
+    run_gap = min(max(LT_GAP_S, GAUGE_RUN_GAPS * spacing), LT_SPAN_MAX_S)
+    appear_s = min(max(LT_APPEAR_S, 2 * run_gap), LT_SPAN_MAX_S)
     for first, idx in come:
         runs: list[list[int]] = []
         for i in idx:
-            if runs and float(reads[i][0]) - float(reads[runs[-1][-1]][0]) < LT_GAP_S:
+            if runs and float(reads[i][0]) - float(reads[runs[-1][-1]][0]) < run_gap:
                 runs[-1].append(i)
             else:
                 runs.append([i])
         runs = [run for run in runs if len(run) >= LT_CONFIRM]
-        shown = [run for run in runs if _appears(reads, per, run[0])]
+        shown = [run for run in runs if _appears(reads, per, run[0], appear_s)]
         if 2 * len(shown) < len(runs):  # it mostly takes another line's place
             rotating += 1
             continue
@@ -1226,13 +1240,13 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
     return events, stats
 
 
-def _appears(reads: list[list[Any]], per: list[list[Any]], i: int) -> bool:
+def _appears(reads: list[list[Any]], per: list[list[Any]], i: int, appear_s: float) -> bool:
     """Whether a line came on screen at read ``i`` rather than took another's place: the
     nearest read before it with another number of lines of words (``per``), within
-    :data:`LT_APPEAR_S`, shows fewer (before the first read: none)."""
+    ``appear_s`` seconds, shows fewer (before the first read: none)."""
     n, t = len(per[i]), float(reads[i][0])
     for j in range(i - 1, -1, -1):
-        if t - float(reads[j][0]) > LT_APPEAR_S:
+        if t - float(reads[j][0]) > appear_s:
             return False
         if len(per[j]) != n:
             return len(per[j]) < n
