@@ -283,8 +283,15 @@ def test_a_local_stretch_is_ranked_by_its_reactions_and_ignores_the_models_ratin
     assert [e["confidence"] for e in evs] == [pytest.approx(0.2), pytest.approx(1.0)]
 
 
-def test_a_local_stretch_without_audio_events_is_at_the_baseline():
-    (ev,) = dialogue.to_events(SRC, [stretch(10, 70, rating=10)], None, "local", "m")
+def test_a_local_stretch_without_audio_events_is_ranked_by_the_models_rating():
+    evs = dialogue.to_events(
+        SRC, [stretch(10, 70, rating=9), stretch(100, 160, rating=3)], None, "local", "m"
+    )
+    assert [e["confidence"] for e in evs] == [pytest.approx(0.9), pytest.approx(0.3)]  # #1709
+
+
+def test_a_local_stretch_with_reactions_elsewhere_but_none_inside_is_at_the_baseline():
+    (ev,) = dialogue.to_events(SRC, [stretch(10, 70, rating=10)], [500.0], "local", "m")
     assert ev["confidence"] == pytest.approx(dialogue.BASELINE_STRENGTH)
 
 
@@ -584,6 +591,35 @@ def test_read_all_gives_events_per_source_and_frees_the_model(tmp_path):
     assert [e["source"] for e in got] == [str(a), str(b)]
     assert all(e["kind"] == "text" and e["type"] == "dialogue" for e in got)
     assert freed == [True]
+
+
+def test_read_all_ranks_a_source_without_reaction_sounds_by_the_models_rating(tmp_path, caplog):
+    a, b, c = (write(tmp_path / f"{n}.mp4", n) for n in "abc")
+    backend, _ = fake_backend(lambda _p: {"moments": [moment(0, 1, rating=7)]})
+    backend.name = "local"
+    segs = [{"start": 0.0, "end": 5.0, "text": "one"}, {"start": 6.0, "end": 9.0, "text": "two"}]
+
+    def audio(src: Path, label: str) -> dict[str, Any]:
+        return {"kind": "audio", "source": str(src), "start": 100.0, "label": label}
+
+    # (#1709) a: no audio event at all; b: explosions only, which do not rank talk; c: a laugh
+    sounds = [
+        {**audio(b, "Explosion"), "confidence": 0.5},
+        {**audio(c, "Laughter"), "confidence": 0.2},
+    ]
+    with caplog.at_level(logging.INFO, logger=dialogue.logger.name):
+        got = dialogue.read_all({str(a): segs, str(b): segs, str(c): segs}, sounds, backend)
+    strength = {e["source"]: e["confidence"] for e in got}
+    assert strength == {
+        str(a): pytest.approx(0.7),
+        str(b): pytest.approx(0.7),
+        str(c): pytest.approx(dialogue.BASELINE_STRENGTH),
+    }
+    said = [r.getMessage() for r in caplog.records if "dialogue stretch(es)" in r.getMessage()]
+    assert all(
+        "ranked by the model's rating: no laughter, scream or cheering" in m for m in said[:2]
+    )
+    assert said[2].endswith("ranked by reaction sounds")
 
 
 # --------------------------------------------------------------------------- --context (#1068)
@@ -1588,7 +1624,7 @@ def test_a_remote_ollama_with_the_assistant_consent_is_read_like_a_local_one(
     assert backend.ask("read this") == {"moments": [{"first_line": 0}]}
     assert net.to("api.anthropic.com") == [] and res.warnings == []
     # ranked by the reactions in it, not by the model's rating
-    (ev,) = dialogue.to_events("a.mp4", [stretch(0.0, 60.0, rating=10)], None, "remote", "m")
+    (ev,) = dialogue.to_events("a.mp4", [stretch(0.0, 60.0, rating=10)], [], "remote", "m")
     assert ev["confidence"] == dialogue.BASELINE_STRENGTH
     backend.close()  # frees the model
 

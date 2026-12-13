@@ -1523,7 +1523,7 @@ The model is chosen once per run:
 |---|---|
 | An explicit `--ollama-url` and/or `--ollama-model` on `analyze` or `edit` (wins over the AI Chat model, hosted or Ollama; a flag left out takes its default; an Ollama on another machine needs the AI Chat consent, else the step is skipped with a `chat_consent_needed` warning and nothing goes to a hosted model) | As the Ollama row below |
 | The AI Chat model, when it is a hosted API or subscription and you gave the [AI Chat consent](configuration.md#assistant) (`assistant-v3:`) | The model's own 1 to 10 rating |
-| A local Ollama (the AI Chat model when that is an Ollama, else `qwen3.5:9b`), or an Ollama on another machine you gave the AI Chat consent for | Reaction sounds (laughter, screams, cheering) per minute inside the stretch; a stretch with none still counts, at a low baseline |
+| A local Ollama (the AI Chat model when that is an Ollama, else `qwen3.5:9b`), or an Ollama on another machine you gave the AI Chat consent for | Reaction sounds (laughter, screams, cheering) per minute inside the stretch; a stretch with none still counts, at a low baseline. A source with no reaction sound at all (reactions step skipped or none found; explosions do not count) is ranked by the model's own 1 to 10 rating instead; the INFO line of each source names the ranking |
 | A hosted AI Chat model without the consent, and no local model | The step is skipped with a `chat_consent_needed` warning |
 | No model | The step is skipped with an INFO line |
 | Not enough free memory for the model | The step is skipped with a `step_failed` warning |
@@ -1766,7 +1766,7 @@ The footage `events` reads is the one `highlights.json` names (`settings.inputs`
 
 | Layer | What |
 |---|---|
-| `audio` | PANNs sound events: laughter, screams, cheering |
+| `audio` | PANNs sound events: laughter, screams, cheering. A source with several audio tracks is also read track by track (silent tracks and copies of another track left out), so a quiet voice on its own track is heard; an event found on one track has its number from 1 in `details.track` |
 | `ocr` | Game HUD text: kill feeds, round banners (see [game streams](workflows/game-streams.md)) |
 | `voice` | Wind-robust speech and laughter (Silero VAD + PANNs) |
 | `visual` | CLIP frame embeddings, person detection, beauty and group scores |

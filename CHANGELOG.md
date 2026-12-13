@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Laughter on a quiet track of a multi-track recording is found (#1709).
+- Dialogue stretches of a source with no laughter, scream or cheering are ranked by the dialogue model's rating (#1709).
 - The AI Chat's tighten counts pauses, not cuts, when an event splits one (#1716).
 - The AI Chat's tighten no longer cuts laughter or other sounds the transcript or analysis heard between words (#1721).
 - Icon kill feeds read the vehicle in brackets into `killer_vehicle` and `victim_vehicle` and keep weapon text out of the victim's name (#1349).
