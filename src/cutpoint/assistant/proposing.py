@@ -10,7 +10,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import Any
 
 from cutpoint import default_fit, pool_record
@@ -23,6 +23,7 @@ from cutpoint.assistant.ops import (
     TIMING_FIELDS,
     apply_ops,
     change_counts,
+    diff,
     rows_after,
     summary_gap,
 )
@@ -1181,8 +1182,10 @@ class Proposing(TurnHost):
 
     def _cut_spans(self, main: dict[str, Any]) -> tuple[list[tuple[float, float]], float]:
         """``(spans, total)``: the edit-time spans, in the sequence as planned now, of the clips
-        the proposal ``main`` removes or shortens, but for clips an op other than ``shorten``
-        names by id; and the sequence's planned length."""
+        the proposal ``main``'s ``shorten`` ops remove or shorten themselves, but for clips an op
+        other than ``shorten`` names by id; and the sequence's planned length (#1832). Each
+        shorten is judged as it is applied, in order: the rows after the ops before it, against
+        those after it too (:meth:`_own_cuts`), so a tighten or remove elsewhere is not its."""
         p = self.project
         rows = p.segments
         spans = dict(
@@ -1196,12 +1199,57 @@ class Proposing(TurnHost):
         ops = [op for op in main["ops"] if isinstance(op, dict)]
         named = {op.get("id") for op in ops if op.get("op") != "shorten"}
         cuts: list[tuple[float, float]] = []
-        for row in main["diff"]:
+        for row in self._own_cuts(main):
             span = spans.get(row["id"])
-            cut = {"removed", "shortened"} & set(row["changes"])
-            if span is not None and cut and row["id"] not in named:
+            if span is not None and row["id"] not in named:
                 cuts.append(span)
         return cuts, total
+
+    def _own_cuts(self, main: dict[str, Any]) -> list[dict[str, Any]]:
+        """The rows the ``shorten`` ops of the proposal ``main`` remove or shorten, each as it is
+        applied: the ops before it and the ops up to it, applied to the sequence as the proposal
+        is (:func:`apply_ops`), then diffed (:func:`ops.diff` rows); the proposal's whole diff
+        when one of those does not apply. A row an earlier op made (a piece a range op split off)
+        goes by the clip of the sequence now it came from (:func:`_now_id`); an added one (a moment
+        not in it) is left
+        out."""
+        p = self.project
+        now_rows = {r["id"]: r for r in p.segments}
+        ops = main["ops"] if isinstance(main["ops"], list) else []
+        blocked = self._unsure - self._viewed
+        moments = [*p.candidates, *(c for c in self.found if c["id"] not in blocked)]
+        ids = {c["id"] for c in moments}
+        planner = self._planner_for(ops)
+
+        def after(head: list[Any]) -> list[dict[str, Any]] | None:
+            if not head:
+                return [dict(row) for row in p.segments]
+            out = apply_ops(
+                p.segments,
+                head,
+                moments,
+                p.durations,
+                name=self.table.name,
+                planner=planner,
+                words=self._word_edges,
+            )
+            return out.after if out.error is None else None
+
+        whole = [row for row in main["diff"] if _cuts(row)]
+        own: list[dict[str, Any]] = []
+        for n, op in enumerate(ops):
+            if not (isinstance(op, dict) and op.get("op") == "shorten"):
+                continue
+            was, now = after(ops[:n]), after(ops[: n + 1])
+            if was is None or now is None:
+                logger.debug("assistant: part check falls back to the whole diff (op %d)", n + 1)
+                return whole
+            by_id = {r["id"]: r for r in was}
+            for row in diff(was, now):
+                rid = _now_id(by_id.get(row["id"]), now_rows, ids) if _cuts(row) else None
+                if rid is not None:
+                    own.append({**row, "id": rid})
+        return own
 
     def _rank(self, main: dict[str, Any]) -> tuple[bool, bool, float]:
         """Sort key of a proposal against the asked length: one over it (:meth:`_over`) loses
@@ -1416,6 +1464,37 @@ def _range_edges(op: dict[str, Any]) -> tuple[float, float] | None:
             return None
         found.append(x)
     return found[0], found[1]
+
+
+def _now_id(
+    row: dict[str, Any] | None, now: Mapping[str, dict[str, Any]], moments: Collection[str]
+) -> str | None:
+    """The id in the sequence ``now`` (by id) of ``row``, a row after some of a proposal's ops:
+    its own, the clip it was cut from (``piece_of``), else, for a row that is not one of the
+    ``moments`` (a part a range op split off), a clip of its source it overlaps; None for a row
+    not from the sequence now (an added clip)."""
+    if row is None:
+        return None
+    if row["id"] in now:
+        return row["id"]
+    parent = row.get("piece_of")
+    if isinstance(parent, str) and parent in now:
+        return parent
+    if row["id"] in moments:  # an add, though it may overlap a clip of the sequence
+        return None
+    return next(
+        (
+            r["id"]
+            for r in now.values()
+            if r["source"] == row["source"] and r["start"] < row["end"] and row["start"] < r["end"]
+        ),
+        None,
+    )
+
+
+def _cuts(row: dict[str, Any]) -> bool:
+    """Whether a :func:`ops.diff` row removes or shortens its clip."""
+    return bool({"removed", "shortened"} & set(row["changes"]))
 
 
 def _part_shortens(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
