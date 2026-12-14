@@ -139,7 +139,8 @@ CASES: list[tuple[str, dict[str, Any]]] = [
 #   clip         seconds of one clip or each clip
 #   range        (keep | cut, from, to), seconds of the edit
 #   pauses       none | dead_air | every_pause
-#   direction    none | shorter | longer: the whole video's, with no amount (schema 6, #1833)
+#   direction    none | shorter | longer: the whole video's, with no amount (schema 6, #1833),
+#                or a tuple of them: any one is right (a row that names an amount: none or its own)
 #   remove clear advice dialogue output rename edit mix color   booleans
 ROLE_FIELDS = (
     "target",
@@ -176,9 +177,27 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
     ("D4", "direction", "en", "make the intro shorter", {"direction": "none"}),
     ("D4", "direction", "de", "mach es nicht kürzer", {"direction": "none"}),
     ("D4", "direction", "es", "cambia el color", {"direction": "none"}),
-    ("D4", "direction", "en", "make it 20 s shorter", {"direction": "none", "change": -20}),
-    ("D4", "direction", "de", "mach es 30 Sekunden kürzer", {"direction": "none", "change": -30}),
-    ("D4", "direction", "es", "hazlo 15 segundos más largo", {"direction": "none", "change": 15}),
+    (
+        "D4",
+        "direction",
+        "en",
+        "make it 20 s shorter",
+        {"direction": ("none", "shorter"), "change": -20},
+    ),
+    (
+        "D4",
+        "direction",
+        "de",
+        "mach es 30 Sekunden kürzer",
+        {"direction": ("none", "shorter"), "change": -30},
+    ),
+    (
+        "D4",
+        "direction",
+        "es",
+        "hazlo 15 segundos más largo",
+        {"direction": ("none", "longer"), "change": 15},
+    ),
     ("D3", "numbers", "en", "make it 30 s longer", {"change": 30, "target": N, "edit": True}),
     (
         "D3",
@@ -562,12 +581,14 @@ def _near(got: Any, want: float, tolerance: float) -> bool:
 
 def role_agrees(field: str, got: Any, want: Any) -> bool:
     """Whether the role ``got`` is the expected ``want``: a number within
-    :data:`TARGET_TOLERANCE`, a target in a (lo, hi) span, a window's ends and a range's times
-    within :data:`RANGE_TOLERANCE_S`; else equal."""
+    :data:`TARGET_TOLERANCE`, a target in a (lo, hi) span, a direction one of a tuple, a
+    window's ends and a range's times within :data:`RANGE_TOLERANCE_S`; else equal."""
     if want is None or got is None:
         return got == want
     if field == "target" and isinstance(want, tuple):
         return isinstance(got, int | float) and want[0] <= got <= want[1]
+    if field == "direction" and isinstance(want, tuple):
+        return got in want
     if field in ("target", "change", "factor", "clip"):
         return _near(got, float(want), TARGET_TOLERANCE * abs(float(want)))
     if field == "window":

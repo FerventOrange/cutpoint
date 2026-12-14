@@ -276,6 +276,21 @@ def test_the_prompt_asks_for_no_middle_of_a_span() -> None:
     assert "max_seconds" in PROMPT and "change_factor" in PROMPT
 
 
+def test_the_direction_line_leaves_a_length_to_stay_under_at_most() -> None:
+    """#1833: "under N" read as shorter with about cost the local model its at_most, so the
+    direction line names such a length none and sends it to its target and bound; both come
+    before the direction in the schema and the prompt."""
+    lines = [line for line in PROMPT.splitlines() if line.startswith("- ")]
+    direction = next(line for line in lines if line.startswith("- length_direction:"))
+    assert "under or within" in direction and "is none too" in direction
+    assert "target_seconds" in direction and "length_bound at_most" in direction
+    bound = next(i for i, line in enumerate(lines) if line.startswith("- length_bound:"))
+    assert bound < lines.index(direction)
+    assert intent_reader.FIELDS.index("length_bound") < intent_reader.FIELDS.index(
+        "length_direction"
+    )
+
+
 # -- the merge: the model's numbers and roles, a flag either sets, the regexes without one -----
 
 UNREAD_LENGTH = ("target_seconds",)

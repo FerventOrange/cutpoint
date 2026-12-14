@@ -112,14 +112,49 @@ def test_each_role_reading_is_scored_on_the_fields_its_row_names() -> None:
 
 
 def test_the_direction_cases_cover_each_value_in_three_languages() -> None:
-    """#1833: shorter, longer and none, an amount given read as none, in en, de and es."""
+    """#1833: shorter, longer and none in en, de and es; a row that names an amount takes none
+    or its own direction (the owner's ruling), never the opposite."""
     rows = [c for c in ie.ROLE_CASES if c[0] == "D4"]
-    assert {c[4]["direction"] for c in rows} == {"none", "shorter", "longer"}
+    plain = [c for c in rows if isinstance(c[4]["direction"], str)]
     assert {c[2] for c in rows} == {"en", "de", "es"}
     for lang in ("en", "de", "es"):
-        named = {c[4]["direction"] for c in rows if c[2] == lang}
+        named = {c[4]["direction"] for c in plain if c[2] == lang}
         assert named == {"none", "shorter", "longer"}
-    assert any(c[4]["direction"] == "none" and c[4].get("change") for c in rows)
+    amounts = [c[4] for c in rows if c[4].get("change")]
+    assert len(amounts) == 3 and all(not isinstance(c["direction"], str) for c in amounts)
+    for want in amounts:
+        own = "shorter" if want["change"] < 0 else "longer"
+        assert want["direction"] == ("none", own)
+
+
+@pytest.mark.parametrize(("got", "right"), [("none", True), ("shorter", True), ("longer", False)])
+def test_an_amount_given_takes_none_or_its_own_direction(got: str, right: bool) -> None:
+    """The owner's ruling (#1833): "20 s shorter" reads right as none or shorter, not longer."""
+    rows = {c[3]: c[4] for c in ie.ROLE_CASES}
+    want = rows["make it 20 s shorter"]["direction"]
+    assert ie.role_agrees("direction", got, want) is right
+    flipped = {"shorter": "longer", "longer": "shorter", "none": "none"}[got]
+    longer = rows["hazlo 15 segundos más largo"]["direction"]
+    assert ie.role_agrees("direction", flipped, longer) is right
+
+
+def test_an_amount_given_is_scored_with_either_direction() -> None:
+    cases = [
+        ("D4", "direction", "en", "make it 20 s shorter", {"direction": ("none", "shorter")}),
+        ("D4", "direction", "de", "mach es 30 Sekunden kürzer", {"direction": ("none", "shorter")}),
+        ("D4", "direction", "es", "hazlo 15 segundos más largo", {"direction": ("none", "longer")}),
+    ]
+    reader = Reader(
+        {
+            cases[0][3]: Intent(cut_seconds=20.0, trims_time=True, edit=True),  # none
+            cases[1][3]: Intent(shorter=True, edit=True),  # its own
+            cases[2][3]: Intent(shorter=True, edit=True),  # the opposite
+        }
+    )
+    rows = ie.read_roles(reader, cases)
+    assert [r.right("model") for r in rows] == [True, True, False]
+    data = ie.role_summary(rows)
+    assert data["fields"]["direction"]["model"] == 2
 
 
 def test_the_direction_is_scored_from_the_reading() -> None:
@@ -153,6 +188,10 @@ def test_the_direction_is_scored_from_the_reading() -> None:
         ("range", ("keep", 60.0, 90.0), ("cut", 60, 90), False),
         ("window", (120.0, 180.0), (120, 180), True),
         ("pauses", "dead_air", "none", False),
+        ("direction", "none", ("none", "shorter"), True),
+        ("direction", "shorter", ("none", "shorter"), True),
+        ("direction", "longer", ("none", "shorter"), False),
+        ("direction", "shorter", "none", False),
     ],
 )
 def test_a_role_agrees_within_its_tolerance(
