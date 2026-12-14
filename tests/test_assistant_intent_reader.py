@@ -458,6 +458,23 @@ def test_a_null_number_is_unread_and_the_regexes_length_and_bound_stand() -> Non
     assert merged("just keep 0:30 to 1:10", edit=True).keep_range is None
 
 
+def test_a_length_window_that_is_the_kept_range_s_own_edges_is_dropped() -> None:
+    """#1842: "keep only 2 to 3 minutes" read as the keep range 120-180 and also as the length
+    window 120-180 left fit_to a length goal fighting the keep_range; the window is the range's
+    own length and edges, so only the keep stands."""
+    got = merged(
+        "keep only 2 to 3 minutes",
+        target_seconds=120,
+        max_seconds=180,
+        range_action="keep",
+        range_from=120,
+        range_to=180,
+        edit=True,
+    )
+    assert (got.target_seconds, got.max_seconds, got.length_bound) == (None, None, intent.ABOUT)
+    assert got.keep_range == (120, 180)
+
+
 def test_a_null_length_does_not_keep_a_length_over_a_change_or_a_share() -> None:
     """A change or a share the model gave still takes the place of the length the regexes
     read, with the other numbers null; "trim the first 5 minutes" names no length to the

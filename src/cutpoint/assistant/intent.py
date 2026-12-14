@@ -1754,6 +1754,12 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     keep, cut_range = regex.keep_range, regex.cut_range
     if given("range_action", "range_from", "range_to"):
         keep, cut_range = model.keep_range, model.cut_range
+    # a length window made of the kept range's own edges or length ("keep only 2 to 3 minutes"
+    # read as 120-180 and as a window of 120-180) is that range again: only the keep stands (#1842)
+    if keep is not None and target is not None:
+        edges = (keep[0], keep[1], keep[1] - keep[0])
+        if target in edges and (high is None or high in edges):
+            target, bound, high = None, ABOUT, None
     tightens, every = regex.tightens, regex.every_pause
     if given("pauses"):
         tightens, every = model.tightens, model.every_pause
