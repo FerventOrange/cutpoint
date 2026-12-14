@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When you ask the AI Chat to cut a range ("cut 2:00 to 3:00"), a proposal that shortens clips outside it is sent back once (#1831).
 - Without a reading of the intent model, the AI Chat reads "trim the first 5 minutes" or "trim the last minute" as time off that edge, and sends back a shorten that cuts elsewhere (#1830).
 - An AI Chat proposal no longer changes export settings the message did not name (loudness, Smart tails and the like next to "vertical"): they are left out, and the proposal says so (#1821).
 - For "about" a length, the AI Chat no longer calls an edit within fit_to's tolerance short and sends the model to fit_to (#1816).
