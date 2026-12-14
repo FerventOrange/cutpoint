@@ -48,10 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- For "about" a length, the AI Chat no longer calls an edit within fit_to's tolerance short and sends the model to fit_to (#1816).
 - The AI Chat understands lengths ("2 to 3 minutes", "30 s longer", "half that"), parts to keep or cut, pauses, export settings and renames in any language, works out the numbers itself and adds moments when the clips have no room left (#1787, #1811).
 - The AI Chat no longer drops an export setting such as vertical when it refits a proposal to the length asked (#1817).
 - For "at least" a length, the AI Chat no longer overshoots far past it (Auto-fill stops once the edit reaches it, longer proposals are sent back) and no longer says the edit is still short after Auto-filling (#1782).
 - The AI Chat keeps the part you name in "keep only 2:00 to 3:00" instead of cutting it out (#1788).
+- For "trim the first 5 minutes" or "trim the last minute", the AI Chat asks the model again when its proposal changes clips outside that part (#1814).
 - The AI Chat no longer reads "don't remove the intro" or "never clear the timeline" as a request to remove clips, so the guard against dropping half the clips stays on (#1750).
 - Event windows of footage that is not gameplay are no longer described as a video game; they are read again once (#1796).
 - The AI Chat's fit line names what stopped it (exact clips, edges you set) when it only removed clips, not always speech (#1768, #1780).
