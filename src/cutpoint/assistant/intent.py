@@ -514,9 +514,10 @@ _REMOVES = re.compile(
 
 
 def wants_removal(text: str) -> bool:
-    """Whether a message asks to take clips out (so a proposal may drop half of them); a clear
-    counts only when not negated (:func:`wants_clear`)."""
-    return bool(_REMOVES.search(text)) or wants_clear(text)
+    """Whether a message asks to take clips out (so a proposal may drop half of them), unless the
+    words before the verb in its clause negate it ("don't remove the intro"); a clear counts
+    only when not negated either (:func:`wants_clear`)."""
+    return _wanted(_REMOVES, text) or wants_clear(text)
 
 
 # A message that asks to empty the sequence: only then may a proposal remove every clip.
@@ -538,7 +539,7 @@ _DIALOGUE = re.compile(
 )
 # A request that is said not to be wanted: "no dialogue", "without the banter".
 _NEG = re.compile(
-    r"(?<![\w-])(?:don'?t|do\s+not|never|no|not|without|stop|avoid)(?![\w-])(?:\W+\w+){0,3}\W*$",
+    r"(?<![\w-])(?<!\bwhy\s)(?:don'?t|do\s+not|never|no|not|without|stop|avoid)(?![\w-])(?:\W+\w+){0,3}\W*$",
     re.I,
 )
 

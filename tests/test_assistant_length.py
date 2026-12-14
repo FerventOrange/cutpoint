@@ -1554,6 +1554,15 @@ def test_a_proposal_that_removes_half_the_clips_unasked_is_rejected_and_never_a_
     assert kinds(one) == ["proposal"]  # under half
 
 
+def test_a_negated_removal_does_not_loosen_the_half_guard() -> None:  # #1750
+    drop = [{"op": "remove", "id": "m2"}, {"op": "remove", "id": "m3"}]
+    fake = FakeProvider([propose("Drop", *drop)] * 2)
+    turn = run(fake, "don't remove the intro")
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert "you removed 2 of 3 clips; the user didn't ask to remove any" in sent
+    assert "proposal" not in kinds(turn)
+
+
 def test_a_range_cut_does_not_let_other_removes_past_the_half_guard() -> None:
     seq = [*SEQ, {"id": "c1", "source": A, "start": 10.0, "end": 20.0, "label": "big laugh"}]
     cut = {"op": "cut_range", "edit_from": 0, "edit_to": 2}
