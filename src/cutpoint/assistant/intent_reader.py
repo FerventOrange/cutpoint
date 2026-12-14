@@ -149,6 +149,10 @@ Examples:
             {"target_seconds": 120, "length_bound": "at_most", "edit": True},
         ),
         (
+            "quero o vídeo com menos de 45 segundos",
+            {"target_seconds": 45, "length_bound": "at_most", "edit": True},
+        ),
+        (
             "faites-en une vidéo de 1 à 2 minutes",
             {"target_seconds": 60, "max_seconds": 120, "edit": True},
         ),
@@ -163,6 +167,10 @@ Examples:
         (
             "just keep 0:30 to 1:10",
             {"range_action": "keep", "range_from": 30, "range_to": 70, "edit": True},
+        ),
+        (
+            "tieni solo dal minuto 4 al minuto 5",
+            {"range_action": "keep", "range_from": 240, "range_to": 300, "edit": True},
         ),
         (
             "supprime le passage de 3:00 à 3:20",

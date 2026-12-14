@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import load_script
+from cutpoint.assistant import intent_reader
 from cutpoint.assistant.intent import Intent
 
 pytestmark = pytest.mark.script
@@ -56,6 +57,18 @@ def test_bound_and_color_cases_are_read_against_the_merge() -> None:
 
 
 # -- the roles of schema 5 (#1787) --------------------------------------------------------------
+
+
+def test_no_prompt_example_is_an_eval_message() -> None:
+    """The reader's examples stay outside the eval, so the eval measures reading, not copying."""
+    examples = {
+        line[1:].split('" -> {', 1)[0].casefold()
+        for line in intent_reader.PROMPT.splitlines()
+        if line.startswith('"') and '" -> {' in line
+    }
+    assert len(examples) >= 10
+    evaluated = {c[0].casefold() for c in ie.CASES} | {c[3].casefold() for c in ie.ROLE_CASES}
+    assert not examples & evaluated
 
 
 def test_every_role_case_names_only_known_roles_and_sets() -> None:
