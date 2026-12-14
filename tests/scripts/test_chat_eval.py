@@ -779,6 +779,47 @@ def test_a_shorten_from_the_end_of_14_clips_plans_within_its_ceiling(
     assert calls["build_speech_map"] == 0, calls  # one source, its map from the first plan
 
 
+def test_an_even_shorten_of_14_clips_reads_its_plan_inputs_once_per_op(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1769: an even shorten plans the sequence over a hundred times, and each plan stamped
+    every source file and resolved the events' HUD presets again, cache hits included (about
+    1.6 s of a 14-clip shorten, 7.5 s of a fit_to). Within an op the planner reads them once;
+    the next op, and a plan outside an op, read them again."""
+    from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
+    from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
+
+    calls = {"source_inputs": 0, "stamp": 0, "plan": 0}
+
+    def counted(module: Any, name: str, key: str) -> None:
+        real = getattr(module, name)
+
+        def wrapped(*a: Any, **kw: Any) -> Any:
+            calls[key] += 1
+            return real(*a, **kw)
+
+        monkeypatch.setattr(module, name, wrapped)
+
+    counted(ai_edges, "source_inputs", "source_inputs")
+    counted(ai_edges.EdgePlanner, "_stamp", "stamp")  # then highlights.json and events.json
+    counted(ai_edges.EdgePlanner, "explain", "plan")
+    durations: dict[str, float] = {}
+    with ce.fixture_stubs(durations):
+        p, seq, view, d = staged(work, "tr-trim-30-seconds", durations)
+        planner = ai_edges.EdgePlanner(p, remap_source)
+        planner.plan(seq)
+        calls.update(dict.fromkeys(calls, 0))
+        out = ops.apply_ops(seq, [{"op": "shorten", "seconds": 30}], view, d, planner=planner)
+        assert out.error is None and len(seq) == 14
+        assert calls["plan"] > 100 and calls["source_inputs"] == calls["stamp"] == 1, calls
+        calls.update(dict.fromkeys(calls, 0))
+        both = [{"op": "shorten", "seconds": 10}, {"op": "shorten", "seconds": 10}]
+        assert ops.apply_ops(seq, both, view, d, planner=planner).error is None
+        assert calls["source_inputs"] == calls["stamp"] == 2, calls  # once per op
+        planner.plan(seq)
+        assert calls["source_inputs"] == calls["stamp"] == 3, calls  # outside an op: each plan
+
+
 @pytest.mark.parametrize("cid", ["tr-trim-30-seconds", "tr-cut-30s-off-end"])
 @pytest.mark.parametrize("seed", range(2))
 def test_a_plan_with_the_memo_is_the_plan_without_it(work: Path, cid: str, seed: int) -> None:

@@ -427,6 +427,14 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
         )
         if out.error:
             raise bad(f"the proposal no longer applies to this sequence: {out.error}", 409)
+        marked = {
+            r["id"]: r["auto"]
+            for r in (changes if isinstance(changes, list) else [])
+            if isinstance(r, dict) and r.get("auto")
+        }
+        for row in out.diff:  # the Auto-filled marks of the proposal's rows stay on the new diff
+            if row["id"] in marked and row["changes"]:
+                row["auto"] = marked[row["id"]]
         after, changes, rebased = out.after, out.diff, True
     entry = {
         "id": secrets.token_hex(6),
