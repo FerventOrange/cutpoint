@@ -70,15 +70,37 @@ def test_existing_open_tls_key_handle_never_observes_fresh_key(tmp_path: Path) -
     assert key_path.stat().st_ino != old_inode
 
 
+class _TlsServer(http.server.ThreadingHTTPServer):
+    """A loopback server that says when its accept loop is running and that never handshakes
+    in that loop: a TLS listener wrapped with ``do_handshake_on_connect`` handshakes inside
+    ``accept()``, so one slow or stalled client (a busy CI runner) would hold up every other
+    connection until the client's read timeout."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.serving = threading.Event()
+
+    def service_actions(self) -> None:
+        self.serving.set()  # called on each pass of ``serve_forever``'s loop
+
+    def finish_request(self, request: Any, client_address: Any) -> None:
+        if isinstance(request, ssl.SSLSocket):
+            request.do_handshake()  # on this connection's own thread
+        super().finish_request(request, client_address)
+
+
 def _server(cert: Path | None = None, key: Path | None = None):
     RecordingHandler.records = []
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RecordingHandler)
+    server = _TlsServer(("127.0.0.1", 0), RecordingHandler)
     if cert is not None and key is not None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certfile=str(cert), keyfile=str(key))
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server.socket = context.wrap_socket(
+            server.socket, server_side=True, do_handshake_on_connect=False
+        )
+    thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
     thread.start()
+    assert server.serving.wait(10), "the test server did not start serving"
     return server, thread
 
 
