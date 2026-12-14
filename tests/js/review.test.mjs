@@ -135,6 +135,34 @@ test('a word splice removed and added back is still exact, as a moment\'s own tr
   assert.deepEqual(saved.segments.map((s) => [s.id, s.exact]), [['r1', true], ['h001', true]]);
 });
 
+test('tightened pieces keep piece_of through Remove, Add back and save', async (t) => {
+  let saved = null;
+  const project = withSegments('h002', 'h003');
+  for (const seg of project.review.segments) seg.piece_of = 'h001';
+  const m = await review(t, { project, routes: { 'PUT /api/projects/p1/review': (req) => { saved = req.body; return {}; } } });
+  await m.click(m.row('h003').querySelector('[data-act=remove]'));
+  if (m.$('#confirmDialog').hasAttribute('open')) await m.answer('ok');
+  assert.deepEqual(m.seqIds(), ['h002']);
+  await m.add('h003');
+  assert.deepEqual(m.seqIds(), ['h002', 'h003']);
+  assert.equal(m.$('#saveState').textContent, 'Sequence saved', 'the added-back piece is the saved one, piece_of included');
+  await m.click(m.row('h003').querySelector('[data-act=up]'));
+  await m.click('#saveBtn');
+  assert.deepEqual(saved.segments.map((s) => [s.id, s.piece_of]), [['h003', 'h001'], ['h002', 'h001']]);
+});
+
+test('a piece_of that is not a string is not sent on save', async (t) => {
+  let saved = null;
+  const project = withSegments('h001', 'h002');
+  project.review.segments[0].piece_of = 7;
+  project.review.segments[1].piece_of = { id: 'h001' };
+  const m = await review(t, { project, routes: { 'PUT /api/projects/p1/review': (req) => { saved = req.body; return {}; } } });
+  await m.add('h003');
+  await m.click('#saveBtn');
+  assert.deepEqual(saved.segments.map((s) => s.id), ['h001', 'h002', 'h003']);
+  assert.ok(saved.segments.every((s) => !('piece_of' in s)), 'no piece_of on any row');
+});
+
 test('a failed save keeps the changes unsaved and shows the error', async (t) => {
   const m = await review(t, { routes: { 'PUT /api/projects/p1/review': reply(500, { detail: 'disk full' }) } });
   await m.add('h001');

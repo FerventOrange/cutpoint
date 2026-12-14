@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `fit_to` keeps the best clips that fit, removes a tightened clip whole, and stays under an "at most" or over an "at least" length; Auto-fill never adds back a clip the proposal removed (#1781).
+
 - The `fit_to` sequence op and the AI Chat fit the whole edit to a length you ask for, and `shorten` can set each clip's length with `to` (#1370, #1369).
 
 - The AI Chat can rename clips in the sequence, and `cutpoint sequence apply` takes the same `rename` op (#1712).

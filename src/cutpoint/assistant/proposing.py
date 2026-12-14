@@ -84,6 +84,7 @@ class Proposing(TurnHost):
                 return None, f"op {n} ({op['op']}): {slip}"
         p = self.project
         known = [c for c in self.found if c["id"] not in blocked]
+        mapped = self._bounded(mapped)
         mapped = self._at_words(mapped, [*p.candidates, *known])
         planner = self._planner_for(mapped)  # with the Smart tails / Speech-aware it sets
         out = apply_ops(
@@ -703,6 +704,27 @@ class Proposing(TurnHost):
         goal = f"~{int(target) // 60}:{int(target) % 60:02d}"
         return self._numbered("s", f"Rebuild from the best moments ({goal})", checked)
 
+    def _bounded(self, mapped: Any) -> Any:
+        """``mapped`` with the turn's bound (:attr:`intent.Intent.length_bound`) on each
+        ``fit_to`` op for the length asked (within :data:`FIT_OFF` of it) that has none, so the
+        op lands where the proposal check takes it (#1781)."""
+        target = self.intent.target_seconds
+        if not target or not isinstance(mapped, list):
+            return mapped
+        out = []
+        for op in mapped:
+            sec = _num(op.get("seconds")) if isinstance(op, dict) else None
+            if (
+                isinstance(op, dict)
+                and op.get("op") == "fit_to"
+                and "bound" not in op
+                and sec is not None
+                and abs(sec - target) <= FIT_OFF * target
+            ):
+                op = {**op, "bound": self.intent.length_bound}
+            out.append(op)
+        return out
+
     def _filled(
         self, summary: str, main: dict[str, Any], why: str = ""
     ) -> tuple[str, dict[str, Any]]:
@@ -716,6 +738,8 @@ class Proposing(TurnHost):
         low, high = self._window()
         # at least a length: fill to a little over it, as about a length is filled to it
         aim = target * (1 + TOLERANCE) if self.intent.length_bound == intent.AT_LEAST else target
+        gone = _removed(main)  # a clip the proposal removed never comes back as a fill
+        pool = {c["id"]: c for c in [*p.candidates, *self.found] if c["id"] not in gone}
         found = top_up(
             main,
             target=aim,
@@ -723,11 +747,8 @@ class Proposing(TurnHost):
             high=high,
             evaluate=lambda ops: self._checked_real(ops)[0],
             before=p.segments,
-            candidates={c["id"]: c for c in [*p.candidates, *self.found]},
-            searched=self._searches
-            or kind_groups(
-                main["after"] or [], {c["id"]: c for c in [*p.candidates, *self.found]}, self._kind
-            ),
+            candidates=pool,
+            searched=self._searches or kind_groups(main["after"] or [], pool, self._kind),
             durations=p.durations,
             phrase_end=p.edges.phrase_end if p.edges is not None else None,
         )
@@ -779,7 +800,8 @@ class Proposing(TurnHost):
         if not self.intent.mix:
             return summary, main
         p = self.project
-        pool = {c["id"]: c for c in [*p.candidates, *self.found]}
+        gone = _removed(main)  # a clip the proposal removed never comes back in the spread
+        pool = {c["id"]: c for c in [*p.candidates, *self.found] if c["id"] not in gone}
         found = pacing.pace(
             main,
             kind_of=self._pace_kind,
@@ -1061,6 +1083,13 @@ def _source_of(name: Any, table: context.MomentTable, n: int) -> tuple[str | Non
     if hits:
         return None, f"op {n}: several sources are named {name!r}: use one of {listed}"
     return None, f"op {n}: add_range needs file, one of the project's files ({listed})"
+
+
+def _removed(main: dict[str, Any]) -> set[str]:
+    """The ids the proposal ``main`` removed (by hand or by ``fit_to``), not code's own."""
+    return {
+        row["id"] for row in main["diff"] if "removed" in row["changes"] and not row.get("auto")
+    }
 
 
 def _range_edges(op: dict[str, Any]) -> tuple[float, float] | None:
