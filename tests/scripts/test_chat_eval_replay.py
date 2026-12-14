@@ -3,7 +3,9 @@ replayed through the real AI Chat turn routes with a scripted provider (no model
 and the case's own checks decide. ``tests/fixtures/chat_eval/ideal_ops.json`` holds the ideal ops
 (several alternative lists per case: it passes when every one passes), the alternatives that fail
 today for a known code reason (``xfail``, with the issue, and the ``fails`` checks) and the cases
-left out, each with its reason.
+left out, each with its reason. An alternative may carry an ``answer`` string, sent with the ops.
+
+The intent reader is off: this gates code paths after the reading, not the v5 reader.
 
 The gate catches code regressions (a case that passed stops passing) and flips a known failure
 to XPASS when a fix lands: strict xfail then fails the run, so the entry is removed with the fix.
@@ -151,10 +153,14 @@ def replayed(
                     def step(
                         messages: list[dict[str, Any]],
                         ops: list = alt["ops"],
+                        answer: str | None = alt.get("answer"),
                         short: Any = short,
                     ):
                         resolved = _resolve(ops, messages, short)
-                        return call("propose_edit", summary="Replay of the ideal op", ops=resolved)
+                        extra = {"answer": answer} if answer else {}
+                        return call(
+                            "propose_edit", summary="Replay of the ideal op", ops=resolved, **extra
+                        )
 
                     fake.script = [step] * 4  # a rejected proposal is sent back, and sent again
                     seen = len(tables)

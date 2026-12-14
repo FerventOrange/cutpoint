@@ -519,6 +519,13 @@
       "seconds": 30,
       "from": "end"
      }
+    ],
+    [
+     {
+      "op": "shorten",
+      "seconds": 30,
+      "from": "evenly"
+     }
     ]
    ]
   },
@@ -921,6 +928,34 @@
      }
     ]
    ]
+  },
+  "qa-is-it-there-and-move": {
+   "alternatives": [
+    {
+     "ops": [
+      {
+       "op": "move",
+       "id": "h015",
+       "to": 1
+      }
+     ],
+     "answer": "Yes, it is."
+    }
+   ]
+  },
+  "qa-any-laughs-and-move": {
+   "alternatives": [
+    {
+     "ops": [
+      {
+       "op": "move",
+       "id": "h007",
+       "to": 14
+      }
+     ],
+     "answer": "Yes, there are."
+    }
+   ]
   }
  },
  "excluded": {
@@ -947,8 +982,6 @@
   "kc-keep-only-kills": "removing 10 clips needs the removal intent the model reads; code refuses a mass removal without it",
   "out-advice": "no proposal expected: the check is the model's reply wording",
   "col-advice": "no proposal expected: the check is the model's reply wording",
-  "qa-is-it-there-and-move": "reply wording is checked; needs the answer field",
-  "qa-any-laughs-and-move": "reply wording is checked; needs the answer field",
   "ad-what-would-you-cut-podcast": "no proposal expected: the check is the model's reply wording",
   "ad-what-would-you-cut-news": "no proposal expected: the check is the model's reply wording",
   "ad-best-clip-siege": "no proposal expected: the check is the model's reply wording",
