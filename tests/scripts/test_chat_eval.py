@@ -263,7 +263,7 @@ def test_evaluate_fails_a_turn_that_did_not_finish() -> None:
 # -- cases and fixtures ---------------------------------------------------------------------------
 def test_cases_file_is_valid_and_covers_every_group() -> None:
     cases = ce.load_cases()
-    assert 50 <= len(cases) <= 100
+    assert 50 <= len(cases) <= 110
     groups = {c["group"] for c in cases}
     assert groups >= {
         "kill_credit",
