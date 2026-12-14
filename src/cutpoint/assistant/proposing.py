@@ -206,8 +206,8 @@ class Proposing(TurnHost):
         seconds = self.intent.fit_seconds(have) or target  # a window: its nearer end
         return (
             f"This proposal makes {have:.0f} s of the {self._asked()} asked; use "
-            f'{{"op": "fit_to", "seconds": {seconds:g}}} instead of trims and removes, and propose '
-            "again."
+            f'{{"op": "fit_to", "seconds": {seconds:g}}} instead of trims and removes, '
+            "keep your other ops (such as set_output, adds and moves), and propose again."
         )
 
     def _asked(self, spec: str = ".0f") -> str:
@@ -974,7 +974,8 @@ class Proposing(TurnHost):
             self._sent_back.add("fit_seconds")
             note = (
                 f"The user asked for {self._asked('g')}, not {off[0]:g} s: give "
-                f'{{"op": "fit_to", "seconds": {right:g}}} and propose again.'
+                f'{{"op": "fit_to", "seconds": {right:g}}}, '
+                "keep your other ops (such as set_output, adds and moves), and propose again."
             )
             notes.append(note)
             page.append(
