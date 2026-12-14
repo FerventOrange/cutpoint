@@ -459,13 +459,13 @@ class Turn(Prompting, ToolCalls, Proposing):
         :attr:`intent` (:func:`intent.merge`), before the chat loop. No reader, or no reading (an
         error, the deadline, an invalid reply, a cancel): the regexes' reading stands.
 
-        A message that gives a length or a change to it (also one only the reader found) is not
+        A message that gives a length, a change or a share of it (also one only the reader found) is not
         offered ``preview_ranking``, even with a ranking or style word: its tool, rules and
         schema entry all follow :attr:`_styles` (#1371). Other edit asks keep it."""
         if self.reader is not None:
             model = self.reader.read(self.text, cancelled=lambda: self.status != "running")
             self.intent = intent.merge(self.intent, model)
-        if self.intent.target_seconds or self.intent.length_change:
+        if self.intent.target_seconds or self.intent.length_change or self.intent.change_factor:
             self._styles = []
 
     def _ask(self, messages: list[dict[str, Any]], json_mode: bool, closing: bool = False) -> Reply:
@@ -514,7 +514,8 @@ class Turn(Prompting, ToolCalls, Proposing):
             self.table.planned = planner.plan(self.project.segments)
             self.table.plan_rows = planner.plan  # the moments shown, each planned alone
             self.table.source_failed = planner.unreadable
-        # a change to the length ("30 s longer"): about the planned length plus it (#1787)
+        # a change to the length ("30 s longer") or a share of it ("half that"): about the
+        # planned length plus it, or times it (#1787)
         self.intent = self.intent.with_length(context.sequence_length(self.table))
         self._watch = self.viewer is not None and watch.takes_images(self.provider, caps)
         messages = self._messages(json_mode)

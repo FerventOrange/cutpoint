@@ -214,6 +214,24 @@ def test_the_target_is_in_the_context() -> None:
     assert "asked for about 240 s. The sequence is 24 s now (216 s short)" in msgs[1]["content"]
 
 
+@pytest.mark.parametrize(
+    ("seconds", "state"),
+    [(117.0, "(within)"), (100.0, "(20 s short)"), (190.0, "(10 s over)")],
+)
+def test_a_window_goal_measures_its_low_end_with_fit_tos_tolerance(
+    seconds: float, state: str
+) -> None:
+    """117 s in 120 to 180 s is within fit_to's tolerance of the low end: fit_to would refuse it
+    as already there, so the goal line does not call it short (#1787)."""
+    seq = [{"id": "w1", "source": A, "start": 0.0, "end": seconds, "label": "long"}]
+    table = context.MomentTable(list(CANDS), seq)
+    msgs = context.build_messages(
+        table, [], "hi", context.budget(8192), target=120.0, bound="between", high=180.0
+    )
+    goal = f"The sequence is {seconds:.0f} s now {state}"
+    assert goal in msgs[1]["content"]
+
+
 def test_a_sequence_over_a_lower_bound_has_met_it() -> None:
     table = context.MomentTable(list(CANDS), list(SEQ))  # 24 s
     plan = context.budget(8192)

@@ -67,8 +67,11 @@ class Proposing(TurnHost):
             return None, problem
         return self._checked_real(mapped)
 
-    def _checked_real(self, mapped: Any) -> tuple[dict[str, Any] | None, str]:
-        """:meth:`_checked` for ops that already have real ids."""
+    def _checked_real(self, mapped: Any, clears: bool = False) -> tuple[dict[str, Any] | None, str]:
+        """:meth:`_checked` for ops that already have real ids; ``clears``: code's own offer to
+        remove every clip or most of them, for the user to apply (:meth:`_offer_clear`,
+        :meth:`_rebuilt`), which a clear only the model read (:attr:`intent.Intent.clear_model`)
+        allows and the model's own ops never."""
         mapped = _orders_as_adds(mapped, bool(self.project.segments))
         # a guess of look_for goes into the sequence only once view_moment showed it; the user
         # can add it themself from the chat
@@ -99,7 +102,12 @@ class Proposing(TurnHost):
             return None, out.error
         if out.color is None and out.output is None and not any(row["changes"] for row in out.diff):
             return None, "these ops leave the sequence as it is"
-        if p.segments and not out.after and not self.intent.clear:
+        if p.segments and not out.after and not (self.intent.clear or clears):
+            if self.intent.clear_model:  # code offers it at the end of the turn (_offer_clear)
+                return None, (
+                    "these ops remove every clip; the app offers that clear for the user to "
+                    "confirm, so propose no other change"
+                )
             return None, (
                 "these ops remove every clip, but the user did not ask to clear or start over; "
                 "keep the clips that stay and change only what was asked"
@@ -111,7 +119,11 @@ class Proposing(TurnHost):
         planned = planner.plan(out.after or []) if planner is not None else None
         have = length(p.segments, p.edges.plan(p.segments) if p.edges is not None else None)
         wants_less = self._asks_less(have)  # asks for removal
-        if p.segments and 2 * removed >= len(p.segments) and not (self.intent.remove or wants_less):
+        if (
+            p.segments
+            and 2 * removed >= len(p.segments)
+            and not (self.intent.remove or wants_less or clears)
+        ):
             return None, (
                 f"you removed {removed} of {len(p.segments)} clips; the user didn't ask to "
                 "remove any. Keep the clips that are there and add or change only what was asked"
@@ -187,11 +199,21 @@ class Proposing(TurnHost):
                 f"This proposal makes {have:.0f} s; the user asked for about {target:g} s "
                 f"({change:+g} s): add or lengthen clips by the rest and propose again."
             )
+        seconds = self.intent.fit_seconds(have) or target  # a window: its nearer end
         return (
-            f"This proposal makes {have:.0f} s of the {target:.0f} s asked; use "
-            f'{{"op": "fit_to", "seconds": {target:g}}} instead of trims and removes, and propose '
+            f"This proposal makes {have:.0f} s of the {self._asked()} asked; use "
+            f'{{"op": "fit_to", "seconds": {seconds:g}}} instead of trims and removes, and propose '
             "again."
         )
+
+    def _asked(self, spec: str = ".0f") -> str:
+        """The length asked, for a line, its seconds formatted with ``spec``: "120 s", or a
+        window's "120 to 180 s"."""
+        target = self.intent.target_seconds or 0.0
+        high = self.intent.max_seconds
+        if self.intent.length_bound == intent.BETWEEN and high is not None:
+            return f"{target:{spec}} to {high:{spec}} s"
+        return f"{target:{spec}} s"
 
     def _fit_suggestion(self, main: dict[str, Any]) -> dict[str, Any] | None:
         """A "Fit to T s" suggestion for a proposal ``main`` still outside the length asked after
@@ -206,7 +228,8 @@ class Proposing(TurnHost):
             return None
         if not (self._short(main["length"]) or self._over(main["length"])):
             return None
-        fit = {"op": "fit_to", "seconds": target}
+        # a window: its nearer end (short or over, so outside it)
+        fit = {"op": "fit_to", "seconds": self.intent.fit_seconds(main["length"]) or target}
         ops = [op for op in main["ops"] if isinstance(op, dict)]
         # main's adds, moves and settings, its hand trims and removes left to fit_to
         kept = [op for op in ops if op.get("op") not in ("trim", "remove")]
@@ -244,7 +267,10 @@ class Proposing(TurnHost):
         rows = {op.get("id") for op in ops if op.get("op") in ("trim", "remove")}
         if len(rows) <= 1:  # one clip trimmed or removed: the user's cut may be that clip's
             return None
-        checked = self._checked_real([*names, {"op": "shorten", "seconds": cut}, *output])[0]
+        shorten: dict[str, Any] = {"op": "shorten", "seconds": cut}
+        if self.intent.cut_from is not None:  # "the first 30 s": off the start (#1787)
+            shorten["from"] = self.intent.cut_from
+        checked = self._checked_real([*names, shorten, *output])[0]
         if checked is None:
             return None
         p = self.project
@@ -598,7 +624,8 @@ class Proposing(TurnHost):
         """``(low, high)``: the lengths a proposal may have for the length asked (None: no
         bound). About a length: within :data:`TOLERANCE` of it, and for a change to the length
         (:attr:`intent.Intent.length_change`) at least ``1 - TOLERANCE`` of the change; at most: up to it, no lower
-        bound; at least: from it, no upper bound (#1478). ``(None, None)`` without a length."""
+        bound; at least: from it, no upper bound (#1478); a window: its two ends (#1787).
+        ``(None, None)`` without a length."""
         target = self.intent.target_seconds
         if not target:
             return None, None
@@ -607,6 +634,9 @@ class Proposing(TurnHost):
             return None, target
         if bound == intent.AT_LEAST:
             return target, None
+        if bound == intent.BETWEEN and self.intent.max_seconds is not None:
+            # within fit_to's tolerance under the shorter end is in: fit_to stops there
+            return target - tolerance(target), self.intent.max_seconds
         low, high = target * (1 - TOLERANCE), target * (1 + TOLERANCE)
         # a change ("30 s longer"): the edit moves at least 1 - TOLERANCE of it, so the side
         # toward the length before is held to the change, the far side as about (#1787)
@@ -632,17 +662,17 @@ class Proposing(TurnHost):
             return False
         if self.intent.length_bound == intent.AT_MOST:
             return target < have
+        if self.intent.length_bound == intent.BETWEEN and self.intent.max_seconds is not None:
+            return self.intent.max_seconds < have
         return target < have * (1 - TOLERANCE)
 
     def _over_line(self, seconds: float) -> str:
         """The page's line for a proposal sent back for being over the length asked."""
-        target = self.intent.target_seconds or 0.0
-        return f"The proposal was {seconds:.0f} s, over the {target:.0f} s asked; asked again."
+        return f"The proposal was {seconds:.0f} s, over the {self._asked()} asked; asked again."
 
     def _short_line(self, seconds: float) -> str:
         """The page's line for a proposal sent back for being short of the length asked."""
-        target = self.intent.target_seconds or 0.0
-        return f"The proposal was {seconds:.0f} s, short of the {target:.0f} s asked; asked again."
+        return f"The proposal was {seconds:.0f} s, short of the {self._asked()} asked; asked again."
 
     def _kind(self, item: Mapping[str, Any]) -> str:
         """What a moment is, for a fill that has no search to go by: its ``kind``, else its
@@ -679,14 +709,19 @@ class Proposing(TurnHost):
 
     def _offer_clear(self) -> bool:
         """The turn ends with no proposal of the model's to a message that asks to start over
-        or clear the sequence (:attr:`intent.Intent.clear`): offer one that code builds, every
+        or clear the sequence (:attr:`intent.Intent.clear`, or ``clear_model``: the user's Apply
+        confirms a clear only the model read, #1787): offer one that code builds, every
         clip removed, with a suggestion to rebuild from the best moments (:meth:`_rebuilt`).
         False for an advice question, an empty sequence or ops that do not apply (#1368)."""
         p = self.project
-        if not self.intent.clear or self.intent.advice or not p.segments:
+        if (
+            not (self.intent.clear or self.intent.clear_model)
+            or self.intent.advice
+            or not p.segments
+        ):
             return False
         ids = list(dict.fromkeys(s["id"] for s in p.segments))
-        main = self._checked_real([{"op": "remove", "id": i} for i in ids])[0]
+        main = self._checked_real([{"op": "remove", "id": i} for i in ids], clears=True)[0]
         if main is None:
             logger.info("assistant: the code's clear does not apply")
             return False
@@ -712,7 +747,8 @@ class Proposing(TurnHost):
         picks = default_fit.fit_target(moments, target)
         picks.sort(key=lambda c: (str(c["source"]), c["start"]))
         adds = [{"op": "add", "id": c["id"]} for c in picks]
-        checked = self._checked_real([*({"op": "remove", "id": i} for i in ids), *adds])[0]
+        removes = [{"op": "remove", "id": i} for i in ids]
+        checked = self._checked_real([*removes, *adds], clears=True)[0]
         if checked is None:
             return None
         self._noted(checked)
@@ -874,18 +910,27 @@ class Proposing(TurnHost):
             notes.append(self._fit_note(have))
             page.append(self._over_line(have) if self._over(have) else self._short_line(have))
         asked = [_num(op.get("seconds")) for op in fits]
-        off = [
-            x for x in asked if x is not None and abs(x - (target or 0)) > FIT_OFF * (target or 0)
-        ]
+        low, high = self._window() if self.intent.length_bound == intent.BETWEEN else (None, None)
+        if low is not None and high is not None:  # a window: a fit_to outside it
+            off = [x for x in asked if x is not None and not low <= x <= high]
+            right = (target or low) if off and off[0] < low else high  # its ends, as asked
+        else:
+            off = [
+                x
+                for x in asked
+                if x is not None and abs(x - (target or 0)) > FIT_OFF * (target or 0)
+            ]
+            right = target or 0.0
         if target and off and "fit_seconds" not in self._sent_back and intent.fits(self.intent):
             self._sent_back.add("fit_seconds")
             note = (
-                f"The user asked for {target:g} s, not {off[0]:g} s: give "
-                f'{{"op": "fit_to", "seconds": {target:g}}} and propose again.'
+                f"The user asked for {self._asked('g')}, not {off[0]:g} s: give "
+                f'{{"op": "fit_to", "seconds": {right:g}}} and propose again.'
             )
             notes.append(note)
             page.append(
-                f"The proposal fit the edit to {off[0]:g} s, not the {target:g} s asked; asked again."
+                f"The proposal fit the edit to {off[0]:g} s, not the {self._asked('g')} asked; asked "
+                "again."
             )
         # a fit_to op where every length of the message names a part of the video ("trim
         # the first 5 min", "keep only 2:00 to 3:00"): asked once, the second proposal goes through
@@ -916,6 +961,8 @@ class Proposing(TurnHost):
         (at least 120 s: 160 s is inside, 100 s short)."""
         have = main["length"]
         target = self.intent.target_seconds or 0.0
+        if self.intent.length_bound == intent.BETWEEN:  # a window: how far outside it
+            target = self.intent.fit_seconds(have) or have
         return self._over(have), self._short(have), abs(have - target)
 
     def _closest(self) -> tuple[str, dict[str, Any], bool] | None:

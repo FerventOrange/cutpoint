@@ -15,6 +15,7 @@ import pytest
 
 from assistant_helpers import CLAIMS, TURN
 from cutpoint.assistant import intent, session
+from cutpoint.assistant.amounts import tolerance
 
 # -- the length the user asks for ---------------------------------------------------------------
 
@@ -144,15 +145,19 @@ def test_a_clip_length_is_read_apart_from_the_length_of_the_edit(
     read = intent.Intent.from_regex(text)
     assert (read.target_seconds, read.clip_seconds) == (target, clip)
     if clip is not None and "each" not in text and "per" not in text:
-        assert read.length_excluded  # the model's reading of a target is dropped too
+        assert intent.excludes_length(text)  # set aside for cut_seconds
     if target is not None:
-        assert not read.length_excluded
+        assert not intent.excludes_length(text)
 
 
-def test_the_model_reading_keeps_the_clip_length_and_drops_its_target() -> None:
+def test_the_model_reading_of_a_clip_length_stands() -> None:
+    """The model reads a clip's length as one (#1787); the regexes' is the fallback."""
     read = intent.Intent.from_regex("make the second clip 10 seconds")
-    merged = intent.merge(read, intent.Intent(target_seconds=10.0))
+    merged = intent.merge(read, intent.Intent(clip_seconds=10.0))
     assert (merged.target_seconds, merged.clip_seconds) == (None, 10.0)
+    assert intent.merge(read, None).clip_seconds == 10.0
+    both = intent.merge(read, intent.Intent(target_seconds=90.0, clip_seconds=10.0))
+    assert (both.target_seconds, both.clip_seconds) == (90.0, 10.0)
 
 
 def test_a_long_message_with_many_lengths_is_parsed_fast() -> None:
@@ -332,10 +337,8 @@ INTENTS = [
         "make each clip 10 s",
         {
             "edit": True,
-            "length_excluded": True,
             "trim_excluded": True,
             "clip_seconds": 10.0,
-            "change_excluded": True,
         },
     ),  # a clip's, not the video's
     (
@@ -465,15 +468,19 @@ def test_an_export_setting_is_found_by_its_words(text: str, named: bool) -> None
     assert read.output is named and (read.edit or not named)
 
 
-def test_the_model_reading_never_sets_or_clears_the_output_flag() -> None:
+def test_the_model_reading_of_the_output_flag_stands() -> None:
+    """An export ask in any language reaches the export rule (#1787); a reply that left the
+    flag out keeps the regexes'."""
     regex = intent.Intent.from_regex("turn on captions")
-    assert intent.merge(regex, intent.Intent()).output is True
-    plain = intent.Intent.from_regex("hello")
-    assert intent.merge(plain, intent.Intent(output=True)).output is False
+    assert intent.merge(regex, intent.Intent()).output is False
+    assert intent.merge(regex, intent.Intent(unread=("output",))).output is True
+    plain = intent.Intent.from_regex("maak het verticaal met ondertitels")  # invented
+    assert plain.output is False
+    assert intent.merge(plain, intent.Intent(output=True, edit=True)).output is True
 
 
 def test_the_model_advice_does_not_count_against_a_setting_the_regexes_read() -> None:
-    model = intent.Intent(advice=True)
+    model = intent.Intent(advice=True, unread=("output",))
     for regex in (
         intent.Intent(output=True, edit=True),
         intent.Intent(color=True, edit=True),
@@ -721,8 +728,8 @@ def test_the_time_a_message_asks_to_cut_is_read_only_from_one_plain_amount(
     assert intent.cut_seconds(text) == want
     read = intent.Intent.from_regex(text)
     assert read.cut_seconds == want
-    if want is not None:  # the amount is set aside: the model adds no length nor removal to it
-        model = intent.Intent(target_seconds=want, edit=True, remove=True)
+    if want is not None:  # the model's cut stands; its removal does not count on a trim
+        model = intent.Intent(cut_seconds=want, trims_time=True, edit=True, remove=True)
         merged = intent.merge(read, model)
         assert merged.cut_seconds == want
         assert merged.target_seconds is None and not merged.remove
@@ -975,3 +982,99 @@ def test_the_window_of_a_change_holds_the_near_side_to_the_change(
     got = Proposing._window(host)  # type: ignore[arg-type]
     assert got == (pytest.approx(low), pytest.approx(high))
     assert Proposing._short(host, 270.0) is (low > 270.0)  # type: ignore[arg-type]
+
+
+# -- the roles of schema 5 in the rules and the window (#1787) ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("factor", "length", "target"), [(0.5, 240.0, 120.0), (2, 45.0, 90.0), (0.5, 0.0, None)]
+)
+def test_a_share_becomes_about_the_planned_length_times_it(
+    factor: float, length: float, target: float | None
+) -> None:
+    """ "half that": the model copies the share, code works out the length (#1787)."""
+    read = intent.Intent(edit=True, change_factor=factor).with_length(length)
+    assert read.target_seconds == target and read.length_bound == intent.ABOUT
+    assert intent.Intent(target_seconds=60, change_factor=0.5).with_length(240).target_seconds == 60
+
+
+WINDOW = intent.Intent(120.0, max_seconds=180.0, length_bound=intent.BETWEEN)
+
+
+@pytest.mark.parametrize(
+    ("length", "fit"), [(60.0, 120.0), (116.0, 120.0), (117.0, None), (150.0, None), (240.0, 180.0)]
+)
+def test_a_window_fits_to_its_nearer_end_only_outside_it(length: float, fit: float | None) -> None:
+    from cutpoint.assistant import prompting  # noqa: PLC0415
+
+    assert WINDOW.fit_seconds(length) == fit
+    rule = prompting.fit_rule(WINDOW, length)
+    if fit is None:
+        assert rule == ""
+    else:
+        assert rule == prompting.FIT_BETWEEN_RULE.format(low=120, high=180, seconds=fit)
+        assert f'{{"op": "fit_to", "seconds": {fit:g}}}' in rule and "120 to 180 s" in rule
+    assert intent.Intent(90.0).fit_seconds(length) == 90.0
+    assert intent.Intent().fit_seconds(length) is None
+
+
+@pytest.mark.parametrize(
+    ("length", "short", "over", "less"),
+    [
+        (100.0, True, False, False),
+        (117.0, False, False, False),
+        (150.0, False, False, False),
+        (200.0, False, True, True),
+    ],
+)
+def test_a_window_is_its_two_ends_for_the_checks(
+    length: float, short: bool, over: bool, less: bool
+) -> None:
+    from cutpoint.assistant.proposing import Proposing  # noqa: PLC0415
+
+    host = SimpleNamespace(intent=WINDOW)
+    host._window = lambda: Proposing._window(host)  # type: ignore[arg-type]
+    # the shorter end within fit_to's tolerance (#1787)
+    assert Proposing._window(host) == (120.0 - tolerance(120.0), 180.0)  # type: ignore[arg-type]
+    assert Proposing._short(host, length) is short  # type: ignore[arg-type]
+    assert Proposing._over(host, length) is over  # type: ignore[arg-type]
+    assert Proposing._asks_less(host, length) is less  # type: ignore[arg-type]
+
+
+def test_exactly_is_checked_as_about_and_said_in_the_rule() -> None:
+    from cutpoint.assistant import prompting  # noqa: PLC0415
+    from cutpoint.assistant.proposing import Proposing  # noqa: PLC0415
+
+    exact = intent.Intent(90.0, length_bound=intent.EXACTLY)
+    assert prompting.fit_rule(exact, 60.0).startswith("\nThe user asks for exactly 90 s:")
+    host = SimpleNamespace(intent=exact)
+    about = SimpleNamespace(intent=intent.Intent(90.0))
+    assert Proposing._window(host) == Proposing._window(about)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("read", "rule"),
+    [
+        (
+            intent.Intent(cut_seconds=30.0, cut_from="start", trims_time=True),
+            '\nThe user asks to cut 30 s off the start: use {"op": "shorten", "seconds": 30, '
+            '"from": "start"}, not trim or remove; code picks the edges.',
+        ),
+        (
+            intent.Intent(cut_seconds=10.0, cut_from="end", trims_time=True, tightens=True),
+            '\nThe user asks to cut 10 s off the end: use {"op": "shorten", "seconds": 10, '
+            '"from": "end"}, not trim or remove; code picks the edges.',
+        ),
+        (
+            intent.Intent(cut_range=(60.0, 90.5), trims_time=True, tightens=True),
+            '\nThe user asks to cut 60 s to 90.5 s of the video: use {"op": "cut_range", '
+            '"edit_from": 60, "edit_to": 90.5}, not trim or remove.',
+        ),
+        (intent.Intent(cut_range=(60.0, 90.0), advice=True), ""),
+    ],
+)
+def test_a_cut_at_an_end_or_of_a_range_names_its_op(read: intent.Intent, rule: str) -> None:
+    from cutpoint.assistant import prompting  # noqa: PLC0415
+
+    assert prompting.cut_rule(read) == rule
