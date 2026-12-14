@@ -1129,6 +1129,9 @@ def test_a_cut_time_turn_ends_its_rules_with_how_to_cut_the_time() -> None:
         ("shorten clip 3 by 4 seconds", prompting.CUT_RULE_ANY),  # one clip named
         ("trim 5 s off the end of m2", prompting.CUT_RULE_ANY),
         ("take 30 seconds off the end", prompting.CUT_RULE_ANY),
+        # the edge the regexes read, with no reading of the model (#1830)
+        ("trim the first 5 minutes", prompting.CUT_FROM_RULE.format(seconds=300, where="start")),
+        ("trim the last minute", prompting.CUT_FROM_RULE.format(seconds=60, where="end")),
         ("make it 30 s longer", ""),
         ("what would you trim?", ""),  # advice: no edit
     ):  # fmt: skip

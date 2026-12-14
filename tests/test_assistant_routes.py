@@ -94,7 +94,8 @@ def ask(ui_client: TestClient, text: str, segments: list[dict[str, Any]]) -> dic
     [
         {"op": "cut_range", "edit_from": 0, "edit_to": 3},
         {"op": "keep_range", "edit_from": 3, "edit_to": 16},
-        {"op": "shorten", "seconds": 3},
+        # off the start the message names: an even shorten is sent back (#1830)
+        {"op": "shorten", "seconds": 3, "from": "start"},
         {"op": "fit_to", "seconds": 12},
     ],
     ids=["cut_range", "keep_range", "shorten", "fit_to"],

@@ -555,12 +555,13 @@ _CLAUSE_BREAK = re.compile(r"[,;:.!?]|(?<![\w-])(?:but|just|instead|rather|then)
 
 def _wanted(pattern: re.Pattern[str], text: str) -> bool:
     """Whether ``pattern`` matches ``text`` somewhere that the words before it do not negate."""
-    for m in pattern.finditer(text):
-        # only the clause the match is in: a "no" before a comma or "but" is not about it
-        before = _CLAUSE_BREAK.split(text[max(0, m.start() - 40) : m.start()])[-1]
-        if not _NEG.search(before):
-            return True
-    return False
+    return any(not _negated(text, m.start()) for m in pattern.finditer(text))
+
+
+def _negated(text: str, start: int) -> bool:
+    """Whether the words before ``start`` in ``text`` negate what starts there; only the clause
+    it is in: a "no" before a comma or "but" is not about it."""
+    return bool(_NEG.search(_CLAUSE_BREAK.split(text[max(0, start - 40) : start])[-1]))
 
 
 def wants_clear(text: str) -> bool:
@@ -1377,6 +1378,29 @@ _NOT_A_CUT = re.compile(
 )
 
 
+# The edge a cut of time comes off, as the model reads change_from ("trim the first 5 minutes": 300
+# s off the start, "trim the last minute": 60 s off the end): before the length cut, or with no
+# number before one minute or second, not more ("the last minute and a half", "the first minute
+# or two")
+_CUT_EDGE = re.compile(r"\bthe\s+(?:(first|opening)|last|final|closing)\s+$", re.I)
+_CUT_EDGE_ONE = re.compile(
+    r"\bthe\s+(?:(first|opening)|last|final|closing)\s+(?:(minute|min)|second|sec)\b"
+    rf"(?!\s+(?:and|or)\s+(?:a\s+half\b|two\b|three\b|\d|{_NUM}{_UNIT}))",
+    re.I,
+)
+# A part of the video after the edge's length: the first 5 minutes of a part, not of the whole
+# edit ("of the intro", "in the second half", "out of the middle part"; not "of the video")
+_EDGE_OF_PART = re.compile(
+    r"\s+(?:of|in|from|out\s+of)\s+"
+    rf"(?!(?:the|this|that|my|our|your)\s+(?:whole\s+|entire\s+|full\s+)?{_VIDEO}\b|it\b)",
+    re.I,
+)
+# The clause an edge is read in ("keep the last minute, trim the rest", "keep the first 5 minutes
+# and trim the rest": the edge is the keep's, not the trim's)
+_EDGE_CLAUSE = re.compile(r"[,;:.!?]|\b(?:and|then|but|instead|rather)\b", re.I)
+_KEEPS = re.compile(r"\bkeep\w*\b", re.I)
+
+
 def cut_seconds(text: str) -> float | None:
     """The seconds an English message asks to take off the sequence ("trim 30 seconds" 30, "cut
     2 minutes from the intro" 120, "trim the first 5 minutes" 300, "shorten it by 20 seconds"
@@ -1385,7 +1409,37 @@ def cut_seconds(text: str) -> float | None:
     "longer", "each clip"), no clock time and exactly one length in English units that is
     neither a clip's ("10 s clips", "m3 by 10 s") nor a moment's place ("trim the clip at 3
     minutes"), and no clip named anywhere (:func:`names_one_clip`). It goes in that late rule, and a proposal that trims or removes instead gets
-    a suggestion to shorten by it (``Proposing._cut_suggestion``)."""
+    a suggestion to shorten by it (``Proposing._cut_suggestion``). "The last minute" or "the
+    first second" alone is one (:func:`cut_edge`)."""
+    return _cut(text)[0]
+
+
+def cut_edge(text: str) -> str | None:
+    """Where the time :func:`cut_seconds` reads comes off the edit, as the model reads
+    ``change_from``: :data:`START` for "the first" or "the opening" right before its length
+    ("trim the first 5 minutes", "trim the first minute"), :data:`END` for "the last", "the
+    final" or "the closing" ("trim the last 30 seconds", "trim the last minute"), else None (also
+    when the words before it negate the edge, or another edge of the video is named:
+    "trim the first 5 minutes and the last minute"). Without a reading of the model it makes
+    the ``shorten`` send-back for a part named (``Proposing._outside_edge``, #1830)."""
+    return _cut(text)[1]
+
+
+def _edge_asked(text: str, start: int, end: int) -> bool:
+    """Whether the edge of :func:`_cut` from ``start`` (its "the") to ``end`` (its length) is
+    the cut's: a trim or cut verb before it in its clause, no keep there, no negation and no part
+    of the video after it ("of the intro")."""
+    clause = _EDGE_CLAUSE.split(text[:start])[-1]
+    return (
+        bool(_TRIMS.search(clause))
+        and not _KEEPS.search(clause)
+        and not _negated(text, start)
+        and not _EDGE_OF_PART.match(text, end)
+    )
+
+
+def _cut(text: str) -> tuple[float | None, str | None]:
+    """(:func:`cut_seconds`, :func:`cut_edge`) of ``text``."""
     if (
         not (trims_time(text) and _TRIMS.search(text))
         or wants_removal(text)
@@ -1395,10 +1449,17 @@ def cut_seconds(text: str) -> float | None:
         or _ANY_CLOCK.search(text)
         or names_one_clip(text)
     ):
-        return None
+        return None, None
     found = list(_NUM_UNIT.finditer(text))
+    edges = list(_EDGE_UNIT.finditer(text))  # "the last minute": a length with no number
+    if not found and len(edges) == 1:
+        one = _CUT_EDGE_ONE.match(text, edges[0].start())
+        # pauses asked: their rule stands ("trim the first minute, then tighten the rest")
+        if one is None or not _edge_asked(text, one.start(), one.end()) or tightens(text):
+            return None, None
+        return (60.0 if one.group(2) else 1.0), (START if one.group(1) else END)
     if len(found) != 1:
-        return None
+        return None, None
     m = found[0]
     before = text[max(0, m.start() - _LOOKBACK) : m.start()]
     minutes = m.group(2).lower().startswith("m")
@@ -1408,8 +1469,16 @@ def cut_seconds(text: str) -> float | None:
         or _PER_CLIP_AFTER.match(text, m.end())
         or (not minutes and _clips_before(before))
     ):
-        return None
-    return _count(m.group(1)) * (60 if minutes else 1)
+        return None, None
+    seconds = _count(m.group(1)) * (60 if minutes else 1)
+    edge = _CUT_EDGE.search(before, _last_words(before, 2))
+    if (
+        edge is None
+        or edges
+        or not _edge_asked(text, m.start() - len(before) + edge.start(), m.end())
+    ):
+        return seconds, None
+    return seconds, (START if edge.group(1) else END)
 
 
 def clip_seconds(text: str) -> float | None:
@@ -1577,6 +1646,7 @@ class Intent:
     def from_regex(cls, text: str) -> Intent:
         """The intent of ``text`` read by the English regexes of this module."""
         length = length_ask(text)
+        cut, cut_from = _cut(text)
         return cls(
             target_seconds=length[0] if length else None,
             length_bound=length[1] if length else ABOUT,
@@ -1593,7 +1663,8 @@ class Intent:
             asks=asks_question(text),
             trim_excluded=excludes_removal(text),
             trims_time=trims_time(text),
-            cut_seconds=cut_seconds(text),
+            cut_seconds=cut,
+            cut_from=cut_from,
             # a length of the whole video wins (clip_seconds), read once
             clip_seconds=None if length else _clip_length(text),
             tightens=tightens(text),
