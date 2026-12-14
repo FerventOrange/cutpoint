@@ -255,6 +255,23 @@ def test_a_turn_gives_the_model_the_exported_lengths() -> None:
 # -- a proposal that falls short of the asked length is sent back once -----------------------------
 
 
+def test_the_length_send_back_tells_the_model_to_keep_the_proposals_other_ops() -> None:
+    """#1817: a retry of only fit_to lost the export setting, so the note says to keep the rest."""
+    fake = FakeProvider(
+        [
+            propose(
+                "Add the laugh, export vertical",
+                {"op": "add", "id": "m1"},
+                {"op": "set_output", "vertical": True},
+            )
+        ]
+        * 4
+    )
+    run(fake, "make it 240 s and export vertical")
+    sent_back = fake.requests[1]["messages"][-1]["content"]
+    assert "keep your other ops (such as set_output" in sent_back
+
+
 def test_a_proposal_short_of_the_asked_length_is_sent_back_once_naming_fit_to_then_taken() -> None:
     """#1370: the one length send-back tells the model to use fit_to; a second proposal that
     still misses the length is taken (the closest) and topped up by code."""
@@ -265,7 +282,8 @@ def test_a_proposal_short_of_the_asked_length_is_sent_back_once_naming_fit_to_th
     sent_back = fake.requests[1]["messages"][-1]["content"]
     assert (
         'makes 34 s of the 240 s asked; use {"op": "fit_to", "seconds": 240} instead of trims '
-        "and removes, and propose again." in sent_back
+        "and removes, keep your other ops (such as set_output, adds and moves), and propose "
+        "again." in sent_back
     )
     assert kinds(turn) == ["rejected", "proposal"]  # the second is accepted
     assert "was 34 s, short of the 240 s" in turn.view()["events"][0]["text"]
@@ -2486,6 +2504,15 @@ def test_a_fit_to_far_off_the_length_asked_is_sent_back_once_naming_it() -> None
     assert 'The user asked for 20 s, not 12 s: give {"op": "fit_to", "seconds": 20}' in sent
     assert turn.view()["events"][0]["text"] == (
         "The proposal fit the edit to 12 s, not the 20 s asked; asked again."
+    )
+    both = propose(
+        "Fit it", {"op": "fit_to", "seconds": 12}, {"op": "set_output", "vertical": True}
+    )
+    fake_both = FakeProvider([both, both])
+    run(fake_both, "make it 20 s and export vertical")
+    assert (
+        "keep your other ops (such as set_output"
+        in fake_both.requests[1]["messages"][-1]["content"]
     )
     near = propose("Fit it", {"op": "fit_to", "seconds": 18})  # within 15%: taken
     assert kinds(run(FakeProvider([near]), "make it 20 s")) == ["proposal"]
