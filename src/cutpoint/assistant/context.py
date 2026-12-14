@@ -1113,6 +1113,8 @@ def build_messages(
     images: bool = False,
     target: float | None = None,
     bound: str = "about",
+    high: float | None = None,
+    fit: bool = True,
     late_rules: str = "",
     files: list[dict[str, str]] | None = None,
     folder: str | None = None,
@@ -1129,8 +1131,11 @@ def build_messages(
         json_tools: Tool names, when the model answers in JSON mode instead of tool calls.
         images: Whether view_moment is offered, so the rules say it shows frames.
         target: The length in seconds the user asked for, if any (:func:`intent.target_seconds`).
-        bound: How ``target`` bounds the sequence: ``about``, ``at_most`` or ``at_least``
-            (:data:`intent.BOUNDS`).
+        bound: How ``target`` bounds the sequence: ``about``, ``at_most``, ``at_least``,
+            ``exactly`` (:data:`intent.BOUNDS`) or ``between`` (``target`` to ``high``).
+        high: The longer end of a window the user asked for (``between``), else None.
+        fit: Whether the goal line names ``fit_to`` for ``target``; false for a change too
+            small for it to make (:func:`intent.fits`, #1787).
         late_rules: Rules that follow all others (look_for, view_moment), measured with them.
         files: The project's files the model may name (:func:`project_files`).
         folder: The absolute project folder, only for a model on this machine (never a hosted
@@ -1188,7 +1193,18 @@ def build_messages(
     if any(c.get("pool") == "visual" for c in table.candidates.values()):
         scores += ", but 0-10 for the visual pool (kind view, crew or cruise)"
     goal = ""
-    if target is not None:
+    if target is not None and bound == "between" and high is not None:
+        now = sequence_length(table)
+        # the low end with fit_to's tolerance: it refuses a length that close as already there
+        low = target - amounts.tolerance(target)
+        gap = target - now if now < low else high - now if now > high else 0.0
+        state = f"{abs(gap):.0f} s {'short' if gap > 0 else 'over'}" if abs(gap) >= 1 else "within"
+        goal = (
+            f"The user asked for {target:.0f} to {high:.0f} s. The sequence is {now:.0f} s now "
+            f"({state}); a proposal must stay within that range"
+            f"{' (fit_to does it)' if fit else ''}.\n"
+        )
+    elif target is not None:
         gap = target - sequence_length(table)
         state = f"{abs(gap):.0f} s {'short' if gap > 0 else 'over'}" if abs(gap) >= 1 else "met"
         if bound == "at_most" and gap >= 0:  # under an upper bound is within it, not short
@@ -1198,11 +1214,12 @@ def build_messages(
         asked, must = {
             "at_most": ("at most", "stay within that length"),
             "at_least": ("at least", "reach that length"),
+            "exactly": ("exactly", "reach that length"),
         }.get(bound, ("about", "reach that length"))
         goal = (
             f"The user asked for {asked} {target:.0f} s. The sequence is "
-            f"{sequence_length(table):.0f} s now ({state}); a proposal must {must} (fit_to does "
-            "it).\n"
+            f"{sequence_length(table):.0f} s now ({state}); a proposal must {must}"
+            f"{' (fit_to does it)' if fit else ''}.\n"
         )
     context = (
         f"The current sequence and the project's moments ({scores}; seq is the moment's "

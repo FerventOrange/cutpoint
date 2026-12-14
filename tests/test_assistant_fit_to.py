@@ -381,9 +381,10 @@ def test_a_fit_kept_from_before_a_removal_budget_takes_none_of_its_pins(monkeypa
 )
 def test_edge_trim_and_range_wording_is_no_length_of_the_edit(text: str) -> None:
     regex = intent.Intent.from_regex(text)
-    assert regex.target_seconds is None and regex.length_excluded
-    model = intent.Intent(target_seconds=300.0)
-    assert intent.merge(regex, model).target_seconds is None
+    assert regex.target_seconds is None and intent.excludes_length(text)
+    # the fallback reads no length; a reading's own stands (#1787), none here
+    assert intent.merge(regex, None).target_seconds is None
+    assert intent.merge(regex, intent.Intent(edit=True)).target_seconds is None
 
 
 @pytest.mark.parametrize(
@@ -403,7 +404,7 @@ def test_edge_trim_and_range_wording_is_no_length_of_the_edit(text: str) -> None
 )
 def test_a_length_of_the_whole_edit_still_is_one(text: str) -> None:
     regex = intent.Intent.from_regex(text)
-    assert not regex.length_excluded
+    assert not intent.excludes_length(text)
     assert intent.merge(regex, intent.Intent(target_seconds=300.0)).target_seconds == 300.0
 
 
@@ -615,7 +616,11 @@ def test_keep_wording_reads_the_range_kept(text: str, kept: tuple[float, float])
     assert intent.kept_range(text) == kept
     regex = intent.Intent.from_regex(text)
     assert regex.keep_range == kept
-    assert intent.merge(regex, intent.Intent(edit=True)).keep_range == kept
+    # the fallback's range; with a reading the model's (#1787), the regexes' where it left
+    # the range out
+    assert intent.merge(regex, None).keep_range == kept
+    unread = ("range_action", "range_from", "range_to")
+    assert intent.merge(regex, intent.Intent(edit=True, unread=unread)).keep_range == kept
 
 
 @pytest.mark.parametrize(
@@ -703,7 +708,10 @@ def test_change_and_per_clip_wording_names_no_part_so_a_fit_to_is_not_sent_back(
 def test_edge_and_range_wording_names_a_part(text: str) -> None:
     regex = intent.Intent.from_regex(text)
     assert regex.names_part
-    assert intent.merge(regex, intent.Intent(target_seconds=300.0)).names_part
+    assert intent.merge(regex, None).names_part
+    # with a reading the model's (#1787): a range or a cut at an end it read
+    part = intent.Intent(keep_range=(120.0, 180.0), names_part=True)
+    assert intent.merge(regex, part).names_part
 
 
 def test_the_page_line_of_the_edge_send_back_is_plain() -> None:

@@ -42,9 +42,10 @@ def test_every_case_names_only_known_fields() -> None:
 
 
 def test_bound_and_color_cases_are_read_against_the_merge() -> None:
-    from cutpoint.assistant.intent import AT_MOST, BOUNDS  # noqa: PLC0415
+    from cutpoint.assistant.intent import AT_MOST, BOUNDS, EXACTLY  # noqa: PLC0415
 
-    assert {f.get("length_bound", "about") for _t, f in ie.CASES} == set(BOUNDS)
+    # "exactly" is scored with the roles (ROLE_CASES)
+    assert {f.get("length_bound", "about") for _t, f in ie.CASES} == set(BOUNDS) - {EXACTLY}
     assert any(f.get("color") for _t, f in ie.CASES)
     cases = [
         ("keep it under 90 seconds", {"target_seconds": 90, "length_bound": AT_MOST, "edit": True})
@@ -52,3 +53,79 @@ def test_bound_and_color_cases_are_read_against_the_merge() -> None:
     reader = Reader({cases[0][0]: Intent(90.0, edit=True, length_bound=AT_MOST)})
     data = ie.summary(ie.read_all(reader, cases))
     assert data["fields"]["length_bound"]["merged"] == 1.0 and data["wrong"] == []
+
+
+# -- the roles of schema 5 (#1787) --------------------------------------------------------------
+
+
+def test_every_role_case_names_only_known_roles_and_sets() -> None:
+    assert {c[0] for c in ie.ROLE_CASES} == {"B", "H", "D3"}
+    assert sum(c[0] == "B" for c in ie.ROLE_CASES) == 72
+    assert sum(c[0] == "H" for c in ie.ROLE_CASES) == 44
+    texts = [c[3] for c in ie.ROLE_CASES if c[0] == "D3"]
+    assert texts == ["make it 30 s longer", "mach es eine Minute kürzer"]  # kept from before
+    for _set, _cat, _lang, _text, want in ie.ROLE_CASES:
+        assert set(want) <= set(ie.ROLE_FIELDS)
+    # the owner's rulings: a share and a window, read as such, no middle
+    rows = {c[3]: c[4] for c in ie.ROLE_CASES}
+    assert rows["it's 4 minutes right now, can it be half that?"]["factor"] == 0.5
+    assert rows["keep it between 2 and 3 minutes"]["window"] == (120, 180)
+    # every span ("2-3 min") is a window: no row scores a middle as right
+    assert not [c[3] for c in ie.ROLE_CASES if isinstance(c[4].get("target"), tuple)]
+
+
+def test_each_role_reading_is_scored_on_the_fields_its_row_names() -> None:
+    cases = [
+        ("B", "scope", "en", "keep it between 2 and 3 minutes", {"window": (120, 180)}),
+        (
+            "B",
+            "numbers",
+            "es",
+            "quita los 20 segundos finales",
+            {"change": -20, "change_from": "end"},
+        ),
+        ("H", "ops", "nl", "zet het rechtop", {"output": True}),
+        ("H", "scope", "it", "dimezzalo", {"factor": 0.5, "target": None}),
+        ("H", "scope", "de", "nur 1:00 bis 1:30", {"range": ("keep", 60, 90)}),
+    ]
+    from cutpoint.assistant.intent import BETWEEN  # noqa: PLC0415
+
+    reader = Reader(
+        {
+            cases[0][3]: Intent(120.0, max_seconds=180.0, length_bound=BETWEEN, edit=True),
+            cases[1][3]: Intent(cut_seconds=20.0, cut_from="end", trims_time=True),
+            cases[2][3]: Intent(output=True, edit=True),
+            cases[3][3]: Intent(change_factor=0.5, edit=True),
+            cases[4][3]: Intent(keep_range=(60.4, 90.0), names_part=True),  # within 1 s
+        }
+    )
+    rows = ie.read_roles(reader, cases)
+    data = ie.role_summary(rows)
+    assert all(r.right("model") and r.right("merged") for r in rows)
+    assert data["fields"]["window"] == {"rows": 1, "model": 1, "regex": 0, "merged": 1}
+    assert data["fields"]["output"]["regex"] == 0
+    assert data["groups"]["B"] == {"rows": 2, "model": 2, "regex": 0, "merged": 2}
+    assert data["groups"]["H/other"]["rows"] == 3 and data["wrong"] == []
+    # no reading: the regexes' alone, and the misses are listed
+    data = ie.role_summary(ie.read_roles(Reader({}), cases))
+    assert data["fields"]["factor"]["model"] == 0 and len(data["wrong"]) == 5
+
+
+@pytest.mark.parametrize(
+    ("field", "got", "want", "right"),
+    [
+        ("target", 150.0, (120, 180), True),
+        ("target", 100.0, (120, 180), False),
+        ("target", None, (120, 180), False),
+        ("change", -59.0, -60, True),
+        ("change", 60.0, -60, False),
+        ("range", ("cut", 60.5, 89.5), ("cut", 60, 90), True),
+        ("range", ("keep", 60.0, 90.0), ("cut", 60, 90), False),
+        ("window", (120.0, 180.0), (120, 180), True),
+        ("pauses", "dead_air", "none", False),
+    ],
+)
+def test_a_role_agrees_within_its_tolerance(
+    field: str, got: object, want: object, right: bool
+) -> None:
+    assert ie.role_agrees(field, got, want) is right
