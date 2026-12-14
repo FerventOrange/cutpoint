@@ -250,6 +250,59 @@ class Proposing(TurnHost):
             checked.pop(key, None)
         return self._numbered("s", f"Cut exactly {cut:g} s. {line}".strip(), checked)
 
+    def _keep_built(self, ops: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """The proposal code builds for the range the message keeps
+        (:attr:`intent.Intent.keep_range`, #1788) from a proposal's ``ops`` (none when the model
+        proposed nothing): a ``keep_range`` op at those edit times, after the rename ops of clips
+        in the sequence, then the color ops and the remove and move ops of clips the keep leaves
+        (dropped together when they do not apply after it), then the set_output op when the
+        message asks for an export setting. None when nothing is kept or it does not apply."""
+        kept = self.intent.keep_range
+        if kept is None:
+            return None
+        present = {s["id"] for s in self.project.segments}
+        names = [op for op in ops if op.get("op") == "rename" and op.get("id") in present]
+        output = [op for op in ops if op.get("op") == "set_output"] if self.intent.output else []
+        keep = {"op": "keep_range", "edit_from": kept[0], "edit_to": kept[1]}
+        bare = self._checked_real([*names, keep, *output])[0]
+        if bare is None:
+            return None
+        alive = {r["id"] for r in bare["after"] or []}
+        carried = [
+            op
+            for op in ops
+            if op.get("op") == "color"
+            or (op.get("op") in ("remove", "move") and op.get("id") in alive)
+        ]
+        full = self._checked_real([*names, keep, *carried, *output])[0] if carried else None
+        return full or bare
+
+    def _kept(self, main: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """``(summary, proposal)``: :meth:`_keep_built` from the proposal ``main`` in its place,
+        when ``main`` misses the range the message keeps: it has no keep_range at those times
+        (its edges or their aliases within :data:`WORD_EDGE_S`, as :meth:`_at_words` may move an
+        edge onto a word) or its length is not within :func:`amounts.tolerance` of code's; a
+        local model answers "keep only 2:00 to 3:00" with a cut_range of that part. None when
+        nothing is kept, ``main`` keeps it or code's keep_range does not apply."""
+        kept = self.intent.keep_range
+        ops = [op for op in main["ops"] if isinstance(op, dict)]
+        checked = self._keep_built(ops)
+        if kept is None or checked is None:
+            return None
+        at = any(
+            op.get("op") == "keep_range"
+            and (edges := _range_edges(op)) is not None
+            and all(
+                abs(x - want) <= WORD_EDGE_S + 1e-6 for x, want in zip(edges, kept, strict=True)
+            )
+            for op in ops
+        )
+        span = kept[1] - kept[0]
+        if at and abs(main["length"] - checked["length"]) <= tolerance(span) + 0.05:
+            return None
+        logger.info("assistant: the proposal missed the range kept; code's keep_range offered")
+        return "Kept only the part you named.", checked
+
     def _at_words(self, ops: Any, moments: list[dict[str, Any]]) -> Any:
         """``ops`` with each add or trim edge (in seconds or as a delta) within
         :data:`WORD_EDGE_S` of a find_words hit edge (this message's or an earlier one's) moved
@@ -364,6 +417,18 @@ class Proposing(TurnHost):
                 problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
         main = proposed
+        if (kept := self._kept(main)) is not None:  # code's keep_range in place of a miss
+            summary, main = kept  # with its own line only: no fill or pacing of code's op
+            note = self._edge_note(main, MAX_SUMMARY - len(summary) - 1)
+            self._noted(main)
+            summary = f"{summary} {note}".strip()
+            self._unanswered = None
+            if answer and self.intent.asks:  # the answer to a question asked with the edit
+                self._emit({"kind": "reply", "text": answer})
+            self._emit(
+                {"kind": "proposal", **self._numbered("p", summary, main), "suggestions": []}
+            )
+            return "", True
         gap = summary_gap(summary, main["diff"], main.get("color"), main.get("output"))
         if wrong := self._length_gap(summary, main, lambda: self._other_lengths(main)):
             gap = f"{gap} {wrong}" if gap else wrong
@@ -860,14 +925,32 @@ class Proposing(TurnHost):
     def _offer_end(self) -> bool:
         """At the end of a turn with no proposal, offer the first of: the proposal sent back for
         its answer (:meth:`_offer_unanswered`), the closest one sent back for its length
-        (:meth:`_offer_fallback`), the clear asked for (:meth:`_offer_clear`; before the fill,
-        which would keep the clips) and the fill (:meth:`_offer_own`). False for none."""
+        (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the clear
+        asked for (:meth:`_offer_clear`; before the fill, which would keep the clips) and the
+        fill (:meth:`_offer_own`). False for none."""
         return (
             self._offer_unanswered()
             or self._offer_fallback()
+            or self._offer_keep()
             or self._offer_clear()
             or self._offer_own()
         )
+
+    def _offer_keep(self) -> bool:
+        """The turn ends with no proposal of the model's to a message that keeps a range of the
+        edit (:attr:`intent.Intent.keep_range`): offer the keep_range code builds
+        (:meth:`_keep_built`; #1788). As the clear and the fill, without the model's text, which
+        may contradict it. False for an advice question or when it does not apply."""
+        if self.intent.advice:
+            return False
+        main = self._keep_built([])
+        if main is None:
+            return False
+        note = self._edge_note(main, MAX_SUMMARY)
+        self._noted(main)
+        summary = f"Kept only the part you named (the assistant didn't propose an edit). {note}"
+        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
+        return self._emit({**event, "suggestions": []})
 
     def _offer_unanswered(self) -> bool:
         """Show the proposal that was sent back only for its answer, when the turn would end
@@ -992,6 +1075,19 @@ def _source_of(name: Any, table: context.MomentTable, n: int) -> tuple[str | Non
     if hits:
         return None, f"op {n}: several sources are named {name!r}: use one of {listed}"
     return None, f"op {n}: add_range needs file, one of the project's files ({listed})"
+
+
+def _range_edges(op: dict[str, Any]) -> tuple[float, float] | None:
+    """``(edit_from, edit_to)`` of a range ``op``, read with the aliases
+    ``Proposing._range_at_words`` takes (``from``/``start``, ``to``/``end``); None when one is
+    missing."""
+    found: list[float] = []
+    for key, aliases in (("edit_from", ("from", "start")), ("edit_to", ("to", "end"))):
+        x = next((_num(op.get(k)) for k in (key, *aliases) if op.get(k) is not None), None)
+        if x is None:
+            return None
+        found.append(x)
+    return found[0], found[1]
 
 
 def _fits(ops: Any) -> list[dict[str, Any]]:
