@@ -1034,9 +1034,9 @@ class Proposing(TurnHost):
         sequence as planned now. Clips another op of ``main`` names by id are not counted.
 
         False when the message names no edge, for a shorten of each clip (``from: each`` or
-        ``to``), and when every shorten already is the one the send-back asks for (that edge,
-        no ids, ``cut_seconds`` within the tolerance): it may reach further past exact rows, and
-        a tighten or the neighbours code pins change other clips."""
+        ``to``), and when the proposal's one shorten is the one the send-back asks for (that
+        edge, no ids, ``cut_seconds`` within the tolerance): it may reach further past exact
+        rows, and a tighten or the neighbours code pins change other clips."""
         side, seconds = self.intent.cut_from, self.intent.cut_seconds
         ops = [op for op in main["ops"] if isinstance(op, dict)]
         shortens = [
@@ -1056,7 +1056,8 @@ class Proposing(TurnHost):
                 and abs(given - seconds) <= tolerance(seconds)
             )
 
-        if all(asked(op) for op in shortens):
+        every = [op for op in ops if op.get("op") == "shorten"]  # a second one cuts on
+        if len(every) == 1 and asked(every[0]):
             return False
         p = self.project
         rows = p.segments

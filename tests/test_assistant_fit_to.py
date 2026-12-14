@@ -578,6 +578,25 @@ FIRST_MINUTE = intent.Intent(
     cut_seconds=60.0, cut_from="start", trims_time=True, names_part=True, edit=True
 )
 FROM_START_300 = {"op": "shorten", "seconds": 300, "from": "start"}
+R120 = {"op": "shorten", "seconds": 120, "from": "start"}
+
+
+@pytest.mark.parametrize(
+    ("reading", "ops_"),
+    [
+        (FIRST_5_MIN, [FROM_START_300, {"op": "shorten", "seconds": 2, "from": "each"}]),
+        (FIRST_5_MIN, [FROM_START_300, {"op": "shorten", "to": 45}]),
+        (FIRST_120, [R120, R120]),  # the second cuts k4 and k5, past the first 120 s
+    ],
+)
+def test_the_shorten_asked_with_another_shorten_is_sent_back(
+    reading: intent.Intent, ops_: list[dict[str, Any]]
+) -> None:
+    fake, turn = _part_turn("trim the first 5 minutes", reading, _proposed(*ops_), _proposed(*ops_))
+    assert turn.status == "done", turn.error
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert sent.startswith("shorten changed clips outside the "), sent
+    assert _kinds(turn) == ["rejected", "proposal"]
 
 
 @pytest.mark.parametrize(
