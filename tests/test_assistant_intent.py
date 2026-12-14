@@ -311,6 +311,7 @@ DIALOGUE = [
     ("no music. add some dialogue", True),
     ("a funny moment", False),
     ("no dialogue, break up the skiing", False),
+    ("why no dialogue?", True),  # a "why" question asks for it (#1750)
     ("never add banter", False),
     ("without any commentary", False),
     ("the talker is wrong", False),
@@ -370,6 +371,7 @@ INTENTS = [
         ("please do not remove all clips", False),
         ("no need to start over", False),
         ("never clear the timeline", False),
+        ("why don't we start over?", True),  # a suggestion, not a refusal
     ],
 )
 def test_a_negated_clear_reads_no_clear(text: str, clear: bool) -> None:
@@ -385,6 +387,16 @@ def test_a_negated_clear_reads_no_clear(text: str, clear: bool) -> None:
         ("no need to begin again", False),  # only the clear pattern matches: negated
         ("don't empty the sequence", False),
         ("I do not want to start fresh", False),
+        ("don't remove the intro", False),  # #1750
+        ("please do not remove all clips", False),
+        ("never clear the timeline", False),
+        ("don't start over", False),
+        ("I do not want to start over", False),
+        ("don't remove the intro, remove the outro", True),  # the "don't" is in another clause
+        ("remove the intro", True),
+        ("why not remove the last clip", True),  # a suggestion, not a refusal
+        ("why don't you remove clip 2", True),
+        ("why don't we remove the intro?", True),
     ],
 )
 def test_a_negated_clear_unlocks_no_removal(text: str, remove: bool) -> None:
@@ -692,6 +704,7 @@ CUT_SECONDS = [
     ("cut it to 2 minutes", None),  # the video's length: a target
     ("make it 30 s longer", None),  # lengthens
     ("trim the intro and add 20 s of the jump", None),
+    ("trim 30 seconds, don't remove any clips", 30.0),  # #1750: a negated removal
 ]
 
 
@@ -715,6 +728,20 @@ def test_intent_from_regex(msg, want):
 
 
 # -- a full-width or Arabic question mark ends a question too (#1549) --------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "advice"),
+    [
+        ("can you keep only 0:30 to 1:00?", False),
+        ("could you keep only 2:00 to 3:00?", False),
+        ("should I keep only 0:30 to 1:00?", True),  # an advice word opens it
+    ],
+)
+def test_a_question_that_asks_to_keep_a_range_is_no_advice(text: str, advice: bool) -> None:
+    assert intent.asks_advice(text) is advice
+    assert intent.Intent.from_regex(text).advice is advice
+
 
 QUESTION_ENDS = ["\uff1f", "\u061f", "\uff1f  ", "\u061f\n"]
 

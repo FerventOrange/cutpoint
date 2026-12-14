@@ -731,6 +731,7 @@ def test_every_pause_shrinks_the_sentence_gaps_too() -> None:
         ("remove clip 3", False),
         ("keep the pauses, just drop the weakest clip", False),
         ("don't remove the pauses", False),
+        ("why not tighten it", True),  # a suggestion, not a refusal (#1750)
         ("tighten it by 20 s", False),  # a length to cut: shorten
         ("trim the silence at the start of clip 2", False),  # a clip's edge: trim
         ("make it tighter", False),
