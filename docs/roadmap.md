@@ -52,10 +52,14 @@ timeline
                    : AI Chat reads requests in other languages
                    : Cache size control and self-checks
                    : Hardening pass across CLI and UI
+        2026-12-14 : 0.7.0 AI Chat fits the edit to a length
+                   : AI Chat reads requests in more languages, with range cuts and renames
+                   : Kill feeds and HUD read on more footage
+                   : Self-checks warn when the kill feed reads little
     section Next
         Zero config : Detection and scoring need no settings
-        Speed : Faster scene detection on game footage
-                         : Intel QSV and Apple VideoToolbox encode and decode
+                    : Ranking changes wait for labelled footage, a small labelling pilot first (score per second is the first change to test)
+        Speed : Intel QSV and Apple VideoToolbox encode and decode
         Requests steer scoring : Re-rank from a request
                                : Assistant-made styles
         AI Chat and agents : Chat runs commands you approve
@@ -63,12 +67,11 @@ timeline
                            : One-click edit with a request and clip order chosen by a model
                            : llama.cpp provider, word-level trims, voice and attachments
                            : Editable transcript
-                           : Precise editing tools for the chat
-        More footage : Gaming beyond kills, goal banners, round score on long recordings, visual explosion signal
+                           : Hosted AI Chat check is pending
+        More footage : Kill-feed parser fixes are paused until kill-level labels exist
+                     : Gaming beyond kills, round score on long recordings, visual explosion signal
                      : 360 polish, GPU remap, manual framing, clean-up pass, mixed folders
                      : Color matching between clips
-                     : Game profiles discovered from the footage
-                     : Broadcast graphics and overlays read correctly (scoreboards, gauges, lower-thirds)
     section Goal
         Universal : Category per source
                   : Audio-only podcasts
@@ -79,9 +82,9 @@ timeline
 
 Issues behind the Next bands:
 
-- Zero config: [#901](https://github.com/FerventOrange/cutpoint/issues/901) (agents and CLI on auto), [#904](https://github.com/FerventOrange/cutpoint/issues/904) (lite).
-- Speed: [#730](https://github.com/FerventOrange/cutpoint/issues/730) (scene detection), [#448](https://github.com/FerventOrange/cutpoint/issues/448) (QSV and VideoToolbox).
-- AI Chat and agents: [#706](https://github.com/FerventOrange/cutpoint/issues/706) (Chat runs commands, controls the UI), [#708](https://github.com/FerventOrange/cutpoint/issues/708) (llama.cpp provider, word-level trims, voice, attachments), [#260](https://github.com/FerventOrange/cutpoint/issues/260) (editable transcript), [#2](https://github.com/FerventOrange/cutpoint/issues/2) (one-click edit: model-chosen clip order), [#1354](https://github.com/FerventOrange/cutpoint/issues/1354) (precise editing tools).
-- More footage: [#800](https://github.com/FerventOrange/cutpoint/issues/800), [#872](https://github.com/FerventOrange/cutpoint/issues/872), [#874](https://github.com/FerventOrange/cutpoint/issues/874) (gaming), [#10](https://github.com/FerventOrange/cutpoint/issues/10), [#345](https://github.com/FerventOrange/cutpoint/issues/345), [#344](https://github.com/FerventOrange/cutpoint/issues/344), [#341](https://github.com/FerventOrange/cutpoint/issues/341) (360), [#290](https://github.com/FerventOrange/cutpoint/issues/290) (color matching), [#8](https://github.com/FerventOrange/cutpoint/issues/8) (game profiles discovered from the footage), [#1347](https://github.com/FerventOrange/cutpoint/issues/1347), [#1348](https://github.com/FerventOrange/cutpoint/issues/1348) (broadcast graphics and overlays).
+- Zero config: [#904](https://github.com/FerventOrange/cutpoint/issues/904) (lite).
+- Speed: [#448](https://github.com/FerventOrange/cutpoint/issues/448) (QSV and VideoToolbox).
+- AI Chat and agents: [#706](https://github.com/FerventOrange/cutpoint/issues/706) (Chat runs commands, controls the UI), [#708](https://github.com/FerventOrange/cutpoint/issues/708) (llama.cpp provider, word-level trims, voice, attachments), [#260](https://github.com/FerventOrange/cutpoint/issues/260) (editable transcript), [#2](https://github.com/FerventOrange/cutpoint/issues/2) (one-click edit: model-chosen clip order).
+- More footage: [#872](https://github.com/FerventOrange/cutpoint/issues/872), [#874](https://github.com/FerventOrange/cutpoint/issues/874) (gaming), [#10](https://github.com/FerventOrange/cutpoint/issues/10), [#345](https://github.com/FerventOrange/cutpoint/issues/345), [#344](https://github.com/FerventOrange/cutpoint/issues/344), [#341](https://github.com/FerventOrange/cutpoint/issues/341) (360), [#290](https://github.com/FerventOrange/cutpoint/issues/290) (color matching).
 
 This page is updated at each release. The [CHANGELOG](https://github.com/FerventOrange/cutpoint/blob/main/CHANGELOG.md) has the details.
