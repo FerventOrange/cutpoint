@@ -15,7 +15,7 @@ from typing import Any
 
 from cutpoint.assistant import context, errtext, lookfor, ranking, watch, words
 from cutpoint.assistant.host import TurnHost
-from cutpoint.assistant.intent import Intent
+from cutpoint.assistant.intent import Intent, fits
 from cutpoint.assistant.providers import is_consent_exempt
 from cutpoint.assistant.toolcalls import (
     _JSON_TOOLS,
@@ -101,11 +101,14 @@ def color_rule(read: Intent) -> str:
 def fit_rule(read: Intent, length: float) -> str:
     """:data:`FIT_RULE` for the intent ``read`` of a turn that gives the whole video a length and
     asks no advice, unless the sequence's ``length`` (seconds) already keeps within an at-most
-    limit or meets an at-least one; else :data:`CLIP_RULE` for one that gives a clip a length;
+    limit or meets an at-least one, or a change to it (:attr:`intent.Intent.length_change`)
+    is too small for ``fit_to`` to make; else :data:`CLIP_RULE` for one that gives a clip a length;
     empty for any other turn. Either replaces :func:`cut_rule`'s (``Prompting._messages``)."""
     if read.advice:
         return ""
     if read.target_seconds:
+        if not fits(read):
+            return ""
         if (read.length_bound == "at_most" and length <= read.target_seconds) or (
             read.length_bound == "at_least" and length >= read.target_seconds
         ):
@@ -242,6 +245,7 @@ class Prompting(TurnHost):
                 images=bool(self._watch),
                 target=self.intent.target_seconds,
                 bound=self.intent.length_bound,
+                fit=fits(self.intent),
                 late_rules=late + rank_rules + after,
                 files=self.project.files,
                 folder=self.folder(),

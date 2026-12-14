@@ -942,6 +942,54 @@ def test_moments_not_in_the_sequence_show_the_length_they_add(work: Path) -> Non
     assert sum(lens.values()) > delta > sum(raw.values())  # 82.3 > 60.3 > 31.0
 
 
+def test_30_s_longer_fits_the_planned_length_plus_30_and_auto_fill_tops_it_up(work: Path) -> None:
+    """#1787, tr-control-30s-longer: code reads "30 s longer" and asks for about the planned
+    length plus 30 s (249.5 + 30), so the model does no sums. Its fit_to finds little room in the
+    clips; Auto-fill adds moments up to the length, and the case passes."""
+    case = next(c for c in ce.load_cases() if c["id"] == "tr-control-30s-longer")
+    asked: list[float] = []
+
+    def fit(messages: list[dict[str, Any]]) -> Any:
+        text = "\n".join(m["content"] for m in messages if isinstance(m.get("content"), str))
+        rule = re.search(r'The user asks for about ([\d.]+) s: use \{"op": "fit_to"', text)
+        assert rule, "no fit rule in the request"
+        asked.append(float(rule[1]))
+        return call("propose_edit", summary="Fitted", ops=[{"op": "fit_to", "seconds": asked[0]}])
+
+    fake = FakeProvider([fit])
+    data = ce.run_all(ce.Runner(fake, ce.Budget(), work), [case])
+    run = data["cases"][case["id"]]["runs"][0]
+    assert asked == [pytest.approx(run["before_length"] + 30, abs=0.05)], (asked, run)
+    assert run["before_length"] == pytest.approx(249.5, abs=0.05)
+    assert run["proposal"].get("auto"), run["proposal"]  # Auto-fill added the rest
+    assert run["passed"], run["checks"]
+
+
+def test_30_s_longer_still_passes_with_add_ops(work: Path) -> None:
+    """#1787: adding moments by hand stays a valid answer to "make it 30 s longer"."""
+    case = next(c for c in ce.load_cases() if c["id"] == "tr-control-30s-longer")
+
+    def add(messages: list[dict[str, Any]]) -> Any:
+        text = messages[1]["content"]
+        block = text.split("<<<DATA moments>>>", 1)[1].split("<<<END DATA>>>", 1)[0]
+        rows = [json.loads(x) for x in block.splitlines() if x.startswith("{")]
+        picks, total = [], 0.0
+        for row in rows:  # moments not in the sequence, up to about 30 s
+            if row.get("seq") is None and total + row["len"] <= 35:
+                picks.append({"op": "add", "id": row["id"]})
+                total += row["len"]
+            if total >= 25:
+                break
+        return call("propose_edit", summary="Added moments", ops=picks)
+
+    fake = FakeProvider([add])
+    fake.context_tokens = 128000  # the moments are listed up front
+    data = ce.run_all(ce.Runner(fake, ce.Budget(), work), [case])
+    run = data["cases"][case["id"]]["runs"][0]
+    assert [op["op"] for op in run["proposal"]["ops"]][:1] == ["add"], run["proposal"]
+    assert run["passed"], (run["checks"], run["after_length"] - run["before_length"])
+
+
 @pytest.mark.parametrize("seconds", [3, 4, 6])
 def test_shorten_each_leaves_no_sticky_end_inside_an_event(work: Path, seconds: int) -> None:
     """#1488: a cut edge is sticky, so an end the snap left deep in an event and its reaction

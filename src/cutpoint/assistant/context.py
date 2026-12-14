@@ -1113,6 +1113,7 @@ def build_messages(
     images: bool = False,
     target: float | None = None,
     bound: str = "about",
+    fit: bool = True,
     late_rules: str = "",
     files: list[dict[str, str]] | None = None,
     folder: str | None = None,
@@ -1131,6 +1132,8 @@ def build_messages(
         target: The length in seconds the user asked for, if any (:func:`intent.target_seconds`).
         bound: How ``target`` bounds the sequence: ``about``, ``at_most`` or ``at_least``
             (:data:`intent.BOUNDS`).
+        fit: Whether the goal line names ``fit_to`` for ``target``; false for a change too
+            small for it to make (:func:`intent.fits`, #1787).
         late_rules: Rules that follow all others (look_for, view_moment), measured with them.
         files: The project's files the model may name (:func:`project_files`).
         folder: The absolute project folder, only for a model on this machine (never a hosted
@@ -1201,8 +1204,8 @@ def build_messages(
         }.get(bound, ("about", "reach that length"))
         goal = (
             f"The user asked for {asked} {target:.0f} s. The sequence is "
-            f"{sequence_length(table):.0f} s now ({state}); a proposal must {must} (fit_to does "
-            "it).\n"
+            f"{sequence_length(table):.0f} s now ({state}); a proposal must {must}"
+            f"{' (fit_to does it)' if fit else ''}.\n"
         )
     context = (
         f"The current sequence and the project's moments ({scores}; seq is the moment's "

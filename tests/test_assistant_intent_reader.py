@@ -28,6 +28,7 @@ from assistant_helpers import (
     _chunks,
     _Resp,
     an_reply,
+    call,
     oa_reply,
     project,
     rs_reply,
@@ -65,6 +66,7 @@ def answer(**fields: Any) -> dict[str, Any]:
         "v": INTENT_VERSION,
         "target_seconds": None,
         "length_bound": "about",
+        "length_change_seconds": None,
         **dict.fromkeys(FLAGS, False),
         **fields,
     }
@@ -89,6 +91,11 @@ PARSED = [
     (answer(target_seconds=60, length_bound="at_most"), Intent(60.0, length_bound=AT_MOST)),
     (answer(target_seconds=60, length_bound="at_least"), Intent(60.0, length_bound=AT_LEAST)),
     (answer(length_bound="at_most"), Intent()),
+    # a signed change to the whole video's length (#1787); 0 is none, clamped to 10 h
+    (answer(length_change_seconds=30, edit=True), Intent(edit=True, length_change=30.0)),
+    (answer(length_change_seconds=-60.5), Intent(length_change=-60.5)),
+    (answer(length_change_seconds=0), Intent()),
+    (answer(length_change_seconds=-(10**6)), Intent(length_change=-36000.0)),
 ]
 INVALID = [
     None,
@@ -114,6 +121,10 @@ INVALID = [
     answer(target_seconds=-30),
     answer(target_seconds=float("nan")),
     answer(target_seconds=float("inf")),
+    answer(length_change_seconds="30"),
+    answer(length_change_seconds=True),
+    answer(length_change_seconds=float("nan")),
+    {k: v for k, v in answer().items() if k != "length_change_seconds"},
 ]
 
 
@@ -128,7 +139,7 @@ def test_anything_else_is_no_reading(raw: Any) -> None:
 
 
 def test_the_schema_requires_every_field_and_no_other() -> None:
-    want = {"v", "target_seconds", "length_bound", *FLAGS}
+    want = {"v", "target_seconds", "length_bound", "length_change_seconds", *FLAGS}
     assert set(SCHEMA["required"]) == set(SCHEMA["properties"]) == want
     assert SCHEMA["properties"]["length_bound"]["enum"] == ["about", "at_most", "at_least"]
     assert SCHEMA["additionalProperties"] is False
@@ -166,6 +177,36 @@ MERGED = [
         Intent(300, length_bound=AT_MOST),
         Intent(length_excluded=True),
     ),
+    # a change to the length (#1787): the regexes' wins and takes the model's length's place
+    (
+        Intent(length_excluded=True, length_change=30),
+        Intent(target_seconds=279.5),
+        Intent(length_excluded=True, length_change=30),
+    ),
+    (
+        Intent(length_change=30),
+        Intent(length_change=60),
+        Intent(length_change=30),
+    ),
+    # the model's change where the regexes read none, as its length decides, also where they
+    # set a length aside; not a clip's or each clip's change (change_excluded); its own length
+    # wins
+    (Intent(), Intent(length_change=-60), Intent(length_change=-60)),
+    (Intent(), Intent(target_seconds=279.5, length_change=30), Intent(target_seconds=279.5)),
+    (Intent(target_seconds=120), Intent(length_change=30), Intent(length_change=30)),
+    (
+        Intent(length_excluded=True),
+        Intent(length_change=5),
+        Intent(length_excluded=True, length_change=5),
+    ),
+    (
+        Intent(length_excluded=True, change_excluded=True),
+        Intent(length_change=5),
+        Intent(length_excluded=True, change_excluded=True),
+    ),
+    # a target that is only the change's size ("30 Sekunden länger": 30 and 30): the change
+    (Intent(), Intent(target_seconds=30, length_change=30), Intent(length_change=30)),
+    (Intent(), Intent(target_seconds=60, length_change=-60), Intent(length_change=-60)),
     # trims_time is the regexes' alone: kept as they read it
     (Intent(trims_time=True), Intent(remove=True), Intent(remove=True, trims_time=True)),
     # advice read only from the question mark: an edit without advice from the model ends it
@@ -596,3 +637,128 @@ def test_a_length_keeps_its_bound_through_the_merge(
 ) -> None:
     merged = intent.merge(Intent.from_regex(text), model)
     assert (merged.target_seconds, merged.length_bound) == (target, bound)
+
+
+# -- a change to the length in a turn (#1787) ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "change"),
+    [
+        # set aside as a change but read by the regexes too, or by the model alone
+        ("make it longer by 30 s", 30),
+        ("make it shorter by 30 s", -30),
+        ("make it 30 seconds more", 30),
+        ("make it 30 s longer", 30),
+        # a clip's or each clip's change: no change from the model either
+        ("make each clip 5 s longer", None),
+        ("make m3 5 s longer", None),
+        ("add 3 s before the crash", None),
+        ("don't make it 30 s longer", None),  # negated
+    ],
+)
+def test_the_models_change_is_taken_unless_a_clip_change_was_set_aside(
+    text: str, change: float | None
+) -> None:
+    regex = Intent.from_regex(text)
+    merged = intent.merge(regex, Intent(edit=True, length_change=change or 5))
+    assert merged.length_change == change and merged.target_seconds is None
+
+
+def test_a_change_the_regexes_set_aside_reaches_the_model() -> None:
+    """The owner's D3: a change the English rules set aside is no longer lost when the model
+    reads it (#1787)."""
+    regex = Intent.from_regex("stretch it by 30 s")  # set aside ("by 30 s"), read by none
+    assert regex.length_excluded and regex.length_change is None and not regex.change_excluded
+    assert intent.merge(regex, Intent(edit=True, length_change=30)).length_change == 30
+
+
+def test_30_s_longer_keeps_its_change_when_the_model_does_the_sum() -> None:
+    regex = Intent.from_regex("make it 30 s longer")
+    merged = intent.merge(regex, Intent(target_seconds=279.5, edit=True))
+    assert merged.target_seconds is None and merged.length_change == 30
+
+
+@pytest.mark.parametrize(
+    ("text", "target"), [("make it 30 s longer", 54), ("make it 10 s shorter", 14)]
+)
+def test_an_english_change_is_fitted_to_the_planned_length_plus_it(
+    text: str, target: float
+) -> None:
+    fake = FakeProvider([Reply("Ok."), Reply("Ok.")])
+    turn = run_turn(fake, text, None)  # the sequence is 24 s (10 + 4 + 10)
+    assert turn.intent.target_seconds == target and turn.intent.length_bound == "about"
+    rules = fake.requests[0]["messages"][0]["content"]
+    assert (
+        f'The user asks for about {target} s: use {{"op": "fit_to", "seconds": {target}}}' in rules
+    )
+
+
+@pytest.mark.parametrize("text", ["make it 0.5 s longer", "make it 0.5 s shorter"])
+def test_a_change_within_fit_tos_tolerance_gets_no_fit_rule(text: str) -> None:
+    """A change fit_to would refuse as already there (0.5 s on 24 s, within its 0.5 s or 3 %)
+    gets no fit_to rule; the target stays, for the window and the send-back (#1787)."""
+    fake = FakeProvider([Reply("Ok."), Reply("Ok.")])
+    turn = run_turn(fake, text, None)
+    assert turn.intent.target_seconds in (24.5, 23.5)
+    messages = fake.requests[0]["messages"]
+    assert "The user asks for about" not in messages[0]["content"]
+    # the goal line still gives the length, without sending the model to fit_to
+    goal = next(m["content"] for m in messages if "The user asked for about" in m["content"])
+    assert "a proposal must reach that length." in goal and "fit_to does it" not in goal
+
+
+def test_a_small_changes_send_back_names_no_fit_to() -> None:
+    """A proposal outside the window of a change too small for fit_to goes back with a note to
+    add or lengthen clips, not to use fit_to (#1787)."""
+    remove = call("propose_edit", summary="Removed the crash", ops=[{"op": "remove", "id": "m3"}])
+    fake = FakeProvider([remove, Reply("Ok."), Reply("Ok.")])
+    run_turn(fake, "make it 0.5 s longer", None)
+    assert len(fake.requests) >= 2
+    back = [
+        str(m.get("content"))
+        for m in fake.requests[1]["messages"]
+        if "This proposal makes" in str(m.get("content"))
+    ]
+    assert back and "the user asked for about 24.5 s (+0.5 s)" in back[0]
+    assert '"op": "fit_to"' not in back[0]
+
+
+def test_a_change_fit_to_can_make_keeps_fit_to_in_the_goal_line() -> None:
+    fake = FakeProvider([Reply("Ok."), Reply("Ok.")])
+    run_turn(fake, "make it 30 s longer", None)
+    goal = next(
+        m["content"]
+        for m in fake.requests[0]["messages"]
+        if "The user asked for about" in m["content"]
+    )
+    assert "The user asked for about 54 s." in goal and "(fit_to does it)." in goal
+
+
+def test_a_small_change_accepts_the_models_add() -> None:
+    """A change under fit_to's tolerance: the model's own add that keeps to the window is the
+    proposal, not sent back (#1787)."""
+    fake = FakeProvider(
+        [
+            call(
+                "propose_edit",
+                summary="Lengthened the jump",
+                ops=[{"op": "trim", "id": "m2", "end": 51.0}],
+            )
+        ]
+    )
+    turn = run_turn(fake, "make it 0.5 s longer", None)
+    assert turn.intent.target_seconds == 24.5
+    assert "The user asks for about" not in fake.requests[0]["messages"][0]["content"]
+    [prop] = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert prop["length"] == 25.0 and len(fake.requests) == 1
+
+
+def test_a_german_change_from_the_reader_reaches_the_fit_rule() -> None:
+    text = "Mach das Video eine halbe Minute länger"  # invented
+    assert Intent.from_regex(text).length_change is None  # the regexes read none
+    fake = FakeProvider([reply(length_change_seconds=30, edit=True), Reply("Gut."), Reply("Gut.")])
+    turn = run_turn(fake, text, IntentReader(fake))
+    assert turn.intent.target_seconds == 54.0
+    chat = fake.requests[1]["messages"]
+    assert any("The user asked for about 54 s." in str(m["content"]) for m in chat)

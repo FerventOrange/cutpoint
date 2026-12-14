@@ -329,7 +329,13 @@ INTENTS = [
     ("make it 4 minutes", {"target_seconds": 240, "edit": True}),
     (
         "make each clip 10 s",
-        {"edit": True, "length_excluded": True, "trim_excluded": True, "clip_seconds": 10.0},
+        {
+            "edit": True,
+            "length_excluded": True,
+            "trim_excluded": True,
+            "clip_seconds": 10.0,
+            "change_excluded": True,
+        },
     ),  # a clip's, not the video's
     (
         "what would you trim?",
@@ -803,3 +809,142 @@ def test_the_one_clip_hint_matches_every_clip_named(text: str) -> None:
     hint too, so no length of one clip is read as the video's."""
     assert intent._ONE_CLIP.search(text)
     assert intent._ONE_CLIP_HINT.search(text)
+
+
+# -- a change to the whole edit's length (#1787) -------------------------------------------------
+
+LENGTH_CHANGES = [
+    ("make it 30 s longer", 30),
+    ("a minute shorter", -60),
+    ("make it a minute shorter please", -60),
+    ("half a minute longer", 30),
+    ("half a minute shorter", -30),
+    ("make it 1 minute and 30 seconds longer", 90),
+    ("can you make the video 45 seconds longer?", 45),
+    ("Make it 2 min shorter.", -120),
+    ("I want the whole thing 20 s longer", 20),
+    ("add 30 seconds", 30),
+    ("add 30 s more", 30),
+    ("add a minute to the end", 60),
+    ("add 30 seconds of talk", 30),
+    ("give it another 30 s", 30),
+    ("extend it by 1 min and 30 s", 90),
+    ("lengthen the video by 2 minutes", 120),
+    ("make it 30 s longer, and remove m3", 30),  # the clip is in another clause
+    ("make it longer by 30 s", 30),
+    ("make it shorter by 30 s", -30),
+    ("make it 30 seconds more", 30),
+    ("add 30 more seconds", 30),
+    ("30 extra seconds please", 30),
+    ("add 30 s to the end of the video", 30),
+    ("not 30 s longer, 30 s shorter", -30),  # the negated one is not read
+    ("don't make it 30 s longer", None),
+    ("make it 2 minutes more interesting", None),
+    ("make it about 4 minutes more or less", None),  # a length
+    ("make the laugh longer by 5 s", None),
+    ("add 10 s more clips", None),
+    # a change tied to a part of the video: about that part, no whole-edit change
+    ("30 more seconds of clip 2", None),
+    ("10 s more of the second clip", None),
+    ("5 s longer for m3", None),
+    ("make it 5 s longer at the end of each clip", None),
+    ("10 more seconds before the crash", None),
+    ("give me 30 more seconds of the crash", None),
+    ("spend 30 more seconds on the crash", None),
+    ("show 30 s more of the intro", None),
+    ("add 30 s of the intro", None),
+    ("make it 30 s longer than before", 30),  # the edit as it is: no place
+    ("make it a minute shorter than it is now", -60),
+    # how or when to make a whole-edit change: still one
+    ("make it 30 s longer by adding more clips", 30),
+    ("make it 30 s longer before posting", 30),
+    ("make it 30 s longer with the best clips", 30),
+    ("make it 30 s longer using the best moments", 30),
+    ("add another minute", 60),
+    ("add another 30 s", 30),
+    # an added length at a clip or at a place by one
+    ("add 5 s at the end of each clip", None),
+    ("add 5 s before each clip", None),
+    ("add 5 s to the end of m3", None),
+    ("add 10 s to the start of the jump", None),
+    ("add 3 s before the crash", None),
+    ("add 2 seconds after the laugh", None),
+    # one clip's or each clip's change
+    ("make each clip 5 s longer", None),
+    ("make m3 5 s longer", None),
+    ("make clip 2 10 seconds longer", None),
+    ("make the first clip 5 s longer", None),
+    ("make the clips 5 s longer", None),
+    ("the laugh should be 5 s longer", None),
+    ("make this one 5 s longer", None),
+    ("5 s longer each", None),
+    ("remove m3 and make it 30 s longer", None),  # "it" may be m3
+    ("add 5 s to each clip", None),
+    ("add 5 s to m3", None),
+    ("add 10 s to the laugh", None),
+    ("add a minute-long clip", None),
+    ("add 30 s clips", None),
+    ("add a 30 s clip", None),
+    ("extend m3 by 5 s", None),
+    # a cut is cut_seconds', a length is the video's
+    ("trim 30 seconds", None),
+    ("shorten it by 20 s", None),
+    ("make it 4 minutes", None),
+    ("make it shorter", None),
+]
+
+
+@pytest.mark.parametrize(("text", "want"), LENGTH_CHANGES, ids=[text for text, _ in LENGTH_CHANGES])
+def test_a_change_to_the_whole_edits_length_is_read_signed(text: str, want: float | None) -> None:
+    assert intent.length_change(text) == want
+    read = intent.Intent.from_regex(text)
+    assert read.length_change == want
+    if want is not None:
+        assert read.target_seconds is None  # the turn sets it from the planned length
+
+
+def test_a_length_of_the_video_wins_over_a_change() -> None:
+    read = intent.Intent.from_regex("make it 4 minutes, so about 30 s longer")
+    assert read.target_seconds == 240 and read.length_change is None
+
+
+@pytest.mark.parametrize(
+    ("change", "length", "target"),
+    [(30, 249.5, 279.5), (-60, 249.5, 189.5), (30, 0.0, 30.0), (-60, 40.0, None)],
+)
+def test_a_change_becomes_about_the_planned_length_plus_it(
+    change: float, length: float, target: float | None
+) -> None:
+    read = intent.Intent(edit=True, length_change=change).with_length(length)
+    assert read.target_seconds == target
+    assert read.length_bound == intent.ABOUT
+    assert read.length_change == change  # kept for the window
+
+
+def test_with_length_leaves_a_target_and_no_change_as_they_are() -> None:
+    asked = intent.Intent(target_seconds=120, length_change=30)
+    assert asked.with_length(249.5) is asked
+    plain = intent.Intent(edit=True)
+    assert plain.with_length(249.5) is plain
+
+
+@pytest.mark.parametrize(
+    ("change", "target", "low", "high"),
+    [
+        # longer: at least 85 % of the change, as long as about allows
+        (30, 279.5, 275.0, 279.5 * 1.15),
+        # shorter: at most 85 % of it taken off, as short as about allows
+        (-60, 189.5, 189.5 * 0.85, 198.5),
+        (None, 279.5, 279.5 * 0.85, 279.5 * 1.15),  # a length asked: about it
+    ],
+)
+def test_the_window_of_a_change_holds_the_near_side_to_the_change(
+    change: float | None, target: float, low: float, high: float
+) -> None:
+    from cutpoint.assistant.proposing import Proposing  # noqa: PLC0415
+
+    host = SimpleNamespace(intent=intent.Intent(target_seconds=target, length_change=change))
+    host._window = lambda: Proposing._window(host)  # type: ignore[arg-type]
+    got = Proposing._window(host)  # type: ignore[arg-type]
+    assert got == (pytest.approx(low), pytest.approx(high))
+    assert Proposing._short(host, 270.0) is (low > 270.0)  # type: ignore[arg-type]

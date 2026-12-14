@@ -178,8 +178,15 @@ class Proposing(TurnHost):
 
     def _fit_note(self, have: float) -> str:
         """The model's note on a proposal of ``have`` seconds outside the length asked that does
-        not fit it with ``fit_to`` (#1370)."""
+        not fit it with ``fit_to`` (#1370); for a change too small for ``fit_to``
+        (:func:`intent.fits`), to add or lengthen clips instead (#1787)."""
         target = self.intent.target_seconds or 0.0
+        change = self.intent.length_change
+        if change is not None and not intent.fits(self.intent):  # too small for fit_to (#1787)
+            return (
+                f"This proposal makes {have:.0f} s; the user asked for about {target:g} s "
+                f"({change:+g} s): add or lengthen clips by the rest and propose again."
+            )
         return (
             f"This proposal makes {have:.0f} s of the {target:.0f} s asked; use "
             f'{{"op": "fit_to", "seconds": {target:g}}} instead of trims and removes, and propose '
@@ -194,6 +201,8 @@ class Proposing(TurnHost):
         comes no closer to the length asked than ``main``."""
         target = self.intent.target_seconds
         if not target or "fit_to" not in self._sent_back or _fits(main["ops"]):
+            return None
+        if not intent.fits(self.intent):  # a change too small for fit_to to make (#1787)
             return None
         if not (self._short(main["length"]) or self._over(main["length"])):
             return None
@@ -522,7 +531,8 @@ class Proposing(TurnHost):
 
     def _window(self) -> tuple[float | None, float | None]:
         """``(low, high)``: the lengths a proposal may have for the length asked (None: no
-        bound). About a length: within :data:`TOLERANCE` of it; at most: up to it, no lower
+        bound). About a length: within :data:`TOLERANCE` of it, and for a change to the length
+        (:attr:`intent.Intent.length_change`) at least ``1 - TOLERANCE`` of the change; at most: up to it, no lower
         bound; at least: from it, no upper bound (#1478). ``(None, None)`` without a length."""
         target = self.intent.target_seconds
         if not target:
@@ -532,7 +542,13 @@ class Proposing(TurnHost):
             return None, target
         if bound == intent.AT_LEAST:
             return target, None
-        return target * (1 - TOLERANCE), target * (1 + TOLERANCE)
+        low, high = target * (1 - TOLERANCE), target * (1 + TOLERANCE)
+        # a change ("30 s longer"): the edit moves at least 1 - TOLERANCE of it, so the side
+        # toward the length before is held to the change, the far side as about (#1787)
+        if change := self.intent.length_change:
+            near = target - TOLERANCE * change
+            low, high = (max(low, near), high) if change > 0 else (low, min(high, near))
+        return low, high
 
     def _short(self, seconds: float) -> bool:
         """Whether ``seconds`` is under the length asked (:meth:`_window`)."""
@@ -796,7 +812,7 @@ class Proposing(TurnHost):
         off = [
             x for x in asked if x is not None and abs(x - (target or 0)) > FIT_OFF * (target or 0)
         ]
-        if target and off and "fit_seconds" not in self._sent_back:
+        if target and off and "fit_seconds" not in self._sent_back and intent.fits(self.intent):
             self._sent_back.add("fit_seconds")
             note = (
                 f"The user asked for {target:g} s, not {off[0]:g} s: give "

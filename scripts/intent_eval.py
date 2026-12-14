@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 FIELDS = (
     "target_seconds",
     "length_bound",
+    "length_change",
     "edit",
     "advice",
     "remove",
@@ -90,9 +91,11 @@ CASES: list[tuple[str, dict[str, Any]]] = [
     # a request worded as a question in another language: an edit, not advice
     ("Kannst du daraus ein 90-Sekunden-Video machen?", {"target_seconds": 90, "edit": True}),
     ("¿Puedes dejarlo en dos minutos?", {"target_seconds": 120, "edit": True}),
-    # a place, a change or a clip's length is no length of the video
+    # a change to the whole video's length is read as one (#1787)
+    ("make it 30 s longer", {"length_change": 30, "edit": True}),
+    ("mach es eine Minute kürzer", {"length_change": -60, "edit": True}),
+    # a place or a clip's length is no length of the video
     ("trim the first 5 minutes", {"edit": True}),
-    ("make it 30 s longer", {"edit": True}),
     ("make each clip 5 s", {"edit": True}),
     ("remove the clip at 3 minutes", {"edit": True, "remove": True}),
     ("cut 2 minutes from the intro", {"edit": True}),
@@ -132,7 +135,8 @@ def expected(fields: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "target_seconds": None,
         "length_bound": "about",
-        **dict.fromkeys(FIELDS[2:], False),
+        "length_change": None,
+        **dict.fromkeys(FIELDS[3:], False),
     }
     return out | fields
 
