@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Event windows of footage that is not gameplay are no longer described as a video game; they are read again once (#1796).
 - The AI Chat's fit line names what stopped it (exact clips, edges you set) when it only removed clips, not always speech (#1768, #1780).
 - An AI Chat proposal applied after the sequence changed keeps its Auto-filled marks (#1699).
 - A local model that Ollama stops for repeating itself is asked once more, then the chat says so in plain words instead of showing Ollama's error (#987).

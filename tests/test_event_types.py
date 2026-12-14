@@ -424,23 +424,24 @@ def test_prompt(tmp_path, home, game, intro, hype, bare, combat):
     )
 
 
-def test_a_non_gameplay_neutral_prompt_is_the_one_before_live_play(tmp_path, home):
-    """#1795: footage that is not gameplay keeps the neutral text and key of version 8."""
+def test_a_non_gameplay_prompt_is_the_footage_neutral_one(tmp_path, home):
+    """#1796: footage that is not gameplay gets its own text and key (10)."""
     win = vw.Window("game.mp4", 5.0, 20.0, 1.0, [])
     gp = vw.game_prompt("some-game", None, play=False)
+    assert gp.hype == vw.HYPE_FOOTAGE
     msgs = vw.build_messages(_src(tmp_path), win, [], vw.VlmParams(), gp, [], [])
     intro_part, transcript_part, rubric_part = (c["text"] for c in msgs[0]["content"])
     assert "live_play" not in rubric_part
     fixed = "\n".join(
         [
-            intro_part.removeprefix("This is a 15-second window of a Some Game"),
+            intro_part.removeprefix("This is a 15-second window of a recording"),
             transcript_part,
-            rubric_part.replace(HYPE_NEUTRAL, "<hype>"),
+            rubric_part.replace(vw.HYPE_FOOTAGE, "<hype>"),
         ]
     )
     digest = hashlib.sha1(fixed.encode("utf-8")).hexdigest()[:12]
-    assert (vw.NO_PLAY_PROMPT_VERSION, digest) == (8, "1e2d1b18a902")
-    assert vw.VlmParams().key(gp)["prompt"] == 8
+    assert (vw.NO_PLAY_PROMPT_VERSION, digest) == (10, "86e409196615")
+    assert vw.VlmParams().key(gp)["prompt"] == 10
 
 
 @pytest.mark.parametrize("name", list(LAYER))
