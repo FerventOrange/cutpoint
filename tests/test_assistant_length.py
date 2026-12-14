@@ -41,6 +41,7 @@ from cutpoint.assistant import (
     context,
     edges,
     intent,
+    intent_reader,
     ops,
     prompting,
     proposing,
@@ -441,6 +442,69 @@ def test_an_add_does_not_send_back_a_shorter_turns_longer_edit() -> None:
     assert kinds(turn) == ["proposal"]
     assert turn.view()["events"][0]["length"] > 37.0
     assert not any("asked for shorter" in text for text in sent_back(fake))
+
+
+class _Direction:
+    """An intent reader that reads every message as the reply ``fields`` of schema 6 (#1833)."""
+
+    def __init__(self, **fields: Any) -> None:
+        self.fields = fields
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent | None:
+        reply = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, **self.fields}
+        return intent_reader.parse(reply)
+
+
+def run_on_read(text: str, reader: Any, *ops_: dict[str, Any]) -> tuple[session.Turn, FakeProvider]:
+    p = project(RUN_ON)
+    p.edges = RunOn()  # type: ignore[assignment]
+    fake = FakeProvider([propose("Remove a clip", *ops_)] * 4)
+    turn = session.Turn(fake, p, text, reader=reader)
+    turn.start()
+    assert turn.done.wait(10)
+    return turn, fake
+
+
+@pytest.mark.parametrize("text", ["mach es etwas kürzer", "hazlo un poco más corto"])
+def test_a_shorter_edit_the_reader_read_in_another_language_is_sent_back_once(text: str) -> None:
+    """#1833: the regexes read no "shorter" here; the reader's length_direction does."""
+    assert not intent.Intent.from_regex(text).shorter
+    reader = _Direction(length_direction="shorter", edit=True)
+    turn, fake = run_on_read(text, reader, {"op": "remove", "id": "m5"})
+    assert turn.status == "done", turn.error
+    assert turn.intent.shorter
+    assert kinds(turn) == ["rejected", "proposal"]
+    assert "the user asked for shorter" in sent_back(fake)[0]
+
+
+@pytest.mark.parametrize("direction", ["none", "longer"])
+def test_the_regexes_shorter_is_sent_back_whatever_the_reader_read(direction: str) -> None:
+    """#1833: either sets it, so the reader's none or longer does not undo the English
+    "shorter"; longer does nothing yet."""
+    reader = _Direction(length_direction=direction, edit=True)
+    turn, fake = run_on_read("make it a bit shorter", reader, {"op": "remove", "id": "m5"})
+    assert turn.intent.shorter and turn.intent.longer is (direction == "longer")
+    assert kinds(turn) == ["rejected", "proposal"]
+    assert "the user asked for shorter" in sent_back(fake)[0]
+
+
+@pytest.mark.parametrize("direction", ["none", "longer"])
+def test_no_shorter_edit_read_by_either_sends_nothing_back(direction: str) -> None:
+    reader = _Direction(length_direction=direction, edit=True)
+    turn, fake = run_on_read("mach es etwas länger", reader, {"op": "remove", "id": "m5"})
+    assert not turn.intent.shorter and kinds(turn) == ["proposal"]
+    assert not any("asked for shorter" in t for t in sent_back(fake))
+
+
+def test_a_reader_that_left_the_direction_out_keeps_the_regexes_shorter() -> None:
+    class _Unread:
+        def read(self, text: str, cancelled: Any = None) -> intent.Intent | None:
+            fields = {**intent_reader.EMPTY, "edit": True}
+            del fields["length_direction"]
+            return intent_reader.parse({"v": intent_reader.INTENT_VERSION, **fields})
+
+    turn, _fake = run_on_read("make it a bit shorter", _Unread(), {"op": "remove", "id": "m5"})
+    assert turn.intent.shorter and kinds(turn) == ["rejected", "proposal"]
 
 
 @pytest.mark.parametrize(

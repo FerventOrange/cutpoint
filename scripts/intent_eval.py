@@ -20,7 +20,8 @@ counts as no reading (the regexes alone), as in a turn.
 Per model it prints, for each field, the share of messages where the model alone, the regexes
 alone and the merge (:func:`cutpoint.assistant.intent.merge`) give the expected value; how many
 replies were usable; the median and slowest request; and the messages the merge gets wrong.
-``target_seconds`` agrees within 2%. Then the roles of schema 5 (:data:`ROLE_CASES`, #1787):
+``target_seconds`` agrees within 2%. Then the roles of schema 5 and 6 (:data:`ROLE_CASES`,
+#1787, #1833):
 per role, how many of the messages that name it each reading gets right, and per set, category
 and language the messages it gets wholly right.
 """
@@ -138,6 +139,7 @@ CASES: list[tuple[str, dict[str, Any]]] = [
 #   clip         seconds of one clip or each clip
 #   range        (keep | cut, from, to), seconds of the edit
 #   pauses       none | dead_air | every_pause
+#   direction    none | shorter | longer: the whole video's, with no amount (schema 6, #1833)
 #   remove clear advice dialogue output rename edit mix color   booleans
 ROLE_FIELDS = (
     "target",
@@ -149,6 +151,7 @@ ROLE_FIELDS = (
     "clip",
     "range",
     "pauses",
+    "direction",
     "remove",
     "clear",
     "advice",
@@ -162,8 +165,20 @@ ROLE_FIELDS = (
 RANGE_TOLERANCE_S = 1.0
 N = None
 # (set, category, language, message, the fields scored); set B from the reader's bug history,
-# set H held out, D3 the change to the length (#1787)
+# set H held out, D3 the change to the length (#1787), D4 its direction with no amount (#1833)
 ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
+    ("D4", "direction", "en", "make it a bit shorter", {"direction": "shorter", "target": N}),
+    ("D4", "direction", "de", "mach es etwas kürzer", {"direction": "shorter", "target": N}),
+    ("D4", "direction", "es", "hazlo un poco más corto", {"direction": "shorter", "target": N}),
+    ("D4", "direction", "en", "can it run a little longer?", {"direction": "longer", "change": N}),
+    ("D4", "direction", "de", "mach das Video etwas länger", {"direction": "longer"}),
+    ("D4", "direction", "es", "hazlo un poco más largo", {"direction": "longer"}),
+    ("D4", "direction", "en", "make the intro shorter", {"direction": "none"}),
+    ("D4", "direction", "de", "mach es nicht kürzer", {"direction": "none"}),
+    ("D4", "direction", "es", "cambia el color", {"direction": "none"}),
+    ("D4", "direction", "en", "make it 20 s shorter", {"direction": "none", "change": -20}),
+    ("D4", "direction", "de", "mach es 30 Sekunden kürzer", {"direction": "none", "change": -30}),
+    ("D4", "direction", "es", "hazlo 15 segundos más largo", {"direction": "none", "change": 15}),
     ("D3", "numbers", "en", "make it 30 s longer", {"change": 30, "target": N, "edit": True}),
     (
         "D3",
@@ -528,6 +543,7 @@ def roles(read: dict[str, Any]) -> dict[str, Any]:
         else "dead_air"
         if read["tightens"]
         else "none",
+        "direction": "shorter" if read["shorter"] else "longer" if read["longer"] else "none",
         "remove": read["remove"],
         "clear": read["clear"] or read["clear_model"],
         "advice": read["advice"],

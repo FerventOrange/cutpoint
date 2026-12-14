@@ -1440,8 +1440,9 @@ class Intent:
       edit (edit seconds) to keep or to cut; ``names_part`` (:func:`names_part`, or a range or a
       cut at an end the model read) says a length of the message names a part of the video.
     - ``tightens`` (:func:`tightens`) and ``every_pause`` (:func:`every_pause`): the pauses.
-    - ``shorter`` (:func:`asks_shorter`; the regexes' alone): a shorter whole edit asked with
-      no amount (an amount makes a target).
+    - ``shorter`` (:func:`asks_shorter`, or the model's ``length_direction``, #1833): a shorter
+      whole edit asked with no amount (an amount makes a target); ``longer`` (the model's) a
+      longer one, read but used by nothing yet.
     - ``output`` (:func:`outputs`) and ``renames`` (:func:`renames`): an export setting, names.
 
     ``remove`` and ``clear`` unlock the removal guards; ``clear_model`` is a clear the model read
@@ -1479,6 +1480,7 @@ class Intent:
     cut_range: tuple[float, float] | None = None
     clear_model: bool = False
     shorter: bool = False
+    longer: bool = False
     unread: tuple[str, ...] = ()  # sorted; a tuple, so the intent stays JSON-friendly
 
     def with_length(self, length: float) -> Intent:
@@ -1562,16 +1564,21 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
 
     The model's reading wins for every number and role it gives (#1787): the length, its bound
     and window; the change and the factor; the time taken off and where; a clip's length; the
-    range kept or cut; the pauses and the names. Where its reply left a field out, or gave a
-    number as null (:attr:`Intent.unread`), the regexes' stands: the model wins a number only
-    with a number, so a null length keeps the regexes' length and bound ("at least 2 minutes").
-    A change or a factor takes the place of a length, so the turn works it out from the planned
-    length (:meth:`Intent.with_length`). ``trims_time`` is either's (the model reads no time
+    range kept or cut; the pauses, the names and a longer length with no amount
+    (``length_direction``, #1833). Where its reply left a field out, or gave a number as null
+    (:attr:`Intent.unread`), the regexes' stands: the model wins a number only with a number, so
+    a null length keeps the regexes' length and bound ("at least 2 minutes"). A change or a
+    factor takes the place of a length, so the turn works it out from the planned length
+    (:meth:`Intent.with_length`). ``trims_time`` is either's (the model reads no time
     taken off without an amount), and ``names_part`` the model's when it read a change and a
     range, else either's when it read a range but no change.
 
     A flag (``edit``, ``dialogue``, ``color``, ``output``) is set when either sets it (a model's
-    false means "not said": "turn off smart tails" still sets an export setting). The exceptions:
+    false means "not said": "turn off smart tails" still sets an export setting), and so is
+    ``shorter`` (#1833): the model's ``length_direction`` of shorter, or the English
+    :func:`asks_shorter`; its none or longer does not undo the regexes'. A longer the model read
+    beside the regexes' shorter leaves both set; :func:`asks_shorter` is false whenever the
+    message says "longer", so the two do not meet in practice. The exceptions:
 
     - mix: the model's alone (#1478);
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
@@ -1628,6 +1635,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     elif given("range_action"):  # a null change: the regexes' change, the model's range
         part = regex.names_part or model.names_part
     renames = model.renames if given("rename") else regex.renames
+    longer = model.longer if given("length_direction") else regex.longer
     clip = model.clip_seconds if given("clip_seconds") else regex.clip_seconds
     overruled = regex.advice_default and model.edit and not model.advice
     setting = (regex.output or regex.color) and not regex.advice and not regex.question
@@ -1663,5 +1671,6 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         cut_from=cut_from,
         cut_range=cut_range,
         clear_model=not regex.clear and model.clear and not off,
-        shorter=regex.shorter,
+        shorter=regex.shorter or model.shorter,
+        longer=longer,
     )

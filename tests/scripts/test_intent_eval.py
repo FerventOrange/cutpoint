@@ -59,7 +59,7 @@ def test_bound_and_color_cases_are_read_against_the_merge() -> None:
 
 
 def test_every_role_case_names_only_known_roles_and_sets() -> None:
-    assert {c[0] for c in ie.ROLE_CASES} == {"B", "H", "D3"}
+    assert {c[0] for c in ie.ROLE_CASES} == {"B", "H", "D3", "D4"}
     assert sum(c[0] == "B" for c in ie.ROLE_CASES) == 72
     assert sum(c[0] == "H" for c in ie.ROLE_CASES) == 44
     texts = [c[3] for c in ie.ROLE_CASES if c[0] == "D3"]
@@ -109,6 +109,36 @@ def test_each_role_reading_is_scored_on_the_fields_its_row_names() -> None:
     # no reading: the regexes' alone, and the misses are listed
     data = ie.role_summary(ie.read_roles(Reader({}), cases))
     assert data["fields"]["factor"]["model"] == 0 and len(data["wrong"]) == 5
+
+
+def test_the_direction_cases_cover_each_value_in_three_languages() -> None:
+    """#1833: shorter, longer and none, an amount given read as none, in en, de and es."""
+    rows = [c for c in ie.ROLE_CASES if c[0] == "D4"]
+    assert {c[4]["direction"] for c in rows} == {"none", "shorter", "longer"}
+    assert {c[2] for c in rows} == {"en", "de", "es"}
+    for lang in ("en", "de", "es"):
+        named = {c[4]["direction"] for c in rows if c[2] == lang}
+        assert named == {"none", "shorter", "longer"}
+    assert any(c[4]["direction"] == "none" and c[4].get("change") for c in rows)
+
+
+def test_the_direction_is_scored_from_the_reading() -> None:
+    cases = [
+        ("D4", "direction", "de", "mach es etwas kürzer", {"direction": "shorter"}),
+        ("D4", "direction", "es", "hazlo un poco más largo", {"direction": "longer"}),
+        ("D4", "direction", "en", "make it a bit shorter", {"direction": "shorter"}),
+    ]
+    reader = Reader(
+        {
+            cases[0][3]: Intent(shorter=True, edit=True),
+            cases[1][3]: Intent(longer=True, edit=True),
+            cases[2][3]: None,  # no reading: the regexes' "shorter"
+        }
+    )
+    rows = ie.read_roles(reader, cases)
+    assert [r.right("merged") for r in rows] == [True, True, True]
+    data = ie.role_summary(rows)
+    assert data["fields"]["direction"] == {"rows": 3, "model": 2, "regex": 1, "merged": 3}
 
 
 @pytest.mark.parametrize(
