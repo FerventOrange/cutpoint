@@ -2984,7 +2984,11 @@ def _fit_to(
             f"short: no clip has more room; add moments): {', '.join(done)}{tail}"
         )
         return best.out, line, sticky
-    why = _why_short(run.info, run.capped, best.out) if run is not None else ["speech"]
+    why = (
+        _why_short(run.info, run.capped, best.out)
+        if run is not None
+        else _why_short(_Shortened(), False, best.out)
+    )
     why += ["clips with edges you set"] * any(
         r.get("sticky_start") or r.get("sticky_end") for r in rows
     )
