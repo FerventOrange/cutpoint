@@ -8,7 +8,8 @@ clip finish a sentence or a reaction and the speech-aware pass moves cuts that f
 (:func:`cutpoint.clips.plan_edges`, the planning step of ``cutpoint clips``), never further
 into an exact row of the same source than the row's own edges already are. :class:`EdgePlanner`
 runs that step for a sequence so that the page's preview and totals, and the lengths the model
-sees, are those of the export. It reads cached analysis data and writes nothing. Planning is
+sees, are those of the export. It reads cached analysis data and writes nothing but the source
+cache folders' used marks (:func:`cutpoint.cache.source_dir`). Planning is
 cached per project, so asking again for the same rows costs nothing (a kept plan is
 keyed by every file it reads, #1390); ``highlights.json`` and
 the events of ``events.json`` are kept parsed while the files are unchanged (#1085 A759).
@@ -24,7 +25,8 @@ import bisect
 import logging
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -207,6 +209,9 @@ class EdgePlanner:
         # the per-row tails and per-source speech maps of earlier plans, keyed by every input
         # they read (cutpoint.planning.PlanMemo); used under _lock only
         self._memo = PlanMemo()
+        # per thread, while steady() holds: the analysis files as _analysis read them, the
+        # stamps _inputs read, by (source, language), and those of user style files, by name
+        self._steady = threading.local()
 
     # -- exported edges ----------------------------------------------------------------
     def _stamp(self) -> tuple[int, ...]:
@@ -267,9 +272,7 @@ class EdgePlanner:
         kept, cap = (self._alone, MAX_ALONE) if len(rows) == 1 else (self._plans, MAX_CACHED)
         with self._lock:
             try:
-                stamp = self._stamp()  # before the files are read: a rewrite in between misses
-                hl = self._highlights()
-                grouped = self._events()
+                stamp, hl, grouped = self._analysis()
                 key = (
                     smart_tail,
                     speech_aware,
@@ -298,6 +301,46 @@ class EdgePlanner:
                     kept.popitem(last=False)
             return dict(out), dict(reasons)
 
+    @contextmanager
+    def steady(self) -> Iterator[None]:
+        """Within it, this thread's plans read the files they are keyed by once (#1769).
+
+        A plan's key holds the stamps of every file it reads per source (:meth:`_inputs`,
+        #1390); reading them (a stat of each file, and the cache folder made or marked used)
+        is most of a plan's cost when the plan is kept, and one shorten or fit_to plans the
+        sequence hundreds of times. An op runs within one hold (``ops._apply``): its first
+        plan stamps the sources and reads the analysis files (highlights.json, events.json and
+        the HUD presets their event types come from, :meth:`_analysis`), the rest reuse them.
+        So a file that changes during the op is seen by the next op, not the rest of this one
+        (the rows are still read on every plan). A plan made in a hold is kept under the
+        stamps the hold read: once it ends, a changed file gives a new key, so the plan is made
+        again. Holds nest (the outer one counts) and are per thread: another thread's plans
+        stamp as before."""
+        local = self._steady
+        if getattr(local, "inputs", None) is not None:
+            yield
+            return
+        local.inputs, local.styles, local.analysis = {}, {}, None
+        try:
+            yield
+        finally:
+            local.inputs = local.styles = local.analysis = None
+
+    def _analysis(
+        self,
+    ) -> tuple[tuple[int, ...], dict[str, Any], dict[str, list[dict[str, Any]]] | None]:
+        """``(stamp, highlights, grouped events)`` a plan is keyed by and reads
+        (:meth:`_stamp`, :meth:`_highlights`, :meth:`_events`); within :meth:`steady`, read
+        once per hold (resolving the events' types reads every HUD preset). Under ``_lock``."""
+        local = self._steady
+        if (held := getattr(local, "analysis", None)) is not None:
+            return held
+        stamp = self._stamp()  # before the files are read: a rewrite in between misses
+        out = (stamp, self._highlights(), self._events())
+        if getattr(local, "inputs", None) is not None:  # in a hold
+            local.analysis = out
+        return out
+
     def timed(self, timing: Timing) -> TimedPlanner:
         """This planner planning with ``timing`` (the page's settings); it shares the caches,
         whose keys hold the settings."""
@@ -323,13 +366,19 @@ class EdgePlanner:
         its events as grouped by their event types (HUD presets); and the file of a user style
         the analysis recorded (its smart-tail and speech settings). Under ``_lock``."""
         language = _language(hl)
+        held = getattr(self._steady, "inputs", None)  # steady(): stamped once per op
         per_source = []
         for src in sorted({r["source"] for r in rows}):
-            path = self.resolve(src)
-            try:
-                files = (source_inputs(path, language), speech_map_stamps(path))
-            except OSError:  # no cache folder for a missing file: a plan probes it again
-                files = None
+            if held is not None and (src, language) in held:
+                path, files = held[src, language]
+            else:
+                path = self.resolve(src)
+                try:
+                    files = (source_inputs(path, language), speech_map_stamps(path))
+                except OSError:  # no cache folder for a missing file: a plan probes it again
+                    files = None
+                if held is not None and files is not None:  # a failed read is never held
+                    held[src, language] = (path, files)
             per_source.append(
                 (
                     src,
@@ -341,7 +390,13 @@ class EdgePlanner:
         name = hl.get("style")
         style = None
         if isinstance(name, str) and name and name not in STYLES:  # a user style's file
-            style = file_stamp(paths.styles_dir() / f"{name}.json")
+            styles = getattr(self._steady, "styles", None)
+            if styles is not None and name in styles:
+                style = styles[name]
+            else:
+                style = file_stamp(paths.styles_dir() / f"{name}.json")
+                if styles is not None:
+                    styles[name] = style
         return (tuple(per_source), style)
 
     def _version(self, source: str) -> tuple[str, int, int]:
@@ -622,6 +677,7 @@ class TimedPlanner:
         self.phrase_end = base.phrase_end
         self.unreadable = base.unreadable
         self.events = base.events
+        self.steady = base.steady
 
     def plan(self, rows: Sequence[dict[str, Any]]) -> Edges:
         return self.explain(rows)[0]
