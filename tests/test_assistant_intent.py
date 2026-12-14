@@ -370,6 +370,7 @@ INTENTS = [
         ("please do not remove all clips", False),
         ("no need to start over", False),
         ("never clear the timeline", False),
+        ("why don't we start over?", True),  # a suggestion, not a refusal
     ],
 )
 def test_a_negated_clear_reads_no_clear(text: str, clear: bool) -> None:
@@ -385,6 +386,16 @@ def test_a_negated_clear_reads_no_clear(text: str, clear: bool) -> None:
         ("no need to begin again", False),  # only the clear pattern matches: negated
         ("don't empty the sequence", False),
         ("I do not want to start fresh", False),
+        ("don't remove the intro", False),  # #1750
+        ("please do not remove all clips", False),
+        ("never clear the timeline", False),
+        ("don't start over", False),
+        ("I do not want to start over", False),
+        ("don't remove the intro, remove the outro", True),  # the "don't" is in another clause
+        ("remove the intro", True),
+        ("why not remove the last clip", True),  # a suggestion, not a refusal
+        ("why don't you remove clip 2", True),
+        ("why don't we remove the intro?", True),
     ],
 )
 def test_a_negated_clear_unlocks_no_removal(text: str, remove: bool) -> None:
@@ -692,6 +703,7 @@ CUT_SECONDS = [
     ("cut it to 2 minutes", None),  # the video's length: a target
     ("make it 30 s longer", None),  # lengthens
     ("trim the intro and add 20 s of the jump", None),
+    ("trim 30 seconds, don't remove any clips", 30.0),  # #1750: a negated removal
 ]
 
 
