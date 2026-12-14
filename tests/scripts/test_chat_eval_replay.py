@@ -5,7 +5,7 @@ and the case's own checks decide. ``tests/fixtures/chat_eval/ideal_ops.json`` ho
 today for a known code reason (``xfail``, with the issue, and the ``fails`` checks) and the cases
 left out, each with its reason. An alternative may carry an ``answer`` string, sent with the ops.
 
-The intent reader is off: this gates code paths after the reading, not the v5 reader.
+The intent reader is off: this gates code paths after the reading, not the schema reader.
 
 The gate catches code regressions (a case that passed stops passing) and flips a known failure
 to XPASS when a fix lands: strict xfail then fails the run, so the entry is removed with the fix.

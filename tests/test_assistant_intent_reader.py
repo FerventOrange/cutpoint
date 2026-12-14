@@ -151,6 +151,10 @@ PARSED = [
     (answer(pauses="every_pause"), Intent(every_pause=True)),
     (answer(output=True, edit=True), Intent(output=True, edit=True)),
     (answer(rename=True), Intent(renames=True)),
+    # a shorter or longer length with no amount (#1833)
+    (answer(length_direction="shorter", edit=True), Intent(edit=True, shorter=True)),
+    (answer(length_direction="longer"), Intent(longer=True)),
+    (answer(length_direction="none"), Intent()),
 ]
 INVALID = [
     None,
@@ -175,6 +179,9 @@ INVALID = [
     answer(change_from="middle"),
     answer(range_action="trim"),
     answer(pauses="all"),
+    answer(length_direction="less"),  # #1833
+    answer(length_direction=None),
+    answer(length_direction=True),
     answer(target_seconds="90"),
     answer(target_seconds=True),
     answer(target_seconds=0),  # no length: null
@@ -227,6 +234,7 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "change_seconds",
         "change_factor",
         "change_from",
+        "length_direction",
         "clip_seconds",
         "range_action",
         "range_from",
@@ -241,7 +249,8 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
     assert props["change_from"]["enum"] == ["any", "start", "end"]
     assert props["range_action"]["enum"] == ["none", "keep", "cut"]
     assert props["pauses"]["enum"] == ["none", "dead_air", "every_pause"]
-    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 5
+    assert props["length_direction"]["enum"] == ["none", "shorter", "longer"]
+    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 6
     assert SCHEMA["additionalProperties"] is False
 
 
@@ -265,6 +274,21 @@ def test_the_prompt_asks_for_no_middle_of_a_span() -> None:
     lowered = PROMPT.lower()
     assert "middle" not in lowered and "midpoint" not in lowered
     assert "max_seconds" in PROMPT and "change_factor" in PROMPT
+
+
+def test_the_direction_line_leaves_a_length_to_stay_under_at_most() -> None:
+    """#1833: "under N" read as shorter with about cost the local model its at_most, so the
+    direction line names such a length none and sends it to its target and bound; both come
+    before the direction in the schema and the prompt."""
+    lines = [line for line in PROMPT.splitlines() if line.startswith("- ")]
+    direction = next(line for line in lines if line.startswith("- length_direction:"))
+    assert "under or within" in direction and "is none too" in direction
+    assert "target_seconds" in direction and "length_bound at_most" in direction
+    bound = next(i for i, line in enumerate(lines) if line.startswith("- length_bound:"))
+    assert bound < lines.index(direction)
+    assert intent_reader.FIELDS.index("length_bound") < intent_reader.FIELDS.index(
+        "length_direction"
+    )
 
 
 # -- the merge: the model's numbers and roles, a flag either sets, the regexes without one -----
@@ -378,6 +402,18 @@ MERGED = [
         Intent(target_seconds=60, cut_seconds=60, trims_time=True),
         Intent(cut_seconds=60, trims_time=True),
     ),
+    # a shorter length with no amount is either's, like a flag: the model's none or longer
+    # never undoes the regexes' (#1833); a longer one is the model's, its none too
+    (Intent(), Intent(shorter=True), Intent(shorter=True)),
+    (Intent(shorter=True), Intent(), Intent(shorter=True)),
+    (Intent(shorter=True), Intent(longer=True), Intent(shorter=True, longer=True)),
+    (Intent(), Intent(longer=True), Intent(longer=True)),
+    (Intent(longer=True), Intent(), Intent()),
+    (Intent(longer=True), Intent(unread=("length_direction",)), Intent(longer=True)),
+    (Intent(shorter=True), Intent(shorter=True), Intent(shorter=True)),
+    (Intent(shorter=True), Intent(unread=("length_direction",)), Intent(shorter=True)),
+    (Intent(), Intent(unread=("length_direction",)), Intent()),
+    (Intent(shorter=True), None, Intent(shorter=True)),
     # advice read only from the question mark: an edit without advice from the model ends it
     (Intent(advice=True, advice_default=True), Intent(edit=True), Intent(edit=True)),
     (
@@ -458,6 +494,26 @@ def test_a_regexes_cut_keeps_the_regexes_length_when_the_model_gave_no_change() 
     # the model's own length of another size stands beside its cut
     got = merged("cut 40 seconds, it should be 2 minutes", target_seconds=120, change_seconds=-40)
     assert (got.target_seconds, got.cut_seconds) == (120, 40)
+
+
+@pytest.mark.parametrize("text", ["mach es etwas kürzer", "hazlo un poco más corto"])
+def test_a_shorter_edit_asked_in_another_language_is_the_models(text: str) -> None:
+    """The regexes read "shorter" in English only; the model's reading in any language (#1833)."""
+    assert not Intent.from_regex(text).shorter
+    got = merged(text, length_direction="shorter", edit=True)
+    assert got.shorter and not got.longer
+    assert merged(text, length_direction="longer", edit=True).longer
+
+
+def test_an_english_shorter_stands_whatever_the_model_read() -> None:
+    """Either sets it (#1833): no reading, a reply that left it out, none or longer."""
+    text = "make it a bit shorter"
+    assert intent.merge(Intent.from_regex(text), None).shorter  # no reading
+    model = parse(without("length_direction", edit=True))  # the reply left it out
+    assert model is not None and intent.merge(Intent.from_regex(text), model).shorter
+    assert merged(text, edit=True).shorter  # the model read none
+    got = merged(text, length_direction="longer", edit=True)
+    assert got.shorter and got.longer
 
 
 def test_a_range_the_model_read_with_a_null_change_names_a_part() -> None:
@@ -739,6 +795,16 @@ def test_a_german_start_over_answered_with_a_question_gets_the_codes_clear() -> 
     assert events[0]["after"] == [] and "start over" in events[0]["summary"]
     [rebuild] = events[0]["suggestions"]
     assert rebuild["after"]  # the best moments that fit 20 s
+
+
+def test_a_failed_reading_leaves_the_regexes_shorter() -> None:
+    """#1833: a turn the model did not read keeps the English "shorter" of the regexes."""
+    fake = FakeProvider([Reply("no"), Reply("Gut."), Reply("Gut.")])
+    turn = run_turn(fake, "make it a bit shorter", IntentReader(fake))
+    assert turn.status == "done" and turn.intent.shorter
+    fake = FakeProvider([reply(length_direction="shorter", edit=True), Reply("Gut.")])
+    turn = run_turn(fake, "mach es etwas kürzer", IntentReader(fake))  # invented
+    assert turn.status == "done" and turn.intent.shorter
 
 
 def test_the_reader_asks_for_a_deterministic_reply_and_the_chat_does_not() -> None:

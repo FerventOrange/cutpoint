@@ -7,11 +7,12 @@ provider reports JSON-schema output (Ollama's ``format``, an OpenAI-compatible
 ``response_format``, which a server that refuses it is asked again without), else asked for by
 :data:`JSON_ONLY` (Anthropic, the subscriptions), as the dialogue reader of
 :mod:`cutpoint.events.dialogue` asks. The model reads every role (schema 5, #1787): the length,
-a window, a change or a share of the length, the time taken off and where, a clip's length, a
-range kept or cut, the pauses, the export and the names; it copies numbers and does no sums,
-code checks them and the turn builds the ops. :func:`parse` keeps a valid reply, a field left out
-read as unread; anything else, an error, the deadline (:data:`LOCAL_DEADLINE_S`, :data:`HOSTED_DEADLINE_S`) or a cancelled turn
-gives None, and the turn reads the message with the regexes alone
+a window, a change or a share of the length, the time taken off and where, a shorter or longer
+length with no amount (schema 6, #1833), a clip's length, a range kept or cut, the pauses, the
+export and the names; it copies numbers and does no sums, code checks them and the turn
+builds the ops. :func:`parse` keeps a valid reply, a field left out read as unread; anything
+else, an error, the deadline (:data:`LOCAL_DEADLINE_S`, :data:`HOSTED_DEADLINE_S`) or a
+cancelled turn gives None, and the turn reads the message with the regexes alone
 (:meth:`cutpoint.assistant.intent.Intent.from_regex`); :func:`cutpoint.assistant.intent.merge`
 joins the two. Valid readings are kept in memory per endpoint, model, version and text
 (:data:`MAX_CACHED`). ``assistant.read_intent: false`` in config.json turns the reader off.
@@ -40,7 +41,7 @@ from cutpoint.utils import json_object
 logger = logging.getLogger(__name__)
 
 # bump when the SCHEMA changes or a cached reading would mean something else (the cache key)
-INTENT_VERSION = 5
+INTENT_VERSION = 6
 LOCAL_DEADLINE_S = 25.0  # an Ollama on this machine
 HOSTED_DEADLINE_S = 15.0  # every other model: hosted, or on another machine
 MAX_TARGET_S = 36000.0  # a longer target is read as this (10 h)
@@ -51,6 +52,7 @@ POLL_S = 0.1  # how often a waiting read looks at the turn's cancel and the dead
 FLAGS = ("edit", "advice", "remove", "clear", "mix", "dialogue", "color", "output", "rename")
 FLAG_FIELDS = {"rename": "renames"}
 CHANGE_FROM = ("any", START, END)
+DIRECTIONS = ("none", "shorter", "longer")
 RANGE_ACTIONS = ("none", "keep", "cut")
 PAUSES = ("none", "dead_air", "every_pause")
 NUMBERS = (
@@ -68,6 +70,7 @@ UNREAD_NULL = ("target_seconds", "max_seconds", "change_seconds", "change_factor
 CHOICES: dict[str, tuple[str, ...]] = {
     "length_bound": BOUNDS,
     "change_from": CHANGE_FROM,
+    "length_direction": DIRECTIONS,
     "range_action": RANGE_ACTIONS,
     "pauses": PAUSES,
 }
@@ -79,6 +82,7 @@ FIELDS = (
     "change_seconds",
     "change_factor",
     "change_from",
+    "length_direction",
     "clip_seconds",
     "range_action",
     "range_from",
@@ -120,6 +124,7 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - max_seconds: the longer end of such a span; else null.
 - length_bound: at_most (under, at most, up to, no longer than, max), at_least (at least, no shorter than, not under), exactly (exactly, precisely), else about; about when target_seconds is null or for a span.
 - change_seconds: seconds to add to the whole video (positive: "30 s longer", "another 20 seconds") or take off it (negative: "20 s shorter", "trim 30 seconds", "cut the first 2 minutes", "tighten it by 10 s"); null when it names no amount. change_from: start when the time comes off the beginning ("the first ...", "from the intro"), end when off the end ("the last ...", "off the end"), else any.
+- length_direction: shorter or longer when it asks for the whole video to be shorter or longer and names no amount, length or share; else none. A part or a clip ("make the intro shorter") is none. A length to stay under or within ("less than 2 minutes", "within 45 s") is none too: it is target_seconds, its length_bound at_most as above.
 - change_factor: the share of its current length the user wants the whole video to have ("half as long" 0.5, "half that" 0.5, "double it" 2); else null.
 - clip_seconds: the length the user wants one named clip or each clip to have ("make clip 2 ten seconds", "each clip 5 s"); else null.
 - range_action, range_from, range_to: a part of the video named by two times ("2:00 to 3:00"). keep: only that part stays. cut: that part goes. Else none with null times. A span of lengths ("between 2 and 3 minutes long") is no range.
@@ -144,10 +149,17 @@ Examples:
             {"target_seconds": 120, "length_bound": "at_most", "edit": True},
         ),
         (
+            "quero o vídeo com menos de 45 segundos",
+            {"target_seconds": 45, "length_bound": "at_most", "edit": True},
+        ),
+        (
             "faites-en une vidéo de 1 à 2 minutes",
             {"target_seconds": 60, "max_seconds": 120, "edit": True},
         ),
         ("make it 15 seconds longer", {"change_seconds": 15, "edit": True}),
+        ("puoi accorciarlo un po'?", {"length_direction": "shorter", "edit": True}),
+        ("make it a little longer", {"length_direction": "longer", "edit": True}),
+        ("rends-la 20 secondes plus courte", {"change_seconds": -20, "edit": True}),
         (
             "quita los últimos 40 segundos",
             {"change_seconds": -40, "change_from": "end", "edit": True},
@@ -155,6 +167,10 @@ Examples:
         (
             "just keep 0:30 to 1:10",
             {"range_action": "keep", "range_from": 30, "range_to": 70, "edit": True},
+        ),
+        (
+            "tieni solo dal minuto 4 al minuto 5",
+            {"range_action": "keep", "range_from": 240, "range_to": 300, "edit": True},
         ),
         (
             "supprime le passage de 3:00 à 3:20",
@@ -200,7 +216,8 @@ def parse(reply: Any) -> Intent | None:
     """The :class:`Intent` of a model's ``reply`` (its JSON object), or None unless ``v`` is
     :data:`INTENT_VERSION`, no field is outside :data:`SCHEMA` and every field given has its
     type: the flags true or false (not 0, 1 or text), the numbers null or finite, the choices
-    one of theirs. A field left out takes its :data:`EMPTY` value and is named in
+    one of theirs (``length_direction`` shorter sets ``shorter``, longer ``longer``). A field
+    left out takes its :data:`EMPTY` value and is named in
     :attr:`~cutpoint.assistant.intent.Intent.unread`, so the merge takes the regexes' there (a
     hosted model without a schema may drop one); so is a number of :data:`UNREAD_NULL` given as
     null: the model wins only with a number. ``target_seconds`` must be positive (clamped to
@@ -277,6 +294,8 @@ def parse(reply: Any) -> Intent | None:
         names_part=where is not None or span is not None,
         tightens=pauses == "dead_air",
         every_pause=pauses == "every_pause",
+        shorter=got["length_direction"] == "shorter",
+        longer=got["length_direction"] == "longer",
         unread=unread,
         **flags,
     )
