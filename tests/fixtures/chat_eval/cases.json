@@ -645,6 +645,121 @@
    }
   },
   {
+   "id": "in-length-between",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "make it between 2 and 3 minutes",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 120,
+     "max_seconds": 180,
+     "length_bound": "between"
+    },
+    "length_after": {
+     "min": 116,
+     "max": 180
+    }
+   }
+  },
+  {
+   "id": "in-length-30s-shorter-overall",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "make it 30 seconds shorter overall",
+   "expect": {
+    "outcome": "proposal",
+    "length_delta": {
+     "min": -33,
+     "max": -27
+    }
+   }
+  },
+  {
+   "id": "in-length-30s-less",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "make it 30 seconds less",
+   "expect": {
+    "outcome": "proposal",
+    "length_delta": {
+     "min": -33,
+     "max": -27
+    }
+   }
+  },
+  {
+   "id": "in-length-half",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "make it half as long",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "change_factor": 0.5
+    },
+    "length_after": {
+     "min": 165,
+     "max": 182
+    }
+   }
+  },
+  {
+   "id": "in-length-about-90",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "cut it to about 90 seconds",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 90,
+     "length_bound": "about"
+    },
+    "length_after": {
+     "min": 75,
+     "max": 105
+    }
+   }
+  },
+  {
+   "id": "in-de-length-between",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "mach es zwischen 2 und 3 Minuten lang",
+   "expect": {
+    "outcome": "proposal",
+    "intent": {
+     "target_seconds": 120,
+     "max_seconds": 180,
+     "length_bound": "between"
+    },
+    "length_after": {
+     "min": 116,
+     "max": 180
+    }
+   }
+  },
+  {
+   "id": "in-es-30s-shorter",
+   "group": "intent",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "hazlo 30 segundos más corto",
+   "expect": {
+    "outcome": "proposal",
+    "length_delta": {
+     "min": -33,
+     "max": -27
+    }
+   }
+  },
+  {
    "id": "tk-news-shorten-first",
    "group": "talk",
    "fixture": "news_commentary",
