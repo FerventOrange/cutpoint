@@ -186,8 +186,8 @@ class Proposing(TurnHost):
         target = self.intent.target_seconds or 0.0
         return (
             f"This proposal makes {have:.0f} s of the {target:.0f} s asked; use "
-            f'{{"op": "fit_to", "seconds": {target:g}}} instead of trims and removes, and propose '
-            "again."
+            f'{{"op": "fit_to", "seconds": {target:g}}} instead of trims and removes, '
+            "keep your other ops (such as set_output, adds and moves), and propose again."
         )
 
     def _fit_suggestion(self, main: dict[str, Any]) -> dict[str, Any] | None:
@@ -900,7 +900,8 @@ class Proposing(TurnHost):
             self._sent_back.add("fit_seconds")
             note = (
                 f"The user asked for {target:g} s, not {off[0]:g} s: give "
-                f'{{"op": "fit_to", "seconds": {target:g}}} and propose again.'
+                f'{{"op": "fit_to", "seconds": {target:g}}}, '
+                "keep your other ops (such as set_output, adds and moves), and propose again."
             )
             notes.append(note)
             page.append(
