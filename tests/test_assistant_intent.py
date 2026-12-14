@@ -311,6 +311,7 @@ DIALOGUE = [
     ("no music. add some dialogue", True),
     ("a funny moment", False),
     ("no dialogue, break up the skiing", False),
+    ("why no dialogue?", True),  # a "why" question asks for it (#1750)
     ("never add banter", False),
     ("without any commentary", False),
     ("the talker is wrong", False),
