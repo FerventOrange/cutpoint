@@ -2442,7 +2442,7 @@ sequence row by its `id` from `sequence show`. The ops:
 - `{"op": "fit_to", "seconds", "bound"?}`: make the whole edit that long. `bound` is `exact` (the default) or
   `about`: landing at the length or up to 0.5 s or 3% under it, whichever is more, plus 0.05 s of slack;
   `at_most`: never over the length; `at_least`: never under it, up to 0.5 s or 3% over.
-  It keeps the best-scoring clips that fit: when the cut is more than about 25% of the edit it removes
+  It keeps the best-scoring clips that fit: when the cut is more than about 25% of the edit, or shortening alone cannot reach the length, it removes
   clips (the line says `removed N clips, keeping the best that fit`), then shortens the rest evenly by
   free room, as `shorten` from `evenly`; dialogue stretches and events stay whole. When the edit is
   shorter, it lengthens clip ends within their room; it never adds moments. A clip `tighten` made
