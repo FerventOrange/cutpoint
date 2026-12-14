@@ -567,6 +567,64 @@ def test_a_whole_edit_shorten_without_a_reading_goes_through() -> None:
     assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
 
 
+class _Fails:
+    """An intent reader with no reading (an error, the deadline, an invalid reply)."""
+
+    def read(self, text: str, cancelled: Any = None) -> None:
+        return None
+
+
+@pytest.mark.parametrize("reader", [None, _Fails()], ids=["no reader", "reader fails"])
+@pytest.mark.parametrize(
+    ("text", "first", "right", "note"),
+    [
+        (
+            "trim the first 5 minutes",
+            {"seconds": 300, "from": "evenly"},
+            {"seconds": 300, "from": "start"},
+            'outside the first 300 s the user named: give {"op": "shorten", "seconds": 300, '
+            '"from": "start"}',
+        ),
+        (
+            "trim the last minute",
+            {"seconds": 60, "from": "start"},
+            {"seconds": 60, "from": "end"},
+            'outside the last 60 s the user named: give {"op": "shorten", "seconds": 60, '
+            '"from": "end"}',
+        ),
+    ],
+)
+def test_a_shorten_outside_the_edge_named_is_sent_back_without_a_reading(
+    reader: Any, text: str, first: dict[str, Any], right: dict[str, Any], note: str
+) -> None:
+    """#1830: the regexes read the edge a cut comes off when the model gives no reading."""
+    rows = [
+        {"id": f"k{n}", "source": A, "start": 80.0 * n, "end": 80.0 * n + 50.0, "label": f"k{n}"}
+        for n in range(1, 13)
+    ]
+    cands = [{**r, "score": 10.0} for r in rows]
+    proj = session.Project(cands, rows, ops.Durations({A: 1100.0}, lambda _p: None), "", "key0")
+    fake = FakeProvider([_shorten(**first), _shorten(**right)])
+    turn = session.Turn(fake, proj, text, reader=reader)
+    turn.start()
+    assert turn.done.wait(10)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 2
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert sent.startswith("shorten changed clips outside the ") and note in sent, sent
+    assert _kinds(turn) == ["rejected", "proposal"]
+    assert turn.view()["events"][1]["ops"] == [{"op": "shorten", **right}]
+
+
+def test_a_reading_of_no_edge_wins_over_the_regexes_edge() -> None:
+    """#1830: the model read the cut and no edge ("any"): an even shorten goes through."""
+    whole = intent.Intent(cut_seconds=300.0, trims_time=True, edit=True)
+    evenly = _shorten(seconds=300, **{"from": "evenly"})
+    fake, turn = _part_turn("trim the first 5 minutes", whole, evenly)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+
+
 def _proposed(*ops_: dict[str, Any]) -> Reply:
     return call("propose_edit", summary="Done", ops=list(ops_))
 
