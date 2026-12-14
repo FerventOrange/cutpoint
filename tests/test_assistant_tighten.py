@@ -778,7 +778,8 @@ def test_a_tighten_turn_gets_its_late_rule_and_a_cut_of_seconds_wins() -> None:
     assert prompting.cut_rule(Intent.from_regex("should I tighten it?")) == ""
     rule = prompting.cut_rule(Intent.from_regex("remove pauses longer than 3 seconds"))
     assert rule == prompting.TIGHTEN_RULE  # the pauses' length, not time to cut
-    assert intent.merge(Intent.from_regex("cut the dead air"), Intent()).tightens
+    unread = Intent(unread=("pauses",))  # a reply that left the pauses out (#1787)
+    assert intent.merge(Intent.from_regex("cut the dead air"), unread).tightens
     for text in (
         "remove the pauses and cut 20 s off the end",
         "remove the dead air and shorten it by 30 s",
@@ -889,7 +890,8 @@ def test_a_tighten_that_makes_the_edit_longer_does_not_suggest_exact() -> None:
 def test_the_intent_words_of_every_pause(text: str, wanted: bool) -> None:
     assert intent.every_pause(text) is wanted
     assert Intent.from_regex(text).every_pause is wanted
-    assert intent.merge(Intent.from_regex(text), Intent()).every_pause is wanted
+    unread = Intent(unread=("pauses",))  # a reply that left the pauses out (#1787)
+    assert intent.merge(Intent.from_regex(text), unread).every_pause is wanted
 
 
 def test_an_every_pause_turn_gets_the_word_level_rule_and_a_cut_of_seconds_wins() -> None:

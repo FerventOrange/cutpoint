@@ -15,7 +15,7 @@ from typing import Any
 
 from cutpoint.assistant import context, errtext, lookfor, ranking, watch, words
 from cutpoint.assistant.host import TurnHost
-from cutpoint.assistant.intent import Intent
+from cutpoint.assistant.intent import BETWEEN, Intent, fits
 from cutpoint.assistant.providers import is_consent_exempt
 from cutpoint.assistant.toolcalls import (
     _JSON_TOOLS,
@@ -37,6 +37,16 @@ CUT_RULE_ANY = (
     "\nThe user asks to cut time: use shorten or cut_range, not trim or remove, unless they name "
     "one clip; code picks the edges."
 )
+# ... with the seconds and where they come off the edit (:attr:`intent.Intent.cut_from`)
+CUT_FROM_RULE = (
+    '\nThe user asks to cut {seconds:g} s off the {where}: use {{"op": "shorten", "seconds": '
+    '{seconds:g}, "from": "{where}"}}, not trim or remove; code picks the edges.'
+)
+# ... a part of the edit named by two times (:attr:`intent.Intent.cut_range`, edit seconds)
+CUT_RANGE_RULE = (
+    '\nThe user asks to cut {start:g} s to {end:g} s of the video: use {{"op": "cut_range", '
+    '"edit_from": {start:g}, "edit_to": {end:g}}}, not trim or remove.'
+)
 
 # The late rule of a turn that gives the whole video a length (:attr:`intent.Intent.target_seconds`,
 # #1370): code fits it, the model does no sums of clip lengths
@@ -44,7 +54,13 @@ FIT_RULE = (
     '\nThe user asks for {bound} {seconds:g} s: use {{"op": "fit_to", "seconds": {seconds:g}}}; '
     "code picks what to cut or add, not trim or remove."
 )
-FIT_BOUNDS = {"about": "about", "at_most": "at most", "at_least": "at least"}
+FIT_BOUNDS = {"about": "about", "at_most": "at most", "at_least": "at least", "exactly": "exactly"}
+# ... for a window the user gave both ends of (:attr:`intent.Intent.max_seconds`), fit to the
+# nearer end when the sequence is outside it
+FIT_BETWEEN_RULE = (
+    '\nThe user asks for {low:g} to {high:g} s: use {{"op": "fit_to", "seconds": {seconds:g}}}; '
+    "code picks what to cut or add, not trim or remove."
+)
 # The late rule of a turn that gives one clip or each clip a length
 # (:attr:`intent.Intent.clip_seconds`, #1369)
 CLIP_RULE = (
@@ -101,11 +117,21 @@ def color_rule(read: Intent) -> str:
 def fit_rule(read: Intent, length: float) -> str:
     """:data:`FIT_RULE` for the intent ``read`` of a turn that gives the whole video a length and
     asks no advice, unless the sequence's ``length`` (seconds) already keeps within an at-most
-    limit or meets an at-least one; else :data:`CLIP_RULE` for one that gives a clip a length;
+    limit, meets an at-least one or is inside a window (:data:`FIT_BETWEEN_RULE` names the
+    nearer end outside it), or a change to it (:attr:`intent.Intent.length_change`)
+    is too small for ``fit_to`` to make; else :data:`CLIP_RULE` for one that gives a clip a length;
     empty for any other turn. Either replaces :func:`cut_rule`'s (``Prompting._messages``)."""
     if read.advice:
         return ""
     if read.target_seconds:
+        if not fits(read):
+            return ""
+        if read.length_bound == BETWEEN and read.max_seconds:
+            seconds = read.fit_seconds(length)
+            if seconds is None:
+                return ""
+            low, high = read.target_seconds, read.max_seconds
+            return FIT_BETWEEN_RULE.format(low=low, high=high, seconds=seconds)
         if (read.length_bound == "at_most" and length <= read.target_seconds) or (
             read.length_bound == "at_least" and length >= read.target_seconds
         ):
@@ -132,11 +158,13 @@ def rename_rule(read: Intent) -> str:
 
 
 def cut_rule(read: Intent) -> str:
-    """The late rule for the intent ``read`` of a turn that asks to cut every pause, take the
-    pauses out or time off and no advice (a length to cut wins over the pauses); empty for any
-    other turn."""
+    """The late rule for the intent ``read`` of a turn that asks to cut a part of the video, every
+    pause, take the pauses out or time off and no advice (a part named, then a length to cut,
+    win over the pauses); empty for any other turn."""
     if read.advice:
         return ""
+    if read.cut_range is not None:
+        return CUT_RANGE_RULE.format(start=read.cut_range[0], end=read.cut_range[1])
     if read.every_pause and read.cut_seconds is None:
         return EVERY_PAUSE_RULE
     if read.tightens and read.cut_seconds is None:
@@ -145,6 +173,8 @@ def cut_rule(read: Intent) -> str:
         return ""
     if read.cut_seconds is None:
         return CUT_RULE_ANY
+    if read.cut_from is not None:
+        return CUT_FROM_RULE.format(seconds=read.cut_seconds, where=read.cut_from)
     return CUT_RULE.format(seconds=read.cut_seconds)
 
 
@@ -242,6 +272,8 @@ class Prompting(TurnHost):
                 images=bool(self._watch),
                 target=self.intent.target_seconds,
                 bound=self.intent.length_bound,
+                high=self.intent.max_seconds,
+                fit=fits(self.intent),
                 late_rules=late + rank_rules + after,
                 files=self.project.files,
                 folder=self.folder(),

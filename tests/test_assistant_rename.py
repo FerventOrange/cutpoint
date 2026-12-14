@@ -204,7 +204,10 @@ def test_a_message_that_asks_to_rename_clips(text: str, asks: bool) -> None:
     assert intent.renames(text) is asks
     read = intent.Intent.from_regex(text)
     assert read.renames is asks and (read.edit or not asks)
-    assert intent.merge(read, intent.Intent(edit=True)).renames is asks  # regexes only
+    # a reading that left the flag out: the regexes'; else the model's (#1787)
+    unread = intent.Intent(edit=True, unread=("rename",))
+    assert intent.merge(read, unread).renames is asks
+    assert intent.merge(read, intent.Intent(edit=True, renames=True)).renames is True
 
 
 def rules_sent(text: str, json_mode: bool = False) -> str:

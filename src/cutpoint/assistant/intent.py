@@ -11,10 +11,11 @@ too, and :func:`merge` joins the two (#1167).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from cutpoint import state
+from cutpoint.assistant.amounts import tolerance
 
 _COUNTS = {
     "a": 1,
@@ -60,9 +61,13 @@ _LEN_CUE = (
     rf"|{_SEQ_CUE})"
 )
 # How a length bounds the sequence (Intent.length_bound, #1478): at most it ("keep it under 2
-# minutes", "2 minutes or less"), at least it ("at least 2 minutes long"), else about it
-ABOUT, AT_MOST, AT_LEAST = "about", "at_most", "at_least"
-BOUNDS = (ABOUT, AT_MOST, AT_LEAST)
+# minutes", "2 minutes or less"), at least it ("at least 2 minutes long"), exactly it (the model's
+# reading only; checked as about, #1756), else about it. BOUNDS are the model's; BETWEEN is code's,
+# for a window the model gave both ends of ("between 2 and 3 minutes": Intent.max_seconds)
+ABOUT, AT_MOST, AT_LEAST, EXACTLY, BETWEEN = "about", "at_most", "at_least", "exactly", "between"
+BOUNDS = (ABOUT, AT_MOST, AT_LEAST, EXACTLY)
+# Where a cut of time comes off the whole edit (Intent.cut_from): shorten's "from"
+START, END = "start", "end"
 _LOWER_CUE = re.compile(r"\b(?:at least|no less than|no shorter than)\b", re.I)
 _UPPER_CUE = re.compile(r"\b(?:under|at most|up to|no more than|no longer than)\b", re.I)
 # After a length: "2 minutes or less", "90 s max", "2 minutes or more", "90 s minimum"
@@ -193,6 +198,8 @@ def length_ask(text: str) -> tuple[float, str] | None:
                 return n, _bound(text, cue, m.end())
             more = _AND_SECONDS.match(text, m.end())
             if more and more.group(2).lower().startswith("s"):
+                if _PER_CLIP_AFTER.match(text, more.end()):  # "1 minute and 30 s longer"
+                    continue
                 return n * 60 + _count(more.group(1)), _bound(text, cue, more.end())
             return n * 60, _bound(text, cue, m.end())
     for m in _CLOCK.finditer(text):
@@ -819,10 +826,10 @@ def kept_range(text: str) -> tuple[float, float] | None:
 
 def excludes_length(text: str) -> bool:
     """Whether every English length or clock time in ``text`` is set aside as no length of the
-    video (:func:`_set_aside`). Where it is, :func:`merge` takes no length from the model, which
-    may read one; one left over ("trim the first 5 minutes so it's 3 min", "each clip 5 s and the
-    whole video 2 minutes") may be the video's length, and a length in another language ("une
-    vidéo de 3 minutes", "video de 1:30") sets nothing aside."""
+    video (:func:`_set_aside`), for :func:`cut_seconds`; the model's reading of a length wins
+    over it (#1787). One left over ("trim the first 5 minutes so it's 3 min", "each clip 5 s and
+    the whole video 2 minutes") may be the video's length, and a length in another language
+    ("une vidéo de 3 minutes", "video de 1:30") sets nothing aside."""
     return _set_aside(text)[1]
 
 
@@ -883,6 +890,146 @@ def _names_clip_before(before: str) -> bool:
     match has no ``.!?;,``, so the search starts after the last of them."""
     start = max(before.rfind(c) for c in ".!?;,") + 1
     return bool(_ONE_CLIP_HINT.search(before, start) and _ONE_CLIP_REF.search(before, start))
+
+
+# A change to the length of the whole edit (#1787): a length right before "longer" or "shorter"
+# ("make it 30 s longer", "a minute shorter", "half a minute longer"), or after "add" or "give it"
+# ("add 30 seconds", "give it another 30 s") or "extend it by" ("lengthen the video by 1 min").
+# Not one clip's or each clip's ("make each clip 5 s longer", "make m3 5 s longer", "make the
+# clips 5 s longer", "the laugh should be 5 s longer", "add 5 s to each clip", "add a minute-long
+# clip"); a cut ("trim 30 seconds", "shorten it by 20 s") is :func:`cut_seconds`'.
+# After a length: the change word ("30 s longer", "30 seconds more"; not "2 minutes more
+# interesting" or "4 minutes more or less")
+_LONGER_AFTER = re.compile(
+    r"\s*(longer|shorter|(?:more|extra)(?=\s*(?:$|[,.;!?)\n]|(?:please|of|to|at|in|on)\b)))\b",
+    re.I,
+)
+_ADD_BEFORE = re.compile(
+    rf"\b(?:add(?:ing)?(?:\s+on)?|give\s+it|(?:extend|lengthen)\s+(?:it|the\s+{_VIDEO})\s+by)"
+    r"\s+(?:(?:another|an?\s+extra|extra|about|around|roughly)\s+|~\s*)?$",
+    re.I,
+)
+# "longer by", "shorter by" before the length ("make it longer by 30 s")
+_BY_BEFORE = re.compile(
+    r"\b(longer|shorter)\s+by\s+(?:(?:about|around|roughly|another)\s+|~\s*)?$", re.I
+)
+# "half a minute": half of the "a minute" read
+_HALF = re.compile(r"\bhalf\s+$", re.I)
+# Another subject just before the length ("the laugh should be", "make this one"); the whole edit
+# ("the video", "the whole thing") is none
+_OTHER_NOUN = re.compile(
+    rf"\b(?:the|this|that|these|those|its|his|her|their|my|your)\s+"
+    rf"(?!(?:whole|entire|final|full)\b|{_VIDEO}\b)[a-z]+\b",
+    re.I,
+)
+# After an added length: a clip of that length or one it goes to ("a minute-long clip", "add 5 s
+# to each clip", "add 10 s to the laugh"); the end or the start of the edit, or the edit, is fine
+_ADD_ELSEWHERE = re.compile(
+    r"\s*(?:-?\s*long\b|(?:more\s+)?clips?\b|each\b|per\s+clip\b|a\s+clip\b|(?:to|onto|on)\s+"
+    rf"(?!(?:it|this)\b|the\s+(?:(?:end|start|beginning|ending|whole)\b|{_VIDEO}\b)))",
+    re.I,
+)
+# The rest of an added length's clause, up to a mark or "and"
+_CLAUSE_REST = re.compile(r"[^,.;!?\n]*?(?=\s+and\b|[,.;!?\n]|$)", re.I)
+# ... that names each clip, one clip or a place by one ("at the end of each clip", "before the
+# crash", "to the start of the jump", "to the end of m3"); the edit's own ends, a way to make it
+# ("by adding more clips", "with the best clips") and a time ("before posting") are fine
+_CLIP_PLACE = re.compile(
+    r"\b(?:each|every|per)\b|\bm\d+\b|\b(?:before|after|around)\s+(?:the|this|that|m\d+|clip)\b"
+    r"|\b(?:start|end|beginning|ending)\s+of\s+(?!(?:it|this)\b|the\s+(?:whole\s+)?"
+    rf"{_VIDEO}\b)",
+    re.I,
+)
+# A part of the video right after a change ("30 more seconds of the crash", "spend 30 s more on
+# the intro", "add 30 s of the intro"): the change is about that part, not the whole edit
+_PART_OF = re.compile(
+    r"\s*(?:(?:more|extra)\s+)?(?:of|on|for)\s+(?:the|this|that|these|those)\s+"
+    rf"(?!(?:whole|entire|final|full)\b|{_VIDEO}\b)",
+    re.I,
+)
+# The edit as it is, compared with ("30 s longer than before"): no place by a clip
+_THAN_NOW = re.compile(
+    r"\bthan\s+(?:before|now|it\s+(?:is|was)(?:\s+now)?|the\s+current\s+\w+)\b", re.I
+)
+# After the change word: each clip's change ("5 s longer each", "10 s more clips")
+_EACH_CHANGE = re.compile(r"\s*(?:each|apiece|per\s+clip|a\s+clip|clips?)\b", re.I)
+# "another minute": a count of one, for "add another minute"
+_ANOTHER_UNIT = re.compile(r"\banother\s+(minute|min|second|sec)\b", re.I)
+# A length with "more" or "extra" before its unit ("30 more seconds"), or none
+_CHANGE_NUM = re.compile(rf"(?<![\w:.]){_NUM}(?:\s+(more|extra))?{_UNIT}", re.I)
+
+
+def length_change(text: str) -> float | None:
+    """The seconds an English message asks to add to the whole edit (negative: to take off),
+    for the turn to fit the edit to its planned length plus that (#1787): "make it 30 s longer"
+    30, "a minute shorter" -60, "half a minute longer" 30, "make it longer by 30 s" 30, "30 more
+    seconds" 30, "add 30 seconds" 30, "give it another 30 s" 30, "extend it by 1 min and 30 s"
+    90; else None. One clip's or each clip's change is none ("make each clip 5 s longer", "make
+    m3 5 s longer", "make the clips 5 s longer", "the laugh should be 5 s longer", "add 5 s to
+    each clip", "add 3 s before the crash"), nor is a negated one ("don't make it 30 s longer")
+    or a cut ("trim 30 seconds")."""
+    return _read_change(text)
+
+
+def _about_part(text: str, end: int) -> bool:
+    """Whether the rest of the clause after a change that ends at ``end`` ties it to a part of
+    the video: each clip, one clip or a place by one (:data:`_CLIP_PLACE`, :data:`_ONE_CLIP`;
+    "than before" is none) or a part right after it (:data:`_PART_OF`)."""
+    rest = _THAN_NOW.sub(" ", _CLAUSE_REST.match(text, end).group())  # type: ignore[union-attr]
+    return bool(_PART_OF.match(text, end) or _CLIP_PLACE.search(rest) or _ONE_CLIP.search(rest))
+
+
+def _read_change(text: str) -> float | None:
+    """:func:`length_change`, read."""
+    text = _ANOTHER_UNIT.sub(r"another 1 \1", text)  # "add another minute": one more
+    one_clip = bool(_ONE_CLIP_HINT.search(text))
+    for m in _CHANGE_NUM.finditer(text):
+        before = text[max(0, m.start() - _LOOKBACK) : m.start()]
+        minutes = m.group(3).lower().startswith("m")
+        if not minutes and _MINUTES_BEFORE.search(before):  # "1 minute and 30 s": read with it
+            continue
+        seconds, end = _count(m.group(1)) * (60 if minutes else 1), m.end()
+        more = _AND_SECONDS.match(text, end) if minutes else None
+        if more and not more.group(2).lower().startswith("m"):
+            seconds, end = seconds + _count(more.group(1)), more.end()
+        if minutes and m.group(1).lower() == "a" and _HALF.search(before):
+            seconds /= 2
+        if (
+            _CLIP_REF.search(before)
+            or (one_clip and _names_clip_before(before))
+            or _PER_CLIP_STRICT.search(before)
+            or _clips_before(before)
+        ):
+            continue
+        word = _LONGER_AFTER.match(text, end)
+        by = _BY_BEFORE.search(before, _last_words(before, 4))
+        sign = None
+        if m.group(2):  # "30 more seconds"
+            sign, word_end, subject = 1, end, before
+        elif word is not None:
+            sign = -1 if word.group(1).lower() == "shorter" else 1
+            word_end, subject = word.end(), before
+        elif by is not None:
+            sign = -1 if by.group(1).lower() == "shorter" else 1
+            word_end, subject = end, before[: by.start()]
+        if sign is not None:
+            if (
+                _OTHER_NOUN.search(subject, _last_words(subject, 4))
+                or _EACH_CHANGE.match(text, word_end)
+                or _about_part(text, word_end)
+            ):
+                continue
+        elif _ADD_BEFORE.search(before, _last_words(before, 6)):
+            if _ADD_ELSEWHERE.match(text, end) or _about_part(text, end):
+                continue
+            sign = 1
+        else:
+            continue
+        # a negated change in its clause ("don't make it 30 s longer", "not 30 s longer, ...")
+        if _NEG.search(_CLAUSE_BREAK.split(text[max(0, m.start() - 40) : m.start()])[-1]):
+            continue
+        return sign * seconds
+    return None
 
 
 def excludes_removal(text: str) -> bool:
@@ -1236,17 +1383,38 @@ class Intent:
     (an export setting named, :func:`outputs`, counts): an advice question cancels it where a
     turn uses it (``Turn._asks_edit``), not here.
 
-    ``length_excluded`` (:func:`excludes_length`), ``names_part`` (:func:`names_part`), ``trim_excluded`` (:func:`excludes_removal`) and
-    ``advice_default`` (:func:`advice_by_default`) and ``question`` (the message ends in a question mark)
-    record how the regexes read the message, for :func:`merge`; a model's reading leaves them false. ``trims_time`` (:func:`trims_time`) and
-    ``cut_seconds`` (:func:`cut_seconds`) and ``clip_seconds`` (:func:`clip_seconds`) are the
-    regexes' alone too: :func:`merge` keeps them as
-    they read them, as are ``tightens`` (:func:`tightens`), ``every_pause``
-    (:func:`every_pause`), ``output`` (:func:`outputs`), ``renames`` (:func:`renames`) and
-    ``keep_range`` (:func:`kept_range`);
-    ``output`` and the regexes' ``color`` (:func:`colors`) also set ``edit``. ``mix`` comes from
-    the model's reading only (#1478). ``length_bound`` says how ``target_seconds`` bounds the
-    sequence (:data:`BOUNDS`)."""
+    ``trim_excluded`` (:func:`excludes_removal`), ``advice_default`` (:func:`advice_by_default`),
+    ``question`` (the message ends in a question mark) and ``asks`` (:func:`asks_question`) are the regexes' alone, for :func:`merge`; a
+    model's reading leaves them false. ``output`` (:func:`outputs`) and the regexes' ``color``
+    (:func:`colors`) also set ``edit``.
+
+    The roles, read by the regexes in English and by the model in any language
+    (:mod:`cutpoint.assistant.intent_reader`); the model's reading wins where it gives one
+    (:func:`merge`):
+
+    - ``target_seconds`` and ``length_bound``: the whole video's length and how it bounds the
+      sequence (:data:`BOUNDS`; ``exactly`` is checked as about). A window the model read both
+      ends of ("between 2 and 3 minutes") is ``target_seconds`` to ``max_seconds`` with
+      :data:`BETWEEN`.
+    - ``length_change``: seconds to add to the whole edit (:func:`length_change`; the regexes
+      also read "30 s shorter" as a negative one), and ``change_factor``: a share of its length
+      ("half that", 0.5; the model's alone). The turn makes either a ``target_seconds`` from the
+      planned length (:meth:`with_length`), so the model does no sums (#1787).
+    - ``cut_seconds`` (:func:`cut_seconds`; the model's time taken off) and ``cut_from``: where
+      it comes off the edit (:data:`START`, :data:`END`; None: anywhere), for ``shorten``;
+      ``trims_time`` (:func:`trims_time`) says time is taken off, with or without an amount.
+    - ``clip_seconds`` (:func:`clip_seconds`): one clip's or each clip's length.
+    - ``keep_range`` (:func:`kept_range`) and ``cut_range`` (the model's alone): a part of the
+      edit (edit seconds) to keep or to cut; ``names_part`` (:func:`names_part`, or a range or a
+      cut at an end the model read) says a length of the message names a part of the video.
+    - ``tightens`` (:func:`tightens`) and ``every_pause`` (:func:`every_pause`): the pauses.
+    - ``output`` (:func:`outputs`) and ``renames`` (:func:`renames`): an export setting, names.
+
+    ``remove`` and ``clear`` unlock the removal guards; ``clear_model`` is a clear the model read
+    and the regexes did not: it never lets the model's own proposal remove every clip, but code
+    may offer that removal for the user to apply. ``mix`` is the model's alone (#1478).
+    ``unread`` names the fields a model's reply left out, or the numbers it gave as null (keys
+    of :data:`~cutpoint.assistant.intent_reader.SCHEMA`): :func:`merge` takes the regexes' there."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -1255,13 +1423,10 @@ class Intent:
     clear: bool = False
     mix: bool = False
     dialogue: bool = False
-    length_excluded: bool = False
     names_part: bool = False
     advice_default: bool = False
     question: bool = False
-    asks: bool = (
-        False  # a sentence of the message is a question (:func:`asks_question`); regexes only
-    )
+    asks: bool = False
     trim_excluded: bool = False
     trims_time: bool = False
     cut_seconds: float | None = None
@@ -1272,7 +1437,47 @@ class Intent:
     color: bool = False
     renames: bool = False
     length_bound: str = ABOUT
+    length_change: float | None = None
     keep_range: tuple[float, float] | None = None
+    max_seconds: float | None = None
+    change_factor: float | None = None
+    cut_from: str | None = None
+    cut_range: tuple[float, float] | None = None
+    clear_model: bool = False
+    unread: tuple[str, ...] = ()  # sorted; a tuple, so the intent stays JSON-friendly
+
+    def with_length(self, length: float) -> Intent:
+        """This intent with its ``length_change`` or ``change_factor`` made a target: about
+        ``length`` (the sequence's planned length, seconds) plus the change, or times the factor,
+        so the fit rule, the send-back and Auto-fill read it as any length asked and the model
+        does no sums (#1787); the change stays, for the window of
+        :class:`~cutpoint.assistant.proposing.Proposing`. As it is without either, with a target
+        already, or when it leaves nothing."""
+        if self.target_seconds is not None:
+            return self
+        if self.length_change is not None:
+            target = round(length + self.length_change, 1)
+        elif self.change_factor is not None:
+            target = round(length * self.change_factor, 1)
+        else:
+            return self
+        if target <= 0:
+            return self
+        return replace(self, target_seconds=target, length_bound=ABOUT)
+
+    def fit_seconds(self, length: float) -> float | None:
+        """The length to fit a sequence of ``length`` seconds to: ``target_seconds``, or for a
+        window (:data:`BETWEEN`) its nearer end, None inside it; None without a target. Within
+        fit_to's tolerance (:func:`~cutpoint.assistant.amounts.tolerance`) under the shorter end
+        is inside: fit_to would refuse that as already there."""
+        target, high = self.target_seconds, self.max_seconds
+        if not target:
+            return None
+        if self.length_bound != BETWEEN or high is None:
+            return target
+        if length < target - tolerance(target):
+            return target
+        return high if length > high else None
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
@@ -1281,12 +1486,13 @@ class Intent:
         return cls(
             target_seconds=length[0] if length else None,
             length_bound=length[1] if length else ABOUT,
+            # a length of the whole video wins over a change to it
+            length_change=None if length else _read_change(text),
             edit=edits(text) or outputs(text) or colors(text) or renames(text),
             advice=asks_advice(text),
             remove=wants_removal(text),
             clear=wants_clear(text),
             dialogue=names_dialogue(text),
-            length_excluded=excludes_length(text),
             names_part=names_part(text),
             advice_default=advice_by_default(text),
             question=ends_question(text),
@@ -1305,16 +1511,32 @@ class Intent:
         )
 
 
+def fits(read: Intent) -> bool:
+    """Whether ``fit_to`` can make the length ``read`` asks: false for a change to it
+    (:attr:`Intent.length_change`) within fit_to's own tolerance
+    (:func:`cutpoint.assistant.amounts.tolerance`), which it would refuse as already there; the
+    rules and send-backs then do not name it (#1787)."""
+    change, target = read.length_change, read.target_seconds
+    return not (change is not None and target and abs(change) <= tolerance(target))
+
+
 def merge(regex: Intent, model: Intent | None) -> Intent:
     """``regex`` (:meth:`Intent.from_regex`) joined with the model's reading
-    (:mod:`cutpoint.assistant.intent_reader`; None: no reading, the regexes' alone). A flag is set
-    when either sets it (a model's false means "not said", so it never undoes a regex that
-    fired). The exceptions:
+    (:mod:`cutpoint.assistant.intent_reader`; None: no reading, the regexes' alone).
 
-    - the length and its bound: the model's reading decides (#1478), the regexes are the
-      fallback without one; but the model gives none where an English rule set every length in
-      the message aside on purpose (``length_excluded``: a place, a clip's length, a change or a
-      part taken off, "the first 5 minutes", "30 s longer");
+    The model's reading wins for every number and role it gives (#1787): the length, its bound
+    and window; the change and the factor; the time taken off and where; a clip's length; the
+    range kept or cut; the pauses and the names. Where its reply left a field out, or gave a
+    number as null (:attr:`Intent.unread`), the regexes' stands: the model wins a number only
+    with a number, so a null length keeps the regexes' length and bound ("at least 2 minutes").
+    A change or a factor takes the place of a length, so the turn works it out from the planned
+    length (:meth:`Intent.with_length`). ``trims_time`` is either's (the model reads no time
+    taken off without an amount), and ``names_part`` the model's when it read a change and a
+    range, else either's when it read a range but no change.
+
+    A flag (``edit``, ``dialogue``, ``color``, ``output``) is set when either sets it (a model's
+    false means "not said": "turn off smart tails" still sets an export setting). The exceptions:
+
     - mix: the model's alone (#1478);
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
       model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
@@ -1322,42 +1544,87 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
       count ("don't normalize the loudness" asks for a change, #1478), but a message that ends in
       a question mark is left to the model's reading ("Ist die Farbe ok?"); a question the regexes
       read as advice stays advice;
-    - removal and clearing: the model may unlock them only when the message has no English trim,
-      cut or shorten verb and no length an English rule set aside (``trim_excluded``): "trim the
-      first 5 minutes" takes time off, it removes no clip. A removal in another language, also
-      one at a time ("lösche den Clip bei 1:30"), still unlocks them.
+    - removal and clearing: the model's count only when the message has no English trim, cut or
+      shorten verb and no length an English rule set aside (``trim_excluded``) and the model read
+      no range: "trim the first 5 minutes" or "cut out 1:00 to 1:30" takes time off, it removes
+      no clip. A removal in another language ("lösche den Clip bei 1:30") still counts. A clear
+      only the model read is ``clear_model``: it never opens the guard against removing every
+      clip, which only the regexes' ``clear`` does.
 
     ``advice`` still cancels ``edit`` where a turn uses them."""
     if model is None:
         return regex
-    target, bound = model.target_seconds, model.length_bound
-    if regex.length_excluded or target is None:
-        target, bound = None, ABOUT
+
+    def given(*keys: str) -> bool:
+        return not any(key in model.unread for key in keys)
+
+    target, bound, high = regex.target_seconds, regex.length_bound, regex.max_seconds
+    if given("target_seconds"):
+        target, high = model.target_seconds, model.max_seconds
+        # a bound the reply left out is the regexes' ("under 2 minutes"); a window is the model's
+        if given("length_bound") or model.length_bound == BETWEEN:
+            bound = model.length_bound
+    change, factor = regex.length_change, regex.change_factor
+    cut, cut_from = regex.cut_seconds, regex.cut_from
+    if given("change_seconds"):
+        change, cut = model.length_change, model.cut_seconds
+        cut_from = model.cut_from
+        # a change the model gave takes the place of the regexes' length ("make it 30 seconds
+        # less": 30, -30), and of its own length of the same size ("30 Sekunden kürzer")
+        size = model.length_change if model.length_change is not None else model.cut_seconds
+        if size is not None and (not given("target_seconds") or target == abs(size)):
+            target, bound, high = None, ABOUT, None
+    if given("change_factor"):
+        factor = model.change_factor
+    if change is not None or factor is not None:
+        target, bound, high = None, ABOUT, None
+    if change is not None:
+        factor = None
+    keep, cut_range = regex.keep_range, regex.cut_range
+    if given("range_action", "range_from", "range_to"):
+        keep, cut_range = model.keep_range, model.cut_range
+    tightens, every = regex.tightens, regex.every_pause
+    if given("pauses"):
+        tightens, every = model.tightens, model.every_pause
+    part = regex.names_part
+    if given("change_seconds", "range_action"):
+        part = model.names_part
+    elif given("range_action"):  # a null change: the regexes' change, the model's range
+        part = regex.names_part or model.names_part
+    renames = model.renames if given("rename") else regex.renames
+    clip = model.clip_seconds if given("clip_seconds") else regex.clip_seconds
     overruled = regex.advice_default and model.edit and not model.advice
     setting = (regex.output or regex.color) and not regex.advice and not regex.question
     advice = False if overruled else regex.advice or (model.advice and not setting)
+    # a range the model read takes time off: its remove or clear removes no clip (#1787)
+    off = regex.trim_excluded or model.keep_range is not None or model.cut_range is not None
     return Intent(
         target_seconds=target,
         edit=regex.edit or model.edit,
         advice=advice,
-        remove=regex.remove or (model.remove and not regex.trim_excluded),
-        clear=regex.clear or (model.clear and not regex.trim_excluded),
+        remove=regex.remove or (model.remove and not off),
+        clear=regex.clear,
         mix=model.mix,
         dialogue=regex.dialogue or model.dialogue,
-        length_excluded=regex.length_excluded,
-        names_part=regex.names_part,
+        names_part=part,
         advice_default=regex.advice_default and not overruled,
         question=regex.question,
         asks=regex.asks,
         trim_excluded=regex.trim_excluded,
-        trims_time=regex.trims_time,
-        cut_seconds=regex.cut_seconds,
-        clip_seconds=regex.clip_seconds,
-        tightens=regex.tightens,
-        every_pause=regex.every_pause,
-        output=regex.output,
+        trims_time=regex.trims_time or model.trims_time,
+        cut_seconds=cut,
+        clip_seconds=clip,
+        tightens=tightens,
+        every_pause=every,
+        output=regex.output or model.output,
         color=regex.color or model.color,
-        renames=regex.renames,
+        renames=renames,
         length_bound=bound,
-        keep_range=regex.keep_range,
+        length_change=change,
+        keep_range=keep,
+        max_seconds=high,
+        change_factor=factor,
+        cut_from=cut_from,
+        cut_range=cut_range,
+        clear_model=not regex.clear and model.clear and not off,
     )
