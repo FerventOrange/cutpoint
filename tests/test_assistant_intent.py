@@ -1054,6 +1054,34 @@ def test_exactly_is_checked_as_about_and_said_in_the_rule() -> None:
 
 
 @pytest.mark.parametrize(
+    ("read", "seconds", "bound"),
+    [
+        (intent.Intent(90.0, length_bound=intent.EXACTLY), 90, "about"),
+        (WINDOW, 120, "at_least"),  # the shorter end: from it, inside the window
+        (WINDOW, 180, "at_most"),  # the longer end: up to it
+        (WINDOW, 150, None),  # neither end
+        (intent.Intent(60.0, max_seconds=61.0, length_bound=intent.BETWEEN), 60, "at_most"),
+        # a narrow window: at_least could land past the longer end
+        (intent.Intent(120.0, length_bound=intent.BETWEEN), 120, "about"),  # no longer end
+        (intent.Intent(90.0, length_bound=intent.AT_MOST), 90, "at_most"),
+    ],
+)
+def test_a_fit_to_takes_a_bound_fit_to_knows(
+    read: intent.Intent, seconds: float, bound: str | None
+) -> None:
+    """fit_to has no exactly or between bound: exactly is about, a window its nearer end
+    (#1787)."""
+    from cutpoint.assistant import amounts  # noqa: PLC0415
+    from cutpoint.assistant.proposing import Proposing  # noqa: PLC0415
+
+    host = SimpleNamespace(intent=read)
+    fit = {"op": "fit_to", "seconds": seconds}
+    got = Proposing._bounded(host, [fit])  # type: ignore[arg-type]
+    assert got == [fit if bound is None else {**fit, "bound": bound}]
+    assert bound is None or bound in amounts.FIT_BOUNDS
+
+
+@pytest.mark.parametrize(
     ("read", "rule"),
     [
         (

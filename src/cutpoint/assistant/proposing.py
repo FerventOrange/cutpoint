@@ -15,7 +15,7 @@ from typing import Any
 
 from cutpoint import default_fit, pool_record
 from cutpoint.assistant import context, intent, pacing
-from cutpoint.assistant.amounts import WORD_EDGE_S, edit_map, tolerance
+from cutpoint.assistant.amounts import FIT_SLACK_S, WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import Timing, length
 from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import (
@@ -26,7 +26,8 @@ from cutpoint.assistant.ops import (
     rows_after,
     summary_gap,
 )
-from cutpoint.assistant.topup import kind_groups, top_up
+from cutpoint.assistant.topup import STOP_SHARE, kind_groups, top_up
+from cutpoint.assistant.window import TOLERANCE, length_window
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,6 @@ MAX_SUMMARY = 500
 MAX_EDGE_LINES = 2  # range-op lines a summary shows; the rest is "and N more changes"
 MIN_MODEL_TEXT = 60  # characters of the model's own text the edge note leaves room for
 MAX_SUGGESTIONS = 4
-TOLERANCE = 0.15  # a proposal this far over or under an "about" length is sent back
 _PLACEHOLDER = re.compile(r"(?:none|null|n/a|-)\.?", re.I)
 ANSWER_ASKED = (
     "The user asked a question: put your answer to it in the `answer` field of propose_edit "
@@ -46,6 +46,7 @@ OUTPUT_NOT_ASKED = (
 )
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
 CUT_BY = ("shorten", "cut_range", "keep_range", "fit_to")  # ops where code picks a cut's edges
+FIT_LINE = "Fit the edit to "  # how a fit_to op's line starts (ops._fit_to), dropped after a fill
 FIT_OFF = 0.15  # a fit_to this far off the length asked is sent back once, naming it
 FIT_EDGE = (
     "fit_to sets the length of the whole edit, which the user did not ask for: for the first or "
@@ -58,6 +59,8 @@ FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part 
 class Proposing(TurnHost):
     """The proposals of :class:`cutpoint.assistant.session.Turn` (it works on the turn's
     state): ``propose_edit`` and the proposals code offers."""
+
+    _start_seconds: float | None = None  # the sequence's length as the turn began (_window)
 
     def _checked(self, ops: Any) -> tuple[dict[str, Any] | None, str]:
         """``ops`` with real ids, applied to the turn's sequence: ``({ops, after, diff}, "")``
@@ -87,6 +90,7 @@ class Proposing(TurnHost):
                 return None, f"op {n} ({op['op']}): {slip}"
         p = self.project
         known = [c for c in self.found if c["id"] not in blocked]
+        mapped = self._bounded(mapped)
         mapped = self._at_words(mapped, [*p.candidates, *known])
         planner = self._planner_for(mapped)  # with the Smart tails / Speech-aware it sets
         out = apply_ops(
@@ -547,6 +551,13 @@ class Proposing(TurnHost):
             shown.pop()
 
     @staticmethod
+    def _drop_fit_line(main: dict[str, Any]) -> None:
+        """The proposal ``main`` loses its fit_to lines once Auto-fill reached the length
+        asked: they say the length before the fill, no longer true (#1782)."""
+        if (main.get("auto") or {}).get("reached") and "adjustments" in main:
+            main["adjustments"] = [a for a in main["adjustments"] if not a.startswith(FIT_LINE)]
+
+    @staticmethod
     def _noted(main: dict[str, Any]) -> None:
         """The proposal ``main`` loses its notes (they are in the summary or the send-back)."""
         for key in ("notes", "ignored", "adjustments"):
@@ -611,6 +622,7 @@ class Proposing(TurnHost):
         note are cut."""
         code, main = self._paced(*self._filled("", main))  # the fill's and the pace's notes
         code = code.strip()
+        self._drop_fit_line(main)
         changes = f" ({self._true_summary(main)})" if changed else ""
         # the code's notes are kept in full; the edge note is capped and fits what they leave,
         # the model's own text takes what is left of the summary and is cut first
@@ -622,25 +634,26 @@ class Proposing(TurnHost):
 
     def _window(self) -> tuple[float | None, float | None]:
         """``(low, high)``: the lengths a proposal may have for the length asked (None: no
-        bound). About a length: within :data:`TOLERANCE` of it, and for a change to the length
-        (:attr:`intent.Intent.length_change`) at least ``1 - TOLERANCE`` of the change; at most: up to it, no lower
-        bound; at least: from it, no upper bound (#1478); a window: its two ends (#1787).
-        ``(None, None)`` without a length."""
-        target = self.intent.target_seconds
-        if not target:
-            return None, None
-        bound = self.intent.length_bound
-        if bound == intent.AT_MOST:
-            return None, target
-        if bound == intent.AT_LEAST:
-            return target, None
-        if bound == intent.BETWEEN and self.intent.max_seconds is not None:
-            # within fit_to's tolerance under the shorter end is in: fit_to stops there
-            return target - tolerance(target), self.intent.max_seconds
-        low, high = target * (1 - TOLERANCE), target * (1 + TOLERANCE)
-        # a change ("30 s longer"): the edit moves at least 1 - TOLERANCE of it, so the side
-        # toward the length before is held to the change, the far side as about (#1787)
-        if change := self.intent.length_change:
+        bound; :func:`window.length_window`, a window's ends with ``max_seconds``). At least a
+        length caps only an edit that starts short of it: one that already reaches it has no
+        upper bound. About (or exactly) a length changed (:attr:`intent.Intent.length_change`):
+        the edit moves at least ``1 - TOLERANCE`` of the change (#1787). ``(None, None)``
+        without a length."""
+        target, bound = self.intent.target_seconds, self.intent.length_bound
+        low, high = length_window(target, bound, self.intent.max_seconds)
+        if bound == intent.AT_LEAST and low is not None:
+            if self._start_seconds is None:
+                p = self.project
+                planned = p.edges.plan(p.segments) if p.edges is not None else None
+                self._start_seconds = length(p.segments, planned)
+            if self._start_seconds >= low:
+                return low, None
+        window = bound == intent.BETWEEN and self.intent.max_seconds is not None
+        about = bound not in (intent.AT_MOST, intent.AT_LEAST) and not window
+        change = self.intent.length_change
+        if change and target and about and low is not None and high is not None:
+            # a change ("30 s longer"): the side toward the length before is held to the
+            # change, the far side as about (#1787)
             near = target - TOLERANCE * change
             low, high = (max(low, near), high) if change > 0 else (low, min(high, near))
         return low, high
@@ -755,6 +768,34 @@ class Proposing(TurnHost):
         goal = f"~{int(target) // 60}:{int(target) % 60:02d}"
         return self._numbered("s", f"Rebuild from the best moments ({goal})", checked)
 
+    def _bounded(self, mapped: Any) -> Any:
+        """``mapped`` with the turn's bound (:attr:`intent.Intent.length_bound`) on each
+        ``fit_to`` op for the length asked (within :data:`FIT_OFF` of it) that has none, so the
+        op lands where the proposal check takes it (#1781). Exactly a length is fitted as about
+        it; a window ("2 to 3 minutes") to its nearer end: at least the shorter, at most the
+        longer, so the fit lands inside it (#1787)."""
+        target = self.intent.target_seconds
+        if not target or not isinstance(mapped, list):
+            return mapped
+        bound = self.intent.length_bound
+        ends = [(target, intent.ABOUT if bound in (intent.EXACTLY, intent.BETWEEN) else bound)]
+        if bound == intent.BETWEEN and (high := self.intent.max_seconds) is not None:
+            # at least only when fit_to's landing (tolerance and slack past the end) stays
+            # inside the window; a narrow one takes at most
+            lands = target + tolerance(target) + FIT_SLACK_S
+            ends = [(target, intent.AT_LEAST if lands <= high else intent.AT_MOST)]
+            ends.append((high, intent.AT_MOST))
+        out = []
+        for op in mapped:
+            sec = _num(op.get("seconds")) if isinstance(op, dict) else None
+            if isinstance(op, dict) and op.get("op") == "fit_to" and "bound" not in op and sec:
+                gaps = [abs(sec - end) for end, _fit in ends]
+                end, fit = ends[gaps.index(min(gaps))]  # the nearer end
+                if abs(sec - end) <= FIT_OFF * end:
+                    op = {**op, "bound": fit}
+            out.append(op)
+        return out
+
     def _filled(
         self, summary: str, main: dict[str, Any], why: str = ""
     ) -> tuple[str, dict[str, Any]]:
@@ -766,20 +807,27 @@ class Proposing(TurnHost):
             return summary, main
         goal = f"~{int(target) // 60}:{int(target) % 60:02d}"
         low, high = self._window()
-        # at least a length: fill to a little over it, as about a length is filled to it
-        aim = target * (1 + TOLERANCE) if self.intent.length_bound == intent.AT_LEAST else target
+        # at least a length: filled until it reaches it, never past the window (#1782); a
+        # window ("2 to 3 minutes"): filled to its shorter end, the target (#1787)
+        bound = self.intent.length_bound
+        to_target = bound == intent.AT_LEAST or (
+            bound == intent.BETWEEN and self.intent.max_seconds is not None
+        )
+        stop = target if to_target else None
+        if stop is None and low is not None and low > target * STOP_SHARE:
+            stop = low  # a change ("30 s longer") raises the window's low end past the usual stop
+        gone = _removed(main)  # a clip the proposal removed never comes back as a fill
+        pool = {c["id"]: c for c in [*p.candidates, *self.found] if c["id"] not in gone}
         found = top_up(
             main,
-            target=aim,
+            target=target,
             low=low or 0.0,
             high=high,
+            stop=stop,
             evaluate=lambda ops: self._checked_real(ops)[0],
             before=p.segments,
-            candidates={c["id"]: c for c in [*p.candidates, *self.found]},
-            searched=self._searches
-            or kind_groups(
-                main["after"] or [], {c["id"]: c for c in [*p.candidates, *self.found]}, self._kind
-            ),
+            candidates=pool,
+            searched=self._searches or kind_groups(main["after"] or [], pool, self._kind),
             durations=p.durations,
             phrase_end=p.edges.phrase_end if p.edges is not None else None,
         )
@@ -831,7 +879,8 @@ class Proposing(TurnHost):
         if not self.intent.mix:
             return summary, main
         p = self.project
-        pool = {c["id"]: c for c in [*p.candidates, *self.found]}
+        gone = _removed(main)  # a clip the proposal removed never comes back in the spread
+        pool = {c["id"]: c for c in [*p.candidates, *self.found] if c["id"] not in gone}
         found = pacing.pace(
             main,
             kind_of=self._pace_kind,
@@ -958,7 +1007,8 @@ class Proposing(TurnHost):
     def _rank(self, main: dict[str, Any]) -> tuple[bool, bool, float]:
         """Sort key of a proposal against the asked length: one over it (:meth:`_over`) loses
         to any other, one short of it (:meth:`_short`) to any inside it, then the closest
-        (at least 120 s: 160 s is inside, 100 s short)."""
+        (at least 120 s from a shorter edit: 130 s is inside, 160 s over, 100 s short; from one
+        that already reaches it, 160 s is inside too)."""
         have = main["length"]
         target = self.intent.target_seconds or 0.0
         if self.intent.length_bound == intent.BETWEEN:  # a window: how far outside it
@@ -1124,6 +1174,13 @@ def _source_of(name: Any, table: context.MomentTable, n: int) -> tuple[str | Non
     if hits:
         return None, f"op {n}: several sources are named {name!r}: use one of {listed}"
     return None, f"op {n}: add_range needs file, one of the project's files ({listed})"
+
+
+def _removed(main: dict[str, Any]) -> set[str]:
+    """The ids the proposal ``main`` removed (by hand or by ``fit_to``), not code's own."""
+    return {
+        row["id"] for row in main["diff"] if "removed" in row["changes"] and not row.get("auto")
+    }
 
 
 def _range_edges(op: dict[str, Any]) -> tuple[float, float] | None:

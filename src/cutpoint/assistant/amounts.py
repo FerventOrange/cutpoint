@@ -73,6 +73,25 @@ def tolerance(asked: float) -> float:
     return max(TOLERANCE_S, TOLERANCE * abs(asked))
 
 
+# How a fit_to length bounds the edit: "exact" (the op's default), or the turn's bound
+# (cutpoint.assistant.intent.BOUNDS) the chat copies onto the op (#1781)
+FIT_BOUNDS = ("exact", "about", "at_most", "at_least")
+FIT_SLACK_S = 0.05  # a planned length this close past a soft edge of the window is in it
+
+
+def fit_window(seconds: float, bound: str = "exact") -> tuple[float, float]:
+    """``(low, high)``: the planned lengths ``fit_to`` lands in for ``seconds`` bounded by
+    ``bound`` (:data:`FIT_BOUNDS`). Exact and about: at or up to :func:`tolerance` under, with
+    :data:`FIT_SLACK_S` either side; at most: the same, never over ``seconds``; at least: at or
+    up to the tolerance over, never under it. This is fit_to's own landing window, made of the
+    op's :func:`tolerance` and :data:`FIT_SLACK_S`; the AI Chat's proposal check and Auto-fill
+    accept a length in :func:`cutpoint.assistant.window.length_window` instead."""
+    tol, eps = tolerance(seconds), FIT_SLACK_S
+    if bound == "at_least":
+        return seconds, seconds + tol + eps
+    return seconds - tol - eps, seconds if bound == "at_most" else seconds + eps
+
+
 def guards(spans: Iterable[Span]) -> list[Guard]:
     """``spans`` widened by a lead breath before and a breath after, those that meet merged (with
     the kinds of all of them), in time order: where a cut does not go."""
