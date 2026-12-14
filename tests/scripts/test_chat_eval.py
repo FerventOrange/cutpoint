@@ -573,6 +573,37 @@ def test_runner_reports_xfail_and_prior_turns(work: Path) -> None:
     assert any(m.get("content") == "make it short" for m in seen[0])
 
 
+@pytest.mark.parametrize(
+    "op",
+    [
+        {"op": "cut_range", "edit_from": 120, "edit_to": 180},  # a local model's answer
+        {"op": "fit_to", "seconds": 60},
+    ],
+)
+def test_a_proposal_that_misses_the_range_passes_sc_keep_range_with_code_s_keep(
+    work: Path, op: dict[str, Any]
+) -> None:
+    """#1788: on "keep only 2:00 to 3:00" a proposal that misses the range is replaced by the
+    keep_range code builds at 120-180, which keeps 2:00-3:00 and passes the case."""
+    case = next(c for c in ce.load_cases() if c["id"] == "sc-keep-range")
+    fake = FakeProvider([call("propose_edit", summary="Done", ops=[op])])
+    data = ce.run_all(ce.Runner(fake, ce.Budget(), work), [case])
+    run = data["cases"]["sc-keep-range"]["runs"][0]
+    assert run["passed"], run.get("failed")
+    assert run["proposal"]["ops"] == [{"op": "keep_range", "edit_from": 120.0, "edit_to": 180.0}]
+    assert len(fake.requests) == 1
+
+
+def test_a_cut_range_of_the_range_still_passes_sc_cut_range(work: Path) -> None:
+    case = next(c for c in ce.load_cases() if c["id"] == "sc-cut-range")
+    cut = {"op": "cut_range", "edit_from": 60, "edit_to": 90}
+    fake = FakeProvider([call("propose_edit", summary="Cut 1:00 to 1:30", ops=[cut])])
+    data = ce.run_all(ce.Runner(fake, ce.Budget(), work), [case])
+    run = data["cases"]["sc-cut-range"]["runs"][0]
+    assert run["passed"], run.get("failed")
+    assert run["proposal"]["ops"] == [cut]
+
+
 def test_request_cap_stops_the_run(work: Path) -> None:
     fake = FakeProvider([remove_at(2)])
     data = ce.run_all(ce.Runner(fake, ce.Budget(0), work), [CASE])
