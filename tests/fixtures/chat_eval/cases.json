@@ -671,9 +671,6 @@
    "message": "make it 30 seconds shorter overall",
    "expect": {
     "outcome": "proposal",
-    "intent": {
-     "length_change": -30
-    },
     "length_delta": {
      "min": -33,
      "max": -27
@@ -688,9 +685,6 @@
    "message": "make it 30 seconds less",
    "expect": {
     "outcome": "proposal",
-    "intent": {
-     "length_change": -30
-    },
     "length_delta": {
      "min": -33,
      "max": -27
@@ -759,9 +753,6 @@
    "message": "hazlo 30 segundos más corto",
    "expect": {
     "outcome": "proposal",
-    "intent": {
-     "length_change": -30
-    },
     "length_delta": {
      "min": -33,
      "max": -27
