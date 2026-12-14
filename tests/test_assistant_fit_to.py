@@ -738,6 +738,18 @@ def test_code_s_keep_range_keeps_the_renames_and_set_output() -> None:
     assert proposal["ops"][2] == OUT_V and proposal["output"] == {"vertical": True}
 
 
+def test_code_s_keep_range_says_which_set_output_fields_it_left_out() -> None:
+    cut = {"op": "cut_range", "edit_from": 30, "edit_to": 60}
+    loud = {**OUT_V, "loudnorm": True}
+    _fake, turn = _kept_turn("keep only 0:30 to 1:00 and make it vertical", cut, loud)
+    [proposal] = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert proposal["ops"] == [KEEP_30_60, OUT_V]  # #1821
+    assert proposal["summary"].startswith(
+        "Kept only the part you named. Left out loudness normalization: you didn't ask to change "
+        "it."
+    )
+
+
 def test_a_keep_range_given_with_aliases_goes_through() -> None:
     keep = {"op": "keep_range", "from": 30, "to": 60}
     _fake, turn = _kept_turn("keep only 0:30 to 1:00", keep)
