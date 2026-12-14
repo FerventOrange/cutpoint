@@ -696,6 +696,47 @@ def test_a_request_to_take_time_off_is_read_and_a_bare_cut_is_not(text: str, tri
     assert intent.Intent.from_regex(text).trims_time is trims
 
 
+SHORTER = [
+    ("a bit shorter", True),
+    ("make it tighter", True),
+    ("make the video a little shorter", True),
+    ("make it slightly shorter", True),
+    ("make it a little bit shorter", True),
+    ("make it a tad shorter", True),
+    ("it should be shorter", True),
+    ("it needs to be shorter", True),
+    ("can it be shorter", True),
+    ("shorten it", True),
+    ("trim it down", True),
+    ("cut this down a little", True),
+    ("make the intro shorter", False),  # a part, not the whole edit
+    ("make it 30 s shorter", False),  # an amount: the change makes a target
+    ("make it longer", False),
+    ("don't make it shorter", False),  # negated
+    ("no need to make it shorter", False),
+    ("no need for it to be shorter", False),
+    ("remove clips shorter than 2 s", False),  # a comparison
+    ("no shorter than 2 minutes", False),
+    ("shorter intro, longer outro", False),  # no direction for the whole edit
+    ("use shorter clips", False),
+    ("the shorter one", False),
+    ("a tighter crop", False),
+    ("tighter framing", False),  # opens the message, but a crop
+    ("why is it shorter?", False),
+    ('add the clip labelled "shorter version"', False),
+]
+
+
+@pytest.mark.parametrize(("text", "shorter"), SHORTER, ids=[text for text, _ in SHORTER])
+def test_a_shorter_edit_asked_is_read_not_a_comparison_or_a_negated_one(
+    text: str, shorter: bool
+) -> None:
+    """#1815: a turn that asks for a shorter edit may not get a longer one."""
+    assert intent.asks_shorter(text) is shorter
+    assert intent.Intent.from_regex(text).shorter is shorter
+    assert intent.merge(intent.Intent.from_regex(text), intent.Intent()).shorter is shorter
+
+
 CUT_SECONDS = [
     ("trim 30 seconds", 30),
     ("cut 2 minutes from the intro", 120),

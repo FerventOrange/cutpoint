@@ -1056,6 +1056,38 @@ def trims_time(text: str) -> bool:
     return bool(_TRIMS.search(text)) or bool(_TAKES_OFF.search(text) and not _LONGER.search(text))
 
 
+# A shorter whole edit asked in English: "shorter" or "tighter" after it, this, that or the edit
+# ("make it a bit shorter", "make the video a little shorter"; not "why is it shorter") or
+# opening the message ("a bit shorter"), "shorten it", "trim it down", "cut this down"; not a
+# part, a clip or a crop ("make the intro shorter", "use shorter clips", "a tighter crop") nor
+# a comparison ("shorter than 2 s")
+_A_BIT = (
+    r"(?:(?:a\s+)?(?:little\s+)?(?:bit|little|lot|tad|touch)\s+"
+    r"|(?:much|even|way|slightly|somewhat)\s+)?"
+)
+_SHORTER = re.compile(
+    r"(?<!\bis\s)(?<!\bwas\s)\b(?:it|this|that|the\s+(?:edit|video|sequence|cut|whole\s+thing))"
+    r"\s+(?:(?:(?:should|must|could|can|needs?\s+to|has\s+to)\s+)?(?:be|get)\s+)?"
+    rf"{_A_BIT}(?:shorter|tighter)\b(?!\s+than\b)"
+    # opening the message, alone in its clause ("a bit shorter", "shorter please"; not "tighter
+    # framing")
+    rf"|\A\s*{_A_BIT}(?:shorter|tighter)\b(?=\s*(?:$|[,.;:!?]|please\b|now\b|overall\b))"
+    r"|\bshorten\s+(?:it|this|that|the\s+(?:edit|video|sequence|cut))\b"
+    r"|\b(?:trim|cut|pare|slim)\s+(?:it|this|that|things)\s+down\b",
+    re.I,
+)
+
+
+def asks_shorter(text: str) -> bool:
+    """Whether ``text`` asks for a shorter whole edit (:data:`_SHORTER`), not negated in its
+    clause ("don't make it shorter", "no need to make it shorter") and with no "longer"
+    anywhere ("make it shorter here, longer there" says no direction). Such a turn's
+    proposal may not make the edit longer (``Proposing._send_back``, #1815)."""
+    # the match starts at its subject ("it shorter"), so "no need to make" is within the
+    # negation's reach
+    return _wanted(_SHORTER, text) and not _LONGER.search(text)
+
+
 # Pauses inside clips, after a verb that takes them out in the same clause ("cut the dead air",
 # "remove long pauses in clip 3", "get rid of the silences"), or the verb "tighten" with no
 # length ("tighten it"; "tighten it by 20 s" takes time off): the tighten op (#1386)
@@ -1465,6 +1497,8 @@ class Intent:
       edit (edit seconds) to keep or to cut; ``names_part`` (:func:`names_part`, or a range or a
       cut at an end the model read) says a length of the message names a part of the video.
     - ``tightens`` (:func:`tightens`) and ``every_pause`` (:func:`every_pause`): the pauses.
+    - ``shorter`` (:func:`asks_shorter`; the regexes' alone): a shorter whole edit asked with
+      no amount (an amount makes a target).
     - ``output`` (:func:`outputs`) and ``renames`` (:func:`renames`): an export setting, names.
 
     ``remove`` and ``clear`` unlock the removal guards; ``clear_model`` is a clear the model read
@@ -1501,6 +1535,7 @@ class Intent:
     cut_from: str | None = None
     cut_range: tuple[float, float] | None = None
     clear_model: bool = False
+    shorter: bool = False
     unread: tuple[str, ...] = ()  # sorted; a tuple, so the intent stays JSON-friendly
 
     def with_length(self, length: float) -> Intent:
@@ -1565,6 +1600,7 @@ class Intent:
             color=colors(text),
             renames=renames(text),
             keep_range=kept_range(text),
+            shorter=asks_shorter(text),
         )
 
 
@@ -1684,4 +1720,5 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         cut_from=cut_from,
         cut_range=cut_range,
         clear_model=not regex.clear and model.clear and not off,
+        shorter=regex.shorter,
     )
