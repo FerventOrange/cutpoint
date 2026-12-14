@@ -67,9 +67,12 @@ class VlmRequestError(RuntimeError):
 # Combat 10: death screens score 0-1, and a non-play screen's events stay 0-1 whatever kills
 # the hints list (NON_PLAY_COMBAT, #1739).
 # Neutral 9: the reply says whether the window shows live play too (LIVE_PLAY_NEUTRAL, #1795),
-# for gameplay sources (``GamePrompt.play``); any other source keeps 8's text and key.
+# for gameplay sources (``GamePrompt.play``).
+# No-play 10 (not 8, the old key, nor 9, the gameplay neutral number): footage that is not
+# gameplay is no longer called a video game; its intro and rubric say "recording" and "the
+# people" (DESCRIBE_FOOTAGE, HYPE_FOOTAGE, #1796).
 PROMPT_VERSION = 9
-NO_PLAY_PROMPT_VERSION = 8
+NO_PLAY_PROMPT_VERSION = 10
 # Combat 11: the reply says whether the window shows live play (``live_play``), and the events
 # of a window that does not are clamped to hype 1 in code (:func:`clamp_non_play`, #1739).
 COMBAT_PROMPT_VERSION = 11
@@ -249,6 +252,13 @@ HYPE_NEUTRAL = (
     "match won; 8-10 a spectacular moment: a dramatic rescue, a huge fail, a "
     "nail-biting finish, something everyone reacts to loudly.\n"
 )
+HYPE_FOOTAGE = (
+    "  hype: 0-1 nothing happening, setup, waiting, standing around, ordinary travel, "
+    "replays; 3-4 an ordinary action or a small success; 6-7 a close call or narrow "
+    "escape, a big success or a big fail, good teamwork, a goal reached or a contest won; "
+    "8-10 a spectacular moment: a dramatic rescue, a huge fail, a nail-biting finish, "
+    "something everyone reacts to loudly.\n"
+)
 DESCRIBE_COMBAT = (
     "Describe what actually happens in this window, in time order: what the "
     "player does, kills and deaths (who kills whom, with what), teamkills, round "
@@ -270,6 +280,19 @@ DESCRIBE_NEUTRAL = (
     "talk to the action: if a conversation is followed by a success, a fail, a "
     "close call or laughter, say so explicitly ('after the argument, the player "
     "messes up and the team laughs'). Describe only what the frames show and the "
+    "transcript says; do not add actions you cannot see or read. Use the transcript "
+    "and detector hints for laughter and tone. "
+)
+DESCRIBE_FOOTAGE = (
+    "Describe what actually happens in this window, in time order: what the "
+    "people in the footage do (goals reached, successes and fails, close "
+    "calls, mistakes, teamwork), and how the people react (laughing, shouting, "
+    "banter, jokes). "
+    "Do not list transcript lines one by one: summarise a conversation as ONE "
+    "event and spend the other events on actions and reactions. Connect the "
+    "talk to the action: if a conversation is followed by a success, a fail, a "
+    "close call or laughter, say so explicitly ('after the argument, someone "
+    "messes up and everyone laughs'). Describe only what the frames show and the "
     "transcript says; do not add actions you cannot see or read. Use the transcript "
     "and detector hints for laughter and tone. "
 )
@@ -306,7 +329,8 @@ class GamePrompt:
             kills and deaths; else it describes hype in neutral terms.
         play: The source is gameplay: the reply says whether a window shows live play and
             the events of one that does not are clamped (:func:`clamp_non_play`). Always
-            true with ``combat``; the neutral prompt of any other footage stays without it.
+            true with ``combat``; any other footage gets the footage-neutral prompt (``HYPE_FOOTAGE`` and the like, no
+            game words) without it.
         custom: A project preset (not an installed user one) gives a
             prompt (name, view, hype) that differs from the reference prompt of its
             game key (the installed preset's, else the derived default), so the VLM
@@ -330,7 +354,7 @@ class GamePrompt:
 def _prompt_of(name: str, preset: HudPreset | None, combat: bool, play: bool = True) -> GamePrompt:
     """Prompt fields of ``preset`` (``name``: the derived game name); a ``hype`` line
     is normalised to two leading spaces and one trailing newline."""
-    default = HYPE_COMBAT if combat else HYPE_NEUTRAL
+    default = HYPE_COMBAT if combat else HYPE_NEUTRAL if play else HYPE_FOOTAGE
     if preset is None:
         return GamePrompt(name, hype=default, combat=combat, play=play or combat)
     hype = preset.hype.strip()
@@ -402,8 +426,8 @@ class VlmParams:
 
         ``prompt`` is the generic version of the text in use: ``ACTION_CAM_BASE_PROMPT``
         for action-cam windows, ``COMBAT_PROMPT_VERSION`` for a combat ``prompt`` (the
-        same key as before #596), ``NO_PLAY_PROMPT_VERSION`` for a neutral one that is not
-        gameplay, else ``PROMPT_VERSION``. A ``prompt`` from a custom
+        same key as before #596), ``NO_PLAY_PROMPT_VERSION`` for the footage-neutral one of
+        a source that is not gameplay, else ``PROMPT_VERSION``. A ``prompt`` from a custom
         project preset adds its hash as ``gp``; an action-cam wording adds its hash as
         ``aw``; the user's ``context`` words add theirs as ``uc`` (only when given).
         """
@@ -773,7 +797,8 @@ def build_messages(
     bytes (``jpeg``), turned into a request by :func:`vision_request`.
 
     ``game`` is the window's :class:`GamePrompt`; None uses the generic (neutral)
-    "video game" prompt. ``name``: what the prompt calls the source (:func:`source_name`;
+    "video game" prompt. A ``game`` that is not gameplay (``play`` false, not combat) gets the
+    footage-neutral texts: a "recording", no game name or view, "the people". ``name``: what the prompt calls the source (:func:`source_name`;
     None: its file name).
     """
     if params.action_cam is not None:
@@ -784,26 +809,41 @@ def build_messages(
         game = game_prompt(None, None)
     dur = win.end - win.start
     view = f"{game.view} " if game.view else ""
-    content: list[dict[str, Any]] = [
-        {
-            "type": "text",
-            "text": (
-                f"This is a {dur:.0f}-second window of a {view}{game.name} recording, "
-                f"starting at {clock(win.start)} in {name or src.name}. No audio is sent: the "
-                "transcript and the detector hints come from its one audio track, which mixes "
-                "game sound, the player's microphone and friends on voice chat. "
-                f"{len(frames)} frames follow, each labelled with seconds from the window start."
-            ),
-        }
-    ]
+    if game.play:
+        intro = (
+            f"This is a {dur:.0f}-second window of a {view}{game.name} recording, "
+            f"starting at {clock(win.start)} in {name or src.name}. No audio is sent: the "
+            "transcript and the detector hints come from its one audio track, which mixes "
+            "game sound, the player's microphone and friends on voice chat. "
+            f"{len(frames)} frames follow, each labelled with seconds from the window start."
+        )
+    else:
+        intro = (
+            f"This is a {dur:.0f}-second window of a recording, "
+            f"starting at {clock(win.start)} in {name or src.name}. No audio is sent: the "
+            "transcript and the detector hints come from its audio track. "
+            f"{len(frames)} frames follow, each labelled with seconds from the window start."
+        )
+    content: list[dict[str, Any]] = [{"type": "text", "text": intro}]
     content += _media_content(src, win, frames, params, transcript_lines, events)
     content.append(
         {
             "type": "text",
             "text": (
-                (DESCRIBE_COMBAT if game.combat else DESCRIBE_NEUTRAL)
-                + "Use on-screen HUD text only as context; do not transcribe it.\n"
-                "Scoring rubric (integers 0-10):\n"
+                (
+                    DESCRIBE_COMBAT
+                    if game.combat
+                    else DESCRIBE_NEUTRAL
+                    if game.play
+                    else DESCRIBE_FOOTAGE
+                )
+                + (
+                    "Use on-screen HUD text only as context; do not transcribe it.\n"
+                    if game.play
+                    else "Use on-screen text (scores, captions, overlays) only as context; "
+                    "do not transcribe it.\n"
+                )
+                + "Scoring rubric (integers 0-10):\n"
                 + game.hype
                 + (NON_PLAY_COMBAT if game.combat else "")
                 + (FUNNY_COMBAT if game.combat else FUNNY_NEUTRAL)

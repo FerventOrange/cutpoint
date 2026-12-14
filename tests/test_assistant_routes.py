@@ -1664,3 +1664,45 @@ def test_a_model_on_this_machine_gets_the_project_folder(
     sent = json.dumps(fake.requests, default=str)
     # the folder sits in the files data block (JSON-escaped once), then in the dumped requests
     assert json.dumps(json.dumps(str(p))[1:-1])[1:-1] in sent
+
+
+def test_a_rebased_auto_filled_proposal_keeps_its_auto_marks(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """#1699: applied after the sequence changed, the proposal's ops run again; the rows they
+    add that code filled in keep the ``auto`` mark the card showed."""
+    _p, seq, ids = proj
+    add = call("propose_edit", summary="Add the jump", ops=[{"op": "add", "id": "m2"}])
+    use(monkeypatch, FakeProvider([add] * 4))
+    prop = ask(ui_client, "make it 24 s", [])["events"][-1]
+    assert prop["kind"] == "proposal" and prop.get("auto"), prop
+    marked = {r["id"]: r["auto"] for r in prop["diff"] if r.get("auto")}
+    assert marked
+    # the sequence changed: it holds a moment the proposal did not add
+    other = [{**seq[0], "id": i} for i in ids if i not in marked and i != ids[1]][:1]
+    assert other
+    url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
+    res = ui_client.post(url, json={"segments": other})
+    assert res.status_code == 200, res.text
+    done = res.json()
+    assert done["rebased"] is True
+    assert {r["id"]: r["auto"] for r in done["diff"] if r.get("auto")} == marked
+
+
+def test_a_rebased_auto_row_that_changes_nothing_now_loses_its_mark(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """The sequence already holds the end code lengthened a clip to: that row is no change on
+    the re-apply, so it shows no Auto-filled mark."""
+    _p, seq, ids = proj
+    rm = call("propose_edit", summary="Drop the jump", ops=[{"op": "remove", "id": "m2"}])
+    use(monkeypatch, FakeProvider([rm] * 4))
+    prop = ask(ui_client, "make it 12 s", seq)["events"][-1]
+    marked = {r["id"]: r["auto"] for r in prop["diff"] if r.get("auto")}
+    assert ids[0] in marked
+    held = [s for s in prop["after"] if s["id"] == ids[0]] + seq[1:]  # the lengthened end is in
+    url = f"/api/projects/cli/assistant/proposals/{prop['id']}/applied"
+    res = ui_client.post(url, json={"segments": held})
+    assert res.status_code == 200, res.text
+    rows = {r["id"]: r for r in res.json()["diff"]}
+    assert rows[ids[0]]["changes"] == [] and "auto" not in rows[ids[0]]

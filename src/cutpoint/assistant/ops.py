@@ -139,7 +139,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
@@ -339,6 +339,16 @@ def _internal_errors(n: int, kind: str) -> Iterator[None]:
         ) from err
 
 
+def _steady(planner: Planner | None) -> AbstractContextManager[None]:
+    """The planner's hold for one op (:meth:`cutpoint.assistant.edges.EdgePlanner.steady`,
+    #1769): a shorten or fit_to plans the sequence hundreds of times, and each plan would stamp
+    every source file and read the analysis files again. Within the hold they are read once per
+    op, so a file changed during an op is seen from the next op on. A planner without one (the
+    tests' planners) plans as it does."""
+    steady = getattr(planner, "steady", None)
+    return steady() if steady is not None else nullcontext()
+
+
 def base_key(segments: list[dict[str, Any]], highlights: dict[str, Any] | None) -> str:
     """Hash of a sequence and the analysis it was made from: a proposal made on one key applies
     as is only while both are unchanged."""
@@ -505,7 +515,7 @@ def _apply(
             raise OpsError(f"op {n}: expected an object with op one of {', '.join(OPS)}")
         kind = op["op"]
         held = _sticky_edges(rows)
-        with _internal_errors(n, kind):
+        with _internal_errors(n, kind), _steady(planner):
             sid = op.get("id")
             where = f"op {n} ({kind} {name(sid)})" if isinstance(sid, str) else f"op {n} ({kind})"
             if kind == "color":
@@ -2974,7 +2984,11 @@ def _fit_to(
             f"short: no clip has more room; add moments): {', '.join(done)}{tail}"
         )
         return best.out, line, sticky
-    why = _why_short(run.info, run.capped, best.out) if run is not None else ["speech"]
+    why = (
+        _why_short(run.info, run.capped, best.out)
+        if run is not None
+        else _why_short(_Shortened(), False, best.out)
+    )
     why += ["clips with edges you set"] * any(
         r.get("sticky_start") or r.get("sticky_end") for r in rows
     )

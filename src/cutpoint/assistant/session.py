@@ -51,6 +51,7 @@ from cutpoint.assistant.providers import (
     OutputCapError,
     Provider,
     ProviderError,
+    RepeatAbortedError,
     Reply,
     ToolCall,
     ToolsUnsupportedError,
@@ -442,6 +443,8 @@ class Turn(Prompting, ToolCalls, Proposing):
         try:
             self._read_intent()
             self._loop()
+        except RepeatAbortedError as err:
+            self._finish("failed", f"{err} Try again, or reword your message.")
         except ProviderError as err:
             self._finish("failed", str(err))
         except Exception as err:  # a bug must not leave the turn running forever
