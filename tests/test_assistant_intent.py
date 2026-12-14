@@ -193,15 +193,21 @@ WORST_MESSAGES = {
 
 
 @pytest.mark.parametrize("text", WORST_MESSAGES.values(), ids=WORST_MESSAGES)
-def test_the_longest_message_is_read_well_under_a_tenth_of_a_second(text: str) -> None:
+def test_the_longest_message_is_read_in_well_under_a_second(text: str) -> None:
     assert len(text) == session.MAX_TEXT
+    # A read takes up to ~45 ms here and ~110 ms on a Windows runner, where ``thread_time`` also
+    # ticks in 15.6 ms steps. The bound is a quarter second: runaway backtracking takes seconds
+    # and more. Time a batch of reads (each from a cleared cache, as the reads of one message
+    # share it) and divide, so the tick is small next to the bound.
+    reads = 10
     took = []
     for _ in range(3):  # the best of three: this thread's CPU time, as above
-        intent._set_aside.cache_clear()  # the reads of one message share it; time them all
         start = time.thread_time()
-        intent.Intent.from_regex(text)
-        took.append(time.thread_time() - start)
-    assert min(took) < 0.1
+        for _ in range(reads):
+            intent._set_aside.cache_clear()
+            intent.Intent.from_regex(text)
+        took.append((time.thread_time() - start) / reads)
+    assert min(took) < 0.25
 
 
 # -- the length a proposal's summary claims -----------------------------------------------------
