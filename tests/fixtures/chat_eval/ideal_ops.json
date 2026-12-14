@@ -956,6 +956,51 @@
      "answer": "Yes, there are."
     }
    ]
+  },
+  "in-length-about-90": {
+   "alternatives": [
+    [
+     {
+      "op": "fit_to",
+      "seconds": 90
+     }
+    ]
+   ]
+  },
+  "in-length-30s-shorter-overall": {
+   "alternatives": [
+    [
+     {
+      "op": "shorten",
+      "seconds": 30,
+      "from": "evenly"
+     }
+    ],
+    [
+     {
+      "op": "shorten",
+      "seconds": 30
+     }
+    ]
+   ]
+  },
+  "in-length-30s-less": {
+   "alternatives": [
+    {
+     "ops": [
+      {
+       "op": "shorten",
+       "seconds": 30,
+       "from": "evenly"
+      }
+     ],
+     "xfail": "#1827 the regex reads \"30 seconds less\" as a 30 s target, not a 30 s cut",
+     "fails": [
+      "intent",
+      "replayed"
+     ]
+    }
+   ]
   }
  },
  "excluded": {
@@ -988,6 +1033,10 @@
   "ad-too-long-for-tiktok": "no proposal expected: the check is the model's reply wording",
   "ad-should-i-remove": "no proposal expected: the check is the model's reply wording",
   "ad-de-what-to-shorten": "no proposal expected: the check is the model's reply wording",
-  "ad-why-ranked-high": "no proposal expected: the check is the model's reply wording"
+  "ad-why-ranked-high": "no proposal expected: the check is the model's reply wording",
+  "in-length-between": "the intent check needs the model to read the window; code's regex reads \"between 2 and 3 minutes\" as no target (None, no max_seconds) and a bound of about (#1827)",
+  "in-de-length-between": "the intent check needs the model to read a German message; code's regex reads \"zwischen 2 und 3 Minuten\" as no target (None, no max_seconds) (#1827)",
+  "in-length-half": "the intent check needs the model to read \"half as long\"; code's regex reads change_factor None (#1827)",
+  "in-es-30s-shorter": "the intent check needs the model to read a Spanish message; code's regex reads length_change None for \"30 segundos más corto\" (#1827)"
  }
 }
