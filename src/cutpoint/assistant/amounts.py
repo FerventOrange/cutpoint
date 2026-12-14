@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
 
+from cutpoint.assistant import window
 from cutpoint.boundaries import EPS, SpeechSettings
 from cutpoint.tail import TailSettings
 
@@ -76,7 +77,9 @@ def tolerance(asked: float) -> float:
 # How a fit_to length bounds the edit: "exact" (the op's default), or the turn's bound
 # (cutpoint.assistant.intent.BOUNDS) the chat copies onto the op (#1781)
 FIT_BOUNDS = ("exact", "about", "at_most", "at_least")
-ABOUT_SHARE = 0.15  # an "about" length: a fit this far over or under it still counts as it
+# an "about" length: a fit this far over or under it still counts as it; the share is
+# window.TOLERANCE, the single home of the window constants (ops.py still reads this name)
+ABOUT_SHARE = window.TOLERANCE
 FIT_SLACK_S = 0.05  # a planned length this close past a soft edge of the window is in it
 
 
@@ -84,7 +87,9 @@ def fit_window(seconds: float, bound: str = "exact") -> tuple[float, float]:
     """``(low, high)``: the planned lengths ``fit_to`` lands in for ``seconds`` bounded by
     ``bound`` (:data:`FIT_BOUNDS`). Exact and about: at or up to :func:`tolerance` under, with
     :data:`FIT_SLACK_S` either side; at most: the same, never over ``seconds``; at least: at or
-    up to the tolerance over, never under it."""
+    up to the tolerance over, never under it. This is fit_to's own landing window, made of the
+    op's :func:`tolerance` and :data:`FIT_SLACK_S`; the AI Chat's proposal check and Auto-fill
+    accept a length in :func:`cutpoint.assistant.window.length_window` instead."""
     tol, eps = tolerance(seconds), FIT_SLACK_S
     if bound == "at_least":
         return seconds, seconds + tol + eps

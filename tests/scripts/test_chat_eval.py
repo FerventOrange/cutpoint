@@ -691,6 +691,21 @@ def test_stubs_are_put_back(work: Path) -> None:
     assert after == before
 
 
+def test_an_at_least_length_is_auto_filled_into_the_window_not_far_past_it(work: Path) -> None:
+    """The ``in-length-at-least`` case with a model that proposes ``fit_to`` 120: the clips
+    have too little room, so Auto-fill adds moments, up to 15% over the length and not past
+    it (88.6 s became 166 s), and the fit line that said it fell short is gone (#1782)."""
+    case = next(c for c in ce.load_cases() if c["id"] == "in-length-at-least")
+    fit = call("propose_edit", summary="Made it longer", ops=[{"op": "fit_to", "seconds": 120}])
+    data = ce.run_all(ce.Runner(FakeProvider([fit] * 3), ce.Budget(), work), [case])
+    run = data["cases"]["in-length-at-least"]["runs"][0]
+    assert data["cases"]["in-length-at-least"]["verdict"] == "pass", run.get("failed")
+    assert 120.0 <= run["after_length"] <= 138.0
+    proposal = run["proposal"]
+    assert proposal["auto"]["reached"] and proposal["auto"]["added"]
+    assert "Fit the edit to " not in proposal["summary"]
+
+
 # -- the range and shorten ops on a fixture: the eval's cases, replayed without a model --------
 REPLAYS = [
     ("sc-cut-range", {"op": "cut_range", "edit_from": 60, "edit_to": 90}),

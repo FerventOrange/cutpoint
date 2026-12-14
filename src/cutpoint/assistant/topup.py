@@ -11,7 +11,8 @@ marked ``"auto": true``, so the user reviews and applies them like any other:
    from each search in turn) that is not in the sequence and does not overlap a clip of the same
    source, and lengthen the next clip.
 
-It stops once the proposal is close enough to the target and never goes over the upper bound.
+It stops once the proposal is close enough to the target (or at a ``stop`` length given) and never
+goes over the upper bound: a moment that would is skipped, and when every one would, it stops short.
 It measures every try with ``evaluate`` (the session's own check of ops: the same apply path as
 the model's proposal), so nothing here knows how a sequence is applied.
 """
@@ -97,6 +98,7 @@ def top_up(
     searched: Sequence[Sequence[str]],
     durations: Mapping[str, float | None],
     phrase_end: Callable[[str, float], float] | None = None,
+    stop: float | None = None,
 ) -> TopUp | None:
     """Fill ``checked`` (a proposal that :func:`evaluate` made: ``ops``, ``after``, ``length``)
     towards ``target`` seconds; None when it is not under ``low`` or nothing could be added.
@@ -115,10 +117,12 @@ def top_up(
             order; moments are taken one from each search in turn.
         durations: Source path -> seconds, the end a clip cannot pass.
         phrase_end: Where the speech at a time of a source ends (to find clips cut mid-speech).
+        stop: The length at which the fill is done (None: :data:`STOP_SHARE` of ``target``).
     """
     if checked["length"] >= low:
         return None
     upper = math.inf if high is None else high
+    enough = target * STOP_SHARE if stop is None else stop
     base = list(checked["ops"])
     extra: list[dict[str, Any]] = []
     cur = checked
@@ -135,7 +139,7 @@ def top_up(
         return True
 
     def done() -> bool:
-        return cur["length"] >= target * STOP_SHARE
+        return cur["length"] >= enough
 
     def abrupt(row: Mapping[str, Any]) -> bool:
         return phrase_end is not None and phrase_end(row["source"], row["end"]) > row["end"] + 1e-6
