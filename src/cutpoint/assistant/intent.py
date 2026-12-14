@@ -738,6 +738,77 @@ def names_part(text: str) -> bool:
     return bool(found) and all(found)
 
 
+# A range the message keeps ("keep only 2:00 to 3:00", "only keep 1:00-1:30", "keep from 2 to 3
+# minutes"): the verb "keep" directly before it ("only" alone also starts a length, "make it only 2
+# to 3 minutes"). Each end a clock time or digits with a unit; the first may take the second's unit
+# ("2 to 3 minutes"). A range in units counts only after "from": "keep 2 to 3 minutes" may be a
+# length
+_KEEP_VERB = re.compile(r"\b(?:only\s+)?keep\s+(?:(?:only|just)\s+)*(from\s+)?$", re.I)
+_RANGE_UNIT = r"\s*+-?\s*+(?:minutes?|mins?|seconds?|secs?|s)\b"
+_KEPT_RANGE = re.compile(
+    rf"(?<![\w:.])(?:(?P<m1>\d{{1,2}}):(?P<s1>[0-5]\d)|(?P<n1>\d+(?:\.\d+)?)(?P<u1>{_RANGE_UNIT})?)"
+    rf"{_RANGE_SEP}"
+    rf"(?:(?P<m2>\d{{1,2}}):(?P<s2>[0-5]\d)(?![\w:])|(?P<n2>\d+(?:\.\d+)?)(?P<u2>{_RANGE_UNIT}))",
+    re.I,
+)
+
+
+def _range_end(m: re.Match[str], n: int, unit: str | None) -> float:
+    """Seconds of end ``n`` (1 or 2) of a :data:`_KEPT_RANGE` match, a bare number in ``unit``."""
+    if m.group(f"m{n}") is not None:
+        return float(int(m.group(f"m{n}")) * 60 + int(m.group(f"s{n}")))
+    minutes = (unit or "").strip(" -").lower().startswith("m")
+    return float(m.group(f"n{n}")) * (60 if minutes else 1)
+
+
+# After a range: the clip it is in ("0:30 to 1:00 of m3")
+_CLIP_AFTER = re.compile(r"\s+(?:of|in|from)\s+(?:clip\s+)?m\d+\b", re.I)
+
+
+def _part_range(text: str, m: re.Match[str]) -> bool:
+    """Whether the :data:`_KEPT_RANGE` match ``m`` may be a part of the edit to keep or cut: two
+    clock times, or a range verb directly before it ("cut 3:00 to 4:00", "remove 2 to 3
+    minutes"), and no length word after it. "make it 50-60 seconds" and "1 to 2 s fades" are
+    none."""
+    if _LENGTH_AFTER.match(text, m.end()):
+        return False
+    if m.group("m1") is not None and m.group("m2") is not None:
+        return True
+    before = text[max(0, m.start() - _LOOKBACK) : m.start()]
+    return bool(_RANGE_VERB_END.search(before, _last_words(before, 5)))
+
+
+def kept_range(text: str) -> tuple[float, float] | None:
+    """The part of the edited video an English message keeps, in its seconds ("keep only 2:00 to
+    3:00" (120, 180), "only keep 1:00-1:30" (60, 90), "keep from 2 to 3 minutes" (120, 180)), else
+    None: a range in units without "from" ("keep just 2 to 3 minutes"), a cut or length wording
+    ("cut 1:00-1:30", "cut out only 1:00 to 2:00", "make it only 2 to 3 minutes", "keep it 2-3
+    minutes long"), a range of one clip ("in m3 keep only 0:10 to 0:20", "keep only 0:30 to 1:00
+    of m3"), more than one range of the edit (:func:`_part_range`), or a range whose end is not
+    after its start. A fit_to sent back on it names keep_range with these times, and a proposal
+    without keep_range gets a suggestion of it (``Proposing._keep_suggestion``)."""
+    ranges = [m for m in _KEPT_RANGE.finditer(text) if _part_range(text, m)]
+    if len(ranges) > 1:
+        return None  # "keep only 1:00 to 2:00 and 3:00 to 4:00": one keep_range can't
+    found: list[tuple[float, float]] = []
+    for m in ranges:
+        before = text[max(0, m.start() - _LOOKBACK) : m.start()]
+        verb = _KEEP_VERB.search(before, _last_words(before, 5))
+        if not verb:
+            continue
+        if _CLIP_REF.search(before) or _CLIP_AFTER.match(text, m.end()):
+            return None  # a range of one clip, not of the edit
+        clocks = m.group("m1") is not None and m.group("m2") is not None
+        if not clocks and not verb.group(1):
+            continue  # a range in units only after "from"
+        if m.group("n1") is not None and m.group("u1") is None and m.group("n2") is None:
+            continue  # "1 to 2:00": no unit for the first end
+        end = _range_end(m, 2, m.group("u2"))
+        start = _range_end(m, 1, m.group("u1") or m.group("u2"))
+        found.append((start, end))
+    return found[0] if found and found[0][1] > found[0][0] else None
+
+
 def excludes_length(text: str) -> bool:
     """Whether every English length or clock time in ``text`` is set aside as no length of the
     video (:func:`_set_aside`). Where it is, :func:`merge` takes no length from the model, which
@@ -1163,7 +1234,8 @@ class Intent:
     ``cut_seconds`` (:func:`cut_seconds`) and ``clip_seconds`` (:func:`clip_seconds`) are the
     regexes' alone too: :func:`merge` keeps them as
     they read them, as are ``tightens`` (:func:`tightens`), ``every_pause``
-    (:func:`every_pause`), ``output`` (:func:`outputs`) and ``renames`` (:func:`renames`);
+    (:func:`every_pause`), ``output`` (:func:`outputs`), ``renames`` (:func:`renames`) and
+    ``keep_range`` (:func:`kept_range`);
     ``output`` and the regexes' ``color`` (:func:`colors`) also set ``edit``. ``mix`` comes from
     the model's reading only (#1478). ``length_bound`` says how ``target_seconds`` bounds the
     sequence (:data:`BOUNDS`)."""
@@ -1192,6 +1264,7 @@ class Intent:
     color: bool = False
     renames: bool = False
     length_bound: str = ABOUT
+    keep_range: tuple[float, float] | None = None
 
     @classmethod
     def from_regex(cls, text: str) -> Intent:
@@ -1220,6 +1293,7 @@ class Intent:
             output=outputs(text),
             color=colors(text),
             renames=renames(text),
+            keep_range=kept_range(text),
         )
 
 
@@ -1277,4 +1351,5 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         color=regex.color or model.color,
         renames=regex.renames,
         length_bound=bound,
+        keep_range=regex.keep_range,
     )

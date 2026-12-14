@@ -53,6 +53,11 @@ FIT_EDGE = (
     "propose again."
 )  # a fit_to op sent back once where the message names only a part of the video
 FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part of it; asked again."
+FIT_KEEP = (
+    "fit_to sets the length of the whole edit, which the user did not ask for: to keep only that "
+    'part use {{"op": "keep_range", "edit_from": {start:g}, "edit_to": {end:g}}} (cut_range would '
+    "remove it); propose again."
+)  # FIT_EDGE where the message keeps a range (intent.kept_range, #1788)
 
 
 class Proposing(TurnHost):
@@ -247,6 +252,28 @@ class Proposing(TurnHost):
             checked.pop(key, None)
         return self._numbered("s", f"Cut exactly {cut:g} s. {line}".strip(), checked)
 
+    def _keep_suggestion(self, main: dict[str, Any]) -> dict[str, Any] | None:
+        """A suggestion to keep only the part of the edit the user named
+        (:attr:`intent.Intent.keep_range`) with a ``keep_range`` op, for a proposal ``main``
+        without one (a ``cut_range`` of that part removes it, #1788); None for any other proposal,
+        or when the keep_range does not apply. Its line follows the label. It keeps ``main``'s
+        rename ops of clips in the sequence and its set_output op, as :meth:`_cut_suggestion`."""
+        kept = self.intent.keep_range
+        ops = [op for op in main["ops"] if isinstance(op, dict)]
+        if kept is None or any(op.get("op") == "keep_range" for op in ops):
+            return None
+        present = {s["id"] for s in self.project.segments}
+        names = [op for op in ops if op.get("op") == "rename" and op.get("id") in present]
+        output = [op for op in ops if op.get("op") == "set_output"]
+        keep = {"op": "keep_range", "edit_from": kept[0], "edit_to": kept[1]}
+        checked = self._checked_real([*names, keep, *output])[0]
+        if checked is None:
+            return None
+        line = " ".join(checked.pop("adjustments", []))
+        for key in ("notes", "ignored"):
+            checked.pop(key, None)
+        return self._numbered("s", f"Keep only the part you named. {line}".strip(), checked)
+
     def _at_words(self, ops: Any, moments: list[dict[str, Any]]) -> Any:
         """``ops`` with each add or trim edge (in seconds or as a delta) within
         :data:`WORD_EDGE_S` of a find_words hit edge (this message's or an earlier one's) moved
@@ -402,7 +429,9 @@ class Proposing(TurnHost):
             return ANSWER_ASKED, False  # no page line: the model is asked, nobody is told
         if main.get("auto") or main.get("pace"):  # filled, topped up or spread by code: the
             answer = ""  # answer describes the model's proposal, not the one shown
-        own = self._cut_suggestion(main) or self._fit_suggestion(main)
+        own = (
+            self._keep_suggestion(main) or self._cut_suggestion(main) or self._fit_suggestion(main)
+        )
         suggestions = [own] if own is not None else []
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
             label = sug.get("label") if isinstance(sug, dict) else None
@@ -810,7 +839,8 @@ class Proposing(TurnHost):
         # the first 5 min", "keep only 2:00 to 3:00"): asked once, the second proposal goes through
         if fits and not target and self.intent.names_part and "fit_edge" not in self._sent_back:
             self._sent_back.add("fit_edge")
-            notes.append(FIT_EDGE)
+            kept = self.intent.keep_range
+            notes.append(FIT_KEEP.format(start=kept[0], end=kept[1]) if kept else FIT_EDGE)
             page.append(FIT_EDGE_PAGE)
         if by_length and gap and "summary" not in self._sent_back:
             self._sent_back.add("summary")

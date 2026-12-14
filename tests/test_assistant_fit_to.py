@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from assistant_helpers import A, B, FakeProvider, call, run
-from cutpoint.assistant import amounts, intent, ops
+from cutpoint.assistant import amounts, intent, ops, proposing, session
 from test_assistant_cut_range import PurePlanner
 from test_assistant_output import TimedPlanner
 
@@ -435,6 +435,124 @@ def test_a_second_fit_to_after_the_send_back_goes_through() -> None:
     turn = run(fake, "keep only 2:00 to 3:00")
     assert len(fake.requests) == 2  # sent back once, as the other send-backs of a turn
     assert _kinds(turn) == ["rejected", "proposal"]
+
+
+def test_a_fit_to_for_a_kept_range_names_keep_range_first_with_its_times() -> None:
+    """#1788: the note on "keep only X to Y" gives the keep_range op of that range, not the
+    cut_range example of the edge note (which cuts the part the user keeps)."""
+    fake = FakeProvider([call("propose_edit", summary="Fit", ops=[FIT_300])] * 2)
+    run(fake, "keep only 2:00 to 3:00")
+    note = fake.requests[1]["messages"][-1]["content"]
+    assert note == (
+        "fit_to sets the length of the whole edit, which the user did not ask for: to keep only "
+        'that part use {"op": "keep_range", "edit_from": 120, "edit_to": 180} (cut_range would '
+        "remove it); propose again."
+    )
+    assert note.index("keep_range") < note.index("cut_range")
+
+
+@pytest.mark.parametrize("text", ["trim the first 5 min", "cut only 1:00 to 2:00"])
+def test_a_fit_to_for_a_part_not_kept_gets_the_edge_note(text: str) -> None:
+    assert intent.Intent.from_regex(text).names_part
+    fake = FakeProvider([call("propose_edit", summary="Fit", ops=[FIT_300])] * 2)
+    run(fake, text)
+    assert fake.requests[1]["messages"][-1]["content"] == proposing.FIT_EDGE
+
+
+def _keep_world() -> Any:
+    rows, cands = world()  # 100 s
+    return session.Project(cands, rows, durations(), "", "key0")
+
+
+def test_a_proposal_without_keep_range_on_a_kept_range_gets_it_as_a_suggestion() -> None:
+    cut = {"op": "cut_range", "edit_from": 30, "edit_to": 60}
+    fake = FakeProvider([call("propose_edit", summary="Cut", ops=[cut])])
+    turn = run(fake, "keep only 0:30 to 1:00", proj=_keep_world())
+    proposal = turn.view()["events"][-1]
+    assert proposal["ops"] == [cut]
+    [sug] = proposal["suggestions"]
+    assert sug["ops"] == [{"op": "keep_range", "edit_from": 30.0, "edit_to": 60.0}]
+    assert sug["summary"].startswith("Keep only the part you named. Kept 0:30"), sug["summary"]
+    assert sug["length"] == pytest.approx(30.0, abs=0.1)
+
+
+def test_the_keep_suggestion_keeps_the_proposal_s_renames_and_set_output() -> None:
+    out = {"op": "set_output", "vertical": True}
+    name = {"op": "rename", "id": "m4", "label": "the jump"}  # the id the model sees
+    cut = {"op": "cut_range", "edit_from": 30, "edit_to": 60}
+    fake = FakeProvider([call("propose_edit", summary="Cut, vertical", ops=[name, cut, out])])
+    turn = run(fake, "keep only 0:30 to 1:00 and make it vertical", proj=_keep_world())
+    [sug] = turn.view()["events"][-1]["suggestions"]
+    assert [op["op"] for op in sug["ops"]] == ["rename", "keep_range", "set_output"]
+    assert sug["ops"][0]["label"] == "the jump"
+    assert sug["ops"][2] == out and sug["output"] == {"vertical": True}
+
+
+@pytest.mark.parametrize(
+    ("text", "ops_"),
+    [
+        ("keep only 0:30 to 1:00", [{"op": "keep_range", "edit_from": 30, "edit_to": 60}]),
+        ("cut 0:30 to 1:00", [{"op": "cut_range", "edit_from": 30, "edit_to": 60}]),
+    ],
+)
+def test_a_keep_range_proposal_or_a_cut_wording_gets_no_keep_suggestion(text: str, ops_) -> None:
+    fake = FakeProvider([call("propose_edit", summary="Done", ops=ops_)])
+    turn = run(fake, text, proj=_keep_world())
+    assert turn.view()["events"][-1]["suggestions"] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("keep only 2:00 to 3:00", (120.0, 180.0)),
+        ("only keep 1:00-1:30", (60.0, 90.0)),
+        ("keep from 2 to 3 minutes", (120.0, 180.0)),
+        ("keep only 2:00 to 3:00, make it 50-60 seconds", (120.0, 180.0)),
+        ("keep only 2:00 to 3:00 with 1 to 2 s fades", (120.0, 180.0)),
+        ("Keep only from 1:00 \u2013 1:30", (60.0, 90.0)),
+        ("remove the intro and keep only 0:30 to 1:00", (30.0, 60.0)),
+    ],
+)
+def test_keep_wording_reads_the_range_kept(text: str, kept: tuple[float, float]) -> None:
+    assert intent.kept_range(text) == kept
+    regex = intent.Intent.from_regex(text)
+    assert regex.keep_range == kept
+    assert intent.merge(regex, intent.Intent(edit=True)).keep_range == kept
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cut 1:00-1:30",
+        "cut out 1:00 to 1:30",
+        "cut only 1:00 to 2:00",
+        "remove 2 to 3 minutes",
+        "keep it 2-3 minutes long",
+        "make it 2 to 3 minutes",
+        "keep only 3:00 to 2:00",
+        "keep only 1 to 2:00",
+        "keep only the first 5 minutes",
+        "behalte nur 2:00 bis 3:00",
+        # a range in units without "from" may be a length (owner decision on #1788)
+        "keep just 2 to 3 minutes",
+        "keep 90 s to 2 minutes",
+        "keep only 30 to 60 seconds of the best stuff",
+        # "only" without "keep" starts a length or a cut
+        "make it only 2 to 3 minutes",
+        "keep it only 2-3 minutes",
+        "cut out only 1:00 to 2:00",
+        "only 1:00 to 2:00 is boring, cut it",
+        "keep the best clips and only 1:00 to 2:00",
+        # a range of one clip, and two ranges one keep_range can't keep
+        "in m3 keep only 0:10 to 0:20",
+        "keep only 1:00 to 2:00 and 3:00 to 4:00",
+        "keep only 1:00 to 2:00, cut 3:00 to 4:00",
+        "keep only 0:30 to 1:00 of m3",
+    ],
+)
+def test_other_wording_reads_no_range_kept(text: str) -> None:
+    assert intent.kept_range(text) is None
+    assert intent.Intent.from_regex(text).keep_range is None
 
 
 def test_a_fit_to_for_a_length_or_a_cut_range_for_an_edge_trim_is_not_sent_back() -> None:

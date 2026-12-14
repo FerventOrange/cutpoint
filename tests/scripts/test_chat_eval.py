@@ -573,6 +573,29 @@ def test_runner_reports_xfail_and_prior_turns(work: Path) -> None:
     assert any(m.get("content") == "make it short" for m in seen[0])
 
 
+def test_a_model_that_follows_the_fit_to_note_passes_sc_keep_range(work: Path) -> None:
+    """#1788: a fit_to on "keep only 2:00 to 3:00" is sent back; a model that takes the op the
+    note names (a cut_range when it names none, as the edge note's example led it to) keeps
+    2:00-3:00 and passes the case."""
+    named = re.compile(r'\{"op": "keep_range", "edit_from": \d+, "edit_to": \d+\}')
+
+    def follow(messages):
+        op = named.search(str(messages[-1].get("content")))
+        ops_ = (
+            [json.loads(op[0])] if op else [{"op": "cut_range", "edit_from": 120, "edit_to": 180}]
+        )
+        return call("propose_edit", summary="Kept 2:00 to 3:00", ops=ops_)
+
+    fit = call("propose_edit", summary="Fit", ops=[{"op": "fit_to", "seconds": 60}])
+    case = next(c for c in ce.load_cases() if c["id"] == "sc-keep-range")
+    fake = FakeProvider([fit, follow])
+    data = ce.run_all(ce.Runner(fake, ce.Budget(), work), [case])
+    run = data["cases"]["sc-keep-range"]["runs"][0]
+    assert run["passed"], run.get("failed")
+    assert run["proposal"]["ops"] == [{"op": "keep_range", "edit_from": 120, "edit_to": 180}]
+    assert len(fake.requests) == 2
+
+
 def test_request_cap_stops_the_run(work: Path) -> None:
     fake = FakeProvider([remove_at(2)])
     data = ce.run_all(ce.Runner(fake, ce.Budget(0), work), [CASE])
