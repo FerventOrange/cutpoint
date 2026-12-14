@@ -468,11 +468,11 @@ def test_an_export_setting_is_found_by_its_words(text: str, named: bool) -> None
     assert read.output is named and (read.edit or not named)
 
 
-def test_the_model_reading_of_the_output_flag_stands() -> None:
-    """An export ask in any language reaches the export rule (#1787); a reply that left the
-    flag out keeps the regexes'."""
+def test_either_reading_of_the_output_flag_sets_it() -> None:
+    """An export ask in any language reaches the export rule (#1787); the model's false, or a
+    reply that left the flag out, keeps the regexes'."""
     regex = intent.Intent.from_regex("turn on captions")
-    assert intent.merge(regex, intent.Intent()).output is False
+    assert intent.merge(regex, intent.Intent()).output is True
     assert intent.merge(regex, intent.Intent(unread=("output",))).output is True
     plain = intent.Intent.from_regex("maak het verticaal met ondertitels")  # invented
     assert plain.output is False

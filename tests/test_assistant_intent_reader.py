@@ -76,6 +76,14 @@ def without(*names: str, **fields: Any) -> dict[str, Any]:
     return {k: v for k, v in answer(**fields).items() if k not in names}
 
 
+def nulls(raw: dict[str, Any]) -> tuple[str, ...]:
+    """The numbers ``raw`` gives as null: unread, so the regexes' stand (#1787)."""
+    return tuple(sorted(n for n in intent_reader.UNREAD_NULL if n in raw and raw[n] is None))
+
+
+NULLS = nulls(answer())  # every number of a reply that gives none
+
+
 # -- the reply: valid with every field it gives -------------------------------------------------
 
 PARSED = [
@@ -185,7 +193,7 @@ INVALID = [
 
 @pytest.mark.parametrize(("raw", "want"), PARSED)
 def test_a_valid_reply_is_an_intent(raw: dict[str, Any], want: Intent) -> None:
-    assert parse(raw) == want
+    assert parse(raw) == dataclasses.replace(want, unread=nulls(raw))
 
 
 @pytest.mark.parametrize("raw", INVALID)
@@ -198,8 +206,8 @@ def test_a_field_left_out_is_unread_not_a_failed_reading(name: str) -> None:
     """A hosted model without a schema may drop a field: the reading stands, the field is
     marked unread for the merge (#1787)."""
     got = parse(without(name))
-    assert got is not None and got.unread == (name,)
-    assert parse(answer()) == Intent()
+    assert got is not None and got.unread == tuple(sorted({name, *NULLS}))
+    assert parse(answer()) == Intent(unread=NULLS)
     json.dumps(dataclasses.asdict(got))  # the evals write intents as JSON
 
 
@@ -319,9 +327,10 @@ MERGED = [
         Intent(remove=True, clear=True, cut_range=(60, 90), trims_time=True, names_part=True),
         Intent(cut_range=(60, 90), trims_time=True, names_part=True),
     ),
-    # the roles: the model's value stands, its "none" too (#1787)
-    (Intent(output=True), Intent(), Intent()),
+    # an export setting is either's, like color: "turn off smart tails" still sets one
+    (Intent(output=True), Intent(), Intent(output=True)),
     (Intent(), Intent(output=True), Intent(output=True)),
+    # the roles: the model's value stands, its "none" too (#1787)
     (Intent(renames=True), Intent(), Intent()),
     (Intent(tightens=True), Intent(every_pause=True), Intent(every_pause=True)),
     (Intent(clip_seconds=5), Intent(), Intent()),
@@ -391,6 +400,77 @@ def test_the_merge_takes_the_models_numbers_and_roles_and_either_readings_flags(
     regex: Intent, model: Intent | None, want: Intent
 ) -> None:
     assert intent.merge(regex, model) == want
+
+
+def merged(text: str, **fields: Any) -> Intent:
+    """``text`` read by the regexes merged with a model's reply of ``fields``."""
+    model = parse(answer(**fields))
+    assert model is not None
+    return intent.merge(Intent.from_regex(text), model)
+
+
+def test_a_null_number_is_unread_and_the_regexes_length_and_bound_stand() -> None:
+    """The model wins a number only with a number (#1787): a null length, even with the default
+    "about", keeps the regexes' length and bound."""
+    got = merged("make it at least 2 minutes long", length_bound="about", edit=True)
+    assert (got.target_seconds, got.length_bound) == (120, AT_LEAST)
+    # a number the model gives still wins, its bound too
+    got = merged("make it at least 2 minutes long", target_seconds=90, edit=True)
+    assert (got.target_seconds, got.length_bound) == (90, "about")
+    # a range's times go with its range_action: the model's "none" still stands
+    assert {"range_from", "range_to"}.isdisjoint(NULLS)
+    assert merged("just keep 0:30 to 1:10", edit=True).keep_range is None
+
+
+def test_a_null_length_does_not_keep_a_length_over_a_change_or_a_share() -> None:
+    """A change or a share the model gave still takes the place of the length the regexes
+    read, with the other numbers null; "trim the first 5 minutes" names no length to the
+    regexes either."""
+    got = merged("make it 30 seconds less", change_seconds=-30, change_from="end", edit=True)
+    assert got.target_seconds is None and (got.cut_seconds, got.cut_from) == (30, "end")
+    got = merged("trim the first 5 minutes", change_seconds=-300, change_from="start", edit=True)
+    assert got.target_seconds is None and (got.cut_seconds, got.cut_from) == (300, "start")
+    model = parse(answer(change_factor=0.5, edit=True))
+    assert model is not None
+    got = intent.merge(Intent(120, length_bound=AT_MOST), model)
+    assert (got.target_seconds, got.change_factor, got.length_bound) == (None, 0.5, "about")
+
+
+@pytest.mark.parametrize("text", ["make it 30 seconds less", "I need 30 seconds gone"])
+def test_a_cut_the_model_gave_takes_the_place_of_the_regexes_length(text: str) -> None:
+    """The regexes read 30 as a length; the model's -30 with a null length is a cut of 30, not
+    a cut to 30 s too (#1787)."""
+    assert Intent.from_regex(text).target_seconds == 30
+    got = merged(text, change_seconds=-30, edit=True)
+    assert (got.target_seconds, got.cut_seconds, got.length_bound) == (None, 30, "about")
+
+
+def test_a_longer_change_the_model_gave_takes_the_place_of_the_regexes_bound() -> None:
+    got = merged("make it at least 2 minutes long", change_seconds=30, edit=True)
+    assert (got.target_seconds, got.length_change, got.length_bound) == (None, 30, "about")
+
+
+def test_a_regexes_cut_keeps_the_regexes_length_when_the_model_gave_no_change() -> None:
+    model = parse(without("change_seconds", edit=True))
+    assert model is not None
+    got = intent.merge(Intent(120, cut_seconds=30), model)
+    assert (got.target_seconds, got.cut_seconds) == (120, 30)
+    # the model's own length of another size stands beside its cut
+    got = merged("cut 40 seconds, it should be 2 minutes", target_seconds=120, change_seconds=-40)
+    assert (got.target_seconds, got.cut_seconds) == (120, 40)
+
+
+def test_a_range_the_model_read_with_a_null_change_names_a_part() -> None:
+    fields = {"range_action": "cut", "range_from": 180, "range_to": 200, "edit": True}
+    got = merged("supprime le passage de 3:00 à 3:20", **fields)  # invented
+    assert got.cut_range == (180, 200) and got.names_part is True
+
+
+def test_an_export_setting_turned_off_is_still_one() -> None:
+    """Either reading sets it (#1787): the model's false does not undo the regexes' setting."""
+    got = merged("turn off smart tails and cut it to 60 s", target_seconds=60, edit=True)
+    assert got.output is True and got.target_seconds == 60
+    assert "smart tails" in PROMPT
 
 
 def test_advice_from_the_model_still_cancels_an_edit_question() -> None:
@@ -509,7 +589,7 @@ def test_a_question_asks_an_edit_as_the_merge_reads_it(
 def test_a_schema_provider_gets_the_schema_and_only_the_message() -> None:
     fake = FakeProvider([reply(target_seconds=90, edit=True)])
     got = IntentReader(fake).read("mach daraus ein 90-Sekunden-Video")
-    assert got == Intent(target_seconds=90.0, edit=True)
+    assert got == Intent(target_seconds=90.0, edit=True, unread=nulls(answer(target_seconds=90)))
     (sent,) = fake.requests
     assert sent["schema"] == SCHEMA and sent["tools"] is None
     assert sent["messages"] == [
@@ -523,7 +603,8 @@ def test_a_provider_without_a_schema_is_asked_for_json_only() -> None:
         [Reply("Sure:\n```json\n" + json.dumps(answer(mix=True)) + "\n```")],
         caps=Capabilities(True, False),
     )
-    assert IntentReader(fake).read("alterna las tomas con algo de charla") == Intent(mix=True)
+    got = IntentReader(fake).read("alterna las tomas con algo de charla")
+    assert got == Intent(mix=True, unread=NULLS)
     (sent,) = fake.requests
     assert sent["schema"] is None
     assert sent["messages"][0]["content"] == PROMPT + JSON_ONLY
@@ -531,7 +612,7 @@ def test_a_provider_without_a_schema_is_asked_for_json_only() -> None:
 
 def test_a_thinking_models_reasoning_field_is_read_when_its_text_is_empty() -> None:
     fake = FakeProvider([Reply("", reasoning=json.dumps(answer(edit=True)))])
-    assert IntentReader(fake).read("rends-le plus court") == Intent(edit=True)
+    assert IntentReader(fake).read("rends-le plus court") == Intent(edit=True, unread=NULLS)
 
 
 @pytest.mark.parametrize(
@@ -592,13 +673,13 @@ def test_only_an_ollama_on_this_machine_gets_the_longer_deadline(
 def test_a_reading_is_cached_per_model_and_text() -> None:
     fake = FakeProvider([reply(edit=True), reply(mix=True), reply(advice=True)])
     reader = IntentReader(fake)
-    assert reader.read("rends-le plus court") == Intent(edit=True)
-    assert reader.read("rends-le plus court") == Intent(edit=True)  # from the cache
+    assert reader.read("rends-le plus court") == Intent(edit=True, unread=NULLS)
+    assert reader.read("rends-le plus court") == Intent(edit=True, unread=NULLS)  # from the cache
     assert len(fake.requests) == 1
-    assert reader.read("mélange un peu") == Intent(mix=True)  # another text
+    assert reader.read("mélange un peu") == Intent(mix=True, unread=NULLS)  # another text
     other = FakeProvider([reply(advice=True)])
     other.model = "other-model"  # type: ignore[misc]
-    assert IntentReader(other).read("rends-le plus court") == Intent(advice=True)
+    assert IntentReader(other).read("rends-le plus court") == Intent(advice=True, unread=NULLS)
     assert len(fake.requests) == 2 and len(other.requests) == 1
 
 
@@ -606,7 +687,7 @@ def test_an_invalid_reading_is_not_cached() -> None:
     fake = FakeProvider([Reply("no"), reply(edit=True)])
     reader = IntentReader(fake)
     assert reader.read("kürzer bitte") is None
-    assert reader.read("kürzer bitte") == Intent(edit=True)
+    assert reader.read("kürzer bitte") == Intent(edit=True, unread=NULLS)
 
 
 # -- in a turn --------------------------------------------------------------------------------

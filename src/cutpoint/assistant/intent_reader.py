@@ -39,7 +39,8 @@ from cutpoint.utils import json_object
 
 logger = logging.getLogger(__name__)
 
-INTENT_VERSION = 5  # bump when PROMPT, SCHEMA or parse change (the cache key)
+# bump when the SCHEMA changes or a cached reading would mean something else (the cache key)
+INTENT_VERSION = 5
 LOCAL_DEADLINE_S = 25.0  # an Ollama on this machine
 HOSTED_DEADLINE_S = 15.0  # every other model: hosted, or on another machine
 MAX_TARGET_S = 36000.0  # a longer target is read as this (10 h)
@@ -61,6 +62,9 @@ NUMBERS = (
     "range_from",
     "range_to",
 )
+# the numbers a null leaves unread, so the merge keeps the regexes' (#1787): a range's times go
+# with its range_action
+UNREAD_NULL = ("target_seconds", "max_seconds", "change_seconds", "change_factor", "clip_seconds")
 CHOICES: dict[str, tuple[str, ...]] = {
     "length_bound": BOUNDS,
     "change_from": CHANGE_FROM,
@@ -124,7 +128,7 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - remove: it asks to take whole clips out or replace them; taking time off (trim, shorten, a range, pauses) is not remove. clear: it asks to empty the whole sequence or start over.
 - mix: it asks to mix in, break up, alternate or spread one kind of moment between others. A word for how often something happens ("the audio occasionally cuts out") is no mix.
 - dialogue: it asks for talk, conversation, banter or commentary moments.
-- color: it asks to fix or change the picture's colors. output: it asks for an export setting (vertical 9:16, captions or subtitles, loudness, transitions or fades between clips, a platform format such as shorts, reels or tiktok). rename: it asks to name or rename clips.
+- color: it asks to fix or change the picture's colors. output: it asks to set or turn off an export setting (vertical 9:16, captions or subtitles, smart tails, loudness, transitions or fades between clips, a platform format such as shorts, reels or tiktok). rename: it asks to name or rename clips.
 Anything the message says it does not want is false, none or null.
 Examples:
 """ + "\n".join(
@@ -198,7 +202,8 @@ def parse(reply: Any) -> Intent | None:
     type: the flags true or false (not 0, 1 or text), the numbers null or finite, the choices
     one of theirs. A field left out takes its :data:`EMPTY` value and is named in
     :attr:`~cutpoint.assistant.intent.Intent.unread`, so the merge takes the regexes' there (a
-    hosted model without a schema may drop one). ``target_seconds`` must be positive (clamped to
+    hosted model without a schema may drop one); so is a number of :data:`UNREAD_NULL` given as
+    null: the model wins only with a number. ``target_seconds`` must be positive (clamped to
     1-:data:`MAX_TARGET_S`).
 
     Code checks the rest and drops what does not hold: ``max_seconds`` only over a target (then
@@ -215,8 +220,14 @@ def parse(reply: Any) -> Intent | None:
     v = reply.get("v")
     if type(v) is not int or v != INTENT_VERSION:
         return None
-    unread = tuple(sorted(name for name in FIELDS[1:] if name not in reply))
     got = {**EMPTY, **reply}
+    unread = tuple(
+        sorted(
+            name
+            for name in FIELDS[1:]
+            if name not in reply or (name in UNREAD_NULL and got[name] is None)
+        )
+    )
     if any(type(got[name]) is not bool for name in FLAGS):
         return None
     if any(got[name] not in values for name, values in CHOICES.items()):

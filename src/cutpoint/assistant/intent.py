@@ -1413,8 +1413,8 @@ class Intent:
     ``remove`` and ``clear`` unlock the removal guards; ``clear_model`` is a clear the model read
     and the regexes did not: it never lets the model's own proposal remove every clip, but code
     may offer that removal for the user to apply. ``mix`` is the model's alone (#1478).
-    ``unread`` names the fields a model's reply left out (keys of
-    :data:`~cutpoint.assistant.intent_reader.SCHEMA`): :func:`merge` takes the regexes' there."""
+    ``unread`` names the fields a model's reply left out, or the numbers it gave as null (keys
+    of :data:`~cutpoint.assistant.intent_reader.SCHEMA`): :func:`merge` takes the regexes' there."""
 
     target_seconds: float | None = None
     edit: bool = False
@@ -1526,14 +1526,16 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
 
     The model's reading wins for every number and role it gives (#1787): the length, its bound
     and window; the change and the factor; the time taken off and where; a clip's length; the
-    range kept or cut; the pauses; the export setting and the names. Where its reply left a
-    field out (:attr:`Intent.unread`) the regexes' stands. A change or a factor takes the place
-    of a length, so the turn works it out from the planned length (:meth:`Intent.with_length`).
-    ``trims_time`` is either's (the model reads no time taken off without an amount), and
-    ``names_part`` the model's when it read a change or a range.
+    range kept or cut; the pauses and the names. Where its reply left a field out, or gave a
+    number as null (:attr:`Intent.unread`), the regexes' stands: the model wins a number only
+    with a number, so a null length keeps the regexes' length and bound ("at least 2 minutes").
+    A change or a factor takes the place of a length, so the turn works it out from the planned
+    length (:meth:`Intent.with_length`). ``trims_time`` is either's (the model reads no time
+    taken off without an amount), and ``names_part`` the model's when it read a change and a
+    range, else either's when it read a range but no change.
 
-    A flag (``edit``, ``dialogue``, ``color``) is set when either sets it (a model's false means
-    "not said"). The exceptions:
+    A flag (``edit``, ``dialogue``, ``color``, ``output``) is set when either sets it (a model's
+    false means "not said": "turn off smart tails" still sets an export setting). The exceptions:
 
     - mix: the model's alone (#1478);
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
@@ -1567,9 +1569,10 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     if given("change_seconds"):
         change, cut = model.length_change, model.cut_seconds
         cut_from = model.cut_from
-        # the size of the model's change read as a length too ("30 Sekunden kürzer": 30, -30)
+        # a change the model gave takes the place of the regexes' length ("make it 30 seconds
+        # less": 30, -30), and of its own length of the same size ("30 Sekunden kürzer")
         size = model.length_change if model.length_change is not None else model.cut_seconds
-        if size is not None and target == abs(size) and given("target_seconds"):
+        if size is not None and (not given("target_seconds") or target == abs(size)):
             target, bound, high = None, ABOUT, None
     if given("change_factor"):
         factor = model.change_factor
@@ -1586,7 +1589,8 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     part = regex.names_part
     if given("change_seconds", "range_action"):
         part = model.names_part
-    output = model.output if given("output") else regex.output
+    elif given("range_action"):  # a null change: the regexes' change, the model's range
+        part = regex.names_part or model.names_part
     renames = model.renames if given("rename") else regex.renames
     clip = model.clip_seconds if given("clip_seconds") else regex.clip_seconds
     overruled = regex.advice_default and model.edit and not model.advice
@@ -1612,7 +1616,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         clip_seconds=clip,
         tightens=tightens,
         every_pause=every,
-        output=output,
+        output=regex.output or model.output,
         color=regex.color or model.color,
         renames=renames,
         length_bound=bound,
