@@ -371,6 +371,26 @@ def test_dialogue_is_added_when_it_is_named_and_missing() -> None:
     assert all(marks[i] == "spread" for i in got)
 
 
+def test_dialogue_the_proposal_removed_is_not_added_back() -> None:
+    """k26, the best dialogue, is in the sequence and the model removes it: the spread adds
+    the next best ones, never k26 again."""
+    talk = talk_project()
+    by = {c["id"]: c for c in talk.candidates}
+    seg = [
+        {k: by[i][k] for k in ("id", "source", "start", "end", "label")}
+        for i in ("k0", "k1", "k26")
+    ]
+    proj = session.Project(list(talk.candidates), seg, durations(), "", "key0")
+    rest = [c for c in without_talk(proj) if c["id"] not in ("k0", "k1")]
+    ops_ = [
+        {"op": "remove", "id": short("k26")},
+        *({"op": "add", "id": short(c["id"])} for c in rest),
+    ]
+    event = proposal(play(MIXED, proj, call("propose_edit", summary="Build", ops=ops_)))
+    assert "k26" not in [r["id"] for r in event["after"]]
+    assert event["pace"]["added"] == ["k25", "k24", "k23"]
+
+
 def test_this_turns_searches_come_before_the_best_unused_dialogue() -> None:
     proj = talk_project()
     find = call("find_moments", query="avalanche")

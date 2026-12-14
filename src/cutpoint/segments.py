@@ -1,5 +1,5 @@
-"""The one rule set for a review's segment list (``{id, source, start, end, label, exact?}``,
-and the per-row edge settings of :data:`ROW_FLAGS`).
+"""The one rule set for a review's segment list (``{id, source, start, end, label, exact?,
+piece_of?}``, and the per-row edge settings of :data:`ROW_FLAGS`).
 
 The review UI (``cutpoint.ui.validate_segments``) and the AI Chat's ops
 (``cutpoint.assistant.ops``) both check a sequence with :func:`check_segments`, so they cannot
@@ -31,6 +31,11 @@ Fail = Callable[..., Exception]
 # speech-aware pass off for that whole clip; ``sticky_start`` / ``sticky_end`` true keep that
 # edge where the user dragged it (neither moves it; the other edge still adjusts).
 ROW_FLAGS = {"smart_tail": False, "speech_aware": False, "sticky_start": True, "sticky_end": True}
+
+
+def _is_id(v: Any) -> bool:
+    """Whether ``v`` can be a segment id."""
+    return isinstance(v, str) and 0 < len(v) <= 64
 
 
 def own_padding(row: dict[str, Any]) -> dict[str, float]:
@@ -65,7 +70,8 @@ def check_segments(
     fail: Fail,
 ) -> list[dict[str, Any]]:
     """``raw`` cleaned (``exact`` kept only when true, a :data:`ROW_FLAGS` key only at its
-    non-default value); else ``fail(rule, ...)`` is raised.
+    non-default value, ``piece_of``, the clip a tighten piece was cut from, only as an id);
+    else ``fail(rule, ...)`` is raised.
 
     Args:
         raw: The segment list.
@@ -122,6 +128,8 @@ def check_segments(
                 # a word splice: exported at exactly its edges and joined with hard cuts
                 **({"exact": True} if exact else {}),
                 **{k: v for k, v in ROW_FLAGS.items() if item.get(k) is v},
+                # the clip a tighten piece was cut from: fit_to removes its pieces as one
+                **({"piece_of": item["piece_of"]} if _is_id(item.get("piece_of")) else {}),
             }
         )
     return out

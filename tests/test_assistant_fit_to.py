@@ -1,6 +1,6 @@
-"""AI Chat's ``fit_to`` op (#1370): the whole edit fitted to a length by code. Over it, the
-plain clips with the lowest moment scores go first when the cut is large, then a shorten takes
-the rest evenly; under it, the plain ends move later within their room. The worlds are
+"""AI Chat's ``fit_to`` op (#1370, #1781): the whole edit fitted to a length by code. Over it,
+the best clips that fit are kept when the cut is large, then a shorten takes the rest evenly;
+under it, the plain ends move later within their room. The worlds are
 invented: raw ranges (no planner) or :class:`PurePlanner` over invented words and events."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from cutpoint.assistant import amounts, intent, ops, proposing, session
 from cutpoint.assistant.providers import Reply
 from test_assistant_cut_range import PurePlanner
 from test_assistant_output import TimedPlanner
+from test_assistant_tighten import Planner, word
 
 STARTS = (10.0, 50.0, 90.0, 130.0, 170.0)  # five 20 s clips of A, scores 10 to 50
 
@@ -58,16 +59,16 @@ def test_over_the_length_a_small_cut_shortens_every_clip_and_removes_none() -> N
     assert out.range_removed == []
 
 
-def test_over_the_length_a_big_cut_removes_the_lowest_scores_then_shortens() -> None:
+def test_over_the_length_a_big_cut_keeps_the_best_that_fit_then_shortens() -> None:
     rows, cands = world()
-    out = fit(rows, 50.0, cands)  # 100 s to 50 s: k1 (10) and k2 (20) go, then a shorten
+    out = fit(rows, 50.0, cands)  # 100 s to 50 s: k5, k4, k3 fit, k1 (10) and k2 (20) go
     assert out.error is None, out.error
     assert [r["id"] for r in out.after] == ["k3", "k4", "k5"]
     assert out.range_removed == ["k1", "k2"]  # not the "you removed N clips" guard's
     assert within(length(out.after), 50.0)
     line = out.adjustments[0]
     assert line.startswith(
-        "Fit the edit to 50 s: removed 2 clips with the lowest scores, shortened 3 by "
+        "Fit the edit to 50 s: removed 2 clips, keeping the best that fit, shortened 3 by "
     ), line
 
 
@@ -339,15 +340,15 @@ def test_a_fit_under_within_a_tenth_is_kept_though_one_over_is_nearer(monkeypatc
     assert length(nearest.after, planner) == pytest.approx(60.68, abs=0.05)
 
 
-def test_a_fit_kept_from_before_a_removal_round_takes_none_of_its_pins(monkeypatch) -> None:
-    """A removal round's guard pins a clip and drops a hidden one, but the fit kept is one from
-    before that round (87.1 s of 90 s, all four clips): it carries none of those pins, as fits
-    tried side by side never share them (#1370 review)."""
+def test_a_fit_kept_from_before_a_removal_budget_takes_none_of_its_pins(monkeypatch) -> None:
+    """A removal budget's guard pins a clip and drops a hidden one, but the fit kept is the
+    shorten-only one before it (87.1 s of 90 s, all four clips): it carries none of those pins,
+    as fits tried side by side never share them (#1370 review)."""
     guard = ops._guard_walls
 
     def walls(before, after, planner, *args, **kwargs):
         rows, pins = guard(before, after, planner, *args, **kwargs)
-        if inspect.stack()[1].function == "_fit_to":  # a removal round's guard only
+        if inspect.stack()[1].function == "without":  # a removal budget's guard only
             pins.pinned.append("c3")
             pins.dropped.append("c2")
         return rows, pins
@@ -747,3 +748,281 @@ def test_a_fit_after_a_tighten_of_exact_pieces_names_exact_clips() -> None:
     assert out.error is None, out.error
     line = out.adjustments[0]
     assert "(the rest would cut into exact clips)" in line, line
+
+
+# -- the bound of the length, the removal order and tightened clips (#1781, #1780, #1804) --------
+
+
+def bounded(rows: list[dict], seconds: float, cands: list[dict], bound: str, planner: Any = None):
+    op = {"op": "fit_to", "seconds": seconds, "bound": bound}
+    far = ops.Durations({A: 2000.0, B: 30.0}, lambda _p: None)
+    return ops.apply_ops(rows, [op], cands, far, planner=planner)
+
+
+def test_an_unknown_bound_is_an_error() -> None:
+    rows, cands = world()
+    assert bounded(rows, 50.0, cands, "sideways").error == (
+        "op 1 (fit_to): bound must be one of exact, about, at_most, at_least"
+    )
+
+
+@pytest.mark.parametrize("seconds", [50.0, 75.0, 90.0, 130.0])
+def test_at_least_lands_at_or_just_over_the_length_never_under(seconds: float) -> None:
+    """#1782: at least a length aims over it, shortening or lengthening, and never lands under
+    it; the prototype landed 0.06-0.08 s under (its low edge took 0.05 s off twice)."""
+    rows, cands = world()
+    out = bounded(rows, seconds, cands, "at_least")
+    assert out.error is None, out.error
+    got = length(out.after)
+    assert seconds <= got <= seconds + amounts.tolerance(seconds) + 0.05, (got, out.adjustments)
+    assert out.adjustments[0].startswith(f"Fit the edit to {seconds:g} s: "), out.adjustments
+
+
+@pytest.mark.parametrize("seconds", [50.0, 75.0, 90.0])
+def test_at_most_lands_at_or_just_under_the_length_never_over(seconds: float) -> None:
+    rows, cands = world()
+    out = bounded(rows, seconds, cands, "at_most")
+    assert out.error is None, out.error
+    got = length(out.after)
+    assert seconds - amounts.tolerance(seconds) - 0.05 <= got <= seconds, (got, out.adjustments)
+
+
+def test_at_most_keeps_a_fit_under_the_length_where_exact_keeps_a_nearer_one_over() -> None:
+    """#1781: dialogue stretches fill every clip, nothing lands in the window; exact keeps the
+    nearer fit, 67.1 s, over 60 s, and at most keeps the closest at or under it."""
+    rows, cands, planner = talk_world((35.0,) * 4, 4, whole=True)
+    exact = bounded(rows, 60.0, cands, "exact", planner)
+    assert length(exact.after, planner) > 60.0
+    out = bounded(rows, 60.0, cands, "at_most", planner)
+    assert out.error is None, out.error
+    got = length(out.after, planner)
+    assert got <= 60.0, (got, out.adjustments)
+    assert out.adjustments[0].startswith(f"Fit the edit to {got:.1f} s, of the 60 s asked ("), (
+        out.adjustments
+    )
+
+
+@pytest.mark.parametrize(
+    ("lens", "every", "dialogue", "seconds"),
+    [
+        ((15.0,) * 6, 4, False, 60.0),
+        ((30.0, 30.0, 30.0), 8, False, 45.0),
+        ((30.0, 30.0, 30.0), 4, True, 45.0),
+        ((12.0, 26.0, 19.0, 23.0), 6, False, 90.0),
+        ((40.0, 25.0, 35.0), 4, False, 60.0),
+        ((15.0,) * 6, 4, True, 150.0),
+    ],
+)
+@pytest.mark.parametrize("bound", ["at_most", "at_least"])
+def test_a_bound_holds_over_talk_worlds(
+    lens: tuple[float, ...], every: int, dialogue: bool, seconds: float, bound: str
+) -> None:
+    """Measured as planned, snaps and all: at most never over the length, at least never under
+    it, where plain clips can reach it."""
+    rows, cands, planner = talk_world(lens, every, dialogue)
+    out = bounded(rows, seconds, cands, bound, planner)
+    assert out.error is None, out.error
+    got = length(out.after, planner)
+    if bound == "at_most":
+        assert got <= seconds + 1e-6, (got, out.adjustments)
+    else:
+        assert got >= seconds - 1e-6, (got, out.adjustments)
+
+
+def test_a_fit_keeps_the_best_that_fit_where_lowest_first_stops_short() -> None:
+    """#1804: lowest first removes the 30 s clip (score 10), then cannot remove the 32 s one
+    (score 20: 60 s would be under 45 s) and shortens the long top clip; keeping the best that
+    fit keeps the top clip (score 90, 40 s) and the 6 s one (score 30), which land without a
+    cut deeper than the share."""
+    rows = [
+        {"id": "a", "source": A, "start": 10.0, "end": 40.0, "label": "a"},
+        {"id": "b", "source": A, "start": 50.0, "end": 82.0, "label": "b"},
+        {"id": "top", "source": A, "start": 100.0, "end": 140.0, "label": "top"},
+        {"id": "s", "source": A, "start": 150.0, "end": 156.0, "label": "s"},
+    ]
+    scores = {"a": 10.0, "b": 20.0, "top": 90.0, "s": 30.0}
+    cands = [{**r, "score": scores[r["id"]]} for r in rows]
+    out = fit(rows, 45.0, cands)
+    assert out.error is None, out.error
+    assert [r["id"] for r in out.after] == ["top", "s"]
+    assert sorted(out.range_removed) == ["a", "b"]
+    assert within(length(out.after), 45.0)
+    assert out.adjustments[0].startswith(
+        "Fit the edit to 45 s: removed 2 clips, keeping the best that fit, shortened 2 by "
+    ), out.adjustments
+
+
+@pytest.mark.parametrize("bound", ["exact", "at_most"])
+def test_the_top_clip_is_kept_and_shortened_rather_than_three_low_ones(bound: str) -> None:
+    """Review F1: 70 s to 30 s. Keeping a, b and c (10 + 20 + 30) also lands, but the top clip
+    alone keeps more score (90): it stays, shortened, and the three go."""
+    rows = [
+        {"id": "a", "source": A, "start": 10.0, "end": 20.0, "label": "a"},
+        {"id": "top", "source": A, "start": 30.0, "end": 70.0, "label": "top"},
+        {"id": "b", "source": A, "start": 80.0, "end": 90.0, "label": "b"},
+        {"id": "c", "source": A, "start": 100.0, "end": 110.0, "label": "c"},
+    ]
+    scores = {"a": 10.0, "top": 90.0, "b": 20.0, "c": 30.0}
+    cands = [{**r, "score": scores[r["id"]]} for r in rows]
+    out = bounded(rows, 30.0, cands, bound)
+    assert out.error is None, out.error
+    assert [r["id"] for r in out.after] == ["top"]
+    assert sorted(out.range_removed) == ["a", "b", "c"]
+    assert 30.0 - amounts.tolerance(30.0) - 0.05 <= length(out.after) <= 30.0
+
+
+def test_when_no_budget_lands_the_lowest_score_goes_before_any_deep_cut() -> None:
+    """Seed 2 of the random fits: 97.4 s to 49.9 s over two clips. No keep budget lands (the
+    30.2 s clip alone is short and cannot lengthen enough), so the lowest score goes and the
+    top clip is shortened; both clips cut by 56 s with nothing removed (the fallback order of
+    the prototype) is never tried."""
+    rows = [
+        {"id": "c00", "source": A, "start": 20.0, "end": 50.22, "label": "c00"},
+        {"id": "c01", "source": A, "start": 70.95, "end": 138.32, "label": "c01"},
+    ]
+    cands = [{**r, "score": s} for r, s in zip(rows, (63.6, 85.1), strict=True)]
+    out = fit(rows, 49.9, cands)
+    assert out.error is None, out.error
+    assert [r["id"] for r in out.after] == ["c01"] and out.range_removed == ["c00"]
+    assert within(length(out.after), 49.9)
+
+
+# a tightened clip is removed whole, by its clip's score, never cut (#1780)
+TIGHT = (10.0, 40.0, 70.0, 100.0)  # four 20 s clips of A, each with two 3 s pauses
+
+
+def tight_world(pause: bool = False, later: bool = False):
+    """Four 20 s talk clips; with ``pause``, t3's first piece keeps a 1.5 s pause inside it,
+    with ``later`` its second piece."""
+    said, rows = [], []
+    for n, s in enumerate(TIGHT, 1):
+        runs = ((0.5, 5.0), (8.0, 12.0), (15.0, 19.5))
+        if pause and n == 3:
+            runs = ((0.5, 5.0), (6.5, 12.0), (15.0, 19.5))
+        if later and n == 3:
+            runs = ((0.5, 5.0), (8.0, 10.0), (11.5, 13.0), (16.0, 19.5))
+        for a, b in runs:
+            said += [
+                word(s + a + k * 0.5, s + a + k * 0.5 + 0.4) for k in range(int((b - a) / 0.5))
+            ]
+        rows.append({"id": f"t{n}", "source": A, "start": s, "end": s + 20.0, "label": f"t{n}"})
+    scores = {"t1": 40.0, "t2": 90.0, "t3": 10.0, "t4": 70.0}
+    cands = [{**r, "score": scores[r["id"]]} for r in rows]
+    return rows, cands, Planner({A: said})
+
+
+def groups(rows: list[dict]) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        out.setdefault(r.get("piece_of", r["id"]), []).append(r)
+    return out
+
+
+def test_a_tighten_names_the_clip_each_piece_was_cut_from() -> None:
+    rows, cands, planner = tight_world()
+    out = ops.apply_ops(rows, [{"op": "tighten"}], cands, durations(), planner=planner)
+    assert out.error is None, out.error
+    assert len(out.after) > len(rows)
+    by = groups(out.after)
+    assert sorted(by) == ["t1", "t2", "t3", "t4"]
+    for parent, pieces in by.items():
+        assert pieces[0]["id"] == parent and len(pieces) > 1
+        assert all(p["exact"] and p["piece_of"] == parent for p in pieces)
+
+
+def test_a_fit_after_a_tighten_removes_whole_tightened_clips_by_score() -> None:
+    """#1780(b): tighten then fit_to in one proposal: t3 (10) and t1 (40) go with all their
+    pieces, t2 and t4 keep every piece as the tighten cut it, and the edit lands."""
+    rows, cands, planner = tight_world()
+    alone = ops.apply_ops(rows, [{"op": "tighten"}], cands, durations(), planner=planner)
+    by = groups(alone.after)
+    keep = sum(p["end"] - p["start"] for k in ("t2", "t4") for p in by[k])
+    seconds = round(keep + 0.2, 1)
+    out = fit(rows, seconds, cands, planner, {"op": "tighten"})
+    assert out.error is None, out.error
+    after = groups(out.after)
+    assert sorted(after) == ["t2", "t4"]
+    for k in ("t2", "t4"):
+        assert after[k] == by[k]  # every piece, untouched
+    assert sorted(out.range_removed) == sorted(p["id"] for k in ("t1", "t3") for p in by[k])
+    assert within(length(out.after), seconds)
+    assert out.adjustments[-1].startswith(
+        f"Fit the edit to {seconds:g} s: removed 2 clips, keeping the best that fit;"
+    ), out.adjustments
+
+
+def test_a_part_a_range_op_cut_of_a_piece_goes_with_its_clip() -> None:
+    """Review F2: a cut_range never cuts into an exact piece, but one no longer exact (a hand
+    edit) splits at the pause inside it; the new part keeps piece_of, so a fit_to that removes
+    t3 leaves no row of it."""
+    rows, cands, planner = tight_world(pause=True)
+    tightened = ops.apply_ops(rows, [{"op": "tighten"}], cands, durations(), planner=planner)
+    seq = [{k: v for k, v in r.items() if k != "exact" or r["id"] != "t3"} for r in tightened.after]
+    s = amounts.edit_map(seq, planner.plan(seq))[[r["id"] for r in seq].index("t3")][0]
+    cut = {"op": "cut_range", "edit_from": s + 5.0, "edit_to": s + 6.4, "exact": True}
+    split = ops.apply_ops(seq, [cut], cands, durations(), planner=planner)
+    assert split.error is None, split.error
+    by = groups(split.after)
+    assert len(by["t3"]) == len(groups(seq)["t3"]) + 1  # the part is one of t3's pieces
+    keep = sum(p["end"] - p["start"] for k in ("t2", "t4") for p in by[k])
+    out = ops.apply_ops(
+        seq, [cut, {"op": "fit_to", "seconds": round(keep + 0.2, 1)}], cands, durations(),
+        planner=planner,
+    )  # fmt: skip
+    assert out.error is None, out.error
+    assert sorted(groups(out.after)) == ["t2", "t4"]
+
+
+def test_a_piece_no_longer_exact_is_never_removed_without_its_clip() -> None:
+    """Review F6: t3's first piece lost ``exact``; t3 has the lowest score, so a fit that
+    removes it removes every piece of it, never that piece alone."""
+    rows, cands, planner = tight_world()
+    tightened = ops.apply_ops(rows, [{"op": "tighten"}], cands, durations(), planner=planner)
+    seq = [{k: v for k, v in r.items() if k != "exact" or r["id"] != "t3"} for r in tightened.after]
+    assert ops._removable(seq, planner, {c["id"]: c for c in cands}) == []
+    total = amounts.edit_map(seq, planner.plan(seq))[-1][1]
+    out = ops.apply_ops(
+        seq, [{"op": "fit_to", "seconds": round(total - 14.0, 1)}], cands, durations(),
+        planner=planner,
+    )  # fmt: skip
+    assert out.error is None, out.error
+    assert "t3" not in groups(out.after)
+
+
+def test_a_piece_tightened_again_stays_one_of_its_clips() -> None:
+    """Review F6: t3's second piece, no longer exact, keeps a pause; tightened again, its new
+    pieces still name t3, not the piece."""
+    rows, cands, planner = tight_world(later=True)
+    once = ops.apply_ops(rows, [{"op": "tighten"}], cands, durations(), planner=planner).after
+    second = groups(once)["t3"][1]["id"]
+    seq = [{k: v for k, v in r.items() if k != "exact" or r["id"] != second} for r in once]
+    twice = ops.apply_ops(
+        seq, [{"op": "tighten", "mode": "every_pause", "ids": [second]}], cands, durations(),
+        planner=planner,
+    )  # fmt: skip
+    assert twice.error is None, twice.error
+    assert len(groups(twice.after)["t3"]) > len(groups(once)["t3"])
+    assert sorted(groups(twice.after)) == ["t1", "t2", "t3", "t4"]
+
+
+def test_pieces_without_piece_of_or_with_a_sticky_piece_stay() -> None:
+    """Old files have no piece_of: their exact pieces stay, as before. A piece the user set an
+    edge on keeps every piece of its clip."""
+    rows, cands, planner = tight_world()
+    tightened = ops.apply_ops(rows, [{"op": "tighten"}], cands, durations(), planner=planner)
+    total = length(tightened.after)
+    old = [{k: v for k, v in r.items() if k != "piece_of"} for r in tightened.after]
+    out = fit(old, total / 2, cands, planner)
+    assert out.error == (
+        f"op 1 (fit_to): fitting the edit to {total / 2:.1f} s cuts nothing (every cut would cut "
+        "into exact clips); remove clips"
+    ).replace(".0 s", " s")
+    sticky = [
+        {**r, "sticky_end": True} if r.get("piece_of") == "t3" and r["id"] != "t3" else r
+        for r in tightened.after
+    ]
+    out = fit(sticky, total / 2, cands, planner)
+    assert out.error is None, out.error
+    assert [r for r in out.after if r.get("piece_of") == "t3"] == [
+        r for r in sticky if r.get("piece_of") == "t3"
+    ]

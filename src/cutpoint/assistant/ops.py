@@ -66,20 +66,30 @@ Ops (positions count from 1):
   there, so continuous talk loses the seconds asked, not what the export would finish again.
   Shortening by the whole edit or more is an error. :attr:`Outcome.adjustments` has a line for
   the user; the ids it removes join :attr:`Outcome.range_removed`.
-* ``{"op": "fit_to", "seconds"}`` (#1370): make the whole edit ``seconds`` long, as planned,
-  landing at or just under it (within :func:`amounts.tolerance`). Over it, when the cut is more
-  than :data:`FIT_REMOVE_SHARE` of the edit, the plain clips with the lowest moment score go
-  first (the later of two as low), one at a time while the edit stays at least ``seconds``;
-  then a shorten from ``"evenly"`` takes the rest, keeping sticky edges where they are. Under
-  it, the ends of the plain clips move later within :func:`end_room`, snapped to a phrase end
-  (plain, as Auto-fill's). Its length is measured as planned, snaps included: a fit the
-  shorten leaves over the length (its cuts land at pauses and keep dialogue, events and speech
-  whole) removes one more clip, the lowest score first, and shortens the rest or lengthens it
-  back, at most :data:`FIT_ROUNDS` times; one still outside the window keeps the closest fit at
-  or under the length when it keeps :data:`FIT_UNDER_SHARE` of it, else the nearer of that one
-  and the closest fit over the length. Exact clips and sticky edges stay. An edit already
-  within the tolerance, and a fit that changes nothing, is an error; one that comes short or
-  over says so in its line, with the length it has. The ids it removes join
+* ``{"op": "fit_to", "seconds", "bound"?}`` (#1370, #1781): make the whole edit ``seconds``
+  long, as planned, landing in :func:`amounts.fit_window`: ``bound`` (:data:`amounts.FIT_BOUNDS`)
+  is ``"exact"`` (the default) or ``"about"``, at or just under the length (within
+  :func:`amounts.tolerance`); ``"at_most"``, the same and never over it; ``"at_least"``, at or
+  just over it. The chat copies the turn's bound onto the op. Over the window, it keeps the
+  best that fit: on a ladder of keep budgets (none when the cut is at most
+  :data:`FIT_REMOVE_SHARE` of the edit, then less and less down to the length itself) the
+  units with the best moment score are kept while they fit, one that does not fit is skipped
+  and the next tried, and never every clip; the others are removed, and a shorten from
+  ``"evenly"`` takes the rest, keeping sticky edges where they are, or the plain ends lengthen
+  back up. A unit is a plain clip, or every piece of one tightened clip (``piece_of``), removed
+  whole by the clip's score and never cut. With the lowest scores removed first as before
+  (each while the edit stays at least ``seconds`` long), these kept sets are fitted the most
+  kept moment score first, and the first that lands is kept (of two as good, the fewer
+  removed); when none lands, the fit outside the window kept is, at most, the closest at or
+  under; at least, the closest at or over; about, the nearest within
+  :data:`amounts.ABOUT_SHARE`; exact, the closest at or under when it keeps
+  :data:`FIT_UNDER_SHARE` of the length, else the nearer of that one and the closest over.
+  Under the window, the ends of the plain clips move later within :func:`end_room`, snapped to
+  a phrase end (plain, as Auto-fill's); it adds no moment. Its length is measured as planned,
+  snaps included; cuts land at pauses and keep dialogue, events and speech whole. Exact clips
+  (but whole tightened clips), sticky edges and clips without a moment score stay. An edit
+  already within the window, and a fit that changes nothing, is an error; one that comes
+  short or over says so in its line, with the length it has. The ids it removes join
   :attr:`Outcome.range_removed`.
 * ``{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`` (#1386, #1711): take the pauses between
   words out of the clips ``ids`` (default: every clip). ``mode`` (:data:`TIGHTEN_MODES`) is
@@ -91,8 +101,8 @@ Ops (positions count from 1):
   left under :data:`MIN_PIECE_S`. The
   breath after the word before and the lead breath before the next are kept; a pause in an
   event and its reaction (``planner``) is kept, one in a dialogue stretch shrinks too. A clip is split as a range op splits it
-  (the first piece keeps its id, the others get ``add_range`` ids, all keep its label), and
-  every piece is exact, cut at the clip's planned edges and at the pauses: the export's tails
+  (the first piece keeps its id, the others get ``add_range`` ids, all keep its label and name
+  the clip in ``piece_of``, so ``fit_to`` removes them as one), and every piece is exact, cut at the clip's planned edges and at the pauses: the export's tails
   would fill the pauses again. Exact clips, clips the export drops and clips of a source
   without transcript stay as they are. No pause to cut is an error.
   :attr:`Outcome.adjustments` has a line for the user: the pauses cut, the seconds, the pieces
@@ -253,7 +263,6 @@ _OUTPUT_CLAIM = re.compile(
 )
 MAX_GROW_S = 10.0  # a trim moves an edge outward by at most this much per proposal
 FIT_REMOVE_SHARE = 0.25  # fit_to removes clips first when it cuts more than this share of the edit
-FIT_ROUNDS = 3  # clips fit_to removes at most to correct a fit its shorten left over the length
 FIT_UNDER_SHARE = 0.9  # a fit outside the window ends under the length if this much of it is left
 ADD_SLACK_S = 10.0  # an add's start and end stay this close to the moment's own window
 # What a range op's edge was moved out of, in its line for the user
@@ -1392,8 +1401,9 @@ def _cut_rows(
             info.pieces[piece["id"]] = row["id"]
             if not exact:
                 piece.pop("exact")  # an internal piece: the export plans its edges as the row's
-            # the row's own edge settings (#1467); _unstick keeps a sticky edge only where it was
-            piece.update({k: row[k] for k in ROW_FLAGS if k in row})
+            # the row's own edge settings (#1467); _unstick keeps a sticky edge only where it was;
+            # a tightened clip's part stays one of its pieces (#1780)
+            piece.update({k: row[k] for k in (*ROW_FLAGS, "piece_of") if k in row})
             out.append(piece)
             info.counts["split"] += 1
     left = [r for r in out if r is not None]
@@ -1989,11 +1999,14 @@ def _tighten(
             label = row.get("label") if isinstance(row.get("label"), str) else ""
             bounds = [ps, *(x for c in cuts for x in c), pe]
             pieces = list(zip(bounds[::2], bounds[1::2], strict=True))
-            out.append({**row, "start": pieces[0][0], "end": pieces[0][1], "exact": True})
+            # every piece names the clip it was cut from: fit_to removes them as one (#1780)
+            parent = row.get("piece_of")  # a piece tightened again stays one of its clip's
+            whole = {"piece_of": parent if isinstance(parent, str) else row["id"]}
+            out.append({**row, "start": pieces[0][0], "end": pieces[0][1], "exact": True, **whole})
             for start, end in pieces[1:]:
                 new = {"source": row["source"], "start": start, "end": end}
                 taken = [*rows, *out]
-                out.append({**_range_row(new, taken, durations, where)[1], "label": label})
+                out.append({**_range_row(new, taken, durations, where)[1], "label": label, **whole})
                 parents[out[-1]["id"]] = row["id"]
         plan = planner.plan(out) if planner is not None else None
         # The export hides a row by planned edges (tails and speech included); a hidden row
@@ -2829,7 +2842,8 @@ class _Given:
 class _Fit:
     """One way ``fit_to`` tried over the length: its rows ``out`` and their planned length
     ``now``, the clips it removed (``gone``), the shorten it ran, how many clips it lengthened
-    and by how much in all (``longer``), and what the walls pinned or removed hidden."""
+    and by how much in all (``longer``), what the walls pinned or removed hidden, and the
+    attempt it came from (``rank``: earlier, fewer clips removed, preferred)."""
 
     out: list[dict[str, Any]]
     now: float
@@ -2837,9 +2851,23 @@ class _Fit:
     run: _Run | None = None
     longer: tuple[int, float] = (0, 0.0)
     pins: _Pins = field(default_factory=lambda: _Pins())
+    rank: int = 0
+    kept: float = 0.0  # the moment scores of the units it keeps, in all
 
     def changed(self) -> bool:
         return bool(self.gone or self.run is not None or self.longer[0])
+
+
+@dataclass(frozen=True)
+class _Unit:
+    """What ``fit_to`` may remove as one: a plain scored clip, or every piece of one tightened
+    clip (``piece_of``, #1780), by the clip's moment score; ``size`` is its planned length and
+    ``at`` the position of its first row."""
+
+    ids: tuple[str, ...]
+    score: float
+    size: float
+    at: int
 
 
 def _fit_to(
@@ -2859,6 +2887,9 @@ def _fit_to(
         raise OpsError(
             f"{where}: needs seconds, the length of the whole edit (at least {MIN_EXPORT_S:g} s)"
         )
+    bound = op.get("bound", "exact")
+    if bound not in amounts.FIT_BOUNDS:
+        raise OpsError(f"{where}: bound must be one of {', '.join(amounts.FIT_BOUNDS)}")
     if not rows:
         raise OpsError(f"{where}: the sequence is empty; add moments first")
 
@@ -2867,86 +2898,100 @@ def _fit_to(
         return spans[-1][1] if spans else 0.0
 
     total = total_of(rows)
-    tol = amounts.tolerance(seconds)
-    low, high = seconds - tol, seconds + LENGTH_EPS  # at or just under the length asked
+    low, high = amounts.fit_window(seconds, bound)
     if low <= total <= high:
         raise OpsError(
             f"{where}: the edit is already {_amount(total)} s, within the {_amount(seconds)} s "
             "asked"
         )
-    aim = seconds - tol / 2
+    tol = amounts.tolerance(seconds)
+    aim = seconds + tol / 2 if bound == "at_least" else seconds - tol / 2
     asked = f"{_amount(seconds)} s"
     if total < low:
-        return _fit_longer(rows, where, planner, given, removed, total_of, (total, aim, seconds))
-    out, now, gone, pins = _fit_remove(rows, planner, given.cands, total_of, total, aim, seconds)
+        return _fit_longer(rows, where, planner, given, removed, total_of, (total, aim, seconds),
+                           (low, high))  # fmt: skip
 
-    def shorter(
-        base: list[dict[str, Any]], length: float, gone: list[str], pins: _Pins
-    ) -> list[_Fit]:
-        """The shorten closest to the length not under the window, and, as a cut snaps to a
-        pause, the closest at or under the length too (the window can fall between two)."""
+    def inside(f: _Fit) -> bool:
+        return low - 1e-6 <= f.now <= high + 1e-6
+
+    def shorter(f: _Fit) -> list[_Fit]:
+        """The shorten of ``f`` closest to the length not under the window, and, as a cut snaps
+        to a pause, the closest at or under its top too (the window can fall between two)."""
         found: list[_Fit] = []
-        memo: dict[float, _Run | None] = {}  # the shortens of base tried, for both searches
+        memo: dict[float, _Run | None] = {}  # the shortens of f tried, for both searches
         for bounds in ((low, math.inf), (0.0, high)):
-            run = _fit_shorter(base, length, where, planner, words, aim, bounds, tol, memo)
-            out = run.out if run is not None else base
-            found.append(_Fit(out, total_of(out), list(gone), run, pins=pins))  # as planned
+            run = _fit_shorter(f.out, f.now, where, planner, words, aim, bounds, tol, memo)
+            out = run.out if run is not None else f.out
+            found.append(replace(f, out=out, now=total_of(out), run=run))  # as planned
             if inside(found[0]):  # within the window: no need of the other
                 break
         return found
 
-    def inside(f: _Fit) -> bool:
-        return low - 0.05 <= f.now <= high
-
-    def pick(tried: list[_Fit]) -> _Fit:
-        """The first fit within the window (the fewest clips removed); else the closest at or
-        under the length when it keeps at least FIT_UNDER_SHARE of it; else the nearer of that
-        one and the closest over the length (under on a tie)."""
-        if found := [f for f in tried if inside(f)]:
-            return found[0]
-        under = max((f for f in tried if f.now <= high), key=lambda f: f.now, default=None)
-        over = min((f for f in tried if f.now > high), key=lambda f: f.now, default=None)
-        if under is None or over is None or under.now >= FIT_UNDER_SHARE * seconds:
-            return under or over or tried[0]
-        return under if seconds - under.now <= over.now - seconds else over
-
     def grown(f: _Fit) -> _Fit:
         """``f`` under the window with its plain ends lengthened back up (:func:`_lengthened`),
         else as it is."""
-        if f.now >= low - 0.05:
+        if f.now >= low - 1e-6:
             return f
-        got = _lengthened(f.out, planner, given, total_of, (f.now, aim, seconds))
+        got = _lengthened(f.out, planner, given, total_of, (f.now, aim, low, high))
         if got is None or got[1] <= f.now + LENGTH_EPS:
             return f
         by = (_longer_count(f.out, got[0]), got[1] - f.now)
-        return _Fit(got[0], got[1], f.gone, f.run, longer=by, pins=_merge(f.pins, got[2]))
+        return replace(f, out=got[0], now=got[1], longer=by, pins=_merge(f.pins, got[2]))
 
-    def fits(base: list[dict[str, Any]], length: float, gone: list[str], pins: _Pins) -> list[_Fit]:
-        """The ways to fit ``base`` (``length`` s, ``gone`` removed): shortened when over the
-        window, then lengthened back when under it."""
-        found = (
-            shorter(base, length, gone, pins)
-            if length > high
-            else [_Fit(base, length, list(gone), pins=pins)]
-        )
-        return [grown(f) for f in found]
+    def fits(f: _Fit) -> list[_Fit]:
+        """The ways to fit ``f``: shortened when over the window, then lengthened back when
+        under it."""
+        return [grown(x) for x in (shorter(f) if f.now > high else [f])]
 
-    tried = fits(out, now, gone, pins)
-    # Still over (a shorten cuts at pauses and keeps dialogue, events and speech whole, so it
-    # can stop short of the length): one more clip goes, the lowest score first, and the rest is
-    # shortened, or lengthened back up to the length, at most FIT_ROUNDS times
-    base = out
-    for rid in _removable(out, planner, given.cands)[:FIT_ROUNDS]:
-        if any(inside(f) for f in tried) or len(base) <= 1:
+    def without(units: Sequence[_Unit], rank: int) -> _Fit:
+        """``rows`` without ``units`` (in that order), each removed as a clip is, guarded."""
+        out, gone, pins, kept = rows, [], _Pins(), every
+        for u in units:
+            trial, more = _guard_walls(out, [r for r in out if r["id"] not in u.ids], planner)
+            if more.refused:
+                continue
+            out, gone, pins, kept = trial, [*gone, *u.ids], _merge(pins, more), kept - u.score
+        return _Fit(out, total_of(out), gone, pins=pins, rank=rank, kept=kept)
+
+    # Keep the best that fit (#1781): on a ladder of keep budgets, from shorten-only (a cut of
+    # at most FIT_REMOVE_SHARE) down to the length itself, the best units are kept while they
+    # fit and the rest removed; with the lowest-first removal of #1741 that makes the kept sets
+    # tried, the best kept score first, each shortened or lengthened into the window: the first
+    # that lands keeps the most score of any that can
+    edges = planner.plan(rows) if planner is not None else None
+    spans = amounts.edit_map(rows, edges)
+    sizes = {r["id"]: e - s for r, (s, e) in zip(rows, spans, strict=True)}
+    units = _fit_units(rows, sizes, given.cands)
+    every = sum(u.score for u in units)
+    fixed = total - sum(u.size for u in units)
+    widest = high / (1 - FIT_REMOVE_SHARE)  # what a shorten of at most the share takes in
+    budgets = [math.inf] if total - aim <= FIT_REMOVE_SHARE * total else []
+    budgets += [widest, (widest + high) / 2, high]
+    sets: dict[frozenset[str], list[_Unit]] = {}
+    for budget in budgets:
+        dropped = [] if budget == math.inf else _keep_best(units, fixed, budget)
+        if budget != math.inf and not dropped and math.inf not in budgets:
+            continue  # a cut over the share removes some: never shorten-only
+        sets.setdefault(frozenset(i for u in dropped for i in u.ids), dropped)
+    by_id = {u.ids[0]: u for u in units if len(u.ids) == 1}
+    out, now, gone, pins = _fit_remove(rows, planner, given.cands, total_of, total, aim, seconds)
+    lowest = [by_id[i] for i in gone if i in by_id]
+    sets.setdefault(frozenset(gone), lowest)
+    # the most score kept first (the least removed), then the fewest units removed
+    order = sorted(
+        enumerate(sets.values(), 1), key=lambda x: (sum(u.score for u in x[1]), len(x[1]), x[0])
+    )
+    tried: list[_Fit] = []
+    for rank, dropped in order:
+        if dropped is lowest:  # #1741's removal, with the pins its guards set
+            made = _Fit(out, now, gone, pins=pins, rank=rank,
+                        kept=every - sum(u.score for u in lowest))  # fmt: skip
+        else:
+            made = without(dropped, rank)
+        tried += fits(made)
+        if any(inside(f) for f in tried):
             break
-        if all(r["id"] != rid for r in base):  # a hidden clip a guard removed
-            continue
-        trial, more = _guard_walls(base, [r for r in base if r["id"] != rid], planner)
-        if more.refused:
-            continue
-        base, gone, pins = trial, [*gone, rid], _merge(pins, more)
-        tried += fits(base, total_of(base), gone, pins)
-    best = pick(tried)
+    best = _fit_pick(tried, inside, (seconds, low, high, bound))
     if not best.changed():
         why = _why_short(_Shortened(), False, rows)
         why += ["clips with edges you set"] * any(
@@ -2960,9 +3005,8 @@ def _fit_to(
     if run is not None:
         removed += run.info.removed + run.info.pins.dropped
     removed += best.gone + best.pins.dropped
-    n = len(best.gone)
-    lowest = "with the lowest score" if n == 1 else "with the lowest scores"
-    done = [f"removed {n} clip{'s' * (n != 1)} {lowest}"] if n else []
+    n = len({_piece_parent(rows, i) for i in best.gone})
+    done = [f"removed {n} clip{'s' * (n != 1)}, keeping the best that fit"] if n else []
     if run is not None and run.info.shortened:
         k = run.info.shortened
         done.append(f"shortened {k} by {_amount(run.got)} s in all")
@@ -2997,6 +3041,97 @@ def _fit_to(
         f"{' or '.join(dict.fromkeys(why))}): {', '.join(done)}{tail}"
     )
     return best.out, line, sticky
+
+
+def _fit_pick(
+    tried: list[_Fit],
+    inside: Callable[[_Fit], bool],
+    window: tuple[float, float, float, str],
+) -> _Fit:
+    """The fit ``fit_to`` keeps of ``tried`` (``window``: the length asked, the window's low and
+    high, the bound). In the window: the best kept score, then the fewest removed, then the
+    earliest attempt. Else by the bound: at most, the closest at or under; at least, the closest at
+    or over; about, the nearest within :data:`amounts.ABOUT_SHARE`; exact, the closest at or
+    under when it keeps :data:`FIT_UNDER_SHARE` of the length, else the nearer of that one and
+    the closest over (under on a tie)."""
+    seconds, low, high, bound = window
+    if found := [f for f in tried if inside(f)]:
+        return min(found, key=lambda f: (-f.kept, len(f.gone), f.rank))
+    under = max((f for f in tried if f.now <= high), key=lambda f: f.now, default=None)
+    over = min((f for f in tried if f.now > high), key=lambda f: f.now, default=None)
+    if bound == "at_most":
+        return under or over or tried[0]
+    if bound == "at_least":
+        least = min((f for f in tried if f.now >= low), key=lambda f: f.now, default=None)
+        return least or under or tried[0]
+    if bound == "about":
+        share = amounts.ABOUT_SHARE * seconds
+        near = [f for f in tried if abs(f.now - seconds) <= share] or tried
+        return min(near, key=lambda f: (abs(f.now - seconds), f.now > seconds))
+    if under is None or over is None or under.now >= FIT_UNDER_SHARE * seconds:
+        return under or over or tried[0]
+    return under if seconds - under.now <= over.now - seconds else over
+
+
+def _piece_parent(rows: list[dict[str, Any]], rid: str) -> str:
+    """The clip a row ``rid`` of ``rows`` was tightened from (``piece_of``), else ``rid``."""
+    row = next((r for r in rows if r["id"] == rid), None)
+    parent = row.get("piece_of") if row is not None else None
+    return parent if isinstance(parent, str) else rid
+
+
+def _fit_units(
+    rows: list[dict[str, Any]], sizes: Mapping[str, float], cands: Mapping[str, dict[str, Any]]
+) -> list[_Unit]:
+    """The units of ``rows`` that ``fit_to`` may remove: each plain clip with a moment score,
+    and the pieces of each tightened clip (``piece_of``) as one, by that clip's score, while
+    none has a sticky edge and all are there. Other exact clips, clips with a sticky edge,
+    clips the export drops and clips without a score stay."""
+
+    def score(cid: str) -> float | None:
+        v = (cands.get(cid) or {}).get("score")
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    units: list[_Unit] = []
+    groups: dict[str, list[int]] = {}
+    for i, r in enumerate(rows):
+        if r.get("sticky_start") or r.get("sticky_end"):
+            continue
+        if isinstance(r.get("piece_of"), str):  # a piece, or a part a range op cut of one
+            groups.setdefault(r["piece_of"], []).append(i)
+            continue
+        if r.get("exact"):
+            continue
+        s = score(r["id"])
+        if sizes[r["id"]] > 0 and s is not None:
+            units.append(_Unit((r["id"],), s, sizes[r["id"]], i))
+    for parent, idx in groups.items():
+        s = score(parent)
+        # a piece the user set an edge on (sticky) keeps the whole clip
+        if s is None or len(idx) != sum(r.get("piece_of") == parent for r in rows):
+            continue
+        size = sum(max(0.0, sizes[rows[i]["id"]]) for i in idx)
+        if size > 0:
+            units.append(_Unit(tuple(rows[i]["id"] for i in idx), s, size, idx[0]))
+    return units
+
+
+def _keep_best(units: list[_Unit], fixed: float, budget: float) -> list[_Unit]:
+    """The units to remove so the rest fit ``budget`` seconds next to ``fixed`` seconds that
+    always stay: the best score first is kept, one that does not fit in the room left is
+    skipped and the next tried, and never every clip (the best one stays); the removed ones,
+    the lowest score first (of two as low, the later)."""
+    used, dropped, kept = fixed, [], 0
+    ordered = sorted(units, key=lambda u: (-u.score, u.at))
+    for u in ordered:
+        if used + u.size <= budget + 1e-6:
+            used += u.size
+            kept += 1
+        else:
+            dropped.append(u)
+    if not kept and fixed <= 0 and ordered:
+        dropped.remove(ordered[0])
+    return sorted(dropped, key=lambda u: (u.score, -u.at))
 
 
 def _fit_shorter(
@@ -3051,8 +3186,8 @@ def _removable(
     rows: list[dict[str, Any]], planner: Planner | None, cands: Mapping[str, dict[str, Any]]
 ) -> list[str]:
     """The ids of the clips ``fit_to`` may remove, in the order it removes them: the lowest
-    moment score first (of two as low, the later). Exact clips, clips with a sticky edge, clips
-    the export drops and clips with no moment score stay."""
+    moment score first (of two as low, the later). Exact clips, pieces of a tightened clip,
+    clips with a sticky edge, clips the export drops and clips with no moment score stay."""
     edges = planner.plan(rows) if planner is not None else None
     sizes = {r["id"]: e - s for r, (s, e) in zip(rows, amounts.edit_map(rows, edges), strict=True)}
 
@@ -3064,6 +3199,7 @@ def _removable(
         (i, r)
         for i, r in enumerate(rows)
         if not r.get("exact")
+        and not isinstance(r.get("piece_of"), str)  # a piece goes only with its clip (#1780)
         and not r.get("sticky_start")
         and not r.get("sticky_end")
         and sizes[r["id"]] > 0
@@ -3120,16 +3256,15 @@ def _lengthened(
     planner: Planner | None,
     given: _Given,
     total_of: Callable[[list[dict[str, Any]]], float],
-    lengths: tuple[float, float, float],
+    lengths: tuple[float, float, float, float],
 ) -> _Tried | None:
     """``(rows, length, pins)`` with the ends of the plain clips of ``rows`` (not exact, no
     sticky end) moved later within their room (:func:`end_room`, never into an exact clip of
     their source after them), each snapped to the end of its phrase: one at a time, the least
     room first, each its share of what is left, until the edit (``lengths``: its length now,
-    the one it aims at and the one asked) is just under the length asked, never over it. None
-    when no end has room."""
-    total, aim, seconds = lengths
-    high = seconds + LENGTH_EPS
+    the one it aims at, and the low and high of the window, :func:`amounts.fit_window`) is in
+    the window, never over its high. None when no end has room."""
+    total, aim, low, high = lengths
     grow: dict[int, float] = {}
     spans = amounts.edit_map(rows, planner.plan(rows) if planner is not None else None)
     for i, r in enumerate(rows):
@@ -3171,7 +3306,7 @@ def _lengthened(
     order = sorted(grow, key=lambda i: grow[i])
     for k, i in [*enumerate(order), *((len(order) - 1, i) for i in order)]:
         share = (aim - now) / (len(order) - k)
-        if now >= seconds - (seconds - aim) * 2 or share <= LENGTH_EPS:
+        if now >= low + amounts.FIT_SLACK_S or share <= LENGTH_EPS:
             break
         r = next((c for c in cur if c["id"] == rows[i]["id"]), None)
         if r is None:  # a hidden clip a guard removed
@@ -3199,13 +3334,16 @@ def _fit_longer(
     removed: list[str],
     total_of: Callable[[list[dict[str, Any]]], float],
     lengths: tuple[float, float, float],
+    window: tuple[float, float],
 ) -> tuple[list[dict[str, Any]], str, set[StickyEdge]]:
     """``fit_to`` under the length (``lengths``: the edit's now, the one it aims at and the one
-    asked): the ends of the plain clips move later (:func:`_lengthened`). Their ends stay
-    plain, as Auto-fill's. An error when no end can move."""
-    total, _aim, seconds = lengths
+    asked; ``window``: :func:`amounts.fit_window`): the ends of the plain clips move later
+    (:func:`_lengthened`). Their ends stay plain, as Auto-fill's. It adds no moment (Auto-fill
+    does, in the chat). An error when no end can move."""
+    total, aim, seconds = lengths
+    low, high = window
     short = f"{_amount(seconds - total)} s short of the {_amount(seconds)} s asked"
-    got = _lengthened(rows, planner, given, total_of, lengths)
+    got = _lengthened(rows, planner, given, total_of, (total, aim, low, high))
     if got is None:
         raise OpsError(
             f"{where}: the edit is {_amount(total)} s, {short}, and no clip has room to "
@@ -3221,7 +3359,7 @@ def _fit_longer(
     n = _longer_count(rows, out)
     done = f"lengthened {n} clip{'s' * (n != 1)} by {_amount(now - total)} s in all"
     tail = "".join(f"; {x}" for x in pins.said()) + "."
-    if now >= seconds - amounts.tolerance(seconds) - 0.05:
+    if now >= low - 1e-6:
         return (
             out,
             f"Fit the edit to {_amount(seconds)} s: {done}; now {_amount(now)} s{tail}",

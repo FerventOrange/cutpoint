@@ -1898,10 +1898,10 @@ def test_a_proposal_far_over_the_length_is_shown_with_a_fit_button_after_the_sen
     shown = turn.view()["events"][-1]
     assert shown["length"] == 54.0
     [fit] = shown["suggestions"]
-    # its add is kept, then fit_to (#1370 F4)
+    # its add is kept, then fit_to (#1370 F4), with the turn's bound (#1781)
     assert fit["ops"] == [
         {"op": "add", "id": "c1", "start": 0, "end": 30},
-        {"op": "fit_to", "seconds": 20.0},
+        {"op": "fit_to", "seconds": 20.0, "bound": "about"},
     ]
     assert fit["summary"].startswith("Fit to 20 s. Fit the edit to 20 s: ")
     assert 19.0 <= fit["length"] <= 20.0
@@ -1921,7 +1921,7 @@ def test_the_fit_button_keeps_the_adds_and_drops_the_hand_trims_and_removes() ->
     [fit] = shown["suggestions"]
     assert fit["ops"] == [
         {"op": "add", "id": "c1", "start": 0, "end": 30},
-        {"op": "fit_to", "seconds": 20.0},
+        {"op": "fit_to", "seconds": 20.0, "bound": "about"},
     ]
     assert 19.0 <= fit["length"] <= 20.0
 
@@ -2516,9 +2516,50 @@ def test_fit_to_removals_do_not_trip_the_removed_clips_guard() -> None:
     turn = run(FakeProvider([fit]), "make it 10 s", proj=project(seq))
     shown = turn.view()["events"][-1]
     assert shown["kind"] == "proposal", turn.view()["events"]
-    # c2 (70) then c3 (80) go; c1 (90), 10 s, is the length asked
+    # c1 (90), 10 s, is the length asked and the best: it is kept, c2 (70) and c3 (80) go
     assert (
-        "Fit the edit to 10 s: removed 2 clips with the lowest scores; now 10 s."
+        "Fit the edit to 10 s: removed 2 clips, keeping the best that fit; now 10 s."
         in (shown["summary"])
     )
     assert [r["id"] for r in shown["after"]] == ["c1"]
+
+
+@pytest.mark.parametrize(
+    ("text", "bound"),
+    [("make it 10 s", "about"), ("keep it under 10 s", "at_most"), ("at least 10 s", "at_least")],
+)
+def test_a_fit_to_for_the_length_asked_takes_the_turns_bound(text: str, bound: str) -> None:
+    """#1781: code copies the turn's bound onto a fit_to for the length asked, so the op lands
+    where the proposal check takes it; the model's tool schema has no bound."""
+    seq = [
+        {"id": c["id"], "source": c["source"], "start": c["start"], "end": c["end"],
+         "label": c["label"]}
+        for c in CANDS
+    ]  # fmt: skip
+    turn = run(FakeProvider([propose("Fit it", {"op": "fit_to", "seconds": 10})]), text,
+               proj=project(seq))  # fmt: skip
+    shown = turn.view()["events"][-1]
+    assert shown["kind"] == "proposal", turn.view()["events"]
+    assert shown["ops"] == [{"op": "fit_to", "seconds": 10, "bound": bound}]
+    if bound == "at_most":
+        assert shown["length"] <= 10.0
+    if bound == "at_least":
+        assert shown["length"] >= 10.0
+
+
+def test_a_clip_the_proposal_removed_never_comes_back_as_a_fill() -> None:
+    """The model removes c1 and fits to 100 s: the ends lengthen, still short, and Auto-fill
+    would add the best unused moment, c1 itself. It does not; without the remove the same fill
+    adds c1, marked auto."""
+    seq = [{k: CANDS[0][k] for k in ("id", "source", "start", "end", "label")}, *SEQ[:2]]
+    fit = {"op": "fit_to", "seconds": 100}
+    turn = run(FakeProvider([propose("Fit", {"op": "remove", "id": "m1"}, fit)]),
+               "make it 100 s", proj=project(seq))  # fmt: skip
+    shown = turn.view()["events"][-1]
+    assert shown["kind"] == "proposal", turn.view()["events"]
+    assert "c1" not in [r["id"] for r in shown["after"]]
+    assert "c1" not in (shown.get("auto") or {}).get("added", [])
+    control = run(FakeProvider([propose("Fit", fit)]), "make it 100 s")  # c1 unused
+    filled = control.view()["events"][-1]
+    assert filled["auto"]["added"] == ["c1"]
+    assert {"op": "add", "id": "c1", "auto": True} in filled["ops"]  # the auto mark is kept
