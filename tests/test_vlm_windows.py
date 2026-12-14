@@ -270,7 +270,7 @@ def test_a_neutral_non_play_window_is_clamped_fresh_and_cached(
 
 
 def test_a_non_gameplay_source_is_not_asked_or_clamped(tmp_path: Path, monkeypatch):
-    """play=False: the reply and prompt are those before #1795, a stored live_play false is
+    """play=False: the reply is the one before #1795 and the prompt is footage-neutral (#1796), a stored live_play false is
     not clamped, and the cache key is the one a gameplay source's windows are not stored under."""
     src = _source(tmp_path)
     monkeypatch.setattr(vw, "grab_frames", lambda *a, **k: [b"jpg"])
@@ -283,8 +283,9 @@ def test_a_non_gameplay_source_is_not_asked_or_clamped(tmp_path: Path, monkeypat
     assert "live_play" not in text and vw.LIVE_PLAY_NEUTRAL not in text
     params = vw.VlmParams()
     assert params.key(other) != params.key(gameplay)
-    assert params.key(other)["prompt"] == vw.NO_PLAY_PROMPT_VERSION == 8
-    assert params.key(other) == {**V5_KEY, "prompt": 8}  # as before: no window is described again
+    assert params.key(other)["prompt"] == vw.NO_PLAY_PROMPT_VERSION == 10
+    assert params.key(other) == {**V5_KEY, "prompt": 10}  # not 8 (before) nor 9 (gameplay)
+    assert params.key(gameplay)["prompt"] == vw.PROMPT_VERSION == 9
     rater = _Rater({**NON_PLAY_REPLY})  # a reply that says live_play false anyway
     sources, prompts = {str(src.path): src}, {str(src.path): other}
     results, _ = vw.describe_windows(rater, sources, [win], params, prompts, [], {})
@@ -609,3 +610,23 @@ def test_the_window_prompts_carry_the_context_once_before_the_reply_format(tmp_p
     assert joined.count("<description>") == 1 and "a briver" in joined
     assert "Reply with JSON only" in texts[-1] and "<description>" not in texts[-1]
     assert texts[-1] == plain[-1]  # the reply-format instruction stays last, unchanged
+
+
+def test_a_non_gameplay_prompt_names_no_game(tmp_path: Path):
+    text = _prompt_text(tmp_path, vw.game_prompt("some-game", None, play=False))
+    low = text.lower().replace("game.mp4", "file.mp4")
+    for word in ("game", "player", "voice chat", "friends", "live_play", "level or match", "hud"):
+        assert word not in low, word
+    assert "window of a recording, starting at" in text
+    assert vw.DESCRIBE_FOOTAGE in text and vw.HYPE_FOOTAGE in text and vw.FUNNY_NEUTRAL in text
+    assert "its audio track" in text and "highlight_score" in text
+    gameplay = _prompt_text(tmp_path, vw.game_prompt("some-game", None))
+    assert vw.DESCRIBE_NEUTRAL in gameplay and vw.HYPE_NEUTRAL in gameplay
+
+
+def test_a_non_gameplay_prompt_keeps_a_custom_hype(tmp_path: Path):
+    custom = "  hype: 0-1 dull; 8-10 great.\n"
+    gp = vw.GamePrompt("Some Game", view="first-person", hype=custom, play=False)
+    text = _prompt_text(tmp_path, gp)
+    assert custom in text and vw.HYPE_FOOTAGE not in text
+    assert "first-person" not in text and "Some Game" not in text
