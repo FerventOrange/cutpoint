@@ -82,7 +82,7 @@ Ops (positions count from 1):
   kept moment score first, and the first that lands is kept (of two as good, the fewer
   removed); when none lands, the fit outside the window kept is, at most, the closest at or
   under; at least, the closest at or over; about, the nearest within
-  :data:`amounts.ABOUT_SHARE`; exact, the closest at or under when it keeps
+  :data:`cutpoint.assistant.window.TOLERANCE`; exact, the closest at or under when it keeps
   :data:`FIT_UNDER_SHARE` of the length, else the nearer of that one and the closest over.
   Under the window, the ends of the plain clips move later within :func:`end_room`, snapped to
   a phrase end (plain, as Auto-fill's); it adds no moment. Its length is measured as planned,
@@ -155,6 +155,7 @@ from typing import Any, Protocol
 
 from cutpoint.assistant import amounts
 from cutpoint.assistant.intent import OUTPUT_TERMS, VERTICAL
+from cutpoint.assistant.window import TOLERANCE as ABOUT_TOLERANCE
 from cutpoint.boundaries import EPS, SpeechSettings
 from cutpoint.clips import MIN_EXPORT_S, inside_exact, too_short
 from cutpoint.config import COLOR_MODES, source_path
@@ -3051,7 +3052,7 @@ def _fit_pick(
     """The fit ``fit_to`` keeps of ``tried`` (``window``: the length asked, the window's low and
     high, the bound). In the window: the best kept score, then the fewest removed, then the
     earliest attempt. Else by the bound: at most, the closest at or under; at least, the closest at
-    or over; about, the nearest within :data:`amounts.ABOUT_SHARE`; exact, the closest at or
+    or over; about, the nearest within :data:`cutpoint.assistant.window.TOLERANCE`; exact, the closest at or
     under when it keeps :data:`FIT_UNDER_SHARE` of the length, else the nearer of that one and
     the closest over (under on a tie)."""
     seconds, low, high, bound = window
@@ -3065,7 +3066,7 @@ def _fit_pick(
         least = min((f for f in tried if f.now >= low), key=lambda f: f.now, default=None)
         return least or under or tried[0]
     if bound == "about":
-        share = amounts.ABOUT_SHARE * seconds
+        share = ABOUT_TOLERANCE * seconds
         near = [f for f in tried if abs(f.now - seconds) <= share] or tried
         return min(near, key=lambda f: (abs(f.now - seconds), f.now > seconds))
     if under is None or over is None or under.now >= FIT_UNDER_SHARE * seconds:

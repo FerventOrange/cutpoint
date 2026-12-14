@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
 
-from cutpoint.assistant import window
 from cutpoint.boundaries import EPS, SpeechSettings
 from cutpoint.tail import TailSettings
 
@@ -77,9 +76,6 @@ def tolerance(asked: float) -> float:
 # How a fit_to length bounds the edit: "exact" (the op's default), or the turn's bound
 # (cutpoint.assistant.intent.BOUNDS) the chat copies onto the op (#1781)
 FIT_BOUNDS = ("exact", "about", "at_most", "at_least")
-# an "about" length: a fit this far over or under it still counts as it; the share is
-# window.TOLERANCE, the single home of the window constants (ops.py still reads this name)
-ABOUT_SHARE = window.TOLERANCE
 FIT_SLACK_S = 0.05  # a planned length this close past a soft edge of the window is in it
 
 
