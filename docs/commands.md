@@ -2439,11 +2439,15 @@ sequence row by its `id` from `sequence show`. The ops:
   outward, is sticky, so the export keeps it where it was asked, also inside an event.
 - `{"op": "cut_range" | "keep_range", "edit_from", "edit_to"}`: cut (or keep only) that
   stretch of the edited video, in its seconds as `show` gives them; the edges move to the nearest pause.
-- `{"op": "fit_to", "seconds"}`: make the whole edit that long, landing at the length or up to 0.5 s or 3% under it, whichever is more.
-  When the cut is more than about 25% of the edit it removes the lowest-score plain clips first,
-  then shortens the rest evenly by free room, as `shorten` from `evenly`; dialogue stretches and
-  events stay whole. When the edit is shorter, it lengthens clip ends within their room. Exact
-  clips and clips with sticky edges are never removed, and sticky edges are kept. It is an error
+- `{"op": "fit_to", "seconds", "bound"?}`: make the whole edit that long. `bound` is `exact` (the default) or
+  `about`: landing at the length or up to 0.5 s or 3% under it, whichever is more, plus 0.05 s of slack;
+  `at_most`: never over the length; `at_least`: never under it, up to 0.5 s or 3% over.
+  It keeps the best-scoring clips that fit: when the cut is more than about 25% of the edit it removes
+  clips (the line says `removed N clips, keeping the best that fit`), then shortens the rest evenly by
+  free room, as `shorten` from `evenly`; dialogue stretches and events stay whole. When the edit is
+  shorter, it lengthens clip ends within their room; it never adds moments. A clip `tighten` made
+  is removed whole or kept whole, never piece by piece. Exact clips that are not tightened pieces
+  and clips with sticky edges are never removed, and sticky edges are kept. It is an error
   when the edit is already within that; when it cannot reach the length, the result line says how
   far short or over it stopped. The AI Chat uses it for a length of the whole video.
 - `{"op": "shorten", "seconds" | "to", "ids"?, "from"?}` (`start`, `end`, `each` or `evenly`, the default).
