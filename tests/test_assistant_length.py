@@ -265,7 +265,7 @@ def test_a_proposal_short_of_the_asked_length_is_sent_back_once_naming_fit_to_th
     sent_back = fake.requests[1]["messages"][-1]["content"]
     assert (
         'makes 34 s of the 240 s asked; use {"op": "fit_to", "seconds": 240} instead of trims '
-        "and removes, and propose again." in sent_back
+        "and removes; keep your other ops (such as set_output), and propose again." in sent_back
     )
     assert kinds(turn) == ["rejected", "proposal"]  # the second is accepted
     assert "was 34 s, short of the 240 s" in turn.view()["events"][0]["text"]
