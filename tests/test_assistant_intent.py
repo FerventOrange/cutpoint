@@ -716,6 +716,20 @@ def test_intent_from_regex(msg, want):
 
 # -- a full-width or Arabic question mark ends a question too (#1549) --------------------------------
 
+
+@pytest.mark.parametrize(
+    ("text", "advice"),
+    [
+        ("can you keep only 0:30 to 1:00?", False),
+        ("could you keep only 2:00 to 3:00?", False),
+        ("should I keep only 0:30 to 1:00?", True),  # an advice word opens it
+    ],
+)
+def test_a_question_that_asks_to_keep_a_range_is_no_advice(text: str, advice: bool) -> None:
+    assert intent.asks_advice(text) is advice
+    assert intent.Intent.from_regex(text).advice is advice
+
+
 QUESTION_ENDS = ["\uff1f", "\u061f", "\uff1f  ", "\u061f\n"]
 
 

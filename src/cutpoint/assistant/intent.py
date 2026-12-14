@@ -381,7 +381,7 @@ _ADVICE = re.compile(
 _EDIT_ASK = re.compile(
     r"\b(?:make|build|add|put|place|change|extend|lengthen|trim|shorten|remove|delete|move|reorder"
     r"|sort|create|assemble|cut|fix|longer|shorter|arrange|include|insert|swap|replace|color|grade"
-    r"|stitch|splice|tighten|rename)\b",
+    r"|stitch|splice|tighten|rename|keep)\b",
     re.I,
 )
 # Edit words that are common in help questions too ("how do I use the timeline?", "can it use my
@@ -761,8 +761,9 @@ def _range_end(m: re.Match[str], n: int, unit: str | None) -> float:
     return float(m.group(f"n{n}")) * (60 if minutes else 1)
 
 
-# After a range: the clip it is in ("0:30 to 1:00 of m3")
+# After a range: the clip it is in ("0:30 to 1:00 of m3"), or "out" ("keep 2:00 to 3:00 out")
 _CLIP_AFTER = re.compile(r"\s+(?:of|in|from)\s+(?:clip\s+)?m\d+\b", re.I)
+_OUT_AFTER = re.compile(r"\s+out\b", re.I)
 
 
 def _part_range(text: str, m: re.Match[str]) -> bool:
@@ -784,9 +785,10 @@ def kept_range(text: str) -> tuple[float, float] | None:
     None: a range in units without "from" ("keep just 2 to 3 minutes"), a cut or length wording
     ("cut 1:00-1:30", "cut out only 1:00 to 2:00", "make it only 2 to 3 minutes", "keep it 2-3
     minutes long"), a range of one clip ("in m3 keep only 0:10 to 0:20", "keep only 0:30 to 1:00
-    of m3"), more than one range of the edit (:func:`_part_range`), or a range whose end is not
-    after its start. A fit_to sent back on it names keep_range with these times, and a proposal
-    without keep_range gets a suggestion of it (``Proposing._keep_suggestion``)."""
+    of m3"), a negated keep ("don't keep 0:30 to 1:00, cut it", "keep 2:00 to 3:00 out"), more
+    than one range of the edit (:func:`_part_range`), or a range whose end is not after its
+    start. A proposal that misses it is replaced by the keep_range code builds at these
+    times (``Proposing._kept``)."""
     ranges = [m for m in _KEPT_RANGE.finditer(text) if _part_range(text, m)]
     if len(ranges) > 1:
         return None  # "keep only 1:00 to 2:00 and 3:00 to 4:00": one keep_range can't
@@ -796,6 +798,11 @@ def kept_range(text: str) -> tuple[float, float] | None:
         verb = _KEEP_VERB.search(before, _last_words(before, 5))
         if not verb:
             continue
+        # "don't keep 0:30 to 1:00", "no need to keep ...", "keep 2:00 to 3:00 out": no keep
+        if _NEG.search(_CLAUSE_BREAK.split(before[: verb.start()])[-1]) or _OUT_AFTER.match(
+            text, m.end()
+        ):
+            return None
         if _CLIP_REF.search(before) or _CLIP_AFTER.match(text, m.end()):
             return None  # a range of one clip, not of the edit
         clocks = m.group("m1") is not None and m.group("m2") is not None
