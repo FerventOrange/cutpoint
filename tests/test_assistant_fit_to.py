@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import inspect
 import re
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from assistant_helpers import A, B, FakeProvider, call, run
-from cutpoint.assistant import amounts, intent, ops, proposing, session
+from cutpoint.assistant import amounts, edges, intent, ops, proposing, session
 from cutpoint.assistant.providers import Reply
 from test_assistant_cut_range import PurePlanner
 from test_assistant_output import TimedPlanner
@@ -445,6 +446,220 @@ def test_a_fit_to_for_a_part_not_kept_gets_the_edge_note(text: str) -> None:
     assert intent.Intent.from_regex(text).names_part
     fake = FakeProvider([call("propose_edit", summary="Fit", ops=[FIT_300])] * 2)
     run(fake, text)
+    assert fake.requests[1]["messages"][-1]["content"] == proposing.FIT_EDGE
+
+
+# a shorten that changes clips outside the first or last N s the message names is sent back
+# once, as the fit_to above (#1814): twelve 50 s clips, 600 s
+FIRST_5_MIN = intent.Intent(
+    cut_seconds=300.0, cut_from="start", trims_time=True, names_part=True, edit=True
+)
+LAST_MINUTE = intent.Intent(
+    cut_seconds=60.0, cut_from="end", trims_time=True, names_part=True, edit=True
+)
+SHORTER_60 = intent.Intent(cut_seconds=60.0, trims_time=True, edit=True)  # the whole edit
+
+
+class _Reads:
+    """An intent reader with a fixed reading."""
+
+    def __init__(self, reading: intent.Intent) -> None:
+        self.reading = reading
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent:
+        return self.reading
+
+
+def _part_turn(
+    text: str,
+    reading: intent.Intent | None,
+    *replies: Reply,
+    exact: tuple[str, ...] = (),
+    planner: Any = None,
+) -> tuple[FakeProvider, Any]:
+    """A turn over twelve 50 s clips k1-k12 of A (k1 at 0-50 s of the edit), ``exact`` ones
+    marked exact, read as ``reading`` (None: the regexes alone)."""
+    rows = [
+        {"id": f"k{n}", "source": A, "start": 80.0 * n, "end": 80.0 * n + 50.0, "label": f"k{n}"}
+        | ({"exact": True} if f"k{n}" in exact else {})
+        for n in range(1, 13)
+    ]
+    cands = [{**r, "score": 10.0} for r in rows]
+    proj = session.Project(cands, rows, ops.Durations({A: 1100.0}, lambda _p: None), "", "key0")
+    proj.edges = planner
+    fake = FakeProvider(list(replies))
+    turn = session.Turn(fake, proj, text, reader=_Reads(reading) if reading else None)
+    turn.start()
+    assert turn.done.wait(10)
+    return fake, turn
+
+
+def _shorten(**fields: Any) -> Reply:
+    return call("propose_edit", summary="Shortened", ops=[{"op": "shorten", **fields}])
+
+
+@pytest.mark.parametrize(
+    ("text", "reading", "first", "note"),
+    [
+        (
+            "trim the first 5 minutes",
+            FIRST_5_MIN,
+            {"seconds": 300, "from": "evenly"},
+            'outside the first 300 s the user named: give {"op": "shorten", "seconds": 300, '
+            '"from": "start"}',
+        ),
+        ("trim the first 5 minutes", FIRST_5_MIN, {"seconds": 300}, "the first 300 s"),
+        ("trim the first 5 minutes", FIRST_5_MIN, {"seconds": 160, "from": "end"}, "first 300"),
+        (
+            "trim the last minute",
+            LAST_MINUTE,
+            {"seconds": 60, "from": "start"},
+            'outside the last 60 s the user named: give {"op": "shorten", "seconds": 60, '
+            '"from": "end"}',
+        ),
+    ],
+)
+def test_a_shorten_outside_the_edge_named_is_sent_back_once(
+    text: str, reading: intent.Intent, first: dict[str, Any], note: str
+) -> None:
+    right = {"seconds": reading.cut_seconds, "from": reading.cut_from}
+    fake, turn = _part_turn(text, reading, _shorten(**first), _shorten(**right))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 2
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert sent.startswith("shorten changed clips outside the ") and note in sent, sent
+    assert _kinds(turn) == ["rejected", "proposal"]
+    assert turn.view()["events"][0]["text"] == proposing.SHORTEN_EDGE_PAGE
+    assert turn.view()["events"][1]["ops"] == [{"op": "shorten", **right}]
+
+
+def test_a_second_shorten_outside_the_edge_goes_through() -> None:
+    evenly = _shorten(seconds=300, **{"from": "evenly"})
+    fake, turn = _part_turn("trim the first 5 minutes", FIRST_5_MIN, evenly, evenly, evenly)
+    assert len(fake.requests) == 2  # sent back once, as the other send-backs of a turn
+    assert _kinds(turn) == ["rejected", "proposal"]
+
+
+@pytest.mark.parametrize(
+    ("text", "reading", "fields"),
+    [
+        ("trim the first 5 minutes", FIRST_5_MIN, {"seconds": 300, "from": "start"}),
+        ("trim the first 5 minutes", FIRST_5_MIN, {"seconds": 120, "from": "start"}),
+        ("trim the last minute", LAST_MINUTE, {"seconds": 60, "from": "end"}),
+        ("make it 60 s shorter", SHORTER_60, {"seconds": 60, "from": "evenly"}),
+        ("make it 60 s shorter", SHORTER_60, {"seconds": 60}),
+    ],
+)
+def test_a_shorten_within_the_edge_named_or_of_the_whole_edit_goes_through(
+    text: str, reading: intent.Intent, fields: dict[str, Any]
+) -> None:
+    fake, turn = _part_turn(text, reading, _shorten(**fields))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1
+    assert _kinds(turn) == ["proposal"]
+    assert turn.view()["events"][0]["ops"] == [{"op": "shorten", **fields}]
+
+
+def test_a_whole_edit_shorten_without_a_reading_goes_through() -> None:
+    fake, turn = _part_turn(
+        "make it 60 s shorter", None, _shorten(seconds=60, **{"from": "evenly"})
+    )
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+
+
+def _proposed(*ops_: dict[str, Any]) -> Reply:
+    return call("propose_edit", summary="Done", ops=list(ops_))
+
+
+FIRST_120 = intent.Intent(
+    cut_seconds=120.0, cut_from="start", trims_time=True, names_part=True, edit=True
+)
+FIRST_MINUTE = intent.Intent(
+    cut_seconds=60.0, cut_from="start", trims_time=True, names_part=True, edit=True
+)
+FROM_START_300 = {"op": "shorten", "seconds": 300, "from": "start"}
+
+
+@pytest.mark.parametrize(
+    ("reading", "ops_"),
+    [
+        (FIRST_120, [{"op": "shorten", "seconds": 120, "from": "start"}]),  # k3 across 120 s
+        (FIRST_120, [{"op": "shorten", "seconds": 110, "from": "start"}]),  # k3 100-150 s
+        # 310 s: k7 (300-350 s) starts within the tolerance of the first 300 s
+        (FIRST_5_MIN, [{"op": "shorten", "seconds": 310, "from": "start"}]),
+        # a clip the message names is its own op's (m10 is k10)
+        (
+            FIRST_5_MIN,
+            [{"op": "shorten", "seconds": 120, "from": "start"}, {"op": "remove", "id": "m10"}],
+        ),
+        (FIRST_5_MIN, [FROM_START_300, {"op": "remove", "id": "m10"}]),
+        # a shorten of each clip ("trim 2 s off the start of each clip")
+        (FIRST_5_MIN, [{"op": "shorten", "seconds": 2, "from": "each"}]),
+        (FIRST_5_MIN, [{"op": "shorten", "to": 45}]),
+        # no shorten: a cut elsewhere is not this check's
+        (FIRST_5_MIN, [{"op": "cut_range", "edit_from": 400, "edit_to": 450}]),
+    ],
+)
+def test_a_proposal_whose_shorten_stays_in_the_edge_goes_through(
+    reading: intent.Intent, ops_: list[dict[str, Any]]
+) -> None:
+    fake, turn = _part_turn("trim the first 2 minutes", reading, _proposed(*ops_))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1, fake.requests[-1]["messages"][-1]["content"]
+    assert _kinds(turn) == ["proposal"]
+
+
+def test_the_shorten_asked_goes_through_past_exact_clips() -> None:
+    # from the start skips the exact k2 and k3, so the cut reaches past the first 300 s
+    fake, turn = _part_turn(
+        "trim the first 5 minutes", FIRST_5_MIN, _proposed(FROM_START_300), exact=("k2", "k3")
+    )
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+    assert turn.view()["events"][0]["ops"] == [FROM_START_300]
+
+
+class _Talk(Planner):
+    """:class:`test_assistant_tighten.Planner` as a turn's planner."""
+
+    timing = edges.Timing()
+
+    def unreadable(self, _source: str) -> bool:
+        return False
+
+
+def test_the_shorten_asked_goes_through_with_a_tighten_of_every_clip() -> None:
+    # a 4 s pause in each clip: the tighten shortens clips after the first minute too
+    said = [
+        w
+        for n in range(1, 13)
+        for w in (word(80.0 * n + 1, 80.0 * n + 2), word(80.0 * n + 6, 80.0 * n + 7))
+    ]
+    reading = replace(FIRST_MINUTE, tightens=True)
+    shorten = {"op": "shorten", "seconds": 60, "from": "start"}
+    tight = {"op": "tighten", "mode": "every_pause"}
+    fake, turn = _part_turn(
+        "trim the first minute and tighten the pauses",
+        reading,
+        _proposed(shorten, tight),
+        planner=_Talk({A: said}),
+    )
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1, fake.requests[-1]["messages"][-1]["content"]
+    assert _kinds(turn) == ["proposal"]
+
+
+def test_a_length_of_the_whole_edit_with_an_edge_gets_no_shorten_note() -> None:
+    reading = replace(FIRST_MINUTE, target_seconds=540.0)
+    evenly = _shorten(seconds=60, **{"from": "evenly"})
+    fake, turn = _part_turn("trim the first minute so it's 9 minutes", reading, evenly, evenly)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]  # a fit inside the length
+
+
+def test_a_fit_to_and_a_shorten_for_an_edge_get_only_the_fit_to_note() -> None:
+    both = _proposed({"op": "shorten", "seconds": 100}, {"op": "fit_to", "seconds": 300})
+    fake, _turn = _part_turn("trim the first 5 minutes", FIRST_5_MIN, both, both)
     assert fake.requests[1]["messages"][-1]["content"] == proposing.FIT_EDGE
 
 

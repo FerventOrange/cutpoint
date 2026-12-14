@@ -54,6 +54,12 @@ FIT_EDGE = (
     "propose again."
 )  # a fit_to op sent back once where the message names only a part of the video
 FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part of it; asked again."
+SHORTEN_EDGE = (
+    "shorten changed clips outside the {edge} {seconds:g} s the user named: give "
+    '{{"op": "shorten", "seconds": {seconds:g}, "from": "{side}"}}, keep your other ops and '
+    "propose again."
+)  # a shorten sent back once where it cuts outside the edge the message names (#1814)
+SHORTEN_EDGE_PAGE = "The proposal changed clips outside the part you named; asked again."
 
 
 class Proposing(TurnHost):
@@ -937,8 +943,9 @@ class Proposing(TurnHost):
         None to accept it. It goes back once a turn when it is outside the length asked
         (:meth:`_window`) without a ``fit_to`` op, told to use one (#1370; it counts toward
         :data:`MAX_LENGTH_BACKS`); once a turn for a ``fit_to`` more than :data:`FIT_OFF` off
-        the length asked; then also for a summary that says a change the ops do not make (once
-        a turn: a summary alone sends nothing back, it gets the ops' changes next to it
+        the length asked; once a turn for a ``shorten`` outside the edge the message names
+        (:meth:`_outside_edge`, #1814); then also for a summary that says a change the ops do not
+        make (once a turn: a summary alone sends nothing back, it gets the ops' changes next to it
         instead); and, once a turn, for a set_output op the message did not ask for (#1385). The
         page's line for a proposal over the length is a plain one."""
         notes: list[str] = []
@@ -984,10 +991,24 @@ class Proposing(TurnHost):
             )
         # a fit_to op where every length of the message names a part of the video ("trim
         # the first 5 min", "keep only 2:00 to 3:00"): asked once, the second proposal goes through
-        if fits and not target and self.intent.names_part and "fit_edge" not in self._sent_back:
+        fit_edge = (
+            fits and not target and self.intent.names_part and "fit_edge" not in self._sent_back
+        )
+        if fit_edge:
             self._sent_back.add("fit_edge")
             notes.append(FIT_EDGE)
             page.append(FIT_EDGE_PAGE)
+        # a shorten that changes clips outside the first or last N s the message names ("trim
+        # the first 5 minutes": evenly, or off the other end): asked once, as the fit_to above,
+        # and not with its note, which asks for other ops
+        outside = not fit_edge and not target and "shorten_edge" not in self._sent_back
+        if outside and self._outside_edge(main):
+            self._sent_back.add("shorten_edge")
+            seconds = self.intent.cut_seconds or 0.0
+            side = self.intent.cut_from or intent.START
+            edge = "first" if side == intent.START else "last"
+            notes.append(SHORTEN_EDGE.format(edge=edge, seconds=seconds, side=side))
+            page.append(SHORTEN_EDGE_PAGE)
         if by_length and gap and "summary" not in self._sent_back:
             self._sent_back.add("summary")
             notes.append(gap)
@@ -1004,6 +1025,60 @@ class Proposing(TurnHost):
         if by_length and not unasked:
             self._candidates.append((summary, main, bool(gap)))
         return (" ".join(notes), " ".join(page)) if notes else None
+
+    def _outside_edge(self, main: dict[str, Any]) -> bool:
+        """Whether the proposal ``main`` has a ``shorten`` op and removes or shortens a clip
+        outside the edge the message names (:attr:`intent.Intent.cut_from` and ``cut_seconds``:
+        "trim the first 5 minutes", off the start, 300 s; #1814): a clip that does not reach into
+        the first (or last) ``cut_seconds``, within :func:`amounts.tolerance` of them, of the
+        sequence as planned now. Clips another op of ``main`` names by id are not counted.
+
+        False when the message names no edge, for a shorten of each clip (``from: each`` or
+        ``to``), and when every shorten already is the one the send-back asks for (that edge,
+        no ids, ``cut_seconds`` within the tolerance): it may reach further past exact rows, and
+        a tighten or the neighbours code pins change other clips."""
+        side, seconds = self.intent.cut_from, self.intent.cut_seconds
+        ops = [op for op in main["ops"] if isinstance(op, dict)]
+        shortens = [
+            op
+            for op in ops
+            if op.get("op") == "shorten" and op.get("from") != "each" and "to" not in op
+        ]
+        if side is None or not seconds or not shortens:
+            return False
+
+        def asked(op: dict[str, Any]) -> bool:
+            given = _num(op.get("seconds"))
+            return (
+                op.get("from") == side
+                and "ids" not in op
+                and given is not None
+                and abs(given - seconds) <= tolerance(seconds)
+            )
+
+        if all(asked(op) for op in shortens):
+            return False
+        p = self.project
+        rows = p.segments
+        spans = dict(
+            zip(
+                (r["id"] for r in rows),
+                edit_map(rows, p.edges.plan(rows) if p.edges is not None else None),
+                strict=True,
+            )
+        )
+        total = max((b for _, b in spans.values()), default=0.0)
+        reach = seconds + tolerance(seconds)
+        named = {op.get("id") for op in ops if op.get("op") != "shorten"}
+        for row in main["diff"]:
+            span = spans.get(row["id"])
+            cut = {"removed", "shortened"} & set(row["changes"])
+            if span is None or not cut or row["id"] in named:
+                continue
+            inside = span[0] < reach if side == intent.START else span[1] > total - reach
+            if not inside:
+                return True
+        return False
 
     def _rank(self, main: dict[str, Any]) -> tuple[bool, bool, float]:
         """Sort key of a proposal against the asked length: one over it (:meth:`_over`) loses
