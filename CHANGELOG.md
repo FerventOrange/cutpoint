@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `--vision-detect-all`, footage that looked like gameplay but in which the vision model and the HUD text both see no game is no longer treated as gameplay: `--style auto` picks `action` (or `commentary` for long talk) instead of `gaming` (#1479).
 - When a check stops the per-channel correction of `--color underwater`, such as one that would wash the clip out, it grades the clip with the luma levels of `--color auto` instead, under the same checks (#1539).
 - Cutting dead air keeps whole exchanges: `tighten` now only cuts pauses over 2 s, leaving a 1 s beat and no piece under 4 s, unless you ask to cut every pause (`"mode": "every_pause"`); its summary says how many pieces it leaves, the shortest, and how many longer pauses it kept to avoid pieces under 4 s (1.5 s with `every_pause`) (#1711).
+- AI Chat and `cutpoint sequence apply` `shorten` and `fit_to` answer faster on long sequences: each op checks the source files once instead of on every planning step (#1769).
 
 ### Fixed
 
