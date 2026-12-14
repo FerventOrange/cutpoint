@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import load_script
+from cutpoint.assistant import intent_reader
 from cutpoint.assistant.intent import Intent
 
 pytestmark = pytest.mark.script
@@ -58,8 +59,20 @@ def test_bound_and_color_cases_are_read_against_the_merge() -> None:
 # -- the roles of schema 5 (#1787) --------------------------------------------------------------
 
 
+def test_no_prompt_example_is_an_eval_message() -> None:
+    """The reader's examples stay outside the eval, so the eval measures reading, not copying."""
+    examples = {
+        line[1:].split('" -> {', 1)[0].casefold()
+        for line in intent_reader.PROMPT.splitlines()
+        if line.startswith('"') and '" -> {' in line
+    }
+    assert len(examples) >= 10
+    evaluated = {c[0].casefold() for c in ie.CASES} | {c[3].casefold() for c in ie.ROLE_CASES}
+    assert not examples & evaluated
+
+
 def test_every_role_case_names_only_known_roles_and_sets() -> None:
-    assert {c[0] for c in ie.ROLE_CASES} == {"B", "H", "D3"}
+    assert {c[0] for c in ie.ROLE_CASES} == {"B", "H", "D3", "D4"}
     assert sum(c[0] == "B" for c in ie.ROLE_CASES) == 72
     assert sum(c[0] == "H" for c in ie.ROLE_CASES) == 44
     texts = [c[3] for c in ie.ROLE_CASES if c[0] == "D3"]
@@ -111,6 +124,71 @@ def test_each_role_reading_is_scored_on_the_fields_its_row_names() -> None:
     assert data["fields"]["factor"]["model"] == 0 and len(data["wrong"]) == 5
 
 
+def test_the_direction_cases_cover_each_value_in_three_languages() -> None:
+    """#1833: shorter, longer and none in en, de and es; a row that names an amount takes none
+    or its own direction (the owner's ruling), never the opposite."""
+    rows = [c for c in ie.ROLE_CASES if c[0] == "D4"]
+    plain = [c for c in rows if isinstance(c[4]["direction"], str)]
+    assert {c[2] for c in rows} == {"en", "de", "es"}
+    for lang in ("en", "de", "es"):
+        named = {c[4]["direction"] for c in plain if c[2] == lang}
+        assert named == {"none", "shorter", "longer"}
+    amounts = [c[4] for c in rows if c[4].get("change")]
+    assert len(amounts) == 3 and all(not isinstance(c["direction"], str) for c in amounts)
+    for want in amounts:
+        own = "shorter" if want["change"] < 0 else "longer"
+        assert want["direction"] == ("none", own)
+
+
+@pytest.mark.parametrize(("got", "right"), [("none", True), ("shorter", True), ("longer", False)])
+def test_an_amount_given_takes_none_or_its_own_direction(got: str, right: bool) -> None:
+    """The owner's ruling (#1833): "20 s shorter" reads right as none or shorter, not longer."""
+    rows = {c[3]: c[4] for c in ie.ROLE_CASES}
+    want = rows["make it 20 s shorter"]["direction"]
+    assert ie.role_agrees("direction", got, want) is right
+    flipped = {"shorter": "longer", "longer": "shorter", "none": "none"}[got]
+    longer = rows["hazlo 15 segundos más largo"]["direction"]
+    assert ie.role_agrees("direction", flipped, longer) is right
+
+
+def test_an_amount_given_is_scored_with_either_direction() -> None:
+    cases = [
+        ("D4", "direction", "en", "make it 20 s shorter", {"direction": ("none", "shorter")}),
+        ("D4", "direction", "de", "mach es 30 Sekunden kürzer", {"direction": ("none", "shorter")}),
+        ("D4", "direction", "es", "hazlo 15 segundos más largo", {"direction": ("none", "longer")}),
+    ]
+    reader = Reader(
+        {
+            cases[0][3]: Intent(cut_seconds=20.0, trims_time=True, edit=True),  # none
+            cases[1][3]: Intent(shorter=True, edit=True),  # its own
+            cases[2][3]: Intent(shorter=True, edit=True),  # the opposite
+        }
+    )
+    rows = ie.read_roles(reader, cases)
+    assert [r.right("model") for r in rows] == [True, True, False]
+    data = ie.role_summary(rows)
+    assert data["fields"]["direction"]["model"] == 2
+
+
+def test_the_direction_is_scored_from_the_reading() -> None:
+    cases = [
+        ("D4", "direction", "de", "mach es etwas kürzer", {"direction": "shorter"}),
+        ("D4", "direction", "es", "hazlo un poco más largo", {"direction": "longer"}),
+        ("D4", "direction", "en", "make it a bit shorter", {"direction": "shorter"}),
+    ]
+    reader = Reader(
+        {
+            cases[0][3]: Intent(shorter=True, edit=True),
+            cases[1][3]: Intent(longer=True, edit=True),
+            cases[2][3]: None,  # no reading: the regexes' "shorter"
+        }
+    )
+    rows = ie.read_roles(reader, cases)
+    assert [r.right("merged") for r in rows] == [True, True, True]
+    data = ie.role_summary(rows)
+    assert data["fields"]["direction"] == {"rows": 3, "model": 2, "regex": 1, "merged": 3}
+
+
 @pytest.mark.parametrize(
     ("field", "got", "want", "right"),
     [
@@ -123,6 +201,10 @@ def test_each_role_reading_is_scored_on_the_fields_its_row_names() -> None:
         ("range", ("keep", 60.0, 90.0), ("cut", 60, 90), False),
         ("window", (120.0, 180.0), (120, 180), True),
         ("pauses", "dead_air", "none", False),
+        ("direction", "none", ("none", "shorter"), True),
+        ("direction", "shorter", ("none", "shorter"), True),
+        ("direction", "longer", ("none", "shorter"), False),
+        ("direction", "shorter", "none", False),
     ],
 )
 def test_a_role_agrees_within_its_tolerance(

@@ -734,6 +734,7 @@ def test_a_shorter_edit_asked_is_read_not_a_comparison_or_a_negated_one(
     """#1815: a turn that asks for a shorter edit may not get a longer one."""
     assert intent.asks_shorter(text) is shorter
     assert intent.Intent.from_regex(text).shorter is shorter
+    # either sets it: a model's none never undoes the regexes' (#1833)
     assert intent.merge(intent.Intent.from_regex(text), intent.Intent()).shorter is shorter
 
 
