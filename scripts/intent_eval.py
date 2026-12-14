@@ -20,7 +20,9 @@ counts as no reading (the regexes alone), as in a turn.
 Per model it prints, for each field, the share of messages where the model alone, the regexes
 alone and the merge (:func:`cutpoint.assistant.intent.merge`) give the expected value; how many
 replies were usable; the median and slowest request; and the messages the merge gets wrong.
-``target_seconds`` agrees within 2%.
+``target_seconds`` agrees within 2%. Then the roles of schema 5 (:data:`ROLE_CASES`, #1787):
+per role, how many of the messages that name it each reading gets right, and per set, category
+and language the messages it gets wholly right.
 """
 
 from __future__ import annotations
@@ -90,9 +92,8 @@ CASES: list[tuple[str, dict[str, Any]]] = [
     # a request worded as a question in another language: an edit, not advice
     ("Kannst du daraus ein 90-Sekunden-Video machen?", {"target_seconds": 90, "edit": True}),
     ("¿Puedes dejarlo en dos minutos?", {"target_seconds": 120, "edit": True}),
-    # a place, a change or a clip's length is no length of the video
+    # a place or a clip's length is no length of the video
     ("trim the first 5 minutes", {"edit": True}),
-    ("make it 30 s longer", {"edit": True}),
     ("make each clip 5 s", {"edit": True}),
     ("remove the clip at 3 minutes", {"edit": True, "remove": True}),
     ("cut 2 minutes from the intro", {"edit": True}),
@@ -125,6 +126,544 @@ CASES: list[tuple[str, dict[str, Any]]] = [
     ("the footage looks too blue", {"edit": True, "color": True}),
     ("the middle feels dull, add more action", {"edit": True}),
 ]
+
+
+# The roles of schema 5 (#1787), scored on the fields each row names, in the reader's words:
+#   target       the whole video's seconds, None, or (lo, hi): any value in it is right
+#   window       (lo, hi): a span of lengths, both ends read ("between 2 and 3 minutes")
+#   bound        about | at_most | at_least | exactly
+#   change       signed seconds added to (+) or taken off (-) the whole video
+#   change_from  start | end | any
+#   factor       a share of the current length ("half that": 0.5)
+#   clip         seconds of one clip or each clip
+#   range        (keep | cut, from, to), seconds of the edit
+#   pauses       none | dead_air | every_pause
+#   remove clear advice dialogue output rename edit mix color   booleans
+ROLE_FIELDS = (
+    "target",
+    "window",
+    "bound",
+    "change",
+    "change_from",
+    "factor",
+    "clip",
+    "range",
+    "pauses",
+    "remove",
+    "clear",
+    "advice",
+    "dialogue",
+    "output",
+    "rename",
+    "edit",
+    "mix",
+    "color",
+)
+RANGE_TOLERANCE_S = 1.0
+N = None
+# (set, category, language, message, the fields scored); set B from the reader's bug history,
+# set H held out, D3 the change to the length (#1787)
+ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
+    ("D3", "numbers", "en", "make it 30 s longer", {"change": 30, "target": N, "edit": True}),
+    (
+        "D3",
+        "numbers",
+        "de",
+        "mach es eine Minute kürzer",
+        {"change": -60, "target": N, "edit": True},
+    ),
+    ("B", "negation", "en", "don't remove the intro", {"remove": False, "clear": False}),
+    ("B", "negation", "en", "please do not remove all clips", {"remove": False, "clear": False}),
+    (
+        "B",
+        "negation",
+        "en",
+        "don't start over, just trim the ending",
+        {"clear": False, "remove": False},
+    ),
+    (
+        "B",
+        "negation",
+        "en",
+        "don't remove the intro, remove the outro",
+        {"remove": True, "clear": False},
+    ),
+    ("B", "negation", "en", "never clear the timeline", {"clear": False, "remove": False}),
+    (
+        "B",
+        "negation",
+        "en",
+        "no dialogue please, make it 60 seconds",
+        {"dialogue": False, "target": 60},
+    ),
+    ("B", "negation", "en", "not longer than 90 seconds", {"target": 90, "bound": "at_most"}),
+    (
+        "B",
+        "negation",
+        "en",
+        "keep it short but not under 30 seconds",
+        {"target": 30, "bound": "at_least"},
+    ),
+    ("B", "negation", "en", "I don't want 2 minutes, make it 1 minute", {"target": 60}),
+    ("B", "negation", "en", "don't cut the dead air", {"pauses": "none"}),
+    ("B", "negation", "de", "lösche das Intro nicht", {"remove": False, "clear": False}),
+    (
+        "B",
+        "negation",
+        "es",
+        "no empieces de nuevo, solo acorta el final",
+        {"clear": False, "remove": False},
+    ),
+    (
+        "B",
+        "scope",
+        "en",
+        "make the first clip 30 seconds and the whole video 2 minutes",
+        {"clip": 30, "target": 120},
+    ),
+    ("B", "scope", "en", "make the last clip 8 s and the video 60 s", {"clip": 8, "target": 60}),
+    (
+        "B",
+        "scope",
+        "en",
+        "the video is 2 minutes long, make the first clip 30 s",
+        {"target": None, "clip": 30},
+    ),
+    ("B", "scope", "en", "make the whole video 2 minutes", {"target": 120, "clip": None}),
+    ("B", "scope", "en", "the whole thing 2 minutes", {"target": 120}),
+    ("B", "scope", "en", "shorten clip 3 to 10 seconds", {"clip": 10, "target": None}),
+    ("B", "scope", "en", "every clip should run 6 seconds", {"clip": 6, "target": None}),
+    ("B", "scope", "en", "make it only 2 to 3 minutes", {"window": (120, 180), "range": None}),
+    ("B", "scope", "en", "keep it between 2 and 3 minutes", {"window": (120, 180), "range": None}),
+    ("B", "scope", "en", "keep only 2:00 to 3:00", {"range": ("keep", 120, 180), "target": None}),
+    (
+        "B",
+        "scope",
+        "en",
+        "cut out 1:00 to 1:30",
+        {"range": ("cut", 60, 90), "target": None, "remove": False},
+    ),
+    (
+        "B",
+        "scope",
+        "en",
+        "only keep the part from 0:45 to 1:15",
+        {"range": ("keep", 45, 75), "target": None},
+    ),
+    (
+        "B",
+        "scope",
+        "en",
+        "the clip at 3:00 is boring, remove it",
+        {"remove": True, "target": None, "range": None},
+    ),
+    (
+        "B",
+        "scope",
+        "en",
+        "trim the first 5 minutes",
+        {"change": -300, "change_from": "start", "target": None, "remove": False},
+    ),
+    (
+        "B",
+        "scope",
+        "en",
+        "it's 4 minutes right now, can it be half that?",
+        {"factor": 0.5, "target": None},
+    ),
+    ("B", "numbers", "en", "make it a minute and a half", {"target": 90}),
+    ("B", "numbers", "en", "make it ninety seconds", {"target": 90}),
+    ("B", "numbers", "en", "1m30s total", {"target": 90}),
+    ("B", "numbers", "en", "make it 1.5 minutes", {"target": 90}),
+    ("B", "numbers", "en", "about two and a half minutes", {"target": 150}),
+    ("B", "numbers", "en", "make it 45 secs", {"target": 45}),
+    ("B", "numbers", "en", "half a minute, tops", {"target": 30, "bound": "at_most"}),
+    ("B", "numbers", "en", "make it exactly 90 seconds", {"target": 90, "bound": "exactly"}),
+    ("B", "numbers", "en", "under 1 min 15", {"target": 75, "bound": "at_most"}),
+    ("B", "numbers", "en", "cut it down to 2 mins max", {"target": 120, "bound": "at_most"}),
+    ("B", "numbers", "en", "make it 30 s longer", {"change": 30, "target": None}),
+    ("B", "numbers", "en", "make it a minute shorter", {"change": -60, "target": None}),
+    ("B", "numbers", "en", "add another 20 seconds of action", {"change": 20, "target": None}),
+    (
+        "B",
+        "numbers",
+        "en",
+        "shave 10 seconds off the end",
+        {"change": -10, "change_from": "end", "target": None},
+    ),
+    (
+        "B",
+        "numbers",
+        "en",
+        "tighten it by 20 seconds",
+        {"change": -20, "pauses": "none", "target": None},
+    ),
+    ("B", "numbers", "en", "a 60-second reel for tiktok", {"target": 60, "output": True}),
+    ("B", "numbers", "en", "forty-five seconds, no more", {"target": 45, "bound": "at_most"}),
+    ("B", "ops", "en", "cut the dead air", {"pauses": "dead_air", "remove": False}),
+    ("B", "ops", "en", "cut every pause, make it snappy", {"pauses": "every_pause"}),
+    (
+        "B",
+        "ops",
+        "en",
+        "remove pauses longer than 2 seconds",
+        {"pauses": "dead_air", "target": None, "change": None},
+    ),
+    ("B", "ops", "en", "make it vertical with captions", {"output": True}),
+    ("B", "ops", "en", "rename the clips", {"rename": True}),
+    ("B", "ops", "en", "what would you trim?", {"advice": True}),
+    (
+        "B",
+        "ops",
+        "en",
+        "can you trim the first 10 seconds?",
+        {"advice": False, "change": -10, "change_from": "start"},
+    ),
+    ("B", "ops", "en", "is 2 minutes too long?", {"advice": True, "target": None}),
+    ("B", "ops", "en", "start over", {"clear": True}),
+    ("B", "ops", "en", "replace the second clip with the crash", {"remove": True, "clear": False}),
+    ("B", "language", "de", "genau 45 Sekunden bitte", {"target": 45, "bound": "exactly"}),
+    ("B", "language", "ja", "1分にして", {"target": 60}),
+    ("B", "language", "de", "mach es 30 Sekunden länger", {"change": 30, "target": None}),
+    (
+        "B",
+        "language",
+        "de",
+        "behalte nur 2:00 bis 3:00",
+        {"range": ("keep", 120, 180), "target": None},
+    ),
+    ("B", "language", "es", "quita los silencios", {"pauses": "dead_air", "remove": False}),
+    (
+        "B",
+        "language",
+        "es",
+        "recorta los primeros 5 minutos",
+        {"change": -300, "change_from": "start", "target": None},
+    ),
+    ("B", "language", "fr", "rends chaque clip de 4 secondes", {"clip": 4, "target": None}),
+    ("B", "language", "nl", "maak het verticaal met ondertitels", {"output": True}),
+    ("B", "language", "ja", "2分から3分だけ残して", {"range": ("keep", 120, 180), "target": None}),
+    ("B", "language", "es", "hazlo de menos de un minuto", {"target": 60, "bound": "at_most"}),
+    ("B", "language", "ja", "30秒短くして", {"change": -30, "target": None}),
+    (
+        "B",
+        "language",
+        "de",
+        "schneide 1:00 bis 1:30 raus",
+        {"range": ("cut", 60, 90), "target": None},
+    ),
+    ("B", "language", "de", "entferne die langen Pausen", {"pauses": "dead_air", "remove": False}),
+    ("B", "language", "de", "benenne die Clips um", {"rename": True}),
+    (
+        "B",
+        "language",
+        "fr",
+        "fais une vidéo d'une minute et demie maximum",
+        {"target": 90, "bound": "at_most"},
+    ),
+    (
+        "B",
+        "language",
+        "pt",
+        "deixa o primeiro clipe com 20 segundos e o vídeo todo com 2 minutos",
+        {"clip": 20, "target": 120},
+    ),
+    ("B", "language", "it", "non rimuovere l'intro", {"remove": False}),
+    ("B", "language", "zh", "把视频剪到90秒以内", {"target": 90, "bound": "at_most"}),
+    (
+        "H",
+        "negation",
+        "en",
+        "please don't delete any clips, just make it tighter",
+        {"remove": False, "clear": False},
+    ),
+    (
+        "H",
+        "negation",
+        "en",
+        "leave the intro alone and drop the last clip",
+        {"remove": True, "clear": False},
+    ),
+    ("H", "negation", "en", "no need to start from scratch", {"clear": False}),
+    (
+        "H",
+        "negation",
+        "en",
+        "don't make it longer than a minute",
+        {"target": 60, "bound": "at_most"},
+    ),
+    (
+        "H",
+        "negation",
+        "en",
+        "skip the pause removal, just reorder by score",
+        {"pauses": "none", "remove": False},
+    ),
+    ("H", "negation", "de", "nicht kürzer als 40 Sekunden", {"target": 40, "bound": "at_least"}),
+    ("H", "negation", "fr", "ne supprime aucun clip", {"remove": False, "clear": False}),
+    (
+        "H",
+        "scope",
+        "en",
+        "the second clip should be 12 seconds, the full edit 90 seconds",
+        {"clip": 12, "target": 90},
+    ),
+    (
+        "H",
+        "scope",
+        "en",
+        "right now it's 3 minutes; get rid of the clip at 1:20",
+        {"target": None, "remove": True},
+    ),
+    (
+        "H",
+        "scope",
+        "en",
+        "only keep from 1:05 to 1:45",
+        {"range": ("keep", 65, 105), "target": None},
+    ),
+    (
+        "H",
+        "scope",
+        "en",
+        "delete the section between 0:20 and 0:35",
+        {"range": ("cut", 20, 35), "target": None, "remove": False},
+    ),
+    (
+        "H",
+        "scope",
+        "en",
+        "lose the opening 30 seconds",
+        {"change": -30, "change_from": "start", "target": None, "remove": False},
+    ),
+    ("H", "scope", "en", "aim for somewhere around 2-3 min", {"window": (120, 180), "range": None}),
+    ("H", "scope", "en", "give every clip 7 seconds max", {"clip": 7, "target": None}),
+    ("H", "numbers", "en", "a 75 second cut please", {"target": 75}),
+    ("H", "numbers", "en", "three and a half minutes", {"target": 210}),
+    ("H", "numbers", "en", "no more than 2:30", {"target": 150, "bound": "at_most"}),
+    ("H", "numbers", "en", "a minute at minimum", {"target": 60, "bound": "at_least"}),
+    ("H", "numbers", "en", "bump it up by 15 seconds", {"change": 15, "target": None}),
+    (
+        "H",
+        "numbers",
+        "en",
+        "take 25 s off the end",
+        {"change": -25, "change_from": "end", "target": None},
+    ),
+    ("H", "numbers", "en", "precisely two minutes", {"target": 120, "bound": "exactly"}),
+    ("H", "numbers", "en", "2min 45sec", {"target": 165}),
+    ("H", "ops", "en", "kill the silent gaps", {"pauses": "dead_air", "remove": False}),
+    ("H", "ops", "en", "jump-cut the whole thing", {"pauses": "every_pause"}),
+    ("H", "ops", "en", "export it as a youtube short", {"output": True}),
+    ("H", "ops", "en", "give each clip a proper name", {"rename": True}),
+    ("H", "ops", "en", "how does the ranking work?", {"advice": True}),
+    (
+        "H",
+        "ops",
+        "en",
+        "could you swap clip 4 for something funnier?",
+        {"remove": True, "advice": False},
+    ),
+    ("H", "ops", "en", "wipe everything and rebuild it", {"clear": True}),
+    ("H", "ops", "en", "add a fade between the clips", {"output": True, "remove": False}),
+    ("H", "language", "de", "mach es eine Minute kürzer", {"change": -60, "target": None}),
+    (
+        "H",
+        "language",
+        "es",
+        "deja solo de 1:00 a 2:00",
+        {"range": ("keep", 60, 120), "target": None},
+    ),
+    ("H", "language", "fr", "coupe de 0:40 à 0:55", {"range": ("cut", 40, 55), "target": None}),
+    ("H", "language", "it", "fai ogni clip di 3 secondi", {"clip": 3, "target": None}),
+    ("H", "language", "nl", "maak het precies 60 seconden", {"target": 60, "bound": "exactly"}),
+    ("H", "language", "pt", "remova as pausas", {"pauses": "dead_air", "remove": False}),
+    ("H", "language", "ja", "字幕を付けて縦長にして", {"output": True}),
+    (
+        "H",
+        "language",
+        "zh",
+        "把最后20秒删掉",
+        {"change": -20, "change_from": "end", "target": None},
+    ),
+    ("H", "language", "pt", "renomeie os clipes", {"rename": True}),
+    ("H", "language", "de", "maximal anderthalb Minuten", {"target": 90, "bound": "at_most"}),
+    ("H", "language", "es", "hazlo 20 segundos más largo", {"change": 20, "target": None}),
+    ("H", "language", "de", "mach es hochkant mit Untertiteln", {"output": True}),
+    (
+        "H",
+        "language",
+        "nl",
+        "verwijder de clip op 2:10",
+        {"remove": True, "target": None, "range": None},
+    ),
+    ("H", "language", "it", "non ricominciare da capo", {"clear": False}),
+]
+
+
+def roles(read: dict[str, Any]) -> dict[str, Any]:
+    """An :class:`~cutpoint.assistant.intent.Intent` (as a dict) in the words of
+    :data:`ROLE_FIELDS`."""
+    cut = read["cut_seconds"]
+    change = read["length_change"]
+    if change is None and cut is not None:
+        change = -cut
+    span = None
+    if read["keep_range"] is not None:
+        span = ("keep", *read["keep_range"])
+    elif read["cut_range"] is not None:
+        span = ("cut", *read["cut_range"])
+    high = read["max_seconds"]
+    return {
+        "target": read["target_seconds"],
+        "window": (read["target_seconds"], high) if high is not None else None,
+        "bound": read["length_bound"],
+        "change": change,
+        "change_from": read["cut_from"] or "any",
+        "factor": read["change_factor"],
+        "clip": read["clip_seconds"],
+        "range": span,
+        "pauses": "every_pause"
+        if read["every_pause"]
+        else "dead_air"
+        if read["tightens"]
+        else "none",
+        "remove": read["remove"],
+        "clear": read["clear"] or read["clear_model"],
+        "advice": read["advice"],
+        "dialogue": read["dialogue"],
+        "output": read["output"],
+        "rename": read["renames"],
+        "edit": read["edit"],
+        "mix": read["mix"],
+        "color": read["color"],
+    }
+
+
+def _near(got: Any, want: float, tolerance: float) -> bool:
+    return isinstance(got, int | float) and abs(float(got) - want) <= tolerance
+
+
+def role_agrees(field: str, got: Any, want: Any) -> bool:
+    """Whether the role ``got`` is the expected ``want``: a number within
+    :data:`TARGET_TOLERANCE`, a target in a (lo, hi) span, a window's ends and a range's times
+    within :data:`RANGE_TOLERANCE_S`; else equal."""
+    if want is None or got is None:
+        return got == want
+    if field == "target" and isinstance(want, tuple):
+        return isinstance(got, int | float) and want[0] <= got <= want[1]
+    if field in ("target", "change", "factor", "clip"):
+        return _near(got, float(want), TARGET_TOLERANCE * abs(float(want)))
+    if field == "window":
+        return all(_near(g, w, RANGE_TOLERANCE_S) for g, w in zip(got, want, strict=True))
+    if field == "range":
+        return got[0] == want[0] and all(
+            _near(g, w, RANGE_TOLERANCE_S) for g, w in zip(got[1:], want[1:], strict=True)
+        )
+    return got == want
+
+
+@dataclass
+class RoleRow:
+    """One :data:`ROLE_CASES` message read three ways, in the words of :data:`ROLE_FIELDS`
+    (``model`` None: no usable reading)."""
+
+    set: str
+    category: str
+    language: str
+    text: str
+    want: dict[str, Any]
+    regex: dict[str, Any]
+    model: dict[str, Any] | None
+    merged: dict[str, Any]
+    seconds: float
+
+    def right(self, reading: str) -> bool:
+        """Whether ``reading`` (model, regex, merged) gets every field the row names."""
+        got = getattr(self, reading)
+        return got is not None and all(role_agrees(f, got[f], w) for f, w in self.want.items())
+
+
+def read_roles(
+    reader: Any, cases: list[tuple[str, str, str, str, dict[str, Any]]] = ROLE_CASES
+) -> list[RoleRow]:
+    """Each role case read by ``reader``, the regexes and the merge."""
+    from cutpoint.assistant import intent  # noqa: PLC0415
+
+    rows = []
+    for name, category, language, text, want in cases:
+        regex = intent.Intent.from_regex(text)
+        t0 = time.monotonic()
+        model = reader.read(text)
+        took = time.monotonic() - t0
+        merged = intent.merge(regex, model)
+        rows.append(
+            RoleRow(
+                name,
+                category,
+                language,
+                text,
+                want,
+                roles(asdict(regex)),
+                None if model is None else roles(asdict(model)),
+                roles(asdict(merged)),
+                round(took, 2),
+            )
+        )
+    return rows
+
+
+def role_summary(rows: list[RoleRow]) -> dict[str, Any]:
+    """Per role field, how many of the rows that name it each reading gets right; per set and
+    category, how many rows each gets wholly right; the rows the merge gets wrong."""
+    fields = {}
+    for f in ROLE_FIELDS:
+        named = [r for r in rows if f in r.want]
+        if not named:
+            continue
+        fields[f] = {"rows": len(named)} | {
+            reading: sum(
+                getattr(r, reading) is not None
+                and role_agrees(f, getattr(r, reading)[f], r.want[f])
+                for r in named
+            )
+            for reading in ("model", "regex", "merged")
+        }
+    groups: dict[str, dict[str, int]] = {}
+    for r in rows:
+        for key in (
+            r.set,
+            f"{r.set}/{r.category}",
+            f"{r.set}/{'en' if r.language == 'en' else 'other'}",
+        ):
+            group = groups.setdefault(key, {"rows": 0, "model": 0, "regex": 0, "merged": 0})
+            group["rows"] += 1
+            for reading in ("model", "regex", "merged"):
+                group[reading] += r.right(reading)
+    return {
+        "fields": fields,
+        "groups": groups,
+        "wrong": [
+            {
+                "text": r.text,
+                "fields": [f for f, w in r.want.items() if not role_agrees(f, r.merged[f], w)],
+            }
+            for r in rows
+            if not r.right("merged")
+        ],
+    }
+
+
+def print_roles(name: str, data: dict[str, Any]) -> None:
+    print(f"\n{name}, roles:")
+    print(f"  {'field':<15} {'rows':>5} {'model':>6} {'regex':>6} {'merged':>7}")
+    for f, s in data["fields"].items():
+        print(f"  {f:<15} {s['rows']:>5} {s['model']:>6} {s['regex']:>6} {s['merged']:>7}")
+    print(f"  {'rows right':<15} {'rows':>5} {'model':>6} {'regex':>6} {'merged':>7}")
+    for key, g in sorted(data["groups"].items()):
+        print(f"  {key:<15} {g['rows']:>5} {g['model']:>6} {g['regex']:>6} {g['merged']:>7}")
+    for w in data["wrong"]:
+        print(f"  merge wrong: {w['text']!r}: {', '.join(w['fields'])}")
 
 
 def expected(fields: dict[str, Any]) -> dict[str, Any]:
@@ -281,10 +820,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     for provider in targets:
         name = f"{provider.name}:{provider.model}"
-        rows = read_all(IntentReader(provider))
+        reader = IntentReader(provider)
+        rows = read_all(reader)
         data = summary(rows)
         print_summary(name, data)
-        out[name] = {"summary": data, "rows": [asdict(r) for r in rows]}
+        role_rows = read_roles(reader)
+        role_data = role_summary(role_rows)
+        print_roles(name, role_data)
+        out[name] = {
+            "summary": data,
+            "rows": [asdict(r) for r in rows],
+            "roles": role_data,
+            "role_rows": [asdict(r) for r in role_rows],
+        }
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n", "utf-8")

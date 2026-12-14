@@ -37,6 +37,7 @@ from assistant_helpers import (
 )
 from cutpoint import cache, paths, sources, telemetry
 from cutpoint.assistant import (
+    amounts,
     context,
     edges,
     intent,
@@ -224,6 +225,24 @@ def test_a_short_edit_within_fit_to_tolerance_reads_within(monkeypatch) -> None:
     assert "asked for about 120 s. The sequence is 117 s now (within)" in msgs[1]["content"]
 
 
+@pytest.mark.parametrize(
+    ("seconds", "state"),
+    [(117.0, "(within)"), (100.0, "(20 s short)"), (190.0, "(10 s over)")],
+)
+def test_a_window_goal_measures_its_low_end_with_fit_tos_tolerance(
+    seconds: float, state: str
+) -> None:
+    """117 s in 120 to 180 s is within fit_to's tolerance of the low end: fit_to would refuse it
+    as already there, so the goal line does not call it short (#1787)."""
+    seq = [{"id": "w1", "source": A, "start": 0.0, "end": seconds, "label": "long"}]
+    table = context.MomentTable(list(CANDS), seq)
+    msgs = context.build_messages(
+        table, [], "hi", context.budget(8192), target=120.0, bound="between", high=180.0
+    )
+    goal = f"The sequence is {seconds:.0f} s now {state}"
+    assert goal in msgs[1]["content"]
+
+
 def test_a_sequence_over_a_lower_bound_has_met_it() -> None:
     table = context.MomentTable(list(CANDS), list(SEQ))  # 24 s
     plan = context.budget(8192)
@@ -263,6 +282,23 @@ def test_a_turn_gives_the_model_the_exported_lengths() -> None:
 # -- a proposal that falls short of the asked length is sent back once -----------------------------
 
 
+def test_the_length_send_back_tells_the_model_to_keep_the_proposals_other_ops() -> None:
+    """#1817: a retry of only fit_to lost the export setting, so the note says to keep the rest."""
+    fake = FakeProvider(
+        [
+            propose(
+                "Add the laugh, export vertical",
+                {"op": "add", "id": "m1"},
+                {"op": "set_output", "vertical": True},
+            )
+        ]
+        * 4
+    )
+    run(fake, "make it 240 s and export vertical")
+    sent_back = fake.requests[1]["messages"][-1]["content"]
+    assert "keep your other ops (such as set_output" in sent_back
+
+
 def test_a_proposal_short_of_the_asked_length_is_sent_back_once_naming_fit_to_then_taken() -> None:
     """#1370: the one length send-back tells the model to use fit_to; a second proposal that
     still misses the length is taken (the closest) and topped up by code."""
@@ -273,7 +309,8 @@ def test_a_proposal_short_of_the_asked_length_is_sent_back_once_naming_fit_to_th
     sent_back = fake.requests[1]["messages"][-1]["content"]
     assert (
         'makes 34 s of the 240 s asked; use {"op": "fit_to", "seconds": 240} instead of trims '
-        "and removes, and propose again." in sent_back
+        "and removes, keep your other ops (such as set_output, adds and moves), and propose "
+        "again." in sent_back
     )
     assert kinds(turn) == ["rejected", "proposal"]  # the second is accepted
     assert "was 34 s, short of the 240 s" in turn.view()["events"][0]["text"]
@@ -2281,6 +2318,13 @@ def test_the_length_window_of_each_bound() -> None:
     assert window.length_window(120.0, intent.AT_MOST) == (None, 120.0)
     assert window.length_window(120.0, intent.AT_LEAST) == (120.0, pytest.approx(138.0))
     assert window.length_window(120.0, intent.ABOUT) == (pytest.approx(102.0), pytest.approx(138.0))
+    about = (pytest.approx(102.0), pytest.approx(138.0))
+    assert window.length_window(120.0, intent.EXACTLY) == about  # exactly is checked as about
+    # a window: from fit_to's tolerance (3 %, at least 0.5 s) under the shorter end to the longer
+    assert window.length_window(180.0, intent.BETWEEN, 240.0) == (pytest.approx(174.6), 240.0)
+    assert window.length_window(10.0, intent.BETWEEN, 20.0) == (pytest.approx(9.5), 20.0)
+    assert window.length_window(120.0, intent.BETWEEN) == about  # no longer end: about it
+    assert window.length_window(None, intent.BETWEEN, 240.0) == (None, None)
 
 
 def at_least_project(seq_end: float, cands: list[dict[str, Any]]) -> session.Project:
@@ -2313,6 +2357,84 @@ def test_at_least_a_length_stops_short_when_every_moment_would_go_past_the_windo
     assert event["kind"] == "proposal" and event["auto"]["reached"] is False
     assert event["auto"]["added"] == [] and event["length"] < 120.0
     assert "Auto-filled towards ~2:00" in event["summary"]
+
+
+class _Window:
+    """An intent reader that reads every message as asking for 2 to 3 minutes."""
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent:
+        return intent.Intent(120.0, max_seconds=180.0, length_bound=intent.BETWEEN)
+
+
+def run_window(replies: list[Any], proj: session.Project) -> session.Turn:
+    turn = session.Turn(FakeProvider(replies), proj, "make it between 2 and 3 minutes",
+                        reader=_Window())  # fmt: skip
+    turn.start()
+    assert turn.done.wait(10) and turn.status == "done", turn.error
+    return turn
+
+
+def test_a_between_window_is_auto_filled_to_its_low_end_not_to_the_high_end() -> None:
+    # 94.5 s, "between 2 and 3 minutes" (120-180 s): one 20 s moment makes 114.5 s (0.95 of 120 s,
+    # still under the window), the fill goes on and stops once it is in the window
+    # (about 120 s), it neither stops at 0.95 of the target nor fills on to 180 s
+    cands = [
+        {"id": f"c{i}", "source": A, "start": 100.0 + 30 * i, "end": 120.0 + 30 * i,
+         "score": 90 - i, "label": f"moment {i}"}
+        for i in range(1, 7)
+    ]  # fmt: skip
+    said = text_reply("I would add some moments.")
+    turn = run_window([said, said], at_least_project(94.5, cands))
+    assert turn.intent.length_bound == intent.BETWEEN and turn.intent.max_seconds == 180.0
+    event = turn.view()["events"][-1]
+    low = 120.0 - amounts.tolerance(120.0)
+    assert event["kind"] == "proposal" and event["auto"]["reached"] is True
+    assert event["auto"]["added"] and low <= event["length"] <= 180.0
+    assert event["length"] < 150.0  # about the low end, not filled to 180 s
+    assert "towards" not in event["summary"] and "Auto-filled to reach ~2:00" in event["summary"]
+
+
+def test_a_between_window_the_moments_cannot_reach_is_never_filled_past_its_high_end() -> None:
+    # 80 s and one 25 s moment: 105 s, short of the window; it says so and stays under 180 s
+    said = text_reply("I would add the laugh.")
+    turn = run_window([said, said], at_least_project(80.0, [LAUGH]))
+    event = turn.view()["events"][-1]
+    assert event["kind"] == "proposal" and event["auto"]["reached"] is False
+    assert event["length"] < 120.0 - amounts.tolerance(120.0) and event["length"] <= 180.0
+    assert "Auto-filled towards ~2:00" in event["summary"]
+
+
+class _Longer:
+    """An intent reader that reads every message as asking for 30 s more than 100 s."""
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent:
+        return intent.Intent(130.0, length_change=30.0, length_bound=intent.ABOUT)
+
+
+def test_a_positive_length_change_is_filled_to_the_windows_raised_low_end() -> None:
+    # 100 s, "30 s longer" (130 s): the window's low end is 125.5 s (130 s less 15 % of the 30 s),
+    # over the usual stop at 0.95 of 130 s (123.5 s); two 12 s moments make 124 s, so the fill
+    # goes on to a third and says it reached the length (the clip's source ends with it: no
+    # lengthening, only adds)
+    cands = [
+        {"id": f"c{i}", "source": B, "start": 30.0 * i, "end": 12.0 + 30 * i,
+         "score": 90 - i, "label": f"moment {i}"}
+        for i in range(1, 5)
+    ]  # fmt: skip
+    seq = [{"id": "x1", "source": A, "start": 0.0, "end": 100.0, "label": "start"}]
+    seq_proj = session.Project(cands, seq, ops.Durations({A: 100.0, B: 300.0}, lambda _p: None),
+                           "", "key0")  # fmt: skip
+    said = text_reply("I would add some moments.")
+    turn = session.Turn(FakeProvider([said, said]), seq_proj, "make it 30 seconds longer",
+                        reader=_Longer())  # fmt: skip
+    turn.start()
+    assert turn.done.wait(10) and turn.status == "done", turn.error
+    event = turn.view()["events"][-1]
+    low = window.length_window(130.0, intent.ABOUT)[0]
+    assert low is not None
+    low = max(low, 130.0 - proposing.TOLERANCE * 30.0)
+    assert event["kind"] == "proposal" and event["auto"]["reached"] is True
+    assert low <= event["length"] and "towards" not in event["summary"]
 
 
 def test_at_least_a_length_stops_filling_once_it_reaches_it() -> None:
@@ -2494,6 +2616,15 @@ def test_a_fit_to_far_off_the_length_asked_is_sent_back_once_naming_it() -> None
     assert 'The user asked for 20 s, not 12 s: give {"op": "fit_to", "seconds": 20}' in sent
     assert turn.view()["events"][0]["text"] == (
         "The proposal fit the edit to 12 s, not the 20 s asked; asked again."
+    )
+    both = propose(
+        "Fit it", {"op": "fit_to", "seconds": 12}, {"op": "set_output", "vertical": True}
+    )
+    fake_both = FakeProvider([both, both])
+    run(fake_both, "make it 20 s and export vertical")
+    assert (
+        "keep your other ops (such as set_output"
+        in fake_both.requests[1]["messages"][-1]["content"]
     )
     near = propose("Fit it", {"op": "fit_to", "seconds": 18})  # within 15%: taken
     assert kinds(run(FakeProvider([near]), "make it 20 s")) == ["proposal"]
