@@ -334,6 +334,94 @@ def test_the_length_checked_is_the_exported_one() -> None:
     assert kinds(turn) == ["rejected", "proposal"]  # sent back once, naming fit_to (#1370)
 
 
+# -- a shorter edit asked with no length that a proposal makes longer is sent back once (#1815) ---
+
+
+class RunOn(Planner):
+    """A clip's end runs on 15 s, as a phrase does, unless the next clip continues it in its
+    source: removing a clip lets the one before it run on into the gap."""
+
+    def plan(self, rows, **_kw):
+        out = {}
+        for row, nxt in zip(rows, [*rows[1:], None], strict=True):
+            joined = (
+                nxt is not None and nxt["source"] == row["source"] and nxt["start"] == row["end"]
+            )
+            out[row["id"]] = (row["start"], row["end"] if joined else row["end"] + 15.0)
+        return out
+
+
+RUN_ON = [  # m4, m5, m6: 10 + 10 + 17 = 37 s planned
+    {"id": "r1", "source": A, "start": 10.0, "end": 20.0, "label": "one"},
+    {"id": "r2", "source": A, "start": 20.0, "end": 30.0, "label": "two"},
+    {"id": "r3", "source": A, "start": 30.0, "end": 32.0, "label": "three"},
+]
+
+
+def run_on(text: str, *ops_: dict[str, Any]) -> tuple[session.Turn, FakeProvider]:
+    p = project(RUN_ON)
+    p.edges = RunOn()  # type: ignore[assignment]
+    fake = FakeProvider([propose("Remove a clip", *ops_)] * 4)
+    return run(fake, text, proj=p), fake
+
+
+def sent_back(fake: FakeProvider) -> list[str]:
+    """The tool results the model was sent after its proposals."""
+    return [str(r["messages"][-1]["content"]) for r in fake.requests[1:]]
+
+
+def test_a_removal_that_makes_a_shorter_edit_longer_is_sent_back_once_then_taken() -> None:
+    """#1815: removing m5 lets m4 run on 15 s into the gap, 42 s from 37 s."""
+    turn, fake = run_on("a bit shorter", {"op": "remove", "id": "m5"})
+    assert turn.status == "done", turn.error
+    assert kinds(turn) == ["rejected", "proposal"]  # the second proposal goes through
+    assert turn.view()["events"][0]["text"] == proposing.LONGER_PAGE
+    assert turn.view()["events"][1]["length"] == 42.0
+    note = sent_back(fake)[0]
+    assert "makes the edit 42 s, longer than the 37 s it is now; the user asked for shorter" in note
+    assert "keep your other ops, and propose again." in note
+
+
+@pytest.mark.parametrize("gone", ["m4", "m6"])
+def test_a_removal_that_makes_a_shorter_edit_shorter_goes_through(gone: str) -> None:
+    turn, fake = run_on("make it shorter", {"op": "remove", "id": gone})  # 27 s, 35 s
+    assert kinds(turn) == ["proposal"]
+    assert turn.view()["events"][0]["length"] < 37.0
+    assert not any("asked for shorter" in text for text in sent_back(fake))
+
+
+def test_an_add_asked_with_a_shorter_part_is_not_sent_back_for_a_longer_edit() -> None:
+    """An add the user asked for may make the edit longer: nothing is sent back (#1815)."""
+    turn, fake = run_on("keep the intro shorter but add the outro", {"op": "add", "id": "m2"})
+    assert kinds(turn) == ["proposal"]
+    assert turn.view()["events"][0]["length"] > 37.0
+    assert not any("asked for shorter" in text for text in sent_back(fake))
+
+
+def test_an_add_does_not_send_back_a_shorter_turns_longer_edit() -> None:
+    """#1815: only a proposal that adds nothing is held to a shorter edit."""
+    turn, fake = run_on("make it a bit shorter", {"op": "add", "id": "m2"})
+    assert kinds(turn) == ["proposal"]
+    assert turn.view()["events"][0]["length"] > 37.0
+    assert not any("asked for shorter" in text for text in sent_back(fake))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "make it longer",  # no shorter edit asked
+        "remove m5",
+        "make it a bit shorter, about 41 s",  # a length: the length send-backs check it
+    ],
+)
+def test_a_longer_edit_is_not_sent_back_without_a_shorter_one_asked_with_no_length(
+    text: str,
+) -> None:
+    turn, fake = run_on(text, {"op": "remove", "id": "m5"})
+    assert not any("asked for shorter" in t for t in sent_back(fake))
+    assert proposing.LONGER_PAGE not in [e.get("text") for e in turn.view()["events"]]
+
+
 # -- a summary that claims what the ops do not do gets the ops' changes after it ------------------
 
 

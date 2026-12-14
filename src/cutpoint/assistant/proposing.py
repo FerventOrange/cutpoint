@@ -54,13 +54,18 @@ FIT_EDGE = (
     "propose again."
 )  # a fit_to op sent back once where the message names only a part of the video
 FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part of it; asked again."
+# a shorter edit asked with no length whose proposal plans this much longer than the edit is now
+# is sent back once (#1815): past the 0.1 s the lengths are rounded to and the planner's small
+# shifts, well under what a viewer notices
+LONGER_SLACK_S = 0.5
+LONGER_PAGE = "The proposal made the edit longer; asked again."
 
 
 class Proposing(TurnHost):
     """The proposals of :class:`cutpoint.assistant.session.Turn` (it works on the turn's
     state): ``propose_edit`` and the proposals code offers."""
 
-    _start_seconds: float | None = None  # the sequence's length as the turn began (_window)
+    _start_seconds: float | None = None  # the sequence's length as the turn began (_now_seconds)
 
     def _checked(self, ops: Any) -> tuple[dict[str, Any] | None, str]:
         """``ops`` with real ids, applied to the turn's sequence: ``({ops, after, diff}, "")``
@@ -641,13 +646,8 @@ class Proposing(TurnHost):
         without a length."""
         target, bound = self.intent.target_seconds, self.intent.length_bound
         low, high = length_window(target, bound, self.intent.max_seconds)
-        if bound == intent.AT_LEAST and low is not None:
-            if self._start_seconds is None:
-                p = self.project
-                planned = p.edges.plan(p.segments) if p.edges is not None else None
-                self._start_seconds = length(p.segments, planned)
-            if self._start_seconds >= low:
-                return low, None
+        if bound == intent.AT_LEAST and low is not None and self._now_seconds() >= low:
+            return low, None
         window = bound == intent.BETWEEN and self.intent.max_seconds is not None
         about = bound not in (intent.AT_MOST, intent.AT_LEAST) and not window
         change = self.intent.length_change
@@ -657,6 +657,14 @@ class Proposing(TurnHost):
             near = target - TOLERANCE * change
             low, high = (max(low, near), high) if change > 0 else (low, min(high, near))
         return low, high
+
+    def _now_seconds(self) -> float:
+        """The sequence's planned length as the turn began, planned once a turn."""
+        if self._start_seconds is None:
+            p = self.project
+            planned = p.edges.plan(p.segments) if p.edges is not None else None
+            self._start_seconds = length(p.segments, planned)
+        return self._start_seconds
 
     def _short(self, seconds: float) -> bool:
         """Whether ``seconds`` is under the length asked (:meth:`_window`)."""
@@ -939,8 +947,9 @@ class Proposing(TurnHost):
         :data:`MAX_LENGTH_BACKS`); once a turn for a ``fit_to`` more than :data:`FIT_OFF` off
         the length asked; then also for a summary that says a change the ops do not make (once
         a turn: a summary alone sends nothing back, it gets the ops' changes next to it
-        instead); and, once a turn, for a set_output op the message did not ask for (#1385). The
-        page's line for a proposal over the length is a plain one."""
+        instead); once a turn for a proposal with no add that makes the edit longer when the
+        user asked for a shorter one with no length (#1815); and, once a turn, for a set_output op the message
+        did not ask for (#1385). The page's line for a proposal over the length is a plain one."""
         notes: list[str] = []
         page: list[str] = []
         have = main["length"]
@@ -988,6 +997,24 @@ class Proposing(TurnHost):
             self._sent_back.add("fit_edge")
             notes.append(FIT_EDGE)
             page.append(FIT_EDGE_PAGE)
+        # a shorter edit asked with no length, and a proposal that adds nothing but makes it
+        # longer (removing clips lets their neighbours run on): asked once, the second goes
+        # through; an add the user asked for may lengthen it
+        adds = any(
+            isinstance(op, dict) and op.get("op") in ("add", "add_range") for op in main["ops"]
+        )
+        shorter = (
+            self.intent.shorter and not target and not adds and "longer" not in self._sent_back
+        )
+        if shorter and have > (was := self._now_seconds()) + LONGER_SLACK_S:
+            self._sent_back.add("longer")
+            notes.append(
+                f"This proposal makes the edit {have:.0f} s, longer than the {was:.0f} s it is "
+                "now; the user asked for shorter. Removing clips lets their neighbours run on: "
+                'also shorten (e.g. {"op": "shorten", "seconds": 10}) or pick other clips, keep '
+                "your other ops, and propose again."
+            )
+            page.append(LONGER_PAGE)
         if by_length and gap and "summary" not in self._sent_back:
             self._sent_back.add("summary")
             notes.append(gap)
