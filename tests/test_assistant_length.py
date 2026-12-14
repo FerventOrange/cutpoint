@@ -216,6 +216,14 @@ def test_the_target_is_in_the_context() -> None:
     assert "asked for about 240 s. The sequence is 24 s now (216 s short)" in msgs[1]["content"]
 
 
+def test_a_short_edit_within_fit_to_tolerance_reads_within(monkeypatch) -> None:
+    """#1816: a 117 s edit for "about 120 s" is within fit_to's tolerance, not "3 s short"."""
+    table = context.MomentTable(list(CANDS), list(SEQ))
+    monkeypatch.setattr(context, "sequence_length", lambda _table: 117.0)
+    msgs = context.build_messages(table, [], "make it 2 min", context.budget(8192), target=120)
+    assert "asked for about 120 s. The sequence is 117 s now (within)" in msgs[1]["content"]
+
+
 def test_a_sequence_over_a_lower_bound_has_met_it() -> None:
     table = context.MomentTable(list(CANDS), list(SEQ))  # 24 s
     plan = context.budget(8192)

@@ -1195,6 +1195,9 @@ def build_messages(
             state = "within"
         if bound == "at_least" and gap <= 0:  # over a lower bound has met it, not gone over
             state = "met"
+        # a short side fit_to counts as on target (its own tolerance, #1816) reads as within
+        if bound != "at_least" and 0 < gap <= amounts.tolerance(target):
+            state = "within"
         asked, must = {
             "at_most": ("at most", "stay within that length"),
             "at_least": ("at least", "reach that length"),
