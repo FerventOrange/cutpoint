@@ -27,6 +27,7 @@ from cutpoint.assistant.ops import (
     summary_gap,
 )
 from cutpoint.assistant.topup import kind_groups, top_up
+from cutpoint.assistant.window import TOLERANCE, length_window
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,6 @@ MAX_SUMMARY = 500
 MAX_EDGE_LINES = 2  # range-op lines a summary shows; the rest is "and N more changes"
 MIN_MODEL_TEXT = 60  # characters of the model's own text the edge note leaves room for
 MAX_SUGGESTIONS = 4
-TOLERANCE = 0.15  # a proposal this far over or under an "about" length is sent back
 _PLACEHOLDER = re.compile(r"(?:none|null|n/a|-)\.?", re.I)
 ANSWER_ASKED = (
     "The user asked a question: put your answer to it in the `answer` field of propose_edit "
@@ -46,6 +46,7 @@ OUTPUT_NOT_ASKED = (
 )
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
 CUT_BY = ("shorten", "cut_range", "keep_range", "fit_to")  # ops where code picks a cut's edges
+FIT_LINE = "Fit the edit to "  # how a fit_to op's line starts (ops._fit_to), dropped after a fill
 FIT_OFF = 0.15  # a fit_to this far off the length asked is sent back once, naming it
 FIT_EDGE = (
     "fit_to sets the length of the whole edit, which the user did not ask for: for the first or "
@@ -58,6 +59,8 @@ FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part 
 class Proposing(TurnHost):
     """The proposals of :class:`cutpoint.assistant.session.Turn` (it works on the turn's
     state): ``propose_edit`` and the proposals code offers."""
+
+    _start_seconds: float | None = None  # the sequence's length as the turn began (_window)
 
     def _checked(self, ops: Any) -> tuple[dict[str, Any] | None, str]:
         """``ops`` with real ids, applied to the turn's sequence: ``({ops, after, diff}, "")``
@@ -447,6 +450,13 @@ class Proposing(TurnHost):
             shown.pop()
 
     @staticmethod
+    def _drop_fit_line(main: dict[str, Any]) -> None:
+        """The proposal ``main`` loses its fit_to lines once Auto-fill reached the length
+        asked: they say the length before the fill, no longer true (#1782)."""
+        if (main.get("auto") or {}).get("reached") and "adjustments" in main:
+            main["adjustments"] = [a for a in main["adjustments"] if not a.startswith(FIT_LINE)]
+
+    @staticmethod
     def _noted(main: dict[str, Any]) -> None:
         """The proposal ``main`` loses its notes (they are in the summary or the send-back)."""
         for key in ("notes", "ignored", "adjustments"):
@@ -511,6 +521,7 @@ class Proposing(TurnHost):
         note are cut."""
         code, main = self._paced(*self._filled("", main))  # the fill's and the pace's notes
         code = code.strip()
+        self._drop_fit_line(main)
         changes = f" ({self._true_summary(main)})" if changed else ""
         # the code's notes are kept in full; the edge note is capped and fits what they leave,
         # the model's own text takes what is left of the summary and is cut first
@@ -522,17 +533,18 @@ class Proposing(TurnHost):
 
     def _window(self) -> tuple[float | None, float | None]:
         """``(low, high)``: the lengths a proposal may have for the length asked (None: no
-        bound). About a length: within :data:`TOLERANCE` of it; at most: up to it, no lower
-        bound; at least: from it, no upper bound (#1478). ``(None, None)`` without a length."""
-        target = self.intent.target_seconds
-        if not target:
-            return None, None
-        bound = self.intent.length_bound
-        if bound == intent.AT_MOST:
-            return None, target
-        if bound == intent.AT_LEAST:
-            return target, None
-        return target * (1 - TOLERANCE), target * (1 + TOLERANCE)
+        bound; :func:`window.length_window`). At least a length caps only an edit that starts
+        short of it: one that already reaches it has no upper bound. ``(None, None)`` without a
+        length."""
+        low, high = length_window(self.intent.target_seconds, self.intent.length_bound)
+        if self.intent.length_bound == intent.AT_LEAST and low is not None:
+            if self._start_seconds is None:
+                p = self.project
+                planned = p.edges.plan(p.segments) if p.edges is not None else None
+                self._start_seconds = length(p.segments, planned)
+            if self._start_seconds >= low:
+                return low, None
+        return low, high
 
     def _short(self, seconds: float) -> bool:
         """Whether ``seconds`` is under the length asked (:meth:`_window`)."""
@@ -649,13 +661,14 @@ class Proposing(TurnHost):
             return summary, main
         goal = f"~{int(target) // 60}:{int(target) % 60:02d}"
         low, high = self._window()
-        # at least a length: fill to a little over it, as about a length is filled to it
-        aim = target * (1 + TOLERANCE) if self.intent.length_bound == intent.AT_LEAST else target
+        # at least a length: filled until it reaches it, never past the window (#1782)
+        at_least = self.intent.length_bound == intent.AT_LEAST
         found = top_up(
             main,
-            target=aim,
+            target=target,
             low=low or 0.0,
             high=high,
+            stop=target if at_least else None,
             evaluate=lambda ops: self._checked_real(ops)[0],
             before=p.segments,
             candidates={c["id"]: c for c in [*p.candidates, *self.found]},
@@ -832,7 +845,8 @@ class Proposing(TurnHost):
     def _rank(self, main: dict[str, Any]) -> tuple[bool, bool, float]:
         """Sort key of a proposal against the asked length: one over it (:meth:`_over`) loses
         to any other, one short of it (:meth:`_short`) to any inside it, then the closest
-        (at least 120 s: 160 s is inside, 100 s short)."""
+        (at least 120 s from a shorter edit: 130 s is inside, 160 s over, 100 s short; from one
+        that already reaches it, 160 s is inside too)."""
         have = main["length"]
         target = self.intent.target_seconds or 0.0
         return self._over(have), self._short(have), abs(have - target)

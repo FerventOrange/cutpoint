@@ -7,6 +7,7 @@ The model is the scripted ``FakeProvider`` of ``test_assistant``.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import wave
@@ -45,6 +46,7 @@ from cutpoint.assistant import (
     providers,
     session,
     topup,
+    window,
 )
 from cutpoint.clips import EXACT_KEYS
 from cutpoint.events import voice as VO
@@ -2191,10 +2193,12 @@ BOUNDED = [
     ("keep it under 2 minutes", 120.0, False, False),
     ("keep it under 2 minutes", 170.0, False, True),
     ("keep it under 2 minutes", 121.0, False, True),  # no slack over an upper bound
-    # at least 2 minutes: short under it, never over
+    # at least 2 minutes: short under it, over past 15% more (#1782)
     ("at least 2 minutes please", 90.0, True, False),
     ("at least 2 minutes please", 120.0, False, False),
-    ("at least 2 minutes please", 170.0, False, False),
+    ("at least 2 minutes please", 138.0, False, False),
+    ("at least 2 minutes please", 139.0, False, True),
+    ("at least 2 minutes please", 170.0, False, True),
     # about 2 minutes: within 15% either way
     ("make it about 2 minutes", 90.0, True, False),
     ("make it about 2 minutes", 120.0, False, False),
@@ -2239,9 +2243,9 @@ def test_at_least_a_length_is_filled_to_a_little_over_it() -> None:
     assert event["auto"]["target"] == 60.0 and event["length"] >= 60.0
 
 
-def test_at_least_a_length_keeps_a_retry_over_it_before_an_earlier_one_short_of_it() -> None:
-    # 90 s now; c1 makes 100 s (short of at least 120 s, sent back), c2 makes 160 s: inside the
-    # bound, so it is shown although the 100 s one was nearer 120 s
+def test_at_least_a_length_shows_the_one_short_of_it_before_a_retry_far_over_it() -> None:
+    # 90 s now; c1 makes 100 s (short of at least 120 s, sent back), c2 makes 160 s: over the
+    # window (120-138 s, #1782), so the 100 s one is shown instead, filled into the window
     cands = [
         {"id": "c1", "source": A, "start": 100.0, "end": 110.0, "score": 90, "label": "laugh"},
         {"id": "c2", "source": A, "start": 200.0, "end": 270.0, "score": 80, "label": "run"},
@@ -2257,7 +2261,123 @@ def test_at_least_a_length_keeps_a_retry_over_it_before_an_earlier_one_short_of_
     turn = run(fake, "make it at least 2 minutes", proj=p)
     assert kinds(turn) == ["rejected", "proposal"]
     shown = turn.view()["events"][-1]
-    assert shown["length"] == 160.0 and shown["summary"] == "Add the run"
+    assert shown["summary"].startswith("Add the laugh") and 120.0 <= shown["length"] <= 138.0
+    assert "c2" not in shown["auto"]["added"]  # the 70 s run would go past the window
+
+
+# -- Auto-fill stays inside the length window (#1782) ----------------------------------------------
+
+
+def test_the_length_window_of_each_bound() -> None:
+    assert window.length_window(None, intent.ABOUT) == (None, None)
+    assert window.length_window(120.0, intent.AT_MOST) == (None, 120.0)
+    assert window.length_window(120.0, intent.AT_LEAST) == (120.0, pytest.approx(138.0))
+    assert window.length_window(120.0, intent.ABOUT) == (pytest.approx(102.0), pytest.approx(138.0))
+
+
+def at_least_project(seq_end: float, cands: list[dict[str, Any]]) -> session.Project:
+    seq = [{"id": "x1", "source": A, "start": 0.0, "end": seq_end, "label": "start"}]
+    return session.Project(cands, seq, ops.Durations({A: 300.0}, lambda _p: None), "", "key0")
+
+
+LONG_RUN = {"id": "c1", "source": A, "start": 200.0, "end": 270.0, "score": 90, "label": "run"}
+LAUGH = {"id": "c2", "source": A, "start": 150.0, "end": 175.0, "score": 80, "label": "laugh"}
+
+
+def test_at_least_a_length_is_auto_filled_into_the_window_without_the_stale_fit_line() -> None:
+    # 88.6 s; fit_to lengthens it to 98.6 s and says it is short; the best moment (70 s) would
+    # make 168.6 s, so the fill takes the 25 s one: 123.6 s, and the fit line is dropped
+    fit = propose("Fit it", {"op": "fit_to", "seconds": 120})
+    turn = run(FakeProvider([fit, fit]), "make it at least 2 minutes",
+               proj=at_least_project(88.6, [LONG_RUN, LAUGH]))  # fmt: skip
+    event = turn.view()["events"][-1]
+    assert event["kind"] == "proposal" and event["auto"]["reached"]
+    assert event["auto"]["added"] == ["c2"] and 120.0 <= event["length"] <= 138.0
+    assert "Auto-filled to reach ~2:00" in event["summary"]
+    assert proposing.FIT_LINE not in event["summary"]
+
+
+def test_at_least_a_length_stops_short_when_every_moment_would_go_past_the_window() -> None:
+    said = text_reply("I would add the run.")
+    turn = run(FakeProvider([said, said]), "make it at least 2 minutes",
+               proj=at_least_project(100.0, [LONG_RUN]))  # fmt: skip
+    event = turn.view()["events"][-1]
+    assert event["kind"] == "proposal" and event["auto"]["reached"] is False
+    assert event["auto"]["added"] == [] and event["length"] < 120.0
+    assert "Auto-filled towards ~2:00" in event["summary"]
+
+
+def test_at_least_a_length_stops_filling_once_it_reaches_it() -> None:
+    start = {"ops": [], "after": [dict(r) for r in SEQ], "diff": [], "length": 24.0}
+    got = topup.top_up(
+        start,
+        target=30.0,
+        low=30.0,
+        high=34.5,
+        stop=30.0,
+        evaluate=evaluator(),
+        before=SEQ,
+        candidates={c["id"]: c for c in CANDS},
+        searched=[],
+        durations=durations(),
+    )
+    assert got is not None and got.reached and 30.0 <= got.checked["length"] <= 34.5
+
+
+@pytest.mark.parametrize(
+    ("text", "op", "after"),
+    [
+        ("at least 2 minutes; name the clip Intro", {"op": "rename", "id": "m2", "label": "Intro"}, 170.0),
+        ("make it at least 2 minutes and add the laugh", {"op": "add", "id": "m1"}, 195.0),
+    ],
+)  # fmt: skip
+def test_at_least_a_length_puts_no_cap_on_an_edit_that_already_reaches_it(
+    text: str, op: dict[str, Any], after: float
+) -> None:
+    turn = run(FakeProvider([propose("Done", op)] * 4), text, proj=at_least_project(170.0, [LAUGH]))
+    assert kinds(turn) == ["proposal"]  # shown at once, never sent back for fit_to
+    assert turn.view()["events"][-1]["length"] == after
+
+
+class _Mixes:
+    """An intent reader that reads every message as asking to mix kinds."""
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent:
+        return dataclasses.replace(intent.Intent.from_regex(text), mix=True)
+
+
+def test_the_stale_fit_line_stays_dropped_after_the_kinds_are_spread() -> None:
+    # 88.6 s with 1 s of room; fit_to says it is short, Auto-fill adds 3 moments (126.6 s) and
+    # pacing spreads the laughs: its proposal is checked again, the fit line must not return
+    spans = [("fast", 20.0)] * 3 + [("fast", 18.6), ("laugh", 5.0), ("laugh", 5.0)]
+    seq = [
+        {"id": f"x{i}", "source": f"/w/s{i}.mp4", "start": 0.0, "end": end, "label": kind}
+        for i, (kind, end) in enumerate(spans)
+    ]
+    cands = [
+        {"id": "c1", "source": "/w/t1.mp4", "start": 0.0, "end": 15.0, "score": 90, "label": "fast"},
+        {"id": "c2", "source": "/w/t2.mp4", "start": 0.0, "end": 12.0, "score": 80, "label": "laugh"},
+        {"id": "c3", "source": "/w/t3.mp4", "start": 0.0, "end": 10.0, "score": 70, "label": "fast"},
+    ]  # fmt: skip
+    ends = {r["source"]: r["end"] for r in [*seq, *cands]} | {"/w/s0.mp4": 21.0}
+    p = session.Project(cands, seq, ops.Durations(ends, lambda _p: None), "", "key0")
+    fit = propose("Fit it", {"op": "fit_to", "seconds": 120})
+    text = "make it at least 2 minutes with an occasional funny moment between the action"
+    turn = session.Turn(FakeProvider([fit, fit]), p, text, reader=_Mixes())
+    turn.start()
+    assert turn.done.wait(10) and turn.status == "done", turn.error
+    event = turn.view()["events"][-1]
+    assert event["pace"]["spread"] and event["auto"]["reached"]
+    assert 120.0 <= event["length"] <= 138.0
+    assert proposing.FIT_LINE not in event["summary"]
+
+
+def test_a_fit_to_line_starts_with_the_prefix_the_fill_drops() -> None:
+    seq = [{"id": "x1", "source": A, "start": 0.0, "end": 88.6, "label": "start"}]
+    out = ops.apply_ops(seq, [{"op": "fit_to", "seconds": 120}], [LAUGH],
+                        ops.Durations({A: 300.0}, lambda _p: None))  # fmt: skip
+    assert out.error is None and out.adjustments
+    assert out.adjustments[-1].startswith(proposing.FIT_LINE)
 
 
 def test_the_changes_note_survives_the_fill_cut_of_a_long_summary() -> None:
