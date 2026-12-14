@@ -167,3 +167,18 @@ def test_the_first_broken_rule_wins_in_the_same_order() -> None:
 
 def test_ops_refuse_a_bool_time_like_the_ui() -> None:
     assert via_ops([row(end=True)]) == "moment h001: start and end must be numbers"
+
+
+@CALLERS
+def test_piece_of_is_kept_as_an_id_and_dropped_otherwise(check) -> None:
+    """#1780: the clip a tighten piece was cut from survives a save; a value that cannot be an
+    id is dropped, and a row without it (an old file) loads as before."""
+    rows = [
+        row(exact=True, piece_of="h001"),
+        row(id="h002", start=6.0, end=9.0, exact=True, piece_of="h001"),
+        row(id="h003", start=10.0, end=12.0, piece_of=7),
+        row(id="h004", start=13.0, end=15.0, piece_of="x" * 65),
+        row(id="h005", start=16.0, end=18.0),
+    ]
+    got = check(rows)
+    assert [r.get("piece_of") for r in got] == ["h001", "h001", None, None, None]

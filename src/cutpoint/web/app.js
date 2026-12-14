@@ -151,8 +151,9 @@ let dip = null; // {lap}: a Fade across a cut the spare player was not ready for
 
 // ---------- state helpers ----------
 
-// exact: a word splice of AI Chat, exported at exactly its edges and joined with hard cuts
-const pick = (s) => ({ id: s.id, source: s.source, start: s.start, end: s.end, label: s.label, ...(s.exact ? { exact: true } : {}), ...rowFlags(s) });
+// exact: a word splice of AI Chat, exported at exactly its edges and joined with hard cuts;
+// piece_of: the clip a tighten piece was cut from (AI Chat's fit_to removes the pieces as one)
+const pick = (s) => ({ id: s.id, source: s.source, start: s.start, end: s.end, label: s.label, ...(s.exact ? { exact: true } : {}), ...(typeof s.piece_of === 'string' ? { piece_of: s.piece_of } : {}), ...rowFlags(s) });
 // A row's own edge settings (#1467), kept only at the value that is not the default: smart_tail and
 // speech_aware false turn the smart tail and speech-aware cuts off for that clip (its toggle beside
 // Reset to moment); sticky_start / sticky_end true keep an edge the user dragged where it is.
@@ -2219,7 +2220,7 @@ function addSeg(id) {
   // removed since then shift it, which is simpler than tracking neighbours. New clips go last.
   const at = Math.min(d?.at ?? S.segments.length, S.segments.length);
   const exact = d ? d.exact : c.exact; // a word splice stays one when it is added back
-  S.segments.splice(at, 0, { id, source: c.source, start: d?.start ?? c.start, end: d?.end ?? c.end, label: d?.label ?? c.label ?? id, ...(exact ? { exact: true } : {}), ...rowFlags(d) });
+  S.segments.splice(at, 0, { id, source: c.source, start: d?.start ?? c.start, end: d?.end ?? c.end, label: d?.label ?? c.label ?? id, ...(exact ? { exact: true } : {}), ...rowFlags(d), ...(typeof d?.piece_of === 'string' ? { piece_of: d.piece_of } : {}) });
   delete S.drafts[id];
   renderAfterSeqChange();
   return at;
@@ -2228,7 +2229,7 @@ function addSeg(id) {
 /** Keep a removed clip's trim and index ``at`` for re-adding; a clip that is no moment is kept
  * whole, so the stage and the Removed list can still offer it after it leaves the sequence. */
 function keepDraft(seg, at) {
-  const exact = { ...(seg.exact ? { exact: true } : {}), ...rowFlags(seg) }; // and its own edge settings
+  const exact = { ...(seg.exact ? { exact: true } : {}), ...rowFlags(seg), ...(typeof seg.piece_of === 'string' ? { piece_of: seg.piece_of } : {}) }; // and its own edge settings and the clip it was tightened from
   S.drafts[seg.id] = cands().some((c) => c.id === seg.id)
     ? { start: seg.start, end: seg.end, label: seg.label, at, ...exact }
     : { source: seg.source, start: seg.start, end: seg.end, label: seg.label, at, ...exact };
