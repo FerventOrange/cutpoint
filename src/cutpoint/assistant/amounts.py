@@ -73,8 +73,9 @@ def tolerance(asked: float) -> float:
     return max(TOLERANCE_S, TOLERANCE * abs(asked))
 
 
-# How a fit_to length bounds the edit: "exact" (the op's default), or the turn's bound
-# (cutpoint.assistant.intent.BOUNDS) the chat copies onto the op (#1781)
+# How a fit_to length bounds the edit: "exact" (the op's default), or the bound the chat copies onto
+# the op for the turn's length (Proposing._bounded: exactly as about, a window's ends as at_least /
+# at_most) (#1781)
 FIT_BOUNDS = ("exact", "about", "at_most", "at_least")
 FIT_SLACK_S = 0.05  # a planned length this close past a soft edge of the window is in it
 

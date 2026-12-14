@@ -235,6 +235,31 @@ def test_a_window_goal_measures_its_low_end_with_fit_tos_tolerance(
     assert goal in msgs[1]["content"]
 
 
+@pytest.mark.parametrize("bound", ["about", "exactly"])
+@pytest.mark.parametrize(
+    ("seconds", "state", "fit"),
+    [
+        (117.0, "(within)", False),
+        (100.0, "(20 s short)", True),
+        (140.0, "(20 s over)", True),
+        (120.0, "(within)", False),
+        (116.5, "(within)", False),  # just inside the low edge of fit_to's window (116.35 s)
+        (116.0, "(4 s short)", True),
+        (120.5, "(1 s over)", True),  # past fit_to's slack above the target
+    ],
+)
+def test_an_about_goal_measures_with_fit_tos_tolerance(
+    bound: str, seconds: float, state: str, fit: bool
+) -> None:
+    """117 s for about 120 s is within fit_to's tolerance, which refuses it as already there: the
+    goal line says within and does not send the model to fit_to (#1816)."""
+    seq = [{"id": "w1", "source": A, "start": 0.0, "end": seconds, "label": "long"}]
+    table = context.MomentTable(list(CANDS), seq)
+    msgs = context.build_messages(table, [], "hi", context.budget(8192), target=120.0, bound=bound)
+    assert f"The sequence is {seconds:.0f} s now {state}" in msgs[1]["content"]
+    assert ("(fit_to does it)" in msgs[1]["content"]) is fit
+
+
 def test_a_sequence_over_a_lower_bound_has_met_it() -> None:
     table = context.MomentTable(list(CANDS), list(SEQ))  # 24 s
     plan = context.budget(8192)
