@@ -313,6 +313,81 @@ def test_kills_uncredited_stays_quiet(ev: dict[str, Any], hl: dict[str, Any]) ->
     assert selfcheck.kills_uncredited(hl, ev) == []
 
 
+def _two_sources(
+    kills_a: list[dict[str, Any]], mentions: dict[str, int]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Sources a.mp4 and b.mp4; ``mentions`` the vision kill descriptions per file."""
+    vlm = [
+        {"kind": "vlm", "source": f"D:/v/{n}", "description": "He killed two players"}
+        for n, k in mentions.items()
+        for _ in range(k)
+    ]
+    kills = [{**k, "source": "D:/v/a.mp4"} for k in kills_a]
+    ev = ev_of(events=[*kills, *vlm])
+    ev["sources"] = ["D:/v/a.mp4", "D:/v/b.mp4"]
+    hl = hl_of()
+    hl["sources"] = [{"path": "D:/v/a.mp4"}, {"path": "D:/v/b.mp4"}]
+    return hl, ev
+
+
+def test_kills_uncredited_names_a_source_whose_feed_read_no_kills_beside_a_credited_one() -> None:
+    hl, ev = _two_sources([kill(True)], {"b.mp4": 10})
+    found = selfcheck.kills_uncredited(hl, ev)
+    assert codes(found) == ["kills_uncredited"]
+    assert "b.mp4" in found[0]["message"] and "10 kill(s)" in found[0]["message"]
+    assert found[0]["files"] == ["D:/v/b.mp4"]
+    assert "player_tags" not in found[0]["hint"]
+    ev["settings"]["ocr"]["tags"] = ["me"]
+    assert selfcheck.feed_state({**ev, "stats": {"ocr": {"a.mp4": stat(500, 1.0)}}}, hl) == "read"
+
+
+def test_kills_uncredited_stays_quiet_for_a_source_under_the_vlm_threshold() -> None:
+    hl, ev = _two_sources([kill(True)], {"b.mp4": 9})
+    assert selfcheck.kills_uncredited(hl, ev) == []
+
+
+def test_kills_uncredited_names_every_source_whose_feed_read_no_kills() -> None:
+    hl, ev = _two_sources([], {"a.mp4": 10, "b.mp4": 12})
+    found = selfcheck.kills_uncredited(hl, ev)
+    assert codes(found) == ["kills_uncredited"] and "a.mp4, b.mp4" in found[0]["message"]
+    assert "22 kill(s)" in found[0]["message"]
+    assert found[0]["files"] == ["D:/v/a.mp4", "D:/v/b.mp4"]
+
+
+def test_kills_uncredited_names_the_feed_when_mentions_are_thin_across_sources() -> None:
+    hl, ev = _two_sources([], {"a.mp4": 6, "b.mp4": 6})
+    found = selfcheck.kills_uncredited(hl, ev)
+    assert codes(found) == ["kills_uncredited"] and "a.mp4, b.mp4" in found[0]["message"]
+    assert "12 kill(s)" in found[0]["message"] and "player_tags" not in found[0]["hint"]
+    assert found[0]["files"] == ["D:/v/a.mp4", "D:/v/b.mp4"]
+
+
+def test_kills_uncredited_adds_the_player_tags_advice_for_few_uncredited_kills() -> None:
+    hl, ev = _two_sources([kill() for _ in range(3)], {"a.mp4": 10, "b.mp4": 10})
+    found = selfcheck.kills_uncredited(hl, ev)
+    assert found[0]["files"] == ["D:/v/b.mp4"] and "player_tags" in found[0]["hint"]
+
+
+def test_kills_uncredited_tells_same_named_sources_apart() -> None:
+    vlm = [
+        {"kind": "vlm", "source": "D:/x/clip.mp4", "description": "He killed two players"}
+        for _ in range(10)
+    ]
+    ev = ev_of(events=[{**kill(True), "source": "D:/y/clip.mp4"}, *vlm])
+    ev["sources"] = ["D:/x/clip.mp4", "D:/y/clip.mp4"]
+    hl = hl_of()
+    hl["sources"] = [{"path": p} for p in ev["sources"]]
+    found = selfcheck.kills_uncredited(hl, ev)
+    assert codes(found) == ["kills_uncredited"] and found[0]["files"] == ["D:/x/clip.mp4"]
+
+
+def test_kills_uncredited_adds_the_player_tags_advice_when_other_kills_are_uncredited() -> None:
+    hl, ev = _two_sources([kill() for _ in range(5)], {"b.mp4": 10})
+    found = selfcheck.kills_uncredited(hl, ev)
+    assert codes(found) == ["kills_uncredited"] and found[0]["files"] == ["D:/v/b.mp4"]
+    assert "HUD preset" in found[0]["hint"] and "player_tags" in found[0]["hint"]
+
+
 def test_kills_uncredited_skips_an_old_file() -> None:
     assert selfcheck.kills_uncredited(hl_of(), {}) == []
 
@@ -843,3 +918,18 @@ def test_feed_no_kills_skips_other_styles_and_older_files() -> None:
     )
     older = {"a.mp4": {"frames": 100, "menu_frames": 0}}
     assert no_kills(older, banners(6)) == []
+
+
+def test_feed_state_not_read_when_the_feed_parsed_no_kills_but_the_vision_model_saw_many() -> None:
+    region = {"label": "feed", "lines": 40}
+    stats = {"a.mp4": {"feed_regions": {"r": region}}}
+    hl = {"style_base": "gaming"}
+
+    def vlm(n: int) -> list[dict[str, Any]]:
+        return [{"kind": "vlm", "description": "He killed a player"} for _ in range(n)]
+
+    many = selfcheck.KILLS_MIN_VLM_MENTIONS
+    assert selfcheck.feed_state(ev_of(stats, vlm(many)), hl) == "not_read"
+    assert selfcheck.feed_state(ev_of(stats, vlm(many - 1)), hl) == "read"
+    assert selfcheck.feed_state(ev_of(stats, [kill(), *vlm(many * 3)]), hl) == "read"
+    assert selfcheck.feed_state(ev_of(stats, vlm(many), tags=None), hl) == "no_tags"

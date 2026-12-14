@@ -463,11 +463,54 @@ def feed_missing(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]
     ]
 
 
+def _feed_read_no_kills(ev: dict[str, Any]) -> bool:
+    """The feed parsed no kill event although the vision model's descriptions mention at least
+    :data:`KILLS_MIN_VLM_MENTIONS` kills (shared by ``feed_state`` and ``kills_uncredited``)."""
+    read = any(
+        isinstance(e, dict) and e.get("kind") == "ocr" and e.get("type") in KILL_TYPES
+        for e in ev.get("events") or []
+    )
+    return not read and sum(_vlm_kills(ev).values()) >= KILLS_MIN_VLM_MENTIONS
+
+
+def _feed_no_kills_sources(ev: dict[str, Any], paths: dict[str, str]) -> Counter[str]:
+    """The vision kill mentions of each source (OCR stats key, ``paths``: :func:`_key_paths`)
+    that has no OCR kill event although its descriptions mention at least
+    :data:`KILLS_MIN_VLM_MENTIONS` kills."""
+    keys = {p: k for k, p in paths.items()}
+    read: set[str] = set()
+    told: Counter[str] = Counter()
+    for e in ev.get("events") or []:
+        if not isinstance(e, dict):
+            continue
+        src = str(e.get("source"))
+        key = keys.get(src, _name(src))
+        if e.get("kind") == "ocr" and e.get("type") in KILL_TYPES:
+            read.add(key)
+        elif e.get("kind") == "vlm" and KILL_WORDS.search(str(e.get("description") or "")):
+            told[key] += 1
+    return Counter({k: c for k, c in told.items() if k not in read and c >= KILLS_MIN_VLM_MENTIONS})
+
+
+def _vlm_kills_per_key(ev: dict[str, Any], paths: dict[str, str]) -> Counter[str]:
+    """The VLM descriptions that mention a kill per OCR stats key of their source."""
+    keys = {p: k for k, p in paths.items()}
+    return Counter(
+        keys.get(str(e.get("source")), _name(str(e.get("source"))))
+        for e in ev.get("events") or []
+        if isinstance(e, dict)
+        and e.get("kind") == "vlm"
+        and KILL_WORDS.search(str(e.get("description") or ""))
+    )
+
+
 def feed_state(ev: dict[str, Any] | None, hl: dict[str, Any] | None) -> str:
     """Whether the kill feed was read, for the AI Chat, from what the analysis recorded: ``none``
     (not a gameplay or funny analysis, and no feed region recorded: kills are no concern), ``""`` (no events.json), ``no_tags``
     (``player_tags`` unset: no kill can be credited to the player), ``not_read`` (no feed region
-    with lines, or the self-checks ``feed_missing``, ``feed_quiet`` or ``feed_no_kills`` found it) or ``read``."""
+    with lines, the self-checks ``feed_missing``, ``feed_quiet`` or ``feed_no_kills`` found it, or
+    the feed parsed no kill although the vision model's descriptions mention many: see
+    :func:`_feed_read_no_kills`) or ``read``."""
     if not isinstance(hl, dict):
         return "none"
     # a gameplay project re-ranked to another style (rerank writes its base) keeps its feed
@@ -486,6 +529,8 @@ def feed_state(ev: dict[str, Any] | None, hl: dict[str, Any] | None) -> str:
         {f.get("code") for f in found if isinstance(f, dict)} if isinstance(found, list) else set()
     )
     if codes & {"feed_quiet", "feed_no_kills", "feed_missing"}:
+        return "not_read"
+    if _feed_read_no_kills(ev):
         return "not_read"
     for stat in _ocr_stats(ev).values():
         for region in _dict(stat.get("feed_regions")).values():
@@ -511,26 +556,45 @@ def kills_uncredited(hl: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, A
     for c in hl.get("candidates") or []:
         n = _dict(_dict(c.get("signals")).get("events")).get("player_kills")
         credited += n if isinstance(n, int) and not isinstance(n, bool) else 0
-    if credited:
+    paths = _key_paths(ev)
+    silent = _feed_no_kills_sources(ev, paths)  # per source: kept when another is credited
+    if not silent and _feed_read_no_kills(ev):  # thin spread: no kill read in the project
+        silent = _vlm_kills_per_key(ev, paths)
+    if credited and not silent:
         return []
-    told = sum(_vlm_kills(ev).values())
-    if len(read) < KILLS_MIN_READ and told < KILLS_MIN_VLM_MENTIONS:
-        return []
-    if not read:
+    if silent:
+        hint = (
+            "Check the kill feed region in the HUD preset: the feed may be missing from the "
+            "preset, misread, or hidden by an overlay such as a webcam or chat; or copy the "
+            "`feed` region from the `proposal.json` of `cutpoint events <project> "
+            "--discover-regions` into the preset (see feed_quiet and feed_no_kills); a game "
+            "that shows the player's kills in a popup near the centre needs that region "
+            "labelled player_popup"
+        )
+        elsewhere = sum(_vlm_kills(ev).values()) - sum(silent.values())
+        if (
+            not credited
+            and read
+            and (len(read) >= KILLS_MIN_READ or elsewhere >= KILLS_MIN_VLM_MENTIONS)
+        ):  # other sources read kills, none credited
+            hint += (
+                "; the kills other sources read are credited to nobody: check player_tags in "
+                "config.json against the name in the kill feed"
+            )
         return [
             _finding(
                 "kills_uncredited",
-                "The kill feed region read no kills although the vision model's descriptions "
-                f"mention {told} kill(s), so there was nothing to credit to {', '.join(tags)}",
-                "Check the kill feed region in the HUD preset: the feed may be missing from the "
-                "preset, misread, or hidden by an overlay such as a webcam or chat; or copy the "
-                "`feed` region from the `proposal.json` of `cutpoint events <project> "
-                "--discover-regions` into the preset (see feed_quiet and feed_no_kills); a game "
-                "that shows the player's kills in a popup near the centre needs that region "
-                "labelled player_popup",
-                _source_paths(hl, ev, [_name(str(s)) for s in ev.get("sources") or []]),
+                "The kill feed region read no kills in "
+                + ", ".join(_shown(k, paths) for k in silent)
+                + f" although the vision model's descriptions mention {sum(silent.values())} "
+                f"kill(s) there, so there was nothing to credit to {', '.join(tags)}",
+                hint,
+                _key_files(hl, ev, silent, paths),
             )
         ]
+    told = sum(_vlm_kills(ev).values())
+    if len(read) < KILLS_MIN_READ and told < KILLS_MIN_VLM_MENTIONS:
+        return []
     seen = (
         f"the feed read {len(read)} kill(s)"
         if len(read) >= KILLS_MIN_READ
