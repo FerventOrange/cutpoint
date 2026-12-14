@@ -286,6 +286,12 @@ class RepeatLimitError(ProviderError):
 _REPEAT_LIMIT = re.compile(r"token repeat limit", re.IGNORECASE)
 
 
+class RepeatAbortedError(ProviderError):
+    """The final failure after :class:`RepeatLimitError` twice, with a neutral message: the
+    provider also serves the vision rater and the dialogue step, so the AI Chat turn adds its
+    own hint (:meth:`cutpoint.assistant.session.Turn._run`)."""
+
+
 class CancelledError(ProviderError):
     """The turn was cancelled while the reply came in; the request was closed."""
 
@@ -710,10 +716,7 @@ def _arguments(raw: Any) -> tuple[dict[str, Any], str | None]:
     return raw, None
 
 
-_REPEAT_MESSAGE = (
-    "The local model got stuck repeating itself, so Ollama stopped the reply. "
-    "Try again, or reword your message."
-)
+_REPEAT_MESSAGE = "The local model got stuck repeating itself, so Ollama stopped the reply."
 
 _TOOL_CALL_MESSAGE = (
     "The local model wrote a tool call Ollama could not read{}. Try again, "
@@ -866,7 +869,7 @@ class OllamaProvider:
             if cancelled is not None and cancelled():
                 raise CancelledError("cancelled") from err
             if deterministic:  # the same request at temperature 0 would abort again
-                raise ProviderError(_REPEAT_MESSAGE) from err
+                raise RepeatAbortedError(_REPEAT_MESSAGE) from err
             logger.info("assistant: Ollama stopped a repeating reply; asking again")
             logger.debug("assistant: repeat limit error: %s", err)
         try:
@@ -874,7 +877,7 @@ class OllamaProvider:
         except RepeatLimitError as err:
             logger.info("assistant: Ollama stopped a repeating reply again")
             logger.debug("assistant: repeat limit error: %s", err)
-            raise ProviderError(_REPEAT_MESSAGE) from err
+            raise RepeatAbortedError(_REPEAT_MESSAGE) from err
 
     def _chat_parsed(
         self,

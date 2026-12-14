@@ -31,7 +31,8 @@ def test_two_repeat_limit_aborts_fail_with_a_readable_message(monkeypatch, bad) 
         provider().chat(HI, tools=toolcalls.TOOLS)
     assert len(sent) == 2
     text = str(info.value)
-    assert "stuck repeating itself" in text and "Try again" in text and "reword" in text
+    assert isinstance(info.value, providers.RepeatAbortedError)
+    assert "stuck repeating itself" in text and "Try again" not in text  # the chat adds it
     assert "token repeat limit" not in text and "aborted" not in text
 
 
@@ -51,6 +52,7 @@ def test_a_turn_ends_with_the_readable_message_after_two_aborts(monkeypatch) -> 
     turn = run(p, "make it shorter")
     assert turn.status == "failed"
     assert "stuck repeating itself" in (turn.error or "")
+    assert "Try again, or reword your message." in (turn.error or "")
     assert "token repeat limit" not in (turn.error or "")
 
 
