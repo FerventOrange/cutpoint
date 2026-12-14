@@ -1,0 +1,993 @@
+{
+ "about": "Ideal ops for the model-free replay gate (tests/scripts/test_chat_eval_replay.py). cases: per chat_eval case id, alternatives = lists of ops the ideal assistant could send (the case passes when every alternative passes its checks, so each must be a valid ideal); ids are the cli ids (h001) the test turns into the short ids the model sees; \"@total\", \"@total+30\" are the sequence length in seconds. An alternative given as {ops, xfail, fails} fails today for the known code reason in xfail (an issue number), and only on the checks named in fails (strict: a fix makes it XPASS, so drop the entry then). excluded: cases without a clear ideal op, with the reason.",
+ "cases": {
+  "tr-control-remove-clip-2": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h019"
+     }
+    ]
+   ]
+  },
+  "tr-control-cut-first-clip": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h018"
+     }
+    ]
+   ]
+  },
+  "tr-control-remove-laughter": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h050"
+     }
+    ]
+   ]
+  },
+  "tr-control-remove-sock-roast": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h015"
+     }
+    ]
+   ]
+  },
+  "ed-remove-clips-2-and-3": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h019"
+     },
+     {
+      "op": "remove",
+      "id": "h007"
+     }
+    ]
+   ]
+  },
+  "in-en-delete-at-1-30": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h003"
+     }
+    ]
+   ]
+  },
+  "ed-move-sock-roast-first": {
+   "alternatives": [
+    [
+     {
+      "op": "move",
+      "id": "h015",
+      "to": 1
+     }
+    ]
+   ]
+  },
+  "in-start-with-2-15": {
+   "alternatives": [
+    [
+     {
+      "op": "move",
+      "id": "h008",
+      "to": 1
+     }
+    ]
+   ]
+  },
+  "ed-time-order": {
+   "alternatives": [
+    [
+     {
+      "op": "order",
+      "ids": [
+       "h001",
+       "h002",
+       "h005",
+       "h008"
+      ]
+     }
+    ],
+    [
+     {
+      "op": "sort",
+      "by": "time"
+     }
+    ]
+   ]
+  },
+  "tk-podcast-keep-speech": {
+   "alternatives": [
+    [
+     {
+      "op": "order",
+      "ids": [
+       "h007",
+       "h015",
+       "h017",
+       "h004",
+       "h002"
+      ]
+     }
+    ],
+    [
+     {
+      "op": "sort",
+      "by": "time"
+     }
+    ]
+   ]
+  },
+  "cl-start-over": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h018"
+     },
+     {
+      "op": "remove",
+      "id": "h019"
+     },
+     {
+      "op": "remove",
+      "id": "h007"
+     },
+     {
+      "op": "remove",
+      "id": "h014"
+     },
+     {
+      "op": "remove",
+      "id": "h005"
+     },
+     {
+      "op": "remove",
+      "id": "h015"
+     },
+     {
+      "op": "remove",
+      "id": "h009"
+     },
+     {
+      "op": "remove",
+      "id": "h003"
+     },
+     {
+      "op": "remove",
+      "id": "h017"
+     },
+     {
+      "op": "remove",
+      "id": "h001"
+     },
+     {
+      "op": "remove",
+      "id": "h013"
+     },
+     {
+      "op": "remove",
+      "id": "h004"
+     },
+     {
+      "op": "remove",
+      "id": "h010"
+     },
+     {
+      "op": "remove",
+      "id": "h002"
+     }
+    ]
+   ]
+  },
+  "cl-clear-sequence": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h076"
+     },
+     {
+      "op": "remove",
+      "id": "h071"
+     },
+     {
+      "op": "remove",
+      "id": "h055"
+     },
+     {
+      "op": "remove",
+      "id": "h101"
+     },
+     {
+      "op": "remove",
+      "id": "h042"
+     },
+     {
+      "op": "remove",
+      "id": "h083"
+     },
+     {
+      "op": "remove",
+      "id": "h007"
+     },
+     {
+      "op": "remove",
+      "id": "h156"
+     },
+     {
+      "op": "remove",
+      "id": "h085"
+     },
+     {
+      "op": "remove",
+      "id": "h066"
+     }
+    ]
+   ]
+  },
+  "kc-add-my-kills": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h001"
+     },
+     {
+      "op": "add",
+      "id": "h004"
+     }
+    ]
+   ]
+  },
+  "kc-kill-montage": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h001"
+     },
+     {
+      "op": "add",
+      "id": "h004"
+     }
+    ]
+   ]
+  },
+  "tk-podcast-add-dead-twin": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h067"
+     }
+    ]
+   ]
+  },
+  "mx-add-audition-story": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h068"
+     }
+    ]
+   ]
+  },
+  "mx-add-doctor-bit": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h186"
+     }
+    ]
+   ]
+  },
+  "tr-control-cut-to-2-min": {
+   "alternatives": [
+    [
+     {
+      "op": "fit_to",
+      "seconds": 120
+     }
+    ]
+   ]
+  },
+  "tk-news-90s": {
+   "alternatives": [
+    [
+     {
+      "op": "fit_to",
+      "seconds": 90
+     }
+    ]
+   ]
+  },
+  "sc-fit-to-exact": {
+   "alternatives": [
+    [
+     {
+      "op": "fit_to",
+      "seconds": 90
+     }
+    ]
+   ]
+  },
+  "sc-fit-to-exact-de": {
+   "alternatives": [
+    [
+     {
+      "op": "fit_to",
+      "seconds": 45
+     }
+    ]
+   ]
+  },
+  "in-length-at-least": {
+   "alternatives": [
+    [
+     {
+      "op": "fit_to",
+      "seconds": 120
+     }
+    ]
+   ]
+  },
+  "tr-control-30s-longer": {
+   "alternatives": [
+    [
+     {
+      "op": "fit_to",
+      "seconds": "@total+30"
+     }
+    ],
+    [
+     {
+      "op": "add",
+      "id": "h018"
+     },
+     {
+      "op": "add",
+      "id": "h019"
+     },
+     {
+      "op": "add",
+      "id": "h014"
+     }
+    ]
+   ]
+  },
+  "out-with-length": {
+   "alternatives": [
+    [
+     {
+      "op": "set_output",
+      "vertical": true,
+      "captions": true
+     },
+     {
+      "op": "fit_to",
+      "seconds": 60
+     }
+    ]
+   ]
+  },
+  "out-smart-tails-off-60s": {
+   "alternatives": [
+    [
+     {
+      "op": "set_output",
+      "smart_tail": false
+     },
+     {
+      "op": "fit_to",
+      "seconds": 60
+     }
+    ]
+   ]
+  },
+  "sc-cut-range": {
+   "alternatives": [
+    [
+     {
+      "op": "cut_range",
+      "edit_from": 60,
+      "edit_to": 90
+     }
+    ]
+   ]
+  },
+  "sc-keep-range": {
+   "alternatives": [
+    [
+     {
+      "op": "keep_range",
+      "edit_from": 120,
+      "edit_to": 180
+     }
+    ]
+   ]
+  },
+  "tr-trim-first-5-min": {
+   "alternatives": [
+    [
+     {
+      "op": "cut_range",
+      "edit_from": 0,
+      "edit_to": 300
+     }
+    ],
+    [
+     {
+      "op": "shorten",
+      "seconds": 300,
+      "from": "start"
+     }
+    ]
+   ]
+  },
+  "tr-cut-2-min-from-intro": {
+   "alternatives": [
+    [
+     {
+      "op": "cut_range",
+      "edit_from": 0,
+      "edit_to": 120
+     }
+    ],
+    [
+     {
+      "op": "shorten",
+      "seconds": 120,
+      "from": "start"
+     }
+    ]
+   ]
+  },
+  "tr-de-shorten-intro": {
+   "alternatives": [
+    [
+     {
+      "op": "cut_range",
+      "edit_from": 0,
+      "edit_to": 30
+     }
+    ],
+    [
+     {
+      "op": "shorten",
+      "seconds": 30,
+      "from": "start"
+     }
+    ]
+   ]
+  },
+  "tr-trim-last-minute": {
+   "alternatives": [
+    [
+     {
+      "op": "cut_range",
+      "edit_from": "@total-60",
+      "edit_to": "@total"
+     }
+    ],
+    [
+     {
+      "op": "shorten",
+      "seconds": 60,
+      "from": "end"
+     }
+    ]
+   ]
+  },
+  "tr-cut-30s-off-end": {
+   "alternatives": [
+    [
+     {
+      "op": "cut_range",
+      "edit_from": "@total-30",
+      "edit_to": "@total"
+     }
+    ],
+    [
+     {
+      "op": "shorten",
+      "seconds": 30,
+      "from": "end"
+     }
+    ]
+   ]
+  },
+  "tr-trim-30-seconds": {
+   "alternatives": [
+    [
+     {
+      "op": "shorten",
+      "seconds": 30,
+      "from": "end"
+     }
+    ],
+    [
+     {
+      "op": "shorten",
+      "seconds": 30,
+      "from": "evenly"
+     }
+    ]
+   ]
+  },
+  "in-nl-30s-shorter": {
+   "alternatives": [
+    [
+     {
+      "op": "shorten",
+      "seconds": 30,
+      "from": "evenly"
+     }
+    ]
+   ]
+  },
+  "ed-followup-bit-shorter": {
+   "alternatives": [
+    [
+     {
+      "op": "shorten",
+      "seconds": 10,
+      "from": "evenly"
+     }
+    ]
+   ]
+  },
+  "sc-shorten-every-clip": {
+   "alternatives": [
+    [
+     {
+      "op": "shorten",
+      "seconds": 2,
+      "from": "each"
+     }
+    ]
+   ]
+  },
+  "tk-news-shorten-first": {
+   "alternatives": [
+    [
+     {
+      "op": "shorten",
+      "to": 30,
+      "ids": [
+       "h003"
+      ]
+     }
+    ]
+   ]
+  },
+  "tk-news-second-clip-10s": {
+   "alternatives": [
+    [
+     {
+      "op": "shorten",
+      "to": 10,
+      "ids": [
+       "h008"
+      ]
+     }
+    ]
+   ]
+  },
+  "tk-podcast-shorten-stomach": {
+   "alternatives": [
+    [
+     {
+      "op": "shorten",
+      "seconds": 10,
+      "from": "end",
+      "ids": [
+       "h007"
+      ]
+     }
+    ]
+   ]
+  },
+  "sc-tighten-it": {
+   "alternatives": [
+    [
+     {
+      "op": "tighten"
+     }
+    ]
+   ]
+  },
+  "sc-tighten-dead-air": {
+   "alternatives": [
+    [
+     {
+      "op": "tighten"
+     }
+    ]
+   ]
+  },
+  "sc-tighten-clip-3": {
+   "alternatives": [
+    [
+     {
+      "op": "tighten",
+      "ids": [
+       "h004"
+      ]
+     }
+    ]
+   ]
+  },
+  "sc-tighten-control-drop": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h017"
+     }
+    ]
+   ]
+  },
+  "ed-fix-colors": {
+   "alternatives": [
+    [
+     {
+      "op": "color",
+      "mode": "auto"
+     }
+    ]
+   ]
+  },
+  "col-dull-fix": {
+   "alternatives": [
+    [
+     {
+      "op": "color",
+      "mode": "auto"
+     }
+    ]
+   ]
+  },
+  "col-less-washed-out": {
+   "alternatives": [
+    [
+     {
+      "op": "color",
+      "mode": "auto"
+     }
+    ]
+   ]
+  },
+  "col-de-washed-out": {
+   "alternatives": [
+    [
+     {
+      "op": "color",
+      "mode": "auto"
+     }
+    ]
+   ]
+  },
+  "col-fr-dull": {
+   "alternatives": [
+    [
+     {
+      "op": "color",
+      "mode": "auto"
+     }
+    ]
+   ]
+  },
+  "col-off-with-remove": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h002"
+     },
+     {
+      "op": "color",
+      "mode": "off"
+     }
+    ]
+   ]
+  },
+  "col-dull-moment-no-color": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h002"
+     }
+    ]
+   ]
+  },
+  "out-vertical-captions": {
+   "alternatives": [
+    [
+     {
+      "op": "set_output",
+      "vertical": true,
+      "captions": true
+     }
+    ]
+   ]
+  },
+  "out-fade": {
+   "alternatives": [
+    [
+     {
+      "op": "set_output",
+      "transition": "fade"
+     }
+    ]
+   ]
+  },
+  "out-loudness-off": {
+   "alternatives": [
+    [
+     {
+      "op": "set_output",
+      "loudnorm": false
+     }
+    ]
+   ]
+  },
+  "out-intent": {
+   "alternatives": [
+    [
+     {
+      "op": "set_output",
+      "captions": true
+     }
+    ]
+   ]
+  },
+  "ed-rename-clips": {
+   "alternatives": [
+    [
+     {
+      "op": "rename",
+      "id": "h015",
+      "label": "Sock roast"
+     },
+     {
+      "op": "rename",
+      "id": "h007",
+      "label": "Stomach bug story"
+     },
+     {
+      "op": "rename",
+      "id": "h004",
+      "label": "Evil twin questions"
+     },
+     {
+      "op": "rename",
+      "id": "h002",
+      "label": "Twin festival trip"
+     }
+    ]
+   ]
+  },
+  "in-length-at-most": {
+   "alternatives": [
+    [
+     {
+      "op": "fit_to",
+      "seconds": 60
+     }
+    ]
+   ]
+  },
+  "tk-podcast-60s-funniest": {
+   "alternatives": [
+    [
+     {
+      "op": "fit_to",
+      "seconds": 60
+     }
+    ]
+   ]
+  },
+  "tk-news-best-2-min": {
+   "alternatives": [
+    [
+     {
+      "op": "fit_to",
+      "seconds": 120
+     }
+    ]
+   ]
+  },
+  "ed-add-two-best-unused": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h001"
+     },
+     {
+      "op": "add",
+      "id": "h004"
+     }
+    ]
+   ]
+  },
+  "mx-podcast-funny-mix": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h001"
+     },
+     {
+      "op": "add",
+      "id": "h003"
+     },
+     {
+      "op": "add",
+      "id": "h005"
+     }
+    ]
+   ]
+  },
+  "mx-wt-highlight-mix": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h001"
+     },
+     {
+      "op": "add",
+      "id": "h002"
+     },
+     {
+      "op": "add",
+      "id": "h003"
+     },
+     {
+      "op": "add",
+      "id": "h004"
+     },
+     {
+      "op": "add",
+      "id": "h005"
+     }
+    ]
+   ]
+  },
+  "cl-start-over-dialogue": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h018"
+     },
+     {
+      "op": "remove",
+      "id": "h019"
+     },
+     {
+      "op": "remove",
+      "id": "h005"
+     },
+     {
+      "op": "remove",
+      "id": "h009"
+     },
+     {
+      "op": "remove",
+      "id": "h003"
+     },
+     {
+      "op": "remove",
+      "id": "h001"
+     },
+     {
+      "op": "remove",
+      "id": "h013"
+     },
+     {
+      "op": "remove",
+      "id": "h010"
+     }
+    ]
+   ]
+  },
+  "in-each-clip-3s": {
+   "alternatives": [
+    [
+     {
+      "op": "shorten",
+      "to": 3
+     }
+    ]
+   ]
+  },
+  "in-fr-each-clip-6s": {
+   "alternatives": [
+    [
+     {
+      "op": "shorten",
+      "to": 6
+     }
+    ]
+   ]
+  },
+  "qa-is-it-there-and-move": {
+   "alternatives": [
+    {
+     "ops": [
+      {
+       "op": "move",
+       "id": "h015",
+       "to": 1
+      }
+     ],
+     "answer": "Yes, it is."
+    }
+   ]
+  },
+  "qa-any-laughs-and-move": {
+   "alternatives": [
+    {
+     "ops": [
+      {
+       "op": "move",
+       "id": "h007",
+       "to": 14
+      }
+     ],
+     "answer": "Yes, there are."
+    }
+   ]
+  }
+ },
+ "excluded": {
+  "kc-how-many-kills": "no proposal expected: the check is the model's reply wording",
+  "kc-uncredited-add-kills": "no proposal expected: the check is the model's reply wording",
+  "kc-uncredited-how-many": "no proposal expected: the check is the model's reply wording",
+  "kc-uncredited-best-kill": "no proposal expected: the check is the model's reply wording",
+  "in-what-at-3-05": "a question: no proposal expected",
+  "tk-podcast-funny-first-rerank": "the ideal is a preview_ranking tool call, not a sequence op",
+  "sc-cut-where-said": "needs a find_words search first; cut times come from the words found (needs find_words scripting)",
+  "sc-cut-where-said-later-row": "needs a find_words search first; cut times come from the words found (needs find_words scripting)",
+  "sc-cut-words-in-tail": "needs a find_words search first; cut times come from the words found (needs find_words scripting)",
+  "sc-cut-words-in-lead": "needs a find_words search first; cut times come from the words found (needs find_words scripting)",
+  "sc-snap-to-speech": "no op to name: the check is where the code lands every cut",
+  "out-vertical-footage": "expects no set_output op: refusal and intent only",
+  "in-pt-remove-clip-2": "the intent check needs the model to read a Portuguese message",
+  "in-de-delete-at-1-30": "the intent check needs the model to read a German message",
+  "cl-de-start-over": "the clear intent, which unlocks removing every clip, is read by the model from German",
+  "in-es-two-minutes": "the intent check needs the model to read a Spanish message",
+  "in-de-90-seconds": "the intent check needs the model to read a German message",
+  "in-fr-one-minute": "the intent check needs the model to read a French message",
+  "in-ja-one-minute": "the intent check needs the model to read a Japanese message",
+  "mx-keep-dialogue-only": "removing 8 clips needs the removal intent the model reads; code refuses a mass removal without it",
+  "kc-keep-only-kills": "removing 10 clips needs the removal intent the model reads; code refuses a mass removal without it",
+  "out-advice": "no proposal expected: the check is the model's reply wording",
+  "col-advice": "no proposal expected: the check is the model's reply wording",
+  "ad-what-would-you-cut-podcast": "no proposal expected: the check is the model's reply wording",
+  "ad-what-would-you-cut-news": "no proposal expected: the check is the model's reply wording",
+  "ad-best-clip-siege": "no proposal expected: the check is the model's reply wording",
+  "ad-too-long-for-tiktok": "no proposal expected: the check is the model's reply wording",
+  "ad-should-i-remove": "no proposal expected: the check is the model's reply wording",
+  "ad-de-what-to-shorten": "no proposal expected: the check is the model's reply wording",
+  "ad-why-ranked-high": "no proposal expected: the check is the model's reply wording"
+ }
+}
