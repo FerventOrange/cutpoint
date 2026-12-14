@@ -1178,6 +1178,63 @@ def outputs(text: str) -> bool:
     return bool(_OUTPUTS.search(text))
 
 
+# The words that name each set_output field (#1821), for :func:`output_fields`. They are
+# broad on purpose: a word that may name a setting keeps it (a field the user asked for and
+# lost is worse than one kept that nobody asked for). "vertical" here is any ("the vertical
+# drop" keeps the field), a "fade" any fade, "talk" or "words" the speech, "ends" the tails
+_FIELD_WORDS = {
+    "vertical": r"vertical\w*|9:16|16:9|9 ?(?:x|by|\u00d7) ?16|4:5|1:1|portrait|landscape"
+    r"|horizontal\w*|widescreen|aspect(?:[ -]ratio)?|square|upright|orientation|reels?|stories"
+    r"|tall|mobile|phones?",
+    "captions": r"caption\w*|subtitl\w*|subs|cc|closed[ -]captions?|on[ -]screen text"
+    r"|text on (?:the )?screen|burn(?:ed|t)?[ -]in",
+    "loudnorm": r"loud\w*|normali[sz]\w*|lufs|volume|audio|sound\w*|level\w*|quiet\w*"
+    r"|balanc\w*|even(?:ed)? (?:\w+ )?out|mix\w*|db",
+    "transition": r"transition\w*|(?:cross[ -]?)?fad(?:e|es|ed|ing)|crossfad\w*|dissolv\w*"
+    r"|wipes?|(?:hard|straight|plain|simple|jump)[ -]cuts?|cuts? between|joins?|smooth\w*"
+    r"|abrupt\w*",
+    "smart_tail": r"smart\w*|tails?|endings?|ends?|ended|finish\w*|abrupt\w*|natural\w*"
+    r"|ring(?:s|ing)?[ -]?outs?|play(?:s|ing)? out|breathe|trail\w*|cut short"
+    r"|too (?:early|soon)|mid-\w+",
+    "speech_aware": r"speech\w*|aware|speak\w*|spoken|talk\w*|sentences?|words?|dialogue"
+    r"|voices?|mid[ -](?:sentence|word|speech)|cut(?:s|ting)? (?:\w+ )?off",
+}
+# a hyphen is no word's edge here: "speech-aware" names speech_aware, "smart-tails" smart_tail
+_FIELDS = {k: re.compile(rf"(?<!\w)(?:{w})(?!\w)", re.I) for k, w in _FIELD_WORDS.items()}
+# Words that leave the settings to the model: a platform ("for tiktok", "youtube shorts"), the
+# settings as a whole ("the export settings", "the best options"), or an earlier turn ("what
+# you suggested", "same as before", "yes, and make it vertical"): its settings are not in this
+# message
+_OPEN_OUTPUT = re.compile(
+    r"(?<![\w-])(?:tik[ -]?tok|shorts|instagram|insta|youtube|platforms?|settings?|options?"
+    r"|presets?|suggest\w*|mention\w*|recommend\w*|propos\w*|before|last (?:time|one)"
+    r"|same as|yes|yeah|ok(?:ay)?|sure)(?![\w-])",
+    re.I,
+)
+# A message (or part of it) in another language, whose setting words the English words above
+# miss ("vertical, mit Untertiteln"): a letter outside ASCII, or a common function word of
+# German, French, Spanish, Italian, Dutch or Portuguese, whole ("con" and "com" as words only)
+_OTHER_LANGUAGE = re.compile(
+    r"[^\W\d_a-zA-Z]|(?<![\w-])(?:mit|und|ohne|bitte|avec|sans|pour|con|sin|para|senza|met"
+    r"|zonder|com|sem)(?![\w-])",
+    re.I,
+)
+
+
+def output_fields(text: str) -> frozenset[str] | None:
+    """The set_output fields (``ops.OUTPUT_FIELDS``) an English message names, by their words
+    (:data:`_FIELD_WORDS`: "vertical", "subtitles", "loudness", "fade", "smart tails",
+    "speech-aware" and the like; "no captions" names captions too), for the turn to drop
+    others from a set_output op (#1821). None when it names none (another language, or no
+    setting), leaves the settings to the model or an earlier turn (:data:`_OPEN_OUTPUT`: a
+    platform, "the export settings", "what you suggested") or is in part in another language
+    (:data:`_OTHER_LANGUAGE`): then no field is dropped."""
+    if _OPEN_OUTPUT.search(text) or _OTHER_LANGUAGE.search(text):
+        return None
+    named = frozenset(k for k, words in _FIELDS.items() if words.search(text))
+    return named or None
+
+
 # A color change the color op makes (#1410): the color or its grade, saturation, a tint or cast,
 # a picture too blue (or another hue), the white balance, a washed-out look, a dull, flat or faded
 # look of the picture ("flat footage", "the footage is dull", "the colours look faded": dull,

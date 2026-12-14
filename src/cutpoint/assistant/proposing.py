@@ -60,6 +60,17 @@ SHORTEN_EDGE = (
     "propose again."
 )  # a shorten sent back once where it cuts outside the edge the message names (#1814)
 SHORTEN_EDGE_PAGE = "The proposal changed clips outside the part you named; asked again."
+LEFT_OUT = "left_out"  # a proposal's set_output fields the message did not name (#1821)
+# set_output's fields a local model adds unasked (#1821), the only ones code leaves out; never
+# vertical or captions, which a message names in more ways than its words read
+DROPPABLE = frozenset({"loudnorm", "smart_tail", "speech_aware", "transition"})
+# The user's names of DROPPABLE, as the Export panel names them (web/chat.js OUTPUT_NAMES)
+LEFT_OUT_NAMES = {
+    "loudnorm": "loudness normalization",
+    "smart_tail": "Smart tails",
+    "speech_aware": "Speech-aware cuts",
+    "transition": "the transition",
+}
 
 
 class Proposing(TurnHost):
@@ -68,13 +79,48 @@ class Proposing(TurnHost):
 
     _start_seconds: float | None = None  # the sequence's length as the turn began (_window)
 
-    def _checked(self, ops: Any) -> tuple[dict[str, Any] | None, str]:
+    def _checked(self, ops: Any, asked: bool = True) -> tuple[dict[str, Any] | None, str]:
         """``ops`` with real ids, applied to the turn's sequence: ``({ops, after, diff}, "")``
-        or ``(None, why)``."""
+        or ``(None, why)``. ``asked``: the main proposal's, whose set_output fields the message
+        did not name are left out (:meth:`_asked_output`); a suggestion's are left alone."""
         mapped, problem = _real_ops(ops, self.table)
         if mapped is None:
             return None, problem
-        return self._checked_real(mapped)
+        mapped, left = self._asked_output(mapped) if asked else (mapped, [])
+        if left and mapped == []:  # nothing but the settings left out
+            return None, (
+                "the proposal only changed export settings the user did not ask for "
+                f"({_listed(left)}); propose only what was asked"
+            )
+        checked, problem = self._checked_real(mapped)
+        if left and checked is None:  # the model learns why its set_output went
+            problem = f"{problem} ({_left_out_note(left)})"
+        elif left and checked is not None:
+            checked[LEFT_OUT] = left
+        return checked, problem
+
+    def _asked_output(self, ops: Any) -> tuple[Any, list[str]]:
+        """``(ops, left out)``: ``ops`` with the :data:`DROPPABLE` set_output fields the message
+        does not name (:func:`intent.output_fields`) taken out of its set_output op, and the op
+        dropped when none is left (#1821); the fields taken out, in the op's order. As they are
+        when the turn asks no export setting (the #1385 send-back asks the model instead) or the
+        message's words name none or leave them to the model."""
+        named = intent.output_fields(self.text) if self.intent.output else None
+        if named is None or not isinstance(ops, list):
+            return ops, []
+        out: list[Any] = []
+        left: list[str] = []
+        for op in ops:
+            if isinstance(op, dict) and op.get("op") == "set_output":
+                gone = [k for k in op if k in DROPPABLE and k not in named]
+                left += gone
+                op = {k: v for k, v in op.items() if k not in gone}
+                if gone and len(op) == 1:  # no field left: no op
+                    continue
+            out.append(op)
+        if left:
+            logger.info("assistant: set_output fields not asked for left out: %s", left)
+        return out, left
 
     def _checked_real(self, mapped: Any, clears: bool = False) -> tuple[dict[str, Any] | None, str]:
         """:meth:`_checked` for ops that already have real ids; ``clears``: code's own offer to
@@ -461,6 +507,7 @@ class Proposing(TurnHost):
         main = proposed
         if (kept := self._kept(main)) is not None:  # code's keep_range in place of a miss
             summary, main = kept  # with its own line only: no fill or pacing of code's op
+            summary = f"{summary} {_left_out_line(proposed.get(LEFT_OUT, []))}".strip()
             note = self._edge_note(main, MAX_SUMMARY - len(summary) - 1)
             self._noted(main)
             summary = f"{summary} {note}".strip()
@@ -516,7 +563,9 @@ class Proposing(TurnHost):
         suggestions = [own] if own is not None else []
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
             label = sug.get("label") if isinstance(sug, dict) else None
-            checked = self._checked(sug.get("ops"))[0] if isinstance(label, str) else None
+            checked = (
+                self._checked(sug.get("ops"), asked=False)[0] if isinstance(label, str) else None
+            )
             if checked is None or not isinstance(label, str) or not label.strip():
                 logger.debug("assistant: dropped a suggestion that does not apply: %r", sug)
                 continue
@@ -624,10 +673,12 @@ class Proposing(TurnHost):
         """``(summary, proposal)`` as shown, within :data:`MAX_SUMMARY`: the model's text, then
         the fill's (:meth:`_filled`) and pace's (:meth:`_paced`) notes, the edge note
         (:meth:`_edge_note`) and, when ``changed`` (the model's summary says a change the ops do
-        not make), what the proposal shown does (#1478). Only the model's text and the edge
-        note are cut."""
+        not make), what the proposal shown does (#1478). The line on the export settings code
+        left out (#1821) comes first of code's notes. Only the model's text and the edge note
+        are cut."""
+        left = _left_out_line(main.pop(LEFT_OUT, []))
         code, main = self._paced(*self._filled("", main))  # the fill's and the pace's notes
-        code = code.strip()
+        code = f"{left} {code.strip()}".strip()
         self._drop_fit_line(main)
         changes = f" ({self._true_summary(main)})" if changed else ""
         # the code's notes are kept in full; the edge note is capped and fits what they leave,
@@ -1160,6 +1211,29 @@ class Proposing(TurnHost):
             # the settings it was planned with: Apply plans it again under others (#1385)
             "timing": (edges.timing if edges is not None else Timing()).to_json(),
         }
+
+
+def _left_out_note(fields: list[str]) -> str:
+    """The model's note on the set_output ``fields`` code left out (#1821)."""
+    it = "them" if len(set(fields)) > 1 else "it"
+    return f"set_output's {', '.join(fields)} left out: the user did not ask to change {it}"
+
+
+def _listed(fields: list[str]) -> str:
+    """The set_output ``fields`` by their user's names (:data:`LEFT_OUT_NAMES`): "loudness
+    normalization and Smart tails"."""
+    names = [LEFT_OUT_NAMES[k] for k in dict.fromkeys(fields)]
+    return ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1]
+
+
+def _left_out_line(fields: list[str]) -> str:
+    """The user's line on the export settings ``fields`` code left out of a proposal (#1821):
+    "Left out loudness normalization and Smart tails: you didn't ask to change them."; empty
+    for none."""
+    if not fields:
+        return ""
+    it = "them" if len(set(fields)) > 1 else "it"
+    return f"Left out {_listed(fields)}: you didn't ask to change {it}."
 
 
 def _orders_as_adds(ops: Any, has_rows: bool) -> Any:
