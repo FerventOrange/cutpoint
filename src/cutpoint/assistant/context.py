@@ -1205,8 +1205,16 @@ def build_messages(
             f"{' (fit_to does it)' if fit else ''}.\n"
         )
     elif target is not None:
-        gap = target - sequence_length(table)
+        now = sequence_length(table)
+        gap = target - now
         state = f"{abs(gap):.0f} s {'short' if gap > 0 else 'over'}" if abs(gap) >= 1 else "met"
+        if bound not in ("at_most", "at_least"):
+            # about and exactly: fit_to's own window; it refuses a length in it as already there
+            low, high = amounts.fit_window(target, "about")
+            if low <= now <= high:
+                state, fit = "within", False
+            else:
+                state = f"{max(abs(gap), 1):.0f} s {'short' if gap > 0 else 'over'}"
         if bound == "at_most" and gap >= 0:  # under an upper bound is within it, not short
             state = "within"
         if bound == "at_least" and gap <= 0:  # over a lower bound has met it, not gone over

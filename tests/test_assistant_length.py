@@ -235,6 +235,31 @@ def test_a_window_goal_measures_its_low_end_with_fit_tos_tolerance(
     assert goal in msgs[1]["content"]
 
 
+@pytest.mark.parametrize("bound", ["about", "exactly"])
+@pytest.mark.parametrize(
+    ("seconds", "state", "fit"),
+    [
+        (117.0, "(within)", False),
+        (100.0, "(20 s short)", True),
+        (140.0, "(20 s over)", True),
+        (120.0, "(within)", False),
+        (116.5, "(within)", False),  # just inside the low edge of fit_to's window (116.35 s)
+        (116.0, "(4 s short)", True),
+        (120.5, "(1 s over)", True),  # past fit_to's slack above the target
+    ],
+)
+def test_an_about_goal_measures_with_fit_tos_tolerance(
+    bound: str, seconds: float, state: str, fit: bool
+) -> None:
+    """117 s for about 120 s is within fit_to's tolerance, which refuses it as already there: the
+    goal line says within and does not send the model to fit_to (#1816)."""
+    seq = [{"id": "w1", "source": A, "start": 0.0, "end": seconds, "label": "long"}]
+    table = context.MomentTable(list(CANDS), seq)
+    msgs = context.build_messages(table, [], "hi", context.budget(8192), target=120.0, bound=bound)
+    assert f"The sequence is {seconds:.0f} s now {state}" in msgs[1]["content"]
+    assert ("(fit_to does it)" in msgs[1]["content"]) is fit
+
+
 def test_a_sequence_over_a_lower_bound_has_met_it() -> None:
     table = context.MomentTable(list(CANDS), list(SEQ))  # 24 s
     plan = context.budget(8192)
@@ -388,6 +413,18 @@ def test_a_removal_that_makes_a_shorter_edit_shorter_goes_through(gone: str) -> 
     assert kinds(turn) == ["proposal"]
     assert turn.view()["events"][0]["length"] < 37.0
     assert not any("asked for shorter" in text for text in sent_back(fake))
+
+
+def test_the_longer_note_waits_for_a_round_without_the_shorten_edge_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1815 after #1814: two notes asking for other ops do not go out in one round."""
+    monkeypatch.setattr(proposing.Proposing, "_outside_edge", lambda _self, _main: True)
+    turn, fake = run_on("a bit shorter", {"op": "remove", "id": "m5"})
+    notes = sent_back(fake)
+    assert "outside the" in notes[0] and "asked for shorter" not in notes[0]
+    assert "asked for shorter" in notes[1]
+    assert kinds(turn) == ["rejected", "rejected", "proposal"]
 
 
 def test_an_add_asked_with_a_shorter_part_is_not_sent_back_for_a_longer_edit() -> None:
