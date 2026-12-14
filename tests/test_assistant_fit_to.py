@@ -494,3 +494,35 @@ def test_the_page_line_of_the_edge_send_back_is_plain() -> None:
     turn = run(fake, "trim the first 5 min")
     page = turn.view()["events"][0]["text"]
     assert "you named a part of it" in page and "fit_to" not in page
+
+
+def test_a_fit_that_only_removed_clips_names_exact_clips_as_what_blocked_it() -> None:
+    """#1768: the plain 3 s clip goes, no shorten runs, and the exact 35 s one stays: the line
+    says exact clips, not speech."""
+    rows = [
+        {"id": "ex", "source": A, "start": 10.0, "end": 45.0, "label": "ex", "exact": True},
+        {"id": "pl", "source": A, "start": 100.0, "end": 103.0, "label": "pl"},
+    ]
+    cands = [{**r, "score": s} for r, s in zip(rows, (50.0, 5.0), strict=True)]
+    out = fit(rows, 20.0, cands)
+    assert out.error is None, out.error
+    assert out.range_removed == ["pl"]
+    line = out.adjustments[0]
+    assert "(the rest would cut into exact clips)" in line, line
+    assert "speech" not in line
+
+
+def test_a_fit_after_a_tighten_of_exact_pieces_names_exact_clips() -> None:
+    """#1768, #1780: a tighten makes every piece exact; fit_to 60 over them can only remove
+    the one plain clip, and says what stopped it."""
+    rows = [
+        {"id": f"p{n}", "source": A, "start": 10.0 * n, "end": 10.0 * n + 8.0, "label": "p",
+         "exact": True}
+        for n in range(1, 11)
+    ]  # fmt: skip
+    rows.append({"id": "pl", "source": A, "start": 200.0, "end": 205.0, "label": "pl"})
+    cands = [{**r, "score": 5.0 if r["id"] == "pl" else 50.0} for r in rows]
+    out = fit(rows, 60.0, cands)
+    assert out.error is None, out.error
+    line = out.adjustments[0]
+    assert "(the rest would cut into exact clips)" in line, line
