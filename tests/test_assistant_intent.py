@@ -782,6 +782,89 @@ def test_the_time_a_message_asks_to_cut_is_read_only_from_one_plain_amount(
         assert merged.target_seconds is None and not merged.remove
 
 
+# Where the regexes' cut comes off the edit, as the model reads change_from (#1830): the first or
+# last N, or one minute or second with no number
+CUT_EDGES = [
+    ("trim the first 5 minutes", 300.0, "start"),
+    ("cut the first 2 minutes", 120.0, "start"),
+    ("shorten the opening 90 s", 90.0, "start"),
+    ("Trim the first minute", 60.0, "start"),
+    ("trim the last 30 seconds", 30.0, "end"),
+    ("trim just the last minute", 60.0, "end"),
+    ("trim just the first 5 minutes", 300.0, "start"),
+    ("shave the final 10 s", 10.0, "end"),
+    ("trim the closing 20 seconds", 20.0, "end"),
+    ("trim the last minute", 60.0, "end"),
+    ("cut the last second", 1.0, "end"),
+    ("don't cut anything else, trim the last minute", 60.0, "end"),  # another clause
+    ("trim 30 seconds", 30.0, None),  # no edge
+    ("trim 10 s off the end", 10.0, None),
+    ("trim the next 5 minutes", 300.0, None),  # no edge of the video
+    ("trim the first 5 minutes and the last minute", 300.0, None),  # two edges
+    ("don't trim the first 5 minutes", 300.0, None),  # negated
+    ("don't trim the last minute", None, None),
+    ("trim the last minutes", None, None),  # no number, no one minute
+    ("trim the next minute", None, None),
+    ("trim 30 s from the first 5 minutes", None, None),  # two lengths
+    ("trim the first 5 minutes of each clip", None, None),  # each clip's
+    ("trim the last minute of m3", None, None),  # one clip's
+    ("trim the first clip by 5 s", None, None),
+    ("move the last clip first", None, None),  # no trim
+    ("make the first 5 minutes faster", None, None),
+    ("make the last minute brighter", None, None),
+    ("remove the first 5 minutes", None, None),  # a removal: the regexes read no cut
+    ("drop the last minute", None, None),
+    # a part of the video after the length: not the whole edit's edge; of the video is
+    ("trim the last minute of the intro", None, None),
+    ("trim the first 5 minutes of the interview", 300.0, None),
+    ("trim the first 5 minutes of the second half", 300.0, None),
+    ("cut the first 5 minutes out of the middle part", 300.0, None),
+    ("trim the first 5 minutes of the video", 300.0, "start"),
+    ("trim the last minute of my edit", 60.0, "end"),
+    # the edge of another clause, a keep's ("and", "then" break the clause)
+    ("keep the last minute, trim the rest", None, None),
+    ("keep the first 5 minutes and trim the rest", 300.0, None),
+    ("trim the first minute, then tighten the rest", None, None),  # the pauses' rule stands
+    ("trim it down, the last 30 seconds drag", 30.0, None),  # no trim verb in its clause
+    ("trim everything to keep the last 30 seconds", 30.0, None),  # a keep in its clause
+    ("trim the intro and the last 30 seconds", 30.0, None),
+    ("shorten the intro then the last 30 seconds", 30.0, None),
+    # more than one minute
+    ("trim the last minute and a half", None, None),
+    ("trim the first minute or two", None, None),
+]
+
+
+@pytest.mark.parametrize(("text", "seconds", "side"), CUT_EDGES, ids=[t for t, *_ in CUT_EDGES])
+def test_the_edge_a_cut_comes_off_is_read_as_the_model_reads_change_from(
+    text: str, seconds: float | None, side: str | None
+) -> None:
+    assert (intent.cut_seconds(text), intent.cut_edge(text)) == (seconds, side)
+    read = intent.Intent.from_regex(text)
+    assert (read.cut_seconds, read.cut_from) == (seconds, side)
+    assert intent.merge(read, None) == read  # no reading: the regexes' stands
+
+
+@pytest.mark.parametrize(
+    ("model", "want"),
+    [
+        # the model read the change: its edge wins, also none ("any")
+        (intent.Intent(cut_seconds=300.0, trims_time=True, edit=True), (300.0, None)),
+        (
+            intent.Intent(cut_seconds=60.0, cut_from="end", trims_time=True, edit=True),
+            (60.0, "end"),
+        ),
+        # a reply that left the change out, or gave it as null: the regexes' cut and edge
+        (intent.Intent(edit=True, unread=("change_from", "change_seconds")), (300.0, "start")),
+    ],
+)
+def test_the_models_reading_of_the_cut_wins_over_the_regexes_edge(
+    model: intent.Intent, want: tuple[float | None, str | None]
+) -> None:
+    merged = intent.merge(intent.Intent.from_regex("trim the first 5 minutes"), model)
+    assert (merged.cut_seconds, merged.cut_from) == want
+
+
 @pytest.mark.parametrize(("msg", "want"), INTENTS)
 def test_intent_from_regex(msg, want):
     assert intent.Intent.from_regex(msg) == intent.Intent(**want)
