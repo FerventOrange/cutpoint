@@ -851,3 +851,82 @@ def test_a_pass_without_a_feed_region_records_an_empty_feed_regions(tmp_path: Pa
         interp.add(FrameRec(n=n, t=n / FPS, regions={"banner": {"g": "read", "items": []}}))
     interp.finish()
     assert stats["feed_regions"] == {}
+
+
+# ------------------------- a discovered icon feed (``row_notices``) that reads like chat (#1846)
+
+HUD_BOX = [1100.0, 820.0, 1300.0, 850.0]  # another det region's box, reference px
+HUD_SPOT = dict(zip(("x0", "y0", "x1", "y1"), HUD_BOX, strict=True))  # as the menu test has it
+ICON_SEC = 720  # 1 fps frames: over CHAT_MIN_FOOTAGE_S, the last of KILL_AT inside
+# a kill per KILL_AT: names unlike each other (alike ones read as a label, drop_labels)
+ICON_KILLS = dict(zip(KILL_AT, ("Alder Boxer7", "Corwin Dahlia", "Ember Fenwick"), strict=True))
+
+
+def _row_notices_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, chat: bool
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+    """A discovered preset whose det-gated feed region has ``row_notices`` (the vision model
+    labelled it a kill feed): with ``chat``, stream chat rows over its two log rows (a notice
+    line that changes every 10 s), else the log rows only (a real feed). A kill line on the
+    last log row for 3 s from each of KILL_AT, read as an icon kill line (only a
+    ``row_notices`` feed reads one); a "hud" region shows one box on every frame. Returns the
+    events, the stats and the menu test's frame records."""
+    parse = FeedParser.parse
+
+    def icon_parse(self: FeedParser, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        evs = parse(self, *a, **k)
+        return [e | {"entry": "icon"} if e["type"] == "kill" else e for e in evs]
+
+    monkeypatch.setattr(FeedParser, "parse", icon_parse)
+    data = {"game": "tilefall", "source": "discovered", "regions": []}
+    data["feed"] = {"row_notices": True}
+    (path := tmp_path / "tilefall.json").write_text(json.dumps(data), encoding="utf-8")
+    feed = Region("box", 0, 0, 400, 400, "feed", gate="det")
+    hud = Region("hud", 1000, 800, 500, 100, "notice", gate="det")
+    stats: dict[str, Any] = {}
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="tilefall", fps=FPS),
+        preset_from_dict(data, path),
+        (feed, hud),
+        (1920, 1080),
+        stats,
+    )
+    chat_ys = (20, 50, 80, 110, 140, 170, 200, 230) if chat else ()
+    for n in range(ICON_SEC):
+        items = [(_box(y), f"{_chat(n, k)} cheering loudly", 0.95) for k, y in enumerate(chat_ys)]
+        for j, y in enumerate((340, 370)):
+            text = f"{_chat(n // 10 + j, 9)} has left the game"
+            if j == 1 and (kill := next((k for k in KILL_AT if k <= n < k + 3), None)):
+                text = ICON_KILLS[kill].replace(" ", " destroyed ")
+            items.append((_box(y, 24), text, 0.95))
+        regions = {"box": {"g": "read", "items": items}, "hud": {"g": "det", "boxes": [HUD_BOX]}}
+        interp.add(FrameRec(n=n, t=n / FPS, regions=regions))
+    return interp.finish(), stats, interp.frame_boxes
+
+
+def test_a_row_notices_feed_that_reads_like_chat_adds_no_menu_boxes_and_no_kills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events, stats, frames = _row_notices_run(tmp_path, monkeypatch, chat=True)
+    info = stats["feed_regions"]["box"]
+    assert info["label"] == "chat"
+    assert _band_labels(stats) == ["chat", "feed"]  # its log band reads like a feed ...
+    assert _kills(events) == {}  # ... but no icon kill line is kept, there or in the chat
+    assert not [e for e in events if e.get("region") == "box"]  # nor a row notice
+    assert info["dropped"]["kill"] == len(KILL_AT)
+    assert info["dropped"]["notice"] > 0
+    assert all(f["boxes"] == [HUD_SPOT] for f in frames)  # the other region's box stays
+
+
+def test_a_real_row_notices_feed_keeps_its_menu_boxes_and_kills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events, stats, frames = _row_notices_run(tmp_path, monkeypatch, chat=False)
+    assert stats["feed_regions"]["box"]["label"] == "feed"
+    assert _kills(events) == {"box": len(KILL_AT)}
+    assert all(e["entry"] == "icon" for e in events if e["type"] == "kill")
+    assert [e for e in events if e["type"] == "notice" and e.get("region") == "box"]
+    # its notice rows count in the menu test, beside the other region's box (not a kill row)
+    assert all(HUD_SPOT in f["boxes"] for f in frames)
+    assert sum(len(f["boxes"]) == 3 for f in frames) == ICON_SEC - 3 * len(KILL_AT)

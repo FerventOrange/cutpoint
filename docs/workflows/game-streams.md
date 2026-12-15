@@ -445,7 +445,9 @@ key and is still relabelled, so remove the key to stop it.
 A discovered region at the chat rate can also hold the game's log, above or below the chat. Its
 rows are split where the text height changes or where a row's own rate of lines crosses the
 chat rate, and a block of rows at the top or the bottom of the region that reads at a feed's rate
-keeps its events (one row only below the unsure rate). The other rows stay chat. A chat box that
+keeps its events (one row only below the unsure rate). Kill lines read from icons, with no kill
+word, are the exception: in a region that reads as chat they are dropped, and its notice rows
+count as no menu text. The other rows stay chat. A chat box that
 mixes log and chat lines in the same rows still goes wholly to chat, so those log events are lost.
 A log whose rows are rarely on screen (a fading kill feed), chat faster than the region is read, or a
 row that never changes (a header, an input line), is not split off: the region goes wholly to chat.
