@@ -502,6 +502,11 @@ def test_an_add_an_earlier_message_asked_for_does_not_count() -> None:
         ("make it shorter and put the goal in the middle", False),
         ("make it shorter, don\u2019t add anything", False),
         ("make it shorter and only include the best kills", False),
+        # #1855: "didn't" and "shouldn't" negate an add that _NEG does not know
+        ("make it shorter, I didn't ask you to add clips", False),
+        ("make it shorter, you shouldn't add more clips", False),
+        ("make it shorter, why didn't you add the goal", True),
+        ("make it shorter, why you didn't add the goal", True),
     ],
 )
 def test_an_add_asked_in_english_is_read(text: str, asked: bool) -> None:

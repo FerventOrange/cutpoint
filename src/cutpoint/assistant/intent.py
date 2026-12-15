@@ -1108,14 +1108,30 @@ _ADDS = re.compile(
     re.I,
 )
 _FORGET_ADD = re.compile(r"\b(?:don'?t|do\s+not)\s+forget\s+to\s+(?:add|include|insert)\b", re.I)
+# "didn't ask you to add", "shouldn't include": a negated add that _NEG does not know (#1855).
+# Dropped from the text before _ADDS is read, unless "why" comes earlier in the same clause:
+# "why didn't you add" and "why you didn't add" still ask.
+_NOT_ASKED = re.compile(r"\b(?:did|should)n'?t\s+(?:\w+\s+){0,3}?(?:add|insert|include)\b", re.I)
+
+
+def _drop_not_asked(text: str) -> str:
+    def repl(m: re.Match[str]) -> str:
+        clause = re.split(r"[,.;:!?]", m.string[: m.start()])[-1]
+        return m.group(0) if re.search(r"\bwhy\b", clause, re.I) else " "
+
+    return _NOT_ASKED.sub(repl, text)
 
 
 def asks_add(text: str) -> bool:
     """Whether ``text`` asks in English to add or swap in clips (:data:`_ADDS`), not negated in
-    its clause ("shorter, but don't add anything"; "don't forget to add" asks): such a turn's
-    proposal may add clips that make a shorter edit longer (``Proposing._send_back``, #1852)."""
+    its clause ("shorter, but don't add anything"; "don't forget to add" asks; "I didn't ask you
+    to add clips" does not): such a turn's proposal may add clips that make a shorter edit longer
+    (``Proposing._send_back``, #1852)."""
     text = text.replace("\u2019", "'")  # _NEG reads a straight apostrophe
-    return bool(_FORGET_ADD.search(text)) or _wanted(_ADDS, text)
+    if _FORGET_ADD.search(text):
+        return True
+    text = _drop_not_asked(text)
+    return _wanted(_ADDS, text)
 
 
 # Pauses inside clips, after a verb that takes them out in the same clause ("cut the dead air",
