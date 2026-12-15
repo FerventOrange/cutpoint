@@ -437,7 +437,12 @@ def test_an_add_asked_with_a_shorter_part_is_not_sent_back_for_a_longer_edit() -
 
 
 @pytest.mark.parametrize(
-    "text", ["make it somewhat shorter", "make it a bit shorter, but don't add anything"]
+    "text",
+    [
+        "make it somewhat shorter",
+        "make it a bit shorter, but don't add anything",
+        "you added too many clips, make it shorter",
+    ],
 )
 def test_an_add_nobody_asked_for_that_makes_a_shorter_edit_longer_is_sent_back_once(
     text: str,
@@ -457,9 +462,10 @@ def test_an_add_an_earlier_message_asked_for_does_not_count() -> None:
     """#1852: "add the outro", then "a bit shorter" whose proposal adds again."""
     p = project(RUN_ON)
     p.edges = RunOn()  # type: ignore[assignment]
-    earlier = [{"role": "user", "content": "add the outro"}, {"role": "assistant", "content": "ok"}]
+    earlier = [{"user": "add the outro", "reply": "ok"}]
     fake = FakeProvider([propose("Shorter", {"op": "add", "id": "m2"})] * 4)
     turn = session.Turn(fake, p, "a bit shorter", earlier)
+    assert turn.earlier[0]["user"] == "add the outro"
     turn.start()
     assert turn.done.wait(10)
     assert kinds(turn) == ["rejected", "proposal"]
@@ -473,11 +479,22 @@ def test_an_add_an_earlier_message_asked_for_does_not_count() -> None:
         ("swap m3 for the goal and make it a bit shorter", True),
         ("make it shorter but put the laugh back in", True),
         ("make it shorter, then bring in another joke", True),
+        ("make it shorter and mix in the laugh", True),
+        ("make it shorter and don't forget to add the goal", True),
         ("make it somewhat shorter", False),
         ("make it a bit shorter and more compact", False),
         ("make it a bit more", False),
         ("make it shorter, don't add anything", False),
         ("make it shorter without adding clips", False),
+        ("make it shorter instead of adding clips", False),
+        ("you added too many clips, make it shorter", False),
+        ("make it shorter and more dynamic", False),
+        ("make it shorter, remove the extra clips", False),
+        ("make it shorter, remove another clip", False),
+        ("make it shorter, cut more of the talking", False),
+        ("make it shorter and drop the clip in the middle", False),
+        ("make it shorter, bring the length down", False),
+        ("make it shorter and address the slow start", False),
     ],
 )
 def test_an_add_asked_in_english_is_read(text: str, asked: bool) -> None:

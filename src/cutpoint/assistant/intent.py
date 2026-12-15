@@ -1089,22 +1089,29 @@ def asks_shorter(text: str) -> bool:
     return _wanted(_SHORTER, text) and not _LONGER.search(text)
 
 
-# An add asked in English ("add the outro", "put the laugh back in", "swap m3 for the goal",
-# "with more action"; not "a bit more compact")
+# An add asked in English ("add the outro", "put the laugh back in", "swap m3 for the goal", "with
+# more action", "don't forget to add the goal"). Narrow: a missed one costs a round, one read by
+# mistake turns the check off. So no past form ("you added too many clips"), and "more",
+# "another" and "extra" only after a word that wants them (not "more dynamic", "remove the extra
+# clips")
 _ADDS = re.compile(
-    r"\b(?:add(?:s|ed|ing)?|includ(?:e|es|ed|ing)|insert(?:s|ed|ing)?|append(?:s|ed|ing)?"
-    r"|bring(?:s|ing)?|put(?:s|ting)?|swap(?:s|ped|ping)?|replac(?:e|es|ed|ing)|substitut\w*"
-    r"|extra|another"
-    r"|more\s+(?:of\s+)?(?!(?:short|tight|compact|concise|condensed|succinct|brief)\w*\b)[a-z])",
+    r"(?<!\binstead\sof\s)\b(?:(?:add|adding|include|including|insert|inserting|append|appending"
+    r"|swap|swapping|replace|replacing|substitute)\b"
+    r"|(?:put|bring|get|mix)(?:ting|ing)?\s+(?:\w+\s+){0,5}?(?:in|back)\b"
+    r"|(?:with|want|need|see|show|give\s+(?:me|us|it))\s+"
+    r"(?:(?:a\s+)?(?:bit|little|lot|some|even|much)\s+)?(?:more|another|extra)\b)",
     re.I,
+)
+_FORGET_ADD = re.compile(
+    r"\b(?:don['\u2019]?t|do\s+not)\s+forget\s+to\s+(?:add|include|insert)\b", re.I
 )
 
 
 def asks_add(text: str) -> bool:
     """Whether ``text`` asks in English to add or swap in clips (:data:`_ADDS`), not negated in
-    its clause ("shorter, but don't add anything"): such a turn's proposal may add clips that
-    make a shorter edit longer (``Proposing._send_back``, #1852)."""
-    return _wanted(_ADDS, text)
+    its clause ("shorter, but don't add anything"; "don't forget to add" asks): such a turn's
+    proposal may add clips that make a shorter edit longer (``Proposing._send_back``, #1852)."""
+    return bool(_FORGET_ADD.search(text)) or _wanted(_ADDS, text)
 
 
 # Pauses inside clips, after a verb that takes them out in the same clause ("cut the dead air",

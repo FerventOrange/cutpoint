@@ -1015,8 +1015,9 @@ class Proposing(TurnHost):
         make (once a turn: a summary alone sends nothing back, it gets the ops' changes next to it
         instead); once a turn for a proposal that makes the edit longer when the user asked for
         a shorter one with no length, unless it adds clips and the message asks to add
-        (:func:`intent.asks_add`, #1852) or an edge note above asks for other ops (#1815); and, once a turn, for a set_output op the message did not ask for (#1385). The
-        page's line for a proposal over the length is a plain one."""
+        (:func:`intent.asks_add`, #1852) or an edge note above asks for other ops (#1815); and,
+        once a turn, for a set_output op the message did not ask for (#1385). The page's line for
+        a proposal over the length is a plain one."""
         notes: list[str] = []
         page: list[str] = []
         have = main["length"]
