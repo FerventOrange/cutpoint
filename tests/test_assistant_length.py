@@ -480,6 +480,8 @@ def test_an_add_an_earlier_message_asked_for_does_not_count() -> None:
         ("make it shorter but put the laugh back in", True),
         ("make it shorter, then bring in another joke", True),
         ("make it shorter and mix in the laugh", True),
+        ("make it shorter but put the laugh in", True),
+        ("make it shorter and include the goal", True),
         ("make it shorter and don't forget to add the goal", True),
         ("make it somewhat shorter", False),
         ("make it a bit shorter and more compact", False),
@@ -495,6 +497,11 @@ def test_an_add_an_earlier_message_asked_for_does_not_count() -> None:
         ("make it shorter and drop the clip in the middle", False),
         ("make it shorter, bring the length down", False),
         ("make it shorter and address the slow start", False),
+        ("get it a bit shorter in the middle", False),
+        ("make it shorter and get back to the action faster", False),
+        ("make it shorter and put the goal in the middle", False),
+        ("make it shorter, don\u2019t add anything", False),
+        ("make it shorter and only include the best kills", False),
     ],
 )
 def test_an_add_asked_in_english_is_read(text: str, asked: bool) -> None:

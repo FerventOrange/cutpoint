@@ -1093,24 +1093,28 @@ def asks_shorter(text: str) -> bool:
 # more action", "don't forget to add the goal"). Narrow: a missed one costs a round, one read by
 # mistake turns the check off. So no past form ("you added too many clips"), and "more",
 # "another" and "extra" only after a word that wants them (not "more dynamic", "remove the extra
-# clips")
+# clips"); "only include the kills" leaves clips out
 _ADDS = re.compile(
-    r"(?<!\binstead\sof\s)\b(?:(?:add|adding|include|including|insert|inserting|append|appending"
+    r"(?<!\binstead\sof\s)\b(?:(?:add|adding|insert|inserting|append|appending"
     r"|swap|swapping|replace|replacing|substitute)\b"
-    r"|(?:put|bring|get|mix)(?:ting|ing)?\s+(?:\w+\s+){0,5}?(?:in|back)\b"
+    r"|(?<!\bonly\s)includ(?:e|ing)\b(?!\s+only\b)"
+    # "bring in the goal", "mix the laugh in", "put it back" (not "put it in the middle", "get
+    # back to the action")
+    r"|(?:put|bring|get|mix)(?:ting|ing)?\s+(?:in\b"
+    r"|(?:\w+\s+){0,5}?back\b(?!\s+(?:to|up|down|under|below)\b)"
+    r"|(?:\w+\s+){1,5}?in\b(?=\s*(?:$|[,.;:!?]|(?:and|but|again|too|please)\b)))"
     r"|(?:with|want|need|see|show|give\s+(?:me|us|it))\s+"
     r"(?:(?:a\s+)?(?:bit|little|lot|some|even|much)\s+)?(?:more|another|extra)\b)",
     re.I,
 )
-_FORGET_ADD = re.compile(
-    r"\b(?:don['\u2019]?t|do\s+not)\s+forget\s+to\s+(?:add|include|insert)\b", re.I
-)
+_FORGET_ADD = re.compile(r"\b(?:don'?t|do\s+not)\s+forget\s+to\s+(?:add|include|insert)\b", re.I)
 
 
 def asks_add(text: str) -> bool:
     """Whether ``text`` asks in English to add or swap in clips (:data:`_ADDS`), not negated in
     its clause ("shorter, but don't add anything"; "don't forget to add" asks): such a turn's
     proposal may add clips that make a shorter edit longer (``Proposing._send_back``, #1852)."""
+    text = text.replace("\u2019", "'")  # _NEG reads a straight apostrophe
     return bool(_FORGET_ADD.search(text)) or _wanted(_ADDS, text)
 
 
