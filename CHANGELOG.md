@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
+
 ## [0.7.0] - 2026-12-15
 
 ### Highlights

@@ -436,12 +436,76 @@ def test_an_add_asked_with_a_shorter_part_is_not_sent_back_for_a_longer_edit() -
     assert not any("asked for shorter" in text for text in sent_back(fake))
 
 
-def test_an_add_does_not_send_back_a_shorter_turns_longer_edit() -> None:
-    """#1815: only a proposal that adds nothing is held to a shorter edit."""
-    turn, fake = run_on("make it a bit shorter", {"op": "add", "id": "m2"})
-    assert kinds(turn) == ["proposal"]
-    assert turn.view()["events"][0]["length"] > 37.0
-    assert not any("asked for shorter" in text for text in sent_back(fake))
+@pytest.mark.parametrize(
+    "text",
+    [
+        "make it somewhat shorter",
+        "make it a bit shorter, but don't add anything",
+        "you added too many clips, make it shorter",
+    ],
+)
+def test_an_add_nobody_asked_for_that_makes_a_shorter_edit_longer_is_sent_back_once(
+    text: str,
+) -> None:
+    """#1852: adds do not switch the check off when the message asks for none."""
+    turn, fake = run_on(text, {"op": "add", "id": "m2"}, {"op": "shorten", "seconds": 2})
+    assert turn.status == "done", turn.error
+    assert kinds(turn) == ["rejected", "proposal"]  # the second proposal goes through
+    assert turn.view()["events"][0]["text"] == proposing.LONGER_PAGE
+    assert turn.view()["events"][1]["length"] > 37.0
+    note = sent_back(fake)[0]
+    assert "the user asked for shorter. Leave out the adds the user did not ask for" in note
+    assert "neighbours run on" not in note
+
+
+def test_an_add_an_earlier_message_asked_for_does_not_count() -> None:
+    """#1852: "add the outro", then "a bit shorter" whose proposal adds again."""
+    p = project(RUN_ON)
+    p.edges = RunOn()  # type: ignore[assignment]
+    earlier = [{"user": "add the outro", "reply": "ok"}]
+    fake = FakeProvider([propose("Shorter", {"op": "add", "id": "m2"})] * 4)
+    turn = session.Turn(fake, p, "a bit shorter", earlier)
+    assert turn.earlier[0]["user"] == "add the outro"
+    turn.start()
+    assert turn.done.wait(10)
+    assert kinds(turn) == ["rejected", "proposal"]
+
+
+@pytest.mark.parametrize(
+    ("text", "asked"),
+    [
+        ("add the funny bits and make it shorter", True),
+        ("make it shorter with more action", True),
+        ("swap m3 for the goal and make it a bit shorter", True),
+        ("make it shorter but put the laugh back in", True),
+        ("make it shorter, then bring in another joke", True),
+        ("make it shorter and mix in the laugh", True),
+        ("make it shorter but put the laugh in", True),
+        ("make it shorter and include the goal", True),
+        ("make it shorter and don't forget to add the goal", True),
+        ("make it somewhat shorter", False),
+        ("make it a bit shorter and more compact", False),
+        ("make it a bit more", False),
+        ("make it shorter, don't add anything", False),
+        ("make it shorter without adding clips", False),
+        ("make it shorter instead of adding clips", False),
+        ("you added too many clips, make it shorter", False),
+        ("make it shorter and more dynamic", False),
+        ("make it shorter, remove the extra clips", False),
+        ("make it shorter, remove another clip", False),
+        ("make it shorter, cut more of the talking", False),
+        ("make it shorter and drop the clip in the middle", False),
+        ("make it shorter, bring the length down", False),
+        ("make it shorter and address the slow start", False),
+        ("get it a bit shorter in the middle", False),
+        ("make it shorter and get back to the action faster", False),
+        ("make it shorter and put the goal in the middle", False),
+        ("make it shorter, don\u2019t add anything", False),
+        ("make it shorter and only include the best kills", False),
+    ],
+)
+def test_an_add_asked_in_english_is_read(text: str, asked: bool) -> None:
+    assert intent.asks_add(text) is asked
 
 
 class _Direction:
