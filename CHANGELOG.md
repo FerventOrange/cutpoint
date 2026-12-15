@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
+- AI Chat: when a fit to a length falls short, its line names speech as well as exact clips when speech kept a clip from being cut (#1805).
 
 ## [0.7.0] - 2026-12-15
 

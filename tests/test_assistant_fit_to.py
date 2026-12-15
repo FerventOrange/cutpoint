@@ -1348,6 +1348,24 @@ def test_a_fit_after_a_tighten_of_exact_pieces_names_exact_clips() -> None:
     assert "(the rest would cut into exact clips)" in line, line
 
 
+def test_a_fit_names_speech_besides_exact_clips_when_a_plain_clip_kept_its_seconds_for_it() -> None:
+    """#1805: an exact 35 s clip, a plain 3 s clip inside one long word (no pause to cut at) and
+    a plain 10 s clip: the line names speech as well as exact clips, not exact clips alone."""
+    rows = [
+        {"id": "ex", "source": A, "start": 10.0, "end": 45.0, "label": "ex", "exact": True},
+        {"id": "p3", "source": A, "start": 100.0, "end": 103.0, "label": "p3"},
+        {"id": "p10", "source": A, "start": 200.0, "end": 210.0, "label": "p10"},
+    ]
+    talk = [word(10.0, 45.0), word(95.0, 108.0)]
+    talk += [word(195.0 + 2 * k, 196.5 + 2 * k) for k in range(10)]
+    cands = [{**rows[0], "score": 50.0}]  # the plain clips have no score: none is removed
+    out = fit(rows, 20.0, cands, Planner({A: talk}))
+    assert out.error is None, out.error
+    assert next(r for r in out.after if r["id"] == "p3") == rows[1]  # left uncut
+    line = out.adjustments[0]
+    assert "exact clips" in line and " or speech)" in line, line
+
+
 # -- the bound of the length, the removal order and tightened clips (#1781, #1780, #1804) --------
 
 

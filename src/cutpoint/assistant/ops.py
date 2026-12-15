@@ -2405,6 +2405,7 @@ def _shortened(
             off_start += speech - first
             off_end += first
             (ps, pe), src = base[i], row["source"]
+            was_kept = len(info.kept)
             # its edges as they are: an exact one's planned ones (#1464)
             own = (ps, pe) if exact else (row["start"], row["end"])
             (start, end), made = own, []
@@ -2428,6 +2429,8 @@ def _shortened(
                     continue
                 made, (start, end) = [], own
             if (start, end) == own:
+                # no span kept it whole: the speech around it left no pause to cut at (#1805)
+                info.talk = info.talk or (not exact and len(info.kept) == was_kept)
                 out.append(row)
                 continue
             info.shortened += 1
@@ -2719,6 +2722,7 @@ class _Shortened:
     pins: _Pins = field(default_factory=lambda: _Pins())  # neighbours pinned, hidden rows gone
     sticky: set[StickyEdge] = field(default_factory=set)  # the edges of plain rows it cut
     kept: list[str] = field(default_factory=list)  # the kinds of spans a cut it left kept
+    talk: bool = False  # a plain row asked to lose seconds kept them: its cuts snap past its edges
 
 
 @dataclass
@@ -2793,12 +2797,14 @@ def _shorten_line(
 
 def _why_short(info: _Shortened, capped: bool, rows: list[dict[str, Any]]) -> list[str]:
     """What a shorten that cut less than asked would have cut into: the spans its cuts kept
-    whole, exact clips, clips at their shortest, else speech."""
+    whole, exact clips, clips at their shortest, speech when a plain row kept its seconds for it
+    (else when nothing else is known)."""
     kinds = [*(k for c in info.cuts for k in c.kinds), *info.kept]
     why = list(dict.fromkeys(KEPT_WHOLE[k] for k in kinds))
     why += ["exact clips"] * any(r.get("exact") for r in rows)
     why += ["clips at their shortest"] * capped
-    return why or ["speech"]
+    why += ["speech"] * (info.talk or not why)
+    return why
 
 
 def _moves_said(mode: str, info: _Shortened) -> list[str]:
