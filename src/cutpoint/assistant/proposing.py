@@ -1031,10 +1031,11 @@ class Proposing(TurnHost):
         (:meth:`_outside_range`, #1831), once for a ``cut_range`` that misses the part named
         (:meth:`_missed_cut`, #1851); then also for a summary that says a change the ops do not
         make (once a turn: a summary alone sends nothing back, it gets the ops' changes next to it
-        instead); once a turn for a proposal with no add that makes the edit longer when the user
-        asked for a shorter one with no length, unless an edge note above asks for other ops
-        (#1815); and, once a turn, for a set_output op the message did not ask for (#1385). The
-        page's line for a proposal over the length is a plain one."""
+        instead); once a turn for a proposal that makes the edit longer when the user asked for
+        a shorter one with no length, unless it adds clips and the message asks to add
+        (:func:`intent.asks_add`, #1852) or an edge note above asks for other ops (#1815); and,
+        once a turn, for a set_output op the message did not ask for (#1385). The page's line for
+        a proposal over the length is a plain one."""
         notes: list[str] = []
         page: list[str] = []
         have = main["length"]
@@ -1115,23 +1116,30 @@ class Proposing(TurnHost):
             self._sent_back.add("cut_missed")
             notes.append(missed)
             page.append(CUT_MISSED_PAGE)
-        # a shorter edit asked with no length, and a proposal that adds nothing but makes it
-        # longer (removing clips lets their neighbours run on): asked once, the second goes
-        # through; an add the user asked for may lengthen it. Not with an edge note above, which
-        # asks for other ops
+        # a shorter edit asked with no length, and a proposal that makes it longer (removing clips
+        # lets their neighbours run on, or it adds clips): asked once, the second goes through; an
+        # add this message asks for may lengthen it (#1852; read in English only, so the note
+        # leaves room for one asked in another language). Not with an edge note above, which asks
+        # for other ops
         adds = any(
             isinstance(op, dict) and op.get("op") in ("add", "add_range") for op in main["ops"]
         )
         edge_note = fit_edge or shorten_edge or shorten_range or missed
         once = "longer" not in self._sent_back and not edge_note
-        shorter = self.intent.shorter and not target and not adds and once
+        shorter = self.intent.shorter and not target and once
+        shorter = shorter and not (adds and intent.asks_add(self.text))
         if shorter and have > (was := self._now_seconds()) + LONGER_SLACK_S:
             self._sent_back.add("longer")
+            why = (
+                "Leave out the adds the user did not ask for, and shorten "
+                '(e.g. {"op": "shorten", "seconds": 10}), keep '
+                if adds
+                else "Removing clips lets their neighbours run on: also shorten "
+                '(e.g. {"op": "shorten", "seconds": 10}) or pick other clips, keep '
+            )
             notes.append(
                 f"This proposal makes the edit {have:.0f} s, longer than the {was:.0f} s it is "
-                "now; the user asked for shorter. Removing clips lets their neighbours run on: "
-                'also shorten (e.g. {"op": "shorten", "seconds": 10}) or pick other clips, keep '
-                "your other ops, and propose again."
+                f"now; the user asked for shorter. {why}your other ops, and propose again."
             )
             page.append(LONGER_PAGE)
         if by_length and gap and "summary" not in self._sent_back:
