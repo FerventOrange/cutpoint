@@ -1089,6 +1089,24 @@ def asks_shorter(text: str) -> bool:
     return _wanted(_SHORTER, text) and not _LONGER.search(text)
 
 
+# An add asked in English ("add the outro", "put the laugh back in", "swap m3 for the goal",
+# "with more action"; not "a bit more compact")
+_ADDS = re.compile(
+    r"\b(?:add(?:s|ed|ing)?|includ(?:e|es|ed|ing)|insert(?:s|ed|ing)?|append(?:s|ed|ing)?"
+    r"|bring(?:s|ing)?|put(?:s|ting)?|swap(?:s|ped|ping)?|replac(?:e|es|ed|ing)|substitut\w*"
+    r"|extra|another"
+    r"|more\s+(?:of\s+)?(?!(?:short|tight|compact|concise|condensed|succinct|brief)\w*\b)[a-z])",
+    re.I,
+)
+
+
+def asks_add(text: str) -> bool:
+    """Whether ``text`` asks in English to add or swap in clips (:data:`_ADDS`), not negated in
+    its clause ("shorter, but don't add anything"): such a turn's proposal may add clips that
+    make a shorter edit longer (``Proposing._send_back``, #1852)."""
+    return _wanted(_ADDS, text)
+
+
 # Pauses inside clips, after a verb that takes them out in the same clause ("cut the dead air",
 # "remove long pauses in clip 3", "get rid of the silences"), or the verb "tighten" with no
 # length ("tighten it"; "tighten it by 20 s" takes time off): the tighten op (#1386)
