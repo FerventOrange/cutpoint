@@ -46,6 +46,7 @@ OUTPUT_NOT_ASKED = (
     "if the message asks for it."
 )
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
+KEEPS_TIMES = ("set_output", "color", "rename")  # ops that leave every clip and its times alone
 CUT_BY = ("shorten", "cut_range", "keep_range", "fit_to")  # ops where code picks a cut's edges
 FIT_LINE = "Fit the edit to "  # how a fit_to op's line starts (ops._fit_to), dropped after a fill
 FIT_OFF = 0.15  # a fit_to this far off the length asked is sent back once, naming it
@@ -66,6 +67,22 @@ SHORTEN_RANGE = (
     'in place of the shorten give {{"op": "cut_range", "edit_from": {start:g}, "edit_to": '
     "{end:g}}}, keep your other ops and propose again."
 )  # ... where it cuts outside the range the message cuts (#1831); its page is SHORTEN_EDGE_PAGE
+# a cut_range sent back once where it misses the range the message cuts, or the time it takes off an
+# edge (#1851)
+CUT_MISSED_RANGE = (
+    "cut_range did not cut the part the user named, {start:g} s to {end:g} s of the edit: in place "
+    'of it give {{"op": "cut_range", "edit_from": {start:g}, "edit_to": {end:g}}}, keep your other '
+    "ops and propose again."
+)
+CUT_MISSED_EDGE = (
+    "cut_range cut {taken:.0f} s at {at:.0f} s of the edit, but the user asked to take {seconds:g} "
+    's off its {side}: in place of it give {{"op": "shorten", "seconds": {seconds:g}, "from": '
+    '"{side}"}}, keep your other ops and propose again.'
+)
+CUT_MISSED_PAGE = "The proposal did not cut the part you named; asked again."
+CUT_OFF_S = 2.0  # each edge of a cut_range may be this far off the range asked ...
+CUT_OFF = 0.1  # ... or this share of its length: the model may pick a sentence's end
+CUT_OVER = 1.5  # a cut_range taking over this many times (and CUT_OFF_S) the time asked misses it
 LEFT_OUT = "left_out"  # a proposal's set_output fields the message did not name (#1821)
 # set_output's fields a local model adds unasked (#1821), the only ones code leaves out; never
 # vertical or captions, which a message names in more ways than its words read
@@ -1011,7 +1028,8 @@ class Proposing(TurnHost):
         :data:`MAX_LENGTH_BACKS`); once a turn for a ``fit_to`` more than :data:`FIT_OFF` off
         the length asked; once a turn for a ``shorten`` outside the edge the message names
         (:meth:`_outside_edge`, #1814), once for one outside the range it cuts
-        (:meth:`_outside_range`, #1831); then also for a summary that says a change the ops do not
+        (:meth:`_outside_range`, #1831), once for a ``cut_range`` that misses the part named
+        (:meth:`_missed_cut`, #1851); then also for a summary that says a change the ops do not
         make (once a turn: a summary alone sends nothing back, it gets the ops' changes next to it
         instead); once a turn for a proposal with no add that makes the edit longer when the user
         asked for a shorter one with no length, unless an edge note above asks for other ops
@@ -1088,6 +1106,15 @@ class Proposing(TurnHost):
             self._sent_back.add("shorten_range")
             notes.append(SHORTEN_RANGE.format(start=cut_range[0], end=cut_range[1]))
             page.append(SHORTEN_EDGE_PAGE)
+        # a cut_range that misses the range the message cuts or the time it takes off an edge: asked
+        # once, not with a note above, which asks for other ops (#1851)
+        missed = None
+        if not (fit_edge or target or shorten_edge or shorten_range):
+            missed = None if "cut_missed" in self._sent_back else self._missed_cut(main)
+        if missed:
+            self._sent_back.add("cut_missed")
+            notes.append(missed)
+            page.append(CUT_MISSED_PAGE)
         # a shorter edit asked with no length, and a proposal that adds nothing but makes it
         # longer (removing clips lets their neighbours run on): asked once, the second goes
         # through; an add the user asked for may lengthen it. Not with an edge note above, which
@@ -1095,7 +1122,8 @@ class Proposing(TurnHost):
         adds = any(
             isinstance(op, dict) and op.get("op") in ("add", "add_range") for op in main["ops"]
         )
-        once = "longer" not in self._sent_back and not (fit_edge or shorten_edge or shorten_range)
+        edge_note = fit_edge or shorten_edge or shorten_range or missed
+        once = "longer" not in self._sent_back and not edge_note
         shorter = self.intent.shorter and not target and not adds and once
         if shorter and have > (was := self._now_seconds()) + LONGER_SLACK_S:
             self._sent_back.add("longer")
@@ -1179,6 +1207,56 @@ class Proposing(TurnHost):
             return False  # the message also takes time off besides the range: that shorten is asked
         cuts, _total = self._cut_spans(main)
         return any(not (start < high + slack and end > low - slack) for start, end in cuts)
+
+    def _missed_cut(self, main: dict[str, Any]) -> str | None:
+        """The note for the proposal ``main`` whose ``cut_range`` ops miss what the message cuts
+        (#1851), or None: none of them is the range it names (:attr:`intent.Intent.cut_range`),
+        each edge within :data:`CUT_OFF_S` or :data:`CUT_OFF` of its length; or, for time off an
+        edge (``cut_from`` and ``cut_seconds``, no range), together they take over
+        :data:`CUT_OVER` times it or all lie in the other half of the edit.
+
+        Only for a proposal whose other ops leave the clips and their times alone
+        (:data:`KEEPS_TIMES`): one that also shortens, removes or adds is not judged here. Each
+        op's times count after the cuts before it, so a range may be given either as the user
+        named it or moved by those cuts."""
+        ops = [op for op in main["ops"] if isinstance(op, dict)]
+        cuts = [op for op in ops if op.get("op") == "cut_range"]
+        if not cuts or any(op.get("op") not in ("cut_range", *KEEPS_TIMES) for op in ops):
+            return None
+        total = self._now_seconds()
+        spans: list[tuple[float, float, float]] = []  # start, end, and what is cut before it
+        for op in cuts:
+            edges = _range_edges(op)
+            if edges is None:
+                return None
+            start, end = edges
+            gone = 0.0
+            for a, b, _ in sorted(spans):  # back to the times of the edit as it is now
+                if a <= start + gone:
+                    gone += b - a
+            spans.append((start + gone, min(end + gone, total), gone))
+        named = self.intent.cut_range
+        if named is not None:
+            low, high = named[0], min(named[1], total)
+            slack = max(CUT_OFF_S, CUT_OFF * (high - low))
+            hit = any(
+                abs(start - moved - low) <= slack and abs(end - moved - high) <= slack
+                for start, end, gone in spans
+                for moved in (0.0, gone)
+            )
+            if low >= high or hit:
+                return None
+            return CUT_MISSED_RANGE.format(start=low, end=high)
+        side, seconds = self.intent.cut_from, self.intent.cut_seconds
+        if side is None or not seconds:
+            return None
+        taken = sum(end - start for start, end, _ in spans)
+        half = total / 2
+        far = all(start >= half if side == intent.START else end <= half for start, end, _ in spans)
+        if not far and taken <= CUT_OVER * seconds + CUT_OFF_S:
+            return None
+        at = min(start for start, _, _ in spans)
+        return CUT_MISSED_EDGE.format(taken=taken, at=at, seconds=seconds, side=side)
 
     def _cut_spans(self, main: dict[str, Any]) -> tuple[list[tuple[float, float]], float]:
         """``(spans, total)``: the edit-time spans, in the sequence as planned now, of the clips

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
+
 ## [0.7.0] - 2026-12-15
 
 ### Highlights

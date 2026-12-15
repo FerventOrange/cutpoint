@@ -6,6 +6,7 @@ invented: raw ranges (no planner) or :class:`PurePlanner` over invented words an
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from dataclasses import replace
 from typing import Any
@@ -675,8 +676,6 @@ def test_the_shorten_asked_with_another_shorten_is_sent_back(
         # a shorten of each clip ("trim 2 s off the start of each clip")
         (FIRST_5_MIN, [{"op": "shorten", "seconds": 2, "from": "each"}]),
         (FIRST_5_MIN, [{"op": "shorten", "to": 45}]),
-        # no shorten: a cut elsewhere is not this check's
-        (FIRST_5_MIN, [{"op": "cut_range", "edit_from": 400, "edit_to": 450}]),
     ],
 )
 def test_a_proposal_whose_shorten_stays_in_the_edge_goes_through(
@@ -1024,6 +1023,86 @@ def test_the_longer_note_waits_for_a_round_without_the_range_note(
     assert notes[0] == CUT_2_3_NOTE
     assert "asked for shorter" in notes[1] and "120 s to 180 s" not in notes[1]
     assert _kinds(turn) == ["rejected", "rejected", "proposal"]
+
+
+# a cut_range that misses the range the message cuts, or the time it takes off an edge (#1851);
+# the twelve 50 s clips are 600 s
+CUT_40_60 = intent.Intent(cut_range=(40.0, 60.0), trims_time=True, names_part=True, edit=True)
+LAST_10 = intent.Intent(
+    cut_seconds=10.0, cut_from="end", trims_time=True, names_part=True, edit=True
+)
+FIRST_10 = replace(LAST_10, cut_from="start")
+
+
+def _cut(start: float, end: float) -> dict[str, Any]:
+    return {"op": "cut_range", "edit_from": start, "edit_to": end}
+
+
+@pytest.mark.parametrize(
+    ("reading", "ops_", "right"),
+    [
+        (CUT_40_60, [_cut(260.2, 365.2)], _cut(40, 60)),  # elsewhere
+        (CUT_40_60, [_cut(40, 120)], _cut(40, 60)),  # from the right start, far too long
+        (CUT_40_60, [_cut(100, 120), _cut(300, 320)], _cut(40, 60)),
+        (CUT_40_60, [{"op": "cut_range", "from": 260, "to": 280}], _cut(40, 60)),  # aliases
+        (
+            CUT_40_60,
+            [_cut(260, 280), {"op": "rename", "id": "m1", "label": "Intro"}],
+            _cut(40, 60),
+        ),
+        (LAST_10, [_cut(520, 595)], {"op": "shorten", "seconds": 10, "from": "end"}),  # 75 s
+        (LAST_10, [_cut(0, 10)], {"op": "shorten", "seconds": 10, "from": "end"}),  # other end
+        (FIRST_10, [_cut(590, 600)], {"op": "shorten", "seconds": 10, "from": "start"}),
+        (FIRST_5_MIN, [_cut(400, 450)], {"op": "shorten", "seconds": 300, "from": "start"}),
+    ],
+)
+def test_a_cut_range_that_misses_the_part_named_is_sent_back_once(
+    reading: intent.Intent, ops_: list[dict[str, Any]], right: dict[str, Any]
+) -> None:
+    fake, turn = _part_turn("cut that part", reading, _proposed(*ops_), _proposed(right))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 2
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert json.dumps(right) in sent and sent.startswith("cut_range "), sent
+    assert _kinds(turn) == ["rejected", "proposal"]
+    assert turn.view()["events"][0]["text"] == proposing.CUT_MISSED_PAGE
+    assert turn.view()["events"][1]["ops"] == [right]
+
+
+def test_a_second_cut_range_that_misses_goes_through() -> None:
+    wrong = _proposed(_cut(260, 280))
+    fake, turn = _part_turn("cut 0:40 to 1:00", CUT_40_60, wrong, wrong, wrong)
+    assert len(fake.requests) == 2
+    assert _kinds(turn) == ["rejected", "proposal"]
+
+
+@pytest.mark.parametrize(
+    ("reading", "ops_"),
+    [
+        (CUT_40_60, [_cut(40, 60)]),
+        (CUT_40_60, [_cut(41.5, 58.5)]),  # a sentence's edges
+        # a second cut the user also asked for (the reading holds one range), in either order and
+        # with its times moved by the first cut or not
+        (CUT_40_60, [_cut(40, 60), _cut(160, 180)]),
+        (CUT_40_60, [_cut(180, 200), _cut(40, 60)]),
+        (replace(CUT_40_60, cut_range=(180.0, 200.0)), [_cut(40, 60), _cut(160, 180)]),
+        (replace(CUT_40_60, cut_range=(180.0, 200.0)), [_cut(40, 60), _cut(180, 200)]),
+        (replace(CUT_40_60, cut_range=(580.0, 660.0)), [_cut(580, 600)]),  # past the edit's end
+        (CUT_40_60, [{"op": "remove", "id": "m1"}, _cut(260, 280)]),  # not judged: other ops
+        (replace(CUT_40_60, target_seconds=580.0), [_cut(260, 280)]),  # a length of the edit
+        (FIRST_5_MIN, [_cut(0, 300)]),
+        (LAST_MINUTE, [_cut(540, 600)]),
+        (LAST_10, [_cut(550, 560)]),  # "10 s out of the closing minute"
+        (SHORTER_60, [_cut(260, 320)]),  # no part named
+    ],
+)
+def test_a_cut_range_of_the_part_named_goes_through(
+    reading: intent.Intent, ops_: list[dict[str, Any]]
+) -> None:
+    fake, turn = _part_turn("cut that part", reading, _proposed(*ops_))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1, fake.requests[-1]["messages"][-1]["content"]
+    assert _kinds(turn) == ["proposal"]
 
 
 # "keep only X to Y": a proposal that misses the range is replaced by the keep_range code builds
