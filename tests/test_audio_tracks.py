@@ -653,3 +653,33 @@ def test_duplicate_tracks_analyse_at_single_track_level(tmp_path):
     assert levels["dup"] == pytest.approx(levels["single"], abs=0.5)
     # two distinct tracks of equal level: about +3 dB
     assert levels["gm"] - levels["single"] == pytest.approx(3.0, abs=1.0)
+
+
+def _late_source(path: Path, offset: float, second: str) -> Path:
+    """4 s video with GATED (silent for its first 0.5 s) and a second track ``second`` that
+    starts ``offset`` s late on the timeline."""
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc=size=64x48:rate=25:duration=4",
+         "-f", "lavfi", "-i", GATED,
+         "-itsoffset", str(offset), "-f", "lavfi", "-i", second,
+         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", "4",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", str(path)],
+        check=True,
+    )  # fmt: skip
+    return path
+
+
+GATED = f"{GAME_SRC},volume=enable='lt(t,0.5)':volume=0"
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+def test_a_track_starting_late_is_compared_by_timestamp(tmp_path):
+    """A copy of a track that starts 0.5 s late on the timeline is a duplicate, and the same
+    samples at another time are not (#1761): amerge lined the tracks up by sample count, so the
+    later track was compared 0.5 s shifted."""
+    late = f"{GATED},atrim=start=0.5,asetpts=PTS-STARTPTS"
+    assert audio_tracks.export_tracks(_late_source(tmp_path / "late.mkv", 0.5, late), 2) == (0,)
+    shifted = _late_source(tmp_path / "shifted.mkv", 0.5, GATED)
+    assert audio_tracks.export_tracks(shifted, 2) == (0, 1)

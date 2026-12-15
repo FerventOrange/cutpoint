@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Audio: a duplicate track that starts later than another is now recognised as a copy, and the same samples at another time are no longer mistaken for one (#1761).
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
 
 ## [0.7.0] - 2026-12-15
