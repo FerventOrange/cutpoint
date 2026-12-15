@@ -675,6 +675,28 @@ def test_the_attempts_keep_their_temperatures(posts):
     assert temps == [0.2, 0.4]
 
 
+def test_the_rating_requests_carry_the_seed(posts):
+    """Every Ollama rating attempt is sampled with the fixed seed, so a fresh run repeats (#1771)."""
+    vision.VisionRater(url="http://127.0.0.1:1", model="m").rate(Path("a.mp4"), 0, 4, "gaming")
+    seeds = [p["options"].get("seed") for u, p in posts if u.endswith("/api/chat")]
+    assert seeds == [vision.RATING_SEED] * 2
+
+
+def test_a_rating_cached_by_the_unseeded_version_is_not_reused(posts, src, monkeypatch):
+    """Ratings of the version before the seed are asked again, not mixed in (#1771)."""
+    assert vision.RATING_VERSION > 1
+    with monkeypatch.context() as old:
+        old.setattr(vision, "RATING_VERSION", 1)
+        vision.VisionRater(url="http://127.0.0.1:1", model="m").rate(src, 0, 4, "gaming")
+    posts.clear()
+    rater = vision.VisionRater(url="http://127.0.0.1:1", model="m")
+    assert rater.rate(src, 0, 4, "gaming") is not None
+    assert _chats(posts) == 2 and (rater.hits, rater.asked) == (0, 1)
+    posts.clear()
+    again = vision.VisionRater(url="http://127.0.0.1:1", model="m")
+    assert again.rate(src, 0, 4, "gaming") is not None and posts == []
+
+
 # ---- #413: the model digest in the cache; cached ratings when Ollama is down
 
 
@@ -819,9 +841,9 @@ def test_the_keys_of_models_without_a_profile_are_unchanged():
     # follows the default activity's wording: generic's since the built-in sport profiles
     # were removed).
     times = vision._frame_times(0, 4, 3)
-    assert vision.rating_key("qwen3-vl:8b", "action-cam", times) == "f6fb7825d9@1.000,2.000,3.000"
+    assert vision.rating_key("qwen3-vl:8b", "action-cam", times) == "bd07d99794@1.000,2.000,3.000"
     assert vision.rating_key("qwen3-vl:8b", "gaming", times) == (
-        "dd51252cc0@1.000,2.000,3.000"  # other styles keep theirs
+        "fd20f76b03@1.000,2.000,3.000"  # other styles keep theirs
     )
 
 
@@ -973,9 +995,9 @@ def test_both_rating_prompts_score_non_play_screens_low():
     assert "replays" in retry
     assert "score 0-2" in retry
     key = vision.rating_key("m", "gaming", [1.0, 2.0], transcript="nice shot")
-    assert key == "efcbb24e9b@1.000,2.000" != "a02590cc13@1.000,2.000"  # new, before
+    assert key == "0726bfaa61@1.000,2.000" != "efcbb24e9b@1.000,2.000"  # new, before
     frames_only = vision.rating_key("m", "gaming", [1.0, 2.0])
-    assert frames_only == "60d2bed66f@1.000,2.000" != "dd9e0bef44@1.000,2.000"  # new, before
+    assert frames_only == "1397ae308e@1.000,2.000" != "60d2bed66f@1.000,2.000"  # new, before
 
 
 def test_no_speech_rates_from_the_frames_with_no_empty_section(posts, src):
@@ -1202,8 +1224,8 @@ def test_the_stats_do_not_change_the_rating_or_its_cache_key(monkeypatch, src):
     assert plain == timed == vision.VisionResult(7.0, "big jump")
     key = vision.rating_key("m", "gaming", [1.0, 2.0], provider="ollama", host="h:1")
     assert (
-        key == "4840ab4e07@1.000,2.000"
-    )  # #909 changed no key; #1222 and #1739 reworded the prompt, each re-keyed once
+        key == "8b4f8bce54@1.000,2.000"
+    )  # #909 changed no key; #1222, #1739 and #1771 (version 2) each re-keyed once
 
 
 def test_a_cache_hit_makes_no_call(monkeypatch, src):

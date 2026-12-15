@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Vision rating: Ollama rating requests carry a fixed seed, so the same frames rate the same on an empty cache; ratings cached by older versions are rated again, and a hosted model's ratings may still vary (#1771).
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
 
 ## [0.7.0] - 2026-12-15

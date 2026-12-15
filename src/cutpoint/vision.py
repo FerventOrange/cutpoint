@@ -200,7 +200,12 @@ RATINGS_FILE = "vision-ratings.json"
 # Bump when the rating input or the reply parsing changes outside what rating_key hashes
 # (the prompts, attempt options and temperatures, frame width, rating profile, model, style
 # and frame times). The action-cam prompts' activity wording is in the hashed prompts.
-RATING_VERSION = 1
+# 2: Ollama rating requests carry RATING_SEED (#1771).
+RATING_VERSION = 2
+# Sampling seed of every Ollama rating request, so the same frames and prompt rate the same on
+# an empty cache (#1771). The seed is not in the rating key: RATING_VERSION says when it began.
+# No hosted provider is sent one (AssistantVision.ask has no seed): its ratings may vary.
+RATING_SEED = 1771
 
 
 def rating_profile(model: str) -> RatingProfile | None:
@@ -1131,6 +1136,7 @@ class VisionRater:
                         "temperature": temperature,
                         "num_ctx": num_ctx,
                         "num_predict": num_predict,
+                        "seed": RATING_SEED,
                     },
                 }
                 if profile and profile.expected:

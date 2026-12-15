@@ -1329,8 +1329,9 @@ and `end` then) and counts as a neighbour again once `events` widens or trims it
 re-rank puts it in the default edit of the ranking without vision (the mark is then removed). The step
 asks the model about every moment of the band, however fast the model is and however many
 ratings are cached, so the same ranking rates the same moments (#1708); `--vision-top` caps how
-many. A new rating is sampled by the model, so two runs on an empty cache can still differ
-slightly; cached ratings repeat exactly. A slow model takes longer but rates them all; there is
+many. Ollama ratings are asked with a fixed seed, so the same frames and prompt rate the same on an
+empty cache (#1771); a hosted Vision model is sent no seed, so its new ratings may vary between
+runs. Cached ratings repeat exactly. A slow model takes longer but rates them all; there is
 no limit on the step's total time. Only a stuck model is stopped: once a single call took over
 120 s, the later moments without a cached rating are left unrated (cached ratings are still
 taken), with a WARNING (a `vision_unavailable` warning with `--json`) that names how many were
