@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.7.0] - 2026-12-14
+## [0.7.0] - 2026-12-15
 
 ### Highlights
 
@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After logging out of the last subscription, `cutpoint ui` no longer starts the subscription proxy for a saved login that is gone (#1481).
 - `clips --ids` and `assemble --ids` leave out an id that overlaps one named before it, with a warning; Extend padding no longer makes two clips of one source play the same footage twice (#1479, #1475).
 - A source replaced at the same path no longer brings back its old dialogue or crashes, and two sources with one file name keep their own transcript lines (#1479).
+- Gameplay with a stream chat overlay no longer has chat read as menus or kills after a HUD preset is relabelled (#1846).
 
 
 ## [0.6.0] - 2026-11-29
