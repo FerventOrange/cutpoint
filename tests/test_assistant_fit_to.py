@@ -1107,6 +1107,8 @@ def test_a_second_cut_range_that_misses_goes_through() -> None:
         # the range in two cuts: 40-50 then 50-100 of the edit, and one around an earlier one
         (replace(CUT_40_60, cut_range=(40.0, 100.0)), [_cut(40, 50), _cut(40, 90)]),
         (replace(CUT_40_60, cut_range=(40.0, 100.0)), [_cut(50, 60), _cut(40, 90)]),
+        # ... whose second one starts at 116.80000000000001 s of the edit
+        (replace(CUT_40_60, cut_range=(43.9, 130.3)), [_cut(43.9, 116.8), _cut(43.9, 57.4)]),
         (SHORTER_60, [_cut(260, 320)]),  # no part named
     ],
 )

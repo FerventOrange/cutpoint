@@ -1558,7 +1558,7 @@ def _cut_times(
         each.append((start, end))
         merged: list[tuple[float, float]] = []
         for a, b in sorted([*joined, (start, end)]):
-            if merged and a <= merged[-1][1]:
+            if merged and a <= merged[-1][1] + 1e-6:  # they touch, but for float rounding
                 merged[-1] = (merged[-1][0], max(merged[-1][1], b))
             else:
                 merged.append((a, b))
