@@ -90,6 +90,7 @@ from cutpoint import __version__, extras, folders, paths, reset_state
 from cutpoint import cache as source_cache
 from cutpoint.category import CATEGORIES
 from cutpoint.events.menu_spans import source_menu_spans
+from cutpoint.ffmpeg_utils import FFmpegError, probe
 from cutpoint.intervals import merge
 from cutpoint.utils import find_videos
 
@@ -887,6 +888,20 @@ def _cache_folders(source: Source, root: Path, recursive: bool = False) -> list[
             os.environ["CUTPOINT_CACHE_DIR"] = previous
 
 
+def _silent_source(source: Source, baseline_cache: Path, recursive: bool) -> bool:
+    """Whether every baseline cache folder of ``source`` exists and no video of it has audio
+    (such a source never gets a transcript); a failed probe is not a silent source."""
+    videos = find_videos(source.input, recursive=recursive)
+    if not videos:
+        return False
+    if not all(f.is_dir() for f in _cache_folders(source, baseline_cache, recursive)):
+        return False
+    try:
+        return all(probe(v).audio_streams == 0 for v in videos)
+    except (FFmpegError, OSError, KeyError, TypeError, ValueError):
+        return False
+
+
 def seed_cache(
     variant: Variant,
     source: Source,
@@ -900,7 +915,9 @@ def seed_cache(
 
     Raises:
         ValueError: The baseline's cache has none of them for this source (its run failed, or
-            its cache was cleared after it ran).
+            its cache was cleared after it ran). Not raised when every cache folder exists and
+            no video of the source has audio: it never gets a transcript, so nothing is
+            seeded, ``{}`` is returned and the variant runs without reuse.
     """
     seeded: dict[str, str] = {}
     recursive = "--recursive" in variant.args
@@ -917,6 +934,14 @@ def seed_cache(
                     shutil.copy2(f, dst_dir / f.name)
                     seeded[f"{src_dir.name}/{f.name}"] = file_sha256(f) or ""
     if not seeded:
+        if _silent_source(source, baseline_cache, recursive):
+            logger.info(
+                "%s / %s: no audio, nothing to reuse from the baseline's cache; "
+                "it runs without reuse",
+                variant.name,
+                source.id,
+            )
+            return seeded
         raise ValueError(
             f"{variant.name} / {source.id}: the baseline's cache {baseline_cache} has no "
             f"{' or '.join(variant.reuse)} files for this source: its run failed, or its cache "

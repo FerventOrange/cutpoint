@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -1299,6 +1300,27 @@ def test_reuse_error_for_a_wiped_baseline_cache_says_how_to_run_it_again(tmp_pat
     assert "its run failed, or its cache was cleared after it ran" in msg
     assert "--rerun" in msg and str(stamp) in msg and "transcript or dialogue" in msg
     assert "did its run fail" not in msg
+
+
+def test_reuse_from_a_source_without_audio_seeds_nothing_and_is_not_an_error(
+    tmp_path, monkeypatch, caplog
+):
+    src = folder_source(tmp_path)
+    base, mine = tmp_path / "cache", tmp_path / "cache-b"
+    variant = bench.Variant("v", reuse=["transcript"])
+    monkeypatch.setattr(bench, "probe", lambda p: SimpleNamespace(audio_streams=0))
+    with pytest.raises(ValueError, match="cache was cleared"):
+        bench.seed_cache(variant, src, base, mine)
+    for folder in bench._cache_folders(src, base):
+        folder.mkdir(parents=True)
+    with caplog.at_level("INFO", logger=bench.logger.name):
+        assert bench.seed_cache(variant, src, base, mine) == {}
+    assert [r.getMessage() for r in caplog.records if "no audio" in r.getMessage()] == [
+        f"v / {src.id}: no audio, nothing to reuse from the baseline's cache; it runs without reuse"
+    ]
+    monkeypatch.setattr(bench, "probe", lambda p: SimpleNamespace(audio_streams=1))
+    with pytest.raises(ValueError, match="cache was cleared"):
+        bench.seed_cache(variant, src, base, mine)
 
 
 @pytest.mark.parametrize("bad", [[["transcript"]], [{"a": 1}], [None], [3]])
