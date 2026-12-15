@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - AI Chat fits the edit to a length you ask for: `fit_to` keeps the best clips that fit, removes a tightened clip whole, and stays under "at most" or over "at least" (#1781, #1782, #1370).
 - AI Chat reads lengths, parts to keep or cut, pauses, export settings and renames in more languages, and works out the numbers itself (#1787, #1811, #1833).
-- AI Chat cuts exact amounts and ranges ("trim 30 seconds", "cut 2:00 to 3:00") and keeps only a range you name ("keep only 2:00 to 3:00"); a proposal that changes clips outside the range is sent back (#1354, #1788, #1831).
+- AI Chat cuts exact amounts and ranges ("trim 30 seconds", "cut 2:00 to 3:00") and keeps only a range you name ("keep only 2:00 to 3:00"); a shorten that changes clips outside a range you cut is sent back (#1354, #1788, #1831).
 - Kill feeds and HUD reading work on far more footage: icon feeds on team-coloured plates, vertical, letterboxed and ultrawide gameplay, and Chinese, Japanese, Thai and Indic scripts (#1789, #1533, #1571, #1095).
 - A new `feed_no_kills` self-check, and sharper `feed_quiet` and `kills_uncredited` checks, warn when the kill feed reads nothing or too little (#1512, #1491, #1798).
 - `cutpoint ui` gets captions on the stage preview, a pinned Save models bar, better keyboard and screen reader support, and the AI Chat's suggested clips in the Storyboard (#1548, #1617, #1578).
@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat: "trim the first 5 minutes" is read as time off that edge even without the intent model, "shorter" with no amount is read in any language, and a proposal that cuts elsewhere or makes the edit longer is sent back (#1830, #1814, #1815, #1833).
 - AI Chat: "about" and "at least" lengths no longer overshoot or wrongly report an edit as short (#1816, #1782).
 - AI Chat: exact cuts no longer hide a neighbour clip or take more than asked, and shortens no longer make a neighbour play footage the edit did not have or start or end a clip inside a dialogue stretch (#1466, #1694, #1702, #1692).
+- AI Chat: a shorten inside a part you name is no longer sent back because another op of the proposal, such as a tighten, changes clips elsewhere (#1832).
 - AI Chat: `tighten` counts pauses, not cuts, and keeps laughter and other sounds heard between words (#1716, #1721); a trim stays where asked on export (#1691).
 - AI Chat: Auto-filled marks survive a re-apply, a local Ollama model that repeats itself is asked once more, and its answers appear above proposals (#1699, #987, #1713).
 - AI Chat: "start over" proposes removing every clip; adds keep dialogue and events whole, "30 s longer" adds about that much, and same-named files keep their number (#1368, #1375, #1372, #1391, #1291); an unexpected error in one edit no longer ends the turn (#1393).
