@@ -476,15 +476,17 @@ def _part_turn(
     *replies: Reply,
     exact: tuple[str, ...] = (),
     planner: Any = None,
+    extra: tuple[dict[str, Any], ...] = (),
 ) -> tuple[FakeProvider, Any]:
     """A turn over twelve 50 s clips k1-k12 of A (k1 at 0-50 s of the edit), ``exact`` ones
-    marked exact, read as ``reading`` (None: the regexes alone)."""
+    marked exact, read as ``reading`` (None: the regexes alone); ``extra``: moments not in the
+    sequence."""
     rows = [
         {"id": f"k{n}", "source": A, "start": 80.0 * n, "end": 80.0 * n + 50.0, "label": f"k{n}"}
         | ({"exact": True} if f"k{n}" in exact else {})
         for n in range(1, 13)
     ]
-    cands = [{**r, "score": 10.0} for r in rows]
+    cands = [{**r, "score": 10.0} for r in [*rows, *extra]]
     proj = session.Project(cands, rows, ops.Durations({A: 1100.0}, lambda _p: None), "", "key0")
     proj.edges = planner
     fake = FakeProvider(list(replies))
@@ -726,6 +728,93 @@ def test_the_shorten_asked_goes_through_with_a_tighten_of_every_clip() -> None:
     assert _kinds(turn) == ["proposal"]
 
 
+# only a shorten's own changes count, as applied in order (#1832): a tighten, remove or range
+# op elsewhere in the proposal is not the shorten's
+PAUSED = [
+    w
+    for n in range(1, 13)
+    for w in (word(80.0 * n + 1, 80.0 * n + 2), word(80.0 * n + 6, 80.0 * n + 7))
+]  # a 4 s pause in each clip
+TIGHTEN_ALL = {"op": "tighten", "mode": "every_pause"}
+
+
+@pytest.mark.parametrize(
+    "ops_",
+    [
+        [R120, TIGHTEN_ALL],
+        # a part of k12 (550 s to 600 s) split off: not the shorten's
+        [{"op": "cut_range", "edit_from": 570, "edit_to": 580}, R120],
+        [{"op": "cut_range", "edit_from": 450, "edit_to": 500}, R120],
+    ],
+)
+def test_a_shorten_in_the_edge_with_other_ops_elsewhere_goes_through(
+    ops_: list[dict[str, Any]],
+) -> None:
+    fake, turn = _part_turn(
+        "trim the first 5 minutes", FIRST_5_MIN, _proposed(*ops_), planner=_Talk({A: PAUSED})
+    )
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1, fake.requests[-1]["messages"][-1]["content"]
+    assert _kinds(turn) == ["proposal"]
+
+
+@pytest.mark.parametrize(
+    "ops_",
+    [
+        [{"op": "shorten", "seconds": 160, "from": "end"}, TIGHTEN_ALL],
+        [{"op": "remove", "id": "m12"}, {"op": "shorten", "seconds": 160, "from": "end"}],
+        # cuts the part of k12 a range op split off: k12's, as planned now
+        [
+            {"op": "cut_range", "edit_from": 570, "edit_to": 580},
+            {"op": "shorten", "seconds": 10, "from": "end"},
+        ],
+        # after 0 s to 250 s is cut, 120 s from the start cuts k6 to k8: past the first 300 s
+        [{"op": "cut_range", "edit_from": 0, "edit_to": 250}, R120],
+    ],
+)
+def test_a_shorten_outside_the_edge_with_other_ops_is_still_sent_back(
+    ops_: list[dict[str, Any]],
+) -> None:
+    fake, turn = _part_turn(
+        "trim the first 5 minutes",
+        FIRST_5_MIN,
+        _proposed(*ops_),
+        _proposed(FROM_START_300),
+        planner=_Talk({A: PAUSED}),
+    )
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 2
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert sent.startswith("shorten changed clips outside the first 300 s"), sent
+    assert _kinds(turn) == ["rejected", "proposal"]
+
+
+def test_a_row_an_earlier_op_made_goes_by_the_clip_it_came_from() -> None:
+    now = {
+        "k1": {"id": "k1", "source": A, "start": 10.0, "end": 60.0},
+        "k2": {"id": "k2", "source": B, "start": 10.0, "end": 60.0},
+    }
+    part = {"id": "x9", "source": B, "start": 40.0, "end": 60.0}  # split off k2
+    assert proposing._now_id(part, now, ()) == "k2"  # by source, though k1 overlaps its times
+    assert proposing._now_id({**part, "piece_of": "k1"}, now, ()) == "k1"
+    assert proposing._now_id({**now["k1"]}, now, ()) == "k1"
+    assert proposing._now_id({**part, "start": 70.0, "end": 80.0}, now, ()) is None  # an add
+    assert proposing._now_id(None, now, ()) is None
+    # a moment the proposal adds, though it overlaps k2 (#1832 F4)
+    assert proposing._now_id({**part, "id": "m5"}, now, {"m5"}) is None
+
+
+def test_a_shorten_of_an_added_clip_that_overlaps_one_far_in_goes_through() -> None:
+    """#1832 F4: k13 (985-1040 s of A) overlaps k12 (960-1010 s), the last clip; added first, the
+    shorten from the start cuts only it."""
+    k13 = {"id": "k13", "source": A, "start": 985.0, "end": 1040.0, "label": "k13"}
+    ops_ = [{"op": "add", "id": "m13", "at": 1}, {"op": "shorten", "seconds": 20, "from": "start"}]
+    fake, turn = _part_turn("trim the first 5 minutes", FIRST_5_MIN, _proposed(*ops_), extra=(k13,))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1, fake.requests[-1]["messages"][-1]["content"]
+    assert _kinds(turn) == ["proposal"]
+
+
 def test_a_length_of_the_whole_edit_with_an_edge_gets_no_shorten_note() -> None:
     reading = replace(FIRST_MINUTE, target_seconds=540.0)
     evenly = _shorten(seconds=60, **{"from": "evenly"})
@@ -815,6 +904,59 @@ def test_a_shorten_in_the_range_cut_or_without_one_goes_through(
     assert turn.status == "done", turn.error
     assert len(fake.requests) == 1, fake.requests[-1]["messages"][-1]["content"]
     assert _kinds(turn) == ["proposal"]
+
+
+@pytest.mark.parametrize(
+    "ops_",
+    [
+        [{"op": "shorten", "seconds": 10, "ids": ["m3"]}, TIGHTEN_ALL],
+        [
+            {"op": "cut_range", "edit_from": 470, "edit_to": 480},  # splits k10 (450-500 s)
+            {"op": "shorten", "seconds": 10, "ids": ["m3"]},
+        ],
+        [
+            {"op": "cut_range", "edit_from": 450, "edit_to": 500},
+            {"op": "shorten", "seconds": 10, "ids": ["m3"]},
+        ],
+    ],
+)
+def test_a_shorten_in_the_range_cut_with_other_ops_elsewhere_goes_through(
+    ops_: list[dict[str, Any]],
+) -> None:
+    """#1832: only the shorten's own changes count, as for an edge."""
+    fake, turn = _part_turn(
+        "cut 2:00 to 3:00", CUT_2_3, _proposed(*ops_), planner=_Talk({A: PAUSED})
+    )
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1, fake.requests[-1]["messages"][-1]["content"]
+    assert _kinds(turn) == ["proposal"]
+
+
+@pytest.mark.parametrize(
+    "ops_",
+    [
+        [{"op": "shorten", "seconds": 10, "ids": ["m10"]}, TIGHTEN_ALL],
+        [{"op": "remove", "id": "m1"}, {"op": "shorten", "seconds": 60, "from": "end"}],
+        [
+            {"op": "cut_range", "edit_from": 570, "edit_to": 580},
+            {"op": "shorten", "seconds": 10, "from": "end"},
+        ],
+    ],
+)
+def test_a_shorten_outside_the_range_cut_with_other_ops_is_still_sent_back(
+    ops_: list[dict[str, Any]],
+) -> None:
+    fake, turn = _part_turn(
+        "cut 2:00 to 3:00",
+        CUT_2_3,
+        _proposed(*ops_),
+        _proposed(RANGE_OP),
+        planner=_Talk({A: PAUSED}),
+    )
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 2
+    assert fake.requests[1]["messages"][-1]["content"] == CUT_2_3_NOTE
+    assert _kinds(turn) == ["rejected", "proposal"]
 
 
 def test_time_taken_off_besides_the_range_cut_goes_through() -> None:
