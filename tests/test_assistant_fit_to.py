@@ -1053,6 +1053,11 @@ def _cut(start: float, end: float) -> dict[str, Any]:
         (LAST_10, [_cut(520, 595)], {"op": "shorten", "seconds": 10, "from": "end"}),  # 75 s
         (LAST_10, [_cut(0, 10)], {"op": "shorten", "seconds": 10, "from": "end"}),  # other end
         (FIRST_10, [_cut(590, 600)], {"op": "shorten", "seconds": 10, "from": "start"}),
+        (
+            replace(CUT_2_3, cut_seconds=60.0),  # the range's own 60 s, read as a change too
+            [_cut(260, 320)],
+            _cut(120, 180),
+        ),
         (FIRST_5_MIN, [_cut(400, 450)], {"op": "shorten", "seconds": 300, "from": "start"}),
     ],
 )
@@ -1093,6 +1098,15 @@ def test_a_second_cut_range_that_misses_goes_through() -> None:
         (FIRST_5_MIN, [_cut(0, 300)]),
         (LAST_MINUTE, [_cut(540, 600)]),
         (LAST_10, [_cut(550, 560)]),  # "10 s out of the closing minute"
+        # an edge and a second cut the user also asked for, in either order
+        (LAST_MINUTE, [_cut(540, 600), _cut(200, 240)]),
+        (LAST_MINUTE, [_cut(200, 240), _cut(500, 560)]),
+        (replace(FIRST_10, cut_seconds=30.0), [_cut(0, 30), _cut(240, 300)]),
+        # "cut 10 s out of 2:00-3:00"
+        (replace(CUT_2_3, cut_seconds=10.0), [_cut(130, 140)]),
+        # the range in two cuts: 40-50 then 50-100 of the edit, and one around an earlier one
+        (replace(CUT_40_60, cut_range=(40.0, 100.0)), [_cut(40, 50), _cut(40, 90)]),
+        (replace(CUT_40_60, cut_range=(40.0, 100.0)), [_cut(50, 60), _cut(40, 90)]),
         (SHORTER_60, [_cut(260, 320)]),  # no part named
     ],
 )
