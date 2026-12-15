@@ -224,7 +224,7 @@ def _windows_reads_as_device(name: str) -> bool:
         "prn",
         "aux",
         "nul",
-        *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10)),
+        *(f"{p}{i}" for p in ("com", "lpt") for i in [*"123456789", "\u00b9", "\u00b2", "\u00b3"]),
     }
 
 
@@ -243,6 +243,8 @@ def test_game_keys_get_file_names_every_os_accepts_and_never_share_one():
         "boxfeed",
         "console",
         "com10",
+        "com\u00b9",
+        "LPT\u00b3.x",
     ]
     stems = [regions.key_stem(k) for k in keys]
     assert len(set(stems)) == len(keys)
@@ -285,3 +287,19 @@ def test_a_preset_saved_under_a_reserved_name_before_still_loads_and_is_updated_
     _install("user", project, "con")
     assert sorted(p.name for p in user_dir.iterdir()) == ["aux.json", "con.json"]
     assert json.loads((user_dir / "con.json").read_text("utf-8"))["match"] == ["conv"]
+
+
+def test_a_key_that_is_another_keys_escaped_name_keeps_its_own_file(preset_env):
+    """An installed ``con`` must not be overwritten by installing ``con~``."""
+    _, project, _, user_dir = preset_env
+    first = Path(_install("user", project, "con"))
+    second = Path(_install("user", project, "con~"))
+    assert first != second and sorted(p.name for p in user_dir.iterdir()) == [
+        "con~.json",
+        "con~~.json",
+    ]
+    assert regions.load_preset("con").path == first
+    assert regions.load_preset("con~").path == second
+    assert regions.key_path(project / "discovery", "con") != regions.key_path(
+        project / "discovery", "con~"
+    )

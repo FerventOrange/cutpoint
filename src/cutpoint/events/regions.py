@@ -142,9 +142,13 @@ def stem_key(stem: str) -> str:
 
 def key_path(folder: Path, key: str, suffix: str = "") -> Path:
     """``folder / <key_stem(key)><suffix>``; a file or folder already there under the plain
-    key (made on Linux or macOS before the name was escaped) stays the one in use."""
+    key (made on Linux or macOS before the name was escaped) stays the one in use, unless that
+    name is another key's escaped one ("con~" for "con"). ``os.path`` probes: a busy device
+    name such as COM1 may make ``Path.is_file`` raise."""
     plain = folder / f"{key}{suffix}"
-    if key_stem(key) == key or plain.is_file() or plain.is_dir():
+    if key_stem(key) == key:
+        return plain
+    if stem_key(key) == key and (os.path.isfile(plain) or os.path.isdir(plain)):  # noqa: PTH112, PTH113
         return plain
     return folder / f"{key_stem(key)}{suffix}"
 
