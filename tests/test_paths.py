@@ -200,3 +200,88 @@ def test_preset_for_path_sorted_within_folder(preset_env):
     for game in ("zeta", "alpha", "mid"):  # written out of order
         write_preset(user_dir, boxfeed(game=game, match=["clip"]))
     assert regions.preset_for_path("/x/clip.mp4") == "alpha"
+
+
+@pytest.mark.parametrize(
+    "hint, path",
+    [
+        ("café cup", "/x/Café Cup 1.mp4"),  # composed hint, decomposed file name
+        ("café cup", "/x/CAFÉ CUP 1.mp4"),  # decomposed hint, composed file name
+    ],
+)
+def test_preset_for_path_ignores_the_unicode_normalisation_form(preset_env, hint, path):
+    """#1728: a hint matches a file name that spells the same characters, NFC or NFD."""
+    _, _, _, user_dir = preset_env
+    write_preset(user_dir, boxfeed(match=[hint]))
+    assert regions.preset_for_path(path) == "boxfeed"
+    assert regions.preset_for_path("/x/cafe cup.mp4") is None
+
+
+def _windows_reads_as_device(name: str) -> bool:
+    head = name.split(".")[0].rstrip(" ").lower()
+    return head in {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10)),
+    }
+
+
+def test_game_keys_get_file_names_every_os_accepts_and_never_share_one():
+    """#1729: a key that is a Windows device name is escaped; every key keeps its own name."""
+    keys = [
+        "con",
+        "CON",
+        "nul.x",
+        "Com1",
+        "lpt9",
+        "aux ",
+        "con~",
+        "con~~",
+        "con.",
+        "boxfeed",
+        "console",
+        "com10",
+    ]
+    stems = [regions.key_stem(k) for k in keys]
+    assert len(set(stems)) == len(keys)
+    assert not [s for s in stems if _windows_reads_as_device(f"{s}.json")]
+    assert [regions.stem_key(s) for s in stems] == keys
+    assert regions.key_stem("boxfeed") == "boxfeed" and regions.key_stem("com10") == "com10"
+
+
+def _install(folder_scope, project, game):
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from cutpoint.events.discover_run import DiscoverRun  # noqa: PLC0415
+
+    run = SimpleNamespace(scope=folder_scope, project=project, out={game: {}})
+    DiscoverRun._install_preset(run, game, {"game": game, "match": ["conv"], "regions": []})  # type: ignore[arg-type]
+    return run.out[game]["preset"]
+
+
+def test_a_discovered_preset_of_a_reserved_key_is_saved_under_a_usable_name(preset_env):
+    _, project, _, user_dir = preset_env
+    saved = Path(_install("user", project, "con"))
+    assert saved == user_dir / "con~.json"
+    assert regions.load_preset("con").path == saved
+    assert regions.preset_for_path("/x/conv.mp4") == "con"
+    assert regions.key_path(project / "discovery", "con").name == "con~"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hold a file named con.json")
+def test_a_preset_saved_under_a_reserved_name_before_still_loads_and_is_updated_in_place(
+    preset_env,
+):
+    """#1729: ``con.json`` (game ``con``) and ``aux.json`` (no ``game`` key) made on Linux or
+    macOS keep working; installing ``con`` again writes that file, not a second one."""
+    _, project, _, user_dir = preset_env
+    user_dir.mkdir(parents=True)
+    (user_dir / "con.json").write_text(json.dumps({"game": "con", "regions": []}), "utf-8")
+    (user_dir / "aux.json").write_text(json.dumps({"regions": []}), "utf-8")
+    assert regions.load_preset("con").path == user_dir / "con.json"
+    assert regions.load_preset("aux").path == user_dir / "aux.json"
+    _install("user", project, "con")
+    assert sorted(p.name for p in user_dir.iterdir()) == ["aux.json", "con.json"]
+    assert json.loads((user_dir / "con.json").read_text("utf-8"))["match"] == ["conv"]
