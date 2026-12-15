@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Gameplay with a stream chat overlay no longer has chat read as menus or kills after a HUD preset is relabelled (#1846).
 - For a part you name, the AI Chat no longer sends back a shorten that stays inside it because another op of the proposal, such as a tighten, changes clips elsewhere (#1832).
 - When you ask the AI Chat to cut a range ("cut 2:00 to 3:00"), a proposal that shortens clips outside it is sent back once (#1831).
 - Without a reading of the intent model, the AI Chat reads "trim the first 5 minutes" or "trim the last minute" as time off that edge, and sends back a shorten that cuts elsewhere (#1830).

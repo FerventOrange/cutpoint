@@ -740,6 +740,17 @@ def ref_box(box: list, ref: tuple[float, float, RefMap]) -> list[Any]:
     ]
 
 
+def _spot_boxes(boxes: Iterable[list[list[float]]]) -> list[dict[str, Any]]:
+    """The menu test's boxes of one frame from its regions' ``boxes`` (reference px): regions
+    overlap (notices inside the big-text area), so one box per ~12 px spot."""
+    spots = {
+        (round((a + c) / 24), round((b + d) / 24)): (a, b, c, d)
+        for bs in boxes
+        for a, b, c, d in bs
+    }
+    return [{"x0": a, "y0": b, "x1": c, "y1": d} for a, b, c, d in spots.values()]
+
+
 def _band_rows(items: list[list], h: int) -> list[list[int]]:
     """The rows of a crop of height ``h`` that the boxes of OCR ``items`` cover,
     merged: all the rows the colour rules read (:func:`_box_crop` and
@@ -1186,6 +1197,9 @@ class OcrInterpretation:
         # a "row_notices" feed's notice rows count in the menu test (a menu or loading
         # screen's text there), in reference px
         self.feed_notices = bool(preset and preset.feed.get("row_notices"))
+        # per frame record (its index) with a discovered feed's notice rows in it, the det boxes
+        # by region: a feed that reads like chat has them taken out after the pass (#1846)
+        self.notice_dets: dict[int, dict[str, list[list[float]]]] = {}
         m = ref_map(width, height)
         self.ref = {n: (x, y, m) for n, (x, y, _, _) in rects.items()}
         self.interp.ref = self.ref
@@ -1255,17 +1269,13 @@ class OcrInterpretation:
             if len(tracker.events) > n_before:
                 new.append(r.name)
         if self.menus:
-            # regions overlap (notices inside the big-text area): one box per ~12 px spot
-            spots = {
-                (round((a + c) / 24), round((b + d) / 24)): (a, b, c, d)
-                for bs in self.det_boxes.values()
-                for a, b, c, d in bs
-            }
+            if self.discovered and any(self.det_boxes.get(n) for n in self.lines):
+                self.notice_dets[len(self.frame_boxes)] = dict(self.det_boxes)
             record: dict[str, Any] = {
                 "id": rec.n,
                 "t": rec.t,
                 "source": self.src_name,
-                "boxes": [{"x0": a, "y0": b, "x1": c, "y1": d} for a, b, c, d in spots.values()],
+                "boxes": _spot_boxes(self.det_boxes.values()),
             }
             if self.picture_key is not None:
                 record["picture"] = self.picture_key
@@ -1368,7 +1378,9 @@ class OcrInterpretation:
         """Label the feed regions (:func:`chat_label`) from the lines the whole pass read,
         and forget the events of the ones that are chat. The raw text stays in the raw OCR
         cache. A discovered region that reads like chat keeps the events of its bands that read
-        like a feed, by the centre of their row (``_row_y``; :meth:`_bands`, #1532).
+        like a feed, by the centre of their row (``_row_y``; :meth:`_bands`, #1532), but not the
+        row notices and icon kill lines only a ``row_notices`` feed reads, and its notice rows
+        leave the menu test's frame boxes (#1846).
         ``stats["feed_regions"]``: per feed region its ``label``, ``lines_per_hour`` (of the
         ``merged`` lines, :func:`merged_lines`), ``lines`` (the distinct lines), ``merged``,
         ``hours``, for a chat region its ``bands`` and the ``dropped`` event counts by type. Kills
@@ -1461,9 +1473,15 @@ class OcrInterpretation:
                 y = e.get("_row_y")
                 return y is not None and any(a <= y <= b for a, b in chat[e["region"]])
 
+            def row_notices_only(e: dict[str, Any]) -> bool:
+                """An event only a ``row_notices`` feed reads: a row notice or an icon kill
+                line. Discovery's kill feed label of a region that reads like chat is no
+                icon feed, its log bands included (#1846)."""
+                return e["type"] == "notice" or e.get("entry") == "icon"
+
             kept = []
             for e in tracker.events:
-                if (e.get("region") in chat and not in_log(e)) or (
+                if (e.get("region") in chat and (not in_log(e) or row_notices_only(e))) or (
                     e.get("_plate") and e.get("region") in plate_out
                 ):
                     dropped = report[e["region"]]["dropped"]
@@ -1490,6 +1508,12 @@ class OcrInterpretation:
                         report[name]["merged"],
                         n,
                     )
+        # the notice rows of a region that reads like chat are no menu text either (#1846)
+        for i, dets in self.notice_dets.items():
+            if any(dets.get(name) for name in chat):
+                self.frame_boxes[i]["boxes"] = _spot_boxes(
+                    bs for name, bs in dets.items() if name not in chat
+                )
         stats["feed_regions"] = report  # empty: the pass had no feed region (self-checks, #1073)
 
     def finish(self) -> list[dict[str, Any]]:
