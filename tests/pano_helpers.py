@@ -94,10 +94,13 @@ def qmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     )
 
 
-def fuse_rotations(t: np.ndarray, rm: np.ndarray, fps: float, frames: int) -> G.Orientation:
+def fuse_rotations(
+    t: np.ndarray, rm: np.ndarray, fps: float, frames: int, gyro_max: float = np.inf
+) -> G.Orientation:
     """``geometry.fuse`` of the synthetic IMU of a camera whose camera -> world rotation at the
     sample times ``t`` (uniform steps) is ``rm`` ``(K, 3, 3)``: the gyro is the body-frame rate
-    between samples, the accelerometer reads gravity only."""
+    between samples (each axis clipped to ``gyro_max`` deg/s), the accelerometer reads gravity
+    only."""
     dt = float(t[1] - t[0])
     rel = np.einsum("kji,kjl->kil", rm[:-1], rm[1:])  # small body-frame steps
     w = np.stack(
@@ -105,7 +108,8 @@ def fuse_rotations(t: np.ndarray, rm: np.ndarray, fps: float, frames: int) -> G.
     ) / (2 * dt)
     w = np.vstack([np.zeros(3), w])
     a_v = np.einsum("kji,j->ki", rm, [0.0, -G.G, 0.0])
-    return G.fuse(t, a_v @ G.M_IMU_TO_V, np.degrees(w) @ G.M_IMU_TO_V, fps, frames)
+    gyr = np.clip(np.degrees(w) @ G.M_IMU_TO_V, -gyro_max, gyro_max)
+    return G.fuse(t, a_v @ G.M_IMU_TO_V, gyr, fps, frames)
 
 
 def rot(axis: int, deg) -> np.ndarray:

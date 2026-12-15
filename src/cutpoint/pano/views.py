@@ -175,8 +175,8 @@ _ARRAYS = {"t", "emb", "det", "box_emb", "box_idx"}  # the arrays of a view-laye
 
 def _current_meta(src: Path, params: ViewParams | None) -> tuple[Path, dict[str, Any]] | None:
     """The view-layer cache file of a clip and its meta, or None when the file is missing or
-    was computed with another forward axis or wearer direction than the clip's cached
-    orientation track has now (logged at INFO once per source)."""
+    was computed with another forward axis, wearer direction or ``gyro_lost`` spans than the
+    clip's cached orientation track has now (logged at INFO once per source)."""
     try:
         path = cache_path(Path(src), params)
     except OSError:
@@ -196,6 +196,16 @@ def _current_meta(src: Path, params: ViewParams | None) -> tuple[Path, dict[str,
             )
         return None
     if upright and _stale_selfie(Path(src), meta):
+        return None
+    lost = G.cached_gyro_lost(Path(src))
+    if lost is not None and meta.get("gyro_lost", []) != lost:
+        if str(src) not in _STALE_AXIS:
+            _STALE_AXIS.add(str(src))
+            logger.info(
+                "%s: view layer computed on a track that lost the horizon in a fall; not used "
+                "until `cutpoint 360 analyze` recomputes it",
+                Path(src).name,
+            )
         return None
     return path, meta
 
@@ -352,6 +362,8 @@ def _views_meta(
     }
     if orient.forward_axis != G.axis_name(G.FORWARD_V):  # load_views checks it
         meta["forward_axis"] = orient.forward_axis
+    if orient.meta.get("gyro_lost"):  # ... and this
+        meta["gyro_lost"] = orient.meta["gyro_lost"]
     return meta
 
 
