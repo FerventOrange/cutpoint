@@ -390,8 +390,9 @@ hidden temporary and resume folders, and in each clips folder the clips its `man
 with their `.srt` and the manifest. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
 is or holds a source video of any project. A final or a clips folder with a video that another
-project finds in its source folder stays too. Previews in `ui/` go, unless a project recorded them
-as a source. The project folder is removed only once it is empty. A
+project finds in its source folder stays too, and so do all finals and clips while another
+project's files cannot be read: the dialog names that project. Previews in `ui/` go, unless a
+project recorded them as a source. The project folder is removed only once it is empty. A
 symlink or junction is never followed, and your source videos are never touched. The files go to
 the Recycle Bin / Trash. On Windows Cutpoint first checks that the Recycle Bin of the drive will
 keep them (a fixed drive that is not a `subst` drive, not set to delete at once, big enough for the largest item); in a

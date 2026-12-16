@@ -46,7 +46,14 @@ from cutpoint.config import (
     unc_path,
 )
 from cutpoint.pano import x3
-from cutpoint.projectfiles import CRASHES, EVENTS_JSON, HIGHLIGHTS, MANIFEST, PANO_TIMINGS
+from cutpoint.projectfiles import (
+    CRASHES,
+    EVENTS_JSON,
+    HIGHLIGHTS,
+    MANIFEST,
+    PANO_TIMINGS,
+    check_candidates,
+)
 from cutpoint.segments import MAX_SEGMENTS, check_segments
 from cutpoint.ui.analysis import settle_context
 from cutpoint.ui.common import (
@@ -58,6 +65,7 @@ from cutpoint.ui.common import (
     MAX_GLOB,
     MAX_INPUTS,
     MEDIA_LOOKUP_S,
+    META_FILE,
     RESUME_CHECK_S,
     SAFE_NAME,
     SOURCES_CACHE_MAX,
@@ -75,6 +83,7 @@ from cutpoint.ui.files import (
     _is_project,
     _load,
     _own,
+    _read_locked,
     _typed_path,
     _ui_folder,
     _values,
@@ -229,6 +238,85 @@ def _remap_rest(path: str, old: str, storage: _Storage) -> str | None:
     return None
 
 
+def _read_there(d: Path, name: str) -> dict[str, Any] | None:
+    """The object in the project file ``d / name``; None when there is no such file.
+
+    Raises:
+        ValueError: It is there but cannot be read (also after a short wait for a lock), is not
+            a JSON object or is a link out of the project.
+    """
+    file = d / name
+    try:
+        if not _inside(d, name):
+            raise FileNotFoundError
+        data = cache.retry_locked(lambda: _read_locked(file), file, "read")
+    except FileNotFoundError as err:
+        if os.path.lexists(file):
+            raise ValueError(f"{file} is a link that cannot be used") from err
+        return None
+    except OSError as err:
+        raise ValueError(f"{file} cannot be read: {err}") from err
+    except ValueError as err:
+        if isinstance(err.__cause__, NotADirectoryError):  # a file named ui
+            return None
+        raise
+    if not isinstance(data, dict):
+        raise ValueError(f"{file} is not a JSON object")
+    return data
+
+
+def _all_paths(values: Any) -> bool:
+    return isinstance(values, list) and all(isinstance(x, str) and x for x in values)
+
+
+def _check_meta(meta: dict[str, Any]) -> None:
+    """Raises ValueError when ``ui/meta.json`` names its inputs in a shape Cutpoint never writes."""
+    inputs, source = meta.get("inputs"), meta.get("source")
+    if not (inputs is None or _all_paths(inputs)) or not (
+        source is None or isinstance(source, str)
+    ):
+        raise ValueError("no valid inputs")
+
+
+def _check_sources(hl: dict[str, Any], file: Path) -> None:
+    """Raises ValueError when the ``highlights.json`` object ``hl`` does not tell its sources."""
+    sources, st = hl.get("sources"), hl.get("settings")
+    inputs = st.get("inputs") if isinstance(st, dict) else st
+    if (
+        not isinstance(sources, list)
+        or not _all_paths([s.get("path") if isinstance(s, dict) else None for s in sources])
+        or not (inputs is None or _all_paths(inputs))
+    ):
+        raise ValueError(f"{file} has no valid sources")
+
+
+def _run_inputs(d: Path) -> list[tuple[str, tuple[list[str], bool] | None]]:
+    """The inputs of the unfinished run ``progress.json`` records, each with its ``(--exclude,
+    --recursive)``.
+
+    Raises:
+        OSError, ValueError: The record is there but does not tell them.
+    """
+    rec = _read_there(d, runstate.FILE)
+    if rec is None or rec.get("status") == "done":  # as _is_project
+        return []
+    rec = runstate.resumable(d)
+    from cutpoint import cli  # noqa: PLC0415 (only for such a project)
+
+    try:
+        a = cli.build_parser().parse_args(rec["argv"])
+    except SystemExit as err:  # the command line of another version
+        raise ValueError("unknown command line") from err
+
+    def full(path: str) -> str:
+        return path if is_foreign_windows(path) else os.path.join(rec["cwd"], path)  # noqa: PTH118
+
+    if scan := getattr(a, "scan", None):  # 360 analyze: camera folders
+        return [(full(x), None) for x in scan]
+    filters = (getattr(a, "exclude", None) or [], getattr(a, "recursive", False))
+    return [(full(x), filters) for x in getattr(a, "inputs", [])]
+
+
 def protected_sources(deleting: Path) -> projectdelete.Sources:
     """Every source video or folder that a project under the projects folder reads (its picked
     inputs and the sources of its analysis), as recorded and where ``source_remap`` reads it,
@@ -236,6 +324,9 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
 
     An analysed project ``deleting`` protects only what it recorded: the other videos a listing
     finds in its source folder may be its own finals and clips, which go with it.
+
+    A project whose first analysis has not finished has the inputs of its recorded command. Another
+    project with a file that should tell its sources but cannot be used is in ``unknown``.
 
     The storage of a source is not asked when it could hang and cannot hold the projects:
     a network or removable drive on Windows, and elsewhere a network mount that only
@@ -301,8 +392,37 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
             break  # remap_source uses the first prefix that matches
 
     for d in projects:
-        meta, hl = read_meta(d), _highlights(d) or {}
+        try:
+            os.lstat(d / UI_DIR)
+        except FileNotFoundError:
+            pass
+        except OSError:  # a folder Cutpoint may not enter (lost+found), not known as a project
+            continue
+        meta: dict[str, Any] = {}
+        hl: dict[str, Any] = {}
+        run: list[tuple[str, tuple[list[str], bool] | None]] = []
+        broken = None
+        try:
+            meta = _read_there(d, META_FILE) or {}
+            _check_meta(meta)
+        except ValueError:
+            broken = META_FILE
+        try:
+            if (read := _read_there(d, HIGHLIGHTS)) is not None:
+                check_candidates(read, d / HIGHLIGHTS)  # as _highlights
+                hl = read
+                _check_sources(hl, d / HIGHLIGHTS)
+        except ValueError:
+            read, broken = {}, broken or HIGHLIGHTS
+        if read is None:
+            try:
+                run = _run_inputs(d)
+            except (OSError, ValueError):
+                if not picked_inputs(meta):
+                    broken = broken or runstate.FILE
         who = str(meta.get("name") or d.name)
+        if broken and d != deleting:
+            found.unknown.append(f"project {who} may use it, but its {broken} cannot be read")
         st = hl.get("settings")
         st = st if isinstance(st, dict) else {}
         ex = st.get("exclude")
@@ -315,12 +435,15 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
             picked = recorded
         exts = frozenset(PANO_EXTS if meta.get("kind") == "360" else VIDEO_EXTS)
         inputs = st.get("inputs")
-        sources = [s.get("path") for s in hl.get("sources") or [] if isinstance(s, dict)]
+        sources = hl.get("sources")
+        sources = sources if isinstance(sources, list) else []
+        sources = [s.get("path") for s in sources if isinstance(s, dict)]
         own = d == deleting and any(isinstance(x, str) and x for x in sources)
         raw = [
             *((x, picked) for x in picked_inputs(meta)),
             *((x, recorded) for x in (inputs if isinstance(inputs, list) else [])),
             *((x, None) for x in sources),
+            *run,
         ]
         for path, filters in raw:
             if not isinstance(path, str) or not path:

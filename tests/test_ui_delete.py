@@ -22,7 +22,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from conftest import link_dir, link_file, patch_ui, write
-from cutpoint import folders, projectdelete, projectfiles, runstate, ui, winvol
+from cutpoint import cache, folders, projectdelete, projectfiles, runstate, ui, winvol
 from cutpoint.ui import projects as ui_projects
 from cutpoint.ui import ranking as ui_ranking
 from cutpoint.ui.routes import assistant as assistant_routes
@@ -57,7 +57,7 @@ def make(name: str = "trip") -> Path:
     p = ui.projects_dir() / name
     write(p / "ui" / "meta.json", json.dumps({"name": "My Trip"}))
     write(p / "ui" / "proxy" / "a.mp4", "x" * 1000)
-    write(p / "highlights.json", "{}")
+    write(p / "highlights.json", '{"sources": []}')
     write(p / "transcript.txt", "hello")
     write(p / "progress.json", "{}")
     write(p / "final.mp4", "v" * 500)
@@ -1111,6 +1111,159 @@ def test_a_windows_link_target_is_no_network_path(
         m.setattr(projectdelete, "on_fixed_drive", lambda path: path[:2] in ("C:", "D:"))
         found = ui_projects._links("C:\\footage", projectdelete.SourceFolder("x"), storage)
     assert found == ([] if expected is None else [expected])
+
+
+# --- projects whose sources are unknown, and first analyses that stopped (#1942)
+
+FINALS = ["final.mp4", "trip-final.mp4"]
+
+
+def may_use(name: str, file: str) -> str:
+    return f"(project {name} may use it, but its {file} cannot be read)"
+
+
+def stopped(name: str, *argv: str, cwd: Path, **more) -> Path:
+    """A project with only the ``progress.json`` of the command line ``argv``."""
+    q = ui.projects_dir() / name
+    rec = {"command": argv[0], "argv": list(argv), "cwd": str(cwd), "status": "interrupted"}
+    write(q / "progress.json", json.dumps({**rec, **more}))
+    return q
+
+
+@pytest.mark.parametrize(
+    ("file", "text"),
+    [
+        ("ui/meta.json", '{"name": "Oth'),
+        ("ui/meta.json", "[]"),
+        ("ui/meta.json", '{"inputs": "a.mp4"}'),
+        ("highlights.json", '{"sources": [{"pa'),
+        ("highlights.json", ""),
+        ("highlights.json", "null"),
+        ("highlights.json", "{}"),
+        ("highlights.json", '{"sources": [{"path": 5}]}'),
+        ("highlights.json", '{"sources": [], "settings": {"inputs": "a.mp4"}}'),
+        ("highlights.json", '{"sources": [], "candidates": [1]}'),
+    ],
+)
+def test_finals_and_clips_stay_while_another_project_is_damaged(
+    ui_client: TestClient, file: str, text: str
+) -> None:
+    p = make()
+    write(reads("other", sources=(p / "holiday.mp4",)) / file, text)
+    why = may_use("other" if file == "ui/meta.json" else "Other", file)
+    plan = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert plan["kept"] == [f"{n} {why}" for n in ("clips/", *FINALS)]
+    assert plan["deleted"] == []
+    res = ui_client.request("DELETE", "/api/projects/trip")
+    assert res.status_code == 200 and res.json()["kept"] == 3
+    assert sorted(f.name for f in p.iterdir()) == ["clips", *FINALS]  # caches and the rest went
+
+
+def test_the_damaged_project_is_named_before_files_added_by_hand() -> None:
+    p = make()
+    write(p / "clips" / "000.mp4")
+    write(reads("other") / "highlights.json", "{")
+    write(reads("third") / "highlights.json", "{")
+    why = f"({may_use('Other', 'highlights.json')[1:-1]}; "
+    why += may_use("Third", "highlights.json")[1:]
+    videos = ["clips/001_a.mp4", "clips/002_b.mp4", *FINALS]
+    plan = plan_of(p)
+    assert plan.kept == [*(f"{n} {why}" for n in videos), "clips/000.mp4"]
+    assert p / "clips" / "manifest.json" in plan.items
+
+
+@pytest.mark.parametrize("file", ["ui/meta.json", "highlights.json", "progress.json"])
+@pytest.mark.parametrize("failures", [1, 1000])
+def test_a_locked_file_is_tried_again_and_then_counts_as_damaged(
+    monkeypatch: pytest.MonkeyPatch, file: str, failures: int
+) -> None:
+    p = make()
+    if file == "progress.json":
+        locked = stopped("other", "analyze", "a.mp4", cwd=p.parent) / file
+    else:
+        locked = reads("other", sources=(p / "holiday.mp4",)) / file
+    real, left = Path.read_text, [failures]
+
+    def read_text(self: Path, *args, **kwargs) -> str:
+        if self == locked and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(cache.time, "sleep", lambda s: None)
+    name = "Other" if file == "highlights.json" else "other"
+    why = may_use(name, file)
+    assert plan_of(p).kept == ([] if failures == 1 else [f"{n} {why}" for n in ("clips/", *FINALS)])
+
+
+def test_a_project_without_the_files_is_not_damaged() -> None:
+    p = make()
+    before = plan_of(p)
+    (p.parent / "empty").mkdir()
+    write(p.parent / "file-named-ui" / "ui", "x")
+    reads("new")
+    write(p.parent / "cli" / "highlights.json", '{"sources": []}')
+    stopped("finished", "analyze", str(p), cwd=p, status="done")
+    assert plan_of(p) == before and before.kept == []
+
+
+@pytest.mark.parametrize("file", ["ui/meta.json", "highlights.json", "progress.json"])
+def test_a_damaged_project_can_be_deleted(ui_client: TestClient, file: str) -> None:
+    p = make()
+    write(p / file, "{")
+    assert ui_client.get("/api/projects/trip/delete-plan").json()["kept"] == []
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert not p.exists()
+
+
+@pytest.mark.parametrize(
+    ("argv", "kept"),
+    [
+        (["analyze", "trip/final.mp4"], ["final.mp4"]),
+        (["edit", "trip/final.mp4", "--kind", "montage"], ["final.mp4"]),
+        (["analyze", "trip"], FINALS),
+        (["analyze", "--exclude", "trip-*", "--", "trip"], ["final.mp4"]),
+        (["analyze", ".", "--recursive", "--exclude=*/clips/"], FINALS),
+        (["analyze", "."], []),
+    ],
+)
+@pytest.mark.parametrize("status", ["interrupted", "running"])
+def test_a_first_analysis_keeps_the_inputs_of_its_command(
+    argv: list[str], kept: list[str], status: str
+) -> None:
+    p = make()
+    stopped("other", *argv, cwd=p.parent, status=status)
+    used = "(used as a source by project other)"
+    assert plan_of(p).kept == [f"{n} {used}" for n in kept]
+
+
+def test_the_inputs_of_a_first_analysis_are_remapped(tmp_path: Path) -> None:
+    p = make()
+    remap(tmp_path / "old-disk", p.parent)
+    q = stopped("other", "analyze", "trip", cwd=tmp_path / "old-disk")
+    write(q / "ui" / "meta.json", '{"name": "Other"}')  # names no inputs itself
+    assert plan_of(p).kept == [f"{n} {USED}" for n in FINALS]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{",
+        "{}",
+        '{"command": "analyze", "argv": ["analyze", "a.mp4", "--from-2031"], "cwd": "/"}',
+        '{"command": "analyze", "argv": ["analyze"], "cwd": "/"}',
+        '{"command": "new-command", "argv": ["new-command"], "cwd": "/"}',
+    ],
+)
+def test_a_first_analysis_with_unknown_inputs_is_damaged(text: str) -> None:
+    p = make()
+    other = p.parent / "other"
+    write(other / "progress.json", text)
+    why = may_use("other", "progress.json")
+    assert plan_of(p).kept == [f"{n} {why}" for n in ("clips/", *FINALS)]
+    reads("other", p / "final.mp4")  # its meta.json tells the inputs
+    assert plan_of(p).kept == [f"final.mp4 {USED}"]
 
 
 def plan_before(p: Path, monkeypatch: pytest.MonkeyPatch) -> projectdelete.Plan:
