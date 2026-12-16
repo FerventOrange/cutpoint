@@ -126,6 +126,26 @@ def test_probe_is_not_fooled_by_a_link_in_the_other_case(
     assert config._probe_case(d.resolve()) is False
 
 
+def test_probe_asks_the_next_entry_after_a_linked_pair(
+    tmp_path, monkeypatch, case_sensitive_fs, folding_lookups
+):
+    """Both spellings listed as one file do not tell; many such pairs take one listing."""
+    d = tmp_path / "Clips"
+    names = [n for i in range(5) for n in (f"README{i}", f"readme{i}")]
+    for upper, lower in zip(names[::2], names[1::2], strict=True):
+        _link(d / lower, write(d / upper), "hard link")
+    _scan_in_order(monkeypatch, *names)
+    listings: list[Path] = []
+    real = os.listdir
+    monkeypatch.setattr(config.os, "listdir", lambda p: listings.append(p) or real(p))
+    assert config._probe_case(d.resolve()) is False  # only pairs
+    assert len(listings) == 1
+    folding_lookups(tmp_path)
+    assert config._probe_case(d.resolve()) is False  # its own name would say yes: not asked
+    write(d / "001_A.mp4")
+    assert config._probe_case(d.resolve()) is True
+
+
 def test_probe_is_not_fooled_by_a_symlink_beside_the_folder(tmp_path, case_sensitive_fs):
     d = tmp_path / "clips"
     d.mkdir()  # empty: its own name tells
