@@ -40,6 +40,7 @@ from cutpoint.config import (
     _strip_prefix,
     get_config,
     is_foreign_windows,
+    norm_path,
     projects_dir,
     remap_source,
     unc_path,
@@ -176,6 +177,14 @@ class _Storage:
         return (place := self._place(path)) is not None and place != self.home
 
 
+def _plain_target(target: str) -> str:
+    """A link target without the ``\\\\?\\`` that ``os.readlink`` puts before an absolute one on
+    Windows, where it would pass for a network path."""
+    if target[:8].upper() == "\\\\?\\UNC\\":
+        return "\\\\" + target[8:]
+    return target[4:] if re.match(r"\\\\\?\\[A-Za-z]:", target) else target
+
+
 def _links(folder: str, rule: projectdelete.SourceFolder, storage: _Storage) -> list[str]:
     """Where the video links in ``folder`` point, and the junctions ``find_videos`` goes into:
     what a project reads through its source folder but has elsewhere."""
@@ -189,7 +198,8 @@ def _links(folder: str, rule: projectdelete.SourceFolder, storage: _Storage) -> 
                 for e in entries:
                     if e.is_symlink():
                         if os.path.splitext(e.name)[1].lower() in rule.exts:  # noqa: PTH122
-                            to = os.path.join(here, os.readlink(e.path))  # noqa: PTH115, PTH118
+                            target = _plain_target(os.readlink(e.path))  # noqa: PTH115
+                            to = os.path.join(here, target)  # noqa: PTH118
                             if not storage.elsewhere(to):
                                 found.append(to)
                     elif not rule.recursive or not e.is_dir(follow_symlinks=False):
@@ -205,14 +215,32 @@ def _links(folder: str, rule: projectdelete.SourceFolder, storage: _Storage) -> 
     return found
 
 
-def protected_sources() -> projectdelete.Sources:
+def _remap_rest(path: str, old: str, storage: _Storage) -> str | None:
+    """:func:`_strip_prefix`, which resolves ``old``; on storage that can hang (an offline drive,
+    often) ``old`` is compared only as spelled and in UNC form."""
+    if is_foreign_windows(old) or not storage.remote(old):
+        return _strip_prefix(path, old)
+    absolute = os.path.abspath(old)  # noqa: PTH100
+    for text in (path, unc_path(path)):
+        low = norm_path(text)
+        for form in (norm_path(absolute), norm_path(unc_path(absolute))):
+            if low == form or low.startswith(form + os.sep):
+                return str(Path(text))[len(form) :].lstrip("\\/")
+    return None
+
+
+def protected_sources(deleting: Path) -> projectdelete.Sources:
     """Every source video or folder that a project under the projects folder reads (its picked
     inputs and the sources of its analysis), as recorded and where ``source_remap`` reads it,
     and how its source folders are listed: deleting a project never removes one.
 
+    An analysed project ``deleting`` protects only what it recorded: the other videos a listing
+    finds in its source folder may be its own finals and clips, which go with it.
+
     The storage of a source is not asked when it could hang and cannot hold the projects:
     a network or removable drive on Windows, and elsewhere a network mount that only
-    ``source_remap`` or a link leads to."""
+    ``source_remap`` or a link leads to. The old side of a ``source_remap`` entry is not
+    asked on any storage that can hang."""
     try:
         projects = sorted(d for d in projects_dir().iterdir() if d.is_dir())
     except OSError as err:  # the sources are unknown: nothing may go
@@ -225,8 +253,8 @@ def protected_sources() -> projectdelete.Sources:
     def ask(path: str) -> bool:  # elsewhere source_key has asked the disk already
         return sys.platform != "win32" or not storage.elsewhere(path)
 
-    def remapped(rule: projectdelete.SourceFolder, path: str) -> projectdelete.SourceFolder:
-        return dataclasses.replace(rule, root=projectdelete.source_key(path), remapped=True)
+    def remapped(rule: projectdelete.SourceFolder, root: str) -> projectdelete.SourceFolder:
+        return dataclasses.replace(rule, root=root, remapped=True)
 
     def add_folder(path: str, rule: projectdelete.SourceFolder) -> None:
         found.add_folder(path, rule, check=ask(path))
@@ -248,7 +276,7 @@ def protected_sources() -> projectdelete.Sources:
         if rule:
             add_folder(path, rule)
         for old, new in remap:
-            rest = _strip_prefix(path, old)
+            rest = _remap_rest(path, old, storage)
             if rest is None:
                 below = _below(old, path) if rule else None
                 if not rule or below is None or storage.elsewhere(new):
@@ -258,14 +286,18 @@ def protected_sources() -> projectdelete.Sources:
                     if Path(old).suffix.lower() in rule.exts:
                         found.add(new, who, check=ask(new))
                     if rule.recursive:
-                        add_folder(new, remapped(rule, old))
+                        if storage.remote(old):
+                            root = os.path.normcase(os.path.abspath(old))  # noqa: PTH100
+                        else:
+                            root = projectdelete.source_key(old)
+                        add_folder(new, remapped(rule, root))
                 continue
             target = os.path.join(new, rest) if rest else new  # noqa: PTH118
             if not storage.elsewhere(target):
                 if not (excluded and _remap_excluded(path)):
                     found.add(target, who, check=ask(target))
                 if rule:
-                    add_folder(target, remapped(rule, path))
+                    add_folder(target, remapped(rule, projectdelete.source_key(path)))
             break  # remap_source uses the first prefix that matches
 
     for d in projects:
@@ -283,16 +315,18 @@ def protected_sources() -> projectdelete.Sources:
             picked = recorded
         exts = frozenset(PANO_EXTS if meta.get("kind") == "360" else VIDEO_EXTS)
         inputs = st.get("inputs")
+        sources = [s.get("path") for s in hl.get("sources") or [] if isinstance(s, dict)]
+        own = d == deleting and any(isinstance(x, str) and x for x in sources)
         raw = [
             *((x, picked) for x in picked_inputs(meta)),
             *((x, recorded) for x in (inputs if isinstance(inputs, list) else [])),
-            *((s.get("path"), None) for s in hl.get("sources") or [] if isinstance(s, dict)),
+            *((x, None) for x in sources),
         ]
         for path, filters in raw:
             if not isinstance(path, str) or not path:
                 continue
             rule = None
-            if filters:
+            if filters and not own:
                 rule = projectdelete.SourceFolder(who, filters[1], tuple(filters[0]), exts)
             with contextlib.suppress(OSError, ValueError):
                 if rule and rule.exclude:

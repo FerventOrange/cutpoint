@@ -501,7 +501,7 @@ def delete_plan(pid: str):
     finals and timelines among them) and the names of what stays (``kept``); each list holds
     at most :data:`MAX_KEPT_NAMES` names of its ``*_count``."""
     p = project_dir(pid)
-    plan = projectdelete.make_plan(p, protected_sources())
+    plan = projectdelete.make_plan(p, protected_sources(p))
     return {
         "name": read_meta(p).get("name") or pid,
         "size": plan.size,
@@ -520,8 +520,8 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
     cannot be trusted with them, for the page to ask before it sends ``permanent``."""
     app, jobs, lookups = request.app, request.app.state.jobs, request.app.state.lookups
     permanent = _flag(body or {}, "permanent")
-    project_dir(pid)
-    protected = protected_sources()  # before the lock: a slow path must not hold it
+    p = project_dir(pid)
+    protected = protected_sources(p)  # before the lock: a slow path must not hold it
     # The mark and the check run under the jobs lock, the move (it can take long) after it:
     # once marked, project_dir answers 409 and start_job refuses a request that resolved the
     # folder before, so nothing starts on the project while its files go.
