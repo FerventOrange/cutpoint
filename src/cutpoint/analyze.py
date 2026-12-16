@@ -2047,8 +2047,6 @@ LAYER_STEP = {
     "visual": "keyframes",
     "visual_light": "keyframes",  # without a CUDA GPU: the AI Chat's light frame index (#989)
     "ocr": "keyframes",
-    # the on-screen overlays of non-gameplay footage (#1069 (c), events.overlays)
-    "overlay": "keyframes",
     "crash": "crashes",
     "dialogue": "dialogue",  # the dialogue reader, run by run_events before it writes
     "write": "ranking",
