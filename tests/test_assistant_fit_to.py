@@ -1021,11 +1021,23 @@ def test_a_fit_to_for_a_range_to_cut_is_asked_for_that_cut_not_for_keep_range() 
     assert len(fake.requests) == 2 and _kinds(turn) == ["rejected", "proposal"]
 
 
-def test_a_fit_to_for_time_out_of_a_range_is_not_asked_to_cut_all_of_it() -> None:
+@pytest.mark.parametrize(
+    ("text", "seconds", "side", "shorten"),
+    [
+        ("cut 10 s out of 2:00 to 3:00", 10.0, None, {"seconds": 10}),
+        ("cut 2:00 to 3:00 and 30 s more", 30.0, None, {"seconds": 30}),
+        ("cut 2:00 to 3:00 and trim the last minute", 60.0, "end", {"seconds": 60, "from": "end"}),
+    ],
+)
+def test_a_fit_to_for_a_range_and_other_time_off_gets_a_note_with_both(
+    text: str, seconds: float, side: str | None, shorten: dict[str, Any]
+) -> None:
     fit = _proposed({"op": "fit_to", "seconds": 300})
-    reading = replace(CUT_2_3, cut_seconds=10.0)
-    fake, _turn = _part_turn("cut 10 s out of 2:00 to 3:00", reading, fit, fit)
-    assert fake.requests[1]["messages"][-1]["content"] == proposing.FIT_EDGE
+    reading = replace(CUT_2_3, cut_seconds=seconds, cut_from=side)
+    fake, _turn = _part_turn(text, reading, fit, fit)
+    note = fake.requests[1]["messages"][-1]["content"]
+    assert "120 s to 180 s of the edit to cut" in note and "keep_range" not in note
+    assert json.dumps({"op": "shorten", **shorten}) in note
 
 
 def test_the_longer_note_waits_for_a_round_without_the_range_note(
