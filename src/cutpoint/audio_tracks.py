@@ -82,10 +82,11 @@ def kept_tracks(windows: Iterable[np.ndarray], unproven_is_copy: bool = False) -
 
     A track that starts after the window does is padded with exact zeros up to its start
     (:func:`cutpoint.ffmpeg_utils.decode_tracks`). Those samples are not sound it lacks, so a
-    pair is compared from the first sample of the later track that is not 0, and the window
-    is undecided when less than :data:`MIN_WINDOW_S` is left (none when the track is all 0).
-    Sound the later track has is always compared, so it is never left out for lack of it; only
-    the stretch where it has none is skipped, whatever the container says about its start.
+    pair is compared from the first sample of the later track that is not 0, whatever the
+    container says about its start; a window where that track is all 0 is undecided. When
+    less than :data:`MIN_WINDOW_S` is left, a difference counts only until a later window
+    compares the pair over more: the first samples of a late copy can differ, but sound at
+    the very end of a span is in no later window.
 
     Args:
         windows: The decoded windows.
@@ -95,6 +96,7 @@ def kept_tracks(windows: Iterable[np.ndarray], unproven_is_copy: bool = False) -
     n = 0
     same: set[tuple[int, int]] = set()
     differ: set[tuple[int, int]] = set()
+    short: set[tuple[int, int]] = set()  # differ in a short rest, no longer one compared since
     for w in windows:
         n = w.shape[0]
         lead = [int(np.argmax(x != 0)) if x.any() else x.shape[0] for x in w]  # padding
@@ -102,19 +104,22 @@ def kept_tracks(windows: Iterable[np.ndarray], unproven_is_copy: bool = False) -
             for j in range(k + 1, n):
                 if (k, j) in differ:
                     continue
-                a, b = w[k], w[j]
-                if lead[j]:
-                    a, b = a[lead[j] :], b[lead[j] :]
-                    if len(a) < MIN_WINDOW_S * SR:
-                        continue  # nothing to compare after the padding
+                a, b = w[k][lead[j] :], w[j][lead[j] :]
+                if not len(b):
+                    continue  # the later track is all zeros here
                 verdict = same_window(a, b)
+                if len(b) >= MIN_WINDOW_S * SR:
+                    short.discard((k, j))
+                elif verdict is False:
+                    short.add((k, j))
+                    continue
                 if verdict is False:
                     differ.add((k, j))
                 elif verdict:
                     same.add((k, j))
     if unproven_is_copy:
         same = {(k, j) for k in range(n) for j in range(k + 1, n)}
-    copies = same - differ
+    copies = same - differ - short
     kept = [0]
     for j in range(1, n):
         if not any((k, j) in copies for k in kept):

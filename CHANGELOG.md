@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Audio: a duplicate audio track that starts later than the first is now recognised and left out of the mix, the same sound offset in time is no longer mistaken for a copy, and each source's tracks are compared once more (#1761).
+- Audio: a duplicate audio track that starts later than the first is now left out of the mix (#1761).
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
 - A preset hint now matches a file name with accents typed in either Unicode form, composed or decomposed (#1728).

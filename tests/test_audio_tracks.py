@@ -69,6 +69,35 @@ def test_one_differing_window_keeps_the_track():
     assert audio_tracks.kept_tracks([quiet, quiet]) == (0, 1)
 
 
+def _ending_in_silence(seconds: float = 5.0) -> np.ndarray:
+    """``(2, samples)`` of ``int16``: the same sound on both tracks for 2 s, then zeros."""
+    pcm = np.zeros((2, int(seconds * audio_tracks.SR)), dtype=np.int16)
+    sound = np.random.default_rng(3).normal(0, 3000, 2 * audio_tracks.SR)
+    pcm[:, : len(sound)] = sound.astype(np.int16)
+    return pcm
+
+
+@pytest.mark.parametrize("unproven_is_copy", [False, True])
+def test_a_voice_in_the_last_moment_of_a_span_keeps_its_track(unproven_is_copy: bool):
+    """After silence, a voice on the later track alone in the last 0.3 s is in no later
+    window, so it counts however short it is (#1761)."""
+    pcm = _ending_in_silence()
+    assert audio_tracks.kept_tracks(audio_tracks.chunks(pcm), unproven_is_copy) == (0,)
+    n = int(0.3 * audio_tracks.SR)
+    pcm[1, -n:] = np.random.default_rng(4).normal(0, 3000, n).astype(np.int16)
+    assert audio_tracks.kept_tracks(audio_tracks.chunks(pcm), unproven_is_copy) == (0, 1)
+
+
+def test_the_first_samples_of_a_late_copy_do_not_keep_it():
+    """A copy that starts at the end of a chunk with a few samples of its own (a resampler's
+    edge) is compared over more in the next one, and left out (#1761)."""
+    sr, start = audio_tracks.SR, int(audio_tracks.CHUNK_S * audio_tracks.SR) - 5
+    game = np.random.default_rng(5).normal(0, 3000, start + 4 * sr).astype(np.int16)
+    late = np.where(np.arange(len(game)) < start, 0, game).astype(np.int16)
+    late[start : start + 5] = -game[start : start + 5]
+    assert audio_tracks.kept_tracks(audio_tracks.chunks(np.stack([game, late]))) == (0,)
+
+
 def test_windows_spread_across_the_source_and_fit_short_ones():
     starts = audio_tracks.window_starts(600.0)
     assert starts[0] > 0 and starts[-1] + audio_tracks.WINDOW_S <= 600.0
