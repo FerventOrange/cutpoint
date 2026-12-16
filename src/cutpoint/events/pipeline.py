@@ -42,6 +42,7 @@ from cutpoint.events.common import (
     SourceGuard,
     VramMonitor,
     free_torch,
+    layer_cache_path,
     load_highlights,
     load_source,
     load_transcript_lines,
@@ -425,6 +426,9 @@ class _Run:
     # settings.feed_rediscovered of events.json: {source, from, to} per source read with a key
     # of its own for a misplaced feed (:func:`_feed_moved`)
     feed_moved: list[dict[str, str]] = field(default_factory=list)
+    # the audio and ocr layers: the source paths whose events were read or found, cached ones
+    # of a layer left out included (:func:`_layers_ran`)
+    read: dict[str, set[str]] = field(default_factory=dict)
 
 
 def vision_off(vision: bool | None, hl: dict[str, Any]) -> bool:
@@ -544,6 +548,7 @@ def _audio_layer(run: _Run, audio: AudioParams, *, keep: bool) -> None:
                                 "%s: no cached 16 kHz audio; run `cutpoint analyze` first", s.name
                             )
                             evs = []  # nothing to detect: no model load
+                        found = True
                         if evs is None:
                             if run.panns is None:
                                 try:
@@ -559,7 +564,10 @@ def _audio_layer(run: _Run, audio: AudioParams, *, keep: bool) -> None:
                             except Exception as err:  # noqa: BLE001 - one bad source, logged
                                 guard.skip(err, s.name, s.path)
                                 evs = []
+                                found = False
                         run.layer1[str(s.path)] += [{**e, "kind": "audio"} for e in evs]
+                        if found:
+                            run.read.setdefault("audio", set()).add(str(s.path))
                     guard.raise_if_all_failed(len(sources))  # not one bad file: it failed
                 except BaseException:
                     keep = False  # the layer failed: free the model now
@@ -574,6 +582,8 @@ def _audio_layer(run: _Run, audio: AudioParams, *, keep: bool) -> None:
             run.layer1[str(s.path)] += [
                 {**e, "kind": "audio"} for e in detect_audio_events(s, None, audio)
             ]
+            if cache.load_json(layer_cache_path(s.cdir, "audio", audio.key())) is not None:
+                run.read.setdefault("audio", set()).add(str(s.path))  # a miss found nothing
     run.timings["audio_s"] = round(time.perf_counter() - t0, 1)
 
 
@@ -852,6 +862,8 @@ def _ocr_layer(
                 failed.append((s, err))
                 continue
             run.layer1[str(s.path)] += evs
+            if "ocr" in layers or st.get("skipped") != "not cached":
+                run.read.setdefault("ocr", set()).add(str(s.path))
             ocr_stats[ocr_stats_key(s.path, [t.path for t in sources])] = st
     run.vram["ocr"] = vm.summary()
     run.feed_moved = [m for s in ocr_sources if (m := _feed_moved(s, ocr, run.project))]
@@ -1300,12 +1312,20 @@ def _describe(
     return results
 
 
+# the layers whose results are kept in files of their own, not in events.json
+_OWN_FILE_LAYERS = ("voice", "visual", "visual_light", "crash")
+
+
 def _layers_ran(run: _Run) -> dict[str, dict[str, str | None]]:
     """``settings.layers_ran`` of events.json: per layer, the sources (path -> fingerprint)
-    it has results for. This run's layers on its sources are added to those of the events.json
-    before it (kept only for the file as it is now); ``settings.layers`` stays this run's.
-    The crash layer counts only when it ranked all sources. An events.json from before this
-    field counts its ``layers`` for its ``sources``."""
+    it has results for, the file as it is now. ``settings.layers`` stays this run's.
+
+    Audio and ocr: the sources whose events this run read or found (``run.read``), cached ones
+    of a layer left out too, so a miss counts for nothing. The voice, visual and crash layers
+    keep their results in files of their own: those of the events.json before it are kept, and
+    this run's added (crash only when it ranked all sources). The vlm and overlay layers: this
+    run's, when it ran them (their cached results depend on the run's other options). An
+    events.json from before this field gives its ``layers`` for its ``sources``."""
     prev = cache.load_json(run.project / projectfiles.EVENTS_JSON)
     prev = prev if isinstance(prev, dict) else {}
     old = (prev.get("settings") or {}).get("layers_ran")
@@ -1314,15 +1334,18 @@ def _layers_ran(run: _Run) -> dict[str, dict[str, str | None]]:
         old = {x: dict.fromkeys(map(str, prev.get("sources") or []), None) for x in listed}
     done: dict[str, dict[str, str | None]] = {}
     for layer, srcs in old.items():
-        if isinstance(srcs, dict):
+        if layer in _OWN_FILE_LAYERS and isinstance(srcs, dict):
             # a legacy entry has no fingerprint: it is of the file as it was
             kept = {p: f for p, f in srcs.items() if f is None or f == source_fingerprint(p)}
             if kept:
                 done[str(layer)] = kept
     fresh = {str(s.path): source_fingerprint(s.path) for s in run.sources}
     for layer in run.layers:
-        if layer != "crash" or run.crash_run:
+        if layer not in ("audio", "ocr") and (layer != "crash" or run.crash_run):
             done.setdefault(layer, {}).update(fresh)
+    for layer in ("audio", "ocr"):
+        if got := {p: f for p, f in fresh.items() if p in run.read.get(layer, ())}:
+            done[layer] = got
     return done
 
 

@@ -8,6 +8,7 @@ tests hold in Cutpoint full and lite alike.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +35,7 @@ from cutpoint import (
 from cutpoint.assistant.providers import AUTO_SERVER_MODEL
 from cutpoint.errors import FolderBusyError, NeedsAnalyzeError, StaleRankingError
 from cutpoint.events import eventtypes
+from cutpoint.events.audio_events import AudioParams
 from cutpoint.ffmpeg_utils import MediaInfo
 from cutpoint.scenes import LONG_FILE_S, SCENES_FILE, scores_scenes
 from cutpoint.sources import TRANSCRIPT_MODELS
@@ -407,25 +409,59 @@ def test_a_style_with_overlays_needs_no_overlay_layer_rerank_asks_no_analyze(
     assert features_of(project, "commentary") == set()
 
 
-def write_events_run(project: Path, layers: tuple[str, ...], only: tuple[str, ...] = ()) -> None:
-    """The events.json an ``events`` run with ``layers`` writes (the real ``_write_events``),
-    over the one the project has; ``only``: the file names it was limited to."""
-    from cutpoint.events import explosions, pipeline  # noqa: PLC0415
-    from cutpoint.events.audio_events import AudioParams  # noqa: PLC0415
-    from cutpoint.events.killfeed import OcrParams  # noqa: PLC0415
-    from cutpoint.events.vlm_windows import VlmParams  # noqa: PLC0415
+@pytest.fixture
+def events_run(monkeypatch):
+    """``run_events`` of a project made by :func:`make_project`, its detectors faked: a layer
+    that runs finds and caches nothing but empty results; a layer left out reads what the
+    earlier runs cached. ``go(project, layers, only=(), cached_ocr=True, audio=None)``
+    (``audio``: other audio thresholds, a cache miss for a layer left out)."""
+    from cutpoint.events import audio_events, pipeline  # noqa: PLC0415
+    from cutpoint.events.common import layer_cache_path  # noqa: PLC0415
+    from events_fakes import stub_run_events  # noqa: PLC0415
 
-    hl = read(project)
-    srcs = [SimpleNamespace(path=Path(s["path"])) for s in hl["sources"]]
-    srcs = [s for s in srcs if not only or s.path.name in only]
-    run = SimpleNamespace(
-        project=project, layers=layers, sources=srcs, crash_run="crash" in layers and not only,
-        layer1={}, bad={}, timings={}, stats={}, feed_moved=[],
-    )  # fmt: skip
-    pipeline._write_events(
-        run,  # type: ignore[arg-type]
-        [], [], [], VlmParams(), None, AudioParams(), explosions.ExplosionParams(), OcrParams(),
-    )  # fmt: skip
+    ocr_cached: set[tuple[str, int]] = set()
+
+    def source(path: Path) -> SimpleNamespace:
+        return SimpleNamespace(
+            path=path, name=path.name, cdir=cache.source_dir(path), audio_parts=[1], io_path=path
+        )
+
+    def detect_audio(s, det, params, force=False):
+        cpath = layer_cache_path(s.cdir, "audio", params.key())
+        if det is not None:
+            cache.save_json(cpath, {"events": [], "tracks_v": audio_events.TRACKS_VERSION})
+        return (cache.load_json(cpath) or {}).get("events", [])
+
+    def detect_ocr(s, params, engine, make_engine=None, **kw):
+        key = (s.path.name, s.path.stat().st_size)  # a replaced file has no cached read
+        if make_engine is None and key not in ocr_cached:
+            return [], {"skipped": "not cached"}
+        ocr_cached.add(key)
+        return [], {}
+
+    def go(project, layers, only=(), cached_ocr=True, audio=None):
+        srcs = [source(Path(s["path"])) for s in read(project)["sources"]]
+        stub_run_events(monkeypatch, srcs, read_highlights=True)
+        monkeypatch.setattr(pipeline, "detect_audio_events", detect_audio)
+        monkeypatch.setattr(
+            pipeline, "PannsDetector", lambda: SimpleNamespace(device="cpu", close=lambda: None)
+        )
+        monkeypatch.setattr(pipeline, "detect_ocr_events", detect_ocr)
+        monkeypatch.setattr(pipeline, "game_key_for_path", lambda *a: "none")
+        monkeypatch.setattr(pipeline, "load_preset", lambda *a: None)
+        monkeypatch.setattr(pipeline, "select_windows", lambda *a, **k: [])
+        monkeypatch.setattr(pipeline, "describe_windows", lambda *a, **k: ([], {"cached": 0}))
+        monkeypatch.setattr(pipeline, "kept_dialogue", lambda *a: [])
+        pipeline.run_events(
+            project,
+            layers=layers,
+            only=only,
+            audio=audio,
+            discover=False,
+            cached_ocr=cached_ocr,
+        )
+
+    return go
 
 
 @pytest.fixture
@@ -436,61 +472,86 @@ def planned(monkeypatch):
     monkeypatch.setattr(analyze, "plan_layers", lambda *a, **k: plan)
 
 
-def test_a_partial_events_run_keeps_the_layers_that_ran_before(home, tmp_path, planned):
+def layers_missing(project: Path, style: str = "funny") -> set[str]:
+    return {f for f in features_of(project, style) if f.startswith("layer:")}
+
+
+def test_a_partial_events_run_keeps_the_layers_that_ran_before(home, tmp_path, planned, events_run):
     """#1873: events --layers overlay after a full analysis: audio and ocr still count."""
     project = make_project(home, tmp_path, layers=())
-    write_events_run(project, ("audio", "ocr", "vlm"))
-    assert features_of(project, "funny") == set()
-    write_events_run(project, ("overlay",))
+    events_run(project, ("audio", "ocr", "vlm"))
+    assert layers_missing(project) == set()
+    events_run(project, ("overlay",))
     ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
     assert ev["settings"]["layers"] == ["overlay"]  # the last run's
-    assert features_of(project, "funny") == set()
-    write_events_run(project, ("audio",))
-    assert features_of(project, "funny") == set()  # a plain run of fewer layers too
+    assert layers_missing(project) == set()
+    events_run(project, ("audio",))
+    assert layers_missing(project) == set()  # a plain run of fewer layers too
 
 
-def test_a_layer_that_never_ran_still_needs_analyze(home, tmp_path, planned):
+def test_a_layer_that_never_ran_still_needs_analyze(home, tmp_path, planned, events_run):
     project = make_project(home, tmp_path, layers=())
-    write_events_run(project, ("audio",))
-    write_events_run(project, ("overlay",))
-    assert features_of(project, "funny") == {"layer:ocr"}
+    events_run(project, ("audio",), cached_ocr=False)
+    events_run(project, ("overlay",), cached_ocr=False)
+    assert layers_missing(project) == {"layer:ocr"}
 
 
-def test_a_layer_that_ran_for_some_sources_only_is_not_counted(home, tmp_path, planned):
+def test_a_layer_that_ran_for_some_sources_only_is_not_counted(home, tmp_path, planned, events_run):
     project = make_project(home, tmp_path, layers=())
-    write_events_run(project, ("audio", "ocr"), only=("s0.mp4",))
-    assert features_of(project, "funny") == {"layer:audio", "layer:ocr"}
-    write_events_run(project, ("audio",), only=("s1.mp4",))
-    assert features_of(project, "funny") == {"layer:ocr"}  # audio ran for both, in two runs
+    events_run(project, ("audio", "ocr"), only=("s0.mp4",))
+    assert layers_missing(project) == {"layer:audio", "layer:ocr"}
+    events_run(project, ("audio",), only=("s1.mp4",))
+    assert layers_missing(project) == {"layer:audio", "layer:ocr"}  # the file holds s1 only
 
 
-def test_a_replaced_source_has_its_layers_run_again(home, tmp_path, planned):
+def test_a_run_on_some_sources_drops_the_events_of_the_others(home, tmp_path, planned, events_run):
+    """#1873: events.json after ``--only`` holds the events of those sources only, so the
+    layers of the others are not in it."""
     project = make_project(home, tmp_path, layers=())
-    write_events_run(project, ("audio", "ocr"))
+    events_run(project, ("audio", "ocr", "vlm"))
+    assert layers_missing(project) == set()
+    events_run(project, ("overlay",), only=("s0.mp4",))
+    assert layers_missing(project) == {"layer:audio", "layer:ocr"}
+
+
+def test_a_replaced_source_has_its_layers_run_again(home, tmp_path, planned, events_run):
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, ("audio", "ocr"))
     Path(read(project)["sources"][0]["path"]).write_bytes(b"a longer file")
-    assert {f for f in features_of(project, "funny") if f.startswith("layer:")} == {
-        "layer:audio",
-        "layer:ocr",
-    }  # (its caches are gone too)
-    write_events_run(project, ("audio",), only=("s0.mp4",))
-    assert {f for f in features_of(project, "funny") if f.startswith("layer:")} == {
-        "layer:ocr"
-    }  # the old ocr run is not carried over
+    assert layers_missing(project) == {"layer:audio", "layer:ocr"}  # (its caches are gone too)
+    events_run(project, ("audio",))
+    assert layers_missing(project) == {"layer:ocr"}  # the old ocr run is not carried over
 
 
-def test_an_events_json_without_layers_ran_counts_its_layers(home, tmp_path, planned):
-    """#1873: an older file has no per-source record: its layers count as before, and a
-    later run adds to them."""
+def test_ocr_left_out_without_its_cached_read_is_not_counted(home, tmp_path, planned, events_run):
+    """#1873: ``analyze --style action`` runs the layers with ``cached_ocr`` off: no OCR
+    events are read, so a style that needs them is not ready."""
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, ("audio", "ocr"))
+    assert layers_missing(project) == set()
+    events_run(project, ("audio",), cached_ocr=False)
+    assert layers_missing(project) == {"layer:ocr"}
+    events_run(project, ("audio",))  # the cached read is there again
+    assert layers_missing(project) == set()
+
+
+def test_audio_left_out_with_other_thresholds_is_not_counted(home, tmp_path, planned, events_run):
+    """#1873: the cached audio events are keyed on the thresholds: another set finds none."""
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, ("audio", "ocr"))
+    events_run(project, ("overlay",), audio=replace(AudioParams(), merge_gap_s=1.5))
+    assert layers_missing(project) == {"layer:audio"}
+
+
+def test_an_events_json_without_layers_ran_is_read_as_before(home, tmp_path, planned, events_run):
+    """#1873: an older file has no per-source record: its layers count as before. A later run
+    records what it found itself."""
     project = make_project(home, tmp_path, layers=("audio",))
-    assert (
-        "layers_ran"
-        not in json.loads((project / "events.json").read_text(encoding="utf-8"))["settings"]
-    )
+    ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
+    assert "layers_ran" not in ev["settings"]
     assert features_of(project, "funny") == {"layer:ocr"}
-    write_events_run(project, ("overlay",))
-    assert features_of(project, "funny") == {"layer:ocr"}  # audio carried over from the old file
-    write_events_run(project, ("ocr",))
-    assert features_of(project, "funny") == set()
+    events_run(project, ("ocr",))  # the audio cache is not there (the old file's run is gone)
+    assert layers_missing(project) == {"layer:audio"}
 
 
 def test_no_events_extra_needs_no_layer(home, tmp_path):
