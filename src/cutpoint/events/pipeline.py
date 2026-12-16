@@ -232,7 +232,7 @@ def run_events(
         discover: Run HUD region discovery: True = always (the proposal is
             written; an existing preset keeps its regions and only gets the fresh
             ``discovery.fit_ref``), None = only for games
-            without a preset, False = never.
+            without a preset (gameplay, or a named game), False = never.
         discover_bursts: Frame bursts sampled by discovery (x4 frames).
         preset_scope: Where a newly discovered preset is installed:
             "user" (``<CUTPOINT_HOME>/presets``, reused by every project) or
@@ -343,14 +343,29 @@ def run_events(
         # HUD discovery runs for gameplay (or a named game, or discover=True); not for other
         # footage, whose on-screen text (a logo, a lower third) is no game HUD (#1909)
         named_game = bool(ocr.game and ocr.game != "auto")
-        hud = run.sources if (discover or named_game) else _hud_sources(run)
-        if "ocr" in layers and discover is not False and hud:
+        hud_list = run.sources if (discover or named_game) else _hud_sources(run)
+        if "ocr" in layers and not (discover or named_game):
+            hud_paths = {str(s.path) for s in hud_list}
+            for s in run.sources:
+                path = str(s.path)
+                if path in hud_paths or hud.preset_for_path(path, None, run.project):
+                    continue
+                if hud.decided_entry(path, run.project) is not None:
+                    continue
+                run.ocr_skip.add(path)
+            if run.ocr_skip:
+                logger.info(
+                    "HUD OCR skipped for %d source(s) that are not gameplay and have no preset "
+                    "(--discover-regions or --game reads them)",
+                    len(run.ocr_skip),
+                )
+        if "ocr" in layers and discover is not False and hud_list:
             base = _ocr_discovery(
                 run,
                 ocr,
                 rater,
                 t0,
-                sources=hud,
+                sources=hud_list,
                 discover=discover,
                 bursts=discover_bursts,
                 scope=preset_scope,
@@ -429,6 +444,9 @@ class _Run:
     # settings.feed_rediscovered of events.json: {source, from, to} per source read with a key
     # of its own for a misplaced feed (:func:`_feed_moved`)
     feed_moved: list[dict[str, str]] = field(default_factory=list)
+    # paths the OCR layer skips: nothing was asked, the source is outside HUD discovery and has
+    # no preset of its own, so no HUD is read from it (#1909)
+    ocr_skip: set[str] = field(default_factory=set)
 
 
 def vision_off(vision: bool | None, hl: dict[str, Any]) -> bool:
@@ -782,6 +800,7 @@ def _ocr_layer(
     failed: list[tuple[Any, Exception]] = []  # sources whose read failed, skipped
     with VramMonitor() as vm:
         ocr_sources = sources if "ocr" in layers or cached_ocr else []  # action-cam: no HUD
+        ocr_sources = [s for s in ocr_sources if str(s.path) not in run.ocr_skip]
         shown = [base]  # the step's pct never goes back
 
         def on_source(done: float, n: int = len(ocr_sources)) -> None:
