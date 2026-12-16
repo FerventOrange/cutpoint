@@ -231,8 +231,8 @@ def get_project(request: Request, pid: str):
             c["pano"] = views.get(str(c.get("cli_id")))
     ps = ProjectStyle.of(meta, hl)
     view = {
-        "id": pid,
-        "name": meta.get("name") or pid,
+        "id": p.name,  # the listed spelling, as the jobs carry it
+        "name": meta.get("name") or p.name,
         "style": ps.chosen or "",
         # the page's Color starts at Off for gaming footage, as config.json's color does
         "gaming": _gaming_style(ps.resolved, ps),
@@ -455,7 +455,7 @@ def reveal_folder(pid: str, target: str = "sources"):
 
 
 # -- delete a project (Settings) ---------------------------------------------------
-def delete_blocker(app: FastAPI, pid: str, p: Path) -> str | None:
+def delete_blocker(app: FastAPI, p: Path) -> str | None:
     """Why ``p`` cannot be deleted now (a job, a run, an encode or a chat turn on it)."""
     jobs, media, previews, turns = (
         app.state.jobs,
@@ -463,7 +463,7 @@ def delete_blocker(app: FastAPI, pid: str, p: Path) -> str | None:
         app.state.previews,
         app.state.assistant,
     )
-    if any(j.status == "running" and j.project_id == pid for j in list(jobs.jobs.values())):
+    if any(j.status == "running" and j.project_id == p.name for j in list(jobs.jobs.values())):
         return "A job is running on this project; wait for it to finish or cancel it"
     if project_busy(p, run_state(p, True)) or projectdelete.locked(p):
         return "A Cutpoint run holds this project; wait for it to finish"
@@ -529,7 +529,7 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
         DELETING.add(p)  # every other route on the project answers 409 meanwhile
     try:
         with jobs.lock:
-            if why := delete_blocker(app, pid, p):
+            if why := delete_blocker(app, p):
                 raise bad(why, 409)
         plan = projectdelete.make_plan(p, protected)
         try:
