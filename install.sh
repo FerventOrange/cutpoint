@@ -479,7 +479,9 @@ have_ffmpeg() { find_media_tool ffmpeg >/dev/null && find_media_tool ffprobe >/d
 # or a version it cannot read has no number: nothing is said. It never stops the install.
 warn_old_ffmpeg() {
   wo_bin=$(find_media_tool ffmpeg) || return 0
-  wo_ver=$("$wo_bin" -version 2>/dev/null </dev/null |
+  wo_to=""
+  command -v timeout >/dev/null 2>&1 && wo_to="timeout 20"
+  wo_ver=$($wo_to "$wo_bin" -version 2>/dev/null </dev/null |
     sed -n '1s/^ffmpeg version n\{0,1\}\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
   [ -n "$wo_ver" ] || return 0
   wo_major=${wo_ver% *}

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -129,3 +130,64 @@ def test_ps1_version_check(tmp_path, banner, old):
         capture_output=True, text=True, timeout=60, check=False,
     )  # fmt: skip
     assert res.stdout.strip() == ("True" if old else "False"), res.stderr
+
+
+def _ps_fake(tmp_path: Path, name: str, banner: str | None) -> Path:
+    """A stand-in tool: a script that prints ``banner``, or (None) an empty file that cannot start."""
+    if sys.platform == "win32":
+        path = tmp_path / (f"{name}.exe" if banner is None else f"{name}.cmd")
+        path.write_text("" if banner is None else f"@echo off\r\necho {banner}\r\n")
+    else:
+        path = tmp_path / name
+        path.write_text("" if banner is None else f"#!/bin/sh\necho '{banner}'\n")
+        path.chmod(0o755)
+    return path
+
+
+def _ps_dry_run(shell: str, tmp_path: Path, ffmpeg: Path, ffprobe: Path, *, iex: bool):
+    env = _env(
+        tmp_path, CUTPOINT_FFMPEG=str(ffmpeg), CUTPOINT_FFPROBE=str(ffprobe),
+        CUTPOINT_LITE="1", CUTPOINT_DRY_RUN="1",
+    )  # fmt: skip
+    script = ROOT / "install.ps1"
+    if iex:
+        args = [shell, "-NoProfile", "-Command"]
+        args.append(f'Get-Content -Raw -LiteralPath "{script}" | Invoke-Expression')
+    else:
+        args = [shell, "-NoProfile", "-File", str(script)]
+    return subprocess.run(
+        args, env=env, capture_output=True, text=True, timeout=300, check=False,
+        stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+
+
+_SHELLS = [s for s in (shutil.which("pwsh"), shutil.which("powershell")) if s]
+
+
+@pytest.mark.skipif(not _SHELLS, reason="no PowerShell")
+@pytest.mark.parametrize("iex", [False, True], ids=["file", "iex"])
+@pytest.mark.parametrize("shell", _SHELLS, ids=lambda p: Path(p).stem)
+def test_ps1_dry_run_goes_on_with_an_ffmpeg_that_cannot_start(tmp_path, shell, iex):
+    ffmpeg = _ps_fake(tmp_path, "ffmpeg", None)
+    ffprobe = _ps_fake(tmp_path, "ffprobe", "ffprobe version 6.1")
+    res = _ps_dry_run(shell, tmp_path, ffmpeg, ffprobe, iex=iex)
+    out = res.stdout + res.stderr
+    assert res.returncode == 0, out
+    assert "ffmpeg: found" in out
+    assert "too old" not in out
+    assert "Dry run: nothing was changed" in out
+
+
+@pytest.mark.skipif(not _SHELLS, reason="no PowerShell")
+@pytest.mark.parametrize("iex", [False, True], ids=["file", "iex"])
+@pytest.mark.parametrize("shell", _SHELLS, ids=lambda p: Path(p).stem)
+def test_ps1_dry_run_warns_about_an_old_ffmpeg_and_goes_on(tmp_path, shell, iex):
+    banner = "ffmpeg version 5.1.9-0+deb12u1 Copyright (c) 2000-2026 the FFmpeg developers"
+    ffmpeg = _ps_fake(tmp_path, "ffmpeg", banner)
+    ffprobe = _ps_fake(tmp_path, "ffprobe", "ffprobe version 5.1.9")
+    res = _ps_dry_run(shell, tmp_path, ffmpeg, ffprobe, iex=iex)
+    out = res.stdout + res.stderr
+    assert res.returncode == 0, out
+    assert "ffmpeg 5.1.9-0+deb12u1 is too old" in out
+    assert "Copyright" not in out
+    assert "Dry run: nothing was changed" in out

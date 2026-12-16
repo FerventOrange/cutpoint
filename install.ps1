@@ -462,10 +462,13 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
     function Warn-OldFfmpeg {
         $exe = Find-MediaTool "ffmpeg"
         if (-not $exe) { return }
-        $first = (& $exe -version 2>$null | Select-Object -First 1)
+        $first = $null
+        # An ffmpeg that cannot start (empty or damaged exe) throws here: say nothing, go on.
+        try { $first = (& $exe -version 2>$null | Select-Object -First 1) } catch { return }
         if ($first -and (Test-FfmpegTooOld ([string]$first))) {
             $S.FfmpegOld = $true
-            Warn "$first is too old: Cutpoint needs ffmpeg 6.1 or newer. Install a newer build and set CUTPOINT_FFMPEG and CUTPOINT_FFPROBE to it."
+            $v = if ([string]$first -match '^ffmpeg version (\S+)') { $Matches[1] } else { "" }
+            Warn "ffmpeg $v is too old: Cutpoint needs ffmpeg 6.1 or newer. Install a newer build and set CUTPOINT_FFMPEG and CUTPOINT_FFPROBE to it."
         }
     }
 
