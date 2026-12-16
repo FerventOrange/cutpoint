@@ -21,6 +21,7 @@ import contextlib
 import os
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -219,15 +220,20 @@ def _clips_folder(folder: Path) -> tuple[list[Path], list[Path]]:
 
 def _owner(item: Path, protected: dict[str, str]) -> str | None:
     """The project that reads a source video that ``item`` is or holds (keys of ``protected``
-    are normcased real paths), else None."""
+    are normcased real paths), else None.
+
+    Accents count as equal in both Unicode forms on every disk: HFS+ lists a name decomposed
+    that a project recorded composed. Where both are two files, one too many stays."""
     try:
-        key = source_key(str(item))
+        key = unicodedata.normalize("NFC", source_key(str(item)))
     except OSError:
         return None
     prefix = key.rstrip(os.sep) + os.sep
-    return next(
-        (who for src, who in protected.items() if src == key or src.startswith(prefix)), None
-    )
+    for path, who in protected.items():
+        src = unicodedata.normalize("NFC", path)
+        if src == key or src.startswith(prefix):
+            return who
+    return None
 
 
 def make_plan(project: Path, protected: dict[str, str] | None = None) -> Plan:
