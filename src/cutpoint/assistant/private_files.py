@@ -14,6 +14,10 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+# Windows errors of a file system or server without FileIdInfo: invalid function, not supported,
+# invalid parameter, call not implemented, invalid level.
+_WIN_NO_FILE_ID_ERRORS = frozenset({1, 50, 87, 120, 124})
+
 
 def _posix_path(path: Path) -> Path:
     path = Path(path).absolute()
@@ -58,6 +62,13 @@ def _windows_api():
     kernel32.CreateFileW.restype = wintypes.HANDLE
     kernel32.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
     kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
 
     advapi32.GetTokenInformation.argtypes = [
         wintypes.HANDLE,
@@ -267,6 +278,36 @@ def _win_check_ancestors(path: Path) -> None:
             kernel32.CloseHandle(handle)
 
 
+def _win_file_identity(handle, info, ctypes, kernel32) -> tuple[str, int, int]:
+    """What tells the open file ``handle`` from any other: its volume and 128-bit file id, or
+    the 64-bit index in ``info`` (its ``GetFileInformationByHandle`` result) where the volume has
+    no such id. ReFS does not keep the 64-bit index unique (#1685). The first item names the
+    method, so identities taken by different methods are never equal."""
+
+    class _FileIdInfo(ctypes.Structure):
+        _fields_ = (("volume", ctypes.c_ulonglong), ("file_id", ctypes.c_ubyte * 16))
+
+    ids = _FileIdInfo()
+    if kernel32.GetFileInformationByHandleEx(
+        handle,
+        18,  # FileIdInfo
+        ctypes.byref(ids),
+        ctypes.sizeof(ids),
+    ):
+        file_id = int.from_bytes(ids.file_id, "little")
+        if file_id not in (0, 2**128 - 1):  # both mean "no id"
+            return "id128", ids.volume, file_id
+    else:
+        code = ctypes.get_last_error()
+        if code not in _WIN_NO_FILE_ID_ERRORS:
+            logger.debug("GetFileInformationByHandleEx(FileIdInfo) failed: error %s", code)
+            raise PermissionError("cannot identify private path")
+    index = info.index_high << 32 | info.index_low
+    if index in (0, 2**64 - 1):
+        raise PermissionError("cannot identify private path")
+    return "index64", info.volume, index
+
+
 def _win_open(path: Path, directory: bool):
     ctypes, wintypes, kernel32, advapi32 = _windows_api()
     # WRITE_OWNER is not requested here: a user who owns a file but has no Full control of its
@@ -382,8 +423,8 @@ def _win_open(path: Path, directory: bool):
                                 owner_handle, ctypes.byref(same)
                             )
                             or same.attributes & 0x400
-                            or (same.volume, same.index_high, same.index_low)
-                            != (info.volume, info.index_high, info.index_low)
+                            or _win_file_identity(owner_handle, same, ctypes, kernel32)
+                            != _win_file_identity(handle, info, ctypes, kernel32)
                         ):
                             raise PermissionError("unsafe private path type")
                         status = advapi32.SetSecurityInfo(
@@ -570,7 +611,7 @@ def write_private(
 
 def stamp(info: os.stat_result) -> tuple[int, ...]:
     """What identifies a checked file or folder and changes when it is replaced, rewritten,
-    linked or (on POSIX) has its mode or owner changed: device, inode (the file index on
+    linked or (on POSIX) has its mode or owner changed: device, inode (the file id on
     Windows), type and mode, owner, link count, size, modification time and, on POSIX, the
     status change time (a chmod or chown sets it; on Windows ``st_ctime`` is the creation
     time, and a DACL change sets no stat field)."""

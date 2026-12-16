@@ -641,3 +641,114 @@ def test_windows_private_file_names_the_denied_ownership_change(
     message = str(excinfo.value)
     assert message.startswith(f'cannot take ownership of "{target}"')
     assert message.count(str(target)) == 1
+
+
+def _fake_file_ids(
+    monkeypatch: pytest.MonkeyPatch, results: list[tuple[int, int] | int], indexes: list[int]
+) -> list[int]:
+    """Give each FileIdInfo call the next of `results` ((volume, id) or a Windows error) and each
+    GetFileInformationByHandle call the next of `indexes` on volume 7. Returns the list of
+    security changes made (their SECURITY_INFORMATION flags)."""
+    ctypes_, wintypes_, kernel32, advapi32 = private_files._windows_api()
+    last_error, changes = [0], []
+
+    def file_id(handle: int, info_class: int, out: object, size: int) -> int:
+        assert (info_class, size) == (18, 24)
+        result = results.pop(0)
+        if isinstance(result, int):
+            last_error[0] = result
+            return 0
+        out._obj.volume = result[0]  # type: ignore[attr-defined]
+        out._obj.file_id[:] = result[1].to_bytes(16, "little")  # type: ignore[attr-defined]
+        return 1
+
+    def file_information(handle: int, out: object) -> int:
+        ok = kernel32.GetFileInformationByHandle(handle, out)
+        index = indexes.pop(0)
+        out._obj.volume = 7  # type: ignore[attr-defined]
+        out._obj.index_high, out._obj.index_low = index >> 32, index & 0xFFFFFFFF  # type: ignore[attr-defined]
+        return ok
+
+    def set_security(handle: int, kind: int, flags: int, *args: object) -> int:
+        changes.append(flags)
+        return advapi32.SetSecurityInfo(handle, kind, flags, *args)
+
+    monkeypatch.setattr(
+        private_files,
+        "_windows_api",
+        lambda: (
+            _Delegate(ctypes_, get_last_error=lambda: last_error[0]),
+            wintypes_,
+            _Delegate(
+                kernel32,
+                GetFileInformationByHandle=file_information,
+                GetFileInformationByHandleEx=file_id,
+            ),
+            _Delegate(advapi32, SetSecurityInfo=set_security),
+        ),
+    )
+    return changes
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file ids")
+@pytest.mark.parametrize(
+    ("results", "indexes", "accepted"),
+    [
+        pytest.param([(7, 5), (7, 5 + (1 << 64))], [5, 5], False, id="same index, other id"),
+        pytest.param([(7, 5), (7, 5)], [5, 5], True, id="same id"),
+        pytest.param([87, 87], [5, 5], True, id="no file ids, same index"),
+        pytest.param([87, 87], [5, 6], False, id="no file ids, other index"),
+        pytest.param([87, 87], [0, 0], False, id="no file ids, no index"),
+        pytest.param([(7, 5), 87], [5, 5], False, id="different methods"),
+        pytest.param([5, 5], [5, 5], False, id="unexpected error"),
+    ],
+)
+def test_windows_owner_change_needs_the_same_file_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    results: list[tuple[int, int] | int],
+    indexes: list[int],
+    accepted: bool,
+) -> None:
+    """Bug #1685: ReFS does not keep the 64-bit index unique, so the second handle must have the
+    same 128-bit id; the index decides only where the volume has no such id. A refusal changes
+    no permission."""
+    target = tmp_path / "credential.json"
+    target.write_text("synthetic", encoding="utf-8")
+    monkeypatch.setattr(private_files, "_win_owner_needs_normalization", lambda *a: True)
+    changes = _fake_file_ids(monkeypatch, results, indexes)
+    handle = None
+    try:
+        if accepted:
+            handle, kernel32 = private_files._win_open(target, False)
+            assert len(changes) == 2  # the owner, then the DACL
+        else:
+            with pytest.raises(PermissionError):
+                private_files._win_open(target, False)
+            assert changes == []
+    finally:
+        if handle is not None:
+            kernel32.CloseHandle(handle)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file ids")
+def test_windows_owner_change_refuses_a_swapped_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1685 with the real file system: the same file is accepted, another file is refused."""
+    target, other = tmp_path / "credential.json", tmp_path / "other.json"
+    for path in (target, other):
+        path.write_text("synthetic", encoding="utf-8")
+    monkeypatch.setattr(private_files, "_win_owner_needs_normalization", lambda *a: True)
+    private_file(target)
+
+    ctypes_, wintypes_, kernel32, advapi32 = private_files._windows_api()
+
+    def create_file(path: str, access: int, *args: object) -> int:
+        swapped = str(other) if access & 0x00080000 else path
+        return kernel32.CreateFileW(swapped, access, *args)
+
+    fake = _Delegate(kernel32, CreateFileW=create_file)
+    monkeypatch.setattr(private_files, "_windows_api", lambda: (ctypes_, wintypes_, fake, advapi32))
+    with pytest.raises(PermissionError, match="unsafe private path type"):
+        private_file(target)
