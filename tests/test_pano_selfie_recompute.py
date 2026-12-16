@@ -13,9 +13,10 @@ from cutpoint.events import visual as V
 from cutpoint.pano import geometry as G
 from cutpoint.pano import views
 from pano_fakes import Models
-from pano_helpers import fake_view_layer, orientation
+from pano_helpers import fake_view_layer, orientation, still_imu, x3clip
 
 TIMING = ("elapsed_s", "gpu_s")
+REAL_ORIENTATION = G.orientation  # fake_view_layer stubs it
 
 
 @pytest.fixture
@@ -142,3 +143,30 @@ def test_run_layer_writes_the_caches_of_a_full_recompute(pano):
     views.run_layer([pano.clip], pano.p, force=True)
     assert pano.det_calls == 3 and pano.embeds.count(8 * 9) == 2
     assert _written(pano.lrv, pano.p) == selfie_only
+
+
+def test_the_first_run_after_an_upgrade_recomputes_only_the_views_of_a_fall(
+    pano, tmp_path, monkeypatch
+) -> None:
+    """#1518, review F1: old view layers and no track of this version yet. The layer of the clip
+    with a fall was sampled upside down and passed as current, as no track said otherwise; a
+    clip without a fall, or without a readable IMU, keeps its layer."""
+
+    def load_imu(path):
+        if path.stem == "noimu":
+            raise ValueError("no IMU samples")
+        return still_imu(20.0, fall=path.stem == "fall")
+
+    monkeypatch.setattr(G, "load_imu", load_imu)
+    clips = []
+    for name in ("fall", "calm", "noimu"):
+        lrv = tmp_path / f"{name}.lrv"
+        lrv.write_bytes(name.encode())
+        clips.append(x3clip(clip_id=name, lrv=str(lrv), frames=600, duration=20.0))
+    views.run_layer(clips, pano.p)  # the stubbed track: layers without a cached track
+    assert not any(G._orient_path(Path(c.lrv)).exists() for c in clips)
+
+    monkeypatch.setattr(G, "orientation", REAL_ORIENTATION)
+    st = views.run_layer(clips, pano.p)
+    assert (list(st["clips"]), st["computed"], st["cached"]) == (["fall"], 1, 2)
+    assert views.run_layer(clips, pano.p)["cached"] == 3

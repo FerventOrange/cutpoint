@@ -123,6 +123,17 @@ def rot(axis: int, deg) -> np.ndarray:
     return r
 
 
+def still_imu(dur: float, fall: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """What ``geometry.load_imu`` returns for ``dur`` s of a still camera on the usual mount;
+    ``fall``: with 0.2 s of clipped gyro in the middle."""
+    t = np.arange(0, dur, 0.001)
+    acc = np.tile(G.M_IMU_TO_V.T @ (G.G * np.asarray(SKY_UP)), (len(t), 1))
+    gyr = np.zeros((len(t), 3))
+    if fall:
+        gyr[len(t) // 2 : len(t) // 2 + 200, 1] = 2000.0
+    return t, acc, gyr
+
+
 def swaying(
     mount: np.ndarray,
     turn_dps: float = 0.0,

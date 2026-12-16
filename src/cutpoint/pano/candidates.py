@@ -550,7 +550,7 @@ def _cache_candidate_paths(project: Path) -> dict[str, Any]:
     """
     from cutpoint.insta360 import imu_source  # noqa: PLC0415
     from cutpoint.pano.project import clip_for, load  # noqa: PLC0415
-    from cutpoint.pano.views import load_views  # noqa: PLC0415
+    from cutpoint.pano.views import ensure_track, load_views  # noqa: PLC0415
 
     t0 = time.perf_counter()
     folder = project / CACHE_DIR
@@ -591,6 +591,7 @@ def _cache_candidate_paths(project: Path) -> dict[str, Any]:
             if clip.source not in layers:
                 layers[clip.source] = None  # a failed load is reported once per clip
                 src = Path(clip.source)
+                ensure_track(clip, src)  # load_views checks the layer against it
                 pv = load_views(src)
                 if pv is None:
                     logger.info("clip %s: no 360 view layer; paths not planned", clip.clip_id)

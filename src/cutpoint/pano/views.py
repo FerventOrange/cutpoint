@@ -259,6 +259,23 @@ def views_current(src: Path, params: ViewParams | None = None) -> bool:
         return False
 
 
+def ensure_track(clip: Any, src: Path, params: ViewParams | None = None) -> None:
+    """Fuse and cache the orientation track of a clip that has a view layer but no track (as
+    after an upgrade that changed the tracks), so :func:`views_current` and
+    :func:`load_views` can tell whether the layer was computed on it: without a track they
+    take any layer. Without a readable IMU nothing changes (logged at DEBUG)."""
+    from cutpoint.insta360 import imu_source  # noqa: PLC0415
+
+    try:
+        if not cache_path(src, params).exists() or G.load_orientation(src) is not None:
+            return
+        i00 = imu_source(src)
+        if i00 is not None:
+            G.orientation(src, i00, clip.fps, max(clip.frames, 1))
+    except Exception as err:  # noqa: BLE001 - any IMU read error: the layer is kept as it is
+        logger.debug("%s: view layer not checked against its track (%s)", src.name, err)
+
+
 # --------------------------------------------------------------------------- compute
 def _view_rotations(p: ViewParams) -> np.ndarray:
     return np.stack([G.view_matrix(y, p.view_pitch) for y in HORIZON_YAWS])
@@ -1235,6 +1252,10 @@ def run_layer(
     from cutpoint.insta360 import imu_source  # noqa: PLC0415
 
     p = params or ViewParams()
+    if not force:
+        for c in clips:
+            if c.lrv:
+                ensure_track(c, Path(c.lrv), p)
     todo = [c for c in clips if c.lrv and (force or not views_current(Path(c.lrv), p))]
     stats: dict[str, Any] = {
         "cached": sum(1 for c in clips if c.lrv) - len(todo),
