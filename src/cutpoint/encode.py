@@ -572,26 +572,40 @@ def warn_if_unread(
     logged (DEBUG)."""
     if not tracks:
         return
-    first, last = info.fstart + start, info.fstart + end
-    try:  # every stream: with the audio alone, a read after its end goes on to the file's end
-        data = ffprobe_json(
-            info.path,
-            entries="stream=index,codec_type:packet=stream_index,pts_time,flags",
-            options=("-read_intervals", f"{first:.3f}%{last:.3f}"),
+    try:
+        # ffprobe's parser drops packets without a frame header, but tells the time of each frame
+        # where one packet holds many (MPEG-TS/PS)
+        unread = any(
+            _has_packets(info, start, end, tracks, opts) for opts in ((), ("-fflags", "+noparse"))
         )
     except (FFmpegError, OSError) as err:
         logger.debug("%s: audio packets not checked: %s", name, err)
         return
+    if unread:
+        message = f"{name} is silent: its sound in {src.name} could not be read"
+        jsonout.log_warn("sound_unreadable", message, [src], logger=logger)
+
+
+def _has_packets(
+    info: MediaInfo, start: float, end: float, tracks: Sequence[int], options: Sequence[str]
+) -> bool:
+    """Whether ffprobe, with ``options``, finds packets of the audio ``tracks`` in a clip, away
+    from its ends (:data:`UNREAD_EDGE_S`)."""
+    first, last = info.fstart + start, info.fstart + end
+    # every stream: with the audio alone, a read after its end goes on to the file's end
+    data = ffprobe_json(
+        info.path,
+        entries="stream=index,codec_type:packet=stream_index,pts_time,flags",
+        options=("-read_intervals", f"{first:.3f}%{last:.3f}", *options),
+    )
     audio = [s["index"] for s in data.get("streams", []) if s.get("codec_type") == "audio"]
     used = {audio[i] for i in tracks if i < len(audio)}
-    if any(
+    return any(
         p.get("stream_index") in used
         and "D" not in p.get("flags", "")  # cut away by the file's edit list
         and first + UNREAD_EDGE_S <= float(p.get("pts_time", "-inf")) <= last - UNREAD_EDGE_S
         for p in data.get("packets", [])
-    ):
-        message = f"{name} is silent: its sound in {src.name} could not be read"
-        jsonout.log_warn("sound_unreadable", message, [src], logger=logger)
+    )
 
 
 def video_complete(sources: Iterable[MediaInfo], start: float, end: float, got: float) -> bool:
@@ -938,7 +952,7 @@ def _export(
                 enc, src, info, start, end, out, fmt, vertical, crop, audio_fade, peaks, grade,
                 silent=silent,
             ),
-            lambda: has_sound(*_source_audio(src, info, start, end, audio_fade, peaks), video=True),
+            lambda: _heard(src, info, start, end, audio_fade, peaks),
         )  # fmt: skip
 
     text = encode_with_fallback(encode, name)
@@ -949,14 +963,22 @@ def _export(
 
 
 def _source_audio(
-    src: Path, info: MediaInfo, start: float, end: float, audio_fade: float, peaks: str
+    src: Path,
+    info: MediaInfo,
+    start: float,
+    end: float,
+    audio_fade: float,
+    peaks: str,
+    tracks: tuple[int, ...] | None = None,
 ) -> tuple[list[str], str]:
-    """The input arguments and the audio graph of a clip with the source's audio."""
+    """The input arguments and the audio graph of a clip with the source's audio, of ``tracks``
+    (None: all it mixes)."""
     dur = end - start
     audio = None if info.audio_duration is None else min(end, info.audio_duration) - start
     # several tracks are summed (e.g. ShadowPlay game + mic), duplicates left out, each on the
     # clock first so a track that starts later keeps its delay (mix_head, #1724)
-    tracks = _clip_tracks(src, info, start, end)
+    if tracks is None:
+        tracks = _clip_tracks(src, info, start, end)
     af = f"{mix_head(tracks)}{_audio_chain(dur, audio_fade, audio, peaks)}[a]"
     return ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(src)], af
 
@@ -967,14 +989,31 @@ def _clip_tracks(src: Path, info: MediaInfo, start: float, end: float) -> tuple[
     return export_tracks(src, info.audio_streams, length, (start, end - start))
 
 
+def _known_tracks(src: Path, tracks: tuple[int, ...]) -> tuple[int, ...]:
+    """Those of the audio ``tracks`` with a known sample rate: ffmpeg refuses every run that uses
+    another one (:func:`~cutpoint.ffmpeg_utils.sample_rates`)."""
+    rates = sample_rates(src)
+    return tuple(i for i in tracks if i < len(rates) and rates[i])
+
+
+def _heard(
+    src: Path, info: MediaInfo, start: float, end: float, audio_fade: float, peaks: str
+) -> bool:
+    """Whether a clip has any sound in its range, in those of its tracks ffmpeg can read."""
+    tracks = _known_tracks(src, _clip_tracks(src, info, start, end))
+    return bool(tracks) and has_sound(
+        *_source_audio(src, info, start, end, audio_fade, peaks, tracks), video=True
+    )
+
+
 def _silent_place(src: Path, info: MediaInfo, start: float, end: float) -> tuple[list[str], str]:
     """Output arguments and a video filter prefix that give a clip with silence the picture it
     has with the source's audio: ffmpeg places the video of an MPEG-TS/PS by the streams it
     reads, and 6.1 puts it later when the audio starts first and is not read."""
     if not (info.audio_streams and ts_clock(info)):
         return [], ""
-    tracks, rates = _clip_tracks(src, info, start, end), sample_rates(src)
-    if all(i < len(rates) and rates[i] for i in tracks):
+    tracks = _clip_tracks(src, info, start, end)
+    if _known_tracks(src, tracks) == tracks:
         return audio_clock_args(tracks), ""
     # Not to be read without decoding: placed by the file's own timestamps. Only then, as ffmpeg
     # does not follow a jump of the timestamps with them.

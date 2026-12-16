@@ -270,13 +270,15 @@ def test_a_silent_clip_shows_the_frames_of_its_range(tmp_path, runs, ext, audio,
 # --- sound that cannot be read -----------------------------------------------------------------
 
 
-def _damage(src: Path, start: float = -1.0, end: float = 99.0) -> Path:
-    """``src`` with its audio packets between ``start`` and ``end`` (s) damaged so that none can
-    be decoded."""
+def _damage(
+    src: Path, start: float = -1.0, end: float = 99.0, *, track: int = 0, zeros: bool = False
+) -> Path:
+    """``src`` with the packets of an audio ``track`` between ``start`` and ``end`` (s) damaged so
+    that none can be decoded; ``zeros``: overwritten with zeros (as always in a TS)."""
     fstart = probe(src).fstart
     data = bytearray(src.read_bytes())
     entries = "packet=pos,size,pts_time"
-    packets = ffmpeg_utils.ffprobe_json(src, entries=entries, streams="a:0")["packets"]
+    packets = ffmpeg_utils.ffprobe_json(src, entries=entries, streams=f"a:{track}")["packets"]
     picked = [p for p in packets if "pts_time" in p and "pos" in p]
     picked = [p for p in picked if start <= float(p["pts_time"]) - fstart < end]
     if src.suffix == ".ts":
@@ -291,8 +293,8 @@ def _damage(src: Path, start: float = -1.0, end: float = 99.0) -> Path:
         for p in picked:  # a frame with more bands than AAC has
             at, size = int(p["pos"]), int(p["size"])
             at += 4 if src.suffix == ".mkv" else 0  # the block's header
-            data[at : at + size] = b"\x01" + b"\xff" * (size - 1)
-    out = src.with_stem(f"{src.stem}-damaged-{start:g}")
+            data[at : at + size] = bytes(size) if zeros else b"\x01" + b"\xff" * (size - 1)
+    out = src.with_stem(f"{src.stem}-damaged-{track}-{start:g}")
     out.write_bytes(data)
     return out
 
@@ -328,6 +330,82 @@ def test_sound_that_cannot_be_read_is_silence_with_a_warning(tmp_path, runs, unr
     assert unread(lambda: _export(src, out, (5.6, 7.6))) == [_unread_warning("clip.mp4", src)]
     _check_silent(out, 2.0)
     _check_picture(src, out, 5.6)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("codec", "ext"), [("ac3", "mp4"), ("eac3", "mov"), ("libmp3lame", "mkv"), ("mp2", "mkv")]
+)
+def test_unreadable_packets_without_a_frame_header_are_noticed(tmp_path, runs, unread, codec, ext):
+    """ffprobe's parser drops them."""
+    tool = [find_tool("ffmpeg"), "-v", "error", "-encoders"]
+    if f" {codec} " not in subprocess.run(tool, capture_output=True, text=True, check=True).stdout:
+        pytest.skip(f"ffmpeg without {codec}")
+    src = _make(tmp_path / f"src.{ext}", ((0.0, LENGTH),), "-c:a", codec)
+    src = _damage(src, 4.0, 9.0, zeros=True)
+    out = tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out)) == [_unread_warning("clip.mp4", src)]
+    _check_silent(out, 2.0)
+
+
+@pytest.mark.parametrize("noparse", [True, False])
+def test_packets_seen_with_or_without_the_parser_are_noticed(
+    monkeypatch, tmp_path, unread, noparse
+):
+    """Only the parser tells the time of each frame in a packet of an MPEG-TS/PS."""
+
+    def packets(*_a, options, **_k):
+        found = [{"stream_index": 0, "pts_time": "6.0", "flags": "K__"}]
+        streams = [{"index": 0, "codec_type": "audio"}]
+        return {"streams": streams, "packets": found if ("+noparse" in options) == noparse else []}
+
+    monkeypatch.setattr(encode, "ffprobe_json", packets)
+    src = tmp_path / "src.ts"
+    info = media_info(src, duration=LENGTH)
+    got = unread(lambda: encode.warn_if_unread("clip.mp4", src, info, *CLIP, (0,)))
+    assert got == [_unread_warning("clip.mp4", src)]
+
+
+def _emptied(src: Path, track: int) -> Path:
+    """The TS ``src`` without the packets of an audio ``track`` it still lists."""
+    streams = ffmpeg_utils.ffprobe_json(src, entries="stream=id", streams="a")["streams"]
+    pid, data = int(streams[track]["id"], 16), src.read_bytes()
+    parts = [data[i : i + 188] for i in range(0, len(data), 188)]
+    out = src.with_stem(f"{src.stem}-emptied-{track}")
+    out.write_bytes(b"".join(p for p in parts if (p[1] & 0x1F) << 8 | p[2] != pid))
+    return out
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("track", [0, 1])
+@pytest.mark.parametrize("broken", ["unreadable", "empty"])
+def test_a_healthy_track_is_not_silenced_by_a_broken_one(
+    source, tmp_path, runs, unread, track, broken
+):
+    """ffmpeg 6.1 fails as on empty audio when it knows no sample rate of one of the tracks: the
+    export stops or has the sound, and is never silent."""
+    src = source("ts", (0.0, LENGTH), (0.0, LENGTH))
+    src = _damage(src, track=track) if broken == "unreadable" else _emptied(src, track)
+    assert [bool(r) for r in ffmpeg_utils.sample_rates(src)] == [track == 1, track == 0]
+    out = tmp_path / "clip.mp4"
+
+    def export():
+        try:
+            _export(src, out)
+        except FFmpegError:
+            return
+        assert np.abs(decode_pcm(out, sr=16000)).max() > 1000
+
+    assert unread(export) == []
+    assert all(encode.SILENCE not in r for r in runs)
+
+
+@needs_ffmpeg
+def test_two_unreadable_tracks_are_silence_with_a_warning(source, tmp_path, runs, unread):
+    src = _damage(_damage(source("ts", (0.0, LENGTH), (0.0, LENGTH))), track=1)
+    out = tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out)) == [_unread_warning("clip.mp4", src)]
+    _check_silent(out, 2.0)
 
 
 @needs_ffmpeg
@@ -473,6 +551,7 @@ def _fake(monkeypatch, tmp_path, results, *, sound: bool):
     monkeypatch.setattr(encode, "run", run)
     monkeypatch.setattr(encode, "probe", lambda p: media_info(Path(p), duration=2.0))
     monkeypatch.setattr(encode, "warn_if_log", lambda *_a: None)
+    monkeypatch.setattr(encode, "sample_rates", lambda _src: [48000])
 
     def export():
         info = media_info(tmp_path / "src.mp4")
