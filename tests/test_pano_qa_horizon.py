@@ -61,6 +61,7 @@ def rendered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return ""
 
     monkeypatch.setattr(render, "run", run)
+    monkeypatch.setattr(render, "hstack_cuts_last_frame", lambda: False)  # runs ffmpeg
     monkeypatch.setattr(render, "probe", lambda p: media_info(duration=4.0))
     monkeypatch.setattr(render, "encode_with_fallback", lambda f, what: f(VideoEncoder("cpu")))
     monkeypatch.setattr(render, "imu_source", lambda p: p)
