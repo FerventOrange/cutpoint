@@ -832,13 +832,15 @@ def listed_files(out_dir: Path) -> list[str] | None:
 
 
 def unlisted_srts(out_dir: Path, listed: list[str] | None) -> set[str]:
-    """:func:`~cutpoint.config.path_key` of the ``.srt`` files in ``out_dir`` that
+    """:func:`~cutpoint.config.path_key` of the ``.srt`` files (and links) in ``out_dir`` that
     ``listed`` (:func:`listed_files`) does not name: no subtitles are written under them."""
     ours = {path_key(n, out_dir) for n in listed or []}
     return {
         k
-        for f in out_dir.glob("*.srt")
-        if f.is_file() and (k := path_key(f.name, out_dir)) not in ours
+        for f in out_dir.iterdir()  # not glob: it misses .SRT on a Mac
+        if f.suffix.lower() == ".srt"
+        and not folders.is_folder(f)
+        and (k := path_key(f.name, out_dir)) not in ours
     }
 
 
@@ -867,39 +869,53 @@ def check_unlisted_clips(
 ) -> None:
     """Fail before any export if writing the clip names ``new`` into ``out_dir`` would
     replace a ``.mp4`` that ``listed`` (:func:`listed_files`) does not name: renamed during
-    review or added by hand (every one, without a readable manifest.json).
+    review or added by hand (every one, without a readable manifest.json). A folder with the
+    name of a new clip or of its ``.srt`` is never replaced, listed or not.
 
-    ``hidden``: :func:`~cutpoint.folders.hidden_spellings` of ``new`` (None: looked up), the
-    names only the folder itself takes for another spelling of a file in it.
+    ``hidden``: :func:`~cutpoint.folders.hidden_spellings` of ``new`` and their ``.srt`` names
+    (None: looked up), the names only the folder itself takes for another spelling of a file
+    in it.
 
     Raises:
         FileExistsError: Naming them, as they are listed in the folder.
     """
     if not out_dir.is_dir():
         return
+    srts = [Path(n).with_suffix(".srt").name for n in new]
     if hidden is None:
-        hidden = folders.hidden_spellings(out_dir, new, (p.name for p in out_dir.iterdir()))
+        shown = [p.name for p in out_dir.iterdir()]
+        hidden = folders.hidden_spellings(out_dir, [*new, *srts], shown)
     ours = {path_key(n, out_dir) for n in listed or []}
     names = {path_key(n, out_dir) for n in new}
+    names_and_srts = names | {path_key(n, out_dir) for n in srts}
     hits = [
         p.name
         for p in sorted(out_dir.iterdir())
-        if (k := path_key(p.name, out_dir)) in names
-        and k not in ours
-        and (p.is_file() or p.is_symlink())
+        if ((k := path_key(p.name, out_dir)) in names and k not in ours)
+        or (k in names_and_srts and folders.is_folder(p))
     ]
     for n in new:
         if n in hidden and not _is_ours(out_dir, n, hidden[n], listed):
             hits += [s for s in hidden[n] or [n] if s not in hits]
+    for n in srts:
+        if n in hidden and folders.is_folder(out_dir / n):
+            hits += [s for s in hidden[n] or [n] if s not in hits]
     if hits:
-        why = (
-            "the old manifest.json does not list them (renamed during review or added by hand)"
-            if listed is not None
-            else "there is no readable manifest.json, so they may not be clips cutpoint exported"
-        )
+        dirs = [n for n in hits if folders.is_folder(out_dir / n)]
+        why = []
+        if len(dirs) < len(hits):
+            why.append(
+                "the old manifest.json does not list them (renamed during review or added by hand)"
+                if listed is not None
+                else "there is no readable manifest.json, so they may not be clips cutpoint "
+                "exported"
+            )
+        if dirs:
+            which = f" ({', '.join(dirs)})" if why else ""
+            why.append(f"a folder has the name of a new clip or its subtitles{which}")
         raise FileExistsError(
-            f"Cannot replace {', '.join(hits)} in {out_dir}: {why}. Move or rename them, "
-            "then run again."
+            f"Cannot replace {', '.join(hits)} in {out_dir}: {'; '.join(why)}. Move or rename "
+            "them, then run again."
         )
 
 
@@ -914,6 +930,11 @@ class ReplacePlan:
     had_manifest: bool  # whether the old manifest.json was readable
     protected_srts: set[str]  # path_key of the .srt names no subtitles are written under
     renamed: dict[str, str]  # the exported name of each kept clip renamed during review
+    # folders.entry_stamp of each file in replace and of the old manifest.json
+    stamps: dict[str, tuple[int, int, int] | None] = field(default_factory=dict)
+    # names an earlier run listed, and manifest.json, that are not there: a file that takes one
+    # while the run exports is the user's
+    absent: list[str] = field(default_factory=lambda: [MANIFEST])
 
 
 def replace_plan(
@@ -951,8 +972,9 @@ def replace_plan(
     Raises:
         ValueError: If a name in ``new`` is a source of this run (before any export).
         FileExistsError: If a name in ``new`` is another ``.mp4`` the old manifest.json
-            does not list, or that manifest.json is not one cutpoint wrote (before any
-            export).
+            does not list, a folder has the name of one or of its ``.srt``, that
+            manifest.json is not one cutpoint wrote, or a file that stopped an earlier run is
+            still in the way (:func:`~cutpoint.folders.check_refused`) (before any export).
     """
     folders.check_not_sources(out_dir, new, sources)
     if not out_dir.is_dir():
@@ -998,6 +1020,8 @@ def replace_plan(
             and path_key(Path(n).with_suffix(".mp4").name, out_dir) in gone
         ):
             add(d)
+    touched = {*new, *srts, *replace, MANIFEST}
+    folders.check_refused(out_dir, [*touched, *(s for n in touched for s in hidden.get(n, []))])
     done = {path_key(n, out_dir) for n in (*new, *replace, *kept_sources)}
     named_sources = sources | (clip_sources or set())
     kept: list[str] = []
@@ -1005,6 +1029,16 @@ def replace_plan(
         if path_key(p.name, out_dir) not in done:
             (kept_sources if folders.same_file(p, named_sources) else kept).append(p.name)
     entries = manifest_entries(out_dir, [out_dir / n for n in kept])
+    old_manifest = on_disk.get(path_key(MANIFEST, out_dir))
+    stamped = [*replace, *([old_manifest] if old_manifest else [])]
+    looked_up = {*new, *srts, MANIFEST}  # by hidden_spellings
+    absent = [
+        n
+        for n in (*(listed or []), MANIFEST)
+        if path_key(n, out_dir) not in on_disk
+        and n not in hidden
+        and (n in looked_up or folders.entry_stamp(out_dir / n) is None)
+    ]
     return ReplacePlan(
         replace,
         kept_sources,
@@ -1013,6 +1047,8 @@ def replace_plan(
         unlisted_srts(out_dir, listed)
         | {path_key(n, out_dir) for n in srts if n in hidden and not {*hidden[n]} & {*replace}},
         {n: e["file"] for n, e in entries.items() if e["file"] != n},
+        {n: folders.entry_stamp(out_dir / n) for n in stamped},
+        absent,
     )
 
 

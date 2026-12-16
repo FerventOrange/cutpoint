@@ -40,6 +40,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -76,7 +77,7 @@ from cutpoint.planning import (
 )
 from cutpoint.projectfiles import MANIFEST
 from cutpoint.sources import project_language
-from cutpoint.utils import clip_files, seconds_keys
+from cutpoint.utils import clip_files, natural_key, seconds_keys
 
 if TYPE_CHECKING:
     from cutpoint.pano.render import PanoExporter
@@ -388,6 +389,8 @@ def extend_clips(
             pano = _pano_exporter(job, clips_dir, out_dir, pano_source, pano_cmd_every)
             peaks = _peak_plan(manifest, job.plans, parallel)
             replaced = _replace_set(job, out_dir, pano, pano_source)
+            if work != out_dir:
+                folders.record_plan(work, replaced.stamps, replaced.absent)
             entries, reused = _render(
                 job,
                 work,
@@ -405,6 +408,7 @@ def extend_clips(
             )
             if not entries:
                 raise ValueError(f"No clips with manifest entries in {clips_dir}")
+            folders.check_direct(work / MANIFEST)
             _write_extend_manifest(
                 work,
                 manifest,
@@ -420,7 +424,7 @@ def extend_clips(
                 clip_overrides=clip_overrides,
             )
             if work != out_dir:  # staged: all or nothing; only the files named are replaced
-                folders.swap_in(work, out_dir, replaced.replace)
+                folders.swap_in(work, out_dir, replaced.replace, replaced.stamps)
         warn_kept(out_dir, replaced, "a source of these clips is never replaced;")
         skipped = job.skipped if not in_place else {}  # in place they stay: Kept names them
         _report_extend(clips_dir, out_dir, padding, len(entries), skipped, reused, reuse_dir)
@@ -540,7 +544,8 @@ def _plan_extend(
 ) -> _ExtendJob:
     """Plan the re-export of the clips in ``clips_dir`` (padded, ``clip_overrides`` applied;
     the speech pass comes later); a file without a manifest entry is skipped, with a WARNING
-    unless ``in_place``."""
+    unless ``in_place``. ``in_place``, a listed clip whose name a file of the user's took
+    (:func:`~cutpoint.folders.refused_names`) is planned though it is not in the folder."""
     fmt_d, entries = manifest_parts(
         manifest, need_format=True, need_range=True, path=clips_dir / MANIFEST
     )
@@ -548,6 +553,14 @@ def _plan_extend(
     fmt = OutputFormat(int(fmt_d["width"]), int(fmt_d["height"]), int(fmt_d["fps"]))
     vertical = bool(fmt_d.get("vertical"))
     files = clip_files(clips_dir)
+    if in_place:
+        # a file of the user's took a clip's name and stopped the last run: that clip is still
+        # one of the folder's (while their file is there, replace_plan stops this run too)
+        there = {f.name for f in files}
+        there.update(folders.added_names(clips_dir))  # the clip itself was deleted before
+        lost = [n for n in folders.refused_names(clips_dir) if n in by_file and n not in there]
+        files += [clips_dir / n for n in lost if n.lower().endswith(".mp4")]
+        files.sort(key=natural_key)
     infos: dict[str, MediaInfo] = {}
     plans: list[ExtendPlan] = []
     skipped: dict[str, str] = {}  # file name: why it has no plan
@@ -758,7 +771,7 @@ def _render(
     peaks = peaks or {}
     subs = srt.ClipSubtitles(replaced.protected_srts, language, out_dir)
     # A staged run takes over the finished clips of an interrupted one with the same plan
-    # and keeps its own when interrupted (cutpoint.clipresume); 360 clips are redone.
+    # and keeps its own when interrupted (cutpoint.clipresume).
     resume = None
     if work != out_dir:
         resume = ClipResume(
@@ -778,8 +791,8 @@ def _render(
                     grades[p.name],
                 )
                 for p in job.plans
-                if not (pano is not None and p.entry.get("pano"))
             },
+            {p.name for p in job.plans if p.entry.get("pano")},
         )
     # --json: finished clips of a stopped run this one did not encode again
     jsonout.output("taken_over", len(resume.taken) if resume is not None else 0)
@@ -820,6 +833,7 @@ def _render(
             end = plan.end
             if read_err and read_err["end"] < end:
                 end = read_err["end"]
+            folders.protect_direct((work / plan.name).with_suffix(".srt"), subs.protected)
             sub = subs.write(work / plan.name, plan.entry["source"], plan.start, end)
             entries.append(
                 _clip_entry(
@@ -879,10 +893,11 @@ def _export_one(
         logger.info("  %s: unchanged, copied from %s", name, reuse.dir.name)
         return None, pano_rec, True
     if resume is not None and name in resume.taken:
-        return None, pano_rec, False
+        return resume.taken[name], pano_rec, False
     if pano is not None and pano_rec:
         old = Path(pano_rec["path_file"]) if pano_rec.get("path_file") else None
-        read_err, pano_rec = pano.export(
+        render = pano.export if resume is None else partial(resume.export_pano, pano)
+        read_err, pano_rec = render(
             e["source"],
             start,
             end,
