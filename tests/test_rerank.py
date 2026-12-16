@@ -407,6 +407,92 @@ def test_a_style_with_overlays_needs_no_overlay_layer_rerank_asks_no_analyze(
     assert features_of(project, "commentary") == set()
 
 
+def write_events_run(project: Path, layers: tuple[str, ...], only: tuple[str, ...] = ()) -> None:
+    """The events.json an ``events`` run with ``layers`` writes (the real ``_write_events``),
+    over the one the project has; ``only``: the file names it was limited to."""
+    from cutpoint.events import explosions, pipeline  # noqa: PLC0415
+    from cutpoint.events.audio_events import AudioParams  # noqa: PLC0415
+    from cutpoint.events.killfeed import OcrParams  # noqa: PLC0415
+    from cutpoint.events.vlm_windows import VlmParams  # noqa: PLC0415
+
+    hl = read(project)
+    srcs = [SimpleNamespace(path=Path(s["path"])) for s in hl["sources"]]
+    srcs = [s for s in srcs if not only or s.path.name in only]
+    run = SimpleNamespace(
+        project=project, layers=layers, sources=srcs, crash_run="crash" in layers and not only,
+        layer1={}, bad={}, timings={}, stats={}, feed_moved=[],
+    )  # fmt: skip
+    pipeline._write_events(
+        run,  # type: ignore[arg-type]
+        [], [], [], VlmParams(), None, AudioParams(), explosions.ExplosionParams(), OcrParams(),
+    )  # fmt: skip
+
+
+@pytest.fixture
+def planned(monkeypatch):
+    """A style that plans the audio and ocr layers on a machine with the events extra."""
+    monkeypatch.setattr(rerank, "_events_extra", lambda: True)
+    plan = analyze.LayerPlan(layers={"reactions": ("audio",), "keyframes": ("ocr",)})
+    monkeypatch.setattr(analyze, "plan_layers", lambda *a, **k: plan)
+
+
+def test_a_partial_events_run_keeps_the_layers_that_ran_before(home, tmp_path, planned):
+    """#1873: events --layers overlay after a full analysis: audio and ocr still count."""
+    project = make_project(home, tmp_path, layers=())
+    write_events_run(project, ("audio", "ocr", "vlm"))
+    assert features_of(project, "funny") == set()
+    write_events_run(project, ("overlay",))
+    ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
+    assert ev["settings"]["layers"] == ["overlay"]  # the last run's
+    assert features_of(project, "funny") == set()
+    write_events_run(project, ("audio",))
+    assert features_of(project, "funny") == set()  # a plain run of fewer layers too
+
+
+def test_a_layer_that_never_ran_still_needs_analyze(home, tmp_path, planned):
+    project = make_project(home, tmp_path, layers=())
+    write_events_run(project, ("audio",))
+    write_events_run(project, ("overlay",))
+    assert features_of(project, "funny") == {"layer:ocr"}
+
+
+def test_a_layer_that_ran_for_some_sources_only_is_not_counted(home, tmp_path, planned):
+    project = make_project(home, tmp_path, layers=())
+    write_events_run(project, ("audio", "ocr"), only=("s0.mp4",))
+    assert features_of(project, "funny") == {"layer:audio", "layer:ocr"}
+    write_events_run(project, ("audio",), only=("s1.mp4",))
+    assert features_of(project, "funny") == {"layer:ocr"}  # audio ran for both, in two runs
+
+
+def test_a_replaced_source_has_its_layers_run_again(home, tmp_path, planned):
+    project = make_project(home, tmp_path, layers=())
+    write_events_run(project, ("audio", "ocr"))
+    Path(read(project)["sources"][0]["path"]).write_bytes(b"a longer file")
+    assert {f for f in features_of(project, "funny") if f.startswith("layer:")} == {
+        "layer:audio",
+        "layer:ocr",
+    }  # (its caches are gone too)
+    write_events_run(project, ("audio",), only=("s0.mp4",))
+    assert {f for f in features_of(project, "funny") if f.startswith("layer:")} == {
+        "layer:ocr"
+    }  # the old ocr run is not carried over
+
+
+def test_an_events_json_without_layers_ran_counts_its_layers(home, tmp_path, planned):
+    """#1873: an older file has no per-source record: its layers count as before, and a
+    later run adds to them."""
+    project = make_project(home, tmp_path, layers=("audio",))
+    assert (
+        "layers_ran"
+        not in json.loads((project / "events.json").read_text(encoding="utf-8"))["settings"]
+    )
+    assert features_of(project, "funny") == {"layer:ocr"}
+    write_events_run(project, ("overlay",))
+    assert features_of(project, "funny") == {"layer:ocr"}  # audio carried over from the old file
+    write_events_run(project, ("ocr",))
+    assert features_of(project, "funny") == set()
+
+
 def test_no_events_extra_needs_no_layer(home, tmp_path):
     project = make_project(home, tmp_path, layers=())
     assert features_of(project, "action") == set()

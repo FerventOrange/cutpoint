@@ -28,6 +28,7 @@ from typing import Any, NamedTuple
 from cutpoint import cache, jsonout, memguard, progress, projectfiles, selfcheck, tsrepair
 from cutpoint import paths as cutpoint_paths
 from cutpoint.category import GAMEPLAY
+from cutpoint.config import source_fingerprint
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import explosions, paths
 from cutpoint.events import regions as hud
@@ -1299,6 +1300,32 @@ def _describe(
     return results
 
 
+def _layers_ran(run: _Run) -> dict[str, dict[str, str | None]]:
+    """``settings.layers_ran`` of events.json: per layer, the sources (path -> fingerprint)
+    it has results for. This run's layers on its sources are added to those of the events.json
+    before it (kept only for the file as it is now); ``settings.layers`` stays this run's.
+    The crash layer counts only when it ranked all sources. An events.json from before this
+    field counts its ``layers`` for its ``sources``."""
+    prev = cache.load_json(run.project / projectfiles.EVENTS_JSON)
+    prev = prev if isinstance(prev, dict) else {}
+    old = (prev.get("settings") or {}).get("layers_ran")
+    if not isinstance(old, dict):
+        listed = [str(x) for x in (prev.get("settings") or {}).get("layers") or []]
+        old = {x: dict.fromkeys(map(str, prev.get("sources") or []), None) for x in listed}
+    done: dict[str, dict[str, str | None]] = {}
+    for layer, srcs in old.items():
+        if isinstance(srcs, dict):
+            # a legacy entry has no fingerprint: it is of the file as it was
+            kept = {p: f for p, f in srcs.items() if f is None or f == source_fingerprint(p)}
+            if kept:
+                done[str(layer)] = kept
+    fresh = {str(s.path): source_fingerprint(s.path) for s in run.sources}
+    for layer in run.layers:
+        if layer != "crash" or run.crash_run:
+            done.setdefault(layer, {}).update(fresh)
+    return done
+
+
 def _write_events(
     run: _Run,
     results: list[dict[str, Any]],
@@ -1327,6 +1354,7 @@ def _write_events(
         vlm_settings["action_cam"] = {"activity": cam_prompts.name, "wording": wording}
     settings = {
         "layers": list(run.layers),
+        "layers_ran": _layers_ran(run),
         "avoid": dict(run.bad),
         "audio": audio.key(),
         "explosions": boom.key(),

@@ -46,7 +46,7 @@ from cutpoint import (
     runstate,
     selfcheck,
 )
-from cutpoint.config import projects_dir, remap_source
+from cutpoint.config import projects_dir, remap_source, source_fingerprint
 from cutpoint.errors import NeedsAnalyzeError, StaleRankingError
 from cutpoint.events import eventtypes
 from cutpoint.ffmpeg_utils import probe
@@ -338,13 +338,27 @@ def _has_audio(src: Path) -> bool:
         return True
 
 
-def _events_layers(project: Path) -> tuple[set[str], list[dict[str, Any]]]:
-    """The layers the project's events.json was made with, and its events (none without)."""
+def _events_layers(project: Path, paths: list[str]) -> tuple[set[str], list[dict[str, Any]]]:
+    """The layers that have results for every one of ``paths`` (the project's sources, as they
+    are now) in its events.json, and its events (none without). ``settings.layers_ran``
+    (:func:`cutpoint.events.pipeline._layers_ran`); an older file without it: its
+    ``settings.layers``."""
     ev = cache.load_json(project / EVENTS_JSON)
     if not isinstance(ev, dict):
         return set(), []
-    layers = {str(x) for x in (ev.get("settings") or {}).get("layers") or []}
+    settings = ev.get("settings") or {}
     events = [e for e in ev.get("events") or [] if isinstance(e, dict)]
+    ran = settings.get("layers_ran")
+    if not isinstance(ran, dict):
+        return {str(x) for x in settings.get("layers") or []}, events
+    now = {str(Path(p)): source_fingerprint(p) for p in paths}
+    layers = set()
+    for layer, srcs in ran.items():
+        if not isinstance(srcs, dict):
+            continue
+        done = {str(Path(p)): f for p, f in srcs.items()}
+        if all(p in done and (done[p] is None or done[p] == f) for p, f in now.items()):
+            layers.add(str(layer))
     return layers, events
 
 
@@ -429,7 +443,7 @@ def readiness(
             continue
         if c.gap is not None:
             miss(Missing(c.gap, _gap_detail(c.gap, name), path))
-    ran, events = _events_layers(project)
+    ran, events = _events_layers(project, [str(e.get("path")) for e in entries])
     for layer in _missing_layers(style, ran, cuda):
         miss(Missing(f"layer:{layer}", f"the {layer} layer has not run for this project"))
     timings = hl.get("timings") or {}
