@@ -19,6 +19,8 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path, PurePath
 from typing import Any
 
+from cutpoint.library import RESERVED_STEMS
+
 logger = logging.getLogger(__name__)
 
 VIDEO_EXTS = {
@@ -73,30 +75,82 @@ def json_object(text: str, *, scan: bool = True) -> dict[str, Any] | None:
     return None
 
 
-def slugify(text: str, max_len: int | None = 40, default: str = "moment") -> str:
-    """Lowercase ASCII slug safe for Windows filenames.
+# A slug's most bytes in UTF-8: a file name has 255, and the prefix, the extension and the longest
+# suffix a temporary name or a lock adds take under 55
+SLUG_MAX_BYTES = 200
+# Letters and marks that show nothing, and are no format character (category Cf): the grapheme
+# joiner, the Hangul fillers, the Khmer inherent vowels and the variation selectors
+_INVISIBLE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+)
+_APOSTROPHES = "'\u2018\u2019"
 
-    Args:
-        text: Any text; accents are folded to ASCII, other runs become ``-``.
-        max_len: Truncate to this many characters (None = no limit).
-        default: Returned when nothing is left.
-    """
+
+def ascii_slug(text: str, max_len: int = 40, default: str = "moment") -> str:
+    """Lowercase ASCII slug, for names that must stay ASCII (activity profiles): accents are
+    folded, other letters dropped, other runs become ``-``. Also the form of the labels that
+    analyses before #1745 have. ``max_len`` and ``default`` as for
+    :func:`slugify`."""
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug[:max_len].rstrip("-") or default
+
+
+def _is_mark(char: str) -> bool:
+    """Whether ``char`` is a combining mark a script is written with (not an enclosing one)."""
+    return unicodedata.category(char) in ("Mn", "Mc")
+
+
+def _cut_slug(slug: str, max_len: int) -> str:
+    """``slug`` cut to ``max_len`` characters and :data:`SLUG_MAX_BYTES`, never between a letter
+    and its combining marks."""
+    end = min(len(slug), max_len)
+    while len(slug[:end].encode("utf-8")) > SLUG_MAX_BYTES:
+        end -= 1
+    while 0 < end < len(slug) and _is_mark(slug[end]):
+        end -= 1
+    return slug[:end].rstrip("-")
+
+
+def slugify(text: str, max_len: int | None = 40, default: str = "moment") -> str:
+    """Lowercase slug safe as a file or folder name on Windows, Linux and macOS.
+
+    Letters, digits and combining marks of every script stay, accents too, in NFC; variants of
+    ASCII characters (full-width, superscript) become those. Invisible and bidirectional control
+    characters and apostrophes are dropped (``Let's Go`` is ``lets-go``). A name Windows reserves
+    (``con``) gets a ``_``.
+
+    Args:
+        text: Any text; runs of other characters become ``-``.
+        max_len: Truncate to this many characters, and to :data:`SLUG_MAX_BYTES` (None = no limit).
+        default: Returned when nothing is left.
+    """
+    out: list[str] = []
+    for char in unicodedata.normalize("NFC", text):
+        if unicodedata.category(char) in ("Cf", "Me") or _INVISIBLE.match(char):
+            continue
+        plain = unicodedata.normalize("NFKC", char)
+        if plain in _APOSTROPHES:
+            continue
+        for c in plain if plain.isascii() else char:
+            if c.isalnum() or (_is_mark(c) and out and out[-1] != "-"):
+                out.append(c)
+            elif not _is_mark(c):  # a mark with no letter before it is dropped
+                out.append("-")
+    # "\u0130" (Turkish) lowers to an i with a second dot
+    slug = unicodedata.normalize("NFC", "".join(out).replace("\u0130", "i").lower())
+    slug = re.sub(r"-+", "-", slug).strip("-")
     if max_len is not None:
-        slug = slug[:max_len].rstrip("-")
-    return slug or default
+        slug = _cut_slug(slug, max_len)
+    return f"{slug}_" if slug in RESERVED_STEMS else slug or default
 
 
 def title_slug(text: str, max_len: int = 30, default: str = "moment") -> str:
-    """A readable title as a slug for a label or file name: :func:`slugify` after the
-    apostrophes are dropped (``Mike's Car`` is ``mikes-car``, ``Let's Go`` is ``lets-go``), cut
-    at a word, not in the middle of one (the first word cut at ``max_len`` if it alone is
-    longer). ``default`` when nothing is left (a title with no Latin letters). :func:`slugify`
-    itself is unchanged."""
-    slug = slugify(re.sub(r"['\u2019]", "", text), None, default="")
+    """A readable title as a slug for a label or file name: :func:`slugify` cut at a word, not
+    in the middle of one (the first word cut at ``max_len`` if it alone is longer). ``default`` when nothing is left (a title with no letters or digits)."""
+    slug = slugify(text, None, default="")
     if len(slug) > max_len:
-        slug = slug[: max_len + 1].rpartition("-")[0] or slug[:max_len]
+        slug = slug[: max_len + 1].rpartition("-")[0] or _cut_slug(slug, max_len)
     return slug or default
 
 
@@ -204,7 +258,7 @@ def input_name(target: Path, default: str) -> str:
 
 def natural_key(path: Path) -> list[object]:
     """Sort key so that ``2_x`` < ``10_x`` (case-insensitive)."""
-    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", path.name)]
+    return [int(t) if t.isdecimal() else t.lower() for t in re.split(r"(\d+)", path.name)]
 
 
 # --context: the user's words about the footage (``profile``/``crashes`` and, #1068, ``analyze``

@@ -1814,6 +1814,12 @@ encoder, or libx264 when no hardware encoder passes its probe. Every clip gets t
 resolution, frame rate, pixel format and audio, so clips join losslessly. The command refuses
 to write into a non-empty folder without `--force` (see [Replacing clips](#replacing-clips---force)).
 
+`<label>` is the moment's label as a slug: lower case with `-` between words, at most 40
+characters. Letters, digits and accents of every script stay (`001_café-racer.mp4`,
+`002_東京の夜.mp4`); punctuation, symbols and invisible characters do not (`Let's go!` is
+`lets-go`). An analysis made by an
+older version keeps the ASCII labels it has until it is analysed or scored again.
+
 ### Replacing clips (--force)
 
 With `--force`, the new clips are exported
