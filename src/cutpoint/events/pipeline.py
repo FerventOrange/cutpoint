@@ -637,10 +637,18 @@ def _voice_layer(run: _Run, voice_params: Any, voice_needs: bool) -> None:
 
 
 def _has_visual(src: Any, params: Any) -> bool:
-    """Whether the visual layer of ``src`` is cached (its archive is complete)."""
+    """Whether the visual layer of ``src`` is cached (its archive is complete); ``params``
+    None: the defaults."""
     from cutpoint.events import visual as visual_layer  # noqa: PLC0415
 
-    return visual_layer._cached(src, params)
+    return visual_layer._cached(src, params or visual_layer.VisualParams())
+
+
+def _has_voice(src: Any) -> bool:
+    """Whether the voice grids of ``src`` are cached (default parameters)."""
+    from cutpoint.events import voice as voice_layer  # noqa: PLC0415
+
+    return not voice_layer.needs_run([src], voice_layer.VoiceParams())
 
 
 def _visual_layer(run: _Run, prompts: Any, hwaccel: Any, encoder: Any) -> None:
@@ -1343,6 +1351,24 @@ def _describe(
 _OWN_FILE_LAYERS = ("voice", "visual", "visual_light", "crash")
 
 
+def _drop_gone(run: _Run, done: dict[str, dict[str, str | None]]) -> None:
+    """Take the sources whose voice grids or visual layer are no longer cached out of the
+    entries kept from an earlier run (a source out of this run is looked at as it is on disk;
+    one that cannot be read is dropped)."""
+    by_path = {str(s.path): s for s in run.sources}
+    for layer, has in (
+        ("voice", lambda s: has_no_audio(s) or _has_voice(s)),
+        ("visual", lambda s: _has_visual(s, None)),
+    ):
+        for p in list(done.get(layer, ())):
+            try:
+                src = by_path.get(p) or load_source(Path(p), None)
+                if not has(src):
+                    del done[layer][p]
+            except OSError:
+                del done[layer][p]
+
+
 def _layers_ran(run: _Run) -> dict[str, dict[str, str | None]]:
     """``settings.layers_ran`` of events.json: per layer, the sources (path -> fingerprint)
     it has results for, the file as it is now. ``settings.layers`` stays this run's.
@@ -1379,6 +1405,8 @@ def _layers_ran(run: _Run) -> dict[str, dict[str, str | None]]:
     for layer in _OWN_FILE_LAYERS:
         if layer != "crash" or (run.project / projectfiles.CRASHES).exists():
             done[layer] = earlier(layer)
+    done["visual_light"] = {}  # only this run's: its index depends on the candidates (chat only)
+    _drop_gone(run, done)
     for layer in ("audio", "ocr"):
         before = earlier(layer)
         done[layer] = {p: fresh[p] for p in run.keep.get(layer, ()) if p in before}

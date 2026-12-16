@@ -511,6 +511,7 @@ def events_run(monkeypatch):
         )
         monkeypatch.setattr(visual, "run_layer", run_visual)
         monkeypatch.setattr(pipeline, "_has_visual", lambda s, params: key(s) in seen)
+        monkeypatch.setattr(pipeline, "_has_voice", lambda s: key(s) in voiced)
         monkeypatch.setattr(crash, "detect_project", detect_project)
         monkeypatch.setattr(pipeline, "game_key_for_path", lambda *a: "none")
         monkeypatch.setattr(pipeline, "load_preset", lambda *a: None)
@@ -527,6 +528,7 @@ def events_run(monkeypatch):
             stage=quiet,
         )
 
+    go.forget = lambda: (voiced.clear(), seen.clear())  # the caches were pruned
     return go
 
 
@@ -678,6 +680,71 @@ def test_a_failed_visual_layer_is_not_counted(home, tmp_path, monkeypatch, event
     events_run(project, ("visual",))
     events_run(project, ("overlay",))
     assert layers_missing(project) == set()
+
+
+@pytest.fixture
+def planned_cam(monkeypatch):
+    """A style that plans the audio, voice, ocr, visual and crash layers."""
+    monkeypatch.setattr(rerank, "_events_extra", lambda: True)
+    plan = analyze.LayerPlan(
+        layers={
+            "reactions": ("audio", "voice"),
+            "keyframes": ("ocr", "visual"),
+            "crashes": ("crash",),
+        }
+    )
+    monkeypatch.setattr(analyze, "plan_layers", lambda *a, **k: plan)
+
+
+FULL = ("audio", "ocr", "voice", "visual", "crash")
+
+
+def test_voice_and_visual_caches_that_are_gone_are_not_counted(
+    home, tmp_path, planned_cam, events_run
+):
+    """#1873: a pruned cache holds no results any more, whatever an earlier run recorded."""
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, FULL)
+    assert layers_missing(project) == set()
+    events_run(project, ("overlay",))
+    assert layers_missing(project) == set()  # the caches are there
+    events_run(project, ("audio", "ocr"))  # a talk style's analysis
+    assert layers_missing(project) == set()
+    events_run.forget()
+    events_run(project, ("audio",))
+    assert layers_missing(project) == {"layer:voice", "layer:visual"}
+
+
+def test_an_older_events_json_does_not_count_pruned_caches(home, tmp_path, planned_cam, events_run):
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, FULL)
+    path = project / "events.json"
+
+    def older() -> None:  # as a file from before layers_ran
+        ev = json.loads(path.read_text(encoding="utf-8"))
+        del ev["settings"]["layers_ran"]
+        ev["settings"]["layers"] = list(FULL)
+        path.write_text(json.dumps(ev), encoding="utf-8")
+
+    older()
+    events_run(project, ("overlay",))
+    assert layers_missing(project) == set()
+    older()
+    events_run.forget()
+    events_run(project, ("overlay",))
+    assert layers_missing(project) == {"layer:voice", "layer:visual"}
+
+
+def test_the_caches_of_sources_outside_the_run_are_looked_at_too(
+    home, tmp_path, planned_cam, events_run
+):
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, FULL)
+    events_run.forget()
+    events_run(project, ("audio", "ocr"), only=("s0.mp4",))
+    ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
+    assert "voice" not in ev["settings"]["layers_ran"]
+    assert "visual" not in ev["settings"]["layers_ran"]
 
 
 def test_a_crash_layer_that_failed_is_not_counted(home, tmp_path, planned_all, events_run):

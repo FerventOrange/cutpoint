@@ -36,4 +36,5 @@ def stub_run_events(
     monkeypatch.setattr(pipeline, "has_cached_events", lambda *a: False)
     monkeypatch.setattr(pipeline, "has_no_audio", lambda *a: False)
     monkeypatch.setattr(pipeline, "_has_visual", lambda *a: False)
+    monkeypatch.setattr(pipeline, "_has_voice", lambda *a: False)
     monkeypatch.setattr(common, "gpu_memory_used_mib", lambda: None)
