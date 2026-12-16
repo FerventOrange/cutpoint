@@ -292,6 +292,239 @@ def test_a_refused_file_edited_in_place_stays_refused(project, encoded, name):
     assert encoded.names == ["001_a.mp4"]
 
 
+# ------------------------------------------------- stop, do what the error says, run again
+TWO = ["001_a.mp4", "001_a.srt", "002_b.mp4", "002_b.srt", "manifest.json"]
+
+
+def _moments(project: Path, *labels: str) -> None:
+    at = {"a": 100.0, "b": 150.0}
+    segs = [
+        {"source": str(project / "src.mp4"), "start": at[x], "end": at[x] + 4, "label": x,
+         "speech_aware": False, "smart_tail": False}
+        for x in labels
+    ]  # fmt: skip
+    write(project / "seg.json", json.dumps(segs))
+
+
+@pytest.fixture
+def two(project, encoded, monkeypatch) -> Path:
+    """The clips folder with two clips, each with subtitles."""
+    words = [{"start": t, "end": t + 0.4, "word": "hello"} for t in (101.0, 151.0)]
+    monkeypatch.setattr(planning.sources, "source_words", lambda _src, _lang=None: words)
+    _moments(project, "a", "b")
+    _clips(project)
+    encoded.names.clear()
+    return project / "clips"
+
+
+def _in_place(project: Path, seconds: float = 1.0) -> None:
+    out = project / "clips"
+    extend.extend_clips(out, extend.Padding(seconds, seconds), out_dir=out, force=True)
+
+
+BOTH = {**RUNS, "in place": _in_place}
+
+
+def _put(f: Path, text: str = "something of mine") -> None:
+    """A file of the user's in the place of ``f``."""
+    f.unlink(missing_ok=True)
+    write(f, text)
+
+
+def _names(folder: Path) -> list[str]:
+    return sorted(p.name for p in folder.iterdir())
+
+
+def _entries(out: Path) -> list[str]:
+    return [e["file"] for e in json.loads((out / "manifest.json").read_bytes())["clips"]]
+
+
+def _interrupt(_bound) -> None:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("run", BOTH)
+@pytest.mark.parametrize("name", TWO[:4])
+def test_once_the_file_is_moved_no_clip_is_lost_or_encoded_again(project, encoded, two, run, name):
+    if run == "extend":
+        _other_clips(project)
+        encoded.names.clear()
+    _once(encoded, lambda: _put(two / name))
+    for _ in range(2):
+        with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} .*Move"):
+            BOTH[run](project)
+        assert (two / name).read_text(encoding="utf-8") == "something of mine"
+    (two / name).rename(project / "moved")
+    BOTH[run](project)
+    assert encoded.names == ["001_a.mp4", "002_b.mp4"]
+    assert _names(two) == TWO
+    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+    assert (project / "moved").read_text(encoding="utf-8") == "something of mine"
+    assert not folders.resume_path(two).exists()
+    _no_leftovers(project)
+
+
+@pytest.mark.parametrize("seconds", [1.0, 2.0])
+def test_a_second_stop_does_not_forget_the_missing_clip(project, encoded, two, seconds):
+    _once(encoded, lambda: _put(two / "001_a.mp4"))
+    with pytest.raises(FileExistsError):
+        _in_place(project)
+    (two / "001_a.mp4").rename(project / "moved")
+    (folders.resume_path(two) / "002_b.mp4").unlink()  # one to encode, so one to interrupt
+    encoded.on_call = _interrupt
+    with pytest.raises(KeyboardInterrupt):
+        _in_place(project, seconds)
+    _once(encoded, lambda: _put(two / "002_b.mp4"))
+    with pytest.raises(FileExistsError, match=r"Cannot replace 002_b\.mp4 in"):
+        _in_place(project, seconds)
+    (two / "002_b.mp4").rename(project / "moved too")
+    encoded.names.clear()
+    _in_place(project, seconds)
+    assert encoded.names == []
+    assert _names(two) == TWO
+    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+
+
+def test_a_clip_deleted_in_review_stays_deleted_in_place(project, encoded, two):
+    (two / "002_b.mp4").unlink()
+    _once(encoded, lambda: _put(two / "001_a.mp4"))
+    with pytest.raises(FileExistsError):
+        _in_place(project)
+    (two / "001_a.mp4").unlink()
+    _in_place(project)
+    assert _entries(two) == ["001_a.mp4"]
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["path_key-folds", "only-the-folder-does"])
+def test_in_place_a_file_in_another_case_stops_every_run(
+    project, blind, encoded, monkeypatch, two, known
+):
+    blind(two)
+    if known:
+        monkeypatch.setattr(config, "folds_case", lambda _folder: True)
+    mine = two / "001_A.mp4"
+    _once(encoded, lambda: ((two / "001_a.mp4").unlink(), write(mine, "something of mine")))
+    for _ in range(3):
+        with pytest.raises(FileExistsError, match=r"(?i)Cannot replace 001_a\.mp4"):
+            _in_place(project)
+        assert mine.read_text(encoding="utf-8") == "something of mine"
+        assert "001_A.mp4" in _names(two)
+    mine.rename(project / "moved")
+    _in_place(project)
+    assert encoded.names == ["001_a.mp4", "002_b.mp4"]
+    assert _names(two) == TWO
+
+
+@pytest.mark.parametrize("run", BOTH)
+@pytest.mark.parametrize("also", [None, "001_a.mp4"])
+def test_a_manifest_edited_during_the_run_stops_only_that_run(project, encoded, two, run, also):
+    if run == "extend":
+        _other_clips(project)
+        encoded.names.clear()
+    manifest = two / "manifest.json"
+    edited = json.dumps(json.loads(manifest.read_bytes()) | {"note": "mine"}) + "\n" * 50
+
+    def edit():
+        _put(manifest, edited)
+        if also:
+            _put(two / also)
+
+    _once(encoded, edit)
+    with pytest.raises(FileExistsError, match=r"manifest\.json in .* run again") as err:
+        BOTH[run](project)
+    assert json.loads(manifest.read_bytes())["note"] == "mine"
+    assert ("Move or rename 001_a.mp4." in str(err.value)) == bool(also)
+    assert "Move or rename it" not in str(err.value)
+    if also:
+        (two / also).rename(project / "moved")
+    BOTH[run](project)
+    assert encoded.names == ["001_a.mp4", "002_b.mp4"]
+    assert _names(two) == TWO
+    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+    assert ("note" in json.loads(manifest.read_bytes())) == (run == "in place")
+
+
+@pytest.mark.parametrize("run", BOTH)
+def test_a_foreign_manifest_put_there_during_the_run_is_never_replaced(project, encoded, two, run):
+    if run == "extend":
+        _other_clips(project)
+        encoded.names.clear()
+    manifest = two / "manifest.json"
+    own = manifest.read_bytes()
+    foreign = json.dumps({"generator": "other", "format": {}, "clips": []})
+    _once(encoded, lambda: _put(manifest, foreign))
+    with pytest.raises(FileExistsError, match="put Cutpoint's back first"):
+        BOTH[run](project)
+    with pytest.raises((FileExistsError, ValueError), match=r"manifest\.json"):
+        BOTH[run](project)
+    assert manifest.read_text(encoding="utf-8") == foreign
+    manifest.write_bytes(own)  # what the error says to do
+    BOTH[run](project)
+    assert encoded.names == ["001_a.mp4", "002_b.mp4"]
+    assert _names(two) == TWO
+
+
+def test_a_manifest_that_appears_where_there_was_none_stays_refused(project, encoded):
+    out = project / "clips"
+    write(out / "notes.txt", "notes")
+    _once(encoded, lambda: _listed(out, "009_z.mp4"))  # it looks like cutpoint's
+    for _ in range(2):
+        with pytest.raises(FileExistsError, match=r"Cannot replace manifest\.json .*Move or ren"):
+            _clips(project)
+        assert "009_z.mp4" in (out / "manifest.json").read_text(encoding="utf-8")
+    (out / "manifest.json").rename(project / "moved")
+    _clips(project)
+    assert encoded.names == ["001_a.mp4"]
+
+
+@pytest.mark.parametrize("finishes", [True, False])
+def test_a_run_that_leaves_the_refused_file_alone_is_not_stopped(project, encoded, finishes):
+    _moments(project, "a")
+    _clips(project)
+    out = project / "clips"
+    mine = out / "002_b.mp4"
+    _moments(project, "a", "b")
+    _once(encoded, lambda: _put(mine))
+    with pytest.raises(FileExistsError, match=r"Cannot replace 002_b\.mp4 in"):
+        _clips(project)
+    _moments(project, "a")
+    encoded.names.clear()
+    if finishes:
+        _clips(project)
+        assert encoded.names == []
+        assert _entries(out) == ["001_a.mp4"]
+    else:
+        (folders.resume_path(out) / "001_a.mp4").unlink()
+        encoded.on_call = _interrupt
+        with pytest.raises(KeyboardInterrupt):
+            _clips(project)
+        encoded.on_call = None
+    _moments(project, "a", "b")
+    with pytest.raises(FileExistsError, match=r"Cannot replace 002_b\.mp4 .*Move"):
+        _clips(project)
+    assert mine.read_text(encoding="utf-8") == "something of mine"
+    mine.rename(project / "moved")
+    _clips(project)
+    assert _entries(out) == ["001_a.mp4", "002_b.mp4"]
+
+
+def test_a_run_that_would_remove_the_refused_file_is_stopped(project, encoded, two):
+    """Its name is listed, so a run without that clip removes it."""
+    mine = two / "002_b.mp4"
+    _once(encoded, lambda: _put(mine))
+    with pytest.raises(FileExistsError):
+        _clips(project)
+    _moments(project, "a")
+    with pytest.raises(FileExistsError, match=r"Cannot replace 002_b\.mp4 .*Move"):
+        _clips(project)
+    assert mine.read_text(encoding="utf-8") == "something of mine"
+    assert (folders.resume_path(two) / "002_b.mp4").is_file()
+
+
+def test_a_drive_root_has_no_refused_names():
+    assert folders.refused_names(Path(Path.cwd().anchor)) == []
+
+
 @pytest.mark.parametrize("name", ["001_A.mp4", "001_A.srt", "Manifest.json"])
 def test_a_file_in_another_case_added_where_path_key_folds_is_kept(
     project, blind, encoded, monkeypatch, name

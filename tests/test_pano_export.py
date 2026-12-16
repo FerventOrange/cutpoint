@@ -292,6 +292,31 @@ def test_after_a_refused_swap_no_360_clip_is_rendered_again(run: Run) -> None:
     assert not folders.resume_path(run.out).exists()
 
 
+@pytest.mark.parametrize("name", [*NAMES, "manifest.json"])
+def test_extend_in_place_keeps_every_360_clip_after_a_stop(run: Run, name: str) -> None:
+    run.clips()
+    mine = run.out / name
+    text = mine.read_text(encoding="utf-8") + "\n" * 50  # the manifest: still cutpoint's
+
+    def put(rendered: str) -> None:
+        if rendered == NAMES[1]:
+            mine.unlink()
+            write(mine, text)
+
+    run.on_render = put
+    with pytest.raises(FileExistsError, match=f"Cannot replace {name}"):
+        run.extend()
+    run.on_render = lambda name: None
+    if name != "manifest.json":
+        with pytest.raises(FileExistsError, match=f"Cannot replace {name}"):
+            run.extend()
+        assert run.rendered == [] and mine.read_text(encoding="utf-8") == text
+        mine.rename(run.project / "moved.mp4")
+    assert run.extend() == []
+    assert [(e["file"], e["start"]) for e in run.entries()] == [(NAMES[0], 0.0), (NAMES[1], 19.0)]
+    assert all((run.out / n).is_file() for n in NAMES)
+
+
 def test_an_interrupted_360_export_renders_only_the_rest(run: Run) -> None:
     run.on_render = run.stop_at_second
     with pytest.raises(KeyboardInterrupt):

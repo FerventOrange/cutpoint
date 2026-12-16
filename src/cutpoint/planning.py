@@ -969,8 +969,9 @@ def replace_plan(
     Raises:
         ValueError: If a name in ``new`` is a source of this run (before any export).
         FileExistsError: If a name in ``new`` is another ``.mp4`` the old manifest.json
-            does not list, a folder has the name of one or of its ``.srt``, or that
-            manifest.json is not one cutpoint wrote (before any export).
+            does not list, a folder has the name of one or of its ``.srt``, that
+            manifest.json is not one cutpoint wrote, or a file that stopped an earlier run is
+            still in the way (:func:`~cutpoint.folders.check_refused`) (before any export).
     """
     folders.check_not_sources(out_dir, new, sources)
     if not out_dir.is_dir():
@@ -1016,6 +1017,8 @@ def replace_plan(
             and path_key(Path(n).with_suffix(".mp4").name, out_dir) in gone
         ):
             add(d)
+    touched = {*new, *srts, *replace, MANIFEST}
+    folders.check_refused(out_dir, [*touched, *(s for n in touched for s in hidden.get(n, []))])
     done = {path_key(n, out_dir) for n in (*new, *replace, *kept_sources)}
     named_sources = sources | (clip_sources or set())
     kept: list[str] = []

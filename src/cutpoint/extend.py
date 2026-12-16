@@ -77,7 +77,7 @@ from cutpoint.planning import (
 )
 from cutpoint.projectfiles import MANIFEST
 from cutpoint.sources import project_language
-from cutpoint.utils import clip_files, seconds_keys
+from cutpoint.utils import clip_files, natural_key, seconds_keys
 
 if TYPE_CHECKING:
     from cutpoint.pano.render import PanoExporter
@@ -542,7 +542,8 @@ def _plan_extend(
 ) -> _ExtendJob:
     """Plan the re-export of the clips in ``clips_dir`` (padded, ``clip_overrides`` applied;
     the speech pass comes later); a file without a manifest entry is skipped, with a WARNING
-    unless ``in_place``."""
+    unless ``in_place``. ``in_place``, a listed clip whose name a file of the user's took
+    (:func:`~cutpoint.folders.refused_names`) is planned though it is not in the folder."""
     fmt_d, entries = manifest_parts(
         manifest, need_format=True, need_range=True, path=clips_dir / MANIFEST
     )
@@ -550,6 +551,13 @@ def _plan_extend(
     fmt = OutputFormat(int(fmt_d["width"]), int(fmt_d["height"]), int(fmt_d["fps"]))
     vertical = bool(fmt_d.get("vertical"))
     files = clip_files(clips_dir)
+    if in_place:
+        # a file of the user's took a clip's name and stopped the last run: that clip is still
+        # one of the folder's (while their file is there, replace_plan stops this run too)
+        there = {f.name for f in files}
+        lost = [n for n in folders.refused_names(clips_dir) if n in by_file and n not in there]
+        files += [clips_dir / n for n in lost if n.lower().endswith(".mp4")]
+        files.sort(key=natural_key)
     infos: dict[str, MediaInfo] = {}
     plans: list[ExtendPlan] = []
     skipped: dict[str, str] = {}  # file name: why it has no plan

@@ -10,8 +10,9 @@ resume folder is then removed, so a run with another plan deletes it. The key of
 (:func:`pano_key`) needs its camera path, so it is compared when the clip's turn comes
 (:meth:`ClipResume.export_pano`). Clips with a read_error record (trimmed, or complete with
 ffmpeg read-error messages) are taken over only after a complete export whose swap was refused
-(``refused``, :func:`cutpoint.folders.swap_in`); an interrupted run tries them again. Nothing in
-the resume folder is ever visible in the clips folder itself.
+(``complete``, :func:`cutpoint.folders.swap_in`); an interrupted run tries them again. The names
+of the files that were in the way (``refused``) are passed on until a swap works. Nothing in the
+resume folder is ever visible in the clips folder itself.
 """
 
 from __future__ import annotations
@@ -152,7 +153,9 @@ class ClipResume:
         rec = cache.load_json(folder / folders.RESUME_FILE)
         done = rec.get("clips") if isinstance(rec, dict) and rec.get("version") == VERSION else {}
         # a complete export: its read errors are not tried again
-        refused = isinstance(rec, dict) and "refused" in rec
+        complete = isinstance(rec, dict) and rec.get("complete") is True
+        if refused := folders.refused_names(dst):  # this run may be stopped too
+            self.data["refused"] = refused
         for name, key in self.keys.items():
             c = done.get(name) if isinstance(done, dict) else None
             f = folder / name
@@ -162,7 +165,7 @@ class ClipResume:
             if not isinstance(c.get("pano"), dict) if name in self.pano else c.get("key") != key:
                 continue
             read_error = c.get("read_error")
-            if read_error and not refused:
+            if read_error and not complete:
                 continue
             try:
                 if f.stat().st_size != c.get("size"):
@@ -187,6 +190,8 @@ class ClipResume:
             )
         elif not self._held:
             logger.info("Removing %s: its clips are not part of this run", folder)
+        if refused:  # also when no clip was taken over
+            cache.save_json(self.path, self.data)
         with suppress(OSError):  # first: its refused names must not outlive this run's swap
             (folder / folders.RESUME_FILE).unlink(missing_ok=True)
         try:

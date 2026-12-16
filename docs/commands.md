@@ -1878,8 +1878,15 @@ finished clips only; the clips folder itself is left as it was, so `assemble` ne
 or partial clip. The next `clips` or `extend` run into that folder (the same command again, or
 `cutpoint resume <project>`) takes over every finished clip whose name, source, in and out
 points, format, crop, grade, audio fade and peak compression are unchanged, encodes only the
-others and removes the folder; a run with other clips removes it and encodes them all. 360
-clips and clips with a `read_error` record (trimmed, or complete with ffmpeg read-error messages) are always encoded again. Temporary clips (`assemble <project>`, `edit --no-keep-clips`)
+others and removes the folder; a run with other clips removes it and encodes them all. A 360
+clip is taken over when its camera path, source files and 360 settings are unchanged too. A clip
+with a `read_error` record (trimmed, or complete with ffmpeg read-error messages) is encoded
+again, unless every clip was finished and only a file of yours in the way stopped the run. Such
+a file (one that took the name of a new clip, its `.srt` or `manifest.json` while the run
+exported) is never replaced: it stops every later run that needs its name until you move or
+rename it, and the next run then takes over the finished clips. If you edit Cutpoint's
+`manifest.json` during an export, that run stops too; leave the file there and run again, and
+the new run goes by the edited one. Temporary clips (`assemble <project>`, `edit --no-keep-clips`)
 and an export straight into an empty drive root or mount point keep no resume folder. Delete
 the folder by hand to start over; it only holds clips Cutpoint exported.
 
