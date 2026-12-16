@@ -453,4 +453,4 @@ def test_one_lookup_per_new_name_that_is_not_listed(tmp_path, monkeypatch):
     config.folds_case(out)  # its own look-ups are done once per folder
     monkeypatch.setattr(Path, "lstat", lambda self: asked.append(self.name) or real(self))
     planning.replace_plan(out, ["001_a.mp4", "002_b.mp4"], set())
-    assert sorted(asked) == ["001_a.srt", "002_b.mp4", "002_b.srt"]
+    assert sorted(asked) == ["001_a.mp4", "001_a.srt", "002_b.mp4", "002_b.srt", "manifest.json"]

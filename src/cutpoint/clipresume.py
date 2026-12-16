@@ -2,22 +2,31 @@
 
 A staged export (:func:`cutpoint.folders.staged_dir`) writes ``resume.json`` into its staging
 folder after each finished clip: per clip file name the :func:`clip_key` of what it rendered,
-its size and its read-error record. When the run fails, is cancelled or is killed hard, the
-staging folder is kept as the hidden ``.<folder>.cutpoint-resume`` next to the clips folder
+its size, its read-error record and, for a 360 clip, its manifest ``pano`` record. When the run
+fails, is cancelled or is killed hard, the staging folder is kept as the hidden ``.<folder>.cutpoint-resume`` next to the clips folder
 (:func:`cutpoint.folders.resume_path`). The next export into that folder moves the clips whose
 name, key and size match its own plan into its staging folder and encodes only the rest; the
-resume folder is then removed, so a run with another plan deletes it. 360 clips and clips
-with a read_error record (trimmed, or complete with ffmpeg read-error messages) are never taken over. Nothing in the resume folder is ever visible in the clips folder itself.
+resume folder is then removed, so a run with another plan deletes it. The key of a 360 clip
+(:func:`pano_key`) needs its camera path, so it is compared when the clip's turn comes
+(:meth:`ClipResume.export_pano`). Clips with a read_error record (trimmed, or complete with
+ffmpeg read-error messages) are taken over only after a complete export whose swap was refused
+(``complete``, :func:`cutpoint.folders.swap_in`); an interrupted run tries them again. The names
+of the files that were in the way (``refused``) are passed on until a swap works; ``planned``
+(:func:`cutpoint.folders.record_plan`) finds those of a run that is stopped before its swap.
+Nothing in the resume folder is ever visible in the clips folder itself.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Collection
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from cutpoint import __version__, cache, folders
+from cutpoint import __version__, cache, folders, jsonout
+from cutpoint.config import remap_source
 from cutpoint.encode import Grade, Lut, OutputFormat
 from cutpoint.utils import file_stamp
 
@@ -66,6 +75,46 @@ def _stamp(path: Path) -> list[int] | None:
     return None if stamp is None else [stamp[1], stamp[0]]
 
 
+def pano_key(
+    base: str, pano: Any, clip: Any, path: dict[str, Any], start: float, end: float, mode: Any
+) -> str | None:
+    """Identity of one 360 render: the :func:`clip_key` ``base`` and what else shapes it: the
+    camera path, the source :meth:`~cutpoint.pano.render.PanoExporter.export` picks for the
+    recorded ``mode``, the files it reads (size and modification time) and the render settings.
+    None when no source is available."""
+    from cutpoint.insta360 import imu_source  # noqa: PLC0415
+    from cutpoint.pano import project as P  # noqa: PLC0415
+
+    for m in pano._modes(mode):
+        try:
+            src = P.resolve_source(clip, m)
+            break
+        except (FileNotFoundError, ValueError):
+            continue
+    else:
+        return None
+    files = [str(remap_source(f)) for f in (*src.inputs, clip.source)]
+    files.append(str(imu_source(clip.source)))
+    return cache.params_hash(
+        {
+            "base": base,
+            "span": [float(start), float(end)],
+            "path": path,
+            "source": [src.mode, src.projection, src.levelled],
+            "flowstate": P.source_flowstate(src.mode, src.inputs),
+            "files": [[f, _stamp(Path(f))] for f in files],
+            "clip": [clip.clip_id, clip.fps, clip.frames],
+            "cmd_every": int(pano.cmd_every or P.cmd_every()),
+            "settings": [P.level_settings(), P.imu_offset_s(), P.equirect_yaw_offset()],
+        },
+        length=16,
+    )
+
+
+class _TakenOver(Exception):
+    """Leaves the 360 exporter before the render: the finished clip is there already."""
+
+
 class ClipResume:
     """``resume.json`` of one staged export, and the clips taken over from the last one.
 
@@ -73,12 +122,21 @@ class ClipResume:
         dst: The clips folder exported into.
         work: Its staging folder.
         command: ``clips`` or ``extend`` (recorded only).
-        keys: :func:`clip_key` per clip file name of this run's plan (360 clips left out).
+        keys: :func:`clip_key` per clip file name of this run's plan.
+        pano: The names of its 360 clips.
     """
 
-    def __init__(self, dst: Path, work: Path, command: str, keys: dict[str, str]) -> None:
+    def __init__(
+        self,
+        dst: Path,
+        work: Path,
+        command: str,
+        keys: dict[str, str],
+        pano: Collection[str] = (),
+    ) -> None:
         self.path = work / folders.RESUME_FILE
         self.keys = keys
+        self.pano = pano
         self._lock = threading.Lock()  # export_workers finish clips in threads
         self.data: dict[str, Any] = {
             "version": VERSION,
@@ -86,7 +144,10 @@ class ClipResume:
             "command": command,
             "clips": {},
         }
-        self.taken: set[str] = set()  # clips taken over (none with a read error)
+        if planned := (folders._read_record(work) or {}).get("planned"):
+            self.data["planned"] = planned
+        self.taken: dict[str, dict[str, Any] | None] = {}  # clips taken over: read error
+        self._held: dict[str, dict[str, Any]] = {}  # 360 clips whose key is not compared yet
         self._take_over(dst, work)
 
     def _take_over(self, dst: Path, work: Path) -> None:
@@ -95,24 +156,46 @@ class ClipResume:
             return
         rec = cache.load_json(folder / folders.RESUME_FILE)
         done = rec.get("clips") if isinstance(rec, dict) and rec.get("version") == VERSION else {}
+        # a complete export: its read errors are not tried again
+        complete = isinstance(rec, dict) and rec.get("complete") is True
+        if refused := folders.refused_names(dst):  # this run may be stopped too
+            self.data["refused"] = refused
+        if added := folders.added_names(dst):
+            self.data["added"] = added
+        found: dict[str, dict[str, Any]] = {}
         for name, key in self.keys.items():
             c = done.get(name) if isinstance(done, dict) else None
             f = folder / name
             # the clip as it was recorded finished: a partial one is never listed
-            # as extend's _reusable: a clip with a read_error record (trimmed or not) is exported again
-            if not (isinstance(c, dict) and c.get("key") == key and f.is_file()):
+            if not (isinstance(c, dict) and f.is_file()):
                 continue
-            if c.get("read_error"):
+            if not isinstance(c.get("pano"), dict) if name in self.pano else c.get("key") != key:
+                continue
+            read_error = c.get("read_error")
+            if read_error and not complete:
                 continue
             try:
-                if f.stat().st_size != c.get("size"):
-                    continue
-                f.replace(work / name)
-            except OSError as err:  # locked (Windows): exported again
+                if f.stat().st_size == c.get("size"):
+                    found[name] = c
+            except OSError as err:
                 logger.debug("Not taking over %s: %s", f, err)
+        self.data["clips"].update(found)
+        if found or refused:
+            # before the moves: recover_swap finishes them after a hard kill
+            cache.save_json(self.path, self.data)
+        for name, c in found.items():
+            try:
+                (folder / name).replace(work / name)
+            except OSError as err:  # locked (Windows): exported again
+                logger.debug("Not taking over %s: %s", folder / name, err)
+                del self.data["clips"][name]
                 continue
-            self.taken.add(name)
-            self.add(name, None)
+            if name in self.pano:
+                self._held[name] = c
+            else:
+                self.taken[name] = c.get("read_error")
+        if len(self.data["clips"]) < len(found):
+            cache.save_json(self.path, self.data)
         if self.taken:
             logger.info(
                 "Took over %d finished clip(s) of an interrupted run from %s; exporting the "
@@ -121,8 +204,10 @@ class ClipResume:
                 folder,
                 len(self.keys) - len(self.taken),
             )
-        else:
+        elif done and not self._held:
             logger.info("Removing %s: its clips are not part of this run", folder)
+        with suppress(OSError):  # first: its refused names must not outlive this run's swap
+            (folder / folders.RESUME_FILE).unlink(missing_ok=True)
         try:
             folders._remove_leftover(
                 folder, f"the finished clips of an interrupted export into {dst}"
@@ -130,12 +215,58 @@ class ClipResume:
         except OSError as err:  # still open (a player, a virus scanner)
             logger.warning("Could not remove %s (%s); the next run removes it", folder, err)
 
-    def add(self, name: str, read_error: dict[str, Any] | None) -> None:
-        """Record the finished clip ``name`` (no-op for a clip without a key)."""
+    def export_pano(
+        self, pano: Any, source: str, start: float, end: float, out: Path, **kw: Any
+    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """:meth:`~cutpoint.pano.render.PanoExporter.export` of ``pano``, unless the clip with
+        the same :func:`pano_key` was taken over: then its records, without a render."""
+        name = out.name
+
+        def path_for(clip: Any, *args: Any) -> tuple[dict[str, Any], Path]:
+            del pano.path_for  # the exporter's own again
+            path, file = pano.path_for(clip, *args)
+            key = pano_key(self.keys[name], pano, clip, path, start, end, kw.get("source_mode"))
+            held = self._held.pop(name, None)
+            if held is not None and key is not None and held.get("key") == key:
+                self.keys[name] = key
+                self.taken[name] = held.get("read_error")
+                raise _TakenOver
+            if held is not None:
+                del self.data["clips"][name]
+                cache.save_json(self.path, self.data)
+            if key is None:
+                del self.keys[name]
+            else:
+                self.keys[name] = key
+            return path, file
+
+        # export plans the camera path, then renders: the key is made of the path it renders
+        pano.path_for = path_for
+        try:
+            read_error, rec = pano.export(source, start, end, out, **kw)
+        except _TakenOver:
+            logger.info("  %s: finished in an interrupted run, taken over", name)
+            jsonout.output("taken_over", len(self.taken))
+            return self.taken[name], self.data["clips"][name]["pano"]
+        finally:
+            vars(pano).pop("path_for", None)
+        self.add(name, read_error, rec)
+        return read_error, rec
+
+    def add(
+        self,
+        name: str,
+        read_error: dict[str, Any] | None,
+        pano: dict[str, Any] | None = None,
+    ) -> None:
+        """Record the finished clip ``name`` (no-op for a clip without a key); ``pano``: the
+        manifest record of a 360 clip."""
         key = self.keys.get(name)
         if key is None:
             return
         size = (self.path.parent / name).stat().st_size
         with self._lock:
             self.data["clips"][name] = {"key": key, "size": size, "read_error": read_error}
+            if pano is not None:
+                self.data["clips"][name]["pano"] = pano
             cache.save_json(self.path, self.data)
