@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Crossfade joins no longer play clips that carry a rotation tag partly upside down or turned twice (#1902).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
+- Audio: when an audio track ends early and another track holds the same sound for longer, the longer one is now used, so the sound no longer stops early (#1889).
 - Exported clips, 360 renders and crash checks keep their last frame on ffmpeg 7.1, and 360 renders from two lens files on older versions too (#1899).
 - 360: after a hard fall the levelled view is upright again at once, not upside down or tilted for up to 20 s (#1518).
 - MKV, MPEG-TS and MPEG-PS (`.mpg`) recordings with an audio track that starts seconds after the others get their old analysis audio and `cutpoint ui` preview made again once, with that track in time (#1878).
