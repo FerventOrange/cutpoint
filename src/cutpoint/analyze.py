@@ -75,6 +75,7 @@ from cutpoint.ffmpeg_utils import (
     MediaInfo,
     ProgressResult,
     extract_audio,
+    mix_cut,
     momentary_loudness,
     probe,
     read_window_ok,
@@ -184,8 +185,10 @@ MIX_FILE = "audio16k-tracks.json"
 # (#1724)
 # Version 4: so does one whose later track ffprobe reports to start with the others (an MKV or
 # MPEG-TS/PS); version 3 could mark an old WAV of such a file as right (#1878)
+# Version 5: a WAV mixing several tracks keeps the first one's sound after another one ended
+# (#1917); version 4 was never released, but runs of the main branch marked WAVs with it
 CLOCK_FILE = "audio16k-clock.json"
-CLOCK_VERSION = 4
+CLOCK_VERSION = 5
 # A TS/PS WAV of an older version is extracted again when its audio starts this much (s) or more
 # after the video: it starts that much early (#1064)
 CLOCK_DELAY_S = 0.1
@@ -522,9 +525,11 @@ def _audio_clock(
     removed the same way, as is a WAV made before version 3 that mixes a track starting
     :data:`CLOCK_DELAY_S` or more after another one (:func:`_offset_lost`). A version 3 WAV is
     removed only for a delay ffprobe does not report (#1878): its mark does not tell an old
-    WAV kept by mistake from a right one. Otherwise :data:`CLOCK_FILE` is written, so the check
-    is made once; not when the tracks' starts could not be read: the WAV and its caches are then
-    used as they are and the next run checks again.
+    WAV kept by mistake from a right one. A WAV made before version 5 is removed when its first
+    track may have lost sound after another one ended (:func:`~cutpoint.ffmpeg_utils.mix_cut`,
+    #1917). Otherwise :data:`CLOCK_FILE` is written, so the check is made once; not when the
+    tracks' starts could not be read: the WAV and its caches are then used as they are and the
+    next run checks again.
     ``info`` is the probe of the file the WAV is read from (the copy of a repaired source);
     the WAV is measured against the end of the ``tracks`` it mixes (:func:`_audio_end`).
     """
@@ -549,8 +554,14 @@ def _audio_clock(
             why = f"started {delay:.2f} s early (its sound starts after the picture)"
             _purge_audio(src, cdir, why)
             return
+    cut = mix_cut(info, tracks, offset)
+    if cut:
+        why = f"may lack up to {cut:.1f} s of one audio track's sound after another one ended"
+        _purge_audio(src, cdir, why)
+        return
     judged = isinstance(version, int) and version >= 3
-    lost = _offset_lost(info, offset, tracks, judged=judged)
+    starts_read = isinstance(version, int) and version >= 4
+    lost = 0.0 if starts_read else _offset_lost(info, offset, tracks, judged=judged)
     if lost:
         _purge_audio(src, cdir, f"put an audio track {lost:.2f} s early (it starts later)")
         return

@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Audio: a duplicate audio track that starts later than the first is now left out of the mix (#1761).
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
 - AI Chat: on Windows, a private login or key file swapped while it is being checked is refused (#1860).
+- Recordings whose audio tracks end at different times keep all their sound in the analysis, clips, preview and waveform; affected audio is made again once (#1917).
 - Crossfade joins with a long row of very short clips no longer re-encode the whole video on Windows (#1480).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).

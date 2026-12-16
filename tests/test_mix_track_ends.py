@@ -1,0 +1,369 @@
+"""The mix of several audio tracks holds all their sound, whatever the order they end or start in
+(#1917): ffmpeg 6.1's ``amix`` dropped the rest of its first input once the file ended, and
+``afade`` silenced every frame after the first track's end. Each track is a tone of its own, so
+the tests tell which track sounds in which half second."""
+
+from __future__ import annotations
+
+import dataclasses
+import subprocess
+import wave
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from conftest import media_info, needs_ffmpeg, patch_ui
+from cutpoint import analyze, cache, encode, envelope, ffmpeg_utils, ui
+from cutpoint.ffmpeg_utils import decode_pcm, find_tool, mix_cut, probe
+from cutpoint.ui.media import proxy_args
+
+LENGTH = 12.0  # of every file (s)
+TONES = (440, 1000, 2300)  # Hz, one per track
+LEVEL = 0.125  # peak of ffmpeg's ``sine``
+CLIP_LEVEL = LEVEL / 2**0.5  # in a stereo clip, as ffmpeg puts a mono track in both channels
+SR = 16000
+STEP = 0.5  # windows compared (s)
+CLIP = (5.0, 8.0)
+FMT = encode.OutputFormat(64, 48, 25)
+Spans = tuple[tuple[float, float], ...]  # (start, end) of each track (s)
+
+
+def _ends(*ends: float) -> Spans:
+    return tuple((0.0, e) for e in ends)
+
+
+SPANS: dict[str, Spans] = {
+    "second ends in the clip": _ends(12, 6),
+    "first ends in the clip": _ends(6, 12),
+    "second ends before the clip": _ends(12, 4),
+    "first ends before the clip": _ends(4, 12),
+    "second ends after the clip": _ends(12, 10),
+    "first ends after the clip": _ends(10, 12),
+    "long, short, long": _ends(12, 4, 12),
+    "ever shorter": _ends(12, 8, 4),
+    "ever longer": _ends(4, 8, 12),
+    "short, long, middle": _ends(4, 12, 8),
+    "middle, short, long": _ends(8, 4, 12),
+    "second starts in the clip": ((0, 12), (6.5, 12)),
+    "first starts in the clip": ((6.5, 12), (0, 12)),
+    "first starts after the second ended": ((6.5, 12), (0, 5.5)),
+    "second starts after the first ended": ((0, 5.5), (6.5, 12)),
+    "second only in the clip": ((0, 12), (6, 7)),
+    "all end before the file": _ends(7, 6),
+    "equal": _ends(12, 12),
+}
+
+
+def _make(out: Path, spans: Spans) -> Path:
+    args = [find_tool("ffmpeg"), "-v", "error", "-y"]
+    args += ["-f", "lavfi", "-i", f"testsrc=size=64x48:rate=25:duration={LENGTH}"]
+    for tone, (start, end) in zip(TONES, spans, strict=False):
+        args += ["-itsoffset", str(start)]
+        args += ["-f", "lavfi", "-i", f"sine=f={tone}:d={end - start}:sample_rate=48000"]
+    args += [a for i in range(len(spans) + 1) for a in ("-map", str(i))]
+    codec = "pcm_s16le" if out.suffix == ".mov" else "aac"
+    args += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", codec]
+    subprocess.run([*args, str(out)], check=True)
+    return out
+
+
+@pytest.fixture(scope="module")
+def source(tmp_path_factory):
+    """``source(spans, ext)``: the generated file, made once."""
+    folder = tmp_path_factory.mktemp("track-ends")
+    made: dict[tuple[Spans, str], Path] = {}
+
+    def get(spans: Spans, ext: str = "mov") -> Path:
+        key = (spans, ext)
+        if key not in made:
+            made[key] = _make(folder / f"{len(made)}.{ext}", spans)
+        return made[key]
+
+    return get
+
+
+def _check(
+    pcm: np.ndarray,
+    spans: Spans,
+    start: float = 0.0,
+    end: float = LENGTH,
+    fade: float = 0.0,
+    level: float = LEVEL,
+) -> None:
+    """Every track sounds in ``pcm`` (``start``-``end`` of the source) where it has sound, at its
+    level and its place in time (the phase of its tone), and nowhere else."""
+    x = pcm.astype(np.float64) / 32768
+    wrong = []
+    for tone, (a, b) in zip(TONES, spans, strict=False):
+        for t in np.arange(start, end, STEP):
+            lo, hi = t + 0.05, t + STEP - 0.05  # off the edges: coded tones start softly
+            if any(lo - 0.06 < e < hi + 0.06 for e in (a, b)):
+                continue
+            if fade and (lo < start + fade or hi > min(end, max(e for _, e in spans)) - fade):
+                continue
+            at = np.arange(round((lo - start) * SR), round((hi - start) * SR))
+            seg = x[at[0] : at[-1] + 1]
+            seg = np.pad(seg, (0, len(at) - len(seg)))  # the mix may end with its last track
+            turn = np.exp(-2j * np.pi * tone * (at / SR + start - a))
+            got = 2j * np.mean(seg * turn)  # a sine from ``a`` on gives its level, real
+            want = level if a <= lo and hi <= b else 0.0
+            if abs(got - want) > 0.2 * level:
+                wrong.append((tone, float(t), complex(np.round(got, 3)), want))
+    assert wrong == []
+
+
+def _every_track(monkeypatch) -> None:
+    """Clips mix every track: which ones are copies is not looked at here."""
+    monkeypatch.setattr(encode, "export_tracks", lambda _src, n, *_a, **_k: tuple(range(n)))
+
+
+# --- the sound of every track -------------------------------------------------------------------
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("spans", SPANS.values(), ids=SPANS)
+def test_the_analysis_audio_holds_every_track_to_its_end(source, tmp_path, spans):
+    src, wav = source(spans), tmp_path / "audio16k.wav"
+    info = probe(src)
+
+    ffmpeg_utils.extract_audio(src, wav, info, tracks=range(len(spans)))
+
+    last = max(end for _, end in spans)
+    assert ffmpeg_utils.wav_duration(wav) == pytest.approx(last, abs=0.001)
+    _check(decode_pcm(wav, sr=SR), spans)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("fade", [0.0, 0.1], ids=["no fades", "fades"])
+@pytest.mark.parametrize("spans", SPANS.values(), ids=SPANS)
+def test_a_clip_holds_every_track(source, tmp_path, monkeypatch, spans, fade):
+    _every_track(monkeypatch)
+    src, out = source(spans), tmp_path / "clip.mp4"
+
+    assert encode.export_clip_checked(src, probe(src), *CLIP, out, FMT, False, None, fade) is None
+
+    got = probe(out)
+    assert got.vduration == pytest.approx(3.0, abs=0.001)
+    last = min(CLIP[1], max(end for _, end in spans)) - CLIP[0]
+    assert got.audio_duration == pytest.approx(last, abs=0.025)  # an AAC frame
+    _check(decode_pcm(out, sr=SR), spans, *CLIP, fade=fade, level=CLIP_LEVEL)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("fade", [0.0, 0.1], ids=["no fades", "fades"])
+def test_a_clip_after_every_track_ended_has_no_audio(source, tmp_path, monkeypatch, fade):
+    """Not a stream that holds nothing: a join of such a clip fails."""
+    _every_track(monkeypatch)
+    src, out = source(_ends(4, 3)), tmp_path / "clip.mp4"
+
+    assert encode.export_clip_checked(src, probe(src), *CLIP, out, FMT, False, None, fade) is None
+
+    got = probe(out)
+    assert got.vduration == pytest.approx(3.0, abs=0.001)
+    assert got.audio_streams == 0
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["mp4", "mkv", "ts"])
+@pytest.mark.parametrize("name", ["long, short, long", "ever shorter", "ever longer"])
+def test_other_containers_hold_every_track(source, tmp_path, monkeypatch, name, ext):
+    _every_track(monkeypatch)
+    spans = SPANS[name]
+    src, wav, out = source(spans, ext), tmp_path / "audio16k.wav", tmp_path / "clip.mp4"
+    info = probe(src)
+
+    ffmpeg_utils.extract_audio(src, wav, info, tracks=range(len(spans)))
+    encode.export_clip_checked(src, info, *CLIP, out, FMT, False, None, 0.1)
+
+    # these containers put AAC a few ms off: only which tone sounds where, not its phase
+    for path, start, end, level in ((wav, 0.0, LENGTH, LEVEL), (out, *CLIP, CLIP_LEVEL)):
+        x = decode_pcm(path, sr=SR) / 32768
+        for tone, (a, b) in zip(TONES, spans, strict=True):
+            for t in np.arange(start + 1, end - 1, STEP):
+                if min(abs(t - a), abs(t - b), abs(t + STEP - a), abs(t + STEP - b)) < 0.1:
+                    continue
+                seg = x[round((t - start) * SR) :][: round(STEP * SR)]
+                turn = np.exp(-2j * np.pi * tone * np.arange(len(seg)) / SR)
+                want = level if a <= t < b else 0.0
+                got = 2 * abs(np.mean(seg * turn))
+                assert got == pytest.approx(want, abs=0.2 * level), (path.name, tone, t)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("name", ["second ends in the clip", "ever longer", "long, short, long"])
+def test_a_clip_with_compressed_peaks_holds_every_track(source, tmp_path, monkeypatch, name):
+    """The compressor and the limiter build on the same mix; a gain that changes nothing here."""
+    _every_track(monkeypatch)
+    spans, out = SPANS[name], tmp_path / "clip.mp4"
+    peaks = encode.PeakPlan("light", -0.1, (0.0,)).filter(0)
+    assert "acompressor" in peaks
+    src = source(spans)
+
+    encode.export_clip_checked(src, probe(src), *CLIP, out, FMT, False, None, 0.1, peaks)
+
+    _check(decode_pcm(out, sr=SR), spans, *CLIP, fade=0.1, level=CLIP_LEVEL)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "name", ["second ends in the clip", "ever longer", "first starts after the second ended"]
+)
+def test_the_preview_and_the_waveform_hold_every_track(source, tmp_path, name):
+    spans = SPANS[name]
+    src, out = source(spans), tmp_path / "proxy.mp4"
+
+    subprocess.run([find_tool("ffmpeg"), *proxy_args(src, out, len(spans))[1:]], check=True)
+    _check(decode_pcm(out, sr=SR), spans)
+
+    args = envelope.ffmpeg_args(str(src), len(spans))
+    pcm = subprocess.run([find_tool("ffmpeg"), *args[1:]], capture_output=True, check=True).stdout
+    peaks = envelope._fold(np.frombuffer(pcm, "<i2"))
+    for t in np.arange(0, LENGTH, STEP):
+        if any(abs(t + STEP / 2 - e) < STEP for span in spans for e in span if 0 < e < LENGTH):
+            continue
+        tracks = sum(a <= t < b for a, b in spans)
+        loudest = peaks[round(t / envelope.BASE_S) :][: round(STEP / envelope.BASE_S)].max()
+        assert loudest == pytest.approx(tracks * LEVEL, abs=0.2 * LEVEL), t
+
+
+# --- what must not change -----------------------------------------------------------------------
+
+
+@needs_ffmpeg
+def test_tracks_of_equal_length_keep_their_samples(source):
+    """Only the one silent sample at 48 kHz is new, which the resampling to 16 kHz can spread
+    over the last milliseconds."""
+    src = source(SPANS["equal"])
+    clock = ffmpeg_utils.PCM_MIX_CLOCK
+    before = (
+        f"[0:a:0]{clock}[x];[0:a:1]{clock}[y];[x][y]amix=inputs=2:normalize=0:duration=longest[a]"
+    )
+    old, new = (
+        np.frombuffer(
+            subprocess.run(
+                [find_tool("ffmpeg"), "-v", "error", "-i", str(src), "-filter_complex", graph,
+                 "-map", "[a]", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"],
+                capture_output=True, check=True,
+            ).stdout,
+            "<i2",
+        )
+        for graph in (before, f"{ffmpeg_utils.clocked_mix((0, 1), clock=clock)}[a]")
+    )  # fmt: skip
+    assert abs(len(new) - len(old)) <= 1
+    same = len(old) - SR // 100
+    assert np.array_equal(old[:same], new[:same])
+
+
+def test_one_track_is_read_without_a_mix():
+    assert ffmpeg_utils.mix_head((1,)) == "[0:a:1]"
+    assert ffmpeg_utils._map_tracks((1,)) == ["-map", "0:a:1", "-af", ffmpeg_utils.AUDIO_CLOCK]
+
+
+@needs_ffmpeg
+def test_a_cut_off_recording_is_still_found_short(source, tmp_path):
+    """The mix ends with the sound that could be read, not where the header says."""
+    whole, src = tmp_path / "whole.mp4", tmp_path / "cut.mp4"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(source(SPANS["equal"], "mp4")),
+         "-map", "0", "-c", "copy", "-movflags", "+faststart", str(whole)],
+        check=True,
+    )  # fmt: skip
+    data = whole.read_bytes()
+    src.write_bytes(data[: len(data) * 2 // 3])
+    info, wav = probe(src), tmp_path / "audio16k.wav"
+
+    res = ffmpeg_utils.extract_audio(src, wav, info, tracks=(0, 1))
+
+    quiet = dataclasses.replace(res, stderr="")  # found by the length alone
+    record = analyze.check_read(src, info, 0.0, wav, tmp_path, quiet, (0, 1))
+    assert record is not None and record["missing_s"] > 1
+
+
+# --- audio made before --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("ends", "tracks", "offset", "cut"),
+    [
+        ((30.0, 15.0), None, 0.0, 15.0),
+        ((30.0, 10.0, 30.0), None, 0.0, 20.0),
+        ((20.0, 10.0, 30.0), None, 0.0, 10.0),
+        ((15.0, 30.0), None, 0.0, 0.0),  # the first track ends first: never lost
+        ((30.0, 30.0), None, 0.0, 0.0),
+        ((30.0, 29.8), None, 0.0, 0.0),  # an estimated end
+        ((30.0,), None, 0.0, 0.0),
+        ((), None, 0.0, 0.0),
+        ((30.0, 15.0, 30.0), (0, 2), 0.0, 0.0),  # the short one is not mixed
+        ((30.0, 15.0), (1,), 0.0, 0.0),
+        ((30.0, 15.0), None, 20.0, 10.0),  # a recovered part
+        ((30.0, None), None, 0.0, 30.0),  # not known where it ends
+        ((None, 30.0), None, 0.0, 0.0),
+    ],
+)
+def test_mix_cut_is_what_the_first_track_has_after_another_ended(ends, tracks, offset, cut):
+    info = media_info(duration=30.0, audio_streams=len(ends), audio_ends=ends)
+    assert mix_cut(info, tracks, offset) == pytest.approx(cut)
+
+
+@pytest.mark.parametrize("version", [None, 1, 2, 3, 4, 5])
+@pytest.mark.parametrize("ends", [(30.0, 15.0), (15.0, 30.0), (30.0, 30.0)])
+def test_only_an_old_wav_that_may_lack_sound_is_made_again(tmp_path, ends, version):
+    """Version 4 too: runs of the main branch marked cut WAVs with it."""
+    cdir = tmp_path / "cdir"
+    cdir.mkdir()
+    wav = cdir / "audio16k.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setparams((1, 2, SR, 0, "NONE", ""))
+        w.writeframes(bytes(30 * SR * 2))
+    (cdir / "transcript-small.json").write_text("x", encoding="utf-8")
+    if version is not None:
+        cache.save_json(cdir / analyze.CLOCK_FILE, {"version": version})
+    info = media_info(
+        duration=30.0, audio_streams=2, audio_ends=ends, astarts=(0.0, 0.0), container="mov,mp4"
+    )
+
+    analyze._audio_clock(Path("a.mp4"), info, 0.0, cdir)
+
+    if ends == (30.0, 15.0) and version != 5:
+        assert list(cdir.iterdir()) == []
+    else:
+        assert wav.exists() and (cdir / "transcript-small.json").exists()
+        assert cache.load_json(cdir / analyze.CLOCK_FILE) == {"version": analyze.CLOCK_VERSION}
+
+
+def test_a_version_4_wav_is_not_read_for_late_starts_again(tmp_path, monkeypatch):
+    def fail(*_a, **_k):
+        raise AssertionError("the starts were judged by version 4")
+
+    monkeypatch.setattr(analyze, "track_starts", fail)
+    (tmp_path / "audio16k.wav").write_bytes(b"x")
+    cache.save_json(tmp_path / analyze.CLOCK_FILE, {"version": 4})
+    info = media_info(duration=30.0, audio_streams=2, audio_ends=(30.0, 30.0), astarts=(0.0, 0.0))
+
+    analyze._audio_clock(Path("a.mkv"), info, 0.0, tmp_path)
+
+    assert (tmp_path / "audio16k.wav").exists()
+
+
+@pytest.mark.parametrize(("ends", "own"), [((30.0, 15.0), True), ((15.0, 30.0), False)])
+def test_only_a_source_that_may_lack_sound_gets_a_new_preview_and_waveform(
+    tmp_path, monkeypatch, ends, own
+):
+    src, project = tmp_path / "a.mkv", tmp_path / "project"
+    src.write_bytes(b"x")
+    info = media_info(duration=30.0, audio_streams=2, audio_ends=ends, astarts=(0.0, 0.0))
+    patch_ui(monkeypatch, "probe", lambda _path: info)
+    media = ui.Media()
+    monkeypatch.setattr(media, "_write_envelope", lambda *_a: None)
+    key = media.key(src)
+    assert key is not None
+    old = {"step": 0.05, "peaks": [0.5]}
+    folder = project / ui.UI_DIR / "envelope"
+    folder.mkdir(parents=True)
+    cache.save_json(folder / f"{key}-{ui.ENVELOPE_VERSION}.json", old)
+
+    assert media.envelope(project, str(src)) == ({"pending": True} if own else old)
+    assert (media._proxy_key(key) != key) == own
+    assert media._kept_keys(key) == {media._proxy_key(key)}
+    media.shutdown()
