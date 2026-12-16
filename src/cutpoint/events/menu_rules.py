@@ -38,8 +38,10 @@ class MenuParams:
     # while gameplay moves. Every OCR frame takes a static_thumb (w, h) grayscale thumbnail of the
     # HUD area it already decoded, "score" regions left out (:func:`_still_rect`, :func:`_thumb_bgr`,
     # :func:`_grey`; no extra decode) and :class:`StillRuns` gives it
-    # the id of its still run (``"still"`` in the frame record; no thumbnail is kept). A run goes
-    # on while thumbnails stay within static_max_diff of its first frame (mean absolute difference
+    # the id of its still run (``"still"`` in the frame record). Thumbnails are kept to the end of
+    # the pass only for a discovered preset with a feed region, which may turn out to be chat (see
+    # below). A run goes on while thumbnails stay within static_max_diff of its first frame
+    # (mean absolute difference
     # in 0-255 grey levels: still video and its compression noise stay below 1, a moving game view
     # changes by tens of levels, a menu cursor or a small animation by a few) and no frame is
     # missing (a gap over static_max_gap_s, e.g. a skipped bad range, ends it). The frames within
