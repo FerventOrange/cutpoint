@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Crossfade joins with a long row of very short clips no longer re-encode the whole video on Windows (#1480).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
 - A preset hint now matches a file name with accents typed in either Unicode form, composed or decomposed (#1728).
+- Crossfades and re-encoded cut joins work on ffmpeg 7.1 (#1881).
 - A game whose key is a Windows device name (`con`, `nul`, `com1`...) gets a preset and discovery folder name every OS accepts; presets already saved under such a name still load (#1729).
 - AI Chat: the check that a private login or key file was not swapped uses the 128-bit file id on Windows, as ReFS (Dev Drive) does not keep the 64-bit one unique (#1685).
 
