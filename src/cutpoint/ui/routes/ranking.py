@@ -62,7 +62,7 @@ def _reranking(
         p = project_dir(pid)
         if p in RERANKING:
             raise RankingRefused(RERANK_BUSY_TEXT, jsonout.FOLDER_BUSY)
-        if any(j.status == "running" and j.project_id == pid for j in jobs.jobs.values()):
+        if any(j.status == "running" and j.project_id == p.name for j in jobs.jobs.values()):
             raise RankingRefused(BUSY_TEXT, jsonout.FOLDER_BUSY)
         RERANKING.add(p)
     made: list[Path] = []

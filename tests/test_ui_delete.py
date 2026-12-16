@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import threading
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from conftest import link_dir, link_file, patch_ui, write
 from cutpoint import folders, projectdelete, projectfiles, runstate, ui, winvol
+from cutpoint.ui import projects as ui_projects
 from cutpoint.ui import ranking as ui_ranking
 from cutpoint.ui.routes import assistant as assistant_routes
 from cutpoint.ui.routes import jobs as jobs_routes
@@ -541,6 +543,24 @@ def test_a_source_video_of_any_project_is_never_deleted(ui_client: TestClient) -
     assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
     assert (p / "ui" / "proxy" / "a.mp4").is_file()
     assert not (p / "highlights.json").exists() and not (p / "clips").exists()
+
+
+@pytest.mark.parametrize(("listed", "recorded"), [("NFD", "NFC"), ("NFC", "NFD")])
+@pytest.mark.parametrize("source", ["final.mp4", "ui/proxy/a.mp4", "ui/proxy"])
+def test_a_source_recorded_in_the_other_unicode_form_stays(
+    ui_client: TestClient, listed: str, recorded: str, source: str
+) -> None:
+    """HFS+ lists a folder decomposed that another project recorded composed (#1914)."""
+    p = make()
+    p = p.rename(p.with_name(unicodedata.normalize(listed, "Café-が")))
+    other = ui.projects_dir() / "other"
+    path = p.with_name(unicodedata.normalize(recorded, p.name)) / source
+    write(other / "ui" / "meta.json", json.dumps({"name": "Other", "source": str(path)}))
+    plan = projectdelete.make_plan(p, ui_projects.protected_sources())
+    name = "final.mp4" if source == "final.mp4" else "ui/"
+    assert f"{name} (used as a source by project Other)" in plan.kept
+    assert p / name.rstrip("/") not in plan.items
+    assert p / "highlights.json" in plan.items  # the project's own files still go
 
 
 def test_a_source_listed_by_an_analysis_stays_too(ui_client: TestClient) -> None:

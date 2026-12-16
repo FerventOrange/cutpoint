@@ -21,7 +21,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import Any
+from typing import Any, Literal
 
 from cutpoint import cache, paths, state, winvol
 from cutpoint.utils import file_stamp, matches_glob
@@ -591,33 +591,68 @@ def _swapped(name: str) -> str | None:
     return name.swapcase() if name.isascii() and name.swapcase() != name else None
 
 
+def _one_file(
+    folder: Path, name: str, other: str, st: os.stat_result, listed: set[str]
+) -> bool | Literal["pair"] | None:
+    """Whether ``other`` in ``folder`` is the file ``st`` of ``name`` under another spelling.
+
+    A symlink is compared as itself. "pair" if it is the same file but both spellings are
+    listed (two hard links, a folder mounted twice): that does not tell. None if a name went
+    away meanwhile, there are no inode numbers to compare or ``folder`` cannot be listed.
+    ``listed`` keeps the names in ``folder`` between calls (start with an empty set).
+    """
+    try:
+        try:
+            found = (folder / other).lstat()
+        except FileNotFoundError:
+            (folder / name).lstat()  # raises if ``name`` itself went away
+            return False
+        if (same := _same_entry(found, st)) is not True:
+            return same
+        if not {name, other} <= listed:  # only a pair may be told from an older listing
+            listed.clear()
+            listed.update(os.listdir(folder))  # noqa: PTH208
+        if other in listed:
+            return "pair" if name in listed else None  # None: renamed meanwhile
+        # still there after the listing: it was not just deleted
+        return _same_entry((folder / other).lstat(), st) or None
+    except OSError:
+        return None
+
+
+_CASE_TRIES = 100  # entries with letters looked up per folder before its own name is tried
+
+
 def _probe_case(folder: Path) -> bool | None:
     """Whether the existing folder ``folder`` (resolved) is on a case-insensitive file system.
 
-    Read-only: a case-swapped spelling of an entry in it (the first 100 are tried) or of
-    the folder's own name (looked up in its parent, unless the folder is a mount point)
-    either is the same file (True) or is missing or another file (False). None if no name
+    Read-only: a case-swapped spelling of an entry in it (the first 100 with ASCII letters are
+    tried, however many without come first) or of the folder's own name (looked up in its
+    parent, unless the folder is a mount point) either is the same file and not listed itself
+    (True) or is missing or another file (False), see :func:`_one_file`. If both spellings of
+    one file are listed the next entry is tried; False if no other tells. None if no name
     there has ASCII letters, there are no inode numbers to compare or the folder cannot be
     read.
     """
+    pair = False
+    listed: set[str] = set()
     try:
         with os.scandir(folder) as entries:
-            for entry in itertools.islice(entries, 100):  # a huge folder: not all of it
-                if (swapped := _swapped(entry.name)) is None:
-                    continue
+            lettered = ((e, s) for e in entries if (s := _swapped(e.name)) is not None)
+            for entry, swapped in itertools.islice(lettered, _CASE_TRIES):
                 try:
                     est = entry.stat(follow_symlinks=False)
-                    other = (folder / swapped).lstat()
-                except FileNotFoundError:
-                    if (folder / entry.name).is_symlink() or (folder / entry.name).exists():
-                        return False  # the swapped spelling is missing
-                    continue  # the entry itself went away
                 except OSError:
                     continue
-                if (same := _same_entry(other, est)) is not None:
+                same = _one_file(folder, entry.name, swapped, est, listed)
+                if same == "pair":
+                    pair = True
+                elif same is not None:
                     return same
     except OSError:
         pass
+    if pair:
+        return False
     if (swapped := _swapped(folder.name)) is None:
         return None
     try:
@@ -626,13 +661,8 @@ def _probe_case(folder: Path) -> bool | None:
             return None
     except OSError:
         return None
-    try:
-        other = (folder.parent / swapped).stat()
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return None
-    return _same_entry(other, st)
+    same = _one_file(folder.parent, folder.name, swapped, st, set())
+    return False if same == "pair" else same
 
 
 def folds_case(folder: str | PurePath) -> bool:
@@ -640,7 +670,8 @@ def folds_case(folder: str | PurePath) -> bool:
 
     Elsewhere the nearest existing folder of ``folder`` and its parents is checked
     (:func:`_probe_case`, without creating files), then its parents on the same file
-    system while no name there tells. Unknown counts as case-sensitive.
+    system while no name there tells. Unknown counts as case-sensitive: a wrong "ignores case"
+    takes a user's file for the listed clip whose name differs only in case and replaces it.
 
     The answer is remembered per folder string for the life of the process (until
     :func:`~cutpoint.state.reset_state`), so a repeat call does no I/O and a missing or
