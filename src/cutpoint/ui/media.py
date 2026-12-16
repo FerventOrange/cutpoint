@@ -28,6 +28,7 @@ from cutpoint.ffmpeg_utils import (
     clocked_mix,
     grab_images,
     probe,
+    track_starts,
     ts_clock,
     video_encoder,
 )
@@ -178,6 +179,11 @@ def _covers(span: tuple[int, int], want: tuple[int, int], dur_cs: int) -> bool:
         want[1] < hi - PROXY_WINDOW_FRAME_CS
         or (dur_cs > 0 and hi >= dur_cs - PROXY_WINDOW_FRAME_CS and want[1] <= hi)
     )
+
+
+def _tracks_apart(starts: tuple[float, ...]) -> bool:
+    """Whether audio tracks with these ``starts`` begin PROXY_TRACK_OFFSET_S or more apart."""
+    return len(starts) > 1 and max(starts) - min(starts) >= PROXY_TRACK_OFFSET_S
 
 
 class ProxyWindow:
@@ -337,7 +343,8 @@ class Media:
             )
             color = preview_filter(i)
             self.still_color[key] = still_filter(i)
-            if len(i.astarts) > 1 and max(i.astarts) - min(i.astarts) >= PROXY_TRACK_OFFSET_S:
+            # the true starts are read only when the reported ones are together (#1878)
+            if _tracks_apart(i.astarts) or _tracks_apart(track_starts(i)):
                 self.offset_tracks.add(key)
             self.fragmented[str(real)] = ok and fragmented_mp4(real)
             self.probed[key] = (ok, i.duration, i.audio_streams, "" if ok else color)
@@ -694,10 +701,11 @@ class Media:
         probed only when such a proxy has been idle that long.
 
         A proxy no known key names may be of a source with a colour filter (HDR, BT.2020,
-        full-range BT.601) not probed yet (its proxy key holds the filter): sources are then
-        probed, in order, until every such proxy is matched, so this may run ffprobe. Proxies
-        and windows such a source's bare content key names (built before it had a filter) go
-        once a proxy or window of its current filter exists, on a later run."""
+        full-range BT.601) or with audio tracks that start apart, not probed yet (its proxy key
+        holds the filter or a mark): sources are then probed, in order, until every such proxy
+        is matched, so this may run ffprobe. Proxies and windows such a source's bare content
+        key names (built before it had a filter or that mark) go once a proxy or window of its
+        current key exists, on a later run."""
         folder = project / UI_DIR / "proxy"
         if project in self.proxies_pruned:
             return
@@ -723,10 +731,10 @@ class Media:
         for real in reals:
             if not left:
                 break
-            key, res = self._lookup(real)
-            if res is not None and res[3]:  # only a colour filter changes the key
-                pkey = self._proxy_key(key)
-                keys.discard(key)  # its windows from an earlier tone map go
+            key = self._lookup(real)[0]
+            pkey = self._proxy_key(key)
+            if pkey != key:  # a colour filter, or tracks that start apart (#1878)
+                keys.discard(key)  # its windows from an earlier tone map or mix go
                 keys.add(pkey)
                 left.discard(pkey)
         drop: list[Path] = []

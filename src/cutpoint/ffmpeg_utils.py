@@ -854,6 +854,61 @@ def ts_clock(info: MediaInfo) -> bool:
     return info.container.split(",")[0] in TS_CONTAINERS
 
 
+# Containers (ffprobe's format_name, first name) without an index of where each track starts:
+# a track whose first packet comes after the part of the file ffprobe reads (about 5.5 s late in
+# an MKV, sooner at a high bitrate) is reported to start with the file (#1878)
+UNSURE_START_CONTAINERS = ("matroska", "mpegts")
+# A track reported to start less than this (s) after the earliest one may really start later
+SAME_START_S = 0.1
+# Limit (s) of :func:`track_starts` for all tracks of a file together: ffprobe reads the whole
+# file for a track without any packet
+TRACK_STARTS_TIMEOUT_S = 5.0
+
+
+def track_starts(info: MediaInfo, tracks: Sequence[int] | None = None) -> tuple[float, ...]:
+    """:attr:`MediaInfo.astarts` of ``info`` with the true starts of its audio ``tracks`` (None:
+    all): in an MKV or MPEG-TS, the first packet of each one reported to start with the earliest
+    is read (#1878), about 0.1 s per track. Nothing is read for another container or fewer than
+    two ``tracks``.
+
+    A track without packets, or not read because of an error or
+    :data:`TRACK_STARTS_TIMEOUT_S` (logged), counts as starting with the earliest track, so it
+    never looks late; when none could be read, the reported starts are returned."""
+    starts = info.astarts
+    picked = [i for i in (range(len(starts)) if tracks is None else tracks) if i < len(starts)]
+    if len(picked) < 2 or info.container.split(",")[0] not in UNSURE_START_CONTAINERS:
+        return starts
+    first = min(starts[i] for i in picked)
+    unsure = [i for i in picked if starts[i] - first < SAME_START_S]
+    read: dict[int, float] = {}
+    deadline = time.monotonic() + TRACK_STARTS_TIMEOUT_S
+    for i in unsure:
+        try:
+            data = ffprobe_json(
+                info.path,
+                entries="packet=pts_time",
+                streams=f"a:{i}",
+                options=("-read_intervals", "%+#1"),
+                timeout=max(0.0, deadline - time.monotonic()),
+            )
+        except (FFmpegError, OSError) as err:
+            logger.warning(
+                "%s: could not read where audio track %d starts; using the reported start: %s",
+                info.path.name,
+                i + 1,
+                err,
+            )
+            break  # the next one would fail too, or has no time left
+        pts = _number(next(iter(data.get("packets") or []), {}).get("pts_time"))
+        if pts is not None:
+            read[i] = pts - info.fstart
+    if not read:
+        return starts
+    known = {i: starts[i] for i in picked if i not in unsure} | read
+    early = min(known.values())
+    return tuple(known.get(i, early) if i in picked else s for i, s in enumerate(starts))
+
+
 def video_clock_args(duration: float | None = None) -> list[str]:
     """A second ffmpeg output that reads the video stream of input 0 and discards it (a stream
     copy to ``null``), so an audio read of an MPEG-TS/PS starts on the file's clock, where the
