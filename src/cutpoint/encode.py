@@ -990,8 +990,9 @@ def _clip_tracks(src: Path, info: MediaInfo, start: float, end: float) -> tuple[
 
 
 def _known_tracks(src: Path, tracks: tuple[int, ...]) -> tuple[int, ...]:
-    """Those of the audio ``tracks`` with a known sample rate: ffmpeg refuses every run that uses
-    another one (:func:`~cutpoint.ffmpeg_utils.sample_rates`)."""
+    """Those of the audio ``tracks`` with a known sample rate, which ffmpeg needs to read one
+    without decoding it. It knows none of an unreadable track, nor of a healthy one that starts
+    late in an MPEG-TS (:func:`~cutpoint.ffmpeg_utils.sample_rates`)."""
     rates = sample_rates(src)
     return tuple(i for i in tracks if i < len(rates) and rates[i])
 
@@ -999,10 +1000,11 @@ def _known_tracks(src: Path, tracks: tuple[int, ...]) -> tuple[int, ...]:
 def _heard(
     src: Path, info: MediaInfo, start: float, end: float, audio_fade: float, peaks: str
 ) -> bool:
-    """Whether a clip has any sound in its range, in those of its tracks ffmpeg can read."""
-    tracks = _known_tracks(src, _clip_tracks(src, info, start, end))
-    return bool(tracks) and has_sound(
-        *_source_audio(src, info, start, end, audio_fade, peaks, tracks), video=True
+    """Whether a clip has any sound in its range. Each track is read on its own, as ffmpeg fails
+    on all of them when it cannot read one."""
+    return any(
+        has_sound(*_source_audio(src, info, start, end, audio_fade, peaks, (i,)), video=True)
+        for i in _clip_tracks(src, info, start, end)
     )
 
 

@@ -409,6 +409,29 @@ def test_two_unreadable_tracks_are_silence_with_a_warning(source, tmp_path, runs
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize("track", [0, 1])
+def test_an_unreadable_track_where_the_other_has_no_sound_is_warned_about(
+    source, tmp_path, runs, unread, track
+):
+    spans = [(0.0, 4.0), (0.0, 4.0)]
+    spans[track] = (0.0, LENGTH)
+    src = _damage(source("ts", *spans), track=track)
+    out = tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out)) == [_unread_warning("clip.mp4", src)]
+    _check_silent(out, 2.0)
+
+
+@needs_ffmpeg
+def test_a_clip_before_sound_that_starts_late_shows_the_frames_of_its_range(tmp_path, runs, unread):
+    """ffprobe 6.1 knows no sample rate of such a track."""
+    src = _moving(tmp_path / "src.ts", 8.0, 0.5, 4.0)
+    out = tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out)) == []
+    _check_silent(out, 2.0)
+    _check_picture(src, out, CLIP[0])
+
+
+@needs_ffmpeg
 def test_a_clip_with_a_little_readable_sound_has_sound(source, monkeypatch):
     """Also where ffmpeg fails above its limit of decoding errors; 6.1 does only when nothing can
     be decoded, so the limit is applied here."""
@@ -618,6 +641,23 @@ def test_a_failed_gpu_encoder_never_silences_a_clip_with_sound(gpu, monkeypatch,
     export, calls = _fake(monkeypatch, tmp_path, [NVENC_FAILED, None], sound=True)
     assert export() is None
     assert calls == [("h264_nvenc", False), ("libx264", False)]
+
+
+@needs_ffmpeg
+def test_a_failed_gpu_encoder_keeps_sound_that_starts_late(gpu, monkeypatch, tmp_path, unread):
+    """ffprobe 6.1 knows no sample rate of such a track in a TS."""
+    real = ffmpeg_utils.run
+
+    def run(args, **kw):
+        if "h264_nvenc" in args:
+            raise FFmpegError(NVENC_FAILED)
+        return real(args, **kw)
+
+    monkeypatch.setattr(encode, "run", run)
+    src = _moving(tmp_path / "src.ts", 8.0, 0.0, 4.0)
+    out = tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out, (9.0, 11.0))) == []
+    assert np.abs(decode_pcm(out, sr=16000)).max() > 1000
 
 
 def test_a_failed_gpu_encoder_on_a_clip_without_sound(gpu, monkeypatch, tmp_path):
