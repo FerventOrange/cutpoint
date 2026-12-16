@@ -1472,7 +1472,7 @@ def test_reads_far_apart_that_do_not_agree_still_count_nothing() -> None:
 
 
 def _band_reads(names: dict[int, str], n: int = 100) -> list[list[Any]]:
-    """A news band: a tag line and a headline that stay, a name line that comes and goes."""
+    """A news band: a headline that stays, a name line that comes and goes."""
     reads = []
     for t in range(n):
         items = [["Headline Words Stay Here", 0.95, 800.0, 1400.0, 880.0, 60.0]]
@@ -1685,9 +1685,94 @@ def test_a_line_on_a_card_is_no_event_and_the_real_ocr_calls_are_counted(world) 
     assert again == out and set(cached["ocr_calls"].values()) == {0}
 
 
-def test_lower_thirds_kept_from_older_rules_are_not_used(world, monkeypatch) -> None:
-    """#1773: without a vision model the events of an earlier run are kept, false ones too."""
-    overlays._keep(world.src, ("lower_third",), [{"t": 1.0, "overlay": True}])
-    assert overlays.kept_events(world.src, ("lower_third",))
-    monkeypatch.setattr(overlays, "LT_VERSION", overlays.LT_VERSION + 1)
-    assert overlays.kept_events(world.src, ("lower_third",)) is None
+def test_the_card_check_asks_for_a_read_whose_previous_one_shows_the_line_too() -> None:
+    """#1773: some files give the keyframe before the one asked for; a read without the line
+    there would let a card pass."""
+    for shown, want in (((20, 22, 23, 24), 23.0), ((20, 22), 22.0)):
+        asked: list[float] = []
+        reads = _lt_reads(dict.fromkeys(shown, "Jane Doe Host"))
+        overlays.lower_thirds("lt", reads, card=lambda t, asked=asked: bool(asked.append(t)))
+        assert asked == [want]
+
+
+def test_lower_thirds_of_a_record_without_a_rules_version_are_kept(world) -> None:
+    """#1773: the events of an earlier run count when the layer does not read again."""
+    event = {"t": 1.0, "type": "lower_third", "overlay": True}
+    overlays._keep(world.src, ("lower_third",), [event])
+    path = overlays._result_path(world.src)
+    record = json.loads(path.read_text("utf-8"))
+    record.pop("lt", None)
+    path.write_text(json.dumps(record), "utf-8")
+    out, stats = world.run(("lower_third",), calls=None)
+    assert out == {str(world.src.path): [event]} and stats["skipped"] == "no vision client"
+
+
+@pytest.mark.parametrize(
+    ("answered", "kept"),
+    [
+        ((False, True, True), True),
+        ((True, False, False), True),
+        ((True, True, True), False),  # every frame seen, no overlay: the earlier events go
+    ],
+)
+def test_earlier_events_stay_when_only_some_frames_were_answered(world, answered, kept) -> None:
+    """#1758: no overlay on the frames answered says nothing of those that timed out."""
+    event = {"t": 1.0, "type": "score_change", "overlay": True}
+    overlays._keep(world.src, ("scoreboard",), [event])
+    sent = iter(answered)
+
+    def describe(*_a: Any, **_k: Any) -> dict | None:
+        world.rater.timed_out = not next(sent)
+        return None if world.rater.timed_out else {"elements": []}
+
+    world.rater.describe = describe
+    out, stats = world.run()
+    assert next(sent, None) is None  # all three frames were asked
+    assert out == ({str(world.src.path): [event]} if kept else {})
+    assert stats.get("skipped") == ("too few answers" if kept else None)
+    assert overlays.kept_events(world.src, ("scoreboard",)) == ([event] if kept else [])
+
+
+def test_earlier_events_of_a_source_whose_read_fails_count(world, monkeypatch, caplog) -> None:
+    first, _ = world.run()
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise FFmpegError("decode failed")
+
+    monkeypatch.setattr(overlays, "read_source", broken)
+    out, stats = world.run()
+    earlier = first[str(world.src.path)]
+    assert earlier and out == first
+    assert overlays.kept_events(world.src, ("scoreboard",)) == earlier
+    assert stats["events"] == {} and "sources" not in stats  # nothing was read in this run
+    assert stats["not_read"] == {"match.mp4": {"why": "reading failed", "kept": len(earlier)}}
+    recorded = overlays.summary(stats)
+    assert recorded is not None and recorded["not_read"] == stats["not_read"]
+    assert "match.mp4: Overlays skipped this source (decode failed)" in caplog.text
+
+
+@pytest.mark.parametrize("text", [False, True])  # no text on the samples; text, but no overlay
+@pytest.mark.parametrize("grabbed", [0, 5, 12])
+def test_earlier_events_stay_unless_every_sample_frame_was_seen(
+    world, monkeypatch, grabbed, text
+) -> None:
+    event = {"t": 1.0, "type": "score_change", "overlay": True}
+    overlays._keep(world.src, ("scoreboard",), [event])
+    grab = ffmpeg_utils.grab_images
+
+    def grab_images(*a: Any, **k: Any) -> list[bytes]:
+        if world.grabs >= grabbed:
+            raise FFmpegError("offline")
+        return grab(*a, **k)
+
+    monkeypatch.setattr("cutpoint.ffmpeg_utils.grab_images", grab_images)
+    world.rater.describe = lambda *a, **k: {"elements": []}
+    if not text:
+        world.make_engine = lambda: lambda img, min_score: []
+    out, stats = world.run()
+    kept = [event] if grabbed < 12 else []
+    assert out == ({str(world.src.path): kept} if kept else {})
+    assert overlays.kept_events(world.src, ("scoreboard",)) == kept
+    why = {"why": f"{grabbed} of 12 sample frames grabbed", "kept": 1}
+    assert stats.get("not_read") == ({"match.mp4": why} if kept else None)
+    assert stats.get("skipped") == (None if grabbed else "no sample frames")

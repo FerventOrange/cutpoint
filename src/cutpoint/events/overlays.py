@@ -50,6 +50,7 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Callable, Sequence
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -99,8 +100,6 @@ ANSWER_VERSION = 2
 RESULT_FILE = "result.json"  # the last run's overlay events of the source
 READ_VERSION = 2  # bump when a read's items change (2: their height, #1348): reads not reused
 FRAMES_FILE = "frames.json"  # the whole-frame OCR of the frames a lower-third was checked on
-# bump when the rules of a lower-third change: the events kept of an earlier run are not used
-LT_VERSION = 2  # 2: a short line low in the picture, no card (#1773)
 CROPS_FILE = "crops.json"  # the samples' OCR on a crop of each overlay OCR did not confirm
 SAMPLE_FRAMES = 12  # sample frames over the whole footage...
 SAMPLE_MAX = 24  # ...at least one per source, but no more than this
@@ -771,7 +770,7 @@ def map_overlays(
     ``samples`` confirms them: their whole-frame OCR, else the OCR of a crop of the group's
     grown box in each (:func:`ocr_crops`; the element then has ``"crop": True`` and that box,
     within :data:`MAX_AREA`, as its ``rect``: it is read as it was confirmed). Returns ``{"model",
-    "frames" (answered), "calls", "elements"}`` (each as :func:`judge` makes it), or None when
+    "frames" (answered), "asked" (frames), "calls", "elements"}`` (each as :func:`judge` makes it), or None when
     the model answered for no frame."""
     shown = pick_frames(samples)
     if not shown:
@@ -793,7 +792,13 @@ def map_overlays(
                 big = zone[2] * zone[3] > MAX_AREA[g["kind"]] * REF_W * REF_H
                 rec = again | {"crop": True} | ({} if big else {"rect": list(zone)})
         elements.append(rec)
-    return {"model": model, "frames": len(seen), "calls": calls, "elements": elements}
+    return {
+        "model": model,
+        "frames": len(seen),
+        "asked": len(shown),
+        "calls": calls,
+        "elements": elements,
+    }
 
 
 def describe(elements: list[dict[str, Any]]) -> str:
@@ -1052,7 +1057,8 @@ class WholeFrames:
             return hit
         try:
             # a read's time is rounded to 0.01 s: a little later, so that its own keyframe is
-            # the one at or before it
+            # the one at or before it. Some files (H.264 with B-frames in MKV or FLV) still give
+            # the keyframe before: lower_thirds asks for a read whose previous one will do, too
             at = t + 0.01
             jpeg = grab_images(self.s.io_path, at, width=SAMPLE_WIDTH, quality=3, keyframe=True)[0]
         except (FFmpegError, OSError) as err:
@@ -1384,7 +1390,11 @@ def lower_thirds(
             rotating += 1
             continue
         for run in shown:
-            if card is not None and card(float(reads[run[LT_CONFIRM - 1]][0])):
+            # a read whose previous one shows the line too, as the grab may give that one's
+            # keyframe (WholeFrames.boxes)
+            pairs = pairwise(run)
+            at = next((i for before, i in pairs if i == before + 1), run[LT_CONFIRM - 1])
+            if card is not None and card(float(reads[at][0])):
                 cards += 1
                 continue
             seen = [w for i in run for w, *_ in per[i] if _same_words(w, first)]
@@ -1464,8 +1474,6 @@ def kept_events(s: Any, kinds: Sequence[str]) -> list[dict[str, Any]] | None:
     m = _source_mapping(s)
     if m is not None and data.get("mapping") != m.get("mapping"):
         return None  # made with another frame mapping (#1265)
-    if "lower_third" in kinds and data.get("lt") != LT_VERSION:
-        return None
     if data.get("kinds") != list(kinds) or not isinstance(data.get("events"), list):
         return None
     return [
@@ -1480,8 +1488,7 @@ def _keep(s: Any, kinds: Sequence[str], events: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     cache.save_json(
         path,
-        {"v": OVERLAY_VERSION, "lt": LT_VERSION, "kinds": list(kinds), "events": events}
-        | (_source_mapping(s) or {}),
+        {"v": OVERLAY_VERSION, "kinds": list(kinds), "events": events} | (_source_mapping(s) or {}),
     )
 
 
@@ -1547,13 +1554,37 @@ def run_overlays(
     # crops of them, the reads of the confirmed boxes and the whole frames of the card check
     ocr: dict[str, int] = dict.fromkeys(("samples", "crops", "reads", "frames"), 0)
     stats["ocr_calls"] = ocr
-    samples = ocr_samples(sample_plan(sources), _counting(make_engine, ocr, "samples"), force)
+    plan = sample_plan(sources)
+    samples = ocr_samples(plan, _counting(make_engine, ocr, "samples"), force)
     stats["samples"] = len(samples)
-    if not any(f["boxes"] for f in samples):
-        logger.info("Overlays: no text on the sample frames; nothing to read")
-        for s in sources:
+    planned = Counter(str(s.path) for s, _ in plan)
+    grabbed = Counter(str(f["source"].path) for f in samples)
+    out: dict[str, list[dict[str, Any]]] = {}
+
+    def not_read(s: Any, why: str) -> None:
+        """Source ``s`` was not really read: its earlier events stay and count."""
+        events = kept_events(s, kinds) or []
+        stats.setdefault("not_read", {})[s.name] = {"why": why, "kept": len(events)}
+        if events:
+            out[str(s.path)] = events
+
+    def no_overlay(s: Any) -> None:
+        """No overlay on the samples: source ``s`` has none, if all its samples were seen."""
+        n, got = planned[str(s.path)], grabbed[str(s.path)]
+        if n and got == n:
             _keep(s, kinds, [])
-        return {}, stats | {"elements": []}
+        else:
+            not_read(s, f"{got} of {n} sample frames grabbed")
+
+    if not any(f["boxes"] for f in samples):
+        for s in sources:
+            no_overlay(s)
+        stats["elements"] = []
+        if not samples:
+            logger.info("Overlays: no sample frame could be grabbed; overlays not read")
+            return out, stats | {"skipped": "no sample frames"}
+        logger.info("Overlays: no text on the sample frames; nothing to read")
+        return out, stats
     model = model_key(rater)
     calls.begin(("overlays", tuple(str(s.path) for s in sources)), MAP_BUDGET)
     try:
@@ -1577,7 +1608,9 @@ def run_overlays(
         ],
         "regions": regs,
     }
-    out: dict[str, list[dict[str, Any]]] = {}
+    if not regs and found["frames"] < found["asked"]:
+        # an overlay may be on a frame not answered: no reason to drop the earlier events
+        return _kept_all(sources, kinds), stats | {"skipped": "too few answers"}
     per_source: dict[str, Any] = {}
     counts: Counter[str] = Counter()
     from cutpoint.events.common import SourceGuard  # noqa: PLC0415
@@ -1585,7 +1618,7 @@ def run_overlays(
     guard = SourceGuard("Overlays", log=logger)
     for s in sources:
         if not regs:
-            _keep(s, kinds, [])
+            no_overlay(s)
             continue
         try:
             reads = read_source(
@@ -1600,6 +1633,7 @@ def run_overlays(
             events, st = to_events(regs, reads, _source_span(s), whole.boxes)
         except Exception as err:  # noqa: BLE001 - one bad source (out of memory: SourceGuard)
             guard.skip(err, s.name, s.path)
+            not_read(s, "reading failed")
             continue
         _keep(s, kinds, events)
         per_source[s.name] = st
@@ -1619,10 +1653,12 @@ def run_overlays(
 
 def summary(stats: Any) -> dict[str, Any] | None:
     """What the overlay layer did, for ``settings.overlays`` of highlights.json (None when it
-    did not run): its kinds, the model, the calls, the overlays confirmed and the events."""
+    did not run): its kinds, the model, the calls, the overlays confirmed, the events read and
+    the sources not read (why, and how many earlier events count)."""
     if not isinstance(stats, dict) or not stats.get("kinds"):
         return None
-    out = {k: stats[k] for k in ("v", "kinds", "model", "calls", "events", "skipped") if k in stats}
+    keys = ("v", "kinds", "model", "calls", "events", "skipped", "not_read")
+    out = {k: stats[k] for k in keys if k in stats}
     regs = stats.get("regions")
     if isinstance(regs, list):
         out["confirmed"] = [r.get("kind") for r in regs if isinstance(r, dict)]

@@ -10,10 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
-- On-screen overlays: one vision call that times out no longer stops the reading; the next frames are still asked, until 2 in a row time out (#1758).
-- `highlights.json` of action-cam projects records what the overlay layer did in `settings.overlays`, as for the other styles (#1776).
-- On-screen overlays: article and chart pictures, small print and full-screen cards no longer count as name captions in talk footage (#1773).
-- `events.json` counts the on-screen overlay text reads that really ran, in `stats.overlays.ocr_calls` (#1775).
+- On-screen overlays: one vision call that times out no longer stops the reading (#1758).
+- `highlights.json` of action-cam projects records what the overlay layer did (#1776).
+- On-screen overlays: text in pictures and on full-screen cards no longer counts as a name caption (#1773).
 
 ## [0.7.0] - 2026-12-15
 
