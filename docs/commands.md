@@ -2064,6 +2064,8 @@ Notes:
   retried once; a clip still short is re-encoded to end cleanly, with a `read_error` record in
   the manifest (`failure_time` set). A clip of full length is kept even when ffmpeg printed read
   errors; the `read_error` record then has `failure_time` null and only the messages.
+- A clip of a recording without audio, or without any sound in the clip's range, gets a silent
+  audio track as long as the clip; the check for silent truncation then looks at its video.
 
 ## extend
 

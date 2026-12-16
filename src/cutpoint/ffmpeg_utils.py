@@ -639,6 +639,23 @@ def _mkv_stream_end(stream: dict[str, Any], container_s: float, f_start: float) 
     return end if 0 < end <= container_s + 0.5 else None
 
 
+def video_end(info: MediaInfo) -> float:
+    """Where the video of ``info``'s file ends (s, from the container start) as the file tells
+    it, also when the file is cut off before. ffprobe gives no stream duration for MKV: there
+    the video's ``DURATION`` tag is read, else the container's end counts."""
+    if info.container.split(",")[0] == "matroska":
+        for s in ffprobe_json(info.path, show_streams=True).get("streams", []):
+            if s.get("index") != info.vindex:
+                continue
+            if _mkvmerge_tags(s):  # a length, not an end
+                length = _mkv_stream_end(s, info.duration, 0.0)
+                end = None if length is None else info.vstart + length
+            else:
+                end = _mkv_stream_end(s, info.duration, info.fstart)
+            return info.duration if end is None else end
+    return info.vstart + info.vduration
+
+
 def _mkvmerge_tags(stream: dict[str, Any]) -> bool:
     """Whether ``stream`` has mkvmerge's statistics tags: its ``DURATION`` is then the track's
     length, not its end, which differ for a track that starts late (#1917)."""
