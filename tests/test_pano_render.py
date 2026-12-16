@@ -18,6 +18,7 @@ import pytest
 
 from conftest import media_info, write
 from cutpoint import encode, ffmpeg_utils, paths
+from cutpoint.errors import FFmpegError
 from cutpoint.insta360 import imu_source
 from cutpoint.pano import geometry as G
 from cutpoint.pano import project, qa, render, x3
@@ -25,6 +26,7 @@ from cutpoint.pano.x3 import X3Clip
 from pano_helpers import LRV, SKY_MOUNT, fuse_rotations, qmul, quat, rot, turning, x3clip
 
 FPS = 30.0
+CHECK = render.hstack_cuts_last_frame  # the real one: the fixture below replaces it
 
 
 @pytest.fixture
@@ -38,6 +40,7 @@ def fresh_warnings(monkeypatch: pytest.MonkeyPatch):
     # the commands asserted below are the CPU ones, whatever GPU this machine has
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     monkeypatch.setattr(render, "gpu_pass_for", lambda _path: None)
+    monkeypatch.setattr(render, "hstack_cuts_last_frame", lambda: False)  # nor its ffmpeg
 
 
 def _stitched(tmp_path: Path) -> Path:
@@ -358,7 +361,7 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "h.mp4", src=_src("equirect", True), work_dir=tmp_path
         )
         args = ffmpeg[0]
-        assert ":round=down,zscale=tin=arib-std-b67:" in self._filter(args)
+        assert ",setsar=1,zscale=tin=arib-std-b67:" in self._filter(args)
         assert f"{encode.sdr_filter(info)},format=yuv420p" in self._filter(args)
         assert "m=bt709:r=tv,format=yuv420p" in self._filter(args)
         i = args.index("-color_range")
@@ -372,9 +375,11 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "s.mp4", src=_src("equirect", True), work_dir=tmp_path
         )
         args = ffmpeg[0]
-        assert "scale=in_range=pc:out_range=tv,setsar=1,fps=30:round=down,format=yuv420p[v]" in (
-            self._filter(args)
-        )
+        # fps before scale: ffmpeg 7.1 dropped the last frame otherwise (#1899)
+        assert (
+            "setpts=PTS-STARTPTS,fps=30:round=down,"
+            "scale=in_range=pc:out_range=tv,setsar=1,format=yuv420p[v]"
+        ) in self._filter(args)
         assert "-color_primaries" not in args and "-colorspace" not in args
 
     def test_lut_grades_the_render_after_the_bt709_conversion(
@@ -388,7 +393,7 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "g.mp4", src=_src("equirect", True),
             work_dir=tmp_path, grade=lut,
         )  # fmt: skip
-        assert f"round=down,{encode.TAG_BT709},{lut.filter()},format=yuv420p[v]" in self._filter(
+        assert f"setsar=1,{encode.TAG_BT709},{lut.filter()},format=yuv420p[v]" in self._filter(
             ffmpeg[0]
         )
 
@@ -409,7 +414,7 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "u.mp4", src=_src("equirect", True), work_dir=tmp_path
         )
         args = ffmpeg[0]
-        assert f"fps=30:round=down,{color}" in self._filter(args)
+        assert f"setsar=1,{color}" in self._filter(args)
         i = args.index("-color_range")
         assert args[i : i + 8] == ["-color_range", "tv", *encode.BT709_TAGS]
 
@@ -428,6 +433,23 @@ class TestRenderSegmentSendcmd:
         graph = self._filter(args)
         assert graph.startswith(f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]hstack=inputs=2,v360")
 
+    @pytest.mark.parametrize("dec", [None, ffmpeg_utils.HwDecoder("vaapi", "/dev/dri/renderD128")])
+    @pytest.mark.parametrize(
+        ("cuts", "hold"), [(True, "tpad=stop=1:stop_mode=clone,"), (False, "")]
+    )
+    def test_the_last_frame_of_two_stacked_lenses_is_held_only_where_hstack_cuts_it(
+        self, clip, tmp_path, ffmpeg, monkeypatch, cuts, hold, dec
+    ):
+        """#1899: with ffmpeg 7.1 the render came out a frame short. With one that keeps the
+        frame, the held copy showed when the span ran past the end of the picture."""
+        monkeypatch.setattr(render, "hstack_cuts_last_frame", lambda: cuts)
+        monkeypatch.setattr(render, "gpu_pass_for", lambda _path: dec)
+        src = project.RenderSource("dfisheye", ("a.mp4", "b.mp4"), "dfisheye", True, True, "t")
+        path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
+        render.render_segment(clip, path, 3.0, 4.0, tmp_path / "d.mp4", src=src, work_dir=tmp_path)
+        graph = self._filter(ffmpeg[0])
+        assert f"hstack=inputs=2,{hold}v360" in graph
+
     @pytest.mark.parametrize(("rotation", "vaapi_inputs"), [(0, 2), (90, 0)])
     def test_rotated_inputs_are_not_decoded_on_vaapi(
         self, clip, tmp_path, ffmpeg, monkeypatch, rotation, vaapi_inputs
@@ -441,6 +463,21 @@ class TestRenderSegmentSendcmd:
         path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
         render.render_segment(clip, path, 3.0, 4.0, tmp_path / "v.mp4", src=src, work_dir=tmp_path)
         assert ffmpeg[0].count("-hwaccel_device") == vaapi_inputs
+
+
+@pytest.mark.parametrize(
+    ("frames", "cuts"), [(4, False), (3, True), (2, True), (0, False), (None, False)]
+)
+def test_hstack_is_checked_by_the_frames_it_gives(monkeypatch, frames, cuts):
+    """2 frames of 4 is ffmpeg 5.1 to 7.1, 4 is 9.0.2; a failed check changes nothing."""
+
+    def run(_args, timeout=None):
+        if frames is None:
+            raise FFmpegError("x")
+        return "#sar 0: 1/1\n" + "0, 0, 0, 1, 1536, 0f\n" * frames
+
+    monkeypatch.setattr(render, "run", run)
+    assert CHECK.__wrapped__() is cuts
 
 
 class TestRenderSegmentGuards:
@@ -506,7 +543,7 @@ class TestRenderSegmentGuards:
         monkeypatch.setattr(render, "probe", lambda p: media_info(duration=1.0, color_range=tag))
         self._render(clip, tmp_path)
         graph = ffmpeg[0][ffmpeg[0].index("-filter_complex") + 1]
-        assert f"setpts=PTS-STARTPTS,scale={in_range}out_range=tv,setsar=1" in graph
+        assert f"fps=30:round=down,scale={in_range}out_range=tv,setsar=1" in graph
 
     def test_a_complete_render_with_read_errors_is_kept_whole_and_warned(
         self, clip, tmp_path, monkeypatch
