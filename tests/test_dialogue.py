@@ -1185,7 +1185,8 @@ def test_a_renamed_widened_candidate_keeps_its_new_label_when_widening_is_undone
         ("Mike\u2019s Car", "mikes-car"),
         ("Grandpa Builds A Wobbly Treehouse Again", "grandpa-builds-a-wobbly"),  # no half word
         ("x" * 50, "x" * 30),  # one long word is cut
-        ("\u30c9\u30e9\u30de", "moment"),  # no Latin letters
+        ("\u30c9\u30e9\u30de", "\u30c9\u30e9\u30de"),  # any script (#1745)
+        ("\uff01\uff1f", "moment"),  # no letters
     ],
 )
 def test_a_title_slug_drops_apostrophes_and_is_cut_at_a_word(title, want):
@@ -1193,27 +1194,27 @@ def test_a_title_slug_drops_apostrophes_and_is_cut_at_a_word(title, want):
 
 
 def test_a_title_slug_takes_the_default_when_nothing_is_left():
-    assert title_slug("\u30c9\u30e9\u30de", default="") == ""
-    assert title_slug("\u30c9\u30e9\u30de", default="kept") == "kept"
+    assert title_slug("\uff01\uff1f", default="") == ""
+    assert title_slug("\uff01\uff1f", default="kept") == "kept"
 
 
-def test_a_title_with_no_latin_letters_keeps_the_label_but_shows_as_the_title(tmp_path):
+def test_a_title_in_another_script_names_the_moment_and_is_taken_back(tmp_path):
     kana = "\u30c9\u30e9\u30de"
     hl = highlights([own("h001", 20.0, 60.0)])
     scoring.nominate(hl, events_of([titled_event(100.0, 400.0, kana)]), tmp_path, [grid()])
     (nom,) = nominees(hl)
-    assert nom["dialogue_title"] == kana and nom["label"] == "dialogue-funny"  # not "moment"
+    assert nom["dialogue_title"] == kana and nom["label"] == kana
     hl = highlights([own("h001", 150.0, 60.0, end=160.0)])
     before = hl["candidates"][0]["label"]
     scoring.nominate(hl, events_of([titled_event(100.0, 180.0, kana)]), tmp_path, [grid()])
     (cand,) = hl["candidates"]
-    assert cand["dialogue_title"] == kana and cand["label"] == before
+    assert cand["dialogue_title"] == kana and cand["label"] == kana
     scoring.nominate(hl, events_of([]), tmp_path, [grid()])
     assert hl["candidates"][0]["label"] == before and "dialogue_title" not in hl["candidates"][0]
 
 
-def test_slugify_itself_is_unchanged():
-    assert slugify("Mike's Sister-in-Law", 8) == "mike-s-s"
+def test_slugify_is_cut_at_the_character_not_at_a_word():
+    assert slugify("Mike's Sister-in-Law", 8) == "mikes-si"
 
 
 def test_a_hostile_title_gives_a_safe_clip_file_name():
