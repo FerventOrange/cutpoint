@@ -1135,21 +1135,22 @@ def test_a_join_keeps_the_levels_of_an_untagged_clip(tmp_path, monkeypatch):
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("angle", [90, 180, 270])
-def test_a_join_turns_a_rotated_clip_upright_as_an_input_is(tmp_path, monkeypatch, angle):
-    """#1480: a join reads its clips in the graph (movie), whose frames come as stored."""
+@pytest.mark.parametrize("flip", [[], ["-display_hflip"]], ids=["turned", "mirrored"])
+@pytest.mark.parametrize("angle", [0, 90, 180, 270])
+def test_a_join_turns_a_rotated_clip_upright_as_an_input_is(tmp_path, monkeypatch, angle, flip):
+    """#1480: a join reads its clips in the graph (movie), whose frames come as stored. #1936: a
+    matrix that mirrors was read as its angle only, so the clip was turned or left as stored."""
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     plain, turned = tmp_path / "plain.mp4", tmp_path / "turned.mp4"
     src = "testsrc2=s=320x240:r=25:d=1"
     _ffmpeg("-f", "lavfi", "-i", src, "-c:v", "libx264", "-pix_fmt", "yuv420p", str(plain))
-    _ffmpeg("-display_rotation", str(angle), "-i", str(plain), "-c", "copy", str(turned))
+    _ffmpeg("-display_rotation", str(angle), *flip, "-i", str(plain), "-c", "copy", str(turned))
     files = [turned, plain]
     infos = [ffmpeg_utils.probe(f) for f in files]
-    if infos[0].rotation != angle:
-        pytest.skip("this ffmpeg writes no display rotation")
+    assert infos[0].mirrored == bool(flip)
     out = tmp_path / "final.mp4"
     assemble.concat_reencode(files, infos, out)
-    size = (320, 240) if angle == 180 else (240, 320)
+    size = (320, 240) if angle in (0, 180) else (240, 320)
     assert (ffmpeg_utils.probe(out).width, ffmpeg_utils.probe(out).height) == size
     got, want = _first_frame(out, *size), _first_frame(turned, *size)
     assert np.abs(got - want).mean() < 4 < np.abs(got - np.rot90(want, 2)).mean()

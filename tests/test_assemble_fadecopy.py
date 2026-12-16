@@ -383,11 +383,23 @@ def _upright_frames(path: Path) -> np.ndarray:
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("turned", [[1], [0, 1, 2]], ids=["one-clip", "all-clips"])
-def test_clips_tagged_with_a_rotation_come_out_upright(tmp_path, monkeypatch, caplog, turned):
+@pytest.mark.parametrize(
+    ("matrix", "turned", "transition"),
+    [
+        (["-display_rotation", "180"], [1], "fade"),
+        (["-display_rotation", "180"], [0, 1, 2], "fade"),
+        (["-display_vflip"], [1], "fade"),
+        (["-display_vflip"], [1], "cut"),
+    ],
+    ids=["one-clip", "all-clips", "flipped", "flipped-cut"],
+)
+def test_clips_tagged_with_a_rotation_come_out_upright(
+    tmp_path, monkeypatch, caplog, matrix, turned, transition
+):
     """#1902: clips with a 180 degree display matrix and the encoder settings of the join took
     the fast path: the copied frames lost the tag (a clip came out upside down) or kept it for
-    the re-encoded fades too (they were turned twice)."""
+    the re-encoded fades too (they were turned twice). #1936: so did a clip flipped top to
+    bottom, whose angle is 0, also when joined with cuts."""
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)  # no final.srt
     clips = export_clips(tmp_path)
@@ -395,16 +407,14 @@ def test_clips_tagged_with_a_rotation_come_out_upright(tmp_path, monkeypatch, ca
         clip = clips / f"{n + 1:03d}_m.mp4"
         plain = shutil.move(clip, tmp_path / f"plain{n}.mp4")
         subprocess.run(
-            [find_tool("ffmpeg"), "-v", "error", "-display_rotation", "180", "-i", str(plain),
-             "-c", "copy", str(clip)], check=True,
+            [find_tool("ffmpeg"), "-v", "error", *matrix, "-i", str(plain), "-c", "copy",
+             str(clip)], check=True,
         )  # fmt: skip
-        if probe(clip).rotation != 180:
-            pytest.skip("this ffmpeg writes no display rotation")
     caplog.set_level(logging.INFO)
-    new = assemble.assemble(clips, join=assemble.JoinOptions(transition="fade", fade_dur=0.25))
+    new = assemble.assemble(clips, join=assemble.JoinOptions(transition=transition, fade_dur=0.25))
     assert "stream-copied the rest" not in caplog.text
     got = _upright_frames(new)
-    start, fade = 0, 8  # 0.25 s = 8 frames
+    start, fade = 0, 8 if transition == "fade" else 0  # 0.25 s = 8 frames
     for n, clip in enumerate(sorted(clips.glob("0*.mp4"))):
         want = _upright_frames(clip)
         for j in range(fade if n else 0, len(want) - (fade if n < 2 else 0), 7):
