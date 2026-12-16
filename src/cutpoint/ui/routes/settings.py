@@ -21,7 +21,7 @@ from cutpoint.config import (
     vision_assistant_settings,
 )
 from cutpoint.ui.analysis import _flag, ui_styles
-from cutpoint.ui.common import bad
+from cutpoint.ui.common import bad, cutpoint_cmd, logger
 from cutpoint.ui.picker import folder_opener, path_picker, pick_start
 from cutpoint.ui.routes.assistant import assistant_provider, vision_provider
 from cutpoint.ui.routes.shared import proxy_error
@@ -35,6 +35,7 @@ from cutpoint.ui.settings import (
     consent_view,
     key_hosts,
     key_status,
+    missing_models_check,
     settings_view,
 )
 
@@ -78,6 +79,53 @@ def session():
         "can_reveal": folder_opener() is not None,
         "can_pick": path_picker() is not None,
     }
+
+
+# -- model files the install expects and does not have (#1718) -------------------------
+# The ``cutpoint setup`` components the page may start; the Ollama model is pulled by hand.
+SETUP_COMPONENTS = ("whisper", "panns", "visual", "voice")
+
+
+@secure.get("/models/missing")
+def missing_models():
+    """The model files this install expects and lacks (``capabilities``' ``missing_models``),
+    for the page's banner, read in a child process (it loads torch). Nothing is downloaded;
+    ``downloadable``: ``POST /models/download`` can fetch it. A check that fails or takes too
+    long reads as nothing missing: the banner is only a hint."""
+    try:
+        found = missing_models_check()
+    except RuntimeError as err:
+        logger.warning("could not check for missing model files: %s", err)
+        found = []
+    keys = ("component", "name", "size_bytes", "command", "status")
+    return {
+        "models": [
+            {**{k: m.get(k) for k in keys}, "downloadable": m.get("component") in SETUP_COMPONENTS}
+            for m in found
+        ]
+    }
+
+
+@secure.post("/models/download")
+def download_models(request: Request, body: dict[str, Any]):
+    """Run ``cutpoint setup --only <components>`` as a job. Only components the install is
+    missing now; the page asks the user to confirm first (nothing downloads on its own)."""
+    wanted = body.get("components")
+    if (
+        not isinstance(wanted, list)
+        or not wanted
+        or not all(isinstance(c, str) and c in SETUP_COMPONENTS for c in wanted)
+    ):
+        raise bad(f"components must be a list of {', '.join(SETUP_COMPONENTS)}")
+    wanted = list(dict.fromkeys(wanted))
+    try:
+        have = {m.get("component") for m in missing_models_check(low_priority=False)}
+    except RuntimeError as err:
+        raise bad(f"could not check which model files are missing: {err}", 500) from err
+    if gone := [c for c in wanted if c not in have]:
+        raise bad(f"nothing to download for {', '.join(gone)}: its model files are there", 409)
+    args = cutpoint_cmd("setup", "--only", *wanted, "--json")
+    return request.app.state.jobs.start("", "models", args).view()
 
 
 @secure.post("/pick")

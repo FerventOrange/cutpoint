@@ -194,8 +194,12 @@ The workspace is local-only and supports standard video. Source files are never 
 Insta360 X3 folders and files (`.insv`, `.lrv`) make 360 projects, analyzed and reframed as by
 the CLI ([360 video](workflows/360.md#in-the-ui)); a folder mixing 360 and regular videos is refused.
 Analysis can download a Whisper model when speech transcription first needs it, just as the
-CLI does; the UI does not run `cutpoint setup` (`cutpoint setup --only whisper` fetches the
-model ahead of time). Selecting a browser-incompatible source prepares
+CLI does. When model files the install expects are missing, the workspace shows a banner
+listing each with its size and command (the `missing_models` of `cutpoint capabilities`; checked
+once when the page loads, and Dismiss hides that list). Its Download button runs
+`cutpoint setup --only ...` for the Whisper, PANNs, CLIP and Silero parts as a job, only after
+you confirm; the Ollama model is listed with its `ollama pull` command to run yourself. Nothing
+downloads without that confirmation. Selecting a browser-incompatible source prepares
 a cached preview conversion, which may take time and extra disk space.
 
 Use `--port 8766` if the default port is occupied. Stop the server with Ctrl+C; this also stops

@@ -180,8 +180,10 @@ def _movie(info: MediaInfo, stream: str) -> str:
 # The filters that turn a clip's frames upright, as ffmpeg turns an -i input's; a movie source's
 # frames come as stored. The key is MediaInfo.rotation, counter-clockwise like ffprobe's display
 # matrix, and the frame is turned that way: 90 is cclock, and a phone's portrait clip, -90 in
-# ffprobe, is 270 and clock.
+# ffprobe, is 270 and clock. The frames keep the display matrix, which ffmpeg 7.1 writes to the
+# output, so a player would turn the joined video again (#1881): UNTAG drops it.
 UPRIGHT = {90: "transpose=cclock,", 180: "hflip,vflip,", 270: "transpose=clock,"}
+UNTAG = "sidedata=mode=delete:type=DISPLAYMATRIX,"
 
 
 def _audio_chain(
@@ -238,7 +240,13 @@ def _video_chain(
 ) -> str:
     """``[v<i>]`` from ``info``'s clip (:func:`_movie`, turned upright), or with ``from_input``
     from input ``i`` (``-i``): ``ref``'s size and rate, BT.709 (see :func:`_normalize_inputs`);
-    ``trim`` (a filter and ",") goes right after the rate."""
+    ``trim`` (a filter and ",") goes right after the rate.
+
+    The order of the filters is for ffmpeg 7.1 (#1881). Its setpts takes the frame rate off its
+    output: xfade refuses that, concat joins at no rate and tpad gives its clone no time of its
+    own. So tpad comes before a setpts and an fps after the last one, which only sets the rate
+    again (the frames are on its grid). And its scale ends the stream where the last frame
+    starts, so an fps after it drops that frame: scale comes after them."""
     w, h, fps = ref.width, ref.height, ref.fps
     color = bt709_filter(info) or (TAG_BT709 if info.color_space == "bt709" else "")
     source = f"[{i}:V:0]"
@@ -248,13 +256,14 @@ def _video_chain(
         # frame starts, an -i input where it ends, so fps would drop that frame: one clone of
         # it marks the end.
         shift = f"setpts=PTS-{info.fstart:.6f}/TB," if info.fstart else ""
-        upright = UPRIGHT.get(info.rotation, "")
-        source = f"{_movie(info, 'V')}{shift}{upright}tpad=stop=1:stop_mode=clone,"
+        upright = UPRIGHT[info.rotation] + UNTAG if info.rotation in UPRIGHT else ""
+        source = f"{_movie(info, 'V')}{upright}tpad=stop=1:stop_mode=clone,{shift}"
     return (
-        f"{source}scale={w}:{h}:force_original_aspect_ratio=decrease:out_range=tv,"
-        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},{trim}"
+        f"{source}fps={fps},setpts=PTS-STARTPTS,fps={fps},{trim}"
+        f"scale={w}:{h}:force_original_aspect_ratio=decrease:out_range=tv,"
+        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
         f"{color + ',' if color else ''}format=yuv420p,"
-        f"settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
+        f"settb=AVTB[v{i}]"
     )
 
 

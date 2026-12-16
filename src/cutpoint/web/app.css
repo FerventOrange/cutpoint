@@ -352,6 +352,16 @@ select { max-width: 100%; }
 
 .banner { padding: var(--space-2) var(--space-4); background: var(--bad-bg); color: var(--bad); border-bottom: 1px solid var(--bad-line); }
 
+/* missing model files (#1718): a quiet band like the header's, not an error */
+.models-banner { padding: var(--space-2) var(--space-4); background: var(--panel); color: var(--text); border-bottom: 1px solid var(--divider); }
+.models-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.models-title { margin: 0; font-size: var(--fs-body); font-weight: 600; }
+.models-acts { display: flex; gap: var(--space-2); }
+.models-list { margin: var(--space-1) 0 0; padding-left: var(--space-4); color: var(--muted); }
+.models-status { margin: var(--space-1) 0 0; color: var(--muted); }
+.models-status:empty { display: none; }
+.models-list code { color: var(--text); overflow-wrap: anywhere; }
+
 /* workspace */
 /* Custom properties inherit by default, so every change of --side-w or --mom-w while dragging a
    splitter would restyle all of #workspace (each sequence row and its thumbnail). Only #workspace

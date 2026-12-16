@@ -21,7 +21,7 @@ const FILM_STEP = 0.25; // seconds: filmstrip stills sit on multiples of this ti
 const FILM_EXACT = 1; // seconds: a finer grid asks for exact stills; keyframe ones would repeat the same keyframe
 const FILM_WAIT = 150; // ms the view stays still before new filmstrip stills are asked for
 const FILM_FAILS = 3; // failed stills after which a source gets no filmstrip this session
-const JOB_NAMES = { analyze: 'Analysis', edit: 'One-click edit', clips: 'Clip export', extend: 'Export extension', assemble: 'Assembly', resume: 'Resume', crashes: 'Crash detection', events: 'Closer look with vision' };
+const JOB_NAMES = { analyze: 'Analysis', edit: 'One-click edit', clips: 'Clip export', extend: 'Export extension', assemble: 'Assembly', resume: 'Resume', crashes: 'Crash detection', events: 'Closer look with vision', models: 'Model download' };
 const live = (status) => status === 'running' || status === 'cancelling'; // the job still holds the server
 // localStorage: the Export & Assembly Options the user changed, by option ({link: false, ...}); the rest keep their defaults.
 // Candidate ids (ids) are never stored: they belong to one project (A284)
@@ -4932,6 +4932,10 @@ async function pollJobs() {
     renderJobs();
     renderBusy();
     if (finished.some((j) => j.project_id === S.id)) refreshProject();
+    if (finished.some((j) => j.action === 'models')) {
+      $('#modelsStatus').textContent = 'Checking…';
+      checkModels(); // the banner lists what is still missing
+    }
     if (finished.length) loadProjects().catch(() => {}); // the list marks projects with a stopped run
     else if (heldElsewhere(S.project) && !S.heldCheck) // until the other run lets the project go; one at a time
       S.heldCheck = pollStatus().finally(() => { S.heldCheck = null; });
@@ -4949,12 +4953,13 @@ const takenOver = (n) => `${n} clip${n === 1 ? '' : 's'} taken over from the sto
 function jobLine(j) {
   const name = S.projects.find((p) => p.id === j.project_id)?.name ?? j.project_id;
   const n = JOB_NAMES[j.action] ?? j.action;
-  if (j.status === 'running') return `${n} running for ${name}`;
-  if (j.status === 'cancelling') return `${n} stopping for ${name}`;
-  if (j.status === 'completed') return `${n} finished for ${name}${j.taken_over ? `. ${takenOver(j.taken_over)}` : ''}`;
-  if (j.status === 'cancelled') return `${n} cancelled for ${name}`;
-  if (j.error_code === 'folder_busy') return `${n} did not run for ${name}: ${j.error}`; // the server's plain text
-  return `${n} failed for ${name}${j.error ? `: ${j.error}` : ''}`;
+  const on = j.project_id ? ` for ${name}` : ''; // a model download belongs to no project
+  if (j.status === 'running') return `${n} running${on}`;
+  if (j.status === 'cancelling') return `${n} stopping${on}`;
+  if (j.status === 'completed') return `${n} finished${on}${j.taken_over ? `. ${takenOver(j.taken_over)}` : ''}`;
+  if (j.status === 'cancelled') return `${n} cancelled${on}`;
+  if (j.error_code === 'folder_busy') return `${n} did not run${on}: ${j.error}`; // the server's plain text
+  return `${n} failed${on}${j.error ? `: ${j.error}` : ''}`;
 }
 
 function renderJobs() {
@@ -4981,6 +4986,74 @@ function renderJobs() {
       if (atEnd) log.scrollTop = log.scrollHeight;
     }
   }
+}
+
+// ---------- missing model files (#1718) ----------
+
+const MODELS_DISMISSED = 'cutpoint.modelsDismissed'; // localStorage: JSON array of the component:name keys the user dismissed
+
+// decimal units, as `cutpoint capabilities` and the installers say them
+const sizeText = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
+const modelSize = (n) => (n ? `about ${sizeText(n)}` : '');
+const modelKey = (m) => `${m.component}:${m.name}`;
+const dismissedModels = () => {
+  const kept = readStore(MODELS_DISMISSED, [], { json: true });
+  return Array.isArray(kept) ? kept : []; // an older or odd value: nothing dismissed
+};
+
+/** Ask the server which model files the install lacks (once per page load and after a download job); the banner shows them unless each was dismissed (a new one shows it again; a shorter list stays hidden). Never throws. */
+async function checkModels() {
+  let models = [];
+  try {
+    ({ models } = await api('/api/models/missing'));
+  } catch {
+    $('#modelsStatus').textContent = ''; // only a hint: the banner stays as it was
+    return;
+  }
+  S.missingModels = models;
+  $('#modelsStatus').textContent = '';
+  const box = $('#modelsBanner');
+  const kept = dismissedModels();
+  const show = models.some((m) => !kept.includes(modelKey(m)));
+  if (show) {
+    $('#modelsMissing').replaceChildren(...models.map((m) => h('li', {},
+      `${m.name}: ${[modelSize(m.size_bytes), m.status === 'unreachable' ? 'Ollama did not answer' : ''].filter(Boolean).join(', ') || 'download size not known'}. Command: `,
+      h('code', {}, m.command))));
+    $('#modelsDownload').hidden = !models.some((m) => m.downloadable);
+    $('#modelsDownload').disabled = false;
+  }
+  box.hidden = !show;
+}
+
+async function downloadModels() {
+  const todo = (S.missingModels ?? []).filter((m) => m.downloadable);
+  if (!todo.length) return;
+  const total = todo.reduce((n, m) => n + (m.size_bytes ?? 0), 0);
+  const ok = await confirmAction(
+    'Download model files?',
+    `Cutpoint will run ${todo.map((m) => m.command).join(' and ')}: ${todo.map((m) => m.name).join(', ')}${total ? `, about ${sizeText(total)} in all` : ''}. It runs as a job; you can stop it from Jobs.`,
+    'Download',
+    false,
+  );
+  if (!ok) return;
+  const btn = $('#modelsDownload');
+  btn.disabled = true;
+  $('#modelsStatus').textContent = 'Checking…'; // the server looks at what is missing first
+  try {
+    await api('/api/models/download', { method: 'POST', body: { components: todo.map((m) => m.component) } });
+  } catch (e) {
+    btn.disabled = false;
+    $('#modelsStatus').textContent = '';
+    return fail(e);
+  }
+  $('#modelsStatus').textContent = 'Downloading model files. Progress is in Jobs.';
+  pollJobs();
+}
+
+function dismissModels() {
+  writeStore(MODELS_DISMISSED, [...new Set([...dismissedModels(), ...(S.missingModels ?? []).map(modelKey)])]);
+  $('#modelsBanner').hidden = true;
+  $('#momentsTitle').focus(); // the focused button is gone
 }
 
 // ---------- settings ----------
@@ -5140,6 +5213,8 @@ function bindSettings() {
   gear.append(icon('gear'));
   gear.addEventListener('click', oneAtATime(openSettings));
   d.addEventListener('close', () => gear.focus());
+  $('#modelsDownload').addEventListener('click', oneAtATime(downloadModels));
+  $('#modelsDismiss').addEventListener('click', dismissModels);
   $('#setTheme').addEventListener('change', (e) => setTheme(e.target.value));
   $('#setDelete').addEventListener('click', oneAtATime(deleteProject));
   const undo = () => {
@@ -5713,6 +5788,7 @@ async function main() {
   if (first) await openProject(first.id);
   else renderAll(true);
   pollJobs();
+  checkModels(); // once, not awaited: the page never waits on it
 }
 
 main();
