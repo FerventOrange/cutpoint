@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from cutpoint import paths
+from cutpoint import capabilities, extras, paths
 from cutpoint.assistant import cliproxy
 from cutpoint.assistant import keys as ai_keys
 from cutpoint.assistant import providers as ai_providers
@@ -21,7 +21,7 @@ from cutpoint.config import (
     vision_assistant_settings,
 )
 from cutpoint.ui.analysis import _flag, ui_styles
-from cutpoint.ui.common import bad
+from cutpoint.ui.common import bad, cutpoint_cmd, logger
 from cutpoint.ui.picker import folder_opener, path_picker, pick_start
 from cutpoint.ui.routes.assistant import assistant_provider, vision_provider
 from cutpoint.ui.routes.shared import proxy_error
@@ -78,6 +78,49 @@ def session():
         "can_reveal": folder_opener() is not None,
         "can_pick": path_picker() is not None,
     }
+
+
+# -- model files the install expects and does not have (#1718) -------------------------
+# The ``cutpoint setup`` components the page may start; the Ollama model is pulled by hand.
+SETUP_COMPONENTS = ("whisper", "panns", "visual", "voice")
+
+
+@secure.get("/models/missing")
+def missing_models():
+    """The model files this install expects and lacks (``capabilities``' ``missing_models``),
+    for the page's banner. Nothing is downloaded; ``downloadable``: ``POST /models/download``
+    can fetch it. A check that fails reads as nothing missing: the banner is only a hint."""
+    try:
+        found = capabilities.missing_models(extras.edition())
+    except Exception:
+        logger.exception("could not check for missing model files")
+        found = []
+    keys = ("component", "name", "size_bytes", "command", "status")
+    return {
+        "models": [
+            {**{k: m.get(k) for k in keys}, "downloadable": m.get("component") in SETUP_COMPONENTS}
+            for m in found
+        ]
+    }
+
+
+@secure.post("/models/download")
+def download_models(request: Request, body: dict[str, Any]):
+    """Run ``cutpoint setup --only <components>`` as a job. Only components the install is
+    missing now; the page asks the user to confirm first (nothing downloads on its own)."""
+    wanted = body.get("components")
+    if (
+        not isinstance(wanted, list)
+        or not wanted
+        or not all(isinstance(c, str) and c in SETUP_COMPONENTS for c in wanted)
+    ):
+        raise bad(f"components must be a list of {', '.join(SETUP_COMPONENTS)}")
+    wanted = list(dict.fromkeys(wanted))
+    have = {m["component"] for m in capabilities.missing_models(extras.edition())}
+    if gone := [c for c in wanted if c not in have]:
+        raise bad(f"nothing to download for {', '.join(gone)}: its model files are there", 409)
+    args = cutpoint_cmd("setup", "--only", *wanted, "--json")
+    return request.app.state.jobs.start("", "models", args).view()
 
 
 @secure.post("/pick")

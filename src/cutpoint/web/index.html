@@ -40,6 +40,19 @@
 
   <div id="banner" class="banner" role="alert" hidden></div>
 
+  <!-- Model files the install expects and lacks (#1718): checked once after the page loads; Download asks first -->
+  <section id="modelsBanner" class="models-banner" aria-labelledby="modelsBannerTitle" hidden>
+    <div class="models-head">
+      <h2 id="modelsBannerTitle" class="models-title">Model files are missing</h2>
+      <div class="models-acts">
+        <button type="button" id="modelsDownload" class="btn small primary">Download…</button>
+        <button type="button" id="modelsDismiss" class="btn small">Dismiss</button>
+      </div>
+    </div>
+    <ul id="modelsMissing" class="models-list"></ul>
+    <p id="modelsStatus" class="vh" role="status"></p>
+  </section>
+
   <main id="workspace">
     <section class="col moments" id="moments" aria-labelledby="momentsTitle">
       <div class="col-head">
