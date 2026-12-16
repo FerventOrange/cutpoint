@@ -82,6 +82,7 @@ from cutpoint.encode import (
     has_soxr,
     limiter_chain,
     video_complete,
+    warn_if_unread,
 )
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
@@ -459,6 +460,8 @@ def render_segment(
     Raises:
         FFmpegError: If ffmpeg fails with and without GPU decoding.
     """
+    from cutpoint.config import remap_source  # noqa: PLC0415
+
     src = src or resolve_source(clip)
     cmd_every = int(cmd_every or pano_cmd_every())
     # Start on a frame, so the audio seek matches the first video frame.
@@ -482,6 +485,11 @@ def render_segment(
         text, got = _render_checked(runs, part, out.name, start, end)
     el = time.perf_counter() - t0
     read_err = _read_error(text, got, start, end, out.name, [clip.source, *src.inputs])
+    if runs.sound.silent:
+        heard = probe(remap_source(clip.source))
+        last = read_err["end"] if read_err else end
+        tracks = (0,) if heard.audio_streams else ()
+        warn_if_unread(out.name, Path(clip.source), heard, start, last, tracks)
     if runs.prog is not None:
         runs.prog.done()
     return {

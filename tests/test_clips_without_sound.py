@@ -1,4 +1,5 @@
-"""Clips without any sound in their range get a silent track as long as the clip (#1955), and a
+"""Clips without any sound in their range get a silent track as long as the clip and the picture
+they have with sound (#1955), a warning tells when the sound there could not be read, and a
 damaged spot is noticed although that track has full length (#1952). ffmpeg 7 and later fail on
 such a clip, 6.1 leaves the audio stream out: the tests run as the ffmpeg here does and with
 :func:`as_ffmpeg_7`."""
@@ -15,7 +16,7 @@ import numpy as np
 import pytest
 
 from conftest import media_info, needs_ffmpeg
-from cutpoint import assemble, encode, ffmpeg_utils
+from cutpoint import assemble, encode, ffmpeg_utils, jsonout
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import VideoEncoder, decode_pcm, find_tool, probe
 from cutpoint.pano import project, render
@@ -183,26 +184,6 @@ def test_a_clip_with_sound_is_exported_once_as_before(source, tmp_path, runs):
 
 
 @needs_ffmpeg
-def test_sound_that_cannot_be_decoded_is_silence(source, tmp_path, runs):
-    src = source("ts", (0.0, LENGTH))
-    packets = ffmpeg_utils.ffprobe_json(src, entries="packet=pos", streams="a:0")["packets"]
-    data = bytearray(src.read_bytes())
-    pid = data[int(packets[0]["pos"]) + 1] & 0x1F, data[int(packets[0]["pos"]) + 2]
-    for at in range(0, len(data), 188):  # the audio's TS packets lose what they carry
-        if (data[at + 1] & 0x1F, data[at + 2]) == pid and not data[at + 1] & 0x40:
-            data[at + 4 : at + 188] = bytes(184)
-        elif (data[at + 1] & 0x1F, data[at + 2]) == pid:
-            data[at + 40 : at + 188] = bytes(148)
-    bad, out = tmp_path / "bad.ts", tmp_path / "clip.mp4"
-    bad.write_bytes(data)
-
-    rec = _export(bad, out)
-
-    assert rec is None or rec["failure_time"] is None
-    _check_silent(out, 2.0)
-
-
-@needs_ffmpeg
 @pytest.mark.parametrize("how", ["copy", "encode", "crossfade"])
 def test_a_silent_clip_joins_with_others(source, tmp_path, runs, how):
     src = source("mp4", (0.0, 4.0))
@@ -230,6 +211,170 @@ def test_a_silent_clip_joins_with_others(source, tmp_path, runs, how):
 @needs_ffmpeg
 def test_the_loudness_of_a_span_without_sound_has_no_blocks(source):
     assert ffmpeg_utils.clip_momentary(source("mp4", (0.0, 4.0)), 1, 5.0, 2.0) == []
+
+
+# --- the picture of a silent clip --------------------------------------------------------------
+
+
+def _gray(path: Path, *pre: str) -> np.ndarray:
+    args = [find_tool("ffmpeg"), "-v", "error", *pre, "-i", str(path), "-map", "0:V:0"]
+    args += ["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+    data = subprocess.run(args, check=True, capture_output=True).stdout
+    return np.frombuffer(data, np.uint8).reshape(-1, 48, 64).astype(np.int16)
+
+
+def _check_picture(src: Path, out: Path, start: float) -> None:
+    """Each frame of ``out`` is the one ``src`` shows then, give or take the rounding to
+    frames."""
+    frames, got = _gray(src), _gray(out)
+    times = probe(src).vstart + np.arange(len(frames)) / FMT.fps
+    assert len(got) >= 49
+    off = []
+    for n, frame in enumerate(got):
+        near = np.abs(frames - frame).mean(axis=(1, 2)).argmin()
+        off.append(times[near] - start - n / FMT.fps)
+    assert np.abs(off).max() < 0.1, np.round(off, 2)
+
+
+def _moving(out: Path, audio: float, video: float, sound: float, *extra: str) -> Path:
+    """A recording of bars that move all the time, every frame a keyframe (a read of an MPEG-TS may
+    start at the one after the seek); ``audio`` and ``video`` (s) are their starts, ``sound`` the
+    length of the audio."""
+    args = [find_tool("ffmpeg"), "-v", "error", "-y", "-itsoffset", str(video)]
+    args += ["-f", "lavfi", "-i", f"color=black:s=64x48:r=25:d={LENGTH}"]
+    args += ["-itsoffset", str(audio), "-f", "lavfi", "-i", f"sine=d={sound}:sample_rate=48000"]
+    bars = "lum='if(lt(X,mod(N,64)),220,30)*lt(Y,24)+if(lt(X,mod(N/8,64)),220,30)*gte(Y,24)'"
+    args += ["-map", "0", "-map", "1", "-vf", f"geq={bars}:cb=128:cr=128", "-g", "1"]
+    args += ["-pix_fmt", "yuv420p", "-b:v", "1M"]
+    codecs = ("mpeg2video", "mp2") if out.suffix == ".mpg" else ("libx264", "aac")
+    args += ["-c:v", codecs[0], "-c:a", codecs[1], *extra, str(out)]
+    subprocess.run(args, check=True)
+    return out
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(("audio", "video"), [(0.0, 0.5), (0.7, 0.0)], ids=["before", "after"])
+@pytest.mark.parametrize("ext", ["ts", "wrapped.ts", "mpg", "mp4", "mkv"])
+def test_a_silent_clip_shows_the_frames_of_its_range(tmp_path, runs, ext, audio, video):
+    """In an MPEG-TS/PS also when the audio, which the silent run does not use, starts first; the
+    33 bits of the wrapped clock end 4 s into the file."""
+    extra = ("-output_ts_offset", f"{2**33 / 90000 - 4:.3f}") if ext == "wrapped.ts" else ()
+    src = _moving(tmp_path / f"src.{ext}", audio, video, 3.0, *extra)
+    for start in (5.6, 8.0):
+        out = tmp_path / "clip.mp4"
+        assert _export(src, out, (start, start + 2)) is None
+        _check_silent(out, 2.0)
+        _check_picture(src, out, start)
+
+
+# --- sound that cannot be read -----------------------------------------------------------------
+
+
+def _damage(src: Path, start: float = -1.0, end: float = 99.0) -> Path:
+    """``src`` with its audio packets between ``start`` and ``end`` (s) damaged so that none can
+    be decoded."""
+    fstart = probe(src).fstart
+    data = bytearray(src.read_bytes())
+    entries = "packet=pos,size,pts_time"
+    packets = ffmpeg_utils.ffprobe_json(src, entries=entries, streams="a:0")["packets"]
+    picked = [p for p in packets if "pts_time" in p and "pos" in p]
+    picked = [p for p in picked if start <= float(p["pts_time"]) - fstart < end]
+    if src.suffix == ".ts":
+        first = int(packets[0]["pos"])
+        pid = data[first + 1] & 0x1F, data[first + 2]
+        spots = [int(p["pos"]) for p in picked]
+        for at in range(min(spots), len(data) if end > LENGTH else max(spots), 188):
+            if (data[at + 1] & 0x1F, data[at + 2]) == pid:  # keeps the header with the time
+                keep = 40 if data[at + 1] & 0x40 else 4
+                data[at + keep : at + 188] = bytes(188 - keep)
+    else:
+        for p in picked:  # a frame with more bands than AAC has
+            at, size = int(p["pos"]), int(p["size"])
+            at += 4 if src.suffix == ".mkv" else 0  # the block's header
+            data[at : at + size] = b"\x01" + b"\xff" * (size - 1)
+    out = src.with_stem(f"{src.stem}-damaged-{start:g}")
+    out.write_bytes(data)
+    return out
+
+
+@pytest.fixture
+def unread(caplog):
+    """``unread(export)``: the clip warnings of ``export()``, the same in the log and --json."""
+
+    def get(export) -> list[dict]:
+        caplog.clear()
+        with jsonout.run("clips") as res:
+            export()
+        found = [w for w in res.warnings if w["code"] == "sound_unreadable"]
+        logged = [r.getMessage() for r in caplog.records if "could not be read" in r.getMessage()]
+        assert logged == [w["message"] for w in found]
+        return found
+
+    return get
+
+
+def _unread_warning(clip: str, src: Path) -> dict:
+    message = f"{clip} is silent: its sound in {src.name} could not be read"
+    return {"code": "sound_unreadable", "message": message, "files": [str(src)]}
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("where", [(), (4.0, 9.0)], ids=["everywhere", "in the clip"])
+@pytest.mark.parametrize("ext", ["ts", "mp4", "mkv"])
+def test_sound_that_cannot_be_read_is_silence_with_a_warning(tmp_path, runs, unread, ext, where):
+    """ffmpeg knows no sample rate of the TS damaged everywhere."""
+    src = _damage(_moving(tmp_path / f"src.{ext}", 0.0, 0.5, LENGTH), *where)
+    out = tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out, (5.6, 7.6))) == [_unread_warning("clip.mp4", src)]
+    _check_silent(out, 2.0)
+    _check_picture(src, out, 5.6)
+
+
+@needs_ffmpeg
+def test_a_clip_with_a_little_readable_sound_has_sound(source, monkeypatch):
+    """Also where ffmpeg fails above its limit of decoding errors; 6.1 does only when nothing can
+    be decoded, so the limit is applied here."""
+
+    def run(args, **kw):
+        text = ffmpeg_utils.run(args, **kw)
+        if "-max_error_rate" not in args:
+            raise FFmpegError("Decode error rate 0.98 exceeds maximum 0.666667")
+        return text
+
+    monkeypatch.setattr(encode, "run", run)
+    src = _damage(_damage(source("mp4", (0.0, LENGTH)), -1.0, 6.7), 6.9)
+    for end, sound in ((7.0, True), (6.5, False)):
+        inputs = ["-ss", "5", "-t", str(end - 5), "-i", str(src)]
+        assert encode.has_sound(inputs, f"[0:a:0]{encode.A_FMT}[a]", video=True) is sound
+
+
+@needs_ffmpeg
+def test_a_trimmed_clip_with_unreadable_sound_is_warned_about_once(source, tmp_path, runs, unread):
+    src = _cut_off(_damage(source("mp4", (0.0, LENGTH))), CUT)
+    out = tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out, (5.0, 10.0))) == [_unread_warning("clip.mp4", src)]
+    assert probe(out).vduration < 3.2
+    assert len(runs) > 2
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["ts", "mp4", "mkv"])
+def test_no_warning_where_the_recording_has_no_sound(source, tmp_path, runs, unread, ext):
+    out = tmp_path / "clip.mp4"
+    src = source(ext, (6.5, 8.0))
+    for clip in ((1.0, 3.0), (4.4, 6.4), (8.2, 10.2), (10.0, 12.0)):
+        assert unread(lambda clip=clip: _export(src, out, clip)) == []
+        _check_silent(out, 2.0)
+    assert unread(lambda: _export(src, out, (6.0, 8.0))) == []
+    assert unread(lambda: _export(source(ext), out)) == []
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["mp4", "mkv"])
+def test_no_warning_in_a_gap_of_the_sound(tmp_path, runs, unread, ext):
+    parts = "between(t,0,3)+between(t,9,12)"
+    src = _make(tmp_path / f"gap.{ext}", ((0.0, LENGTH),), "-af", f"aselect='{parts}'")
+    assert unread(lambda: _export(src, tmp_path / "clip.mp4")) == []
 
 
 # --- a damaged spot ----------------------------------------------------------------------------
@@ -365,6 +510,30 @@ NVENC_FAILED = (
 )
 
 
+def test_unreadable_sound_is_warned_about_once_when_the_gpu_encoder_fails(
+    gpu, monkeypatch, tmp_path, unread
+):
+    results = [NVENC_FAILED, NVENC_FAILED, None]
+    export, calls = _fake(monkeypatch, tmp_path, results, sound=False)
+    packets = [{"stream_index": 1, "pts_time": "1.0", "flags": "K__"}]
+    streams = [{"index": 0, "codec_type": "video"}, {"index": 1, "codec_type": "audio"}]
+    monkeypatch.setattr(
+        encode, "ffprobe_json", lambda *_a, **_k: {"streams": streams, "packets": packets}
+    )
+    assert unread(export) == [_unread_warning("clip.mp4", tmp_path / "src.mp4")]
+    assert len(calls) == 3
+    packets[0]["flags"] = "KD_"  # cut away by an edit list
+    monkeypatch.setattr(encode, "run", lambda args, **_kw: _empty_then_silent(args))
+    assert unread(export) == []
+
+
+def _empty_then_silent(args) -> str:
+    if encode.SILENCE not in args:
+        raise FFmpegError(EMPTY_AUDIO)
+    Path(args[-1]).write_bytes(b"x")
+    return ""
+
+
 def test_a_failed_gpu_encoder_never_silences_a_clip_with_sound(gpu, monkeypatch, tmp_path):
     """Its messages end as those of empty audio do."""
     export, calls = _fake(monkeypatch, tmp_path, [NVENC_FAILED, None], sound=True)
@@ -412,6 +581,25 @@ def test_a_360_clip_after_the_sound_is_silent(source, tmp_path, runs, fade, peak
     assert rec["read_error"] is None
     _check_silent(out, 2.0)
     assert len(runs) == 2
+    video = [r[: r.index("-i") + 2] for r in runs]  # an input of its own: placed as with sound
+    assert video[0] == video[1]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("where", [(), (4.0, 9.0)], ids=["everywhere", "in the clip"])
+def test_a_360_clip_with_unreadable_sound_is_silent_with_a_warning(
+    source, tmp_path, runs, unread, where
+):
+    src, out = _damage(source("mp4", (0.0, LENGTH)), *where), tmp_path / "clip.mp4"
+    assert unread(lambda: _render(src, out, *CLIP)) == [_unread_warning("clip.mp4", src)]
+    _check_silent(out, 2.0)
+
+
+@needs_ffmpeg
+def test_no_360_warning_where_the_recording_has_no_sound(source, tmp_path, runs, unread):
+    out = tmp_path / "clip.mp4"
+    for spans in ((), ((0.0, 4.0),)):
+        assert unread(lambda spans=spans: _render(source("mp4", *spans), out, *CLIP)) == []
 
 
 @needs_ffmpeg

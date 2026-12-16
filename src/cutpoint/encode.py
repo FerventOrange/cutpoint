@@ -25,13 +25,17 @@ from cutpoint.ffmpeg_utils import (
     READ_ERROR_RE,
     MediaInfo,
     VideoEncoder,
+    audio_clock_args,
     decode_raw,
     encode_with_fallback,
     ffmpeg_filters,
+    ffprobe_json,
     has_soxr,
     mix_head,
     probe,
     run,
+    sample_rates,
+    ts_clock,
     video_end,
 )
 
@@ -509,8 +513,11 @@ def audio_fade_filter(
 
 
 # ffmpeg 7 and later fail when a clip has no sound in its range; 6.1 leaves the stream out (#1955).
-# Any failure before the first packet ends with these lines too, e.g. a GPU encoder's.
-_EMPTY_STREAM_RE = re.compile(r"Could not open encoder before EOF|received no packets")
+# Any failure before the first packet ends with these lines too, e.g. a GPU encoder's. Every
+# version also fails when it can decode none of the packets there.
+_EMPTY_STREAM_RE = re.compile(
+    r"Could not open encoder before EOF|received no packets|Decode error rate \S+ exceeds"
+)
 
 
 @dataclass
@@ -541,13 +548,50 @@ def has_sound(inputs: list[str], af: str, video: bool = False) -> bool:
     input arguments). True when ffmpeg fails for another reason than empty audio. ``video``:
     the export reads input 0's video too, so this does: in an MPEG-TS the clip's place depends
     on the streams read (:data:`~cutpoint.ffmpeg_utils.TS_CONTAINERS`)."""
-    args = ["ffmpeg", "-v", "error", *inputs, "-filter_complex", af, "-map", "[a]"]
+    args = ["ffmpeg", "-v", "error", "-max_error_rate", "1", *inputs]
+    args += ["-filter_complex", af, "-map", "[a]"]
     args += ["-map", "0:V:0", "-c:v", "copy"] if video else []
     try:
         out = run([*args, "-frames:a", "1", "-f", "framecrc", "-"])
     except FFmpegError as err:
         return not _EMPTY_STREAM_RE.search(str(err))
     return re.search(r"(?m)^0,", out) is not None
+
+
+# Audio packets this close (s) to the ends of a clip do not tell that its sound is unreadable:
+# the first ones of a track or after a seek decode to nothing in some codecs
+UNREAD_EDGE_S = 0.2
+
+
+def warn_if_unread(
+    name: str, src: Path, info: MediaInfo, start: float, end: float, tracks: Sequence[int]
+) -> None:
+    """Warn that the clip ``name``, ``start``-``end`` of ``src`` (``info``: of the file read for
+    it), is silent because its sound could not be read: for a clip that got silence as no sample
+    of the audio ``tracks`` was decoded, when they have packets there. A failed check is only
+    logged (DEBUG)."""
+    if not tracks:
+        return
+    first, last = info.fstart + start, info.fstart + end
+    try:  # every stream: with the audio alone, a read after its end goes on to the file's end
+        data = ffprobe_json(
+            info.path,
+            entries="stream=index,codec_type:packet=stream_index,pts_time,flags",
+            options=("-read_intervals", f"{first:.3f}%{last:.3f}"),
+        )
+    except (FFmpegError, OSError) as err:
+        logger.debug("%s: audio packets not checked: %s", name, err)
+        return
+    audio = [s["index"] for s in data.get("streams", []) if s.get("codec_type") == "audio"]
+    used = {audio[i] for i in tracks if i < len(audio)}
+    if any(
+        p.get("stream_index") in used
+        and "D" not in p.get("flags", "")  # cut away by the file's edit list
+        and first + UNREAD_EDGE_S <= float(p.get("pts_time", "-inf")) <= last - UNREAD_EDGE_S
+        for p in data.get("packets", [])
+    ):
+        message = f"{name} is silent: its sound in {src.name} could not be read"
+        jsonout.log_warn("sound_unreadable", message, [src], logger=logger)
 
 
 def video_complete(sources: Iterable[MediaInfo], start: float, end: float, got: float) -> bool:
@@ -912,10 +956,29 @@ def _source_audio(
     audio = None if info.audio_duration is None else min(end, info.audio_duration) - start
     # several tracks are summed (e.g. ShadowPlay game + mic), duplicates left out, each on the
     # clock first so a track that starts later keeps its delay (mix_head, #1724)
-    length = info.audio_duration or info.duration
-    tracks = export_tracks(src, info.audio_streams, length, (start, dur))
+    tracks = _clip_tracks(src, info, start, end)
     af = f"{mix_head(tracks)}{_audio_chain(dur, audio_fade, audio, peaks)}[a]"
     return ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(src)], af
+
+
+def _clip_tracks(src: Path, info: MediaInfo, start: float, end: float) -> tuple[int, ...]:
+    """The audio tracks a clip mixes (:func:`~cutpoint.audio_tracks.export_tracks`)."""
+    length = info.audio_duration or info.duration
+    return export_tracks(src, info.audio_streams, length, (start, end - start))
+
+
+def _silent_place(src: Path, info: MediaInfo, start: float, end: float) -> tuple[list[str], str]:
+    """Output arguments and a video filter prefix that give a clip with silence the picture it
+    has with the source's audio: ffmpeg places the video of an MPEG-TS/PS by the streams it
+    reads, and 6.1 puts it later when the audio starts first and is not read."""
+    if not (info.audio_streams and ts_clock(info)):
+        return [], ""
+    tracks, rates = _clip_tracks(src, info, start, end), sample_rates(src)
+    if all(i < len(rates) and rates[i] for i in tracks):
+        return audio_clock_args(tracks), ""
+    # Not to be read without decoding: placed by the file's own timestamps. Only then, as ffmpeg
+    # does not follow a jump of the timestamps with them.
+    return ["-copyts"], f"setpts=PTS-({info.fstart + round(start, 3):.6f})/TB,"
 
 
 def _audio_chain(dur: float, audio_fade: float, audio: float | None, peaks: str) -> str:
@@ -960,15 +1023,17 @@ def _encode(
 ) -> str:
     """One ffmpeg run of :func:`_export` with ``enc``; ``silent``: with silence as audio."""
     dur = end - start
+    place = ""
     if silent or info.audio_streams == 0:
+        read, place = _silent_place(src, info, start, end)
         inputs = ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(src)]
-        inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", SILENCE]
+        inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", SILENCE, *read]
         af = f"[1:a]{_audio_chain(dur, audio_fade, None, peaks)}[a]"
     else:
         inputs, af = _source_audio(src, info, start, end, audio_fade, peaks)
     color = bt709_filter(info)
     chain = ",".join(f for f in (color, grade.filter() if grade else "") if f)
-    vf = f"[0:V:0]{enc.chain(fmt.video_filter(vertical, crop, chain))}[v]"
+    vf = f"[0:V:0]{place}{enc.chain(fmt.video_filter(vertical, crop, chain))}[v]"
     args = [
         "ffmpeg",
         "-y",
@@ -1022,7 +1087,8 @@ def export_clip_checked(
     ffmpeg printed read-error lines (it is complete; the messages are recorded).
     If it is still short, the clip is re-encoded to end just before the failure so it
     ends cleanly instead of with mismatched audio/video. A clip with a silent track made for it
-    is judged by its video (:func:`video_complete`). Every attempt writes to
+    is judged by its video (:func:`video_complete`), and :func:`warn_if_unread` tells when its
+    sound could not be read. Every attempt writes to
     the temporary name; ``out`` only appears with the final result.
 
     Returns:
@@ -1031,10 +1097,15 @@ def export_clip_checked(
         ``failure_time`` is None when the clip is complete (``end`` is the requested end);
         otherwise the clip was trimmed to ``end``.
     """
+    sound = ClipSound()
     with folders.atomic_output(out) as part:
-        return _export_checked(
-            src, info, start, end, part, fmt, vertical, crop, audio_fade, out, peaks, grade
+        rec = _export_checked(
+            src, info, start, end, part, fmt, vertical, crop, audio_fade, out, peaks, grade, sound
         )
+    if sound.silent and info.audio_streams:
+        end = rec["end"] if rec else end
+        warn_if_unread(out.name, src, info, start, end, _clip_tracks(src, info, start, end))
+    return rec
 
 
 def _export_checked(
@@ -1050,11 +1121,13 @@ def _export_checked(
     out: Path,
     peaks: str = "",
     grade: Grade | None = None,
+    sound: ClipSound | None = None,
 ) -> dict[str, Any] | None:
-    """:func:`export_clip_checked` writing to ``part``; ``out`` names the clip in logs."""
+    """:func:`export_clip_checked` writing to ``part``; ``out`` names the clip in logs and
+    ``sound`` is told whether it got silence."""
     expected = end - start
+    sound = sound or ClipSound()
     messages: list[str] = []
-    sound = ClipSound()
     for attempt in (1, 2):
         text = _export(
             src, info, start, end, part, fmt, vertical, crop, audio_fade, out.name, peaks, grade,
