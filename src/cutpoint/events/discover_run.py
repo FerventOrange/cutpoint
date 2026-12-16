@@ -199,7 +199,9 @@ class DiscoverRun:
     def _made_only_from(self, key: str, s: Any) -> bool:
         """Whether this project's discovery of ``key`` read frames of source ``s`` only
         (:meth:`_made_from`); False when that is not known."""
-        ids = discover.proposal_frames(self.project / "discovery" / key / "proposal.json")
+        ids = discover.proposal_frames(
+            hud.key_path(self.project / "discovery", key) / "proposal.json"
+        )
         prefix = f"{discover.src_key(s)}@"
         return bool(ids) and all(str(i).startswith(prefix) for i in ids)
 
@@ -605,7 +607,7 @@ class DiscoverRun:
         try:
             proposal = discover.discover_regions(
                 srcs,
-                self.project / "discovery" / game,
+                hud.key_path(self.project / "discovery", game),
                 game,
                 self.params,
                 on_frame=functools.partial(self._on_frame, gi, first) if keep is None else None,
@@ -663,7 +665,7 @@ class DiscoverRun:
     ) -> dict[str, Any]:
         """The record of a discovery of ``game`` in ``out`` (``again``: a re-cluster, whose
         time adds to the first's)."""
-        folder = self.project / "discovery" / game
+        folder = hud.key_path(self.project / "discovery", game)
         rec: dict[str, Any] = {
             "proposal": str(folder / "proposal.json"),
             "overlay": str(folder / "overlay.jpg"),
@@ -1054,7 +1056,7 @@ class DiscoverRun:
         if mapped is not None and not vision_map.stale_empty_map(mapped):
             return None  # another run topped it up meanwhile
         ids = set(disc.get("frames") or [])
-        folder = self.project / "discovery" / game
+        folder = hud.key_path(self.project / "discovery", game)
         recs = discover.read_ocr_samples(folder / "ocr.jsonl")
         # the records carry no picture: give a letterboxed source's its own, as the main pass does
         picked = discover._add_pictures(
@@ -1126,7 +1128,7 @@ class DiscoverRun:
         else:
             folder = cutpoint_paths.presets_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        target = folder / f"{check_game_key(game)}.json"
+        target = hud.key_path(folder, check_game_key(game), ".json")
         old = cache.load_json(target) if target.is_file() else None
         if isinstance(old, dict) and hud.stale_mapping(old):
             # a preset made with an older frame mapping: keep it aside and carry over what
@@ -1186,13 +1188,13 @@ class DiscoverRun:
         got: dict[str, list[dict[str, Any]]] = {}
         ids = set(((proposal or {}).get("discovery") or {}).get("frames") or [])
         if ids:
-            folder = self.project / "discovery" / game
+            folder = hud.key_path(self.project / "discovery", game)
             recs = [f for f in discover.read_ocr_samples(folder / "ocr.jsonl") if f["id"] in ids]
             got = self._per_source(discover._add_pictures(recs, srcs, folder / "frames"), srcs)
         need = [s for s in tested if len(got.get(str(s.path), [])) < game_fit.TOP_UP_FRAMES]
         if need:
             logger.debug("HUD fit check for %r: sampling %d source(s)", game, len(need))
-            folder = self.project / "discovery" / "_fit" / game
+            folder = hud.key_path(self.project / "discovery" / "_fit", game)
             try:
                 recs = game_fit.sample_frames(need, folder, self.params, make_engine=self.make_ocr)
                 recs = discover._add_pictures(recs, need, folder / "frames")
@@ -1234,7 +1236,7 @@ class DiscoverRun:
         ``proposal.json`` has that ref, every record and saved frame is still there, of this
         frame mapping, and of a source of this run. None otherwise, or with too little
         evidence."""
-        folder = self.project / "discovery" / game
+        folder = hud.key_path(self.project / "discovery", game)
         prop = cache.load_json(folder / "proposal.json")
         disc = prop.get("discovery") if isinstance(prop, dict) else None
         if not isinstance(disc, dict) or disc.get("fit_ref") != ref:
@@ -1289,7 +1291,9 @@ class DiscoverRun:
         """Whether the preset ``key`` was discovered from source ``s``: the OCR records of
         this project's ``discovery/<key>/proposal.json`` (an installed preset keeps none,
         A647); False when that file is missing or unreadable."""
-        ids = discover.proposal_frames(self.project / "discovery" / key / "proposal.json")
+        ids = discover.proposal_frames(
+            hud.key_path(self.project / "discovery", key) / "proposal.json"
+        )
         prefix = f"{discover.src_key(s)}@"
         return isinstance(ids, list) and any(str(i).startswith(prefix) for i in ids)
 
