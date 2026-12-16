@@ -79,7 +79,7 @@ refreshed once from the project's discovery frames, or else compared in referenc
 where that game is the majority; it adds only the check's reference to the preset, made from the
 sources that fit.
 
-For a game without a preset, `analyze` (`gaming` and `funny` styles) and `events` run region discovery automatically; `analyze` logs `first run for <game>: discovering HUD regions`, which can take several minutes on CPU OCR. It samples bursts of
+For a game without a preset, `analyze` (`gaming` and `funny` styles) and `events` run region discovery automatically on its gameplay footage; footage that is not gameplay gets none unless `--discover-regions` or `--game` is given; `analyze` logs `first run for <game>: discovering HUD regions`, which can take several minutes on CPU OCR. It samples bursts of
 frames, finds text that changes quickly (kill feeds, banners, notices), ignores static HUD and
 world text, and writes a proposal to `<project>\discovery\<game>\` (`proposal.json`, `overlay.jpg`)
 and installs it as a preset. A stack of score popups (30% or more of its rows a "+" number alone,
