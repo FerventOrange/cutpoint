@@ -137,6 +137,23 @@ def test_views_cache_follows_the_forward_axis(home, tmp_path, up, meta, valid) -
     assert VW.views_current(src) is valid
 
 
+def test_views_sampled_on_a_track_lost_in_a_fall_are_not_used(home, tmp_path) -> None:
+    """#1518: the view layer of a clip whose track is now levelled anew after a fall was
+    sampled upside down; it counts only once recomputed on the new track."""
+    src = tmp_path / "clip.lrv"
+    src.write_bytes(b"x")
+    o = swaying(HELMET)
+    lost = [[6.0, 6.5]]
+    path = G._orient_path(src)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    meta = np.array(json.dumps(o.meta | {"gyro_lost": lost}))
+    np.savez(path, t=o.t, up=o.up, heading=o.heading, heading_smooth=o.heading, q=o.q, meta=meta)
+    write_views(src, {"source": str(src)})
+    assert VW.load_views(src) is None and not VW.views_current(src)
+    write_views(src, {"source": str(src), "gyro_lost": lost})
+    assert VW.load_views(src) is not None and VW.views_current(src)
+
+
 def test_a_views_meta_written_for_other_arrays_is_not_used(home, tmp_path) -> None:
     """A211: the arrays and their meta carry one token; an interrupted save leaves them
     apart, and the pair is not used. Files from before the token have it in neither."""

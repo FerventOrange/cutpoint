@@ -32,6 +32,7 @@ from cutpoint.pano import render as R
 from cutpoint.pano import views as VW
 
 N = 20  # view frames, every 1.2 s
+REAL_ORIENTATION = G.orientation  # stub_scores stubs it
 FWD_V = [0.0, -1.0, 0.0]
 FRIEND = [(0.95, 40.0 + 2 * f, -10.0, 10.0, 30.0, FWD_V) for f in range(N)]
 
@@ -245,6 +246,19 @@ def test_changed_views_layer_invalidates(project, monkeypatch) -> None:
     st = C.cache_candidate_paths(proj)
     assert (st["computed"], st["cached"]) == (2, 0)
     assert C.cached_path(proj, clip, 14.0, 20.0, None, None)[0] is not None
+
+
+def test_paths_are_not_planned_on_views_from_before_a_fall_was_levelled(
+    project, monkeypatch
+) -> None:
+    """#1518, review F1: an old view layer without a track of this version was loaded before
+    the track was fused, so paths paired upside-down views with the levelled track."""
+    proj, _clip = project
+    monkeypatch.setattr(G, "orientation", REAL_ORIENTATION)
+    monkeypatch.setattr("cutpoint.insta360.imu_source", lambda src: src)
+    monkeypatch.setattr(G, "load_imu", lambda _p: helpers.still_imu(24.0, fall=True))
+    st = C.cache_candidate_paths(proj)
+    assert (st["computed"], st["skipped"], st["failed"]) == (0, 2, 0)
 
 
 def test_touched_views_layer_keeps_the_paths(project, monkeypatch) -> None:

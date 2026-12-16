@@ -321,6 +321,23 @@ def test_a_run_encodes_its_fades_at_the_old_graphs_offsets(tmp_path, monkeypatch
     assert args[args.index("-frames:v") + 1] == str(30 + 40 + 10 - 2 * 10)
 
 
+def test_a_run_of_many_short_clips_stays_one_short_command(tmp_path, monkeypatch):
+    """#1480: a fade window took an ``-i`` per clip, so one over 150 clips too short to copy
+    failed on Windows (error 206) and the whole video was encoded again instead."""
+    calls = record_runs(monkeypatch)
+    files = [tmp_path / f"{n:03d}_a-long-dialogue-title-label.mp4" for n in range(300)]
+    infos = [_tagged(f, 0.6) for f in files]
+    run_ = Run(0, 0, 299, 18)
+    out = tmp_path / "o.mp4"
+    assemble._encode_run(
+        VideoEncoder("cpu"), files, infos, [_packets(18, (0,))] * 300, run_, 0.2, out
+    )
+    [args] = calls
+    assert args.count("-i") == 1
+    graph = args[args.index("-filter_complex") + 1]  # in the script file, see record_runs
+    assert all(f.name in graph for f in files[1:])
+
+
 @pytest.mark.parametrize(
     ("over", "reason"),
     [

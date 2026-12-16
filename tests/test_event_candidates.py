@@ -1354,6 +1354,18 @@ def test_a_banner_nominee_is_named_after_its_words_and_a_vlm_window_after_that(t
     assert got["label"] == "clutch-win" and got["label_before_vlm"] == "won-round"
 
 
+def test_a_nominee_named_in_ascii_after_an_accented_type_takes_the_banners_words(tmp_path):
+    """#1745: an analysis made before names kept accents still matches its event type."""
+    hl = highlights([own("h001", 20.0, 60.0)])
+    ev = events_of([banner(100.0, "WON ROUND")])
+    run_rescore(hl, ev, tmp_path, [grid()])
+    (nom,) = nominees(hl)
+    nom["signals"]["events"]["nominated"] = ["r\u00e9ussite"]
+    nom["label"] = "reussite"
+    scoring.nominate(hl, ev, tmp_path, [grid()])
+    assert [c["label"] for c in nominees(hl)] == ["won-round"]
+
+
 def test_a_weak_laugh_follows_the_detectors_relative_flag():
     # A171: details.relative says which rule found a laugh; without it the default threshold
     def laugh(conf, **details):
