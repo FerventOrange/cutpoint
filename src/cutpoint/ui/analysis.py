@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, progress, selfcheck, transcribe
+from cutpoint import cache, progress, selfcheck, transcribe, utils
 from cutpoint.assistant import providers as ai_providers
 from cutpoint.config import (
     COLOR_MODES,
@@ -69,6 +69,10 @@ from cutpoint.ui.files import (
 from cutpoint.ui.jobs import Job
 from cutpoint.utils import slugify
 
+# ui/meta.json: the ``settings.context`` the analysis had when ``context`` was typed, so a later
+# one from the command line (``crashes --context``) wins over it (project_context)
+CONTEXT_FOR = "context_for"
+
 
 def new_project(name: str, source: str, style: str, **extra: Any) -> dict[str, str]:
     """Create the project folder and its ``ui/meta.json`` (``extra``: e.g. ``kind`` and
@@ -107,17 +111,22 @@ def set_style(p: Path, style: str, detection: dict[str, Any] | None = None) -> C
     detection the header shows after the user left Auto, and :data:`STYLE_FOR`, the re-rank the
     choice was made after (:func:`_rerank_mark` of the current highlights.json; left out when it
     is not re-ranked). Returns what puts the file back."""
-    meta_file = _own(p, META_FILE)
-    try:
-        before: bytes | None = meta_file.read_bytes()
-    except FileNotFoundError:
-        before = None
     meta = {**read_meta(p), "style": style}
     meta.pop(STYLE_FOR, None)  # chosen after no re-rank: any later one wins
     if (mark := _rerank_mark(_highlights(p))) is not None:
         meta[STYLE_FOR] = mark
     if detection is not None:
         meta["detection"] = detection
+    return _save_meta(p, meta)
+
+
+def _save_meta(p: Path, meta: dict[str, Any]) -> Callable[[], None]:
+    """Write ``ui/meta.json``; returns what puts the file back."""
+    meta_file = _own(p, META_FILE)
+    try:
+        before: bytes | None = meta_file.read_bytes()
+    except FileNotFoundError:
+        before = None
     cache.save_json(meta_file, meta, remake=True)
 
     def back() -> None:
@@ -379,9 +388,15 @@ def _keep_style(
     """In a job's ``prepare``: make ``style`` the project's chosen style (``ui/meta.json``, as
     :func:`set_style`, with ``detection``), and have ``undo`` put it back, with the ui folder
     this created."""
+    _keep(p, undo, lambda: set_style(p, style, detection))
+
+
+def _keep(p: Path, undo: list[Callable[[], None]], save: Callable[[], Callable[[], None]]) -> None:
+    """Make the ui folder and run ``save`` (a ``ui/meta.json`` write that returns what puts the
+    file back); ``undo`` gets that, with the removal of the folder this created."""
     made: list[Path] = []
     _ui_folder(p, made=made)  # a command-line project has no ui folder (nor meta.json) yet
-    back = set_style(p, style, detection)
+    back = save()
 
     def put_back() -> None:
         try:
@@ -512,14 +527,18 @@ def _subscription_roles(args: list[str], style: object) -> bool:
         return False
 
 
-def _vision_args(st: dict[str, Any]) -> list[str]:
+def _vision_args(st: dict[str, Any], chosen: bool | None = None) -> list[str]:
     """Vision options for an analysis: the Settings values now (explicit, so the job and the page
     agree even if config.json changes before the CLI reads it), including the visual index, and
     the recorded Ollama options. With no ``vision`` key in config.json no vision flag is passed:
     the CLI default asks the vision model about unsure sources and camera-tagged sources without
-    telemetry."""
+    telemetry. ``chosen``: the Analyze dialog's "Look closer with vision" (#1068), for this run
+    only: True passes ``--vision``; False overrides a Settings ``true`` and else changes nothing
+    (it does not turn off the default's footage check)."""
     cfg = get_config()
     setting = cfg.vision
+    if chosen or (chosen is False and setting):
+        setting = chosen
     args = [] if setting is None else ["--vision" if setting else "--no-vision"]
     args.append("--visual-index" if cfg.visual_index else "--no-visual-index")
     vision_top = st.get("vision_top")
@@ -683,7 +702,50 @@ def crash_step_runs(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) ->
     return _inside(p, CRASHES) and (p / CRASHES).is_file()
 
 
-def footage_context(p: Path) -> str | None:
+def recorded_context(hl: dict[str, Any] | None) -> str | None:
+    """The description the project's analysis recorded (``settings.context``, #1068)."""
+    st = (hl or {}).get("settings")
+    return utils.footage_context(st.get("context")) if isinstance(st, dict) else None
+
+
+def project_context(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) -> str | None:
+    """The project's description of the footage, which the page shows and the next analysis gets
+    (#1068): the one last typed on the page (``ui/meta.json``, blank when cleared), unless the
+    command line recorded another since; else the analysis's; else ``activity.json``'s."""
+    recorded = recorded_context(hl)
+    typed = meta.get("context")
+    if isinstance(typed, str) and recorded in (
+        None,
+        utils.footage_context(typed),  # the same words, with the line breaks they were typed with
+        meta.get(CONTEXT_FOR),
+    ):
+        return typed or None
+    return recorded or activity_context(p)
+
+
+def sent_context(value: object) -> str:
+    """A request's description, trimmed ("" for none); 400 when it is not text or too long."""
+    if value is not None and not isinstance(value, str):
+        raise bad("context must be text")
+    text = (value or "").strip()
+    if len(text) > utils.MAX_CONTEXT_CHARS:
+        raise bad(f"the description is at most {utils.MAX_CONTEXT_CHARS} characters")
+    return text
+
+
+def keep_context(
+    p: Path, text: str, hl: dict[str, Any] | None, undo: list[Callable[[], None]]
+) -> None:
+    """In a job's ``prepare``: keep ``text`` as the project's description in ``ui/meta.json``,
+    with the one recorded now (:data:`CONTEXT_FOR`), and have ``undo`` put the file back."""
+    _keep(
+        p,
+        undo,
+        lambda: _save_meta(p, {**read_meta(p), "context": text, CONTEXT_FOR: recorded_context(hl)}),
+    )
+
+
+def activity_context(p: Path) -> str | None:
     """The description of the footage ``activity.json`` was made with (``request.context``)."""
     rec = _load(p, ACTIVITY)
     req = rec.get("request") if isinstance(rec, dict) else None
@@ -693,11 +755,13 @@ def footage_context(p: Path) -> str | None:
 
 def refine_state(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) -> dict[str, Any]:
     """What the page's "Describe the footage" and "Look closer with vision" need: whether the
-    crash step applies (``crash_step``), the saved description (``context``) and why the events
-    extra's steps cannot run here (``unavailable``)."""
+    crash step applies (``crash_step``), the project's description (``context``), whether an
+    analysis rates with vision unless told otherwise (``vision``: ``"vision": true`` in
+    config.json) and why the events extra's steps cannot run here (``unavailable``)."""
     return {
         "crash_step": crash_step_runs(p, meta, hl),
-        "context": footage_context(p),
+        "context": project_context(p, meta, hl),
+        "vision": get_config().vision is True,
         "unavailable": events_unavailable(),
     }
 

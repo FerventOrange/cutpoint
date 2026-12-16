@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -255,6 +257,186 @@ def test_the_lite_message_names_the_missing_module_and_how_to_add_it(
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
     message = ui.events_unavailable()
     assert message is not None and "not available in Cutpoint lite" in message
+
+
+# ---------- the description and vision before the analysis (#1068) ----------
+def context_of(args: list[str]) -> list[str]:
+    """The ``--context`` arguments of a job's command line, which must parse with the CLI."""
+    cli.build_parser().parse_args(_cli_args(args))
+    return [a for a in args if a.startswith("--context")]
+
+
+def described(client: TestClient) -> str | None:
+    return client.get("/api/projects/cli").json()["refine"]["context"]
+
+
+@pytest.mark.parametrize("style", ["auto", "funny", "gaming", "action"])
+@pytest.mark.parametrize("analyzed", [False, True])
+def test_the_description_reaches_the_analysis_in_every_style_and_is_kept(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, style: str, analyzed: bool
+) -> None:
+    if analyzed:
+        refine_project(tmp_path, style)
+    else:
+        meta = {"source": str(tmp_path), "style": style}
+        write(ui.projects_dir() / "cli" / "ui" / "meta.json", json.dumps(meta))
+    body = {"action": "analyze", "context": "  enduro race  "}
+    res, seen = refine_job(client, monkeypatch, body)
+    assert res.status_code == 200, res.text
+    assert context_of(seen[0]["args"]) == ["--context=enduro race"]
+    assert described(client) == "enduro race"
+    # kept: "Analyze footage", which sends no options, uses it too
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze"})
+    assert context_of(seen[0]["args"]) == ["--context=enduro race"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'a "quoted" \'lens\' & %PATH% \\" ^ | done\\',
+        "line one\nline two",
+        "--no-vision -x",
+        "\u6771\u4eac\u306e\u591c \u0628\u0627\u0644\u0644\u064a\u0644 \U0001f3d4",
+        "<img src=x onerror=alert(1)>",
+    ],
+    ids=["quotes", "lines", "dash", "scripts", "html"],
+)
+def test_the_description_is_one_argument_of_the_started_process(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str
+) -> None:
+    refine_project(tmp_path, "funny")
+    body = {"action": "analyze", "context": text, "skip": ["dialogue"]}
+    _, seen = refine_job(client, monkeypatch, body)
+    args = _cli_args(seen[0]["args"])
+    assert cli.build_parser().parse_args(args).context == text
+    echo = "import json, sys; print(json.dumps(sys.argv[1:]))"
+    out = subprocess.run(
+        [sys.executable, "-c", echo, *args], capture_output=True, text=True, check=True
+    )
+    assert json.loads(out.stdout) == args
+    assert described(client) == text
+
+
+@pytest.mark.parametrize("body", [{"context": ""}, {"context": " \n "}, {"context": None}, {}])
+def test_an_empty_description_sends_no_context_and_writes_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: dict
+) -> None:
+    p = refine_project(tmp_path, "funny")
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze", **body})
+    assert context_of(seen[0]["args"]) == []
+    assert not (p / "ui").exists()
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({"context": 5}, "must be text"),
+        ({"context": "x" * 501}, "at most 500"),
+        ({"vision": "yes"}, "vision must be true or false"),
+    ],
+)
+def test_a_bad_description_or_vision_choice_is_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: dict, message: str
+) -> None:
+    refine_project(tmp_path)
+    res, seen = refine_job(client, monkeypatch, {"action": "analyze", **body})
+    assert res.status_code == 400 and message in res.json()["detail"]
+    assert seen == []
+
+
+def test_a_cleared_description_stays_cleared_until_another_is_recorded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``activity.json`` keeps the old words after an analysis without any: they must not come
+    back. A later ``crashes --context`` on the command line wins over the page's text."""
+    p = refine_project(tmp_path)
+    hl = cache.load_json(p / "highlights.json")
+    hl["settings"]["context"] = "mud"
+    cache.save_json(p / "highlights.json", hl)
+    cache.save_json(p / "activity.json", {"request": {"context": "mud"}})
+    assert described(client) == "mud"
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze", "context": ""})
+    assert context_of(seen[0]["args"]) == []
+    assert described(client) is None  # also while that analysis has not finished
+    del hl["settings"]["context"]
+    cache.save_json(p / "highlights.json", hl)
+    assert described(client) is None
+    hl["settings"]["context"] = "snow"
+    cache.save_json(p / "highlights.json", hl)
+    assert described(client) == "snow"
+
+
+def test_apply_keeps_the_description_for_analyze_again(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    refine_project(tmp_path)
+    refine_job(client, monkeypatch, {"action": "crashes", "context": "mud"})
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze"})
+    assert context_of(seen[0]["args"]) == ["--context=mud"]
+
+
+def test_one_click_edit_repeats_the_description_of_the_analysis(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without it the edit's analysis would differ; a text typed since waits for Analyze again."""
+    cli_project(
+        tmp_path,
+        style="funny",
+        settings={"context": "mud"},
+        meta={"style": "funny", "context": "snow", "context_for": "mud"},
+    )
+    assert described(client) == "snow"
+    _, seen = refine_job(client, monkeypatch, {"action": "edit", "kind": "clips"})
+    assert context_of(seen[0]["args"]) == ["--context=mud"]
+
+
+def test_a_refused_start_puts_the_style_and_the_description_back(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    p = refine_project(tmp_path)
+    write(p / "ui" / "meta.json", json.dumps({"style": "action", "context": "mud"}))
+    before = (p / "ui" / "meta.json").read_bytes()
+
+    def no_start(*_: object, **__: object) -> None:
+        raise OSError("no process")
+
+    monkeypatch.setattr(ui.Jobs, "_popen", staticmethod(no_start))
+    body = {"action": "analyze", "style": "funny", "context": "snow"}
+    assert client.post("/api/projects/cli/jobs", json=body).status_code == 500
+    assert (p / "ui" / "meta.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(("cfg", "want"), [(None, False), (False, False), (True, True)])
+def test_the_vision_box_starts_as_config_says(
+    client: TestClient, tmp_path: Path, home: Path, cfg: bool | None, want: bool
+) -> None:
+    if cfg is not None:
+        set_config(home, vision=cfg)
+    refine_project(tmp_path)
+    assert client.get("/api/projects/cli").json()["refine"]["vision"] is want
+
+
+def test_vision_chosen_for_one_run_starts_the_proxy_and_grants_no_consent(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, home: Path
+) -> None:
+    refine_project(tmp_path, "funny")
+    set_config(home, vision_assistant={"provider": "codex"})
+    before = (home / "config.json").read_bytes()
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze", "vision": False})
+    assert seen[0]["before"] is None
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze", "vision": True})
+    assert seen[0]["before"] is not None and "--vision" in seen[0]["args"]
+    assert (home / "config.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("body", [{"context": "mud"}, {"vision": True}])
+def test_360_projects_refuse_the_description_and_vision(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: dict
+) -> None:
+    cli_project(tmp_path, meta={"kind": "360", "style": "action-cam", "source": str(tmp_path)})
+    res, seen = refine_job(client, monkeypatch, {"action": "analyze", **body})
+    assert res.status_code == 400 and "360" in res.json()["detail"]
+    assert seen == []
 
 
 # ---------- the header's style button (#897) ----------

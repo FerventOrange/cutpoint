@@ -1,10 +1,10 @@
-// "Describe the footage" (crashes --context) and "Look closer with vision" (events) in the Analyze
-// dialog (#486): when each shows or is off, what it is filled with, and the one job each starts.
+// "Describe the footage" and "Look closer with vision" in the Analyze dialog: what the next analysis
+// gets (#1068), and the buttons that refine the one there is (#486; crashes --context, events).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { boot, makeProject } from './harness.mjs';
 
-const REFINE = { crash_step: true, context: null, unavailable: null };
+const REFINE = { crash_step: true, context: null, vision: false, unavailable: null };
 
 async function open(t, over = {}, routes = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -45,9 +45,12 @@ test('Describe the footage and Look closer are real labelled controls with the a
   dialog();
   assert.equal($('label[for=anDescribe]').textContent, 'Describe the footage');
   assert.equal($('#anDescribe').tagName, 'TEXTAREA');
-  assert.equal($('#dAnDescribe').textContent, 'Picks the activity profile that tunes crash detection.');
+  for (const id of $('#anDescribe').getAttribute('aria-describedby').split(' ')) assert.ok($(`#${id}`), id);
+  assert.equal($('#anVision').type, 'checkbox');
+  assert.match($('label:has(#anVision)').textContent, /Look closer with vision during the analysis/);
+  assert.match($('#dAnVisionRun').textContent, /needs your consent/);
   assert.equal($('#anDescribeBtn').tagName, 'BUTTON');
-  assert.equal($('#anDescribeBtn').textContent, 'Apply');
+  assert.equal($('#anDescribeBtn').textContent, 'Apply description');
   assert.equal($('#anVisionBtn').tagName, 'BUTTON');
   assert.equal($('#anVisionBtn').textContent, 'Look closer with vision');
   assert.equal($('#dAnVision').textContent, 'A vision model watches the top moments, adds what it sees and re-ranks.');
@@ -57,7 +60,7 @@ test('Describe the footage and Look closer are real labelled controls with the a
 test('after an analysis of crash-step footage both are on; Apply waits for text and the saved description is prefilled', async (t) => {
   const { $, dialog } = await open(t, { refine: { ...REFINE, context: 'enduro race' } });
   dialog();
-  assert.equal($('#describeBox').hidden, false);
+  assert.equal($('#applyBox').hidden, false);
   assert.equal($('#anDescribe').value, 'enduro race');
   assert.equal($('#anDescribe').disabled, false);
   assert.equal($('#anDescribeBtn').disabled, false);
@@ -100,20 +103,46 @@ test('Enter in an option field starts no refining job: both buttons are type=but
   assert.equal([...form.querySelectorAll('button')].find((b) => b.type === 'submit').id, 'againCancel');
 });
 
-test('the Analyze button still starts the analysis with the options only', async (t) => {
-  const { dialog, press, jobs } = await open(t);
+for (const fresh of [true, false]) {
+  for (const crash_step of [true, false]) {
+    test(`${fresh ? 'the first analysis' : 'Analyze again'} gets the description and vision (crash step: ${crash_step})`, async (t) => {
+      const none = fresh ? { highlights: null, analysis: null } : {};
+      const { $, dialog, press, jobs } = await open(t, { style: crash_step ? 'action' : 'funny', refine: { ...REFINE, crash_step }, ...none });
+      if (fresh) $('#analyzeOptsBtn').click(); else dialog();
+      assert.equal($('#describeBox').closest('[hidden]'), null);
+      assert.equal($('#anDescribe').disabled, false);
+      assert.equal($('#anVision').checked, false, 'off unless Settings turned it on');
+      assert.equal($('#anDescribeWhen').textContent, fresh ? '' : 'A changed description takes effect when you analyze again.');
+      assert.equal($('#applyBox').hidden, !crash_step);
+      $('#anDescribe').value = ' -"mud"\nsnow ';
+      $('#anVision').checked = true;
+      await press('#againOk');
+      assert.equal(jobs.length, 1);
+      assert.equal(jobs[0].action, 'analyze');
+      assert.equal(jobs[0].context, '-"mud"\nsnow');
+      assert.equal(jobs[0].vision, true);
+    });
+  }
+}
+
+test('the vision box starts as Settings says each time, and what it shows is what is sent', async (t) => {
+  const { $, dialog, press, jobs } = await open(t, { refine: { ...REFINE, vision: true } });
   dialog();
+  assert.equal($('#anVision').checked, true);
+  $('#anVision').checked = false;
   await press('#againOk');
-  assert.equal(jobs.length, 1);
-  assert.equal(jobs[0].action, 'analyze');
-  assert.ok(!('context' in jobs[0]));
+  assert.equal(jobs[0].vision, false);
+  assert.equal(jobs[0].context, '', 'an empty description clears it');
+  dialog();
+  assert.equal($('#anVision').checked, true);
 });
 
-test('before the first analysis a funny project has no Describe the footage box; Look closer is off', async (t) => {
-  const { $ } = await open(t, { style: 'funny', highlights: null, analysis: null, refine: { ...REFINE, crash_step: false } });
-  $('#analyzeOptsBtn').click();
-  assert.equal($('#describeBox').hidden, true);
-  assert.equal($('#anVisionBtn').disabled, true);
+test('the saved description is text in the page, never markup', async (t) => {
+  const context = '</textarea><img src=x onerror=alert(1)>';
+  const { $, dialog } = await open(t, { refine: { ...REFINE, context } });
+  dialog();
+  assert.equal($('#anDescribe').value, context);
+  assert.equal($('#analyzeDialog img'), null);
 });
 
 for (const [command, label] of [['crashes', 'Resume crash detection'], ['events', 'Resume closer look']]) {
@@ -123,23 +152,23 @@ for (const [command, label] of [['crashes', 'Resume crash detection'], ['events'
   });
 }
 
-test('before the first analysis both are off with "Available after the first analysis"', async (t) => {
+test('before the first analysis both refining buttons are off with "Available after the first analysis"', async (t) => {
   const { $ } = await open(t, { highlights: null, analysis: null, refine: REFINE });
   $('#analyzeOptsBtn').click();
   assert.equal($('#analyzeDialog').open, true);
   const why = 'Available after the first analysis';
-  assert.equal($('#describeBox').hidden, false);
-  assert.equal($('#anDescribe').disabled, true);
+  $('#anDescribe').value = 'mud';
+  $('#anDescribe').dispatchEvent(new ($('#anDescribe').ownerDocument.defaultView.Event)('input'));
   assert.equal($('#anDescribeBtn').disabled, true);
   assert.equal($('#anDescribeWhy').textContent, why);
   assert.equal($('#anVisionBtn').disabled, true);
   assert.equal($('#anVisionWhy').textContent, why);
 });
 
-test('footage whose analysis ran no crash step has no Describe the footage; Look closer stays', async (t) => {
+test('footage whose analysis ran no crash step has no Apply description; Look closer stays', async (t) => {
   const { $, dialog } = await open(t, { style: 'funny', refine: { ...REFINE, crash_step: false } });
   dialog();
-  assert.equal($('#describeBox').hidden, true);
+  assert.equal($('#applyBox').hidden, true);
   assert.equal($('#anVisionBtn').disabled, false);
 });
 
@@ -148,17 +177,18 @@ test('360 projects get a note instead of the description field, and no vision lo
   dialog();
   assert.equal($('#describeBox').hidden, false);
   assert.equal($('#anDescribe').hidden, true);
-  assert.equal($('#anDescribeBtn').hidden, true);
+  assert.equal($('#applyBox').hidden, true);
+  assert.equal($('#visionBox').hidden, true);
   assert.equal($('#describeBox label').hidden, true);
-  assert.equal($('#anDescribeWhy').textContent, "Describe the footage doesn't apply to 360 footage.");
+  assert.equal($('#anDescribeWhen').textContent, "Describe the footage doesn't apply to 360 footage.");
   assert.equal($('#anVisionBtn').disabled, true);
 });
 
-test('in Cutpoint lite both are off with the server\'s message', async (t) => {
+test('in Cutpoint lite both refining buttons are off with the server\'s message; the analysis still takes the text', async (t) => {
   const unavailable = "torch is not installed: this feature is not available in Cutpoint lite (it needs the 'events' extra).";
   const { $, dialog } = await open(t, { refine: { ...REFINE, context: 'mud', unavailable } });
   dialog();
-  assert.equal($('#anDescribe').disabled, true);
+  assert.equal($('#anDescribe').disabled, false);
   assert.equal($('#anDescribeBtn').disabled, true);
   assert.equal($('#anDescribeWhy').textContent, unavailable);
   assert.equal($('#anVisionBtn').disabled, true);
@@ -169,7 +199,7 @@ test('a project payload without refine (an older server) does not fail; the serv
   const { $, dialog } = await open(t, { refine: undefined });
   dialog();
   assert.equal($('#anVisionBtn').disabled, false, 'the server decides: it refuses what cannot run');
-  assert.equal($('#describeBox').hidden, true);
+  assert.equal($('#applyBox').hidden, true);
 });
 
 test('the jobs are named on the page', async (t) => {

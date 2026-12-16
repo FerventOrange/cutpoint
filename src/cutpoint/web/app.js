@@ -1039,7 +1039,7 @@ function renderUnanalyzed(el, n, error, pano, run = null, lone = false) {
       onclick: async (e) => {
         e.currentTarget.disabled = true; // no second start while the request is in flight
         keepEmptyFocus(el);
-        await startJob('analyze'); // vision: the server applies the Settings value
+        await startJob('analyze'); // the server applies the Settings vision value and the project's description
         if (![...S.tracked.values()].some(live)) renderBusy(); // it failed: enable again
       },
     }, 'Analyze footage'),
@@ -2739,11 +2739,12 @@ function analyzeOptions() {
 const AFTER_ANALYSIS = 'Available after the first analysis';
 
 /**
- * "Describe the footage" (``crashes --context``) and "Look closer with vision" (``events``) in the Analyze
- * dialog, from the project's ``refine``. Both wait for an analysis. Describe shows only where the analysis
- * runs the crash step (``crash_step``, from the style before the first analysis; 360 projects get a note), is filled with the description ``activity.json`` has, and
- * Applies only with text (an empty one keeps the profile). Each is off, with its reason, where the events
- * extra is missing (Cutpoint lite).
+ * "Describe the footage" and "Look closer with vision" in the Analyze dialog, from the project's ``refine``.
+ * For the next analysis (#1068), in every style and before the first one too: the description, filled with the
+ * project's, and the vision box, which starts as Settings says (``vision``). 360 projects get a note instead.
+ * For the analysis there is, each its own job: Apply description (``crashes --context``; only where the
+ * analysis runs the crash step, ``crash_step``, and only with text) and Look closer (``events``). Both are off,
+ * with the reason, before the first analysis and where the events extra is missing (Cutpoint lite).
  */
 function fillRefine(p) {
   const r = p.refine ?? {};
@@ -2752,27 +2753,27 @@ function fillRefine(p) {
   const text = $('#anDescribe');
   const apply = $('#anDescribeBtn');
   const why = (id, msg) => { $(id).textContent = msg; };
-  $('#describeBox').hidden = !pano && !r.crash_step;
+  for (const el of [text, $('#dAnDescribe'), $('#describeBox label'), $('#visionBox')]) el.hidden = pano; // only the note stays
+  text.value = r.context ?? '';
+  $('#anVision').checked = r.vision === true;
+  why('#anDescribeWhen', pano ? "Describe the footage doesn't apply to 360 footage." : analyzed ? 'A changed description takes effect when you analyze again.' : '');
+  $('#applyBox').hidden = pano || !r.crash_step;
   apply.onclick = () => $('#analyzeDialog').close('describe');
   $('#anVisionBtn').onclick = () => $('#analyzeDialog').close('vision');
-  for (const el of [text, apply, $('#dAnDescribe'), $('#describeBox label')]) el.hidden = pano; // only the note stays
-  text.value = r.context ?? '';
-  const off = pano ? "Describe the footage doesn't apply to 360 footage." : !analyzed ? AFTER_ANALYSIS : r.unavailable ?? '';
+  const off = !analyzed ? AFTER_ANALYSIS : r.unavailable ?? '';
   why('#anDescribeWhy', off);
-  text.disabled = !!off;
-  apply.disabled = !!off || !text.value.trim();
   text.oninput = () => { apply.disabled = !!off || !text.value.trim(); };
-  const vision = $('#anVisionBtn');
-  const noVision = pano ? 'Vision rating is not used for 360 footage.' : !analyzed ? AFTER_ANALYSIS : r.unavailable ?? '';
+  text.oninput();
+  const noVision = pano ? 'Vision rating is not used for 360 footage.' : off;
   why('#anVisionWhy', noVision);
-  vision.disabled = !!noVision;
+  $('#anVisionBtn').disabled = !!noVision;
 }
 
 /**
  * "Analyze again" (``fresh``: the first analysis, from the empty state's Analysis options):
- * confirm in a dialog with the Analyze options; vision follows Settings, as for a first analysis.
+ * confirm in a dialog with the description, the vision box and the Analyze options.
  * ``to`` (the style button): ``{style, name}``, the style to analyze in from now on ('auto': detected),
- * sent with the options; Describe the footage and Look closer with vision are not offered then.
+ * sent with the options; the Refine buttons are not offered then (they keep the analysis's style).
  */
 function analyzeAgain(fresh = false, to = null) {
   const p = S.project;
@@ -2797,7 +2798,9 @@ function analyzeAgain(fresh = false, to = null) {
     if (back?.isConnected) back.focus();
     if (fresh && answer === 'ok') keepEmptyFocus($('#momentsEmpty')); // after focus is back, or it ends at once
     // 360 projects have no Analyze options (360 analyze takes none of them)
-    if (answer === 'ok') startJob('analyze', p.kind === '360' ? {} : { ...analyzeOptions(), ...(to && { style: to.style }) });
+    if (answer === 'ok') startJob('analyze', p.kind === '360' ? {} : {
+      ...analyzeOptions(), context: $('#anDescribe').value.trim(), vision: $('#anVision').checked, ...(to && { style: to.style }),
+    });
     // each of these is its own CLI command, not an analysis: crashes --context, events
     else if (answer === 'describe') startJob('crashes', { context: $('#anDescribe').value.trim() });
     else if (answer === 'vision') startJob('events');

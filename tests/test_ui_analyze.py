@@ -501,8 +501,12 @@ def test_reanalyze_passes_recorded_vision_and_ollama_options(
         ({}, {}, True, True),  # Analyze again: the Settings value
         ({}, {"vision_requested": True}, None, None),  # not what the last run asked
         ({}, {"vision_requested": False}, True, True),
-        ({"vision": True}, {}, False, False),  # no per-run choice: a body flag is ignored
-        ({"vision": False}, {}, True, True),
+        # the Analyze dialog's choice for this run (#1068)
+        ({"vision": True}, {}, None, True),
+        ({"vision": True}, {}, False, True),
+        ({"vision": False}, {}, True, False),
+        ({"vision": False}, {}, None, None),  # unticked as it started: the footage check stays
+        ({"vision": None}, {}, True, True),
     ],
 )
 def test_analyze_job_passes_the_settings_vision_explicitly(
@@ -515,8 +519,8 @@ def test_analyze_job_passes_the_settings_vision_explicitly(
     cfg: bool | None,
     vision: bool | None,
 ) -> None:
-    """--vision or --no-vision as Settings says when the job starts; neither when config.json
-    has no ``vision`` key."""
+    """--vision or --no-vision as the request, else Settings, says when the job starts; neither
+    when config.json has no ``vision`` key and the request does not ask for it."""
     if cfg is not None:
         set_config(home, vision=cfg)
     p = ui.projects_dir() / "cli-made"

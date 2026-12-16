@@ -59,8 +59,12 @@ from cutpoint.ui.analysis import (
     analyze_options,
     crash_step_runs,
     events_unavailable,
+    keep_context,
     preset_problem,
     preset_taken,
+    project_context,
+    recorded_context,
+    sent_context,
     set_style,
     stitch_first,
     ui_styles,
@@ -113,7 +117,7 @@ from cutpoint.ui.projects import (
 )
 from cutpoint.ui.ranking import RERANK_BUSY_TEXT
 from cutpoint.ui.routes.shared import proxy_error
-from cutpoint.utils import MAX_CONTEXT_CHARS, clip_files
+from cutpoint.utils import clip_files
 
 owned = APIRouter()
 secure = APIRouter()
@@ -161,7 +165,8 @@ def _analyze_360_job(r: _JobRequest) -> JobSpec:
     style = meta.get("style")
     if not meta.get("source") or not style:
         raise bad("project has no recorded source to analyze")
-    if any(body.get(k) not in (None, "", []) and body[k] is not False for k in ANALYZE_KEYS):
+    keys = (*ANALYZE_KEYS, "context", "vision")
+    if any(body.get(k) not in (None, "", []) and body[k] is not False for k in keys):
         raise bad("Analyze options are not available for 360 projects")
     if body.get("style") is not None:
         raise bad("the style of a 360 project cannot be changed")
@@ -236,7 +241,15 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
     # The Analyze options; a recorded --recover is kept unless the page turns it off, or
     # the parts past a read error drop out.
     opts, skip = _analyze_args(body, recorded, style == AUTO)
-    args += opts + _vision_args(st)
+    vision = body.get("vision")  # this run's choice; not sent: as Settings says
+    if vision is not None and not isinstance(vision, bool):
+        raise bad("vision must be true or false")
+    args += opts + _vision_args(st, vision)
+    # the description (#1068): as typed now, else the project's
+    kept_context = project_context(p, meta, hl) or ""
+    context = sent_context(body["context"]) if "context" in body else kept_context
+    if context:  # one argument, also with a leading dash
+        args.append(f"--context={context}")
     prepare: Callable[[], None] | None = None
     on_success: Callable[[], None] | None = None
     if skip:  # last: its steps follow it. Saved (an older file never matches the new
@@ -280,6 +293,17 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
 
         prepare = restyle
 
+    if context != kept_context:
+        _own(p, META_FILE)  # refuse now, not when the job starts
+        first = prepare
+
+        def prepare_context() -> None:
+            if first:
+                first()
+            keep_context(p, context, hl, undo)
+
+        prepare = prepare_context
+
     roles = (args, str(style))
     return JobSpec(args, prepare=prepare, on_success=on_success, roles=roles)
 
@@ -318,6 +342,9 @@ def _edit_job(r: _JobRequest) -> JobSpec:
     )
     if live == AUTO:  # the analysis's --vision-detect-all, so the detection repeats
         args += _vision_detect_all_arg(_vision_detect_all(hl))
+    # the analysis's own description, so it repeats; one typed since waits for Analyze again
+    if context := recorded_context(hl) if hl else project_context(p, meta, hl):
+        args.append(f"--context={context}")
     # edit analyzes again: with the Analyze options' --skip, or it would run those steps
     if skip := _saved_skip(p, hl):
         args += ["--skip", *skip]
@@ -569,17 +596,24 @@ def _refine_job(r: _JobRequest) -> JobSpec:
     if why := events_unavailable():
         raise bad(why, 409)
     _own(p, HIGHLIGHTS)  # the re-rank rewrites it
+    prepare: Callable[[], None] | None = None
     if action == "crashes":
         context = body.get("context")
         if not isinstance(context, str) or not context.strip():
             raise bad("describe the footage first")
-        if len(context.strip()) > MAX_CONTEXT_CHARS:
-            raise bad(f"the description is at most {MAX_CONTEXT_CHARS} characters")
+        context = sent_context(context)
         if not crash_step_runs(p, meta, hl):
             raise bad("crash detection does not run for this footage")
         _own(p, ACTIVITY)
         _own(p, CRASHES)
-        args = cutpoint_cmd("crashes", str(p), f"--context={context.strip()}")
+        args = cutpoint_cmd("crashes", str(p), f"--context={context}")
+        if context != project_context(p, meta, hl):  # the next Analyze again uses it too
+            _own(p, META_FILE)
+
+            def keep() -> None:
+                keep_context(p, context, hl, r.undo)
+
+            prepare = keep
     else:
         _own(p, EVENTS_JSON)
         args = cutpoint_cmd("events", str(p))
@@ -587,7 +621,7 @@ def _refine_job(r: _JobRequest) -> JobSpec:
     def on_result(job: Job) -> None:
         _note_warnings(job)
 
-    return JobSpec(args, on_result=on_result, vision=True)
+    return JobSpec(args, prepare=prepare, on_result=on_result, vision=True)
 
 
 def _resume_job(r: _JobRequest) -> JobSpec:
@@ -727,7 +761,7 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
     args = [*spec.args, "--json"]
 
     def put_back_all() -> None:  # under the jobs lock, so no newer write is overwritten
-        for back in r.undo:
+        for back in reversed(r.undo):  # the last change first: two may have written meta.json
             with contextlib.suppress(OSError):
                 back()
 
