@@ -124,6 +124,8 @@ class Plan:
     files: int = 0  # files inside ``items``
     kept: list[str] = field(default_factory=list)  # what stays, with its reason when it has one
     deleted: list[str] = field(default_factory=list)  # names of the finals and timelines that go
+    # the damaged projects that keep videos here (:attr:`Sources.unknown`)
+    damaged: list[str] = field(default_factory=list)
 
     @property
     def size(self) -> int:
@@ -304,7 +306,7 @@ class Sources:
         self.exts: set[str] = set()  # what any of them looks for
         self.recursive = False  # one of them is listed with its sub-folders
         self.above: dict[Path, list[tuple[SourceFolder, str, tuple[str, ...]]]] = {}  # _rules
-        # why a video may be the source of a project whose files do not tell its sources
+        # the projects whose files do not tell their sources, each with the reason
         self.unknown: list[str] = []
 
     def add(self, path: str, who: str, *, check: bool = True) -> None:
@@ -411,6 +413,9 @@ class Sources:
         return found
 
 
+MAY_USE = "may be used by a damaged project"
+
+
 def _has_video(item: Path) -> bool:
     files = item.rglob("*") if item.is_dir() else [item]
     return any(f.suffix.lower() in VIDEO_EXTS for f in files)
@@ -426,7 +431,7 @@ def _why_kept(item: Path, protected: Sources, *, listed: bool) -> str | None:
     if who:
         return f"used as a source by project {who}"
     if protected.unknown and listed and _has_video(item):
-        return "; ".join(protected.unknown)
+        return MAY_USE
     return None
 
 
@@ -478,8 +483,9 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
         plan.sizes.append(size)
         if item.parent == project and FINAL_VIDEO.fullmatch(item.name):
             plan.deleted.append(item.name)
-    if protected.unknown:  # first: the page shows only the start of a long list
-        kept.sort(key=lambda k: k[1] != "; ".join(protected.unknown))
+    if any(why == MAY_USE for _, why in kept):
+        plan.damaged = protected.unknown
+        kept.sort(key=lambda k: k[1] != MAY_USE)  # first: the page shows only the start
     for path, why in kept:
         name = path.relative_to(project).as_posix() + ("/" if path.is_dir() else "")
         plan.kept.append(f"{name} ({why})" if why else name)

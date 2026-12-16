@@ -5201,10 +5201,15 @@ async function deleteProject() {
     ...names.slice(0, LIST_SHOWN).map((n) => `  ${n}`),
     ...(count > Math.min(names.length, LIST_SHOWN) ? [`  and ${count - Math.min(names.length, LIST_SHOWN)} more`] : []),
   ];
+  const damaged = plan.damaged_count ?? 0; // other projects that keep the videos of this one
   const lines = [
-    `Moves the ${plan.files} file${plan.files === 1 ? '' : 's'} Cutpoint made for this project, including the final videos and exported clips, to the Recycle Bin or Trash. Your source videos are not touched.`,
+    `Moves the ${plan.files} file${plan.files === 1 ? '' : 's'} Cutpoint made for this project${damaged ? '' : ', including the final videos and exported clips,'} to the Recycle Bin or Trash. Your source videos are not touched.`,
   ];
   if (plan.deleted_count) lines.push('Final videos and timelines that go:', ...list(gone, plan.deleted_count));
+  if (damaged) {
+    lines.push('Damaged projects that may use the videos of this one:', ...list(plan.damaged, damaged));
+    lines.push("Repair or remove that project's folder first, then delete this one; otherwise these videos stay and you must remove them by hand.");
+  }
   if (plan.kept_count) lines.push('These stay in the project folder:', ...list(kept, plan.kept_count));
   if (!(await confirmAction(`Delete project ${plan.name} (${fmtBytes(plan.size)})?`, lines.join('\n'), 'Delete project'))) return;
   const btn = $('#setDelete');

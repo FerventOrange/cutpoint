@@ -55,6 +55,7 @@ from cutpoint.projectfiles import (
     check_candidates,
 )
 from cutpoint.segments import MAX_SEGMENTS, check_segments
+from cutpoint.styles import ACTION_CAM
 from cutpoint.ui.analysis import settle_context
 from cutpoint.ui.common import (
     BUSY_TEXT,
@@ -238,18 +239,40 @@ def _remap_rest(path: str, old: str, storage: _Storage) -> str | None:
     return None
 
 
-def _read_there(d: Path, name: str) -> dict[str, Any] | None:
+LOCK_WAIT_S = 2.0  # all the waiting for locked files of one protected_sources call
+
+
+class _LockWait:
+    """Reads project files, waiting for locked ones at most ``LOCK_WAIT_S`` in all."""
+
+    def __init__(self) -> None:
+        self.left = LOCK_WAIT_S
+
+    def read(self, file: Path, wait: bool) -> Any:
+        for attempt in range(cache.REPLACE_ATTEMPTS):
+            try:
+                return _read_locked(file)
+            except PermissionError:
+                pause = min(0.05 * 2**attempt, self.left)
+                if not wait or pause <= 0 or attempt == cache.REPLACE_ATTEMPTS - 1:
+                    raise
+                self.left -= pause
+                time.sleep(pause)
+        raise AssertionError("unreachable")
+
+
+def _read_there(d: Path, name: str, locks: _LockWait, wait: bool = True) -> dict[str, Any] | None:
     """The object in the project file ``d / name``; None when there is no such file.
 
     Raises:
-        ValueError: It is there but cannot be read (also after a short wait for a lock), is not
-            a JSON object or is a link out of the project.
+        ValueError: It is there but cannot be read (with ``wait`` also after a short wait for a
+            lock), is not a JSON object or is a link out of the project.
     """
     file = d / name
     try:
         if not _inside(d, name):
             raise FileNotFoundError
-        data = cache.retry_locked(lambda: _read_locked(file), file, "read")
+        data = locks.read(file, wait)
     except FileNotFoundError as err:
         if os.path.lexists(file):
             raise ValueError(f"{file} is a link that cannot be used") from err
@@ -290,21 +313,36 @@ def _check_sources(hl: dict[str, Any], file: Path) -> None:
         raise ValueError(f"{file} has no valid sources")
 
 
-def _run_inputs(d: Path) -> list[tuple[str, tuple[list[str], bool] | None]]:
-    """The inputs of the unfinished run ``progress.json`` records, each with its ``(--exclude,
-    --recursive)``.
+def _any_style(argv: list[str]) -> list[str]:
+    """``argv`` with a built-in style for each ``--style``: the recorded one may be deleted. The
+    option itself stays, as it can end the values of the one before (``--scan A --style X p``)."""
+    out = list(argv)
+    for i, arg in enumerate(argv):
+        if arg == "--":
+            break
+        if arg.startswith("--style="):
+            out[i] = f"--style={ACTION_CAM}"
+        elif arg == "--style" and i + 1 < len(argv):
+            out[i + 1] = ACTION_CAM
+    return out
+
+
+def _run_inputs(
+    rec: dict[str, Any] | None, d: Path
+) -> list[tuple[str, tuple[list[str], bool] | None]]:
+    """The inputs of the unfinished run that ``rec``, the ``progress.json`` of ``d``, records, each
+    with its ``(--exclude, --recursive)``.
 
     Raises:
-        OSError, ValueError: The record is there but does not tell them.
+        ValueError: The record does not tell them.
     """
-    rec = _read_there(d, runstate.FILE)
     if rec is None or rec.get("status") == "done":  # as _is_project
         return []
-    rec = runstate.resumable(d)
+    runstate.check_resumable(rec, d)
     from cutpoint import cli  # noqa: PLC0415 (only for such a project)
 
     try:
-        a = cli.build_parser().parse_args(rec["argv"])
+        a = cli.build_parser(quiet=True).parse_args(_any_style(rec["argv"]))
     except SystemExit as err:  # the command line of another version
         raise ValueError("unknown command line") from err
 
@@ -340,6 +378,7 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
     storage = _Storage(projects_dir())
     remap, excluded = get_config().source_remap, get_config().source_remap_exclude
     scanned: set[tuple[str, projectdelete.SourceFolder]] = set()
+    locks = _LockWait()
 
     def ask(path: str) -> bool:  # elsewhere source_key has asked the disk already
         return sys.platform != "win32" or not storage.elsewhere(path)
@@ -403,26 +442,30 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
         run: list[tuple[str, tuple[list[str], bool] | None]] = []
         broken = None
         try:
-            meta = _read_there(d, META_FILE) or {}
+            meta = _read_there(d, META_FILE, locks) or {}
             _check_meta(meta)
         except ValueError:
-            broken = META_FILE
+            broken = f"{META_FILE} cannot be read"
         try:
-            if (read := _read_there(d, HIGHLIGHTS)) is not None:
+            if (read := _read_there(d, HIGHLIGHTS, locks, wait=not broken)) is not None:
                 check_candidates(read, d / HIGHLIGHTS)  # as _highlights
                 hl = read
                 _check_sources(hl, d / HIGHLIGHTS)
         except ValueError:
-            read, broken = {}, broken or HIGHLIGHTS
+            read, broken = {}, broken or f"{HIGHLIGHTS} cannot be read"
         if read is None:
+            why = "cannot be read"
             try:
-                run = _run_inputs(d)
-            except (OSError, ValueError):
+                rec = _read_there(d, runstate.FILE, locks, wait=not broken)
+                why = "does not tell its sources"
+                run = _run_inputs(rec, d)
+            except ValueError:
                 if not picked_inputs(meta):
-                    broken = broken or runstate.FILE
+                    broken = broken or f"{runstate.FILE} {why}"
         who = str(meta.get("name") or d.name)
         if broken and d != deleting:
-            found.unknown.append(f"project {who} may use it, but its {broken} cannot be read")
+            shown = who if who == d.name else f"{who} (folder {d.name})"
+            found.unknown.append(f"project {shown}: its {broken}")
         st = hl.get("settings")
         st = st if isinstance(st, dict) else {}
         ex = st.get("exclude")
@@ -1047,8 +1090,7 @@ def run_state(p: Path, analyzed: bool) -> dict[str, Any] | None:
     interrupted, stopped for memory or ``partial``; also failed while there is no analysis, ``analyzed``
     False, which only Resume can finish). None without a readable record."""
     rec = runstate.read(p) if _inside(p, runstate.FILE) else None
-    command = (rec or {}).get("command")
-    if rec is None or command not in runstate.COMMANDS:
+    if rec is None or not runstate.known_command(rec):
         return None
     status = rec.get("status")
     resumable = status in runstate.RESUMABLE or (status == "failed" and not analyzed)
@@ -1060,7 +1102,7 @@ def run_state(p: Path, analyzed: bool) -> dict[str, Any] | None:
     )
     # failed_steps: the steps that ended failed while a ``partial`` run went on (0: none known)
     return {
-        "command": command,
+        "command": rec["command"],
         "status": status,
         "resumable": resumable,
         "failed_steps": failed if status == "partial" else 0,

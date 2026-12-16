@@ -12,6 +12,7 @@ import shutil
 import sys
 import threading
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1118,8 +1119,7 @@ def test_a_windows_link_target_is_no_network_path(
 FINALS = ["final.mp4", "trip-final.mp4"]
 
 
-def may_use(name: str, file: str) -> str:
-    return f"(project {name} may use it, but its {file} cannot be read)"
+MAY_USE = "(may be used by a damaged project)"
 
 
 def stopped(name: str, *argv: str, cwd: Path, **more) -> Path:
@@ -1150,25 +1150,29 @@ def test_finals_and_clips_stay_while_another_project_is_damaged(
 ) -> None:
     p = make()
     write(reads("other", sources=(p / "holiday.mp4",)) / file, text)
-    why = may_use("other" if file == "ui/meta.json" else "Other", file)
+    name = "other" if file == "ui/meta.json" else "Other (folder other)"
     plan = ui_client.get("/api/projects/trip/delete-plan").json()
-    assert plan["kept"] == [f"{n} {why}" for n in ("clips/", *FINALS)]
+    assert plan["kept"] == [f"{n} {MAY_USE}" for n in ("clips/", *FINALS)]
+    assert plan["damaged"] == [f"project {name}: its {file} cannot be read"]
+    assert plan["damaged_count"] == 1
     assert plan["deleted"] == []
     res = ui_client.request("DELETE", "/api/projects/trip")
     assert res.status_code == 200 and res.json()["kept"] == 3
     assert sorted(f.name for f in p.iterdir()) == ["clips", *FINALS]  # caches and the rest went
 
 
-def test_the_damaged_project_is_named_before_files_added_by_hand() -> None:
+def test_videos_a_damaged_project_may_use_are_listed_before_files_added_by_hand() -> None:
     p = make()
     write(p / "clips" / "000.mp4")
     write(reads("other") / "highlights.json", "{")
-    write(reads("third") / "highlights.json", "{")
-    why = f"({may_use('Other', 'highlights.json')[1:-1]}; "
-    why += may_use("Third", "highlights.json")[1:]
+    write(ui.projects_dir() / "third" / "highlights.json", "{")
     videos = ["clips/001_a.mp4", "clips/002_b.mp4", *FINALS]
     plan = plan_of(p)
-    assert plan.kept == [*(f"{n} {why}" for n in videos), "clips/000.mp4"]
+    assert plan.kept == [*(f"{n} {MAY_USE}" for n in videos), "clips/000.mp4"]
+    assert plan.damaged == [  # each reason once
+        "project Other (folder other): its highlights.json cannot be read",
+        "project third: its highlights.json cannot be read",
+    ]
     assert p / "clips" / "manifest.json" in plan.items
 
 
@@ -1192,9 +1196,45 @@ def test_a_locked_file_is_tried_again_and_then_counts_as_damaged(
 
     monkeypatch.setattr(Path, "read_text", read_text)
     monkeypatch.setattr(cache.time, "sleep", lambda s: None)
-    name = "Other" if file == "highlights.json" else "other"
-    why = may_use(name, file)
-    assert plan_of(p).kept == ([] if failures == 1 else [f"{n} {why}" for n in ("clips/", *FINALS)])
+    name = "Other (folder other)" if file == "highlights.json" else "other"
+    plan = plan_of(p)
+    if failures == 1:
+        assert plan.kept == plan.damaged == []
+    else:
+        assert plan.kept == [f"{n} {MAY_USE}" for n in ("clips/", *FINALS)]
+        assert plan.damaged == [f"project {name}: its {file} cannot be read"]
+
+
+def test_many_locked_files_share_one_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    p = make()
+    for n in range(20):
+        reads(f"other{n:02}", sources=(p / "holiday.mp4",))
+    real, tries, slept = Path.read_text, Counter[Path](), []
+
+    def read_text(self: Path, *args, **kwargs) -> str:
+        if self.parent.parent.name.startswith("other") or self.parent.name.startswith("other"):
+            tries[self] += 1
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(ui_projects.time, "sleep", slept.append)
+    assert len(plan_of(p).damaged) == 20
+    assert 1.5 < sum(slept) < 2.01
+    root = p.parent
+    assert tries[root / "other00" / "ui" / "meta.json"] == cache.REPLACE_ATTEMPTS
+    assert tries[root / "other19" / "ui" / "meta.json"] == 1
+    # its meta.json is unreadable already: no wait for the next file
+    assert {tries[root / f"other{n:02}" / "highlights.json"] for n in range(20)} == {1}
+
+
+def test_no_damage_is_reported_when_it_keeps_nothing() -> None:
+    p = make()
+    for f in (*FINALS, "clips/001_a.mp4", "clips/002_b.mp4"):
+        (p / f).unlink()
+    write(reads("other") / "highlights.json", "{")
+    plan = plan_of(p)
+    assert plan.kept == plan.damaged == []
 
 
 def test_a_project_without_the_files_is_not_damaged() -> None:
@@ -1226,6 +1266,9 @@ def test_a_damaged_project_can_be_deleted(ui_client: TestClient, file: str) -> N
         (["analyze", "--exclude", "trip-*", "--", "trip"], ["final.mp4"]),
         (["analyze", ".", "--recursive", "--exclude=*/clips/"], FINALS),
         (["analyze", "."], []),
+        # a style deleted since
+        (["analyze", "trip/final.mp4", "--style", "gone"], ["final.mp4"]),
+        (["edit", "--style=gone", "trip/final.mp4"], ["final.mp4"]),
     ],
 )
 @pytest.mark.parametrize("status", ["interrupted", "running"])
@@ -1236,6 +1279,13 @@ def test_a_first_analysis_keeps_the_inputs_of_its_command(
     stopped("other", *argv, cwd=p.parent, status=status)
     used = "(used as a source by project other)"
     assert plan_of(p).kept == [f"{n} {used}" for n in kept]
+
+
+def test_a_deleted_style_still_ends_the_scan_folders_of_a_360_analysis() -> None:
+    p = make()
+    argv = ["360", "analyze", "--scan", "trip/clips", "--style", "gone", "other"]
+    stopped("other", *argv, cwd=p.parent, command="360 analyze")
+    assert plan_of(p).kept == ["clips/ (used as a source by project other)"]
 
 
 def test_the_inputs_of_a_first_analysis_are_remapped(tmp_path: Path) -> None:
@@ -1249,19 +1299,25 @@ def test_the_inputs_of_a_first_analysis_are_remapped(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "{",
         "{}",
+        '{"command": ["analyze"], "argv": ["analyze", "a.mp4"], "cwd": "/"}',
+        '{"command": {"a": 1}, "argv": ["analyze", "a.mp4"], "cwd": "/"}',
+        '{"command": "analyze", "argv": ["analyze", "--help"], "cwd": "/"}',
         '{"command": "analyze", "argv": ["analyze", "a.mp4", "--from-2031"], "cwd": "/"}',
         '{"command": "analyze", "argv": ["analyze"], "cwd": "/"}',
         '{"command": "new-command", "argv": ["new-command"], "cwd": "/"}',
     ],
 )
-def test_a_first_analysis_with_unknown_inputs_is_damaged(text: str) -> None:
+def test_a_first_analysis_with_unknown_inputs_is_damaged(
+    text: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     p = make()
     other = p.parent / "other"
     write(other / "progress.json", text)
-    why = may_use("other", "progress.json")
-    assert plan_of(p).kept == [f"{n} {why}" for n in ("clips/", *FINALS)]
+    plan = plan_of(p)
+    assert plan.kept == [f"{n} {MAY_USE}" for n in ("clips/", *FINALS)]
+    assert plan.damaged == ["project other: its progress.json does not tell its sources"]
+    assert capsys.readouterr() == ("", "")  # argparse prints no usage
     reads("other", p / "final.mp4")  # its meta.json tells the inputs
     assert plan_of(p).kept == [f"final.mp4 {USED}"]
 

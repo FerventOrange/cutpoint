@@ -571,3 +571,11 @@ def test_a_read_without_the_lock_repairs_only_when_no_run_holds_it(project, monk
     runstate.heal(project)
     assert sorted(f.name for f in project.iterdir()) == ["highlights.json"]
     assert cache.load_json(project / "highlights.json") == {"sources": [{"path": "/videos/a.mp4"}]}
+
+
+@pytest.mark.parametrize("command", [["events"], {"events": 1}, None, "new-command"])
+def test_a_record_without_a_known_command_is_not_resumable(project, command):
+    rec = {"command": command, "argv": ["events", "p"], "cwd": str(project)}
+    (project / "progress.json").write_text(json.dumps(rec), encoding="utf-8")
+    with pytest.raises(ValueError, match="names no command"):
+        runstate.resumable(project)

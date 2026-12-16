@@ -497,15 +497,27 @@ def resumable(project: Path) -> dict[str, Any]:
     rec = read(project)
     if rec is None:
         raise FileNotFoundError(f"No {FILE} in {project}: no run of this project to resume")
+    check_resumable(rec, project)
+    return rec
+
+
+def known_command(rec: dict[str, Any]) -> bool:
+    """The record names one of :data:`COMMANDS`."""
+    command = rec.get("command")
+    return isinstance(command, str) and command in COMMANDS
+
+
+def check_resumable(rec: dict[str, Any], project: Path) -> None:
+    """Raises ValueError when ``rec``, the ``progress.json`` of ``project``, names no command
+    line of :data:`COMMANDS`."""
     argv = rec.get("argv")
     if (
-        rec.get("command") not in COMMANDS
+        not known_command(rec)
         or not isinstance(argv, list)
         or not all(isinstance(a, str) for a in argv)
         or not isinstance(rec.get("cwd"), str)
     ):
         raise ValueError(f"{project / FILE} names no command to resume")
-    return rec
 
 
 def partial_clips_notice(rec: dict[str, Any], project: Path) -> str | None:

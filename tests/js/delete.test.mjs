@@ -87,6 +87,23 @@ test('a long list of kept files is cut and says how many more', async (t) => {
   assert.match(text, /and 22 more/);
 });
 
+test('damaged projects are named once above what stays, with what to do', async (t) => {
+  const damaged = Array.from({ length: 20 }, (_, i) => `project P${i} (folder p-${i}): its highlights.json cannot be read`);
+  const kept = ['final.mp4 (may be used by a damaged project)'];
+  const { $, start } = await open(t, {
+    routes: { 'GET /api/projects/p1/delete-plan': { ...PLAN, deleted: [], deleted_count: 0, kept, kept_count: 1, damaged, damaged_count: 120 } },
+  });
+  await start();
+  const text = $('#confirmText').textContent;
+  assert.ok(!/including the final videos/.test(text), 'the videos stay');
+  assert.match(text, /made for this project to the Recycle Bin or Trash/);
+  assert.match(text, /project P7 \(folder p-7\): its highlights\.json cannot be read\n {2}and 112 more\n/);
+  assert.ok(!/project P8/.test(text));
+  const advice = "Repair or remove that project's folder first, then delete this one; otherwise these videos stay and you must remove them by hand.";
+  assert.ok(text.indexOf(advice) > text.indexOf('and 112 more'));
+  assert.ok(text.indexOf(advice) < text.indexOf('These stay in the project folder:'));
+});
+
 test('Delete sends the trash request, closes the project and returns to the start screen', async (t) => {
   let gone = false;
   let busy = null;
