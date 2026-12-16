@@ -606,8 +606,9 @@ def test_analysis_audio_mixes_the_tracks_exports_mix(monkeypatch, tmp_path):
     assert _extract_args(monkeypatch, 5, (0,)) == ["-map", "0:a:0", "-af", clock]
     assert _extract_args(monkeypatch, 3, (0, 2)) == [
         "-filter_complex",
-        f"[0:a:0]{clock16}[ck0_0];[0:a:2]{clock16}[ck0_2];"
-        "[ck0_0][ck0_2]amix=inputs=2:normalize=0:duration=longest[a]",
+        f"[0:a:0]{clock16},apad=pad_len=1[ck0_0];[0:a:2]{clock16}[ck0_2];"
+        "[ck0_0][ck0_2]amix=inputs=2:normalize=0:duration=longest,"
+        "asetnsamples=n=1024:p=0,asetpts=N/SR/TB,aselect='gt(n+samples_n,1)'[a]",
         "-map", "[a]",
     ]  # fmt: skip
 
