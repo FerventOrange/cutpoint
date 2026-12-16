@@ -306,5 +306,9 @@ holdout is checked by hand at release. B fails when, over the sources both runs 
 | A bucket's `menu_recall` fell by more than N | `--gate-menu-recall-drop` (0.05) |
 | Fewer of a bucket's videos beat noise on `keep_30` | - |
 
+`keep_top10`, `keep_15` and `skip_top10` have the same limits as the metrics above, but only give a
+warning with the value of both runs. They never fail the gate: the baseline may have been the
+weak or lucky one, so look at both values.
+
 No gate is given (only deltas, with a warning) when the runs are of different editions (lite
 against full), schemas or overlap rules.
