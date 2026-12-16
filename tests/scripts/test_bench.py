@@ -585,6 +585,38 @@ def test_gate_tolerances_pass():
     assert bench.compare_results(a, run_result("B", small), tight)["gate"]["verdict"] == "fail"
 
 
+@pytest.mark.parametrize(
+    ("name", "value", "warning"),
+    [
+        ("keep_top10", 3, "keep_top10 down 2, from 5/10 in A to 3/10 in B (more than 1;"),
+        ("keep_top10", 4, None),
+        ("keep_15", 3, "keep_15 down 2, from 5/10 in A to 3/10 in B (more than 1;"),
+        ("keep_15", 4, None),
+        ("skip_top10", 7, "skip_top10 up 2, from 5/10 in A to 7/10 in B (more than 1;"),
+        ("skip_top10", 6, None),
+        ("ref_30", 0, None),  # reported only
+    ],
+)
+def test_worse_best_moments_warn_with_both_values_and_pass(name, value, warning):
+    """#1502: the top 10 and the best 15% can get worse while the gated metrics hold. The
+    baseline may be the odd one, so this only warns."""
+
+    def result(run, n, edition="full"):
+        source = entry("g0")
+        source["ranking"]["labels"]["skip"] = 10
+        source["ranking"]["metrics"][name] = {"value": n, "beats_noise": False}
+        return run_result(run, [source], edition)
+
+    cmp = bench.compare_results(result("A", 5), result("B", value), bench.GateRules())
+    assert cmp["gate"] == {"verdict": "pass", "failures": []}
+    assert len(cmp["warnings"]) == (1 if warning else 0)
+    if warning:
+        assert cmp["warnings"][0].startswith(f"gameplay-kills: {warning}")
+        assert f"- WARNING: {cmp['warnings'][0]}" in bench.compare_lines(cmp)
+    lite = bench.compare_results(result("A", 5), result("B", value, "lite"), bench.GateRules())
+    assert not any(name in w for w in lite["warnings"])  # runs that are not comparable
+
+
 def test_lite_against_full_gives_deltas_but_no_gate(tmp_path):
     worse = [entry(s["id"], s["bucket"], ("general", False)) for s in BASE]
     cmp = bench.compare_results(
