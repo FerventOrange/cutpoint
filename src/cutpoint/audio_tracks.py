@@ -322,9 +322,12 @@ def _confirm_on_span(
     except FFmpegError as err:
         logger.debug("track compare of %s at %.1fs failed: %s", src.name, start, err)
         return kept, False
-    if pcm.shape[1] < MIN_WINDOW_S * SR:
+    if not pcm.shape[1]:
         return kept, True
-    here = kept_tracks(chunks(pcm), unproven_is_copy)
+    # chunks() skips a piece this short, but a whole span of it still has sound to keep
+    short = pcm.shape[1] < MIN_WINDOW_S * SR
+    parts = [pcm.astype(np.float64) / 32768.0] if short else chunks(pcm)
+    here = kept_tracks(parts, unproven_is_copy)
     union = tuple(sorted({*kept, *here}))
     if union != kept:
         logger.info(

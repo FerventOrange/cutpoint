@@ -182,6 +182,14 @@ def test_a_short_callout_inside_a_long_clip_keeps_the_track(monkeypatch, tmp_pat
     assert audio_tracks.export_tracks(src, 2, 120.0, (36.0, 10.0)) == (0,)
 
 
+def test_a_clip_shorter_than_a_window_is_compared_too(monkeypatch, tmp_path):
+    """A 0.3 s clip over the mic keeps its track; one over the copy leaves it out (#1761)."""
+    _talking_mic(monkeypatch, tmp_path, (41.0, 43.0))
+    src = tmp_path / "s.mp4"
+    assert audio_tracks.export_tracks(src, 2, 120.0, (42.0, 0.3)) == (0, 1)
+    assert audio_tracks.export_tracks(src, 2, 120.0, (50.0, 0.3)) == (0,)
+
+
 def test_a_clip_is_compared_to_its_end(monkeypatch, tmp_path):
     """F5: a 90 s clip with the mic at 75-85 s; only its first minute was compared."""
     spans = _talking_mic(monkeypatch, tmp_path, (75.0, 85.0))
