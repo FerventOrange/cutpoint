@@ -348,6 +348,70 @@ def test_a_clip_with_a_read_error_is_exported_again(home, monkeypatch):
     assert second.encoded == ["001_a.mp4", "003_c.mp4", "004_d.mp4"]
 
 
+def test_after_a_refused_swap_a_clip_with_a_read_error_is_taken_over(home, monkeypatch):
+    """#1938: that export was complete, its trimmed clip included."""
+    project = _project(home)
+    mine = project / "clips" / "004_d.mp4"
+    record = {"end": 1.0, "failure_time": 1.0, "messages": ["bad packet"]}
+
+    class Trimmed(_Encoder):
+        def __call__(self, src, info, start, end, out, *a, **kw):
+            super().__call__(src, info, start, end, out, *a, **kw)
+            mine.parent.mkdir(exist_ok=True)
+            mine.write_bytes(b"mine")
+            return record if out.name == "001_a.mp4" else None
+
+    Trimmed(monkeypatch)
+    assert _clips(project) == 1
+    mine.rename(project / "moved.mp4")
+    second = _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert second.encoded == []
+    doc = json.loads((project / "clips" / "manifest.json").read_text(encoding="utf-8"))
+    assert doc["clips"][0]["read_error"] == record and doc["clips"][0]["end"] == 1.0
+
+
+def test_a_resume_folder_that_stays_locked_does_not_stop_later_runs(home, monkeypatch):
+    """Its refused name is cutpoint's own clip by then."""
+    project = _project(home)
+    mine = project / "clips" / "001_a.mp4"
+
+    class Adds(_Encoder):
+        def __call__(self, *a, **kw):
+            super().__call__(*a, **kw)
+            mine.parent.mkdir(exist_ok=True)
+            mine.write_bytes(b"mine")
+
+    Adds(monkeypatch)
+    assert _clips(project) == 1
+    mine.rename(project / "moved.mp4")
+    real = folders._remove_leftover
+
+    def locked(path, why):
+        if path == _resume_dir(project):
+            raise PermissionError(13, "locked")
+        real(path, why)
+
+    monkeypatch.setattr(folders, "_remove_leftover", locked)
+    _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert _resume_dir(project).is_dir() and mine.is_file()
+    assert _clips(project, "--force") == 0
+
+
+@pytest.mark.parametrize("refused", [None, 5, {"001_a.mp4": "x"}, [5, None]])
+def test_an_unreadable_refused_record_does_not_stop_the_run(home, monkeypatch, refused):
+    project = _project(home)
+    _Encoder(monkeypatch, stop_at="003_c.mp4")
+    assert _clips(project) == 130
+    path = _resume_dir(project) / "resume.json"
+    data = json.loads(path.read_text(encoding="utf-8")) | {"refused": refused}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    second = _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert second.encoded == ["003_c.mp4", "004_d.mp4"]
+
+
 def test_a_locked_staging_folder_keeps_its_finished_clips(home, monkeypatch):
     """F4: a rename that fails right after Ctrl+C never deletes the finished clips."""
     project = _project(home)

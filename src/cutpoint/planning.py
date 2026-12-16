@@ -887,12 +887,12 @@ def check_unlisted_clips(
         hidden = folders.hidden_spellings(out_dir, [*new, *srts], shown)
     ours = {path_key(n, out_dir) for n in listed or []}
     names = {path_key(n, out_dir) for n in new}
-    srt_names = {path_key(n, out_dir) for n in srts}
+    names_and_srts = names | {path_key(n, out_dir) for n in srts}
     hits = [
         p.name
         for p in sorted(out_dir.iterdir())
         if ((k := path_key(p.name, out_dir)) in names and k not in ours)
-        or (k in names | srt_names and folders.is_folder(p))
+        or (k in names_and_srts and folders.is_folder(p))
     ]
     for n in new:
         if n in hidden and not _is_ours(out_dir, n, hidden[n], listed):
@@ -901,14 +901,21 @@ def check_unlisted_clips(
         if n in hidden and folders.is_folder(out_dir / n):
             hits += [s for s in hidden[n] or [n] if s not in hits]
     if hits:
-        why = (
-            "the old manifest.json does not list them (renamed during review or added by hand)"
-            if listed is not None
-            else "there is no readable manifest.json, so they may not be clips cutpoint exported"
-        )
+        dirs = [n for n in hits if folders.is_folder(out_dir / n)]
+        why = []
+        if len(dirs) < len(hits):
+            why.append(
+                "the old manifest.json does not list them (renamed during review or added by hand)"
+                if listed is not None
+                else "there is no readable manifest.json, so they may not be clips cutpoint "
+                "exported"
+            )
+        if dirs:
+            which = f" ({', '.join(dirs)})" if why else ""
+            why.append(f"a folder has the name of a new clip or its subtitles{which}")
         raise FileExistsError(
-            f"Cannot replace {', '.join(hits)} in {out_dir}: {why}. Move or rename them, "
-            "then run again."
+            f"Cannot replace {', '.join(hits)} in {out_dir}: {'; '.join(why)}. Move or rename "
+            "them, then run again."
         )
 
 

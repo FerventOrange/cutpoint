@@ -18,6 +18,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from fractions import Fraction
+from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, cast
 
@@ -1238,7 +1239,7 @@ def render_clips(
 
     def encode(plan: ClipPlan) -> dict[str, Any] | None:
         if resume is not None and plan.name in resume.taken:
-            return None
+            return resume.taken[plan.name]
         read_err = export_clip_checked(
             plan.src,
             plan.info,
@@ -1268,7 +1269,8 @@ def render_clips(
             if plan.pano:
                 if pano is None:
                     raise ValueError(f"{plan.name}: 360 plan needs a PanoExporter")
-                read_err, pano_rec = pano.export(
+                render = pano.export if resume is None else partial(resume.export_pano, pano)
+                read_err, pano_rec = render(
                     m["source"],
                     plan.start,
                     end,
@@ -1828,8 +1830,8 @@ def _clip_resume(
                     p.grade,
                 )
                 for p in plans
-                if not p.pano
             },
+            {p.name for p in plans if p.pano},
         )
     # --json: finished clips of a stopped run this one did not encode again
     jsonout.output("taken_over", len(resume.taken) if resume is not None else 0)

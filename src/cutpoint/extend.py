@@ -40,6 +40,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -759,7 +760,7 @@ def _render(
     peaks = peaks or {}
     subs = srt.ClipSubtitles(replaced.protected_srts, language, out_dir)
     # A staged run takes over the finished clips of an interrupted one with the same plan
-    # and keeps its own when interrupted (cutpoint.clipresume); 360 clips are redone.
+    # and keeps its own when interrupted (cutpoint.clipresume).
     resume = None
     if work != out_dir:
         resume = ClipResume(
@@ -779,8 +780,8 @@ def _render(
                     grades[p.name],
                 )
                 for p in job.plans
-                if not (pano is not None and p.entry.get("pano"))
             },
+            {p.name for p in job.plans if p.entry.get("pano")},
         )
     # --json: finished clips of a stopped run this one did not encode again
     jsonout.output("taken_over", len(resume.taken) if resume is not None else 0)
@@ -881,10 +882,11 @@ def _export_one(
         logger.info("  %s: unchanged, copied from %s", name, reuse.dir.name)
         return None, pano_rec, True
     if resume is not None and name in resume.taken:
-        return None, pano_rec, False
+        return resume.taken[name], pano_rec, False
     if pano is not None and pano_rec:
         old = Path(pano_rec["path_file"]) if pano_rec.get("path_file") else None
-        read_err, pano_rec = pano.export(
+        render = pano.export if resume is None else partial(resume.export_pano, pano)
+        read_err, pano_rec = render(
             e["source"],
             start,
             end,

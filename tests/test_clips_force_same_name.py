@@ -89,6 +89,38 @@ def test_a_folder_with_a_new_name_stops_the_run_before_the_export(
     _no_leftovers(project)
 
 
+@pytest.mark.parametrize("listed", [["001_a.mp4"], None])
+def test_a_folder_gets_its_own_reason(tmp_path, listed):
+    (tmp_path / "001_a.mp4").mkdir()
+    with pytest.raises(FileExistsError) as err:
+        planning.check_unlisted_clips(tmp_path, ["001_a.mp4"], listed)
+    assert "a folder has the name of a new clip or its subtitles. Move" in str(err.value)
+    assert "manifest.json" not in str(err.value)
+    write(tmp_path / "002_b.mp4", "mine")
+    with pytest.raises(FileExistsError) as err:
+        planning.check_unlisted_clips(tmp_path, ["001_a.mp4", "002_b.mp4"], listed)
+    assert "manifest.json" in str(err.value)
+    assert "a folder has the name of a new clip or its subtitles (001_a.mp4)" in str(err.value)
+
+
+def test_the_set_of_new_names_is_not_built_again_for_each_entry(tmp_path, monkeypatch):
+    """4000 clips took 5 s. A clip and its .srt share a hash here, so each build compares them."""
+    compared = []
+
+    class Key(str):
+        def __hash__(self):
+            return hash(self.rpartition(".")[0])
+
+        def __eq__(self, other):
+            compared.append(1)
+            return str.__eq__(self, other)
+
+    monkeypatch.setattr(planning, "path_key", lambda n, _folder: Key(n))
+    names = [write(tmp_path / f"{i:02}.mp4").name for i in range(50)]
+    planning.check_unlisted_clips(tmp_path, names, names)
+    assert 0 < len(compared) < 50 * 50
+
+
 def test_a_folder_named_manifest_json_stops_the_run(project, encoded):
     mine = write(project / "clips" / "manifest.json" / "mine.txt", "mine")
     encoded.on_call = lambda _b: pytest.fail("nothing may be exported")
@@ -210,6 +242,56 @@ def test_what_takes_the_place_of_a_listed_file_is_kept(project, encoded, name, k
     assert (folders.resume_path(out) / "001_a.mp4").is_file()
 
 
+@pytest.mark.parametrize("name", ["001_a.mp4", "001_a.srt"])
+@pytest.mark.parametrize("then", ["moved", "renamed", "deleted"])
+def test_a_refused_file_with_a_listed_name_stops_the_next_run_too(project, encoded, name, then):
+    """Listed, it would pass for cutpoint's own clip."""
+    _clips(project)
+    out = project / "clips"
+    mine = out / name
+
+    def swap():
+        mine.unlink()
+        write(mine, "something of mine")
+
+    encoded.names.clear()
+    _once(encoded, swap)
+    for _ in range(3):
+        with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} .*Move"):
+            _clips(project)
+        assert mine.read_text(encoding="utf-8") == "something of mine"
+    assert encoded.names == ["001_a.mp4"]
+    if then == "deleted":
+        mine.unlink()
+    else:
+        mine.rename(project / name if then == "moved" else out / f"mine{mine.suffix}")
+    _clips(project)
+    assert encoded.names == ["001_a.mp4"]  # nothing encoded again
+    assert (out / "001_a.mp4").read_bytes() == b"new"
+    assert not folders.resume_path(out).exists()
+
+
+@pytest.mark.parametrize("name", ["001_a.mp4", "001_a.srt"])
+def test_a_refused_file_edited_in_place_stays_refused(project, encoded, name):
+    _clips(project)
+    mine = project / "clips" / name
+
+    def swap():
+        mine.unlink()
+        write(mine, "something of mine")
+
+    encoded.names.clear()
+    _once(encoded, swap)
+    with pytest.raises(FileExistsError):
+        _clips(project)
+    write(mine, "something of mine, edited and longer")
+    for _ in range(2):
+        with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} .*Move"):
+            _clips(project)
+        assert mine.read_text(encoding="utf-8") == "something of mine, edited and longer"
+    assert encoded.names == ["001_a.mp4"]
+
+
 @pytest.mark.parametrize("name", ["001_A.mp4", "001_A.srt", "Manifest.json"])
 def test_a_file_in_another_case_added_where_path_key_folds_is_kept(
     project, blind, encoded, monkeypatch, name
@@ -284,9 +366,14 @@ def test_a_direct_export_does_not_overwrite_what_appears(project, encoded, direc
     if run == "extend":
         _other_clips(project)
     _once(encoded, lambda: write(direct / name, "mine"))
-    with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} in"):
+    said = rf"Cannot replace {re.escape(name)} in .* the clips already exported out of the folder"
+    with pytest.raises(FileExistsError, match=said):
         RUNS[run](project)
     assert (direct / name).read_text(encoding="utf-8") == "mine"
+    for f in list(direct.iterdir()):  # what the error says to do
+        f.rename(project / f"moved {f.name}")
+    RUNS[run](project)
+    assert (direct / "001_a.mp4").read_bytes() == b"new"
     assert not folders.part_path(direct / "001_a.mp4").exists()
     assert folders._DIRECT == {}
 

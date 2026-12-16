@@ -92,7 +92,8 @@ def check_direct(out: Path) -> None:
     if _added_meanwhile(out):
         raise FileExistsError(
             f"Cannot replace {out.name} in {out.parent}: it was added while this run was "
-            "exporting. Move or rename it, then run again."
+            "exporting. Move it and the clips already exported out of the folder, then run "
+            "again, or use --out with a new folder on that drive."
         )
 
 
@@ -147,6 +148,8 @@ def atomic_output(out: Path) -> Iterator[Path]:
 # A staging folder holding ``resume.json`` (finished clips, :mod:`cutpoint.clipresume`) is not
 # removed on failure, Ctrl+C or after a hard kill: it is renamed to ``.<name>.cutpoint-resume``
 # (:func:`resume_path`), whose matching clips the next run takes over. recover_swap leaves it.
+# When swap_in refused to replace files of the user's, resume.json also has ``refused``: their
+# names; the next run stops while anything is still there under one (_check_refused).
 
 _SWAP_JOURNAL = ".cutpoint-swap.json"
 RESUME_FILE = "resume.json"
@@ -403,6 +406,26 @@ def recover_swap(dst: Path) -> None:
         _remove_leftover(tmp, f"left over from an interrupted export into {dst}")
 
 
+def _check_refused(dst: Path) -> None:
+    """Fail if a file the last run into ``dst`` refused to replace (:func:`swap_in`) is still
+    there, edited or not: under a listed name it would pass for one of Cutpoint's own.
+
+    Raises:
+        FileExistsError: Naming it; the finished clips stay for the next run.
+    """
+    rec = load_json(resume_path(dst) / RESUME_FILE)
+    refused = rec.get("refused") if isinstance(rec, dict) else None
+    if not isinstance(refused, list):
+        return
+    still = [n for n in refused if isinstance(n, str) and entry_stamp(dst / n) is not None]
+    if still:
+        raise FileExistsError(
+            f"Cannot replace {', '.join(sorted(still))} in {dst}: still the files the last run "
+            "stopped for, not ones this run may replace. Move or rename them, then run again "
+            "(the finished clips are kept)."
+        )
+
+
 def _remove_leftover(path: Path, why: str) -> None:
     """Remove the folder ``path`` (retried briefly while a file in it is locked).
 
@@ -443,6 +466,7 @@ def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False
         ValueError: If ``dst`` is a drive root, a mount point or a bind mount that is not
             exported into directly, before the caller exports anything (see
             :func:`check_swap_target`).
+        FileExistsError: If a file the last run refused to replace is still there.
     """
     direct = direct_if_empty and dst.exists() and not any(dst.iterdir())
     try:
@@ -457,6 +481,7 @@ def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False
             yield dst
         return
     recover_swap(dst)
+    _check_refused(dst)
     tmp = staging_path(dst)
     tmp.mkdir()
     work = tmp
@@ -625,7 +650,8 @@ def swap_in(
     Raises:
         FileExistsError: If a new file would replace one that is listed under another spelling
             and not in ``old`` (:func:`hidden_spellings`), or one that is not in ``planned`` or
-            has changed since; nothing was moved.
+            has changed since; nothing was moved, and a :data:`RESUME_FILE` in ``new`` records
+            them as ``refused``.
         PermissionError: Naming the file, if one stays locked (see
             :func:`cutpoint.cache.retry_locked`).
     """
@@ -648,6 +674,10 @@ def swap_in(
         late |= {s for s in listing if path_key(s, dst) in free}
         late |= {n for n, stamp in planned.items() if _changed(dst / n, stamp)}
     if late:
+        rec = load_json(new / RESUME_FILE)
+        if isinstance(rec, dict):
+            with suppress(OSError):  # must not replace the real error
+                save_json(new / RESUME_FILE, rec | {"refused": sorted(late)})
         raise FileExistsError(
             f"Cannot replace {', '.join(sorted(late))} in {dst}: not a file this run may replace "
             "(added, renamed or changed while it ran?). Move or rename it, then run again."
