@@ -79,9 +79,10 @@ def two_folder_project(tmp_path: Path, name: str, moments: list[tuple[str, float
     return out
 
 
-def run_main(tmp_path: Path, *projects: Path) -> dict:
+def run_main(tmp_path: Path, *args: Path | str) -> dict:
+    """The first variant's results."""
     out = tmp_path / "out.json"
-    assert ve.main([*map(str, projects), "--json", str(out)]) == 0
+    assert ve.main([*map(str, args), "--json", str(out)]) == 0
     return json.loads(out.read_text(encoding="utf-8"))["variants"][0]
 
 
@@ -101,6 +102,25 @@ def test_one_file_per_name_matches_under_another_folder(tmp_path, caplog):
     var = two_folder_project(tmp_path, "var", [("/mnt/x/a.mp4", 90), ("/mnt/x/b.mp4", 10)])
     assert run_main(tmp_path, ref, var)["edit"] == 1.0
     assert "no counterpart" not in caplog.text
+
+
+def test_a_variants_files_do_not_change_another_variants_result(tmp_path):
+    ref = two_folder_project(tmp_path, "ref", [("/v/a.mp4", 90)])
+    one = two_folder_project(tmp_path, "one", [("/m/a.mp4", 90)])
+    two = two_folder_project(tmp_path, "two", [("/q/day1/a.mp4", 90), ("/q/day2/a.mp4", 10)])
+    assert run_main(tmp_path, ref, one, two)["edit"] == 1.0
+
+
+@pytest.mark.parametrize(("scores", "changed"), [((10, 90), 1), ((90, 10), 0)])
+def test_files_of_one_name_are_told_apart_in_the_novision_project_too(tmp_path, scores, changed):
+    day1, day2 = "/v/day1/a.mp4", "/v/day2/a.mp4"
+    ref = two_folder_project(tmp_path, "ref", [(day1, 90), (day2, 10)])
+    var = two_folder_project(tmp_path, "var", [(day1, 90), (day2, 10)])
+    nv = two_folder_project(tmp_path, "nv", [(day1, scores[0]), (day2, scores[1])])
+    got = run_main(tmp_path, ref, var, "--novision", nv)
+    assert (got["recovered"]["added"], got["recovered"]["dropped"]) == (changed, changed)
+    data = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert (data["novision"]["added"], data["novision"]["dropped"]) == (changed, changed)
 
 
 def test_a_same_name_file_without_a_counterpart_is_named(tmp_path, caplog):

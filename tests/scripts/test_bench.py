@@ -617,6 +617,18 @@ def test_worse_best_moments_warn_with_both_values_and_pass(name, value, warning)
     assert not any(name in w for w in lite["warnings"])  # runs that are not comparable
 
 
+@pytest.mark.parametrize(("value", "warned"), [(27, False), (26, True)])
+def test_a_large_top_10_sum_may_drop_by_a_tenth_before_it_warns(value, warned):
+    def result(run, n):
+        source = entry("g0")
+        source["ranking"]["labels"]["keep"] = 40
+        source["ranking"]["metrics"]["keep_top10"] = {"value": n, "beats_noise": False}
+        return run_result(run, [source])
+
+    cmp = bench.compare_results(result("A", 30), result("B", value), bench.GateRules())
+    assert any("(more than 3;" in w for w in cmp["warnings"]) is warned
+
+
 def test_lite_against_full_gives_deltas_but_no_gate(tmp_path):
     worse = [entry(s["id"], s["bucket"], ("general", False)) for s in BASE]
     cmp = bench.compare_results(

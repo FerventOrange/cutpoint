@@ -84,7 +84,8 @@ def set_file_keys(projects: Sequence[dict[str, Any]]) -> None:
     """Give each moment its ``file_key``: the end of its source path, as long as it must be to
     tell apart the files of one name within every project. That is the file name alone unless a
     project has two, so the same footage under another folder or drive still matches. Warns of
-    such a file the first project (the reference) has and another one lacks, or the reverse."""
+    such a file the first project (the reference) has and another one lacks, or the reverse: also
+    one directly in the footage folder, when that folder has another name in the other project."""
     depth: dict[str, int] = {}
     for p in projects:
         by_name: dict[str, set[tuple[str, ...]]] = {}
@@ -399,9 +400,13 @@ def main(argv: list[str] | None = None) -> int:
         ref = load_project(args.reference)
         novision = load_project(args.novision) if args.novision else None
         pre_s = cold_pre(args.cold_pre) if args.cold_pre else None
-        loaded = [load_project(p) for p in args.variants]
-        set_file_keys([ref, *loaded, *([novision] if novision else [])])
-        variants = [evaluate(ref, v, novision, pre_s) for v in loaded]
+        others = [novision] if novision else []
+        variants = []
+        for path in args.variants:
+            var = load_project(path)
+            set_file_keys([ref, var, *others])  # per variant: its files do not change another's
+            variants.append(evaluate(ref, var, novision, pre_s))
+        set_file_keys([ref, *others])
     except (OSError, ValueError, KeyError) as err:  # JSONDecodeError is a ValueError
         logger.error("%s: %s", type(err).__name__, err)
         return 1
