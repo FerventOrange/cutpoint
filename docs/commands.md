@@ -2169,8 +2169,8 @@ into a clip renamed during review are read from its manifest entry, matched by s
   keyframes. Clips exported before that, AMF exports or clips added by hand use the keyframes
   they have, so more of them is re-encoded. The whole video is re-encoded as before, with one
   INFO line giving the reason, when the clips differ in codec, size, frame rate, colour tags
-  or encoder settings, are not constant frame rate, or would need more than 60% re-encoded
-  anyway.
+  or encoder settings, carry a rotation tag, are not constant frame rate, or would need more
+  than 60% re-encoded anyway.
   `CUTPOINT_FADE_COPY=0` always re-encodes the whole video.
 - `--audio-transition cut|crossfade` sets the audio join separately. Default: it follows
   `--transition` (`cut` gives `cut`, `fade` gives `crossfade`). `--transition cut
