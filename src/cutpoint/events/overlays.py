@@ -1640,7 +1640,9 @@ def run_overlays(
         counts.update(e["type"] for e in events)
         if events:
             out[str(s.path)] = events
-    stats["events"] = dict(sorted(counts.items()))
+    # every event that counts, the kept ones of a source not read too
+    counted = Counter(e["type"] for evs in out.values() for e in evs if "type" in e)
+    stats["events"] = dict(sorted(counted.items()))
     if per_source:
         stats["sources"] = per_source
     if regs:
@@ -1653,8 +1655,8 @@ def run_overlays(
 
 def summary(stats: Any) -> dict[str, Any] | None:
     """What the overlay layer did, for ``settings.overlays`` of highlights.json (None when it
-    did not run): its kinds, the model, the calls, the overlays confirmed, the events read and
-    the sources not read (why, and how many earlier events count)."""
+    did not run): its kinds, the model, the calls, the overlays confirmed, the events that
+    count and the sources not read (why, and how many earlier events count)."""
     if not isinstance(stats, dict) or not stats.get("kinds"):
         return None
     keys = ("v", "kinds", "model", "calls", "events", "skipped", "not_read")

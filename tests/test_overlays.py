@@ -1175,7 +1175,7 @@ def layer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
 
     def fake(sources: Any, kinds: Any, calls: Any, **kw: Any) -> Any:
         state.calls.append((tuple(kinds), calls, kw))
-        if state.error:
+        if state.error and kw["run"]:
             raise state.error
         return state.result
 
@@ -1262,8 +1262,21 @@ def test_a_failing_step_warns_and_the_run_goes_on(layer, error, caplog) -> None:
         pipeline._overlay_layer(run, None, None, hwaccel=True)
     assert [w["code"] for w in res.warnings] == ["step_failed"]
     assert str(error) in res.warnings[0]["message"] and "Overlays skipped" in caplog.text
-    assert run.layer1[layer.path] == [] and "overlays" not in run.stats
+    assert run.layer1[layer.path] == []
+    assert run.stats["overlays"] == {"kinds": ["x"], "skipped": "failed"}
     assert _Ocr.released >= 1  # the engine is released all the same
+
+
+def test_a_failing_step_keeps_the_earlier_events(layer) -> None:
+    ev = {"t": 3.0, "type": "score", "overlay": True}
+    layer.error = RuntimeError("model blew up")
+    layer.result = ({layer.path: [ev]}, {"kinds": ["scoreboard"], "skipped": "not run"})
+    run = layer.run("sport")
+    pipeline._overlay_layer(run, None, None, hwaccel=True)
+    assert [c[2]["run"] for c in layer.calls] == [True, False]
+    assert run.layer1[layer.path] == [ev]
+    got = overlays.summary(run.stats["overlays"])
+    assert got == {"kinds": ["scoreboard"], "skipped": "failed", "events": {"score": 1}}
 
 
 def test_a_failing_overlay_layer_does_not_stop_the_other_layers(
@@ -1275,7 +1288,7 @@ def test_a_failing_overlay_layer_does_not_stop_the_other_layers(
     layer.error = RuntimeError("model blew up")
     with jsonout.run("events") as res, pytest.raises(StopAtVlm):
         pipeline.run_events(tmp_path / "proj", layers=("overlay", "vlm"))
-    assert len(layer.calls) == 1
+    assert [c[2]["run"] for c in layer.calls] == [True, False]  # read, then the kept events
     assert [w["code"] for w in res.warnings] == ["step_failed"]
 
 
@@ -1764,7 +1777,8 @@ def test_earlier_events_of_a_source_whose_read_fails_count(world, monkeypatch, c
     earlier = first[str(world.src.path)]
     assert earlier and out == first
     assert overlays.kept_events(world.src, ("scoreboard",)) == earlier
-    assert stats["events"] == {} and "sources" not in stats  # nothing was read in this run
+    assert stats["events"] == {"score": len(earlier)}  # the kept events count
+    assert "sources" not in stats  # nothing was read in this run
     assert stats["not_read"] == {"match.mp4": {"why": "reading failed", "kept": len(earlier)}}
     recorded = overlays.summary(stats)
     assert recorded is not None and recorded["not_read"] == stats["not_read"]
