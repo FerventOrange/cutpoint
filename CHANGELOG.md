@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 360: after a hard fall the levelled view is upright again at once, not upside down or tilted for up to 20 s (#1518).
 - MKV, MPEG-TS and MPEG-PS (`.mpg`) recordings with an audio track that starts seconds after the others get their old analysis audio and `cutpoint ui` preview made again once, with that track in time (#1878).
 - A preset hint now matches a file name with accents typed in either Unicode form, composed or decomposed (#1728).
+- Deleting a project with an accented name keeps a video another project uses as its source, also on macOS disks that store names decomposed (HFS+) (#1914).
 - On-screen overlays: one vision call that times out no longer stops the reading (#1758).
 - `highlights.json` of action-cam projects records what the overlay layer did (#1776).
 - On-screen overlays: text in pictures and on full-screen cards no longer counts as a name caption (#1773).
@@ -35,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cutpoint ui`: Describe the footage and Look closer with vision can be set before an analysis, the first one too, in every style (#1068).
 - A game whose key is a Windows device name (`con`, `nul`, `com1`...) gets a preset and discovery folder name every OS accepts; presets already saved under such a name still load (#1729).
 - `clips --force` and `extend --force` no longer replace your own clip or subtitles whose name differs from a new one only in upper or lower case on network and FUSE folders that ignore case (#1930).
+- `clips --force` no longer replaces your own clip whose name differs from an exported one only in upper or lower case when the folder also holds a hard link of that kind (`README` and `readme`) (#1913).
 - Crossfades and re-encoded cut joins work on ffmpeg 7.1 (#1881).
 - AI Chat: the check that a private login or key file was not swapped uses the 128-bit file id on Windows, as ReFS (Dev Drive) does not keep the 64-bit one unique (#1685).
 - AI Chat: when a fit to a length falls short, its line names speech as well as exact clips when speech kept a clip from being cut (#1805).
