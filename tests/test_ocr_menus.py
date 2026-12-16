@@ -17,6 +17,7 @@ from cutpoint.events.ocr_read import (
     FrameRec,
     OcrInterpretation,
     _feed_changed,
+    _picture_cells,
     _picture_share,
 )
 from cutpoint.events.picture import FULL, Picture, frame_picture
@@ -991,3 +992,78 @@ def test_a_region_over_the_black_bars_counts_only_inside_the_picture() -> None:
     assert _picture_share((0, 0, 2560, 1080), sides, size) == pytest.approx(1.0)
     assert _picture_share((0, 0, 320 + 480, 1080), sides, size) == pytest.approx(0.25)
     assert _picture_share((0, 0, 300, 1080), sides, size) == 0.0
+
+
+# a 16:9 game in a vertical frame, and a HUD area half over the bar above it: thumbnail rows 0-8
+# of 18 touch the bar, rows 9-17 show the game
+TALL = (1080, 1920)
+TALL_PICTURE = Picture(656, 369, 608, 342)
+HALF = Region("hud", 656, 41, 608, 670, "notice", "det")
+
+
+def _flicker_pass(
+    regions: tuple[Region, ...], size: tuple[int, int], picture: Picture, first: int, last: int = 18
+) -> tuple[OcrInterpretation, dict[str, Any]]:
+    """120 s of calm gameplay: the thumbnail rows from ``first`` to ``last`` change by 4 grey
+    levels every frame, the others are black."""
+    stats: dict[str, Any] = {}
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="zonewar", fps=3.0),
+        preset_from_dict({"game": "zonewar", "source": "discovered", "regions": []}, None),
+        regions,
+        size,
+        stats,
+        picture.scale,
+        picture,
+    )
+    for n in range(360):
+        thumb = np.zeros((18, 32, 3), np.uint8)
+        thumb[first:last] = 90 + 4 * (n % 2)
+        reads = {r.name: {"g": "det", "boxes": []} for r in regions}
+        interp.add(FrameRec(n=n, t=n / 3, thumb=thumb, regions=reads))
+    return interp, stats
+
+
+def test_black_bars_under_the_hud_area_do_not_hide_movement() -> None:
+    """The bars never change: in the mean over all cells they halved the change of 4 levels,
+    under MENU.static_max_diff, so calm gameplay was one long still screen (#1665)."""
+    full = Region("hud", 0, 0, 1920, 1080, "notice", "det")
+    for args in (((full,), (1920, 1080), FULL, 0), ((HALF,), TALL, TALL_PICTURE, 9)):
+        interp, stats = _flicker_pass(*args)
+        interp.finish()
+        assert stats["static_area"] == 1.0
+        assert stats["static_frames"] == 0
+        assert stats["menu_spans"] == []
+
+
+@pytest.mark.parametrize(
+    ("chat_h", "last"),
+    [
+        (100, 18),  # chat over the top of the picture: the rest of it still moves
+        # chat over all of it but one row of cells, which holds still: too little to judge, and
+        # the cells over the bars do not add to it
+        (290, 17),
+    ],
+)
+def test_chat_beside_black_bars_is_masked_inside_the_picture_only(chat_h: int, last: int) -> None:
+    chat = Region("chat", 656, 369, 608, chat_h, "feed", "det")
+    interp, _ = _flicker_pass((HALF, chat), TALL, TALL_PICTURE, 9, last)
+    before = [f["still"] for f in interp.frame_boxes]
+    interp._still_without_chat({"chat": []})
+    assert [f["still"] for f in interp.frame_boxes] == before == list(range(360))
+
+
+@pytest.mark.parametrize(
+    ("size", "picture", "rect"),
+    [
+        ((1920, 1080), FULL, (0, 0, 1920, 1080)),
+        ((1440, 1080), frame_picture(1440, 1080), (0, 0, 1440, 1080)),  # 4:3, no bars
+        (TALL, frame_picture(*TALL), (0, 0, 1080, 1920)),
+        (TALL, TALL_PICTURE, (0, 656, 1080, 608)),  # bars, but the HUD area ends at them
+    ],
+)
+def test_no_thumbnail_cell_is_masked_without_bars_under_the_hud_area(
+    size: tuple[int, int], picture: Picture, rect: tuple[int, int, int, int]
+) -> None:
+    assert _picture_cells(rect, picture, size) is None
