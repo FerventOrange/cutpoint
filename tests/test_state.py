@@ -231,6 +231,8 @@ PROCESS_STATE = {
     "cutpoint.pano.candidates._LOCKS": "one lock per clip source; a running preview holds one",
     "cutpoint.ui.projects.DELETING": "projects the UI is deleting now",
     "cutpoint.ui.projects.RERANKING": "projects the UI is re-ranking now",
+    "cutpoint.ui.settings._checks": "the model checks running now, ended with the UI server",
+    "cutpoint.ui.settings._checks_closed": "set as the UI server stops: no new model check starts",
     "cutpoint.runstate._ACTIVE": "the run recorder of the command running now",
     "cutpoint.runstate._RESUMING": "the record the running `cutpoint resume` replays",
     "cutpoint.procs._JOB_HANDLE": "the Windows job object that ends the children with the process",
