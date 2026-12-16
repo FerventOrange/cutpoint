@@ -1543,7 +1543,8 @@ def _decomposed_volume(monkeypatch: pytest.MonkeyPatch, root: Path, listed: str,
     ``lstat`` of a typed name is that of the listed one."""
     real_resolve, real_listdir, real_lstat = Path.resolve, os.listdir, os.lstat
     for name in typed:
-        (root / name).symlink_to(root / listed)
+        if not (root / name).is_symlink():  # a disk that ignores case has this one already
+            (root / name).symlink_to(root / listed)
     monkeypatch.setattr(
         os, "listdir", lambda p=".": [n for n in real_listdir(p) if n not in typed or n == listed]
     )
