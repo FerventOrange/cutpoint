@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Audio: a duplicate audio track that starts later than the first is now left out of the mix (#1761).
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
+- AI Chat: on Windows, a private login or key file swapped while it is being checked is refused (#1860).
 - Crossfade joins with a long row of very short clips no longer re-encode the whole video on Windows (#1480).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
 - Exported clips, 360 renders and crash checks keep their last frame on ffmpeg 7.1, and 360 renders from two lens files on older versions too (#1899).
