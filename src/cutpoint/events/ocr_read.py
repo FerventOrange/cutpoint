@@ -46,7 +46,7 @@ from cutpoint.events.menu_rules import (
 from cutpoint.events.menu_rules import logger as menu_logger
 from cutpoint.events.menu_spans import merge_menu_frames
 from cutpoint.events.ocr_engine import OcrEngine
-from cutpoint.events.picture import FULL, Picture
+from cutpoint.events.picture import FULL, Picture, frame_picture
 from cutpoint.events.regions import (
     HudPreset,
     RefMap,
@@ -1128,6 +1128,22 @@ def chat_label(lines: int, hours: float) -> tuple[str, float]:
     return "feed", rate
 
 
+def _picture_share(
+    rect: tuple[int, int, int, int], picture: Picture, size: tuple[int, int]
+) -> float:
+    """The share of the game ``picture`` that ``rect`` (x, y, w, h in px of a ``size`` frame)
+    covers (#1665): of the whole frame when the picture fills it or is not known, else of the
+    part inside the black bars, what ``rect`` has over them left out."""
+    x, y, w, h = rect
+    if picture in (FULL, frame_picture(*size)):
+        return w * h / max(1, size[0] * size[1])
+    m = ref_map(*size)
+    x0, x1 = m.px_x(picture.x), m.px_x(picture.x + picture.w)
+    y0, y1 = m.px_y(picture.y), m.px_y(picture.y + picture.h)
+    inside = max(0.0, min(x + w, x1) - max(x, x0)) * max(0.0, min(y + h, y1) - max(y, y0))
+    return inside / ((x1 - x0) * (y1 - y0))
+
+
 class OcrInterpretation:
     """The interpretation of :func:`detect_ocr_events`: :class:`FrameRec` records in,
     events out (counts go into ``stats``). A live read gives it each record as the
@@ -1164,10 +1180,11 @@ class OcrInterpretation:
         self.menus = preset is not None and det
         self.det_boxes: dict[str, list[list[float]]] = {}
         self.frame_boxes: list[dict[str, Any]] = []
-        # static screens (see MENU.static_thumb): only when the HUD area sees enough of the frame
+        # static and text screens (see MENU.static_min_area): only when the HUD area sees enough
+        # of the picture
         self.rects = rects
         self.still_rect = _still_rect(regions, rects)
-        self.still_area = area = self.still_rect[2] * self.still_rect[3] / max(1, width * height)
+        self.still_area = area = _picture_share(self.still_rect, picture, size)
         self.still_runs = (
             StillRuns(params.fps) if self.menus and area >= MENU.static_min_area else None
         )
@@ -1531,7 +1548,7 @@ class OcrInterpretation:
         the chat bands of the ``chat`` regions (their :meth:`_bands`; the whole region without
         any) touch: stream chat scrolls on while the menu behind it holds still (#1850). Left
         as they are when the other cells see less than :attr:`MenuParams.static_min_area` of
-        the frame."""
+        the picture."""
         if not chat or not self.thumbs:
             return
         boxes = []
