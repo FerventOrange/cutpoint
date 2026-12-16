@@ -259,19 +259,30 @@ def views_current(src: Path, params: ViewParams | None = None) -> bool:
         return False
 
 
+def _missing_track(src: Path, params: ViewParams | None = None) -> Path | None:
+    """The IMU file to fuse for a source that has a view layer but no track; None when no
+    track has to be computed or there is no IMU file (or it cannot be looked up)."""
+    from cutpoint.insta360 import imu_source  # noqa: PLC0415
+
+    try:
+        if not cache_path(src, params).exists() or G.load_orientation(src) is not None:
+            return None
+        return imu_source(src)
+    except OSError as err:
+        logger.debug("%s: view layer not checked against its track (%s)", src.name, err)
+        return None
+
+
 def ensure_track(clip: Any, src: Path, params: ViewParams | None = None) -> None:
     """Fuse and cache the orientation track of a clip that has a view layer but no track (as
     after an upgrade that changed the tracks), so :func:`views_current` and
     :func:`load_views` can tell whether the layer was computed on it: without a track they
     take any layer. Without a readable IMU nothing changes (logged at DEBUG)."""
-    from cutpoint.insta360 import imu_source  # noqa: PLC0415
-
+    i00 = _missing_track(src, params)
+    if i00 is None:
+        return
     try:
-        if not cache_path(src, params).exists() or G.load_orientation(src) is not None:
-            return
-        i00 = imu_source(src)
-        if i00 is not None:
-            G.orientation(src, i00, clip.fps, max(clip.frames, 1))
+        G.orientation(src, i00, clip.fps, max(clip.frames, 1))
     except Exception as err:  # noqa: BLE001 - any IMU read error: the layer is kept as it is
         logger.debug("%s: view layer not checked against its track (%s)", src.name, err)
 
@@ -1253,9 +1264,12 @@ def run_layer(
 
     p = params or ViewParams()
     if not force:
-        for c in clips:
-            if c.lrv:
-                ensure_track(c, Path(c.lrv), p)
+        lacking = [c for c in clips if c.lrv and _missing_track(Path(c.lrv), p) is not None]
+        if lacking:
+            logger.info("360 views: computing the horizon track of %d clip(s)", len(lacking))
+        for i, c in enumerate(lacking, 1):  # detail only: the percentage is the layer's own
+            progress.update(detail=f"clip {c.clip_id}: horizon track {i}/{len(lacking)}")
+            ensure_track(c, Path(c.lrv), p)
     todo = [c for c in clips if c.lrv and (force or not views_current(Path(c.lrv), p))]
     stats: dict[str, Any] = {
         "cached": sum(1 for c in clips if c.lrv) - len(todo),
