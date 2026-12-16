@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+import math
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -31,6 +32,7 @@ from cutpoint.events.feed_parser import (
 from cutpoint.events.menu_rules import (
     MENU,
     StillRuns,
+    _clear_cells,
     _grey,
     _log_menu_frames,
     _still_rect,
@@ -1163,8 +1165,9 @@ class OcrInterpretation:
         self.det_boxes: dict[str, list[list[float]]] = {}
         self.frame_boxes: list[dict[str, Any]] = []
         # static screens (see MENU.static_thumb): only when the HUD area sees enough of the frame
-        _, _, still_w, still_h = _still_rect(regions, rects)
-        area = still_w * still_h / max(1, width * height)
+        self.rects = rects
+        self.still_rect = _still_rect(regions, rects)
+        self.still_area = area = self.still_rect[2] * self.still_rect[3] / max(1, width * height)
         self.still_runs = (
             StillRuns(params.fps) if self.menus and area >= MENU.static_min_area else None
         )
@@ -1191,6 +1194,9 @@ class OcrInterpretation:
         # distinct line the centres it was read at (one bit per px)
         self.row_boxes: dict[str, Counter[tuple[int, float]]] = {}
         self.row_lines: dict[str, dict[str, int]] = {}
+        # the thumbnail of each frame record with a still run id (its index), only when a region
+        # can be labelled chat, whose cells then leave the still test (#1850)
+        self.thumbs: dict[int, np.ndarray] = {}
         if self.discovered:
             self.row_boxes = {name: Counter() for name in self.lines}
             self.row_lines = {name: {} for name in self.lines}
@@ -1282,6 +1288,8 @@ class OcrInterpretation:
             self.frame_boxes.append(record)
             if self.still_runs is not None and rec.thumb is not None:
                 self.frame_boxes[-1]["still"] = self.still_runs.add(rec.t, _grey(rec.thumb))
+                if self.discovered and self.lines:
+                    self.thumbs[len(self.frame_boxes) - 1] = rec.thumb
         return new
 
     def _see_rows(self, name: str, boxes: list[tuple[Any, str]]) -> None:
@@ -1380,7 +1388,8 @@ class OcrInterpretation:
         cache. A discovered region that reads like chat keeps the events of its bands that read
         like a feed, by the centre of their row (``_row_y``; :meth:`_bands`, #1532), but not the
         row notices and icon kill lines only a ``row_notices`` feed reads, and its notice rows
-        leave the menu test's frame boxes (#1846).
+        leave the menu test's frame boxes (#1846). Its chat bands leave the still-screen test
+        (:meth:`_still_without_chat`, #1850).
         ``stats["feed_regions"]``: per feed region its ``label``, ``lines_per_hour`` (of the
         ``merged`` lines, :func:`merged_lines`), ``lines`` (the distinct lines), ``merged``,
         ``hours``, for a chat region its ``bands`` and the ``dropped`` event counts by type. Kills
@@ -1514,7 +1523,31 @@ class OcrInterpretation:
                 self.frame_boxes[i]["boxes"] = _spot_boxes(
                     bs for name, bs in dets.items() if name not in chat
                 )
+        self._still_without_chat({name: report[name]["bands"] for name in chat})
         stats["feed_regions"] = report  # empty: the pass had no feed region (self-checks, #1073)
+
+    def _still_without_chat(self, chat: dict[str, list[dict[str, Any]]]) -> None:
+        """Give the frame records their still run ids again without the thumbnail cells that
+        the chat bands of the ``chat`` regions (their :meth:`_bands`; the whole region without
+        any) touch: stream chat scrolls on while the menu behind it holds still (#1850). Left
+        as they are when the other cells see less than :attr:`MenuParams.static_min_area` of
+        the frame."""
+        if not chat or not self.thumbs:
+            return
+        boxes = []
+        for name, bands in chat.items():
+            x, y, w, h = self.rects[name]
+            m = self.ref[name][2]
+            rows = [(b["y0"], b["y1"]) for b in bands if b["label"] == "chat"] if bands else None
+            spans = [(y, y + h)] if rows is None else [(m.px_y(a), m.px_y(b)) for a, b in rows]
+            boxes += [(x, math.floor(a), x + w, math.ceil(b)) for a, b in spans]
+        clear = _clear_cells(self.still_rect, boxes)
+        if clear.all() or self.still_area * clear.mean() < MENU.static_min_area:
+            return
+        runs = StillRuns(self.interp.params.fps)
+        for i, thumb in self.thumbs.items():
+            record = self.frame_boxes[i]
+            record["still"] = runs.add(record["t"], _grey(thumb)[clear])
 
     def finish(self) -> list[dict[str, Any]]:
         """The events, after the menu frames' sightings are dropped (JSON presets)."""

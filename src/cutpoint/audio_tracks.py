@@ -4,11 +4,13 @@ Exports sum every audio track (``amix``, no normalisation), so a game track and 
 mic track both keep their full level. Recorders such as OBS can also write the same mix to
 several tracks; summing N copies comes out 20*log10(N) dB too loud and clips. The tracks of a
 source are compared once on a few short windows spread across it (cached per source in its
-cache folder, ``audio-tracks.json``), and a track that copies an earlier one is left out of
-the mix; each clip then checks the left-out tracks again on its own span, in 1 s chunks, and
-keeps a track that differs anywhere in it (a mic callout between the windows). A track that
-is silent in every window is kept: it adds nothing to the sum there, and it may carry sound
-elsewhere.
+cache folder, ``audio-tracks.json``), and a track whose sound another one has is left out of
+the mix, whichever comes first: of a track that ends early and its longer copy, the copy stays
+(#1889). Each clip then checks the left-out tracks again on its own span, in 1 s chunks, and
+mixes one that has sound of its own anywhere in it (a mic callout between the windows), in
+place of a track it has all the sound of. A track that is silent in every window is kept: it
+adds nothing to the sum there, and it may carry sound elsewhere. It may copy another one there
+too (a first track that ends before the first window), so such a source is also checked again.
 
 Copies are told apart by the energy of their difference, not by correlation alone: AAC
 coding noise of a re-encoded copy stays about 17 dB below the signal in every 1 s chunk
@@ -27,6 +29,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -37,7 +40,9 @@ from cutpoint.ffmpeg_utils import decode_tracks, probe
 logger = logging.getLogger(__name__)
 
 TRACKS_CACHE = "audio-tracks.json"
-TRACKS_CACHE_VERSION = 3  # 2: residual-energy test; 3: tracks compared by timestamp (#1761)
+# 2: residual-energy test; 3: tracks compared by timestamp (#1761); 4: past the end of the
+# shortest track, and both ways (#1889); 5: ``undecided`` lists the tracks
+TRACKS_CACHE_VERSION = 5
 WINDOWS = 6  # windows compared, spread evenly across the source
 WINDOW_S = 3.0
 SR = 8000  # band-limited: AAC coding noise sits mostly above 4 kHz
@@ -48,11 +53,23 @@ ANALYSIS_SPAN_S = 300.0  # the whole source is checked again in spans this long 
 SILENT_DB = -60.0  # RMS (dBFS) below this is silence: no evidence either way
 MAX_RESIDUAL_DB = -15.0  # copies: energy of their difference this far below the louder ...
 MAX_LEVEL_DB = 0.5  # ... and their levels differ by at most this much, in every window
+END_SLACK_S = 0.1  # copies that end at most this far apart (a few frames) are still copies
+END_EDGE_S = 0.05  # not compared before an end the other track lacks: the last AAC frame differs
+MIN_CUT_S = 0.005  # sound past the other track's end shorter than this is a rounding of samples
 
-# (path, size, mtime_ns, streams[, start, duration | "analysis"]) -> kept tracks of the source
-# (of a clip span, of the analysis audio), None when nothing could be compared; the INFO lines
-# are logged once per source and span
-_KEPT: dict[tuple, tuple[int, ...] | None] = state.register_container(__name__, "_KEPT", {})
+
+class _Compared(NamedTuple):
+    """The comparison of a whole source."""
+
+    tracks: tuple[int, ...]  # the tracks kept
+    check: bool  # spans are compared again: a track was left out, or ``undecided`` is not empty
+    undecided: tuple[int, ...] = ()  # :attr:`_Pairs.undecided` of the windows (all in ``tracks``)
+
+
+# (path, size, mtime_ns, streams) -> _Compared of the source, None when nothing could be compared;
+# with (start, duration) or "analysis" added -> kept tracks of a clip span or the analysis audio;
+# the INFO lines are logged once per source and span
+_KEPT: dict[tuple, Any] = state.register_container(__name__, "_KEPT", {})
 
 
 def same_window(a: np.ndarray, b: np.ndarray) -> bool | None:
@@ -74,57 +91,142 @@ def same_window(a: np.ndarray, b: np.ndarray) -> bool | None:
     return bool(residual <= MAX_RESIDUAL_DB)  # a bool, not numpy's: callers test ``is False``
 
 
-def kept_tracks(windows: Iterable[np.ndarray], unproven_is_copy: bool = False) -> tuple[int, ...]:
+def _sound(x: np.ndarray) -> bool:
+    """Whether ``x`` has samples and is not silent (:data:`SILENT_DB`)."""
+    return bool(len(x)) and 10 * np.log10(float(np.mean(x * x)) + 1e-24) >= SILENT_DB
+
+
+class _Pairs:
+    """What the windows compared so far say of each ordered pair ``(k, j)`` of tracks: is the
+    sound of track ``j`` also in track ``k``?
+
+    :func:`cutpoint.ffmpeg_utils.decode_tracks` pads a track with exact zeros before its start
+    and after its end. Those samples are not sound ``k`` would have to hold, so a pair is
+    compared from the first to the last sample of ``j`` that is not 0, whatever the container
+    says about its start; a window where ``j`` is silent is undecided.
+
+    When less than :data:`MIN_WINDOW_S` is left after the start of ``j``, a difference counts
+    only until a later window compares the pair over more: the first samples of a late copy
+    can differ, but sound at the very end of a span is in no later window.
+
+    Attributes:
+        n: Number of tracks (0 before the first window).
+        same: Pairs with a window where ``k`` has the sound of ``j`` (:func:`same_window`).
+        lacks: Pairs with a window where it does not.
+        short: Pairs that differ in a short rest, no longer one compared since.
+        cut: Pairs where ``j`` goes on up to :data:`END_SLACK_S` after the end of ``k``.
+        heard: Tracks with sound in a window.
+    """
+
+    def __init__(self) -> None:
+        self.n = 0
+        self.same: set[tuple[int, int]] = set()
+        self.lacks: set[tuple[int, int]] = set()
+        self.short: set[tuple[int, int]] = set()
+        self.cut: set[tuple[int, int]] = set()
+        self.heard: set[int] = set()
+
+    @property
+    def settled(self) -> bool:
+        """Every track has sound each other one lacks: no later window changes that."""
+        return self.n > 0 and len(self.lacks) == self.n * (self.n - 1)
+
+    @property
+    def undecided(self) -> tuple[int, ...]:
+        """The tracks silent in every window: each may still copy another one elsewhere."""
+        known = self.same | self.lacks | self.short
+        return tuple(
+            j for j in range(self.n) if any(k != j and (k, j) not in known for k in range(self.n))
+        )
+
+    def add(self, w: np.ndarray) -> None:
+        """Compare the window ``w`` (``(tracks, samples)`` floats)."""
+        self.n, size = w.shape
+        sound = [np.flatnonzero(x) for x in w]
+        spans = [(int(i[0]), int(i[-1]) + 1) if len(i) else (size, 0) for i in sound]
+        for j in range(self.n):
+            if _sound(w[j][slice(*spans[j])]):
+                self.heard.add(j)
+            for k in range(self.n):
+                if j != k and (k, j) not in self.lacks and spans[j][1]:
+                    self._compare(k, j, w[k], w[j], spans[k], spans[j])
+
+    def _compare(
+        self,
+        k: int,
+        j: int,
+        x: np.ndarray,
+        y: np.ndarray,
+        in_k: tuple[int, int],
+        in_j: tuple[int, int],
+    ) -> None:
+        """Compare the samples ``y`` of ``j`` with ``x`` of ``k``; ``in_k`` and ``in_j``: where
+        each has its first sample that is not 0, and the end of its last."""
+        slack, edge = int(END_SLACK_S * SR), int(END_EDGE_S * SR)
+        start, stop = in_j
+        short = len(y) - start < MIN_WINDOW_S * SR
+        before = y[start:stop][: max(0, in_k[0] - start)]  # ``k`` has not started yet
+        after = y[start:stop][max(0, in_k[1] - start) :]  # it has ended
+        verdict: bool | None = None
+        if any(len(part) > slack and _sound(part) for part in (before, after)):
+            verdict = False
+        else:
+            if len(after) > MIN_CUT_S * SR and _sound(after):
+                self.cut.add((k, j))
+            end = min(stop, in_k[1]) - (edge if stop != in_k[1] else 0)
+            if start == 0 and end < slack:
+                return  # only the end of ``j``: the window before this one compared it
+            if end <= start:
+                end = stop  # a sound shorter than the edge
+            if _sound(y[start:end]):
+                verdict = same_window(x[start:end], y[start:end])
+        if not short:
+            self.short.discard((k, j))
+        if verdict:
+            self.same.add((k, j))
+        elif verdict is False:
+            (self.short if short else self.lacks).add((k, j))
+
+    def choose(self, known: tuple[int, ...] | None = None) -> tuple[int, ...]:
+        """The tracks to mix: every track but those whose sound a mixed one has.
+
+        Of two tracks with the same sound the one that goes on longer stays, else the first.
+        ``known``: the choice made for the whole source, when the windows are those of a span
+        of it. A track left out there comes back only where it has sound each of the ``known``
+        ones lacks (silence proves no difference).
+        """
+        lacks = self.lacks | self.short
+        copies = self.same - lacks
+        every = {(k, j) for k in range(self.n) for j in range(self.n)}
+        held = copies if known is None else every - lacks  # (k, j): ``k`` will do for ``j``
+        kept = list(range(self.n) if known is None else known)
+        if known is not None:
+            kept += [
+                j
+                for j in range(self.n)
+                if j not in known and all((k, j) in lacks | self.cut for k in known)
+            ]
+        for pairs in (copies - self.cut, copies):  # first those that lose no sound at all
+            for j in sorted(kept, reverse=True):
+                if any((k, j) in pairs for k in kept):
+                    kept.remove(j)
+        for j in range(self.n):  # a copy of a copy can differ too much from the track mixed
+            if j not in kept and not any((k, j) in held for k in kept):
+                kept.append(j)
+        return tuple(sorted(kept))
+
+
+def kept_tracks(windows: Iterable[np.ndarray], pairs: _Pairs | None = None) -> tuple[int, ...]:
     """Tracks to mix, given decoded windows (each ``(tracks, samples)`` floats, read once).
 
-    A track is left out when it copies a track kept before it (:func:`same_window`) in every
-    window where either has sound, with at least one such window. Track 0 is always kept.
-
-    A track that starts after the window does is padded with exact zeros up to its start
-    (:func:`cutpoint.ffmpeg_utils.decode_tracks`). Those samples are not sound it lacks, so a
-    pair is compared from the first sample of the later track that is not 0, whatever the
-    container says about its start; a window where that track is all 0 is undecided. When
-    less than :data:`MIN_WINDOW_S` is left, a difference counts only until a later window
-    compares the pair over more: the first samples of a late copy can differ, but sound at
-    the very end of a span is in no later window.
-
-    Args:
-        windows: The decoded windows.
-        unproven_is_copy: Count a pair silent in every window as copies too (a span checked
-            again for tracks already found to copy another: silence proves no difference).
+    A track is left out when one that is mixed has its sound (:func:`same_window`) in every
+    window where it has any, with at least one such window, whichever of the two comes first.
+    ``pairs``: gets what the windows say of each pair of tracks.
     """
-    n = 0
-    same: set[tuple[int, int]] = set()
-    differ: set[tuple[int, int]] = set()
-    short: set[tuple[int, int]] = set()  # differ in a short rest, no longer one compared since
+    pairs = _Pairs() if pairs is None else pairs
     for w in windows:
-        n = w.shape[0]
-        lead = [int(np.argmax(x != 0)) if x.any() else x.shape[0] for x in w]  # padding
-        for k in range(n):
-            for j in range(k + 1, n):
-                if (k, j) in differ:
-                    continue
-                a, b = w[k][lead[j] :], w[j][lead[j] :]
-                if not len(b):
-                    continue  # the later track is all zeros here
-                verdict = same_window(a, b)
-                if len(b) >= MIN_WINDOW_S * SR:
-                    short.discard((k, j))
-                elif verdict is False:
-                    short.add((k, j))
-                    continue
-                if verdict is False:
-                    differ.add((k, j))
-                elif verdict:
-                    same.add((k, j))
-    if unproven_is_copy:
-        same = {(k, j) for k in range(n) for j in range(k + 1, n)}
-    copies = same - differ - short
-    kept = [0]
-    for j in range(1, n):
-        if not any((k, j) in copies for k in kept):
-            kept.append(j)
-    return tuple(kept)
+        pairs.add(w)
+    return pairs.choose()
 
 
 def chunks(pcm: np.ndarray) -> Iterator[np.ndarray]:
@@ -149,8 +251,8 @@ def window_starts(duration: float) -> list[float]:
     return sorted(starts)
 
 
-def _detect(src: Path, streams: int, duration: float) -> tuple[int, ...] | None:
-    """:func:`kept_tracks` of ``src``; None when no window could be decoded."""
+def _detect(src: Path, streams: int, duration: float) -> _Compared | None:
+    """:func:`kept_tracks` of ``src``; None when no window could be decoded (or had sound)."""
     w = min(WINDOW_S, duration)
     windows = []
     for t in window_starts(duration):
@@ -159,9 +261,14 @@ def _detect(src: Path, streams: int, duration: float) -> tuple[int, ...] | None:
         except FFmpegError as err:  # one attempt each: never retry a bad spot
             logger.debug("track compare window %.1fs of %s failed: %s", t, src.name, err)
             continue
-        if pcm.shape[1] >= MIN_WINDOW_S * SR:
+        if pcm.shape[1] >= MIN_WINDOW_S * SR and pcm.any():  # all zeros: nothing was read there
             windows.append(pcm.astype(np.float64) / 32768.0)
-    return kept_tracks(windows) if windows else None
+    if not windows:
+        return None
+    pairs = _Pairs()
+    kept = kept_tracks(windows, pairs)
+    undecided = pairs.undecided
+    return _Compared(kept, len(kept) < streams or bool(undecided), undecided)
 
 
 def export_tracks(
@@ -175,8 +282,9 @@ def export_tracks(
     The comparison of the whole source is cached per source (path, size, modification
     time). Without a source file to compare (missing, or no window decodes) every track is
     mixed, as before. A track it leaves out is checked again on the clip's whole ``span``,
-    in :func:`chunks`, and kept when it differs in any of them: a mic track that copies the
-    game track except where the player talks keeps that talk.
+    in :func:`chunks`, and mixed when it has sound of its own in any of them: a mic track that
+    copies the game track except where the player talks keeps that talk. So is a track silent in
+    every compared window, which may copy another one in the span.
 
     Args:
         src: Source video (the file actually read).
@@ -190,10 +298,11 @@ def export_tracks(
     key = _key(src, streams)
     if key is None:
         return every
-    kept = _compared(key, src, streams, duration)
-    if kept is None:
+    compared = _compared(key, src, streams, duration)
+    if compared is None:
         return every
-    if span is None or len(kept) == streams:
+    kept = compared.tracks
+    if span is None or not compared.check:
         return kept
     start, dur = round(span[0], 3), round(span[1], 3)
     skey = (*key, start, dur)
@@ -206,13 +315,15 @@ def export_tracks(
 def analysis_tracks(src: Path, streams: int, duration: float) -> tuple[int, ...] | None:
     """Audio tracks of ``src`` its analysis audio mixes: :func:`export_tracks` of the whole
     source, each left-out track checked again across all of it (in :func:`chunks`, spans of
-    :data:`ANALYSIS_SPAN_S`, stopping once every track is back) and kept when it differs
-    anywhere, so a mic that talks only between the compared windows is transcribed.
+    :data:`ANALYSIS_SPAN_S`, stopping once every track has sound the others lack) and mixed when
+    it has sound of its own anywhere, so a mic that talks only between the compared windows is
+    transcribed. A track silent in every compared window is checked too, and left out when it
+    copies another one; when it is silent in the whole source, exports need not check it again.
 
     A span silent on both tracks of a pair proves no difference, so it brings no track back.
     The result is cached with the comparison (``audio-tracks.json``, key ``analysis``), unless
     a span failed to decode (then only for this run, so the next one checks again); a source
-    keeping every track costs nothing more. Returns None when nothing could be compared (no
+    keeping every track, each with sound in a window, costs nothing more. Returns None when nothing could be compared (no
     file, no window decoded): the caller decides what to mix.
 
     Args:
@@ -223,28 +334,38 @@ def analysis_tracks(src: Path, streams: int, duration: float) -> tuple[int, ...]
     if streams < 2:
         return tuple(range(streams))
     key = _key(src, streams)
-    kept = None if key is None else _compared(key, src, streams, duration)
-    if key is None or kept is None or len(kept) == streams:
+    compared = None if key is None else _compared(key, src, streams, duration)
+    if key is None or compared is None:
+        return None
+    kept = compared.tracks
+    if not compared.check:
         return kept
     akey = (*key, "analysis")
     found = _cached_analysis(akey, src, streams, kept)
     if found is not None:
         return found
     cfile = cache.source_dir(src) / TRACKS_CACHE
-    union, ok = kept, True
+    pairs, ok = _Pairs(), True
     start = 0.0
-    while start < duration and len(union) < streams:
+    while start < duration and not pairs.settled:
         dur = min(ANALYSIS_SPAN_S, duration - start)
-        union, span_ok = _confirm_on_span(
-            src, streams, union, round(start, 3), dur, unproven_is_copy=True
-        )
-        ok = ok and span_ok
+        ok = _compare_span(pairs, src, streams, round(start, 3), dur) and ok
         start += ANALYSIS_SPAN_S - CHUNK_S  # overlap: a callout at the seam is not split
+    tracks = pairs.choose(kept)
+    if not ok:  # a track may have sound of its own in the part not read
+        lost = set(tracks) < set(kept)
+        tracks = kept if lost else tuple(sorted({*tracks, *compared.undecided}))
+    if tracks != kept:
+        _log_choice(f"Audio of {src.name}, the whole source", kept, tracks)
     cached = cache.load_json(cfile) or {}
+    all_kept = len(tracks) == len(kept) == streams
+    if ok and all_kept and pairs.heard.isdisjoint(compared.undecided):
+        _KEPT[key] = _Compared(kept, False)  # silent in the whole source: nothing left to check
+        cached.pop("undecided", None)
     if ok and cached.get("tracks") == list(kept):  # still the comparison it was made from
-        cache.save_json(cfile, {**cached, "analysis": list(union)})
-    _KEPT[akey] = union
-    return union
+        cache.save_json(cfile, {**cached, "analysis": list(tracks)})
+    _KEPT[akey] = tracks
+    return tracks
 
 
 def window_tracks(
@@ -262,9 +383,9 @@ def window_tracks(
         span: The window.
     """
     key = _key(src, streams) if streams >= 2 else None
-    kept = None if key is None else _compared(key, src, streams, duration)
-    if key is not None and kept is not None and len(kept) < streams:
-        found = _cached_analysis((*key, "analysis"), src, streams, kept)
+    compared = None if key is None else _compared(key, src, streams, duration)
+    if key is not None and compared is not None and compared.check:
+        found = _cached_analysis((*key, "analysis"), src, streams, compared.tracks)
         if found is not None:
             return found
     return export_tracks(src, streams, duration, span)
@@ -282,8 +403,8 @@ def _cached_analysis(
     if not (
         cached.get("tracks") == list(kept)
         and isinstance(found, list)
+        and found
         and all(isinstance(i, int) and 0 <= i < streams for i in found)
-        and set(kept) <= set(found)
     ):
         return None
     _KEPT[akey] = tuple(sorted(found))
@@ -299,7 +420,7 @@ def _key(src: Path, streams: int) -> tuple | None:
     return (str(src), st.st_size, st.st_mtime_ns, streams)
 
 
-def _compared(key: tuple, src: Path, streams: int, duration: float | None) -> tuple | None:
+def _compared(key: tuple, src: Path, streams: int, duration: float | None) -> _Compared | None:
     """:func:`_source_tracks`, memoised under ``key`` (a failed comparison too)."""
     if key not in _KEPT:
         _KEPT[key] = _source_tracks(src, streams, duration)
@@ -307,44 +428,54 @@ def _compared(key: tuple, src: Path, streams: int, duration: float | None) -> tu
 
 
 def _confirm_on_span(
-    src: Path,
-    streams: int,
-    kept: tuple[int, ...],
-    start: float,
-    dur: float,
-    unproven_is_copy: bool = False,
+    src: Path, streams: int, kept: tuple[int, ...], start: float, dur: float
 ) -> tuple[tuple[int, ...], bool]:
-    """``kept`` plus the tracks that do not copy another one in ``[start, start + dur]``
-    (compared in :func:`chunks`, ``unproven_is_copy`` as in :func:`kept_tracks`), and
-    whether the span decoded (False: ``kept`` unchanged)."""
+    """The tracks to mix in ``[start, start + dur]`` given those ``kept`` of the whole source
+    (:meth:`_Pairs.choose`), and whether the span decoded (False: ``kept`` unchanged)."""
+    pairs = _Pairs()
+    ok = _compare_span(pairs, src, streams, start, dur)
+    tracks = pairs.choose(kept)
+    if tracks != kept:
+        _log_choice(f"Audio of {src.name} at {start:.1f}s", kept, tracks)
+    return tracks, ok
+
+
+def _compare_span(pairs: _Pairs, src: Path, streams: int, start: float, dur: float) -> bool:
+    """Add ``[start, start + dur]`` of ``src`` to ``pairs``, in :func:`chunks`; False when it
+    did not decode."""
     try:
         pcm = decode_tracks(src, streams, sr=SR, start=start, duration=dur, timeout=max(60, dur))
     except FFmpegError as err:
         logger.debug("track compare of %s at %.1fs failed: %s", src.name, start, err)
-        return kept, False
+        return False
     if not pcm.shape[1]:
-        return kept, True
+        return True
     # chunks() skips a piece this short, but a whole span of it still has sound to keep
     short = pcm.shape[1] < MIN_WINDOW_S * SR
-    parts = [pcm.astype(np.float64) / 32768.0] if short else chunks(pcm)
-    here = kept_tracks(parts, unproven_is_copy)
-    union = tuple(sorted({*kept, *here}))
-    if union != kept:
-        logger.info(
-            "Audio of %s at %.1fs: track%s %s differ%s here; mixing tracks %s",
-            src.name,
-            start,
-            "s" if len(union) - len(kept) > 1 else "",
-            ", ".join(str(i + 1) for i in union if i not in kept),
-            "" if len(union) - len(kept) > 1 else "s",
-            ", ".join(str(i + 1) for i in union),
-        )
-    return union, True
+    for part in [pcm.astype(np.float64) / 32768.0] if short else chunks(pcm):
+        pairs.add(part)
+    return True
 
 
-def _source_tracks(src: Path, streams: int, duration: float | None) -> tuple[int, ...] | None:
-    """:func:`kept_tracks` of the whole source (cached in its cache folder); None when
-    nothing could be compared (memoised by the caller, not cached on disk)."""
+def _log_choice(where: str, kept: tuple[int, ...], tracks: tuple[int, ...]) -> None:
+    """Log that other ``tracks`` are mixed than those ``kept`` of the whole source."""
+    if set(tracks) - set(kept):
+        why = "a track left out has sound of its own here"
+    else:
+        why = "tracks with the same sound here"
+    logger.info(
+        "%s: %s; mixing track%s %s",
+        where,
+        why,
+        "s" if len(tracks) > 1 else "",
+        ", ".join(str(i + 1) for i in tracks),
+    )
+
+
+def _source_tracks(src: Path, streams: int, duration: float | None) -> _Compared | None:
+    """:func:`kept_tracks` of the whole source (cached in its cache folder, with the
+    ``undecided`` tracks if any); None when nothing could be compared (memoised by the caller,
+    not cached on disk)."""
     cfile = cache.source_dir(src) / TRACKS_CACHE
     cached = cache.load_json(cfile)
     if (
@@ -354,6 +485,8 @@ def _source_tracks(src: Path, streams: int, duration: float | None) -> tuple[int
         and isinstance(cached.get("tracks"), list)
     ):
         kept = tuple(cached["tracks"])
+        undecided = tuple(cached.get("undecided", ()))
+        found = _Compared(kept, len(kept) < streams or bool(undecided), undecided)
     else:
         try:
             length = duration if duration is not None else probe(src).duration
@@ -364,10 +497,11 @@ def _source_tracks(src: Path, streams: int, duration: float | None) -> tuple[int
         if found is None:
             logger.debug("track compare of %s: no window decoded; mixing every track", src.name)
             return None
-        kept = found
-        cache.save_json(
-            cfile, {"version": TRACKS_CACHE_VERSION, "streams": streams, "tracks": list(kept)}
-        )
+        kept = found.tracks
+        record = {"version": TRACKS_CACHE_VERSION, "streams": streams, "tracks": list(kept)}
+        if found.undecided:
+            record["undecided"] = list(found.undecided)
+        cache.save_json(cfile, record)
     if len(kept) < streams:
         logger.info(
             "Audio of %s: %d of %d tracks duplicate another and are left out; mixing track%s %s",
@@ -377,4 +511,4 @@ def _source_tracks(src: Path, streams: int, duration: float | None) -> tuple[int
             "s" if len(kept) > 1 else "",
             ", ".join(str(i + 1) for i in kept),
         )
-    return kept
+    return found

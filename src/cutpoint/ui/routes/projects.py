@@ -211,6 +211,7 @@ def source_views(
 def get_project(request: Request, pid: str):
     app = request.app
     p = project_dir(pid)
+    pid = p.name  # the listed spelling, as the jobs carry it: the id and every URL below
     runstate.heal(p)  # a save a kill stopped midway is undone before the page reads the files
     meta = read_meta(p)
     version = highlights_version(p)  # stamped before the read: a change meanwhile shows next poll
@@ -455,7 +456,7 @@ def reveal_folder(pid: str, target: str = "sources"):
 
 
 # -- delete a project (Settings) ---------------------------------------------------
-def delete_blocker(app: FastAPI, pid: str, p: Path) -> str | None:
+def delete_blocker(app: FastAPI, p: Path) -> str | None:
     """Why ``p`` cannot be deleted now (a job, a run, an encode or a chat turn on it)."""
     jobs, media, previews, turns = (
         app.state.jobs,
@@ -463,7 +464,7 @@ def delete_blocker(app: FastAPI, pid: str, p: Path) -> str | None:
         app.state.previews,
         app.state.assistant,
     )
-    if any(j.status == "running" and j.project_id == pid for j in list(jobs.jobs.values())):
+    if any(j.status == "running" and j.project_id == p.name for j in list(jobs.jobs.values())):
         return "A job is running on this project; wait for it to finish or cancel it"
     if project_busy(p, run_state(p, True)) or projectdelete.locked(p):
         return "A Cutpoint run holds this project; wait for it to finish"
@@ -500,7 +501,7 @@ def delete_plan(pid: str):
     finals and timelines among them) and the names of what stays (``kept``); each list holds
     at most :data:`MAX_KEPT_NAMES` names of its ``*_count``."""
     p = project_dir(pid)
-    plan = projectdelete.make_plan(p, protected_sources())
+    plan = projectdelete.make_plan(p, protected_sources(p))
     return {
         "name": read_meta(p).get("name") or pid,
         "size": plan.size,
@@ -519,8 +520,8 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
     cannot be trusted with them, for the page to ask before it sends ``permanent``."""
     app, jobs, lookups = request.app, request.app.state.jobs, request.app.state.lookups
     permanent = _flag(body or {}, "permanent")
-    project_dir(pid)
-    protected = protected_sources()  # before the lock: a slow path must not hold it
+    p = project_dir(pid)
+    protected = protected_sources(p)  # before the lock: a slow path must not hold it
     # The mark and the check run under the jobs lock, the move (it can take long) after it:
     # once marked, project_dir answers 409 and start_job refuses a request that resolved the
     # folder before, so nothing starts on the project while its files go.
@@ -529,7 +530,7 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
         DELETING.add(p)  # every other route on the project answers 409 meanwhile
     try:
         with jobs.lock:
-            if why := delete_blocker(app, pid, p):
+            if why := delete_blocker(app, p):
                 raise bad(why, 409)
         plan = projectdelete.make_plan(p, protected)
         try:
