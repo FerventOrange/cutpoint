@@ -304,6 +304,17 @@ def frame_key(
     )
 
 
+def _load(file: Path) -> dict[str, Any]:
+    """The verdicts saved in ``file``. An entry of an older prompt version is never read: it is
+    dropped at the next save (a newer one, of a newer install sharing the cache, stays)."""
+    loaded = cache.load_json(file)
+    if not isinstance(loaded, dict):
+        return {}
+    return {
+        k: v for k, v in loaded.items() if (kv := _key_version(k)) is not None and kv >= VL_VERSION
+    }
+
+
 def check_preview(
     checker: VLChecker,
     preview: Path,
@@ -322,18 +333,7 @@ def check_preview(
     start = float(path["segment"]["start"])
     file = _cache_file(str(path.get("clip", "clip")), str(path.get("source", "")))
     if str(file) not in _MEMO:
-        loaded = cache.load_json(file)
-        # an entry of an older prompt version is never read: it is dropped at the next save
-        # (a newer one, of a newer install sharing the cache, stays)
-        _MEMO[str(file)] = (
-            {
-                k: v
-                for k, v in loaded.items()
-                if (kv := _key_version(k)) is not None and kv >= VL_VERSION
-            }
-            if isinstance(loaded, dict)
-            else {}
-        )
+        _MEMO[str(file)] = _load(file)
     store = _MEMO[str(file)]
     tps = sample_times(path, every, max_frames)
     flags: list[VLFlag] = []
@@ -368,6 +368,9 @@ def check_preview(
         flags.append(VLFlag(t=round(t, 3), **reply))
     if dirty:
         file.parent.mkdir(parents=True, exist_ok=True)
+        # another 360 analysis may have saved verdicts of this clip since the load (#1734)
+        for k, v in _load(file).items():
+            store.setdefault(k, v)
         cache.save_json(file, store, indent=0)
     bad = sum(f.bad for f in flags)
     return flags, {

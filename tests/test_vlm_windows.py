@@ -187,6 +187,12 @@ def test_a_live_or_unsaid_window_is_not_clamped(live):
     assert [e["hype"] for e in out["events"]] == [6, 3, 1] and out["highlight_score"] == 6
 
 
+def test_a_window_label_keeps_every_script():
+    """#1745: the label becomes the clip's; another script left nothing of it."""
+    parsed = vw.parse_reply({**NON_PLAY_REPLY, "label": "\u6771\u4eac Caf\u00e9 Win!"})
+    assert parsed is not None and parsed["label"] == "\u6771\u4eac-caf\u00e9-win"
+
+
 class _Rater:
     last_prompt_tokens = 1
     timed_out = False
