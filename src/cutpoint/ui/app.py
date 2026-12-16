@@ -32,7 +32,7 @@ from cutpoint.ui.media import Media
 from cutpoint.ui.pano_previews import PanoPreviews
 from cutpoint.ui.picker import Picker
 from cutpoint.ui.projects import MediaLookups, Sources
-from cutpoint.ui.settings import require_config
+from cutpoint.ui.settings import require_config, stop_missing_models_checks
 
 
 def _loopback_url(value: str, port: int, *, origin: bool) -> bool:
@@ -87,6 +87,7 @@ def create_app(port: int) -> FastAPI:
         asyncio.get_running_loop().set_exception_handler(quiet_resets)
         yield
         jobs.shutdown()
+        stop_missing_models_checks()
         media.shutdown()
         previews.shutdown()
         picker.shutdown()
@@ -288,6 +289,7 @@ def run(port: int = 8765) -> None:
     finally:  # jobs and ffmpeg run in their own sessions: nothing else would stop them
         sock.close()
         app.state.jobs.shutdown()
+        stop_missing_models_checks()
         app.state.media.shutdown()
         app.state.previews.shutdown()
         app.state.picker.shutdown()
