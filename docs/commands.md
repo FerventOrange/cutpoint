@@ -1389,8 +1389,10 @@ and `end` then) and counts as a neighbour again once `events` widens or trims it
 re-rank puts it in the default edit of the ranking without vision (the mark is then removed). The step
 asks the model about every moment of the band, however fast the model is and however many
 ratings are cached, so the same ranking rates the same moments (#1708); `--vision-top` caps how
-many. A new rating is sampled by the model, so two runs on an empty cache can still differ
-slightly; cached ratings repeat exactly. A slow model takes longer but rates them all; there is
+many. Ollama ratings are asked with a fixed seed and a fixed context size, so the same frames and prompt rate the same
+again with the same model, Ollama and hardware (#1771); a different setup (another Ollama or GPU) can still
+rate a moment slightly differently, and a hosted Vision model is sent no seed, so its new ratings may vary
+between runs. Cached ratings repeat exactly. A slow model takes longer but rates them all; there is
 no limit on the step's total time. Only a stuck model is stopped: once a single call took over
 120 s, the later moments without a cached rating are left unrated (cached ratings are still
 taken), with a WARNING (a `vision_unavailable` warning with `--json`) that names how many were
@@ -2215,8 +2217,8 @@ into a clip renamed during review are read from its manifest entry, matched by s
   keyframes. Clips exported before that, AMF exports or clips added by hand use the keyframes
   they have, so more of them is re-encoded. The whole video is re-encoded as before, with one
   INFO line giving the reason, when the clips differ in codec, size, frame rate, colour tags
-  or encoder settings, carry a rotation tag, are not constant frame rate, or would need more
-  than 60% re-encoded anyway.
+  or encoder settings, carry a rotation or mirror tag, are not constant frame rate, or would
+  need more than 60% re-encoded anyway.
   `CUTPOINT_FADE_COPY=0` always re-encodes the whole video.
 - `--audio-transition cut|crossfade` sets the audio join separately. Default: it follows
   `--transition` (`cut` gives `cut`, `fade` gives `crossfade`). `--transition cut
@@ -2460,7 +2462,7 @@ list`), not `auto`. It prints the new top `--top` moments (default 10) with thei
   Analyze again and One-Click Edit use the re-ranked style, and its header shows "Detected
   earlier".
 - Vision takes cached ratings only (the rating is per style, so moments of another style are
-  often unrated) and asks no model. With a style that does not weigh scene cuts, the cuts
+  often unrated; ratings cached before #1771 (rating version 1) count as none until the next analysis) and asks no model. With a style that does not weigh scene cuts, the cuts
   around new moment edges are decoded from the footage when no earlier run cached them.
 
 It stops with `needs_analyze` (exit 1) when a feature the style needs is missing: an
