@@ -841,9 +841,9 @@ def test_the_keys_of_models_without_a_profile_are_unchanged():
     # follows the default activity's wording: generic's since the built-in sport profiles
     # were removed).
     times = vision._frame_times(0, 4, 3)
-    assert vision.rating_key("qwen3-vl:8b", "action-cam", times) == "bd07d99794@1.000,2.000,3.000"
+    assert vision.rating_key("qwen3-vl:8b", "action-cam", times) == "ffb4929581@1.000,2.000,3.000"
     assert vision.rating_key("qwen3-vl:8b", "gaming", times) == (
-        "fd20f76b03@1.000,2.000,3.000"  # other styles keep theirs
+        "a7be055504@1.000,2.000,3.000"  # other styles keep theirs
     )
 
 
@@ -995,9 +995,9 @@ def test_both_rating_prompts_score_non_play_screens_low():
     assert "replays" in retry
     assert "score 0-2" in retry
     key = vision.rating_key("m", "gaming", [1.0, 2.0], transcript="nice shot")
-    assert key == "0726bfaa61@1.000,2.000" != "efcbb24e9b@1.000,2.000"  # new, before
+    assert key == "3bce0aad75@1.000,2.000" != "efcbb24e9b@1.000,2.000"  # new, before
     frames_only = vision.rating_key("m", "gaming", [1.0, 2.0])
-    assert frames_only == "1397ae308e@1.000,2.000" != "60d2bed66f@1.000,2.000"  # new, before
+    assert frames_only == "7b16530eea@1.000,2.000" != "60d2bed66f@1.000,2.000"  # new, before
 
 
 def test_no_speech_rates_from_the_frames_with_no_empty_section(posts, src):
@@ -1224,7 +1224,7 @@ def test_the_stats_do_not_change_the_rating_or_its_cache_key(monkeypatch, src):
     assert plain == timed == vision.VisionResult(7.0, "big jump")
     key = vision.rating_key("m", "gaming", [1.0, 2.0], provider="ollama", host="h:1")
     assert (
-        key == "8b4f8bce54@1.000,2.000"
+        key == "94f6e0fd78@1.000,2.000"
     )  # #909 changed no key; #1222, #1739 and #1771 (version 2) each re-keyed once
 
 

@@ -164,8 +164,11 @@ _PROMPTS = {ACTION_CAM: (_PROMPT_ACTION_CAM, _RETRY_PROMPT_ACTION_CAM)}
 _DEFAULT_PROMPTS = (_PROMPT, _RETRY_PROMPT)
 _SPEECH_PROMPTS = (_PROMPT_SPEECH, _RETRY_PROMPT_SPEECH)
 # (num_ctx, num_predict) per attempt. 3 frames at 640 px are ~3300 prompt
-# tokens, so num_ctx must leave room for the reasoning plus the JSON.
-_ATTEMPTS = ((8192, 3072), (12288, 6144))
+# tokens, so num_ctx must leave room for the reasoning plus the JSON. Both attempts ask for
+# 12288: qwen3.5:9b scores a moment slightly differently at num_ctx 8192 than at 4096 and at
+# 12288 up to 50000 (the AI Chat's, which _context keeps), so 8192 made a rating depend on what
+# was loaded before (#1771).
+_ATTEMPTS = ((12288, 3072), (12288, 6144))
 _TEMPERATURES = (0.2, 0.4)  # sampling temperature per attempt
 # moments in a row whose replies were all empty or unparseable that stop the rating (#986): a
 # provider that answers nothing usable is not asked about every moment
@@ -204,7 +207,9 @@ RATINGS_FILE = "vision-ratings.json"
 RATING_VERSION = 2
 # Sampling seed of every Ollama rating request, so the same frames and prompt rate the same on
 # an empty cache (#1771). The seed is not in the rating key: RATING_VERSION says when it began.
-# No hosted provider is sent one (AssistantVision.ask has no seed): its ratings may vary.
+# The seed alone is not enough: qwen3.5:9b's score also moved with the context the request
+# ran in (see _ATTEMPTS). No hosted provider is sent a seed (AssistantVision.ask has none):
+# its ratings may vary, and another Ollama or GPU may rate a moment slightly differently.
 RATING_SEED = 1771
 
 
