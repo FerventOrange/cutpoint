@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -22,11 +23,13 @@ from cutpoint.utils import (
     input_name,
     json_object,
     matches_glob,
+    natural_key,
     non_negative_float,
     positive_float,
     seconds_keys,
     slugify,
     strip_angle_brackets,
+    title_slug,
 )
 
 
@@ -133,13 +136,48 @@ def test_number_options_take_finite_values(parse, text, value):
 
 
 def test_slugify():
-    assert slugify("Caf\u00e9 Racer") == "cafe-racer"  # folds accents
     assert slugify("  Hello,  World!! ") == "hello-world"
     assert slugify("!!!") == "moment"
     assert slugify("???", default="x") == "x"
     assert slugify("a" * 100) == "a" * 40
     assert slugify("a" * 100, max_len=None) == "a" * 100
     assert slugify("ab cd", max_len=3) == "ab"  # no trailing dash after cut
+
+
+@pytest.mark.parametrize(
+    ("text", "slug"),
+    [
+        ("Caf\u00e9 Racer", "caf\u00e9-racer"),
+        ("\u6771\u4eac\u306e\u591c\uff01", "\u6771\u4eac\u306e\u591c"),  # Japanese
+        (
+            "\u0e17\u0e35\u0e48\u0e19\u0e35\u0e48 2",
+            "\u0e17\u0e35\u0e48\u0e19\u0e35\u0e48-2",
+        ),  # Thai
+        ("\u0939\u093f\u0928\u094d\u0926\u0940", "\u0939\u093f\u0928\u094d\u0926\u0940"),  # Hindi
+        ("\uff27\uff2f\uff12 \u6771\u00b2", "go2-\u67712"),  # variants of ASCII characters
+        ("\u6771\u202eb\u200b\ufe0f\u3164c\x07d", "\u6771bc-d"),  # bidi control, invisible, control
+        ("Caf\u00e9 Racer: Let's go!", "caf\u00e9-racer-lets-go"),  # a typed label
+        ("Let\u2019s go", "lets-go"),
+        ("CON", "con_"),  # no Windows device name
+    ],
+)
+def test_slugify_keeps_every_script_and_stays_a_safe_name(text, slug):
+    """#1745: labels in other scripts all became ``moment``."""
+    assert slugify(text) == slug == slugify(unicodedata.normalize("NFD", text))
+    assert slugify(slug) == slug  # a label is slugged again for its clip's file name
+
+
+def test_a_slug_fits_a_file_name_and_is_not_cut_inside_a_letter():
+    thai = "\u0e17\u0e35\u0e48"  # a letter with two marks
+    for cut in (slugify, title_slug):
+        assert cut(thai * 20, 11) == thai * 3  # 11 characters end between the marks
+    assert len(slugify("\U00020000" * 60, 60).encode("utf-8")) == 200  # 4 bytes each
+
+
+def test_natural_key_takes_digits_that_are_no_number():
+    """A digit such as the Ethiopic one between two numbers is not read as a number."""
+    names = [Path("001_3\u13694.mp4"), Path("001_3\u13692.mp4")]
+    assert sorted(names, key=natural_key) == names[::-1]
 
 
 @pytest.mark.parametrize(

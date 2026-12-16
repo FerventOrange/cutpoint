@@ -22,7 +22,7 @@ from cutpoint.insta360 import imu_source
 from cutpoint.pano import geometry as G
 from cutpoint.pano import project, qa, render, x3
 from cutpoint.pano.x3 import X3Clip
-from pano_helpers import LRV, SKY_MOUNT, fuse_rotations, qmul, quat, turning, x3clip
+from pano_helpers import LRV, SKY_MOUNT, fuse_rotations, qmul, quat, rot, turning, x3clip
 
 FPS = 30.0
 
@@ -696,6 +696,23 @@ class TestQuatTrack:
         q = G.quat_track(self.T, a_v, w_v, gain=0.6)
         up = G.quat_matrix(q[-1:])[0].T @ [0.0, -1.0, 0.0]
         assert math.degrees(math.acos(up @ tilt)) < 5
+
+    def test_the_view_is_upright_again_right_after_a_fall_the_gyro_cannot_follow(self):
+        """#1518: four turns in 0.48 s (3000 deg/s) on a gyro that reads 2000 at most lose 480
+        deg of turn: the levelled view stayed 120 deg off and took over ten seconds to come
+        back, with the camera upright all along."""
+        t = np.arange(0, 20.0, 0.001)
+        pitch = np.clip((t - 6.0) * 3000.0, 0.0, 4 * 360.0)
+        mount = G.quat_matrix(SKY_MOUNT[None])[0]
+        o = fuse_rotations(t, rot(0, pitch) @ mount, FPS, int(19 * FPS), gyro_max=2000.0)
+        true_up = np.array([0.0, 0.0, -1.0])  # sky lens up before and after the fall
+        idx = np.concatenate([np.arange(30, int(5.9 * FPS)), np.arange(int(6.6 * FPS), 540)])
+        for r_vw in (
+            render.stabilised_r_vw(o, idx, 1.0, 0.5),
+            np.stack([o.r_vw(i / FPS) for i in idx]),  # the director's and the view layer's
+        ):
+            off = np.degrees(np.arccos(np.clip(-r_vw[:, :, 1] @ true_up, -1, 1)))
+            assert off.max() < 5
 
     def test_full_lock_matches_the_directors_frame(self):
         """Fused turning + 20 deg lean IMU: at level_strength 1 the stabilised display

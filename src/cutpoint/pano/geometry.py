@@ -49,8 +49,10 @@ from cutpoint.utils import file_stamp
 
 logger = logging.getLogger(__name__)
 
-ORIENT_VERSION = 2
-LEVEL_VERSION = 1  # the up / heading part of the track (unchanged since v1; views cache key)
+ORIENT_VERSION = 3
+# the up / heading part of the track (views cache key): unchanged since v1 but for a clip with
+# ``gyro_lost`` spans, which its view layer records (views._current_meta)
+LEVEL_VERSION = 1
 M_IMU_TO_V = np.array([[0.0, 0.0, -1.0], [0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]])
 FORWARD_V = np.array([0.0, -1.0, 0.0])  # where the wearer faces (camera "front")
 LENS_V = np.array([0.0, 0.0, 1.0])  # the _10_ lens: yaw 0 of an upright clip (forward_axis)
@@ -75,6 +77,14 @@ UPRIGHT_WEARER_CONE_DEG = 25.0
 UPRIGHT_WEARER = f"down-tilt-{UPRIGHT_WEARER_TILT_DEG:g}/cone-{UPRIGHT_WEARER_CONE_DEG:g}"
 DFISHEYE_FOV = 200.0  # v360 ih_fov / iv_fov used for analysis and rendering
 G = 9.80665
+# A fall can turn the camera faster than the gyro reads (X3: +-2000 deg/s; an axis then sits at
+# 1996-2011 deg/s). The turn beyond the range is lost, so the integrated up is wrong from there
+# on, by any angle (130 deg after 0.6 s on clip 044, #1518).
+GYRO_CLIP_DPS = 1980.0  # an axis at or above this is taken as clipped
+GYRO_LOST_MIN_S = 0.02  # less clipped time than this loses a few degrees: the filter absorbs it
+GYRO_LOST_GAP_S = 0.25  # clipped runs closer than this are one span
+REANCHOR_S = 4.0  # the up after a span is averaged over this long (hits and swings cancel out)
+REANCHOR_MIN_S = 0.2  # ... and needs this much time near 1 g, else the filter just goes on
 
 
 # --------------------------------------------------------------------------- rotations
@@ -354,6 +364,13 @@ def cached_forward_axis(source: Path) -> str | None:
         return None
 
 
+def cached_gyro_lost(source: Path) -> list[list[float]] | None:
+    """The spans (s) of a clip's cached track that it was levelled anew after
+    (:func:`gyro_lost`; usually none), or None when there is no track (never parses the IMU)."""
+    o = load_orientation(source)
+    return None if o is None else o.meta.get("gyro_lost", [])
+
+
 def cached_wearer_direction(source: Path) -> np.ndarray | None:
     """:attr:`Orientation.wearer` of a clip's cached track (reads only its ``up``), or None
     when there is none (never parses the IMU)."""
@@ -418,13 +435,35 @@ def quat_interp(t: np.ndarray, q: np.ndarray, times: np.ndarray) -> np.ndarray:
     return out / np.linalg.norm(out, axis=1, keepdims=True)
 
 
-def quat_track(t: np.ndarray, a_v: np.ndarray, w_v: np.ndarray, gain: float) -> np.ndarray:
+def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Hamilton product of quaternions ``(..., 4)`` (the rotation ``b``, then ``a``)."""
+    aw, ax, ay, az = np.moveaxis(np.asarray(a, float), -1, 0)
+    bw, bx, by, bz = np.moveaxis(np.asarray(b, float), -1, 0)
+    return np.stack(
+        [
+            aw * bw - ax * bx - ay * by - az * bz,
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+        ],
+        -1,
+    )
+
+
+def quat_track(
+    t: np.ndarray,
+    a_v: np.ndarray,
+    w_v: np.ndarray,
+    gain: float,
+    q0: np.ndarray | None = None,
+) -> np.ndarray:
     """Camera -> world quaternions at every IMU sample (full 3-axis complementary filter).
 
     Each gyro sample (rad/s, ``V`` axes) turns the camera by ``w dt`` in its own
     frame; the estimated up (world -y seen from the camera) is pulled toward
     the accelerometer as in :func:`fuse`. Unlike the up-vector filter this
-    keeps the heading right at any tilt.
+    keeps the heading right at any tilt. ``q0`` is the rotation at the first sample
+    (default: level by the first 200 accelerometer samples, heading 0).
     """
     a0 = a_v[:200].mean(0)
     a0 = a0 / (np.linalg.norm(a0) + 1e-12)
@@ -433,6 +472,8 @@ def quat_track(t: np.ndarray, a_v: np.ndarray, w_v: np.ndarray, gain: float) -> 
         qw, qx = 0.0, 1.0
     n0 = math.sqrt(qw * qw + qx * qx + qz * qz)
     qw, qx, qz = qw / n0, qx / n0, qz / n0
+    if q0 is not None:
+        qw, qx, qy, qz = (float(v) for v in q0)
     tl, al, wl = t.tolist(), a_v.tolist(), w_v.tolist()
     out = []
     prev = tl[0]
@@ -467,6 +508,78 @@ def quat_track(t: np.ndarray, a_v: np.ndarray, w_v: np.ndarray, gain: float) -> 
     return np.array(out)
 
 
+def gyro_lost(t: np.ndarray, gyr: np.ndarray) -> list[tuple[int, int]]:
+    """Spans ``(first, last)`` of IMU samples over which the gyro (deg/s) was clipped
+    (:data:`GYRO_CLIP_DPS`), for at least :data:`GYRO_LOST_MIN_S` in all."""
+    hit = np.flatnonzero((np.abs(gyr) >= GYRO_CLIP_DPS).any(1))
+    if not len(hit):
+        return []
+    step = float(np.median(np.diff(t)))
+    runs = np.split(hit, np.flatnonzero(np.diff(t[hit]) > GYRO_LOST_GAP_S) + 1)
+    return [(int(r[0]), int(r[-1])) for r in runs if len(r) * step >= GYRO_LOST_MIN_S]
+
+
+def _up_from(t: np.ndarray, a_v: np.ndarray, w_v: np.ndarray) -> np.ndarray | None:
+    """Up in camera axes at the first sample, from the samples alone (no earlier estimate).
+
+    The gyro carries every accelerometer reading back to the first sample's axes, where
+    gravity stands still while hits and swings average out (weighted as in
+    :func:`quat_track`). None with less than :data:`REANCHOR_MIN_S` near 1 g.
+    """
+    if len(t) < 2:
+        return None
+    an = np.linalg.norm(a_v, axis=1)
+    wt = np.exp(-(((an - G) / (0.15 * G)) ** 2))
+    if wt.sum() * float(np.median(np.diff(t))) < REANCHOR_MIN_S:
+        return None
+    r = quat_matrix(quat_track(t, a_v, w_v, 0.0))
+    u = r[0].T @ np.einsum("k,kij,kj->i", wt / np.maximum(an, 1e-6), r, a_v)
+    n = np.linalg.norm(u)
+    return None if n < 1e-6 else u / n
+
+
+def _turn_to_up(u: np.ndarray) -> np.ndarray:
+    """The shortest turn (quaternion) of the world unit vector ``u`` onto up (0, -1, 0)."""
+    q = np.array([1.0 - u[1], u[2], 0.0, -u[0]])
+    n = np.linalg.norm(q)
+    return np.array([0.0, 1.0, 0.0, 0.0]) if n < 1e-6 else q / n  # opposite: about x
+
+
+def reanchored_track(
+    t: np.ndarray,
+    a_v: np.ndarray,
+    w_v: np.ndarray,
+    gain: float,
+    lost: list[tuple[int, int]],
+) -> np.ndarray:
+    """:func:`quat_track`, levelled anew after each ``lost`` span (:func:`gyro_lost`).
+
+    Over such a span the gyro misses an unknown part of the turn, and the accelerometer
+    pull alone (``gain``) needs 10-20 s to undo it: the levelled view stays upside down long
+    after a fall (#1518). The up after the span comes from the following
+    :data:`REANCHOR_S` (at most up to the next span) by :func:`_up_from`; the missing turn is
+    spread evenly over the span, and the filter goes on from there. Without spans the track
+    is :func:`quat_track`'s.
+    """
+    q = quat_track(t, a_v, w_v, gain)
+    for k, (i0, i1) in enumerate(lost):
+        nxt = lost[k + 1] if k + 1 < len(lost) else (len(t), len(t) - 1)
+        j = min(int(np.searchsorted(t, t[i1] + REANCHOR_S)), nxt[0])
+        u = _up_from(t[i1:j], a_v[i1:j], w_v[i1:j])
+        if u is not None:
+            turn = _turn_to_up(quat_matrix(q[i1 : i1 + 1])[0] @ u)
+            half = math.atan2(float(np.linalg.norm(turn[1:])), float(turn[0]))
+            ax = turn[1:] / max(float(np.linalg.norm(turn[1:])), 1e-12)
+            f = half * np.arange(1, i1 - i0 + 2) / (i1 - i0 + 1)
+            part = np.concatenate([np.cos(f)[:, None], np.sin(f)[:, None] * ax], 1)
+            q[i0 : i1 + 1] = _quat_mul(part, q[i0 : i1 + 1])
+        end = nxt[1] + 1
+        q[i1:end] = quat_track(t[i1:end], a_v[i1:end], w_v[i1:end], gain, q0=q[i1])
+    for i in np.flatnonzero((q[1:] * q[:-1]).sum(1) < 0) + 1:  # one sign: quat_interp blends
+        q[i:] *= -1.0
+    return q
+
+
 def fuse(
     t: np.ndarray,
     acc: np.ndarray,
@@ -484,7 +597,9 @@ def fuse(
     and is nudged toward the accelerometer direction with ``gain`` per second,
     weighted down when ``|a|`` is far from 1 g (riding accelerations). The
     heading integrates the gyro component about the vertical. The full
-    rotation (``q``) comes from :func:`quat_track` at the IMU rate.
+    rotation (``q``) comes from :func:`quat_track` at the IMU rate. From the first span on
+    which the gyro was clipped (:func:`gyro_lost`, a hard fall), ``up`` and the heading follow
+    ``q``, which :func:`reanchored_track` levels anew after it (``meta["gyro_lost"]``).
 
     Args:
         t, acc, gyr: IMU samples (IMU axes, m/s^2 and deg/s).
@@ -538,12 +653,19 @@ def fuse(
         psi += (wx * ux + wy * uy + wz * uz) * dt
         up[i] = (ux, uy, uz)
         head[i] = psi
+    lost = gyro_lost(t, gyr)
+    qt = reanchored_track(t, a_v, w_v, gain, lost)
+    if lost:
+        k = int(np.searchsorted(tb, t[lost[0][0]]))
+        up[k:] = -quat_matrix(quat_interp(t, qt, tb[k:]))[:, 1]
+        turn = (wb[k:] * up[k:]).sum(1) * dt
+        head[k:] = (head[k - 1] if k else 0.0) + np.cumsum(turn)
     ft = np.arange(n_frames) / fps
     upf = np.stack([np.interp(ft, tb, up[:, k]) for k in range(3)], 1)
     upf /= np.linalg.norm(upf, axis=1, keepdims=True)
     hf = np.degrees(np.interp(ft, tb, head))
     hs = gauss_smooth(hf, max(1, int(heading_smooth_s * fps)))
-    q = quat_interp(t, quat_track(t, a_v, w_v, gain), ft + q_offset_s)
+    q = quat_interp(t, qt, ft + q_offset_s)
     return Orientation(
         t=ft,
         up=upf,
@@ -558,7 +680,8 @@ def fuse(
             "q_offset_s": q_offset_s,
             "imu_hz": round((len(t) - 1) / max(t[-1] - t[0], 1e-6), 1),
             "imu_t0": round(t0, 3),
-        },
+        }
+        | ({"gyro_lost": [[round(float(t[i]), 3) for i in s] for s in lost]} if lost else {}),
     )
 
 
@@ -570,7 +693,7 @@ def orientation(
     force: bool = False,
     q_offset_s: float | None = None,
 ) -> Orientation:
-    """Cached :func:`fuse` for one clip (``cache/<lrv>/x3-orient-v2.npz``).
+    """Cached :func:`fuse` for one clip (``cache/<lrv>/x3-orient-v3.npz``).
 
     ``q_offset_s`` (the renderer's IMU sync) recomputes a track cached with
     another offset; None takes any. An unreadable (corrupt) cache file is computed anew. The

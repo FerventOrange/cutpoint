@@ -111,7 +111,7 @@ from cutpoint.events.visual import load_visual, text_embeddings
 from cutpoint.events.vlm_windows import ACTION_CAM_TAGS
 from cutpoint.ffmpeg_utils import GRAB_WORKERS, grab_frame_jpeg
 from cutpoint.projectfiles import ACTIVITY, HIGHLIGHTS
-from cutpoint.utils import context_block, data_block, footage_context, slugify
+from cutpoint.utils import ascii_slug, context_block, data_block, footage_context
 from cutpoint.vision import VisionRater
 
 logger = logging.getLogger(__name__)
@@ -364,7 +364,7 @@ def validate(raw: Any) -> dict[str, Any]:
         return raw[k] if isinstance(raw.get(k), dict) else {}
 
     prof: dict[str, Any] = {
-        "name": slugify(str(raw.get("name") or ""), 40, "custom"),
+        "name": ascii_slug(str(raw.get("name") or ""), 40, "custom"),
         "description": " ".join(str(raw.get("description") or "").split())[:300],
         "detect": _texts(raw.get("detect"), 6),
         "exclude_base": _texts(raw.get("exclude_base"), MAX_EXCLUDE),
@@ -534,7 +534,7 @@ def save_to_library(profile: dict[str, Any], footage: list[str] | None = None) -
         stem = (
             name
             if isinstance(name, str) and libfiles.NAME_RE.fullmatch(name)
-            else slugify(str(name), 40, "custom")
+            else ascii_slug(str(name), 40, "custom")
         )
         name, n = f"{stem[: 64 - len(tag)].rstrip('-_')}{tag}", 1
         while name.lower() in taken:
@@ -995,7 +995,7 @@ def _activity_name(prof: dict[str, Any], description: str) -> str:
         return "" if all(t in FILLER for t in kept) else "-".join(kept)
 
     m = re.search(r"(?:^|; )activity: ([^;]+)", description)
-    for name in (prof["name"], slugify(m.group(1), 40, "") if m else ""):
+    for name in (prof["name"], ascii_slug(m.group(1), 40, "") if m else ""):
         if name := strip(name):
             return name
     return DISCOVERED

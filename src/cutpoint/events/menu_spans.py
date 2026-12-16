@@ -20,7 +20,7 @@ from typing import Any
 from cutpoint import sources
 from cutpoint.intervals import overlap
 from cutpoint.styles import Style, analysis_style
-from cutpoint.utils import slugify
+from cutpoint.utils import ascii_slug, slugify
 from cutpoint.vision_record import sync_vision
 
 logger = logging.getLogger(__name__)
@@ -127,7 +127,8 @@ def _retranscribe(c: dict[str, Any], segments: list[dict[str, Any]] | None, st: 
     if not dropped:
         return
     signals["keywords"] = [k for k in signals["keywords"] if k in still]
-    if c.get("label") not in {slugify(k, 30) for k in dropped}:
+    # ASCII: the label of an analysis before #1745
+    if c.get("label") not in {slug(k, 30) for k in dropped for slug in (slugify, ascii_slug)}:
         return
     strong = [p for _, w, p in hits if w >= 0.5 and p not in PROFANE and p in signals["keywords"]]
     c["label"] = label_for(signals, st, strong[0] if strong else None)

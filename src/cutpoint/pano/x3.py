@@ -40,7 +40,7 @@ from typing import Any
 
 from cutpoint import cache
 from cutpoint.insta360 import parse_name
-from cutpoint.utils import slugify
+from cutpoint.utils import ascii_slug
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +197,9 @@ def _folder_tags(folders: list[PurePosixPath]) -> dict[PurePosixPath, str]:
     """``_<tag>`` per folder: the nearest folder name (going up) in which all of them differ,
     slugged, else a short hash of the whole path (case-folded)."""
     for depth in range(1, max(len(f.parts) for f in folders) + 1):
-        names = [slugify(f.parts[-depth], 16, "") if len(f.parts) >= depth else "" for f in folders]
+        names = [
+            ascii_slug(f.parts[-depth], 16, "") if len(f.parts) >= depth else "" for f in folders
+        ]
         if all(names) and len(set(names)) == len(names):
             return {f: f"_{n}" for f, n in zip(folders, names, strict=True)}
     return {f: "_" + hashlib.sha1(str(f).lower().encode("utf-8")).hexdigest()[:8] for f in folders}
