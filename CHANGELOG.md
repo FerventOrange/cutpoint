@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
 - AI Chat: on Windows, a private login or key file swapped while it is being checked is refused (#1860).
 - Crossfade joins with a long row of very short clips no longer re-encode the whole video on Windows (#1480).
+- Games with black bars around them in a vertical or ultrawide video get the same still and text menu checks as without bars (#1665).
 - Crossfade joins no longer play clips that carry a rotation tag partly upside down or turned twice (#1902).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).

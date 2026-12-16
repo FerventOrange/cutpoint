@@ -13,9 +13,15 @@ from cutpoint.events import menu_rules as menu_rules_mod
 from cutpoint.events.feed_parser import FeedParser
 from cutpoint.events.killfeed import OcrParams
 from cutpoint.events.menu_rules import MENU, menu_rules, text_frames
-from cutpoint.events.ocr_read import FrameRec, OcrInterpretation, _feed_changed
-from cutpoint.events.picture import FULL, Picture
-from cutpoint.events.regions import Region, preset_from_dict
+from cutpoint.events.ocr_read import (
+    FrameRec,
+    OcrInterpretation,
+    _feed_changed,
+    _picture_cells,
+    _picture_share,
+)
+from cutpoint.events.picture import FULL, Picture, frame_picture
+from cutpoint.events.regions import Region, preset_from_dict, ref_map
 from cutpoint.events.tracker import EventTracker
 from ocr_menus_helpers import (
     FEED,
@@ -895,3 +901,169 @@ def test_a_16_9_interpretation_records_no_picture() -> None:
     frames = _picture_records(FULL)
     assert all("picture" not in f for f in frames)
     assert set(menu_rules(frames)[0].values()) == {"none"}
+
+
+# --------------------------------------------------- HUD area inside black bars (#1665)
+
+HUD = (360, 280, 1200, 520)  # 0.30 of the game: over MENU.static_min_area
+WORDS = ("Armory", "Barracks", "Courtyard", "Dockyard", "Embassy", "Foundry")
+
+
+def _menu_pass(
+    size: tuple[int, int], game: tuple[int, int, int, int], picture: Picture
+) -> dict[str, Any]:
+    """The stats of one game's pass in a ``size`` frame whose ``game`` rectangle (frame px)
+    shows it: gameplay, a moving screen of 6 lines at 20-32 s and a still one of 2 at 60-72 s."""
+    k = game[3] / 1080  # frame px per px of the game
+    m = ref_map(*size)
+    x, y = game[0] + HUD[0] * k, game[1] + HUD[1] * k
+    region = Region(
+        "notice",
+        round(m.ref_x(x)),
+        round(m.ref_y(y)),
+        round(HUD[2] * k * m.to_ref_x),
+        round(HUD[3] * k * m.to_ref_y),
+        "notice",
+        "det",
+    )
+    stats: dict[str, Any] = {}
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="zonewar", fps=3.0),
+        preset_from_dict({"game": "zonewar", "regions": []}, None),
+        (region,),
+        size,
+        stats,
+        picture.scale,
+        picture,
+    )
+    for n in range(300):
+        t = n / 3
+        words = WORDS if 20 <= t < 32 else ("Garage", "Loadout") if 60 <= t < 72 else ()
+        items = []
+        for i, word in enumerate(words):
+            x0, y0, x1, y1 = 100 * k, (40 + 75 * i) * k, 400 * k, (80 + 75 * i) * k
+            items.append(([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], word, 0.95))
+        read = {"g": "read", "items": items, "boxes": []}
+        grey = 90 if 60 <= t < 72 else 80 * (n % 3)
+        thumb = np.full((18, 32, 3), grey, np.uint8)
+        interp.add(FrameRec(n=n, t=t, thumb=thumb, regions={"notice": read}))
+    interp.finish()
+    return stats
+
+
+@pytest.mark.parametrize(
+    ("size", "game"),
+    [
+        ((1080, 1920), (0, 656, 1080, 608)),  # bars at the top and bottom of a vertical frame
+        ((2560, 1080), (320, 0, 1920, 1080)),  # bars at the sides of a 21:9 frame
+    ],
+)
+def test_a_game_inside_black_bars_gets_the_menu_rules_it_gets_without(
+    size: tuple[int, int], game: tuple[int, int, int, int]
+) -> None:
+    m = ref_map(*size)
+    x, y, w, h = game
+    left, top = round(m.ref_x(x)), round(m.ref_y(y))
+    picture = Picture(left, top, round(m.ref_x(x + w)) - left, round(m.ref_y(y + h)) - top)
+    plain = _menu_pass((1920, 1080), (0, 0, 1920, 1080), FULL)
+    barred = _menu_pass(size, game, picture)
+    assert plain["static_frames"] > 0 and plain["text_frames"] > 0
+    keys = ("menu_frames", "static_frames", "text_frames", "menu_spans")
+    assert {k: barred[k] for k in keys} == {k: plain[k] for k in keys}
+    assert barred["static_area"] == plain["static_area"] == 0.3
+
+
+@pytest.mark.parametrize(
+    "size", [(1920, 1080), (1366, 768), (1440, 1080), (1080, 1920), (2560, 1080)]
+)
+def test_the_hud_area_without_black_bars_is_its_share_of_the_frame(size: tuple[int, int]) -> None:
+    """Exactly, whatever the reference px round to: no result changes without bars. FULL is also
+    the picture of a read made before pictures were found."""
+    rect = (10, 20, 333, 251)
+    share = 333 * 251 / (size[0] * size[1])
+    assert _picture_share(rect, frame_picture(*size), size) == share
+    assert _picture_share(rect, FULL, size) == share
+
+
+def test_a_region_over_the_black_bars_counts_only_inside_the_picture() -> None:
+    size = (2560, 1080)  # 1920 x 810 at y 135 in the reference
+    sides = Picture(240, 135, 1440, 810)
+    assert _picture_share((0, 0, 2560, 1080), sides, size) == pytest.approx(1.0)
+    assert _picture_share((0, 0, 320 + 480, 1080), sides, size) == pytest.approx(0.25)
+    assert _picture_share((0, 0, 300, 1080), sides, size) == 0.0
+
+
+# a 16:9 game in a vertical frame, and a HUD area half over the bar above it: thumbnail rows 0-8
+# of 18 touch the bar, rows 9-17 show the game
+TALL = (1080, 1920)
+TALL_PICTURE = Picture(656, 369, 608, 342)
+HALF = Region("hud", 656, 41, 608, 670, "notice", "det")
+
+
+def _flicker_pass(
+    regions: tuple[Region, ...], size: tuple[int, int], picture: Picture, first: int, last: int = 18
+) -> tuple[OcrInterpretation, dict[str, Any]]:
+    """120 s of calm gameplay: the thumbnail rows from ``first`` to ``last`` change by 4 grey
+    levels every frame, the others are black."""
+    stats: dict[str, Any] = {}
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="zonewar", fps=3.0),
+        preset_from_dict({"game": "zonewar", "source": "discovered", "regions": []}, None),
+        regions,
+        size,
+        stats,
+        picture.scale,
+        picture,
+    )
+    for n in range(360):
+        thumb = np.zeros((18, 32, 3), np.uint8)
+        thumb[first:last] = 90 + 4 * (n % 2)
+        reads = {r.name: {"g": "det", "boxes": []} for r in regions}
+        interp.add(FrameRec(n=n, t=n / 3, thumb=thumb, regions=reads))
+    return interp, stats
+
+
+def test_black_bars_under_the_hud_area_do_not_hide_movement() -> None:
+    """The bars never change: in the mean over all cells they halved the change of 4 levels,
+    under MENU.static_max_diff, so calm gameplay was one long still screen (#1665)."""
+    full = Region("hud", 0, 0, 1920, 1080, "notice", "det")
+    for args in (((full,), (1920, 1080), FULL, 0), ((HALF,), TALL, TALL_PICTURE, 9)):
+        interp, stats = _flicker_pass(*args)
+        interp.finish()
+        assert stats["static_area"] == 1.0
+        assert stats["static_frames"] == 0
+        assert stats["menu_spans"] == []
+
+
+@pytest.mark.parametrize(
+    ("chat_h", "last"),
+    [
+        (100, 18),  # chat over the top of the picture: the rest of it still moves
+        # chat over all of it but one row of cells, which holds still: too little to judge, and
+        # the cells over the bars do not add to it
+        (290, 17),
+    ],
+)
+def test_chat_beside_black_bars_is_masked_inside_the_picture_only(chat_h: int, last: int) -> None:
+    chat = Region("chat", 656, 369, 608, chat_h, "feed", "det")
+    interp, _ = _flicker_pass((HALF, chat), TALL, TALL_PICTURE, 9, last)
+    before = [f["still"] for f in interp.frame_boxes]
+    interp._still_without_chat({"chat": []})
+    assert [f["still"] for f in interp.frame_boxes] == before == list(range(360))
+
+
+@pytest.mark.parametrize(
+    ("size", "picture", "rect"),
+    [
+        ((1920, 1080), FULL, (0, 0, 1920, 1080)),
+        ((1440, 1080), frame_picture(1440, 1080), (0, 0, 1440, 1080)),  # 4:3, no bars
+        (TALL, frame_picture(*TALL), (0, 0, 1080, 1920)),
+        (TALL, TALL_PICTURE, (0, 656, 1080, 608)),  # bars, but the HUD area ends at them
+    ],
+)
+def test_no_thumbnail_cell_is_masked_without_bars_under_the_hud_area(
+    size: tuple[int, int], picture: Picture, rect: tuple[int, int, int, int]
+) -> None:
+    assert _picture_cells(rect, picture, size) is None
