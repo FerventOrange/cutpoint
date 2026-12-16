@@ -405,6 +405,7 @@ def extend_clips(
             )
             if not entries:
                 raise ValueError(f"No clips with manifest entries in {clips_dir}")
+            folders.check_direct(work / MANIFEST)
             _write_extend_manifest(
                 work,
                 manifest,
@@ -420,7 +421,7 @@ def extend_clips(
                 clip_overrides=clip_overrides,
             )
             if work != out_dir:  # staged: all or nothing; only the files named are replaced
-                folders.swap_in(work, out_dir, replaced.replace)
+                folders.swap_in(work, out_dir, replaced.replace, replaced.stamps)
         warn_kept(out_dir, replaced, "a source of these clips is never replaced;")
         skipped = job.skipped if not in_place else {}  # in place they stay: Kept names them
         _report_extend(clips_dir, out_dir, padding, len(entries), skipped, reused, reuse_dir)
@@ -820,6 +821,7 @@ def _render(
             end = plan.end
             if read_err and read_err["end"] < end:
                 end = read_err["end"]
+            folders.protect_direct((work / plan.name).with_suffix(".srt"), subs.protected)
             sub = subs.write(work / plan.name, plan.entry["source"], plan.start, end)
             entries.append(
                 _clip_entry(

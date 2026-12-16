@@ -17,17 +17,18 @@ import logging
 import os
 import shutil
 import socket
+import stat
 import tempfile
 import time
 import unicodedata
 import uuid
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, procs
+from cutpoint import cache, procs, state
 from cutpoint.cache import REPLACE_ATTEMPTS, created_dirs, load_json, make_dirs, save_json
 from cutpoint.config import path_key
 from cutpoint.errors import FolderBusyError, UserError
@@ -58,6 +59,52 @@ def part_path(out: Path) -> Path:
     return out.with_name(f".{out.stem}.part{out.suffix}")
 
 
+def _fold(name: str) -> str:  # casefold: lower() keeps a Greek final sigma apart
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+# folders exported into directly (staged_dir), each with the names (_fold) the run wrote there
+_DIRECT: dict[Path, set[str]] = state.register_container(__name__, "_DIRECT", {})
+
+
+@contextmanager
+def _direct(dst: Path) -> Iterator[None]:
+    _DIRECT[dst] = set()
+    try:
+        yield
+    finally:
+        _DIRECT.pop(dst, None)
+
+
+def _added_meanwhile(out: Path) -> bool:
+    """Whether ``out``, in a folder exported into directly, is there and not from this run."""
+    ours = _DIRECT.get(out.parent)
+    return ours is not None and _fold(out.name) not in ours and (out.exists() or out.is_symlink())
+
+
+def check_direct(out: Path) -> None:
+    """Fail if writing ``out`` would replace what someone put into a folder that is exported
+    into directly (:func:`staged_dir`) since the run began; nothing to check elsewhere.
+
+    Raises:
+        FileExistsError: Naming it.
+    """
+    if _added_meanwhile(out):
+        raise FileExistsError(
+            f"Cannot replace {out.name} in {out.parent}: it was added while this run was "
+            "exporting. Move or rename it, then run again."
+        )
+
+
+def protect_direct(srt: Path, protected: set[str]) -> None:
+    """Add ``srt`` to the ``protected`` names (:class:`~cutpoint.srt.ClipSubtitles`) where
+    :func:`check_direct` would refuse it: that clip gets no subtitles, the run goes on."""
+    if _added_meanwhile(srt):
+        protected.add(path_key(srt.name, srt.parent))
+    elif srt.parent in _DIRECT:
+        _DIRECT[srt.parent].add(_fold(srt.name))
+
+
 @contextmanager
 def atomic_output(out: Path) -> Iterator[Path]:
     """Yield :func:`part_path` of ``out`` to write to, renamed onto ``out`` on success.
@@ -65,11 +112,17 @@ def atomic_output(out: Path) -> Iterator[Path]:
     On any failure (Ctrl+C included) the partial file is removed and ``out`` is left as
     it was, so a truncated file never appears under the final name. On Windows the rename
     is retried briefly while another process (a virus scanner, a player) holds a file open.
+
+    Raises:
+        FileExistsError: See :func:`check_direct`.
     """
     part = part_path(out)
     try:
         yield part
+        check_direct(out)
         cache.retry_locked(lambda: part.replace(out), out, "replace")
+        if out.parent in _DIRECT:
+            _DIRECT[out.parent].add(_fold(out.name))
     except BaseException:
         # A still-locked part (Windows, right after Ctrl+C) must not replace the real error.
         with suppress(OSError):
@@ -400,7 +453,8 @@ def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False
             raise
         stageable = False  # a root or mount point: no staging folder next to it
     if not stageable:
-        yield dst
+        with _direct(dst):
+            yield dst
         return
     recover_swap(dst)
     tmp = staging_path(dst)
@@ -416,7 +470,8 @@ def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False
                 work = dst
                 with suppress(OSError):  # still open (a virus scanner): recover_swap removes it
                     shutil.rmtree(tmp)
-        yield work
+        with nullcontext() if work is tmp else _direct(dst):
+            yield work
     except BaseException:
         # A still-locked part (Windows, right after Ctrl+C) must not replace the real error.
         try:
@@ -504,9 +559,6 @@ def hidden_spellings(
         OSError: If a name cannot be looked up.
     """
 
-    def fold(name: str) -> str:  # casefold: lower() keeps a Greek final sigma apart
-        return unicodedata.normalize("NFC", name).casefold()
-
     shown = list(listing)
     keys = {path_key(n, folder) for n in shown}
     hidden: dict[str, list[str]] = {}
@@ -517,7 +569,7 @@ def hidden_spellings(
             st = (folder / n).lstat()
         except FileNotFoundError:
             continue
-        like = [s for s in shown if fold(s) == fold(n)]
+        like = [s for s in shown if _fold(s) == _fold(n)]
         if len(like) > 1:  # the folder keeps case or Unicode forms apart: which one is it?
             stats = {s: (folder / s).lstat() for s in like}
             same = [
@@ -530,7 +582,35 @@ def hidden_spellings(
     return hidden
 
 
-def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
+def is_folder(path: Path) -> bool:
+    """Whether ``path`` is a real folder: a link to one is replaced like a file."""
+    return path.is_dir() and not path.is_symlink()
+
+
+def entry_stamp(path: Path) -> tuple[int, int, int] | None:
+    """Kind, size and mtime (ns) of ``path`` itself (a link is not followed), None if missing."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    return stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns
+
+
+def _changed(path: Path, stamp: tuple[int, int, int] | None) -> bool:
+    """Whether ``path`` is there but not as ``stamp`` (:func:`entry_stamp`) says."""
+    now = entry_stamp(path)
+    if now is None or stamp is None:
+        return now is not None
+    # 2 s: some file systems (FAT) round an mtime once it leaves the cache
+    return now[:2] != stamp[:2] or abs(now[2] - stamp[2]) > 2_000_000_000
+
+
+def swap_in(
+    new: Path,
+    dst: Path,
+    old: Iterable[str] = (),
+    planned: Mapping[str, tuple[int, int, int] | None] | None = None,
+) -> None:
     """Move every file of ``new`` into ``dst``, all or nothing, and remove ``new``.
 
     The files ``old`` (names in ``dst``) and those the new files replace are moved to
@@ -539,9 +619,13 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
     that fails, the backup is kept and the next run puts them back (:func:`recover_swap`).
     A missing ``dst`` is created, and removed again on failure.
 
+    ``planned``: the files in ``dst`` the run may replace, with their :func:`entry_stamp`
+    when it was planned (None: not checked).
+
     Raises:
         FileExistsError: If a new file would replace one that is listed under another spelling
-            and not in ``old`` (:func:`hidden_spellings`); nothing was moved.
+            and not in ``old`` (:func:`hidden_spellings`), or one that is not in ``planned`` or
+            has changed since; nothing was moved.
         PermissionError: Naming the file, if one stays locked (see
             :func:`cutpoint.cache.retry_locked`).
     """
@@ -553,15 +637,20 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
         key=lambda n: (n == MANIFEST, n),
     )
     old = list(old)
-    hidden = (
-        {} if created else hidden_spellings(dst, [*old, *names], (p.name for p in dst.iterdir()))
-    )
+    listing = [] if created else [p.name for p in dst.iterdir()]
+    hidden = {} if created else hidden_spellings(dst, [*old, *names], listing)
     # the last check: such a file may have been put there since the run was planned
     taken = {s for n in names if n in hidden for s in hidden[n] or [n]}
-    if late := sorted(taken.difference(old)):
+    late = taken.difference(old)
+    if planned is not None:
+        ours = {path_key(s, dst) for n in planned for s in hidden.get(n) or [n]}
+        free = {path_key(n, dst) for n in names} - ours
+        late |= {s for s in listing if path_key(s, dst) in free}
+        late |= {n for n, stamp in planned.items() if _changed(dst / n, stamp)}
+    if late:
         raise FileExistsError(
-            f"Cannot replace {', '.join(late)} in {dst}: not a file this run may replace "
-            "(added or renamed while it ran?). Move or rename it, then run again."
+            f"Cannot replace {', '.join(sorted(late))} in {dst}: not a file this run may replace "
+            "(added, renamed or changed while it ran?). Move or rename it, then run again."
         )
     # one file per path_key (the first spelling): a case variant would move it twice
     found = [n for n in [*old, *names] if (dst / n).exists() or (dst / n).is_symlink()]

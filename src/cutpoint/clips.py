@@ -1284,6 +1284,7 @@ def render_clips(
             if read_err and read_err["end"] < end:
                 end = read_err["end"]
             _log_render(plan, end, read_err)
+            folders.protect_direct(out.with_suffix(".srt"), subs.protected)
             sub = subs.write(out, m["source"], plan.start, end)
             results.append(RenderResult(out, end, read_err, pano_rec, sub))
     subs.report(len(plans))
@@ -2083,6 +2084,7 @@ def export_clips(
             protected_srts=replaced.protected_srts,
             temporary=temporary,
         )
+        folders.check_direct(work / MANIFEST)
         write_manifest(
             work,
             project,
@@ -2095,7 +2097,7 @@ def export_clips(
             edges=setup.edges,
         )
         if work != out_dir:  # staged, not exported into directly
-            folders.swap_in(work, out_dir, [*replaced.replace, MANIFEST])
+            folders.swap_in(work, out_dir, [*replaced.replace, MANIFEST], replaced.stamps)
     warn_kept(
         out_dir,
         replaced,
