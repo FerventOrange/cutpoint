@@ -158,10 +158,16 @@ for (const [vision, unticked] of [
     assert.equal(all.checked, true);
     await press('#againOk');
     assert.equal(jobs[0].vision, false);
-    assert.equal(jobs[0].vision_detect_all, vision === null ? true : null, 'null: the server keeps the choice');
+    assert.equal(jobs[0].vision_detect_all, true, 'sent while disabled too: the server keeps the choice');
     dialog();
     assert.equal(all.checked, true, 'the next dialog starts with it');
     assert.equal(all.disabled, vision === false);
+    // changed, then disabled by the vision box: the change is sent
+    set(true);
+    all.checked = false;
+    set(false);
+    await press('#againOk');
+    assert.equal(jobs[1].vision_detect_all, false);
   });
 }
 
@@ -181,21 +187,62 @@ test('a description whose job did not start is shown again, for its project only
     [...page.document.querySelectorAll('#projectMenu [role^=menuitem]')].find((el) => el.textContent.includes(n)).click();
     await page.settle();
   };
-  const shown = () => { dialog(); const v = $('#anDescribe').value; $('#analyzeDialog').returnValue = ''; $('#analyzeDialog').removeAttribute('open'); $('#analyzeDialog').dispatchEvent(new page.window.Event('close')); return v; };
+  const shown = () => { dialog(); return $('#anDescribe').value; };
+  const cancel = () => { $('#analyzeDialog').returnValue = ''; $('#analyzeDialog').removeAttribute('open'); $('#analyzeDialog').dispatchEvent(new page.window.Event('close')); };
   dialog();
   $('#anDescribe').value = 'snow';
   await press('#againOk');
-  assert.equal(shown(), 'snow');
   await switchTo('Two');
   assert.equal(shown(), 'other');
+  cancel();
   await switchTo('One');
   assert.equal(shown(), 'snow');
+  await press('#againOk');
+  assert.equal(shown(), 'snow', 'refused again');
   refuse = false;
-  dialog();
   await press('#againOk');
   assert.equal(sent.at(-1).context, 'snow');
   assert.equal(shown(), 'mud', 'started: the server\'s from now on');
+  $('#anDescribe').value = 'rain';
+  refuse = true;
+  await press('#againOk');
+  assert.equal(shown(), 'rain');
+  cancel();
+  assert.equal(shown(), 'mud', 'Cancel drops it');
 });
+
+for (const [typed, recorded, want] of [
+  ['mud', 'fog', 'fog'], // sent as it was
+  ['snow', 'mud', 'snow'],
+  ['snow', 'fog', 'fog'], // recorded on the command line since
+  ['', 'mud', ''],
+  ['', 'fog', 'fog'],
+]) {
+  test(`"${typed}" over "mud" for a refused start, then "${recorded}" recorded: the dialog shows "${want}"`, async (t) => {
+    let context = 'mud';
+    const project = () => makeProject({ style: 'action', refine: { ...REFINE, context } });
+    const { page, $, dialog, press } = await open(t, {}, {
+      'GET /api/projects': { projects: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] },
+      'GET /api/projects/p1': project,
+      'GET /api/projects/p2': makeProject({ id: 'p2' }),
+      'GET /api/projects/p2/assistant': { provider: null, consent: null, turns: [], running: [] },
+      'GET /api/projects/p2/assistant/history': { applied: [] },
+      'GET /api/projects/p2/events': { events: [] },
+      'POST /api/projects/p1/jobs': () => reply(409, { detail: 'busy' }),
+    });
+    dialog();
+    $('#anDescribe').value = typed;
+    await press('#againOk');
+    context = recorded;
+    for (const n of ['Two', 'One']) { // opened again, as a finished job reloads it
+      $('#projectBtn').click();
+      [...page.document.querySelectorAll('#projectMenu [role^=menuitem]')].find((el) => el.textContent.includes(n)).click();
+      await page.settle();
+    }
+    dialog();
+    assert.equal($('#anDescribe').value, want);
+  });
+}
 
 test('Analyze footage sends a description whose first analysis did not start', async (t) => {
   let refuse = true;

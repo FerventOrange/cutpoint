@@ -846,10 +846,11 @@ def unrecorded_options(argv: list[str]) -> tuple[list[str], bool]:
     return _skip_after(argv), "--no-vision" in argv and "--vision-detect-all" in argv
 
 
-def analyzed(p: Path, argv: list[str]) -> None:
-    """An ``analyze`` or ``edit`` with ``argv`` wrote the project's analysis: keep what that does
-    not record (:func:`save_analysis_options`) and settle the description."""
-    skip, detect_all = unrecorded_options(argv)
+def analyzed(p: Path, options: tuple[list[str], bool]) -> None:
+    """A run wrote the project's analysis: keep the ``options`` that does not record
+    (:func:`unrecorded_options` of an ``analyze`` or ``edit``, else :func:`kept_options` from
+    before the run) and settle the description."""
+    skip, detect_all = options
     if skip or detect_all:  # else nothing: an older file never matches the new ``created``
         _ui_folder(p)
         save_analysis_options(p, skip, detect_all)
@@ -872,16 +873,20 @@ def _recorded_picks(rec: dict[str, Any]) -> tuple[Path | None, dict[str, Any]]:
     return None, picks
 
 
-def resumed(p: Path, rec: dict[str, Any], outputs: dict[str, Any], stamp: str) -> None:
+def resumed(
+    p: Path,
+    rec: dict[str, Any],
+    options: tuple[list[str], bool] | None,
+    outputs: dict[str, Any],
+    stamp: str,
+) -> None:
     """A resumed run finished: record what its own job would have (the run that stopped never
-    got there). An analysis keeps its options (:func:`analyzed`); a clips folder
-    of the project that ``clips`` or ``edit`` wrote (``outputs.clips_dir`` of the ``--json``
+    got there). An analysis keeps its ``options`` (:func:`analyzed`; None: no analysis); a clips
+    folder of the project that ``clips`` or ``edit`` wrote (``outputs.clips_dir`` of the ``--json``
     envelope) becomes the latest export, with ``edit``'s final video."""
     command, argv = rec.get("command"), [str(a) for a in rec.get("argv") or []]
-    if command in ("analyze", "edit"):
-        analyzed(p, argv)
-    elif command == "crashes":
-        settle_context(p)
+    if options is not None:
+        analyzed(p, options)
     clips_dir = outputs.get("clips_dir")
     if command not in ("clips", "edit") or not isinstance(clips_dir, str):
         return

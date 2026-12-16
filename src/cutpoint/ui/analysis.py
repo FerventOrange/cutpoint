@@ -602,6 +602,12 @@ def _saved_skip(p: Path, hl: dict[str, Any] | None) -> list[str]:
     return [s for s in progress.SKIPPABLE if isinstance(skip, list) and s in skip]
 
 
+def kept_options(p: Path, hl: dict[str, Any] | None) -> tuple[list[str], bool]:
+    """The saved options of the project's current analysis, as ``save_analysis_options`` takes
+    them: for a run that analyzes it again (``crashes``, ``events``) and so changes ``created``."""
+    return _saved_skip(p, hl), _saved_options(p, hl).get("vision_detect_all") is True
+
+
 def _vision_detect_all(p: Path, hl: dict[str, Any] | None) -> bool:
     """``--vision-detect-all`` as the project's analysis used it (``settings.vision_detect_all``):
     on when recorded or when that run's ``--no-vision`` turned it off (saved by the UI), off for an auto analysis without it; with no auto analysis yet
@@ -755,13 +761,14 @@ def keep_context(
 
 
 def settle_context(p: Path) -> None:
-    """After a run that recorded its description: make :data:`CONTEXT_FOR` the one recorded now,
-    so any other recorded later on the command line wins over the page's (:func:`project_context`),
-    also one the project had before."""
+    """After a run that recorded the page's description: make :data:`CONTEXT_FOR` that one, so any
+    other recorded later on the command line wins over the page's (:func:`project_context`), also
+    one the project had before. A run with another description leaves it: that one still wins."""
     meta, hl = read_meta(p), _highlights(p)
     if hl is None or not isinstance(meta.get("context"), str):
         return
-    if (now := recorded_context(hl)) != meta.get(CONTEXT_FOR):
+    now = recorded_context(hl)
+    if now == utils.footage_context(meta["context"]) and now != meta.get(CONTEXT_FOR):
         _save_meta(p, {**meta, CONTEXT_FOR: now})
 
 

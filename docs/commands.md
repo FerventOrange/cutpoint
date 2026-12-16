@@ -587,7 +587,8 @@ only crash detection can still ask a vision model, for its activity profile. Wit
 rating is off.
 
 Analyze keeps the description with the project (in `ui/meta.json`; Cancel discards the edit; a job
-that does not start leaves the text in the dialog until the page is reloaded), and
+that does not start leaves a changed text in the dialog until Cancel, a page reload or another
+recorded description), and
 "Analyze footage" uses it too. A changed one takes effect with the next analysis. A description
 recorded later on the command line (`crashes --context`) replaces it. The vision box is for one
 run: it always starts as `vision` in `config.json` says, so unticked unless that is `true`. Ticking

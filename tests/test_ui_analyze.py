@@ -405,7 +405,7 @@ def test_a_run_without_vision_keeps_the_projects_vision_detect_all(
     set_config(home, vision=cfg)
     p = _auto_project(tmp_path, vision_detect_all=True)
     spy = JobSpy(monkeypatch)
-    body = {"action": "analyze", "vision": False, "vision_detect_all": None}
+    body = {"action": "analyze", "vision": False, "vision_detect_all": True}
     assert client.post("/api/projects/cli/jobs", json=body).status_code == 200
     args = _cli_args(spy.args[0])
     assert "--no-vision" in args and args.count("--vision-detect-all") == 1

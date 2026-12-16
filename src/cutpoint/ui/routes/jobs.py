@@ -60,13 +60,13 @@ from cutpoint.ui.analysis import (
     crash_step_runs,
     events_unavailable,
     keep_context,
+    kept_options,
     preset_problem,
     preset_taken,
     project_context,
     recorded_context,
     sent_context,
     set_style,
-    settle_context,
     stitch_first,
     ui_styles,
 )
@@ -246,14 +246,6 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
     if vision is not None and not isinstance(vision, bool):
         raise bad("vision must be true or false")
     args += opts + _vision_args(st, vision)
-    if (
-        style == AUTO
-        and "--no-vision" in args
-        and body.get("vision_detect_all") is None
-        and "--vision-detect-all" not in opts
-        and recorded["vision_detect_all"]
-    ):  # off in this run, but the project's choice: passed along, so analyzed() keeps it
-        args.append("--vision-detect-all")
     # the description (#1068): as typed now, else the project's
     kept_context = project_context(p, meta, hl) or ""
     context = sent_context(body["context"]) if "context" in body else kept_context
@@ -271,7 +263,7 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
         prepare = make_ui_folder  # restyle below makes it as well
 
     def on_success() -> None:
-        analyzed(p, args)
+        analyzed(p, unrecorded_options(args))
 
     if new is not None:
         _own(p, META_FILE)  # refuse now, not when the job starts
@@ -373,7 +365,7 @@ def _edit_job(r: _JobRequest) -> JobSpec:
     def on_success() -> None:
         if not (p / clips_name / MANIFEST).is_file() or not (p / final_name).is_file():
             raise RuntimeError("edit finished without its clips and final video")
-        analyzed(p, args)  # edit rewrote the analysis
+        analyzed(p, unrecorded_options(args))  # edit rewrote the analysis
         record_export(p, clips_name, created=stamp, vertical=vertical, final=final_name)
 
     roles = (args, str(live))
@@ -603,13 +595,12 @@ def _refine_job(r: _JobRequest) -> JobSpec:
         raise bad(why, 409)
     _own(p, HIGHLIGHTS)  # the re-rank rewrites it
     prepare: Callable[[], None] | None = None
-    on_success: Callable[[], None] | None = None
+    options = kept_options(p, hl)  # read now: the run changes ``created``
+
+    def on_success() -> None:
+        analyzed(p, options)
+
     if action == "crashes":
-
-        def settle() -> None:
-            settle_context(p)
-
-        on_success = settle
         context = body.get("context")
         if not isinstance(context, str) or not context.strip():
             raise bad("describe the footage first")
@@ -643,9 +634,12 @@ def _resume_job(r: _JobRequest) -> JobSpec:
     run = run_state(p, hl is not None)
     if rec is None or run is None or not run["resumable"]:
         raise bad("this project has no stopped run to resume", 409)
-    saves = run["command"] in ("analyze", "edit") and any(
-        unrecorded_options([str(a) for a in rec.get("argv") or []])
-    )
+    options = None
+    if run["command"] in ("analyze", "edit"):
+        options = unrecorded_options([str(a) for a in rec.get("argv") or []])
+    elif run["command"] in ("crashes", "events"):
+        options = kept_options(p, hl)
+    saves = options is not None and any(options)
     if saves:
         _own(p, ANALYSIS_FILE)  # resumed() saves these options: refuse now, not after
     if run["command"] in ("clips", "edit"):
@@ -678,7 +672,7 @@ def _resume_job(r: _JobRequest) -> JobSpec:
     def on_result(job: Job) -> None:
         outputs = (job.result or {}).get("outputs") or {}
         if outputs.get("resumed") is True:  # not when the record had finished meanwhile
-            resumed(p, rec, outputs, stamp)
+            resumed(p, rec, options, outputs, stamp)
 
     roles = None
     if run["command"] in ("analyze", "edit"):  # the roles of the command it replays

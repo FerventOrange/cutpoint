@@ -116,7 +116,7 @@ const S = {
   // the joins with a transition of their own, [{a, b, transition}]: clip a's end into clip b's start. A choice
   // stays while its clips are apart (a reorder, a removal) and counts again once b follows a; no entry is Default
   joins: [],
-  unsent: new Map(), // project id -> the description typed for a job that did not start: the Analyze dialog shows it again
+  unsent: new Map(), // project id -> the description typed for a job that did not start, as {text, base} (unsentText)
   undo: [], // {segments, drafts, joins} before each edit, manual or applied from AI Chat, newest last (at most UNDO_MAX)
   redo: [],
   undoTag: null, // {tag, at}: the last edit's kind, so a held key or a drag is one undo step
@@ -1040,9 +1040,9 @@ function renderUnanalyzed(el, n, error, pano, run = null, lone = false) {
       onclick: async (e) => {
         e.currentTarget.disabled = true; // no second start while the request is in flight
         keepEmptyFocus(el);
-        const text = S.unsent.get(S.id); // typed for an analysis that did not start
+        const text = unsentText(S.project); // typed for an analysis that did not start
         // the server applies the Settings vision value and, with no text here, the project's description
-        await (text === undefined ? startJob('analyze') : startDescribed('analyze', { context: text }, text));
+        await (text === undefined ? startJob('analyze') : startDescribed(S.project, 'analyze', { context: text }, text));
         if (![...S.tracked.values()].some(live)) renderBusy(); // it failed: enable again
       },
     }, 'Analyze footage'),
@@ -2719,11 +2719,11 @@ function fillAnalyzeOptions(p, style = p.style) {
   $('#anVisionDetectAll').checked = !!o.vision_detect_all;
   $('#anVisionDetectAll').disabled = style !== 'auto';
   for (const box of document.querySelectorAll('input[name=anSkip]')) box.checked = !!o.skip?.includes(box.value);
-  $('#analyzeOpts').open = Object.values(analyzeOptions()).some((v) => (Array.isArray(v) ? v.length > 0 : v != null && v !== false));
+  $('#analyzeOpts').open = Object.values(analyzeOptions(style)).some((v) => (Array.isArray(v) ? v.length > 0 : v != null && v !== false));
 }
 
-/** The Analyze options as the analyze job takes them: every key, blank as null (no flag). */
-function analyzeOptions() {
+/** The Analyze options as the analyze job in ``style`` takes them: every key, blank as null (no flag). */
+function analyzeOptions(style) {
   const text = (id) => $(id).value.trim() || null;
   const num = (id) => ($(id).value.trim() && !$(id).hidden ? Number($(id).value) : null);
   return {
@@ -2733,8 +2733,9 @@ function analyzeOptions() {
     must_include_crash: num('#anCrash'),
     no_scenes: $('#anNoScenes').checked,
     recover: $('#anRecover').checked,
-    // only Auto detects the footage: another style sends none (the analysis's own is kept)
-    vision_detect_all: $('#anVisionDetectAll').disabled ? null : $('#anVisionDetectAll').checked,
+    // only Auto detects the footage: another style sends none. Sent also while the vision box turns it
+    // off for this run: the server keeps the choice
+    vision_detect_all: style === 'auto' ? $('#anVisionDetectAll').checked : null,
     skip: [...document.querySelectorAll('input[name=anSkip]:checked')].map((box) => box.value),
   };
 }
@@ -2763,7 +2764,7 @@ function fillRefine(p, style = p.style) {
   const apply = $('#anDescribeBtn');
   const why = (id, msg) => { $(id).textContent = msg; };
   for (const el of [text, $('#dAnDescribe'), $('#describeBox label'), $('#visionBox')]) el.hidden = pano; // only the note stays
-  text.value = S.unsent.get(p.id) ?? r.context ?? '';
+  text.value = unsentText(p) ?? r.context ?? '';
   const box = $('#anVision');
   box.checked = r.vision === true;
   box.onchange = () => {
@@ -2815,20 +2816,27 @@ function analyzeAgain(fresh = false, to = null) {
     if (fresh && answer === 'ok') keepEmptyFocus($('#momentsEmpty')); // after focus is back, or it ends at once
     const text = $('#anDescribe').value.trim();
     // 360 projects have no Analyze options (360 analyze takes none of them)
-    if (answer === 'ok') startDescribed('analyze', p.kind === '360' ? {} : {
-      ...analyzeOptions(), context: text, vision: $('#anVision').checked, ...(to && { style: to.style }),
+    if (answer === 'ok') startDescribed(p, 'analyze', p.kind === '360' ? {} : {
+      ...analyzeOptions(to?.style ?? p.style), context: text, vision: $('#anVision').checked, ...(to && { style: to.style }),
     }, text);
     // each of these is its own CLI command, not an analysis: crashes --context, events
-    else if (answer === 'describe') startDescribed('crashes', { context: text }, text);
+    else if (answer === 'describe') startDescribed(p, 'crashes', { context: text }, text);
     else if (answer === 'vision') startJob('events');
+    else S.unsent.delete(p.id); // Cancel or Escape: the typed text goes too
   }, { once: true });
 }
 
-/** startJob with the description ``text`` typed for it: kept for the project (S.unsent) while the job did not start. */
-async function startDescribed(action, body, text) {
-  const id = S.id;
-  if (await startJob(action, body)) S.unsent.delete(id);
-  else S.unsent.set(id, text);
+/** startJob with the description ``text`` typed over ``p``'s: a changed one is kept (S.unsent) while the job did not start. */
+async function startDescribed(p, action, body, text) {
+  const base = p.refine?.context ?? '';
+  if (await startJob(action, body) || text === base) S.unsent.delete(p.id);
+  else S.unsent.set(p.id, { text, base });
+}
+
+/** The description typed for a job of ``p`` that did not start, while the project's is still the one it replaced. */
+function unsentText(p) {
+  const kept = S.unsent.get(p.id);
+  return kept?.base === (p.refine?.context ?? '') ? kept.text : undefined;
 }
 
 /** Focus control ``act`` of the row now at ``i`` (the last row if fewer remain). */
