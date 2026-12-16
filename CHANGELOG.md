@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `cutpoint ui` shows a banner listing the model files the install expects and lacks, with each command; Download runs `cutpoint setup` as a job after a confirmation (#1718).
 
+### Changed
+
+- The overlay layer is off by default: `analyze`, `edit` and a plain `events` no longer run it, `cutpoint events <project> --layers overlay` does, and overlay events found earlier are kept (#1485).
+
 ### Fixed
 
 - Audio: a duplicate audio track that starts later than the first is now left out of the mix (#1761).

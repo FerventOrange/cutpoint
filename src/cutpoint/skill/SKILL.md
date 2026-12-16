@@ -58,7 +58,9 @@ Choosing the moments yourself:
 
 1. `cutpoint analyze <video> --out <project>` (add `--style <style>` only to override the detected one). It also runs the reaction, keyframe
    and crash steps it can (skipped with an INFO line when the extra or models are missing;
-   `--skip reactions keyframes crashes dialogue` leaves them out) and writes `events.json`.
+   `--skip reactions keyframes crashes dialogue` leaves them out) and writes `events.json`. The
+   on-screen overlay layer (scoreboards, gauges, lower-thirds) is off by default: only
+   `cutpoint events <project> --layers overlay` runs it; overlay events found earlier still count.
 2. Read `highlights.json` (ranked `candidates` with `id`, `start`, `end`, `score`, `label`,
    `transcript`) and `transcript.txt` in the project folder.
 3. Export: `cutpoint clips <project> --top 8`, `cutpoint clips <project> --ids h001 h004` or

@@ -336,7 +336,7 @@ def rescore_events(
         n = len(default_fit.fit_target(cands, target))
         hl["suggested_top"] = n
     hl.setdefault("settings", {})["events_rescored"] = ev.get("created")
-    # what the overlay layer did (#1069 (c)); absent when it did not look (gameplay, no extra)
+    # what the overlay layer did (#1069 (c)); absent for gameplay (it looks for no kind), else present, with `skipped` when it did not run
     from cutpoint.events.overlays import summary  # noqa: PLC0415 (requests: off the scorer import)
 
     overlays = summary((ev.get("stats") or {}).get("overlays"))
