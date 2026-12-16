@@ -25,7 +25,7 @@ tracks again across the whole source, as an export checks its clip's span.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -37,7 +37,7 @@ from cutpoint.ffmpeg_utils import decode_tracks, probe
 logger = logging.getLogger(__name__)
 
 TRACKS_CACHE = "audio-tracks.json"
-TRACKS_CACHE_VERSION = 2  # 2: residual-energy test
+TRACKS_CACHE_VERSION = 3  # 2: residual-energy test; 3: tracks compared by timestamp (#1761)
 WINDOWS = 6  # windows compared, spread evenly across the source
 WINDOW_S = 3.0
 SR = 8000  # band-limited: AAC coding noise sits mostly above 4 kHz
@@ -74,27 +74,50 @@ def same_window(a: np.ndarray, b: np.ndarray) -> bool | None:
     return bool(residual <= MAX_RESIDUAL_DB)  # a bool, not numpy's: callers test ``is False``
 
 
-def kept_tracks(windows: Iterable[np.ndarray], unproven_is_copy: bool = False) -> tuple[int, ...]:
+def kept_tracks(
+    windows: Iterable[np.ndarray],
+    unproven_is_copy: bool = False,
+    starts: Sequence[float] | None = None,
+    origins: Iterable[float] | None = None,
+) -> tuple[int, ...]:
     """Tracks to mix, given decoded windows (each ``(tracks, samples)`` floats, read once).
 
     A track is left out when it copies a track kept before it (:func:`same_window`) in every
     window where either has sound, with at least one such window. Track 0 is always kept.
 
+    A track that starts later than an earlier one is padded with silence up to its start
+    (:func:`cutpoint.ffmpeg_utils.decode_tracks`): that padding is not sound it lacks, so the
+    pair is compared from the later start on, and the window is undecided when less than
+    :data:`MIN_WINDOW_S` is left. An earlier track that starts later than the one after it is
+    compared whole: leaving the later one out would lose its opening.
+
     Args:
         windows: The decoded windows.
         unproven_is_copy: Count a pair silent in every window as copies too (a span checked
             again for tracks already found to copy another: silence proves no difference).
+        starts: Where each track starts (s, on the container's clock); None: all alike.
+        origins: Where each window starts (s, same clock); needed with ``starts``.
     """
     n = 0
     same: set[tuple[int, int]] = set()
     differ: set[tuple[int, int]] = set()
+    at = iter(origins) if origins is not None else None
     for w in windows:
         n = w.shape[0]
+        lead = [0] * n  # samples of each track's padding at the start of this window
+        if starts is not None and at is not None:
+            origin = next(at)
+            lead = [max(0, round((st - origin) * SR)) for st in starts[:n]]
         for k in range(n):
             for j in range(k + 1, n):
                 if (k, j) in differ:
                     continue
-                verdict = same_window(w[k], w[j])
+                a, b = w[k], w[j]
+                if starts is not None and starts[k] < starts[j] and lead[j]:
+                    a, b = a[lead[j] :], b[lead[j] :]
+                    if len(a) < MIN_WINDOW_S * SR:
+                        continue  # nothing to compare after the padding
+                verdict = same_window(a, b)
                 if verdict is False:
                     differ.add((k, j))
                 elif verdict:
@@ -113,11 +136,27 @@ def chunks(pcm: np.ndarray) -> Iterator[np.ndarray]:
     """:data:`CHUNK_S` chunks (every :data:`CHUNK_HOP_S`) of ``int16`` ``(tracks, samples)``
     as -1..1 floats; the last ones, at the end of the span, are shorter. Chunks shorter than
     :data:`MIN_WINDOW_S` are left out."""
+    return (part for part, _ in _timed_chunks(pcm, 0.0))
+
+
+def _timed_chunks(pcm: np.ndarray, start: float) -> Iterator[tuple[np.ndarray, float]]:
+    """:func:`chunks` with the start (s) of each, ``start`` being where ``pcm`` starts."""
     size, hop = int(CHUNK_S * SR), int(CHUNK_HOP_S * SR)
     for c in range(0, pcm.shape[1], hop):
         part = pcm[:, c : c + size]
         if part.shape[1] >= MIN_WINDOW_S * SR:
-            yield part.astype(np.float64) / 32768.0
+            yield part.astype(np.float64) / 32768.0, start + c / SR
+
+
+def _starts(src: Path, streams: int) -> tuple[float, ...] | None:
+    """Where the first ``streams`` audio tracks of ``src`` start (s, from the container's start;
+    a missing start_time counts as the container's); None when they cannot be probed."""
+    try:
+        starts = probe(src).astarts
+    except FFmpegError as err:
+        logger.debug("track starts of %s: probe failed: %s", src.name, err)
+        return None
+    return starts[:streams] if len(starts) >= streams else None
 
 
 def window_starts(duration: float) -> list[float]:
@@ -134,7 +173,7 @@ def window_starts(duration: float) -> list[float]:
 def _detect(src: Path, streams: int, duration: float) -> tuple[int, ...] | None:
     """:func:`kept_tracks` of ``src``; None when no window could be decoded."""
     w = min(WINDOW_S, duration)
-    windows = []
+    windows, origins = [], []
     for t in window_starts(duration):
         try:
             pcm = decode_tracks(src, streams, sr=SR, start=t, duration=w, timeout=60)
@@ -143,7 +182,8 @@ def _detect(src: Path, streams: int, duration: float) -> tuple[int, ...] | None:
             continue
         if pcm.shape[1] >= MIN_WINDOW_S * SR:
             windows.append(pcm.astype(np.float64) / 32768.0)
-    return kept_tracks(windows) if windows else None
+            origins.append(t)
+    return kept_tracks(windows, starts=_starts(src, streams), origins=origins) if windows else None
 
 
 def export_tracks(
@@ -306,7 +346,13 @@ def _confirm_on_span(
         return kept, False
     if pcm.shape[1] < MIN_WINDOW_S * SR:
         return kept, True
-    here = kept_tracks(chunks(pcm), unproven_is_copy)
+    parts = list(_timed_chunks(pcm, start))
+    here = kept_tracks(
+        (c for c, _ in parts),
+        unproven_is_copy,
+        starts=_starts(src, streams),
+        origins=[at for _, at in parts],
+    )
     union = tuple(sorted({*kept, *here}))
     if union != kept:
         logger.info(

@@ -97,6 +97,18 @@ def test_no_decodable_window_mixes_every_track_and_is_not_cached(monkeypatch, tm
     assert not (cache.source_dir(src) / audio_tracks.TRACKS_CACHE).exists()
 
 
+def test_a_comparison_cached_by_an_older_version_is_made_again(monkeypatch, tmp_path):
+    """A version 2 file (made before tracks were compared by timestamp, #1761) is not trusted."""
+    src = tmp_path / "old.mp4"
+    src.write_bytes(b"x")
+    cfile = cache.source_dir(src) / audio_tracks.TRACKS_CACHE
+    cache.save_json(cfile, {"version": 2, "streams": 2, "tracks": [0]})
+    pcm = (np.stack([GAME, MIC]) * 32767).astype(np.int16)
+    monkeypatch.setattr(audio_tracks, "decode_tracks", lambda *_a, **_k: pcm)
+    assert audio_tracks.export_tracks(src, 2, 30.0) == (0, 1)
+    assert cache.load_json(cfile)["version"] == audio_tracks.TRACKS_CACHE_VERSION
+
+
 def _talking_mic(monkeypatch, tmp_path, *talks: tuple[float, float]) -> list[tuple]:
     """A 120 s source: track 2 = track 1 plus a mic that talks only in ``talks`` (s), all
     between the windows the source is compared on. Returns the clip-span decodes."""
@@ -655,31 +667,31 @@ def test_duplicate_tracks_analyse_at_single_track_level(tmp_path):
     assert levels["gm"] - levels["single"] == pytest.approx(3.0, abs=1.0)
 
 
-def _late_source(path: Path, offset: float, second: str) -> Path:
-    """4 s video with GATED (silent for its first 0.5 s) and a second track ``second`` that
+def _late_source(path: Path, offset: float, second: str, length: int = 4) -> Path:
+    """``length`` s video with GAME_SRC (sound from 0) and a second track ``second`` that
     starts ``offset`` s late on the timeline."""
     subprocess.run(
         [find_tool("ffmpeg"), "-v", "error", "-y",
-         "-f", "lavfi", "-i", "testsrc=size=64x48:rate=25:duration=4",
-         "-f", "lavfi", "-i", GATED,
+         "-f", "lavfi", "-i", f"testsrc=size=64x48:rate=25:duration={length}",
+         "-f", "lavfi", "-i", GAME_SRC,
          "-itsoffset", str(offset), "-f", "lavfi", "-i", second,
-         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", "4",
+         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", str(length),
          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", str(path)],
         check=True,
     )  # fmt: skip
     return path
 
 
-GATED = f"{GAME_SRC},volume=enable='lt(t,0.5)':volume=0"
-
-
 @pytest.mark.slow
 @needs_ffmpeg
 def test_a_track_starting_late_is_compared_by_timestamp(tmp_path):
-    """A copy of a track that starts 0.5 s late on the timeline is a duplicate, and the same
-    samples at another time are not (#1761): amerge lined the tracks up by sample count, so the
-    later track was compared 0.5 s shifted."""
-    late = f"{GATED},atrim=start=0.5,asetpts=PTS-STARTPTS"
-    assert audio_tracks.export_tracks(_late_source(tmp_path / "late.mkv", 0.5, late), 2) == (0,)
-    shifted = _late_source(tmp_path / "shifted.mkv", 0.5, GATED)
+    """A copy of a track that starts 0.5 s late on the timeline is a duplicate, for the whole
+    source and for a clip span over its start, and the same samples at another time are not
+    (#1761): amerge lined the tracks up by sample count, so the later track was compared
+    shifted, and the silence before it started counted as a difference."""
+    late = f"{GAME_SRC},atrim=start=0.5,asetpts=PTS-STARTPTS"
+    src = _late_source(tmp_path / "late.mkv", 0.5, late)
+    assert audio_tracks.export_tracks(src, 2) == (0,)
+    assert audio_tracks.export_tracks(src, 2, span=(0.0, 2.0)) == (0,)
+    shifted = _late_source(tmp_path / "shifted.mkv", 0.5, GAME_SRC, length=3)
     assert audio_tracks.export_tracks(shifted, 2) == (0, 1)
