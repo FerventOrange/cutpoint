@@ -522,7 +522,8 @@ def _win_checked(path: Path, directory: bool) -> os.stat_result:
     try:
         checked = os.fstat(fd)
         named = os.lstat(path)
-        if checked.st_ino in (0, 2**64 - 1, 2**128 - 1):  # no id to compare on this volume
+        # No id to compare (no volume is known to give 128 one-bits; nothing was compared before).
+        if checked.st_ino in (0, 2**64 - 1, 2**128 - 1):
             return checked
         if os.path.samestat(checked, named):
             return named  # what Checked compares with later: also an lstat

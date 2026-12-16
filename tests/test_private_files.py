@@ -893,3 +893,29 @@ def test_windows_checked_accepts_a_volume_without_file_ids(
     monkeypatch.undo()
     assert len(opened) == 1
     _assert_closed(opened)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptors stand in for the handles")
+@pytest.mark.parametrize("failing_call", [1, 2])
+def test_windows_checked_closes_the_handle_when_no_descriptor_can_be_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_call: int
+) -> None:
+    """#1860: a handle that gets no descriptor (too many open files) is closed, not leaked: the
+    checked one (call 1) and the second one that identifies the path (call 2)."""
+    target = _make(tmp_path / "credential", False)
+    real = os.lstat(target)
+    opened = _fake_handles(monkeypatch)
+    _lstat_answers(monkeypatch, target, _with_ids(real, real.st_ino + 1, real.st_dev + 1))
+    calls: list[int] = []
+
+    def open_osfhandle(handle: int, _flags: int) -> int:
+        calls.append(handle)
+        if len(calls) == failing_call:
+            raise OSError(24, "EMFILE")
+        return handle
+
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(open_osfhandle=open_osfhandle))
+    with pytest.raises(OSError, match="EMFILE"):
+        private_files._win_checked(target, False)
+    assert len(opened) == failing_call
+    _assert_closed(opened)
