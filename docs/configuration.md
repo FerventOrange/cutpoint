@@ -536,6 +536,9 @@ Game-HUD OCR regions come from a preset, looked up in this order:
 No game presets are bundled. The first preset whose `game` key (or file name, without `game`)
 matches wins: 1 overrides 2. To make a preset for a game, write one
 in folder 1 or 2, or let region discovery create it. The user folder (2) is trusted.
+A key Windows reserves as a device name (`con`, `nul`, `com1`...) gets a `~` after its first
+part: `con` is saved as `con~.json` (its discovery folder is `discovery\con~`). An existing
+`con.json` is still used. `match` hints ignore case and Unicode form (accents composed or not).
 A `"builtin"` key, which older presets may have, is ignored.
 
 If Cutpoint cannot save a relabelled HUD preset, it warns and keeps using the existing preset.
