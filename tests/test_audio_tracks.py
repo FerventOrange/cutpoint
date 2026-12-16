@@ -235,6 +235,17 @@ def test_a_short_sound_over_a_game_heard_a_little_late_stays(seconds: float):
         assert _chosen(game, talk) == _chosen(talk, game) == (0, 1)
 
 
+def test_every_short_frame_counts():
+    """The last 20 ms of the sound, and 50 ms across the border of two frames (#1897)."""
+    sr = audio_tracks.SR
+    game = _noise(9.0, 1)
+    end, between = _later(game, 0.5), _later(game, 0.5)
+    end[-160:] += _noise(0.02, 2, db=-30.0)
+    start = 4 * sr + 16 + 1000
+    between[start : start + 400] += _noise(0.05, 2, db=-36.0)
+    assert _chosen(game, end) == _chosen(game, between) == (0, 1)
+
+
 @pytest.mark.parametrize("ms", [0.0, 0.5])
 def test_a_short_sound_after_the_silent_first_frame_stays(ms: float):
     """The second look, without that frame, checks the short frames too (#1897), also of tracks
