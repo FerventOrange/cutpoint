@@ -511,17 +511,6 @@ class TestRenderSegmentGuards:
         assert "[1:a:0]" in args[args.index("-filter_complex") + 1]
         assert "lavfi" not in args
 
-    @pytest.mark.parametrize(("end", "padded"), [(2.0, True), (None, True), (3.7, False)])
-    def test_a_span_that_may_be_after_the_sound_is_padded_with_silence(
-        self, clip, tmp_path, ffmpeg, monkeypatch, end, padded
-    ):
-        """ffmpeg 7 and later do not write a clip with an empty audio stream (#1917)."""
-        info = media_info(duration=9.0, audio_ends=(end,), astarts=(0.0,))
-        monkeypatch.setattr(render, "probe", lambda p: info)
-        self._render(clip, tmp_path)
-        graph = ffmpeg[0][ffmpeg[0].index("-filter_complex") + 1]
-        assert ("apad=whole_dur=1.000" in graph) == padded
-
     def test_compress_peaks_reaches_the_audio_graph_and_tags_the_clip(self, clip, tmp_path, ffmpeg):
         self._render(clip, tmp_path, peaks=",acompressor=x")
         args = ffmpeg[0]

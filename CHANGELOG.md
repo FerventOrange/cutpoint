@@ -30,7 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exported clips, 360 renders and crash checks keep their last frame on ffmpeg 7.1, and 360 renders from two lens files on older versions too (#1899).
 - 360: after a hard fall the levelled view is upright again at once, not upside down or tilted for up to 20 s (#1518).
 - MKV, MPEG-TS and MPEG-PS (`.mpg`) recordings with an audio track that starts seconds after the others get their old analysis audio and `cutpoint ui` preview made again once, with that track in time (#1878).
-- Clips that start after the recording's sound has ended are exported on ffmpeg 7 and later too, with a silent audio track (#1917).
 - A preset hint now matches a file name with accents typed in either Unicode form, composed or decomposed (#1728).
 - Deleting a project with an accented name keeps a video another project uses as its source, also on macOS disks that store names decomposed (HFS+) (#1914).
 - On-screen overlays: one vision call that times out no longer stops the reading (#1758).

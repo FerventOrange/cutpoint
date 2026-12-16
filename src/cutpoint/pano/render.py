@@ -79,7 +79,6 @@ from cutpoint.encode import (
     edge_keyframes,
     has_soxr,
     limiter_chain,
-    silence_pad,
 )
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
@@ -575,7 +574,6 @@ def _ffmpeg_runs(
     if peaks:
         a_fmt += "," + limiter_chain(CLIP_LIMIT_DB, has_soxr())
     silent = info.audio_streams == 0
-    pad = "" if silent else silence_pad(info, (0,), start, end)
     # HDR / BT.2020 footage is converted to SDR Rec.709 before the 8-bit format (#289), BT.601
     # to BT.709 and untagged HD tagged bt709 (#290), as in a flat export. Insta360 X3 files are
     # tagged BT.709 (full range), so for them nothing changes.
@@ -603,7 +601,7 @@ def _ffmpeg_runs(
         src=src,
         seek=["-ss", f"{start:.6f}", "-t", f"{dur:.3f}"],
         body=body,
-        af=f"[{audio_idx}:a{'' if silent else ':0'}]{a_fmt}{pad}[a]",
+        af=f"[{audio_idx}:a{'' if silent else ':0'}]{a_fmt}[a]",
         silent=silent,
         peaked=bool(peaks),
         bt709=bool(color),

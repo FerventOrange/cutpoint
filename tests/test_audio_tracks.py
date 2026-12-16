@@ -544,8 +544,7 @@ def _audio_graph(monkeypatch, streams: int, kept: tuple[int, ...] | None = None)
 
 
 def test_clip_export_audio_graph_per_track_selection(monkeypatch):
-    info = media_info(Path("v.mp4"), 12.0)
-    a_fmt = encode.A_FMT + encode.silence_pad(info, (0,), 1.0, 2.0)  # no known end (#1917)
+    a_fmt = encode.A_FMT
     # single track: the graph as before #365, and no track comparison
     assert _audio_graph(monkeypatch, 1) == f"[0:a:0]{a_fmt}[a]"
     # nothing to compare (no such file): every track, as before #365, each on the clock (#1724)
@@ -570,9 +569,7 @@ def test_clip_momentary_measures_the_tracks_the_export_mixes(monkeypatch):
     monkeypatch.setattr(audio_tracks, "export_tracks", tracks)
     ffmpeg_utils.clip_momentary(Path("v.mp4"), 4, 1.0, 2.0)
     assert seen == [(1.0, 2.0)]  # the clip's span, as the export checks it
-    assert calls[0][calls[0].index("-filter_complex") + 1] == (
-        "[0:a:0]ebur128=peak=none,apad=pad_len=1"
-    )
+    assert calls[0][calls[0].index("-filter_complex") + 1] == "[0:a:0]ebur128=peak=none"
 
 
 # -- real ffmpeg ------------------------------------------------------------------------

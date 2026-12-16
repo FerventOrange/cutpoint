@@ -1366,8 +1366,7 @@ def clip_momentary(
             "-i",
             str(src),
             "-filter_complex",
-            # the one sample after the meter: ffmpeg 7 and later fail on a span without sound
-            f"{head}{chain}ebur128=peak=none,apad=pad_len=1",
+            f"{head}{chain}ebur128=peak=none",
             "-vn",
             "-sn",
             "-dn",
