@@ -1174,7 +1174,42 @@ def test_a_damaged_project_with_an_odd_name_still_opens_the_dialog(ui_client: Te
     ]
 
 
+def test_a_healthy_project_with_an_odd_name_does_not_break_the_plan(ui_client: TestClient) -> None:
+    p = make()
+    q = reads("other", p / "final.mp4")
+    name = "Bad\udcff\nname"  # not valid Unicode, and a line break
+    write(q / "ui" / "meta.json", json.dumps({"name": name, "inputs": [str(p / "final.mp4")]}))
+    res = ui_client.get("/api/projects/trip/delete-plan")
+    assert res.status_code == 200
+    assert res.json()["kept"] == ["final.mp4 (used as a source by project Bad? name)"]
+
+
+def test_an_odd_name_of_the_project_itself_does_not_break_the_plan(ui_client: TestClient) -> None:
+    p = make()
+    write(p / "ui" / "meta.json", json.dumps({"name": "Bad\udcff\nname"}))
+    res = ui_client.get("/api/projects/trip/delete-plan")
+    assert res.status_code == 200
+    assert res.json()["name"] == "Bad? name"
+
+
+def test_a_file_name_that_is_not_valid_unicode_does_not_break_the_plan(
+    ui_client: TestClient,
+) -> None:
+    if sys.platform == "win32":
+        pytest.skip("a Windows file name is always valid Unicode")
+    p = make()
+    try:
+        write(p / "bad\udcff.txt")
+    except OSError:
+        pytest.skip("this system cannot make such a file name")
+    res = ui_client.get("/api/projects/trip/delete-plan")
+    assert res.status_code == 200
+    assert "bad?.txt" in res.json()["kept"]
+
+
 def test_a_damaged_project_in_a_folder_that_is_not_valid_unicode(ui_client: TestClient) -> None:
+    if sys.platform == "win32":
+        pytest.skip("a Windows folder name is always valid Unicode")
     make()
     q = Path(os.fsdecode(os.fsencode(ui.projects_dir()) + b"/bad\xff"))
     try:
@@ -1296,6 +1331,9 @@ def test_a_damaged_project_can_be_deleted(ui_client: TestClient, file: str) -> N
         (["edit", "--style=gone", "trip/final.mp4"], ["final.mp4"]),
         (["analyze", "trip/final.mp4", "--styl", "gone"], ["final.mp4"]),
         (["edit", "--sty=gone", "trip/final.mp4"], ["final.mp4"]),
+        # --s is --sheets, not --style: a healthy run with no inputs
+        (["crashes", "--s", "5", "trip"], []),
+        (["crashes", "--s=5", "trip"], []),
     ],
 )
 @pytest.mark.parametrize("status", ["interrupted", "running"])

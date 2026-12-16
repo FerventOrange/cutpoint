@@ -187,6 +187,16 @@ class _Storage:
         return (place := self._place(path)) is not None and place != self.home
 
 
+def valid_text(text: str) -> str:
+    """``text`` as valid Unicode (a name Windows or Linux allows may not be), to send as JSON."""
+    return text.encode("utf-8", "replace").decode()
+
+
+def plain_text(text: str) -> str:
+    """``text`` on one line and valid Unicode."""
+    return valid_text(" ".join(text.split()))
+
+
 def _plain_target(target: str) -> str:
     """A link target without the ``\\\\?\\`` that ``os.readlink`` puts before an absolute one on
     Windows, where it would pass for a network path."""
@@ -321,7 +331,7 @@ def _any_style(argv: list[str]) -> list[str]:
         if arg == "--":
             break
         name, eq, _ = arg.partition("=")
-        if len(name) > 2 and "--style".startswith(name):  # argparse takes a short spelling too
+        if len(name) > 3 and "--style".startswith(name):  # argparse takes a short spelling too
             if eq:
                 out[i] = f"{name}={ACTION_CAM}"
             elif i + 1 < len(argv):
@@ -464,10 +474,10 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
             except ValueError:
                 if not picked_inputs(meta):
                     broken = broken or f"{runstate.FILE} {why}"
-        who = str(meta.get("name") or d.name)
+        folder = plain_text(d.name)
+        who = plain_text(str(meta.get("name") or d.name))
         if broken and d != deleting:
-            shown = who if who == d.name else f"{who} (folder {d.name})"
-            shown = " ".join(shown.split()).encode("utf-8", "replace").decode()
+            shown = who if who == folder else f"{who} (folder {folder})"
             found.unknown.append(f"project {shown}: its {broken}")
         st = hl.get("settings")
         st = st if isinstance(st, dict) else {}
