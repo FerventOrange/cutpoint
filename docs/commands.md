@@ -389,7 +389,9 @@ Cutpoint wrote is deleted: the result files (`highlights.json`, `transcript.txt`
 hidden temporary and resume folders, and in each clips folder the clips its `manifest.json` lists
 with their `.srt` and the manifest. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
-is or holds a source video of any project; the project folder is removed only once it is empty. A
+is or holds a source video of any project. A final or a clips folder with a video that another
+project finds in its source folder stays too. Previews in `ui/` go, unless a project recorded them
+as a source. The project folder is removed only once it is empty. A
 symlink or junction is never followed, and your source videos are never touched. The files go to
 the Recycle Bin / Trash. On Windows Cutpoint first checks that the Recycle Bin of the drive will
 keep them (a fixed drive that is not a `subst` drive, not set to delete at once, big enough for the largest item); in a
@@ -2167,8 +2169,8 @@ into a clip renamed during review are read from its manifest entry, matched by s
   keyframes. Clips exported before that, AMF exports or clips added by hand use the keyframes
   they have, so more of them is re-encoded. The whole video is re-encoded as before, with one
   INFO line giving the reason, when the clips differ in codec, size, frame rate, colour tags
-  or encoder settings, are not constant frame rate, or would need more than 60% re-encoded
-  anyway.
+  or encoder settings, carry a rotation tag, are not constant frame rate, or would need more
+  than 60% re-encoded anyway.
   `CUTPOINT_FADE_COPY=0` always re-encodes the whole video.
 - `--audio-transition cut|crossfade` sets the audio join separately. Default: it follows
   `--transition` (`cut` gives `cut`, `fade` gives `crossfade`). `--transition cut

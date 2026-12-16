@@ -23,18 +23,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat: on Windows, a private login or key file swapped while it is being checked is refused (#1860).
 - Crossfade joins with a long row of very short clips no longer re-encode the whole video on Windows (#1480).
 - Games with black bars around them in a vertical or ultrawide video get the same still and text menu checks as without bars (#1665).
+- Crossfade joins no longer play clips that carry a rotation tag partly upside down or turned twice (#1902).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
 - Exported clips, 360 renders and crash checks keep their last frame on ffmpeg 7.1, and 360 renders from two lens files on older versions too (#1899).
 - 360: after a hard fall the levelled view is upright again at once, not upside down or tilted for up to 20 s (#1518).
 - MKV, MPEG-TS and MPEG-PS (`.mpg`) recordings with an audio track that starts seconds after the others get their old analysis audio and `cutpoint ui` preview made again once, with that track in time (#1878).
 - A preset hint now matches a file name with accents typed in either Unicode form, composed or decomposed (#1728).
+- Deleting a project with an accented name keeps a video another project uses as its source, also on macOS disks that store names decomposed (HFS+) (#1914).
 - On-screen overlays: one vision call that times out no longer stops the reading (#1758).
+- Deleting a project keeps every video another project uses, also one in its source folder that is not analysed yet, read through `source_remap` or spelled differently (#1933).
 - `highlights.json` of action-cam projects records what the overlay layer did (#1776).
 - On-screen overlays: text in pictures and on full-screen cards no longer counts as a name caption (#1773).
-- Clip labels, clip file names and the project folders `cutpoint ui` makes keep the letters and accents of every script (`001_東京の夜.mp4`) (#1745).
+- Clip labels, clip file names and the project folders `cutpoint ui` makes keep the letters and accents of every script (`001_東京の夜.mp4`) (#1745, #1872).
 - `cutpoint ui`: Describe the footage and Look closer with vision can be set before an analysis, the first one too, in every style (#1068).
 - A game whose key is a Windows device name (`con`, `nul`, `com1`...) gets a preset and discovery folder name every OS accepts; presets already saved under such a name still load (#1729).
+- `clips --force` and `extend --force` no longer replace your own clip or subtitles whose name differs from a new one only in upper or lower case on network and FUSE folders that ignore case (#1930).
+- `clips --force` no longer replaces your own clip whose name differs from an exported one only in upper or lower case when the folder also holds a hard link of that kind (`README` and `readme`) (#1913).
 - Crossfades and re-encoded cut joins work on ffmpeg 7.1 (#1881).
 - AI Chat: the check that a private login or key file was not swapped uses the 128-bit file id on Windows, as ReFS (Dev Drive) does not keep the 64-bit one unique (#1685).
 - AI Chat: when a fit to a length falls short, its line names speech as well as exact clips when speech kept a clip from being cut (#1805).

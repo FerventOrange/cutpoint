@@ -777,7 +777,7 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
 
     try:
         return jobs.start(
-            pid,
+            p.name,  # the listed spelling, as the delete and ranking checks compare
             action,
             args,
             spec.on_success,
