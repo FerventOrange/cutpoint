@@ -639,6 +639,12 @@ def _mkv_stream_end(stream: dict[str, Any], container_s: float, f_start: float) 
     return end if 0 < end <= container_s + 0.5 else None
 
 
+def _mkvmerge_tags(stream: dict[str, Any]) -> bool:
+    """Whether ``stream`` has mkvmerge's statistics tags: its ``DURATION`` is then the track's
+    length, not its end, which differ for a track that starts late (#1917)."""
+    return any(key.startswith("_STATISTICS_") for key in stream.get("tags") or {})
+
+
 def _probe(path: Path) -> MediaInfo:
     """:func:`probe` without the memo."""
     data = ffprobe_json(path, show_format=True, show_streams=True)
@@ -668,11 +674,14 @@ def _probe(path: Path) -> MediaInfo:
     known = [e for e in a_ends if e is not None]
     audio_duration = max(known) if audios and len(known) == len(audios) else None
     # an MKV's stream tags end only the read check's audio, not ``audio_duration`` (#1637); a
-    # duration ffprobe gives there is the container's, of a track it saw no packet of (#1917)
+    # duration ffprobe gives there is the container's, of a track it saw no packet of (#1917),
+    # whose start is not known either: mkvmerge's tag then does not tell the end
     container = str(data.get("format", {}).get("format_name") or "")
     mkv = container.split(",")[0] == "matroska"
     a_ends = tuple(
-        e if e is not None and not mkv else _mkv_stream_end(s, duration, f_start)
+        (None if e is not None and _mkvmerge_tags(s) else _mkv_stream_end(s, duration, f_start))
+        if mkv or e is None
+        else e
         for e, s in zip(a_ends, audios, strict=True)
     )
     rotation = stream_rotation(video)
@@ -961,8 +970,8 @@ def mix_cut(
     """How much sound (s) a mix of the audio ``tracks`` of ``info`` (None: all) read from
     ``offset`` may lack when it was made before #1917: what the first track has after the
     earliest end of another one; 0 below :data:`SAME_END_S` and for fewer than two tracks. A
-    track whose end ffprobe does not tell (an MKV that was not finalised, an MPEG-PS) may have
-    ended anywhere, so it counts as the worst case. ``starts``: the true starts
+    track whose end ffprobe does not tell (an MKV that was not finalised or that mkvmerge wrote,
+    an MPEG-PS) may have ended anywhere, so it counts as the worst case. ``starts``: the true starts
     (:func:`track_starts`). An MPEG-TS/PS track that starts later than reported has a made-up
     end (:func:`ends_unsure`): it may have ended as soon as it started."""
     ends = info.audio_ends

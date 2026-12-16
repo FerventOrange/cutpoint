@@ -26,6 +26,7 @@ from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
     VideoEncoder,
     clocked_mix,
+    ends_unsure,
     grab_images,
     mix_cut,
     probe,
@@ -350,9 +351,10 @@ class Media:
             )
             color = preview_filter(i)
             self.still_color[key] = still_filter(i)
-            # the true starts are read only when the reported ones are together (#1878)
+            # the true starts are read only when the reported ones are together (#1878) or do not
+            # tell where a track ends (#1917)
             starts, complete = i.astarts, True
-            if not _tracks_apart(starts):
+            if not _tracks_apart(starts) or ends_unsure(i):
                 starts, complete = track_starts(i)
             if _tracks_apart(starts):
                 self.offset_tracks.add(key)

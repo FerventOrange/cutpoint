@@ -376,6 +376,7 @@ def test_only_a_source_that_may_lack_sound_gets_a_new_preview_and_waveform(
 LATE_SPANS: dict[str, Spans] = {
     "late": ((0, 30), (12, 20)),
     "both late": ((12, 30), (12, 20)),  # no delay between them (#1878) gives the WAV away
+    "late, the first not at 0": ((0.3, 30), (12, 20)),  # a delay already in the reported starts
     "late after the first": ((0, 10), (12, 20)),
     "first late": ((12, 20), (0, 30)),
     "equal": _ends(30, 30),
@@ -455,7 +456,7 @@ def test_a_version_4_wav_that_lacks_nothing_is_kept(late_source, tmp_path, packe
 
 @needs_ffmpeg
 @pytest.mark.parametrize("ext", ["mkv", "ts"])
-@pytest.mark.parametrize("name", ["late", "equal"])
+@pytest.mark.parametrize("name", ["late", "late, the first not at 0", "equal"])
 def test_the_waveform_and_the_preview_of_a_late_track(late_source, name, ext):
     src = late_source(name, ext)
     media = ui.Media()
@@ -463,7 +464,7 @@ def test_the_waveform_and_the_preview_of_a_late_track(late_source, name, ext):
     assert key is not None
     media.info(src, key)
 
-    cut = name == "late"
+    cut = name != "equal"
     assert (key in media.cut_mixes) == cut
     assert media._envelope_name(key, key in media.cut_mixes).endswith("-end.json") == cut
     # not the name of the previews made after #1724 and before #1917
@@ -496,6 +497,36 @@ def test_an_mkv_track_without_a_tag_has_no_known_end(monkeypatch):
     assert info.audio_ends == (30.0, None)
     assert mix_cut(info) == 30.0
     assert analyze._audio_end(info, None) == 30.0  # as with the container's length
+
+
+@pytest.mark.parametrize("stats", [True, False], ids=["mkvmerge", "ffmpeg"])
+def test_the_tag_of_an_mkvmerge_track_that_starts_late_is_not_its_end(tmp_path, monkeypatch, stats):
+    """Tracks at 12-30 s and 0-20 s: mkvmerge tags the first with its length, 18 s."""
+    written = {"_STATISTICS_WRITING_APP-eng": "mkvmerge v80.0"} if stats else {}
+    audio = {"codec_type": "audio", "start_time": "0.0"}
+    video = {"codec_type": "video", "width": 64, "height": 48, "avg_frame_rate": "25/1"}
+    first = {"DURATION": f"00:00:{18 if stats else 30}.000000000"} | written
+    data = {
+        "format": {"duration": "30.0", "start_time": "0.0", "format_name": "matroska,webm"},
+        "streams": [
+            video,
+            audio | {"duration": "30.0", "tags": first},  # no packet seen: the container's
+            audio | {"tags": {"DURATION": "00:00:20.000000000"} | written},
+        ],
+    }
+    monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", lambda *_a, **_k: data)
+
+    info = ffmpeg_utils._probe(Path("a.mkv"))
+
+    assert info.audio_ends == (None if stats else 30.0, 20.0)
+    assert mix_cut(info) == 10.0
+    assert analyze._audio_end(info, (0,)) == 30.0
+    wav = _marked(tmp_path / "cdir", 4)
+    analyze._audio_clock(Path("a.mkv"), info, 0.0, wav.parent)
+    assert not wav.exists()
+    _marked(wav.parent, analyze.CLOCK_VERSION)  # the extract that follows: made again only once
+    analyze._audio_clock(Path("a.mkv"), info, 0.0, wav.parent)
+    assert wav.exists()
 
 
 def test_an_unread_start_of_a_ts_track_is_tried_again(tmp_path, monkeypatch):
