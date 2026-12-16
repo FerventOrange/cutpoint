@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections import Counter
 from itertools import pairwise
 from pathlib import Path
@@ -106,13 +107,23 @@ def project_dir(pid: str) -> Path:
     try:
         real = p.resolve()
         # the exact on-disk name: Windows also opens case and trailing-dot variants, and a
-        # case-insensitive macOS volume keeps the typed case in resolve()
-        ok = (
-            p.is_dir()
-            and real.parent == root.resolve()
-            and real.name == pid
-            and pid in os.listdir(root)  # noqa: PTH208
-        )
+        # case-insensitive macOS volume keeps the typed case in resolve(). A name listed in
+        # the other Unicode form (HFS+) is taken only if it is the very file the typed name
+        # opens (a symlink or another folder of that name is not), and the exact name wins.
+        ok = p.is_dir() and real.parent == root.resolve() and real.name == pid
+        if ok:
+            listed = os.listdir(root)  # noqa: PTH208
+            if pid not in listed and not pid.isascii():
+                want = unicodedata.normalize("NFC", pid)
+                for n in listed:
+                    if unicodedata.normalize("NFC", n) == want and os.path.samestat(
+                        os.lstat(root / n), os.lstat(p)
+                    ):
+                        pid, p = n, root / n  # the listed spelling: DELETING and jobs use it
+                        if p in DELETING:
+                            raise bad("this project is being deleted", 409)
+                        break
+            ok = pid in listed
     except OSError:
         ok = False
     if not ok or not _is_project(p):
