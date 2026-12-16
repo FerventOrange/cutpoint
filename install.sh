@@ -480,7 +480,8 @@ have_ffmpeg() { find_media_tool ffmpeg >/dev/null && find_media_tool ffprobe >/d
 warn_old_ffmpeg() {
   wo_bin=$(find_media_tool ffmpeg) || return 0
   wo_to=""
-  command -v timeout >/dev/null 2>&1 && wo_to="timeout 20"
+  # Only the real timeout: another program of that name (Windows, old busybox) would not run ffmpeg.
+  timeout 5 true >/dev/null 2>&1 </dev/null && wo_to="timeout 20"
   wo_ver=$($wo_to "$wo_bin" -version 2>/dev/null </dev/null |
     sed -n '1s/^ffmpeg version n\{0,1\}\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
   [ -n "$wo_ver" ] || return 0

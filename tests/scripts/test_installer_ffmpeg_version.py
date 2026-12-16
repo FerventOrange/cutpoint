@@ -47,6 +47,16 @@ def _env(tmp_path: Path, **extra: str) -> dict[str, str]:
     return env
 
 
+def _path_wins(tmp_path: Path, name: str, env: dict[str, str]) -> bool:
+    """Whether sh finds the stand-in ``name`` in ``tmp_path`` first (Git's sh on Windows may
+    put its own tools ahead of PATH, and then a stand-in cannot be tested)."""
+    res = subprocess.run(
+        [SH, "-c", f"command -v {name}"], env=env, capture_output=True, text=True,
+        timeout=60, check=False, stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    return tmp_path.name in res.stdout
+
+
 @pytest.fixture
 def functions(tmp_path) -> Path:
     """install.sh without its last line, so sourcing it defines the functions and runs nothing."""
@@ -95,6 +105,8 @@ def test_sh_dry_run_warns_about_an_installed_old_ffmpeg(tmp_path, piped, lite):
     uname.chmod(0o755)
     env = _env(tmp_path, CUTPOINT_FFMPEG=str(ffmpeg), CUTPOINT_FFPROBE=str(ffprobe))
     env["PATH"] = f"{tmp_path}{os.pathsep}{env['PATH']}"
+    if not _path_wins(tmp_path, "uname", env):
+        pytest.skip("this sh does not take a stand-in uname from PATH")
     if piped:
         cmd, stdin = [SH, "-s", "--", *args], (ROOT / "install.sh").read_bytes()
     else:
@@ -106,6 +118,28 @@ def test_sh_dry_run_warns_about_an_installed_old_ffmpeg(tmp_path, piped, lite):
     err = res.stderr.decode("utf-8", "replace")
     assert res.returncode == 0, err
     assert "ffmpeg 5.1 is too old" in err
+
+
+@pytest.mark.skipif(SH is None, reason="no sh")
+def test_sh_a_foreign_timeout_does_not_hide_an_old_ffmpeg(functions, tmp_path):
+    """A ``timeout`` that is another program (Windows' timeout.exe, old busybox) must not stop
+    ffmpeg from running."""
+    foreign = tmp_path / "bin"
+    foreign.mkdir()
+    (foreign / "timeout").write_text("#!/bin/sh\necho 'not the coreutils timeout' >&2\nexit 1\n")
+    (foreign / "timeout").chmod(0o755)
+    fake = _fake(tmp_path, "ffmpeg", "ffmpeg version 5.1.9-0+deb12u1")
+    env = _env(tmp_path, CUTPOINT_FFMPEG=str(fake))
+    env["PATH"] = f"{foreign}{os.pathsep}{env['PATH']}"
+    if not _path_wins(foreign, "timeout", env):
+        pytest.skip("this sh does not take a stand-in timeout from PATH")
+    res = subprocess.run(
+        [SH, "-c", '. "$1"; FFMPEG_OLD=0; warn_old_ffmpeg; echo "old=$FFMPEG_OLD"', "sh", str(functions)],
+        env=env, capture_output=True, text=True, timeout=60, check=False,
+        stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    assert res.stdout.strip() == "old=1"
+    assert "needs 6.1 or newer" in res.stderr
 
 
 def test_sh_summary_and_ps1_say_not_ready_when_old():
@@ -134,13 +168,8 @@ def test_ps1_version_check(tmp_path, banner, old):
 
 def _ps_fake(tmp_path: Path, name: str, banner: str | None) -> Path:
     """A stand-in tool: a script that prints ``banner``, or (None) an empty file that cannot start."""
-    if sys.platform == "win32":
-        path = tmp_path / (f"{name}.exe" if banner is None else f"{name}.cmd")
-        path.write_text("" if banner is None else f"@echo off\r\necho {banner}\r\n")
-    else:
-        path = tmp_path / name
-        path.write_text("" if banner is None else f"#!/bin/sh\necho '{banner}'\n")
-        path.chmod(0o755)
+    path = tmp_path / (f"{name}.exe" if banner is None else f"{name}.cmd")
+    path.write_text("" if banner is None else f"@echo off\r\necho {banner}\r\n")
     return path
 
 
@@ -154,17 +183,22 @@ def _ps_dry_run(shell: str, tmp_path: Path, ffmpeg: Path, ffprobe: Path, *, iex:
         args = [shell, "-NoProfile", "-Command"]
         args.append(f'Get-Content -Raw -LiteralPath "{script}" | Invoke-Expression')
     else:
-        args = [shell, "-NoProfile", "-File", str(script)]
+        args = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
     return subprocess.run(
         args, env=env, capture_output=True, text=True, timeout=300, check=False,
         stdin=subprocess.DEVNULL,
     )  # fmt: skip
 
 
-_SHELLS = [s for s in (shutil.which("pwsh"), shutil.which("powershell")) if s]
+# install.ps1 stops outside Windows, so these runs need a Windows host.
+_SHELLS = (
+    [s for s in (shutil.which("pwsh"), shutil.which("powershell")) if s]
+    if sys.platform == "win32"
+    else []
+)
 
 
-@pytest.mark.skipif(not _SHELLS, reason="no PowerShell")
+@pytest.mark.skipif(not _SHELLS, reason="needs PowerShell on Windows")
 @pytest.mark.parametrize("iex", [False, True], ids=["file", "iex"])
 @pytest.mark.parametrize("shell", _SHELLS, ids=lambda p: Path(p).stem)
 def test_ps1_dry_run_goes_on_with_an_ffmpeg_that_cannot_start(tmp_path, shell, iex):
@@ -178,7 +212,7 @@ def test_ps1_dry_run_goes_on_with_an_ffmpeg_that_cannot_start(tmp_path, shell, i
     assert "Dry run: nothing was changed" in out
 
 
-@pytest.mark.skipif(not _SHELLS, reason="no PowerShell")
+@pytest.mark.skipif(not _SHELLS, reason="needs PowerShell on Windows")
 @pytest.mark.parametrize("iex", [False, True], ids=["file", "iex"])
 @pytest.mark.parametrize("shell", _SHELLS, ids=lambda p: Path(p).stem)
 def test_ps1_dry_run_warns_about_an_old_ffmpeg_and_goes_on(tmp_path, shell, iex):
