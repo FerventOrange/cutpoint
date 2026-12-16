@@ -290,6 +290,8 @@ class Media:
         self.still_color: dict[str, str] = {}
         # keys of sources whose audio tracks start PROXY_TRACK_OFFSET_S or more apart (#1724)
         self.offset_tracks: set[str] = set()
+        # keys of sources not among them only because a track's start could not be read (#1878)
+        self.unread_starts: set[str] = set()
         # source path -> whether the probed file the browser plays as is is a fragmented MP4
         # (#1014), for the page's slow-start notice; the last probe of that path wins
         self.fragmented: dict[str, bool] = {}
@@ -344,8 +346,13 @@ class Media:
             color = preview_filter(i)
             self.still_color[key] = still_filter(i)
             # the true starts are read only when the reported ones are together (#1878)
-            if _tracks_apart(i.astarts) or _tracks_apart(track_starts(i)):
+            starts, complete = i.astarts, True
+            if not _tracks_apart(starts):
+                starts, complete = track_starts(i)
+            if _tracks_apart(starts):
                 self.offset_tracks.add(key)
+            elif not complete:
+                self.unread_starts.add(key)
             self.fragmented[str(real)] = ok and fragmented_mp4(real)
             self.probed[key] = (ok, i.duration, i.audio_streams, "" if ok else color)
         except (FFmpegError, OSError, ValueError, KeyError):
@@ -361,11 +368,23 @@ class Media:
         BT.601), so a changed filter rebuilds its proxies while the others keep their names;
         also with a mark for a source whose audio tracks start apart, whose proxies made before
         #1724 lost a track's delay. Never runs ffprobe."""
-        res = self.probed.get(key) if key else None
-        tag = (res[3] if res else "") + ("|tracks-clock" if key in self.offset_tracks else "")
+        return self._tagged_key(key, key in self.offset_tracks) if key else key
+
+    def _tagged_key(self, key: str, apart: bool) -> str:
+        """:meth:`_proxy_key` of a source whose audio tracks start ``apart`` or not."""
+        res = self.probed.get(key)
+        tag = (res[3] if res else "") + ("|tracks-clock" if apart else "")
         if not tag:
             return key
         return hashlib.sha1(f"{key}|{tag}".encode()).hexdigest()[:16]
+
+    def _kept_keys(self, key: str | None) -> set[str]:
+        """The keys whose proxies a cleanup keeps for a source: its :meth:`_proxy_key` and, when
+        its tracks' starts could not be read, the one it has if they start apart (#1878)."""
+        if not key:
+            return set()
+        late = {self._tagged_key(key, True)} if key in self.unread_starts else set()
+        return {self._proxy_key(key)} | late
 
     def _lookup(
         self, real: Path, key: str | None = None
@@ -712,9 +731,9 @@ class Media:
         cutoff = time.time_ns() - int(PROXY_PRUNE_GRACE_S * 1e9)
         offline_cutoff = time.time_ns() - int(PROXY_OFFLINE_PRUNE_S * 1e9)
         reals = [remap_source(path) for path in paths]
-        keys = {self._proxy_key(self.key(real)) for real in reals}
-        unsure = None in keys  # a source is unreachable: its proxies' names are unknown
-        keys.discard(None)
+        contents = [self.key(real) for real in reals]
+        unsure = None in contents  # a source is unreachable: its proxies' names are unknown
+        keys = {k for content in contents for k in self._kept_keys(content)}
         if unsure:  # probe only for a proxy idle long enough to go if no source names it
             left = {
                 m[1]
@@ -732,11 +751,11 @@ class Media:
             if not left:
                 break
             key = self._lookup(real)[0]
-            pkey = self._proxy_key(key)
-            if pkey != key:  # a colour filter, or tracks that start apart (#1878)
+            kept = self._kept_keys(key)
+            if key and key not in kept:  # a colour filter, or tracks that start apart (#1878)
                 keys.discard(key)  # its windows from an earlier tone map or mix go
-                keys.add(pkey)
-                left.discard(pkey)
+            keys |= kept
+            left -= kept
         drop: list[Path] = []
         with self.lock:
             self.proxies_pruned.add(project)
