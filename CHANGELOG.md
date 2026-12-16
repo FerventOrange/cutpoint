@@ -28,11 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 360: after a hard fall the levelled view is upright again at once, not upside down or tilted for up to 20 s (#1518).
 - MKV, MPEG-TS and MPEG-PS (`.mpg`) recordings with an audio track that starts seconds after the others get their old analysis audio and `cutpoint ui` preview made again once, with that track in time (#1878).
 - A preset hint now matches a file name with accents typed in either Unicode form, composed or decomposed (#1728).
-- `cutpoint ui` opens projects with accented names on macOS disks that store them decomposed (HFS+) (#1872).
 - On-screen overlays: one vision call that times out no longer stops the reading (#1758).
 - `highlights.json` of action-cam projects records what the overlay layer did (#1776).
 - On-screen overlays: text in pictures and on full-screen cards no longer counts as a name caption (#1773).
-- Clip labels, clip file names and the project folders `cutpoint ui` makes keep the letters and accents of every script (`001_東京の夜.mp4`) (#1745).
+- Clip labels, clip file names and the project folders `cutpoint ui` makes keep the letters and accents of every script (`001_東京の夜.mp4`) (#1745, #1872).
 - `cutpoint ui`: Describe the footage and Look closer with vision can be set before an analysis, the first one too, in every style (#1068).
 - A game whose key is a Windows device name (`con`, `nul`, `com1`...) gets a preset and discovery folder name every OS accepts; presets already saved under such a name still load (#1729).
 - Crossfades and re-encoded cut joins work on ffmpeg 7.1 (#1881).

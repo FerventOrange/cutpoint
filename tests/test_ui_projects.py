@@ -1654,4 +1654,11 @@ def test_a_project_opened_by_its_other_form_has_the_id_its_jobs_carry(
     )
     res = client.post(f"/api/projects/{nfc}/jobs", json={"action": "analyze"})
     assert res.status_code == 200, res.text
-    assert client.get(f"/api/projects/{nfc}").json()["id"] == started[0] == nfd
+    (root / nfd / "final.mp4").write_bytes(b"v")
+    view = client.get(f"/api/projects/{nfc}").json()
+    assert view["id"] == started[0] == nfd
+    # the same URLs under both forms: the page compares them as text
+    same = client.get(f"/api/projects/{nfd}").json()
+    assert view["outputs"]
+    assert view["outputs"] == same["outputs"]
+    assert view["sources"] == same["sources"]

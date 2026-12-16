@@ -211,6 +211,7 @@ def source_views(
 def get_project(request: Request, pid: str):
     app = request.app
     p = project_dir(pid)
+    pid = p.name  # the listed spelling, as the jobs carry it: the id and every URL below
     runstate.heal(p)  # a save a kill stopped midway is undone before the page reads the files
     meta = read_meta(p)
     version = highlights_version(p)  # stamped before the read: a change meanwhile shows next poll
@@ -231,8 +232,8 @@ def get_project(request: Request, pid: str):
             c["pano"] = views.get(str(c.get("cli_id")))
     ps = ProjectStyle.of(meta, hl)
     view = {
-        "id": p.name,  # the listed spelling, as the jobs carry it
-        "name": meta.get("name") or p.name,
+        "id": pid,
+        "name": meta.get("name") or pid,
         "style": ps.chosen or "",
         # the page's Color starts at Off for gaming footage, as config.json's color does
         "gaming": _gaming_style(ps.resolved, ps),
