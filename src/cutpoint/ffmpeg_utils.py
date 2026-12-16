@@ -104,7 +104,7 @@ def find_tool(name: str) -> str:
     if sys.platform != "win32":
         raise FFmpegNotFoundError(
             f"{name} not found. Install ffmpeg with your package manager (e.g. "
-            f"sudo apt install ffmpeg) or set CUTPOINT_{name.upper()}=/path/to/{name}."
+            f"sudo apt install ffmpeg; 6.1 or newer) or set CUTPOINT_{name.upper()}=/path/to/{name}."
         )
     local = os.environ.get("LOCALAPPDATA", "")
     roots = [

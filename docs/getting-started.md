@@ -6,7 +6,7 @@
 |---|---|
 | Python 3.13 | `pyproject.toml` pins `>=3.13,<3.14`. uv installs it for you; use that uv-managed Python, not the Microsoft Store build. |
 | [uv](https://docs.astral.sh/uv/) | Manages the virtual environment and dependencies. |
-| ffmpeg and ffprobe 5.1 or newer | Decoding, loudness, encoding. Working NVIDIA/AMD encoders are probed; libx264 is the software fallback. |
+| ffmpeg and ffprobe 6.1 or newer | Decoding, loudness, encoding. Working NVIDIA/AMD encoders are probed; libx264 is the software fallback. |
 | NVIDIA GPU (recommended) | Whisper transcription uses CUDA when the `gpu` extra is installed and falls back to the CPU otherwise. The optional `events` layers pick the GPU automatically and run on the CPU otherwise, much more slowly. |
 | Ollama (optional) | Several optional steps use it, some of them on by default ([the full list](#optional-ollama-for-frame-rating-and-ai-chat)); everything works without it. |
 | Disk space | Caches and models live under the data folder. Models for `cutpoint setup` are large (see [Download models](#download-models-only-for-cutpoint-events)). Clips and finals are re-encoded, so budget for them in the project folder. |
@@ -138,10 +138,11 @@ winget install --id Gyan.FFmpeg -e
 winget install --id astral-sh.uv -e
 ```
 
-On Linux:
+On Linux (Ubuntu 22.04 and Debian 12 have an older ffmpeg: use Ubuntu 24.04, Debian 13 or a newer static build):
 
 ```bash
 sudo apt install ffmpeg        # or dnf, pacman, zypper, ...
+ffmpeg -version                # must say 6.1 or newer
 curl -LsSf https://astral.sh/uv/install.sh | sh
 . "$HOME/.local/bin/env"
 ```

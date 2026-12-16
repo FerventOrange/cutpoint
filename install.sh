@@ -497,6 +497,7 @@ install_ffmpeg() {
     if ! { priv_run apt-get update && priv_run apt-get install -y ffmpeg; }; then
       warn "Could not install ffmpeg; run: sudo apt-get install ffmpeg"
     fi
+    say "Cutpoint needs ffmpeg 6.1 or newer. Ubuntu 22.04 and Debian 12 ship an older one: check with ffmpeg -version."
   elif have dnf; then
     priv_run dnf install -y ffmpeg ||
       warn "Could not install ffmpeg; Fedora needs RPM Fusion for it (https://rpmfusion.org)."
