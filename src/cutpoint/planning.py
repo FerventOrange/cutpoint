@@ -845,14 +845,18 @@ def unlisted_srts(out_dir: Path, listed: list[str] | None) -> set[str]:
 def _is_ours(out_dir: Path, name: str, shown: list[str], listed: list[str] | None) -> bool:
     """Whether ``name``, found in ``out_dir`` under the listed names ``shown``
     (:func:`~cutpoint.folders.hidden_spellings`), is one file that ``listed``
-    (:func:`listed_files`) names in either spelling. False in doubt."""
+    (:func:`listed_files`) names in either spelling. False in doubt, and if only ``name`` is
+    listed but another file there has that name in another Unicode form: that one is listed."""
     if len(shown) != 1:
         return False
     ours = {unicodedata.normalize("NFC", n) for n in listed or []}
     f = out_dir / shown[0]
-    return any(unicodedata.normalize("NFC", n) in ours for n in (name, f.name)) and (
-        f.is_file() or f.is_symlink()
-    )
+    if unicodedata.normalize("NFC", f.name) not in ours:
+        nfc = unicodedata.normalize("NFC", name)
+        there = {unicodedata.normalize("NFC", p.name) for p in out_dir.iterdir()}
+        if nfc not in ours or nfc in there:
+            return False
+    return f.is_file() or f.is_symlink()
 
 
 def check_unlisted_clips(

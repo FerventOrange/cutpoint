@@ -251,11 +251,12 @@ def test_a_file_put_there_while_the_run_encodes_is_kept(project, blind, encoded,
 
 
 @pytest.mark.parametrize("siblings", [True, False], ids=["backup-folds", "backup-does-not"])
-@pytest.mark.parametrize("nth", range(1, 5))
+@pytest.mark.parametrize("nth", range(1, 6))  # the journal, two out, two in
 def test_a_failed_swap_puts_the_original_in_another_case_back(
     project, blind, monkeypatch, siblings, nth
 ):
-    """Rolled back, the original is not then deleted as a new-only file."""
+    """Rolled back, the original is not then deleted as a new-only file, and no new clip is
+    lost."""
     dst, new = project / "clips", project / "staged"
     write(dst / "001_A.mp4", "old")
     write(dst / "manifest.json", "old manifest")
@@ -281,7 +282,24 @@ def test_a_failed_swap_puts_the_original_in_another_case_back(
         "001_a.mp4": b"old",
         "manifest.json": b"old manifest",
     }
+    assert _files(new) == {"001_a.mp4": b"new", "manifest.json": b"new manifest"}
     _no_leftovers(project)
+
+
+def test_recovery_leaves_an_original_that_never_left_beside_its_other_case(project):
+    """Two files on a case-sensitive disk, killed after one moved out, with an older resume
+    folder: the other is not taken for a new clip that moved in."""
+    dst = project / "clips"
+    write(dst / "001_a.mp4", "old a")
+    if (dst / "001_A.mp4").exists():
+        pytest.skip("needs a case-sensitive file system")
+    write(folders.resume_path(dst) / folders.RESUME_FILE, "{}")
+    bak = folders.backup_path(dst)
+    write(bak / "001_A.mp4", "old A")
+    journal = {"old": ["001_A.mp4", "001_a.mp4"], "new": ["001_a.mp4"], "created": False}
+    write(bak / folders._SWAP_JOURNAL, json.dumps(journal))
+    folders.recover_swap(dst)
+    assert _files(dst) == {"001_A.mp4": b"old A", "001_a.mp4": b"old a"}
 
 
 def test_recovery_keeps_the_original_when_the_folder_no_longer_says_it_folds(
@@ -376,6 +394,42 @@ def test_unicode_forms_the_folder_merges(tmp_path, blind):
         planning.check_unlisted_clips(out, [nfc], [unicodedata.normalize("NFC", "001_É.mp4")])
     assert f"Cannot replace {nfd} in" in str(err.value)
     planning.check_unlisted_clips(out, [nfc], [nfc])  # exported by cutpoint
+
+
+@pytest.mark.parametrize("same_stat", [False, True])
+def test_a_clip_in_another_case_beside_the_listed_one_in_another_form(tmp_path, blind, same_stat):
+    """A folder that ignores case but keeps Unicode forms apart."""
+    nfc, nfd = (unicodedata.normalize(f, "002_é.mp4") for f in ("NFC", "NFD"))
+    upper = unicodedata.normalize("NFC", "002_É.mp4")
+    out, new = tmp_path / "clips", tmp_path / "staged"
+    for name, text, mtime in ((nfd, "old", 1), (upper, "own" if same_stat else "mine", 2)):
+        os.utime(write(out / name, text), (1, 1 if same_stat else mtime))
+    if len(_files(out)) != 2:
+        pytest.skip("the file system merges the names")
+    _listed(out, nfd)
+    write(new / nfc, "new")
+    blind(out)
+    before = _files(out)
+    with pytest.raises(FileExistsError, match=upper):
+        planning.replace_plan(out, [nfc], set())
+    with pytest.raises(FileExistsError, match=upper):
+        folders.swap_in(new, out, [nfd])
+    assert _files(out) == before
+    if not same_stat:  # both are cutpoint's
+        _listed(out, nfd, upper)
+        assert {nfd, upper} <= {*planning.replace_plan(out, [nfc], set()).replace}
+
+
+def test_cutpoints_own_clip_with_a_greek_final_sigma_is_replaced(tmp_path, blind):
+    out, new = tmp_path / "clips", tmp_path / "staged"
+    write(out / "001_οδος.mp4", "old")
+    _listed(out, "001_ΟΔΟΣ.mp4")
+    write(new / "001_ΟΔΟΣ.mp4", "new")
+    blind(out, str.casefold)
+    plan = planning.replace_plan(out, ["001_ΟΔΟΣ.mp4"], set())
+    assert plan.replace == ["001_οδος.mp4"]
+    folders.swap_in(new, out, plan.replace)
+    assert [n for n in _files(out) if n != "manifest.json"] == ["001_ΟΔΟΣ.mp4"]
 
 
 def test_two_spellings_stay_two_files_on_a_case_sensitive_disk(project, blind, encoded):
