@@ -32,7 +32,8 @@ Per variant:
   (not the visual pool) against ``settings.target_total``, what ``clips`` takes without options.
   The share of the reference's picks that the variant also picks. Two moments are the same when
   they come from the same file name and overlap by at least 50% of the shorter one, as in
-  ``moment_eval.py`` and ``default_fit.CLASH_SHARE``.
+  ``moment_eval.py`` and ``default_fit.CLASH_SHARE``. When a project has two files of one name in
+  different folders, as many of their folder names as tell them apart must match too.
 - ``top5``, ``top10``: the share of the reference's 5 (10) best moments (by score) that are among
   the variant's 5 (10) best, by the same rule.
 - ``tau20``: Kendall tau-b between the reference's and the variant's scores over the reference's
@@ -74,6 +75,48 @@ def source_name(source: str) -> str:
     return (PureWindowsPath(source).name if "\\" in source else PurePath(source).name).lower()
 
 
+def _parts(source: str) -> tuple[str, ...]:
+    path = PureWindowsPath(source) if "\\" in source else PurePath(source)
+    return tuple(p.lower() for p in path.parts)
+
+
+def set_file_keys(projects: Sequence[dict[str, Any]]) -> None:
+    """Give each moment its ``file_key``: the end of its source path, as long as it must be to
+    tell apart the files of one name within every project. That is the file name alone unless a
+    project has two, so the same footage under another folder or drive still matches. Warns of
+    such a file the first project (the reference) has and another one lacks, or the reverse."""
+    depth: dict[str, int] = {}
+    for p in projects:
+        by_name: dict[str, set[tuple[str, ...]]] = {}
+        for s in p["sources"]:
+            by_name.setdefault(source_name(s), set()).add(_parts(s))
+        for name, paths in by_name.items():
+            n = 1
+            while len({x[-n:] for x in paths}) < len(paths):
+                n += 1
+            depth[name] = max(depth.get(name, 1), n)
+
+    def key(source: str) -> str:
+        name = source_name(source)
+        return "/".join(_parts(source)[-depth[name] :]) if depth[name] > 1 else name
+
+    for p in projects:
+        for m in p["ranked"]:
+            m["file_key"] = key(str(m["source"]))
+    keys = [{key(s) for s in p["sources"] if depth[source_name(s)] > 1} for p in projects]
+    for p, have in zip(projects[1:], keys[1:], strict=True):
+        if odd := sorted(have ^ keys[0]):
+            logger.warning(
+                "%s: no counterpart by folder and file name for %s; its moments count as different",
+                p["project"],
+                ", ".join(odd),
+            )
+
+
+def _file(m: Moment) -> str:
+    return m.get("file_key") or source_name(str(m["source"]))
+
+
 def load_project(project: Path) -> dict[str, Any]:
     """The scored moments (best score first, ties keep the file order), the default edit and the
     vision settings of a project's ``highlights.json``."""
@@ -99,6 +142,9 @@ def load_project(project: Path) -> dict[str, Any]:
     vision = settings.get("vision")
     return {
         "project": str(project),
+        "sources": sorted(
+            {str(s["path"]) for s in data.get("sources") or []} | {str(c["source"]) for c in cands}
+        ),
         "ranked": ranked,
         "edit": picks,
         "vision": vision if isinstance(vision, dict) else {},
@@ -106,9 +152,9 @@ def load_project(project: Path) -> dict[str, Any]:
 
 
 def same(a: Moment, b: Moment, min_overlap: float = MIN_OVERLAP) -> bool:
-    """Whether two moments are the same: one file name, overlap at least ``min_overlap`` of the
-    shorter."""
-    if source_name(str(a["source"])) != source_name(str(b["source"])):
+    """Whether two moments are the same: one file (:func:`set_file_keys`), overlap at least
+    ``min_overlap`` of the shorter."""
+    if _file(a) != _file(b):
         return False
     over = min(a["end"], b["end"]) - max(a["start"], b["start"])
     shorter = min(a["end"] - a["start"], b["end"] - b["start"])
@@ -235,7 +281,7 @@ def cold_pre(value: str) -> float:
 
 
 def _key(m: Moment) -> tuple[str, float, float]:
-    return source_name(str(m["source"])), float(m["start"]), float(m["end"])
+    return _file(m), float(m["start"]), float(m["end"])
 
 
 def _rated(m: Moment) -> bool:
@@ -245,7 +291,7 @@ def _rated(m: Moment) -> bool:
 def flips(novision: Sequence[Moment], var: Sequence[Moment]) -> int:
     """(rated, unrated) pairs of ``var`` whose order by score is the reverse of ``novision``'s:
     ``var``'s moments with a vision rating against those without (neither ``must_include``),
-    each matched to the no-vision moment with the same file name, start and end (an overlap
+    each matched to the no-vision moment with the same file, start and end (an overlap
     would match a long moment to a shorter one inside it). A tie in either is not a flip."""
     by_key: dict[tuple[str, float, float], Moment] = {}
     for n in novision:
@@ -353,7 +399,9 @@ def main(argv: list[str] | None = None) -> int:
         ref = load_project(args.reference)
         novision = load_project(args.novision) if args.novision else None
         pre_s = cold_pre(args.cold_pre) if args.cold_pre else None
-        variants = [evaluate(ref, load_project(p), novision, pre_s) for p in args.variants]
+        loaded = [load_project(p) for p in args.variants]
+        set_file_keys([ref, *loaded, *([novision] if novision else [])])
+        variants = [evaluate(ref, v, novision, pre_s) for v in loaded]
     except (OSError, ValueError, KeyError) as err:  # JSONDecodeError is a ValueError
         logger.error("%s: %s", type(err).__name__, err)
         return 1

@@ -61,6 +61,56 @@ def test_same_moment_needs_half_of_the_shorter_and_one_file_name():
     assert not ve.same(a, {"source": r"D:\Videos\other.mp4", "start": 0, "end": 10})
 
 
+def two_folder_project(tmp_path: Path, name: str, moments: list[tuple[str, float]]) -> Path:
+    """One 0-10 s moment per (source, score); the default edit holds one of them."""
+    out = tmp_path / name
+    out.mkdir()
+    cands = [
+        {"id": f"h{i:03d}", "source": s, "start": 0.0, "end": 10.0, "score": sc, "label": "x"}
+        for i, (s, sc) in enumerate(moments)
+    ]
+    data = {
+        "version": 1,
+        "settings": {"target_total": 10},
+        "sources": [{"path": s} for s, _ in moments],
+        "candidates": cands,
+    }
+    (out / "highlights.json").write_text(json.dumps(data), encoding="utf-8")
+    return out
+
+
+def run_main(tmp_path: Path, *projects: Path) -> dict:
+    out = tmp_path / "out.json"
+    assert ve.main([*map(str, projects), "--json", str(out)]) == 0
+    return json.loads(out.read_text(encoding="utf-8"))["variants"][0]
+
+
+def test_files_of_one_name_in_two_folders_are_not_mixed(tmp_path):
+    ref = two_folder_project(tmp_path, "ref", [(r"D:\V\Day1\a.mp4", 90), (r"D:\V\Day2\a.mp4", 10)])
+    var = two_folder_project(
+        tmp_path, "var", [("/mnt/v/day1/a.mp4", 10), ("/mnt/v/day2/a.mp4", 90)]
+    )
+    got = run_main(tmp_path, ref, var)
+    assert got["edit"] == 0.0  # the other folder's file at the same time is another moment
+    assert got["tau20"] == -1.0
+    assert got["tau20_n"] == 2
+
+
+def test_one_file_per_name_matches_under_another_folder(tmp_path, caplog):
+    ref = two_folder_project(tmp_path, "ref", [(r"D:\V\a.mp4", 90), (r"D:\V\b.mp4", 10)])
+    var = two_folder_project(tmp_path, "var", [("/mnt/x/a.mp4", 90), ("/mnt/x/b.mp4", 10)])
+    assert run_main(tmp_path, ref, var)["edit"] == 1.0
+    assert "no counterpart" not in caplog.text
+
+
+def test_a_same_name_file_without_a_counterpart_is_named(tmp_path, caplog):
+    ref = two_folder_project(tmp_path, "ref", [("/v/day1/a.mp4", 90), ("/v/day2/a.mp4", 10)])
+    var = two_folder_project(tmp_path, "var", [("/v/day2/a.mp4", 90)])
+    assert run_main(tmp_path, ref, var)["edit"] == 0.0
+    assert "day1/a.mp4" in caplog.text
+    assert "day2/a.mp4" not in caplog.text
+
+
 def test_overlaps_and_tau_against_a_reference(tmp_path):
     ref = project(tmp_path, "ref", [90, 80, 70, 60, 50, 40])
     # the same moments, but 0 and 1 swapped and 5 far up: top 3 is {1, 0, 5}
