@@ -457,3 +457,12 @@ def test_login_start_failure_exits_1(monkeypatch, caplog):
         cli.main(["login", "codex", "--no-browser"])
     assert exc.value.code == 1
     assert "could not start login for codex: daemon offline" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "argv", [["analyze"], ["analyze", "a.mp4", "--x"], ["360", "analyze"], ["--help"]]
+)
+def test_a_quiet_parser_raises_without_printing(argv, capsys):
+    with pytest.raises(SystemExit):
+        cli.build_parser(quiet=True).parse_args(argv)
+    assert capsys.readouterr() == ("", "")

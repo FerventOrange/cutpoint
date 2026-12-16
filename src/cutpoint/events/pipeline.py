@@ -28,6 +28,7 @@ from typing import Any, NamedTuple
 from cutpoint import cache, jsonout, memguard, progress, projectfiles, selfcheck, tsrepair
 from cutpoint import paths as cutpoint_paths
 from cutpoint.category import GAMEPLAY
+from cutpoint.config import source_fingerprint
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import explosions, paths
 from cutpoint.events import regions as hud
@@ -36,6 +37,8 @@ from cutpoint.events.audio_events import (
     PannsDetector,
     cached_audio_events,
     detect_audio_events,
+    has_cached_events,
+    has_no_audio,
 )
 from cutpoint.events.common import (
     SourceGuard,
@@ -424,6 +427,12 @@ class _Run:
     # settings.feed_rediscovered of events.json: {source, from, to} per source read with a key
     # of its own for a misplaced feed (:func:`_feed_moved`)
     feed_moved: list[dict[str, str]] = field(default_factory=list)
+    # the audio and ocr layers: the source paths whose events were read or found, cached ones
+    # of a layer left out included (:func:`_layers_ran`)
+    read: dict[str, set[str]] = field(default_factory=dict)
+    # the source paths whose entry of an earlier events.json stays for a layer left out that
+    # found nothing to read for them (no audio, no HUD preset)
+    keep: dict[str, set[str]] = field(default_factory=dict)
 
 
 def vision_off(vision: bool | None, hl: dict[str, Any]) -> bool:
@@ -543,6 +552,7 @@ def _audio_layer(run: _Run, audio: AudioParams, *, keep: bool) -> None:
                                 "%s: no cached 16 kHz audio; run `cutpoint analyze` first", s.name
                             )
                             evs = []  # nothing to detect: no model load
+                        found = True
                         if evs is None:
                             if run.panns is None:
                                 try:
@@ -558,7 +568,10 @@ def _audio_layer(run: _Run, audio: AudioParams, *, keep: bool) -> None:
                             except Exception as err:  # noqa: BLE001 - one bad source, logged
                                 guard.skip(err, s.name, s.path)
                                 evs = []
+                                found = False
                         run.layer1[str(s.path)] += [{**e, "kind": "audio"} for e in evs]
+                        if found:
+                            run.read.setdefault("audio", set()).add(str(s.path))
                     guard.raise_if_all_failed(len(sources))  # not one bad file: it failed
                 except BaseException:
                     keep = False  # the layer failed: free the model now
@@ -573,6 +586,10 @@ def _audio_layer(run: _Run, audio: AudioParams, *, keep: bool) -> None:
             run.layer1[str(s.path)] += [
                 {**e, "kind": "audio"} for e in detect_audio_events(s, None, audio)
             ]
+            if has_cached_events(s, audio):  # a miss found nothing
+                run.read.setdefault("audio", set()).add(str(s.path))
+            elif has_no_audio(s):  # nothing to run on: an earlier run's entry stays
+                run.keep.setdefault("audio", set()).add(str(s.path))
     run.timings["audio_s"] = round(time.perf_counter() - t0, 1)
 
 
@@ -606,12 +623,32 @@ def _voice_layer(run: _Run, voice_params: Any, voice_needs: bool) -> None:
                 )
                 run.stats["voice"] = merge_stats(run.stats["voice"], st) if k else st
             _raise_if_all_failed(voice_errors, len(sources))
+            run.read.setdefault("voice", set()).update(
+                str(s.path)
+                for s in sources
+                if has_no_audio(s) or not voice_layer.needs_run([s], voice_params)
+            )  # one that failed has no grids: not counted
     finally:
         if run.panns is not None:  # closed before the next layer loads its model
             run.panns.close()
             run.panns = None
     run.vram["voice"] = vm.summary()
     run.timings["voice_s"] = round(time.perf_counter() - t0, 1)
+
+
+def _has_visual(src: Any, params: Any) -> bool:
+    """Whether the visual layer of ``src`` is cached (its archive is complete); ``params``
+    None: the defaults."""
+    from cutpoint.events import visual as visual_layer  # noqa: PLC0415
+
+    return visual_layer._cached(src, params or visual_layer.VisualParams())
+
+
+def _has_voice(src: Any) -> bool:
+    """Whether the voice grids of ``src`` are cached (default parameters)."""
+    from cutpoint.events import voice as voice_layer  # noqa: PLC0415
+
+    return not voice_layer.needs_run([src], voice_layer.VoiceParams())
 
 
 def _visual_layer(run: _Run, prompts: Any, hwaccel: Any, encoder: Any) -> None:
@@ -654,6 +691,10 @@ def _visual_layer(run: _Run, prompts: Any, hwaccel: Any, encoder: Any) -> None:
                     run.kept.pop().close()
 
             _raise_if_all_failed(visual_errors, len(sources), before=free_kept)
+            params = visual_layer.VisualParams(hwaccel=hwaccel)
+            run.read.setdefault("visual", set()).update(
+                str(s.path) for s in sources if _has_visual(s, params)
+            )
         run.vram["visual"] = vm.summary()
         run.timings["visual_s"] = round(time.perf_counter() - t0, 1)
     if "visual_light" in run.layers:  # chat only: no event, no ranking reads it (#989)
@@ -668,6 +709,7 @@ def _visual_layer(run: _Run, prompts: Any, hwaccel: Any, encoder: Any) -> None:
                 encoder,
                 run.crash_run and "ocr" not in run.layers,
             )
+            run.read.setdefault("visual_light", set()).update(str(s.path) for s in sources)
         run.timings["visual_light_s"] = round(time.perf_counter() - t0, 1)
 
 
@@ -851,6 +893,11 @@ def _ocr_layer(
                 failed.append((s, err))
                 continue
             run.layer1[str(s.path)] += evs
+            skipped = st.get("skipped")
+            if "ocr" in layers or skipped is None:
+                run.read.setdefault("ocr", set()).add(str(s.path))
+            elif skipped == "no preset":  # nothing to read it with: an earlier entry stays
+                run.keep.setdefault("ocr", set()).add(str(s.path))
             ocr_stats[ocr_stats_key(s.path, [t.path for t in sources])] = st
     run.vram["ocr"] = vm.summary()
     run.feed_moved = [m for s in ocr_sources if (m := _feed_moved(s, ocr, run.project))]
@@ -1077,6 +1124,7 @@ def _crash_layer(
                 ollama_url=ollama_url,
                 ollama_model=ollama_model,
             )
+            run.read["crash"] = {str(s.path) for s in run.sources}  # reached when it returned
     finally:
         if enc is not None:
             enc.close()
@@ -1299,6 +1347,77 @@ def _describe(
     return results
 
 
+# the layers whose results are kept in files of their own, not in events.json
+_OWN_FILE_LAYERS = ("voice", "visual", "visual_light", "crash")
+
+
+def _drop_gone(run: _Run, done: dict[str, dict[str, str | None]]) -> None:
+    """Take the sources whose voice grids or visual layer are no longer cached out of the
+    entries kept from an earlier run (a source out of this run is looked at as it is on disk;
+    one that cannot be read is dropped)."""
+    by_path = {str(s.path): s for s in run.sources}
+    for layer, has in (
+        ("voice", lambda s: has_no_audio(s) or _has_voice(s)),
+        ("visual", lambda s: _has_visual(s, None)),
+    ):
+        for p in list(done.get(layer, ())):
+            try:
+                src = by_path.get(p) or load_source(Path(p), None)
+                if not has(src):
+                    del done[layer][p]
+            except OSError:
+                del done[layer][p]
+
+
+def _layers_ran(run: _Run) -> dict[str, dict[str, str | None]]:
+    """``settings.layers_ran`` of events.json: per layer, the sources (path -> fingerprint)
+    it has results for, the file as it is now. ``settings.layers`` stays this run's.
+
+    A source counts for a layer when the layer finished for it in this run (``run.read``;
+    nothing found counts, a failure does not), or, for a layer left out, when its events were
+    read from the cache (audio, ocr). Voice, visual and crash keep their results in files of
+    their own, so the entries of the events.json before it stay (crash only while crashes.json
+    is there). So does the entry of a source with nothing to read (``run.keep``). An entry of a
+    file changed since is dropped. The vlm and overlay layers: this run's, when it ran them
+    (their cached results depend on the run's other options). An events.json from before this
+    field gives its ``layers`` for its ``sources``, none when one of the sources of this run is
+    not among them."""
+    prev = cache.load_json(run.project / projectfiles.EVENTS_JSON)
+    prev = prev if isinstance(prev, dict) else {}
+    old = (prev.get("settings") or {}).get("layers_ran")
+    if not isinstance(old, dict):
+        listed = [str(x) for x in (prev.get("settings") or {}).get("layers") or []]
+        before = [str(Path(x)) for x in prev.get("sources") or []]
+        old = {x: dict.fromkeys(before, None) for x in listed}
+    fresh = {str(s.path): source_fingerprint(s.path) for s in run.sources}
+
+    def earlier(layer: str) -> dict[str, str | None]:
+        srcs = old.get(layer)
+        if not isinstance(srcs, dict):
+            return {}
+        return {
+            str(Path(p)): f
+            for p, f in srcs.items()
+            if f is None or f == source_fingerprint(p)  # legacy: of the file as it was
+        }
+
+    done: dict[str, dict[str, str | None]] = {}
+    for layer in _OWN_FILE_LAYERS:
+        if layer != "crash" or (run.project / projectfiles.CRASHES).exists():
+            done[layer] = earlier(layer)
+    done["visual_light"] = {}  # only this run's: its index depends on the candidates (chat only)
+    _drop_gone(run, done)
+    for layer in ("audio", "ocr"):
+        before = earlier(layer)
+        done[layer] = {p: fresh[p] for p in run.keep.get(layer, ()) if p in before}
+    for layer in run.read:
+        done.setdefault(layer, {}).update({p: f for p, f in fresh.items() if p in run.read[layer]})
+    for layer in run.layers:
+        if layer in ("vlm", "overlay"):
+            done[layer] = dict(fresh)
+    return {k: v for k, v in done.items() if v}
+
+
 def _write_events(
     run: _Run,
     results: list[dict[str, Any]],
@@ -1327,6 +1446,7 @@ def _write_events(
         vlm_settings["action_cam"] = {"activity": cam_prompts.name, "wording": wording}
     settings = {
         "layers": list(run.layers),
+        "layers_ran": _layers_ran(run),
         "avoid": dict(run.bad),
         "audio": audio.key(),
         "explosions": boom.key(),

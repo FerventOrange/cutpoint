@@ -124,6 +124,8 @@ class Plan:
     files: int = 0  # files inside ``items``
     kept: list[str] = field(default_factory=list)  # what stays, with its reason when it has one
     deleted: list[str] = field(default_factory=list)  # names of the finals and timelines that go
+    # the damaged projects that keep videos here (:attr:`Sources.unknown`)
+    damaged: list[str] = field(default_factory=list)
 
     @property
     def size(self) -> int:
@@ -304,6 +306,8 @@ class Sources:
         self.exts: set[str] = set()  # what any of them looks for
         self.recursive = False  # one of them is listed with its sub-folders
         self.above: dict[Path, list[tuple[SourceFolder, str, tuple[str, ...]]]] = {}  # _rules
+        # the projects whose files do not tell their sources, each with the reason
+        self.unknown: list[str] = []
 
     def add(self, path: str, who: str, *, check: bool = True) -> None:
         """Project ``who`` reads the file or folder ``path``. Without ``check`` the disk is not
@@ -409,14 +413,26 @@ class Sources:
         return found
 
 
+MAY_USE = "may be used by a damaged project"
+
+
+def _has_video(item: Path) -> bool:
+    files = item.rglob("*") if item.is_dir() else [item]
+    return any(f.suffix.lower() in VIDEO_EXTS for f in files)
+
+
 def _why_kept(item: Path, protected: Sources, *, listed: bool) -> str | None:
     """Why ``item`` stays although it is Cutpoint's own, else None. ``listed``: a video that a
-    project only finds in its source folder counts too."""
+    project only finds in its source folder, or may use (:attr:`Sources.unknown`), counts too."""
     try:
         who = protected.holds(item) or (protected.lists(item) if listed else None)
     except OSError:
         return "could not be compared with the sources of your projects"
-    return f"used as a source by project {who}" if who else None
+    if who:
+        return f"used as a source by project {who}"
+    if protected.unknown and listed and _has_video(item):
+        return MAY_USE
+    return None
 
 
 def make_plan(project: Path, protected: Sources | None = None) -> Plan:
@@ -424,7 +440,8 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
 
     ``protected`` has the source videos and folders of every project: an entry that is or holds
     one of them stays, as does a final or a clips folder with a video that a project finds in
-    its source folder. Such a listing also finds the previews and temporary videos in
+    its source folder, and every one while the sources of a project are unknown
+    (:attr:`Sources.unknown`). Such a listing also finds the previews and temporary videos in
     Cutpoint's own folders (:data:`OWN_DIRS`, :data:`HIDDEN_OWN`) below a ``--recursive``
     source; those go, or no project under it could be deleted."""
     plan = Plan()
@@ -466,6 +483,9 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
         plan.sizes.append(size)
         if item.parent == project and FINAL_VIDEO.fullmatch(item.name):
             plan.deleted.append(item.name)
+    if any(why == MAY_USE for _, why in kept):
+        plan.damaged = protected.unknown
+        kept.sort(key=lambda k: k[1] != MAY_USE)  # first: the page shows only the start
     for path, why in kept:
         name = path.relative_to(project).as_posix() + ("/" if path.is_dir() else "")
         plan.kept.append(f"{name} ({why})" if why else name)

@@ -59,12 +59,12 @@ class MenuParams:
     # 17-56 s on the HUD area, so the 5 s minimum alone has no margin; a phrase banner in still
     # gameplay is no menu text, so it never supports dropping itself (menus show phrases too, so
     # phrases cannot guard either). The test runs only when the decoded HUD area is at least
-    # static_min_area of the frame: a few small corner regions see too little of the screen (still
-    # sky or ground would pass as a menu).
+    # static_min_area of the picture (of the frame without its black bars, #1665): a few small
+    # corner regions see too little of the screen (still sky or ground would pass as a menu).
     # Stream chat scrolls on over a still menu (#1850): the cells a feed region's chat bands touch
     # are left out of the difference once the pass has labelled them
     # (:meth:`~cutpoint.events.ocr_read.OcrInterpretation._still_without_chat`), when the rest is
-    # still static_min_area of the frame. Measured on a labelled source with chat: a menu that
+    # still static_min_area of the picture. Measured on a labelled source with chat: a menu that
     # held still for 15 s was at 2.9-3.0 with the chat in, so a HUD area 22 px narrower cut it
     # into bare parts too short to count; without the chat it is at 2.8, the source gains 27 s
     # of true menu time and no false one.
@@ -111,7 +111,7 @@ class MenuParams:
     # (a missed read, a region read every few frames or a clip that opens on a fade) and for at
     # least text_hud_share of it, so a source shorter than text_stay_max_s is covered too.
     # Like the static rule it runs only with ``feed_times`` and ``text_spans`` (the decoded HUD
-    # area is at least static_min_area of the frame), and like it leaves out the frames within
+    # area is at least static_min_area of the picture), and like it leaves out the frames within
     # static_feed_guard_s of feed activity (#858): a busy gameplay moment (name tags, location labels
     # and prompts piling up over seconds, the notices of a death) can reach text_lines staying lines,
     # text_together of them first read together, for text_min_s, but the kill feed goes on beside it;
