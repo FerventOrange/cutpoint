@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from cutpoint import cache, paths, state
+from cutpoint.library import RESERVED_STEMS
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,40 @@ class Region:
 def letters(text: str) -> str:
     """The letters of ``text``, lower case (how marker texts are compared)."""
     return "".join(ch for ch in text.lower() if ch.isalpha())
+
+
+def _reserved_head(head: str) -> bool:
+    """Whether ``head`` (a name up to its first dot, ``~`` marks removed) is a Windows device
+    name such as "con" or "LPT1 " (Windows reads "con.json" and "con.x.json" as the device)."""
+    return head.rstrip("~").rstrip(" ").lower() in RESERVED_STEMS
+
+
+def key_stem(key: str) -> str:
+    """The file or folder name a game ``key`` is saved under (without ``.json``): the key,
+    except that a key Windows reads as a device name ("con", "NUL.x", "com1") gets a ``~``
+    after the part before its first dot ("con~", "NUL~.x"). A key that is that name plus
+    ``~`` ("con~") gets one more, so two keys never share a name; :func:`stem_key` undoes it."""
+    head, dot, rest = key.partition(".")
+    return f"{head}~{dot}{rest}" if _reserved_head(head) else key
+
+
+def stem_key(stem: str) -> str:
+    """The game key of a preset file stem: the inverse of :func:`key_stem`."""
+    head, dot, rest = stem.partition(".")
+    return f"{head[:-1]}{dot}{rest}" if head.endswith("~") and _reserved_head(head) else stem
+
+
+def key_path(folder: Path, key: str, suffix: str = "") -> Path:
+    """``folder / <key_stem(key)><suffix>``; a file or folder already there under the plain
+    key (made on Linux or macOS before the name was escaped) stays the one in use, unless that
+    name is another key's escaped one ("con~" for "con"). ``os.path`` probes: a busy device
+    name such as COM1 may make ``Path.is_file`` raise."""
+    plain = folder / f"{key}{suffix}"
+    if key_stem(key) == key:
+        return plain
+    if stem_key(key) == key and (os.path.isfile(plain) or os.path.isdir(plain)):  # noqa: PTH112, PTH113
+        return plain
+    return folder / f"{key_stem(key)}{suffix}"
 
 
 def marker_seen(text: str, marker: str) -> bool:
@@ -528,7 +563,7 @@ def preset_from_dict(data: dict[str, Any], path: Path | None = None) -> HudPrese
     phrases = tuple(map(str, data.get("banner_phrases", [])))
     events = tuple(e for e in data.get("events") or [] if isinstance(e, dict))
     phrases = tuple(dict.fromkeys([*phrases, *GENERIC_BANNERS, *_event_phrases(events)]))
-    game = str(data.get("game") or (path.stem if path else "game"))
+    game = str(data.get("game") or (stem_key(path.stem) if path else "game"))
     return HudPreset(
         game=game,
         regions=_regions(data, f"preset {game}"),
@@ -592,7 +627,7 @@ def load_preset(game: str | None, project: Path | None = None) -> HudPreset | No
         return None
     for path in preset_files(project):
         data = _read_json(path)
-        if data and (data.get("game") or path.stem) == game:
+        if data and (data.get("game") or stem_key(path.stem)) == game:
             if stale_mapping(data):
                 if path not in _warned_stale:
                     _warned_stale.add(path)
@@ -602,21 +637,27 @@ def load_preset(game: str | None, project: Path | None = None) -> HudPreset | No
     return None
 
 
+def _fold(text: str) -> str:
+    """``text`` NFC-normalised and case-folded (how hints and paths are compared)."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).casefold())
+
+
 def preset_for_path(
     path: str, override: str | None = None, project: Path | None = None
 ) -> str | None:
     """Game key for ``path`` (or ``override`` when not "auto").
 
-    The ``match`` hints of JSON presets, in lookup order (project, user).
+    The ``match`` hints of JSON presets, in lookup order (project, user), compared ignoring
+    case and Unicode normalisation form (a decomposed "é" matches a composed one, #1728).
     Returns None when nothing matches (see :func:`game_key_for_path`).
     """
     if override and override != "auto":
         return override
-    low = path.lower()
+    low = _fold(path)
     for p in preset_files(project):
         data = _read_json(p) or {}
-        if any(str(h).lower() in low for h in as_list(data.get("match"))):
-            return str(data.get("game") or p.stem)
+        if any(_fold(str(h)) in low for h in as_list(data.get("match"))):
+            return str(data.get("game") or stem_key(p.stem))
     return None
 
 
