@@ -343,16 +343,14 @@ def run_events(
         # HUD discovery runs for gameplay (or a named game, or discover=True); not for other
         # footage, whose on-screen text (a logo, a lower third) is no game HUD (#1909)
         named_game = bool(ocr.game and ocr.game != "auto")
-        if (
-            "ocr" in layers
-            and discover is not False
-            and (discover or named_game or any(_gameplay_sources(run).values()))
-        ):
+        hud = run.sources if (discover or named_game) else _hud_sources(run)
+        if "ocr" in layers and discover is not False and hud:
             base = _ocr_discovery(
                 run,
                 ocr,
                 rater,
                 t0,
+                sources=hud,
                 discover=discover,
                 bursts=discover_bursts,
                 scope=preset_scope,
@@ -693,6 +691,7 @@ def _ocr_discovery(
     rater: VisionRater | None,
     t0: float,
     *,
+    sources: list[Any] | None = None,
     discover: bool | None,
     bursts: int,
     scope: str,
@@ -700,8 +699,10 @@ def _ocr_discovery(
     context: str | None,
     prefetch: OcrPrefetch | None,
 ) -> float:
-    """HUD region discovery for the OCR layer (:func:`_discover`); returns the progress the
-    per-source OCR starts at."""
+    """HUD region discovery for the OCR layer (:func:`_discover`) on ``sources`` (all of the
+    run's when None); returns the progress the per-source OCR starts at."""
+    if sources is None:
+        sources = run.sources
     from cutpoint.events.feed_labels import VisionCalls, make_labeler  # noqa: PLC0415
     from cutpoint.events.hud_map import make_mapper  # noqa: PLC0415
 
@@ -731,7 +732,7 @@ def _ocr_discovery(
     try:
         run.stats["discovery"] = _discover(
             run.project,
-            run.sources,
+            sources,
             ocr,
             discover,
             bursts,
@@ -1179,6 +1180,35 @@ def _gameplay_sources(run: _Run) -> dict[str, bool]:
     }
     fallback = selfcheck.base_style(run.hl) == "gaming"
     return {str(s.path): seen.get(str(Path(s.path)), fallback) for s in run.sources}
+
+
+def _hud_sources(run: _Run) -> list[Any]:
+    """The sources HUD discovery runs on unasked (#1909): those detected as gameplay; in a game
+    style (:data:`cutpoint.analyze.GAME_STYLES`) also those not detected or not sure, and, in a
+    project the user re-ranked, those detected as something else."""
+    from cutpoint.analyze import GAME_STYLES  # noqa: PLC0415 - analyze imports the events extra
+
+    det = run.hl.get("detection")
+    listed = det.get("sources") if isinstance(det, dict) else None
+    decided = {
+        str(Path(e["path"])): e
+        for e in listed or []
+        if isinstance(e, dict) and isinstance(e.get("path"), str)
+    }
+    game_style = selfcheck.base_style(run.hl) in GAME_STYLES
+    reranked = isinstance((run.hl.get("settings") or {}).get("reranked"), dict)
+    out = []
+    for s in run.sources:
+        e = decided.get(str(Path(s.path)))
+        if e is None or e.get("ambiguous"):  # not detected, or not sure
+            want = game_style
+        elif e.get("category") == GAMEPLAY:
+            want = True
+        else:  # detected as something else: the user's re-rank to a game style decides
+            want = game_style and reranked
+        if want:
+            out.append(s)
+    return out
 
 
 def _vlm_windows(run: _Run, vlm: VlmParams, ocr_game: str) -> tuple[list[Any], dict[str, Any]]:
