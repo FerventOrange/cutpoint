@@ -79,6 +79,7 @@ from cutpoint.ffmpeg_utils import (
     probe,
     read_window_ok,
     source_tracks,
+    track_starts,
     ts_clock,
     wav_duration,
 )
@@ -181,8 +182,10 @@ MIX_FILE = "audio16k-tracks.json"
 # Version 2: an MPEG-TS/PS WAV keeps the delay of audio that starts after the video (#1064).
 # Version 3: a WAV mixing several tracks keeps the delay of a track that starts after another
 # (#1724)
+# Version 4: so does one whose later track ffprobe reports to start with the others (an MKV or
+# MPEG-TS/PS); version 3 could mark an old WAV of such a file as right (#1878)
 CLOCK_FILE = "audio16k-clock.json"
-CLOCK_VERSION = 3
+CLOCK_VERSION = 4
 # A TS/PS WAV of an older version is extracted again when its audio starts this much (s) or more
 # after the video: it starts that much early (#1064)
 CLOCK_DELAY_S = 0.1
@@ -517,8 +520,11 @@ def _audio_clock(
     A WAV of an MPEG-TS/PS whose audio starts :data:`CLOCK_DELAY_S` or more after the video,
     made before :data:`CLOCK_VERSION` 2, left out that delay (:func:`_delay_lost`): it is
     removed the same way, as is a WAV made before version 3 that mixes a track starting
-    :data:`CLOCK_DELAY_S` or more after another one (:func:`_offset_lost`). Otherwise
-    :data:`CLOCK_FILE` is written, so the check is made once.
+    :data:`CLOCK_DELAY_S` or more after another one (:func:`_offset_lost`). A version 3 WAV is
+    removed only for a delay ffprobe does not report (#1878): its mark does not tell an old
+    WAV kept by mistake from a right one. Otherwise :data:`CLOCK_FILE` is written, so the check
+    is made once; not when the tracks' starts could not be read: the WAV and its caches are then
+    used as they are and the next run checks again.
     ``info`` is the probe of the file the WAV is read from (the copy of a repaired source);
     the WAV is measured against the end of the ``tracks`` it mixes (:func:`_audio_end`).
     """
@@ -543,9 +549,12 @@ def _audio_clock(
             why = f"started {delay:.2f} s early (its sound starts after the picture)"
             _purge_audio(src, cdir, why)
             return
-    lost = _offset_lost(info, offset, tracks)
+    judged = isinstance(version, int) and version >= 3
+    lost = _offset_lost(info, offset, tracks, judged=judged)
     if lost:
         _purge_audio(src, cdir, f"put an audio track {lost:.2f} s early (it starts later)")
+        return
+    if lost is None:
         return
     _write_clock(cdir)
 
@@ -569,12 +578,27 @@ def _delay_lost(src: Path, info: MediaInfo, cdir: Path) -> float:
     return delay if wav.stat().st_mtime < Path(copy).stat().st_mtime else 0.0
 
 
-def _offset_lost(info: MediaInfo, offset: float, tracks: Sequence[int] | None) -> float:
+def _offset_lost(
+    info: MediaInfo, offset: float, tracks: Sequence[int] | None, *, judged: bool = False
+) -> float | None:
     """How far (s) an analysis WAV of ``info`` read from ``offset``, made before
     :data:`CLOCK_VERSION` 3, put a track it mixes early: the mix lined its ``tracks`` (None:
     every track) up at their first samples, so a track that starts :data:`CLOCK_DELAY_S` or more
-    after another one lost that delay (#1724); 0 otherwise, one track included."""
-    starts = info.astarts
+    after another one lost that delay (#1724); 0 otherwise, one track included. When the
+    reported starts show no delay, the true ones are read (:func:`track_starts`, #1878).
+    ``judged``: version 3 already judged the WAV by the reported starts, so a delay they show
+    is not lost. None: no delay found, but a start could not be read."""
+    lost = _starts_apart(info.astarts, offset, tracks)
+    if lost:
+        return 0.0 if judged else lost
+    starts, complete = track_starts(info, tracks)
+    lost = _starts_apart(starts, offset, tracks)
+    return lost if lost or complete else None
+
+
+def _starts_apart(starts: Sequence[float], offset: float, tracks: Sequence[int] | None) -> float:
+    """How far (s) apart the ``tracks`` (None: all) that start at ``starts`` begin in a read
+    from ``offset``; 0 for less than :data:`CLOCK_DELAY_S` or fewer than two tracks."""
     picked = [
         max(starts[i], offset)
         for i in (range(len(starts)) if tracks is None else tracks)
