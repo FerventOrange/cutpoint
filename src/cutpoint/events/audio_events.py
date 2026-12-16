@@ -378,6 +378,17 @@ def cached_audio_events(src: Source, params: AudioParams) -> list[dict[str, Any]
     return hit["events"]
 
 
+def has_cached_events(src: Source, params: AudioParams) -> bool:
+    """Whether a cache file of audio events (a file older than :data:`TRACKS_VERSION` too) is
+    there for ``src`` and ``params``; an empty one counts."""
+    return cache.load_json(layer_cache_path(src.cdir, "audio", params.key())) is not None
+
+
+def has_no_audio(src: Source) -> bool:
+    """Whether ``src`` has no cached 16 kHz audio to detect on (no audio track)."""
+    return not src.audio_parts
+
+
 def merge_track_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """``events`` of the mix and of single tracks (``track``) with one per moment: of events
     of the same ``label`` that overlap, the one with the highest confidence is kept (the mix's

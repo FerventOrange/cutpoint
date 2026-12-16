@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Audio: a duplicate audio track that starts later than the first is now left out of the mix (#1761).
+- Rerank: after `events --layers overlay`, it no longer asks for a new analysis for layers whose results are still there for every source (#1873).
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
 - AI Chat: on Windows, a private login or key file swapped while it is being checked is refused (#1860).
 - Crossfade joins with a long row of very short clips no longer re-encode the whole video on Windows (#1480).
