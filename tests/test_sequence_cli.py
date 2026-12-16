@@ -9,6 +9,7 @@ ranges); :class:`TailPlanner` stands in where a test needs planned edges.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -339,3 +340,25 @@ def test_the_sequence_command_does_not_load_fastapi() -> None:
     code = "import sys, cutpoint.sequence; print('fastapi' in sys.modules)"
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert proc.stdout.strip() == "False"
+
+
+def test_text_output_to_a_cp1252_stdout_escapes_a_label_it_cannot_encode(
+    project: Path, tmp_path: Path
+) -> None:
+    """#1745: a redirected Windows stdout (cp1252) failed on a Japanese label after the save."""
+    hl_file = project / "highlights.json"
+    hl = json.loads(hl_file.read_text(encoding="utf-8"))
+    hl["candidates"][0]["label"] = "東京の夜"
+    hl_file.write_text(json.dumps(hl, ensure_ascii=False), encoding="utf-8")
+    ops_path = ops_file(tmp_path, [{"op": "add", "id": "h001", "at": 1}])
+    env = {
+        **os.environ,
+        "PYTHONIOENCODING": "cp1252",
+        "PYTHONPATH": str(Path(cli.__file__).parents[1]),
+        "CUTPOINT_HOME": str(project.parents[1]),
+    }
+    argv = [sys.executable, "-m", "cutpoint", "sequence", "apply", "p", ops_path]
+    proc = subprocess.run(argv, capture_output=True, env=env, check=False)
+    assert proc.returncode == 0, proc.stderr.decode("ascii", "replace")
+    assert b"\\u6771" in proc.stdout
+    assert [s["start"] for s in review(project)["segments"]] == [10.0, 40.0, 5.0]

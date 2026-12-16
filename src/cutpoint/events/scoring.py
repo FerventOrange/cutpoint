@@ -57,7 +57,7 @@ from cutpoint.projectfiles import HIGHLIGHTS, PRE_EVENTS
 from cutpoint.sources import settings_language
 from cutpoint.styles import analysis_style, get_style, style_and_base
 from cutpoint.transcribe import flat_markers, flat_words, laughter_hits
-from cutpoint.utils import slugify, title_slug
+from cutpoint.utils import ascii_slug, slugify, title_slug
 
 if TYPE_CHECKING:
     from cutpoint.analyze import GridPart
@@ -639,7 +639,7 @@ def _set_title(c: dict[str, Any], kept: dict[str, Any], title: str) -> None:
         _put_title(c, kept)
         return
     c["dialogue_title"] = title
-    if slug := title_slug(title, default=""):  # a title with no Latin letters keeps the label
+    if slug := title_slug(title, default=""):  # a title with no letters keeps the label
         kept.setdefault("label", c.get("label"))
         c["label"] = kept["title_label"] = slug
 
@@ -1088,9 +1088,10 @@ def _raised_talk(recs: list[dict[str, Any]], span_s: float) -> set[int]:
 
 def _type_labels(c: dict[str, Any]) -> set[str]:
     """The labels a nominee ``c`` gets from the names of the events that nominated it (as
-    :func:`cutpoint.analyze.nominate_candidates` names one without a text of its own)."""
+    :func:`cutpoint.analyze.nominate_candidates` names one without a text of its own), and those
+    an analysis before #1745 gave it (ASCII)."""
     nominated = ((c.get("signals") or {}).get("events") or {}).get("nominated") or []
-    return {slugify(str(n), 30) for n in nominated}
+    return {slug(str(n), 30) for n in nominated for slug in (slugify, ascii_slug)}
 
 
 def number_candidates(hl: dict[str, Any]) -> None:
