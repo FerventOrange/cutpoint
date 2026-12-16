@@ -507,6 +507,33 @@ def audio_fade_filter(
     return ",asetpts=PTS-STARTPTS," + ",".join(edges)
 
 
+# A track reported to start or end this close (s) to the clip's edge may have no sound in it:
+# the ends ffprobe estimates for an MPEG-TS are up to 0.3 s off
+AUDIO_EDGE_S = 0.5
+
+
+def silence_pad(info: MediaInfo, tracks: Sequence[int], start: float, end: float) -> str:
+    """Filters ending the audio of the clip ``start``-``end`` (s) of ``info``'s audio ``tracks``:
+    silence up to the clip's end, so a clip without any sound in it (after the recording's audio
+    ended, before it starts, in a gap) gets a silent track like a clip of a video without audio.
+    ffmpeg 7 and later do not write a clip with an empty audio stream, 6.1 leaves the stream out
+    (#1917).
+
+    "" when a track surely ends inside the clip: it has sound then, and its audio keeps its own
+    end, where a join fades it out. An end at the file's end may be the container's, not the
+    track's, and an MKV may not tell it. Sound that fills the clip is not changed."""
+    dur = end - start
+    last = min(end, info.duration - 0.01)
+    for i in tracks:
+        ends = info.audio_ends[i] if i < len(info.audio_ends) else None
+        if ends is None or not start + AUDIO_EDGE_S < ends < last:
+            continue
+        if info.astarts[i] + AUDIO_EDGE_S < end:
+            return ""
+    # without any input the frames of ``apad`` have no time: count their samples
+    return f",apad=whole_dur={dur:.3f},asetpts='if(isnan(PTS),N/SR/TB,PTS)'"
+
+
 def limiter_chain(limit_db: float, soxr: bool) -> str:
     """Oversampled (192 kHz) lookahead limiter at ``limit_db`` dBFS, back to 48 kHz afterwards
     (with soxr when ``soxr``, else ffmpeg's default resampler)."""
@@ -897,7 +924,7 @@ def _encode(
         # on the clock first so a track that starts later keeps its delay (mix_head, #1724)
         length = info.audio_duration or info.duration
         tracks = export_tracks(src, info.audio_streams, length, (start, dur))
-        af = f"{mix_head(tracks)}{a_fmt}[a]"
+        af = f"{mix_head(tracks)}{a_fmt}{silence_pad(info, tracks, start, end)}[a]"
     args += [
         "-filter_complex",
         f"{vf};{af}",

@@ -145,9 +145,12 @@ def test_clip_momentary_applies_the_chain_before_the_meter(monkeypatch):
     ffmpeg_utils.clip_momentary(Path("v.mp4"), 2, chain="acompressor=x,")
     ffmpeg_utils.clip_momentary(Path("v.mp4"), 1)
     graphs = [c[c.index("-filter_complex") + 1] for c in calls]
-    assert graphs[0] == "[0:a:0]acompressor=x,ebur128=peak=none"
-    assert graphs[1] == f"{ffmpeg_utils.clocked_mix((0, 1))},acompressor=x,ebur128=peak=none"
-    assert graphs[2] == "[0:a:0]ebur128=peak=none"
+    assert graphs[0] == "[0:a:0]acompressor=x,ebur128=peak=none,apad=pad_len=1"
+    assert (
+        graphs[1]
+        == f"{ffmpeg_utils.clocked_mix((0, 1))},acompressor=x,ebur128=peak=none,apad=pad_len=1"
+    )
+    assert graphs[2] == "[0:a:0]ebur128=peak=none,apad=pad_len=1"
 
 
 def test_presets_match_the_config_choices():
@@ -169,11 +172,16 @@ def _clip_audio(monkeypatch, peaks: str, streams: int = 1) -> str:
     return graph.split(";", 1)[1]
 
 
+def _silence() -> str:
+    """The end of the chain: the source's audio end is not known (#1917)."""
+    return encode.silence_pad(media_info(Path("v.mp4"), 12.0), (0,), 10.0, 11.5)
+
+
 @pytest.mark.parametrize("streams", [0, 1, 2])
 def test_clip_chain_off_is_unchanged(monkeypatch, streams):
     fade = encode.audio_fade_filter(1.5, 0.25)
     audio = _clip_audio(monkeypatch, "", streams)
-    assert audio.endswith(f"{encode.A_FMT}{fade}[a]")
+    assert audio.endswith(f"{encode.A_FMT}{fade}{_silence() if streams else ''}[a]")
     assert "acompressor" not in audio and "alimiter" not in audio
 
 
@@ -182,7 +190,7 @@ def test_clip_chain_compresses_before_the_fade_and_limits_last(monkeypatch):
     audio = _clip_audio(monkeypatch, peaks)
     fade = encode.audio_fade_filter(1.5, 0.25)
     limiter = encode.limiter_chain(encode.CLIP_LIMIT_DB, False)
-    assert audio == f"[0:a:0]{encode.A_FMT}{peaks}{fade},{limiter}[a]"
+    assert audio == f"[0:a:0]{encode.A_FMT}{peaks}{fade},{limiter}{_silence()}[a]"
 
 
 # -- assemble ---------------------------------------------------------------------------

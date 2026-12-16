@@ -980,6 +980,9 @@ def mix_cut(
         return 0.0
     first = ends[picked[0]]
     last = info.duration if first is None else first
+    if first is not None and info.container.split(",")[0] == "matroska":
+        # mkvmerge's tag is the track's length, so a late track ends that much later
+        last = min(info.duration, first + max(0.0, info.astarts[picked[0]]))
     others = [ends[i] for i in picked[1:]]
     if starts is not None and ts_clock(info):
         late = [starts[i] - info.astarts[i] >= SAME_START_S for i in picked[1:]]
@@ -1363,7 +1366,8 @@ def clip_momentary(
             "-i",
             str(src),
             "-filter_complex",
-            f"{head}{chain}ebur128=peak=none",
+            # the one sample after the meter: ffmpeg 7 and later fail on a span without sound
+            f"{head}{chain}ebur128=peak=none,apad=pad_len=1",
             "-vn",
             "-sn",
             "-dn",
