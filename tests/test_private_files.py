@@ -6,13 +6,20 @@ import ctypes
 import logging
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from cutpoint.assistant import private_files
-from cutpoint.assistant.private_files import private_directory, private_file, write_private
+from cutpoint.assistant.private_files import (
+    Checked,
+    private_directory,
+    private_file,
+    stamp,
+    write_private,
+)
 
 
 @pytest.mark.parametrize(
@@ -752,3 +759,163 @@ def test_windows_owner_change_refuses_a_swapped_file(
     monkeypatch.setattr(private_files, "_windows_api", lambda: (ctypes_, wintypes_, fake, advapi32))
     with pytest.raises(PermissionError, match="unsafe private path type"):
         private_file(target)
+
+
+def _fake_handles(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """POSIX descriptors stand in for the Windows handles of `_win_checked`. Returns the list
+    of descriptors opened."""
+    opened: list[int] = []
+
+    def create_file(path: str, *_args: object) -> int:
+        opened.append(os.open(path, os.O_RDONLY | os.O_NOFOLLOW))
+        return opened[-1]
+
+    kernel32 = SimpleNamespace(CreateFileW=create_file, CloseHandle=os.close)
+    wintypes = SimpleNamespace(HANDLE=ctypes.c_void_p)
+    monkeypatch.setitem(
+        sys.modules, "msvcrt", SimpleNamespace(open_osfhandle=lambda handle, _flags: handle)
+    )
+    monkeypatch.setattr(private_files, "_windows_api", lambda: (ctypes, wintypes, kernel32, None))
+    monkeypatch.setattr(
+        private_files, "_win_open", lambda path, _directory: (create_file(str(path)), kernel32)
+    )
+    return opened
+
+
+def _swap_after_open(monkeypatch: pytest.MonkeyPatch, target: Path, other: Path) -> None:
+    """Put `other` in the place of `target` as soon as `_win_open` has checked it."""
+    real_open = private_files._win_open
+
+    def swap(path: Path, directory: bool) -> object:
+        result = real_open(path, directory)
+        target.rename(target.with_name("moved-away"))
+        other.rename(target)
+        return result
+
+    monkeypatch.setattr(private_files, "_win_open", swap)
+
+
+def _make(path: Path, directory: bool) -> Path:
+    if directory:
+        path.mkdir()
+    else:
+        path.write_text("synthetic", encoding="utf-8")
+    return path
+
+
+def _assert_closed(opened: list[int]) -> None:
+    for fd in opened:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
+def _lstat_answers(monkeypatch: pytest.MonkeyPatch, target: Path, answer: os.stat_result) -> None:
+    real_lstat = os.lstat
+    monkeypatch.setattr(
+        os, "lstat", lambda path, **kw: answer if path == target else real_lstat(path, **kw)
+    )
+
+
+def _with_ids(info: os.stat_result, ino: int, dev: int) -> os.stat_result:
+    fields = list(info)
+    fields[1:3] = ino, dev
+    return os.stat_result(fields)
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_windows_checked_refuses_a_path_swapped_after_the_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory: bool
+) -> None:
+    """Bug #1860: the stat was taken by path, so an object swapped in while the checked handle
+    was open was remembered as checked. On Windows this runs with the real handles."""
+    target = _make(tmp_path / "credential", directory)
+    other = _make(tmp_path / "other", directory)
+    opened = [] if os.name == "nt" else _fake_handles(monkeypatch)
+    _swap_after_open(monkeypatch, target, other)
+    seen = Checked()
+    with pytest.raises(PermissionError, match="was replaced during its check") as excinfo:
+        seen.check(
+            target, lambda path: private_files._win_checked(path, directory), directory=directory
+        )
+    assert str(target) in str(excinfo.value)
+    assert len(seen) == 0
+    _assert_closed(opened)
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_windows_checked_remembers_an_unchanged_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory: bool
+) -> None:
+    """#1860: a normal file or folder is accepted, and its stat is what a later lstat gives, so
+    the check is not run again for each read. On Windows this runs with the real handles."""
+    target = _make(tmp_path / "credential", directory)
+    opened = [] if os.name == "nt" else _fake_handles(monkeypatch)
+    ran: list[Path] = []
+
+    def check(path: Path) -> os.stat_result:
+        ran.append(path)
+        return private_files._win_checked(path, directory)
+
+    seen = Checked()
+    for _ in range(2):
+        seen.check(target, check, directory=directory)
+    assert ran == [target]
+    _assert_closed(opened)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptors stand in for the handles")
+def test_windows_checked_accepts_ids_taken_by_another_method(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1860: lstat and fstat may report the ids of one file differently; that is no swap. The
+    stat returned is then the handle's own, also when lstat saw an object swapped in and out."""
+    target = _make(tmp_path / "credential", False)
+    real = os.lstat(target)
+    opened = _fake_handles(monkeypatch)
+    _lstat_answers(monkeypatch, target, _with_ids(real, real.st_ino + 1, real.st_dev + 1))
+    assert stamp(private_files._win_checked(target, False)) == stamp(real)
+    assert len(opened) == 2
+    _assert_closed(opened)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptors stand in for the handles")
+@pytest.mark.parametrize("no_id", [0, 2**64 - 1])
+def test_windows_checked_accepts_a_volume_without_file_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_id: int
+) -> None:
+    """#1860: where the volume gives no id at all there is nothing to compare: the file is
+    accepted as before, with the stat of the handle."""
+    target = _make(tmp_path / "credential", False)
+    opened = _fake_handles(monkeypatch)
+    handle_stat = _with_ids(os.lstat(target), no_id, 7)
+    monkeypatch.setattr(os, "fstat", lambda _fd: handle_stat)
+    assert private_files._win_checked(target, False) is handle_stat
+    monkeypatch.undo()
+    assert len(opened) == 1
+    _assert_closed(opened)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptors stand in for the handles")
+@pytest.mark.parametrize("failing_call", [1, 2])
+def test_windows_checked_closes_the_handle_when_no_descriptor_can_be_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_call: int
+) -> None:
+    """#1860: a handle that gets no descriptor (too many open files) is closed, not leaked: the
+    checked one (call 1) and the second one that identifies the path (call 2)."""
+    target = _make(tmp_path / "credential", False)
+    real = os.lstat(target)
+    opened = _fake_handles(monkeypatch)
+    _lstat_answers(monkeypatch, target, _with_ids(real, real.st_ino + 1, real.st_dev + 1))
+    calls: list[int] = []
+
+    def open_osfhandle(handle: int, _flags: int) -> int:
+        calls.append(handle)
+        if len(calls) == failing_call:
+            raise OSError(24, "EMFILE")
+        return handle
+
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(open_osfhandle=open_osfhandle))
+    with pytest.raises(OSError, match="EMFILE"):
+        private_files._win_checked(target, False)
+    assert len(opened) == failing_call
+    _assert_closed(opened)
