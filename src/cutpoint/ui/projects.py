@@ -37,6 +37,7 @@ from cutpoint.config import get_config, projects_dir, remap_source
 from cutpoint.pano import x3
 from cutpoint.projectfiles import CRASHES, EVENTS_JSON, HIGHLIGHTS, MANIFEST, PANO_TIMINGS
 from cutpoint.segments import MAX_SEGMENTS, check_segments
+from cutpoint.ui.analysis import settle_context
 from cutpoint.ui.common import (
     BUSY_TEXT,
     EVENT_KINDS,
@@ -69,7 +70,7 @@ from cutpoint.ui.files import (
     picked_filters,
     picked_inputs,
     read_meta,
-    save_analysis_skip,
+    save_analysis_options,
 )
 from cutpoint.ui.jobs import parse_result
 from cutpoint.ui.media import Media
@@ -839,6 +840,23 @@ def _skip_after(argv: list[str]) -> list[str]:
     return [s for s in progress.SKIPPABLE if s in steps]
 
 
+def unrecorded_options(argv: list[str]) -> tuple[list[str], bool]:
+    """The options of an ``analyze`` or ``edit`` command line its analysis does not record: the
+    ``--skip`` steps, and whether ``--no-vision`` turned a ``--vision-detect-all`` off."""
+    return _skip_after(argv), "--no-vision" in argv and "--vision-detect-all" in argv
+
+
+def analyzed(p: Path, options: tuple[list[str], bool]) -> None:
+    """A run wrote the project's analysis: keep the ``options`` that does not record
+    (:func:`unrecorded_options` of an ``analyze`` or ``edit``, else :func:`kept_options` from
+    before the run) and settle the description."""
+    skip, detect_all = options
+    if skip or detect_all:  # else nothing: an older file never matches the new ``created``
+        _ui_folder(p)
+        save_analysis_options(p, skip, detect_all)
+    settle_context(p)
+
+
 def _recorded_picks(rec: dict[str, Any]) -> tuple[Path | None, dict[str, Any]]:
     """What a recorded ``clips`` command line exports, as :func:`stitch_first` takes it: its
     ``--segments`` file (relative to the record's ``cwd``), else its ``--top``, ``--ids`` and
@@ -855,15 +873,20 @@ def _recorded_picks(rec: dict[str, Any]) -> tuple[Path | None, dict[str, Any]]:
     return None, picks
 
 
-def resumed(p: Path, rec: dict[str, Any], outputs: dict[str, Any], stamp: str) -> None:
+def resumed(
+    p: Path,
+    rec: dict[str, Any],
+    options: tuple[list[str], bool] | None,
+    outputs: dict[str, Any],
+    stamp: str,
+) -> None:
     """A resumed run finished: record what its own job would have (the run that stopped never
-    got there). An analysis keeps its ``--skip`` (:func:`save_analysis_skip`); a clips folder
-    of the project that ``clips`` or ``edit`` wrote (``outputs.clips_dir`` of the ``--json``
+    got there). An analysis keeps its ``options`` (:func:`analyzed`; None: no analysis); a clips
+    folder of the project that ``clips`` or ``edit`` wrote (``outputs.clips_dir`` of the ``--json``
     envelope) becomes the latest export, with ``edit``'s final video."""
     command, argv = rec.get("command"), [str(a) for a in rec.get("argv") or []]
-    if command in ("analyze", "edit") and (skip := _skip_after(argv)):
-        _ui_folder(p)
-        save_analysis_skip(p, skip)
+    if options is not None:
+        analyzed(p, options)
     clips_dir = outputs.get("clips_dir")
     if command not in ("clips", "edit") or not isinstance(clips_dir, str):
         return

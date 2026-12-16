@@ -348,7 +348,7 @@ every analysis the UI starts, a first one or "Analyze again", uses it (ticked sa
 `vision: true`, passed as `--vision`; unticked removes the key, so no flag is passed and the
 footage check of `--style auto` runs; a hand-set `false` passes `--no-vision`; 360 analyses never rate frames), and it is the default of `analyze` and `edit` on
 the command line. A hosted Vision provider gets frames and the speech in each moment only after "Allow vision requests" in
-the tab; saving never grants it. The UI has no per-run vision checkbox. "Analyze again" keeps
+the tab; saving never grants it. "Look closer with vision during the analysis" in the Analyze dialog changes it for one run. "Analyze again" keeps
 the Ollama model, URL and vision-top the last analysis recorded.
 
 Unsaved role selections and API-key drafts survive tab switches; reload the page to discard them
@@ -544,7 +544,7 @@ are blank or 0 and Smart edges is off (extend would have nothing to do); the too
 
 **One-Click Edit** (marked Experimental: it picks and joins moments without your review) has the presets Highlights, Montage, Clips and Funny moments. Make runs
 `cutpoint edit --kind <preset>` in the project's own style, with the Vertical and Compress Audio
-Peaks choices and the vision choice from the Models tab. Clips go to `clips` and the video to
+Peaks choices, the vision choice from the Models tab and the description the analysis recorded (`--context`); "Look closer with vision" chosen for one analysis is not repeated. Clips go to `clips` and the video to
 `final.mp4` (`clips_vertical` and `final_vertical.mp4` when vertical), with the `<name>-final`
 copy next to it; that export becomes the current one. If earlier clips exist,
 a second run asks before replacing them and passes `--force` only when you confirm. The presets
@@ -572,22 +572,43 @@ The dialog starts with what the project's analysis used, as `highlights.json` re
 model only when it is not the default), so "Analyze again" repeats it unless you change it. It
 keeps a recorded `--recover` the same way. `highlights.json` does not record `--skip`, so the UI
 keeps it in `ui/analysis.json` for that analysis only; after a command-line re-run it starts
-unticked. Show every video to the vision model can be changed only while the analysis runs in the Auto style (the project's, or the one the style button switches to); it starts ticked when the analysis recorded `settings.vision_detect_all`, unticked for an Auto analysis without it, and before any Auto analysis as [`vision_detect_all`](configuration.md#vision_detect_all) in `config.json` says. An Auto analysis always passes it explicitly, as `--vision-detect-all` or `--no-vision-detect-all`. 360 projects have no Analysis options (`360 analyze` takes none of these flags).
+unticked. Show every video to the vision model can be changed only while the analysis runs in the Auto style (the project's, or the one the style button switches to); it starts ticked when the analysis recorded `settings.vision_detect_all`, unticked for an Auto analysis without it, and before any Auto analysis as [`vision_detect_all`](configuration.md#vision_detect_all) in `config.json` says. An Auto analysis always passes it explicitly, as `--vision-detect-all` or `--no-vision-detect-all`. It cannot be changed, and does nothing, in a run with `--no-vision` (below); the project's choice is kept in `ui/analysis.json`, so the next dialog and One-Click Edit use it as before. 360 projects have no Analysis options (`360 analyze` takes none of these flags).
 
-**Refine** is a block of the same dialog, below the options. Each control starts its own job,
-not an analysis:
+Above the options, for every style, are two more choices for the analysis, also before the first one:
+
+| Control | CLI flag |
+|---|---|
+| Describe the footage | `--context=<text>` (none when empty) |
+| Look closer with vision during the analysis | `--vision`; unticked `--no-vision` when [`vision`](configuration.md#vision) is set in `config.json`, else no flag |
+
+The note below the vision box says what the run does. `--no-vision` also turns off the footage check
+of `--style auto`, Show every video to the vision model and the vision calls that read a game's HUD;
+only crash detection can still ask a vision model, for its activity profile. With no flag, only the
+rating is off.
+
+Analyze keeps the description with the project (in `ui/meta.json`; Cancel discards the edit; a job
+that does not start leaves a changed text in the dialog until Cancel, a page reload or another
+recorded description), and
+"Analyze footage" uses it too. A changed one takes effect with the next analysis. A description
+recorded later on the command line (`crashes --context`) replaces it. The vision box is for one
+run: it always starts as `vision` in `config.json` says, so unticked unless that is `true`. Ticking
+it grants no consent: a hosted Vision model, or an Ollama on another computer, still needs it in the
+Models tab, and without it the rating is skipped with a `vision_consent_needed` warning in the job's
+log. 360 projects have neither (a note says so).
+
+**Refine without analyzing again** is a block of the same dialog, below the options (not when the
+style button opened it). Each button starts its own job, not an analysis:
 
 | Control | CLI command |
 |---|---|
-| Describe the footage + Apply | [`crashes`](#crashes) `<project> --context=<text>` |
+| Apply description | [`crashes`](#crashes) `<project> --context=<text>` |
 | Look closer with vision | [`events`](#events) `<project>` |
 
 Both are off until the project has been analyzed, and in Cutpoint lite (the reason is shown).
-Describe the footage shows only where the analysis runs the crash step: an action, sport or
+Apply description shows only where the analysis runs the crash step: an action, sport or
 action-cam style, footage that Auto detection chose as action-cam, action or general, or sources with
 camera telemetry (the analysis wrote `crashes.json`); before the first analysis, no style or
-Auto. It is filled with the
-description `activity.json` holds and needs text to apply (there is no reset). Look closer with
+Auto. It needs text to apply (there is no reset), and keeps it for the next analysis. Look closer with
 vision is off for 360 projects. A `vision_consent_needed`, `vision_unavailable`, `vlm_unavailable` or
 `context_not_applied` (the description was not used) warning of the run is shown as a note in the job's log. A cancelled run is offered as **Resume crash detection**
 or **Resume closer look**.
@@ -596,7 +617,8 @@ API: the clips job accepts the new fields (also `crop`, `size` and `audio_fade`)
 job `fade_dur` and `audio_fade` (`fade_dur` is refused with the Cut transition), `POST /api/projects/<id>/jobs` takes the new `extend` and `edit` actions,
 and the project view reports `preset_problem` (why the presets are off) and `preset_taken` (the
 earlier clips a second Make would replace). The analyze job takes `model`, `language`,
-`max_candidates`, `must_include_crash`, `no_scenes`, `recover` and `skip` (a list); a field it
+`max_candidates`, `must_include_crash`, `no_scenes`, `recover`, `skip` (a list), `context` (the
+description) and `vision` (`true` or `false` for this run; not sent: as `config.json` says); another field it
 does not send keeps what the analysis used, which the project view reports as `analyze_options`
 (with `must_include_crash_default`, the style's value, `null` for 360 projects).
 
@@ -1813,6 +1835,15 @@ Exports moments as `001_<label>.mp4`, `002_<label>.mp4`, ... in playback order, 
 encoder, or libx264 when no hardware encoder passes its probe. Every clip gets the same
 resolution, frame rate, pixel format and audio, so clips join losslessly. The command refuses
 to write into a non-empty folder without `--force` (see [Replacing clips](#replacing-clips---force)).
+
+`<label>` is the moment's label as a slug: lower case with `-` between words, at most 40
+characters. Letters, digits and accents of every script stay (`001_café-racer.mp4`,
+`002_東京の夜.mp4`); punctuation, symbols and invisible characters do not (`Let's go!` is
+`lets-go`). An analysis made by an
+older version keeps the ASCII labels it has until it is analysed or scored again (labels from
+cached vision-model windows stay as they are). Text output to a stdout whose encoding lacks a
+character (a redirected cp1252 console on Windows) shows it as an escape such as `\u6771`;
+`--json` is always ASCII.
 
 ### Replacing clips (--force)
 

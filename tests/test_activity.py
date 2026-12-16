@@ -617,6 +617,9 @@ def test_the_discovery_key_follows_the_prompts_and_the_examples(same_footage, mo
         ("tumbling", "activity: Trail Running; setting: woods", "trail-running"),
         ("crash", "activity: a crash; setting: woods", activity.DISCOVERED),
         ("", "activity: Trail Running", "trail-running"),  # validate's "custom" placeholder
+        ("Caf\u00e9 Racing", "", "cafe-racing"),  # profile names stay ASCII (#1745)
+        ("", "activity: Caf\u00e9 Racing", "cafe-racing"),
+        ("Let's Go Kart", "", "let-s-go-kart"),
         ("", "", activity.DISCOVERED),
         ("bumper-cars", "", "bumper-cars"),  # "bump*", but its normal captions say "bumper"
         ("bumper-crash", "", "bumper"),

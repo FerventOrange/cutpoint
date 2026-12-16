@@ -1051,8 +1051,8 @@ def transcript_text(name: str, segments: list[Segment], pause: float = 0.6) -> l
 
 def label_for(signals: Mapping[str, Any], style: Style, hint: str | None = None) -> str:
     """The label of a moment: its keyword ``hint`` as a slug, else "laugh" or "loud-moment"
-    from its ``signals``, else "<style>-moment". A hint with no Latin letters or digits (a
-    keyword in another script) leaves an empty slug and names nothing (#1095)."""
+    from its ``signals``, else "<style>-moment". A hint with no letters or digits leaves an
+    empty slug and names nothing (#1095)."""
     if hint and (slug := slugify(hint, 30, "")):
         return slug
     if signals.get("laughter", 0) > 0.5:

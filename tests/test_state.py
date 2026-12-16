@@ -104,6 +104,13 @@ def _fill_script_option(tmp: Path, mp: pytest.MonkeyPatch) -> None:
     ffmpeg_utils._script_option()
 
 
+def _fill_hstack_check(tmp: Path, mp: pytest.MonkeyPatch) -> None:
+    from cutpoint.pano import render  # noqa: PLC0415
+
+    mp.setattr(render, "run", lambda *a, **k: "")
+    render.hstack_cuts_last_frame()
+
+
 def _fill_aesthetic(tmp: Path, mp: pytest.MonkeyPatch) -> None:
     from cutpoint.events import visual  # noqa: PLC0415
 
@@ -151,6 +158,7 @@ CACHE_FILLERS: dict[str, Callable[[Path, pytest.MonkeyPatch], None]] = {
     "cutpoint.ffmpeg_utils.has_soxr": _fill_soxr,
     "cutpoint.ffmpeg_utils.ffmpeg_filters": _fill_filters,
     "cutpoint.ffmpeg_utils._script_option": _fill_script_option,
+    "cutpoint.pano.render.hstack_cuts_last_frame": _fill_hstack_check,
     "cutpoint.events.visual._aesthetic_layers": _fill_aesthetic,
     "cutpoint.events.paths._TORCH_HOME_SET": _fill_torch_home,
     "cutpoint.features.installed_extras": lambda t, m: features.installed_extras(),
@@ -231,6 +239,8 @@ PROCESS_STATE = {
     "cutpoint.pano.candidates._LOCKS": "one lock per clip source; a running preview holds one",
     "cutpoint.ui.projects.DELETING": "projects the UI is deleting now",
     "cutpoint.ui.projects.RERANKING": "projects the UI is re-ranking now",
+    "cutpoint.ui.settings._checks": "the model checks running now, ended with the UI server",
+    "cutpoint.ui.settings._checks_closed": "set as the UI server stops: no new model check starts",
     "cutpoint.runstate._ACTIVE": "the run recorder of the command running now",
     "cutpoint.runstate._RESUMING": "the record the running `cutpoint resume` replays",
     "cutpoint.procs._JOB_HANDLE": "the Windows job object that ends the children with the process",

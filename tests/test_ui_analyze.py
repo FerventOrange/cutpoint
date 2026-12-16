@@ -31,6 +31,8 @@ from ui_helpers import (
     ffmpeg,
     make_project,
     preset_job,
+    progress_record,
+    resume_job,
     wait_job,
     wait_until,
 )
@@ -306,12 +308,12 @@ def test_analyze_options_report_vision_detect_all(
 def test_analyze_options_vision_detect_all_defaults_to_the_config_before_an_auto_analysis(
     client: TestClient, tmp_path: Path
 ) -> None:
-    cli_project(tmp_path)  # no analysis style recorded
+    p, _ = cli_project(tmp_path)  # no analysis style recorded
     assert client.get("/api/projects/cli").json()["analyze_options"]["vision_detect_all"] is False
     set_config(ui.paths.home(), vision_detect_all=True)
     assert client.get("/api/projects/cli").json()["analyze_options"]["vision_detect_all"] is True
     set_config(ui.paths.home(), vision_detect_all="yes")  # invalid: the helper does not raise
-    assert ui._vision_detect_all(None) is False
+    assert ui._vision_detect_all(p, None) is False
 
 
 @pytest.mark.parametrize(
@@ -386,6 +388,51 @@ def test_one_click_edit_repeats_an_auto_analyses_vision_detect_all(
     assert args[0] == "edit"
     got = [a for a in args if a.endswith("-vision-detect-all")]
     assert got == [flag or "--no-vision-detect-all"]
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("cfg", [True, False])
+def test_a_run_without_vision_keeps_the_projects_vision_detect_all(
+    client: TestClient,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cfg: bool,
+    resumed: bool,
+) -> None:
+    """--no-vision turns the option off and the analysis records none (#1068): the next dialog
+    and One-Click Edit still get the project's choice, also after an edit without vision."""
+    set_config(home, vision=cfg)
+    p = _auto_project(tmp_path, vision_detect_all=True)
+    spy = JobSpy(monkeypatch)
+    body = {"action": "analyze", "vision": False, "vision_detect_all": True}
+    assert client.post("/api/projects/cli/jobs", json=body).status_code == 200
+    args = _cli_args(spy.args[0])
+    assert "--no-vision" in args and args.count("--vision-detect-all") == 1
+
+    hl = cache.load_json(p / "highlights.json")
+    del hl["settings"]["vision_detect_all"]  # what that run records
+    if resumed:
+        progress_record(p, argv=args)
+        _, seen = resume_job(client, monkeypatch, "cli")
+    cache.save_json(p / "highlights.json", {**hl, "created": "2026-10-01T11:00:00"})
+    if resumed:
+        job = ui.Job("cli", "resume")
+        job.result = {"outputs": {"resumed": True}}
+        seen[0]["on_result"](job)
+    else:
+        spy.on_success[0]()
+
+    def choice() -> bool:
+        return client.get("/api/projects/cli").json()["analyze_options"]["vision_detect_all"]
+
+    assert choice() is True
+    spy = JobSpy(monkeypatch)
+    body = {"action": "edit", "kind": "clips"}
+    assert client.post("/api/projects/cli/jobs", json=body).status_code == 200
+    assert "--vision-detect-all" in _cli_args(spy.args[0])
+    cache.save_json(p / "highlights.json", {**hl, "created": "2026-10-02T09:00:00"})
+    assert choice() is False  # analyzed again on the command line
 
 
 def test_the_analyze_skip_is_kept_for_analyze_again_and_one_click_edit(
@@ -501,8 +548,12 @@ def test_reanalyze_passes_recorded_vision_and_ollama_options(
         ({}, {}, True, True),  # Analyze again: the Settings value
         ({}, {"vision_requested": True}, None, None),  # not what the last run asked
         ({}, {"vision_requested": False}, True, True),
-        ({"vision": True}, {}, False, False),  # no per-run choice: a body flag is ignored
-        ({"vision": False}, {}, True, True),
+        # the Analyze dialog's choice for this run (#1068)
+        ({"vision": True}, {}, None, True),
+        ({"vision": True}, {}, False, True),
+        ({"vision": False}, {}, True, False),
+        ({"vision": False}, {}, None, None),  # unticked as it started: the footage check stays
+        ({"vision": None}, {}, True, True),
     ],
 )
 def test_analyze_job_passes_the_settings_vision_explicitly(
@@ -515,8 +566,8 @@ def test_analyze_job_passes_the_settings_vision_explicitly(
     cfg: bool | None,
     vision: bool | None,
 ) -> None:
-    """--vision or --no-vision as Settings says when the job starts; neither when config.json
-    has no ``vision`` key."""
+    """--vision or --no-vision as the request, else Settings, says when the job starts; neither
+    when config.json has no ``vision`` key and the request does not ask for it."""
     if cfg is not None:
         set_config(home, vision=cfg)
     p = ui.projects_dir() / "cli-made"
