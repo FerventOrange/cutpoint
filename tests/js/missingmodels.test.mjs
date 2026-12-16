@@ -70,3 +70,74 @@ test('a refused download reports on the banner and keeps the button', async (t) 
   assert.match(m.$('#banner').textContent, /another job is already running/);
   assert.equal(m.$('#modelsDownload').disabled, false);
 });
+
+const JOB = (status) => ({ id: 'j1', project_id: '', action: 'models', status, logs: [], progress: { total: null, steps: [] }, started: '2026-12-15T12:00:00' });
+
+test('Checking… shows while the server checks before a download, and clears when the request fails', async (t) => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const m = await open(t, [WHISPER], { 'POST /api/models/download': async () => { await held; return reply(409, { detail: 'nothing to download' }); } });
+  const status = m.$('#modelsStatus');
+  assert.equal(status.textContent, '');
+  answerConfirms(m.page, [true]);
+  m.$('#modelsDownload').click();
+  await m.page.settle();
+  assert.equal(status.textContent, 'Checking…');
+  assert.equal(status.getAttribute('role'), 'status');
+  assert.equal(status.classList.contains('vh'), false, 'visible, not screen-reader only');
+  release();
+  await m.page.settle();
+  assert.equal(status.textContent, '', 'a refused request clears it');
+  assert.match(m.$('#banner').textContent, /nothing to download/);
+});
+
+test('a finished download checks again: Checking… until the answer, then the banner lists what is left', async (t) => {
+  let jobs = [];
+  let answer = [WHISPER, OLLAMA];
+  let release;
+  let gate = Promise.resolve();
+  const m = await open(t, [WHISPER, OLLAMA], {
+    'GET /api/jobs': () => ({ jobs }),
+    'GET /api/models/missing': async () => { await gate; return { models: answer }; },
+    'POST /api/models/download': () => { jobs = [JOB('running')]; return JOB('running'); },
+  });
+  const status = m.$('#modelsStatus');
+  answerConfirms(m.page, [true]);
+  m.$('#modelsDownload').click();
+  await m.page.settle();
+  assert.match(status.textContent, /Downloading/);
+  t.mock.timers.tick(5000); // the jobs poll sees it running
+  await m.page.settle();
+
+  jobs = [JOB('completed')];
+  answer = [OLLAMA];
+  gate = new Promise((r) => { release = r; });
+  t.mock.timers.tick(1000); // the next poll sees it finished: the re-check starts
+  await m.page.settle();
+  assert.equal(status.textContent, 'Checking…');
+  assert.equal(m.page.document.querySelectorAll('#modelsMissing li').length, 2, 'still the old list');
+  release();
+  await m.page.settle();
+  assert.equal(status.textContent, '');
+  const rows = [...m.page.document.querySelectorAll('#modelsMissing li')].map((li) => li.textContent);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0], /qwen3\.5:9b/);
+  assert.equal(m.$('#modelsDownload').hidden, true, 'nothing left that Download fetches');
+});
+
+test('a failed re-check clears Checking… and leaves the banner', async (t) => {
+  let jobs = [JOB('running')];
+  let fail = false;
+  const m = await open(t, [WHISPER], {
+    'GET /api/jobs': () => ({ jobs }),
+    'GET /api/models/missing': () => (fail ? reply(500, { detail: 'x' }) : { models: [WHISPER] }),
+  });
+  t.mock.timers.tick(5000);
+  await m.page.settle();
+  jobs = [JOB('completed')];
+  fail = true;
+  t.mock.timers.tick(1000);
+  await m.page.settle();
+  assert.equal(m.$('#modelsStatus').textContent, '');
+  assert.equal(m.$('#modelsBanner').hidden, false);
+});

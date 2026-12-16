@@ -358,6 +358,8 @@ select { max-width: 100%; }
 .models-title { margin: 0; font-size: var(--fs-body); font-weight: 600; }
 .models-acts { display: flex; gap: var(--space-2); }
 .models-list { margin: var(--space-1) 0 0; padding-left: var(--space-4); color: var(--muted); }
+.models-status { margin: var(--space-1) 0 0; color: var(--muted); }
+.models-status:empty { display: none; }
 .models-list code { color: var(--text); overflow-wrap: anywhere; }
 
 /* workspace */

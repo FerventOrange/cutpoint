@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ from cutpoint.config import (
     resolve_projects_dir,
     vision_assistant_settings,
 )
-from cutpoint.ui.common import bad, spawn
+from cutpoint.ui.common import bad, logger, spawn
 from cutpoint.ui.files import _typed_path
 from cutpoint.vision import default_model
 
@@ -142,6 +143,22 @@ MISSING_MODELS_CODE = (
 )
 
 
+_checks_lock = threading.Lock()
+_checks: set[subprocess.Popen[str]] = set()  # the running checks' processes
+_checks_closed = False  # set by :func:`stop_missing_models_checks`: no new check starts
+
+
+def stop_missing_models_checks() -> None:
+    """The server is stopping: refuse new checks and stop the running ones (and what they
+    started), so a check does not outlive the server by up to :data:`MISSING_MODELS_S`."""
+    global _checks_closed
+    with _checks_lock:
+        _checks_closed = True
+        running = list(_checks)
+    for proc in running:
+        procs.kill_tree(proc)
+
+
 def missing_models_check(*, low_priority: bool = True) -> list[dict[str, Any]]:
     """The model files this install expects and lacks (``capabilities.missing_models``), from a
     short-lived low-priority child ``python`` (:func:`spawn`), as the CUDA check is: the UI
@@ -151,15 +168,22 @@ def missing_models_check(*, low_priority: bool = True) -> list[dict[str, Any]]:
         RuntimeError: the child failed, printed nothing usable or took longer than
             :data:`MISSING_MODELS_S` (it is stopped then).
     """
-    try:
-        proc = spawn([sys.executable, "-c", MISSING_MODELS_CODE], low_priority=low_priority)
-    except OSError as err:
-        raise RuntimeError(f"could not start the check: {err}") from err
+    with _checks_lock:  # under the lock, so a check cannot start after the stop sweep
+        if _checks_closed:
+            raise RuntimeError("the server is stopping")
+        try:
+            proc = spawn([sys.executable, "-c", MISSING_MODELS_CODE], low_priority=low_priority)
+        except OSError as err:
+            raise RuntimeError(f"could not start the check: {err}") from err
+        _checks.add(proc)
     try:
         out, _ = proc.communicate(timeout=MISSING_MODELS_S)
     except subprocess.TimeoutExpired:
         procs.kill_tree(proc)
         raise RuntimeError("the check took too long") from None
+    finally:
+        with _checks_lock:
+            _checks.discard(proc)
     # the last line is the answer; log lines (stderr is merged) may come before it
     last = out.strip().splitlines()[-1] if out.strip() else ""
     try:
@@ -167,6 +191,7 @@ def missing_models_check(*, low_priority: bool = True) -> list[dict[str, Any]]:
     except ValueError:
         found = None
     if proc.returncode != 0 or not isinstance(found, list):
+        logger.warning("the missing-models check said: %s", out.strip()[-500:] or "(nothing)")
         raise RuntimeError(f"the check failed (exit code {proc.returncode})")
     return [m for m in found if isinstance(m, dict)]
 

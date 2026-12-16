@@ -4932,7 +4932,10 @@ async function pollJobs() {
     renderJobs();
     renderBusy();
     if (finished.some((j) => j.project_id === S.id)) refreshProject();
-    if (finished.some((j) => j.action === 'models')) checkModels(); // the banner lists what is still missing
+    if (finished.some((j) => j.action === 'models')) {
+      $('#modelsStatus').textContent = 'Checking…';
+      checkModels(); // the banner lists what is still missing
+    }
     if (finished.length) loadProjects().catch(() => {}); // the list marks projects with a stopped run
     else if (heldElsewhere(S.project) && !S.heldCheck) // until the other run lets the project go; one at a time
       S.heldCheck = pollStatus().finally(() => { S.heldCheck = null; });
@@ -5004,7 +5007,8 @@ async function checkModels() {
   try {
     ({ models } = await api('/api/models/missing'));
   } catch {
-    return; // only a hint: no banner when the check fails
+    $('#modelsStatus').textContent = ''; // only a hint: the banner stays as it was
+    return;
   }
   S.missingModels = models;
   $('#modelsStatus').textContent = '';
@@ -5034,10 +5038,12 @@ async function downloadModels() {
   if (!ok) return;
   const btn = $('#modelsDownload');
   btn.disabled = true;
+  $('#modelsStatus').textContent = 'Checking…'; // the server looks at what is missing first
   try {
     await api('/api/models/download', { method: 'POST', body: { components: todo.map((m) => m.component) } });
   } catch (e) {
     btn.disabled = false;
+    $('#modelsStatus').textContent = '';
     return fail(e);
   }
   $('#modelsStatus').textContent = 'Downloading model files. Progress is in Jobs.';

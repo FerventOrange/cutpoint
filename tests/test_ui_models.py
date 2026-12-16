@@ -4,6 +4,9 @@ process (it loads torch), and that a download needs a component the install is m
 from __future__ import annotations
 
 import json
+import logging
+import threading
+import time
 from typing import Any
 
 import pytest
@@ -16,6 +19,13 @@ from cutpoint.ui import settings as ui_settings
 from ui_helpers import JobSpy
 
 pytestmark = pytest.mark.usefixtures("no_nvenc", "no_keyring")
+
+
+@pytest.fixture(autouse=True)
+def checks_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any test client's shutdown stops the checks for good (one server per process): reopen."""
+    monkeypatch.setattr(ui_settings, "_checks_closed", False)
+
 
 WHISPER = {
     "component": "whisper",
@@ -107,3 +117,47 @@ def test_download_runs_setup_for_the_missing_components_only(
     FakeCheck(monkeypatch, "not json")  # cannot tell what is missing: nothing starts
     assert client.post("/api/models/download", json={"components": ["whisper"]}).status_code == 500
     assert len(spy.args) == 1
+
+
+def test_stopping_the_server_stops_a_running_check_and_refuses_new_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F3: a check left running would outlive the server by up to MISSING_MODELS_S."""
+    monkeypatch.setattr(ui_settings, "MISSING_MODELS_CODE", "import time; time.sleep(120)")
+    seen: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            ui_settings.missing_models_check()
+        except RuntimeError as err:
+            seen["error"] = str(err)
+
+    th = threading.Thread(target=run)
+    th.start()
+    deadline = time.monotonic() + 30
+    while not ui_settings._checks and time.monotonic() < deadline:
+        time.sleep(0.05)
+    (proc,) = list(ui_settings._checks)
+    started = time.monotonic()
+    ui_settings.stop_missing_models_checks()
+    th.join(30)
+    assert not th.is_alive() and proc.poll() is not None, "the child is stopped"
+    assert time.monotonic() - started < 30 and "error" in seen
+    assert not ui_settings._checks
+    with pytest.raises(RuntimeError, match="stopping"):
+        ui_settings.missing_models_check()
+
+
+def test_a_failed_check_logs_the_end_of_its_output(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """F5: the exit code alone does not say why the child failed."""
+    monkeypatch.setattr(
+        ui_settings, "MISSING_MODELS_CODE", "import sys; print('no module named x'); sys.exit(3)"
+    )
+    with (
+        caplog.at_level(logging.WARNING, logger="cutpoint.ui"),
+        pytest.raises(RuntimeError, match="exit code 3"),
+    ):
+        ui_settings.missing_models_check()
+    assert "no module named x" in caplog.text
