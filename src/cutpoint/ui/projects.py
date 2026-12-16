@@ -216,9 +216,9 @@ def _links(folder: str, rule: projectdelete.SourceFolder, storage: _Storage) -> 
 
 
 def _remap_rest(path: str, old: str, storage: _Storage) -> str | None:
-    """:func:`_strip_prefix`, which resolves ``old``; on storage that can hang (an offline drive,
-    often) ``old`` is compared only as spelled and in UNC form."""
-    if is_foreign_windows(old) or not storage.remote(old):
+    """:func:`_strip_prefix`, which resolves ``old``; on storage that can hang and does not hold the
+    projects (an offline drive, often) ``old`` is compared only as spelled and in UNC form."""
+    if is_foreign_windows(old) or not storage.elsewhere(old):
         return _strip_prefix(path, old)
     absolute = os.path.abspath(old)  # noqa: PTH100
     for text in (path, unc_path(path)):
@@ -240,7 +240,7 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
     The storage of a source is not asked when it could hang and cannot hold the projects:
     a network or removable drive on Windows, and elsewhere a network mount that only
     ``source_remap`` or a link leads to. The old side of a ``source_remap`` entry is not
-    asked on any storage that can hang."""
+    asked on storage that can hang and does not hold the projects."""
     try:
         projects = sorted(d for d in projects_dir().iterdir() if d.is_dir())
     except OSError as err:  # the sources are unknown: nothing may go
@@ -286,7 +286,7 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
                     if Path(old).suffix.lower() in rule.exts:
                         found.add(new, who, check=ask(new))
                     if rule.recursive:
-                        if storage.remote(old):
+                        if storage.elsewhere(old):
                             root = os.path.normcase(os.path.abspath(old))  # noqa: PTH100
                         else:
                             root = projectdelete.source_key(old)

@@ -1062,12 +1062,25 @@ def test_the_old_side_of_a_remap_on_storage_that_may_hang_still_matches(
     p = make()
     remap(tmp_path / "offline", ui.projects_dir())
     monkeypatch.setattr(
-        ui_projects._Storage, "remote", lambda self, path: Path(path).name == "offline"
+        ui_projects._Storage, "elsewhere", lambda self, path: Path(path).name == "offline"
     )
     reads("other", sources=(tmp_path / "offline" / "trip" / "final.mp4",))
     assert plan_of(p).kept == [f"final.mp4 {USED}"]
     reads("other", sources=(tmp_path / "offline-2" / "trip" / "final.mp4",))
     assert plan_of(p).kept == []
+
+
+def test_the_old_side_of_a_remap_on_the_storage_of_the_projects_is_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``cur`` is a link to ``archive`` on a mount that also holds the projects."""
+    p = make()
+    (tmp_path / "archive").mkdir()
+    link_dir(tmp_path / "cur", tmp_path / "archive")
+    remap(tmp_path / "cur", ui.projects_dir())
+    monkeypatch.setattr(ui_projects._Storage, "remote", lambda self, path: Path(path).name == "cur")
+    reads("other", sources=(tmp_path / "archive" / "trip" / "final.mp4",))
+    assert plan_of(p).kept == [f"final.mp4 {USED}"]
 
 
 @pytest.mark.parametrize(
