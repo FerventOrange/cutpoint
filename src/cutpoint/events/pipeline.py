@@ -340,7 +340,14 @@ def run_events(
     t0 = time.perf_counter()
     with run.stage("ocr") if "ocr" in layers else contextlib.nullcontext():
         base = 0.0  # progress the per-source OCR starts at (after discovery)
-        if "ocr" in layers and discover is not False:
+        # HUD discovery runs for gameplay (or a named game, or discover=True); not for other
+        # footage, whose on-screen text (a logo, a lower third) is no game HUD (#1909)
+        named_game = bool(ocr.game and ocr.game != "auto")
+        if (
+            "ocr" in layers
+            and discover is not False
+            and (discover or named_game or any(_gameplay_sources(run).values()))
+        ):
             base = _ocr_discovery(
                 run,
                 ocr,
