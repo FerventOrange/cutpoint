@@ -19,6 +19,7 @@ import shutil
 import socket
 import tempfile
 import time
+import unicodedata
 import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
@@ -250,16 +251,16 @@ def _restore(dst: Path, bak: Path, journal: dict[str, Any], back: Path | None = 
     """
     errors: list[OSError] = []
     old = {path_key(n, dst) for n in journal["old"]}
+    moved_as = journal.get("moved_as", {})  # missing in an older version's journal
     for name in journal["new"] if back is not None else ():
         f = dst / name
+        orig = bak / moved_as.get(name, name)  # bak may not ignore case though dst does
         # moved in already: it is no longer in back (an original never left dst otherwise)
         if (
             not (back / name).exists()
             and (f.exists() or f.is_symlink())
             # a name of an original too: only once that original left dst
-            and (
-                path_key(name, dst) not in old or (bak / name).exists() or (bak / name).is_symlink()
-            )
+            and (path_key(name, dst) not in old or orig.exists() or orig.is_symlink())
         ):
             try:
                 cache.retry_locked(partial(f.replace, back / name), f, "move back")
@@ -273,8 +274,8 @@ def _restore(dst: Path, bak: Path, journal: dict[str, Any], back: Path | None = 
             except OSError as err:
                 errors.append(err)
     for name in journal["new"]:
-        # never a user file: swap_in records every existing name as old (once per path_key,
-        # so a case variant of a new name is the same file and is not deleted)
+        # never a user file: swap_in records every existing name as old, also a new name that
+        # is another spelling of an original
         if path_key(name, dst) not in old:
             f = dst / name
             try:
@@ -487,6 +488,48 @@ def check_not_sources(dst: Path, names: Iterable[str], sources: set[Any]) -> Non
             )
 
 
+def hidden_spellings(
+    folder: Path, names: Iterable[str], listing: Iterable[str]
+) -> dict[str, list[str]]:
+    """The ``names`` that exist in ``folder`` though its ``listing`` does not show them, each
+    with the listed names it can be (one, if size and mtime tell): the folder ignores case (or
+    merges Unicode forms) and :func:`~cutpoint.config.path_key` does not know, as on network
+    and FUSE folders that give each spelling its own inode number.
+
+    No listed name is like it: an empty list, so the caller must not take the name for free.
+    One ``lstat`` per name that is not listed, none for the others (more only if several
+    listed names are like it).
+
+    Raises:
+        OSError: If a name cannot be looked up.
+    """
+
+    def fold(name: str) -> str:  # casefold: lower() keeps a Greek final sigma apart
+        return unicodedata.normalize("NFC", name).casefold()
+
+    shown = list(listing)
+    keys = {path_key(n, folder) for n in shown}
+    hidden: dict[str, list[str]] = {}
+    for n in dict.fromkeys(names):
+        if path_key(n, folder) in keys:
+            continue
+        try:
+            st = (folder / n).lstat()
+        except FileNotFoundError:
+            continue
+        like = [s for s in shown if fold(s) == fold(n)]
+        if len(like) > 1:  # the folder keeps case or Unicode forms apart: which one is it?
+            stats = {s: (folder / s).lstat() for s in like}
+            same = [
+                s
+                for s, o in stats.items()
+                if (o.st_size, o.st_mtime_ns) == (st.st_size, st.st_mtime_ns)
+            ]
+            like = same if len(same) == 1 else like
+        hidden[n] = like
+    return hidden
+
+
 def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
     """Move every file of ``new`` into ``dst``, all or nothing, and remove ``new``.
 
@@ -497,6 +540,8 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
     A missing ``dst`` is created, and removed again on failure.
 
     Raises:
+        FileExistsError: If a new file would replace one that is listed under another spelling
+            and not in ``old`` (:func:`hidden_spellings`); nothing was moved.
         PermissionError: Naming the file, if one stays locked (see
             :func:`cutpoint.cache.retry_locked`).
     """
@@ -507,14 +552,28 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
         (p.name for p in new.iterdir() if p.name != RESUME_FILE),
         key=lambda n: (n == MANIFEST, n),
     )
+    old = list(old)
+    hidden = (
+        {} if created else hidden_spellings(dst, [*old, *names], (p.name for p in dst.iterdir()))
+    )
+    # the last check: such a file may have been put there since the run was planned
+    taken = {s for n in names if n in hidden for s in hidden[n] or [n]}
+    if late := sorted(taken.difference(old)):
+        raise FileExistsError(
+            f"Cannot replace {', '.join(late)} in {dst}: not a file this run may replace "
+            "(added or renamed while it ran?). Move or rename it, then run again."
+        )
     # one file per path_key (the first spelling): a case variant would move it twice
-    present = {
-        path_key(n, dst): n
-        for n in reversed([*old, *names])
-        if (dst / n).exists() or (dst / n).is_symlink()
-    }
+    found = [n for n in [*old, *names] if (dst / n).exists() or (dst / n).is_symlink()]
+    shown = {n: s[0] if len(s := hidden.get(n, [])) == 1 else n for n in found}
+    present = {path_key(shown[n], dst): shown[n] for n in reversed(found)}
     olds = [] if created else sorted(present.values(), key=lambda n: (n != MANIFEST, n))
-    journal = {"old": olds, "new": names, "created": created}
+    # every new name that was there is recorded as old too, in its own spelling: _restore must
+    # not delete the original under it, whatever path_key says by then
+    also = [n for n in names if n in shown and n not in olds]
+    # the name each of those has in the backup
+    moved_as = {n: present[path_key(shown[n], dst)] for n in also}
+    journal = {"old": [*olds, *also], "new": names, "created": created, "moved_as": moved_as}
     bak = backup_path(dst)
     bak.mkdir()
     try:
