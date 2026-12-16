@@ -4,9 +4,10 @@ offer them without loading the events pipeline."""
 LAYERS = ("audio", "voice", "visual", "crash", "ocr", "overlay", "vlm")
 # Layers run by default; voice/visual/crash feed action-cam features (other styles opt in).
 # overlay: the on-screen overlays of non-gameplay footage (:mod:`cutpoint.events.overlays`),
-# nothing for gameplay styles (:func:`overlay_kinds`)
-DEFAULT_LAYERS = ("audio", "ocr", "overlay", "vlm")
-ACTION_CAM_LAYERS = ("audio", "voice", "visual", "crash", "overlay", "vlm")
+# nothing for gameplay styles (:func:`overlay_kinds`). Off by default (#1485): only
+# ``cutpoint events --layers overlay`` runs it; the overlay events found earlier are kept.
+DEFAULT_LAYERS = ("audio", "ocr", "vlm")
+ACTION_CAM_LAYERS = ("audio", "voice", "visual", "crash", "vlm")
 
 # The overlays the overlay layer looks for (#1069 (c)), per kind the project styles (a name or
 # a learned style's base) whose moments its events add points to: a scoreboard (sport, and

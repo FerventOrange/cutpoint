@@ -158,7 +158,7 @@ configured vision model
 Models tab writes `true` when you tick "Rate frames with vision model" and removes the key when you untick it
 (the footage check of `--style auto` stays on; turn it off with `"vision": false` by hand or `--no-vision`), and
 every analysis the UI starts ("Analyze footage" or "Analyze again") passes its value at that
-moment as `--vision` or `--no-vision` (neither when there is no key); the UI has no per-run choice. Other values are rejected.
+moment as `--vision` or `--no-vision` (neither when there is no key); "Look closer with vision during the analysis" in the Analyze dialog changes it for one run. Other values are rejected.
 A rating covers a moment's frames and, except for `action-cam`, the speech in it (the Vision
 consent already covers these transcript excerpts).
 `false` turns off only these vision uses: activity profile discovery (`analyze`, `edit`,
@@ -536,6 +536,9 @@ Game-HUD OCR regions come from a preset, looked up in this order:
 No game presets are bundled. The first preset whose `game` key (or file name, without `game`)
 matches wins: 1 overrides 2. To make a preset for a game, write one
 in folder 1 or 2, or let region discovery create it. The user folder (2) is trusted.
+A key Windows reserves as a device name (`con`, `nul`, `com1`...) gets a `~` after its first
+part: `con` is saved as `con~.json` (its discovery folder is `discovery\con~`). An existing
+`con.json` is still used. `match` hints ignore case and Unicode form (accents composed or not).
 A `"builtin"` key, which older presets may have, is ignored.
 
 If Cutpoint cannot save a relabelled HUD preset, it warns and keeps using the existing preset.

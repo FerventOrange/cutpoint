@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
+import sys
 
 import pytest
 
@@ -104,3 +106,22 @@ def test_profile_validate_of_an_invalid_profile_fails_and_names_the_problem(home
     errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
     assert errors and f"{path} is not a valid profile: " in errors[0] and "detect" in errors[0]
     assert "is a valid profile" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("encoding", "errors", "written"),
+    [
+        ("utf-8", "surrogateescape", "東".encode() + b" caf\xe9"),  # the path's own bytes
+        ("ascii", "surrogateescape", b"\\u6771 caf\\udce9"),
+        ("cp1252", "strict", b"\\u6771 caf\\udce9"),
+    ],
+)
+def test_stdout_escapes_only_what_it_cannot_write(monkeypatch, encoding, errors, written):
+    """#1745: a label the code page lacks is escaped; the C.UTF-8 locale's stdout keeps writing
+    a path that is not UTF-8 as its own bytes."""
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding=encoding, errors=errors))
+    cli._escape_unencodable_output()
+    sys.stdout.write("東 caf\udce9")
+    sys.stdout.flush()
+    assert raw.getvalue() == written

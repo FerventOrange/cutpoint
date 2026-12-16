@@ -485,6 +485,13 @@ def test_label_dominates_ignores_a_keyword_phrase_label() -> None:
     assert codes(selfcheck.label_dominates(hl_of(named))) == ["label_dominates"]
 
 
+def test_label_dominates_ignores_the_ascii_keyword_label_of_an_older_analysis() -> None:
+    """#1745: such a project got a false warning once slugs kept accents."""
+    for label in ("let-s-go", "lets-g\u00f6"):
+        cands = [cand(i, label, keywords=["let's g\u00f6"]) for i in range(40)]
+        assert selfcheck.label_dominates(hl_of(cands)) == []
+
+
 def test_label_dominates_skips_action_cam_telemetry_labels() -> None:
     hl = hl_of([cand(i, "carve") for i in range(40)], style="action-cam", style_base="action-cam")
     assert selfcheck.label_dominates(hl) == []

@@ -225,8 +225,8 @@ def apply_vision_clamp(cands: list[dict[str, Any]], before: Sequence[float | Non
 
 def record_overlays(hl: dict[str, Any], ev: dict[str, Any]) -> None:
     """What the overlay layer did in the events ``ev`` (an events.json object), recorded as
-    ``settings.overlays`` of the analysis ``hl`` (#1069 (c)); absent when it did not look
-    (gameplay, no extra)."""
+    ``settings.overlays`` of the analysis ``hl`` (#1069 (c)); absent for gameplay (the layer
+    looks for no kind), else present, with ``skipped`` when the layer did not run."""
     from cutpoint.events.overlays import summary  # noqa: PLC0415 (requests: off the scorer import)
 
     settings = hl.setdefault("settings", {})

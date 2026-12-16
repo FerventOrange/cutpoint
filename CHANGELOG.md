@@ -7,12 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `cutpoint ui` shows a banner listing the model files the install expects and lacks, with each command; Download runs `cutpoint setup` as a job after a confirmation (#1718).
+
+### Changed
+
+- The overlay layer is off by default: `analyze`, `edit` and a plain `events` no longer run it, `cutpoint events <project> --layers overlay` does, and overlay events found earlier are kept (#1485).
+
 ### Fixed
 
+- Audio: a duplicate audio track that starts later than the first is now left out of the mix (#1761).
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
+- Crossfade joins with a long row of very short clips no longer re-encode the whole video on Windows (#1480).
+- AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
+- Exported clips, 360 renders and crash checks keep their last frame on ffmpeg 7.1, and 360 renders from two lens files on older versions too (#1899).
+- 360: after a hard fall the levelled view is upright again at once, not upside down or tilted for up to 20 s (#1518).
+- A preset hint now matches a file name with accents typed in either Unicode form, composed or decomposed (#1728).
 - On-screen overlays: one vision call that times out no longer stops the reading (#1758).
 - `highlights.json` of action-cam projects records what the overlay layer did (#1776).
 - On-screen overlays: text in pictures and on full-screen cards no longer counts as a name caption (#1773).
+- Clip labels, clip file names and the project folders `cutpoint ui` makes keep the letters and accents of every script (`001_東京の夜.mp4`) (#1745).
+- `cutpoint ui`: Describe the footage and Look closer with vision can be set before an analysis, the first one too, in every style (#1068).
+- A game whose key is a Windows device name (`con`, `nul`, `com1`...) gets a preset and discovery folder name every OS accepts; presets already saved under such a name still load (#1729).
+- Crossfades and re-encoded cut joins work on ffmpeg 7.1 (#1881).
+- AI Chat: the check that a private login or key file was not swapped uses the 128-bit file id on Windows, as ReFS (Dev Drive) does not keep the 64-bit one unique (#1685).
+- AI Chat: when a fit to a length falls short, its line names speech as well as exact clips when speech kept a clip from being cut (#1805).
 
 ## [0.7.0] - 2026-12-15
 

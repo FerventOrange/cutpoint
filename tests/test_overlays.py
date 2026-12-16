@@ -1069,9 +1069,10 @@ def test_removing_lower_third_from_the_styles_switches_it_off(monkeypatch) -> No
     assert overlay_kinds("sport") == ("scoreboard", "gauge")
 
 
-def test_the_overlay_layer_is_in_the_layer_lists() -> None:
+def test_the_overlay_layer_is_asked_for_not_a_default() -> None:
+    """#1485: ``--layers overlay`` runs it; no default list has it."""
     assert "overlay" in layers.LAYERS
-    assert "overlay" in layers.DEFAULT_LAYERS and "overlay" in layers.ACTION_CAM_LAYERS
+    assert "overlay" not in layers.DEFAULT_LAYERS and "overlay" not in layers.ACTION_CAM_LAYERS
 
 
 def _ov(kind: str, type_: str, t: float = 10.0) -> dict[str, Any]:
@@ -1221,6 +1222,25 @@ def test_the_step_without_the_layer_keeps_the_earlier_events_and_does_not_run(la
     kinds, calls, kw = layer.calls[0]
     assert kinds == ("scoreboard", "gauge") and calls is None and kw["run"] is False
     assert "overlay_s" not in run.timings
+
+
+def test_kept_overlay_events_are_counted_in_settings_when_the_layer_does_not_run(layer) -> None:
+    """#1485: with the layer off, the earlier events still count and settings.overlays says so
+    (and does not claim kept events when there are none)."""
+    ev = {"t": 3.0, "end": 4.0, "type": "score", "kind": "ocr", "overlay": True}
+    off = {"kinds": ["scoreboard", "gauge"], "skipped": "not run: earlier events kept"}
+    layer.result = ({layer.path: [ev, ev]}, dict(off))
+    run = layer.run("sport", layers=("ocr",))
+    pipeline._overlay_layer(run, None, None, hwaccel=True)
+    assert run.layer1[layer.path] == [ev, ev]
+    assert overlays.summary(run.stats["overlays"])["events"] == {"score": 2}
+    layer.result = ({}, dict(off))
+    run = layer.run("sport", layers=("ocr",))
+    pipeline._overlay_layer(run, None, None, hwaccel=True)
+    assert overlays.summary(run.stats["overlays"]) == {
+        "kinds": ["scoreboard", "gauge"],
+        "skipped": "not run",
+    }
 
 
 def test_a_learned_style_uses_the_kinds_of_its_base(layer) -> None:

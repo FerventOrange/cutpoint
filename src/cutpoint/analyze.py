@@ -62,7 +62,6 @@ from cutpoint.crash_moments import CrashPart, add_crash_candidates
 from cutpoint.dsp import conv_same, gauss_kernel, gauss_smooth
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import paths as event_paths
-from cutpoint.events.layers import overlay_kinds
 from cutpoint.events.menu_spans import drop_menu_time
 from cutpoint.events.scoring import (
     Seed,
@@ -1052,8 +1051,8 @@ def transcript_text(name: str, segments: list[Segment], pause: float = 0.6) -> l
 
 def label_for(signals: Mapping[str, Any], style: Style, hint: str | None = None) -> str:
     """The label of a moment: its keyword ``hint`` as a slug, else "laugh" or "loud-moment"
-    from its ``signals``, else "<style>-moment". A hint with no Latin letters or digits (a
-    keyword in another script) leaves an empty slug and names nothing (#1095)."""
+    from its ``signals``, else "<style>-moment". A hint with no letters or digits leaves an
+    empty slug and names nothing (#1095)."""
     if hint and (slug := slugify(hint, 30, "")):
         return slug
     if signals.get("laughter", 0) > 0.5:
@@ -2048,8 +2047,6 @@ LAYER_STEP = {
     "visual": "keyframes",
     "visual_light": "keyframes",  # without a CUDA GPU: the AI Chat's light frame index (#989)
     "ocr": "keyframes",
-    # the on-screen overlays of non-gameplay footage (#1069 (c), events.overlays)
-    "overlay": "keyframes",
     "crash": "crashes",
     "dialogue": "dialogue",  # the dialogue reader, run by run_events before it writes
     "write": "ranking",
@@ -2175,10 +2172,9 @@ def plan_layers(
     ``cat``: the footage category (:mod:`cutpoint.category`; None: :func:`layer_category`
     of ``style``). Reactions: the PANNs audio events (plus the voice layer for action-cam
     footage, whose crash audio score reads it). Keyframes: HUD OCR for gameplay, the CLIP
-    visual layer for action-cam, action and general footage (only with a CUDA GPU), and for
-    other footage the overlay layer when the style looks for overlays
-    (:func:`~cutpoint.events.layers.overlay_kinds`: a scoreboard, gauges, lower-thirds; it reads
-    them only when a vision model answers); ``visual_index``
+    visual layer for action-cam, action and general footage (only with a CUDA GPU). The overlay
+    layer is never planned (off by default, #1485: ``cutpoint events --layers overlay`` runs
+    it; the overlay events found earlier are kept and count); ``visual_index``
     (``--visual-index``) adds the CLIP visual layer to the keyframes of gameplay (before the
     HUD text) and talk too, for the assistant's visual search only. ``cuda``: whether a CUDA
     GPU is there (None: torch's own check, :func:`_cuda`; ``cutpoint ui`` passes a child
@@ -2206,14 +2202,10 @@ def plan_layers(
     if "reactions" not in plan.skipped:
         want["reactions"] = ("audio", "voice") if "crashes" in want else ("audio",)
     if "keyframes" not in plan.skipped:
-        # the overlays the style looks for (none for gameplay: its HUD is the OCR layer's)
-        overlay = ("overlay",) if not plan.game and overlay_kinds(style.name, style.base) else ()
         if plan.game:
             want["keyframes"] = ("ocr", "visual") if visual_index else ("ocr",)
         elif action or visual_index:
-            want["keyframes"] = ("visual", *overlay)
-        elif overlay:
-            want["keyframes"] = overlay
+            want["keyframes"] = ("visual",)
         else:
             plan.skipped["keyframes"] = f"no keyframe layer for the {style.name} style"
     if not want:
@@ -2259,11 +2251,11 @@ def plan_layers(
         if not files:
             continue
         components.update(dict.fromkeys(comp for comp, _ in files))
-        # reactions without the voice layer, keyframes of gameplay without the visual index,
-        # keyframes of other footage with the overlays alone
-        visual = plan.game or "overlay" in layers
+        # reactions without the voice layer, keyframes of gameplay without the visual index
         rest = tuple(
-            x for x in layers if x not in ("voice", *(("visual", "visual_light") if visual else ()))
+            x
+            for x in layers
+            if x not in ("voice", *(("visual", "visual_light") if plan.game else ()))
         )
         if rest != layers and rest and not event_paths.missing_files(rest):
             want[step] = rest
