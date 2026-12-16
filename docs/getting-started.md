@@ -382,8 +382,8 @@ Ollama runs local models. Cutpoint works without it. These features use it:
 - The vision check of `--style auto` (on by default, `--no-vision` skips it): footage the
   detection is unsure about, and camera footage without telemetry, is shown to the vision model.
   `--vision-detect-all` shows it every source.
-- `analyze` and `edit` steps that read frames or text with a model: the HUD map, the overlay
-  layer and the gameplay feed labels (vision model), and the dialogue reader of `gaming` footage
+- `analyze` and `edit` steps that read frames or text with a model: the HUD map and the gameplay
+  feed labels (vision model; the overlay layer only with `cutpoint events --layers overlay`), and the dialogue reader of `gaming` footage
   (a text model: an Ollama you name with `--ollama-url` or `--ollama-model`, else the AI Chat
   model (a hosted one needs your chat consent), else the vision model; see
   [Dialogue reader](commands.md#dialogue-reader)). Each is skipped when no model answers.

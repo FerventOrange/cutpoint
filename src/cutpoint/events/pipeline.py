@@ -18,6 +18,7 @@ import functools
 import importlib.util
 import logging
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
@@ -218,9 +219,10 @@ def run_events(
     Args:
         project: Project folder containing highlights.json (and transcript.txt).
         layers: Layers to run; layers left out still contribute cached results.
-            None = audio, OCR, overlay and VLM; action-cam projects: audio, voice, visual,
-            crash, overlay and VLM (no HUD, so no OCR). The overlay layer
-            (:mod:`cutpoint.events.overlays`) reads nothing for gameplay styles.
+            None = audio, OCR and VLM; action-cam projects: audio, voice, visual,
+            crash and VLM (no HUD, so no OCR). The overlay layer
+            (:mod:`cutpoint.events.overlays`) runs only when listed here; the overlay events
+            found earlier are kept without it. It reads nothing for gameplay styles.
         only: Glob patterns; restrict to sources whose file name matches.
         audio, ocr, vlm: Layer parameters (defaults when None).
         force: Layers whose caches are ignored.
@@ -957,7 +959,8 @@ def _overlay_layer(
 ) -> None:
     """The overlays of non-gameplay footage (:mod:`cutpoint.events.overlays`) for the project's
     style (:func:`~cutpoint.events.layers.overlay_kinds`; none for gameplay): read when the
-    layer runs, else the events of an earlier run are kept. Optional: a failure or too little
+    layer runs (``--layers overlay``; off by default), else the events of an earlier run are
+    kept and counted in the stats. Optional: a failure or too little
     memory gives a WARNING and a ``step_failed`` warning, and the run goes on without them."""
     from cutpoint.events import overlays  # noqa: PLC0415
     from cutpoint.events.feed_labels import VisionCalls  # noqa: PLC0415
@@ -996,6 +999,12 @@ def _overlay_layer(
     for path, evs in found.items():
         if path in run.layer1:
             run.layer1[path] += evs
+    if "events" not in stats:  # kept from an earlier run: settings.overlays counts them too
+        kept = Counter(e["type"] for evs in found.values() for e in evs if "type" in e)
+        if kept:
+            stats["events"] = dict(sorted(kept.items()))
+        elif "overlay" not in run.layers:
+            stats["skipped"] = "not run"  # nothing was kept: do not say events were
     run.stats["overlays"] = stats
     if "overlay" in run.layers:
         run.timings["overlay_s"] = round(time.perf_counter() - t0, 1)
