@@ -817,9 +817,18 @@ def clocked_mix(tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CL
     inputs up by sample count, so a track that starts later than another keeps its delay only
     when it is padded to the clock before the sum (#1724). No normalisation, so a game and a
     separate mic track both keep their level; the output pad is left open for the next filter."""
+    pads, ins = clocked_tracks(tracks, input_idx, clock)
+    return f"{pads}{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest"
+
+
+def clocked_tracks(
+    tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CLOCK
+) -> tuple[str, str]:
+    """Filters putting each of ``tracks`` of input ``input_idx`` on ``clock`` (:data:`AUDIO_CLOCK`),
+    and the pads they leave open, for the filter that joins them (``amix``, ``amerge``)."""
     pads = "".join(f"[{input_idx}:a:{i}]{clock}[ck{input_idx}_{i}];" for i in tracks)
     ins = "".join(f"[ck{input_idx}_{i}]" for i in tracks)
-    return f"{pads}{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest"
+    return pads, ins
 
 
 def mix_head(tracks: Sequence[int], input_idx: int = 0) -> str:
@@ -2753,13 +2762,17 @@ def decode_tracks(
     Raises:
         FFmpegError: If ffmpeg exits non-zero or times out.
     """
+    # Each track goes on the container's clock first: ``amerge`` lines its inputs up by sample
+    # count, so a track that starts later would be compared shifted (#1761).
+    clocks, _ = clocked_tracks(range(streams))
     rows = "".join(
-        f"[0:a:{i}]aformat=sample_fmts=s16:sample_rates={sr}:channel_layouts=mono[t{i}];"
+        f"[ck0_{i}]aformat=sample_fmts=s16:sample_rates={sr}:channel_layouts=mono[t{i}];"
         for i in range(streams)
     )
     merge = "".join(f"[t{i}]" for i in range(streams)) + f"amerge=inputs={streams}[a]"
     args = ["-hide_banner", "-v", "error", "-ss", f"{start:.3f}", "-i", str(path)]
-    args += ["-t", f"{duration:.3f}", "-vn", "-filter_complex", rows + merge, "-map", "[a]"]
+    graph = clocks + rows + merge
+    args += ["-t", f"{duration:.3f}", "-vn", "-filter_complex", graph, "-map", "[a]"]
     proc = _exec("ffmpeg", [*args, "-f", "s16le", "-"], timeout, path)
     if proc.returncode != 0:
         code = exit_code(proc.returncode)
