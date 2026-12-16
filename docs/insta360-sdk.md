@@ -22,7 +22,7 @@ The Camera SDK (camera connection, live control) is not needed.
 
 ## Requirements
 
-- Windows x64, or Linux (Insta360 documents Ubuntu 22.04 x86_64; WSL is not supported).
+- Windows x64, or Linux (Insta360 documents Ubuntu 22.04 x86_64; WSL is not supported). Ubuntu 22.04's own ffmpeg is too old for Cutpoint: install 6.1 or newer.
 - An NVIDIA GPU with a recent driver. Insta360 documents driver 470 or newer as the minimum; keep it current. Without working hardware encoding, stitching is much slower (see Troubleshooting).
 
 ## Where to put it

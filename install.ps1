@@ -62,7 +62,7 @@ function Invoke-CutpointInstaller {
         Backend = "none"; BackendWhy = ""
         BinDir = ""; OrigPath = ""; BinOnPath = $false
         Req = ""; NoSources = $false
-        FfmpegMissing = $false; InstalledVersion = "?"
+        FfmpegMissing = $false; FfmpegOld = $false; InstalledVersion = "?"
         SetupDone = "no"; OllamaDone = "no"
         OllamaChoice = ""; OllamaStatus = "not checked"; OllamaUp = $false; OllamaHint = ""
         Version = ""
@@ -449,9 +449,30 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
         return ((Find-MediaTool "ffmpeg") -and (Find-MediaTool "ffprobe")) -as [bool]
     }
 
+    # True when the first line of `ffmpeg -version` names a release older than 6.1. A git build or
+    # text with no version number is not old: nothing is said then.
+    function Test-FfmpegTooOld([string]$Banner) {
+        if ($Banner -notmatch '^ffmpeg version n?(\d+)\.(\d+)') { return $false }
+        $major = ConvertTo-VersionPart $Matches[1]
+        $minor = ConvertTo-VersionPart $Matches[2]
+        return ($major -lt 6) -or ($major -eq 6 -and $minor -lt 1)
+    }
+
+    # Warns when the ffmpeg Cutpoint will use is older than 6.1 and sets FfmpegOld. It never stops the install.
+    function Warn-OldFfmpeg {
+        $exe = Find-MediaTool "ffmpeg"
+        if (-not $exe) { return }
+        $first = (& $exe -version 2>$null | Select-Object -First 1)
+        if ($first -and (Test-FfmpegTooOld ([string]$first))) {
+            $S.FfmpegOld = $true
+            Warn "$first is too old: Cutpoint needs ffmpeg 6.1 or newer. Install a newer build and set CUTPOINT_FFMPEG and CUTPOINT_FFPROBE to it."
+        }
+    }
+
     function Install-Ffmpeg {
         if (Test-Ffmpeg) {
             Say "ffmpeg: found ($(Find-MediaTool 'ffmpeg'))"
+            Warn-OldFfmpeg
             return
         }
         $S.FfmpegMissing = $true
@@ -471,7 +492,7 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
         }
         if (-not $S.DryRun) {
             Update-SessionPath
-            if (Test-Ffmpeg) { $S.FfmpegMissing = $false }
+            if (Test-Ffmpeg) { $S.FfmpegMissing = $false; Warn-OldFfmpeg }
         }
     }
 
@@ -832,7 +853,7 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
         Say "  Source:    $($S.Source)"
         Say "  Installed: $tools\cutpoint (command in $($S.BinDir))"
         Say "  Ollama:    $($S.OllamaStatus)"
-        if ($S.FfmpegMissing) { Say "  Editing:   not ready (ffmpeg and ffprobe not found)" } else { Say "  Editing:   ready" }
+        if ($S.FfmpegMissing) { Say "  Editing:   not ready (ffmpeg and ffprobe not found)" } elseif ($S.FfmpegOld) { Say "  Editing:   not ready (ffmpeg is older than 6.1)" } else { Say "  Editing:   ready" }
         Say ""
         Say "Next steps:"
         if (-not $S.BinOnPath) {
@@ -840,6 +861,9 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
         }
         if ($S.FfmpegMissing) {
             Say "  - Install ffmpeg and ffprobe (not found): winget install --id $FFMPEG_ID -e"
+        }
+        if ($S.FfmpegOld) {
+            Say "  - Install ffmpeg 6.1 or newer and set CUTPOINT_FFMPEG and CUTPOINT_FFPROBE to it."
         }
         if ($S.OllamaHint) {
             Say "  - $($S.OllamaHint)"

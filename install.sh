@@ -475,9 +475,25 @@ find_media_tool() {
 
 have_ffmpeg() { find_media_tool ffmpeg >/dev/null && find_media_tool ffprobe >/dev/null; }
 
+# Warns when the ffmpeg Cutpoint will use is older than 6.1 and sets FFMPEG_OLD=1. A git build
+# or a version it cannot read has no number: nothing is said. It never stops the install.
+warn_old_ffmpeg() {
+  wo_bin=$(find_media_tool ffmpeg) || return 0
+  wo_ver=$("$wo_bin" -version 2>/dev/null </dev/null |
+    sed -n '1s/^ffmpeg version n\{0,1\}\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
+  [ -n "$wo_ver" ] || return 0
+  wo_major=${wo_ver% *}
+  wo_minor=${wo_ver#* }
+  if [ "$wo_major" -lt 6 ] || { [ "$wo_major" -eq 6 ] && [ "$wo_minor" -lt 1 ]; }; then
+    FFMPEG_OLD=1
+    warn "ffmpeg $wo_major.$wo_minor is too old: Cutpoint needs 6.1 or newer. Install a newer build and set CUTPOINT_FFMPEG and CUTPOINT_FFPROBE to it."
+  fi
+}
+
 install_ffmpeg() {
   if have_ffmpeg; then
     say "ffmpeg: found ($(find_media_tool ffmpeg))"
+    warn_old_ffmpeg
     return 0
   fi
   if [ "$NO_FFMPEG" = 1 ]; then
@@ -497,7 +513,6 @@ install_ffmpeg() {
     if ! { priv_run apt-get update && priv_run apt-get install -y ffmpeg; }; then
       warn "Could not install ffmpeg; run: sudo apt-get install ffmpeg"
     fi
-    say "Cutpoint needs ffmpeg 6.1 or newer. Ubuntu 22.04 and Debian 12 ship an older one: check with ffmpeg -version."
   elif have dnf; then
     priv_run dnf install -y ffmpeg ||
       warn "Could not install ffmpeg; Fedora needs RPM Fusion for it (https://rpmfusion.org)."
@@ -512,6 +527,7 @@ install_ffmpeg() {
   fi
   if [ "$DRY_RUN" != 1 ] && have_ffmpeg; then
     FFMPEG_MISSING=0
+    warn_old_ffmpeg
   fi
 }
 
@@ -919,6 +935,8 @@ summary() {
   say "  Ollama:    $OLLAMA_STATUS"
   if [ "${FFMPEG_MISSING:-0}" = 1 ]; then
     say "  Editing:   not ready (ffmpeg and ffprobe not found)"
+  elif [ "${FFMPEG_OLD:-0}" = 1 ]; then
+    say "  Editing:   not ready (ffmpeg is older than 6.1)"
   else
     say "  Editing:   ready"
   fi
@@ -929,6 +947,9 @@ summary() {
   fi
   if [ "${FFMPEG_MISSING:-0}" = 1 ]; then
     say "  - Install ffmpeg and ffprobe (not found)."
+  fi
+  if [ "${FFMPEG_OLD:-0}" = 1 ]; then
+    say "  - Install ffmpeg 6.1 or newer and set CUTPOINT_FFMPEG and CUTPOINT_FFPROBE to it."
   fi
   if [ -n "${OLLAMA_HINT:-}" ]; then
     say "  - $OLLAMA_HINT"
@@ -957,6 +978,7 @@ summary() {
 
 main() {
   FFMPEG_MISSING=0
+  FFMPEG_OLD=0
   INSTALLED_VERSION="?"
   parse_args "$@"
   detect_os
