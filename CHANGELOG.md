@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `cutpoint events` no longer looks for a game HUD in footage that is not gameplay, unless `--discover-regions` or `--game` asks for it; a preset an earlier run made from such footage is still used until it is deleted from the presets folder (#1909).
 - Audio: a duplicate audio track that starts later than the first is now left out of the mix (#1761).
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
 - AI Chat: on Windows, a private login or key file swapped while it is being checked is refused (#1860).
