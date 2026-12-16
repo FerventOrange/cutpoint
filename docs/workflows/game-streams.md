@@ -236,7 +236,8 @@ less on a smaller game picture inside the frame, as for text sizes)
 while its region never held still in between (a label that moves with the camera) does not count
 either; regions read in full every time keep all their lines. A gap of up to 15 s between two menu or text screens, with no feed
 sighting or kill in between (a loading or matchmaking screen), is menu time too; a still screen
-does not count as an end of such a gap. These tests run only when the preset's regions (but `score` ones) span at least a quarter of the frame
+does not count as an end of such a gap. These tests run only when the preset's regions (but `score` ones) span at least a quarter of the frame,
+or of the game picture when a frame that is not 16:9 has black bars around it
 (`static_area`), since a few small corner regions see too little of the screen.
 `stats.ocr.<source>.menu_frames` in `events.json` reports how many frames were left out,
 `static_frames` how many of them held still and `text_frames` how many were text screens;

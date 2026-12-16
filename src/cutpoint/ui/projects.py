@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import os
 import re
@@ -34,10 +35,27 @@ from cutpoint.assemble import check_joins, sequence_joins
 from cutpoint.assistant import context as ai_context
 from cutpoint.assistant import ops as ai_ops
 from cutpoint.clips import MIN_EXPORT_S
-from cutpoint.config import get_config, projects_dir, remap_source
+from cutpoint.config import (
+    _remap_excluded,
+    _strip_prefix,
+    get_config,
+    is_foreign_windows,
+    norm_path,
+    projects_dir,
+    remap_source,
+    unc_path,
+)
 from cutpoint.pano import x3
-from cutpoint.projectfiles import CRASHES, EVENTS_JSON, HIGHLIGHTS, MANIFEST, PANO_TIMINGS
+from cutpoint.projectfiles import (
+    CRASHES,
+    EVENTS_JSON,
+    HIGHLIGHTS,
+    MANIFEST,
+    PANO_TIMINGS,
+    check_candidates,
+)
 from cutpoint.segments import MAX_SEGMENTS, check_segments
+from cutpoint.styles import ACTION_CAM
 from cutpoint.ui.analysis import settle_context
 from cutpoint.ui.common import (
     BUSY_TEXT,
@@ -48,6 +66,7 @@ from cutpoint.ui.common import (
     MAX_GLOB,
     MAX_INPUTS,
     MEDIA_LOOKUP_S,
+    META_FILE,
     RESUME_CHECK_S,
     SAFE_NAME,
     SOURCES_CACHE_MAX,
@@ -65,6 +84,7 @@ from cutpoint.ui.files import (
     _is_project,
     _load,
     _own,
+    _read_locked,
     _typed_path,
     _ui_folder,
     _values,
@@ -127,28 +147,380 @@ DELETING: set[Path] = set()  # projects being deleted now (under ``Jobs.lock``):
 RERANKING: set[Path] = set()
 
 
-def protected_sources() -> dict[str, str]:
-    """``{normcased real path: project name}`` of every source video or folder that a project
-    under the projects folder reads (its picked inputs and the sources of its analysis): deleting
-    a project never removes one."""
-    found: dict[str, str] = {}
+class _Storage:
+    """Which paths lie on storage that can hang, seen from the projects folder ``root``; told
+    from the path alone, without asking the storage."""
+
+    def __init__(self, root: Path) -> None:
+        # where network file systems are mounted; on macOS every volume but the system's
+        self.mounts: list[str] = []
+        if sys.platform == "darwin":
+            with contextlib.suppress(OSError), os.scandir("/Volumes") as volumes:
+                self.mounts = [v.path for v in volumes if not v.is_symlink()]
+        elif sys.platform != "win32":
+            with contextlib.suppress(OSError):
+                text = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace")
+                for line in text.splitlines():
+                    fields = line.split()
+                    if len(fields) > 2 and fields[2] in stage._NETWORK_FS:
+                        self.mounts.append(fields[1].replace("\\040", " "))
+        self.home = self._place(os.path.realpath(root) if self.mounts else str(root))
+
+    def _place(self, path: str) -> str | None:
+        """The network mount, or on Windows the server or drive, that holds ``path``; None for
+        local storage."""
+        absolute = os.path.abspath(path)  # noqa: PTH100
+        if sys.platform != "win32":
+            inside = [m for m in self.mounts if (absolute + "/").startswith(m.rstrip("/") + "/")]
+            return max(inside, key=len, default=None)
+        if projectdelete.on_fixed_drive(absolute):
+            return None
+        drive = os.path.splitdrive(unc_path(absolute))[0].lower().replace("/", "\\")
+        return drive.rsplit("\\", 1)[0] if drive.startswith("\\\\") else drive
+
+    def remote(self, path: str) -> bool:
+        return self._place(path) is not None
+
+    def elsewhere(self, path: str) -> bool:
+        """``path`` is on network or removable storage that does not hold the projects, so it is
+        no file of a project."""
+        return (place := self._place(path)) is not None and place != self.home
+
+
+def valid_text(text: str) -> str:
+    """``text`` as valid Unicode (a name Windows or Linux allows may not be), to send as JSON."""
+    return text.encode("utf-8", "replace").decode()
+
+
+def plain_text(text: str) -> str:
+    """``text`` on one line and valid Unicode."""
+    return valid_text(" ".join(text.split()))
+
+
+def _plain_target(target: str) -> str:
+    """A link target without the ``\\\\?\\`` that ``os.readlink`` puts before an absolute one on
+    Windows, where it would pass for a network path."""
+    if target[:8].upper() == "\\\\?\\UNC\\":
+        return "\\\\" + target[8:]
+    return target[4:] if re.match(r"\\\\\?\\[A-Za-z]:", target) else target
+
+
+def _links(folder: str, rule: projectdelete.SourceFolder, storage: _Storage) -> list[str]:
+    """Where the video links in ``folder`` point, and the junctions ``find_videos`` goes into:
+    what a project reads through its source folder but has elsewhere."""
+    found: list[str] = []
+    real = projectdelete.source_key(folder)
+    stack = [] if storage.remote(real) else [real]
+    while stack:
+        here = stack.pop()
+        try:
+            with os.scandir(here) as entries:
+                for e in entries:
+                    if e.is_symlink():
+                        if os.path.splitext(e.name)[1].lower() in rule.exts:  # noqa: PTH122
+                            target = _plain_target(os.readlink(e.path))  # noqa: PTH115
+                            to = os.path.join(here, target)  # noqa: PTH118
+                            if not storage.elsewhere(to):
+                                found.append(to)
+                    elif not rule.recursive or not e.is_dir(follow_symlinks=False):
+                        continue
+                    elif e.is_junction():
+                        found.append(e.path)
+                    elif not storage.remote(e.path) and not projectdelete.skipped_folder(
+                        e.path, rule.exclude
+                    ):
+                        stack.append(e.path)
+        except OSError:  # a file, or missing or unreadable: the listing finds nothing there
+            continue
+    return found
+
+
+def _remap_rest(path: str, old: str, storage: _Storage) -> str | None:
+    """:func:`_strip_prefix`, which resolves ``old``; on storage that can hang and does not hold the
+    projects (an offline drive, often) ``old`` is compared only as spelled and in UNC form."""
+    if is_foreign_windows(old) or not storage.elsewhere(old):
+        return _strip_prefix(path, old)
+    absolute = os.path.abspath(old)  # noqa: PTH100
+    for text in (path, unc_path(path)):
+        low = norm_path(text)
+        for form in (norm_path(absolute), norm_path(unc_path(absolute))):
+            if low == form or low.startswith(form + os.sep):
+                return str(Path(text))[len(form) :].lstrip("\\/")
+    return None
+
+
+LOCK_WAIT_S = 2.0  # all the waiting for locked files of one protected_sources call
+
+
+class _LockWait:
+    """Reads project files, waiting for locked ones at most ``LOCK_WAIT_S`` in all."""
+
+    def __init__(self) -> None:
+        self.left = LOCK_WAIT_S
+
+    def read(self, file: Path, wait: bool) -> Any:
+        for attempt in range(cache.REPLACE_ATTEMPTS):
+            try:
+                return _read_locked(file)
+            except PermissionError:
+                pause = min(0.05 * 2**attempt, self.left)
+                if not wait or pause <= 0 or attempt == cache.REPLACE_ATTEMPTS - 1:
+                    raise
+                self.left -= pause
+                time.sleep(pause)
+        raise AssertionError("unreachable")
+
+
+def _read_there(d: Path, name: str, locks: _LockWait, wait: bool = True) -> dict[str, Any] | None:
+    """The object in the project file ``d / name``; None when there is no such file.
+
+    Raises:
+        ValueError: It is there but cannot be read (with ``wait`` also after a short wait for a
+            lock), is not a JSON object or is a link out of the project.
+    """
+    file = d / name
+    try:
+        if not _inside(d, name):
+            raise FileNotFoundError
+        data = locks.read(file, wait)
+    except FileNotFoundError as err:
+        if os.path.lexists(file):
+            raise ValueError(f"{file} is a link that cannot be used") from err
+        return None
+    except OSError as err:
+        raise ValueError(f"{file} cannot be read: {err}") from err
+    except ValueError as err:
+        if isinstance(err.__cause__, NotADirectoryError):  # a file named ui
+            return None
+        raise
+    if not isinstance(data, dict):
+        raise ValueError(f"{file} is not a JSON object")
+    return data
+
+
+def _all_paths(values: Any) -> bool:
+    return isinstance(values, list) and all(isinstance(x, str) and x for x in values)
+
+
+def _check_meta(meta: dict[str, Any]) -> None:
+    """Raises ValueError when ``ui/meta.json`` names its inputs in a shape Cutpoint never writes."""
+    inputs, source = meta.get("inputs"), meta.get("source")
+    if not (inputs is None or _all_paths(inputs)) or not (
+        source is None or isinstance(source, str)
+    ):
+        raise ValueError("no valid inputs")
+
+
+def _check_sources(hl: dict[str, Any], file: Path) -> None:
+    """Raises ValueError when the ``highlights.json`` object ``hl`` does not tell its sources."""
+    sources, st = hl.get("sources"), hl.get("settings")
+    inputs = st.get("inputs") if isinstance(st, dict) else st
+    if (
+        not isinstance(sources, list)
+        or not _all_paths([s.get("path") if isinstance(s, dict) else None for s in sources])
+        or not (inputs is None or _all_paths(inputs))
+    ):
+        raise ValueError(f"{file} has no valid sources")
+
+
+def _any_style(argv: list[str]) -> list[str]:
+    """``argv`` with a built-in style for each ``--style``: the recorded one may be deleted. The
+    option itself stays, as it can end the values of the one before (``--scan A --style X p``)."""
+    out = list(argv)
+    for i, arg in enumerate(argv):
+        if arg == "--":
+            break
+        name, eq, _ = arg.partition("=")
+        if len(name) > 3 and "--style".startswith(name):  # argparse takes a short spelling too
+            if eq:
+                out[i] = f"{name}={ACTION_CAM}"
+            elif i + 1 < len(argv):
+                out[i + 1] = ACTION_CAM
+    return out
+
+
+def _run_inputs(
+    rec: dict[str, Any] | None, d: Path
+) -> list[tuple[str, tuple[list[str], bool] | None]]:
+    """The inputs of the unfinished run that ``rec``, the ``progress.json`` of ``d``, records, each
+    with its ``(--exclude, --recursive)``.
+
+    Raises:
+        ValueError: The record does not tell them.
+    """
+    if rec is None or rec.get("status") == "done":  # as _is_project
+        return []
+    runstate.check_resumable(rec, d)
+    from cutpoint import cli  # noqa: PLC0415 (only for such a project)
+
+    try:
+        a = cli.build_parser(quiet=True).parse_args(_any_style(rec["argv"]))
+    except SystemExit as err:  # the command line of another version
+        raise ValueError("unknown command line") from err
+
+    def full(path: str) -> str:
+        return path if is_foreign_windows(path) else os.path.join(rec["cwd"], path)  # noqa: PTH118
+
+    if scan := getattr(a, "scan", None):  # 360 analyze: camera folders
+        return [(full(x), None) for x in scan]
+    filters = (getattr(a, "exclude", None) or [], getattr(a, "recursive", False))
+    return [(full(x), filters) for x in getattr(a, "inputs", [])]
+
+
+def protected_sources(deleting: Path) -> projectdelete.Sources:
+    """Every source video or folder that a project under the projects folder reads (its picked
+    inputs and the sources of its analysis), as recorded and where ``source_remap`` reads it,
+    and how its source folders are listed: deleting a project never removes one.
+
+    An analysed project ``deleting`` protects only what it recorded: the other videos a listing
+    finds in its source folder may be its own finals and clips, which go with it.
+
+    A project whose first analysis has not finished has the inputs of its recorded command. Another
+    project with a file that should tell its sources but cannot be used is in ``unknown``.
+
+    The storage of a source is not asked when it could hang and cannot hold the projects:
+    a network or removable drive on Windows, and elsewhere a network mount that only
+    ``source_remap`` or a link leads to. The old side of a ``source_remap`` entry is not
+    asked on storage that can hang and does not hold the projects."""
     try:
         projects = sorted(d for d in projects_dir().iterdir() if d.is_dir())
-    except OSError:
-        return found
+    except OSError as err:  # the sources are unknown: nothing may go
+        raise bad(f"could not read the projects folder: {err.strerror or err}", 500) from err
+    found = projectdelete.Sources()
+    storage = _Storage(projects_dir())
+    remap, excluded = get_config().source_remap, get_config().source_remap_exclude
+    scanned: set[tuple[str, projectdelete.SourceFolder]] = set()
+    locks = _LockWait()
+
+    def ask(path: str) -> bool:  # elsewhere source_key has asked the disk already
+        return sys.platform != "win32" or not storage.elsewhere(path)
+
+    def remapped(rule: projectdelete.SourceFolder, root: str) -> projectdelete.SourceFolder:
+        return dataclasses.replace(rule, root=root, remapped=True)
+
+    def add_folder(path: str, rule: projectdelete.SourceFolder) -> None:
+        found.add_folder(path, rule, check=ask(path))
+        todo = [path]
+        while todo:
+            folder = todo.pop()
+            if (folder, rule) in scanned:
+                continue
+            scanned.add((folder, rule))
+            for to in _links(folder, rule, storage):
+                if os.path.splitext(to)[1].lower() in rule.exts:  # noqa: PTH122
+                    found.add(to, rule.who, check=ask(to))
+                else:  # a junction
+                    found.add_folder(to, rule, check=ask(to))
+                    todo.append(os.path.realpath(to))
+
+    def add(path: str, who: str, rule: projectdelete.SourceFolder | None) -> None:
+        found.add(path, who, check=ask(path))
+        if rule:
+            add_folder(path, rule)
+        for old, new in remap:
+            rest = _remap_rest(path, old, storage)
+            if rest is None:
+                below = _below(old, path) if rule else None
+                if not rule or below is None or storage.elsewhere(new):
+                    continue
+                # only a part of the source folder is read elsewhere
+                if rule.recursive or len(Path(below).parts) == 1:
+                    if Path(old).suffix.lower() in rule.exts:
+                        found.add(new, who, check=ask(new))
+                    if rule.recursive:
+                        if storage.elsewhere(old):
+                            root = os.path.normcase(os.path.abspath(old))  # noqa: PTH100
+                        else:
+                            root = projectdelete.source_key(old)
+                        add_folder(new, remapped(rule, root))
+                continue
+            target = os.path.join(new, rest) if rest else new  # noqa: PTH118
+            if not storage.elsewhere(target):
+                if not (excluded and _remap_excluded(path)):
+                    found.add(target, who, check=ask(target))
+                if rule:
+                    add_folder(target, remapped(rule, projectdelete.source_key(path)))
+            break  # remap_source uses the first prefix that matches
+
     for d in projects:
-        meta, hl = read_meta(d), _highlights(d) or {}
+        try:
+            os.lstat(d / UI_DIR)
+        except FileNotFoundError:
+            pass
+        except OSError:  # a folder Cutpoint may not enter (lost+found), not known as a project
+            continue
+        meta: dict[str, Any] = {}
+        hl: dict[str, Any] = {}
+        run: list[tuple[str, tuple[list[str], bool] | None]] = []
+        broken = None
+        try:
+            meta = _read_there(d, META_FILE, locks) or {}
+            _check_meta(meta)
+        except ValueError:
+            broken = f"{META_FILE} cannot be read"
+        try:
+            if (read := _read_there(d, HIGHLIGHTS, locks, wait=not broken)) is not None:
+                check_candidates(read, d / HIGHLIGHTS)  # as _highlights
+                hl = read
+                _check_sources(hl, d / HIGHLIGHTS)
+        except ValueError:
+            read, broken = {}, broken or f"{HIGHLIGHTS} cannot be read"
+        if read is None:
+            why = "cannot be read"
+            try:
+                rec = _read_there(d, runstate.FILE, locks, wait=not broken)
+                why = "does not tell its sources"
+                run = _run_inputs(rec, d)
+            except ValueError:
+                if not picked_inputs(meta):
+                    broken = broken or f"{runstate.FILE} {why}"
+        folder = plain_text(d.name)
+        who = plain_text(str(meta.get("name") or d.name))
+        if broken and d != deleting:
+            shown = who if who == folder else f"{who} (folder {folder})"
+            found.unknown.append(f"project {shown}: its {broken}")
+        st = hl.get("settings")
+        st = st if isinstance(st, dict) else {}
+        ex = st.get("exclude")
+        recorded = (
+            [g for g in ex if isinstance(g, str)] if isinstance(ex, list) else [],
+            st.get("recursive") is True,
+        )
+        picked = picked_filters(meta)
+        if not any(picked):  # as a new analysis from the page: routes.jobs.analyze_args
+            picked = recorded
+        exts = frozenset(PANO_EXTS if meta.get("kind") == "360" else VIDEO_EXTS)
+        inputs = st.get("inputs")
+        sources = hl.get("sources")
+        sources = sources if isinstance(sources, list) else []
+        sources = [s.get("path") for s in sources if isinstance(s, dict)]
+        own = d == deleting and any(isinstance(x, str) and x for x in sources)
         raw = [
-            *picked_inputs(meta),
-            *((hl.get("settings") or {}).get("inputs") or []),
-            *(s.get("path") for s in hl.get("sources") or [] if isinstance(s, dict)),
+            *((x, picked) for x in picked_inputs(meta)),
+            *((x, recorded) for x in (inputs if isinstance(inputs, list) else [])),
+            *((x, None) for x in sources),
+            *run,
         ]
-        for path in raw:
-            if isinstance(path, str) and path:
-                with contextlib.suppress(OSError, ValueError):
-                    key = projectdelete.source_key(path)
-                    found.setdefault(key, str(meta.get("name") or d.name))
+        for path, filters in raw:
+            if not isinstance(path, str) or not path:
+                continue
+            rule = None
+            if filters and not own:
+                rule = projectdelete.SourceFolder(who, filters[1], tuple(filters[0]), exts)
+            with contextlib.suppress(OSError, ValueError):
+                if rule and rule.exclude:
+                    rule = dataclasses.replace(rule, root=projectdelete.source_key(path))
+                add(path, who, rule)
     return found
+
+
+def _below(path: str, folder: str) -> str | None:
+    """The part of ``path`` below ``folder``, or None (by path alone: neither is asked)."""
+    if is_foreign_windows(path) or is_foreign_windows(folder):
+        return _strip_prefix(path, folder) or None
+    a, b = (os.path.normcase(unc_path(os.path.abspath(x))) for x in (path, folder))  # noqa: PTH100
+    b = b.rstrip(os.sep) + os.sep
+    return a[len(b) :] if a.startswith(b) else None
 
 
 def _under(path: str, roots: list[str]) -> bool:
@@ -731,8 +1103,7 @@ def run_state(p: Path, analyzed: bool) -> dict[str, Any] | None:
     interrupted, stopped for memory or ``partial``; also failed while there is no analysis, ``analyzed``
     False, which only Resume can finish). None without a readable record."""
     rec = runstate.read(p) if _inside(p, runstate.FILE) else None
-    command = (rec or {}).get("command")
-    if rec is None or command not in runstate.COMMANDS:
+    if rec is None or not runstate.known_command(rec):
         return None
     status = rec.get("status")
     resumable = status in runstate.RESUMABLE or (status == "failed" and not analyzed)
@@ -744,7 +1115,7 @@ def run_state(p: Path, analyzed: bool) -> dict[str, Any] | None:
     )
     # failed_steps: the steps that ended failed while a ``partial`` run went on (0: none known)
     return {
-        "command": command,
+        "command": rec["command"],
         "status": status,
         "resumable": resumable,
         "failed_steps": failed if status == "partial" else 0,

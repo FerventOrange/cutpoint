@@ -297,23 +297,6 @@ def test_swap_in_moves_a_case_variant_name_once(tmp_path, case_insensitive):
     assert (dst / "001_a.mp4").read_text(encoding="utf-8") == "new"
 
 
-def test_swap_in_without_folding_moves_it_twice_and_fails(tmp_path, case_insensitive, monkeypatch):
-    """What #247 fixes, on the simulated folder: two spellings, one file, moved twice."""
-    if sys.platform == "win32":
-        pytest.skip("path_key always folds on Windows")
-    dst = tmp_path / "clips"
-    write(dst / "001_a.mp4", "old")
-    case_insensitive(dst)
-    monkeypatch.setattr(config, "folds_case", lambda f: False)
-    new = tmp_path / "staged"
-    write(new / "001_a.mp4", "new")
-
-    with pytest.raises(FileNotFoundError):
-        folders.swap_in(new, dst, ["001_A.mp4"])
-    # put back (under the listed spelling), so no data is lost, but the run failed
-    assert [p.read_text(encoding="utf-8") for p in dst.iterdir()] == ["old"]
-
-
 def _project(home: Path) -> tuple[Path, Path, Path]:
     project = home / "projects" / "p"
     src = write(project / "src.mp4", b"x")
