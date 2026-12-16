@@ -389,6 +389,8 @@ def extend_clips(
             pano = _pano_exporter(job, clips_dir, out_dir, pano_source, pano_cmd_every)
             peaks = _peak_plan(manifest, job.plans, parallel)
             replaced = _replace_set(job, out_dir, pano, pano_source)
+            if work != out_dir:
+                folders.record_plan(work, replaced.stamps, replaced.absent)
             entries, reused = _render(
                 job,
                 work,
@@ -555,6 +557,7 @@ def _plan_extend(
         # a file of the user's took a clip's name and stopped the last run: that clip is still
         # one of the folder's (while their file is there, replace_plan stops this run too)
         there = {f.name for f in files}
+        there.update(folders.added_names(clips_dir))  # the clip itself was deleted before
         lost = [n for n in folders.refused_names(clips_dir) if n in by_file and n not in there]
         files += [clips_dir / n for n in lost if n.lower().endswith(".mp4")]
         files.sort(key=natural_key)

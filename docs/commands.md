@@ -1884,11 +1884,14 @@ with a `read_error` record (trimmed, or complete with ffmpeg read-error messages
 again, unless every clip was finished and only a file of yours in the way stopped the run. Such
 a file (one that took the name of a new clip, its `.srt` or `manifest.json` while the run
 exported) is never replaced: it stops every later run that needs its name until you move or
-rename it, and the next run then takes over the finished clips. If you edit Cutpoint's
-`manifest.json` during an export, that run stops too; leave the file there and run again, and
-the new run goes by the edited one. Temporary clips (`assemble <project>`, `edit --no-keep-clips`)
+rename it, and the next run then takes over the finished clips. The same holds when you swapped
+one of Cutpoint's clips or `.srt` files for a file of your own during an export that was then
+stopped or killed, even before its first clip was finished. If you edit Cutpoint's
+`manifest.json` during an export, a run that gets to its end stops too; leave the file there and
+run again, and the new run goes by the edited one. Temporary clips (`assemble <project>`, `edit --no-keep-clips`)
 and an export straight into an empty drive root or mount point keep no resume folder. Delete
-the folder by hand to start over; it only holds clips Cutpoint exported.
+the folder by hand to start over; it only holds clips Cutpoint exported and the names of such
+files of yours, so move those first.
 
 ### Folder lock
 

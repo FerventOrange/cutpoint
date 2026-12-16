@@ -932,6 +932,9 @@ class ReplacePlan:
     renamed: dict[str, str]  # the exported name of each kept clip renamed during review
     # folders.entry_stamp of each file in replace and of the old manifest.json
     stamps: dict[str, tuple[int, int, int] | None] = field(default_factory=dict)
+    # names an earlier run listed, and manifest.json, that are not there: a file that takes one
+    # while the run exports is the user's
+    absent: list[str] = field(default_factory=lambda: [MANIFEST])
 
 
 def replace_plan(
@@ -1028,6 +1031,14 @@ def replace_plan(
     entries = manifest_entries(out_dir, [out_dir / n for n in kept])
     old_manifest = on_disk.get(path_key(MANIFEST, out_dir))
     stamped = [*replace, *([old_manifest] if old_manifest else [])]
+    looked_up = {*new, *srts, MANIFEST}  # by hidden_spellings
+    absent = [
+        n
+        for n in (*(listed or []), MANIFEST)
+        if path_key(n, out_dir) not in on_disk
+        and n not in hidden
+        and (n in looked_up or folders.entry_stamp(out_dir / n) is None)
+    ]
     return ReplacePlan(
         replace,
         kept_sources,
@@ -1037,6 +1048,7 @@ def replace_plan(
         | {path_key(n, out_dir) for n in srts if n in hidden and not {*hidden[n]} & {*replace}},
         {n: e["file"] for n, e in entries.items() if e["file"] != n},
         {n: folders.entry_stamp(out_dir / n) for n in stamped},
+        absent,
     )
 
 

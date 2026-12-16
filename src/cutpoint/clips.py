@@ -2076,6 +2076,8 @@ def export_clips(
                 (s, p, pano.inputs(s) if pano else []) for s, p in planned.io_paths.items()
             ),
         )
+        if work != out_dir and not temporary:
+            folders.record_plan(work, replaced.stamps, replaced.absent)
         _level_and_grade(planned, setup, options, out_dir, force)
         results = _render_export(
             planned,

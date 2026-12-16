@@ -328,6 +328,29 @@ def test_an_interrupted_360_export_renders_only_the_rest(run: Run) -> None:
     assert run.clips() == [NAMES[1]]
 
 
+def test_a_360_clip_swapped_during_a_stopped_export_is_kept(run: Run) -> None:
+    run.clips()
+    mine = run.out / NAMES[0]
+    run.start = 1.5
+
+    def stop(name: str) -> None:
+        if name == NAMES[1]:
+            mine.unlink()
+            write(mine, "something of mine")
+        run.stop_at_second(name)
+
+    run.on_render = stop
+    with pytest.raises(KeyboardInterrupt):
+        run.clips()
+    run.on_render = lambda name: None
+    with pytest.raises(FileExistsError, match=r"Cannot replace 001_a\.mp4 .*Move"):
+        run.clips()
+    assert run.rendered == [] and mine.read_text(encoding="utf-8") == "something of mine"
+    mine.rename(run.project / "moved.mp4")
+    assert run.clips() == [NAMES[1]]
+    assert [e["file"] for e in run.entries()] == NAMES
+
+
 def test_an_interrupted_360_export_tries_a_read_error_again(run: Run) -> None:
     run.read_error = {"end": 3.0, "failure_time": 3.0, "messages": []}
     run.on_render = run.stop_at_second

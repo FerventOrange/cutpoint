@@ -576,6 +576,268 @@ def test_an_mtime_the_file_system_rounds_is_no_change(tmp_path):
     assert folders._changed(f, stamp)
 
 
+# ------------------------------------------------- stopped or killed before the swap (#1938)
+class Killed(BaseException):
+    """Ends a run as a hard kill does: nothing is cleaned up after it."""
+
+
+def _kill(m: pytest.MonkeyPatch) -> None:
+    def dead(*_a, **_kw):
+        raise Killed
+
+    m.setattr(folders, "_keep_for_resume", dead)
+    m.setattr(folders, "_restore", dead)
+    m.setattr(folders.shutil, "rmtree", dead)
+    raise Killed
+
+
+def _fail(_m: pytest.MonkeyPatch) -> None:
+    raise OSError("the encoder failed")
+
+
+def _ctrl_c(_m: pytest.MonkeyPatch) -> None:
+    raise KeyboardInterrupt
+
+
+STOPS = {"ctrl+c": _ctrl_c, "error": _fail, "killed": _kill}
+
+
+def _stopped(encoded, go, stop: str, after: int = 0, action=lambda: None) -> None:
+    """Run ``go``, do ``action`` while it encodes and end it after ``after`` finished clips."""
+    count = []
+    with pytest.MonkeyPatch.context() as m:
+
+        def on_call(_bound):
+            if not count:
+                action()
+            if len(count) == after:
+                encoded.names.pop()  # this one is not encoded
+                STOPS[stop](m)
+            count.append(1)
+
+        encoded.on_call = on_call
+        with pytest.raises((KeyboardInterrupt, OSError, Killed)):
+            go()
+        encoded.on_call = None
+
+
+@pytest.mark.parametrize("run", BOTH)
+@pytest.mark.parametrize("name", TWO[:4])
+@pytest.mark.parametrize("stop", STOPS)
+@pytest.mark.parametrize("after", [0, 1], ids=["no-clip-finished", "one-finished"])
+def test_a_file_swapped_during_a_stopped_run_stops_the_next_ones(
+    project, encoded, two, run, name, stop, after
+):
+    if run == "extend":
+        _other_clips(project)
+        encoded.names.clear()
+    _stopped(encoded, lambda: BOTH[run](project), stop, after, lambda: _put(two / name))
+    for _ in range(2):
+        with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} .*Move"):
+            BOTH[run](project)
+        assert (two / name).read_text(encoding="utf-8") == "something of mine"
+    (two / name).rename(project / "moved")
+    BOTH[run](project)
+    assert encoded.names == ["001_a.mp4", "002_b.mp4"]  # each clip once
+    assert _names(two) == TWO
+    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+    assert (project / "moved").read_text(encoding="utf-8") == "something of mine"
+    assert not folders.resume_path(two).exists()
+    _no_leftovers(project)
+
+
+@pytest.mark.parametrize("run", BOTH)
+@pytest.mark.parametrize("stop", STOPS)
+def test_a_stopped_run_without_a_swap_leaves_nothing_behind(project, encoded, two, run, stop):
+    if run == "extend":
+        _other_clips(project)
+    before = _names(project)
+    _stopped(encoded, lambda: BOTH[run](project), stop)
+    folders.recover_swap(two)  # after a kill: what the next run does first
+    assert [n for n in _names(project) if "lock" not in n] == before
+    BOTH[run](project)
+    assert _names(two) == TWO
+
+
+def test_a_file_swapped_after_the_run_was_stopped_is_replaced(project, encoded, two):
+    _stopped(encoded, lambda: _clips(project), "ctrl+c", 1)
+    _put(two / "001_a.mp4")
+    _clips(project)
+    assert (two / "001_a.mp4").read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("stop", STOPS)
+def test_a_run_stopped_before_its_first_clip_keeps_the_older_finished_clips(
+    project, encoded, two, monkeypatch, stop
+):
+    """Stopped while it measures loudness or color: it did not take them over yet."""
+    _stopped(encoded, lambda: _clips(project), "ctrl+c", 1, lambda: _put(two / "002_b.mp4"))
+    (two / "002_b.mp4").rename(project / "moved")
+    with monkeypatch.context() as m:
+
+        def level(*_a):
+            _put(two / "001_a.mp4")
+            STOPS[stop](m)
+
+        m.setattr(clips, "_level_and_grade", level)
+        with pytest.raises((KeyboardInterrupt, OSError, Killed)):
+            _clips(project)
+    with pytest.raises(FileExistsError, match=r"Cannot replace 001_a\.mp4 .*Move"):
+        _clips(project)
+    assert folders.refused_names(two) == ["001_a.mp4", "002_b.mp4"]
+    (two / "001_a.mp4").rename(project / "moved too")
+    _in_place(project, 0.5)  # another plan, and both clips are still the folder's
+    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+    assert not folders.resume_path(two).exists()
+
+
+@pytest.mark.parametrize("stop", STOPS)
+def test_a_stopped_run_with_another_plan_passes_the_name_on(project, encoded, two, stop):
+    mine = two / "001_a.srt"
+    _stopped(encoded, lambda: _clips(project), stop, 0, lambda: _put(mine))
+    mine.rename(project / "moved")
+    _moments(project, "b")
+    _stopped(encoded, lambda: _clips(project), stop)
+    (project / "moved").rename(mine)
+    _moments(project, "a", "b")
+    with pytest.raises(FileExistsError, match=r"Cannot replace 001_a\.srt .*Move"):
+        _clips(project)
+    assert mine.read_text(encoding="utf-8") == "something of mine"
+
+
+@pytest.mark.parametrize("run", BOTH)
+@pytest.mark.parametrize("stop", STOPS)
+def test_a_manifest_edited_during_a_stopped_run_stops_no_other(project, encoded, two, run, stop):
+    if run == "extend":
+        _other_clips(project)
+        encoded.names.clear()
+    manifest = two / "manifest.json"
+    edited = json.dumps(json.loads(manifest.read_bytes()) | {"note": "mine"}) + "\n" * 50
+    _stopped(encoded, lambda: BOTH[run](project), stop, 1, lambda: _put(manifest, edited))
+    BOTH[run](project)
+    assert encoded.names == ["001_a.mp4", "002_b.mp4"]
+    assert _names(two) == TWO
+
+
+@pytest.mark.parametrize("stop", STOPS)
+def test_a_folder_of_clips_put_there_during_a_stopped_run_is_kept(project, encoded, stop):
+    """With a manifest.json of cutpoint's, its clips would pass for this folder's."""
+    out = project / "clips"
+    write(out / "notes.txt", "notes")
+
+    def put():
+        write(out / "009_z.mp4", "mine")
+        _listed(out, "009_z.mp4")
+
+    _stopped(encoded, lambda: _clips(project), stop, 0, put)
+    with pytest.raises(FileExistsError, match=r"Cannot replace manifest\.json .*Move"):
+        _clips(project)
+    (out / "manifest.json").rename(project / "moved")
+    _clips(project)
+    assert (out / "009_z.mp4").read_text(encoding="utf-8") == "mine"
+
+
+@pytest.mark.parametrize("stop", STOPS)
+def test_a_file_with_the_name_of_a_clip_deleted_in_review_is_kept(project, encoded, two, stop):
+    """Still listed, it would pass for that clip; once moved, the clip stays deleted."""
+    mine = two / "002_b.mp4"
+    mine.unlink()
+    _stopped(encoded, lambda: _in_place(project), stop, 0, lambda: _put(mine))
+    for _ in range(2):
+        with pytest.raises(FileExistsError, match=r"Cannot replace 002_b\.mp4 .*Move"):
+            _in_place(project)
+    mine.rename(project / "moved")
+    _stopped(encoded, lambda: _in_place(project), stop)  # passed on
+    _in_place(project)
+    assert _entries(two) == ["001_a.mp4"]
+
+
+def _finished(project: Path) -> set[str]:
+    """The clips a hidden folder of ``clips`` both lists and holds."""
+    names = set()
+    for f in project.glob(".clips.cutpoint-*/resume.json"):
+        listed = json.loads(f.read_bytes()).get("clips", {})
+        names |= {n for n in listed if (f.parent / n).is_file()}
+    return names
+
+
+@pytest.mark.parametrize("run", BOTH)
+@pytest.mark.parametrize("older", [False, True], ids=["fresh", "takes-clips-over"])
+def test_a_kill_at_any_step_never_refuses_cutpoints_own_files(project, encoded, two, run, older):
+    """Each file operation of the run in turn: the next run works and encodes no finished clip."""
+    if run == "extend":
+        _other_clips(project)
+    srt, steps = two / "001_a.srt", 0
+    while True:
+        for f in two.iterdir():  # else the new clips have the size and time of the old ones
+            os.utime(f, ns=(10**18, 10**18))
+        if older:
+            # a file of the user's was in the way, and was moved: its name is passed on
+            _stopped(encoded, lambda: BOTH[run](project), "ctrl+c", 1, lambda: _put(srt))
+            srt.replace(project / "moved")
+        done = [0]
+        with pytest.MonkeyPatch.context() as m:
+
+            def counted(real, m=m, done=done, last=steps + 1):
+                def call(*a, **kw):
+                    done[0] += 1
+                    if done[0] == last:
+                        _kill(m)
+                    return real(*a, **kw)
+
+                return call
+
+            for op in ("replace", "rename", "unlink", "mkdir", "rmdir"):
+                m.setattr(Path, op, counted(getattr(Path, op)))
+            m.setattr(folders.shutil, "rmtree", counted(shutil.rmtree))
+            try:
+                BOTH[run](project)
+                break
+            except Killed:
+                pass
+        finished = _finished(project)
+        encoded.names.clear()
+        BOTH[run](project)
+        assert not finished & set(encoded.names), steps
+        assert _names(two) == TWO
+        assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+        assert not folders.resume_path(two).exists()
+        _no_leftovers(project)
+        steps += 1
+    assert steps > 15
+
+
+@pytest.mark.parametrize(
+    "planned", [None, 5, ["001_a.mp4"], {"001_a.mp4": "x", "../x": None, "002_b.mp4": [1, 2, "3"]}]
+)
+def test_an_unreadable_plan_in_the_record_does_not_stop_the_run(project, encoded, two, planned):
+    tmp = folders.staging_path(two)
+    write(tmp / folders.RESUME_FILE, json.dumps({"planned": planned}))
+    _clips(project)
+    assert _names(two) == TWO
+
+
+def test_a_locked_record_is_not_taken_for_an_empty_one(project, encoded, two, monkeypatch):
+    """Windows: finished clips are never deleted because their record cannot be read."""
+    monkeypatch.setattr(folders.cache.time, "sleep", lambda _s: None)
+    _stopped(encoded, lambda: _clips(project), "killed", 1)
+    tmp = folders.staging_path(two)
+    real = Path.read_bytes
+
+    def locked(self):
+        if self == tmp / folders.RESUME_FILE:
+            raise PermissionError(13, "locked")
+        return real(self)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", locked)
+        with pytest.raises(PermissionError):
+            _clips(project)
+    encoded.names.clear()
+    _clips(project)
+    assert encoded.names == ["002_b.mp4"]
+
+
 # ------------------------------------------------------------ direct export, no swap (#1938)
 @pytest.fixture
 def direct(project, monkeypatch) -> Path:

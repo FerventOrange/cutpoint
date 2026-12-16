@@ -11,8 +11,9 @@ resume folder is then removed, so a run with another plan deletes it. The key of
 (:meth:`ClipResume.export_pano`). Clips with a read_error record (trimmed, or complete with
 ffmpeg read-error messages) are taken over only after a complete export whose swap was refused
 (``complete``, :func:`cutpoint.folders.swap_in`); an interrupted run tries them again. The names
-of the files that were in the way (``refused``) are passed on until a swap works. Nothing in the
-resume folder is ever visible in the clips folder itself.
+of the files that were in the way (``refused``) are passed on until a swap works; ``planned``
+(:func:`cutpoint.folders.record_plan`) finds those of a run that is stopped before its swap.
+Nothing in the resume folder is ever visible in the clips folder itself.
 """
 
 from __future__ import annotations
@@ -142,6 +143,8 @@ class ClipResume:
             "command": command,
             "clips": {},
         }
+        if planned := (folders._read_record(work) or {}).get("planned"):
+            self.data["planned"] = planned
         self.taken: dict[str, dict[str, Any] | None] = {}  # clips taken over: read error
         self._held: dict[str, dict[str, Any]] = {}  # 360 clips whose key is not compared yet
         self._take_over(dst, work)
@@ -156,6 +159,9 @@ class ClipResume:
         complete = isinstance(rec, dict) and rec.get("complete") is True
         if refused := folders.refused_names(dst):  # this run may be stopped too
             self.data["refused"] = refused
+        if added := folders.added_names(dst):
+            self.data["added"] = added
+        found: dict[str, dict[str, Any]] = {}
         for name, key in self.keys.items():
             c = done.get(name) if isinstance(done, dict) else None
             f = folder / name
@@ -168,18 +174,27 @@ class ClipResume:
             if read_error and not complete:
                 continue
             try:
-                if f.stat().st_size != c.get("size"):
-                    continue
-                f.replace(work / name)
-            except OSError as err:  # locked (Windows): exported again
+                if f.stat().st_size == c.get("size"):
+                    found[name] = c
+            except OSError as err:
                 logger.debug("Not taking over %s: %s", f, err)
+        self.data["clips"].update(found)
+        if found or refused:
+            # before the moves: recover_swap finishes them after a hard kill
+            cache.save_json(self.path, self.data)
+        for name, c in found.items():
+            try:
+                (folder / name).replace(work / name)
+            except OSError as err:  # locked (Windows): exported again
+                logger.debug("Not taking over %s: %s", folder / name, err)
+                del self.data["clips"][name]
                 continue
             if name in self.pano:
-                self._held[name] = self.data["clips"][name] = c
-                cache.save_json(self.path, self.data)
+                self._held[name] = c
             else:
-                self.taken[name] = read_error
-                self.add(name, read_error)
+                self.taken[name] = c.get("read_error")
+        if len(self.data["clips"]) < len(found):
+            cache.save_json(self.path, self.data)
         if self.taken:
             logger.info(
                 "Took over %d finished clip(s) of an interrupted run from %s; exporting the "
@@ -188,10 +203,8 @@ class ClipResume:
                 folder,
                 len(self.keys) - len(self.taken),
             )
-        elif not self._held:
+        elif done and not self._held:
             logger.info("Removing %s: its clips are not part of this run", folder)
-        if refused:  # also when no clip was taken over
-            cache.save_json(self.path, self.data)
         with suppress(OSError):  # first: its refused names must not outlive this run's swap
             (folder / folders.RESUME_FILE).unlink(missing_ok=True)
         try:
