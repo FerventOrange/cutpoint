@@ -375,6 +375,60 @@ def test_apply_keeps_the_description_for_analyze_again(
     assert context_of(seen[0]["args"]) == ["--context=mud"]
 
 
+@pytest.mark.parametrize(
+    ("how", "typed"),
+    [("analyze", "snow"), ("analyze", ""), ("resume", "snow"), ("resume", ""), ("crashes", "snow")],
+)
+def test_a_description_recorded_again_after_the_pages_run_wins(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, typed: str, how: str
+) -> None:
+    """ "mud" recorded, another text (or none) typed and used, then "mud" recorded again on the
+    command line: the same words as when the page's were typed, yet newer."""
+    p, _ = cli_project(tmp_path, style="action", settings={"context": "mud"})
+
+    def record(text: str) -> None:
+        hl = cache.load_json(p / "highlights.json")
+        hl["settings"].pop("context", None)
+        if text:
+            hl["settings"]["context"] = text
+        cache.save_json(p / "highlights.json", hl)
+
+    action = "crashes" if how == "crashes" else "analyze"
+    _, seen = refine_job(client, monkeypatch, {"action": action, "context": typed})
+    if how == "resume":
+        progress_record(p, argv=_cli_args(seen[0]["args"]))
+        _, seen = resume_job(client, monkeypatch, "cli")
+    record(typed)
+    if how == "resume":
+        job = ui.Job("cli", "resume")
+        job.result = {"outputs": {"resumed": True}}
+        seen[0]["on_result"](job)
+    else:
+        seen[0]["on_success"]()
+    assert described(client) == (typed or None)
+    record("mud")
+    assert described(client) == "mud"
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze"})
+    assert context_of(seen[0]["args"]) == ["--context=mud"]
+
+
+def test_a_description_that_cannot_be_written_puts_the_style_back(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    p = refine_project(tmp_path)
+    write(p / "ui" / "meta.json", json.dumps({"style": "action"}))
+    before = (p / "ui" / "meta.json").read_bytes()
+
+    def fail(*_: object) -> None:
+        raise ui.bad("no write", 409)
+
+    monkeypatch.setattr("cutpoint.ui.routes.jobs.keep_context", fail)
+    body = {"action": "analyze", "style": "funny", "context": "snow"}
+    res, _ = refine_job(client, monkeypatch, body)
+    assert res.status_code == 409
+    assert (p / "ui" / "meta.json").read_bytes() == before
+
+
 def test_one_click_edit_repeats_the_description_of_the_analysis(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -406,9 +460,9 @@ def test_a_refused_start_puts_the_style_and_the_description_back(
     assert (p / "ui" / "meta.json").read_bytes() == before
 
 
-@pytest.mark.parametrize(("cfg", "want"), [(None, False), (False, False), (True, True)])
-def test_the_vision_box_starts_as_config_says(
-    client: TestClient, tmp_path: Path, home: Path, cfg: bool | None, want: bool
+@pytest.mark.parametrize(("cfg", "want"), [(None, None), (False, False), (True, True)])
+def test_the_page_gets_vision_as_config_says(
+    client: TestClient, tmp_path: Path, home: Path, cfg: bool | None, want: bool | None
 ) -> None:
     if cfg is not None:
         set_config(home, vision=cfg)

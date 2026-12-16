@@ -572,7 +572,7 @@ The dialog starts with what the project's analysis used, as `highlights.json` re
 model only when it is not the default), so "Analyze again" repeats it unless you change it. It
 keeps a recorded `--recover` the same way. `highlights.json` does not record `--skip`, so the UI
 keeps it in `ui/analysis.json` for that analysis only; after a command-line re-run it starts
-unticked. Show every video to the vision model can be changed only while the analysis runs in the Auto style (the project's, or the one the style button switches to); it starts ticked when the analysis recorded `settings.vision_detect_all`, unticked for an Auto analysis without it, and before any Auto analysis as [`vision_detect_all`](configuration.md#vision_detect_all) in `config.json` says. An Auto analysis always passes it explicitly, as `--vision-detect-all` or `--no-vision-detect-all`. 360 projects have no Analysis options (`360 analyze` takes none of these flags).
+unticked. Show every video to the vision model can be changed only while the analysis runs in the Auto style (the project's, or the one the style button switches to); it starts ticked when the analysis recorded `settings.vision_detect_all`, unticked for an Auto analysis without it, and before any Auto analysis as [`vision_detect_all`](configuration.md#vision_detect_all) in `config.json` says. An Auto analysis always passes it explicitly, as `--vision-detect-all` or `--no-vision-detect-all`. It cannot be changed, and does nothing, in a run with `--no-vision` (below); the project's choice is kept in `ui/analysis.json`, so the next dialog and One-Click Edit use it as before. 360 projects have no Analysis options (`360 analyze` takes none of these flags).
 
 Above the options, for every style, are two more choices for the analysis, also before the first one:
 
@@ -581,7 +581,13 @@ Above the options, for every style, are two more choices for the analysis, also 
 | Describe the footage | `--context=<text>` (none when empty) |
 | Look closer with vision during the analysis | `--vision`; unticked `--no-vision` when [`vision`](configuration.md#vision) is set in `config.json`, else no flag |
 
-Analyze keeps the description with the project (in `ui/meta.json`; Cancel discards the edit), and
+The note below the vision box says what the run does. `--no-vision` also turns off the footage check
+of `--style auto`, Show every video to the vision model and the vision calls that read a game's HUD;
+only crash detection can still ask a vision model, for its activity profile. With no flag, only the
+rating is off.
+
+Analyze keeps the description with the project (in `ui/meta.json`; Cancel discards the edit; a job
+that does not start leaves the text in the dialog until the page is reloaded), and
 "Analyze footage" uses it too. A changed one takes effect with the next analysis. A description
 recorded later on the command line (`crashes --context`) replaces it. The vision box is for one
 run: it always starts as `vision` in `config.json` says, so unticked unless that is `true`. Ticking

@@ -2,9 +2,9 @@
 // gets (#1068), and the buttons that refine the one there is (#486; crashes --context, events).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { boot, makeProject } from './harness.mjs';
+import { boot, makeProject, reply } from './harness.mjs';
 
-const REFINE = { crash_step: true, context: null, vision: false, unavailable: null };
+const REFINE = { crash_step: true, context: null, vision: null, unavailable: null };
 
 async function open(t, over = {}, routes = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -135,6 +135,81 @@ test('the vision box starts as Settings says each time, and what it shows is wha
   assert.equal(jobs[0].context, '', 'an empty description clears it');
   dialog();
   assert.equal($('#anVision').checked, true);
+});
+
+for (const [vision, unticked] of [
+  [true, /^No vision model is used .*Show every video.* is off in this run too; your choice for it is kept\. Only crash detection can still ask/],
+  [false, /^No vision model is used /],
+  [null, /^No moment is rated .* can still ask one to recognize unsure footage/],
+]) {
+  test(`vision ${vision} in config.json: the note says what the run does, and the detect-all box follows it`, async (t) => {
+    const opts = { vision_detect_all: true, skip: [] };
+    const { page, $, dialog, press, jobs } = await open(t, { style: 'auto', analyze_options: opts, refine: { ...REFINE, vision } });
+    const set = (on) => { $('#anVision').checked = on; $('#anVision').dispatchEvent(new page.window.Event('change')); };
+    const all = $('#anVisionDetectAll');
+    dialog();
+    assert.ok($('#anVision').getAttribute('aria-describedby').split(' ').includes('anVisionRun'));
+    set(true);
+    assert.match($('#anVisionRun').textContent, /^A vision model rates frames/);
+    assert.equal(all.disabled, false);
+    set(false);
+    assert.match($('#anVisionRun').textContent, unticked);
+    assert.equal(all.disabled, vision !== null);
+    assert.equal(all.checked, true);
+    await press('#againOk');
+    assert.equal(jobs[0].vision, false);
+    assert.equal(jobs[0].vision_detect_all, vision === null ? true : null, 'null: the server keeps the choice');
+    dialog();
+    assert.equal(all.checked, true, 'the next dialog starts with it');
+    assert.equal(all.disabled, vision === false);
+  });
+}
+
+test('a description whose job did not start is shown again, for its project only, until one starts', async (t) => {
+  let refuse = true;
+  const sent = [];
+  const { page, $, dialog, press } = await open(t, { refine: { ...REFINE, context: 'mud' } }, {
+    'GET /api/projects': { projects: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] },
+    'GET /api/projects/p2': makeProject({ id: 'p2', refine: { ...REFINE, context: 'other' } }),
+    'GET /api/projects/p2/assistant': { provider: null, consent: null, turns: [], running: [] },
+    'GET /api/projects/p2/assistant/history': { applied: [] },
+    'GET /api/projects/p2/events': { events: [] },
+    'POST /api/projects/p1/jobs': (req) => { sent.push(req.body); return refuse ? reply(409, { detail: 'another job is already running' }) : { id: 'j1', status: 'running' }; },
+  });
+  const switchTo = async (n) => {
+    $('#projectBtn').click();
+    [...page.document.querySelectorAll('#projectMenu [role^=menuitem]')].find((el) => el.textContent.includes(n)).click();
+    await page.settle();
+  };
+  const shown = () => { dialog(); const v = $('#anDescribe').value; $('#analyzeDialog').returnValue = ''; $('#analyzeDialog').removeAttribute('open'); $('#analyzeDialog').dispatchEvent(new page.window.Event('close')); return v; };
+  dialog();
+  $('#anDescribe').value = 'snow';
+  await press('#againOk');
+  assert.equal(shown(), 'snow');
+  await switchTo('Two');
+  assert.equal(shown(), 'other');
+  await switchTo('One');
+  assert.equal(shown(), 'snow');
+  refuse = false;
+  dialog();
+  await press('#againOk');
+  assert.equal(sent.at(-1).context, 'snow');
+  assert.equal(shown(), 'mud', 'started: the server\'s from now on');
+});
+
+test('Analyze footage sends a description whose first analysis did not start', async (t) => {
+  let refuse = true;
+  const sent = [];
+  const { $, press, page } = await open(t, { highlights: null, analysis: null }, {
+    'POST /api/projects/p1/jobs': (req) => { sent.push(req.body); return refuse ? reply(409, { detail: 'busy' }) : { id: 'j1', status: 'running' }; },
+  });
+  $('#analyzeOptsBtn').click();
+  $('#anDescribe').value = 'snow';
+  await press('#againOk');
+  refuse = false;
+  $('#analyzeBig').click();
+  await page.settle();
+  assert.deepEqual(sent.at(-1), { action: 'analyze', context: 'snow' });
 });
 
 test('the saved description is text in the page, never markup', async (t) => {

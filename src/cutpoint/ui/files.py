@@ -165,9 +165,16 @@ def _typed_path(x: Any) -> Any:
     return x
 
 
-def save_analysis_skip(p: Path, skip: list[str]) -> None:
-    """Remember the ``--skip`` of the analysis just written, with its ``created`` stamp."""
+def save_analysis_options(p: Path, skip: list[str], detect_all: bool) -> None:
+    """Remember what the analysis just written does not record, with its ``created`` stamp: its
+    ``--skip`` and (``detect_all``) a ``--vision-detect-all`` its ``--no-vision`` turned off."""
     hl = _highlights(p) or {}
     cache.save_json(
-        _own(p, ANALYSIS_FILE), {"skip": skip, "created": hl.get("created")}, remake=True
+        _own(p, ANALYSIS_FILE),
+        {
+            "skip": skip,
+            **({"vision_detect_all": True} if detect_all else {}),
+            "created": hl.get("created"),
+        },
+        remake=True,
     )

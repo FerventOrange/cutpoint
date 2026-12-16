@@ -799,8 +799,9 @@
           <p id="anDescribeWhen" class="hint"></p>
         </div>
         <div id="visionBox" class="refine-box">
-          <label class="check"><input type="checkbox" id="anVision" aria-describedby="dAnVisionRun"> Look closer with vision during the analysis</label>
-          <p id="dAnVisionRun" class="hint">A vision model rates frames of the strongest moments, which takes longer. For this run only; it starts as set in the Models tab. A hosted model, or an Ollama on another computer, needs your consent there.</p>
+          <label class="check"><input type="checkbox" id="anVision" aria-describedby="anVisionRun dAnVisionRun"> Look closer with vision during the analysis</label>
+          <p id="anVisionRun" class="hint" aria-live="polite"></p>
+          <p id="dAnVisionRun" class="hint">For this run only; it starts as set in the Models tab. A hosted model, or an Ollama on another computer, needs your consent there.</p>
         </div>
       </div>
       <!-- Analyze options (#483): each maps 1:1 to an analyze flag; blank or unticked sends none

@@ -116,6 +116,7 @@ const S = {
   // the joins with a transition of their own, [{a, b, transition}]: clip a's end into clip b's start. A choice
   // stays while its clips are apart (a reorder, a removal) and counts again once b follows a; no entry is Default
   joins: [],
+  unsent: new Map(), // project id -> the description typed for a job that did not start: the Analyze dialog shows it again
   undo: [], // {segments, drafts, joins} before each edit, manual or applied from AI Chat, newest last (at most UNDO_MAX)
   redo: [],
   undoTag: null, // {tag, at}: the last edit's kind, so a held key or a drag is one undo step
@@ -1039,7 +1040,9 @@ function renderUnanalyzed(el, n, error, pano, run = null, lone = false) {
       onclick: async (e) => {
         e.currentTarget.disabled = true; // no second start while the request is in flight
         keepEmptyFocus(el);
-        await startJob('analyze'); // the server applies the Settings vision value and the project's description
+        const text = S.unsent.get(S.id); // typed for an analysis that did not start
+        // the server applies the Settings vision value and, with no text here, the project's description
+        await (text === undefined ? startJob('analyze') : startDescribed('analyze', { context: text }, text));
         if (![...S.tracked.values()].some(live)) renderBusy(); // it failed: enable again
       },
     }, 'Analyze footage'),
@@ -2736,6 +2739,12 @@ function analyzeOptions() {
   };
 }
 
+// What "Look closer with vision during the analysis" does to this run. Unticked, config.json decides: with a
+// "vision" key the run gets --no-vision, without one no flag, and the other uses of the model stay.
+const VISION_ON = 'A vision model rates frames of the strongest moments, which takes longer.';
+const VISION_UNRATED = 'No moment is rated by a vision model. The analysis can still ask one to recognize unsure footage (Auto style), read a game\'s HUD or find the activity for crash detection.';
+const VISION_OFF = 'No vision model is used to rate moments, recognize the footage (Auto style) or read a game\'s HUD, so "Show every video to the vision model" is off in this run too; your choice for it is kept. Only crash detection can still ask one, to find the activity.';
+
 const AFTER_ANALYSIS = 'Available after the first analysis';
 
 /**
@@ -2746,7 +2755,7 @@ const AFTER_ANALYSIS = 'Available after the first analysis';
  * analysis runs the crash step, ``crash_step``, and only with text) and Look closer (``events``). Both are off,
  * with the reason, before the first analysis and where the events extra is missing (Cutpoint lite).
  */
-function fillRefine(p) {
+function fillRefine(p, style = p.style) {
   const r = p.refine ?? {};
   const analyzed = !!p.highlights;
   const pano = p.kind === '360';
@@ -2754,8 +2763,15 @@ function fillRefine(p) {
   const apply = $('#anDescribeBtn');
   const why = (id, msg) => { $(id).textContent = msg; };
   for (const el of [text, $('#dAnDescribe'), $('#describeBox label'), $('#visionBox')]) el.hidden = pano; // only the note stays
-  text.value = r.context ?? '';
-  $('#anVision').checked = r.vision === true;
+  text.value = S.unsent.get(p.id) ?? r.context ?? '';
+  const box = $('#anVision');
+  box.checked = r.vision === true;
+  box.onchange = () => {
+    const none = !box.checked && typeof r.vision === 'boolean'; // --no-vision
+    why('#anVisionRun', box.checked ? VISION_ON : none ? VISION_OFF : VISION_UNRATED);
+    $('#anVisionDetectAll').disabled = style !== 'auto' || none;
+  };
+  box.onchange();
   why('#anDescribeWhen', pano ? "Describe the footage doesn't apply to 360 footage." : analyzed ? 'A changed description takes effect when you analyze again.' : '');
   $('#applyBox').hidden = pano || !r.crash_step;
   apply.onclick = () => $('#analyzeDialog').close('describe');
@@ -2787,7 +2803,7 @@ function analyzeAgain(fresh = false, to = null) {
       ? `The project's footage is analyzed again ${to.style === 'auto' ? 'in the style detected from it' : `in the ${to.style} style`} and its moments are ranked anew. Transcripts are reused; the sequence, clips and videos stay.`
       : "The project's footage is analyzed again and its moments are ranked anew.";
   fillAnalyzeOptions(p, to?.style ?? p.style);
-  fillRefine(p);
+  fillRefine(p, to?.style ?? p.style);
   $('#refine').hidden = !!to;
   if (fresh) $('#analyzeOpts').open = true;
   d.returnValue = '';
@@ -2797,14 +2813,22 @@ function analyzeAgain(fresh = false, to = null) {
     const answer = d.returnValue;
     if (back?.isConnected) back.focus();
     if (fresh && answer === 'ok') keepEmptyFocus($('#momentsEmpty')); // after focus is back, or it ends at once
+    const text = $('#anDescribe').value.trim();
     // 360 projects have no Analyze options (360 analyze takes none of them)
-    if (answer === 'ok') startJob('analyze', p.kind === '360' ? {} : {
-      ...analyzeOptions(), context: $('#anDescribe').value.trim(), vision: $('#anVision').checked, ...(to && { style: to.style }),
-    });
+    if (answer === 'ok') startDescribed('analyze', p.kind === '360' ? {} : {
+      ...analyzeOptions(), context: text, vision: $('#anVision').checked, ...(to && { style: to.style }),
+    }, text);
     // each of these is its own CLI command, not an analysis: crashes --context, events
-    else if (answer === 'describe') startJob('crashes', { context: $('#anDescribe').value.trim() });
+    else if (answer === 'describe') startDescribed('crashes', { context: text }, text);
     else if (answer === 'vision') startJob('events');
   }, { once: true });
+}
+
+/** startJob with the description ``text`` typed for it: kept for the project (S.unsent) while the job did not start. */
+async function startDescribed(action, body, text) {
+  const id = S.id;
+  if (await startJob(action, body)) S.unsent.delete(id);
+  else S.unsent.set(id, text);
 }
 
 /** Focus control ``act`` of the row now at ``i`` (the last row if fewer remain). */
@@ -4794,8 +4818,9 @@ function renderOutputs() {
   );
 }
 
+/** Start a job of the open project; whether it started (else the banner says why not). */
 async function startJob(action, extra = {}) {
-  if (!S.project) return;
+  if (!S.project) return false;
   try {
     if (action === 'clips' || action === 'assemble') await saveReview(); // clips use the saved sequence, assemble its joins
     const job = await api(`/api/projects/${encodeURIComponent(S.id)}/jobs`, { method: 'POST', body: { action, ...extra } });
@@ -4803,8 +4828,10 @@ async function startJob(action, extra = {}) {
     banner('');
     S.logOpen = true;
     pollJobs();
+    return true;
   } catch (e) {
     fail(e);
+    return false;
   }
 }
 
@@ -5134,6 +5161,7 @@ async function saveSettings() {
   try {
     const was = S.id;
     closeProject();
+    S.unsent.clear(); // the same id is another project in another folder
     banner('');
     await loadProjects();
     const next = S.projects.find((p) => p.id === was) ?? S.projects[0];
@@ -5203,6 +5231,7 @@ async function deleteProject() {
   const done = `Deleted project ${plan.name}.${stayed ? ` ${stayed} file${stayed === 1 ? '' : 's'} stayed in its folder.` : ''}`;
   try {
     closeProject();
+    S.unsent.delete(id); // a new project may get the same id
     banner(done);
     await loadProjects();
   } catch (e) {

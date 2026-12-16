@@ -788,7 +788,7 @@ function fillChatRoleSettings(a) {
 
 function fillVisionRoleSettings(v, enabled, defaultLocalModel, consent) {
   S.visionConsent = consent ?? null;
-  if (S.project?.refine) S.project.refine.vision = enabled === true; // the Analyze dialog's default follows a save here
+  if (S.project?.refine) S.project.refine.vision = enabled === true || (S.project.refine.vision === true ? null : S.project.refine.vision); // the Analyze dialog follows a save here: unticked removes the key
   const box = $('#visionRoleEnabled');
   box.checked = enabled === true;
   box.dataset.saved = String(box.checked);

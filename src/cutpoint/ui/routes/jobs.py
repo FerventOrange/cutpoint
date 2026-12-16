@@ -66,6 +66,7 @@ from cutpoint.ui.analysis import (
     recorded_context,
     sent_context,
     set_style,
+    settle_context,
     stitch_first,
     ui_styles,
 )
@@ -93,7 +94,6 @@ from cutpoint.ui.files import (
     picked_filters,
     picked_inputs,
     read_meta,
-    save_analysis_skip,
 )
 from cutpoint.ui.jobs import Job
 from cutpoint.ui.projects import (
@@ -102,7 +102,7 @@ from cutpoint.ui.projects import (
     _joins_of,
     _pano_folder,
     _recorded_picks,
-    _skip_after,
+    analyzed,
     clip_joins,
     current_export,
     export_joins,
@@ -113,6 +113,7 @@ from cutpoint.ui.projects import (
     record_export,
     resumed,
     run_state,
+    unrecorded_options,
     validate_segments,
 )
 from cutpoint.ui.ranking import RERANK_BUSY_TEXT
@@ -245,16 +246,23 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
     if vision is not None and not isinstance(vision, bool):
         raise bad("vision must be true or false")
     args += opts + _vision_args(st, vision)
+    if (
+        style == AUTO
+        and "--no-vision" in args
+        and body.get("vision_detect_all") is None
+        and "--vision-detect-all" not in opts
+        and recorded["vision_detect_all"]
+    ):  # off in this run, but the project's choice: passed along, so analyzed() keeps it
+        args.append("--vision-detect-all")
     # the description (#1068): as typed now, else the project's
     kept_context = project_context(p, meta, hl) or ""
     context = sent_context(body["context"]) if "context" in body else kept_context
     if context:  # one argument, also with a leading dash
         args.append(f"--context={context}")
     prepare: Callable[[], None] | None = None
-    on_success: Callable[[], None] | None = None
-    if skip:  # last: its steps follow it. Saved (an older file never matches the new
-        # analysis's created stamp, so without --skip there is nothing to save)
+    if skip:  # last: its steps follow it
         args += ["--skip", *skip]
+    if any(unrecorded_options(args)):
         _own(p, ANALYSIS_FILE)  # refuse now, not after the analysis
 
         def make_ui_folder() -> None:
@@ -262,10 +270,8 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
 
         prepare = make_ui_folder  # restyle below makes it as well
 
-        def save_skip() -> None:
-            save_analysis_skip(p, skip)
-
-        on_success = save_skip
+    def on_success() -> None:
+        analyzed(p, args)
 
     if new is not None:
         _own(p, META_FILE)  # refuse now, not when the job starts
@@ -341,13 +347,14 @@ def _edit_job(r: _JobRequest) -> JobSpec:
         _compress_peaks(body) + _color_args(body) + _vision_args((hl or {}).get("settings") or {})
     )
     if live == AUTO:  # the analysis's --vision-detect-all, so the detection repeats
-        args += _vision_detect_all_arg(_vision_detect_all(hl))
+        args += _vision_detect_all_arg(_vision_detect_all(p, hl))
     # the analysis's own description, so it repeats; one typed since waits for Analyze again
     if context := recorded_context(hl) if hl else project_context(p, meta, hl):
         args.append(f"--context={context}")
     # edit analyzes again: with the Analyze options' --skip, or it would run those steps
     if skip := _saved_skip(p, hl):
         args += ["--skip", *skip]
+    if any(unrecorded_options(args)):
         _own(p, ANALYSIS_FILE)
 
     # a re-rank's style is kept in meta.json too: the edit's analysis records no
@@ -366,8 +373,7 @@ def _edit_job(r: _JobRequest) -> JobSpec:
     def on_success() -> None:
         if not (p / clips_name / MANIFEST).is_file() or not (p / final_name).is_file():
             raise RuntimeError("edit finished without its clips and final video")
-        if skip:  # the analysis edit rewrote ran with it too
-            save_analysis_skip(p, skip)
+        analyzed(p, args)  # edit rewrote the analysis
         record_export(p, clips_name, created=stamp, vertical=vertical, final=final_name)
 
     roles = (args, str(live))
@@ -597,7 +603,13 @@ def _refine_job(r: _JobRequest) -> JobSpec:
         raise bad(why, 409)
     _own(p, HIGHLIGHTS)  # the re-rank rewrites it
     prepare: Callable[[], None] | None = None
+    on_success: Callable[[], None] | None = None
     if action == "crashes":
+
+        def settle() -> None:
+            settle_context(p)
+
+        on_success = settle
         context = body.get("context")
         if not isinstance(context, str) or not context.strip():
             raise bad("describe the footage first")
@@ -621,7 +633,7 @@ def _refine_job(r: _JobRequest) -> JobSpec:
     def on_result(job: Job) -> None:
         _note_warnings(job)
 
-    return JobSpec(args, prepare=prepare, on_result=on_result, vision=True)
+    return JobSpec(args, prepare=prepare, on_success=on_success, on_result=on_result, vision=True)
 
 
 def _resume_job(r: _JobRequest) -> JobSpec:
@@ -631,15 +643,15 @@ def _resume_job(r: _JobRequest) -> JobSpec:
     run = run_state(p, hl is not None)
     if rec is None or run is None or not run["resumable"]:
         raise bad("this project has no stopped run to resume", 409)
-    skips = run["command"] in ("analyze", "edit") and _skip_after(
-        [str(a) for a in rec.get("argv") or []]
+    saves = run["command"] in ("analyze", "edit") and any(
+        unrecorded_options([str(a) for a in rec.get("argv") or []])
     )
-    if skips:
-        _own(p, ANALYSIS_FILE)  # resumed() saves the --skip: refuse now, not after
+    if saves:
+        _own(p, ANALYSIS_FILE)  # resumed() saves these options: refuse now, not after
     if run["command"] in ("clips", "edit"):
         _own(p, f"{UI_DIR}/exports.json")  # refuse now, not after the run
     prepare: Callable[[], None] | None = None
-    if skips or run["command"] in ("clips", "edit"):
+    if saves or run["command"] in ("clips", "edit"):
 
         def make_ui_folder() -> None:
             _ui_folder(p)  # as the edit's: a ui file refuses the job before it starts
@@ -733,7 +745,11 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
         if not p.is_dir():  # deleted after ``p`` was resolved
             raise bad("unknown project", 404)
         if spec.prepare:
-            spec.prepare()  # only once the job may start: a refused one leaves no file behind
+            try:
+                spec.prepare()  # only once the job may start: a refused one leaves no file behind
+            except Exception:  # its later write failed: the earlier one goes back too
+                put_back_all()
+                raise
 
     # --json: the envelope's error.code tells a busy project apart (Jobs._busy) and a resume
     # names what it wrote. The jobs run in the projects folder, not where the server started.

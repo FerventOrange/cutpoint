@@ -586,22 +586,31 @@ def _no_scenes(st: dict[str, Any], style: object, ps: ProjectStyle) -> bool:
     return st.get("scenes") is False and (s is None or s.use_scenes)
 
 
-def _saved_skip(p: Path, hl: dict[str, Any] | None) -> list[str]:
-    """The ``--skip`` steps the UI ran the project's current analysis with; none when that file
-    belongs to an earlier analysis (``created`` differs), as after a command-line re-run."""
+def _saved_options(p: Path, hl: dict[str, Any] | None) -> dict[str, Any]:
+    """What the UI saved about the project's current analysis (``save_analysis_options``); empty
+    when that file belongs to an earlier analysis (``created`` differs), as after a command-line
+    re-run."""
     saved = _load(p, ANALYSIS_FILE)
     if not isinstance(saved, dict) or not hl or saved.get("created") != hl.get("created"):
-        return []
-    skip = saved.get("skip")
+        return {}
+    return saved
+
+
+def _saved_skip(p: Path, hl: dict[str, Any] | None) -> list[str]:
+    """The ``--skip`` steps the UI ran the project's current analysis with."""
+    skip = _saved_options(p, hl).get("skip")
     return [s for s in progress.SKIPPABLE if isinstance(skip, list) and s in skip]
 
 
-def _vision_detect_all(hl: dict[str, Any] | None) -> bool:
+def _vision_detect_all(p: Path, hl: dict[str, Any] | None) -> bool:
     """``--vision-detect-all`` as the project's analysis used it (``settings.vision_detect_all``):
-    on when recorded, off for an auto analysis without it; with no auto analysis yet
+    on when recorded or when that run's ``--no-vision`` turned it off (saved by the UI), off for an auto analysis without it; with no auto analysis yet
     ``vision_detect_all`` in config.json (off when config.json is unreadable)."""
     st = (hl or {}).get("settings") or {}
-    if st.get("vision_detect_all") is True:
+    if (
+        st.get("vision_detect_all") is True
+        or _saved_options(p, hl).get("vision_detect_all") is True
+    ):
         return True
     if st.get("style_requested") == AUTO and isinstance((hl or {}).get("detection"), dict):
         return False
@@ -636,7 +645,7 @@ def analyze_options(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) ->
         if default_crash is not None and crash != default_crash
         else None,
         "recover": st.get("recover") is True,
-        "vision_detect_all": _vision_detect_all(hl),
+        "vision_detect_all": _vision_detect_all(p, hl),
     }
 
 
@@ -745,6 +754,17 @@ def keep_context(
     )
 
 
+def settle_context(p: Path) -> None:
+    """After a run that recorded its description: make :data:`CONTEXT_FOR` the one recorded now,
+    so any other recorded later on the command line wins over the page's (:func:`project_context`),
+    also one the project had before."""
+    meta, hl = read_meta(p), _highlights(p)
+    if hl is None or not isinstance(meta.get("context"), str):
+        return
+    if (now := recorded_context(hl)) != meta.get(CONTEXT_FOR):
+        _save_meta(p, {**meta, CONTEXT_FOR: now})
+
+
 def activity_context(p: Path) -> str | None:
     """The description of the footage ``activity.json`` was made with (``request.context``)."""
     rec = _load(p, ACTIVITY)
@@ -755,13 +775,13 @@ def activity_context(p: Path) -> str | None:
 
 def refine_state(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) -> dict[str, Any]:
     """What the page's "Describe the footage" and "Look closer with vision" need: whether the
-    crash step applies (``crash_step``), the project's description (``context``), whether an
-    analysis rates with vision unless told otherwise (``vision``: ``"vision": true`` in
-    config.json) and why the events extra's steps cannot run here (``unavailable``)."""
+    crash step applies (``crash_step``), the project's description (``context``), ``vision`` in
+    config.json (None: not set; a run that leaves the box unticked passes ``--no-vision`` only
+    when it is set) and why the events extra's steps cannot run here (``unavailable``)."""
     return {
         "crash_step": crash_step_runs(p, meta, hl),
         "context": project_context(p, meta, hl),
-        "vision": get_config().vision is True,
+        "vision": get_config().vision,
         "unavailable": events_unavailable(),
     }
 
