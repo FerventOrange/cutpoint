@@ -143,6 +143,39 @@ def test_extend_in_place_without_a_transcript_removes_its_old_srt(tmp_path, monk
     assert "srt" not in _manifest(clips)
 
 
+def test_extend_in_place_ignores_a_folder_named_like_the_srt_of_a_clip_without_a_transcript(
+    tmp_path, monkeypatch, reads
+):
+    """extend in place refused a folder named like a clip's .srt (Cannot replace ...) even
+    when that clip gets no .srt because its source has no cached transcript."""
+    clips = _srt_clips(tmp_path)
+    data = json.loads((clips / "manifest.json").read_text(encoding="utf-8"))
+    src = data["clips"][0]["source"]
+    data["clips"].append(
+        {
+            "file": "002_b.mp4",
+            "source": src,
+            "start": 30.0,
+            "end": 40.0,
+            "pick": {"start": 30.0, "end": 40.0},
+        }
+    )
+    write(clips / "manifest.json", json.dumps(data))
+    write(clips / "002_b.mp4", "old")
+    (clips / "002_b.srt").mkdir()  # not listed: a folder the user made
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)
+
+    out = extend.extend_clips(
+        clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False), out_dir=clips, force=True
+    )
+
+    assert (clips / "002_b.srt").is_dir()
+    assert (out / "002_b.mp4").read_text(encoding="utf-8") == "encoded"
+    doc = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"]
+    assert [c["file"] for c in doc] == ["001_a.mp4", "002_b.mp4"]
+    assert "srt" not in doc[1]  # no transcript: no .srt written for it
+
+
 def test_extend_never_overwrites_an_srt_the_manifest_does_not_list(
     tmp_path, monkeypatch, reads, caplog
 ):

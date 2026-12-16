@@ -25,7 +25,7 @@ import json
 import logging
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -866,6 +866,7 @@ def check_unlisted_clips(
     new: list[str],
     listed: list[str] | None,
     hidden: dict[str, list[str]] | None = None,
+    no_srt: Collection[str] = (),
 ) -> None:
     """Fail before any export if writing the clip names ``new`` into ``out_dir`` would
     replace a ``.mp4`` that ``listed`` (:func:`listed_files`) does not name: renamed during
@@ -874,14 +875,15 @@ def check_unlisted_clips(
 
     ``hidden``: :func:`~cutpoint.folders.hidden_spellings` of ``new`` and their ``.srt`` names
     (None: looked up), the names only the folder itself takes for another spelling of a file
-    in it.
+    in it. ``no_srt``: clips in ``new`` that get no ``.srt`` (no cached transcript), whose
+    ``.srt`` names are not checked.
 
     Raises:
         FileExistsError: Naming them, as they are listed in the folder.
     """
     if not out_dir.is_dir():
         return
-    srts = [Path(n).with_suffix(".srt").name for n in new]
+    srts = [Path(n).with_suffix(".srt").name for n in new if n not in no_srt]
     if hidden is None:
         shown = [p.name for p in out_dir.iterdir()]
         hidden = folders.hidden_spellings(out_dir, [*new, *srts], shown)
@@ -943,6 +945,7 @@ def replace_plan(
     sources: set[Any],
     *,
     clip_sources: set[Any] | None = None,
+    no_srt: Collection[str] = (),
 ) -> ReplacePlan:
     """What a run that writes the clip names ``new`` into ``out_dir`` replaces there.
 
@@ -968,6 +971,8 @@ def replace_plan(
             the manifest's clips, read this run or not). A kept ``.mp4`` that is one of them
             is named as a kept source, not a kept clip; it is not protected beyond
             ``sources``.
+        no_srt: Names in ``new`` that get no ``.srt`` (no cached transcript): their ``.srt``
+            names are not checked, so a folder named like one does not stop the run.
 
     Raises:
         ValueError: If a name in ``new`` is a source of this run (before any export).
@@ -980,12 +985,12 @@ def replace_plan(
     if not out_dir.is_dir():
         return ReplacePlan([], [], [], True, set(), {})
     present = {p.name for p in out_dir.iterdir()}
-    srts = [Path(n).with_suffix(".srt").name for n in new]
+    srts = [Path(n).with_suffix(".srt").name for n in new if n not in no_srt]
     hidden = folders.hidden_spellings(out_dir, [*new, *srts, MANIFEST], sorted(present))
     check_own_manifest(out_dir, next(iter(hidden.get(MANIFEST, [])), MANIFEST))
     listed = listed_files(out_dir)
     folders.check_not_sources(out_dir, [s for n in new for s in hidden.get(n, [])], sources)
-    check_unlisted_clips(out_dir, new, listed, hidden)
+    check_unlisted_clips(out_dir, new, listed, hidden, no_srt)
     if listed is None and any(out_dir.iterdir()):
         logger.warning(
             "%s has no readable manifest.json: --force adds the clips this run writes and "
