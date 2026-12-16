@@ -55,6 +55,11 @@ FIT_EDGE = (
     'last N use {"op": "cut_range", "edit_from": ..., "edit_to": ...}, for X to Y keep_range; '
     "propose again."
 )  # a fit_to op sent back once where the message names only a part of the video
+FIT_RANGE = (
+    "fit_to sets the length of the whole edit, which the user did not ask for: in place of it give "
+    '{{"op": "cut_range", "edit_from": {start:g}, "edit_to": {end:g}}}, the part the user wants cut '
+    "out, keep the other ops the user asked for and propose again."
+)  # ... where that part is a range the message cuts (#1840): keep_range would be the opposite
 FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part of it; asked again."
 SHORTEN_EDGE = (
     "shorten changed clips outside the {edge} {seconds:g} s the user named: give "
@@ -1084,7 +1089,7 @@ class Proposing(TurnHost):
         )
         if fit_edge:
             self._sent_back.add("fit_edge")
-            notes.append(FIT_EDGE)
+            notes.append(self._fit_edge_note())
             page.append(FIT_EDGE_PAGE)
         # a shorten that changes clips outside the first or last N s the message names ("trim
         # the first 5 minutes": evenly, or off the other end): asked once, as the fit_to above,
@@ -1158,6 +1163,19 @@ class Proposing(TurnHost):
         if by_length and not unasked:
             self._candidates.append((summary, main, bool(gap)))
         return (" ".join(notes), " ".join(page)) if notes else None
+
+    def _fit_edge_note(self) -> str:
+        """The note for a ``fit_to`` where the message names only a part of the video: the
+        ``cut_range`` of the range it cuts (:attr:`intent.Intent.cut_range`, #1840), else
+        :data:`FIT_EDGE`; that one too when it takes time off besides or inside the range
+        (``cut_seconds`` not its length, as in :meth:`_outside_range`)."""
+        named, seconds = self.intent.cut_range, self.intent.cut_seconds
+        if named is None:
+            return FIT_EDGE
+        length = named[1] - named[0]
+        if seconds is not None and abs(seconds - length) > tolerance(length):
+            return FIT_EDGE
+        return FIT_RANGE.format(start=named[0], end=named[1])
 
     def _outside_edge(self, main: dict[str, Any]) -> bool:
         """Whether the proposal ``main`` has a ``shorten`` op and removes or shortens a clip

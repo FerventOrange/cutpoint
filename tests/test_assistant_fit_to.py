@@ -832,6 +832,7 @@ def test_a_fit_to_and_a_shorten_for_an_edge_get_only_the_fit_to_note() -> None:
 # edit seconds) (#1831): k3 is 100-150 s, k4 150-200 s
 CUT_2_3 = intent.Intent(cut_range=(120.0, 180.0), trims_time=True, names_part=True, edit=True)
 CUT_2_3_NOTE = proposing.SHORTEN_RANGE.format(start=120.0, end=180.0)
+CUT_2_3_FIT_NOTE = proposing.FIT_RANGE.format(start=120.0, end=180.0)
 RANGE_OP = {"op": "cut_range", "edit_from": 120, "edit_to": 180}
 
 
@@ -1007,6 +1008,23 @@ def test_the_shorten_asked_for_an_edge_named_with_a_range_goes_through() -> None
 def test_a_fit_to_and_a_shorten_for_a_range_get_only_the_fit_to_note() -> None:
     both = _proposed({"op": "shorten", "seconds": 60}, {"op": "fit_to", "seconds": 300})
     fake, _turn = _part_turn("cut 2:00 to 3:00", CUT_2_3, both, both)
+    assert fake.requests[1]["messages"][-1]["content"] == CUT_2_3_FIT_NOTE
+
+
+def test_a_fit_to_for_a_range_to_cut_is_asked_for_that_cut_not_for_keep_range() -> None:
+    """#1840: the note told the model to keep the range the user wants cut out."""
+    fit = _proposed({"op": "fit_to", "seconds": 300})
+    fake, turn = _part_turn("cut 2:00 to 3:00", CUT_2_3, fit, _proposed(RANGE_OP))
+    note = fake.requests[1]["messages"][-1]["content"]
+    assert note == CUT_2_3_FIT_NOTE
+    assert json.dumps(RANGE_OP) in note and "keep_range" not in note
+    assert len(fake.requests) == 2 and _kinds(turn) == ["rejected", "proposal"]
+
+
+def test_a_fit_to_for_time_out_of_a_range_is_not_asked_to_cut_all_of_it() -> None:
+    fit = _proposed({"op": "fit_to", "seconds": 300})
+    reading = replace(CUT_2_3, cut_seconds=10.0)
+    fake, _turn = _part_turn("cut 10 s out of 2:00 to 3:00", reading, fit, fit)
     assert fake.requests[1]["messages"][-1]["content"] == proposing.FIT_EDGE
 
 
