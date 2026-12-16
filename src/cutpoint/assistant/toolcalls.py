@@ -9,13 +9,27 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any
 
-from cutpoint.assistant import amounts, context, errtext, lookfor, ops, ranking, watch, words
+from cutpoint.assistant import (
+    amounts,
+    best_talk,
+    context,
+    errtext,
+    lookfor,
+    ops,
+    ranking,
+    talk,
+    watch,
+    words,
+)
 from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import EDGE_S
 from cutpoint.assistant.proposing import MAX_SUMMARY, _num
 from cutpoint.assistant.providers import ToolCall
+from cutpoint.intervals import overlap
+from cutpoint.utils import footage_context
 
 logger = logging.getLogger(__name__)
 
@@ -575,6 +589,100 @@ class ToolCalls(TurnHost):
             )
         self._emit({"kind": "ranking", **payload, "reason": reason})
         return "", True
+
+    def _tool_best_talk(self, args: dict[str, Any]) -> tuple[str, bool]:
+        """Read the whole talk, propose the exchanges that fit best and end the turn; without any,
+        a reply that says why. Nothing is offered as best that was not compared."""
+        p = self.project
+        theme = footage_context(args.get("theme"))
+        # a small model says add for a new edit too: the reading of the message decides, if any
+        by_talk = self.intent.by_talk
+        add = (args.get("add") is True if by_talk is None else by_talk == "add") and bool(
+            p.segments
+        )
+        kept = context.sequence_length(self.table) if add else 0.0
+        # the call's length is one given earlier in the chat, or one only the model could read; a
+        # small model also makes one up
+        seconds = args.get("seconds") if by_talk is None or self.earlier else None
+        asked = best_talk.length_asked(self.intent, seconds, kept)
+        if asked.seconds is not None and asked.seconds <= 0:
+            return (
+                f"error: the sequence is {kept:.0f} s already, and the user asked for "
+                f"{asked.seconds + kept:.0f} s: there is no room to add more. Tell the user"
+            ), False
+
+        def on_progress(now: talk.Progress) -> None:
+            self.progress = best_talk.progress(now)
+
+        try:
+            got = talk.read_talk(
+                Path(p.folder),
+                p.talk,
+                self.provider,
+                theme=theme,
+                length=asked.seconds,
+                most=asked.most,
+                target=p.target_total,
+                adverts=args.get("adverts") is True,
+                on_progress=on_progress,
+                cancelled=lambda: self.status != "running",
+            )
+        finally:
+            self.progress = None
+        self._emit(
+            {
+                "kind": "tool",
+                "name": best_talk.NAME,
+                "theme": theme,
+                "found": len(got.nominated),
+                "compared": got.status not in ("not_compared", "failed"),
+            }
+        )
+        rows = p.segments if add else []
+        picks = [(m, x) for x in got.picks if not _covered(m := best_talk.moment(x), rows)]
+        if not picks:
+            text = best_talk.nothing(got, self.table.file)
+            if got.picks:
+                text = "The conversations that fit best are in the sequence already."
+            self._emit({"kind": "reply", "text": text})
+            return "", True
+        ids = [m["id"] for m, _x in picks]
+        now = [(s["id"], s["start"], s["end"]) for s in p.segments]
+        if now == [(m["id"], m["start"], m["end"]) for m, _x in picks]:
+            text = "The sequence already has the conversations that fit best; I change nothing."
+            self._emit({"kind": "reply", "text": text})
+            return "", True
+        known = {c["id"] for c in self.found}
+        self.found += [m for m, _x in picks if m["id"] not in known]
+        gone = [] if add else list(dict.fromkeys(s["id"] for s in p.segments))
+        edits = [{"op": "remove", "id": i} for i in gone] + [{"op": "add", "id": i} for i in ids]
+        main, problem = self._checked_real(edits, clears=True)
+        if main is None:
+            return self._rejected(
+                problem,
+                f"error: the conversations found could not be put into the sequence: {problem}. "
+                "Tell the user",
+            )
+        for key in ("notes", "ignored", "adjustments"):
+            main.pop(key, None)
+        clips = "add" if add else "replace" if gone else ""
+        said = best_talk.summary(
+            got, len(picks), main["length"], asked, p.target_total, clips, self.table.file
+        )
+        shown = best_talk.card(theme, got, [(m["id"], x) for m, x in picks])
+        event = {"kind": "proposal", **self._numbered("p", said, main), "talk": shown}
+        self._emit({**event, "suggestions": []})
+        return "", True
+
+
+def _covered(m: Mapping[str, Any], rows: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether a clip of ``rows`` already plays the moment ``m``, or most of the shorter one."""
+    return any(
+        r["source"] == m["source"]
+        and overlap(r["start"], r["end"], m["start"], m["end"])
+        > best_talk.COVERED * min(r["end"] - r["start"], m["end"] - m["start"])
+        for r in rows
+    )
 
 
 def _edit_end(

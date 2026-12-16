@@ -265,7 +265,8 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         raise bad(
             f"agree first to send this project's analysis results (moment labels, scores "
             f"and signals, vision descriptions, transcript snippets, file names and times) "
-            f"and, when analyzing, the whole transcripts of its footage to {provider.host}",
+            f"and, when analyzing or when you ask the chat to choose by what is said, the whole "
+            f"transcripts of its footage to {provider.host}",
             409,
         )
     text = body.get("text")
@@ -316,6 +317,7 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         files=chat_files(p),  # names only
         kill_feed=selfcheck.feed_state(events, hl),  # whether kills could be credited
         folder=str(p),  # only a model on this machine is given it (Turn.folder)
+        talk={s: edge_planner(app, p).lines(s) for s in durations},  # best_talk reads it whole
         applied=applied,
         target_total=_target_total(hl),  # a start over rebuilds to it (#1368)
     )

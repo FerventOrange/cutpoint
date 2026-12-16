@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from cutpoint.assistant import context, errtext, lookfor, ranking, watch, words
+from cutpoint.assistant import best_talk, context, errtext, lookfor, ranking, watch, words
 from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.intent import BETWEEN, Intent, fits
 from cutpoint.assistant.providers import is_consent_exempt
@@ -244,21 +244,26 @@ class Prompting(TurnHost):
             ]
             tools = [
                 *listed,
+                *([best_talk.JSON_TOOL] if self._talks else []),
                 *([ranking.JSON_TOOL] if self._styles else []),
                 *([watch.JSON_TOOL] if self._watch else []),
             ]
-        # find_words', look_for's and preview_ranking's rules, then how and when to watch and
-        # how to cut the time asked, after the others and measured with them
+        # find_words', look_for's, best_talk's and preview_ranking's rules, then how and when to
+        # watch and how to cut the time asked, after the others and measured with them
         late = words.RULES
         if self.project.frame_index:
             late += lookfor.rules(bool(self._watch))
         else:
             late += lookfor.unindexed_rules(self.project.index_state or {})
+        if self._talks:
+            late += best_talk.RULES
         after = watch.RULES.replace("{cap}", watch.views(sheets)) if self._watch else ""
         # last: the rules of this turn
         fit = fit_rule(self.intent, context.sequence_length(self.table))
         after += (fit or cut_rule(self.intent)) + output_rule(self.intent)
         after += color_rule(self.intent) + rename_rule(self.intent)
+        if self._leads():
+            after += best_talk.TURN_RULE
 
         counts: list[int] = []  # earlier turns not shown, per build
 
@@ -321,9 +326,21 @@ class Prompting(TurnHost):
         return [n for n in TOOL_NAMES if self._offered(n)]
 
     def _extra(self) -> list[str]:
-        """The per-turn tools offered besides :data:`TOOLS`: ``preview_ranking`` with a style to
-        choose, ``view_moment`` for a model that takes images."""
-        return [*([ranking.NAME] if self._styles else []), *([watch.NAME] if self._watch else [])]
+        """The per-turn tools offered besides :data:`TOOLS`: ``best_talk`` with enough talk,
+        ``preview_ranking`` with a style to choose, ``view_moment`` for a model that takes
+        images."""
+        return [
+            *([best_talk.NAME] if self._talks else []),
+            *([ranking.NAME] if self._styles else []),
+            *([watch.NAME] if self._watch else []),
+        ]
+
+    def _leads(self) -> bool:
+        """Whether the message asks for an edit chosen by what is said: the first
+        :data:`best_talk.LEAD_ROUNDS` rounds offer ``best_talk`` alone, as a small local model
+        else searches the moments, which have only parts of the talk. It can still answer in
+        text."""
+        return self._talks and self.intent.by_talk is not None and not self.intent.advice
 
     def _tools(self, closing: bool = False) -> list[dict[str, Any]]:
         """The tools of a request; the closing round offers only ``propose_edit`` (a list that
@@ -334,16 +351,20 @@ class Prompting(TurnHost):
         if context.credited(self.table):  # find_moments with its credited filter
             name = FIND_CREDITED["function"]["name"]
             base = [FIND_CREDITED if t["function"]["name"] == name else t for t in base]
+        if self._talks:
+            base.append(best_talk.TOOL)
         if self._styles:  # this turn's styles are the enum of its style
             base.append(ranking.tool([n for n, _ in self._styles]))
         return [*base, watch.TOOL] if self._watch else base
 
-    def _schema(self, closing: bool = False) -> dict[str, Any]:
+    def _schema(self, closing: bool = False, lead: bool = False) -> dict[str, Any]:
         if not closing and not self._extra() and self._names() == TOOL_NAMES:
             return JSON_SCHEMA
         names = [*self._names(), *self._extra(), "reply"]
         if closing:
             names = [FINAL_TOOL, "reply"]
+        elif lead:
+            names = [best_talk.NAME, "reply"]
         props = {**JSON_SCHEMA["properties"], "tool": {"type": "string", "enum": names}}
         return {**JSON_SCHEMA, "properties": props}
 

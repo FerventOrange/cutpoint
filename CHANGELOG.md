@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- AI Chat makes an edit from what people say: ask for a theme, or the best conversations, and it reads the whole transcript and proposes whole conversations (#1870).
+
 ### Fixed
 
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).

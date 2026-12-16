@@ -8,9 +8,9 @@ provider reports JSON-schema output (Ollama's ``format``, an OpenAI-compatible
 :data:`JSON_ONLY` (Anthropic, the subscriptions), as the dialogue reader of
 :mod:`cutpoint.events.dialogue` asks. The model reads every role (schema 5, #1787): the length,
 a window, a change or a share of the length, the time taken off and where, a shorter or longer
-length with no amount (schema 6, #1833), a clip's length, a range kept or cut, the pauses, the
-export and the names; it copies numbers and does no sums, code checks them and the turn
-builds the ops. :func:`parse` keeps a valid reply, a field left out read as unread; anything
+length with no amount (schema 6, #1833), an edit chosen by what is said (schema 7, #1870), a
+clip's length, a range kept or cut, the pauses, the export and the names; it copies numbers and
+does no sums, code checks them and the turn builds the ops. :func:`parse` keeps a valid reply, a field left out read as unread; anything
 else, an error, the deadline (:data:`LOCAL_DEADLINE_S`, :data:`HOSTED_DEADLINE_S`) or a
 cancelled turn gives None, and the turn reads the message with the regexes alone
 (:meth:`cutpoint.assistant.intent.Intent.from_regex`); :func:`cutpoint.assistant.intent.merge`
@@ -41,7 +41,7 @@ from cutpoint.utils import json_object
 logger = logging.getLogger(__name__)
 
 # bump when the SCHEMA changes or a cached reading would mean something else (the cache key)
-INTENT_VERSION = 6
+INTENT_VERSION = 7
 LOCAL_DEADLINE_S = 25.0  # an Ollama on this machine
 HOSTED_DEADLINE_S = 15.0  # every other model: hosted, or on another machine
 MAX_TARGET_S = 36000.0  # a longer target is read as this (10 h)
@@ -55,6 +55,7 @@ CHANGE_FROM = ("any", START, END)
 DIRECTIONS = ("none", "shorter", "longer")
 RANGE_ACTIONS = ("none", "keep", "cut")
 PAUSES = ("none", "dead_air", "every_pause")
+BY_TALK = ("none", "new", "add", "kept")
 NUMBERS = (
     "target_seconds",
     "max_seconds",
@@ -73,6 +74,7 @@ CHOICES: dict[str, tuple[str, ...]] = {
     "length_direction": DIRECTIONS,
     "range_action": RANGE_ACTIONS,
     "pauses": PAUSES,
+    "by_talk": BY_TALK,
 }
 FIELDS = (
     "v",
@@ -88,6 +90,7 @@ FIELDS = (
     "range_from",
     "range_to",
     "pauses",
+    "by_talk",
     *FLAGS,
 )
 _TYPES: dict[str, dict[str, Any]] = {
@@ -133,6 +136,7 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - remove: it asks to take whole clips out or replace them; taking time off (trim, shorten, a range, pauses) is not remove. clear: it asks to empty the whole sequence or start over.
 - mix: it asks to mix in, break up, alternate or spread one kind of moment between others. A word for how often something happens ("the audio occasionally cuts out") is no mix.
 - dialogue: it asks for talk, conversation, banter or commentary moments.
+- by_talk: new when it asks to make a video, a highlight or a set of clips chosen by what people say in them: what they talk about, how they say it or the mood of the talk, or the best of the talk. add when it asks to add clips chosen so to the ones already there. kept when the clips to choose from are the ones in the video now: some of them stay and the others go. Else none: a request about what is in the video now (to cut out, shorten, move or remove a clip or a thing that was said, or to keep only one kind of its clips), to find one thing that was said, to change only the length, order, sound or look, or a question.
 - color: it asks to fix or change the picture's colors. output: it asks to set or turn off an export setting (vertical 9:16, captions or subtitles, smart tails, loudness, transitions or fades between clips, a platform format such as shorts, reels or tiktok). rename: it asks to name or rename clips.
 Anything the message says it does not want is false, none or null.
 Examples:
@@ -191,6 +195,10 @@ Examples:
             {"edit": True, "color": True, "rename": True},
         ),
         ("短くして、だいたい40秒で", {"target_seconds": 40, "edit": True}),
+        (
+            "make a 4 minute video of the best things they say",
+            {"target_seconds": 240, "edit": True, "dialogue": True, "by_talk": "new"},
+        ),
     ]
 )
 # Added for a provider that cannot constrain its reply to SCHEMA.
@@ -279,6 +287,11 @@ def parse(reply: Any) -> Intent | None:
     where = got["change_from"] if cut is not None and got["change_from"] != "any" else None
     pauses = got["pauses"]
     flags = {FLAG_FIELDS.get(name, name): got[name] for name in FLAGS}
+    by_talk = got["by_talk"] if got["by_talk"] in ("new", "add") else None
+    if target is not None and not got["dialogue"] and "dialogue" not in unread:
+        by_talk = (
+            None  # a length and nothing about the talk: the length tools' (tk-news-best-2-min)
+        )
     return Intent(
         target,
         length_bound=bound,
@@ -296,6 +309,7 @@ def parse(reply: Any) -> Intent | None:
         every_pause=pauses == "every_pause",
         shorter=got["length_direction"] == "shorter",
         longer=got["length_direction"] == "longer",
+        by_talk=by_talk,
         unread=unread,
         **flags,
     )

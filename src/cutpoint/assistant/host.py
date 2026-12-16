@@ -50,13 +50,32 @@ class TurnHost(Protocol):
     _unsure: set[str]
     _styles: list[tuple[str, str]]
     _current: str
+    _talks: bool  # best_talk is offered
+    progress: dict[str, Any] | None  # how far a long tool is, for the page
+    status: str
 
     def _emit(self, event: dict[str, Any]) -> bool:
         """Add ``event`` to the turn (``Turn._emit``)."""
         ...
 
+    def _checked_real(self, mapped: Any, clears: bool = False) -> tuple[dict[str, Any] | None, str]:
+        """Ops with real ids applied to the sequence (``Proposing._checked_real``)."""
+        ...
+
+    def _rejected(self, reason: str, result: str) -> tuple[str, bool]:
+        """Tell the model ``result`` and the page ``reason`` (``Proposing._rejected``)."""
+        ...
+
+    def _numbered(self, kind: str, summary: str, checked: dict[str, Any]) -> dict[str, Any]:
+        """A checked proposal with its id (``Proposing._numbered``)."""
+        ...
+
     def _names(self) -> list[str]:
         """The names of the tools offered (``Prompting._names``)."""
+        ...
+
+    def _leads(self) -> bool:
+        """Whether the first rounds offer ``best_talk`` alone (``Prompting._leads``)."""
         ...
 
     def _extra(self) -> list[str]:

@@ -509,7 +509,7 @@ def test_an_add_asked_in_english_is_read(text: str, asked: bool) -> None:
 
 
 class _Direction:
-    """An intent reader that reads every message as the reply ``fields`` of schema 6 (#1833)."""
+    """An intent reader that reads every message as the reply ``fields`` (#1833)."""
 
     def __init__(self, **fields: Any) -> None:
         self.fields = fields

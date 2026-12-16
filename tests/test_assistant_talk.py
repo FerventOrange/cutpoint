@@ -47,6 +47,7 @@ class Model:
         self.spans, self.fit = spans, fit
         self.context_tokens, self.schema, self.replies = context, schema, replies
         self.asked: list[tuple[str, str, str]] = []  # (step, system prompt, user message)
+        self.schemas: dict[str, Any] = {}  # step -> the schema sent last
 
     def capabilities(self) -> Capabilities:
         return Capabilities(True, self.schema)
@@ -66,10 +67,12 @@ class Model:
                 ("Each line says", "themes"),
                 ("You choose between", "compare"),
                 ("You check where", "edges"),
+                ("You read one exchange", "inside"),
             )
             if prompt.startswith(start)
         )
         self.asked.append((step, prompt, body))
+        self.schemas[step] = schema
         reply = self.replies[step](body) if step in self.replies else getattr(self, step)(body)
         return Reply(reply if isinstance(reply, str) else json.dumps(reply))
 
@@ -85,6 +88,9 @@ class Model:
         return {"themes": ["the found theme"]}
 
     def edges(self, _body: str) -> dict[str, Any]:
+        return {"exchanges": []}
+
+    def inside(self, _body: str) -> dict[str, Any]:
         return {"exchanges": []}
 
     def compare(self, body: str) -> dict[str, Any]:
@@ -274,7 +280,36 @@ def test_pick_by_length() -> None:
     assert talk.pick(ranked, None, 115.0) == [0, 2]  # no length asked for: strong only
     assert talk.pick(ranked, None, None) == [0, 1, 2]
     assert talk.pick(ranked, 50.0, None) == [0]  # the best alone is longer: whole, and alone
+    assert talk.pick(ranked, 29.0, None) == [2]  # over twice the length: passed over
+    assert talk.pick(ranked, None, 29.0) == [2]  # or the target
+    assert talk.pick(ranked, 20.0, None, 46.0) == [0]  # 20 to 46 s asked for: twice the 46
+    assert talk.pick(ranked, 9.0, None) == []
     assert talk.pick(ranked[3:], None, 100.0) == []
+
+
+def test_a_short_result_gets_the_next_strong_one_over_the_target() -> None:
+    """Measured: 9.9 s proposed for a usual 90 s, the next strong one had 103 s."""
+    ranked: list[tuple[talk.Fit | None, float]] = [
+        ("strong", 10.0),
+        ("strong", 175.0),
+        ("strong", 100.0),
+        ("strong", 95.0),
+        ("partly", 20.0),
+    ]
+    # 185 s in all would be over twice the 90; one more is enough
+    assert talk.pick(ranked, None, 90.0) == [0, 2]
+    assert talk.pick([("strong", 30.0), ("strong", 100.0)], None, 90.0) == [0]  # a third has it
+    assert talk.pick([ranked[0], ranked[4]], None, 90.0) == [0]  # never a partly one
+    two: list[tuple[talk.Fit | None, float]] = [("strong", 10.0), ("strong", 100.0)]
+    assert talk.pick(two, 80.0, None) == [0]  # a length asked for: at most 25% over, as before
+
+
+def test_the_comparison_asks_for_every_exchange(tmp_path: Path) -> None:
+    """qwen3.5:9b gave an empty ranking in 25 of 113 replies, which no schema forbade."""
+    model = Model([(5, 10), (20, 25), (40, 45)])
+    read(tmp_path, model)
+    ranking = model.schemas["compare"]["properties"]["ranking"]
+    assert (ranking["minItems"], ranking["maxItems"]) == (3, 3)
 
 
 def test_the_next_best_may_go_a_little_over_the_length() -> None:
@@ -286,8 +321,49 @@ def test_the_next_best_may_go_a_little_over_the_length() -> None:
 
 
 def test_a_best_one_longer_than_the_length_stays_whole(tmp_path: Path) -> None:
-    got = read(tmp_path, Model([(5, 34)]), length=60.0)
+    got = read(tmp_path, Model([(5, 34)]), length=150.0)
     assert (times(got.picks), got.seconds, got.over_length) == ([(50, 350)], 300.0, True)
+    assert (got.too_long, got.inside) == (0, None)
+
+
+def test_one_over_twice_the_length_is_passed_over(tmp_path: Path) -> None:
+    """Measured: a 13:49 pick for a project with a usual 1:30."""
+    model = Model([(5, 34), (40, 45)])
+    for asked in ({"length": 60.0}, {"target": 60.0}):
+        got = read(tmp_path, model, **asked)
+        assert (times(got.picks), got.too_long, got.inside) == ([(400, 460)], 1, None)
+    assert "inside" not in model.steps()
+    assert times(read(tmp_path, model).picks) == [(50, 350), (400, 460)]  # no length, no limit
+
+
+def test_ends_that_make_a_pick_too_long_pass_it_over(tmp_path: Path) -> None:
+    model = Model([(5, 10)], edges=lambda _b: {"exchanges": [entry(2, 14) | {"id": 1}]})
+    got = read(tmp_path, model, length=40.0)
+    assert (got.status, got.picks, got.too_long) == ("too_long", (), 1)
+
+
+def test_when_all_are_too_long_a_shorter_one_inside_is_used(tmp_path: Path) -> None:
+    """The first one named that is short enough and inside the exchange; the prompt gives
+    the lines to aim for and the most, never a time."""
+    named = [entry(5, 34), entry(2, 8), entry(12, 20, "Shorter"), entry(22, 24)]
+    model = Model([(5, 34)], inside=lambda _b: {"exchanges": named})
+    got = read(tmp_path, model, length=60.0)
+    assert (got.status, times(got.picks), got.picks[0].title) == ("picked", [(120, 210)], "Shorter")
+    assert (got.inside, got.too_long, got.over_length) == (300.0, 0, True)
+    prompt = next(p for step, p, _b in model.asked if step == "inside")
+    assert "closest to 6 lines" in prompt and "more than 12 lines" in prompt
+    assert LINE_ID.findall(model.bodies("inside")[0]) == [str(n) for n in range(5, 35)]
+
+
+def test_without_a_shorter_one_inside_the_next_is_looked_into(tmp_path: Path) -> None:
+    def inside(body: str) -> Any:
+        return {"exchanges": [entry(45, 48)] if "\n45: " in body else []}
+
+    model = Model([(0, 20), (40, 59)], inside=inside)
+    got = read(tmp_path, model, target=60.0)
+    assert (times(got.picks), got.inside, got.too_long) == ([(450, 490)], 200.0, 1)
+    got = read(tmp_path, Model([(0, 20), (40, 59)]), target=60.0)
+    assert (got.status, got.picks, got.too_long, got.inside) == ("too_long", (), 2, None)
 
 
 def test_picks_are_in_footage_order_with_their_rank(tmp_path: Path) -> None:

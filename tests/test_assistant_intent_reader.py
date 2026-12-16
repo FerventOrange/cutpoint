@@ -151,6 +151,15 @@ PARSED = [
     (answer(pauses="every_pause"), Intent(every_pause=True)),
     (answer(output=True, edit=True), Intent(output=True, edit=True)),
     (answer(rename=True), Intent(renames=True)),
+    (answer(by_talk="new"), Intent(by_talk="new")),
+    (answer(by_talk="add"), Intent(by_talk="add")),
+    (answer(by_talk="kept", edit=True), Intent(edit=True)),  # of the clips already there
+    # a length is for the length tools, unless the message is about the talk
+    (answer(by_talk="new", target_seconds=120), Intent(120)),
+    (
+        answer(by_talk="new", target_seconds=120, dialogue=True),
+        Intent(120, dialogue=True, by_talk="new"),
+    ),
     # a shorter or longer length with no amount (#1833)
     (answer(length_direction="shorter", edit=True), Intent(edit=True, shorter=True)),
     (answer(length_direction="longer"), Intent(longer=True)),
@@ -240,6 +249,7 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "range_from",
         "range_to",
         "pauses",
+        "by_talk",
         *FLAGS,
     }
     assert set(SCHEMA["required"]) == set(SCHEMA["properties"]) == want
@@ -250,7 +260,7 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
     assert props["range_action"]["enum"] == ["none", "keep", "cut"]
     assert props["pauses"]["enum"] == ["none", "dead_air", "every_pause"]
     assert props["length_direction"]["enum"] == ["none", "shorter", "longer"]
-    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 6
+    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 7
     assert SCHEMA["additionalProperties"] is False
 
 
@@ -356,6 +366,7 @@ MERGED = [
     (Intent(), Intent(output=True), Intent(output=True)),
     # the roles: the model's value stands, its "none" too (#1787)
     (Intent(renames=True), Intent(), Intent()),
+    (Intent(), Intent(by_talk="new"), Intent(by_talk="new")),
     (Intent(tightens=True), Intent(every_pause=True), Intent(every_pause=True)),
     (Intent(clip_seconds=5), Intent(), Intent()),
     (Intent(keep_range=(120, 180)), Intent(), Intent()),

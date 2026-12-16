@@ -1599,6 +1599,8 @@ class Intent:
       whole edit asked with no amount (an amount makes a target); ``longer`` (the model's) a
       longer one, read but used by nothing yet.
     - ``output`` (:func:`outputs`) and ``renames`` (:func:`renames`): an export setting, names.
+    - ``by_talk`` (the model's alone, #1870): clips chosen by what is said, for ``best_talk``:
+      ``new`` for an edit of them, ``add`` to add them to the sequence, None otherwise.
 
     ``remove`` and ``clear`` unlock the removal guards; ``clear_model`` is a clear the model read
     and the regexes did not: it never lets the model's own proposal remove every clip, but code
@@ -1636,6 +1638,7 @@ class Intent:
     clear_model: bool = False
     shorter: bool = False
     longer: bool = False
+    by_talk: str | None = None
     unread: tuple[str, ...] = ()  # sorted; a tuple, so the intent stays JSON-friendly
 
     def with_length(self, length: float) -> Intent:
@@ -1737,7 +1740,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     beside the regexes' shorter leaves both set; :func:`asks_shorter` is false whenever the
     message says "longer", so the two do not meet in practice. The exceptions:
 
-    - mix: the model's alone (#1478);
+    - mix and by_talk: the model's alone (#1478, #1870);
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
       model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
       when the regexes read an export or color setting and no advice, the model's advice does not
@@ -1830,4 +1833,5 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         clear_model=not regex.clear and model.clear and not off,
         shorter=regex.shorter or model.shorter,
         longer=longer,
+        by_talk=model.by_talk,
     )

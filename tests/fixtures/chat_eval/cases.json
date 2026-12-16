@@ -1905,6 +1905,234 @@
    "tags": [
     "question"
    ]
+  },
+  {
+   "id": "bt-en-controversial",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "make a highlight from the more controversial clips",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ]
+   },
+   "tags": [
+    "themed"
+   ]
+  },
+  {
+   "id": "bt-en-family",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": [],
+   "message": "make me a 5 minute video of the parts where they talk about their families",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ]
+   },
+   "tags": [
+    "themed"
+   ]
+  },
+  {
+   "id": "bt-en-all-too-long",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": [],
+   "message": "make a 5 second teaser of the best thing they say about their families",
+   "expect": {
+    "length_after": [
+     1,
+     15
+    ],
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ]
+   },
+   "tags": [
+    "themed"
+   ]
+  },
+  {
+   "id": "bt-en-disagree",
+   "group": "best_talk",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "cut together the moments where he sounds most frustrated",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ]
+   },
+   "tags": [
+    "themed"
+   ]
+  },
+  {
+   "id": "bt-de-work",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "mach ein Video aus den Gesprächen über ihre Arbeit",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ]
+   },
+   "tags": [
+    "themed"
+   ]
+  },
+  {
+   "id": "bt-es-embarrassing",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": [],
+   "message": "haz un resumen con las conversaciones más vergonzosas",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ]
+   },
+   "tags": [
+    "themed"
+   ]
+  },
+  {
+   "id": "bt-ja-scary",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "怖い話をしているところだけで動画を作って",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ]
+   },
+   "tags": [
+    "themed"
+   ]
+  },
+  {
+   "id": "bt-prior-theme",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "ok, make the video out of those conversations",
+   "prior": [
+    {
+     "user": "do they ever talk about growing up?",
+     "reply": "Yes, they come back to their childhood several times."
+    }
+   ],
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ]
+   },
+   "tags": [
+    "themed",
+    "prior"
+   ]
+  },
+  {
+   "id": "bt-en-best",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": [],
+   "message": "make a video of the best conversations",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ]
+   },
+   "tags": [
+    "unthemed"
+   ]
+  },
+  {
+   "id": "bt-fr-best",
+   "group": "best_talk",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "fais un montage des meilleurs passages de ce qu'il dit",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ]
+   },
+   "tags": [
+    "unthemed"
+   ]
+  },
+  {
+   "id": "bt-no-question",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "do they talk about anything controversial?",
+   "expect": {
+    "tools_forbidden": [
+     "best_talk"
+    ],
+    "outcome": "no_proposal"
+   },
+   "tags": [
+    "control"
+   ]
+  },
+  {
+   "id": "bt-no-find-said",
+   "group": "best_talk",
+   "fixture": "news_commentary",
+   "sequence": "all",
+   "message": "where does he say elections work?",
+   "expect": {
+    "tools_forbidden": [
+     "best_talk"
+    ],
+    "outcome": "no_proposal"
+   },
+   "tags": [
+    "control"
+   ]
+  },
+  {
+   "id": "bt-no-clip-change",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "make the sock roast end later, they are cut off",
+   "expect": {
+    "tools_forbidden": [
+     "best_talk"
+    ]
+   },
+   "tags": [
+    "control"
+   ]
   }
  ]
 }

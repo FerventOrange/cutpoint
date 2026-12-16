@@ -70,7 +70,8 @@ Trust boundaries:
   the user agrees once for it (``POST /api/assistant/consent``, an ``assistant-v3:`` key kept in
   ``config.json``); nor is its model list asked for (``GET /api/assistant/models``) before that
   and without a key. That consent also covers the whole transcripts ``cutpoint analyze`` sends to
-  a hosted chat model for its dialogue reader (:mod:`cutpoint.events.dialogue`). The Vision role's
+  a hosted chat model for its dialogue reader (:mod:`cutpoint.events.dialogue`) and those the
+  chat's ``best_talk`` tool reads (:mod:`cutpoint.assistant.talk`). The Vision role's
   hosted provider has its own consent (``role: vision``, a
   ``vision-v2:`` key): agreeing for one role never covers the other, and an unprefixed key from an
   older version covers neither.
