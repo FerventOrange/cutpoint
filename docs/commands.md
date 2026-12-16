@@ -392,8 +392,8 @@ by hand, `hud_presets` (you may have calibrated them), unknown files and folders
 is or holds a source video of any project. A final or a clips folder with a video that another
 project finds in its source folder stays too, and so do all finals and clips while another
 project's files are damaged and do not tell its sources: the dialog names that project and says
-why. Repair or remove that project's folder first, then delete this one; otherwise these videos
-stay and you must remove them by hand. Previews in `ui/` go, unless a project recorded them as a
+why. Repair or remove the folder of each, or close the program that holds a locked file, then
+delete this one; otherwise these videos stay and you must remove them by hand. Previews in `ui/` go, unless a project recorded them as a
 source. The project folder is removed only once it is empty. A
 symlink or junction is never followed, and your source videos are never touched. The files go to
 the Recycle Bin / Trash. On Windows Cutpoint first checks that the Recycle Bin of the drive will

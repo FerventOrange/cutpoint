@@ -320,10 +320,12 @@ def _any_style(argv: list[str]) -> list[str]:
     for i, arg in enumerate(argv):
         if arg == "--":
             break
-        if arg.startswith("--style="):
-            out[i] = f"--style={ACTION_CAM}"
-        elif arg == "--style" and i + 1 < len(argv):
-            out[i + 1] = ACTION_CAM
+        name, eq, _ = arg.partition("=")
+        if len(name) > 2 and "--style".startswith(name):  # argparse takes a short spelling too
+            if eq:
+                out[i] = f"{name}={ACTION_CAM}"
+            elif i + 1 < len(argv):
+                out[i + 1] = ACTION_CAM
     return out
 
 
@@ -465,6 +467,7 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
         who = str(meta.get("name") or d.name)
         if broken and d != deleting:
             shown = who if who == d.name else f"{who} (folder {d.name})"
+            shown = " ".join(shown.split()).encode("utf-8", "replace").decode()
             found.unknown.append(f"project {shown}: its {broken}")
         st = hl.get("settings")
         st = st if isinstance(st, dict) else {}

@@ -99,7 +99,7 @@ test('damaged projects are named once above what stays, with what to do', async 
   assert.match(text, /made for this project to the Recycle Bin or Trash/);
   assert.match(text, /project P7 \(folder p-7\): its highlights\.json cannot be read\n {2}and 112 more\n/);
   assert.ok(!/project P8/.test(text));
-  const advice = "Repair or remove that project's folder first, then delete this one; otherwise these videos stay and you must remove them by hand.";
+  const advice = "Repair or remove the folder of each, or close the program that holds a locked file, then delete this one; otherwise these videos stay and you must remove them by hand.";
   assert.ok(text.indexOf(advice) > text.indexOf('and 112 more'));
   assert.ok(text.indexOf(advice) < text.indexOf('These stay in the project folder:'));
 });

@@ -1161,6 +1161,31 @@ def test_finals_and_clips_stay_while_another_project_is_damaged(
     assert sorted(f.name for f in p.iterdir()) == ["clips", *FINALS]  # caches and the rest went
 
 
+def test_a_damaged_project_with_an_odd_name_still_opens_the_dialog(ui_client: TestClient) -> None:
+    make()
+    name = "Bad\udcff\nname"  # not valid Unicode, and a line break
+    q = ui.projects_dir() / "other"
+    write(q / "ui" / "meta.json", json.dumps({"name": name}))
+    write(q / "highlights.json", "{")
+    res = ui_client.get("/api/projects/trip/delete-plan")
+    assert res.status_code == 200
+    assert res.json()["damaged"] == [
+        "project Bad? name (folder other): its highlights.json cannot be read"
+    ]
+
+
+def test_a_damaged_project_in_a_folder_that_is_not_valid_unicode(ui_client: TestClient) -> None:
+    make()
+    q = Path(os.fsdecode(os.fsencode(ui.projects_dir()) + b"/bad\xff"))
+    try:
+        write(q / "highlights.json", "{")
+    except OSError:
+        pytest.skip("this system cannot make such a folder name")
+    res = ui_client.get("/api/projects/trip/delete-plan")
+    assert res.status_code == 200
+    assert res.json()["damaged"] == ["project bad?: its highlights.json cannot be read"]
+
+
 def test_videos_a_damaged_project_may_use_are_listed_before_files_added_by_hand() -> None:
     p = make()
     write(p / "clips" / "000.mp4")
@@ -1269,6 +1294,8 @@ def test_a_damaged_project_can_be_deleted(ui_client: TestClient, file: str) -> N
         # a style deleted since
         (["analyze", "trip/final.mp4", "--style", "gone"], ["final.mp4"]),
         (["edit", "--style=gone", "trip/final.mp4"], ["final.mp4"]),
+        (["analyze", "trip/final.mp4", "--styl", "gone"], ["final.mp4"]),
+        (["edit", "--sty=gone", "trip/final.mp4"], ["final.mp4"]),
     ],
 )
 @pytest.mark.parametrize("status", ["interrupted", "running"])
