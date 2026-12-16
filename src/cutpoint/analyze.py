@@ -74,6 +74,7 @@ from cutpoint.ffmpeg_utils import (
     READ_PROBE_S,
     MediaInfo,
     ProgressResult,
+    ends_unsure,
     extract_audio,
     mix_cut,
     momentary_loudness,
@@ -555,17 +556,21 @@ def _audio_clock(
             _purge_audio(src, cdir, why)
             return
     cut = mix_cut(info, tracks, offset)
+    read = None
+    if not cut and ends_unsure(info, tracks):
+        read = track_starts(info, tracks)
+        cut = mix_cut(info, tracks, offset, read[0]) if read[1] else 0.0
     if cut:
         why = f"may lack up to {cut:.1f} s of one audio track's sound after another one ended"
         _purge_audio(src, cdir, why)
         return
     judged = isinstance(version, int) and version >= 3
     starts_read = isinstance(version, int) and version >= 4
-    lost = 0.0 if starts_read else _offset_lost(info, offset, tracks, judged=judged)
+    lost = 0.0 if starts_read else _offset_lost(info, offset, tracks, judged=judged, read=read)
     if lost:
         _purge_audio(src, cdir, f"put an audio track {lost:.2f} s early (it starts later)")
         return
-    if lost is None:
+    if lost is None or (read is not None and not read[1]):
         return
     _write_clock(cdir)
 
@@ -590,19 +595,25 @@ def _delay_lost(src: Path, info: MediaInfo, cdir: Path) -> float:
 
 
 def _offset_lost(
-    info: MediaInfo, offset: float, tracks: Sequence[int] | None, *, judged: bool = False
+    info: MediaInfo,
+    offset: float,
+    tracks: Sequence[int] | None,
+    *,
+    judged: bool = False,
+    read: tuple[tuple[float, ...], bool] | None = None,
 ) -> float | None:
     """How far (s) an analysis WAV of ``info`` read from ``offset``, made before
     :data:`CLOCK_VERSION` 3, put a track it mixes early: the mix lined its ``tracks`` (None:
     every track) up at their first samples, so a track that starts :data:`CLOCK_DELAY_S` or more
     after another one lost that delay (#1724); 0 otherwise, one track included. When the
-    reported starts show no delay, the true ones are read (:func:`track_starts`, #1878).
+    reported starts show no delay, the true ones are read (:func:`track_starts`, #1878), or
+    taken from ``read``, its result.
     ``judged``: version 3 already judged the WAV by the reported starts, so a delay they show
     is not lost. None: no delay found, but a start could not be read."""
     lost = _starts_apart(info.astarts, offset, tracks)
     if lost:
         return 0.0 if judged else lost
-    starts, complete = track_starts(info, tracks)
+    starts, complete = track_starts(info, tracks) if read is None else read
     lost = _starts_apart(starts, offset, tracks)
     return lost if lost or complete else None
 

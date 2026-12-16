@@ -505,7 +505,8 @@ class MediaInfo:
     # when a stream has no duration (MKV).
     audio_duration: float | None = None
     # End of each audio stream (s, from the container start), in track order: None for a
-    # stream without a duration (an MKV's ``DURATION`` tag counts, #1637); empty without audio.
+    # stream without a duration (in an MKV only the ``DURATION`` tag counts, #1637); empty
+    # without audio. In an MPEG-TS/PS it may be the container's end (:func:`ends_unsure`).
     audio_ends: tuple[float | None, ...] = ()
     # ffprobe's color tags of the video stream (``color_transfer``, ``color_primaries``,
     # ``color_space``, ``color_range``); None when untagged or "unknown".
@@ -666,9 +667,12 @@ def _probe(path: Path) -> MediaInfo:
     )
     known = [e for e in a_ends if e is not None]
     audio_duration = max(known) if audios and len(known) == len(audios) else None
-    # an MKV's stream tags end only the read check's audio, not ``audio_duration`` (#1637)
+    # an MKV's stream tags end only the read check's audio, not ``audio_duration`` (#1637); a
+    # duration ffprobe gives there is the container's, of a track it saw no packet of (#1917)
+    container = str(data.get("format", {}).get("format_name") or "")
+    mkv = container.split(",")[0] == "matroska"
     a_ends = tuple(
-        e if e is not None else _mkv_stream_end(s, duration, f_start)
+        e if e is not None and not mkv else _mkv_stream_end(s, duration, f_start)
         for e, s in zip(a_ends, audios, strict=True)
     )
     rotation = stream_rotation(video)
@@ -696,7 +700,7 @@ def _probe(path: Path) -> MediaInfo:
         color_range=_color_tag(video, "color_range"),
         vstart=float(video.get("start_time") or f_start) - f_start,
         fstart=f_start,
-        container=str(data.get("format", {}).get("format_name") or ""),
+        container=container,
         astart=min(a_starts, default=0.0),
         astarts=a_starts,
         vindex=int(video.get("index") or 0),
@@ -936,12 +940,31 @@ def track_starts(
 SAME_END_S = 0.5
 
 
-def mix_cut(info: MediaInfo, tracks: Sequence[int] | None = None, offset: float = 0.0) -> float:
+def ends_unsure(info: MediaInfo, tracks: Sequence[int] | None = None) -> bool:
+    """Whether :func:`mix_cut` needs the true starts of ``tracks`` (None: all): in an MPEG-TS/PS,
+    ffprobe reports a track it saw no packet of as long as the container. The first track's end
+    does not matter: the container's is its worst case."""
+    spans = list(zip(info.astarts, info.audio_ends, strict=False))
+    picked = [i for i in (range(len(spans)) if tracks is None else tracks) if i < len(spans)]
+    return ts_clock(info) and any(
+        start < SAME_START_S and end is not None and abs(end - info.duration) < 0.01
+        for start, end in (spans[i] for i in picked[1:])
+    )
+
+
+def mix_cut(
+    info: MediaInfo,
+    tracks: Sequence[int] | None = None,
+    offset: float = 0.0,
+    starts: Sequence[float] | None = None,
+) -> float:
     """How much sound (s) a mix of the audio ``tracks`` of ``info`` (None: all) read from
     ``offset`` may lack when it was made before #1917: what the first track has after the
     earliest end of another one; 0 below :data:`SAME_END_S` and for fewer than two tracks. A
     track whose end ffprobe does not tell (an MKV that was not finalised, an MPEG-PS) may have
-    ended anywhere, so it counts as the worst case."""
+    ended anywhere, so it counts as the worst case. ``starts``: the true starts
+    (:func:`track_starts`). An MPEG-TS/PS track that starts later than reported has a made-up
+    end (:func:`ends_unsure`): it may have ended as soon as it started."""
     ends = info.audio_ends
     picked = [i for i in (range(len(ends)) if tracks is None else tracks) if i < len(ends)]
     if len(picked) < 2:
@@ -949,6 +972,11 @@ def mix_cut(info: MediaInfo, tracks: Sequence[int] | None = None, offset: float 
     first = ends[picked[0]]
     last = info.duration if first is None else first
     others = [ends[i] for i in picked[1:]]
+    if starts is not None and ts_clock(info):
+        late = [starts[i] - info.astarts[i] >= SAME_START_S for i in picked[1:]]
+        others = [
+            starts[i] if moved else e for i, e, moved in zip(picked[1:], others, late, strict=True)
+        ]
     cut = last - max(offset, min(offset if e is None else e for e in others))
     return cut if cut >= SAME_END_S else 0.0
 

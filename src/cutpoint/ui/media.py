@@ -291,7 +291,8 @@ class Media:
         self.still_color: dict[str, str] = {}
         # keys of sources whose audio tracks start PROXY_TRACK_OFFSET_S or more apart (#1724)
         self.offset_tracks: set[str] = set()
-        # keys of sources not among them only because a track's start could not be read (#1878)
+        # keys of sources with a track whose start could not be read (#1878): they may belong in
+        # offset_tracks and, in an MPEG-TS/PS, in cut_mixes
         self.unread_starts: set[str] = set()
         # keys of sources whose proxies and envelope made before #1917 may lack the sound of the
         # first audio track after another one ended (mix_cut)
@@ -355,9 +356,9 @@ class Media:
                 starts, complete = track_starts(i)
             if _tracks_apart(starts):
                 self.offset_tracks.add(key)
-            elif not complete:
+            if not complete:
                 self.unread_starts.add(key)
-            if mix_cut(i):
+            if mix_cut(i, starts=starts if complete else None):
                 self.cut_mixes.add(key)
             self.fragmented[str(real)] = ok and fragmented_mp4(real)
             self.probed[key] = (ok, i.duration, i.audio_streams, "" if ok else color)
@@ -375,24 +376,29 @@ class Media:
         also with a mark for a source whose audio tracks start apart, whose proxies made before
         #1724 lost a track's delay, and one for a source whose first track outlasts another,
         whose proxies made before #1917 may lack its sound from there. Never runs ffprobe."""
-        return self._tagged_key(key, key in self.offset_tracks) if key else key
+        if not key:
+            return key
+        return self._tagged_key(key, key in self.offset_tracks, key in self.cut_mixes)
 
-    def _tagged_key(self, key: str, apart: bool) -> str:
-        """:meth:`_proxy_key` of a source whose audio tracks start ``apart`` or not."""
+    def _tagged_key(self, key: str, apart: bool, cut: bool) -> str:
+        """:meth:`_proxy_key` of a source that is one of ``offset_tracks`` (``apart``) and of
+        ``cut_mixes`` (``cut``) or not."""
         res = self.probed.get(key)
         tag = (res[3] if res else "") + ("|tracks-clock" if apart else "")
-        tag += "|tracks-end" if key in self.cut_mixes else ""
+        tag += "|tracks-end" if cut else ""
         if not tag:
             return key
         return hashlib.sha1(f"{key}|{tag}".encode()).hexdigest()[:16]
 
     def _kept_keys(self, key: str | None) -> set[str]:
         """The keys whose proxies a cleanup keeps for a source: its :meth:`_proxy_key` and, when
-        its tracks' starts could not be read, the one it has if they start apart (#1878)."""
+        its tracks' starts could not be read, every one it may have once they are (#1878)."""
         if not key:
             return set()
-        late = {self._tagged_key(key, True)} if key in self.unread_starts else set()
-        return {self._proxy_key(key)} | late
+        if key not in self.unread_starts:
+            return {self._proxy_key(key)}
+        both = (False, True)
+        return {self._tagged_key(key, apart, cut) for apart in both for cut in both}
 
     def _lookup(
         self, real: Path, key: str | None = None
