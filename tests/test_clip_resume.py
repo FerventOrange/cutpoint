@@ -348,6 +348,20 @@ def test_a_clip_with_a_read_error_is_exported_again(home, monkeypatch):
     assert second.encoded == ["001_a.mp4", "003_c.mp4", "004_d.mp4"]
 
 
+def test_clips_finished_under_an_older_version_are_exported_again(home, monkeypatch):
+    """Version 1: a clip may mix the audio track that ends early, not its longer copy (#1889)."""
+    project = _project(home)
+    _Encoder(monkeypatch, stop_at="003_c.mp4")
+    assert _clips(project) == 130
+    path = _resume_dir(project) / "resume.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "version": 1}), encoding="utf-8")
+    second = _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert second.encoded == NAMES
+    assert not _resume_dir(project).exists()
+
+
 def test_after_a_refused_swap_a_clip_with_a_read_error_is_taken_over(home, monkeypatch):
     """#1938: that export was complete, its trimmed clip included."""
     project = _project(home)

@@ -46,7 +46,7 @@ from cutpoint.events.menu_rules import (
 from cutpoint.events.menu_rules import logger as menu_logger
 from cutpoint.events.menu_spans import merge_menu_frames
 from cutpoint.events.ocr_engine import OcrEngine
-from cutpoint.events.picture import FULL, Picture
+from cutpoint.events.picture import FULL, Picture, frame_picture
 from cutpoint.events.regions import (
     HudPreset,
     RefMap,
@@ -1128,6 +1128,52 @@ def chat_label(lines: int, hours: float) -> tuple[str, float]:
     return "feed", rate
 
 
+def _inside_bars(
+    picture: Picture, size: tuple[int, int]
+) -> tuple[float, float, float, float] | None:
+    """The game ``picture`` (x0, y0, x1, y1) in px of a ``size`` frame with black bars around it
+    (#1665), or None when it fills the frame or is not known."""
+    if picture in (FULL, frame_picture(*size)):
+        return None
+    m = ref_map(*size)
+    x0, y0 = m.px_x(picture.x), m.px_y(picture.y)
+    return x0, y0, m.px_x(picture.x + picture.w), m.px_y(picture.y + picture.h)
+
+
+def _picture_share(
+    rect: tuple[int, int, int, int], picture: Picture, size: tuple[int, int]
+) -> float:
+    """The share of the game ``picture`` that ``rect`` (x, y, w, h in px of a ``size`` frame)
+    covers: of the part inside the black bars, what ``rect`` has over them left out, else of
+    the whole frame (:func:`_inside_bars`)."""
+    x, y, w, h = rect
+    inner = _inside_bars(picture, size)
+    if inner is None:
+        return w * h / max(1, size[0] * size[1])
+    x0, y0, x1, y1 = inner
+    inside = max(0.0, min(x + w, x1) - max(x, x0)) * max(0.0, min(y + h, y1) - max(y, y0))
+    return inside / ((x1 - x0) * (y1 - y0))
+
+
+def _picture_cells(
+    rect: tuple[int, int, int, int], picture: Picture, size: tuple[int, int]
+) -> np.ndarray | None:
+    """Which cells of the still-screen thumbnail of ``rect`` lie inside the game ``picture``
+    (:func:`~cutpoint.events.menu_rules._clear_cells` of the black bars, which never change and so
+    would hide movement), or None when all do. A picture's edges are rounded to reference px, so
+    a cell under a bar by no more than one is inside."""
+    inner = _inside_bars(picture, size)
+    if inner is None:
+        return None
+    width, height = size
+    px = ref_map(*size).to_px_x  # one scale for x and y: the frame is not 16:9
+    x0, y0 = math.floor(inner[0] - px), math.floor(inner[1] - px)
+    x1, y1 = math.ceil(inner[2] + px), math.ceil(inner[3] + px)
+    bars = [(0, 0, x0, height), (x1, 0, width, height), (0, 0, width, y0), (0, y1, width, height)]
+    cells = _clear_cells(rect, [b for b in bars if b[2] > b[0] and b[3] > b[1]])
+    return None if cells.all() else cells
+
+
 class OcrInterpretation:
     """The interpretation of :func:`detect_ocr_events`: :class:`FrameRec` records in,
     events out (counts go into ``stats``). A live read gives it each record as the
@@ -1164,13 +1210,14 @@ class OcrInterpretation:
         self.menus = preset is not None and det
         self.det_boxes: dict[str, list[list[float]]] = {}
         self.frame_boxes: list[dict[str, Any]] = []
-        # static screens (see MENU.static_thumb): only when the HUD area sees enough of the frame
+        # static and text screens (see MENU.static_min_area): only when the HUD area sees enough
+        # of the picture
         self.rects = rects
         self.still_rect = _still_rect(regions, rects)
-        self.still_area = area = self.still_rect[2] * self.still_rect[3] / max(1, width * height)
-        self.still_runs = (
-            StillRuns(params.fps) if self.menus and area >= MENU.static_min_area else None
-        )
+        self.still_area = area = _picture_share(self.still_rect, picture, size)
+        self.still_cells = _picture_cells(self.still_rect, picture, size)  # None: all of them
+        seen = area >= MENU.static_min_area and (self.still_cells is None or self.still_cells.any())
+        self.still_runs = StillRuns(params.fps) if self.menus and seen else None
         if self.menus:
             stats["static_area"] = round(area, 2)
         self.region_events: dict[str, list[dict[str, Any]]] = {}
@@ -1287,7 +1334,10 @@ class OcrInterpretation:
                 record["picture"] = self.picture_key
             self.frame_boxes.append(record)
             if self.still_runs is not None and rec.thumb is not None:
-                self.frame_boxes[-1]["still"] = self.still_runs.add(rec.t, _grey(rec.thumb))
+                grey = _grey(rec.thumb)
+                if self.still_cells is not None:
+                    grey = grey[self.still_cells]
+                self.frame_boxes[-1]["still"] = self.still_runs.add(rec.t, grey)
                 if self.discovered and self.lines:
                     self.thumbs[len(self.frame_boxes) - 1] = rec.thumb
         return new
@@ -1529,9 +1579,9 @@ class OcrInterpretation:
     def _still_without_chat(self, chat: dict[str, list[dict[str, Any]]]) -> None:
         """Give the frame records their still run ids again without the thumbnail cells that
         the chat bands of the ``chat`` regions (their :meth:`_bands`; the whole region without
-        any) touch: stream chat scrolls on while the menu behind it holds still (#1850). Left
-        as they are when the other cells see less than :attr:`MenuParams.static_min_area` of
-        the frame."""
+        any) touch: stream chat scrolls on while the menu behind it holds still (#1850). Only
+        cells inside the picture count (:func:`_picture_cells`). Left as they are when the other
+        cells see less than :attr:`MenuParams.static_min_area` of the picture."""
         if not chat or not self.thumbs:
             return
         boxes = []
@@ -1542,8 +1592,11 @@ class OcrInterpretation:
             spans = [(y, y + h)] if rows is None else [(m.px_y(a), m.px_y(b)) for a, b in rows]
             boxes += [(x, math.floor(a), x + w, math.ceil(b)) for a, b in spans]
         clear = _clear_cells(self.still_rect, boxes)
-        if clear.all() or self.still_area * clear.mean() < MENU.static_min_area:
+        left = clear if self.still_cells is None else clear[self.still_cells]
+        if left.all() or self.still_area * left.mean() < MENU.static_min_area:
             return
+        if self.still_cells is not None:
+            clear &= self.still_cells
         runs = StillRuns(self.interp.params.fps)
         for i, thumb in self.thumbs.items():
             record = self.frame_boxes[i]

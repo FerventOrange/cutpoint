@@ -32,7 +32,8 @@ from cutpoint.utils import file_stamp
 
 logger = logging.getLogger(__name__)
 
-VERSION = 1
+# 2: clips finished before the longer copy of an audio track was chosen are encoded again (#1889)
+VERSION = 2
 
 
 def clip_key(

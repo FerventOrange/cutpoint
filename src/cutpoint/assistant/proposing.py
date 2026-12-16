@@ -55,6 +55,22 @@ FIT_EDGE = (
     'last N use {"op": "cut_range", "edit_from": ..., "edit_to": ...}, for X to Y keep_range; '
     "propose again."
 )  # a fit_to op sent back once where the message names only a part of the video
+FIT_RANGE = (
+    "fit_to sets the length of the whole edit, which the user did not ask for: in place of it give "
+    '{{"op": "cut_range", "edit_from": {start:g}, "edit_to": {end:g}}}, the part the user wants cut '
+    "out, keep the other ops the user asked for and propose again."
+)  # ... where that part is a range the message cuts (#1840): keep_range would be the opposite
+FIT_RANGE_TIME = (
+    "fit_to sets the length of the whole edit, which the user did not ask for: the user named "
+    "{start:g} s to {end:g} s of the edit to cut and {seconds:g} s to take off{edge}. In place of "
+    'fit_to give{options}{{"op": "shorten", "seconds": {seconds:g}{side}}}; keep the other ops the '
+    "user asked for and propose again."
+)  # ... where the message also takes time off, besides the range or inside it
+FIT_RANGE_INSIDE = (
+    ", as the message says, a cut_range of that whole part, a shorter cut_range inside it, or the "
+    "whole one and "
+)
+FIT_RANGE_EDGE = " a cut_range of that whole part and "  # the time comes off an edge, not the range
 FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part of it; asked again."
 SHORTEN_EDGE = (
     "shorten changed clips outside the {edge} {seconds:g} s the user named: give "
@@ -1084,7 +1100,7 @@ class Proposing(TurnHost):
         )
         if fit_edge:
             self._sent_back.add("fit_edge")
-            notes.append(FIT_EDGE)
+            notes.append(self._fit_edge_note())
             page.append(FIT_EDGE_PAGE)
         # a shorten that changes clips outside the first or last N s the message names ("trim
         # the first 5 minutes": evenly, or off the other end): asked once, as the fit_to above,
@@ -1158,6 +1174,29 @@ class Proposing(TurnHost):
         if by_length and not unasked:
             self._candidates.append((summary, main, bool(gap)))
         return (" ".join(notes), " ".join(page)) if notes else None
+
+    def _fit_edge_note(self) -> str:
+        """The note for a ``fit_to`` where the message names only a part of the video. For a range
+        it cuts (:attr:`intent.Intent.cut_range`, #1840) that ``cut_range``, or
+        :data:`FIT_RANGE_TIME` where it also names an edge (``cut_from``) or takes time off
+        besides or inside the range (``cut_seconds`` not its length, as in
+        :meth:`_outside_range`); :data:`FIT_EDGE` for any other part."""
+        named = self.intent.cut_range
+        if named is None:
+            return FIT_EDGE
+        (start, end), seconds, side = named, self.intent.cut_seconds, self.intent.cut_from
+        if seconds is None or (
+            side is None and abs(seconds - (end - start)) <= tolerance(end - start)
+        ):
+            return FIT_RANGE.format(start=start, end=end)
+        return FIT_RANGE_TIME.format(
+            start=start,
+            end=end,
+            seconds=seconds,
+            edge=f" the {side}" if side else "",
+            options=FIT_RANGE_EDGE if side else FIT_RANGE_INSIDE,
+            side=f', "from": "{side}"' if side else "",
+        )
 
     def _outside_edge(self, main: dict[str, Any]) -> bool:
         """Whether the proposal ``main`` has a ``shorten`` op and removes or shortens a clip

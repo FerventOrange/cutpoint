@@ -2817,16 +2817,18 @@ def decode_tracks(
     """Decode the first ``streams`` audio tracks of ``path`` side by side, each downmixed to mono.
 
     Returns:
-        ``int16`` samples of shape ``(streams, samples)``, one row per track.
+        ``int16`` samples of shape ``(streams, samples)``, one row per track, ``duration`` long:
+        a track is 0 before its start and after its end.
 
     Raises:
         FFmpegError: If ffmpeg exits non-zero or times out.
     """
     # Each track goes on the container's clock first: ``amerge`` lines its inputs up by sample
-    # count, so a track that starts later would be compared shifted (#1761).
+    # count, so a track that starts later would be compared shifted (#1761). Each is padded to
+    # ``duration`` too, as ``amerge`` stops at the end of the shortest one (#1889).
     clocks, _ = clocked_tracks(range(streams))
     rows = "".join(
-        f"[ck0_{i}]aformat=sample_fmts=s16:sample_rates={sr}:channel_layouts=mono[t{i}];"
+        f"[ck0_{i}]aformat=sample_fmts=s16:sample_rates={sr}:channel_layouts=mono,apad[t{i}];"
         for i in range(streams)
     )
     merge = "".join(f"[t{i}]" for i in range(streams)) + f"amerge=inputs={streams}[a]"

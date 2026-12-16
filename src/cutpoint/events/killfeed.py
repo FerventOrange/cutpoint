@@ -174,7 +174,9 @@ class OcrParams:
 # 52: plate_split's kills are also dropped from a region whose kills are a tiny share of its
 # merged lines, as a quiet chat panel read as a feed (#1793)
 # 53: the rows of a feed region that read like chat are left out of the still-screen test (#1850)
-GENERIC_VERSION = 53
+# 54: the static and text menu rules run by the share of the picture inside black bars that the
+# HUD area covers, not of the frame (#1665); 16:9 footage gives the same events
+GENERIC_VERSION = 54
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
@@ -694,7 +696,7 @@ def detect_ocr_events(
     last detected in its regions other than feeds (a region keeps its boxes on
     the frames it is skipped) and the still run of the decoded HUD area without the
     "score" regions (:func:`_still_rect`, :func:`static_frames`; when that area is at least :attr:`MenuParams.static_min_area` of
-    the frame), and after the pass the sightings in menu frames
+    the picture), and after the pass the sightings in menu frames
     are forgotten.
     No OCR runs for this; ``stats["menu_frames"]`` counts them (``stats["menu_spans"]``:
     their ``[start, end]`` spans, :func:`~cutpoint.events.menu_spans.merge_menu_frames`), of which
