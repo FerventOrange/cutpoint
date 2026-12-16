@@ -585,10 +585,11 @@ def _why_no_copy(
 ) -> str | None:
     """Why the clips cannot be joined by :func:`crossfade_copy`, or None if they can.
 
-    The clips (``infos``) must be H.264 4:2:0 of the first one's size and rate, tagged BT.709
-    TV range (the join's frames are, see :func:`_normalize_inputs`). With their ``packets``,
-    also constant rate from a keyframe, as many frames as their video lasts, and one time base
-    and set of encoder settings."""
+    The clips (``infos``) must be H.264 4:2:0 of the first one's size and rate, without a
+    display rotation (the re-encoded fades turn it upright, the copied video keeps or loses the
+    tag, #1902), tagged BT.709 TV range (the join's frames are, see :func:`_normalize_inputs`).
+    With their ``packets``, also constant rate from a keyframe, as many frames as their video
+    lasts, and one time base and set of encoder settings."""
     if len(infos) < 2 or infos[0].fps <= 0:
         return "fewer than two clips or no frame rate"
     ref = infos[0]
@@ -596,6 +597,8 @@ def _why_no_copy(
         name = info.path.name
         if info.vcodec != "h264" or info.pix_fmt != "yuv420p":
             return f"{name} is not H.264 yuv420p"
+        if info.rotation:  # a copied clip would keep or lose its display matrix (#1902)
+            return f"{name} has a display rotation of {info.rotation} degrees"
         if (info.width, info.height, info.fps) != (ref.width, ref.height, ref.fps):
             return f"{name} differs from {ref.path.name} in size or frame rate"
         tags = (info.color_space, info.color_primaries, info.color_transfer, info.color_range)
