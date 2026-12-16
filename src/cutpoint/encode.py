@@ -529,7 +529,7 @@ class ClipSound:
 
     def run(self, once: Callable[[bool], str], heard: Callable[[], bool]) -> str:
         """``once(False)``, the export as it is; when ffmpeg fails as it does on empty audio and
-        there is none (``heard()``, :func:`has_sound`), ``once(True)``, the one with silence.
+        ``heard()`` (by :func:`has_sound`) finds none, ``once(True)``, the one with silence.
         Returns ffmpeg's messages, of both runs."""
         text = ""
         if not self.silent:
@@ -938,7 +938,7 @@ def _export(
     ``grade`` (:class:`Grade`, e.g. a :class:`Lut`) grades the video after the BT.709
     conversion. A failed auto-chosen GPU encode is redone on the CPU
     (:func:`encode_with_fallback`). A clip without any sound in its range is exported again
-    with silence; ``sound`` then says so (#1955).
+    with silence (but see :func:`_heard`); ``sound`` then says so (#1955).
 
     Returns:
         ffmpeg's stderr (check it for read errors; ffmpeg exits 0 after them).
@@ -1000,8 +1000,11 @@ def _known_tracks(src: Path, tracks: tuple[int, ...]) -> tuple[int, ...]:
 def _heard(
     src: Path, info: MediaInfo, start: float, end: float, audio_fade: float, peaks: str
 ) -> bool:
-    """Whether a clip has any sound in its range. Each track is read on its own, as ffmpeg fails
-    on all of them when it cannot read one."""
+    """Whether a clip may have sound in its range. Each track is read on its own, as ffmpeg fails
+    on all of them when it cannot read one. Not looked for (True) in an MPEG-TS/PS with several
+    tracks: ffmpeg places a track read alone elsewhere in such a file."""
+    if info.audio_streams > 1 and ts_clock(info):
+        return True
     return any(
         has_sound(*_source_audio(src, info, start, end, audio_fade, peaks, (i,)), video=True)
         for i in _clip_tracks(src, info, start, end)

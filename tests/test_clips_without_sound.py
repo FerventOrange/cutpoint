@@ -2,7 +2,7 @@
 they have with sound (#1955), a warning tells when the sound there could not be read, and a
 damaged spot is noticed although that track has full length (#1952). ffmpeg 7 and later fail on
 such a clip, 6.1 leaves the audio stream out: the tests run as the ffmpeg here does and with
-:func:`as_ffmpeg_7`."""
+:func:`_as_ffmpeg_7`. In an MPEG-TS/PS with several audio tracks that failure stays one."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from pano_helpers import x3clip
 
 LENGTH = 12.0  # of every source (s)
 CLIP = (5.0, 7.0)
+SHIFTED = (4.7, 5.7)  # ffmpeg 6.1 finds no sound here in a later TS track read alone (#1955)
 CUT = 8.0  # where the damaged sources stop (s)
 FMT = encode.OutputFormat(64, 48, 25)
 PEAKS = encode.PeakPlan("light", -0.1, (0.0,)).filter(0)
@@ -72,8 +73,11 @@ def source(tmp_path_factory):
     def get(ext: str, *spans: tuple[float, float], cut: bool = False) -> Path:
         key = (ext, spans)
         if key not in made:
-            extra = ["-movflags", "+faststart"] if ext == "mp4" else []
-            made[key] = _make(folder / f"{len(made)}.{ext}", spans, *extra)
+            extra = {
+                "mp4": ["-movflags", "+faststart"],
+                "mpg": ["-c:v", "mpeg2video", "-c:a", "mp2"],
+            }
+            made[key] = _make(folder / f"{len(made)}.{ext}", spans, *extra.get(ext, []))
         if cut and (*key, "cut") not in made:
             made[*key, "cut"] = _cut_off(made[key], CUT)
         return made[(*key, "cut") if cut else key]
@@ -95,7 +99,19 @@ def _as_ffmpeg_7(args, real, **kw) -> str:
 
 
 @pytest.fixture(params=["this ffmpeg", "as ffmpeg 7"])
-def runs(request, monkeypatch) -> list[list[str]]:
+def as_7(request) -> bool:
+    return request.param == "as ffmpeg 7"
+
+
+@pytest.fixture
+def fails_on_empty(as_7) -> bool:
+    """Whether the export's run fails on empty audio; else it leaves the stream out."""
+    major = ffmpeg_utils.ffmpeg_major(ffmpeg_utils.run(["ffmpeg", "-hide_banner", "-version"]))
+    return as_7 or major is None or major >= 7
+
+
+@pytest.fixture
+def runs(as_7, monkeypatch) -> list[list[str]]:
     """The export's ffmpeg runs, flat and 360 (without the check for sound)."""
     calls: list[list[str]] = []
     real = ffmpeg_utils.run
@@ -103,9 +119,7 @@ def runs(request, monkeypatch) -> list[list[str]]:
     def run(args, **kw):
         if "framecrc" not in args:
             calls.append(args)
-        return (
-            real(args, **kw) if request.param == "this ffmpeg" else _as_ffmpeg_7(args, real, **kw)
-        )
+        return _as_ffmpeg_7(args, real, **kw) if as_7 else real(args, **kw)
 
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     monkeypatch.setattr(encode, "run", run)
@@ -116,6 +130,13 @@ def runs(request, monkeypatch) -> list[list[str]]:
 
 def _export(src: Path, out: Path, clip=CLIP, fade: float = 0.0, peaks: str = ""):
     return encode.export_clip_checked(src, probe(src), *clip, out, FMT, False, None, fade, peaks)
+
+
+def _check_stops(export, runs: list[list[str]]) -> None:
+    """``export()`` raises the error of the normal run, the only one."""
+    with pytest.raises(FFmpegError, match=encode._EMPTY_STREAM_RE.pattern):
+        export()
+    assert [encode.SILENCE in r for r in runs] == [False]
 
 
 def _check_silent(out: Path, length: float) -> None:
@@ -139,12 +160,24 @@ def _check_silent(out: Path, length: float) -> None:
         ((4.0,), "mkv", 0.1, PEAKS),
         ((4.0, 3.0), "mkv", 0.0, ""),
         ((4.0,), "ts", 0.0, ""),
-        ((4.0, 3.0), "ts", 0.1, PEAKS),
+        ((4.0,), "ts", 0.1, PEAKS),
     ],
 )
 def test_a_clip_after_the_sound_is_silent(source, tmp_path, runs, ends, ext, fade, peaks):
     out = tmp_path / "clip.mp4"
     assert _export(source(ext, *((0.0, e) for e in ends)), out, CLIP, fade, peaks) is None
+    _check_silent(out, 2.0)
+    assert len(runs) == 2
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_clip_after_the_sound_of_several_ts_tracks(source, tmp_path, runs, fails_on_empty, ext):
+    src, out = source(ext, (0.0, 4.0), (0.0, 3.0)), tmp_path / "clip.mp4"
+    if fails_on_empty:
+        _check_stops(lambda: _export(src, out, CLIP, 0.1, PEAKS), runs)
+        return
+    assert _export(src, out, CLIP, 0.1, PEAKS) is None
     _check_silent(out, 2.0)
     assert len(runs) == 2
 
@@ -377,21 +410,22 @@ def _emptied(src: Path, track: int) -> Path:
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize("delay", [0.0, 0.02])
 @pytest.mark.parametrize("track", [0, 1])
 @pytest.mark.parametrize("broken", ["unreadable", "empty"])
 def test_a_healthy_track_is_not_silenced_by_a_broken_one(
-    source, tmp_path, runs, unread, track, broken
+    source, tmp_path, runs, unread, track, broken, delay
 ):
     """ffmpeg 6.1 fails as on empty audio when it knows no sample rate of one of the tracks: the
     export stops or has the sound, and is never silent."""
-    src = source("ts", (0.0, LENGTH), (0.0, LENGTH))
+    src = source("ts", (0.0, LENGTH), (delay, LENGTH))
     src = _damage(src, track=track) if broken == "unreadable" else _emptied(src, track)
     assert [bool(r) for r in ffmpeg_utils.sample_rates(src)] == [track == 1, track == 0]
     out = tmp_path / "clip.mp4"
 
     def export():
         try:
-            _export(src, out)
+            _export(src, out, SHIFTED)
         except FFmpegError:
             return
         assert np.abs(decode_pcm(out, sr=16000)).max() > 1000
@@ -401,22 +435,32 @@ def test_a_healthy_track_is_not_silenced_by_a_broken_one(
 
 
 @needs_ffmpeg
-def test_two_unreadable_tracks_are_silence_with_a_warning(source, tmp_path, runs, unread):
-    src = _damage(_damage(source("ts", (0.0, LENGTH), (0.0, LENGTH))), track=1)
+@pytest.mark.parametrize("ext", ["ts", "mp4", "mkv"])
+def test_two_unreadable_tracks_are_silence_with_a_warning(source, tmp_path, runs, unread, ext):
+    """Not in a TS: every ffmpeg fails there, and that stays."""
+    src = _damage(_damage(source(ext, (0.0, LENGTH), (0.0, LENGTH))), track=1)
     out = tmp_path / "clip.mp4"
+    if ext == "ts":
+        _check_stops(lambda: _export(src, out), runs)
+        return
     assert unread(lambda: _export(src, out)) == [_unread_warning("clip.mp4", src)]
     _check_silent(out, 2.0)
 
 
 @needs_ffmpeg
 @pytest.mark.parametrize("track", [0, 1])
+@pytest.mark.parametrize("ext", ["ts", "mp4", "mkv"])
 def test_an_unreadable_track_where_the_other_has_no_sound_is_warned_about(
-    source, tmp_path, runs, unread, track
+    source, tmp_path, runs, unread, ext, track
 ):
+    """Not in a TS: every ffmpeg fails there, and that stays."""
     spans = [(0.0, 4.0), (0.0, 4.0)]
     spans[track] = (0.0, LENGTH)
-    src = _damage(source("ts", *spans), track=track)
+    src = _damage(source(ext, *spans), track=track)
     out = tmp_path / "clip.mp4"
+    if ext == "ts":
+        _check_stops(lambda: _export(src, out), runs)
+        return
     assert unread(lambda: _export(src, out)) == [_unread_warning("clip.mp4", src)]
     _check_silent(out, 2.0)
 
@@ -658,6 +702,35 @@ def test_a_failed_gpu_encoder_keeps_sound_that_starts_late(gpu, monkeypatch, tmp
     out = tmp_path / "clip.mp4"
     assert unread(lambda: _export(src, out, (9.0, 11.0))) == []
     assert np.abs(decode_pcm(out, sr=16000)).max() > 1000
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_failed_gpu_encoder_keeps_the_sound_of_the_second_track(
+    gpu, monkeypatch, source, tmp_path, unread, ext
+):
+    """The first track starts 20 ms before it and has ended in the clip."""
+    real, calls = ffmpeg_utils.run, []
+
+    def run(args, **kw):
+        calls.append(args)
+        if "h264_nvenc" in args:
+            raise FFmpegError(NVENC_FAILED)
+        return real(args, **kw)
+
+    monkeypatch.setattr(encode, "run", run)
+    monkeypatch.setattr(encode, "export_tracks", lambda _src, n, *_a, **_k: tuple(range(n)))
+    src, out = source(ext, (0.0, 4.0), (0.02, LENGTH)), tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out, SHIFTED)) == []
+    assert np.abs(decode_pcm(out, sr=16000)).max() > 1000
+    assert ["h264_nvenc" in c for c in calls] == [True, False]
+
+
+@pytest.mark.parametrize("container", ["mpegts", "mpeg"])
+def test_sound_is_not_looked_for_in_several_ts_tracks(monkeypatch, tmp_path, container):
+    monkeypatch.setattr(encode, "run", lambda *_a, **_k: pytest.fail("a process was started"))
+    info = media_info(tmp_path / "src", container=container, audio_streams=2)
+    assert encode._heard(info.path, info, *CLIP, 0.0, "") is True
 
 
 def test_a_failed_gpu_encoder_on_a_clip_without_sound(gpu, monkeypatch, tmp_path):

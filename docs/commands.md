@@ -2078,7 +2078,8 @@ Notes:
 - A clip of a recording without audio, or without any sound in the clip's range, gets a silent
   audio track as long as the clip; the check for silent truncation then looks at its video.
   When the recording has sound there that could not be read, a `sound_unreadable` warning names
-  the clip.
+  the clip. A clip without sound in a `.ts` or `.mpg` recording with several audio tracks still
+  stops the export on ffmpeg 7 and later.
 
 ## extend
 
