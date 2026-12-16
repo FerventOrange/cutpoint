@@ -6,8 +6,9 @@ resume and lock names of a run) and, in each clips folder whose ``manifest.json`
 the clips it lists, their ``.srt`` and the manifest; in each ``<clips>_qa`` folder the QA report
 and sheets. Everything else stays: staged footage copies, clips added by hand, HUD presets
 (``hud_presets``, which a user may have calibrated), unknown files and folders, and anything that
-is, or holds, a source video of a project. A symlink or junction is never followed; it stays (and
-with it the folder that holds it). The project folder itself goes only once it is empty.
+is, or holds, a source video of a project (:class:`Sources`). A symlink or junction is never
+followed; it stays (and with it the folder that holds it). The project folder itself goes only
+once it is empty.
 
 The files go to the Recycle Bin / Trash. ``send2trash`` deletes for good on Windows when an item
 cannot be recycled (network, removable and ``subst`` drives, a bin set to delete at once, an item over the
@@ -18,15 +19,19 @@ first, and :func:`remove_items` then raises :class:`NoTrash` instead, so the pag
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import os
 import re
+import stat
 import sys
+import unicodedata
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import send2trash
 
-from cutpoint import cache, folders, planning, runstate, winvol
+from cutpoint import cache, config, folders, planning, runstate, winvol
 from cutpoint.projectfiles import (
     ACTIVITY,
     CRASHES,
@@ -47,6 +52,7 @@ from cutpoint.projectfiles import (
     TRANSCRIPT,
     UI_DIR,
 )
+from cutpoint.utils import VIDEO_EXTS, matches_glob
 
 OWN_FILES = frozenset(
     {
@@ -118,6 +124,8 @@ class Plan:
     files: int = 0  # files inside ``items``
     kept: list[str] = field(default_factory=list)  # what stays, with its reason when it has one
     deleted: list[str] = field(default_factory=list)  # names of the finals and timelines that go
+    # the damaged projects that keep videos here (:attr:`Sources.unknown`)
+    damaged: list[str] = field(default_factory=list)
 
     @property
     def size(self) -> int:
@@ -217,25 +225,227 @@ def _clips_folder(folder: Path) -> tuple[list[Path], list[Path]]:
     return _only(folder, names)
 
 
-def _owner(item: Path, protected: dict[str, str]) -> str | None:
-    """The project that reads a source video that ``item`` is or holds (keys of ``protected``
-    are normcased real paths), else None."""
-    try:
-        key = source_key(str(item))
-    except OSError:
+def _nfc(path: str) -> str:
+    """``path`` with accents composed. They count as equal in both Unicode forms on every disk:
+    HFS+ lists a name decomposed that a project recorded composed. Where both are two files,
+    one too many stays."""
+    return unicodedata.normalize("NFC", path)
+
+
+def _file_id(st: os.stat_result) -> tuple[int, int] | None:
+    """What :func:`os.path.samestat` compares; None without usable inode numbers (0 on some
+    network shares), which would make every file the same one."""
+    return (st.st_dev, st.st_ino) if st.st_ino else None
+
+
+def _upwards(path: str) -> Iterator[str]:
+    """``path`` and every folder above it."""
+    while True:
+        yield path
+        parent = os.path.dirname(path)  # noqa: PTH120
+        if parent == path:
+            return
+        path = parent
+
+
+def skipped_folder(full: str, exclude: Sequence[str]) -> bool:
+    """``find_videos`` does not list the sub-folder ``full`` because of ``exclude``."""
+    full = full.replace("\\", "/").rstrip("/").lower() + "/"
+    return any(fnmatch.fnmatchcase(full, x.lower().replace("\\", "/")) for x in exclude)
+
+
+@dataclass(frozen=True)
+class SourceFolder:
+    """How a project reads a folder it has as its source (``find_videos``)."""
+
+    who: str = field(compare=False)  # the project's name
+    recursive: bool = False
+    exclude: tuple[str, ...] = ()
+    exts: frozenset[str] = frozenset(VIDEO_EXTS)
+    root: str = ""  # the folder as recorded (:func:`source_key`): ``exclude`` is matched below it
+    # this is where ``source_remap`` reads ``root``
+    remapped: bool = False
+
+    def skips(self, folder: str, below: tuple[str, ...], name: str) -> bool:
+        """The listing leaves out the file ``name``, in the sub-folder ``below`` of ``folder``.
+        Where its path has two spellings, both must be left out."""
+        if not self.exclude and not self.remapped:
+            return False
+        roots = {self.root, config.unc_path(self.root)} | (set() if self.remapped else {folder})
+        for root in roots:
+            file = os.path.join(root, *below, name)  # noqa: PTH118
+            if matches_glob(file, self.exclude):
+                continue
+            if self.remapped:
+                if config._remap_excluded(file):
+                    continue
+            elif any(
+                skipped_folder(os.path.join(root, *below[: n + 1]), self.exclude)  # noqa: PTH118
+                for n in range(len(below))
+            ):
+                continue
+            return False
+        return True
+
+
+class Sources:
+    """The files and folders projects read, for :func:`make_plan`.
+
+    Each is known by its path (:func:`source_key`) and by its file identity, which also matches
+    another case on macOS, a Windows short name and a mapped drive's network path. A false match
+    (inode numbers are not reliable on every file system) only keeps more."""
+
+    def __init__(self) -> None:
+        # each source and every folder above it (a folder that holds a source stays) -> project
+        self.paths: dict[str, str] = {}
+        self.ids: dict[tuple[int, int], str] = {}
+        self.seen: set[str] = set()
+        self.real: dict[str, str] = {}  # folder -> its source_key: resolved once for all its files
+        # folders whose videos a project reads
+        self.folders: dict[str | tuple[int, int], list[SourceFolder]] = {}
+        self.exts: set[str] = set()  # what any of them looks for
+        self.recursive = False  # one of them is listed with its sub-folders
+        self.above: dict[Path, list[tuple[SourceFolder, str, tuple[str, ...]]]] = {}  # _rules
+        # the projects whose files do not tell their sources, each with the reason
+        self.unknown: list[str] = []
+
+    def add(self, path: str, who: str, *, check: bool = True) -> None:
+        """Project ``who`` reads the file or folder ``path``. Without ``check`` the disk is not
+        asked for its identity (a drive that may hang)."""
+        for p in _upwards(self._key(path)):
+            if p in self.seen:
+                break  # and so is every folder above it
+            self.seen.add(p)
+            self.paths.setdefault(_nfc(p), who)
+            if check and (same := self._identity(p)):
+                self.ids.setdefault(same, who)
+
+    def add_folder(self, path: str, rule: SourceFolder, *, check: bool = True) -> None:
+        """A project reads the videos in the folder ``path`` as ``rule`` says."""
+        key = self._key(path)
+        for k in (_nfc(key), self._identity(key) if check else None):
+            if k is not None and rule not in (rules := self.folders.setdefault(k, [])):
+                rules.append(rule)
+        self.exts |= rule.exts
+        self.recursive = self.recursive or rule.recursive
+        self.above.clear()
+
+    def _key(self, path: str) -> str:
+        try:
+            if sys.platform != "win32":
+                folder, name = os.path.split(os.path.abspath(path))  # noqa: PTH100
+                if name and folder not in self.real:
+                    self.real[folder] = source_key(folder)
+                if name and not os.path.islink(p := os.path.join(self.real[folder], name)):  # noqa: PTH114, PTH118
+                    return os.path.normcase(p)
+            return source_key(path)
+        except OSError:  # it cannot be resolved: compared as spelled
+            return os.path.normcase(os.path.abspath(path))  # noqa: PTH100
+
+    @staticmethod
+    def _identity(path: str) -> tuple[int, int] | None:
+        try:
+            return _file_id(os.stat(path))  # noqa: PTH116
+        except (OSError, ValueError):  # missing or unreadable: its path and parents still count
+            return None
+
+    def holds(self, item: Path) -> str | None:
+        """The project that reads a source that ``item`` is or holds.
+
+        Raises:
+            OSError: ``item`` cannot be checked.
+        """
+        if not self.paths:
+            return None
+        if who := self.paths.get(_nfc(source_key(str(item)))):
+            return who
+        same = _file_id(item.stat())
+        return self.ids.get(same) if same else None
+
+    def lists(self, item: Path) -> str | None:
+        """The project that has a folder above a video that ``item`` is or holds as its source,
+        and finds the video there (analysed already or not).
+
+        Raises:
+            OSError: ``item`` or a folder above it cannot be checked.
+        """
+        if not self.folders:
+            return None
+        if not stat.S_ISDIR(item.stat().st_mode):
+            return self._reader(item.parent, [item.name])
+        names: list[str] = []
+        for child in item.iterdir():
+            if child.is_dir():
+                if who := self.lists(child):
+                    return who
+            else:
+                names.append(child.name)
+        return self._reader(item, names)
+
+    def _reader(self, folder: Path, names: list[str]) -> str | None:
+        """The project that finds one of the files ``names`` of ``folder``."""
+        names = [n for n in names if Path(n).suffix.lower() in self.exts]
+        for rule, root, below in self._rules(folder) if names else []:
+            for name in names:
+                if Path(name).suffix.lower() in rule.exts and not rule.skips(root, below, name):
+                    return rule.who
         return None
-    prefix = key.rstrip(os.sep) + os.sep
-    return next(
-        (who for src, who in protected.items() if src == key or src.startswith(prefix)), None
-    )
+
+    def _rules(self, folder: Path) -> list[tuple[SourceFolder, str, tuple[str, ...]]]:
+        """The source folders that list the files in ``folder``, each with its path and the
+        sub-folders from there to ``folder``."""
+        if (known := self.above.get(folder)) is not None:
+            return known
+        found: list[tuple[SourceFolder, str, tuple[str, ...]]] = []
+        below: tuple[str, ...] = ()
+        for p in _upwards(source_key(str(folder))):
+            same = _file_id(os.stat(p))  # noqa: PTH116
+            rules = list(self.folders.get(_nfc(p), []))
+            if same:
+                rules += [r for r in self.folders.get(same, []) if r not in rules]
+            for rule in rules:
+                if not below or rule.recursive:
+                    found.append((rule, p, below))
+            if not self.recursive:
+                break
+            below = (os.path.basename(p), *below)  # noqa: PTH119
+        self.above[folder] = found
+        return found
 
 
-def make_plan(project: Path, protected: dict[str, str] | None = None) -> Plan:
+MAY_USE = "may be used by a damaged project"
+
+
+def _has_video(item: Path) -> bool:
+    files = item.rglob("*") if item.is_dir() else [item]
+    return any(f.suffix.lower() in VIDEO_EXTS for f in files)
+
+
+def _why_kept(item: Path, protected: Sources, *, listed: bool) -> str | None:
+    """Why ``item`` stays although it is Cutpoint's own, else None. ``listed``: a video that a
+    project only finds in its source folder, or may use (:attr:`Sources.unknown`), counts too."""
+    try:
+        who = protected.holds(item) or (protected.lists(item) if listed else None)
+    except OSError:
+        return "could not be compared with the sources of your projects"
+    if who:
+        return f"used as a source by project {who}"
+    if protected.unknown and listed and _has_video(item):
+        return MAY_USE
+    return None
+
+
+def make_plan(project: Path, protected: Sources | None = None) -> Plan:
     """What deleting ``project`` removes and what stays (nothing is touched).
 
-    ``protected`` maps the normcased real path of each source video or folder that a project
-    reads to that project's name: an entry that is or holds one of them stays."""
+    ``protected`` has the source videos and folders of every project: an entry that is or holds
+    one of them stays, as does a final or a clips folder with a video that a project finds in
+    its source folder, and every one while the sources of a project are unknown
+    (:attr:`Sources.unknown`). Such a listing also finds the previews and temporary videos in
+    Cutpoint's own folders (:data:`OWN_DIRS`, :data:`HIDDEN_OWN`) below a ``--recursive``
+    source; those go, or no project under it could be deleted."""
     plan = Plan()
+    protected = protected or Sources()
     kept: list[tuple[Path, str | None]] = []
     for entry in sorted(project.iterdir()):
         if entry.name == RUN_LOCK:
@@ -261,9 +471,10 @@ def make_plan(project: Path, protected: dict[str, str] | None = None) -> Plan:
         else:
             items, left = [], [entry]
         kept += [(k, None) for k in left]
+        listed = entry.name not in OWN_DIRS and not HIDDEN_OWN.fullmatch(entry.name)
         for item in items:
-            if who := _owner(item, protected or {}):
-                kept.append((item, f"used as a source by project {who}"))
+            if why := _why_kept(item, protected, listed=listed):
+                kept.append((item, why))
             else:
                 plan.items.append(item)
     for item in plan.items:
@@ -272,6 +483,9 @@ def make_plan(project: Path, protected: dict[str, str] | None = None) -> Plan:
         plan.sizes.append(size)
         if item.parent == project and FINAL_VIDEO.fullmatch(item.name):
             plan.deleted.append(item.name)
+    if any(why == MAY_USE for _, why in kept):
+        plan.damaged = protected.unknown
+        kept.sort(key=lambda k: k[1] != MAY_USE)  # first: the page shows only the start
     for path, why in kept:
         name = path.relative_to(project).as_posix() + ("/" if path.is_dir() else "")
         plan.kept.append(f"{name} ({why})" if why else name)
@@ -411,22 +625,25 @@ def windows_blocker(items: list[tuple[Path, int]]) -> str | None:
     return None
 
 
+def on_fixed_drive(absolute: str) -> bool:
+    """Windows: ``absolute`` is on a local fixed drive (not a network or removable one)."""
+    drive = os.path.splitdrive(absolute)[0]
+    try:
+        return (
+            bool(drive)
+            and not drive.startswith("\\\\")
+            and winvol.drive_type(drive + "\\") == winvol.DRIVE_FIXED
+        )
+    except (OSError, AttributeError):
+        return False
+
+
 def source_key(path: str) -> str:
     """Normcased path for comparing ``path`` with project items: resolved (``realpath``) only on
     a local fixed drive; a network or removable path is never resolved, which could hang."""
     absolute = os.path.abspath(path)  # noqa: PTH100 - Path.resolve() would follow links
-    if sys.platform == "win32":
-        drive = os.path.splitdrive(absolute)[0]
-        try:
-            local = (
-                bool(drive)
-                and not drive.startswith("\\\\")
-                and winvol.drive_type(drive + "\\") == winvol.DRIVE_FIXED
-            )
-        except (OSError, AttributeError):
-            local = False
-        if not local:
-            return os.path.normcase(absolute)
+    if sys.platform == "win32" and not on_fixed_drive(absolute):
+        return os.path.normcase(absolute)
     return os.path.normcase(os.path.realpath(absolute))
 
 

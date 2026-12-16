@@ -12,19 +12,32 @@ import logging
 import math
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import numpy as np
 import pytest
 
 from conftest import media_info, write
 from cutpoint import encode, ffmpeg_utils, paths
+from cutpoint.errors import FFmpegError
 from cutpoint.insta360 import imu_source
 from cutpoint.pano import geometry as G
 from cutpoint.pano import project, qa, render, x3
 from cutpoint.pano.x3 import X3Clip
-from pano_helpers import LRV, SKY_MOUNT, fuse_rotations, qmul, quat, rot, turning, x3clip
+from pano_helpers import (
+    LRV,
+    SKY_MOUNT,
+    fuse_rotations,
+    qmul,
+    quat,
+    rot,
+    rotations_imu,
+    turning,
+    x3clip,
+)
 
 FPS = 30.0
+CHECK = render.hstack_cuts_last_frame  # the real one: the fixture below replaces it
 
 
 @pytest.fixture
@@ -38,6 +51,7 @@ def fresh_warnings(monkeypatch: pytest.MonkeyPatch):
     # the commands asserted below are the CPU ones, whatever GPU this machine has
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     monkeypatch.setattr(render, "gpu_pass_for", lambda _path: None)
+    monkeypatch.setattr(render, "hstack_cuts_last_frame", lambda: False)  # nor its ffmpeg
 
 
 def _stitched(tmp_path: Path) -> Path:
@@ -358,7 +372,7 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "h.mp4", src=_src("equirect", True), work_dir=tmp_path
         )
         args = ffmpeg[0]
-        assert ":round=down,zscale=tin=arib-std-b67:" in self._filter(args)
+        assert ",setsar=1,zscale=tin=arib-std-b67:" in self._filter(args)
         assert f"{encode.sdr_filter(info)},format=yuv420p" in self._filter(args)
         assert "m=bt709:r=tv,format=yuv420p" in self._filter(args)
         i = args.index("-color_range")
@@ -372,9 +386,11 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "s.mp4", src=_src("equirect", True), work_dir=tmp_path
         )
         args = ffmpeg[0]
-        assert "scale=in_range=pc:out_range=tv,setsar=1,fps=30:round=down,format=yuv420p[v]" in (
-            self._filter(args)
-        )
+        # fps before scale: ffmpeg 7.1 dropped the last frame otherwise (#1899)
+        assert (
+            "setpts=PTS-STARTPTS,fps=30:round=down,"
+            "scale=in_range=pc:out_range=tv,setsar=1,format=yuv420p[v]"
+        ) in self._filter(args)
         assert "-color_primaries" not in args and "-colorspace" not in args
 
     def test_lut_grades_the_render_after_the_bt709_conversion(
@@ -388,7 +404,7 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "g.mp4", src=_src("equirect", True),
             work_dir=tmp_path, grade=lut,
         )  # fmt: skip
-        assert f"round=down,{encode.TAG_BT709},{lut.filter()},format=yuv420p[v]" in self._filter(
+        assert f"setsar=1,{encode.TAG_BT709},{lut.filter()},format=yuv420p[v]" in self._filter(
             ffmpeg[0]
         )
 
@@ -409,7 +425,7 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "u.mp4", src=_src("equirect", True), work_dir=tmp_path
         )
         args = ffmpeg[0]
-        assert f"fps=30:round=down,{color}" in self._filter(args)
+        assert f"setsar=1,{color}" in self._filter(args)
         i = args.index("-color_range")
         assert args[i : i + 8] == ["-color_range", "tv", *encode.BT709_TAGS]
 
@@ -428,6 +444,23 @@ class TestRenderSegmentSendcmd:
         graph = self._filter(args)
         assert graph.startswith(f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]hstack=inputs=2,v360")
 
+    @pytest.mark.parametrize("dec", [None, ffmpeg_utils.HwDecoder("vaapi", "/dev/dri/renderD128")])
+    @pytest.mark.parametrize(
+        ("cuts", "hold"), [(True, "tpad=stop=1:stop_mode=clone,"), (False, "")]
+    )
+    def test_the_last_frame_of_two_stacked_lenses_is_held_only_where_hstack_cuts_it(
+        self, clip, tmp_path, ffmpeg, monkeypatch, cuts, hold, dec
+    ):
+        """#1899: with ffmpeg 7.1 the render came out a frame short. With one that keeps the
+        frame, the held copy showed when the span ran past the end of the picture."""
+        monkeypatch.setattr(render, "hstack_cuts_last_frame", lambda: cuts)
+        monkeypatch.setattr(render, "gpu_pass_for", lambda _path: dec)
+        src = project.RenderSource("dfisheye", ("a.mp4", "b.mp4"), "dfisheye", True, True, "t")
+        path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
+        render.render_segment(clip, path, 3.0, 4.0, tmp_path / "d.mp4", src=src, work_dir=tmp_path)
+        graph = self._filter(ffmpeg[0])
+        assert f"hstack=inputs=2,{hold}v360" in graph
+
     @pytest.mark.parametrize(("rotation", "vaapi_inputs"), [(0, 2), (90, 0)])
     def test_rotated_inputs_are_not_decoded_on_vaapi(
         self, clip, tmp_path, ffmpeg, monkeypatch, rotation, vaapi_inputs
@@ -441,6 +474,21 @@ class TestRenderSegmentSendcmd:
         path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
         render.render_segment(clip, path, 3.0, 4.0, tmp_path / "v.mp4", src=src, work_dir=tmp_path)
         assert ffmpeg[0].count("-hwaccel_device") == vaapi_inputs
+
+
+@pytest.mark.parametrize(
+    ("frames", "cuts"), [(4, False), (3, True), (2, True), (0, False), (None, False)]
+)
+def test_hstack_is_checked_by_the_frames_it_gives(monkeypatch, frames, cuts):
+    """2 frames of 4 is ffmpeg 5.1 to 7.1, 4 is 9.0.2; a failed check changes nothing."""
+
+    def run(_args, timeout=None):
+        if frames is None:
+            raise FFmpegError("x")
+        return "#sar 0: 1/1\n" + "0, 0, 0, 1, 1536, 0f\n" * frames
+
+    monkeypatch.setattr(render, "run", run)
+    assert CHECK.__wrapped__() is cuts
 
 
 class TestRenderSegmentGuards:
@@ -506,7 +554,7 @@ class TestRenderSegmentGuards:
         monkeypatch.setattr(render, "probe", lambda p: media_info(duration=1.0, color_range=tag))
         self._render(clip, tmp_path)
         graph = ffmpeg[0][ffmpeg[0].index("-filter_complex") + 1]
-        assert f"setpts=PTS-STARTPTS,scale={in_range}out_range=tv,setsar=1" in graph
+        assert f"fps=30:round=down,scale={in_range}out_range=tv,setsar=1" in graph
 
     def test_a_complete_render_with_read_errors_is_kept_whole_and_warned(
         self, clip, tmp_path, monkeypatch
@@ -733,6 +781,230 @@ class TestQuatTrack:
         old = np.stack([o.r_vw(i / fps) for i in idx])
         cos = (np.trace(np.einsum("kji,kjl->kil", old, new), axis1=1, axis2=2) - 1) / 2
         assert np.degrees(np.arccos(np.clip(cos, -1, 1))).max() < 2.0
+
+
+class TestImuHole:
+    """#1867: samples missing from the IMU stream lose the turn in between, as clipping does."""
+
+    MOUNT = G.quat_matrix(SKY_MOUNT[None])[0]
+
+    @staticmethod
+    def _turn(t, start, end, deg):
+        x = np.clip((t - start) / (end - start), 0.0, 1.0)
+        return deg * x * x * (3 - 2 * x)
+
+    def _camera(self, start, end, deg=117.0, *, walking=False, t0=-5.0, t1=12.0):
+        """``(t, rm, push)`` of a camera that pitches by ``deg`` between ``start`` and ``end``
+        (s), then stands still or shakes and bounces like one worn while walking."""
+        t = np.arange(round(t0 * 1000), round(t1 * 1000)) / 1000.0
+        on = np.clip((t - end) / 0.3, 0.0, 1.0) * walking
+        step = 2 * np.pi * 1.9 * t
+        push = np.stack([1.5 * np.sin(step / 2), 3.5 * np.sin(step), 1.2 * np.cos(step)], 1)
+        shake = rot(2, 7 * on * np.sin(step / 2)) @ rot(0, 5 * on * np.sin(step + 1))
+        return t, shake @ rot(0, self._turn(t, start, end, deg)) @ self.MOUNT, push * on[:, None]
+
+    @staticmethod
+    def _fuse(imu, keep, frames):
+        return G.fuse(*(x[keep] for x in imu), FPS, frames)
+
+    @staticmethod
+    def _tilt(o, t, rm, idx):
+        """Degrees between the true up and the view's, the larger of the renderer's track and
+        the director's (and the view layer's), per frame of ``idx``."""
+        up = -rm[np.searchsorted(t, idx / FPS - 1e-6), 1]
+        views = (
+            render.stabilised_r_vw(o, idx, 1.0, 0.5),
+            np.stack([o.r_vw(i / FPS) for i in idx]),
+        )
+        cos = [np.clip((-r[:, :, 1] * up).sum(1), -1, 1) for r in views]
+        return np.degrees(np.arccos(cos)).max(0)
+
+    @pytest.mark.parametrize("walking", [False, True])
+    @pytest.mark.parametrize(("start", "deg"), [(-1.66, 117), (-1.149, 25)])
+    def test_the_view_is_upright_from_the_first_frame_after_a_hole_before_the_video(
+        self, start, deg, walking
+    ):
+        """A hole that ends 1 s before the video, the camera turned by ``deg`` in it: the 0.66 s
+        of the issue, and the shortest one seen in a recording."""
+        t, rm, push = self._camera(start, -1.0, deg, walking=walking)
+        keep = (t <= start) | (t >= -1.0)
+        o = self._fuse(rotations_imu(t, rm, push=push), keep, 300)
+        assert o.meta["gyro_lost"] == [[start, -1.0]]
+        assert self._tilt(o, t, rm, np.arange(300)).max() < 5
+
+    def test_a_hole_in_the_video_leaves_the_frames_around_it_upright(self):
+        """The missing turn is spread over the hole: no jump at its first or last frame."""
+        t, rm, _ = self._camera(4.0, 4.66)
+        o = self._fuse(rotations_imu(t, rm), (t <= 4.0) | (t >= 4.66), 300)
+        assert o.meta["gyro_lost"] == [[4.0, 4.66]]
+        assert self._tilt(o, t, rm, np.r_[0:121, 140:300]).max() < 5
+        step = (o.up[120:141] * o.up[121:142]).sum(1)
+        assert np.degrees(np.arccos(np.clip(step, -1, 1))).max() < 10  # 117 deg in 20 frames
+
+    @pytest.mark.parametrize("clipped", [(3.8, 4.0), (4.66, 4.86)])
+    def test_a_hole_touching_a_clipped_run_is_one_span(self, clipped):
+        t, rm, _ = self._camera(3.8, 4.86)
+        t, acc, gyr = rotations_imu(t, rm)
+        gyr[(t >= clipped[0]) & (t <= clipped[1]), 1] = 2000.0
+        o = self._fuse((t, acc, gyr), (t <= 4.0) | (t >= 4.66), 300)
+        assert o.meta["gyro_lost"] == [[min(clipped[0], 4.0), max(clipped[1], 4.66)]]
+        assert self._tilt(o, t, rm, np.r_[0:114, 146:300]).max() < 5
+
+    def test_a_hole_at_the_start_of_the_stream(self):
+        """One sample, then nothing for 0.66 s."""
+        t, rm, _ = self._camera(0.0, 0.66, t0=0.0)
+        o = self._fuse(rotations_imu(t, rm), (t <= 0.0) | (t >= 0.66), 300)
+        assert o.meta["gyro_lost"] == [[0.0, 0.66]]
+        assert self._tilt(o, t, rm, np.arange(20, 300)).max() < 5
+
+    def test_a_hole_with_just_enough_samples_after_it_is_levelled(self):
+        """The stream ends 0.21 s after the hole: the re-levelling needs 0.2 s near 1 g."""
+        t, rm, _ = self._camera(4.0, 4.66)
+        keep = (t <= 4.0) | ((t >= 4.66) & (t <= 4.87))
+        o = self._fuse(rotations_imu(t, rm), keep, 146)
+        assert o.meta["gyro_lost"] == [[4.0, 4.66]]
+        assert self._tilt(o, t, rm, np.r_[0:121, 140:146]).max() < 5
+
+    def test_two_holes_close_together_are_levelled_after_the_second(self):
+        """0.1 s between them cannot level anything: up to the second hole the track is the
+        one from before #1867 (``BEFORE``), after it the view is upright."""
+        t, rm, push = self._moving()
+        keep = (t <= 3.0) | ((t >= 3.3) & (t <= 3.4)) | (t >= 3.7)
+        o = self._fuse(rotations_imu(t, rm, push=push), keep, 180)
+        assert o.meta["gyro_lost"] == [[3.4, 3.7]]
+        self._check_before(o, "two holes")
+        assert self._tilt(o, t, rm, np.arange(111, 180)).max() < 5
+
+    def test_samples_on_both_sides_of_another_hole_do_not_add_up(self):
+        """0.15 s before the second hole and 0.1 s after it: neither hole can be levelled."""
+        t, rm, _ = self._camera(4.0, 4.66)
+        keep = (t <= 4.0) | ((t >= 4.3) & (t <= 4.45)) | ((t >= 4.75) & (t <= 4.85))
+        o = self._fuse(rotations_imu(t, rm), keep, 146)
+        assert "gyro_lost" not in o.meta
+
+    @pytest.mark.parametrize("clock_hz", [900, 200])
+    def test_repeated_timestamps_do_not_hide_a_hole(self, clock_hz):
+        """At 200 Hz most of the 1 kHz samples share their time with the one before."""
+        t, rm, _ = self._camera(-1.66, -1.0)
+        _, acc, gyr = rotations_imu(t, rm)
+        coarse = np.floor(t * clock_hz + 1e-6) / clock_hz
+        o = self._fuse((coarse, acc, gyr), (t <= -1.66) | (t >= -1.0), 300)
+        assert len(o.meta["gyro_lost"]) == 1
+        assert self._tilt(o, t, rm, np.arange(300)).max() < 5
+
+    # fuse() of these streams before #1867: frame -> q, up
+    BEFORE: ClassVar = {
+        "whole": {
+            0: (
+                [0.866088779831, -0.499890213399, 0.0, 0.0],
+                [0.0, -0.500676230133, -0.865634629957],
+            ),
+            92: (
+                [0.96407324542, -0.263748371726, 0.008258083554, -0.030518485115],
+                [0.062077881743, -0.859564760766, -0.507242307627],
+            ),
+            179: (
+                [0.964978442333, -0.256357440897, 0.014394364139, -0.053761237067],
+                [0.111568878988, -0.861668966607, -0.495054519451],
+            ),
+        },
+        "clipped": {
+            0: (
+                [0.866088779831, -0.499890213399, 0.0, 0.0],
+                [0.0, -0.500676230133, -0.865634629957],
+            ),
+            92: (
+                [0.396456867814, -0.147033306983, -0.879267844618, 0.219297095332],
+                [-0.431852241429, -0.860998819739, 0.268672056567],
+            ),
+            97: (
+                [-0.931069692953, 0.214735474558, 0.291548639203, 0.044691093186],
+                [-0.041987409313, -0.903774056344, -0.425945433757],
+            ),
+            179: (
+                [-0.926442860096, 0.228473092252, 0.269267701681, 0.130378594584],
+                [0.118529151523, -0.861603192991, -0.493549164792],
+            ),
+        },
+        "50 ms gap": {
+            0: (
+                [0.866088779831, -0.499890213399, 0.0, 0.0],
+                [0.0, -0.500676230133, -0.865634629957],
+            ),
+            91: (
+                [0.960216375728, -0.276421416414, 0.011114669513, -0.038107433054],
+                [0.081945399371, -0.840205258254, -0.536041113651],
+            ),
+            92: (
+                [0.965063234358, -0.260315229111, 0.007893371747, -0.028751171542],
+                [0.062479979924, -0.858593429706, -0.508835508367],
+            ),
+            179: (
+                [0.965630488666, -0.25414249174, 0.014200481105, -0.052608930676],
+                [0.111826836965, -0.861043931207, -0.496082762315],
+            ),
+        },
+        "hole near the end": {
+            150: (
+                [0.953813838585, -0.293978210704, 0.0181406357, -0.059049896624],
+                [0.12302097149, -0.819366376153, -0.559914799057],
+            ),
+            165: (
+                [0.950326206306, -0.286703969165, 0.024735509736, -0.118613195856],
+                [-0.064482832753, -0.954789658265, -0.290204536062],
+            ),
+            177: (
+                [0.908359148853, -0.335044627479, 0.051126283542, -0.244979299991],
+                [0.069668505766, -0.951160146855, -0.300733560379],
+            ),
+            179: (
+                [0.895289983542, -0.358700246165, 0.059658722579, -0.257353483734],
+                [0.098911816387, -0.930018709297, -0.353951483875],
+            ),
+        },
+        "two holes": {
+            0: (
+                [0.866088779831, -0.499890213399, 0.0, 0.0],
+                [0.0, -0.500676230133, -0.865634629957],
+            ),
+            95: (
+                [0.930535351923, -0.365997484341, 0.010407924925, -0.006440137966],
+                [0.023965826992, -0.846886374623, -0.531233571619],
+            ),
+            101: (
+                [0.890744539561, -0.452847467417, 0.005378480528, 0.038398026552],
+                [-0.06015144988, -0.7590865423, -0.648204770406],
+            ),
+        },
+    }
+
+    @pytest.mark.parametrize("case", ["whole", "clipped", "50 ms gap", "hole near the end"])
+    def test_streams_without_a_hole_to_level_after_keep_their_track(self, case):
+        """Also one whose hole has only 0.1 s of samples after it."""
+        o = G.fuse(*self._unchanged(case), FPS, 180)
+        assert o.meta.get("gyro_lost") == ([[3.0, 3.199]] if case == "clipped" else None)
+        self._check_before(o, case)
+
+    def _check_before(self, o, case):
+        for i, (q, up) in self.BEFORE[case].items():
+            assert o.q[i] == pytest.approx(q, abs=1e-9)
+            assert o.up[i] == pytest.approx(up, abs=1e-9)
+
+    def _moving(self):
+        return self._camera(-1.0, 1.0, 60.0, walking=True, t0=-2.0, t1=7.0)
+
+    def _unchanged(self, case):
+        """The samples of a walking camera, all of them or with the damage of ``case``."""
+        t, rm, push = self._moving()
+        t, acc, gyr = rotations_imu(t, rm, push=push)
+        keep = t < np.inf
+        if case == "clipped":
+            gyr[(t >= 3.0) & (t < 3.2), 1] = 2000.0
+        elif case == "50 ms gap":
+            keep = (t <= 3.0) | (t >= 3.05)
+        elif case == "hole near the end":
+            keep = (t <= 5.2) | ((t >= 5.86) & (t <= 5.96))
+        return t[keep], acc[keep], gyr[keep]
 
 
 # --------------------------------------------------------------------------- PanoExporter._source warnings

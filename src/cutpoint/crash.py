@@ -475,7 +475,8 @@ def decode_window(
             decode_raw(
                 path,
                 size=(width, height),
-                vf=f"scale={width}:{height}:flags=area,fps={fps:g},format=rgb24",
+                # fps before scale: after it, ffmpeg 7.1 can drop the last frame (#1899)
+                vf=f"fps={fps:g},scale={width}:{height}:flags=area,format=rgb24",
                 vf_cuda=f"scale_cuda={width}:{height}:format=nv12,hwdownload,format=nv12,fps={fps:g},format=rgb24",
                 start=t0,
                 duration=dur,

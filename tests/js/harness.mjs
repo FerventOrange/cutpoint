@@ -55,6 +55,7 @@ export function bootRoutes(project = makeProject()) {
     'GET /api/projects': { projects: project ? [{ id: project.id, name: project.name }] : [] },
     'GET /api/settings': { compress_peaks_set: false },
     'GET /api/jobs': { jobs: [] },
+    'GET /api/models/missing': { models: [] },
     ...(project && {
       [`GET /api/projects/${project.id}`]: project,
       [`GET /api/projects/${project.id}/assistant`]: { provider: null, consent: null, turns: [], running: [] },

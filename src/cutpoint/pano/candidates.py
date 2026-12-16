@@ -130,7 +130,7 @@ FLAGS = {
 }
 
 
-PREVIEW_VERSION = 2  # preview_key: bump when previews render differently
+PREVIEW_VERSION = 3  # preview_key: bump when previews render differently
 # The pano settings (config.json) a preview's pixels depend on besides its path (preview_key).
 PREVIEW_SETTINGS = ("imu_offset_s", "level_strength", "tilt_follow_s", "max_follow_deg")
 

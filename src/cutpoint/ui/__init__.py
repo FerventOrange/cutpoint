@@ -48,7 +48,9 @@ Trust boundaries:
   ``CUTPOINT_PROJECTS_DIR`` sets it; existing projects are not moved. Every analysis the page
   starts (first or again) passes ``--vision`` or ``--no-vision`` as ``vision`` says when it
   starts (neither while ``config.json`` has no ``vision`` key: the CLI default asks the vision
-  model about unsure sources and camera-tagged sources without telemetry); the page has no per-run vision box. The same goes for
+  model about unsure sources and camera-tagged sources without telemetry), unless the Analyze dialog's "Look closer with vision", which starts as ``vision``
+  says, was changed for that run; the description typed there goes along as ``--context`` and is
+  kept in ``ui/meta.json``. The same goes for
   ``--visual-index`` or ``--no-visual-index`` as ``visual_index`` says. The vision box rates
   frames only: ``vision: false`` in a PUT removes the key (the default) and never writes false;
   a hand-set ``"vision": false`` stays until then.

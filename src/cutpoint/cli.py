@@ -2099,6 +2099,13 @@ class _Parser(argparse.ArgumentParser):
             raise UsageError(self, message, exc.code) from None
 
 
+class _QuietParser(_Parser):
+    """:class:`_Parser` that prints nothing (its sub-commands' parsers get the same class)."""
+
+    def _print_message(self, message: str, file: Any = None) -> None:
+        pass
+
+
 def _add_style_parsers(sub: argparse._SubParsersAction) -> None:
     """``cutpoint style list | show | create | validate | delete | features``."""
     sy = sub.add_parser(
@@ -3007,10 +3014,10 @@ def _add_ui_parser(sub: argparse._SubParsersAction) -> None:
     ui.set_defaults(func=_cmd_ui)
 
 
-def build_parser(profile_verbs: bool = False) -> argparse.ArgumentParser:
+def build_parser(profile_verbs: bool = False, *, quiet: bool = False) -> argparse.ArgumentParser:
     """Build the argument parser; ``profile_verbs``: ``profile`` takes the library verbs
-    (:func:`_profile_verb`) instead of a project."""
-    p = _Parser(
+    (:func:`_profile_verb`) instead of a project; ``quiet``: errors raise without printing."""
+    p = (_QuietParser if quiet else _Parser)(
         prog="cutpoint",
         description="Cutpoint: local AI highlight finding, clipping and assembly",
     )

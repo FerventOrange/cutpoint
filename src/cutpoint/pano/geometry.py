@@ -49,7 +49,7 @@ from cutpoint.utils import file_stamp
 
 logger = logging.getLogger(__name__)
 
-ORIENT_VERSION = 3
+ORIENT_VERSION = 4
 # the up / heading part of the track (views cache key): unchanged since v1 but for a clip with
 # ``gyro_lost`` spans, which its view layer records (views._current_meta)
 LEVEL_VERSION = 1
@@ -83,6 +83,7 @@ G = 9.80665
 GYRO_CLIP_DPS = 1980.0  # an axis at or above this is taken as clipped
 GYRO_LOST_MIN_S = 0.02  # less clipped time than this loses a few degrees: the filter absorbs it
 GYRO_LOST_GAP_S = 0.25  # clipped runs closer than this are one span
+IMU_HOLE_S = 0.1  # samples missing for at least this long lose the turn in between too (#1867)
 REANCHOR_S = 4.0  # the up after a span is averaged over this long (hits and swings cancel out)
 REANCHOR_MIN_S = 0.2  # ... and needs this much time near 1 g, else the filter just goes on
 
@@ -508,30 +509,80 @@ def quat_track(
     return np.array(out)
 
 
-def gyro_lost(t: np.ndarray, gyr: np.ndarray) -> list[tuple[int, int]]:
+def _has_hole(t: np.ndarray) -> bool:
+    """Whether samples are missing for :data:`IMU_HOLE_S` or more between the times ``t``."""
+    return bool((np.diff(t) >= IMU_HOLE_S).any())
+
+
+def gyro_lost(t: np.ndarray, a_v: np.ndarray, gyr: np.ndarray) -> list[tuple[int, int]]:
     """Spans ``(first, last)`` of IMU samples over which the gyro (deg/s) was clipped
-    (:data:`GYRO_CLIP_DPS`), for at least :data:`GYRO_LOST_MIN_S` in all."""
+    (:data:`GYRO_CLIP_DPS`), for at least :data:`GYRO_LOST_MIN_S` in all, or has no samples
+    for :data:`IMU_HOLE_S` (the samples on either side of the hole). Sorted; spans that share
+    a sample are one.
+
+    A hole counts only when the samples up to the next span or hole can level the track anew
+    (:func:`_anchor_weights`): near the end of the stream, or just before another hole, the
+    track goes on as if it was none. Clipped spans always count.
+    """
+    clipped: list[tuple[int, int]] = []
     hit = np.flatnonzero((np.abs(gyr) >= GYRO_CLIP_DPS).any(1))
-    if not len(hit):
-        return []
-    step = float(np.median(np.diff(t)))
-    runs = np.split(hit, np.flatnonzero(np.diff(t[hit]) > GYRO_LOST_GAP_S) + 1)
-    return [(int(r[0]), int(r[-1])) for r in runs if len(r) * step >= GYRO_LOST_MIN_S]
+    if len(hit):
+        step = float(np.median(np.diff(t)))
+        runs = np.split(hit, np.flatnonzero(np.diff(t[hit]) > GYRO_LOST_GAP_S) + 1)
+        clipped = [(int(r[0]), int(r[-1])) for r in runs if len(r) * step >= GYRO_LOST_MIN_S]
+    holes = [(int(i), int(i) + 1) for i in np.flatnonzero(np.diff(t) >= IMU_HOLE_S)]
+    if not holes:
+        return clipped
+    spans: list[tuple[int, int]] = []
+    for i0, i1 in sorted(clipped + holes):
+        if spans and i0 <= spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(i1, spans[-1][1]))
+        else:
+            spans.append((i0, i1))
+    out: list[tuple[int, int]] = []
+    for i0, i1 in reversed(spans):  # the next span that counts bounds the samples of this one
+        j = _anchor_end(t, i0, i1, out[0][0] if out else len(t))
+        if _has_hole(t[i0 : i1 + 1]) and _anchor_weights(t[i1:j], a_v[i1:j]) is None:
+            out[:0] = [c for c in clipped if i0 <= c[0] and c[1] <= i1]
+        else:
+            out.insert(0, (i0, i1))
+    return out
+
+
+def _anchor_end(t: np.ndarray, i0: int, i1: int, nxt: int) -> int:
+    """End of the samples that level the track anew after the span ``(i0, i1)``:
+    :data:`REANCHOR_S` of them, at most up to the next span's first (``nxt``) and, after a
+    hole, up to another hole (also one that does not count)."""
+    j = min(int(np.searchsorted(t, t[i1] + REANCHOR_S)), nxt)
+    if _has_hole(t[i0 : i1 + 1]):
+        more = np.flatnonzero(np.diff(t[i1:j]) >= IMU_HOLE_S)
+        if len(more):
+            j = i1 + int(more[0]) + 1
+    return j
+
+
+def _anchor_weights(t: np.ndarray, a_v: np.ndarray) -> np.ndarray | None:
+    """Weights of accelerometer readings as in :func:`quat_track`, or None with less than
+    :data:`REANCHOR_MIN_S` near 1 g."""
+    if len(t) < 2:
+        return None
+    an = np.linalg.norm(a_v, axis=1)
+    wt = np.exp(-(((an - G) / (0.15 * G)) ** 2))
+    step = float(np.median(np.diff(t))) or (t[-1] - t[0]) / (len(t) - 1)  # 0: repeated times
+    return None if wt.sum() * step < REANCHOR_MIN_S else wt
 
 
 def _up_from(t: np.ndarray, a_v: np.ndarray, w_v: np.ndarray) -> np.ndarray | None:
     """Up in camera axes at the first sample, from the samples alone (no earlier estimate).
 
     The gyro carries every accelerometer reading back to the first sample's axes, where
-    gravity stands still while hits and swings average out (weighted as in
-    :func:`quat_track`). None with less than :data:`REANCHOR_MIN_S` near 1 g.
+    gravity stands still while hits and swings average out (:func:`_anchor_weights`; None
+    without enough of them).
     """
-    if len(t) < 2:
+    wt = _anchor_weights(t, a_v)
+    if wt is None:
         return None
     an = np.linalg.norm(a_v, axis=1)
-    wt = np.exp(-(((an - G) / (0.15 * G)) ** 2))
-    if wt.sum() * float(np.median(np.diff(t))) < REANCHOR_MIN_S:
-        return None
     r = quat_matrix(quat_track(t, a_v, w_v, 0.0))
     u = r[0].T @ np.einsum("k,kij,kj->i", wt / np.maximum(an, 1e-6), r, a_v)
     n = np.linalg.norm(u)
@@ -556,21 +607,26 @@ def reanchored_track(
 
     Over such a span the gyro misses an unknown part of the turn, and the accelerometer
     pull alone (``gain``) needs 10-20 s to undo it: the levelled view stays upside down long
-    after a fall (#1518). The up after the span comes from the following
-    :data:`REANCHOR_S` (at most up to the next span) by :func:`_up_from`; the missing turn is
-    spread evenly over the span, and the filter goes on from there. Without spans the track
-    is :func:`quat_track`'s.
+    after a fall (#1518) or a hole in the samples (#1867). The up after the span comes from
+    the following :data:`REANCHOR_S` (:func:`_anchor_end`) by :func:`_up_from`; the
+    missing turn is spread evenly over the span (by time when it has a hole: its few samples
+    are far apart), and the filter goes on from there. Without spans the track is
+    :func:`quat_track`'s.
     """
     q = quat_track(t, a_v, w_v, gain)
     for k, (i0, i1) in enumerate(lost):
         nxt = lost[k + 1] if k + 1 < len(lost) else (len(t), len(t) - 1)
-        j = min(int(np.searchsorted(t, t[i1] + REANCHOR_S)), nxt[0])
+        j = _anchor_end(t, i0, i1, nxt[0])
         u = _up_from(t[i1:j], a_v[i1:j], w_v[i1:j])
         if u is not None:
             turn = _turn_to_up(quat_matrix(q[i1 : i1 + 1])[0] @ u)
             half = math.atan2(float(np.linalg.norm(turn[1:])), float(turn[0]))
             ax = turn[1:] / max(float(np.linalg.norm(turn[1:])), 1e-12)
-            f = half * np.arange(1, i1 - i0 + 2) / (i1 - i0 + 1)
+            ts = t[i0 : i1 + 1]
+            if _has_hole(ts):
+                f = half * (ts - ts[0]) / (ts[-1] - ts[0])
+            else:
+                f = half * np.arange(1, i1 - i0 + 2) / (i1 - i0 + 1)
             part = np.concatenate([np.cos(f)[:, None], np.sin(f)[:, None] * ax], 1)
             q[i0 : i1 + 1] = _quat_mul(part, q[i0 : i1 + 1])
         end = nxt[1] + 1
@@ -598,8 +654,9 @@ def fuse(
     weighted down when ``|a|`` is far from 1 g (riding accelerations). The
     heading integrates the gyro component about the vertical. The full
     rotation (``q``) comes from :func:`quat_track` at the IMU rate. From the first span on
-    which the gyro was clipped (:func:`gyro_lost`, a hard fall), ``up`` and the heading follow
-    ``q``, which :func:`reanchored_track` levels anew after it (``meta["gyro_lost"]``).
+    which the gyro was clipped or has no samples (:func:`gyro_lost`, a hard fall or a hole),
+    ``up`` and the heading follow ``q``, which :func:`reanchored_track` levels anew after it
+    (``meta["gyro_lost"]``).
 
     Args:
         t, acc, gyr: IMU samples (IMU axes, m/s^2 and deg/s).
@@ -653,7 +710,7 @@ def fuse(
         psi += (wx * ux + wy * uy + wz * uz) * dt
         up[i] = (ux, uy, uz)
         head[i] = psi
-    lost = gyro_lost(t, gyr)
+    lost = gyro_lost(t, a_v, gyr)
     qt = reanchored_track(t, a_v, w_v, gain, lost)
     if lost:
         k = int(np.searchsorted(tb, t[lost[0][0]]))
@@ -693,7 +750,7 @@ def orientation(
     force: bool = False,
     q_offset_s: float | None = None,
 ) -> Orientation:
-    """Cached :func:`fuse` for one clip (``cache/<lrv>/x3-orient-v3.npz``).
+    """Cached :func:`fuse` for one clip (``cache/<lrv>/x3-orient-v4.npz``).
 
     ``q_offset_s`` (the renderer's IMU sync) recomputes a track cached with
     another offset; None takes any. An unreadable (corrupt) cache file is computed anew. The

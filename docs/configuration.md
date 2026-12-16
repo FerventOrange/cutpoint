@@ -158,7 +158,7 @@ configured vision model
 Models tab writes `true` when you tick "Rate frames with vision model" and removes the key when you untick it
 (the footage check of `--style auto` stays on; turn it off with `"vision": false` by hand or `--no-vision`), and
 every analysis the UI starts ("Analyze footage" or "Analyze again") passes its value at that
-moment as `--vision` or `--no-vision` (neither when there is no key); the UI has no per-run choice. Other values are rejected.
+moment as `--vision` or `--no-vision` (neither when there is no key); "Look closer with vision during the analysis" in the Analyze dialog changes it for one run. Other values are rejected.
 A rating covers a moment's frames and, except for `action-cam`, the speech in it (the Vision
 consent already covers these transcript excerpts).
 `false` turns off only these vision uses: activity profile discovery (`analyze`, `edit`,

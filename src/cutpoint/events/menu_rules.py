@@ -38,8 +38,10 @@ class MenuParams:
     # while gameplay moves. Every OCR frame takes a static_thumb (w, h) grayscale thumbnail of the
     # HUD area it already decoded, "score" regions left out (:func:`_still_rect`, :func:`_thumb_bgr`,
     # :func:`_grey`; no extra decode) and :class:`StillRuns` gives it
-    # the id of its still run (``"still"`` in the frame record; no thumbnail is kept). A run goes
-    # on while thumbnails stay within static_max_diff of its first frame (mean absolute difference
+    # the id of its still run (``"still"`` in the frame record). Thumbnails are kept to the end of
+    # the pass only for a discovered preset with a feed region, which may turn out to be chat (see
+    # below). A run goes on while thumbnails stay within static_max_diff of its first frame
+    # (mean absolute difference
     # in 0-255 grey levels: still video and its compression noise stay below 1, a moving game view
     # changes by tens of levels, a menu cursor or a small animation by a few) and no frame is
     # missing (a gap over static_max_gap_s, e.g. a skipped bad range, ends it). The frames within
@@ -57,8 +59,15 @@ class MenuParams:
     # 17-56 s on the HUD area, so the 5 s minimum alone has no margin; a phrase banner in still
     # gameplay is no menu text, so it never supports dropping itself (menus show phrases too, so
     # phrases cannot guard either). The test runs only when the decoded HUD area is at least
-    # static_min_area of the frame: a few small corner regions see too little of the screen (still
-    # sky or ground would pass as a menu).
+    # static_min_area of the picture (of the frame without its black bars, #1665): a few small
+    # corner regions see too little of the screen (still sky or ground would pass as a menu).
+    # Stream chat scrolls on over a still menu (#1850): the cells a feed region's chat bands touch
+    # are left out of the difference once the pass has labelled them
+    # (:meth:`~cutpoint.events.ocr_read.OcrInterpretation._still_without_chat`), when the rest is
+    # still static_min_area of the picture. Measured on a labelled source with chat: a menu that
+    # held still for 15 s was at 2.9-3.0 with the chat in, so a HUD area 22 px narrower cut it
+    # into bare parts too short to count; without the chat it is at 2.8, the source gains 27 s
+    # of true menu time and no false one.
     # Stillness alone is weak evidence: a bare still part (no new menu text) also fits still
     # gameplay (a respawn or spectator wait, a preparation phase), which held still for 11-34 s on
     # hand-labelled footage of two games and was flagged as a menu. A bare part is a static
@@ -102,7 +111,7 @@ class MenuParams:
     # (a missed read, a region read every few frames or a clip that opens on a fade) and for at
     # least text_hud_share of it, so a source shorter than text_stay_max_s is covered too.
     # Like the static rule it runs only with ``feed_times`` and ``text_spans`` (the decoded HUD
-    # area is at least static_min_area of the frame), and like it leaves out the frames within
+    # area is at least static_min_area of the picture), and like it leaves out the frames within
     # static_feed_guard_s of feed activity (#858): a busy gameplay moment (name tags, location labels
     # and prompts piling up over seconds, the notices of a death) can reach text_lines staying lines,
     # text_together of them first read together, for text_min_s, but the kill feed goes on beside it;
@@ -188,14 +197,31 @@ def _still_rect(
     return _union(text or list(rects.values()))
 
 
+def _clear_cells(
+    rect: tuple[int, int, int, int], boxes: Iterable[tuple[int, int, int, int]]
+) -> np.ndarray:
+    """Which cells of the :attr:`MenuParams.static_thumb` thumbnail of ``rect`` (x, y, w, h) no
+    box of ``boxes`` (x0, y0, x1, y1, frame px too) touches: a (rows, columns) bool array. A cell
+    averages all its pixels, so one partly under a box shows the box."""
+    x, y, w, h = rect
+    cols, rows = MENU.static_thumb
+    clear = np.ones((rows, cols), bool)
+    for x0, y0, x1, y1 in boxes:
+        c0, r0 = max(0, (x0 - x) * cols // w), max(0, (y0 - y) * rows // h)
+        c1, r1 = max(0, -((x - x1) * cols // w)), max(0, -((y - y1) * rows // h))
+        clear[r0:r1, c0:c1] = False
+    return clear
+
+
 def _grey(thumb: np.ndarray) -> np.ndarray:
     """A :func:`_thumb_bgr` thumbnail as the grayscale (float32) :class:`StillRuns` takes."""
     return thumb.astype(np.float32).mean(axis=2)
 
 
 class StillRuns:
-    """Still run ids of thumbnails in time order, computed online: only the run's
-    first thumbnail and the last time are kept (see :attr:`MenuParams.static_thumb`)."""
+    """Still run ids of thumbnails (or of some of their cells) in time order, computed online:
+    only the run's first thumbnail and the last time are kept (see
+    :attr:`MenuParams.static_thumb`)."""
 
     def __init__(self, fps: float) -> None:
         self.max_gap = max(MENU.static_max_gap_s, 2 / fps) if fps > 0 else MENU.static_max_gap_s

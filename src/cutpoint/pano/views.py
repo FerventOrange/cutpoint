@@ -202,8 +202,8 @@ def _current_meta(src: Path, params: ViewParams | None) -> tuple[Path, dict[str,
         if str(src) not in _STALE_AXIS:
             _STALE_AXIS.add(str(src))
             logger.info(
-                "%s: view layer computed on a track that lost the horizon in a fall; not used "
-                "until `cutpoint 360 analyze` recomputes it",
+                "%s: view layer computed on a track that lost the horizon (a fall or "
+                "missing motion data); not used until `cutpoint 360 analyze` recomputes it",
                 Path(src).name,
             )
         return None

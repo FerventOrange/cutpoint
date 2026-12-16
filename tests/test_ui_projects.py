@@ -1535,3 +1535,131 @@ def test_project_dir_refuses_a_case_variant(client: TestClient, tmp_path: Path) 
     if not (config.projects_dir() / pid.swapcase()).exists():
         pytest.skip("case-sensitive filesystem: a case variant is another name")
     assert client.get(f"/api/projects/{pid.swapcase()}").status_code == 404
+
+
+def _decomposed_volume(monkeypatch: pytest.MonkeyPatch, root: Path, listed: str, typed: list[str]):
+    """Fake HFS+ on Linux: ``listed`` is the only spelling ``os.listdir(root)`` shows, each name
+    in ``typed`` opens it (a symlink), ``resolve`` keeps the typed spelling, as macOS does, and
+    ``lstat`` of a typed name is that of the listed one."""
+    real_resolve, real_listdir, real_lstat = Path.resolve, os.listdir, os.lstat
+    for name in typed:
+        if not (root / name).is_symlink():  # a disk that ignores case has this one already
+            (root / name).symlink_to(root / listed)
+    monkeypatch.setattr(
+        os, "listdir", lambda p=".": [n for n in real_listdir(p) if n not in typed or n == listed]
+    )
+
+    def lstat(path: Any, **k: Any) -> os.stat_result:
+        path = Path(path)
+        return real_lstat(root / listed if path.parent == root and path.name in typed else path)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    def resolve(self: Path, *a: Any, **k: Any) -> Path:
+        r = real_resolve(self, *a, **k)
+        return r.with_name(self.name) if self.parent == root and self.name in typed else r
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+
+def test_project_dir_finds_a_project_listed_in_the_other_unicode_form(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import unicodedata  # noqa: PLC0415
+
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    root = config.projects_dir()
+    nfc = unicodedata.normalize("NFC", "Café-é")
+    nfd = unicodedata.normalize("NFD", nfc)
+    (root / pid).rename(root / nfd)
+    _decomposed_volume(monkeypatch, root, nfd, [nfc, nfc.upper()])
+    assert ui.project_dir(nfd) == root / nfd
+    assert ui.project_dir(nfc) == root / nfd  # the listed spelling, so DELETING matches
+    for variant in (nfc.upper(), nfc + ".", nfc + " "):
+        with pytest.raises(Exception, match="unknown project"):
+            ui.project_dir(variant)
+
+
+def test_project_dir_refuses_the_other_unicode_form_when_it_is_another_file(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A symlink named in the other form is not the listed folder: no volume merging, no 404 lift."""
+    import unicodedata  # noqa: PLC0415
+
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    root = config.projects_dir()
+    nfc = unicodedata.normalize("NFC", "Café-é")
+    nfd = unicodedata.normalize("NFD", nfc)
+    (root / pid).rename(root / nfd)
+    (root / nfc).symlink_to(root / nfd)
+    real_listdir, real_resolve = os.listdir, Path.resolve
+    monkeypatch.setattr(os, "listdir", lambda p=".": [n for n in real_listdir(p) if n != nfc])
+    monkeypatch.setattr(
+        Path,
+        "resolve",
+        lambda self, *a, **k: (
+            real_resolve(self, *a, **k).with_name(self.name)
+            if self.parent == root
+            else real_resolve(self, *a, **k)
+        ),
+    )
+    with pytest.raises(Exception, match="unknown project"):
+        ui.project_dir(nfc)
+
+
+def test_a_job_started_under_one_unicode_form_blocks_the_delete_under_the_other(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import unicodedata  # noqa: PLC0415
+
+    from cutpoint.ui.routes import projects as project_routes  # noqa: PLC0415
+
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    root = config.projects_dir()
+    nfc = unicodedata.normalize("NFC", "Café-é")
+    nfd = unicodedata.normalize("NFD", nfc)
+    (root / pid).rename(root / nfd)
+    _decomposed_volume(monkeypatch, root, nfd, [nfc])
+    p = ui.project_dir(nfc)
+    job = type("J", (), {"status": "running", "project_id": p.name})()
+    client.app.state.jobs.jobs["1"] = job
+    try:
+        why = project_routes.delete_blocker(client.app, p)
+    finally:
+        del client.app.state.jobs.jobs["1"]
+    assert why is not None
+    assert why.startswith("A job is running")
+
+
+def test_a_project_opened_by_its_other_form_has_the_id_its_jobs_carry(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import unicodedata  # noqa: PLC0415
+
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    root = config.projects_dir()
+    nfc = unicodedata.normalize("NFC", "Café-é")
+    nfd = unicodedata.normalize("NFD", nfc)
+    (root / pid).rename(root / nfd)
+    _decomposed_volume(monkeypatch, root, nfd, [nfc])
+    JobSpy(monkeypatch, check=False)
+    started: list[str] = []
+    jobs = client.app.state.jobs
+    real_start = jobs.start
+    monkeypatch.setattr(
+        jobs,
+        "start",
+        lambda project_id, *a, **k: (started.append(project_id), real_start(project_id, *a, **k))[
+            1
+        ],
+    )
+    res = client.post(f"/api/projects/{nfc}/jobs", json={"action": "analyze"})
+    assert res.status_code == 200, res.text
+    (root / nfd / "final.mp4").write_bytes(b"v")
+    view = client.get(f"/api/projects/{nfc}").json()
+    assert view["id"] == started[0] == nfd
+    # the same URLs under both forms: the page compares them as text
+    same = client.get(f"/api/projects/{nfd}").json()
+    assert view["outputs"]
+    assert view["outputs"] == same["outputs"]
+    assert view["sources"] == same["sources"]
