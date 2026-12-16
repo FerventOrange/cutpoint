@@ -667,13 +667,15 @@ def test_duplicate_tracks_analyse_at_single_track_level(tmp_path):
     assert levels["gm"] - levels["single"] == pytest.approx(3.0, abs=1.0)
 
 
-def _late_source(path: Path, offset: float, second: str, length: int = 4) -> Path:
-    """``length`` s video with GAME_SRC (sound from 0) and a second track ``second`` that
+def _late_source(
+    path: Path, offset: float, second: str, length: int = 4, first: str = GAME_SRC
+) -> Path:
+    """``length`` s video with ``first`` (sound from 0) and a second track ``second`` that
     starts ``offset`` s late on the timeline."""
     subprocess.run(
         [find_tool("ffmpeg"), "-v", "error", "-y",
          "-f", "lavfi", "-i", f"testsrc=size=64x48:rate=25:duration={length}",
-         "-f", "lavfi", "-i", GAME_SRC,
+         "-f", "lavfi", "-i", first,
          "-itsoffset", str(offset), "-f", "lavfi", "-i", second,
          "-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", str(length),
          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", str(path)],
@@ -694,4 +696,43 @@ def test_a_track_starting_late_is_compared_by_timestamp(tmp_path):
     assert audio_tracks.export_tracks(src, 2) == (0,)
     assert audio_tracks.export_tracks(src, 2, span=(0.0, 2.0)) == (0,)
     shifted = _late_source(tmp_path / "shifted.mkv", 0.5, GAME_SRC, length=3)
-    assert audio_tracks.export_tracks(shifted, 2) == (0, 1)
+    assert audio_tracks.export_tracks(shifted, 2, 3.0) == (0, 1)
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+def test_a_late_track_is_compared_whatever_the_container_says_of_its_start(tmp_path):
+    """A copy that starts 5.5 s late in an MKV is left out although ffprobe reports its start
+    as 0, so the silence before it is not counted against it (#1761)."""
+    game = GAME_SRC.replace("duration=4", "duration=12")
+    late = f"{game},atrim=start=5.5,asetpts=PTS-STARTPTS"
+    src = _late_source(tmp_path / "far.mkv", 5.5, late, length=12, first=game)
+    assert audio_tracks.export_tracks(src, 2, 12.0) == (0,)
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+def test_a_late_track_with_a_voice_of_its_own_is_kept_in_a_ts(tmp_path):
+    """In an MPEG-TS the tracks start at 1.0 and 1.5 s; the second one has a voice at 1.5-2.4 s
+    that the first lacks. It is kept in a clip span over it and in the analysis audio, as
+    samples of the late track that are not padding are never skipped (#1761)."""
+    sr, length = 48000, 60
+    rng = np.random.default_rng(1)
+    game = np.convolve(rng.normal(0, 0.1, length * sr + 47), np.ones(48) / 48, "valid") * 4
+    voice = np.zeros_like(game)
+    voice[int(1.5 * sr) : int(2.4 * sr)] = rng.normal(0, 0.1, int(0.9 * sr))
+    cmd = [find_tool("ffmpeg"), "-v", "error", "-y",
+           "-f", "lavfi", "-i", f"testsrc=size=64x48:rate=25:duration={length}"]  # fmt: skip
+    for i, (start, pcm) in enumerate(((1.0, game), (1.5, game + voice)), 1):
+        with wave.open(str(tmp_path / f"t{i}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes((pcm[int(start * sr) :] * 32767).astype("<i2").tobytes())
+        cmd += ["-itsoffset", str(start), "-i", str(tmp_path / f"t{i}.wav")]
+    src = tmp_path / "voice.ts"
+    cmd += ["-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", str(length), "-ac", "2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "s302m", "-strict", "-2", str(src)]  # fmt: skip
+    subprocess.run(cmd, check=True)
+    assert audio_tracks.export_tracks(src, 2, float(length), span=(0.0, 3.0)) == (0, 1)
+    assert audio_tracks.analysis_tracks(src, 2, float(length)) == (0, 1)
