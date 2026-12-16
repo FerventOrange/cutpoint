@@ -789,6 +789,21 @@
     <form method="dialog">
       <h2 id="analyzeTitle">Analyze again?</h2>
       <p id="analyzeText" class="muted">The project's footage is analyzed again and its moments are ranked anew.</p>
+      <!-- What the next analysis gets (#1068): the description (analyze's context option), kept with
+           the project, and the vision rating for this run. 360 projects get only a note. -->
+      <div id="beforeAnalysis" class="refine">
+        <div id="describeBox" class="refine-box">
+          <label for="anDescribe">Describe the footage</label>
+          <textarea id="anDescribe" rows="3" maxlength="500" autocomplete="off" placeholder="e.g. enduro race, mud on the lens" aria-describedby="dAnDescribe anDescribeWhen"></textarea>
+          <p id="dAnDescribe" class="hint">Optional. What the footage is, in your own words: the analysis uses it to recognize the footage, tune crash detection and brief the vision and dialogue models.</p>
+          <p id="anDescribeWhen" class="hint"></p>
+        </div>
+        <div id="visionBox" class="refine-box">
+          <label class="check"><input type="checkbox" id="anVision" aria-describedby="anVisionRun dAnVisionRun"> Look closer with vision during the analysis</label>
+          <p id="anVisionRun" class="hint" aria-live="polite"></p>
+          <p id="dAnVisionRun" class="hint">For this run only; it starts as set in the Models tab. A hosted model, or an Ollama on another computer, needs your consent there.</p>
+        </div>
+      </div>
       <!-- Analyze options (#483): each maps 1:1 to an analyze flag; blank or unticked sends none
            (the CLI's default). Filled with what the project's analysis used. Not for 360 projects. -->
       <details id="analyzeOpts" class="analyze-opts">
@@ -826,18 +841,17 @@
         <p class="hint">One-Click Edit repeats Skip steps and Show every video to the vision model; the other options turn it off for this project, as cutpoint edit does not take them.</p>
         </div>
       </details>
-      <!-- After the analysis, each its own CLI command and its own button (type=button, so Enter in
+      <!-- Refine the analysis there is, each its own CLI command and its own button (type=button, so Enter in
            an option field never starts one; a click closes the dialog with 'describe' or 'vision'
-           and starts that job, not the analysis): Describe the footage is `crashes --context`,
+           and starts that job, not the analysis): Apply description is `crashes --context`,
            Look closer with vision is `events`. Shown for 360 projects too, as a note. -->
       <!-- Hidden when the dialog changes the style (the style button): these jobs keep the analysis' style -->
       <div id="refine" class="refine">
-        <div id="describeBox" class="refine-box">
-          <label for="anDescribe">Describe the footage</label>
-          <textarea id="anDescribe" rows="3" maxlength="500" autocomplete="off" placeholder="e.g. enduro race, mud on the lens" aria-describedby="dAnDescribe anDescribeWhy"></textarea>
-          <p id="dAnDescribe" class="hint">Picks the activity profile that tunes crash detection.</p>
+        <h3>Refine without analyzing again</h3>
+        <div id="applyBox" class="refine-box">
+          <button type="button" class="btn" id="anDescribeBtn" aria-describedby="dAnApply anDescribeWhy">Apply description</button>
+          <p id="dAnApply" class="hint">Picks the activity profile from the description above, detects crashes again and re-ranks.</p>
           <p id="anDescribeWhy" class="hint"></p>
-          <button type="button" class="btn small" id="anDescribeBtn">Apply</button>
         </div>
         <div class="refine-box">
           <button type="button" class="btn" id="anVisionBtn" aria-describedby="dAnVision anVisionWhy">Look closer with vision</button>

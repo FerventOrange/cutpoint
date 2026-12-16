@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -255,6 +257,381 @@ def test_the_lite_message_names_the_missing_module_and_how_to_add_it(
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
     message = ui.events_unavailable()
     assert message is not None and "not available in Cutpoint lite" in message
+
+
+# ---------- the description and vision before the analysis (#1068) ----------
+def context_of(args: list[str]) -> list[str]:
+    """The ``--context`` arguments of a job's command line, which must parse with the CLI."""
+    cli.build_parser().parse_args(_cli_args(args))
+    return [a for a in args if a.startswith("--context")]
+
+
+def described(client: TestClient) -> str | None:
+    return client.get("/api/projects/cli").json()["refine"]["context"]
+
+
+@pytest.mark.parametrize("style", ["auto", "funny", "gaming", "action"])
+@pytest.mark.parametrize("analyzed", [False, True])
+def test_the_description_reaches_the_analysis_in_every_style_and_is_kept(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, style: str, analyzed: bool
+) -> None:
+    if analyzed:
+        refine_project(tmp_path, style)
+    else:
+        meta = {"source": str(tmp_path), "style": style}
+        write(ui.projects_dir() / "cli" / "ui" / "meta.json", json.dumps(meta))
+    body = {"action": "analyze", "context": "  enduro race  "}
+    res, seen = refine_job(client, monkeypatch, body)
+    assert res.status_code == 200, res.text
+    assert context_of(seen[0]["args"]) == ["--context=enduro race"]
+    assert described(client) == "enduro race"
+    # kept: "Analyze footage", which sends no options, uses it too
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze"})
+    assert context_of(seen[0]["args"]) == ["--context=enduro race"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'a "quoted" \'lens\' & %PATH% \\" ^ | done\\',
+        "line one\nline two",
+        "--no-vision -x",
+        "\u6771\u4eac\u306e\u591c \u0628\u0627\u0644\u0644\u064a\u0644 \U0001f3d4",
+        "<img src=x onerror=alert(1)>",
+    ],
+    ids=["quotes", "lines", "dash", "scripts", "html"],
+)
+def test_the_description_is_one_argument_of_the_started_process(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str
+) -> None:
+    refine_project(tmp_path, "funny")
+    body = {"action": "analyze", "context": text, "skip": ["dialogue"]}
+    _, seen = refine_job(client, monkeypatch, body)
+    args = _cli_args(seen[0]["args"])
+    assert cli.build_parser().parse_args(args).context == text
+    echo = "import json, sys; print(json.dumps(sys.argv[1:]))"
+    out = subprocess.run(
+        [sys.executable, "-c", echo, *args], capture_output=True, text=True, check=True
+    )
+    assert json.loads(out.stdout) == args
+    assert described(client) == text
+
+
+@pytest.mark.parametrize("body", [{"context": ""}, {"context": " \n "}, {"context": None}, {}])
+def test_an_empty_description_sends_no_context_and_writes_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: dict
+) -> None:
+    p = refine_project(tmp_path, "funny")
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze", **body})
+    assert context_of(seen[0]["args"]) == []
+    assert not (p / "ui").exists()
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({"context": 5}, "must be text"),
+        ({"context": "x" * 501}, "at most 500"),
+        ({"vision": "yes"}, "vision must be true or false"),
+    ],
+)
+def test_a_bad_description_or_vision_choice_is_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: dict, message: str
+) -> None:
+    refine_project(tmp_path)
+    res, seen = refine_job(client, monkeypatch, {"action": "analyze", **body})
+    assert res.status_code == 400 and message in res.json()["detail"]
+    assert seen == []
+
+
+def test_a_cleared_description_stays_cleared_until_another_is_recorded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``activity.json`` keeps the old words after an analysis without any: they must not come
+    back. A later ``crashes --context`` on the command line wins over the page's text."""
+    p = refine_project(tmp_path)
+    hl = cache.load_json(p / "highlights.json")
+    hl["settings"]["context"] = "mud"
+    cache.save_json(p / "highlights.json", hl)
+    cache.save_json(p / "activity.json", {"request": {"context": "mud"}})
+    assert described(client) == "mud"
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze", "context": ""})
+    assert context_of(seen[0]["args"]) == []
+    assert described(client) is None  # also while that analysis has not finished
+    del hl["settings"]["context"]
+    cache.save_json(p / "highlights.json", hl)
+    assert described(client) is None
+    hl["settings"]["context"] = "snow"
+    cache.save_json(p / "highlights.json", hl)
+    assert described(client) == "snow"
+
+
+def test_apply_keeps_the_description_for_analyze_again(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    refine_project(tmp_path)
+    refine_job(client, monkeypatch, {"action": "crashes", "context": "mud"})
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze"})
+    assert context_of(seen[0]["args"]) == ["--context=mud"]
+
+
+@pytest.mark.parametrize(
+    ("how", "typed"),
+    [("analyze", "snow"), ("analyze", ""), ("resume", "snow"), ("resume", ""), ("crashes", "snow")],
+)
+def test_a_description_recorded_again_after_the_pages_run_wins(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, typed: str, how: str
+) -> None:
+    """ "mud" recorded, another text (or none) typed and used, then "mud" recorded again on the
+    command line: the same words as when the page's were typed, yet newer."""
+    p, _ = cli_project(tmp_path, style="action", settings={"context": "mud"})
+
+    def record(text: str) -> None:
+        hl = cache.load_json(p / "highlights.json")
+        hl["settings"].pop("context", None)
+        if text:
+            hl["settings"]["context"] = text
+        cache.save_json(p / "highlights.json", hl)
+
+    action = "crashes" if how == "crashes" else "analyze"
+    _, seen = refine_job(client, monkeypatch, {"action": action, "context": typed})
+    if how == "resume":
+        progress_record(p, argv=_cli_args(seen[0]["args"]))
+        _, seen = resume_job(client, monkeypatch, "cli")
+    record(typed)
+    if how == "resume":
+        job = ui.Job("cli", "resume")
+        job.result = {"outputs": {"resumed": True}}
+        seen[0]["on_result"](job)
+    else:
+        seen[0]["on_success"]()
+    assert described(client) == (typed or None)
+    record("mud")
+    assert described(client) == "mud"
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze"})
+    assert context_of(seen[0]["args"]) == ["--context=mud"]
+
+
+SNOW, FOG = ("analyze", "snow"), ("record", "fog")
+
+
+@pytest.mark.parametrize(
+    ("steps", "want"),
+    [
+        ([SNOW, FOG], "fog"),
+        # a run that sends the description recorded last keeps it, whatever the page had before
+        ([SNOW, FOG, ("analyze", None)], "fog"),
+        ([SNOW, FOG, ("edit", None)], "fog"),
+        ([SNOW, FOG, ("apply", "fog")], "fog"),
+        ([SNOW, FOG, ("events", None)], "fog"),
+        ([SNOW, FOG, ("resume", None)], "fog"),
+        ([SNOW, FOG, ("edit", None), ("analyze", None), ("apply", "fog")], "fog"),
+        ([SNOW, FOG, ("analyze", None), ("record", "snow")], "snow"),
+        # the same after the page's was cleared
+        ([("analyze", ""), FOG], "fog"),
+        ([("analyze", ""), FOG, ("analyze", None)], "fog"),
+        ([("analyze", ""), FOG, ("edit", None)], "fog"),
+        ([("analyze", ""), FOG, ("apply", "fog")], "fog"),
+        ([("analyze", ""), FOG, ("resume", None)], "fog"),
+        # typed or cleared last
+        ([SNOW, FOG, ("analyze", "rain"), ("edit", None)], "rain"),
+        ([SNOW, FOG, ("apply", "rain"), ("edit", None)], "rain"),
+        ([SNOW, FOG, ("resume", "rain"), ("analyze", None)], "rain"),
+        ([SNOW, FOG, ("analyze", ""), ("edit", None)], None),
+        ([SNOW, FOG, ("resume", "")], None),
+        # typed for an analysis that stopped: an edit repeats the last analysis, the text waits
+        ([SNOW, ("stopped", "rain"), ("edit", None)], "rain"),
+        ([SNOW, ("stopped", ""), ("edit", None)], None),
+        ([SNOW, ("stopped", "rain"), FOG, ("edit", None)], "fog"),
+        # a start that was refused changes nothing
+        ([SNOW, ("refused", "rain")], "snow"),
+        ([SNOW, FOG, ("refused", "rain"), ("analyze", None)], "fog"),
+        ([SNOW, FOG, ("refused", ""), ("edit", None)], "fog"),
+    ],
+    ids=lambda v: "-".join(f"{do}:{text}" for do, text in v) if isinstance(v, list) else str(v),
+)
+def test_which_description_wins(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    steps: list[tuple[str, str | None]],
+    want: str | None,
+) -> None:
+    """The one typed, cleared or recorded last, over runs that record what they were sent.
+    "mud" is recorded first; ``None``: a run that sends no text of its own."""
+    p, _ = cli_project(tmp_path, style="action", settings={"context": "mud"})
+    write(p / "clips" / "manifest.json", '{"clips": []}')  # what an edit leaves
+    write(p / "final.mp4", "x")
+
+    def record(text: str | None) -> None:
+        hl = cache.load_json(p / "highlights.json")
+        hl["settings"].pop("context", None)
+        if text:
+            hl["settings"]["context"] = text
+        cache.save_json(p / "highlights.json", hl)
+
+    def no_start(*_: object, **__: object) -> None:
+        raise OSError("no process")
+
+    def run(do: str, text: str | None) -> None:
+        body: dict[str, object] = {"action": {"apply": "crashes"}.get(do, do)}
+        if do in ("resume", "stopped", "refused"):
+            body["action"] = "analyze"
+        if do == "edit":
+            body |= {"kind": "clips", "force": True}
+        if text is not None:
+            body["context"] = text
+        if do == "refused":
+            with monkeypatch.context() as m:
+                m.setattr(ui.Jobs, "_popen", staticmethod(no_start))
+                assert client.post("/api/projects/cli/jobs", json=body).status_code == 500
+            return
+        with monkeypatch.context() as m:
+            res, seen = refine_job(client, m, body)
+            assert res.status_code == 200, res.text
+            if do == "stopped":
+                return
+            sent = context_of(seen[0]["args"])
+            if do == "resume":
+                progress_record(p, argv=_cli_args(seen[0]["args"]))
+                _, seen = resume_job(client, m, "cli")
+            if do != "events":  # it re-ranks with what is recorded
+                record(sent[0].removeprefix("--context=") if sent else None)
+            if do == "resume":
+                job = ui.Job("cli", "resume")
+                job.result = {"outputs": {"resumed": True}}
+                seen[0]["on_result"](job)
+                (p / "progress.json").unlink()
+            else:
+                seen[0]["on_success"]()
+
+    for do, text in steps:
+        if do == "record":
+            record(text)
+        else:
+            run(do, text)
+    assert described(client) == want
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze"})
+    assert context_of(seen[0]["args"]) == ([f"--context={want}"] if want else [])
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("action", ["crashes", "events"])
+@pytest.mark.parametrize(
+    "saved", [{"skip": ["dialogue"]}, {"skip": [], "vision_detect_all": True}], ids=["skip", "all"]
+)
+def test_refining_keeps_the_options_the_analysis_does_not_record(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    saved: dict,
+    action: str,
+    resumed: bool,
+) -> None:
+    """Both analyze again, which changes ``created``; twice, as the saved ones must last."""
+    settings = {"style_requested": "auto"}
+    over = {"detection": {"category": "action"}, "created": "0"}
+    p = refine_project(tmp_path, settings=settings, **over)
+    write(p / "ui" / "analysis.json", json.dumps({**saved, "created": "0"}))
+    for created in ("1", "2"):
+        if resumed:
+            progress_record(p, command=action, argv=[action, str(p)])
+            res, seen = resume_job(client, monkeypatch, "cli")
+        else:
+            res, seen = refine_job(client, monkeypatch, {"action": action, "context": "mud"})
+        assert res.status_code == 200, res.text
+        hl = cache.load_json(p / "highlights.json")
+        cache.save_json(p / "highlights.json", {**hl, "created": created})
+        if resumed:
+            job = ui.Job("cli", "resume")
+            job.result = {"outputs": {"resumed": True}}
+            seen[0]["on_result"](job)
+        else:
+            seen[0]["on_success"]()
+        opts = client.get("/api/projects/cli").json()["analyze_options"]
+        assert opts["skip"] == saved["skip"]
+        assert opts["vision_detect_all"] is saved.get("vision_detect_all", False)
+
+
+def test_a_description_that_cannot_be_written_puts_the_style_back(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    p = refine_project(tmp_path)
+    write(p / "ui" / "meta.json", json.dumps({"style": "action"}))
+    before = (p / "ui" / "meta.json").read_bytes()
+
+    def fail(*_: object) -> None:
+        raise ui.bad("no write", 409)
+
+    monkeypatch.setattr("cutpoint.ui.routes.jobs.keep_context", fail)
+    body = {"action": "analyze", "style": "funny", "context": "snow"}
+    res, _ = refine_job(client, monkeypatch, body)
+    assert res.status_code == 409
+    assert (p / "ui" / "meta.json").read_bytes() == before
+
+
+def test_one_click_edit_repeats_the_description_of_the_analysis(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without it the edit's analysis would differ; a text typed since waits for Analyze again."""
+    cli_project(
+        tmp_path,
+        style="funny",
+        settings={"context": "mud"},
+        meta={"style": "funny", "context": "snow", "context_for": "mud"},
+    )
+    assert described(client) == "snow"
+    _, seen = refine_job(client, monkeypatch, {"action": "edit", "kind": "clips"})
+    assert context_of(seen[0]["args"]) == ["--context=mud"]
+
+
+def test_a_refused_start_puts_the_style_and_the_description_back(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    p = refine_project(tmp_path)
+    write(p / "ui" / "meta.json", json.dumps({"style": "action", "context": "mud"}))
+    before = (p / "ui" / "meta.json").read_bytes()
+
+    def no_start(*_: object, **__: object) -> None:
+        raise OSError("no process")
+
+    monkeypatch.setattr(ui.Jobs, "_popen", staticmethod(no_start))
+    body = {"action": "analyze", "style": "funny", "context": "snow"}
+    assert client.post("/api/projects/cli/jobs", json=body).status_code == 500
+    assert (p / "ui" / "meta.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(("cfg", "want"), [(None, None), (False, False), (True, True)])
+def test_the_page_gets_vision_as_config_says(
+    client: TestClient, tmp_path: Path, home: Path, cfg: bool | None, want: bool | None
+) -> None:
+    if cfg is not None:
+        set_config(home, vision=cfg)
+    refine_project(tmp_path)
+    assert client.get("/api/projects/cli").json()["refine"]["vision"] is want
+
+
+def test_vision_chosen_for_one_run_starts_the_proxy_and_grants_no_consent(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, home: Path
+) -> None:
+    refine_project(tmp_path, "funny")
+    set_config(home, vision_assistant={"provider": "codex"})
+    before = (home / "config.json").read_bytes()
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze", "vision": False})
+    assert seen[0]["before"] is None
+    _, seen = refine_job(client, monkeypatch, {"action": "analyze", "vision": True})
+    assert seen[0]["before"] is not None and "--vision" in seen[0]["args"]
+    assert (home / "config.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("body", [{"context": "mud"}, {"vision": True}])
+def test_360_projects_refuse_the_description_and_vision(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: dict
+) -> None:
+    cli_project(tmp_path, meta={"kind": "360", "style": "action-cam", "source": str(tmp_path)})
+    res, seen = refine_job(client, monkeypatch, {"action": "analyze", **body})
+    assert res.status_code == 400 and "360" in res.json()["detail"]
+    assert seen == []
 
 
 # ---------- the header's style button (#897) ----------
