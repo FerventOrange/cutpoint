@@ -180,6 +180,19 @@ def test_copies_up_to_1_ms_apart_are_one_track(ms: float, kept: tuple[int, ...])
     assert _chosen(game, _later(game, ms)) == kept
 
 
+@pytest.mark.parametrize("ms", [0.5, 1.0, -1.0])
+def test_a_shifted_copy_with_little_sound_before_silence_is_one_track(ms: float):
+    """0.15 s of sound in the last chunk, or before and after gaps of digital silence, is enough
+    to align the two (#1897)."""
+    game = _noise(9.15, 1)
+    assert _chosen(game, _later(game, ms)) == (0,)
+    gate = np.ones(len(game))
+    for start, stop in ((1.15, 1.8), (3.65, 4.35), (6.15, 7.35)):
+        gate[int(start * audio_tracks.SR) : int(stop * audio_tracks.SR)] = 0
+    moved = np.roll(gate, int(ms * audio_tracks.SR / 1000))
+    assert _chosen(game * gate, _later(game, ms) * moved) == (0,)
+
+
 def test_a_deep_sound_2_ms_late_is_no_copy():
     """Moved by the 1 ms allowed, sound this deep would be close enough to the other (#1897)."""
     spectrum = np.fft.rfft(_noise(9.0, 1))
@@ -202,6 +215,50 @@ def test_a_quiet_voice_over_a_game_heard_a_little_late_stays(ms: float, under: i
     assert 1 in _chosen(game, mic) and 0 in _chosen(mic, game)
 
 
+def _with_burst(x: np.ndarray, at: float, seconds: float) -> np.ndarray:
+    """``x`` with another sound from ``at`` (s) on that swells and fades, 18 dB under -20 dBFS."""
+    burst = _noise(seconds, 2) * np.hanning(int(seconds * audio_tracks.SR))
+    burst *= 10 ** (-38 / 20) / np.sqrt(np.mean(burst**2))
+    start, out = int(at * audio_tracks.SR), x.copy()
+    out[start : start + len(burst)] += burst
+    return out
+
+
+@pytest.mark.parametrize("seconds", [0.1, 0.3])
+def test_a_short_sound_over_a_game_heard_a_little_late_stays(seconds: float):
+    """It is little of the energy of its chunk, but not of its own 50 ms (#1897)."""
+    game = _noise(9.0, 1)
+    late = _later(game, 0.5)
+    assert _chosen(game, late) == (0,)
+    for at in (4.3, 8.99 - seconds):  # the second one is in the last frames of the sound
+        talk = _with_burst(late, at, seconds)
+        assert _chosen(game, talk) == _chosen(talk, game) == (0, 1)
+
+
+@pytest.mark.parametrize("ms", [0.0, 0.5])
+def test_a_short_sound_after_the_silent_first_frame_stays(ms: float):
+    """The second look, without that frame, checks the short frames too (#1897), also of tracks
+    that need no alignment."""
+    sr, frame = audio_tracks.SR, 170
+    game = _noise(9.0, 1)
+    late = np.where(np.arange(len(game)) < sr, 0, _later(game, ms))
+    late[sr : sr + frame] *= 0.01
+    assert _chosen(game, late) == (0,)
+    assert _chosen(game, _with_burst(late, 1.2, 0.1)) == (0, 1)
+
+
+@pytest.mark.parametrize("ms", [0.5, 1.0])
+def test_a_late_copy_with_coding_noise_and_pauses_is_one_track(ms: float):
+    """Noise as measured in AAC copies of speech and music at 192 kb/s: 27 dB under the sound,
+    but 17 dB in its quiet moments, which count as no more than 10 dB under the chunk (#1897)."""
+    game = _noise(9.0, 1)
+    pause = np.arange(len(game)) % 4000 > 2400  # 0.2 s in every 0.5 s
+    game[pause] *= 10 ** (-25 / 20)
+    noise = _noise(9.0, 2) * np.where(pause, 10 ** (-42 / 20), 10 ** (-27 / 20))
+    late = _later(game + noise, ms)
+    assert _chosen(game, late) == _chosen(late, game) == (0,)
+
+
 def test_the_silent_first_frame_of_a_late_copy_does_not_keep_it():
     """The first AAC frame of a late track is almost silent (#1897), wherever a chunk cuts it; a
     sound of its own there keeps the track."""
@@ -213,8 +270,9 @@ def test_the_silent_first_frame_of_a_late_copy_does_not_keep_it():
         assert _chosen(game, late) == (0,)
         talk = late + np.where(np.arange(len(game)) < start + frame, 0, _noise(9.0, 3, db=-36.0))
         assert 1 in _chosen(game, talk)  # a voice 16 dB under it after that frame
-        late[start : start + frame] = _noise(1.0, 2, db=-14.0)[:frame]
-        assert _chosen(game, late) == (0, 1)
+        for db in (-14.0, -35.0):  # the second one is 15 dB under the game
+            late[start : start + frame] = _noise(1.0, 2, db=db)[:frame]
+            assert _chosen(game, late) == (0, 1)
 
 
 def test_windows_spread_across_the_source_and_fit_short_ones():
@@ -512,6 +570,47 @@ def test_a_mic_stays_while_a_span_is_unread_next_to_a_copy(monkeypatch, tmp_path
     audio_tracks._KEPT.clear()
     monkeypatch.setattr(audio_tracks, "decode_tracks", decode)
     assert audio_tracks.analysis_tracks(src, 3, 120.0) == mixed
+
+
+def _windows_read(monkeypatch, *fail: float) -> list[float]:
+    """The starts of the windows read from now on; decodes that start at ``fail`` (s) fail."""
+    decode, read = audio_tracks.decode_tracks, []
+
+    def noted(src, n, *, sr, start, duration, timeout=None):
+        if duration == audio_tracks.WINDOW_S:
+            read.append(start)
+        if start in fail:
+            raise errors.FFmpegError("timed out")
+        return decode(src, n, sr=sr, start=start, duration=duration, timeout=timeout)
+
+    monkeypatch.setattr(audio_tracks, "decode_tracks", noted)
+    return read
+
+
+def test_no_window_is_read_again_once_every_track_differs(monkeypatch, tmp_path):
+    """The first span fails, the second one has the talk that tells the tracks apart (#1897)."""
+    monkeypatch.setattr(audio_tracks, "ANALYSIS_SPAN_S", 50.0)
+    _talking_mic(monkeypatch, tmp_path, (62.0, 64.0))
+    read = _windows_read(monkeypatch, 0.0)
+    assert audio_tracks.analysis_tracks(tmp_path / "s.mp4", 2, 120.0) == (0, 1)
+    assert read == []
+
+
+def test_windows_are_read_again_only_as_far_as_needed(monkeypatch, tmp_path):
+    """After a span that failed: not the window that failed before, and none after the one at
+    68.5 s, where the mic settles the last pair (#1897)."""
+    sr = audio_tracks.SR
+    game = _noise(120.0, 1)
+    talk, mic = game.copy(), np.zeros(120 * sr)
+    talk[41 * sr : 43 * sr] += _noise(2.0, 2)
+    mic[68 * sr : 72 * sr] = _noise(4.0, 3)
+    src, _ = _heard_early(monkeypatch, tmp_path, game, talk, mic)
+    read = _windows_read(monkeypatch, 28.5, 49.0)
+    assert audio_tracks.export_tracks(src, 3, 120.0) == (0, 2)
+    assert read == audio_tracks.window_starts(120.0)
+    read.clear()
+    assert audio_tracks.analysis_tracks(src, 3, 120.0) == (0, 1, 2)
+    assert read == [8.5, 48.5, 68.5]
 
 
 def test_a_track_brought_back_is_named_so_in_the_log(monkeypatch, tmp_path, caplog):
