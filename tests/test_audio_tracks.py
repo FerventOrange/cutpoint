@@ -69,6 +69,35 @@ def test_one_differing_window_keeps_the_track():
     assert audio_tracks.kept_tracks([quiet, quiet]) == (0, 1)
 
 
+def _ending_in_silence(seconds: float = 5.0) -> np.ndarray:
+    """``(2, samples)`` of ``int16``: the same sound on both tracks for 2 s, then zeros."""
+    pcm = np.zeros((2, int(seconds * audio_tracks.SR)), dtype=np.int16)
+    sound = np.random.default_rng(3).normal(0, 3000, 2 * audio_tracks.SR)
+    pcm[:, : len(sound)] = sound.astype(np.int16)
+    return pcm
+
+
+@pytest.mark.parametrize("unproven_is_copy", [False, True])
+def test_a_voice_in_the_last_moment_of_a_span_keeps_its_track(unproven_is_copy: bool):
+    """After silence, a voice on the later track alone in the last 0.3 s is in no later
+    window, so it counts however short it is (#1761)."""
+    pcm = _ending_in_silence()
+    assert audio_tracks.kept_tracks(audio_tracks.chunks(pcm), unproven_is_copy) == (0,)
+    n = int(0.3 * audio_tracks.SR)
+    pcm[1, -n:] = np.random.default_rng(4).normal(0, 3000, n).astype(np.int16)
+    assert audio_tracks.kept_tracks(audio_tracks.chunks(pcm), unproven_is_copy) == (0, 1)
+
+
+def test_the_first_samples_of_a_late_copy_do_not_keep_it():
+    """A copy that starts at the end of a chunk with a few samples of its own (a resampler's
+    edge) is compared over more in the next one, and left out (#1761)."""
+    sr, start = audio_tracks.SR, int(audio_tracks.CHUNK_S * audio_tracks.SR) - 5
+    game = np.random.default_rng(5).normal(0, 3000, start + 4 * sr).astype(np.int16)
+    late = np.where(np.arange(len(game)) < start, 0, game).astype(np.int16)
+    late[start : start + 5] = -game[start : start + 5]
+    assert audio_tracks.kept_tracks(audio_tracks.chunks(np.stack([game, late]))) == (0,)
+
+
 def test_windows_spread_across_the_source_and_fit_short_ones():
     starts = audio_tracks.window_starts(600.0)
     assert starts[0] > 0 and starts[-1] + audio_tracks.WINDOW_S <= 600.0
@@ -95,6 +124,18 @@ def test_no_decodable_window_mixes_every_track_and_is_not_cached(monkeypatch, tm
     monkeypatch.setattr(audio_tracks, "decode_tracks", fail)
     assert audio_tracks.export_tracks(src, 2, 30.0) == (0, 1)
     assert not (cache.source_dir(src) / audio_tracks.TRACKS_CACHE).exists()
+
+
+def test_a_comparison_cached_by_an_older_version_is_made_again(monkeypatch, tmp_path):
+    """A version 2 file (made before tracks were compared by timestamp, #1761) is not trusted."""
+    src = tmp_path / "old.mp4"
+    src.write_bytes(b"x")
+    cfile = cache.source_dir(src) / audio_tracks.TRACKS_CACHE
+    cache.save_json(cfile, {"version": 2, "streams": 2, "tracks": [0]})
+    pcm = (np.stack([GAME, MIC]) * 32767).astype(np.int16)
+    monkeypatch.setattr(audio_tracks, "decode_tracks", lambda *_a, **_k: pcm)
+    assert audio_tracks.export_tracks(src, 2, 30.0) == (0, 1)
+    assert cache.load_json(cfile)["version"] == audio_tracks.TRACKS_CACHE_VERSION
 
 
 def _talking_mic(monkeypatch, tmp_path, *talks: tuple[float, float]) -> list[tuple]:
@@ -139,6 +180,14 @@ def test_a_short_callout_inside_a_long_clip_keeps_the_track(monkeypatch, tmp_pat
     src = tmp_path / "s.mp4"
     assert audio_tracks.export_tracks(src, 2, 120.0, (10.0, 50.0)) == (0, 1)
     assert audio_tracks.export_tracks(src, 2, 120.0, (36.0, 10.0)) == (0,)
+
+
+def test_a_clip_shorter_than_a_window_is_compared_too(monkeypatch, tmp_path):
+    """A 0.3 s clip over the mic keeps its track; one over the copy leaves it out (#1761)."""
+    _talking_mic(monkeypatch, tmp_path, (41.0, 43.0))
+    src = tmp_path / "s.mp4"
+    assert audio_tracks.export_tracks(src, 2, 120.0, (42.0, 0.3)) == (0, 1)
+    assert audio_tracks.export_tracks(src, 2, 120.0, (50.0, 0.3)) == (0,)
 
 
 def test_a_clip_is_compared_to_its_end(monkeypatch, tmp_path):
@@ -653,3 +702,74 @@ def test_duplicate_tracks_analyse_at_single_track_level(tmp_path):
     assert levels["dup"] == pytest.approx(levels["single"], abs=0.5)
     # two distinct tracks of equal level: about +3 dB
     assert levels["gm"] - levels["single"] == pytest.approx(3.0, abs=1.0)
+
+
+def _late_source(
+    path: Path, offset: float, second: str, length: int = 4, first: str = GAME_SRC
+) -> Path:
+    """``length`` s video with ``first`` (sound from 0) and a second track ``second`` that
+    starts ``offset`` s late on the timeline."""
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y",
+         "-f", "lavfi", "-i", f"testsrc=size=64x48:rate=25:duration={length}",
+         "-f", "lavfi", "-i", first,
+         "-itsoffset", str(offset), "-f", "lavfi", "-i", second,
+         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", str(length),
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", str(path)],
+        check=True,
+    )  # fmt: skip
+    return path
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+def test_a_track_starting_late_is_compared_by_timestamp(tmp_path):
+    """A copy of a track that starts 0.5 s late on the timeline is a duplicate, for the whole
+    source and for a clip span over its start, and the same samples at another time are not
+    (#1761): amerge lined the tracks up by sample count, so the later track was compared
+    shifted, and the silence before it started counted as a difference."""
+    late = f"{GAME_SRC},atrim=start=0.5,asetpts=PTS-STARTPTS"
+    src = _late_source(tmp_path / "late.mkv", 0.5, late)
+    assert audio_tracks.export_tracks(src, 2) == (0,)
+    assert audio_tracks.export_tracks(src, 2, span=(0.0, 2.0)) == (0,)
+    shifted = _late_source(tmp_path / "shifted.mkv", 0.5, GAME_SRC, length=3)
+    assert audio_tracks.export_tracks(shifted, 2, 3.0) == (0, 1)
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+def test_a_late_track_is_compared_whatever_the_container_says_of_its_start(tmp_path):
+    """A copy that starts 5.5 s late in an MKV is left out although ffprobe reports its start
+    as 0, so the silence before it is not counted against it (#1761)."""
+    game = GAME_SRC.replace("duration=4", "duration=12")
+    late = f"{game},atrim=start=5.5,asetpts=PTS-STARTPTS"
+    src = _late_source(tmp_path / "far.mkv", 5.5, late, length=12, first=game)
+    assert audio_tracks.export_tracks(src, 2, 12.0) == (0,)
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+def test_a_late_track_with_a_voice_of_its_own_is_kept_in_a_ts(tmp_path):
+    """In an MPEG-TS the tracks start at 1.0 and 1.5 s; the second one has a voice at 1.5-2.4 s
+    that the first lacks. It is kept in a clip span over it and in the analysis audio, as
+    samples of the late track that are not padding are never skipped (#1761)."""
+    sr, length = 48000, 60
+    rng = np.random.default_rng(1)
+    game = np.convolve(rng.normal(0, 0.1, length * sr + 47), np.ones(48) / 48, "valid") * 4
+    voice = np.zeros_like(game)
+    voice[int(1.5 * sr) : int(2.4 * sr)] = rng.normal(0, 0.1, int(0.9 * sr))
+    cmd = [find_tool("ffmpeg"), "-v", "error", "-y",
+           "-f", "lavfi", "-i", f"testsrc=size=64x48:rate=25:duration={length}"]  # fmt: skip
+    for i, (start, pcm) in enumerate(((1.0, game), (1.5, game + voice)), 1):
+        with wave.open(str(tmp_path / f"t{i}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes((pcm[int(start * sr) :] * 32767).astype("<i2").tobytes())
+        cmd += ["-itsoffset", str(start), "-i", str(tmp_path / f"t{i}.wav")]
+    src = tmp_path / "voice.ts"
+    cmd += ["-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", str(length), "-ac", "2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "s302m", "-strict", "-2", str(src)]  # fmt: skip
+    subprocess.run(cmd, check=True)
+    assert audio_tracks.export_tracks(src, 2, float(length), span=(0.0, 3.0)) == (0, 1)
+    assert audio_tracks.analysis_tracks(src, 2, float(length)) == (0, 1)

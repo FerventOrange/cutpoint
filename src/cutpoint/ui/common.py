@@ -183,4 +183,4 @@ def cutpoint_cmd(*args: str) -> list[str]:
 
 
 STYLE_FOR = "style_for"  # meta.json: the re-rank (_rerank_mark) the chosen style was picked after
-ANALYSIS_FILE = f"{UI_DIR}/analysis.json"  # the --skip of the project's analysis (not recorded)
+ANALYSIS_FILE = f"{UI_DIR}/analysis.json"  # options of the project's analysis it does not record

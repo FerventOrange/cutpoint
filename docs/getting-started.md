@@ -194,8 +194,12 @@ The workspace is local-only and supports standard video. Source files are never 
 Insta360 X3 folders and files (`.insv`, `.lrv`) make 360 projects, analyzed and reframed as by
 the CLI ([360 video](workflows/360.md#in-the-ui)); a folder mixing 360 and regular videos is refused.
 Analysis can download a Whisper model when speech transcription first needs it, just as the
-CLI does; the UI does not run `cutpoint setup` (`cutpoint setup --only whisper` fetches the
-model ahead of time). Selecting a browser-incompatible source prepares
+CLI does. When model files the install expects are missing, the workspace shows a banner
+listing each with its size and command (the `missing_models` of `cutpoint capabilities`; checked
+once when the page loads, and Dismiss hides that list). Its Download button runs
+`cutpoint setup --only ...` for the Whisper, PANNs, CLIP and Silero parts as a job, only after
+you confirm; the Ollama model is listed with its `ollama pull` command to run yourself. Nothing
+downloads without that confirmation. Selecting a browser-incompatible source prepares
 a cached preview conversion, which may take time and extra disk space.
 
 Use `--port 8766` if the default port is occupied. Stop the server with Ctrl+C; this also stops
@@ -382,8 +386,8 @@ Ollama runs local models. Cutpoint works without it. These features use it:
 - The vision check of `--style auto` (on by default, `--no-vision` skips it): footage the
   detection is unsure about, and camera footage without telemetry, is shown to the vision model.
   `--vision-detect-all` shows it every source.
-- `analyze` and `edit` steps that read frames or text with a model: the HUD map, the overlay
-  layer and the gameplay feed labels (vision model), and the dialogue reader of `gaming` footage
+- `analyze` and `edit` steps that read frames or text with a model: the HUD map and the gameplay
+  feed labels (vision model; the overlay layer only with `cutpoint events --layers overlay`), and the dialogue reader of `gaming` footage
   (a text model: an Ollama you name with `--ollama-url` or `--ollama-model`, else the AI Chat
   model (a hosted one needs your chat consent), else the vision model; see
   [Dialogue reader](commands.md#dialogue-reader)). Each is skipped when no model answers.
