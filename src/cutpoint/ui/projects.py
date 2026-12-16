@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import os
 import re
@@ -33,7 +34,15 @@ from cutpoint.assemble import check_joins, sequence_joins
 from cutpoint.assistant import context as ai_context
 from cutpoint.assistant import ops as ai_ops
 from cutpoint.clips import MIN_EXPORT_S
-from cutpoint.config import get_config, projects_dir, remap_source
+from cutpoint.config import (
+    _remap_excluded,
+    _strip_prefix,
+    get_config,
+    is_foreign_windows,
+    projects_dir,
+    remap_source,
+    unc_path,
+)
 from cutpoint.pano import x3
 from cutpoint.projectfiles import CRASHES, EVENTS_JSON, HIGHLIGHTS, MANIFEST, PANO_TIMINGS
 from cutpoint.segments import MAX_SEGMENTS, check_segments
@@ -116,28 +125,178 @@ DELETING: set[Path] = set()  # projects being deleted now (under ``Jobs.lock``):
 RERANKING: set[Path] = set()
 
 
-def protected_sources() -> dict[str, str]:
-    """``{normcased real path: project name}`` of every source video or folder that a project
-    under the projects folder reads (its picked inputs and the sources of its analysis): deleting
-    a project never removes one."""
-    found: dict[str, str] = {}
+class _Storage:
+    """Which paths lie on storage that can hang, seen from the projects folder ``root``; told
+    from the path alone, without asking the storage."""
+
+    def __init__(self, root: Path) -> None:
+        # where network file systems are mounted; on macOS every volume but the system's
+        self.mounts: list[str] = []
+        if sys.platform == "darwin":
+            with contextlib.suppress(OSError), os.scandir("/Volumes") as volumes:
+                self.mounts = [v.path for v in volumes if not v.is_symlink()]
+        elif sys.platform != "win32":
+            with contextlib.suppress(OSError):
+                text = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace")
+                for line in text.splitlines():
+                    fields = line.split()
+                    if len(fields) > 2 and fields[2] in stage._NETWORK_FS:
+                        self.mounts.append(fields[1].replace("\\040", " "))
+        self.home = self._place(os.path.realpath(root) if self.mounts else str(root))
+
+    def _place(self, path: str) -> str | None:
+        """The network mount, or on Windows the server or drive, that holds ``path``; None for
+        local storage."""
+        absolute = os.path.abspath(path)  # noqa: PTH100
+        if sys.platform != "win32":
+            inside = [m for m in self.mounts if (absolute + "/").startswith(m.rstrip("/") + "/")]
+            return max(inside, key=len, default=None)
+        if projectdelete.on_fixed_drive(absolute):
+            return None
+        drive = os.path.splitdrive(unc_path(absolute))[0].lower().replace("/", "\\")
+        return drive.rsplit("\\", 1)[0] if drive.startswith("\\\\") else drive
+
+    def remote(self, path: str) -> bool:
+        return self._place(path) is not None
+
+    def elsewhere(self, path: str) -> bool:
+        """``path`` is on network or removable storage that does not hold the projects, so it is
+        no file of a project."""
+        return (place := self._place(path)) is not None and place != self.home
+
+
+def _links(folder: str, rule: projectdelete.SourceFolder, storage: _Storage) -> list[str]:
+    """Where the video links in ``folder`` point, and the junctions ``find_videos`` goes into:
+    what a project reads through its source folder but has elsewhere."""
+    found: list[str] = []
+    real = projectdelete.source_key(folder)
+    stack = [] if storage.remote(real) else [real]
+    while stack:
+        here = stack.pop()
+        try:
+            with os.scandir(here) as entries:
+                for e in entries:
+                    if e.is_symlink():
+                        if os.path.splitext(e.name)[1].lower() in rule.exts:  # noqa: PTH122
+                            to = os.path.join(here, os.readlink(e.path))  # noqa: PTH115, PTH118
+                            if not storage.elsewhere(to):
+                                found.append(to)
+                    elif not rule.recursive or not e.is_dir(follow_symlinks=False):
+                        continue
+                    elif e.is_junction():
+                        found.append(e.path)
+                    elif not storage.remote(e.path) and not projectdelete.skipped_folder(
+                        e.path, rule.exclude
+                    ):
+                        stack.append(e.path)
+        except OSError:  # a file, or missing or unreadable: the listing finds nothing there
+            continue
+    return found
+
+
+def protected_sources() -> projectdelete.Sources:
+    """Every source video or folder that a project under the projects folder reads (its picked
+    inputs and the sources of its analysis), as recorded and where ``source_remap`` reads it,
+    and how its source folders are listed: deleting a project never removes one.
+
+    The storage of a source is not asked when it could hang and cannot hold the projects:
+    a network or removable drive on Windows, and elsewhere a network mount that only
+    ``source_remap`` or a link leads to."""
     try:
         projects = sorted(d for d in projects_dir().iterdir() if d.is_dir())
-    except OSError:
-        return found
+    except OSError as err:  # the sources are unknown: nothing may go
+        raise bad(f"could not read the projects folder: {err.strerror or err}", 500) from err
+    found = projectdelete.Sources()
+    storage = _Storage(projects_dir())
+    remap, excluded = get_config().source_remap, get_config().source_remap_exclude
+    scanned: set[tuple[str, projectdelete.SourceFolder]] = set()
+
+    def ask(path: str) -> bool:  # elsewhere source_key has asked the disk already
+        return sys.platform != "win32" or not storage.elsewhere(path)
+
+    def remapped(rule: projectdelete.SourceFolder, path: str) -> projectdelete.SourceFolder:
+        return dataclasses.replace(rule, root=projectdelete.source_key(path), remapped=True)
+
+    def add_folder(path: str, rule: projectdelete.SourceFolder) -> None:
+        found.add_folder(path, rule, check=ask(path))
+        todo = [path]
+        while todo:
+            folder = todo.pop()
+            if (folder, rule) in scanned:
+                continue
+            scanned.add((folder, rule))
+            for to in _links(folder, rule, storage):
+                if os.path.splitext(to)[1].lower() in rule.exts:  # noqa: PTH122
+                    found.add(to, rule.who, check=ask(to))
+                else:  # a junction
+                    found.add_folder(to, rule, check=ask(to))
+                    todo.append(os.path.realpath(to))
+
+    def add(path: str, who: str, rule: projectdelete.SourceFolder | None) -> None:
+        found.add(path, who, check=ask(path))
+        if rule:
+            add_folder(path, rule)
+        for old, new in remap:
+            rest = _strip_prefix(path, old)
+            if rest is None:
+                below = _below(old, path) if rule else None
+                if not rule or below is None or storage.elsewhere(new):
+                    continue
+                # only a part of the source folder is read elsewhere
+                if rule.recursive or len(Path(below).parts) == 1:
+                    if Path(old).suffix.lower() in rule.exts:
+                        found.add(new, who, check=ask(new))
+                    if rule.recursive:
+                        add_folder(new, remapped(rule, old))
+                continue
+            target = os.path.join(new, rest) if rest else new  # noqa: PTH118
+            if not storage.elsewhere(target):
+                if not (excluded and _remap_excluded(path)):
+                    found.add(target, who, check=ask(target))
+                if rule:
+                    add_folder(target, remapped(rule, path))
+            break  # remap_source uses the first prefix that matches
+
     for d in projects:
         meta, hl = read_meta(d), _highlights(d) or {}
+        who = str(meta.get("name") or d.name)
+        st = hl.get("settings")
+        st = st if isinstance(st, dict) else {}
+        ex = st.get("exclude")
+        recorded = (
+            [g for g in ex if isinstance(g, str)] if isinstance(ex, list) else [],
+            st.get("recursive") is True,
+        )
+        picked = picked_filters(meta)
+        if not any(picked):  # as a new analysis from the page: routes.jobs.analyze_args
+            picked = recorded
+        exts = frozenset(PANO_EXTS if meta.get("kind") == "360" else VIDEO_EXTS)
+        inputs = st.get("inputs")
         raw = [
-            *picked_inputs(meta),
-            *((hl.get("settings") or {}).get("inputs") or []),
-            *(s.get("path") for s in hl.get("sources") or [] if isinstance(s, dict)),
+            *((x, picked) for x in picked_inputs(meta)),
+            *((x, recorded) for x in (inputs if isinstance(inputs, list) else [])),
+            *((s.get("path"), None) for s in hl.get("sources") or [] if isinstance(s, dict)),
         ]
-        for path in raw:
-            if isinstance(path, str) and path:
-                with contextlib.suppress(OSError, ValueError):
-                    key = projectdelete.source_key(path)
-                    found.setdefault(key, str(meta.get("name") or d.name))
+        for path, filters in raw:
+            if not isinstance(path, str) or not path:
+                continue
+            rule = None
+            if filters:
+                rule = projectdelete.SourceFolder(who, filters[1], tuple(filters[0]), exts)
+            with contextlib.suppress(OSError, ValueError):
+                if rule and rule.exclude:
+                    rule = dataclasses.replace(rule, root=projectdelete.source_key(path))
+                add(path, who, rule)
     return found
+
+
+def _below(path: str, folder: str) -> str | None:
+    """The part of ``path`` below ``folder``, or None (by path alone: neither is asked)."""
+    if is_foreign_windows(path) or is_foreign_windows(folder):
+        return _strip_prefix(path, folder) or None
+    a, b = (os.path.normcase(unc_path(os.path.abspath(x))) for x in (path, folder))  # noqa: PTH100
+    b = b.rstrip(os.sep) + os.sep
+    return a[len(b) :] if a.startswith(b) else None
 
 
 def _under(path: str, roots: list[str]) -> bool:
