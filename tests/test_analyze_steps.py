@@ -2758,7 +2758,8 @@ def test_only_a_running_ocr_layer_reports_pct(tmp_path, monkeypatch, layers, ocr
     """Follow-up C: reading cached OCR events (``--skip keyframes`` on a game style) sends
     no pct to whatever step is running."""
     srcs = [SimpleNamespace(path=tmp_path / f"{n}.mp4", name=f"{n}.mp4") for n in "ab"]
-    stub_run_events(monkeypatch, srcs)
+    # a game style: its footage gets HUD OCR (non-gameplay footage without a preset is skipped, #1909)
+    stub_run_events(monkeypatch, srcs, {"style": "gaming"})
     monkeypatch.setattr(pipeline, "OcrEngine", lambda: None)
     monkeypatch.setattr(pipeline, "load_preset", lambda *a: None)
     updates: list = []
