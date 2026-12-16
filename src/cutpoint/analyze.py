@@ -74,7 +74,9 @@ from cutpoint.ffmpeg_utils import (
     READ_PROBE_S,
     MediaInfo,
     ProgressResult,
+    ends_unsure,
     extract_audio,
+    mix_cut,
     momentary_loudness,
     probe,
     read_window_ok,
@@ -184,8 +186,10 @@ MIX_FILE = "audio16k-tracks.json"
 # (#1724)
 # Version 4: so does one whose later track ffprobe reports to start with the others (an MKV or
 # MPEG-TS/PS); version 3 could mark an old WAV of such a file as right (#1878)
+# Version 5: a WAV mixing several tracks keeps the first one's sound after another one ended
+# (#1917); version 4 was never released, but runs of the main branch marked WAVs with it
 CLOCK_FILE = "audio16k-clock.json"
-CLOCK_VERSION = 4
+CLOCK_VERSION = 5
 # A TS/PS WAV of an older version is extracted again when its audio starts this much (s) or more
 # after the video: it starts that much early (#1064)
 CLOCK_DELAY_S = 0.1
@@ -522,9 +526,11 @@ def _audio_clock(
     removed the same way, as is a WAV made before version 3 that mixes a track starting
     :data:`CLOCK_DELAY_S` or more after another one (:func:`_offset_lost`). A version 3 WAV is
     removed only for a delay ffprobe does not report (#1878): its mark does not tell an old
-    WAV kept by mistake from a right one. Otherwise :data:`CLOCK_FILE` is written, so the check
-    is made once; not when the tracks' starts could not be read: the WAV and its caches are then
-    used as they are and the next run checks again.
+    WAV kept by mistake from a right one. A WAV made before version 5 is removed when its first
+    track may have lost sound after another one ended (:func:`~cutpoint.ffmpeg_utils.mix_cut`,
+    #1917). Otherwise :data:`CLOCK_FILE` is written, so the check is made once; not when the
+    tracks' starts could not be read: the WAV and its caches are then used as they are and the
+    next run checks again.
     ``info`` is the probe of the file the WAV is read from (the copy of a repaired source);
     the WAV is measured against the end of the ``tracks`` it mixes (:func:`_audio_end`).
     """
@@ -549,12 +555,22 @@ def _audio_clock(
             why = f"started {delay:.2f} s early (its sound starts after the picture)"
             _purge_audio(src, cdir, why)
             return
+    cut = mix_cut(info, tracks, offset)
+    read = None
+    if not cut and ends_unsure(info, tracks):
+        read = track_starts(info, tracks)
+        cut = mix_cut(info, tracks, offset, read[0]) if read[1] else 0.0
+    if cut:
+        why = f"may lack up to {cut:.1f} s of one audio track's sound after another one ended"
+        _purge_audio(src, cdir, why)
+        return
     judged = isinstance(version, int) and version >= 3
-    lost = _offset_lost(info, offset, tracks, judged=judged)
+    starts_read = isinstance(version, int) and version >= 4
+    lost = 0.0 if starts_read else _offset_lost(info, offset, tracks, judged=judged, read=read)
     if lost:
         _purge_audio(src, cdir, f"put an audio track {lost:.2f} s early (it starts later)")
         return
-    if lost is None:
+    if lost is None or (read is not None and not read[1]):
         return
     _write_clock(cdir)
 
@@ -579,19 +595,25 @@ def _delay_lost(src: Path, info: MediaInfo, cdir: Path) -> float:
 
 
 def _offset_lost(
-    info: MediaInfo, offset: float, tracks: Sequence[int] | None, *, judged: bool = False
+    info: MediaInfo,
+    offset: float,
+    tracks: Sequence[int] | None,
+    *,
+    judged: bool = False,
+    read: tuple[tuple[float, ...], bool] | None = None,
 ) -> float | None:
     """How far (s) an analysis WAV of ``info`` read from ``offset``, made before
     :data:`CLOCK_VERSION` 3, put a track it mixes early: the mix lined its ``tracks`` (None:
     every track) up at their first samples, so a track that starts :data:`CLOCK_DELAY_S` or more
     after another one lost that delay (#1724); 0 otherwise, one track included. When the
-    reported starts show no delay, the true ones are read (:func:`track_starts`, #1878).
+    reported starts show no delay, the true ones are read (:func:`track_starts`, #1878), or
+    taken from ``read``, its result.
     ``judged``: version 3 already judged the WAV by the reported starts, so a delay they show
     is not lost. None: no delay found, but a start could not be read."""
     lost = _starts_apart(info.astarts, offset, tracks)
     if lost:
         return 0.0 if judged else lost
-    starts, complete = track_starts(info, tracks)
+    starts, complete = track_starts(info, tracks) if read is None else read
     lost = _starts_apart(starts, offset, tracks)
     return lost if lost or complete else None
 

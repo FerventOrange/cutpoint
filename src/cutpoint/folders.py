@@ -17,17 +17,18 @@ import logging
 import os
 import shutil
 import socket
+import stat
 import tempfile
 import time
 import unicodedata
 import uuid
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, procs
+from cutpoint import cache, procs, state
 from cutpoint.cache import REPLACE_ATTEMPTS, created_dirs, load_json, make_dirs, save_json
 from cutpoint.config import path_key
 from cutpoint.errors import FolderBusyError, UserError
@@ -58,6 +59,53 @@ def part_path(out: Path) -> Path:
     return out.with_name(f".{out.stem}.part{out.suffix}")
 
 
+def _fold(name: str) -> str:  # casefold: lower() keeps a Greek final sigma apart
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+# folders exported into directly (staged_dir), each with the names (_fold) the run wrote there
+_DIRECT: dict[Path, set[str]] = state.register_container(__name__, "_DIRECT", {})
+
+
+@contextmanager
+def _direct(dst: Path) -> Iterator[None]:
+    _DIRECT[dst] = set()
+    try:
+        yield
+    finally:
+        _DIRECT.pop(dst, None)
+
+
+def _added_meanwhile(out: Path) -> bool:
+    """Whether ``out``, in a folder exported into directly, is there and not from this run."""
+    ours = _DIRECT.get(out.parent)
+    return ours is not None and _fold(out.name) not in ours and (out.exists() or out.is_symlink())
+
+
+def check_direct(out: Path) -> None:
+    """Fail if writing ``out`` would replace what someone put into a folder that is exported
+    into directly (:func:`staged_dir`) since the run began; nothing to check elsewhere.
+
+    Raises:
+        FileExistsError: Naming it.
+    """
+    if _added_meanwhile(out):
+        raise FileExistsError(
+            f"Cannot replace {out.name} in {out.parent}: it was added while this run was "
+            "exporting. Move it and the clips already exported out of the folder, then run "
+            "again, or use --out with a new folder on that drive."
+        )
+
+
+def protect_direct(srt: Path, protected: set[str]) -> None:
+    """Add ``srt`` to the ``protected`` names (:class:`~cutpoint.srt.ClipSubtitles`) where
+    :func:`check_direct` would refuse it: that clip gets no subtitles, the run goes on."""
+    if _added_meanwhile(srt):
+        protected.add(path_key(srt.name, srt.parent))
+    elif srt.parent in _DIRECT:
+        _DIRECT[srt.parent].add(_fold(srt.name))
+
+
 @contextmanager
 def atomic_output(out: Path) -> Iterator[Path]:
     """Yield :func:`part_path` of ``out`` to write to, renamed onto ``out`` on success.
@@ -65,11 +113,17 @@ def atomic_output(out: Path) -> Iterator[Path]:
     On any failure (Ctrl+C included) the partial file is removed and ``out`` is left as
     it was, so a truncated file never appears under the final name. On Windows the rename
     is retried briefly while another process (a virus scanner, a player) holds a file open.
+
+    Raises:
+        FileExistsError: See :func:`check_direct`.
     """
     part = part_path(out)
     try:
         yield part
+        check_direct(out)
         cache.retry_locked(lambda: part.replace(out), out, "replace")
+        if out.parent in _DIRECT:
+            _DIRECT[out.parent].add(_fold(out.name))
     except BaseException:
         # A still-locked part (Windows, right after Ctrl+C) must not replace the real error.
         with suppress(OSError):
@@ -94,6 +148,14 @@ def atomic_output(out: Path) -> Iterator[Path]:
 # A staging folder holding ``resume.json`` (finished clips, :mod:`cutpoint.clipresume`) is not
 # removed on failure, Ctrl+C or after a hard kill: it is renamed to ``.<name>.cutpoint-resume``
 # (:func:`resume_path`), whose matching clips the next run takes over. recover_swap leaves it.
+# When swap_in refused to replace files of the user's, resume.json also has ``complete`` (every
+# clip was finished) and ``refused``: their names, passed on from run to run until a swap works.
+# A later run that needs such a name stops while anything is there under it (check_refused).
+# For a run stopped or killed before its swap, resume.json holds ``planned`` from the start
+# (record_plan): what changed since is added to ``refused`` when the folder is kept, also without
+# a finished clip (``added``: those that had no file at the start). swap_in replaces ``planned``
+# by ``swapping`` before it moves anything, so cutpoint's own new clips are never taken for the
+# user's.
 
 _SWAP_JOURNAL = ".cutpoint-swap.json"
 RESUME_FILE = "resume.json"
@@ -141,19 +203,107 @@ def _short(err: OSError) -> str:
     return getattr(root, "strerror", None) or str(root)
 
 
+def _read_record(folder: Path) -> dict[str, Any] | None:
+    """The :data:`RESUME_FILE` in ``folder``, {} if it is no valid record, None if missing.
+
+    Raises:
+        OSError: If it cannot be read (locked): it may list finished clips.
+    """
+    path = folder / RESUME_FILE
+    try:
+        raw = cache.retry_locked(path.read_bytes, path, "read")
+    except FileNotFoundError:
+        return None
+    try:
+        rec = json.loads(raw.decode("utf-8-sig"))
+    except ValueError:
+        return {}
+    return rec if isinstance(rec, dict) else {}
+
+
+def _bare_names(names: Any) -> set[str]:
+    """The plain file names in ``names`` of a record: never a path out of its folder."""
+    if not isinstance(names, list | dict):
+        return set()
+    return {n for n in names if isinstance(n, str) and n and n == Path(n).name}
+
+
+def record_plan(
+    work: Path, stamps: Mapping[str, tuple[int, int, int] | None], absent: Iterable[str]
+) -> None:
+    """Write to the staging folder ``work``, before the first clip, what the run found in the
+    folder it replaces: the ``stamps`` (:func:`entry_stamp`) of the files it may replace and the
+    names ``absent``. If the run is stopped, what changed since is the user's
+    (:func:`refused_names`)."""
+    save_json(work / RESUME_FILE, {"planned": {**stamps, **dict.fromkeys(absent)}})
+
+
+def _add_changed(rec: dict[str, Any], dst: Path) -> None:
+    """Turn the ``planned`` of the record ``rec`` (:func:`record_plan`) into ``refused`` names:
+    what is in ``dst`` and not as planned. Not a manifest.json that was there, as in
+    :func:`swap_in`. ``added``: those that had no file when the run began."""
+    planned = rec.pop("planned", None)
+    before = _bare_names(rec.get("refused"))
+    changed: set[str] = set()
+    added: set[str] = set()
+    for n in _bare_names(planned) if isinstance(planned, dict) else ():
+        stamp = planned[n]
+        if stamp is None:
+            if _changed(dst / n, None):
+                added.add(n)
+        elif (
+            isinstance(stamp, list)
+            and len(stamp) == 3
+            and all(isinstance(v, int) for v in stamp)
+            and _fold(n) != MANIFEST
+            and _changed(dst / n, (stamp[0], stamp[1], stamp[2]))
+        ):
+            changed.add(n)
+    _add_refused(rec, before | changed | added, _bare_names(rec.get("added")) | (added - before))
+
+
+def _add_refused(rec: dict[str, Any], refused: set[str], added: set[str]) -> None:
+    for key, names in (("refused", refused), ("added", added)):
+        if names:
+            rec[key] = sorted(names)
+
+
 def _keep_for_resume(tmp: Path, dst: Path) -> bool:
-    """Rename the staging folder ``tmp`` of ``dst`` to :func:`resume_path` if it holds a
-    :data:`RESUME_FILE`; False if it holds none. An older resume folder is removed only once
-    ``tmp`` was renamed next to it, so a failure never loses finished clips.
+    """Rename the staging folder ``tmp`` of ``dst`` to :func:`resume_path` if its
+    :data:`RESUME_FILE` lists finished clips or files of the user's (:func:`_add_changed`);
+    False if there is nothing to keep. An older resume folder is removed only once ``tmp`` was
+    renamed next to it, so a failure never loses finished clips. A run stopped before it took
+    the older clips over leaves them there and only adds its names.
 
     Raises:
         PermissionError: If ``tmp`` cannot be renamed (a file in it is still open) or the older
             resume folder cannot be removed; ``tmp`` is left as it was.
         OSError: For any other failure, the same way.
     """
-    if not (tmp / RESUME_FILE).is_file():
+    rec = _read_record(tmp)
+    if rec is None:
         return False
     keep = resume_path(dst)
+    # with a journal, swap_in could not put everything back: recover_swap needs tmp as it is
+    if not (backup_path(dst) / _SWAP_JOURNAL).exists():
+        if rec.pop("swapping", None) and [p.name for p in tmp.iterdir()] == [RESUME_FILE]:
+            return False  # killed right after the swap: every new file is in
+        _add_changed(rec, dst)
+        clips = _bare_names(rec.get("clips"))
+        for n in clips:  # a hard kill while this run took the older clips over
+            if not (tmp / n).is_file() and (keep / n).is_file():
+                cache.retry_locked(partial((keep / n).replace, tmp / n), keep / n, "move")
+        refused = _bare_names(rec.get("refused"))
+        if not any((tmp / n).is_file() for n in clips):
+            if not refused:
+                return False
+            if older := _read_record(keep):
+                before = _bare_names(older.get("refused"))
+                added = _bare_names(rec.get("added")) - before
+                _add_refused(older, before | refused, _bare_names(older.get("added")) | added)
+                save_json(keep / RESUME_FILE, older)
+                return False
+        save_json(tmp / RESUME_FILE, rec)
     new = keep.with_name(f"{keep.name}-new")
     try:
         if new.exists():  # a hard kill between the two renames below
@@ -296,8 +446,8 @@ def recover_swap(dst: Path) -> None:
 
     With a journal the originals are put back; a backup without one is from a completed
     swap and is removed. A stale staging folder (only this tool's output) is removed, or
-    renamed to :func:`resume_path` when it lists finished clips (a hard kill during an
-    export); an existing resume folder is left alone.
+    renamed to :func:`resume_path` when it lists finished clips or the user replaced a file
+    of ``dst`` (a hard kill during an export); an existing resume folder is left alone.
 
     Raises:
         UserError: If the journal is unreadable or malformed; the backup is left as is.
@@ -350,6 +500,44 @@ def recover_swap(dst: Path) -> None:
         _remove_leftover(tmp, f"left over from an interrupted export into {dst}")
 
 
+def refused_names(dst: Path) -> list[str]:
+    """The names of the user's files that stopped a swap into ``dst`` (:func:`swap_in`), or
+    were put there while a run exported that was then stopped or killed, since the last swap
+    that worked, still there or not, sorted."""
+    if not dst.resolve().name:  # a drive root: nothing is ever staged next to it
+        return []
+    rec = load_json(resume_path(dst) / RESUME_FILE)
+    return sorted(_bare_names(rec.get("refused"))) if isinstance(rec, dict) else []
+
+
+def added_names(dst: Path) -> list[str]:
+    """Those of :func:`refused_names` that had no file when their run began: no clip of the
+    folder is missing once they are moved."""
+    rec = None if not dst.resolve().name else load_json(resume_path(dst) / RESUME_FILE)
+    return sorted(_bare_names(rec.get("added"))) if isinstance(rec, dict) else []
+
+
+def check_refused(dst: Path, touched: Iterable[str]) -> None:
+    """Fail if a file an earlier run into ``dst`` refused to replace (:func:`refused_names`) is
+    still there, edited or not, under one of ``touched``, the names this run writes, replaces
+    or removes: under a listed name it would pass for one of Cutpoint's own.
+
+    Raises:
+        FileExistsError: Naming it; the finished clips stay for the next run.
+    """
+    refused = refused_names(dst)
+    if not refused:
+        return
+    keys = {path_key(n, dst) for n in touched}
+    still = [n for n in refused if path_key(n, dst) in keys and entry_stamp(dst / n) is not None]
+    if still:
+        raise FileExistsError(
+            f"Cannot replace {', '.join(still)} in {dst}: added or changed since an earlier run "
+            "began, so not a file this run may replace. Move or rename it, then run again "
+            "(finished clips are kept)."
+        )
+
+
 def _remove_leftover(path: Path, why: str) -> None:
     """Remove the folder ``path`` (retried briefly while a file in it is locked).
 
@@ -379,7 +567,8 @@ def _remove_leftover(path: Path, why: str) -> None:
 @contextmanager
 def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False) -> Iterator[Path]:
     """Yield a fresh :func:`staging_path` of ``dst`` to export into, removed on failure
-    (with ``resume``, renamed to :func:`resume_path` instead when it lists finished clips).
+    (with ``resume``, renamed to :func:`resume_path` instead when it lists finished clips or
+    the user replaced a file of ``dst`` meanwhile, :func:`record_plan`).
 
     The caller moves the result in with :func:`swap_in`, unless ``dst`` itself was yielded:
     with ``direct_if_empty``, an existing empty ``dst`` that cannot be staged (a drive root,
@@ -400,7 +589,8 @@ def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False
             raise
         stageable = False  # a root or mount point: no staging folder next to it
     if not stageable:
-        yield dst
+        with _direct(dst):
+            yield dst
         return
     recover_swap(dst)
     tmp = staging_path(dst)
@@ -416,26 +606,28 @@ def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False
                 work = dst
                 with suppress(OSError):  # still open (a virus scanner): recover_swap removes it
                     shutil.rmtree(tmp)
-        yield work
+        with nullcontext() if work is tmp else _direct(dst):
+            yield work
     except BaseException:
         # A still-locked part (Windows, right after Ctrl+C) must not replace the real error.
         try:
             # a direct export keeps its finished clips; a staged one keeps them for resume
-            if work is not tmp:
-                pass
-            elif not (resume and (tmp / RESUME_FILE).is_file()):
-                shutil.rmtree(tmp)
-            else:
-                try:
-                    _keep_for_resume(tmp, dst)
-                except OSError as err:  # a file still locked right after Ctrl+C
-                    logger.warning(
-                        "Kept the finished clips in %s (a file in it %s); the next run into %s "
-                        "takes them over",
-                        tmp,
-                        _short(err),
-                        dst,
-                    )
+            if work is tmp:
+                kept = False
+                if resume:
+                    try:
+                        kept = _keep_for_resume(tmp, dst)
+                    except OSError as err:  # a file still locked right after Ctrl+C
+                        kept = True
+                        logger.warning(
+                            "Kept the finished clips in %s (a file in it %s); the next run into "
+                            "%s takes them over",
+                            tmp,
+                            _short(err),
+                            dst,
+                        )
+                if not kept:
+                    shutil.rmtree(tmp)
         except OSError as err:
             logger.warning("Could not remove %s (%s); the next run removes it", tmp, err)
         raise
@@ -504,9 +696,6 @@ def hidden_spellings(
         OSError: If a name cannot be looked up.
     """
 
-    def fold(name: str) -> str:  # casefold: lower() keeps a Greek final sigma apart
-        return unicodedata.normalize("NFC", name).casefold()
-
     shown = list(listing)
     keys = {path_key(n, folder) for n in shown}
     hidden: dict[str, list[str]] = {}
@@ -517,7 +706,7 @@ def hidden_spellings(
             st = (folder / n).lstat()
         except FileNotFoundError:
             continue
-        like = [s for s in shown if fold(s) == fold(n)]
+        like = [s for s in shown if _fold(s) == _fold(n)]
         if len(like) > 1:  # the folder keeps case or Unicode forms apart: which one is it?
             stats = {s: (folder / s).lstat() for s in like}
             same = [
@@ -530,7 +719,35 @@ def hidden_spellings(
     return hidden
 
 
-def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
+def is_folder(path: Path) -> bool:
+    """Whether ``path`` is a real folder: a link to one is replaced like a file."""
+    return path.is_dir() and not path.is_symlink()
+
+
+def entry_stamp(path: Path) -> tuple[int, int, int] | None:
+    """Kind, size and mtime (ns) of ``path`` itself (a link is not followed), None if missing."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    return stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns
+
+
+def _changed(path: Path, stamp: tuple[int, int, int] | None) -> bool:
+    """Whether ``path`` is there but not as ``stamp`` (:func:`entry_stamp`) says."""
+    now = entry_stamp(path)
+    if now is None or stamp is None:
+        return now is not None
+    # 2 s: some file systems (FAT) round an mtime once it leaves the cache
+    return now[:2] != stamp[:2] or abs(now[2] - stamp[2]) > 2_000_000_000
+
+
+def swap_in(
+    new: Path,
+    dst: Path,
+    old: Iterable[str] = (),
+    planned: Mapping[str, tuple[int, int, int] | None] | None = None,
+) -> None:
     """Move every file of ``new`` into ``dst``, all or nothing, and remove ``new``.
 
     The files ``old`` (names in ``dst``) and those the new files replace are moved to
@@ -539,9 +756,15 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
     that fails, the backup is kept and the next run puts them back (:func:`recover_swap`).
     A missing ``dst`` is created, and removed again on failure.
 
+    ``planned``: the files in ``dst`` the run may replace, with their :func:`entry_stamp`
+    when it was planned (None: not checked).
+
     Raises:
         FileExistsError: If a new file would replace one that is listed under another spelling
-            and not in ``old`` (:func:`hidden_spellings`); nothing was moved.
+            and not in ``old`` (:func:`hidden_spellings`), or one that is not in ``planned`` or
+            has changed since; nothing was moved, and a :data:`RESUME_FILE` in ``new`` records
+            them as ``refused``, but not a manifest.json that was there when the run was
+            planned: the next run is planned from it as it is by then.
         PermissionError: Naming the file, if one stays locked (see
             :func:`cutpoint.cache.retry_locked`).
     """
@@ -553,16 +776,41 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
         key=lambda n: (n == MANIFEST, n),
     )
     old = list(old)
-    hidden = (
-        {} if created else hidden_spellings(dst, [*old, *names], (p.name for p in dst.iterdir()))
-    )
+    listing = [] if created else [p.name for p in dst.iterdir()]
+    hidden = {} if created else hidden_spellings(dst, [*old, *names], listing)
     # the last check: such a file may have been put there since the run was planned
     taken = {s for n in names if n in hidden for s in hidden[n] or [n]}
-    if late := sorted(taken.difference(old)):
+    late = taken.difference(old)
+    if planned is not None:
+        ours = {path_key(s, dst) for n in planned for s in hidden.get(n) or [n]}
+        free = {path_key(n, dst) for n in names} - ours
+        late |= {s for s in listing if path_key(s, dst) in free}
+        late |= {n for n, stamp in planned.items() if _changed(dst / n, stamp)}
+    if late:
+        edited = {n for n in late if _fold(n) == MANIFEST and (planned or {}).get(n) is not None}
+        refused = late - edited
+        rec = load_json(new / RESUME_FILE)
+        if isinstance(rec, dict):
+            refused_before = _bare_names(rec.get("refused"))
+            rec |= {"complete": True, "refused": sorted(refused | refused_before)}
+            with suppress(OSError):  # must not replace the real error
+                save_json(new / RESUME_FILE, rec)
+        if not edited:
+            todo = "Move or rename it, then run again."
+        else:
+            todo = f"Move or rename {', '.join(sorted(refused))}. " if refused else ""
+            todo += (
+                f"Leave {MANIFEST} in the folder and run again: that run goes by it as it is "
+                "then, and replaces it. If it is not a Cutpoint manifest any more, put "
+                "Cutpoint's back first."
+            )
         raise FileExistsError(
-            f"Cannot replace {', '.join(late)} in {dst}: not a file this run may replace "
-            "(added or renamed while it ran?). Move or rename it, then run again."
+            f"Cannot replace {', '.join(sorted(late))} in {dst}: not a file this run may replace "
+            f"(added, renamed or changed while it ran?). {todo}"
         )
+    if (rec := _read_record(new)) is not None:  # from here on, changes in dst are this run's
+        rec.pop("planned", None)
+        save_json(new / RESUME_FILE, rec | {"swapping": True})
     # one file per path_key (the first spelling): a case variant would move it twice
     found = [n for n in [*old, *names] if (dst / n).exists() or (dst / n).is_symlink()]
     shown = {n: s[0] if len(s := hidden.get(n, [])) == 1 else n for n in found}
@@ -604,12 +852,14 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
     # The new set is complete: the backup is no longer needed.
     journal_path = bak / _SWAP_JOURNAL
     cache.retry_locked(journal_path.unlink, journal_path, "delete")
+    record = new / RESUME_FILE  # at once: its refused names are cutpoint's own clips now
+    with suppress(OSError):  # still open (a virus scanner): recover_swap removes it later
+        cache.retry_locked(partial(record.unlink, missing_ok=True), record, "delete")
     try:
         shutil.rmtree(bak)
     except OSError as err:  # still open (a virus scanner): recover_swap removes it later
         logger.warning("Could not remove %s (%s); the next run removes it", bak, err)
     with suppress(OSError):  # still open (a virus scanner): recover_swap removes it later
-        (new / RESUME_FILE).unlink(missing_ok=True)
         new.rmdir()
 
 

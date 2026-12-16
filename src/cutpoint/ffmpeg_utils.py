@@ -505,7 +505,8 @@ class MediaInfo:
     # when a stream has no duration (MKV).
     audio_duration: float | None = None
     # End of each audio stream (s, from the container start), in track order: None for a
-    # stream without a duration (an MKV's ``DURATION`` tag counts, #1637); empty without audio.
+    # stream without a duration (in an MKV only the ``DURATION`` tag counts, #1637); empty
+    # without audio. In an MPEG-TS/PS it may be the container's end (:func:`ends_unsure`).
     audio_ends: tuple[float | None, ...] = ()
     # ffprobe's color tags of the video stream (``color_transfer``, ``color_primaries``,
     # ``color_space``, ``color_range``); None when untagged or "unknown".
@@ -638,6 +639,12 @@ def _mkv_stream_end(stream: dict[str, Any], container_s: float, f_start: float) 
     return end if 0 < end <= container_s + 0.5 else None
 
 
+def _mkvmerge_tags(stream: dict[str, Any]) -> bool:
+    """Whether ``stream`` has mkvmerge's statistics tags: its ``DURATION`` is then the track's
+    length, not its end, which differ for a track that starts late (#1917)."""
+    return any(key.startswith("_STATISTICS_") for key in stream.get("tags") or {})
+
+
 def _probe(path: Path) -> MediaInfo:
     """:func:`probe` without the memo."""
     data = ffprobe_json(path, show_format=True, show_streams=True)
@@ -666,9 +673,15 @@ def _probe(path: Path) -> MediaInfo:
     )
     known = [e for e in a_ends if e is not None]
     audio_duration = max(known) if audios and len(known) == len(audios) else None
-    # an MKV's stream tags end only the read check's audio, not ``audio_duration`` (#1637)
+    # an MKV's stream tags end only the read check's audio, not ``audio_duration`` (#1637); a
+    # duration ffprobe gives there is the container's, of a track it saw no packet of (#1917),
+    # whose start is not known either: mkvmerge's tag then does not tell the end
+    container = str(data.get("format", {}).get("format_name") or "")
+    mkv = container.split(",")[0] == "matroska"
     a_ends = tuple(
-        e if e is not None else _mkv_stream_end(s, duration, f_start)
+        (None if e is not None and _mkvmerge_tags(s) else _mkv_stream_end(s, duration, f_start))
+        if mkv or e is None
+        else e
         for e, s in zip(a_ends, audios, strict=True)
     )
     rotation = stream_rotation(video)
@@ -696,7 +709,7 @@ def _probe(path: Path) -> MediaInfo:
         color_range=_color_tag(video, "color_range"),
         vstart=float(video.get("start_time") or f_start) - f_start,
         fstart=f_start,
-        container=str(data.get("format", {}).get("format_name") or ""),
+        container=container,
         astart=min(a_starts, default=0.0),
         astarts=a_starts,
         vindex=int(video.get("index") or 0),
@@ -809,6 +822,11 @@ AUDIO_CLOCK = "aresample=async=1:min_hard_comp=0.02:first_pts=0"
 # differs from it by up to 3 dB (a mono track after a stereo one 3 dB louder, a stereo track
 # after a mono one 3 dB quieter) (#1724).
 PCM_MIX_CLOCK = f"{AUDIO_CLOCK}:rematrix_maxval=1"
+# Follows the clock of the first track of a mix (:func:`clocked_mix`, #1917)
+MIX_FIRST_PAD = ",apad=pad_len=1"
+# Follows ``amix``: its frames are timed by their sample count, and a mix of one sample in all,
+# which is that pad, is dropped (in frames of 1024 only such a mix has a first frame of one)
+MIX_END = ",asetnsamples=n=1024:p=0,asetpts=N/SR/TB,aselect='gt(n+samples_n,1)'"
 
 
 def clocked_mix(tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CLOCK) -> str:
@@ -816,9 +834,21 @@ def clocked_mix(tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CL
     each put on the container's clock (``clock``, :data:`AUDIO_CLOCK`) first: ``amix`` lines its
     inputs up by sample count, so a track that starts later than another keeps its delay only
     when it is padded to the clock before the sum (#1724). No normalisation, so a game and a
-    separate mic track both keep their level; the output pad is left open for the next filter."""
-    pads, ins = clocked_tracks(tracks, input_idx, clock)
-    return f"{pads}{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest"
+    separate mic track both keep their level; the output pad is left open for the next filter.
+
+    The mix lasts as long as its longest track, whatever the order the tracks end in (#1917).
+    ``amix`` of ffmpeg before 7.0 throws away what its first input still has queued when that
+    input ends, i.e. all its sound after another track of the file ended: the one silent sample
+    :data:`MIX_FIRST_PAD` adds is handed out only once the queue is used up, so the input ends
+    after it. Once the first track has ended, the frames of ``amix`` have no timestamp in any
+    version, and ``afade`` takes them as time 0 (silence): they are timed by their sample count,
+    which is the container's clock, as every track is padded from 0 on. A read in which no track
+    has sound (a clip after all of them ended) gives no audio at all, not the one silent sample
+    (:data:`MIX_END`): a clip with such an audio stream cannot be joined."""
+    pads, ins = clocked_tracks(tracks[:1], input_idx, clock + MIX_FIRST_PAD)
+    rest, more = clocked_tracks(tracks[1:], input_idx, clock)
+    amix = f"amix=inputs={len(tracks)}:normalize=0:duration=longest"
+    return f"{pads}{rest}{ins}{more}{amix}{MIX_END}"
 
 
 def clocked_tracks(
@@ -912,6 +942,55 @@ def track_starts(
     early = min(known.values())
     true = tuple(known.get(i, early) if i in picked else s for i, s in enumerate(starts))
     return true, complete
+
+
+# Tracks that end less than this (s) apart end together: the ends ffprobe estimates for an
+# MPEG-TS are up to 0.3 s early
+SAME_END_S = 0.5
+
+
+def ends_unsure(info: MediaInfo, tracks: Sequence[int] | None = None) -> bool:
+    """Whether :func:`mix_cut` needs the true starts of ``tracks`` (None: all): in an MPEG-TS/PS,
+    ffprobe reports a track it saw no packet of as long as the container. The first track's end
+    does not matter: the container's is its worst case."""
+    spans = list(zip(info.astarts, info.audio_ends, strict=False))
+    picked = [i for i in (range(len(spans)) if tracks is None else tracks) if i < len(spans)]
+    return ts_clock(info) and any(
+        start < SAME_START_S and end is not None and abs(end - info.duration) < 0.01
+        for start, end in (spans[i] for i in picked[1:])
+    )
+
+
+def mix_cut(
+    info: MediaInfo,
+    tracks: Sequence[int] | None = None,
+    offset: float = 0.0,
+    starts: Sequence[float] | None = None,
+) -> float:
+    """How much sound (s) a mix of the audio ``tracks`` of ``info`` (None: all) read from
+    ``offset`` may lack when it was made before #1917: what the first track has after the
+    earliest end of another one; 0 below :data:`SAME_END_S` and for fewer than two tracks. A
+    track whose end ffprobe does not tell (an MKV that was not finalised or that mkvmerge wrote,
+    an MPEG-PS) may have ended anywhere, so it counts as the worst case. ``starts``: the true starts
+    (:func:`track_starts`). An MPEG-TS/PS track that starts later than reported has a made-up
+    end (:func:`ends_unsure`): it may have ended as soon as it started."""
+    ends = info.audio_ends
+    picked = [i for i in (range(len(ends)) if tracks is None else tracks) if i < len(ends)]
+    if len(picked) < 2:
+        return 0.0
+    first = ends[picked[0]]
+    last = info.duration if first is None else first
+    if first is not None and info.container.split(",")[0] == "matroska":
+        # mkvmerge's tag is the track's length, so a late track ends that much later
+        last = min(info.duration, first + max(0.0, info.astarts[picked[0]]))
+    others = [ends[i] for i in picked[1:]]
+    if starts is not None and ts_clock(info):
+        late = [starts[i] - info.astarts[i] >= SAME_START_S for i in picked[1:]]
+        others = [
+            starts[i] if moved else e for i, e, moved in zip(picked[1:], others, late, strict=True)
+        ]
+    cut = last - max(offset, min(offset if e is None else e for e in others))
+    return cut if cut >= SAME_END_S else 0.0
 
 
 def video_clock_args(duration: float | None = None) -> list[str]:
