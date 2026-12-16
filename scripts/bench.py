@@ -154,6 +154,9 @@ REPORT_METRICS = (
     "keep_30",
     "ref_30",
 )
+#: Compared with the gate's limits, but only warned about (:func:`ranking_warnings`).
+WARN_KEEPS = ("keep_top10", "keep_15")
+WARN_SKIPS = ("skip_top10",)
 #: Menu-time label categories (``menus`` files): menu time the menu test should find, and
 #: neutral time it is neither expected to flag nor punished for flagging. Unlabelled time is
 #: gameplay.
@@ -1585,6 +1588,34 @@ def _menu_gate(menus: dict[str, Any], rules: GateRules) -> list[str]:
     return fails
 
 
+def ranking_warnings(delta: dict[str, Any], rules: GateRules) -> list[str]:
+    """The :data:`WARN_KEEPS` and :data:`WARN_SKIPS` sums of the tune split that got worse by
+    more than the gate's limits, with both values: they never fail the gate, as the baseline may
+    be the odd one (#1502)."""
+    out = []
+    ra, rb = delta["ranking"]["a"], delta["ranking"]["b"]
+    for bucket, bb in rb.items():
+        ba = ra.get(bucket)
+        if bucket == ALL or ba is None:
+            continue
+        for name in (*WARN_KEEPS, *WARN_SKIPS):
+            ma, mb = ba["metrics"].get(name), bb["metrics"].get(name)
+            if ma is None or mb is None:
+                continue
+            a, b = ma["value"], mb["value"]
+            if name in WARN_KEEPS:
+                worse, word = a - b, "down"
+                allowed = max(rules.keep_drop, rules.keep_drop_share * a)
+            else:
+                worse, word, allowed = b - a, "up", rules.skip_rise
+            if worse > allowed:
+                out.append(
+                    f"{bucket}: {name} {word} {worse:g}, from {a:g}/{ma['of']:g} in A to "
+                    f"{b:g}/{mb['of']:g} in B (more than {allowed:g}; does not fail the gate)"
+                )
+    return out
+
+
 def compare_results(
     a: dict[str, Any], b: dict[str, Any], rules: GateRules, holdout: bool = False
 ) -> dict[str, Any]:
@@ -1616,6 +1647,7 @@ def compare_results(
     if refusals:
         out["gate"] = {"verdict": "refused", "failures": []}
     else:
+        warnings += ranking_warnings(tune, rules)
         fails = gate(tune, rules)
         if fails:
             out["gate"] = {"verdict": "fail", "failures": fails}

@@ -225,6 +225,32 @@ def test_check_preview_reports_bad_frames_and_reuses_cached_views(
     assert (fake.calls, rec["cached"]) == (4, 2)
 
 
+def test_a_save_keeps_the_verdicts_another_run_saved_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home
+) -> None:
+    """#1734: two 360 analyses of one clip at once; the last save dropped the other's."""
+    monkeypatch.setattr(ffmpeg_utils, "grab_images", lambda video, t, **kw: [b"x"])
+    path = path_of([])
+    file = V._cache_file(str(path.get("clip", "clip")), str(path.get("source", "")))
+    verdict = {"blocked": False, "where": "none", "what": "", "low_info": False}
+    theirs = V.frame_key(path, 2.5, "other-vl")
+
+    class Fake:
+        model = "fake-vl"
+        provider_name = wording = host = ""
+
+        def ask(self, jpeg: bytes) -> dict[str, Any] | None:
+            # the other run saves after this one loaded the file
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(json.dumps({theirs: verdict}))
+            return verdict
+
+    V._MEMO.clear()
+    _, rec = V.check_preview(Fake(), tmp_path / "p.mp4", path)  # type: ignore[arg-type]
+    saved = json.loads(file.read_text())
+    assert theirs in saved and len(saved) == rec["frames"] + 1
+
+
 def test_verdicts_of_another_prompt_version_are_not_read_and_are_dropped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home
 ) -> None:
