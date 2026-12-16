@@ -4987,14 +4987,18 @@ function renderJobs() {
 
 // ---------- missing model files (#1718) ----------
 
-const MODELS_DISMISSED = 'cutpoint.modelsDismissed'; // localStorage: the missing list (signature) the user dismissed
+const MODELS_DISMISSED = 'cutpoint.modelsDismissed'; // localStorage: JSON array of the component:name keys the user dismissed
 
 // decimal units, as `cutpoint capabilities` and the installers say them
 const sizeText = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
 const modelSize = (n) => (n ? `about ${sizeText(n)}` : '');
-const modelsSignature = (list) => list.map((m) => `${m.component}:${m.name}`).sort().join('|');
+const modelKey = (m) => `${m.component}:${m.name}`;
+const dismissedModels = () => {
+  const kept = readStore(MODELS_DISMISSED, [], { json: true });
+  return Array.isArray(kept) ? kept : []; // an older or odd value: nothing dismissed
+};
 
-/** Ask the server which model files the install lacks (once per page load and after a download job); the banner shows them unless that exact list was dismissed. Never throws. */
+/** Ask the server which model files the install lacks (once per page load and after a download job); the banner shows them unless each was dismissed (a new one shows it again; a shorter list stays hidden). Never throws. */
 async function checkModels() {
   let models = [];
   try {
@@ -5005,7 +5009,8 @@ async function checkModels() {
   S.missingModels = models;
   $('#modelsStatus').textContent = '';
   const box = $('#modelsBanner');
-  const show = models.length > 0 && readStore(MODELS_DISMISSED) !== modelsSignature(models);
+  const kept = dismissedModels();
+  const show = models.some((m) => !kept.includes(modelKey(m)));
   if (show) {
     $('#modelsMissing').replaceChildren(...models.map((m) => h('li', {},
       `${m.name}: ${[modelSize(m.size_bytes), m.status === 'unreachable' ? 'Ollama did not answer' : ''].filter(Boolean).join(', ') || 'download size not known'}. Command: `,
@@ -5040,7 +5045,7 @@ async function downloadModels() {
 }
 
 function dismissModels() {
-  writeStore(MODELS_DISMISSED, modelsSignature(S.missingModels ?? []));
+  writeStore(MODELS_DISMISSED, [...new Set([...dismissedModels(), ...(S.missingModels ?? []).map(modelKey)])]);
   $('#modelsBanner').hidden = true;
   $('#momentsTitle').focus(); // the focused button is gone
 }

@@ -29,16 +29,21 @@ test('missing models are listed with size and command; the check is one request'
   assert.equal(m.page.requests.filter((r) => r.path === '/api/models/missing').length, 1);
 });
 
-test('Dismiss hides the banner for that list, and a new missing model shows it again', async (t) => {
-  const first = await open(t, [WHISPER]);
+test('Dismiss hides the banner for those models: a new one shows it again, a shorter list keeps it hidden', async (t) => {
+  const first = await open(t, [WHISPER, OLLAMA]);
   first.$('#modelsDismiss').click();
   assert.equal(first.$('#modelsBanner').hidden, true);
-  const kept = { 'cutpoint.modelsDismissed': first.page.window.localStorage.getItem('cutpoint.modelsDismissed') };
-  assert.ok(kept['cutpoint.modelsDismissed']);
-  const same = await open(t, [WHISPER], {}, kept);
+  const raw = first.page.window.localStorage.getItem('cutpoint.modelsDismissed');
+  assert.deepEqual(JSON.parse(raw), ['whisper:Whisper medium', 'ollama:qwen3.5:9b']);
+  const kept = { 'cutpoint.modelsDismissed': raw };
+  const same = await open(t, [WHISPER, OLLAMA], {}, kept);
   assert.equal(same.$('#modelsBanner').hidden, true);
-  const more = await open(t, [WHISPER, OLLAMA], {}, kept);
+  const fewer = await open(t, [WHISPER], {}, kept); // one was installed meanwhile
+  assert.equal(fewer.$('#modelsBanner').hidden, true);
+  const more = await open(t, [WHISPER, { ...OLLAMA, component: 'panns', name: 'PANNs audio model' }], {}, kept);
   assert.equal(more.$('#modelsBanner').hidden, false);
+  const odd = await open(t, [WHISPER], {}, { 'cutpoint.modelsDismissed': 'whisper:Whisper medium' }); // not an array
+  assert.equal(odd.$('#modelsBanner').hidden, false);
 });
 
 test('Download starts nothing unless the dialog is confirmed', async (t) => {

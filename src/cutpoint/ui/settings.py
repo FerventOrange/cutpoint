@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
-from cutpoint import paths
+from cutpoint import paths, procs
 from cutpoint.assistant import cliproxy
 from cutpoint.assistant import keys as ai_keys
 from cutpoint.assistant import providers as ai_providers
@@ -25,7 +28,7 @@ from cutpoint.config import (
     resolve_projects_dir,
     vision_assistant_settings,
 )
-from cutpoint.ui.common import bad
+from cutpoint.ui.common import bad, spawn
 from cutpoint.ui.files import _typed_path
 from cutpoint.vision import default_model
 
@@ -129,6 +132,45 @@ def settings_view(data: dict[str, Any]) -> dict[str, Any]:
 
 
 MAX_ASSISTANT_TEXT = 500  # characters of the assistant's model or base URL
+MISSING_MODELS_S = (
+    180.0  # seconds its child process may take (10 s idle; low priority starves on a busy machine)
+)
+# ``missing_models`` loads torch and ctranslate2 (their CUDA check): never in the server process
+MISSING_MODELS_CODE = (
+    "import json; from cutpoint import capabilities, extras; "
+    "print(json.dumps(capabilities.missing_models(extras.edition())))"
+)
+
+
+def missing_models_check(*, low_priority: bool = True) -> list[dict[str, Any]]:
+    """The model files this install expects and lacks (``capabilities.missing_models``), from a
+    short-lived low-priority child ``python`` (:func:`spawn`), as the CUDA check is: the UI
+    process never imports torch. ``low_priority`` false: for a caller the user waits on.
+
+    Raises:
+        RuntimeError: the child failed, printed nothing usable or took longer than
+            :data:`MISSING_MODELS_S` (it is stopped then).
+    """
+    try:
+        proc = spawn([sys.executable, "-c", MISSING_MODELS_CODE], low_priority=low_priority)
+    except OSError as err:
+        raise RuntimeError(f"could not start the check: {err}") from err
+    try:
+        out, _ = proc.communicate(timeout=MISSING_MODELS_S)
+    except subprocess.TimeoutExpired:
+        procs.kill_tree(proc)
+        raise RuntimeError("the check took too long") from None
+    # the last line is the answer; log lines (stderr is merged) may come before it
+    last = out.strip().splitlines()[-1] if out.strip() else ""
+    try:
+        found = json.loads(last)
+    except ValueError:
+        found = None
+    if proc.returncode != 0 or not isinstance(found, list):
+        raise RuntimeError(f"the check failed (exit code {proc.returncode})")
+    return [m for m in found if isinstance(m, dict)]
+
+
 LOGIN_TIMEOUT_S = 300.0  # seconds before a pending login expires
 
 

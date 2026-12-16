@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from cutpoint import capabilities, extras, paths
+from cutpoint import paths
 from cutpoint.assistant import cliproxy
 from cutpoint.assistant import keys as ai_keys
 from cutpoint.assistant import providers as ai_providers
@@ -35,6 +35,7 @@ from cutpoint.ui.settings import (
     consent_view,
     key_hosts,
     key_status,
+    missing_models_check,
     settings_view,
 )
 
@@ -88,12 +89,13 @@ SETUP_COMPONENTS = ("whisper", "panns", "visual", "voice")
 @secure.get("/models/missing")
 def missing_models():
     """The model files this install expects and lacks (``capabilities``' ``missing_models``),
-    for the page's banner. Nothing is downloaded; ``downloadable``: ``POST /models/download``
-    can fetch it. A check that fails reads as nothing missing: the banner is only a hint."""
+    for the page's banner, read in a child process (it loads torch). Nothing is downloaded;
+    ``downloadable``: ``POST /models/download`` can fetch it. A check that fails or takes too
+    long reads as nothing missing: the banner is only a hint."""
     try:
-        found = capabilities.missing_models(extras.edition())
-    except Exception:
-        logger.exception("could not check for missing model files")
+        found = missing_models_check()
+    except RuntimeError as err:
+        logger.warning("could not check for missing model files: %s", err)
         found = []
     keys = ("component", "name", "size_bytes", "command", "status")
     return {
@@ -116,7 +118,10 @@ def download_models(request: Request, body: dict[str, Any]):
     ):
         raise bad(f"components must be a list of {', '.join(SETUP_COMPONENTS)}")
     wanted = list(dict.fromkeys(wanted))
-    have = {m["component"] for m in capabilities.missing_models(extras.edition())}
+    try:
+        have = {m.get("component") for m in missing_models_check(low_priority=False)}
+    except RuntimeError as err:
+        raise bad(f"could not check which model files are missing: {err}", 500) from err
     if gone := [c for c in wanted if c not in have]:
         raise bad(f"nothing to download for {', '.join(gone)}: its model files are there", 409)
     args = cutpoint_cmd("setup", "--only", *wanted, "--json")
