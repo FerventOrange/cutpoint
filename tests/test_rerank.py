@@ -413,40 +413,105 @@ def test_a_style_with_overlays_needs_no_overlay_layer_rerank_asks_no_analyze(
 def events_run(monkeypatch):
     """``run_events`` of a project made by :func:`make_project`, its detectors faked: a layer
     that runs finds and caches nothing but empty results; a layer left out reads what the
-    earlier runs cached. ``go(project, layers, only=(), cached_ocr=True, audio=None)``
-    (``audio``: other audio thresholds, a cache miss for a layer left out)."""
-    from cutpoint.events import audio_events, pipeline  # noqa: PLC0415
+    earlier runs cached. ``go(project, layers, only=(), cached_ocr=True, audio=None, ...)``:
+    ``audio``: other audio thresholds (a cache miss for a layer left out); ``silent``: file
+    names without audio; ``no_preset``: the OCR finds no HUD preset; ``voice_fails``, ``visual_fails``: file
+    names whose voice or visual layer fails; ``crash_fails``: the crash layer raises, in a stage that
+    suppresses errors as ``analyze``'s does."""
+    import contextlib  # noqa: PLC0415
+
+    from cutpoint import crash  # noqa: PLC0415
+    from cutpoint.events import audio_events, pipeline, visual, voice  # noqa: PLC0415
     from cutpoint.events.common import layer_cache_path  # noqa: PLC0415
     from events_fakes import stub_run_events  # noqa: PLC0415
 
     ocr_cached: set[tuple[str, int]] = set()
+    voiced: set[tuple[str, int]] = set()
+    seen: set[tuple[str, int]] = set()  # sources with a visual layer
 
-    def source(path: Path) -> SimpleNamespace:
-        return SimpleNamespace(
-            path=path, name=path.name, cdir=cache.source_dir(path), audio_parts=[1], io_path=path
-        )
+    def key(s) -> tuple[str, int]:  # a replaced file has nothing cached
+        return s.path.name, s.path.stat().st_size
 
     def detect_audio(s, det, params, force=False):
         cpath = layer_cache_path(s.cdir, "audio", params.key())
-        if det is not None:
+        if det is not None and s.audio_parts:
             cache.save_json(cpath, {"events": [], "tracks_v": audio_events.TRACKS_VERSION})
         return (cache.load_json(cpath) or {}).get("events", [])
 
-    def detect_ocr(s, params, engine, make_engine=None, **kw):
-        key = (s.path.name, s.path.stat().st_size)  # a replaced file has no cached read
-        if make_engine is None and key not in ocr_cached:
-            return [], {"skipped": "not cached"}
-        ocr_cached.add(key)
-        return [], {}
+    @contextlib.contextmanager
+    def quiet(name):
+        with contextlib.suppress(RuntimeError):
+            yield
 
-    def go(project, layers, only=(), cached_ocr=True, audio=None):
-        srcs = [source(Path(s["path"])) for s in read(project)["sources"]]
+    def go(
+        project,
+        layers,
+        only=(),
+        cached_ocr=True,
+        audio=None,
+        silent=(),
+        no_preset=False,
+        voice_fails=(),
+        visual_fails=(),
+        crash_fails=False,
+    ):
+        srcs = [
+            SimpleNamespace(
+                path=Path(s["path"]),
+                name=Path(s["path"]).name,
+                cdir=cache.source_dir(Path(s["path"])),
+                audio_parts=[] if Path(s["path"]).name in silent else [1],
+                io_path=Path(s["path"]),
+            )
+            for s in read(project)["sources"]
+        ]
+
+        def detect_ocr(s, params, engine, make_engine=None, **kw):
+            if no_preset:
+                return [], {"skipped": "no preset"}
+            if make_engine is None and key(s) not in ocr_cached:
+                return [], {"skipped": "not cached"}
+            ocr_cached.add(key(s))
+            return [], {}
+
+        def run_voice(part, params, force=False, det=None, errors=None):
+            for s in part:
+                if s.name in voice_fails:
+                    (errors if errors is not None else []).append(RuntimeError("voice broke"))
+                else:
+                    voiced.add(key(s))
+            return {}
+
+        def run_visual(part, params, force=False, bad=None, handoff=None, errors=None):
+            for s in part:
+                if s.name in visual_fails:
+                    (errors if errors is not None else []).append(RuntimeError("visual broke"))
+                else:
+                    seen.add(key(s))
+            return {}
+
+        def detect_project(project, **kw):
+            if crash_fails:
+                raise RuntimeError("crash broke")
+            (project / "crashes.json").write_text("{}", encoding="utf-8")
+
         stub_run_events(monkeypatch, srcs, read_highlights=True)
+        monkeypatch.setattr(pipeline, "has_cached_events", audio_events.has_cached_events)
+        monkeypatch.setattr(pipeline, "has_no_audio", audio_events.has_no_audio)
         monkeypatch.setattr(pipeline, "detect_audio_events", detect_audio)
         monkeypatch.setattr(
             pipeline, "PannsDetector", lambda: SimpleNamespace(device="cpu", close=lambda: None)
         )
         monkeypatch.setattr(pipeline, "detect_ocr_events", detect_ocr)
+        monkeypatch.setattr(voice, "run_layer", run_voice)
+        monkeypatch.setattr(
+            voice,
+            "needs_run",
+            lambda part, params, force=False: any(key(s) not in voiced for s in part),
+        )
+        monkeypatch.setattr(visual, "run_layer", run_visual)
+        monkeypatch.setattr(pipeline, "_has_visual", lambda s, params: key(s) in seen)
+        monkeypatch.setattr(crash, "detect_project", detect_project)
         monkeypatch.setattr(pipeline, "game_key_for_path", lambda *a: "none")
         monkeypatch.setattr(pipeline, "load_preset", lambda *a: None)
         monkeypatch.setattr(pipeline, "select_windows", lambda *a, **k: [])
@@ -459,6 +524,7 @@ def events_run(monkeypatch):
             audio=audio,
             discover=False,
             cached_ocr=cached_ocr,
+            stage=quiet,
         )
 
     return go
@@ -552,6 +618,96 @@ def test_an_events_json_without_layers_ran_is_read_as_before(home, tmp_path, pla
     assert features_of(project, "funny") == {"layer:ocr"}
     events_run(project, ("ocr",))  # the audio cache is not there (the old file's run is gone)
     assert layers_missing(project) == {"layer:audio"}
+
+
+@pytest.fixture
+def planned_all(monkeypatch):
+    """A style that plans the audio, voice, ocr and crash layers."""
+    monkeypatch.setattr(rerank, "_events_extra", lambda: True)
+    plan = analyze.LayerPlan(
+        layers={"reactions": ("audio", "voice"), "keyframes": ("ocr",), "crashes": ("crash",)}
+    )
+    monkeypatch.setattr(analyze, "plan_layers", lambda *a, **k: plan)
+
+
+def test_ocr_without_a_hud_preset_counts_only_where_it_ran(home, tmp_path, planned, events_run):
+    """#1873: a run that never ran the OCR layer has no entry for it; one that ran and found no
+    preset has, and a later run without the layer keeps it."""
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, ("audio",), no_preset=True)
+    assert layers_missing(project) == {"layer:ocr"}  # never ran
+    events_run(project, ("audio", "ocr"), no_preset=True)
+    assert layers_missing(project) == set()  # ran, nothing to read it with
+    events_run(project, ("overlay",), no_preset=True)
+    assert layers_missing(project) == set()  # ocr: its entry stays; audio: its cache is read
+    events_run(project, ("overlay",), no_preset=True, only=("s0.mp4",))
+    assert layers_missing(project) == {"layer:audio", "layer:ocr"}  # s1 is not in the file
+
+
+def test_a_source_without_audio_keeps_its_audio_entry(home, tmp_path, planned, events_run):
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, ("audio", "ocr"), silent=("s1.mp4",))
+    assert layers_missing(project) == set()
+    events_run(project, ("overlay",), silent=("s1.mp4",))
+    assert layers_missing(project) == set()  # s0's cache is read, s1 has nothing to read
+    events_run(project, ("overlay",), silent=("s1.mp4",), only=("s0.mp4",))
+    assert layers_missing(project) == {"layer:audio", "layer:ocr"}
+
+
+def test_a_failed_voice_layer_is_not_counted(home, tmp_path, planned_all, events_run):
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, ("audio", "ocr", "voice"), voice_fails=("s1.mp4",))
+    assert layers_missing(project) == {"layer:voice", "layer:crash"}
+    events_run(project, ("overlay",), voice_fails=("s1.mp4",))
+    assert layers_missing(project) == {"layer:voice", "layer:crash"}  # not carried on
+    events_run(project, ("voice",))
+    assert layers_missing(project) == {"layer:crash"}  # now it has grids for both
+    events_run(project, ("overlay",))
+    assert layers_missing(project) == {"layer:crash"}  # and a later run keeps them
+
+
+def test_a_failed_visual_layer_is_not_counted(home, tmp_path, monkeypatch, events_run):
+    monkeypatch.setattr(rerank, "_events_extra", lambda: True)
+    plan = analyze.LayerPlan(layers={"keyframes": ("visual",)})
+    monkeypatch.setattr(analyze, "plan_layers", lambda *a, **k: plan)
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, ("visual",), visual_fails=("s0.mp4",))
+    assert layers_missing(project) == {"layer:visual"}
+    events_run(project, ("overlay",))
+    assert layers_missing(project) == {"layer:visual"}
+    events_run(project, ("visual",))
+    events_run(project, ("overlay",))
+    assert layers_missing(project) == set()
+
+
+def test_a_crash_layer_that_failed_is_not_counted(home, tmp_path, planned_all, events_run):
+    project = make_project(home, tmp_path, layers=())
+    events_run(project, ("audio", "ocr", "voice", "crash"), crash_fails=True)
+    assert layers_missing(project) == {"layer:crash"}  # the stage kept the error from the run
+    events_run(project, ("audio", "ocr", "voice", "crash"))
+    assert layers_missing(project) == set()
+    events_run(project, ("overlay",))
+    assert layers_missing(project) == set()
+    (project / "crashes.json").unlink()  # its result is gone
+    events_run(project, ("overlay",))
+    assert layers_missing(project) == {"layer:crash"}
+
+
+def test_an_older_events_json_of_some_sources_counts_no_layer(home, tmp_path, planned):
+    """#1873: an events.json without layers_ran, made with --only: its layers are not those of
+    the other sources."""
+    project = make_project(home, tmp_path, layers=("audio", "ocr"))
+    path = project / "events.json"
+    ev = json.loads(path.read_text(encoding="utf-8"))
+    both = ev["sources"]
+    ev["sources"] = both[:1]
+    path.write_text(json.dumps(ev), encoding="utf-8")
+    assert features_of(project, "funny") == {"layer:audio", "layer:ocr"}
+    ev["sources"] = [
+        s.replace("/footage/", "//footage/") for s in both
+    ]  # the same files, spelled otherwise
+    path.write_text(json.dumps(ev), encoding="utf-8")
+    assert features_of(project, "funny") == set()
 
 
 def test_no_events_extra_needs_no_layer(home, tmp_path):

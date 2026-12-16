@@ -342,7 +342,7 @@ def _events_layers(project: Path, paths: list[str]) -> tuple[set[str], list[dict
     """The layers that have results for every one of ``paths`` (the project's sources, as they
     are now) in its events.json, and its events (none without). ``settings.layers_ran``
     (:func:`cutpoint.events.pipeline._layers_ran`); an older file without it: its
-    ``settings.layers``."""
+    ``settings.layers``, when its ``sources`` hold every one of ``paths``."""
     ev = cache.load_json(project / EVENTS_JSON)
     if not isinstance(ev, dict):
         return set(), []
@@ -350,6 +350,11 @@ def _events_layers(project: Path, paths: list[str]) -> tuple[set[str], list[dict
     events = [e for e in ev.get("events") or [] if isinstance(e, dict)]
     ran = settings.get("layers_ran")
     if not isinstance(ran, dict):
+        listed = ev.get("sources")
+        if isinstance(listed, list) and not {str(Path(p)) for p in paths} <= {
+            str(Path(str(p))) for p in listed
+        }:  # an older run limited to some sources (--only)
+            return set(), events
         return {str(x) for x in settings.get("layers") or []}, events
     now = {str(Path(p)): source_fingerprint(p) for p in paths}
     layers = set()
