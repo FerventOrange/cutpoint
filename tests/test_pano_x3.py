@@ -398,6 +398,13 @@ def test_two_cameras_with_one_stamp_and_number_get_their_folder_in_the_id() -> N
     }
 
 
+def test_folders_with_accented_names_keep_their_ascii_ids() -> None:
+    """#1745: file names keep accents, but a clip id is stored and must not change on a rescan."""
+    a, b = _twins("/x/Caf\u00e9", "/x/V\u00e9lo")
+    x3.assign_ids([a, b])
+    assert (a.clip_id, b.clip_id) == ("20260301_101500_029_cafe", "20260301_101500_029_velo")
+
+
 def test_folder_tags_fall_back_to_a_path_hash_and_stay_the_same() -> None:
     a, b = _twins("/x/cam A", "/x/cam-a")  # every name slugs alike: a short path hash
     x3.assign_ids([a, b])
