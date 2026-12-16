@@ -17,7 +17,11 @@ coding noise of a re-encoded copy stays about 17 dB below the signal in every 1 
 (measured: -16.6 dB at worst). With AAC, two encodes of slightly different input (a mic even
 30 dB down) differ by about -11 dB, so the extra track stays; with lossless audio the
 difference equals the extra content's level, so content 15 dB or more below the other track
-in every 1 s chunk counts as a copy. Bit-identical copies (OBS) differ by nothing.
+in every 1 s chunk counts as a copy. Bit-identical copies (OBS) differ by nothing. Containers
+round the times of a track (MKV to 1 ms), so a copy can be read up to 1 ms off its original,
+by another amount at each read position: the difference is taken with the two aligned (#1897).
+That finds copies no plain comparison found, so its limit is stricter: a copy kept plays twice,
+but a quiet voice left out is lost.
 
 The analysis audio (:func:`cutpoint.ffmpeg_utils.extract_audio`) leaves copies out too, as
 summed copies flatten its loudness peaks (#685): :func:`analysis_tracks` checks the left-out
@@ -41,8 +45,9 @@ logger = logging.getLogger(__name__)
 
 TRACKS_CACHE = "audio-tracks.json"
 # 2: residual-energy test; 3: tracks compared by timestamp (#1761); 4: past the end of the
-# shortest track, and both ways (#1889); 5: ``undecided`` lists the tracks
-TRACKS_CACHE_VERSION = 5
+# shortest track, and both ways (#1889); 5: ``undecided`` lists the tracks; 6: copies up to
+# 1 ms apart, and the first frame of a late one (#1897)
+TRACKS_CACHE_VERSION = 6
 WINDOWS = 6  # windows compared, spread evenly across the source
 WINDOW_S = 3.0
 SR = 8000  # band-limited: AAC coding noise sits mostly above 4 kHz
@@ -53,6 +58,10 @@ ANALYSIS_SPAN_S = 300.0  # the whole source is checked again in spans this long 
 SILENT_DB = -60.0  # RMS (dBFS) below this is silence: no evidence either way
 MAX_RESIDUAL_DB = -15.0  # copies: energy of their difference this far below the louder ...
 MAX_LEVEL_DB = 0.5  # ... and their levels differ by at most this much, in every window
+MAX_ALIGNED_DB = -21.0  # aligned: no voice at -16 to -20 dB lost, 66% of AAC copies found
+MAX_SHIFT_S = 0.001  # copies are at most this far apart in time (and half a sample at SR)
+MIN_ALIGN_S = 0.25  # sound shorter than this is compared as it is, not aligned
+QUIET_START = 0.1  # the first AAC frame of a late track: under this part of the other's RMS
 END_SLACK_S = 0.1  # copies that end at most this far apart (a few frames) are still copies
 END_EDGE_S = 0.05  # not compared before an end the other track lacks: the last AAC frame differs
 MIN_CUT_S = 0.005  # sound past the other track's end shorter than this is a rounding of samples
@@ -72,13 +81,19 @@ class _Compared(NamedTuple):
 _KEPT: dict[tuple, Any] = state.register_container(__name__, "_KEPT", {})
 
 
-def same_window(a: np.ndarray, b: np.ndarray) -> bool | None:
+def same_window(a: np.ndarray, b: np.ndarray, limit: float = MAX_RESIDUAL_DB) -> bool | None:
     """Whether two tracks' samples of one window are copies of each other.
+
+    Args:
+        a: Samples of one track.
+        b: Those of the other one.
+        limit: The residual (dB) of copies compared as they are.
 
     Returns:
         True when both have sound, their levels differ by at most :data:`MAX_LEVEL_DB` and
-        the energy of ``a - b`` is at least :data:`MAX_RESIDUAL_DB` below the louder one's;
-        None when both are silent; False otherwise (only one of them silent included).
+        the energy of ``a - b``, relative to the louder one's, is at most ``limit``, or at most
+        :data:`MAX_ALIGNED_DB` with the two :func:`_aligned`; None when both are silent; False
+        otherwise (only one of them silent included).
     """
     energy = [float(np.mean(x * x)) for x in (a, b)]
     levels = [10 * np.log10(e + 1e-24) for e in energy]
@@ -87,13 +102,53 @@ def same_window(a: np.ndarray, b: np.ndarray) -> bool | None:
         return None
     if not all(loud) or abs(levels[0] - levels[1]) > MAX_LEVEL_DB:
         return False
-    residual = 10 * np.log10(float(np.mean((a - b) ** 2)) / max(energy) + 1e-24)
-    return bool(residual <= MAX_RESIDUAL_DB)  # a bool, not numpy's: callers test ``is False``
+    if _residual_db(a, b) <= limit:
+        return True
+    moved = _aligned(a, b)
+    return moved is not None and _residual_db(*moved) <= MAX_ALIGNED_DB
+
+
+def _residual_db(a: np.ndarray, b: np.ndarray) -> float:
+    """Energy of ``a - b`` relative to the louder of the two (dB)."""
+    loudest = max(float(np.mean(a * a)), float(np.mean(b * b)), 1e-24)
+    return float(10 * np.log10(float(np.mean((a - b) ** 2)) / loudest + 1e-24))
+
+
+def _aligned(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """``a`` and ``b`` moved to where it fits ``a`` best, in fractions of a sample, both without
+    the edges the move spoils; None when that is not within :data:`MAX_SHIFT_S`."""
+    n, up = len(a), 4
+    if n < MIN_ALIGN_S * SR:
+        return None
+    size = 2 * n  # zeros after the sound, so that its end does not wrap around to its start
+    fa, fb = np.fft.rfft(a, size), np.fft.rfft(b, size)
+    fit = np.fft.irfft(fa * np.conj(fb), size * up)
+    most = int((MAX_SHIFT_S * SR + 0.5) * up)
+    near = fit[np.arange(-most, most + 1)]
+    i = int(np.argmax(near))
+    if i in (0, 2 * most):  # the best fit is further away
+        return None
+    left, mid, right = near[i - 1 : i + 2]
+    curve = left - 2 * mid + right
+    top = 0.5 * (left - right) / curve if curve else 0.0  # of the parabola through the three
+    shift = (i - most + top) / up
+    turn = np.exp(-2j * np.pi * np.fft.rfftfreq(size) * shift)
+    edge = 2 * int(MAX_SHIFT_S * SR)
+    return a[edge:-edge], np.fft.irfft(fb * turn, size)[edge : n - edge]
 
 
 def _sound(x: np.ndarray) -> bool:
     """Whether ``x`` has samples and is not silent (:data:`SILENT_DB`)."""
     return bool(len(x)) and 10 * np.log10(float(np.mean(x * x)) + 1e-24) >= SILENT_DB
+
+
+def _quiet_start(x: np.ndarray, y: np.ndarray) -> int:
+    """How many of the first samples of ``y`` are far below ``x`` (:data:`QUIET_START`), in steps
+    of 2.5 ms; 0 when all of them are."""
+    step = SR // 400
+    steps = y[: len(y) // step * step].reshape(-1, step)
+    loud = np.mean(steps**2, axis=1) > QUIET_START**2 * float(np.mean(x * x))
+    return int(np.argmax(loud)) * step if len(loud) else 0
 
 
 class _Pairs:
@@ -108,6 +163,10 @@ class _Pairs:
     When less than :data:`MIN_WINDOW_S` is left after the start of ``j``, a difference counts
     only until a later window compares the pair over more: the first samples of a late copy
     can differ, but sound at the very end of a span is in no later window.
+
+    The first AAC frame of a late track is almost silent: when a pair differs, it is compared
+    again without the first samples of ``j`` (up to :data:`END_EDGE_S`) that are far below ``k``
+    (:data:`QUIET_START`). That is sound ``j`` lacks, so none of its own is passed over.
 
     Attributes:
         n: Number of tracks (0 before the first window).
@@ -180,6 +239,11 @@ class _Pairs:
                 end = stop  # a sound shorter than the edge
             if _sound(y[start:end]):
                 verdict = same_window(x[start:end], y[start:end])
+            if verdict is False:
+                quiet = _quiet_start(x[start:end][:edge], y[start:end][:edge])
+                if quiet:
+                    rest = slice(start + quiet, end)
+                    verdict = same_window(x[rest], y[rest], MAX_ALIGNED_DB)
         if not short:
             self.short.discard((k, j))
         if verdict:
@@ -351,6 +415,9 @@ def analysis_tracks(src: Path, streams: int, duration: float) -> tuple[int, ...]
         dur = min(ANALYSIS_SPAN_S, duration - start)
         ok = _compare_span(pairs, src, streams, round(start, 3), dur) and ok
         start += ANALYSIS_SPAN_S - CHUNK_S  # overlap: a callout at the seam is not split
+    if not ok:  # the windows were read: what they say of the part that was not still counts
+        for t in window_starts(duration):
+            _compare_span(pairs, src, streams, t, min(WINDOW_S, duration))
     tracks = pairs.choose(kept)
     if not ok:  # a track may have sound of its own in the part not read
         lost = set(tracks) < set(kept)

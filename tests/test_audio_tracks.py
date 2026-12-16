@@ -164,6 +164,59 @@ def test_a_voice_14_db_under_the_game_is_never_left_out(second: bool):
         assert int(second) in _chosen(*((other, talk) if second else (talk, other)))
 
 
+def _later(x: np.ndarray, ms: float) -> np.ndarray:
+    """``x`` moved ``ms`` later, in fractions of a sample (around its ends)."""
+    turn = np.exp(-2j * np.pi * np.fft.rfftfreq(len(x), 1 / audio_tracks.SR) * ms / 1000)
+    return np.fft.irfft(np.fft.rfft(x) * turn, len(x))
+
+
+@pytest.mark.parametrize(
+    ("ms", "kept"),
+    [(0.25, (0,)), (0.5, (0,)), (1.0, (0,)), (-1.0, (0,)), (2.0, (0, 1)), (-2.0, (0, 1))],
+)
+def test_copies_up_to_1_ms_apart_are_one_track(ms: float, kept: tuple[int, ...]):
+    """#1897: a container rounds the times of a track, so its copy is read a little off."""
+    game = _noise(9.0, 1)
+    assert _chosen(game, _later(game, ms)) == kept
+
+
+def test_a_deep_sound_2_ms_late_is_no_copy():
+    """Moved by the 1 ms allowed, sound this deep would be close enough to the other (#1897)."""
+    spectrum = np.fft.rfft(_noise(9.0, 1))
+    freq = np.fft.rfftfreq(9 * audio_tracks.SR, 1 / audio_tracks.SR)
+    deep = np.fft.irfft(np.where((freq > 22) & (freq < 28), spectrum, 0))
+    deep *= 0.1 / np.std(deep)
+    assert _chosen(deep, _later(deep, 2.0)) == (0, 1)
+    assert _chosen(deep, _later(deep, 1.0)) == (0,)
+
+
+@pytest.mark.parametrize(
+    ("ms", "under"),
+    [(0.0, 14), *((ms, under) for ms in (0.25, 0.5, 1.0) for under in (14, 16, 20))],
+)
+@pytest.mark.parametrize("seed", [2, 3, 4])
+def test_a_quiet_voice_over_a_game_heard_a_little_late_stays(ms: float, under: int, seed: int):
+    """A microphone that also picks up the game, its voice ``under`` dB under it (#1897)."""
+    game = _noise(9.0, 1)
+    mic = _later(game, ms) + _noise(9.0, seed, db=-20.0 - under)
+    assert 1 in _chosen(game, mic) and 0 in _chosen(mic, game)
+
+
+def test_the_silent_first_frame_of_a_late_copy_does_not_keep_it():
+    """The first AAC frame of a late track is almost silent (#1897), wherever a chunk cuts it; a
+    sound of its own there keeps the track."""
+    sr, frame = audio_tracks.SR, 170
+    game = _noise(9.0, 1)
+    for start in (sr // 2, sr, sr - 100):
+        late = np.where(np.arange(len(game)) < start, 0, game)
+        late[start : start + frame] = _noise(1.0, 2, db=-55.0)[:frame]
+        assert _chosen(game, late) == (0,)
+        talk = late + np.where(np.arange(len(game)) < start + frame, 0, _noise(9.0, 3, db=-36.0))
+        assert 1 in _chosen(game, talk)  # a voice 16 dB under it after that frame
+        late[start : start + frame] = _noise(1.0, 2, db=-14.0)[:frame]
+        assert _chosen(game, late) == (0, 1)
+
+
 def test_windows_spread_across_the_source_and_fit_short_ones():
     starts = audio_tracks.window_starts(600.0)
     assert starts[0] > 0 and starts[-1] + audio_tracks.WINDOW_S <= 600.0
@@ -192,12 +245,14 @@ def test_no_decodable_window_mixes_every_track_and_is_not_cached(monkeypatch, tm
     assert not (cache.source_dir(src) / audio_tracks.TRACKS_CACHE).exists()
 
 
-def test_a_comparison_cached_by_an_older_version_is_made_again(monkeypatch, tmp_path):
-    """A version 2 file (made before tracks were compared by timestamp, #1761) is not trusted."""
+@pytest.mark.parametrize("version", [2, 5])
+def test_a_comparison_cached_by_an_older_version_is_made_again(monkeypatch, tmp_path, version):
+    """A file made before tracks were compared by timestamp (2, #1761) or aligned (5, #1897) is
+    not trusted."""
     src = tmp_path / "old.mp4"
     src.write_bytes(b"x")
     cfile = cache.source_dir(src) / audio_tracks.TRACKS_CACHE
-    cache.save_json(cfile, {"version": 2, "streams": 2, "tracks": [0]})
+    cache.save_json(cfile, {"version": version, "streams": 2, "tracks": [0]})
     pcm = (np.stack([GAME, MIC]) * 32767).astype(np.int16)
     monkeypatch.setattr(audio_tracks, "decode_tracks", lambda *_a, **_k: pcm)
     assert audio_tracks.export_tracks(src, 2, 30.0) == (0, 1)
@@ -435,16 +490,19 @@ def test_a_track_is_not_dropped_while_a_span_is_unread(monkeypatch, tmp_path):
     assert audio_tracks.analysis_tracks(src, 2, 120.0) == (1,)
 
 
-@pytest.mark.parametrize("longer", [False, True])
-def test_a_mic_stays_while_a_span_is_unread_next_to_a_copy(monkeypatch, tmp_path, longer):
+@pytest.mark.parametrize(
+    ("longer", "talk"),
+    [(False, 55), (True, 55), (True, 68)],  # between two windows; over the one at 68.5 s
+)
+def test_a_mic_stays_while_a_span_is_unread_next_to_a_copy(monkeypatch, tmp_path, longer, talk):
     """As above with a copy of the game already left out, and with that copy going on ``longer``
-    than the game, so that it takes its place (#1889)."""
+    than the game, so that it takes its place (#1889), also when a window heard the mic."""
     sr = audio_tracks.SR
     game = _noise(120.0, 1)
     first = game[: 115 * sr] if longer else game
     mic = np.zeros(120 * sr)
     mic[: 8 * sr] = game[: 8 * sr]
-    mic[55 * sr : 58 * sr] = _noise(3.0, 2)  # between two windows, in the span that fails
+    mic[talk * sr : (talk + 4) * sr] = _noise(4.0, 2)  # in the span that fails
     src, _ = _heard_early(monkeypatch, tmp_path, first, game, mic)
     decode = audio_tracks.decode_tracks
     _fail_at_49(monkeypatch)
@@ -944,7 +1002,12 @@ def test_duplicate_tracks_analyse_at_single_track_level(tmp_path):
 
 
 def _late_source(
-    path: Path, offset: float, second: str, length: int = 4, first: str = GAME_SRC
+    path: Path,
+    offset: float,
+    second: str,
+    length: int = 4,
+    first: str = GAME_SRC,
+    codec: str = "pcm_s16le",
 ) -> Path:
     """``length`` s video with ``first`` (sound from 0) and a second track ``second`` that
     starts ``offset`` s late on the timeline."""
@@ -954,10 +1017,33 @@ def _late_source(
          "-f", "lavfi", "-i", first,
          "-itsoffset", str(offset), "-f", "lavfi", "-i", second,
          "-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", str(length),
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", str(path)],
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", codec, "-b:a", "256k", str(path)],
         check=True,
     )  # fmt: skip
     return path
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("ext", "late"),
+    [("mkv", 0.5), ("mkv", 1.0), ("mkv", 3.333), ("mkv", 40.0), ("mp4", 1.0), ("mp4", 40.0)],
+)
+def test_a_late_aac_copy_is_left_out_wherever_it_is_read(tmp_path, ext, late):
+    """#1897: its times are rounded, so it is read up to 1 ms off, by another amount at each
+    position, and its first frame is almost silent. The same with a voice 14 dB under it stays."""
+    length = int(late) + 8
+    game = GAME_SRC.replace("duration=4", f"duration={length}")
+    voice = MIC_SRC.replace("duration=4", f"duration={length}")
+    cut = f"atrim=start={late},asetpts=PTS-STARTPTS"
+    copy = _late_source(tmp_path / f"c.{ext}", late, f"{game},{cut}", length, game, "aac")
+    talk = f"{game}[g];{voice},volume=-14dB[v];[g][v]amix=inputs=2:normalize=0,{cut}"
+    mic = _late_source(tmp_path / f"v.{ext}", late, talk, length, game, "aac")
+    for src, kept in ((copy, (0,)), (mic, (0, 1))):
+        assert audio_tracks.export_tracks(src, 2, float(length)) == kept
+        assert audio_tracks.analysis_tracks(src, 2, float(length)) == kept
+        for start in (late - 0.3, late, late + 0.5, late + 1.37, late + 3.0):
+            assert audio_tracks.export_tracks(src, 2, float(length), (start, 2.5)) == kept
 
 
 @pytest.mark.slow
