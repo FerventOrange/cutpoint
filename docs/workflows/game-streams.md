@@ -210,7 +210,8 @@ a replay found in the footage, a kill read twice with the same names stays two k
 model read in it; a replay marker that is on screen in none of the map's frames is not found.
 
 Menus with little text (hangar or crew screens) are found because they hold still: a frame is a
-static screen when a small grey thumbnail of the HUD area (the regions but `score` ones) stays nearly the same, with no feed
+static screen when a small grey thumbnail of the HUD area (the regions but `score` ones, and without the rows of a
+feed region that read as [stream chat](#stream-chat-in-a-feed-region), which scroll on over a menu) stays nearly the same, with no feed
 sighting or kill within 2 s, for at least 5 s when new menu text shows (at least 2 text lines
 that are no preset phrase, first read in that stretch or just before it, each on screen for at
 least half of it; one gameplay notice is not enough). Without new menu text the screen needs at

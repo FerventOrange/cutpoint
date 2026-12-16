@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
+- Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
 
 ## [0.7.0] - 2026-12-15
 

@@ -930,3 +930,36 @@ def test_a_real_row_notices_feed_keeps_its_menu_boxes_and_kills(
     # its notice rows count in the menu test, beside the other region's box (not a kill row)
     assert all(HUD_SPOT in f["boxes"] for f in frames)
     assert sum(len(f["boxes"]) == 3 for f in frames) == ICON_SEC - 3 * len(KILL_AT)
+
+
+# ---------------------------------- a still menu behind a chat region (#1850)
+
+
+def test_a_menu_that_holds_still_behind_stream_chat_is_menu_time(tmp_path: Path) -> None:
+    """Stream chat scrolls on over a menu: its part of the picture ended the menu's still run
+    every few seconds, so the menu was no static screen (#1850)."""
+    data = {"game": "tilefall", "source": "discovered", "regions": []}
+    (path := tmp_path / "tilefall.json").write_text(json.dumps(data), encoding="utf-8")
+    hud = Region("hud", 0, 0, 1920, 1080, "notice", gate="det")
+    stats: dict[str, Any] = {}
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="tilefall", fps=FPS),
+        preset_from_dict(data, path),
+        (CHAT_BOX, hud),
+        (1920, 1080),
+        stats,
+    )
+    rng = np.random.default_rng(0)
+    menu = range(300, 360)
+    for n in range(ICON_SEC):
+        # 400 x 400 px of chat touch 7 x 7 of the 18 x 32 cells; gameplay moves everywhere
+        thumb = np.full((18, 32, 3), 90 if n in menu else rng.integers(256), np.uint8)
+        thumb[:7, :7] = rng.integers(256, size=(7, 7, 1))
+        rows = [(_box(y), _chat(n, y), 0.95) for y in range(20, 380, 30)]
+        regions = {"chat_box": {"g": "read", "items": rows}, "hud": {"g": "det", "boxes": []}}
+        interp.add(FrameRec(n=n, t=n / FPS, thumb=thumb, regions=regions))
+    interp.finish()
+    assert stats["feed_regions"]["chat_box"]["label"] == "chat"
+    assert stats["static_frames"] == stats["menu_frames"] == len(menu)
+    assert stats["menu_spans"] == [[300.0, 360.0]]
