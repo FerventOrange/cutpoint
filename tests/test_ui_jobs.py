@@ -438,6 +438,13 @@ def test_resume_is_offered_for_a_stopped_run(
     assert ui.run_state(tmp_path / "none", analyzed) is None
 
 
+@pytest.mark.parametrize("command", [["analyze"], {"analyze": 1}, 5, "new-command"])
+def test_a_record_without_a_known_command_is_no_run(tmp_path: Path, command: object) -> None:
+    p = tmp_path / "p"
+    progress_record(p, command=command)  # type: ignore[arg-type]
+    assert ui.run_state(p, False) is None
+
+
 @pytest.mark.parametrize("status", ["interrupted", "failed"])
 def test_only_a_partial_run_reports_failed_steps(tmp_path: Path, status: str) -> None:
     p = tmp_path / "p"

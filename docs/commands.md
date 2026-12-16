@@ -390,17 +390,21 @@ hidden temporary and resume folders, and in each clips folder the clips its `man
 with their `.srt` and the manifest. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
 is or holds a source video of any project. A final or a clips folder with a video that another
-project finds in its source folder stays too. Previews in `ui/` go, unless a project recorded them
-as a source. The project folder is removed only once it is empty. A
+project finds in its source folder stays too, and so do all finals and clips while another
+project's files are damaged and do not tell its sources: the dialog names that project and says
+why. Repair or remove the folder of each, or close the program that holds a locked file, then
+delete this one; otherwise these videos stay and you must remove them by hand. Previews in `ui/` go, unless a project recorded them as a
+source. The project folder is removed only once it is empty. A
 symlink or junction is never followed, and your source videos are never touched. The files go to
 the Recycle Bin / Trash. On Windows Cutpoint first checks that the Recycle Bin of the drive will
 keep them (a fixed drive that is not a `subst` drive, not set to delete at once, big enough for the largest item); in a
 container there is no trash. If the trash cannot be used, the page asks a second time before
 deleting them for good. It is refused (409) while a job, an analysis or export, a preview
 render or an AI Chat turn is running on the project. After deleting, the page shows the start
-screen. API: `GET /api/projects/<id>/delete-plan` (`name`, `size`, `files`, `kept`, `kept_count`)
-and `DELETE /api/projects/<id>` with `{"permanent": true}` for the second case; a trash that cannot
-take the files answers 409 with `"code": "no_trash"`.
+screen. API: `GET /api/projects/<id>/delete-plan` (`name`, `size`, `files`, `deleted`, `kept`,
+`damaged`, and a `_count` for each of these lists) and `DELETE /api/projects/<id>` with
+`{"permanent": true}` for the second case; a trash that cannot take the files answers 409 with
+`"code": "no_trash"`.
 
 Before a project is analyzed, the Moments column offers "Analyze footage" and "Show folder", which
 opens the folder with the project's videos in the system file manager (hidden where that is not

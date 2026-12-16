@@ -63,6 +63,7 @@ from cutpoint.ui.projects import (
     inspect_source,
     on_network,
     output_names,
+    plain_text,
     project_busy,
     project_dir,
     protected_sources,
@@ -70,6 +71,7 @@ from cutpoint.ui.projects import (
     run_state,
     source_folder,
     source_problem,
+    valid_text,
     validate_joins,
     validate_segments,
 )
@@ -498,18 +500,21 @@ def forget_project(app: FastAPI, p: Path) -> None:
 @owned_delete.get("/projects/{pid}/delete-plan")
 def delete_plan(pid: str):
     """What deleting the project removes (``size`` bytes in ``files`` files; ``deleted``, the
-    finals and timelines among them) and the names of what stays (``kept``); each list holds
-    at most :data:`MAX_KEPT_NAMES` names of its ``*_count``."""
+    finals and timelines among them), the names of what stays (``kept``) and the damaged
+    projects that keep videos here, each with the reason (``damaged``); each list holds at most
+    :data:`MAX_KEPT_NAMES` entries of its ``*_count``."""
     p = project_dir(pid)
     plan = projectdelete.make_plan(p, protected_sources(p))
     return {
-        "name": read_meta(p).get("name") or pid,
+        "name": plain_text(str(read_meta(p).get("name") or pid)),
         "size": plan.size,
         "files": plan.files,
-        "deleted": plan.deleted[:MAX_KEPT_NAMES],
+        "deleted": [valid_text(x) for x in plan.deleted[:MAX_KEPT_NAMES]],
         "deleted_count": len(plan.deleted),
-        "kept": plan.kept[:MAX_KEPT_NAMES],
+        "kept": [valid_text(x) for x in plan.kept[:MAX_KEPT_NAMES]],
         "kept_count": len(plan.kept),
+        "damaged": plan.damaged[:MAX_KEPT_NAMES],
+        "damaged_count": len(plan.damaged),
     }
 
 
