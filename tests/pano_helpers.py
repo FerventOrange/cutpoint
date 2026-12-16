@@ -94,18 +94,32 @@ def qmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     )
 
 
-def fuse_rotations(t: np.ndarray, rm: np.ndarray, fps: float, frames: int) -> G.Orientation:
-    """``geometry.fuse`` of the synthetic IMU of a camera whose camera -> world rotation at the
+def rotations_imu(
+    t: np.ndarray, rm: np.ndarray, gyro_max: float = np.inf, push: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """What ``geometry.load_imu`` returns for a camera whose camera -> world rotation at the
     sample times ``t`` (uniform steps) is ``rm`` ``(K, 3, 3)``: the gyro is the body-frame rate
-    between samples, the accelerometer reads gravity only."""
+    between samples (each axis clipped to ``gyro_max`` deg/s), the accelerometer reads gravity
+    and the world acceleration ``push`` ``(K, 3)`` (m/s^2)."""
     dt = float(t[1] - t[0])
     rel = np.einsum("kji,kjl->kil", rm[:-1], rm[1:])  # small body-frame steps
     w = np.stack(
         [rel[:, 2, 1] - rel[:, 1, 2], rel[:, 0, 2] - rel[:, 2, 0], rel[:, 1, 0] - rel[:, 0, 1]], 1
     ) / (2 * dt)
     w = np.vstack([np.zeros(3), w])
-    a_v = np.einsum("kji,j->ki", rm, [0.0, -G.G, 0.0])
-    return G.fuse(t, a_v @ G.M_IMU_TO_V, np.degrees(w) @ G.M_IMU_TO_V, fps, frames)
+    if push is None:
+        a_v = np.einsum("kji,j->ki", rm, [0.0, -G.G, 0.0])
+    else:
+        a_v = np.einsum("kji,kj->ki", rm, push + np.array([0.0, -G.G, 0.0]))
+    gyr = np.clip(np.degrees(w) @ G.M_IMU_TO_V, -gyro_max, gyro_max)
+    return t, a_v @ G.M_IMU_TO_V, gyr
+
+
+def fuse_rotations(
+    t: np.ndarray, rm: np.ndarray, fps: float, frames: int, gyro_max: float = np.inf
+) -> G.Orientation:
+    """``geometry.fuse`` of the :func:`rotations_imu` of a camera that only turns."""
+    return G.fuse(*rotations_imu(t, rm, gyro_max), fps, frames)
 
 
 def rot(axis: int, deg) -> np.ndarray:
@@ -117,6 +131,17 @@ def rot(axis: int, deg) -> np.ndarray:
     r[:, axis, axis] = 1.0
     r[:, i, i], r[:, j, j], r[:, i, j], r[:, j, i] = c, c, -s, s
     return r
+
+
+def still_imu(dur: float, fall: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """What ``geometry.load_imu`` returns for ``dur`` s of a still camera on the usual mount;
+    ``fall``: with 0.2 s of clipped gyro in the middle."""
+    t = np.arange(0, dur, 0.001)
+    acc = np.tile(G.M_IMU_TO_V.T @ (G.G * np.asarray(SKY_UP)), (len(t), 1))
+    gyr = np.zeros((len(t), 3))
+    if fall:
+        gyr[len(t) // 2 : len(t) // 2 + 200, 1] = 2000.0
+    return t, acc, gyr
 
 
 def swaying(

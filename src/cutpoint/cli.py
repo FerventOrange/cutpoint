@@ -8,8 +8,10 @@ Installed as the ``cutpoint`` console script.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import importlib.util
+import io
 import logging
 import os
 import shutil
@@ -2097,6 +2099,13 @@ class _Parser(argparse.ArgumentParser):
             raise UsageError(self, message, exc.code) from None
 
 
+class _QuietParser(_Parser):
+    """:class:`_Parser` that prints nothing (its sub-commands' parsers get the same class)."""
+
+    def _print_message(self, message: str, file: Any = None) -> None:
+        pass
+
+
 def _add_style_parsers(sub: argparse._SubParsersAction) -> None:
     """``cutpoint style list | show | create | validate | delete | features``."""
     sy = sub.add_parser(
@@ -3005,10 +3014,10 @@ def _add_ui_parser(sub: argparse._SubParsersAction) -> None:
     ui.set_defaults(func=_cmd_ui)
 
 
-def build_parser(profile_verbs: bool = False) -> argparse.ArgumentParser:
+def build_parser(profile_verbs: bool = False, *, quiet: bool = False) -> argparse.ArgumentParser:
     """Build the argument parser; ``profile_verbs``: ``profile`` takes the library verbs
-    (:func:`_profile_verb`) instead of a project."""
-    p = _Parser(
+    (:func:`_profile_verb`) instead of a project; ``quiet``: errors raise without printing."""
+    p = (_QuietParser if quiet else _Parser)(
         prog="cutpoint",
         description="Cutpoint: local AI highlight finding, clipping and assembly",
     )
@@ -3124,8 +3133,21 @@ def _parse(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> argpa
     return args
 
 
+def _escape_unencodable_output() -> None:
+    """Print a character the stdout code page lacks as an escape (``\\u6771``), not an error:
+    labels keep every script (#1745), and a redirected stdout on Windows is cp1252."""
+    out = sys.stdout
+    if not isinstance(out, io.TextIOWrapper):
+        return
+    if out.errors == "surrogateescape" and codecs.lookup(out.encoding).name == "utf-8":
+        return  # the C.UTF-8 locale: writes every label, and a non-UTF-8 path as its own bytes
+    with contextlib.suppress(ValueError):  # a closed stream
+        out.reconfigure(errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point. Returns a process exit code."""
+    _escape_unencodable_output()
     tokens = list(sys.argv[1:] if argv is None else argv)
     args = _parse(build_parser(profile_verbs=_profile_verb(tokens)), argv)
     logging.basicConfig(

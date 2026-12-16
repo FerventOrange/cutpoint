@@ -46,10 +46,9 @@ from cutpoint import (
     runstate,
     selfcheck,
 )
-from cutpoint.config import projects_dir, remap_source
+from cutpoint.config import projects_dir, remap_source, source_fingerprint
 from cutpoint.errors import NeedsAnalyzeError, StaleRankingError
 from cutpoint.events import eventtypes
-from cutpoint.events.layers import overlay_kinds
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.pool_record import is_pool
 from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS, RERANK_BACKUP, check_candidates
@@ -339,22 +338,33 @@ def _has_audio(src: Path) -> bool:
         return True
 
 
-def _events_layers(project: Path, style: Style) -> tuple[set[str], list[dict[str, Any]], bool]:
-    """The layers the project's events.json was made with, its events (none without) and
-    whether it lists the overlay layer. The overlay layer counts only when it looked for every
-    overlay kind ``style`` scores (``stats.overlays.kinds``; it looks for none for a gameplay
-    style, #1301), also when it then read nothing (no vision model, vision off, no overlays
-    shown)."""
+def _events_layers(project: Path, paths: list[str]) -> tuple[set[str], list[dict[str, Any]]]:
+    """The layers that have results for every one of ``paths`` (the project's sources, as they
+    are now) in its events.json, and its events (none without). ``settings.layers_ran``
+    (:func:`cutpoint.events.pipeline._layers_ran`); an older file without it: its
+    ``settings.layers``, when its ``sources`` hold every one of ``paths``."""
     ev = cache.load_json(project / EVENTS_JSON)
     if not isinstance(ev, dict):
-        return set(), [], False
-    layers = {str(x) for x in (ev.get("settings") or {}).get("layers") or []}
-    listed = "overlay" in layers
-    looked = ((ev.get("stats") or {}).get("overlays") or {}).get("kinds") or []
-    if not set(overlay_kinds(style.name, style.base)) <= set(looked):
-        layers.discard("overlay")
+        return set(), []
+    settings = ev.get("settings") or {}
     events = [e for e in ev.get("events") or [] if isinstance(e, dict)]
-    return layers, events, listed
+    ran = settings.get("layers_ran")
+    if not isinstance(ran, dict):
+        listed = ev.get("sources")
+        if isinstance(listed, list) and not {str(Path(p)) for p in paths} <= {
+            str(Path(str(p))) for p in listed
+        }:  # an older run limited to some sources (--only)
+            return set(), events
+        return {str(x) for x in settings.get("layers") or []}, events
+    now = {str(Path(p)): source_fingerprint(p) for p in paths}
+    layers = set()
+    for layer, srcs in ran.items():
+        if not isinstance(srcs, dict):
+            continue
+        done = {str(Path(p)): f for p, f in srcs.items()}
+        if all(p in done and (done[p] is None or done[p] == f) for p, f in now.items()):
+            layers.add(str(layer))
+    return layers, events
 
 
 def _events_extra() -> bool:
@@ -396,8 +406,7 @@ def readiness(
     when scene detection is on and ``style`` weighs scenes, or the source is too long for
     edge windows (:func:`~cutpoint.scenes.edge_windows`); a source with nothing cached to
     build its grid from (no audio and no scene cuts); an event layer ``style``'s category
-    plans that events.json lacks (the overlay layer also when it never looked for an overlay
-    kind ``style`` scores). Dialogue never read (``style`` reads it, the project's did
+    plans that events.json lacks. Dialogue never read (``style`` reads it, the project's did
     not) is a note only. Reads only: no cache folder is made. ``cuda``: whether a CUDA GPU is
     there, for the layer plan (None: torch's own check in :func:`cutpoint.analyze.plan_layers`;
     ``cutpoint ui`` asks a child process, never importing torch itself).
@@ -439,13 +448,9 @@ def readiness(
             continue
         if c.gap is not None:
             miss(Missing(c.gap, _gap_detail(c.gap, name), path))
-    ran, events, overlay_listed = _events_layers(project, style)
+    ran, events = _events_layers(project, [str(e.get("path")) for e in entries])
     for layer in _missing_layers(style, ran, cuda):
-        if layer == "overlay" and overlay_listed:
-            detail = f"the overlay layer never looked for the {style.name} style's overlays"
-        else:
-            detail = f"the {layer} layer has not run for this project"
-        miss(Missing(f"layer:{layer}", detail))
+        miss(Missing(f"layer:{layer}", f"the {layer} layer has not run for this project"))
     timings = hl.get("timings") or {}
     if (
         style.open_list

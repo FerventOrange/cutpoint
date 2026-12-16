@@ -101,7 +101,7 @@ def test_without_lut_the_export_command_is_unchanged(monkeypatch):
 @pytest.mark.parametrize(
     ("tags", "before"),
     [
-        ({"color_space": "bt709"}, "fps=30,"),
+        ({"color_space": "bt709"}, "setsar=1,"),
         ({"color_space": "smpte170m"}, "range=tv:fast=1,"),
         ({}, encode.TAG_BT709 + ","),
     ],
@@ -131,7 +131,7 @@ def test_a_partial_grade_with_a_gpu_upload_stays_one_chain_to_v(monkeypatch):
                    Path("o.mp4"), fmt, False, None, 0.0, grade=lut)  # fmt: skip
     graph = _graph(calls[0])
     assert (
-        graph.startswith("[0:V:0]scale=")
+        graph.startswith("[0:V:0]fps=30,scale=")
         and f"all_opacity=0.5,{TAG},format=yuv420p,format=nv12" in graph
     )
     assert graph.split(";[", 3)[2].endswith("hwupload[v]")

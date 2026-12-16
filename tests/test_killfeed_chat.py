@@ -7,6 +7,7 @@ import json
 import logging
 import random
 import string
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -930,3 +931,94 @@ def test_a_real_row_notices_feed_keeps_its_menu_boxes_and_kills(
     # its notice rows count in the menu test, beside the other region's box (not a kill row)
     assert all(HUD_SPOT in f["boxes"] for f in frames)
     assert sum(len(f["boxes"]) == 3 for f in frames) == ICON_SEC - 3 * len(KILL_AT)
+
+
+# ---------------------------------- a still menu behind a chat region (#1850)
+
+
+def _still_run(
+    tmp_path: Path,
+    feed: Region,
+    hud: Region,
+    items: Callable[[int], list[tuple[Any, str, float]]],
+    thumb: Callable[[int], np.ndarray],
+) -> dict[str, Any]:
+    """The stats of a discovered preset's pass: ``feed`` reads ``items(second)`` and the HUD area
+    looks like ``thumb(second)``."""
+    data = {"game": "tilefall", "source": "discovered", "regions": []}
+    (path := tmp_path / "tilefall.json").write_text(json.dumps(data), encoding="utf-8")
+    stats: dict[str, Any] = {}
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="tilefall", fps=FPS),
+        preset_from_dict(data, path),
+        (feed, hud),
+        (1920, 1080),
+        stats,
+    )
+    for n in range(ICON_SEC):
+        regions = {feed.name: {"g": "read", "items": items(n)}, "hud": {"g": "det", "boxes": []}}
+        interp.add(FrameRec(n=n, t=n / FPS, thumb=thumb(n), regions=regions))
+    interp.finish()
+    return stats
+
+
+def _chat_rows(n: int, bottom: int) -> list[tuple[Any, str, float]]:
+    return [(_box(y), _chat(n, y), 0.95) for y in range(20, bottom, 30)]
+
+
+STILL = range(300, 360)  # seconds the picture outside the feed region holds still
+FULL_HUD = Region("hud", 0, 0, 1920, 1080, "notice", gate="det")
+
+
+def test_a_menu_that_holds_still_behind_stream_chat_is_menu_time(tmp_path: Path) -> None:
+    """Stream chat scrolls on over a menu: its part of the picture ended the menu's still run
+    every few seconds, so the menu was no static screen (#1850)."""
+    rng = np.random.default_rng(0)
+
+    def thumb(n: int) -> np.ndarray:
+        # 400 x 400 px of chat touch 7 x 7 of the 18 x 32 cells; gameplay moves everywhere
+        out = np.full((18, 32, 3), 90 if n in STILL else rng.integers(256), np.uint8)
+        out[:7, :7] = rng.integers(256, size=(7, 7, 1))
+        return out
+
+    stats = _still_run(tmp_path, CHAT_BOX, FULL_HUD, lambda n: _chat_rows(n, 380), thumb)
+    assert stats["feed_regions"]["chat_box"]["label"] == "chat"
+    assert stats["static_frames"] == stats["menu_frames"] == len(STILL)
+    assert stats["menu_spans"] == [[300.0, 360.0]]
+
+
+def test_chat_over_most_of_the_hud_area_leaves_the_still_test_as_it_is(tmp_path: Path) -> None:
+    """Without the chat too little of the picture is left to judge (here nothing): moving
+    gameplay must not pass as one long still screen (#1850)."""
+    rng = np.random.default_rng(0)
+    stats = _still_run(
+        tmp_path,
+        Region("chat_box", 0, 0, 1000, 700, "feed"),
+        Region("hud", 100, 100, 200, 60, "notice", gate="det"),
+        lambda n: _chat_rows(n, 680),
+        lambda _: rng.integers(256, size=(18, 32, 3), dtype=np.uint8),
+    )
+    assert stats["feed_regions"]["chat_box"]["label"] == "chat"
+    assert stats["static_frames"] == 0
+    assert stats["menu_spans"] == []
+
+
+def test_a_log_band_under_chat_stays_in_the_still_test(tmp_path: Path) -> None:
+    """Only the chat rows of a chat region leave the still-screen test: movement behind its log
+    rows still says that the picture is no menu (#1850)."""
+    rng = np.random.default_rng(0)
+
+    def items(n: int) -> list[tuple[Any, str, float]]:
+        log = [(_box(y, 24), _chat(n // 10, y), 0.95) for y in (340, 370)]
+        return _chat_rows(n, 201) + log
+
+    def thumb(n: int) -> np.ndarray:
+        out = np.full((18, 32, 3), 90 if n in STILL else rng.integers(256), np.uint8)
+        out[:7] = rng.integers(256, size=(7, 32, 1))  # the feed region's rows of cells
+        return out
+
+    feed = Region("chat_box", 0, 0, 1920, 400, "feed")
+    stats = _still_run(tmp_path, feed, FULL_HUD, items, thumb)
+    assert [b["label"] for b in stats["feed_regions"]["chat_box"]["bands"]] == ["chat", "feed"]
+    assert stats["static_frames"] == 0

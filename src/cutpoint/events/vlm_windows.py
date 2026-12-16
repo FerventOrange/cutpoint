@@ -39,7 +39,7 @@ from cutpoint.events.common import Source, layer_cache_path, transcript_excerpt
 from cutpoint.events.eventtypes import BANNER_SEED, BANNER_SEEDS, EventType, first_match
 from cutpoint.events.regions import HudPreset, is_installed_path, load_preset
 from cutpoint.ffmpeg_utils import grab_images
-from cutpoint.utils import clock, context_block, context_hash, json_object
+from cutpoint.utils import clock, context_block, context_hash, json_object, slugify
 from cutpoint.vision import VisionRater
 
 if TYPE_CHECKING:
@@ -975,13 +975,12 @@ def parse_reply(reply: str | dict[str, Any]) -> dict[str, Any] | None:
                     "hype": score(ev.get("hype")),
                 }
             )
-    label = re.sub(r"[^a-z0-9]+", "-", str(data.get("label", "")).lower()).strip("-")
     out = {
         "summary": str(data.get("summary", ""))[:600],
         "events": events,
         "highlight_score": score(data.get("highlight_score")),
         "funny_score": score(data.get("funny_score")),
-        "label": label[:40],
+        "label": slugify(str(data.get("label", "")), 40, ""),
     }
     if isinstance(data.get("tags"), dict):
         out["tags"] = {t: score(data["tags"].get(t)) for t in ACTION_CAM_TAGS}

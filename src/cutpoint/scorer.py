@@ -223,6 +223,20 @@ def apply_vision_clamp(cands: list[dict[str, Any]], before: Sequence[float | Non
     return changed
 
 
+def record_overlays(hl: dict[str, Any], ev: dict[str, Any]) -> None:
+    """What the overlay layer did in the events ``ev`` (an events.json object), recorded as
+    ``settings.overlays`` of the analysis ``hl`` (#1069 (c)); absent for gameplay (the layer
+    looks for no kind), else present, with ``skipped`` when the layer did not run."""
+    from cutpoint.events.overlays import summary  # noqa: PLC0415 (requests: off the scorer import)
+
+    settings = hl.setdefault("settings", {})
+    overlays = summary((ev.get("stats") or {}).get("overlays"))
+    if overlays is None:
+        settings.pop("overlays", None)
+    else:
+        settings["overlays"] = overlays
+
+
 def rescore_events(
     hl: dict[str, Any], ev: dict[str, Any], project: Path, parts: list[GridPart] | None = None
 ) -> int:
@@ -336,12 +350,5 @@ def rescore_events(
         n = len(default_fit.fit_target(cands, target))
         hl["suggested_top"] = n
     hl.setdefault("settings", {})["events_rescored"] = ev.get("created")
-    # what the overlay layer did (#1069 (c)); absent when it did not look (gameplay, no extra)
-    from cutpoint.events.overlays import summary  # noqa: PLC0415 (requests: off the scorer import)
-
-    overlays = summary((ev.get("stats") or {}).get("overlays"))
-    if overlays is None:
-        hl["settings"].pop("overlays", None)
-    else:
-        hl["settings"]["overlays"] = overlays
+    record_overlays(hl, ev)
     return changed

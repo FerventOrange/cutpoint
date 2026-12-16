@@ -3,18 +3,26 @@ features). Synthetic clips and detections only; the ffmpeg render itself is repl
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+from conftest import media_info, set_config, write
+from cutpoint import clipresume, clips, extend, folders, planning
+from cutpoint.pano import candidates as C
+from cutpoint.pano import director as D
 from cutpoint.pano import geometry as G
 from cutpoint.pano import project as P
 from cutpoint.pano import render as R
 from cutpoint.pano import views as VW
 from cutpoint.pano.x3 import X3Clip
+from pano_helpers import INSV, LRV, x3clip
 
 
 # --------------------------------------------------------------------------- export
@@ -188,3 +196,217 @@ def test_no_detections_give_all_zero_features() -> None:
     out = VW.frame_people(views([], n=4))
     assert set(out) == {"count", "close", "self"}
     assert all(v.shape == (4,) and not v.any() for v in out.values())
+
+
+# --------------------------------------------------------------------------- resume (#1938)
+NAMES = ["001_a.mp4", "002_b.mp4"]
+
+
+class Run:
+    """A project with two moments of one 360 clip; path planning and render are faked, the rest
+    is the real export. ``rendered``: the clips rendered, ``on_render`` is called with each."""
+
+    def __init__(self, home: Path, tmp_path: Path, monkeypatch) -> None:
+        self.home, self.footage = home, tmp_path / "footage"
+        for name in [*INSV, LRV]:
+            write(self.footage / name, "x")
+        self.lrv = self.footage / LRV
+        self.clip = x3clip(
+            lrv=str(self.lrv), insv=[str(self.footage / n) for n in INSV], duration=60.0
+        )
+        self.project = home / "projects" / "p"
+        self.project.mkdir(parents=True)
+        P.save(self.project, [self.clip])
+        self.out = self.project / "clips"
+        self.options = clips.ExportOptions(smart_tail_on=False, speech_aware=False)
+        self.yaw, self.start = 0.0, 1.0
+        self.read_error: dict[str, Any] | None = None
+        self.rendered: list[str] = []
+        self.on_render: Any = lambda name: None
+        monkeypatch.setattr(C, "plan_path", self.plan_path)
+        monkeypatch.setattr(R, "render_segment", self.render)
+        for module in (clips, extend):
+            monkeypatch.setattr(module, "probe", lambda p: media_info(p, 60.0))
+        monkeypatch.setattr(planning.sources, "readable_range", lambda _src, _t, d: (0.0, d))
+
+    def plan_path(self, _project, _clip, start, end, *_a) -> tuple:
+        key = {"t": start, "yaw": self.yaw, "pitch": 0.0, "fov": 90.0}
+        span = {"start": start, "end": end}
+        return {"version": D.PATH_VERSION, "keys": [key], "planned": span}, False, None
+
+    def render(self, _clip, path, start, end, out, *, src, **_kw) -> dict[str, Any]:
+        self.on_render(out.name)
+        self.rendered.append(out.name)
+        write(out, f"{len(self.rendered)} {path['keys'][0]['yaw']} {start}")
+        return {"mode": src.mode, "inputs": list(src.inputs), "read_error": self.read_error,
+                "seconds": float(len(self.rendered)), "realtime": 1.0}  # fmt: skip
+
+    def clips(self) -> list[str]:
+        """Export; the clips rendered."""
+        self.rendered.clear()
+        segs = [
+            {"source": str(self.lrv), "start": s, "end": s + 4, "label": label}
+            for s, label in ((self.start, "a"), (20.0, "b"))
+        ]
+        sel = clips.Selection(segments=write(self.project / "seg.json", json.dumps(segs)))
+        clips.export_clips(self.project, selection=sel, options=self.options, force=True)
+        return self.rendered
+
+    def extend(self) -> list[str]:
+        self.rendered.clear()
+        pad = extend.Padding(1.0, 1.0)
+        extend.extend_clips(
+            self.out, pad, out_dir=self.out, force=True,
+            speech=extend.boundaries.SpeechSettings(enabled=False),
+        )  # fmt: skip
+        return self.rendered
+
+    def stop_at_second(self, name: str) -> None:
+        if name == NAMES[1]:
+            raise KeyboardInterrupt
+
+    def entries(self) -> list[dict[str, Any]]:
+        return json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))["clips"]
+
+
+@pytest.fixture
+def run(home: Path, tmp_path: Path, monkeypatch) -> Run:
+    return Run(home, tmp_path, monkeypatch)
+
+
+def test_after_a_refused_swap_no_360_clip_is_rendered_again(run: Run) -> None:
+    run.read_error = {"end": 22.0, "failure_time": 22.0, "messages": ["bad packet"]}
+    mine = run.out / NAMES[0]
+    run.on_render = lambda name: name == NAMES[1] and write(mine, "mine")
+    with pytest.raises(FileExistsError, match="Cannot replace 001_a"):
+        run.clips()
+    assert mine.read_text(encoding="utf-8") == "mine"
+    mine.rename(run.project / "moved.mp4")
+    run.on_render = lambda name: None
+    assert run.clips() == []
+    first, second = run.entries()
+    assert (run.out / NAMES[0]).read_text(encoding="utf-8") == "1 0.0 1.0"
+    assert first["pano"]["seconds"] == 1.0 and second["pano"]["seconds"] == 2.0
+    assert first["pano"]["path_file"].endswith("001_a.json")
+    assert second["read_error"] == run.read_error and second["end"] == 22.0
+    assert not folders.resume_path(run.out).exists()
+
+
+@pytest.mark.parametrize("name", [*NAMES, "manifest.json"])
+def test_extend_in_place_keeps_every_360_clip_after_a_stop(run: Run, name: str) -> None:
+    run.clips()
+    mine = run.out / name
+    text = mine.read_text(encoding="utf-8") + "\n" * 50  # the manifest: still cutpoint's
+
+    def put(rendered: str) -> None:
+        if rendered == NAMES[1]:
+            mine.unlink()
+            write(mine, text)
+
+    run.on_render = put
+    with pytest.raises(FileExistsError, match=f"Cannot replace {name}"):
+        run.extend()
+    run.on_render = lambda name: None
+    if name != "manifest.json":
+        with pytest.raises(FileExistsError, match=f"Cannot replace {name}"):
+            run.extend()
+        assert run.rendered == [] and mine.read_text(encoding="utf-8") == text
+        mine.rename(run.project / "moved.mp4")
+    assert run.extend() == []
+    assert [(e["file"], e["start"]) for e in run.entries()] == [(NAMES[0], 0.0), (NAMES[1], 19.0)]
+    assert all((run.out / n).is_file() for n in NAMES)
+
+
+def test_an_interrupted_360_export_renders_only_the_rest(run: Run) -> None:
+    run.on_render = run.stop_at_second
+    with pytest.raises(KeyboardInterrupt):
+        run.clips()
+    with pytest.raises(KeyboardInterrupt):  # taken over, then interrupted again
+        run.clips()
+    assert run.rendered == []
+    run.on_render = lambda name: None
+    assert run.clips() == [NAMES[1]]
+
+
+def test_a_360_clip_swapped_during_a_stopped_export_is_kept(run: Run) -> None:
+    run.clips()
+    mine = run.out / NAMES[0]
+    run.start = 1.5
+
+    def stop(name: str) -> None:
+        if name == NAMES[1]:
+            mine.unlink()
+            write(mine, "something of mine")
+        run.stop_at_second(name)
+
+    run.on_render = stop
+    with pytest.raises(KeyboardInterrupt):
+        run.clips()
+    run.on_render = lambda name: None
+    with pytest.raises(FileExistsError, match=r"Cannot replace 001_a\.mp4 .*Move"):
+        run.clips()
+    assert run.rendered == [] and mine.read_text(encoding="utf-8") == "something of mine"
+    mine.rename(run.project / "moved.mp4")
+    assert run.clips() == [NAMES[1]]
+    assert [e["file"] for e in run.entries()] == NAMES
+
+
+def test_an_interrupted_360_export_tries_a_read_error_again(run: Run) -> None:
+    run.read_error = {"end": 3.0, "failure_time": 3.0, "messages": []}
+    run.on_render = run.stop_at_second
+    with pytest.raises(KeyboardInterrupt):
+        run.clips()
+    run.on_render, run.read_error = (lambda name: None), None
+    assert run.clips() == NAMES
+
+
+def _touch(f: Path) -> None:
+    os.utime(f, ns=(10**18, 10**18))
+
+
+CHANGES = {
+    "camera path": lambda r, _m: setattr(r, "yaw", 30.0),
+    "range": lambda r, _m: setattr(r, "start", 1.5),
+    "source": lambda r, _m: write(P.sdk_output(r.clip), "stitched"),
+    "proxy": lambda r, _m: _touch(r.lrv),
+    "lens file": lambda r, _m: _touch(r.footage / INSV[1]),
+    "cmd_every": lambda r, _m: setattr(r, "options", replace(r.options, pano_cmd_every=3)),
+    "audio fade": lambda r, _m: setattr(r, "options", replace(r.options, audio_fade=0.5)),
+    "config": lambda r, _m: set_config(r.home, pano={"level_strength": 0.2}),
+    "config cmd_every": lambda r, _m: set_config(r.home, pano={"cmd_every": 2}),
+    "version": lambda _r, m: m.setattr(clipresume, "__version__", "0.0.0-other"),
+}
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_finished_360_clip_is_not_taken_over_when_something_changed(
+    run: Run, monkeypatch, change: str
+) -> None:
+    run.on_render = run.stop_at_second
+    with pytest.raises(KeyboardInterrupt):
+        run.clips()
+    CHANGES[change](run, monkeypatch)
+    run.on_render = lambda name: None
+    assert run.clips() == NAMES
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_an_interrupted_extend_takes_a_360_clip_over_unless_its_path_was_edited(
+    run: Run, edited: bool
+) -> None:
+    run.clips()
+    path = run.project / "pano_paths" / "clips" / "001_a.json"
+
+    def stop(name: str) -> None:
+        if name == NAMES[0] and edited:  # while it renders: the clip has the old path
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc["keys"][0]["yaw"] = 45.0
+            path.write_text(json.dumps(doc), encoding="utf-8")
+        run.stop_at_second(name)
+
+    run.on_render = stop
+    with pytest.raises(KeyboardInterrupt):
+        run.extend()
+    run.on_render = lambda name: None
+    assert run.extend() == (NAMES if edited else [NAMES[1]])
+    assert [e["start"] for e in run.entries()] == [0.0, 19.0]

@@ -62,7 +62,6 @@ from cutpoint.crash_moments import CrashPart, add_crash_candidates
 from cutpoint.dsp import conv_same, gauss_kernel, gauss_smooth
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import paths as event_paths
-from cutpoint.events.layers import overlay_kinds
 from cutpoint.events.menu_spans import drop_menu_time
 from cutpoint.events.scoring import (
     Seed,
@@ -75,11 +74,14 @@ from cutpoint.ffmpeg_utils import (
     READ_PROBE_S,
     MediaInfo,
     ProgressResult,
+    ends_unsure,
     extract_audio,
+    mix_cut,
     momentary_loudness,
     probe,
     read_window_ok,
     source_tracks,
+    track_starts,
     ts_clock,
     wav_duration,
 )
@@ -182,8 +184,12 @@ MIX_FILE = "audio16k-tracks.json"
 # Version 2: an MPEG-TS/PS WAV keeps the delay of audio that starts after the video (#1064).
 # Version 3: a WAV mixing several tracks keeps the delay of a track that starts after another
 # (#1724)
+# Version 4: so does one whose later track ffprobe reports to start with the others (an MKV or
+# MPEG-TS/PS); version 3 could mark an old WAV of such a file as right (#1878)
+# Version 5: a WAV mixing several tracks keeps the first one's sound after another one ended
+# (#1917); version 4 was never released, but runs of the main branch marked WAVs with it
 CLOCK_FILE = "audio16k-clock.json"
-CLOCK_VERSION = 3
+CLOCK_VERSION = 5
 # A TS/PS WAV of an older version is extracted again when its audio starts this much (s) or more
 # after the video: it starts that much early (#1064)
 CLOCK_DELAY_S = 0.1
@@ -518,8 +524,13 @@ def _audio_clock(
     A WAV of an MPEG-TS/PS whose audio starts :data:`CLOCK_DELAY_S` or more after the video,
     made before :data:`CLOCK_VERSION` 2, left out that delay (:func:`_delay_lost`): it is
     removed the same way, as is a WAV made before version 3 that mixes a track starting
-    :data:`CLOCK_DELAY_S` or more after another one (:func:`_offset_lost`). Otherwise
-    :data:`CLOCK_FILE` is written, so the check is made once.
+    :data:`CLOCK_DELAY_S` or more after another one (:func:`_offset_lost`). A version 3 WAV is
+    removed only for a delay ffprobe does not report (#1878): its mark does not tell an old
+    WAV kept by mistake from a right one. A WAV made before version 5 is removed when its first
+    track may have lost sound after another one ended (:func:`~cutpoint.ffmpeg_utils.mix_cut`,
+    #1917). Otherwise :data:`CLOCK_FILE` is written, so the check is made once; not when the
+    tracks' starts could not be read: the WAV and its caches are then used as they are and the
+    next run checks again.
     ``info`` is the probe of the file the WAV is read from (the copy of a repaired source);
     the WAV is measured against the end of the ``tracks`` it mixes (:func:`_audio_end`).
     """
@@ -544,9 +555,22 @@ def _audio_clock(
             why = f"started {delay:.2f} s early (its sound starts after the picture)"
             _purge_audio(src, cdir, why)
             return
-    lost = _offset_lost(info, offset, tracks)
+    cut = mix_cut(info, tracks, offset)
+    read = None
+    if not cut and ends_unsure(info, tracks):
+        read = track_starts(info, tracks)
+        cut = mix_cut(info, tracks, offset, read[0]) if read[1] else 0.0
+    if cut:
+        why = f"may lack up to {cut:.1f} s of one audio track's sound after another one ended"
+        _purge_audio(src, cdir, why)
+        return
+    judged = isinstance(version, int) and version >= 3
+    starts_read = isinstance(version, int) and version >= 4
+    lost = 0.0 if starts_read else _offset_lost(info, offset, tracks, judged=judged, read=read)
     if lost:
         _purge_audio(src, cdir, f"put an audio track {lost:.2f} s early (it starts later)")
+        return
+    if lost is None or (read is not None and not read[1]):
         return
     _write_clock(cdir)
 
@@ -570,12 +594,33 @@ def _delay_lost(src: Path, info: MediaInfo, cdir: Path) -> float:
     return delay if wav.stat().st_mtime < Path(copy).stat().st_mtime else 0.0
 
 
-def _offset_lost(info: MediaInfo, offset: float, tracks: Sequence[int] | None) -> float:
+def _offset_lost(
+    info: MediaInfo,
+    offset: float,
+    tracks: Sequence[int] | None,
+    *,
+    judged: bool = False,
+    read: tuple[tuple[float, ...], bool] | None = None,
+) -> float | None:
     """How far (s) an analysis WAV of ``info`` read from ``offset``, made before
     :data:`CLOCK_VERSION` 3, put a track it mixes early: the mix lined its ``tracks`` (None:
     every track) up at their first samples, so a track that starts :data:`CLOCK_DELAY_S` or more
-    after another one lost that delay (#1724); 0 otherwise, one track included."""
-    starts = info.astarts
+    after another one lost that delay (#1724); 0 otherwise, one track included. When the
+    reported starts show no delay, the true ones are read (:func:`track_starts`, #1878), or
+    taken from ``read``, its result.
+    ``judged``: version 3 already judged the WAV by the reported starts, so a delay they show
+    is not lost. None: no delay found, but a start could not be read."""
+    lost = _starts_apart(info.astarts, offset, tracks)
+    if lost:
+        return 0.0 if judged else lost
+    starts, complete = track_starts(info, tracks) if read is None else read
+    lost = _starts_apart(starts, offset, tracks)
+    return lost if lost or complete else None
+
+
+def _starts_apart(starts: Sequence[float], offset: float, tracks: Sequence[int] | None) -> float:
+    """How far (s) apart the ``tracks`` (None: all) that start at ``starts`` begin in a read
+    from ``offset``; 0 for less than :data:`CLOCK_DELAY_S` or fewer than two tracks."""
     picked = [
         max(starts[i], offset)
         for i in (range(len(starts)) if tracks is None else tracks)
@@ -1052,8 +1097,8 @@ def transcript_text(name: str, segments: list[Segment], pause: float = 0.6) -> l
 
 def label_for(signals: Mapping[str, Any], style: Style, hint: str | None = None) -> str:
     """The label of a moment: its keyword ``hint`` as a slug, else "laugh" or "loud-moment"
-    from its ``signals``, else "<style>-moment". A hint with no Latin letters or digits (a
-    keyword in another script) leaves an empty slug and names nothing (#1095)."""
+    from its ``signals``, else "<style>-moment". A hint with no letters or digits leaves an
+    empty slug and names nothing (#1095)."""
     if hint and (slug := slugify(hint, 30, "")):
         return slug
     if signals.get("laughter", 0) > 0.5:
@@ -2048,8 +2093,6 @@ LAYER_STEP = {
     "visual": "keyframes",
     "visual_light": "keyframes",  # without a CUDA GPU: the AI Chat's light frame index (#989)
     "ocr": "keyframes",
-    # the on-screen overlays of non-gameplay footage (#1069 (c), events.overlays)
-    "overlay": "keyframes",
     "crash": "crashes",
     "dialogue": "dialogue",  # the dialogue reader, run by run_events before it writes
     "write": "ranking",
@@ -2175,10 +2218,9 @@ def plan_layers(
     ``cat``: the footage category (:mod:`cutpoint.category`; None: :func:`layer_category`
     of ``style``). Reactions: the PANNs audio events (plus the voice layer for action-cam
     footage, whose crash audio score reads it). Keyframes: HUD OCR for gameplay, the CLIP
-    visual layer for action-cam, action and general footage (only with a CUDA GPU), and for
-    other footage the overlay layer when the style looks for overlays
-    (:func:`~cutpoint.events.layers.overlay_kinds`: a scoreboard, gauges, lower-thirds; it reads
-    them only when a vision model answers); ``visual_index``
+    visual layer for action-cam, action and general footage (only with a CUDA GPU). The overlay
+    layer is never planned (off by default, #1485: ``cutpoint events --layers overlay`` runs
+    it; the overlay events found earlier are kept and count); ``visual_index``
     (``--visual-index``) adds the CLIP visual layer to the keyframes of gameplay (before the
     HUD text) and talk too, for the assistant's visual search only. ``cuda``: whether a CUDA
     GPU is there (None: torch's own check, :func:`_cuda`; ``cutpoint ui`` passes a child
@@ -2206,14 +2248,10 @@ def plan_layers(
     if "reactions" not in plan.skipped:
         want["reactions"] = ("audio", "voice") if "crashes" in want else ("audio",)
     if "keyframes" not in plan.skipped:
-        # the overlays the style looks for (none for gameplay: its HUD is the OCR layer's)
-        overlay = ("overlay",) if not plan.game and overlay_kinds(style.name, style.base) else ()
         if plan.game:
             want["keyframes"] = ("ocr", "visual") if visual_index else ("ocr",)
         elif action or visual_index:
-            want["keyframes"] = ("visual", *overlay)
-        elif overlay:
-            want["keyframes"] = overlay
+            want["keyframes"] = ("visual",)
         else:
             plan.skipped["keyframes"] = f"no keyframe layer for the {style.name} style"
     if not want:
@@ -2259,11 +2297,11 @@ def plan_layers(
         if not files:
             continue
         components.update(dict.fromkeys(comp for comp, _ in files))
-        # reactions without the voice layer, keyframes of gameplay without the visual index,
-        # keyframes of other footage with the overlays alone
-        visual = plan.game or "overlay" in layers
+        # reactions without the voice layer, keyframes of gameplay without the visual index
         rest = tuple(
-            x for x in layers if x not in ("voice", *(("visual", "visual_light") if visual else ()))
+            x
+            for x in layers
+            if x not in ("voice", *(("visual", "visual_light") if plan.game else ()))
         )
         if rest != layers and rest and not event_paths.missing_files(rest):
             want[step] = rest
@@ -3679,9 +3717,10 @@ def rank_parts(
 
         add_crash_candidates(parts, style, load_crashes(project))
     hl["candidates"] = _records(parts, style)
-    ev = None
-    if style.kind != ACTION_CAM:  # action-cam: the events are features of its scorer
-        ev = cache.load_json(project / EVENTS_JSON)
+    ev = cache.load_json(project / EVENTS_JSON)
+    if style.kind == ACTION_CAM:  # the events are features of its scorer: no bonus stage
+        scorer.record_overlays(hl, ev or {})  # ...which records them for the other styles (#1776)
+        ev = None
     grids = [
         GridPart(r.source, i, r.offset, r.duration, r.signals)
         for i, r in enumerate(parts)

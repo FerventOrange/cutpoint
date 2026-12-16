@@ -569,7 +569,9 @@ test('choosing a style asks in the Analyze dialog, filled in, and posts the anal
   assert.equal(d.open, true);
   assert.equal($('#analyzeTitle').textContent, 'Analyze again as Talk?');
   assert.match($('#analyzeText').textContent, /in the commentary style/);
-  assert.equal($('#refine').hidden, true, 'Describe and vision keep the old style: not offered here');
+  assert.equal($('#refine').hidden, true, 'the refining buttons keep the old style: not offered here');
+  assert.equal($('#describeBox').closest('[hidden]'), null, 'the new analysis takes a description (#1068)');
+  $('#anDescribe').value = 'a podcast';
   const posts = () => page.requests.filter((r) => r.method === 'POST' && r.path === '/api/projects/p1/jobs');
   assert.equal(posts().length, 0, 'nothing runs before the confirmation');
   d.returnValue = 'ok';
@@ -580,6 +582,7 @@ test('choosing a style asks in the Analyze dialog, filled in, and posts the anal
   const { body } = posts()[0];
   assert.equal(body.action, 'analyze');
   assert.equal(body.style, 'commentary');
+  assert.equal(body.context, 'a podcast');
   assert.ok('skip' in body && 'model' in body, 'with the Analyze options');
   assert.equal(page.document.activeElement, $('#styleBtn'));
 });

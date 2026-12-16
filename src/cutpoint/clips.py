@@ -18,6 +18,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from fractions import Fraction
+from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, cast
 
@@ -1238,7 +1239,7 @@ def render_clips(
 
     def encode(plan: ClipPlan) -> dict[str, Any] | None:
         if resume is not None and plan.name in resume.taken:
-            return None
+            return resume.taken[plan.name]
         read_err = export_clip_checked(
             plan.src,
             plan.info,
@@ -1268,7 +1269,8 @@ def render_clips(
             if plan.pano:
                 if pano is None:
                     raise ValueError(f"{plan.name}: 360 plan needs a PanoExporter")
-                read_err, pano_rec = pano.export(
+                render = pano.export if resume is None else partial(resume.export_pano, pano)
+                read_err, pano_rec = render(
                     m["source"],
                     plan.start,
                     end,
@@ -1284,6 +1286,7 @@ def render_clips(
             if read_err and read_err["end"] < end:
                 end = read_err["end"]
             _log_render(plan, end, read_err)
+            folders.protect_direct(out.with_suffix(".srt"), subs.protected)
             sub = subs.write(out, m["source"], plan.start, end)
             results.append(RenderResult(out, end, read_err, pano_rec, sub))
     subs.report(len(plans))
@@ -1827,8 +1830,8 @@ def _clip_resume(
                     p.grade,
                 )
                 for p in plans
-                if not p.pano
             },
+            {p.name for p in plans if p.pano},
         )
     # --json: finished clips of a stopped run this one did not encode again
     jsonout.output("taken_over", len(resume.taken) if resume is not None else 0)
@@ -2073,6 +2076,8 @@ def export_clips(
                 (s, p, pano.inputs(s) if pano else []) for s, p in planned.io_paths.items()
             ),
         )
+        if work != out_dir and not temporary:
+            folders.record_plan(work, replaced.stamps, replaced.absent)
         _level_and_grade(planned, setup, options, out_dir, force)
         results = _render_export(
             planned,
@@ -2083,6 +2088,7 @@ def export_clips(
             protected_srts=replaced.protected_srts,
             temporary=temporary,
         )
+        folders.check_direct(work / MANIFEST)
         write_manifest(
             work,
             project,
@@ -2095,7 +2101,7 @@ def export_clips(
             edges=setup.edges,
         )
         if work != out_dir:  # staged, not exported into directly
-            folders.swap_in(work, out_dir, [*replaced.replace, MANIFEST])
+            folders.swap_in(work, out_dir, [*replaced.replace, MANIFEST], replaced.stamps)
     warn_kept(
         out_dir,
         replaced,

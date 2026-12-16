@@ -180,8 +180,10 @@ def _movie(info: MediaInfo, stream: str) -> str:
 # The filters that turn a clip's frames upright, as ffmpeg turns an -i input's; a movie source's
 # frames come as stored. The key is MediaInfo.rotation, counter-clockwise like ffprobe's display
 # matrix, and the frame is turned that way: 90 is cclock, and a phone's portrait clip, -90 in
-# ffprobe, is 270 and clock.
+# ffprobe, is 270 and clock. The frames keep the display matrix, which ffmpeg 7.1 writes to the
+# output, so a player would turn the joined video again (#1881): UNTAG drops it.
 UPRIGHT = {90: "transpose=cclock,", 180: "hflip,vflip,", 270: "transpose=clock,"}
+UNTAG = "sidedata=mode=delete:type=DISPLAYMATRIX,"
 
 
 def _audio_chain(
@@ -238,7 +240,13 @@ def _video_chain(
 ) -> str:
     """``[v<i>]`` from ``info``'s clip (:func:`_movie`, turned upright), or with ``from_input``
     from input ``i`` (``-i``): ``ref``'s size and rate, BT.709 (see :func:`_normalize_inputs`);
-    ``trim`` (a filter and ",") goes right after the rate."""
+    ``trim`` (a filter and ",") goes right after the rate.
+
+    The order of the filters is for ffmpeg 7.1 (#1881). Its setpts takes the frame rate off its
+    output: xfade refuses that, concat joins at no rate and tpad gives its clone no time of its
+    own. So tpad comes before a setpts and an fps after the last one, which only sets the rate
+    again (the frames are on its grid). And its scale ends the stream where the last frame
+    starts, so an fps after it drops that frame: scale comes after them."""
     w, h, fps = ref.width, ref.height, ref.fps
     color = bt709_filter(info) or (TAG_BT709 if info.color_space == "bt709" else "")
     source = f"[{i}:V:0]"
@@ -248,13 +256,14 @@ def _video_chain(
         # frame starts, an -i input where it ends, so fps would drop that frame: one clone of
         # it marks the end.
         shift = f"setpts=PTS-{info.fstart:.6f}/TB," if info.fstart else ""
-        upright = UPRIGHT.get(info.rotation, "")
-        source = f"{_movie(info, 'V')}{shift}{upright}tpad=stop=1:stop_mode=clone,"
+        upright = UPRIGHT[info.rotation] + UNTAG if info.rotation in UPRIGHT else ""
+        source = f"{_movie(info, 'V')}{upright}tpad=stop=1:stop_mode=clone,{shift}"
     return (
-        f"{source}scale={w}:{h}:force_original_aspect_ratio=decrease:out_range=tv,"
-        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},{trim}"
+        f"{source}fps={fps},setpts=PTS-STARTPTS,fps={fps},{trim}"
+        f"scale={w}:{h}:force_original_aspect_ratio=decrease:out_range=tv,"
+        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
         f"{color + ',' if color else ''}format=yuv420p,"
-        f"settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
+        f"settb=AVTB[v{i}]"
     )
 
 
@@ -576,10 +585,11 @@ def _why_no_copy(
 ) -> str | None:
     """Why the clips cannot be joined by :func:`crossfade_copy`, or None if they can.
 
-    The clips (``infos``) must be H.264 4:2:0 of the first one's size and rate, tagged BT.709
-    TV range (the join's frames are, see :func:`_normalize_inputs`). With their ``packets``,
-    also constant rate from a keyframe, as many frames as their video lasts, and one time base
-    and set of encoder settings."""
+    The clips (``infos``) must be H.264 4:2:0 of the first one's size and rate, without a
+    display rotation (the re-encoded fades turn it upright, the copied video keeps or loses the
+    tag, #1902), tagged BT.709 TV range (the join's frames are, see :func:`_normalize_inputs`).
+    With their ``packets``, also constant rate from a keyframe, as many frames as their video
+    lasts, and one time base and set of encoder settings."""
     if len(infos) < 2 or infos[0].fps <= 0:
         return "fewer than two clips or no frame rate"
     ref = infos[0]
@@ -587,6 +597,8 @@ def _why_no_copy(
         name = info.path.name
         if info.vcodec != "h264" or info.pix_fmt != "yuv420p":
             return f"{name} is not H.264 yuv420p"
+        if info.rotation:  # a copied clip would keep or lose its display matrix (#1902)
+            return f"{name} has a display rotation of {info.rotation} degrees"
         if (info.width, info.height, info.fps) != (ref.width, ref.height, ref.fps):
             return f"{name} differs from {ref.path.name} in size or frame rate"
         tags = (info.color_space, info.color_primaries, info.color_transfer, info.color_range)
@@ -682,22 +694,22 @@ def _encode_run(
 
     The movie time scale is the clips' too: in the default 1000 Hz, a window that is no whole
     number of milliseconds (44 frames at 60 fps) gets a rounded duration, and the concat
-    demuxer starts the next piece that much early. The clips are ``-i`` inputs, for the
-    first one's ``-ss``; a run holds few clips."""
+    demuxer starts the next piece that much early. Only the first clip is an ``-i`` input, for
+    its ``-ss``; a run of many short clips stays one short command too (#1480)."""
     fps = infos[0].fps
     half = 0.5 / float(fps)
     offsets = clip_offsets(infos, fade)
     join = per_join(fade, len(infos))[run_.i]
     t0 = offsets[run_.i] + run_.s / float(fps)
     args: list[str] = []
+    first = packets[run_.i]
+    if run_.s > 0:  # half a frame early: the keyframe is the first kept
+        args += ["-ss", f"{first.key_times[first.keys.index(run_.s)] - half:.6f}"]
+    args += ["-i", str(files[run_.i])]
     chains = []
     for n, k in enumerate(range(run_.i, run_.j + 1)):
-        p = packets[k]
-        if k == run_.i and run_.s > 0:  # half a frame early: the keyframe is the first kept
-            args += ["-ss", f"{p.key_times[p.keys.index(run_.s)] - half:.6f}"]
-        args += ["-i", str(files[k])]
-        trim = f"trim=end_frame={run_.e}," if k == run_.j and run_.e < p.frames else ""
-        chains.append(_video_chain(n, infos[k], infos[0], trim, from_input=True))
+        trim = f"trim=end_frame={run_.e}," if k == run_.j and run_.e < packets[k].frames else ""
+        chains.append(_video_chain(n, infos[k], infos[0], trim, from_input=n == 0))
     vprev, last = "v0", run_.j - run_.i
     for n in range(1, last + 1):
         offset = max(offsets[run_.i + n] - t0 - half, 0.0)

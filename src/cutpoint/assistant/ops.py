@@ -2243,10 +2243,15 @@ def _shortened(
     words: Sequence[tuple[str, float]],
     name: Callable[[str], str] = str,
     keep_sticky: bool = False,
+    probe: bool = False,
 ) -> _Run:
     """A ``shorten`` op on ``rows`` (see the module's docstring), nothing reported yet.
     ``keep_sticky`` (:func:`_fit_to`): a sticky edge stays where it is, its clip gives its
-    seconds at the other edge, and a clip with both edges sticky is not shortened."""
+    seconds at the other edge, and a clip with both edges sticky is not shortened. ``probe``:
+    only try the seconds asked, shared out, and every clip it may shorten for
+    :data:`amounts.RANGE_SNAP_S` s (as far as a cut moves to a pause) and for
+    :data:`amounts.TOLERANCE_S` s, and give in ``info.talk`` whether speech kept any of them
+    from it (#1805); the rows are not cut."""
     seconds = _number(op, "seconds", where)
     to = _number(op, "to", where)
     if seconds is not None and to is not None:
@@ -2405,11 +2410,15 @@ def _shortened(
             off_start += speech - first
             off_end += first
             (ps, pe), src = base[i], row["source"]
+            by_talk = lost = False  # speech moved a cut (and the seconds it gave up)
             # its edges as they are: an exact one's planned ones (#1464)
             own = (ps, pe) if exact else (row["start"], row["end"])
             (start, end), made = own, []
             if off_start > 1e-3:
                 c = out_of_span(src, places.place(src, ps + off_start), "start")
+                said = bool(c.why) and not c.kinds
+                by_talk |= said
+                lost |= said and ps + off_start - max(c.t, ps) > amounts.TOLERANCE_S
                 if c.t > ps:  # a span that starts before the planned start: as it is
                     start = c.t
                     made.append(("start", c))
@@ -2417,6 +2426,9 @@ def _shortened(
                     info.kept += c.kinds
             if off_end > 1e-3:
                 c = out_of_span(src, places.place(src, pe - off_end), "end")
+                said = bool(c.why) and not c.kinds
+                by_talk |= said
+                lost |= said and min(c.t, pe) - (pe - off_end) > amounts.TOLERANCE_S
                 if c.t < pe:
                     end = c.t
                     made.append(("end", c))
@@ -2428,8 +2440,11 @@ def _shortened(
                     continue
                 made, (start, end) = [], own
             if (start, end) == own:
+                # no span kept it whole: the speech around it left no pause to cut at (#1805)
+                info.talk = info.talk or (not exact and by_talk)
                 out.append(row)
                 continue
+            info.talk = info.talk or (not exact and lost)
             info.shortened += 1
             info.cuts += [c for _side, c in made]
             info.sides += [side for side, _c in made]
@@ -2473,6 +2488,12 @@ def _shortened(
         kept, more = _guard_walls(rows, kept, planner, edges)
         info.pins = _merge(info.pins, more)
         return kept, info
+
+    if probe:
+        info = cut(takes(asked)[0])[1]  # the seconds asked, shared out as a shorten does
+        for most in (amounts.RANGE_SNAP_S, amounts.TOLERANCE_S):  # and a clip's smaller slices
+            info.talk = info.talk or cut({i: min(room[i][2], most) for i in open_})[1].talk
+        return _Run(rows, info, mode, 0.0, to, 0.0, 0.0, 0.0, False, _Each())
 
     def planned_total(out: list[dict[str, Any]]) -> float:
         after = amounts.edit_map(out, planner.plan(out) if planner is not None else None)
@@ -2553,6 +2574,11 @@ def _shortened(
                     caps[i] = cap
             now += had - gave.get(i, 0.0)
         out, info = cut(fixed, caps)
+        info.talk = info.talk or any(  # a clip that came short of its share: speech, if its cut was
+            cut({i: shares[i]})[1].talk
+            for i in open_
+            if gave.get(i, 0.0) < shares[i] - amounts.tolerance(shares[i])
+        )
         got = total - planned_total(out)
         ok = got > 1e-6 and (info.shortened or info.removed) and not info.pins.refused
         return (out, info, over, got) if ok else None
@@ -2719,6 +2745,7 @@ class _Shortened:
     pins: _Pins = field(default_factory=lambda: _Pins())  # neighbours pinned, hidden rows gone
     sticky: set[StickyEdge] = field(default_factory=set)  # the edges of plain rows it cut
     kept: list[str] = field(default_factory=list)  # the kinds of spans a cut it left kept
+    talk: bool = False  # a plain row asked to lose seconds kept them: its cuts snap past its edges
 
 
 @dataclass
@@ -2793,12 +2820,14 @@ def _shorten_line(
 
 def _why_short(info: _Shortened, capped: bool, rows: list[dict[str, Any]]) -> list[str]:
     """What a shorten that cut less than asked would have cut into: the spans its cuts kept
-    whole, exact clips, clips at their shortest, else speech."""
+    whole, exact clips, clips at their shortest, speech when a plain row kept its seconds for it
+    (else when nothing else is known)."""
     kinds = [*(k for c in info.cuts for k in c.kinds), *info.kept]
     why = list(dict.fromkeys(KEPT_WHOLE[k] for k in kinds))
     why += ["exact clips"] * any(r.get("exact") for r in rows)
     why += ["clips at their shortest"] * capped
-    return why or ["speech"]
+    why += ["speech"] * (info.talk or not why)
+    return why
 
 
 def _moves_said(mode: str, info: _Shortened) -> list[str]:
@@ -2915,6 +2944,25 @@ def _fit_to(
     def inside(f: _Fit) -> bool:
         return low - 1e-6 <= f.now <= high + 1e-6
 
+    def held(rs: list[dict[str, Any]], now: float, cut: set[StickyEdge]) -> bool:
+        """Whether speech keeps a plain clip of ``rs``, as the fit leaves them, from giving more
+        (#1805): a probe of :func:`_shortened` with the edges the fit cut (``cut``) free again."""
+        free = [
+            {
+                k: v
+                for k, v in r.items()
+                if k[:7] != "sticky_" or (r["source"], k[7:], round(r[k[7:]], 6)) not in cut
+            }
+            for r in rs
+        ]
+        try:
+            more = {"op": "shorten", "seconds": now - seconds}
+            return _shortened(
+                free, more, where, planner, words, keep_sticky=True, probe=True
+            ).info.talk
+        except OpsError:  # no clip to shorten
+            return False
+
     def shorter(f: _Fit) -> list[_Fit]:
         """The shorten of ``f`` closest to the length not under the window, and, as a cut snaps
         to a pause, the closest at or under its top too (the window can fall between two)."""
@@ -2994,7 +3042,7 @@ def _fit_to(
             break
     best = _fit_pick(tried, inside, (seconds, low, high, bound))
     if not best.changed():
-        why = _why_short(_Shortened(), False, rows)
+        why = _why_short(_Shortened(talk=held(rows, total, set())), False, rows)
         why += ["clips with edges you set"] * any(
             r.get("sticky_start") or r.get("sticky_end") for r in rows
         )
@@ -3029,10 +3077,11 @@ def _fit_to(
             f"short: no clip has more room; add moments): {', '.join(done)}{tail}"
         )
         return best.out, line, sticky
-    why = (
-        _why_short(run.info, run.capped, best.out)
-        if run is not None
-        else _why_short(_Shortened(), False, best.out)
+    info = run.info if run is not None else _Shortened()
+    why = _why_short(
+        replace(info, talk=held(best.out, now, run.info.sticky if run else set())),
+        run.capped if run else False,
+        best.out,
     )
     why += ["clips with edges you set"] * any(
         r.get("sticky_start") or r.get("sticky_end") for r in rows

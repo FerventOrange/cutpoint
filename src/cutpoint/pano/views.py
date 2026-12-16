@@ -175,8 +175,8 @@ _ARRAYS = {"t", "emb", "det", "box_emb", "box_idx"}  # the arrays of a view-laye
 
 def _current_meta(src: Path, params: ViewParams | None) -> tuple[Path, dict[str, Any]] | None:
     """The view-layer cache file of a clip and its meta, or None when the file is missing or
-    was computed with another forward axis or wearer direction than the clip's cached
-    orientation track has now (logged at INFO once per source)."""
+    was computed with another forward axis, wearer direction or ``gyro_lost`` spans than the
+    clip's cached orientation track has now (logged at INFO once per source)."""
     try:
         path = cache_path(Path(src), params)
     except OSError:
@@ -196,6 +196,16 @@ def _current_meta(src: Path, params: ViewParams | None) -> tuple[Path, dict[str,
             )
         return None
     if upright and _stale_selfie(Path(src), meta):
+        return None
+    lost = G.cached_gyro_lost(Path(src))
+    if lost is not None and meta.get("gyro_lost", []) != lost:
+        if str(src) not in _STALE_AXIS:
+            _STALE_AXIS.add(str(src))
+            logger.info(
+                "%s: view layer computed on a track that lost the horizon (a fall or "
+                "missing motion data); not used until `cutpoint 360 analyze` recomputes it",
+                Path(src).name,
+            )
         return None
     return path, meta
 
@@ -247,6 +257,34 @@ def views_current(src: Path, params: ViewParams | None = None) -> bool:
             return _paired(z, meta) and z.zip.testzip() is None
     except cache.NPZ_ERRORS:
         return False
+
+
+def _missing_track(src: Path, params: ViewParams | None = None) -> Path | None:
+    """The IMU file to fuse for a source that has a view layer but no track; None when no
+    track has to be computed or there is no IMU file (or it cannot be looked up)."""
+    from cutpoint.insta360 import imu_source  # noqa: PLC0415
+
+    try:
+        if not cache_path(src, params).exists() or G.load_orientation(src) is not None:
+            return None
+        return imu_source(src)
+    except OSError as err:
+        logger.debug("%s: view layer not checked against its track (%s)", src.name, err)
+        return None
+
+
+def ensure_track(clip: Any, src: Path, params: ViewParams | None = None) -> None:
+    """Fuse and cache the orientation track of a clip that has a view layer but no track (as
+    after an upgrade that changed the tracks), so :func:`views_current` and
+    :func:`load_views` can tell whether the layer was computed on it: without a track they
+    take any layer. Without a readable IMU nothing changes (logged at DEBUG)."""
+    i00 = _missing_track(src, params)
+    if i00 is None:
+        return
+    try:
+        G.orientation(src, i00, clip.fps, max(clip.frames, 1))
+    except Exception as err:  # noqa: BLE001 - any IMU read error: the layer is kept as it is
+        logger.debug("%s: view layer not checked against its track (%s)", src.name, err)
 
 
 # --------------------------------------------------------------------------- compute
@@ -352,6 +390,8 @@ def _views_meta(
     }
     if orient.forward_axis != G.axis_name(G.FORWARD_V):  # load_views checks it
         meta["forward_axis"] = orient.forward_axis
+    if orient.meta.get("gyro_lost"):  # ... and this
+        meta["gyro_lost"] = orient.meta["gyro_lost"]
     return meta
 
 
@@ -1223,6 +1263,13 @@ def run_layer(
     from cutpoint.insta360 import imu_source  # noqa: PLC0415
 
     p = params or ViewParams()
+    if not force:
+        lacking = [c for c in clips if c.lrv and _missing_track(Path(c.lrv), p) is not None]
+        if lacking:
+            logger.info("360 views: computing the horizon track of %d clip(s)", len(lacking))
+        for i, c in enumerate(lacking, 1):  # detail only: the percentage is the layer's own
+            progress.update(detail=f"clip {c.clip_id}: horizon track {i}/{len(lacking)}")
+            ensure_track(c, Path(c.lrv), p)
     todo = [c for c in clips if c.lrv and (force or not views_current(Path(c.lrv), p))]
     stats: dict[str, Any] = {
         "cached": sum(1 for c in clips if c.lrv) - len(todo),

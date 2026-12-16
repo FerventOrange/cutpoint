@@ -21,7 +21,7 @@ from typing import Any
 
 from cutpoint import jsonout
 from cutpoint.styles import style_name
-from cutpoint.utils import slugify
+from cutpoint.utils import ascii_slug, slugify
 
 logger = logging.getLogger(__name__)
 
@@ -681,14 +681,15 @@ def signal_dominates(hl: dict[str, Any], ev: dict[str, Any] | None) -> list[dict
 
 def _detected_label(c: dict[str, Any]) -> bool:
     """The label of ``c`` is named by an OCR or VLM detection: not a fallback, a reaction or one
-    of the candidate's own keyword phrases."""
+    of the candidate's own keyword phrases (ASCII in an analysis before #1745)."""
     label = c.get("label")
     if not isinstance(label, str) or not label:
         return False
     if GENERIC_LABEL.fullmatch(label) or label in REACTION_LABELS:
         return False
     words = _dict(c.get("signals")).get("keywords") or []
-    return label not in {slugify(k) for k in words if isinstance(k, str)}
+    slugs = {slug(k) for k in words if isinstance(k, str) for slug in (slugify, ascii_slug)}
+    return label not in slugs
 
 
 def label_dominates(hl: dict[str, Any]) -> list[dict[str, Any]]:

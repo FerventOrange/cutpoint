@@ -806,13 +806,14 @@ def test_prune_envelopes_keeps_only_the_current_version_of_current_sources(
     folder.mkdir(parents=True)
     names = [
         f"{key}-{ui.ENVELOPE_VERSION}.json",
+        f"{key}-{ui.ENVELOPE_VERSION}-end.json",  # of a source whose first track outlasts another
         f"{key}-0.json",
         f"{'f' * 16}-{ui.ENVELOPE_VERSION}.json",
     ]
     for n in names:
         (folder / n).write_text("{}", encoding="utf-8")
     media.prune_envelopes(p, [str(footage / "a.mp4")])
-    assert [f.name for f in folder.iterdir()] == names[:1]
+    assert sorted(f.name for f in folder.iterdir()) == sorted(names[:2])
 
 
 def test_prune_envelopes_drops_the_envelope_of_a_source_that_changed(

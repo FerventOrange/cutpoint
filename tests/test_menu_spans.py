@@ -262,6 +262,8 @@ def test_a_trim_reads_the_analysis_model_transcript_once_per_source(
         (["insane", "wow"], "insane", (["wow"], "wow")),  # the strongest left names it
         (["insane", "bro"], "insane", (["bro"], "gaming-moment")),  # none strong left
         (["insane", "wow"], "laugh", (["wow"], "laugh")),  # not named after a keyword
+        (["let's g\u00f6", "wow"], "let-s-go", (["wow"], "wow")),  # an analysis before #1745
+        (["let's g\u00f6", "wow"], "lets-g\u00f6", (["wow"], "wow")),
     ],
 )
 def test_a_trim_drops_the_keywords_said_in_the_cut_off_menu(
@@ -286,12 +288,12 @@ def test_label_for_follows_the_hint_then_laughter_then_loudness():
     assert label_for({}, style) == "gaming-moment"
 
 
-def test_a_hint_with_no_latin_letters_falls_through_to_the_signals():
-    """#1095: such a hint left the slug's default "moment"; file names stay ASCII."""
+def test_a_hint_in_any_script_names_the_moment_and_one_without_letters_does_not():
+    """#1745; #1095: a hint without letters left the slug's default "moment"."""
     style = get_style("gaming")
-    assert label_for({"laughter": 1.0}, style, "ура") == "laugh"  # noqa: RUF001
-    assert label_for({}, style, "击杀") == "gaming-moment"
-    assert label_for({}, style, "Café!") == "cafe"
+    assert label_for({"laughter": 1.0}, style, "!?") == "laugh"
+    assert label_for({}, style, "击杀") == "击杀"
+    assert label_for({}, style, "Café!") == "café"
 
 
 def test_same_named_sources_have_menu_spans_of_their_own(tmp_path, caplog) -> None:

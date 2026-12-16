@@ -6,6 +6,7 @@ invented: raw ranges (no planner) or :class:`PurePlanner` over invented words an
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from dataclasses import replace
 from typing import Any
@@ -675,8 +676,6 @@ def test_the_shorten_asked_with_another_shorten_is_sent_back(
         # a shorten of each clip ("trim 2 s off the start of each clip")
         (FIRST_5_MIN, [{"op": "shorten", "seconds": 2, "from": "each"}]),
         (FIRST_5_MIN, [{"op": "shorten", "to": 45}]),
-        # no shorten: a cut elsewhere is not this check's
-        (FIRST_5_MIN, [{"op": "cut_range", "edit_from": 400, "edit_to": 450}]),
     ],
 )
 def test_a_proposal_whose_shorten_stays_in_the_edge_goes_through(
@@ -833,6 +832,7 @@ def test_a_fit_to_and_a_shorten_for_an_edge_get_only_the_fit_to_note() -> None:
 # edit seconds) (#1831): k3 is 100-150 s, k4 150-200 s
 CUT_2_3 = intent.Intent(cut_range=(120.0, 180.0), trims_time=True, names_part=True, edit=True)
 CUT_2_3_NOTE = proposing.SHORTEN_RANGE.format(start=120.0, end=180.0)
+CUT_2_3_FIT_NOTE = proposing.FIT_RANGE.format(start=120.0, end=180.0)
 RANGE_OP = {"op": "cut_range", "edit_from": 120, "edit_to": 180}
 
 
@@ -1008,7 +1008,37 @@ def test_the_shorten_asked_for_an_edge_named_with_a_range_goes_through() -> None
 def test_a_fit_to_and_a_shorten_for_a_range_get_only_the_fit_to_note() -> None:
     both = _proposed({"op": "shorten", "seconds": 60}, {"op": "fit_to", "seconds": 300})
     fake, _turn = _part_turn("cut 2:00 to 3:00", CUT_2_3, both, both)
-    assert fake.requests[1]["messages"][-1]["content"] == proposing.FIT_EDGE
+    assert fake.requests[1]["messages"][-1]["content"] == CUT_2_3_FIT_NOTE
+
+
+def test_a_fit_to_for_a_range_to_cut_is_asked_for_that_cut_not_for_keep_range() -> None:
+    """#1840: the note told the model to keep the range the user wants cut out."""
+    fit = _proposed({"op": "fit_to", "seconds": 300})
+    fake, turn = _part_turn("cut 2:00 to 3:00", CUT_2_3, fit, _proposed(RANGE_OP))
+    note = fake.requests[1]["messages"][-1]["content"]
+    assert note == CUT_2_3_FIT_NOTE
+    assert json.dumps(RANGE_OP) in note and "keep_range" not in note
+    assert len(fake.requests) == 2 and _kinds(turn) == ["rejected", "proposal"]
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds", "side", "shorten"),
+    [
+        ("cut 10 s out of 2:00 to 3:00", 10.0, None, {"seconds": 10}),
+        ("cut 2:00 to 3:00 and 30 s more", 30.0, None, {"seconds": 30}),
+        ("cut 2:00 to 3:00 and trim the last minute", 60.0, "end", {"seconds": 60, "from": "end"}),
+    ],
+)
+def test_a_fit_to_for_a_range_and_other_time_off_gets_a_note_with_both(
+    text: str, seconds: float, side: str | None, shorten: dict[str, Any]
+) -> None:
+    fit = _proposed({"op": "fit_to", "seconds": 300})
+    reading = replace(CUT_2_3, cut_seconds=seconds, cut_from=side)
+    fake, _turn = _part_turn(text, reading, fit, fit)
+    note = fake.requests[1]["messages"][-1]["content"]
+    assert "120 s to 180 s of the edit to cut" in note and "keep_range" not in note
+    assert json.dumps({"op": "shorten", **shorten}) in note
+    assert ("a shorter cut_range inside it" in note) == (side is None)
 
 
 def test_the_longer_note_waits_for_a_round_without_the_range_note(
@@ -1024,6 +1054,102 @@ def test_the_longer_note_waits_for_a_round_without_the_range_note(
     assert notes[0] == CUT_2_3_NOTE
     assert "asked for shorter" in notes[1] and "120 s to 180 s" not in notes[1]
     assert _kinds(turn) == ["rejected", "rejected", "proposal"]
+
+
+# a cut_range that misses the range the message cuts, or the time it takes off an edge (#1851);
+# the twelve 50 s clips are 600 s
+CUT_40_60 = intent.Intent(cut_range=(40.0, 60.0), trims_time=True, names_part=True, edit=True)
+LAST_10 = intent.Intent(
+    cut_seconds=10.0, cut_from="end", trims_time=True, names_part=True, edit=True
+)
+FIRST_10 = replace(LAST_10, cut_from="start")
+
+
+def _cut(start: float, end: float) -> dict[str, Any]:
+    return {"op": "cut_range", "edit_from": start, "edit_to": end}
+
+
+@pytest.mark.parametrize(
+    ("reading", "ops_", "right"),
+    [
+        (CUT_40_60, [_cut(260.2, 365.2)], _cut(40, 60)),  # elsewhere
+        (CUT_40_60, [_cut(40, 120)], _cut(40, 60)),  # from the right start, far too long
+        (CUT_40_60, [_cut(100, 120), _cut(300, 320)], _cut(40, 60)),
+        (CUT_40_60, [{"op": "cut_range", "from": 260, "to": 280}], _cut(40, 60)),  # aliases
+        (
+            CUT_40_60,
+            [_cut(260, 280), {"op": "rename", "id": "m1", "label": "Intro"}],
+            _cut(40, 60),
+        ),
+        (LAST_10, [_cut(520, 595)], {"op": "shorten", "seconds": 10, "from": "end"}),  # 75 s
+        (LAST_10, [_cut(0, 10)], {"op": "shorten", "seconds": 10, "from": "end"}),  # other end
+        (FIRST_10, [_cut(590, 600)], {"op": "shorten", "seconds": 10, "from": "start"}),
+        (
+            replace(CUT_2_3, cut_seconds=60.0),  # the range's own 60 s, read as a change too
+            [_cut(260, 320)],
+            _cut(120, 180),
+        ),
+        (FIRST_5_MIN, [_cut(400, 450)], {"op": "shorten", "seconds": 300, "from": "start"}),
+    ],
+)
+def test_a_cut_range_that_misses_the_part_named_is_sent_back_once(
+    reading: intent.Intent, ops_: list[dict[str, Any]], right: dict[str, Any]
+) -> None:
+    fake, turn = _part_turn("cut that part", reading, _proposed(*ops_), _proposed(right))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 2
+    sent = fake.requests[1]["messages"][-1]["content"]
+    assert json.dumps(right) in sent and sent.startswith("cut_range "), sent
+    assert _kinds(turn) == ["rejected", "proposal"]
+    assert turn.view()["events"][0]["text"] == proposing.CUT_MISSED_PAGE
+    assert turn.view()["events"][1]["ops"] == [right]
+
+
+def test_a_second_cut_range_that_misses_goes_through() -> None:
+    wrong = _proposed(_cut(260, 280))
+    fake, turn = _part_turn("cut 0:40 to 1:00", CUT_40_60, wrong, wrong, wrong)
+    assert len(fake.requests) == 2
+    assert _kinds(turn) == ["rejected", "proposal"]
+
+
+@pytest.mark.parametrize(
+    ("reading", "ops_"),
+    [
+        (CUT_40_60, [_cut(40, 60)]),
+        (CUT_40_60, [_cut(41.5, 58.5)]),  # a sentence's edges
+        # a second cut the user also asked for (the reading holds one range), in either order and
+        # with its times moved by the first cut or not
+        (CUT_40_60, [_cut(40, 60), _cut(160, 180)]),
+        (CUT_40_60, [_cut(180, 200), _cut(40, 60)]),
+        (replace(CUT_40_60, cut_range=(180.0, 200.0)), [_cut(40, 60), _cut(160, 180)]),
+        (replace(CUT_40_60, cut_range=(180.0, 200.0)), [_cut(40, 60), _cut(180, 200)]),
+        (replace(CUT_40_60, cut_range=(580.0, 660.0)), [_cut(580, 600)]),  # past the edit's end
+        (CUT_40_60, [{"op": "remove", "id": "m1"}, _cut(260, 280)]),  # not judged: other ops
+        (replace(CUT_40_60, target_seconds=580.0), [_cut(260, 280)]),  # a length of the edit
+        (FIRST_5_MIN, [_cut(0, 300)]),
+        (LAST_MINUTE, [_cut(540, 600)]),
+        (LAST_10, [_cut(550, 560)]),  # "10 s out of the closing minute"
+        # an edge and a second cut the user also asked for, in either order
+        (LAST_MINUTE, [_cut(540, 600), _cut(200, 240)]),
+        (LAST_MINUTE, [_cut(200, 240), _cut(500, 560)]),
+        (replace(FIRST_10, cut_seconds=30.0), [_cut(0, 30), _cut(240, 300)]),
+        # "cut 10 s out of 2:00-3:00"
+        (replace(CUT_2_3, cut_seconds=10.0), [_cut(130, 140)]),
+        # the range in two cuts: 40-50 then 50-100 of the edit, and one around an earlier one
+        (replace(CUT_40_60, cut_range=(40.0, 100.0)), [_cut(40, 50), _cut(40, 90)]),
+        (replace(CUT_40_60, cut_range=(40.0, 100.0)), [_cut(50, 60), _cut(40, 90)]),
+        # ... whose second one starts at 116.80000000000001 s of the edit
+        (replace(CUT_40_60, cut_range=(43.9, 130.3)), [_cut(43.9, 116.8), _cut(43.9, 57.4)]),
+        (SHORTER_60, [_cut(260, 320)]),  # no part named
+    ],
+)
+def test_a_cut_range_of_the_part_named_goes_through(
+    reading: intent.Intent, ops_: list[dict[str, Any]]
+) -> None:
+    fake, turn = _part_turn("cut that part", reading, _proposed(*ops_))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1, fake.requests[-1]["messages"][-1]["content"]
+    assert _kinds(turn) == ["proposal"]
 
 
 # "keep only X to Y": a proposal that misses the range is replaced by the keep_range code builds
@@ -1346,6 +1472,125 @@ def test_a_fit_after_a_tighten_of_exact_pieces_names_exact_clips() -> None:
     assert out.error is None, out.error
     line = out.adjustments[0]
     assert "(the rest would cut into exact clips)" in line, line
+
+
+def test_a_fit_names_speech_besides_exact_clips_when_a_plain_clip_kept_its_seconds_for_it() -> None:
+    """#1805: an exact 35 s clip, a plain 3 s clip inside one long word (no pause to cut at) and
+    a plain 10 s clip: the line names speech as well as exact clips, not exact clips alone."""
+    rows = [
+        {"id": "ex", "source": A, "start": 10.0, "end": 45.0, "label": "ex", "exact": True},
+        {"id": "p3", "source": A, "start": 100.0, "end": 103.0, "label": "p3"},
+        {"id": "p10", "source": A, "start": 200.0, "end": 210.0, "label": "p10"},
+    ]
+    talk = [word(10.0, 45.0), word(95.0, 108.0)]
+    talk += [word(195.0 + 2 * k, 196.5 + 2 * k) for k in range(10)]
+    cands = [{**rows[0], "score": 50.0}]  # the plain clips have no score: none is removed
+    out = fit(rows, 20.0, cands, Planner({A: talk}))
+    assert out.error is None, out.error
+    assert next(r for r in out.after if r["id"] == "p3") == rows[1]  # left uncut
+    line = out.adjustments[0]
+    assert "exact clips" in line and " or speech)" in line, line
+
+
+def _running(start: float, end: float) -> list[dict[str, Any]]:
+    """Invented running speech from ``start`` to ``end``: 0.4 s words, 0.05 s apart."""
+    return [word(round(start + 0.45 * k, 2), round(start + 0.45 * k + 0.4, 2)) for k in range(
+        int((end - start) / 0.45)
+    )]  # fmt: skip
+
+
+def _speech_world(kind: str) -> tuple[list[dict], Planner]:
+    """An exact 35 s clip and plain clips p3 (3 s) and p10 (10 s); ``kind`` sets what is around
+    them: ``running`` speech over both, ``long`` words over both, ``half`` a silent head then one
+    word over the rest of p10 (the 38 s case: p10 gives up part of its seconds), ``event`` no
+    words and a cheering event in p3."""
+    rows = [
+        {"id": "ex", "source": A, "start": 10.0, "end": 45.0, "label": "ex", "exact": True},
+        {"id": "p3", "source": A, "start": 100.0, "end": 103.0, "label": "p3"},
+        {"id": "p10", "source": A, "start": 200.0, "end": 210.0, "label": "p10"},
+    ]
+    if kind == "half":
+        return [rows[0], rows[2]], Planner({A: [word(204.0, 230.0)]})
+    if kind == "event":
+        return rows, Planner({A: []}, {A: [(100.5, 102.0, "event")]})
+    if kind == "long":
+        return rows, Planner({A: [word(95.0, 108.0), word(195.0, 215.0)]})
+    return rows, Planner({A: _running(95.0, 108.0) + _running(195.0, 215.0)})
+
+
+@pytest.mark.parametrize(
+    ("kind", "scored", "seconds", "speech"),
+    [
+        ("running", (), 20.0, True),  # the clips blocked by speech are cut by nothing
+        ("half", (), 38.0, True),  # p10 gives up only part of its seconds
+        ("long", ("p10",), 20.0, True),  # p10 removed, p3 left whole: no shorten is possible
+        ("event", (), 20.0, False),  # an event kept p3, not speech
+    ],
+)
+def test_a_fit_names_speech_where_it_kept_a_plain_clip_and_not_where_an_event_did(
+    kind: str, scored: tuple[str, ...], seconds: float, speech: bool
+) -> None:
+    """#1805: speech joins exact clips in the line when a plain clip came short of its seconds
+    for it (a clip cut only in part, clips removed with no shorten left included), and is not
+    named when no word is there to blame."""
+    rows, planner = _speech_world(kind)
+    cands = [
+        {**r, "score": 50.0 if r.get("exact") else 5.0} for r in rows if r["id"] in ("ex", *scored)
+    ]
+    out = fit(rows, seconds, cands, planner)
+    assert out.error is None, out.error
+    line = out.adjustments[0]
+    assert "exact clips" in line, line
+    assert ("speech" in line) is speech, line
+
+
+def test_a_fit_that_cuts_nothing_names_speech_besides_exact_clips() -> None:
+    """#1805: both plain clips lie in one long word and have no score: the error names speech."""
+    rows, planner = _speech_world("long")
+    out = fit(rows, 20.0, [{**rows[0], "score": 50.0}], planner)
+    assert out.error is not None
+    assert "exact clips or speech)" in out.error, out.error
+
+
+@pytest.mark.parametrize(
+    ("clips", "talk", "events", "seconds", "speech"),
+    [
+        # a smaller shorten lands, a larger one found a word in the way
+        (((100.0, 115.0),), [(108.0, 117.0)], [], 25.0, True),
+        (((100.0, 115.0),), "running", [], 27.6, True),
+        # the halved try that cuts nothing is no reason: the event kept the clip
+        (((100.0, 103.0),), [(102.8, 103.2)], [(99.0, 102.5, "event")], 36.0, False),
+        # the clip ends past its only word, held by the event alone
+        (
+            ((100.0, 110.0), (150.0, 153.0)),
+            [(100.56, 104.73)],
+            [(105.56, 110.58, "event")],
+            37.5,
+            False,
+        ),
+    ],
+    ids=["larger-try-blocked", "running-words", "halved-try-event", "word-already-cut-past"],
+)
+def test_a_fit_names_speech_by_what_stops_the_clips_as_the_fit_leaves_them(
+    clips: tuple[tuple[float, float], ...],
+    talk: Any,
+    events: list[tuple[float, float, str]],
+    seconds: float,
+    speech: bool,
+) -> None:
+    """#1805: an exact 35 s clip and plain clips; speech is named when it keeps a plain clip
+    from giving more as the fit leaves it, not for a try that failed on the way, nor when only
+    an event holds the clip."""
+    rows = [{"id": "ex", "source": A, "start": 10.0, "end": 45.0, "label": "ex", "exact": True}]
+    rows += [
+        {"id": f"p{k}", "source": A, "start": a, "end": b, "label": f"p{k}"}
+        for k, (a, b) in enumerate(clips)
+    ]
+    words = _running(104.34, 125.0) if talk == "running" else [word(a, b) for a, b in talk]
+    out = fit(rows, seconds, [{**rows[0], "score": 50.0}], Planner({A: words}, {A: events}))
+    line = out.error or out.adjustments[0]
+    assert "exact clips" in line, line
+    assert ("speech" in line) is speech, line
 
 
 # -- the bound of the length, the removal order and tightened clips (#1781, #1780, #1804) --------

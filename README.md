@@ -62,7 +62,7 @@ its session token. See the
 
 - Windows, Linux or macOS (macOS: CPU only; CI tests Windows and Linux). The installer sets up
   uv, Python 3.13 and ffmpeg for you
-- ffmpeg 5.1 or newer; for a clone, [uv](https://docs.astral.sh/uv/)
+- ffmpeg 6.1 or newer; for a clone, [uv](https://docs.astral.sh/uv/)
 - An NVIDIA GPU is recommended. Without one, everything still runs but slower.
 - Optional: [Ollama](https://github.com/FerventOrange/cutpoint/blob/main/docs/getting-started.md#optional-ollama-for-frame-rating-and-ai-chat)
   for AI frame rating, scene descriptions and the local AI Chat
