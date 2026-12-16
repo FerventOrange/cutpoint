@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.util
+import io
 import logging
 import os
 import shutil
@@ -3124,8 +3125,17 @@ def _parse(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> argpa
     return args
 
 
+def _escape_unencodable_output() -> None:
+    """Print a character the stdout code page lacks as an escape (``\\u6771``), not an error:
+    labels keep every script (#1745), and a redirected stdout on Windows is cp1252."""
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        with contextlib.suppress(ValueError):  # a closed stream
+            sys.stdout.reconfigure(errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point. Returns a process exit code."""
+    _escape_unencodable_output()
     tokens = list(sys.argv[1:] if argv is None else argv)
     args = _parse(build_parser(profile_verbs=_profile_verb(tokens)), argv)
     logging.basicConfig(

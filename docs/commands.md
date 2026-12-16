@@ -1818,7 +1818,10 @@ to write into a non-empty folder without `--force` (see [Replacing clips](#repla
 characters. Letters, digits and accents of every script stay (`001_café-racer.mp4`,
 `002_東京の夜.mp4`); punctuation, symbols and invisible characters do not (`Let's go!` is
 `lets-go`). An analysis made by an
-older version keeps the ASCII labels it has until it is analysed or scored again.
+older version keeps the ASCII labels it has until it is analysed or scored again (labels from
+cached vision-model windows stay as they are). Text output to a stdout whose encoding lacks a
+character (a redirected cp1252 console on Windows) shows it as an escape such as `\u6771`;
+`--json` is always ASCII.
 
 ### Replacing clips (--force)
 
