@@ -820,12 +820,16 @@ class TestImuHole:
         return np.degrees(np.arccos(cos)).max(0)
 
     @pytest.mark.parametrize("walking", [False, True])
-    def test_the_view_is_upright_from_the_first_frame_after_a_hole_before_the_video(self, walking):
-        """A 0.66 s hole that ends 1 s before the video, the camera turned by 117 deg in it."""
-        t, rm, push = self._camera(-1.66, -1.0, walking=walking)
-        keep = (t <= -1.66) | (t >= -1.0)
+    @pytest.mark.parametrize(("start", "deg"), [(-1.66, 117), (-1.149, 25)])
+    def test_the_view_is_upright_from_the_first_frame_after_a_hole_before_the_video(
+        self, start, deg, walking
+    ):
+        """A hole that ends 1 s before the video, the camera turned by ``deg`` in it: the 0.66 s
+        of the issue, and the shortest one seen in a recording."""
+        t, rm, push = self._camera(start, -1.0, deg, walking=walking)
+        keep = (t <= start) | (t >= -1.0)
         o = self._fuse(rotations_imu(t, rm, push=push), keep, 300)
-        assert o.meta["gyro_lost"] == [[-1.66, -1.0]]
+        assert o.meta["gyro_lost"] == [[start, -1.0]]
         assert self._tilt(o, t, rm, np.arange(300)).max() < 5
 
     def test_a_hole_in_the_video_leaves_the_frames_around_it_upright(self):
