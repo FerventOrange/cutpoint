@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Vision rating: Ollama rating requests carry a fixed seed, so the same frames rate the same on an empty cache; ratings cached by older versions are rated again, and a hosted model's ratings may still vary (#1771).
+- Vision rating: Ollama rating requests carry a fixed seed, so the same frames rate the same on an empty cache; `analyze` rates moments with older cached ratings again (`rerank` leaves them unrated until then), and a hosted model's ratings may still vary (#1771).
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
 - AI Chat: the check that a private login or key file was not swapped uses the 128-bit file id on Windows, as ReFS (Dev Drive) does not keep the 64-bit one unique (#1685).
 

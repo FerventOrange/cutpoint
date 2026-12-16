@@ -2382,7 +2382,7 @@ list`), not `auto`. It prints the new top `--top` moments (default 10) with thei
   Analyze again and One-Click Edit use the re-ranked style, and its header shows "Detected
   earlier".
 - Vision takes cached ratings only (the rating is per style, so moments of another style are
-  often unrated) and asks no model. With a style that does not weigh scene cuts, the cuts
+  often unrated; ratings cached before #1771 (rating version 1) count as none until the next analysis) and asks no model. With a style that does not weigh scene cuts, the cuts
   around new moment edges are decoded from the footage when no earlier run cached them.
 
 It stops with `needs_analyze` (exit 1) when a feature the style needs is missing: an
