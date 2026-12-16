@@ -77,15 +77,15 @@ def _ending_in_silence(seconds: float = 5.0) -> np.ndarray:
     return pcm
 
 
-@pytest.mark.parametrize("unproven_is_copy", [False, True])
-def test_a_voice_in_the_last_moment_of_a_span_keeps_its_track(unproven_is_copy: bool):
+def test_a_voice_in_the_last_moment_of_a_span_keeps_its_track():
     """After silence, a voice on the later track alone in the last 0.3 s is in no later
-    window, so it counts however short it is (#1761)."""
+    window, so it counts however short it is (#1761). That track has all the sound of the
+    first one, which is left out (#1889)."""
     pcm = _ending_in_silence()
-    assert audio_tracks.kept_tracks(audio_tracks.chunks(pcm), unproven_is_copy) == (0,)
+    assert audio_tracks.kept_tracks(audio_tracks.chunks(pcm)) == (0,)
     n = int(0.3 * audio_tracks.SR)
     pcm[1, -n:] = np.random.default_rng(4).normal(0, 3000, n).astype(np.int16)
-    assert audio_tracks.kept_tracks(audio_tracks.chunks(pcm), unproven_is_copy) == (0, 1)
+    assert audio_tracks.kept_tracks(audio_tracks.chunks(pcm)) == (1,)
 
 
 def test_the_first_samples_of_a_late_copy_do_not_keep_it():
@@ -96,6 +96,65 @@ def test_the_first_samples_of_a_late_copy_do_not_keep_it():
     late = np.where(np.arange(len(game)) < start, 0, game).astype(np.int16)
     late[start : start + 5] = -game[start : start + 5]
     assert audio_tracks.kept_tracks(audio_tracks.chunks(np.stack([game, late]))) == (0,)
+
+
+def _noise(seconds: float, seed: int, db: float = -20.0) -> np.ndarray:
+    """``seconds`` of noise at ``db`` (RMS, dBFS), at the rate tracks are compared at."""
+    n = int(seconds * audio_tracks.SR)
+    return np.random.default_rng(seed).normal(0, 10 ** (db / 20), n)
+
+
+def _chosen(*tracks: np.ndarray) -> tuple[int, ...]:
+    """The tracks kept of these, each followed by zeros up to 1 s past the longest."""
+    size = max(len(t) for t in tracks) + audio_tracks.SR
+    pcm = np.stack([np.pad(t, (0, size - len(t))) for t in tracks])
+    return audio_tracks.kept_tracks(audio_tracks.chunks((pcm * 32767).astype(np.int16)))
+
+
+def test_the_track_with_the_sound_of_the_others_is_kept_whichever_comes_first():
+    """#1889: of copies that end apart, the longest one alone."""
+    game, sr = _noise(9.0, 1), audio_tracks.SR
+    assert _chosen(game[: 4 * sr], game) == (1,)
+    assert _chosen(game, game[: 4 * sr]) == (0,)
+    assert _chosen(game[: 3 * sr], game[: 6 * sr], game) == (2,)
+    assert _chosen(game[: 4 * sr], game, _noise(9.0, 2), game) == (1, 2)
+
+
+@pytest.mark.parametrize("apart", [0.02, 0.06, 0.2, 0.6])
+def test_copies_that_end_a_little_apart_are_one_track(apart: float):
+    """The longer one, so its last moment is kept too, also when it is quiet (#1889)."""
+    game = _noise(9.0, 1)
+    short = game[: len(game) - int(apart * audio_tracks.SR)]
+    game[len(short) :] *= 0.1
+    assert _chosen(short, game) == (1,)
+    assert _chosen(game, short) == (0,)
+
+
+def test_copies_that_each_miss_a_few_frames_are_one_track():
+    """One starts 0.02 s late, the other ends 0.06 s early: mixing both would double the rest."""
+    game, sr = _noise(9.0, 1), audio_tracks.SR
+    late = np.where(np.arange(len(game)) < int(0.02 * sr), 0, game)
+    assert len(_chosen(game[: -int(0.06 * sr)], late)) == 1
+
+
+def test_tracks_with_sound_of_their_own_all_stay():
+    game, sr = _noise(9.0, 1), audio_tracks.SR
+    voice = np.zeros_like(game)
+    voice[5 * sr : 6 * sr] = _noise(1.0, 2)
+    late = np.where(np.arange(len(game)) < 3 * sr, 0, game)
+    assert _chosen(game[: 6 * sr], late) == (0, 1)  # sound at 0-6 s and at 3-9 s
+    assert _chosen(game, (game + voice)[: 7 * sr]) == (0, 1)  # a voice, then an early end
+    assert _chosen(game[: 4 * sr], _noise(9.0, 2)) == (0, 1)
+
+
+@pytest.mark.parametrize("second", [False, True])
+def test_a_voice_14_db_under_the_game_is_never_left_out(second: bool):
+    """A track of game and voice next to one of the game alone, or next to one that ends
+    early: the voice is in the mix whichever comes first."""
+    game, sr = _noise(9.0, 1), audio_tracks.SR
+    talk = game + _noise(9.0, 2, db=-34.0)
+    for other in (game, game[: 4 * sr]):
+        assert int(second) in _chosen(*((other, talk) if second else (talk, other)))
 
 
 def test_windows_spread_across_the_source_and_fit_short_ones():
@@ -227,7 +286,7 @@ def test_the_analysis_leaves_out_a_copy_everywhere(monkeypatch, tmp_path):
 )
 def test_a_silent_span_brings_no_track_back(monkeypatch, tmp_path, length, silent):
     """#685 F4: silence on every track proves no difference; the analysis keeps the copies
-    out, while an export of a silent clip mixes every track it cannot tell apart, as before."""
+    out, and so does an export of a silent clip (#1889)."""
     monkeypatch.setattr(audio_tracks, "ANALYSIS_SPAN_S", 50.0)
     sr = audio_tracks.SR
     game = (np.random.default_rng(1).normal(0, 0.1, int(length * sr)) * 32767).astype(np.int16)
@@ -247,7 +306,7 @@ def test_a_silent_span_brings_no_track_back(monkeypatch, tmp_path, length, silen
     assert audio_tracks.analysis_tracks(src, 3, length) == (0,)
     span = (silent[0], round(silent[1] - silent[0], 3))
     assert span in spans  # checked, silent on every track
-    assert audio_tracks.export_tracks(src, 3, length, span) == (0, 1, 2)  # unchanged
+    assert audio_tracks.export_tracks(src, 3, length, span) == (0,)
 
 
 def test_a_failed_span_is_not_cached(monkeypatch, tmp_path):
@@ -478,6 +537,32 @@ def test_a_wav_made_with_copies_is_analysed_again_once(tmp_path):
         write(cdir / name)
     analyze._audio_mix(Path("a.mp4"), cdir, (0, 1, 2, 3, 4), 5)  # every track again
     assert not {f.name for f in cdir.iterdir()} & (AUDIO_DERIVED | {analyze.MIX_FILE})
+
+
+def test_a_wav_of_the_track_kept_before_is_made_again(monkeypatch, tmp_path):
+    """#1889: version 3 kept the first track, which ends early, and the analysis WAV mixes it.
+    The longer copy is chosen now, so that WAV and its caches go, once."""
+    src = write(tmp_path / "a.mp4")
+    cdir = _cdir(tmp_path)
+    cache.save_json(cdir / analyze.MIX_FILE, {"tracks": [0]})
+    old = {"version": 3, "streams": 2, "tracks": [0], "analysis": [0]}
+    cache.save_json(cache.source_dir(src) / audio_tracks.TRACKS_CACHE, old)
+    sr = audio_tracks.SR
+    pcm = (np.stack([_noise(30.0, 1)] * 2) * 32767).astype(np.int16)
+    pcm[0, 15 * sr :] = 0
+    monkeypatch.setattr(
+        audio_tracks,
+        "decode_tracks",
+        lambda *_a, start, duration, **_k: pcm[:, int(start * sr) : int((start + duration) * sr)],
+    )
+    info = media_info(src, 30.0, audio_streams=2)
+    assert analyze._analysis_tracks(src, src, info, cdir) == (1,)
+    assert not {f.name for f in cdir.iterdir()} & AUDIO_DERIVED
+    assert cache.load_json(cdir / analyze.MIX_FILE) == {"tracks": [1]}
+    for name in AUDIO_DERIVED:
+        write(cdir / name)
+    assert analyze._analysis_tracks(src, src, info, cdir) == (1,)
+    assert {f.name for f in cdir.iterdir()} > AUDIO_DERIVED
 
 
 def test_an_uncompared_source_keeps_its_cached_audio(monkeypatch, tmp_path):
@@ -773,3 +858,100 @@ def test_a_late_track_with_a_voice_of_its_own_is_kept_in_a_ts(tmp_path):
     subprocess.run(cmd, check=True)
     assert audio_tracks.export_tracks(src, 2, float(length), span=(0.0, 3.0)) == (0, 1)
     assert audio_tracks.analysis_tracks(src, 2, float(length)) == (0, 1)
+
+
+def _ending_source(path: Path, codec: str, *tracks: tuple[int, float]) -> Path:
+    """A 30 s video with one ``codec`` track per ``(seed, end)``: the noise of ``seed`` at
+    -20 dBFS up to ``end`` (s)."""
+    sr, cmd = 48000, [find_tool("ffmpeg"), "-v", "error", "-y"]
+    cmd += ["-f", "lavfi", "-i", "testsrc=size=64x48:rate=25:duration=30"]
+    maps = ["-map", "0:v"]
+    for i, (seed, end) in enumerate(tracks, 1):
+        noise = np.random.default_rng(seed).normal(0, 1, 30 * sr + 7)
+        pcm = np.convolve(noise, np.ones(8) / 8, "valid") * 8**0.5 * 0.1  # mostly under 4 kHz
+        with wave.open(str(path.with_suffix(f".{i}.wav")), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes((pcm[: int(end * sr)] * 32767).astype("<i2").tobytes())
+        cmd += ["-i", str(path.with_suffix(f".{i}.wav"))]
+        maps += ["-map", f"{i}:a"]
+    cmd += [*maps, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", codec, "-b:a", "128k"]
+    subprocess.run([*cmd, str(path)], check=True)
+    return path
+
+
+def _levels(pcm: np.ndarray, *spans: tuple[float, float]) -> list[float]:
+    """RMS (dBFS) of 16 kHz ``pcm`` over each of ``spans`` (s)."""
+    x = pcm.astype(np.float64) / 32768.0
+    parts = [x[int(a * 16000) : int(b * 16000)] for a, b in spans]
+    return [10 * np.log10(np.mean(p**2) + 1e-24) if len(p) else -240.0 for p in parts]
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("codec", "tracks", "kept", "over"),
+    [
+        ("pcm_s16le", [(1, 15), (1, 30)], (1,), 0.0),  # the first ends early
+        ("pcm_s16le", [(1, 10), (1, 20), (1, 30)], (2,), 0.0),
+        ("pcm_s16le", [(1, 15), (1, 30), (2, 30), (1, 30)], (1, 2), 3.0),  # a microphone too
+        ("aac", [(1, 30), (1, 15)], (0,), 0.0),  # the second ends early
+    ],
+)
+def test_the_longest_of_the_copies_is_mixed_alone(tmp_path, codec, tracks, kept, over):
+    """#1889: a copy that ends early is left out, whichever comes first: the analysis WAV and a
+    clip over its end have the sound of one copy to their end (``over`` dB with the
+    microphone), not none after it and not twice it before."""
+    src = _ending_source(tmp_path / "s.mov", codec, *tracks)
+    info = ffmpeg_utils.probe(src)
+    n = len(tracks)
+    assert audio_tracks.export_tracks(src, n, info.duration) == kept
+    for span in ((2.0, 4.0), (13.0, 5.0), (22.0, 5.0)):
+        assert audio_tracks.export_tracks(src, n, info.duration, span) == kept
+    assert audio_tracks.analysis_tracks(src, n, info.duration) == kept
+    wav = tmp_path / "a.wav"
+    ffmpeg_utils.extract_audio(src, wav, info)
+    assert ffmpeg_utils.wav_duration(wav) == pytest.approx(30.0, abs=0.1)
+    full = ffmpeg_utils.decode_pcm(wav, sr=16000)
+    alone = ffmpeg_utils.decode_pcm(src, sr=16000, tracks=(kept[0],))
+    spans = ((2.0, 9.0), (11.0, 14.0), (16.0, 19.0), (21.0, 29.0))
+    want = [db + over for db in _levels(alone, *spans)]
+    assert _levels(full, *spans) == pytest.approx(want, abs=0.5)
+    out = tmp_path / "clip.mp4"
+    fmt = encode.OutputFormat(64, 48, 25)
+    encode.export_clip_checked(src, info, 13.0, 18.0, out, fmt, False)
+    before, after = _levels(ffmpeg_utils.decode_pcm(out, sr=16000), (0.5, 1.5), (3.0, 4.5))
+    assert before == pytest.approx(after, abs=1.0) and after > -30.0
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+@pytest.mark.parametrize("codec", ["pcm_s16le", "aac"])
+def test_real_copies_that_end_a_few_frames_apart_are_one_track(monkeypatch, tmp_path, codec):
+    """The first ends 0.06 s before its copy: one of them is mixed, in the analysis the one that
+    goes on to the end; the next run reads that choice from the cache (#1889)."""
+    src = _ending_source(tmp_path / "s.mov", codec, (1, 29.94), (1, 30))
+    assert audio_tracks.export_tracks(src, 2, 30.0) == (0,)
+    assert audio_tracks.export_tracks(src, 2, 30.0, (25.0, 5.0)) == (1,)
+    assert audio_tracks.analysis_tracks(src, 2, 30.0) == (1,)
+
+    def fail(*_a, **_k):
+        raise AssertionError("cached: no decode expected")
+
+    audio_tracks._KEPT.clear()
+    monkeypatch.setattr(audio_tracks, "decode_tracks", fail)
+    assert audio_tracks.analysis_tracks(src, 2, 30.0) == (1,)
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+def test_real_tracks_are_decoded_to_the_end_of_the_longest(tmp_path):
+    """A track is 0 after its end, so a window over it or past it is still compared (#1889)."""
+    src = _ending_source(tmp_path / "s.mov", "pcm_s16le", (1, 15), (1, 30))
+    sr = audio_tracks.SR
+    for start, sound in ((13.0, 2 * sr), (20.0, 0)):
+        pcm = audio_tracks.decode_tracks(src, 2, sr=sr, start=start, duration=4.0)
+        assert pcm.shape == (2, 4 * sr)
+        assert pcm[1].any() and not pcm[0, sound + 80 :].any()
+        assert pcm[0, :sound].any() == (sound > 0)
