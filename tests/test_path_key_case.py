@@ -9,6 +9,7 @@ in another case there, as macOS does.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -48,14 +49,134 @@ def test_probe_finds_a_case_sensitive_folder(tmp_path, case_sensitive_fs):
     assert config.folds_case(tmp_path / "d") is False
 
 
-def test_probe_finds_a_case_insensitive_folder(tmp_path, case_sensitive_fs):
-    """A case-swapped spelling that is the same file (a hard link stands in for macOS)."""
-    f = write(tmp_path / "d" / "clip.mp4")
+@pytest.fixture
+def folding_lookups(monkeypatch):
+    """Call with a folder: ``Path.stat`` / ``lstat`` find a name at any depth in it in another
+    case, as macOS does, while a listing has only the spelling on disk."""
+    roots: set[Path] = set()
+
+    def actual(p: Path) -> Path:
+        if not any(r in p.parents for r in roots) or os.path.lexists(p):
+            return p
+        with os.scandir(p.parent) as entries:
+            return next((Path(e.path) for e in entries if e.name.lower() == p.name.lower()), p)
+
+    for name in ("stat", "lstat"):
+        real = getattr(Path, name)
+        monkeypatch.setattr(Path, name, lambda self, _f=real, **k: _f(actual(self), **k))
+    return lambda folder: roots.add(folder.resolve())
+
+
+def _link(link: Path, target: Path, kind: str) -> None:
     try:
-        os.link(f, tmp_path / "d" / "CLIP.MP4")
+        if kind == "symlink":
+            link.symlink_to(target.name)
+        else:
+            os.link(target, link)
     except OSError:
-        pytest.skip("no hard links here")
-    assert config._probe_case(tmp_path / "d") is True
+        pytest.skip(f"no {kind}s here")
+
+
+def _scan_in_order(monkeypatch, *names: str) -> None:
+    """``os.scandir`` lists ``names`` first, in this order."""
+    real = os.scandir
+
+    @contextlib.contextmanager
+    def scandir(path):
+        with real(path) as entries:
+            rank = {n: i for i, n in enumerate(names)}
+            yield iter(sorted(entries, key=lambda e: rank.get(e.name, len(names))))
+
+    monkeypatch.setattr(config.os, "scandir", scandir)
+
+
+def test_probe_finds_a_case_insensitive_folder(tmp_path, folding_lookups):
+    d = tmp_path / "d"
+    write(d / "clip.mp4")
+    (tmp_path / "Empty").mkdir()
+    folding_lookups(tmp_path)
+    assert config._probe_case(d.resolve()) is True
+    assert config._probe_case((tmp_path / "Empty").resolve()) is True  # by its own name
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hard link"])
+def test_probe_finds_a_case_insensitive_folder_with_links(
+    tmp_path, monkeypatch, folding_lookups, kind
+):
+    d = tmp_path / "d"
+    _link(d / "alias.mp4", write(d / "clip.mp4"), kind)
+    folding_lookups(tmp_path)
+    for order in (("clip.mp4", "alias.mp4"), ("alias.mp4", "clip.mp4")):
+        with monkeypatch.context() as m:
+            _scan_in_order(m, *order)
+            assert config._probe_case(d.resolve()) is True
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hard link"])
+@pytest.mark.parametrize("names", [("clip.mp4", "CLIP.MP4"), ("CLIP.MP4", "clip.mp4")])
+@pytest.mark.parametrize("file_first", [True, False])
+def test_probe_is_not_fooled_by_a_link_in_the_other_case(
+    tmp_path, monkeypatch, case_sensitive_fs, kind, names, file_first
+):
+    """#1913: a link beside its file under a name that differs only in case is a second name."""
+    d = tmp_path / "d"
+    file, link = names
+    _link(d / link, write(d / file), kind)
+    _scan_in_order(monkeypatch, *(names if file_first else reversed(names)))
+    assert config._probe_case(d.resolve()) is False
+
+
+def test_probe_is_not_fooled_by_a_symlink_beside_the_folder(tmp_path, case_sensitive_fs):
+    d = tmp_path / "clips"
+    d.mkdir()  # empty: its own name tells
+    _link(tmp_path / "CLIPS", d, "symlink")
+    assert config._probe_case(d.resolve()) is False
+    assert config.folds_case(tmp_path / "CLIPS") is False
+
+
+def test_probe_looks_past_many_names_without_letters(
+    tmp_path, monkeypatch, case_sensitive_fs, folding_lookups
+):
+    """#1913: the folder's own name tells about its parent, so it is asked only when no entry
+    can tell, not when the first 100 have no letters."""
+    d = tmp_path / "123"
+    numbers = [write(d / str(i)).name for i in range(150)]
+    write(d / "clip.mp4")
+    _scan_in_order(monkeypatch, *numbers)
+    assert config._probe_case(d.resolve()) is False
+    folding_lookups(d)
+    assert config._probe_case(d.resolve()) is True
+
+
+@pytest.mark.parametrize("gone", ["clip.mp4", "CLIP.MP4"])
+def test_probe_takes_no_yes_from_a_link_deleted_meanwhile(
+    tmp_path, monkeypatch, case_sensitive_fs, gone
+):
+    """One of two hard links goes away between the look-up and the listing."""
+    d = tmp_path / "123"
+    _link(d / "CLIP.MP4", write(d / "clip.mp4"), "hard link")
+    _scan_in_order(monkeypatch, "clip.mp4")
+    real = os.listdir
+
+    def listdir(path):
+        (d / gone).unlink(missing_ok=True)
+        return real(path)
+
+    monkeypatch.setattr(config.os, "listdir", listdir)
+    assert config._probe_case(d.resolve()) is not True
+
+
+def test_probe_of_an_unreadable_folder_asks_its_own_name(tmp_path, case_sensitive_fs):
+    for name, answer in (("clips", False), ("123", None)):
+        d = tmp_path / name
+        write(d / "clip.mp4")
+        d.chmod(0)
+        try:
+            if os.access(d, os.R_OK):
+                pytest.skip("runs as root")
+            assert config._probe_case(d.resolve()) is answer
+        finally:
+            d.chmod(0o700)
 
 
 def test_probe_without_letters_is_unknown_and_walks_up(tmp_path, monkeypatch):
@@ -123,6 +244,18 @@ def test_case_sensitive_folder_keeps_two_spellings_apart(tmp_path, case_sensitiv
     write(tmp_path / "001_A.mp4", "A")
     write(tmp_path / "001_a.mp4", "a")
     assert config.path_key("001_A.mp4", tmp_path) != config.path_key("001_a.mp4", tmp_path)
+
+
+def test_a_linked_name_does_not_let_a_run_replace_an_unlisted_clip(
+    tmp_path, monkeypatch, case_sensitive_fs
+):
+    """#1913: the user's ``001_a.mp4`` was taken for the listed ``001_A.mp4``."""
+    _link(tmp_path / "readme", write(tmp_path / "README"), "hard link")
+    write(tmp_path / "001_A.mp4", "listed")
+    write(tmp_path / "001_a.mp4", "mine")
+    _scan_in_order(monkeypatch, "README")
+    with pytest.raises(FileExistsError, match=r"001_a\.mp4"):
+        planning.check_unlisted_clips(tmp_path, ["001_a.mp4"], ["001_A.mp4"])
 
 
 # -- swaps and clips --force on a case-insensitive folder ---------------------------------
