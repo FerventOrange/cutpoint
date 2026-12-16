@@ -104,7 +104,7 @@ def find_tool(name: str) -> str:
     if sys.platform != "win32":
         raise FFmpegNotFoundError(
             f"{name} not found. Install ffmpeg with your package manager (e.g. "
-            f"sudo apt install ffmpeg) or set CUTPOINT_{name.upper()}=/path/to/{name}."
+            f"sudo apt install ffmpeg; 6.1 or newer) or set CUTPOINT_{name.upper()}=/path/to/{name}."
         )
     local = os.environ.get("LOCALAPPDATA", "")
     roots = [
@@ -817,9 +817,18 @@ def clocked_mix(tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CL
     inputs up by sample count, so a track that starts later than another keeps its delay only
     when it is padded to the clock before the sum (#1724). No normalisation, so a game and a
     separate mic track both keep their level; the output pad is left open for the next filter."""
+    pads, ins = clocked_tracks(tracks, input_idx, clock)
+    return f"{pads}{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest"
+
+
+def clocked_tracks(
+    tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CLOCK
+) -> tuple[str, str]:
+    """Filters putting each of ``tracks`` of input ``input_idx`` on ``clock`` (:data:`AUDIO_CLOCK`),
+    and the pads they leave open, for the filter that joins them (``amix``, ``amerge``)."""
     pads = "".join(f"[{input_idx}:a:{i}]{clock}[ck{input_idx}_{i}];" for i in tracks)
     ins = "".join(f"[ck{input_idx}_{i}]" for i in tracks)
-    return f"{pads}{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest"
+    return pads, ins
 
 
 def mix_head(tracks: Sequence[int], input_idx: int = 0) -> str:
@@ -843,6 +852,66 @@ def ts_clock(info: MediaInfo) -> bool:
     """Whether ``info`` is of an MPEG-TS or MPEG-PS file, whose audio reads also read the video
     (:func:`video_clock_args`)."""
     return info.container.split(",")[0] in TS_CONTAINERS
+
+
+# Containers (ffprobe's format_name, first name) without an index of where each track starts:
+# a track whose first packet comes after the part of the file ffprobe reads (about 5.5 s late in
+# an MKV, sooner at a high bitrate) is reported to start with the file (#1878)
+UNSURE_START_CONTAINERS = ("matroska", "mpegts", "mpeg")
+# A track reported to start less than this (s) after the earliest one may really start later
+SAME_START_S = 0.1
+# Limit (s) of :func:`track_starts` for all tracks of a file together: ffprobe reads the whole
+# file for a track without any packet
+TRACK_STARTS_TIMEOUT_S = 5.0
+
+
+def track_starts(
+    info: MediaInfo, tracks: Sequence[int] | None = None
+) -> tuple[tuple[float, ...], bool]:
+    """:attr:`MediaInfo.astarts` of ``info`` with the true starts of its audio ``tracks`` (None:
+    all), and whether every read worked: in an MKV or MPEG-TS/PS, the first packet of each one
+    reported to start with the earliest is read (#1878), about 0.1 s per track. Nothing is read
+    for another container or fewer than two ``tracks``.
+
+    A track without packets, or not read because of an error or
+    :data:`TRACK_STARTS_TIMEOUT_S` (logged), counts as starting with the earliest track, so it
+    never looks late; when none could be read, the reported starts are returned."""
+    starts = info.astarts
+    picked = [i for i in (range(len(starts)) if tracks is None else tracks) if i < len(starts)]
+    if len(picked) < 2 or info.container.split(",")[0] not in UNSURE_START_CONTAINERS:
+        return starts, True
+    first = min(starts[i] for i in picked)
+    unsure = [i for i in picked if starts[i] - first < SAME_START_S]
+    read: dict[int, float] = {}
+    complete = True
+    deadline = time.monotonic() + TRACK_STARTS_TIMEOUT_S
+    for i in unsure:
+        try:
+            data = ffprobe_json(
+                info.path,
+                entries="packet=pts_time",
+                streams=f"a:{i}",
+                options=("-read_intervals", "%+#1"),
+                timeout=max(0.0, deadline - time.monotonic()),
+            )
+        except (FFmpegError, OSError) as err:
+            logger.warning(
+                "%s: could not read where audio track %d starts; using the reported start: %s",
+                info.path.name,
+                i + 1,
+                err,
+            )
+            complete = False
+            break  # the next one would fail too, or has no time left
+        pts = _number(next(iter(data.get("packets") or []), {}).get("pts_time"))
+        if pts is not None:
+            read[i] = pts - info.fstart
+    if not read:
+        return starts, complete
+    known = {i: starts[i] for i in picked if i not in unsure} | read
+    early = min(known.values())
+    true = tuple(known.get(i, early) if i in picked else s for i, s in enumerate(starts))
+    return true, complete
 
 
 def video_clock_args(duration: float | None = None) -> list[str]:
@@ -2753,13 +2822,17 @@ def decode_tracks(
     Raises:
         FFmpegError: If ffmpeg exits non-zero or times out.
     """
+    # Each track goes on the container's clock first: ``amerge`` lines its inputs up by sample
+    # count, so a track that starts later would be compared shifted (#1761).
+    clocks, _ = clocked_tracks(range(streams))
     rows = "".join(
-        f"[0:a:{i}]aformat=sample_fmts=s16:sample_rates={sr}:channel_layouts=mono[t{i}];"
+        f"[ck0_{i}]aformat=sample_fmts=s16:sample_rates={sr}:channel_layouts=mono[t{i}];"
         for i in range(streams)
     )
     merge = "".join(f"[t{i}]" for i in range(streams)) + f"amerge=inputs={streams}[a]"
     args = ["-hide_banner", "-v", "error", "-ss", f"{start:.3f}", "-i", str(path)]
-    args += ["-t", f"{duration:.3f}", "-vn", "-filter_complex", rows + merge, "-map", "[a]"]
+    graph = clocks + rows + merge
+    args += ["-t", f"{duration:.3f}", "-vn", "-filter_complex", graph, "-map", "[a]"]
     proc = _exec("ffmpeg", [*args, "-f", "s16le", "-"], timeout, path)
     if proc.returncode != 0:
         code = exit_code(proc.returncode)

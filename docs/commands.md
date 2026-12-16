@@ -348,7 +348,7 @@ every analysis the UI starts, a first one or "Analyze again", uses it (ticked sa
 `vision: true`, passed as `--vision`; unticked removes the key, so no flag is passed and the
 footage check of `--style auto` runs; a hand-set `false` passes `--no-vision`; 360 analyses never rate frames), and it is the default of `analyze` and `edit` on
 the command line. A hosted Vision provider gets frames and the speech in each moment only after "Allow vision requests" in
-the tab; saving never grants it. The UI has no per-run vision checkbox. "Analyze again" keeps
+the tab; saving never grants it. "Look closer with vision during the analysis" in the Analyze dialog changes it for one run. "Analyze again" keeps
 the Ollama model, URL and vision-top the last analysis recorded.
 
 Unsaved role selections and API-key drafts survive tab switches; reload the page to discard them
@@ -389,7 +389,9 @@ Cutpoint wrote is deleted: the result files (`highlights.json`, `transcript.txt`
 hidden temporary and resume folders, and in each clips folder the clips its `manifest.json` lists
 with their `.srt` and the manifest. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
-is or holds a source video of any project; the project folder is removed only once it is empty. A
+is or holds a source video of any project. A final or a clips folder with a video that another
+project finds in its source folder stays too. Previews in `ui/` go, unless a project recorded them
+as a source. The project folder is removed only once it is empty. A
 symlink or junction is never followed, and your source videos are never touched. The files go to
 the Recycle Bin / Trash. On Windows Cutpoint first checks that the Recycle Bin of the drive will
 keep them (a fixed drive that is not a `subst` drive, not set to delete at once, big enough for the largest item); in a
@@ -544,7 +546,7 @@ are blank or 0 and Smart edges is off (extend would have nothing to do); the too
 
 **One-Click Edit** (marked Experimental: it picks and joins moments without your review) has the presets Highlights, Montage, Clips and Funny moments. Make runs
 `cutpoint edit --kind <preset>` in the project's own style, with the Vertical and Compress Audio
-Peaks choices and the vision choice from the Models tab. Clips go to `clips` and the video to
+Peaks choices, the vision choice from the Models tab and the description the analysis recorded (`--context`); "Look closer with vision" chosen for one analysis is not repeated. Clips go to `clips` and the video to
 `final.mp4` (`clips_vertical` and `final_vertical.mp4` when vertical), with the `<name>-final`
 copy next to it; that export becomes the current one. If earlier clips exist,
 a second run asks before replacing them and passes `--force` only when you confirm. The presets
@@ -572,22 +574,43 @@ The dialog starts with what the project's analysis used, as `highlights.json` re
 model only when it is not the default), so "Analyze again" repeats it unless you change it. It
 keeps a recorded `--recover` the same way. `highlights.json` does not record `--skip`, so the UI
 keeps it in `ui/analysis.json` for that analysis only; after a command-line re-run it starts
-unticked. Show every video to the vision model can be changed only while the analysis runs in the Auto style (the project's, or the one the style button switches to); it starts ticked when the analysis recorded `settings.vision_detect_all`, unticked for an Auto analysis without it, and before any Auto analysis as [`vision_detect_all`](configuration.md#vision_detect_all) in `config.json` says. An Auto analysis always passes it explicitly, as `--vision-detect-all` or `--no-vision-detect-all`. 360 projects have no Analysis options (`360 analyze` takes none of these flags).
+unticked. Show every video to the vision model can be changed only while the analysis runs in the Auto style (the project's, or the one the style button switches to); it starts ticked when the analysis recorded `settings.vision_detect_all`, unticked for an Auto analysis without it, and before any Auto analysis as [`vision_detect_all`](configuration.md#vision_detect_all) in `config.json` says. An Auto analysis always passes it explicitly, as `--vision-detect-all` or `--no-vision-detect-all`. It cannot be changed, and does nothing, in a run with `--no-vision` (below); the project's choice is kept in `ui/analysis.json`, so the next dialog and One-Click Edit use it as before. 360 projects have no Analysis options (`360 analyze` takes none of these flags).
 
-**Refine** is a block of the same dialog, below the options. Each control starts its own job,
-not an analysis:
+Above the options, for every style, are two more choices for the analysis, also before the first one:
+
+| Control | CLI flag |
+|---|---|
+| Describe the footage | `--context=<text>` (none when empty) |
+| Look closer with vision during the analysis | `--vision`; unticked `--no-vision` when [`vision`](configuration.md#vision) is set in `config.json`, else no flag |
+
+The note below the vision box says what the run does. `--no-vision` also turns off the footage check
+of `--style auto`, Show every video to the vision model and the vision calls that read a game's HUD;
+only crash detection can still ask a vision model, for its activity profile. With no flag, only the
+rating is off.
+
+Analyze keeps the description with the project (in `ui/meta.json`; Cancel discards the edit; a job
+that does not start leaves a changed text in the dialog until Cancel, a page reload or another
+recorded description), and
+"Analyze footage" uses it too. A changed one takes effect with the next analysis. A description
+recorded later on the command line (`crashes --context`) replaces it. The vision box is for one
+run: it always starts as `vision` in `config.json` says, so unticked unless that is `true`. Ticking
+it grants no consent: a hosted Vision model, or an Ollama on another computer, still needs it in the
+Models tab, and without it the rating is skipped with a `vision_consent_needed` warning in the job's
+log. 360 projects have neither (a note says so).
+
+**Refine without analyzing again** is a block of the same dialog, below the options (not when the
+style button opened it). Each button starts its own job, not an analysis:
 
 | Control | CLI command |
 |---|---|
-| Describe the footage + Apply | [`crashes`](#crashes) `<project> --context=<text>` |
+| Apply description | [`crashes`](#crashes) `<project> --context=<text>` |
 | Look closer with vision | [`events`](#events) `<project>` |
 
 Both are off until the project has been analyzed, and in Cutpoint lite (the reason is shown).
-Describe the footage shows only where the analysis runs the crash step: an action, sport or
+Apply description shows only where the analysis runs the crash step: an action, sport or
 action-cam style, footage that Auto detection chose as action-cam, action or general, or sources with
 camera telemetry (the analysis wrote `crashes.json`); before the first analysis, no style or
-Auto. It is filled with the
-description `activity.json` holds and needs text to apply (there is no reset). Look closer with
+Auto. It needs text to apply (there is no reset), and keeps it for the next analysis. Look closer with
 vision is off for 360 projects. A `vision_consent_needed`, `vision_unavailable`, `vlm_unavailable` or
 `context_not_applied` (the description was not used) warning of the run is shown as a note in the job's log. A cancelled run is offered as **Resume crash detection**
 or **Resume closer look**.
@@ -596,7 +619,8 @@ API: the clips job accepts the new fields (also `crop`, `size` and `audio_fade`)
 job `fade_dur` and `audio_fade` (`fade_dur` is refused with the Cut transition), `POST /api/projects/<id>/jobs` takes the new `extend` and `edit` actions,
 and the project view reports `preset_problem` (why the presets are off) and `preset_taken` (the
 earlier clips a second Make would replace). The analyze job takes `model`, `language`,
-`max_candidates`, `must_include_crash`, `no_scenes`, `recover` and `skip` (a list); a field it
+`max_candidates`, `must_include_crash`, `no_scenes`, `recover`, `skip` (a list), `context` (the
+description) and `vision` (`true` or `false` for this run; not sent: as `config.json` says); another field it
 does not send keeps what the analysis used, which the project view reports as `analyze_options`
 (with `must_include_crash_default`, the style's value, `null` for 360 projects).
 
@@ -1251,7 +1275,7 @@ one of them is refused.
 | `--keep-clips` / `--no-keep-clips` | Keep the clips in `clips` (default). `--no-keep-clips` exports them into a temporary folder in the project, as [`assemble <project>`](#assemble-from-a-project) does, and removes it after the join (after a failure or Ctrl+C too): the project gets `final.mp4`, `final.srt` and the `<name>-final` copies, and an existing clips folder is not touched. Refused (exit 2) with `--kind clips`, a timeline `--format` or `--force` |
 | `--format mp4\|fcpxml\|otio` | As on [`assemble`](#assemble): `mp4` (default) makes the final video; `fcpxml` or `otio` writes only that timeline, referencing the kept clips, and copies it to `<name>-final.fcpxml` or `.otio` |
 | `--events` | Also run [`events`](#events) with its defaults, without the layers of the `--skip` steps, to re-rank the moments. Needs the `events` extra and `cutpoint setup`; checked before the analysis |
-| `--vision` / `--no-vision` | As on `analyze`: rate the default edit and the moments below its cut with Ollama, or not. Default: [`vision`](configuration.md#vision) in `config.json`, else off. With `--style auto` they also govern the footage check of unsure sources and camera footage without telemetry (see [detect](#detect)): on unless `--no-vision` or `"vision": false`; `--vision` also warns of a missing consent. `--no-vision` or `"vision": false` also turns off the gameplay HUD map, the overlay layer and the gameplay feed labels: no new frames go to a vision model for them, each logs an INFO line, the analysis falls back to OCR and pixel rules, and the HUD presets and overlay events found earlier are kept (the VLM layer of `events` is unchanged). Recorded as `settings.vision_off: true` in `highlights.json` (only when vision is off); `events`, `edit --events`, `resume` and `rerank --analyze` follow it. |
+| `--vision` / `--no-vision` | As on `analyze`: rate the default edit and the moments below its cut with Ollama, or not. Default: [`vision`](configuration.md#vision) in `config.json`, else off. With `--style auto` they also govern the footage check of unsure sources and camera footage without telemetry (see [detect](#detect)): on unless `--no-vision` or `"vision": false`; `--vision` also warns of a missing consent. `--no-vision` or `"vision": false` also turns off the gameplay HUD map and the gameplay feed labels: no new frames go to a vision model for them, each logs an INFO line, the analysis falls back to OCR and pixel rules, and the HUD presets found earlier are kept (the VLM layer of `events` is unchanged). A later `events --layers overlay` then reads no new frames either (`settings.vision_off`), and overlay events found earlier are kept. Recorded as `settings.vision_off: true` in `highlights.json` (only when vision is off); `events`, `edit --events`, `resume` and `rerank --analyze` follow it. |
 | `--vision-top N`, `--ollama-url`, `--ollama-model` | As on [`analyze`](#analyze): the most moments sent to vision, and the Ollama server and model (also for the VLM layer of `--events`); an invalid port in `--ollama-url` exits 2 (`bad_args`) |
 | `--context TEXT` | As on [`analyze`](#analyze): what the footage is, in the user's words, for the footage question of `--style auto`, the crash step's activity profile and the vision rating, dialogue and `--events` VLM prompts; recorded as `settings.context` |
 | `--skip STEP ...` | As on [`analyze`](#analyze): leave out `reactions`, `keyframes`, `crashes` and/or `dialogue`. Give it after the input paths |
@@ -1290,7 +1314,7 @@ A fresh run into an existing project reads the ids from the current `highlights.
 | `--out DIR` | Project folder. Default: `<projects>\<name>`: a file's name without extension, or the folder's full name (`.` resolved; `project` for a drive root); for several inputs, their common parent folder's name |
 | `--exclude GLOB` | Skip files whose name or path matches (case-insensitive, repeatable) |
 | `--recursive` / `--no-recursive` | Search sub-folders of folder inputs (default: no). A folder whose full path matches `--exclude` (`*/Captures/*` or `*/Captures/`) is skipped completely |
-| `--vision` / `--no-vision` | Rate the default edit and the moments below its cut with the [`vision_assistant`](configuration.md#vision_assistant) model (Ollama by default), on their frames and, except for `action-cam`, the speech in them, or not. Default: [`vision`](configuration.md#vision) in `config.json`, else off for every style; `--no-vision` skips it when `config.json` turns it on. With `--style auto` they also govern the footage check of unsure sources and camera footage without telemetry (see [detect](#detect)): on unless `--no-vision` or `"vision": false`; `--vision` also warns of a missing consent. `--no-vision` or `"vision": false` also turns off the gameplay HUD map, the overlay layer and the gameplay feed labels: no new frames go to a vision model for them, each logs an INFO line, the analysis falls back to OCR and pixel rules, and the HUD presets and overlay events found earlier are kept (the VLM layer of `events` is unchanged). Recorded as `settings.vision_off: true` in `highlights.json` (only when vision is off); `events`, `edit --events`, `resume` and `rerank --analyze` follow it. See **Vision rating** below |
+| `--vision` / `--no-vision` | Rate the default edit and the moments below its cut with the [`vision_assistant`](configuration.md#vision_assistant) model (Ollama by default), on their frames and, except for `action-cam`, the speech in them, or not. Default: [`vision`](configuration.md#vision) in `config.json`, else off for every style; `--no-vision` skips it when `config.json` turns it on. With `--style auto` they also govern the footage check of unsure sources and camera footage without telemetry (see [detect](#detect)): on unless `--no-vision` or `"vision": false`; `--vision` also warns of a missing consent. `--no-vision` or `"vision": false` also turns off the gameplay HUD map and the gameplay feed labels: no new frames go to a vision model for them, each logs an INFO line, the analysis falls back to OCR and pixel rules, and the HUD presets found earlier are kept (the VLM layer of `events` is unchanged). A later `events --layers overlay` then reads no new frames either (`settings.vision_off`), and overlay events found earlier are kept. Recorded as `settings.vision_off: true` in `highlights.json` (only when vision is off); `events`, `edit --events`, `resume` and `rerank --analyze` follow it. See **Vision rating** below |
 | `--vision-top N` | The most moments sent to vision, those closest to the cut first. Default: the edit's moments (not must-include ones) plus max(2, 30% of its moments) below its cut, at most 24 |
 | `--ollama-url`, `--ollama-model` | Defaults: `vision_assistant.url` (Vision role `ollama`) / `OLLAMA_HOST` / `ollama_url` / `http://127.0.0.1:11434`, and `CUTPOINT_VISION_MODEL` / `vision_assistant.model` (Vision role `ollama`) / `qwen3.5:9b` (`qwen3-vl:8b`, the earlier default, still works with `--ollama-model qwen3-vl:8b`). With a [`vision_assistant`](configuration.md#vision_assistant) of any provider other than `ollama` in `config.json`, the frames (here and for `360 director --vl-check`) go to that provider instead: an API (`anthropic`, `openai`, `xai`, with your API key) or a subscription (`claude-code`, `codex`, `antigravity`), once you agreed to it in the Models tab ("Allow vision requests"), unless you give `--ollama-url` and/or `--ollama-model`: then that Ollama is used instead (a flag left out takes its default) and nothing goes to the hosted provider. An Ollama URL that is not this machine (`localhost` or a loopback address, except on the Cutpoint proxy's port) needs that Vision consent too; without it vision is skipped with a WARNING (`vision_consent_needed`). An `--ollama-url` with an invalid port (such as `myhost:99999`) exits 2 with `bad_args`; a bad port in `OLLAMA_HOST`, `ollama_url`, the Models-tab Vision URL (`vision_assistant.url`) or the AI Chat Ollama URL only skips the step. The URL is recorded as `settings.ollama_url` in `highlights.json` (and in `progress.json`) without a login (`user:password@`): a re-analysis, `events`, `rerank --analyze` or `cutpoint resume` takes the login from `OLLAMA_HOST` or an Ollama URL in `config.json` naming the same scheme, host and port, else give `--ollama-url` with it again; an Ollama that answers 401 or 403 skips vision with a WARNING. The window prompts of the `events` VLM layer name the source file only for a model on this machine; a hosted provider or an Ollama on another machine gets `source N` |
 | `--model NAME` | Whisper model. Default `medium` on CUDA, `small` on CPU |
@@ -1487,7 +1511,7 @@ the transcription starts. Any other value, or unset: as described above.
 |---|---|
 | `transcribe` | Whisper transcription, scoring and scene detection |
 | `reactions` | PANNs sound events (laughter, screams, cheering). Also the voice layer when `crashes` will run |
-| `keyframes` | Game HUD text (OCR). For `gaming` and `funny`, HUD region discovery runs when no preset matches the game; the vision model, when it answers, points at the HUD (kill feed, score, banners, replay marker; OCR confirms each) and labels the regions it proposes, and tops up an installed discovered preset that has no `discovery.hud_map` yet, once ([Game streams](workflows/game-streams.md#hud-presets)). For `action`, `action-cam` and `sport`, the CLIP visual layer, with a CUDA GPU; without one, a light frame index for the AI Chat only (CLIP ViT-L/14 on the CPU, centre crop, one frame every ~10 s plus a few per candidate, its own cache file; an INFO line gives the estimate, about 1 s per frame plus model load on a desktop CPU; `--skip keyframes` skips it; it never affects ranking, `rerank` or `clips`, and `rerank` asks no `needs_analyze` for its absence; a later full index replaces it; out of memory while building it gives a WARNING and a `step_failed` warning and `analyze` continues); with `--visual-index` that layer runs for `gaming`, `funny` and `commentary` too (frame embeddings for the AI Chat's visual search, no effect on ranking). For `sport`, `action`, `action-cam` and `commentary` it also runs the `overlay` layer of [`events`](#events) (scoreboards, gauges, lower-thirds), so `commentary` footage now has a keyframes step even without `--visual-index` |
+| `keyframes` | Game HUD text (OCR). For `gaming` and `funny`, HUD region discovery runs when no preset matches the game; the vision model, when it answers, points at the HUD (kill feed, score, banners, replay marker; OCR confirms each) and labels the regions it proposes, and tops up an installed discovered preset that has no `discovery.hud_map` yet, once ([Game streams](workflows/game-streams.md#hud-presets)). For `action`, `action-cam` and `sport`, the CLIP visual layer, with a CUDA GPU; without one, a light frame index for the AI Chat only (CLIP ViT-L/14 on the CPU, centre crop, one frame every ~10 s plus a few per candidate, its own cache file; an INFO line gives the estimate, about 1 s per frame plus model load on a desktop CPU; `--skip keyframes` skips it; it never affects ranking, `rerank` or `clips`, and `rerank` asks no `needs_analyze` for its absence; a later full index replaces it; out of memory while building it gives a WARNING and a `step_failed` warning and `analyze` continues); with `--visual-index` that layer runs for `gaming`, `funny` and `commentary` too (frame embeddings for the AI Chat's visual search, no effect on ranking). The `overlay` layer of [`events`](#events) (scoreboards, gauges, lower-thirds) is off by default and not part of this step; `commentary` footage has no keyframes step without `--visual-index` |
 | `crashes` | Action-cam footage only (telemetry found, or style `action-cam`, `action` or `sport`) |
 | `dialogue` | A text model reads the whole transcript and marks talk worth keeping. Open-list styles only (`gaming`). See [Dialogue reader](#dialogue-reader) |
 | `ranking` | Re-ranks the candidates with the events, after leaving out those in HUD menu time ([game streams](workflows/game-streams.md)); `highlights.json`, `events.json`, `events.txt` and the other result files are written after the last step |
@@ -1765,10 +1789,10 @@ The footage `events` reads is the one `highlights.json` names (`settings.inputs`
 | `voice` | Wind-robust speech and laughter (Silero VAD + PANNs) |
 | `visual` | CLIP frame embeddings, person detection, beauty and group scores |
 | `crash` | Runs `cutpoint crashes` (action-cam projects) |
-| `overlay` | On-screen overlays of footage that is not gameplay: the vision model points at a scoreboard (`sport`, `action`), speed or altitude gauges (`action`, `sport`, `action-cam`) or lower-thirds (`commentary` only), and OCR confirms and reads them (when the OCR of the whole frame misses the text, such as score digits in boxes of their own, it reads a crop of the marked box). Confirmed changes add at most 3 points to a moment through the existing scoring: a scoreboard change 3, a gauge peak 2, a lower-third 1. It only boosts: the vision model never scores on its own. Scoreboards count increases only (a drop is a reset; steps of 1 to 6, or a larger jump that holds such as tennis 0, 15, 30, 40; up to 3 digits; a one-box score such as `2-1` is read as two numbers; clocks inside a scoreboard and a trailing minute mark such as `65'` are ignored; sides stacked in rows are read per row); gauges accept thousands separators, and a gauge drawn with other numbers (a heading, scale marks) is read on its tallest changing number; a lower-third is a line of words that comes on screen, also inside a band whose title or headline stays; a line that only takes turns with another (a rotating headline) is no lower-third. Results are cached. A hosted Vision model is used only under the Vision consent and gets no file paths. For gameplay styles it reads nothing; in Cutpoint lite, with `--no-vision` or without a vision model it reads no new frames, and overlay events an earlier run found with vision are kept (cached per source) and still count. A failure gives a WARNING and a `step_failed` warning, and the run goes on without it. A summary is recorded as `settings.overlays` in `highlights.json` (`v`, `kinds`, `model`, `calls`, `events`, `confirmed`, and `skipped` with the reason when it read nothing: earlier events kept, vision off, no vision client or no vision consent) |
+| `overlay` | Off by default (it runs only with `--layers overlay`; `analyze`, `edit` and `rerank --analyze` never run it; `resume` runs it only when the interrupted command was `events --layers overlay`): on-screen overlays of footage that is not gameplay: the vision model points at a scoreboard (`sport`, `action`), speed or altitude gauges (`action`, `sport`, `action-cam`) or lower-thirds (`commentary` only), and OCR confirms and reads them (when the OCR of the whole frame misses the text, such as score digits in boxes of their own, it reads a crop of the marked box). Confirmed changes add at most 3 points to a moment through the existing scoring: a scoreboard change 3, a gauge peak 2, a lower-third 1. In `action-cam` projects gauges are recorded but add no points. It only boosts: the vision model never scores on its own. Scoreboards count increases only (a drop is a reset; steps of 1 to 6, or a larger jump that holds such as tennis 0, 15, 30, 40; up to 3 digits; a one-box score such as `2-1` is read as two numbers; clocks inside a scoreboard and a trailing minute mark such as `65'` are ignored; sides stacked in rows are read per row); gauges accept thousands separators, and a gauge drawn with other numbers (a heading, scale marks) is read on its tallest changing number; a lower-third is a line of words that comes on screen, also beside a title or headline that stays: at most 50 characters, its centre below 60% of the frame height, at least 2% of that height tall, at most 2 lines of words in the marked box at once, and no full card of text (3 or more lines of words on the rest of the frame); a line that only takes turns with another (a rotating headline) is no lower-third. Results are cached; `stats.overlays.ocr_calls` in `events.json` counts this run's OCR calls (`samples`, `crops`, `reads`, `frames`: the whole frames checked for a card), without reads reused because the picture did not change. A hosted Vision model is used only under the Vision consent and gets no file paths. For gameplay styles it reads nothing; in Cutpoint lite, with `--no-vision`, without a vision model, or when the layer is not asked for it reads no new frames, and overlay events an earlier run found with vision are kept (cached per source) and still count in `analyze`, `events`, `rerank` and `resume`. A failure gives a WARNING and a `step_failed` warning, and the run goes on with the overlay events found earlier. A summary is recorded as `settings.overlays` in `highlights.json` (`v`, `kinds`, `model`, `calls`, `events`, `confirmed`, `not_read` with each source left out while the layer itself ran: `why`, and `kept`, its earlier events that still count; and `skipped` with the reason when it read nothing: not run, earlier events kept, vision off, no vision client, no vision consent, no vision model answers, no answer, too few answers, no sample frames or failed; `events` counts the kept events too) |
 | `vlm` | The shared vision model describes candidate windows from frames, the transcript and the other layers' hints (no audio is sent): Ollama with `qwen3.5:9b` (`CUTPOINT_VISION_MODEL` changes it), or the hosted (API or subscription) Vision model of the Models tab in `cutpoint ui` ([`vision_assistant`](configuration.md#vision_assistant)) once you allowed vision requests there. If the model does not answer, the layer keeps its cached descriptions; without the Vision consent for the provider it uses none of them and warns (`vision_consent_needed`) |
 
-Default layers: `audio ocr overlay vlm`; action-cam projects: `audio voice visual crash overlay vlm`.
+Default layers: `audio ocr vlm`; action-cam projects: `audio voice visual crash vlm`. `overlay` is off by default: `analyze`, `edit` and `rerank --analyze` never run it, and `--layers overlay` is how to ask for it; `resume` runs it only when the interrupted command was `events --layers overlay`. Overlay events found earlier are kept without it and still count. After a run with only `--layers overlay`, `rerank` to another style may ask for `--analyze`; the overlay events are kept.
 
 | Option | Meaning |
 |---|---|
@@ -2145,8 +2169,8 @@ into a clip renamed during review are read from its manifest entry, matched by s
   keyframes. Clips exported before that, AMF exports or clips added by hand use the keyframes
   they have, so more of them is re-encoded. The whole video is re-encoded as before, with one
   INFO line giving the reason, when the clips differ in codec, size, frame rate, colour tags
-  or encoder settings, are not constant frame rate, or would need more than 60% re-encoded
-  anyway.
+  or encoder settings, carry a rotation tag, are not constant frame rate, or would need more
+  than 60% re-encoded anyway.
   `CUTPOINT_FADE_COPY=0` always re-encodes the whole video.
 - `--audio-transition cut|crossfade` sets the audio join separately. Default: it follows
   `--transition` (`cut` gives `cut`, `fade` gives `crossfade`). `--transition cut
@@ -2400,8 +2424,8 @@ or transcript; a source without a full scene pass when scene detection is on and
 weighs scene cuts (or the source is longer than 30 min); a source with nothing cached (no
 loudness, transcript or scene cuts) or no recorded length; an event layer the style's footage
 category runs (such as the crash and visual layers of `action`) that the project's
-`events.json` lacks, or an overlay layer that never looked for the style's overlays (such as
-`sport` after `gaming`; one that looked and read none, without a vision model, counts). The
+`events.json` lacks. The overlay layer is off by default, so a style with overlays needs no
+analyze for it; overlay events found earlier still count. The
 `ERROR` line names what is missing and the command to run (for an offline source: reconnect
 the footage first; with nothing else missing, rerank again).
 `--analyze` runs it in that case: analyze again with the recorded inputs and settings and the

@@ -51,18 +51,20 @@ import contextlib
 import logging
 import math
 import os
+import re
 import shutil
 import tempfile
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import cache as memo
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from cutpoint import cache, folders, jsonout
+from cutpoint import cache, folders, jsonout, state
 from cutpoint.dsp import gauss_smooth
 from cutpoint.encode import (
     A_FMT,
@@ -526,6 +528,21 @@ def _write_commands(
     return file
 
 
+@state.register_cache
+@memo
+def hstack_cuts_last_frame() -> bool:
+    """True if this ffmpeg's ``hstack`` ends its stream where the last frame starts (seen up to
+    7.1, not in 9.0.2), so that the ``fps`` after it drops that frame (#1899)."""
+    # Two frames at 10 fps are four at 20 fps when the last one keeps its length.
+    graph = "color=s=16x16:r=10:d=0.2,split[a][b];[a][b]hstack,fps=20"
+    args = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", graph, "-f", "framemd5", "-"]
+    try:
+        frames = len(re.findall(r"(?m)^0,", run(args, timeout=30)))
+    except FFmpegError:
+        return False
+    return 0 < frames < 4
+
+
 def _ffmpeg_runs(
     clip: X3Clip,
     src: RenderSource,
@@ -571,9 +588,10 @@ def _ffmpeg_runs(
         f"v360@cam={v360_in}:output=flat:{rot}:h_fov={init['h_fov']:.3f}:"
         f"v_fov={init['v_fov']:.3f}:w={fmt.width}:h={fmt.height}:interp=line"
     )
+    # fps before scale: after it, ffmpeg 7.1 drops the last frame (#1899)
     body = (
-        f"{sendcmd}{v360},setpts=PTS-STARTPTS,scale={in_range}out_range=tv,"
-        f"setsar=1,fps={fmt.fps}:round=down,{chain + ',' if chain else ''}format=yuv420p"
+        f"{sendcmd}{v360},setpts=PTS-STARTPTS,fps={fmt.fps}:round=down,"
+        f"scale={in_range}out_range=tv,setsar=1,{chain + ',' if chain else ''}format=yuv420p"
     )
     # One GPU decoder for every input, or the CPU: the probed one fits the GPU found here, and
     # only 8-bit H.264 without a display rotation (see gpu_pass_for) is decoded on a VAAPI GPU.
@@ -616,13 +634,16 @@ class _Runs:
 
     def stack_for(self, dec: HwDecoder | None) -> str:
         """The inputs joined for v360; VAAPI frames are downloaded first (CUDA and CPU ones
-        are not)."""
+        are not). Where hstack cuts the last frame, a held copy of it takes the cut (#1899);
+        elsewhere the copy would show when the span runs past the end of the picture."""
         dl = gpu_chain(dec, None)
         if not (self.src.projection == "dfisheye" and len(self.src.inputs) == 2):
             return f"[0:V]{dl}," if dl else "[0:V]"
+        hold = "tpad=stop=1:stop_mode=clone," if hstack_cuts_last_frame() else ""
+        stack = f"hstack=inputs=2,{hold}"
         if not dl:
-            return "[0:V][1:V]hstack=inputs=2,"
-        return f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]hstack=inputs=2,"
+            return f"[0:V][1:V]{stack}"
+        return f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]{stack}"
 
     def args_for(
         self, enc: VideoEncoder, dec: HwDecoder | None, dst: Path, prog: Path | None = None

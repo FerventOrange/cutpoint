@@ -1474,6 +1474,125 @@ def test_a_fit_after_a_tighten_of_exact_pieces_names_exact_clips() -> None:
     assert "(the rest would cut into exact clips)" in line, line
 
 
+def test_a_fit_names_speech_besides_exact_clips_when_a_plain_clip_kept_its_seconds_for_it() -> None:
+    """#1805: an exact 35 s clip, a plain 3 s clip inside one long word (no pause to cut at) and
+    a plain 10 s clip: the line names speech as well as exact clips, not exact clips alone."""
+    rows = [
+        {"id": "ex", "source": A, "start": 10.0, "end": 45.0, "label": "ex", "exact": True},
+        {"id": "p3", "source": A, "start": 100.0, "end": 103.0, "label": "p3"},
+        {"id": "p10", "source": A, "start": 200.0, "end": 210.0, "label": "p10"},
+    ]
+    talk = [word(10.0, 45.0), word(95.0, 108.0)]
+    talk += [word(195.0 + 2 * k, 196.5 + 2 * k) for k in range(10)]
+    cands = [{**rows[0], "score": 50.0}]  # the plain clips have no score: none is removed
+    out = fit(rows, 20.0, cands, Planner({A: talk}))
+    assert out.error is None, out.error
+    assert next(r for r in out.after if r["id"] == "p3") == rows[1]  # left uncut
+    line = out.adjustments[0]
+    assert "exact clips" in line and " or speech)" in line, line
+
+
+def _running(start: float, end: float) -> list[dict[str, Any]]:
+    """Invented running speech from ``start`` to ``end``: 0.4 s words, 0.05 s apart."""
+    return [word(round(start + 0.45 * k, 2), round(start + 0.45 * k + 0.4, 2)) for k in range(
+        int((end - start) / 0.45)
+    )]  # fmt: skip
+
+
+def _speech_world(kind: str) -> tuple[list[dict], Planner]:
+    """An exact 35 s clip and plain clips p3 (3 s) and p10 (10 s); ``kind`` sets what is around
+    them: ``running`` speech over both, ``long`` words over both, ``half`` a silent head then one
+    word over the rest of p10 (the 38 s case: p10 gives up part of its seconds), ``event`` no
+    words and a cheering event in p3."""
+    rows = [
+        {"id": "ex", "source": A, "start": 10.0, "end": 45.0, "label": "ex", "exact": True},
+        {"id": "p3", "source": A, "start": 100.0, "end": 103.0, "label": "p3"},
+        {"id": "p10", "source": A, "start": 200.0, "end": 210.0, "label": "p10"},
+    ]
+    if kind == "half":
+        return [rows[0], rows[2]], Planner({A: [word(204.0, 230.0)]})
+    if kind == "event":
+        return rows, Planner({A: []}, {A: [(100.5, 102.0, "event")]})
+    if kind == "long":
+        return rows, Planner({A: [word(95.0, 108.0), word(195.0, 215.0)]})
+    return rows, Planner({A: _running(95.0, 108.0) + _running(195.0, 215.0)})
+
+
+@pytest.mark.parametrize(
+    ("kind", "scored", "seconds", "speech"),
+    [
+        ("running", (), 20.0, True),  # the clips blocked by speech are cut by nothing
+        ("half", (), 38.0, True),  # p10 gives up only part of its seconds
+        ("long", ("p10",), 20.0, True),  # p10 removed, p3 left whole: no shorten is possible
+        ("event", (), 20.0, False),  # an event kept p3, not speech
+    ],
+)
+def test_a_fit_names_speech_where_it_kept_a_plain_clip_and_not_where_an_event_did(
+    kind: str, scored: tuple[str, ...], seconds: float, speech: bool
+) -> None:
+    """#1805: speech joins exact clips in the line when a plain clip came short of its seconds
+    for it (a clip cut only in part, clips removed with no shorten left included), and is not
+    named when no word is there to blame."""
+    rows, planner = _speech_world(kind)
+    cands = [
+        {**r, "score": 50.0 if r.get("exact") else 5.0} for r in rows if r["id"] in ("ex", *scored)
+    ]
+    out = fit(rows, seconds, cands, planner)
+    assert out.error is None, out.error
+    line = out.adjustments[0]
+    assert "exact clips" in line, line
+    assert ("speech" in line) is speech, line
+
+
+def test_a_fit_that_cuts_nothing_names_speech_besides_exact_clips() -> None:
+    """#1805: both plain clips lie in one long word and have no score: the error names speech."""
+    rows, planner = _speech_world("long")
+    out = fit(rows, 20.0, [{**rows[0], "score": 50.0}], planner)
+    assert out.error is not None
+    assert "exact clips or speech)" in out.error, out.error
+
+
+@pytest.mark.parametrize(
+    ("clips", "talk", "events", "seconds", "speech"),
+    [
+        # a smaller shorten lands, a larger one found a word in the way
+        (((100.0, 115.0),), [(108.0, 117.0)], [], 25.0, True),
+        (((100.0, 115.0),), "running", [], 27.6, True),
+        # the halved try that cuts nothing is no reason: the event kept the clip
+        (((100.0, 103.0),), [(102.8, 103.2)], [(99.0, 102.5, "event")], 36.0, False),
+        # the clip ends past its only word, held by the event alone
+        (
+            ((100.0, 110.0), (150.0, 153.0)),
+            [(100.56, 104.73)],
+            [(105.56, 110.58, "event")],
+            37.5,
+            False,
+        ),
+    ],
+    ids=["larger-try-blocked", "running-words", "halved-try-event", "word-already-cut-past"],
+)
+def test_a_fit_names_speech_by_what_stops_the_clips_as_the_fit_leaves_them(
+    clips: tuple[tuple[float, float], ...],
+    talk: Any,
+    events: list[tuple[float, float, str]],
+    seconds: float,
+    speech: bool,
+) -> None:
+    """#1805: an exact 35 s clip and plain clips; speech is named when it keeps a plain clip
+    from giving more as the fit leaves it, not for a try that failed on the way, nor when only
+    an event holds the clip."""
+    rows = [{"id": "ex", "source": A, "start": 10.0, "end": 45.0, "label": "ex", "exact": True}]
+    rows += [
+        {"id": f"p{k}", "source": A, "start": a, "end": b, "label": f"p{k}"}
+        for k, (a, b) in enumerate(clips)
+    ]
+    words = _running(104.34, 125.0) if talk == "running" else [word(a, b) for a, b in talk]
+    out = fit(rows, seconds, [{**rows[0], "score": 50.0}], Planner({A: words}, {A: events}))
+    line = out.error or out.adjustments[0]
+    assert "exact clips" in line, line
+    assert ("speech" in line) is speech, line
+
+
 # -- the bound of the length, the removal order and tightened clips (#1781, #1780, #1804) --------
 
 

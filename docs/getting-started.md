@@ -6,7 +6,7 @@
 |---|---|
 | Python 3.13 | `pyproject.toml` pins `>=3.13,<3.14`. uv installs it for you; use that uv-managed Python, not the Microsoft Store build. |
 | [uv](https://docs.astral.sh/uv/) | Manages the virtual environment and dependencies. |
-| ffmpeg and ffprobe 5.1 or newer | Decoding, loudness, encoding. Working NVIDIA/AMD encoders are probed; libx264 is the software fallback. |
+| ffmpeg and ffprobe 6.1 or newer | Decoding, loudness, encoding. Working NVIDIA/AMD encoders are probed; libx264 is the software fallback. |
 | NVIDIA GPU (recommended) | Whisper transcription uses CUDA when the `gpu` extra is installed and falls back to the CPU otherwise. The optional `events` layers pick the GPU automatically and run on the CPU otherwise, much more slowly. |
 | Ollama (optional) | Several optional steps use it, some of them on by default ([the full list](#optional-ollama-for-frame-rating-and-ai-chat)); everything works without it. |
 | Disk space | Caches and models live under the data folder. Models for `cutpoint setup` are large (see [Download models](#download-models-only-for-cutpoint-events)). Clips and finals are re-encoded, so budget for them in the project folder. |
@@ -138,10 +138,11 @@ winget install --id Gyan.FFmpeg -e
 winget install --id astral-sh.uv -e
 ```
 
-On Linux:
+On Linux (Ubuntu 22.04 and Debian 12 have an older ffmpeg: use Ubuntu 24.04, Debian 13 or a newer static build):
 
 ```bash
 sudo apt install ffmpeg        # or dnf, pacman, zypper, ...
+ffmpeg -version                # must say 6.1 or newer
 curl -LsSf https://astral.sh/uv/install.sh | sh
 . "$HOME/.local/bin/env"
 ```
@@ -194,8 +195,12 @@ The workspace is local-only and supports standard video. Source files are never 
 Insta360 X3 folders and files (`.insv`, `.lrv`) make 360 projects, analyzed and reframed as by
 the CLI ([360 video](workflows/360.md#in-the-ui)); a folder mixing 360 and regular videos is refused.
 Analysis can download a Whisper model when speech transcription first needs it, just as the
-CLI does; the UI does not run `cutpoint setup` (`cutpoint setup --only whisper` fetches the
-model ahead of time). Selecting a browser-incompatible source prepares
+CLI does. When model files the install expects are missing, the workspace shows a banner
+listing each with its size and command (the `missing_models` of `cutpoint capabilities`; checked
+once when the page loads, and Dismiss hides that list). Its Download button runs
+`cutpoint setup --only ...` for the Whisper, PANNs, CLIP and Silero parts as a job, only after
+you confirm; the Ollama model is listed with its `ollama pull` command to run yourself. Nothing
+downloads without that confirmation. Selecting a browser-incompatible source prepares
 a cached preview conversion, which may take time and extra disk space.
 
 Use `--port 8766` if the default port is occupied. Stop the server with Ctrl+C; this also stops
@@ -382,8 +387,8 @@ Ollama runs local models. Cutpoint works without it. These features use it:
 - The vision check of `--style auto` (on by default, `--no-vision` skips it): footage the
   detection is unsure about, and camera footage without telemetry, is shown to the vision model.
   `--vision-detect-all` shows it every source.
-- `analyze` and `edit` steps that read frames or text with a model: the HUD map, the overlay
-  layer and the gameplay feed labels (vision model), and the dialogue reader of `gaming` footage
+- `analyze` and `edit` steps that read frames or text with a model: the HUD map and the gameplay
+  feed labels (vision model; the overlay layer only with `cutpoint events --layers overlay`), and the dialogue reader of `gaming` footage
   (a text model: an Ollama you name with `--ollama-url` or `--ollama-model`, else the AI Chat
   model (a hosted one needs your chat consent), else the vision model; see
   [Dialogue reader](commands.md#dialogue-reader)). Each is skipped when no model answers.
