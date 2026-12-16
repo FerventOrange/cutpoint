@@ -137,6 +137,13 @@ def test_copies_that_each_miss_a_few_frames_are_one_track():
     assert len(_chosen(game[: -int(0.06 * sr)], late)) == 1
 
 
+def test_a_track_comes_back_when_the_copy_that_replaced_it_goes():
+    """Voice in three amounts: 2 copies 1 and 1 copies 0, but 2 differs too much from 0, so once
+    1 is left out the voice of 2 is in no other track (#1889)."""
+    game, voice = _noise(9.0, 1), _noise(9.0, 2)
+    assert _chosen(game, game + 0.15 * voice, game + 0.29 * voice) == (0, 2)
+
+
 def test_tracks_with_sound_of_their_own_all_stay():
     game, sr = _noise(9.0, 1), audio_tracks.SR
     voice = np.zeros_like(game)
@@ -307,6 +314,96 @@ def test_a_silent_span_brings_no_track_back(monkeypatch, tmp_path, length, silen
     span = (silent[0], round(silent[1] - silent[0], 3))
     assert span in spans  # checked, silent on every track
     assert audio_tracks.export_tracks(src, 3, length, span) == (0,)
+
+
+def _heard_early(monkeypatch, tmp_path, *tracks: np.ndarray) -> tuple[Path, list[tuple]]:
+    """A 120 s source of ``tracks`` (each then silent to the end) and the spans decoded from
+    it, windows left out. The first window starts at 8.5 s."""
+    sr = audio_tracks.SR
+    pcm = np.stack([np.pad(t, (0, 120 * sr - len(t))) for t in tracks])
+    pcm = (pcm * 32767).astype(np.int16)
+    spans: list[tuple] = []
+
+    def decode(_src, _n, *, sr, start, duration, timeout=None):
+        if duration != audio_tracks.WINDOW_S:
+            spans.append((start, duration))
+        return pcm[:, int(start * sr) : int((start + duration) * sr)]
+
+    monkeypatch.setattr(audio_tracks, "ANALYSIS_SPAN_S", 50.0)
+    monkeypatch.setattr(audio_tracks, "decode_tracks", decode)
+    return write(tmp_path / "s.mp4"), spans
+
+
+def test_a_copy_silent_in_every_window_is_left_out(monkeypatch, tmp_path, caplog):
+    """#1889: a first track that ends before the first window copies the second one up to there:
+    both were mixed, 6 dB too loud. Checked again in the next run too (from the cache)."""
+    caplog.set_level(logging.INFO, logger="cutpoint.audio_tracks")
+    game = _noise(120.0, 1)
+    src, spans = _heard_early(monkeypatch, tmp_path, game[: 8 * audio_tracks.SR], game)
+    assert audio_tracks.export_tracks(src, 2, 120.0) == (0, 1)  # the windows cannot tell
+    cfile = cache.source_dir(src) / audio_tracks.TRACKS_CACHE
+    assert cache.load_json(cfile)["undecided"] is True
+    audio_tracks._KEPT.clear()
+    assert audio_tracks.window_tracks(src, 2, 120.0, (1.0, 6.0)) == (0,)  # the same sound there
+    assert audio_tracks.export_tracks(src, 2, 120.0, (1.0, 6.0)) == (0,)
+    assert audio_tracks.export_tracks(src, 2, 120.0, (5.0, 6.0)) == (1,)  # over the end of one
+    assert "at 1.0s: tracks with the same sound here; mixing track 1" in caplog.text
+    assert "sound of its own" not in caplog.text
+    assert audio_tracks.analysis_tracks(src, 2, 120.0) == (1,)
+    audio_tracks._KEPT.clear()
+    spans.clear()
+    assert audio_tracks.analysis_tracks(src, 2, 120.0) == (1,)
+    assert audio_tracks.window_tracks(src, 2, 120.0, (1.0, 6.0)) == (1,)
+    assert spans == []  # cached
+
+
+def test_a_voice_silent_in_every_window_stays(monkeypatch, tmp_path):
+    """Another sound than the game's, and a track with no sound at all, are kept (#1889); the
+    check of a voice stops where it is heard."""
+    game, sr = _noise(120.0, 1), audio_tracks.SR
+    src, spans = _heard_early(monkeypatch, tmp_path, _noise(6.0, 2), game)
+    assert audio_tracks.export_tracks(src, 2, 120.0, (1.0, 6.0)) == (0, 1)
+    spans.clear()
+    assert audio_tracks.analysis_tracks(src, 2, 120.0) == (0, 1)
+    assert spans == [(0.0, 50.0)]
+    audio_tracks._KEPT.clear()
+    cache.source_dir(src).joinpath(audio_tracks.TRACKS_CACHE).unlink()
+    src, _ = _heard_early(monkeypatch, tmp_path, np.zeros(sr), game)
+    assert audio_tracks.analysis_tracks(src, 2, 120.0) == (0, 1)
+
+
+def test_tracks_heard_in_the_windows_are_not_checked_again(monkeypatch, tmp_path):
+    src, spans = _heard_early(monkeypatch, tmp_path, _noise(120.0, 1), _noise(120.0, 2))
+    assert audio_tracks.export_tracks(src, 2, 120.0, (1.0, 6.0)) == (0, 1)
+    assert audio_tracks.analysis_tracks(src, 2, 120.0) == (0, 1)
+    assert spans == []
+    assert "undecided" not in cache.load_json(cache.source_dir(src) / audio_tracks.TRACKS_CACHE)
+
+
+def test_a_track_is_not_dropped_while_a_span_is_unread(monkeypatch, tmp_path):
+    """Silent in the windows and a copy where it was read: it may have sound of its own in the
+    span that failed, so it stays for this run (#1889)."""
+    game = _noise(120.0, 1)
+    src, _ = _heard_early(monkeypatch, tmp_path, game[: 8 * audio_tracks.SR], game)
+    decode = audio_tracks.decode_tracks
+
+    def flaky(src, n, *, sr, start, duration, timeout=None):
+        if start == 49.0:
+            raise errors.FFmpegError("timed out")
+        return decode(src, n, sr=sr, start=start, duration=duration, timeout=timeout)
+
+    monkeypatch.setattr(audio_tracks, "decode_tracks", flaky)
+    assert audio_tracks.analysis_tracks(src, 2, 120.0) == (0, 1)
+    audio_tracks._KEPT.clear()
+    monkeypatch.setattr(audio_tracks, "decode_tracks", decode)
+    assert audio_tracks.analysis_tracks(src, 2, 120.0) == (1,)
+
+
+def test_a_track_brought_back_is_named_so_in_the_log(monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="cutpoint.audio_tracks")
+    _talking_mic(monkeypatch, tmp_path, (41.0, 43.0))
+    assert audio_tracks.export_tracks(tmp_path / "s.mp4", 2, 120.0, (40.0, 5.0)) == (0, 1)
+    assert "a track left out has sound of its own here; mixing tracks 1, 2" in caplog.text
 
 
 def test_a_failed_span_is_not_cached(monkeypatch, tmp_path):
