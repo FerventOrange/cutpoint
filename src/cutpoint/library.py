@@ -12,9 +12,10 @@ import re
 from pathlib import Path
 
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-# File names Windows refuses whatever the extension
+# File names Windows refuses whatever the extension (COM and LPT also with a superscript digit)
 RESERVED_STEMS = frozenset(
-    ["con", "prn", "aux", "nul"] + [f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10)]
+    ["con", "prn", "aux", "nul"]
+    + [f"{p}{i}" for p in ("com", "lpt") for i in [*range(1, 10), "\u00b9", "\u00b2", "\u00b3"]]
 )
 
 
