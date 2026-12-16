@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 from dataclasses import replace
 from fractions import Fraction
@@ -1171,6 +1172,26 @@ def test_a_clip_that_starts_late_gives_the_frames_an_input_gives(tmp_path):
         for inputs, found in (([], False), (["-i", str(clip)], True))
     ]  # fmt: skip
     assert hashes[0] == hashes[1] and hashes[0].count("\n0,") == 48
+
+
+@pytest.mark.parametrize("from_input", [False, True], ids=["movie", "input"])
+def test_a_joins_video_filters_are_in_the_order_ffmpeg_7_1_needs(from_input):
+    """#1881: ffmpeg 7.1's setpts drops the frame rate of its output until an fps sets one, so
+    every crossfade failed (xfade: "current rate of 1/0 is invalid"). Its scale ends the stream
+    where the last frame starts, so an fps after it dropped the last frame of each clip. And a
+    frame's display matrix reaches the output, so the video of a rotated clip was turned twice."""
+    info = replace(_info(2.0, 2.0), fstart=1.41, rotation=90)
+    chain = assemble._video_chain(0, info, info, "trim=end_frame=9,", from_input=from_input)
+    names = [re.split(r"[=\[]", f)[0] for f in re.split(r"(?<!\\),", chain.removeprefix("[0:V:0]"))]
+    assert "setpts" in names and "scale" in names
+    assert ("tpad" in names, "sidedata" in names) == (not from_input, not from_input)
+    rated = whole = True  # the stream has a frame rate, and ends where its last frame ends
+    for name in names:
+        assert rated or name != "tpad"
+        assert whole or name != "fps"
+        rated = name == "fps" or (rated and name != "setpts")
+        whole = whole and name != "scale"
+    assert rated  # what xfade and concat get
 
 
 @needs_ffmpeg

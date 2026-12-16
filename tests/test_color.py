@@ -662,12 +662,12 @@ def test_assemble_normalises_each_input_to_bt709():
     infos = [media_info(Path(f"00{i}.mp4"), 2.0, **t) for i, t in enumerate((BT709, {}, BT601))]
     chains, _ = assemble._normalize_inputs(infos)
     video = [c for c in chains if c.startswith("movie=")]
-    assert f"fps=30,{encode.TAG_BT709},format=yuv420p," in video[0]  # BT.709: tags only
-    assert f"fps=30,{encode.TAG_BT709},format=yuv420p," in video[1]
+    assert f"setsar=1,{encode.TAG_BT709},format=yuv420p," in video[0]  # BT.709: tags only
+    assert f"setsar=1,{encode.TAG_BT709},format=yuv420p," in video[1]
     conv = "colorspace=all=bt709:iall=smpte170m:irange=tv:range=tv:fast=1"
-    assert f"fps=30,{conv},format=yuv420p," in video[2]
+    assert f"setsar=1,{conv},format=yuv420p," in video[2]
     other = assemble._normalize_inputs([media_info(color_space="gbr")])[0][0]
-    assert "fps=30,format=yuv420p," in other  # RGB and other matrices: as before
+    assert "setsar=1,format=yuv420p," in other  # RGB and other matrices: as before
 
 
 def test_assemble_reencode_tags_the_output_bt709(monkeypatch, tmp_path):
