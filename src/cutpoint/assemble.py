@@ -682,22 +682,22 @@ def _encode_run(
 
     The movie time scale is the clips' too: in the default 1000 Hz, a window that is no whole
     number of milliseconds (44 frames at 60 fps) gets a rounded duration, and the concat
-    demuxer starts the next piece that much early. The clips are ``-i`` inputs, for the
-    first one's ``-ss``; a run holds few clips."""
+    demuxer starts the next piece that much early. Only the first clip is an ``-i`` input, for
+    its ``-ss``; a run of many short clips stays one short command too (#1480)."""
     fps = infos[0].fps
     half = 0.5 / float(fps)
     offsets = clip_offsets(infos, fade)
     join = per_join(fade, len(infos))[run_.i]
     t0 = offsets[run_.i] + run_.s / float(fps)
     args: list[str] = []
+    first = packets[run_.i]
+    if run_.s > 0:  # half a frame early: the keyframe is the first kept
+        args += ["-ss", f"{first.key_times[first.keys.index(run_.s)] - half:.6f}"]
+    args += ["-i", str(files[run_.i])]
     chains = []
     for n, k in enumerate(range(run_.i, run_.j + 1)):
-        p = packets[k]
-        if k == run_.i and run_.s > 0:  # half a frame early: the keyframe is the first kept
-            args += ["-ss", f"{p.key_times[p.keys.index(run_.s)] - half:.6f}"]
-        args += ["-i", str(files[k])]
-        trim = f"trim=end_frame={run_.e}," if k == run_.j and run_.e < p.frames else ""
-        chains.append(_video_chain(n, infos[k], infos[0], trim, from_input=True))
+        trim = f"trim=end_frame={run_.e}," if k == run_.j and run_.e < packets[k].frames else ""
+        chains.append(_video_chain(n, infos[k], infos[0], trim, from_input=n == 0))
     vprev, last = "v0", run_.j - run_.i
     for n in range(1, last + 1):
         offset = max(offsets[run_.i + n] - t0 - half, 0.0)
