@@ -1783,6 +1783,20 @@ def test_action_cam_candidates_are_picked_with_the_projects_activity_prompts(
     assert activity.active_prompts() == activity.default_prompts()
 
 
+def test_an_action_cam_analysis_records_what_the_overlay_layer_did(run, monkeypatch):
+    """#1776: action-cam has no bonus stage, which recorded ``settings.overlays``."""
+    cam = SimpleNamespace(telemetry={str(run.video): object()}, unreadable=[])
+    monkeypatch.setattr(actioncam, "prepare", lambda *a, **k: cam)
+    monkeypatch.setattr(analyze, "probe", lambda path: SimpleNamespace(duration=60.0))
+    monkeypatch.setattr(analyze, "pick_candidates", lambda r, *a: r.candidates)
+    did = {"v": 2, "kinds": ["gauge"], "model": "m", "calls": 3, "events": {"gauge_peak": 4}}
+    stats = {"overlays": did | {"regions": [{"name": "gauge1", "kind": "gauge"}]}}
+    write(run.proj / "events.json", json.dumps({"events": [], "windows": [], "stats": stats}))
+    run.go("action-cam", layers=False)
+    hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
+    assert hl["settings"]["overlays"] == did | {"confirmed": ["gauge"]}
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 def test_ski_features_and_telemetry_json_are_written_at_the_end(run, monkeypatch, cancel):
     """The stale features go and the new ones and telemetry.json come only when the run

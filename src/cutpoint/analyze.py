@@ -3671,9 +3671,10 @@ def rank_parts(
 
         add_crash_candidates(parts, style, load_crashes(project))
     hl["candidates"] = _records(parts, style)
-    ev = None
-    if style.kind != ACTION_CAM:  # action-cam: the events are features of its scorer
-        ev = cache.load_json(project / EVENTS_JSON)
+    ev = cache.load_json(project / EVENTS_JSON)
+    if style.kind == ACTION_CAM:  # the events are features of its scorer: no bonus stage
+        scorer.record_overlays(hl, ev or {})  # ...which records them for the other styles (#1776)
+        ev = None
     grids = [
         GridPart(r.source, i, r.offset, r.duration, r.signals)
         for i, r in enumerate(parts)

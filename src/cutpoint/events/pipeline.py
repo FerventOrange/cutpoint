@@ -960,8 +960,8 @@ def _overlay_layer(
     """The overlays of non-gameplay footage (:mod:`cutpoint.events.overlays`) for the project's
     style (:func:`~cutpoint.events.layers.overlay_kinds`; none for gameplay): read when the
     layer runs (``--layers overlay``; off by default), else the events of an earlier run are
-    kept and counted in the stats. Optional: a failure or too little
-    memory gives a WARNING and a ``step_failed`` warning, and the run goes on without them."""
+    kept and counted in the stats. Optional: a failure or too little memory gives a WARNING and
+    a ``step_failed`` warning, and the run goes on with the events of an earlier run."""
     from cutpoint.events import overlays  # noqa: PLC0415
     from cutpoint.events.feed_labels import VisionCalls  # noqa: PLC0415
     from cutpoint.events.layers import overlay_kinds  # noqa: PLC0415
@@ -989,11 +989,16 @@ def _overlay_layer(
             vision=not run.vision_off,
         )
     except Exception as err:  # optional (a LowMemoryError too: the overlays only boost)
-        message = f"Overlays skipped: {err}; continuing without them"
+        message = f"Overlays skipped: {err}; continuing without reading them"
         logger.debug("overlay layer failed", exc_info=True)
         logger.warning("%s", message)
         jsonout.warn("step_failed", message)
-        return
+        if "overlay" not in run.layers:  # nothing was read: the kept events themselves failed
+            return
+        found, stats = overlays.run_overlays(
+            run.sources, kinds, None, make_engine=make_engine, run=False
+        )
+        stats["skipped"] = "failed"
     finally:
         make_engine.release()
     for path, evs in found.items():
