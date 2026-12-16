@@ -23,6 +23,7 @@ import hashlib
 import itertools
 import json
 import logging
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -708,16 +709,16 @@ def manifest_parts(
     return fmt, entries
 
 
-def check_own_manifest(folder: Path) -> None:
+def check_own_manifest(folder: Path, shown: str = MANIFEST) -> None:
     """Fail before any export if ``--force`` would replace a manifest.json in ``folder``
-    that cutpoint did not write (:func:`foreign_manifest`).
+    (listed there as ``shown``) that cutpoint did not write (:func:`foreign_manifest`).
 
     Raises:
         FileExistsError: Naming it and saying what to do.
     """
     if (why := foreign_manifest(folder)) is not None:
         raise FileExistsError(
-            f"{folder / 'manifest.json'} may not be one cutpoint wrote ({why}), so --force does "
+            f"{folder / shown} may not be one cutpoint wrote ({why}), so --force does "
             "not replace it. Move or rename it, or export into another folder (--out), then "
             "run again."
         )
@@ -841,16 +842,43 @@ def unlisted_srts(out_dir: Path, listed: list[str] | None) -> set[str]:
     }
 
 
-def check_unlisted_clips(out_dir: Path, new: list[str], listed: list[str] | None) -> None:
+def _is_ours(out_dir: Path, name: str, shown: list[str], listed: list[str] | None) -> bool:
+    """Whether ``name``, found in ``out_dir`` under the listed names ``shown``
+    (:func:`~cutpoint.folders.hidden_spellings`), is one file that ``listed``
+    (:func:`listed_files`) names in either spelling. False in doubt, and if only ``name`` is
+    listed but another file there has that name in another Unicode form: that one is listed."""
+    if len(shown) != 1:
+        return False
+    ours = {unicodedata.normalize("NFC", n) for n in listed or []}
+    f = out_dir / shown[0]
+    if unicodedata.normalize("NFC", f.name) not in ours:
+        nfc = unicodedata.normalize("NFC", name)
+        there = {unicodedata.normalize("NFC", p.name) for p in out_dir.iterdir()}
+        if nfc not in ours or nfc in there:
+            return False
+    return f.is_file() or f.is_symlink()
+
+
+def check_unlisted_clips(
+    out_dir: Path,
+    new: list[str],
+    listed: list[str] | None,
+    hidden: dict[str, list[str]] | None = None,
+) -> None:
     """Fail before any export if writing the clip names ``new`` into ``out_dir`` would
     replace a ``.mp4`` that ``listed`` (:func:`listed_files`) does not name: renamed during
     review or added by hand (every one, without a readable manifest.json).
 
+    ``hidden``: :func:`~cutpoint.folders.hidden_spellings` of ``new`` (None: looked up), the
+    names only the folder itself takes for another spelling of a file in it.
+
     Raises:
-        FileExistsError: Naming them.
+        FileExistsError: Naming them, as they are listed in the folder.
     """
     if not out_dir.is_dir():
         return
+    if hidden is None:
+        hidden = folders.hidden_spellings(out_dir, new, (p.name for p in out_dir.iterdir()))
     ours = {path_key(n, out_dir) for n in listed or []}
     names = {path_key(n, out_dir) for n in new}
     hits = [
@@ -860,6 +888,9 @@ def check_unlisted_clips(out_dir: Path, new: list[str], listed: list[str] | None
         and k not in ours
         and (p.is_file() or p.is_symlink())
     ]
+    for n in new:
+        if n in hidden and not _is_ours(out_dir, n, hidden[n], listed):
+            hits += [s for s in hidden[n] or [n] if s not in hits]
     if hits:
         why = (
             "the old manifest.json does not list them (renamed during review or added by hand)"
@@ -908,6 +939,8 @@ def replace_plan(
     matches its listed name on a case-insensitive file system and must stay (kept, with a
     warning). A listed name spelled otherwise on disk goes, under that spelling, only if the
     run writes or replaces its clip: an ``.srt`` beside it would keep the old cues, unlisted.
+    The same holds where only the folder itself says that a name is taken
+    (:func:`~cutpoint.folders.hidden_spellings`).
 
     Args:
         clip_sources: More :func:`~cutpoint.folders.file_keys` (``extend``: every source of
@@ -924,9 +957,13 @@ def replace_plan(
     folders.check_not_sources(out_dir, new, sources)
     if not out_dir.is_dir():
         return ReplacePlan([], [], [], True, set(), {})
-    check_own_manifest(out_dir)
+    present = {p.name for p in out_dir.iterdir()}
+    srts = [Path(n).with_suffix(".srt").name for n in new]
+    hidden = folders.hidden_spellings(out_dir, [*new, *srts, MANIFEST], sorted(present))
+    check_own_manifest(out_dir, next(iter(hidden.get(MANIFEST, [])), MANIFEST))
     listed = listed_files(out_dir)
-    check_unlisted_clips(out_dir, new, listed)
+    folders.check_not_sources(out_dir, [s for n in new for s in hidden.get(n, [])], sources)
+    check_unlisted_clips(out_dir, new, listed, hidden)
     if listed is None and any(out_dir.iterdir()):
         logger.warning(
             "%s has no readable manifest.json: --force adds the clips this run writes and "
@@ -934,7 +971,6 @@ def replace_plan(
             out_dir,
         )
     parts = [p.name for p in out_dir.glob(".*.part.mp4")]
-    present = {p.name for p in out_dir.iterdir()}
     on_disk = {path_key(n, out_dir): n for n in present}
     names: list[str] = list(dict.fromkeys([*(listed or []), *parts]))
     replace: list[str] = []
@@ -948,6 +984,12 @@ def replace_plan(
     for n in names:
         if n in present:
             add(n)
+    # what is left in hidden and not cutpoint's is an .srt: protected below
+    for n, shown in hidden.items():
+        if n == MANIFEST or _is_ours(out_dir, n, shown, listed):
+            for s in shown:
+                if s not in (*replace, *kept_sources):
+                    add(s)
     gone = {path_key(n, out_dir) for n in (*new, *replace)}
     for n in names:
         if (
@@ -968,7 +1010,8 @@ def replace_plan(
         kept_sources,
         kept,
         listed is not None,
-        unlisted_srts(out_dir, listed),
+        unlisted_srts(out_dir, listed)
+        | {path_key(n, out_dir) for n in srts if n in hidden and not {*hidden[n]} & {*replace}},
         {n: e["file"] for n, e in entries.items() if e["file"] != n},
     )
 

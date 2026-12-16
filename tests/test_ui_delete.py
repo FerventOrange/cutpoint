@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import ntpath
 import os
+import random
 import re
 import shutil
 import sys
@@ -556,7 +559,7 @@ def test_a_source_recorded_in_the_other_unicode_form_stays(
     other = ui.projects_dir() / "other"
     path = p.with_name(unicodedata.normalize(recorded, p.name)) / source
     write(other / "ui" / "meta.json", json.dumps({"name": "Other", "source": str(path)}))
-    plan = projectdelete.make_plan(p, ui_projects.protected_sources())
+    plan = projectdelete.make_plan(p, ui_projects.protected_sources(p))
     name = "final.mp4" if source == "final.mp4" else "ui/"
     assert f"{name} (used as a source by project Other)" in plan.kept
     assert p / name.rstrip("/") not in plan.items
@@ -758,3 +761,414 @@ def test_every_project_file_agents_md_names_is_deleted_with_the_project() -> Non
 
 def test_the_rerank_backup_is_one_of_the_project_files() -> None:
     assert projectfiles.RERANK_BACKUP in projectdelete.OWN_FILES
+
+
+# --- sources in the ways a project can have them (#1933)
+
+
+def reads(name: str, *inputs: Path | str, sources: tuple[Path, ...] = (), **meta) -> Path:
+    """A project ``name`` (shown as ``Name``) made from ``inputs``, which found ``sources``."""
+    q = ui.projects_dir() / name
+    picked = {"source": str(inputs[0]), "inputs": [str(x) for x in inputs]} if inputs else {}
+    write(q / "ui" / "meta.json", json.dumps({"name": name.title(), **picked, **meta}))
+    if sources:
+        hl = {"sources": [{"path": str(s)} for s in sources], "settings": {}}
+        write(q / "highlights.json", json.dumps(hl))
+    return q
+
+
+def remap(old: Path | str, new: Path | str, **more) -> None:
+    table = {"source_remap": {str(old): str(new)}, **more}
+    write(Path(os.environ["CUTPOINT_HOME"]) / "config.json", json.dumps(table))
+
+
+def plan_of(p: Path) -> projectdelete.Plan:
+    return projectdelete.make_plan(p, ui_projects.protected_sources(p))
+
+
+def gone(plan: projectdelete.Plan) -> set[Path]:
+    """Every file the plan removes."""
+    return {f for i in plan.items for f in ([i] if i.is_file() else i.rglob("*")) if f.is_file()}
+
+
+USED = "(used as a source by project Other)"
+
+
+def test_a_video_not_analysed_yet_in_a_picked_project_folder_stays(
+    ui_client: TestClient, bin_dir: Path
+) -> None:
+    p = make()
+    reads("other", p)
+    plan = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert plan["kept"] == [f"final.mp4 {USED}", f"trip-final.mp4 {USED}"]
+    assert plan["deleted"] == []
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert sorted(f.name for f in p.iterdir()) == ["final.mp4", "trip-final.mp4"]
+
+
+def test_a_clip_in_a_picked_clips_folder_stays_next_to_a_file_added_by_hand() -> None:
+    p = make()
+    write(p / "clips" / "hand-made.mp4")
+    reads("other", p / "clips", sources=(p / "clips" / "hand-made.mp4",))
+    plan = plan_of(p)
+    assert {f"clips/001_a.mp4 {USED}", f"clips/002_b.mp4 {USED}"} <= set(plan.kept)
+    # the rest of the folder goes, as with any file added by hand
+    assert {p / "clips" / "001_a.srt", p / "clips" / "manifest.json"} <= set(plan.items)
+
+
+def test_a_recursive_source_above_the_projects_keeps_videos_and_nothing_else(
+    ui_client: TestClient,
+) -> None:
+    p = make()
+    reads("other", ui.projects_dir().parent, recursive=True)
+    assert plan_of(p).kept == [f"{n} {USED}" for n in ("clips/", "final.mp4", "trip-final.mp4")]
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert sorted(f.name for f in p.iterdir()) == ["clips", "final.mp4", "trip-final.mp4"]
+    assert ui_client.get("/api/projects/trip").status_code == 404
+
+
+def test_a_source_above_the_projects_that_is_not_recursive_keeps_nothing() -> None:
+    p = make()
+    reads("other", ui.projects_dir().parent)
+    reads("third", ui.projects_dir())
+    assert plan_of(p).kept == []
+
+
+def own_source(where: str, *sources: str) -> Path:
+    """A project with a recording in its own folder, which it reads through that folder
+    (``own``) or a recursive one above the projects; ``sources`` are those it recorded."""
+    p = make()
+    write(p / "holiday.mp4")
+    source = p if where == "own" else ui.projects_dir().parent
+    found = tuple(p / s for s in sources)
+    return reads("trip", source, sources=found, recursive=where == "above")
+
+
+@pytest.mark.parametrize("where", ["own", "above"])
+def test_a_project_that_reads_its_own_folder_is_deleted_with_its_finals_and_clips(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    p = own_source(where, "holiday.mp4")
+    assert gone(plan_of(p)) == gone(plan_before(p, monkeypatch))
+    plan = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert plan["deleted"] == ["final.mp4", "trip-final.mp4"]
+    assert plan["kept"] == ["holiday.mp4"]
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert [f.name for f in p.iterdir()] == ["holiday.mp4"]
+
+
+@pytest.mark.parametrize("where", ["own", "above"])
+def test_a_project_that_reads_its_own_folder_keeps_its_recordings(where: str) -> None:
+    used = "(used as a source by project Trip)"
+    p = own_source(where, "final.mp4")  # a recording of that name, analysed
+    assert plan_of(p).kept == [f"final.mp4 {used}", "holiday.mp4"]
+    (p / "highlights.json").unlink()  # not analysed: any video may be a recording
+    assert {f"final.mp4 {used}", f"trip-final.mp4 {used}"} <= set(plan_of(p).kept)
+
+
+@pytest.mark.parametrize("where", ["own", "above"])
+def test_another_project_keeps_the_files_of_one_that_reads_its_own_folder(where: str) -> None:
+    p = own_source(where, "holiday.mp4")
+    reads("other", p, sources=(p / "holiday.mp4",))
+    assert plan_of(p).kept == [f"final.mp4 {USED}", "holiday.mp4", f"trip-final.mp4 {USED}"]
+
+
+def test_what_the_listing_leaves_out_goes() -> None:
+    p = make()
+    reads("other", p, exclude=["trip-*"])
+    assert plan_of(p).kept == [f"final.mp4 {USED}"]
+    reads("other", ui.projects_dir(), recursive=True, exclude=["*/trip/"])
+    assert plan_of(p).kept == []
+    reads("other", p, kind="360")  # reads .insv and .lrv only
+    assert plan_of(p).kept == []
+
+
+def test_the_filters_an_analysis_recorded_count() -> None:
+    p = make()
+    other = ui.projects_dir() / "other"
+    st = {"inputs": [str(ui.projects_dir())], "recursive": True, "exclude": ["*final*"]}
+    write(other / "highlights.json", json.dumps({"sources": [], "settings": st}))
+    assert plan_of(p).kept == ["clips/ (used as a source by project other)"]
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+def test_a_video_a_source_folder_links_to_stays(tmp_path: Path, recursive: bool) -> None:
+    p = make()
+    footage = tmp_path / "footage"
+    (footage / "day1").mkdir(parents=True)
+    link_file(footage / ("day1" if recursive else ".") / "linked.mp4", p / "clips" / "001_a.mp4")
+    reads("other", footage, recursive=recursive)
+    assert plan_of(p).kept == [f"clips/ {USED}"]
+
+
+def test_a_remapped_source_stays_where_it_is_read(tmp_path: Path) -> None:
+    p = make()
+    remap(tmp_path / "old-disk", p)
+    reads("other", sources=(tmp_path / "old-disk" / "final.mp4",))
+    assert plan_of(p).kept == [f"final.mp4 {USED}"]
+    reads("other", sources=(p / "final.mp4",))  # and where it was recorded
+    remap(p, tmp_path / "new-disk")
+    write(tmp_path / "new-disk" / "final.mp4")
+    assert plan_of(p).kept == [f"final.mp4 {USED}"]
+
+
+@pytest.mark.parametrize("picked", ["old-disk/trip", "old-disk", "."])
+def test_a_remapped_source_folder_is_listed_where_it_is_read(tmp_path: Path, picked: str) -> None:
+    """The picked folder, one above it or one above the whole remapped folder."""
+    p = make()
+    remap(tmp_path / "videos" / "old-disk", ui.projects_dir())
+    reads("other", tmp_path / "videos" / picked, recursive=picked != "old-disk/trip")
+    kept = [f"final.mp4 {USED}", f"trip-final.mp4 {USED}"]
+    assert plan_of(p).kept == ([] if picked == "old-disk/trip" else [f"clips/ {USED}"]) + kept
+
+
+def test_source_remap_exclude_is_not_read_from_the_target(tmp_path: Path) -> None:
+    p = make()
+    remap(tmp_path / "old-disk", p, source_remap_exclude=["*trip-final*"])
+    reads("other", tmp_path / "old-disk")
+    assert plan_of(p).kept == [f"final.mp4 {USED}"]
+
+
+@pytest.mark.parametrize("source", ["final.mp4", "clips/001_a.mp4", "ui/proxy", "."])
+def test_a_source_under_another_spelling_is_known_by_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """As a mapped drive and its network path, or two cases on macOS: the paths never match."""
+    p = make()
+    link_dir(tmp_path / "share", ui.projects_dir())
+    monkeypatch.setattr(projectdelete, "source_key", lambda path: os.path.abspath(path))  # noqa: PTH100
+    reads("other", tmp_path / "share" / "trip" / source)
+    names = {"clips/001_a.mp4": ["clips/"], "ui/proxy": ["ui/"]}
+    expected = names.get(source, ["final.mp4"] + (["trip-final.mp4"] if source == "." else []))
+    assert plan_of(p).kept == [f"{n} {USED}" for n in expected]
+
+
+def test_a_source_typed_in_another_case_stays() -> None:
+    p = make()
+    typed = p.with_name("TRIP") / "FINAL.mp4"
+    if not typed.exists():
+        pytest.skip("this disk tells upper and lower case apart")
+    reads("other", typed)
+    assert plan_of(p).kept == [f"final.mp4 {USED}"]
+
+
+def test_files_without_inode_numbers_are_not_all_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = make()
+    reads("other", write(tmp_path / "a.mp4"))
+    monkeypatch.setattr(projectdelete, "_file_id", lambda st: None)
+    assert plan_of(p).kept == []
+
+
+def test_an_item_that_cannot_be_compared_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    p = make()
+    reads("other", p / "clips")
+    protected = ui_projects.protected_sources(p)
+    real = projectdelete.source_key
+
+    def broken(path: str) -> str:
+        if path.endswith("trip-final.mp4"):
+            raise OSError("unreadable")
+        return real(path)
+
+    monkeypatch.setattr(projectdelete, "source_key", broken)
+    why = "(could not be compared with the sources of your projects)"
+    plan = projectdelete.make_plan(p, protected)
+    assert plan.kept == [f"clips/ {USED}", f"trip-final.mp4 {why}"]
+
+
+def test_a_vanished_item_stays_in_the_plan_as_kept(tmp_path: Path) -> None:
+    sources = projectdelete.Sources()
+    sources.add(str(write(tmp_path / "a.mp4")), "Other")
+    why = projectdelete._why_kept(tmp_path / "gone.mp4", sources, listed=True)
+    assert why == "could not be compared with the sources of your projects"
+
+
+def test_nothing_goes_when_the_projects_cannot_be_listed(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = make()
+    real = Path.iterdir
+
+    def refuse(self: Path):
+        if self == ui.projects_dir():
+            raise PermissionError(13, "Permission denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", refuse)
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 500
+    assert (p / "final.mp4").is_file() and not ui.DELETING
+
+
+def test_storage_that_may_hang_is_not_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A remap target on a network mount that does not hold the projects is no project file, and
+    the old side of a remap entry, often an offline drive, is only compared by its path."""
+    p = make()
+    nas, videos = tmp_path / "nas", tmp_path / "videos"
+    far = [nas, tmp_path / "offline", videos / "usb"]
+    table = {
+        str(tmp_path / "offline" / "card"): str(tmp_path / "card-copy"),
+        str(videos / "usb"): str(p),  # below a source folder
+        str(tmp_path / "old-disk"): str(nas),
+    }
+    remap("", "", source_remap=table)
+    reads("other", tmp_path / "old-disk", sources=(tmp_path / "old-disk" / "a.mp4",))
+    videos.mkdir()
+    if sys.platform != "win32":  # there a symlink needs a privilege
+        link_file(videos / "far.mp4", nas / "b.mp4")
+    reads("third", videos, recursive=True)
+
+    def is_far(path: str) -> bool:
+        return any(Path(path).is_relative_to(f) for f in far)
+
+    real_init = ui_projects._Storage.__init__
+
+    def with_mounts(self, root: Path) -> None:
+        real_init(self, root)
+        self.mounts, self.home = [str(f) for f in far], None
+
+    monkeypatch.setattr(ui_projects._Storage, "__init__", with_mounts)
+    monkeypatch.setattr(projectdelete, "on_fixed_drive", lambda path: not is_far(path))
+    asked: list[str] = []
+
+    def record(m: pytest.MonkeyPatch, module, name: str) -> None:
+        real = getattr(module, name)
+
+        def call(path, *args, **kwargs):
+            if not isinstance(path, int):
+                asked.append(os.fsdecode(path))
+            return real(path, *args, **kwargs)
+
+        m.setattr(module, name, call)
+
+    with monkeypatch.context() as m:
+        for name in ("stat", "lstat", "scandir"):
+            record(m, os, name)
+        record(m, os.path, "realpath")  # Windows resolves without os.stat
+        protected = ui_projects.protected_sources(p)
+        touched = [a for a in asked if is_far(a)]
+    assert asked and not touched
+    # compared all the same: the folder the remap entry leads to is protected
+    plan = projectdelete.make_plan(p, protected)
+    assert "final.mp4 (used as a source by project Third)" in plan.kept
+
+
+def test_the_old_side_of_a_remap_on_storage_that_may_hang_still_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = make()
+    remap(tmp_path / "offline", ui.projects_dir())
+    monkeypatch.setattr(
+        ui_projects._Storage, "elsewhere", lambda self, path: Path(path).name == "offline"
+    )
+    reads("other", sources=(tmp_path / "offline" / "trip" / "final.mp4",))
+    assert plan_of(p).kept == [f"final.mp4 {USED}"]
+    reads("other", sources=(tmp_path / "offline-2" / "trip" / "final.mp4",))
+    assert plan_of(p).kept == []
+
+
+def test_the_old_side_of_a_remap_on_the_storage_of_the_projects_is_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``cur`` is a link to ``archive`` on a mount that also holds the projects."""
+    p = make()
+    (tmp_path / "archive").mkdir()
+    link_dir(tmp_path / "cur", tmp_path / "archive")
+    remap(tmp_path / "cur", ui.projects_dir())
+    monkeypatch.setattr(ui_projects._Storage, "remote", lambda self, path: Path(path).name == "cur")
+    reads("other", sources=(tmp_path / "archive" / "trip" / "final.mp4",))
+    assert plan_of(p).kept == [f"final.mp4 {USED}"]
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("\\\\?\\D:\\projects\\trip\\final.mp4", "D:\\projects\\trip\\final.mp4"),
+        ("\\\\?\\UNC\\home\\share\\trip\\final.mp4", "\\\\home\\share\\trip\\final.mp4"),
+        ("..\\trip\\final.mp4", "C:\\footage\\..\\trip\\final.mp4"),
+        ("\\\\?\\UNC\\nas\\share\\final.mp4", None),  # not where the projects are
+    ],
+)
+def test_a_windows_link_target_is_no_network_path(
+    monkeypatch: pytest.MonkeyPatch, target: str, expected: str | None
+) -> None:
+    """``os.readlink`` gives an absolute target as ``\\\\?\\C:\\...`` there."""
+    link = SimpleNamespace(name="a.mp4", path="C:\\footage\\a.mp4", is_symlink=lambda: True)
+
+    def scandir(path: str):
+        return contextlib.nullcontext([link])
+
+    fake = SimpleNamespace(path=ntpath, scandir=scandir, readlink=lambda path: target)
+    storage = object.__new__(ui_projects._Storage)
+    storage.home = "\\\\home"
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        m.setattr(ui_projects, "os", fake)
+        m.setattr(projectdelete, "source_key", lambda path: path)
+        m.setattr(projectdelete, "on_fixed_drive", lambda path: path[:2] in ("C:", "D:"))
+        found = ui_projects._links("C:\\footage", projectdelete.SourceFolder("x"), storage)
+    assert found == ([] if expected is None else [expected])
+
+
+def plan_before(p: Path, monkeypatch: pytest.MonkeyPatch) -> projectdelete.Plan:
+    """The plan as made before #1933: recorded paths only, compared by path."""
+    old: dict[str, str] = {}
+    for d in sorted(ui.projects_dir().iterdir()):
+        meta = json.loads((d / "ui" / "meta.json").read_text(encoding="utf-8"))
+        hl = d / "highlights.json"
+        data = json.loads(hl.read_text(encoding="utf-8")) if hl.is_file() else {}
+        for x in [*meta.get("inputs", []), *(s["path"] for s in data.get("sources", []))]:
+            old.setdefault(unicodedata.normalize("NFC", projectdelete.source_key(x)), d.name)
+
+    def why(item: Path, _protected, *, listed: bool) -> str | None:
+        key = unicodedata.normalize("NFC", projectdelete.source_key(str(item)))
+        return next((w for s, w in old.items() if s == key or s.startswith(key + os.sep)), None)
+
+    with monkeypatch.context() as m:
+        m.setattr(projectdelete, "_why_kept", why)
+        return projectdelete.make_plan(p)
+
+
+def test_no_plan_removes_more_than_before_nor_a_video_a_project_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rng = random.Random(1933)
+    root = ui.projects_dir()
+    kept_more = 0
+    for _ in range(150):
+        shutil.rmtree(root, ignore_errors=True)
+        projects = [make(n) for n in ("trip", "Café")]
+        for p in projects:
+            if rng.random() < 0.5:
+                write(p / "clips" / "hand-made.mp4")
+            if rng.random() < 0.3:
+                write(p / "ui" / "proxy" / "deep" / "b.mov")
+        spots = [tmp_path, root, *(p / s for p in projects for s in (
+            ".", "clips", "ui", "ui/proxy", "final.mp4", "clips/001_a.mp4", "missing.mp4",
+        ))]  # fmt: skip
+        old, new = tmp_path / "old-disk", rng.choice([root, *projects, projects[0] / "clips"])
+        remap(old, new, source_remap_exclude=rng.choice([[], ["*001*"]]))
+        picks = []
+        for n in range(rng.randint(1, 3)):
+            inputs = [rng.choice([*spots, old, old / "clips"]) for _ in range(rng.randint(1, 2))]
+            exclude = rng.choice([[], [], ["*final*"], ["*/clips/"], ["*/trip/*"]])
+            recursive = rng.random() < 0.4
+            found = tuple(rng.sample(spots, rng.randint(0, 2)))
+            reads(f"other{n}", *inputs, sources=found, recursive=recursive, exclude=exclude)
+            picks += [(str(x), exclude, recursive) for x in inputs]
+        for p in projects:
+            before, now = plan_before(p, monkeypatch), plan_of(p)
+            assert gone(now) <= gone(before)
+            assert not {p / "highlights.json", p / "progress.json"} - set(now.items)
+            kept_more += gone(now) != gone(before)
+            removed = {f.resolve() for f in gone(now) if "ui" not in f.relative_to(p).parts}
+            for x, exclude, recursive in picks:
+                try:
+                    listed = ui_projects.find_picked([x], exclude, recursive)
+                except OSError:
+                    continue
+                assert not removed & {ui_projects.remap_source(f).resolve() for f in listed}
+    assert kept_more > 30
