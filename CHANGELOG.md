@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The overlay layer is off by default: `analyze`, `edit` and a plain `events` no longer run it, `cutpoint events <project> --layers overlay` does, and overlay events found earlier are kept (#1485).
+- The oldest ffmpeg Cutpoint supports is now 6.1 (was 5.1); the docs, installer and error hints say so (#1900).
 
 ### Fixed
 
