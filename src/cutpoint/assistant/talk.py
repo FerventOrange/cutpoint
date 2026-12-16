@@ -15,8 +15,8 @@ theme best, by weighing them against each other (#1870). Nothing in the chat off
 * compare: the nominated exchanges' text side by side in one request, in a seeded shuffled order;
   the reply is their order, with how well each fits and why. Too many for one request: groups,
   then the winners of the groups.
-* pick and edges: whole exchanges by fit while they fit the length (:func:`pick`); the model sees
-  the picks with :data:`EDGE_S` around them and may move their ends outwards only.
+* pick and edges: whole exchanges by fit until they reach the length, or go a little over it
+  (:func:`pick`); the model sees the picks with :data:`EDGE_S` around them and may move their ends outwards only.
 
 A part whose request fails twice is skipped and reported with its time span. When the comparison
 fails there are no picks: the nominations come back in time order, not compared.
@@ -64,6 +64,7 @@ MIN_PART_S = 60.0  # a part is never made shorter than this
 SHRINK = 0.8  # a part too long for the context is tried again this much shorter
 MAX_PER_PART = 3  # exchanges nominated in one part
 MERGE_OVERLAP = 0.5  # two that share more than this of the shorter one are the same exchange
+OVER_SHARE = 0.25  # of the length asked for that the picks may go over it
 EDGE_S = 45.0  # seconds shown around a pick when its ends are checked
 MAX_THEMES = 5  # themes named when the user gave none
 MAX_REASON_WORDS = 15
@@ -141,9 +142,9 @@ class TalkPick:
         nominated: Every exchange found: by rank when compared, else in footage order.
         themes: The themes the model picked up from the talk; () when the user gave one.
         skipped: The parts that could not be read.
-        seconds: The length of the picks together.
-        over_length: The best exchange alone is longer than the length (or the target) and was
-            kept whole, so ``seconds`` is more than was asked for.
+        seconds: The real length of the picks together.
+        over_length: ``seconds`` is more than the length (or the target): the last exchange went
+            a little over it, or the best one alone is longer and was kept whole.
         edges_checked: False when a check of the picks' ends failed; those kept their ends.
     """
 
@@ -371,13 +372,19 @@ EDGES_PROMPT = f"""You check where exchanges from the transcript of a recording 
 - exchanges: every exchange once, with its id, first_line and last_line (line ids)."""
 
 
+def _clean(value: Any) -> str:
+    """A reply's string ("" for anything else) without lone surrogates, which JSON can escape
+    but UTF-8 cannot hold."""
+    return value.encode("utf-8", "replace").decode("utf-8") if isinstance(value, str) else ""
+
+
 def _reason(value: Any) -> str:
-    words = value.split() if isinstance(value, str) else []
+    words = _clean(value).split()
     return " ".join(words[:MAX_REASON_WORDS])[:MAX_REASON]
 
 
 def _text(value: Any, limit: int) -> str:
-    return " ".join(value.split())[:limit].strip() if isinstance(value, str) else ""
+    return " ".join(_clean(value).split())[:limit].strip()
 
 
 @dataclass(frozen=True)
@@ -412,7 +419,7 @@ def parse_part(reply: Any, first: int, last: int) -> PartRead | None:
         a, b = _line_id(entry.get("first_line")), _line_id(entry.get("last_line"))
         if a is None or b is None or not first <= a <= b <= last or (a, b) in found:
             continue
-        title, reason = clean_title(entry.get("title")), _reason(entry.get("reason"))
+        title, reason = clean_title(_clean(entry.get("title"))), _reason(entry.get("reason"))
         found[a, b] = (a - first, b - first, title, reason)
     if entries and not found:
         return None
@@ -507,20 +514,22 @@ def pick(
 ) -> list[int]:
     """The indexes of ``ranked`` (``(fit, seconds)``, the best first) to keep, best first.
 
-    Whole exchanges, strong ones first, each that still fits the ``length`` the user asked for;
-    ``partly`` ones only then. Without a length: strong ones only, up to ``target`` (None: all of
-    them). The best one is kept even when it alone is longer, and is then the only one."""
+    Whole exchanges, the best one always, even when it alone is longer. With the ``length`` the
+    user asked for: strong ones, then ``partly`` ones, until the total reaches it; the total may
+    go over it by :data:`OVER_SHARE`, and one that would go further is passed over for the next.
+    Without: strong ones only, each that still fits ``target`` (None: all of them)."""
     fits: tuple[Fit, ...] = ("strong",) if length is None else ("strong", "partly")
-    limit = target if length is None else length
     usable = [i for fit in fits for i, (got, _s) in enumerate(ranked) if got == fit]
-    if limit is None:
+    enough = target if length is None else length
+    if enough is None:
         return usable
-    if usable and ranked[usable[0]][1] > limit:
-        return usable[:1]
-    chosen: list[int] = []
-    total = 0.0
-    for i in usable:
-        if total + ranked[i][1] <= limit:
+    most = enough if length is None else length * (1 + OVER_SHARE)
+    chosen = usable[:1]
+    total = sum(ranked[i][1] for i in chosen)
+    for i in usable[1:]:
+        if total >= enough:
+            break
+        if total + ranked[i][1] <= most:
             chosen.append(i)
             total += ranked[i][1]
     return chosen
@@ -544,7 +553,11 @@ class _Reader:
         self.theme, self.adverts = theme, adverts
         self.on_progress, self.cancelled = on_progress, cancelled
         self.over = threading.Event()  # the run ended: requests still in flight stop
-        self.schemas = provider.capabilities().json_schema  # also resolves an unset model
+        self.schemas = provider.capabilities().json_schema
+        # the cache is keyed on the model asked, which not every capabilities() resolves
+        resolve = getattr(provider, "resolve_model", None)
+        if resolve is not None:
+            resolve()
         self.context = provider.context_tokens
         # an Ollama on another machine is asked one at a time too: it has its own GPU to share
         one = provider.local or isinstance(provider, OllamaProvider)
@@ -629,7 +642,7 @@ class _Reader:
                 logger.info("Talk reader: request failed: %s", keys.redact(str(err)))
                 continue
             # a thinking model's answer may be in its reasoning field (#986)
-            found = parse(json_object(reply.text or reply.reasoning))
+            found = parse(json_object(reply.text if reply.text.strip() else reply.reasoning))
             if found is not None:
                 return found
             logger.info("Talk reader: the reply is not usable (%d characters)", len(reply.text))
@@ -662,7 +675,7 @@ class _Reader:
                 prompt,
                 head + data_block("transcript", text),
                 schema,
-                lambda reply: parse_part(reply, part.first, part.last),
+                lambda reply: self.usable(parse_part(reply, part.first, part.last)),
             )
             if read is not None:
                 if read.dropped:
@@ -723,13 +736,19 @@ class _Reader:
             logger.warning("Talk reader: not cached: %s", err)
             return None
 
-    @staticmethod
-    def cached(path: Path | None, part: Part) -> PartRead | None:
+    def usable(self, read: PartRead | None) -> PartRead | None:
+        """``read``, or None when it found something without saying what the part is about and
+        there is no theme: the themes are named from that."""
+        if read is None or (read.found and not read.about and not self.theme):
+            return None
+        return read
+
+    def cached(self, path: Path | None, part: Part) -> PartRead | None:
         """The reading kept at ``path``, or None (none, or damaged: the part is read again)."""
         data = cache.load_json(path) if path is not None else None
         if not isinstance(data, dict) or data.get("version") != PROMPT_VERSION:
             return None
-        read = parse_part(data, 0, part.last - part.first)
+        read = self.usable(parse_part(data, 0, part.last - part.first))
         return read if read is not None and not read.dropped else None
 
     @staticmethod
@@ -957,7 +976,7 @@ class _Reader:
             themes or (),
             missed,
             seconds,
-            len(picks) == 1 and limit is not None and seconds > limit,
+            limit is not None and seconds > limit,
             self.edges_checked,
         )
 

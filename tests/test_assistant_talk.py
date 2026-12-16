@@ -268,11 +268,21 @@ def test_pick_by_length() -> None:
         ("no", 5.0),
         (None, 5.0),
     ]
-    assert talk.pick(ranked, 115.0, None) == [0, 2, 3]  # 90 s no longer fits; partly fills up
+    assert talk.pick(ranked, 115.0, None) == [0, 2, 3]  # 90 s goes too far over; partly fills up
+    assert talk.pick(ranked, 120.0, None) == [0, 1]  # 150 s is 25 % over: still taken, and enough
+    assert talk.pick(ranked, 60.0, None) == [0]  # reached: nothing more
     assert talk.pick(ranked, None, 115.0) == [0, 2]  # no length asked for: strong only
     assert talk.pick(ranked, None, None) == [0, 1, 2]
     assert talk.pick(ranked, 50.0, None) == [0]  # the best alone is longer: whole, and alone
     assert talk.pick(ranked[3:], None, 100.0) == []
+
+
+def test_the_next_best_may_go_a_little_over_the_length() -> None:
+    """Measured: 600 s asked, 389 s and 340 s the best two. It took ranks 1 and 9 (561 s)."""
+    seconds = [389.4, 340.3, 232.9, 327.5, 270.6, 225.9, 373.6, 453.4, 171.7]
+    ranked: list[tuple[talk.Fit | None, float]] = [("strong", s) for s in seconds]
+    assert talk.pick(ranked, 600.0, None) == [0, 1]
+    assert talk.pick(ranked, None, 600.0) == [0, 8]  # a target is not gone over
 
 
 def test_a_best_one_longer_than_the_length_stays_whole(tmp_path: Path) -> None:
@@ -293,22 +303,22 @@ def test_picks_are_in_footage_order_with_their_rank(tmp_path: Path) -> None:
 
 def test_ends_only_move_outwards_and_the_length_still_holds(tmp_path: Path) -> None:
     """A pick shown with 45 s around it can grow inside that; a shorter one, or an end the model
-    was not shown, changes nothing. What no longer fits the length then goes."""
+    was not shown, changes nothing. What then goes too far over the length is left out."""
     model = Model([(10, 15), (40, 45)], fit=lambda t: "strong" if "word10 " in t else "partly")
 
     def edges(first: int, last: int) -> Callable[[str], Any]:
         return lambda _b: {"exchanges": [{"id": 1, "first_line": first, "last_line": last}]}
 
     model.replies["edges"] = edges(8, 12)
-    got = read(tmp_path, model, length=130.0)
-    assert times(got.picks) == [
-        (80, 160),
-    ]
+    got = read(tmp_path, model, length=110.0)
+    assert times(got.picks) == [(80, 160)]
     body = model.bodies("edges")[0]
     assert "\n5: " in body
     assert "\n4: " not in body
     model.replies["edges"] = edges(0, 59)
-    assert times(read(tmp_path, model, length=130.0).picks) == [(100, 160), (400, 460)]
+    got = read(tmp_path, model, length=110.0)
+    assert times(got.picks) == [(100, 160), (400, 460)]
+    assert (got.seconds, got.over_length) == (120.0, True)
 
 
 # --------------------------------------------------------------------------- no theme
@@ -409,6 +419,49 @@ def test_a_reply_that_is_not_json_is_asked_once_more(tmp_path: Path) -> None:
     replies = iter(["no JSON here", json.dumps({"exchanges": [entry(5, 10)]})])
     got = read(tmp_path, Model([], read=lambda _b: next(replies)))
     assert times(got.picks) == [(50, 110)]
+
+
+def test_a_reading_without_what_the_part_is_about_is_asked_again(tmp_path: Path) -> None:
+    """Without a theme such a reply was cached, so every later run ended not compared."""
+    found = {"exchanges": [entry(5, 10)]}
+    replies = iter([found, {**found, "about": "a subject"}])
+    model = Model([], read=lambda _b: next(replies))
+    assert read(tmp_path, model, theme=None).status == "picked"
+    assert model.steps().count("read") == 2
+
+
+def test_a_lone_surrogate_in_a_reply_does_not_stop_the_run(tmp_path: Path) -> None:
+    half = chr(0xD83D)
+    reply = {"about": f"a {half}", "exchanges": [{**entry(5, 10, f"b {half}"), "reason": half}]}
+    model = Model([], read=lambda _b: reply, themes=lambda _b: {"themes": [f"c {half}"]})
+    got = read(tmp_path, model, theme=None)
+    assert (got.status, got.picks[0].title, got.themes) == ("picked", "b", ("c ?",))
+
+
+def test_an_answer_in_the_reasoning_field_is_read_past_blank_text(tmp_path: Path) -> None:
+    class Thinking(Model):
+        def chat(self, *args: Any, **kw: Any) -> Reply:
+            return Reply(" \n", reasoning=super().chat(*args, **kw).text)
+
+    assert read(tmp_path, Thinking([(5, 10)])).status == "picked"
+
+
+def test_the_cache_is_keyed_on_the_resolved_model(tmp_path: Path) -> None:
+    """A subscription's capabilities() leaves an unset model unresolved."""
+
+    class Unset(Model):
+        def __init__(self, resolved: str) -> None:
+            super().__init__([(5, 10)])
+            self.model, self.resolved = "", resolved
+
+        def resolve_model(self) -> str:
+            self.model = self.resolved
+            return self.model
+
+    for name in ("one", "two"):
+        model = Unset(name)
+        read(tmp_path, model)
+        assert "read" in model.steps()
 
 
 def test_no_part_read_is_not_nothing_found(tmp_path: Path) -> None:
