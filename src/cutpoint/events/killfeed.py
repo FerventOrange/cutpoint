@@ -173,7 +173,8 @@ class OcrParams:
 # real kills); its kills are still dropped from regions that may be chat (#1789)
 # 52: plate_split's kills are also dropped from a region whose kills are a tiny share of its
 # merged lines, as a quiet chat panel read as a feed (#1793)
-GENERIC_VERSION = 52
+# 53: the rows of a feed region that read like chat are left out of the still-screen test (#1850)
+GENERIC_VERSION = 53
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
