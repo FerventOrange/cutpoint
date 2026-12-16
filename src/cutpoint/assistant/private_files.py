@@ -477,18 +477,67 @@ def _win_open(path: Path, directory: bool):
         raise
 
 
+def _win_fd(handle, kernel32) -> int:
+    """A file descriptor that owns ``handle`` (closing it closes the handle), for ``os.fstat``."""
+    import msvcrt  # noqa: PLC0415
+
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY)  # type: ignore[attr-defined]
+    except BaseException:
+        kernel32.CloseHandle(handle)
+        raise
+
+
+def _win_path_fd(path: Path) -> int:
+    """A descriptor of what ``path`` names now (a link itself, not its target), to identify it."""
+    ctypes, wintypes, kernel32, _ = _windows_api()
+    handle = kernel32.CreateFileW(
+        str(path),
+        0x00000080,
+        0x1 | 0x2 | 0x4,
+        None,
+        3,
+        0x02000000 | 0x00200000,
+        None,
+    )
+    if handle == wintypes.HANDLE(-1).value:
+        code = ctypes.get_last_error()
+        if code in (2, 3):
+            raise FileNotFoundError("private path no longer exists")
+        logger.debug("CreateFileW failed on %s: Windows error %s", path, code)
+        raise PermissionError(f'cannot safely inspect private path: cannot open "{path}"')
+    return _win_fd(handle, kernel32)
+
+
 def _win_checked(path: Path, directory: bool) -> os.stat_result:
-    """:func:`_win_open` ``path`` and stat it while the checked handle is still open."""
+    """:func:`_win_open` ``path`` and return the stat of the object that handle checked; a path
+    that names another object by then is refused (#1860)."""
     try:
         handle, kernel32 = _win_open(path, directory)
     except PermissionError as err:
         if str(path) in str(err):
             raise
         raise PermissionError(f'{err}: "{path}"') from err
+    fd = _win_fd(handle, kernel32)  # open until the end, so its file id cannot be reused
     try:
-        return os.lstat(path)
+        checked = os.fstat(fd)
+        named = os.lstat(path)
+        if checked.st_ino in (0, 2**64 - 1, 2**128 - 1):  # no id to compare on this volume
+            return checked
+        if os.path.samestat(checked, named):
+            return named  # what Checked compares with later: also an lstat
+        # lstat by name may take the ids from another call than fstat, so a difference alone
+        # proves no swap: a second handle, read as the first one, decides.
+        path_fd = _win_path_fd(path)
+        try:
+            same = os.path.samestat(checked, os.fstat(path_fd))
+        finally:
+            os.close(path_fd)
+        if not same:
+            raise PermissionError(f'unsafe private path: "{path}" was replaced during its check')
+        return checked
     finally:
-        kernel32.CloseHandle(handle)
+        os.close(fd)
 
 
 def private_directory(path: Path) -> os.stat_result:
