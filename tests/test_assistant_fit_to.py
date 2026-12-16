@@ -1038,6 +1038,7 @@ def test_a_fit_to_for_a_range_and_other_time_off_gets_a_note_with_both(
     note = fake.requests[1]["messages"][-1]["content"]
     assert "120 s to 180 s of the edit to cut" in note and "keep_range" not in note
     assert json.dumps({"op": "shorten", **shorten}) in note
+    assert ("a shorter cut_range inside it" in note) == (side is None)
 
 
 def test_the_longer_note_waits_for_a_round_without_the_range_note(

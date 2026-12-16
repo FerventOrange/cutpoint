@@ -63,10 +63,14 @@ FIT_RANGE = (
 FIT_RANGE_TIME = (
     "fit_to sets the length of the whole edit, which the user did not ask for: the user named "
     "{start:g} s to {end:g} s of the edit to cut and {seconds:g} s to take off{edge}. In place of "
-    "fit_to give, as the message says, a cut_range of that whole part, a shorter cut_range inside "
-    'it, or the whole one and {{"op": "shorten", "seconds": {seconds:g}{side}}}; keep the other ops '
-    "the user asked for and propose again."
+    'fit_to give{options}{{"op": "shorten", "seconds": {seconds:g}{side}}}; keep the other ops the '
+    "user asked for and propose again."
 )  # ... where the message also takes time off, besides the range or inside it
+FIT_RANGE_INSIDE = (
+    ", as the message says, a cut_range of that whole part, a shorter cut_range inside it, or the "
+    "whole one and "
+)
+FIT_RANGE_EDGE = " a cut_range of that whole part and "  # the time comes off an edge, not the range
 FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part of it; asked again."
 SHORTEN_EDGE = (
     "shorten changed clips outside the {edge} {seconds:g} s the user named: give "
@@ -1190,6 +1194,7 @@ class Proposing(TurnHost):
             end=end,
             seconds=seconds,
             edge=f" the {side}" if side else "",
+            options=FIT_RANGE_EDGE if side else FIT_RANGE_INSIDE,
             side=f', "from": "{side}"' if side else "",
         )
 
