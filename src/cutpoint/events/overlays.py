@@ -11,15 +11,18 @@ of its own: a scoreboard counts once OCR confirms one.
 * **Vision points.** Up to :data:`MAP_FRAMES` of them, the ones with the most text, are shown to
   the shared vision model (the one ``cutpoint events`` and the HUD map use: Ollama, or a hosted
   Vision model the user allowed; never without the Vision consent), one call each within
-  :data:`MAP_BUDGET` seconds, with a generic prompt naming the wanted kinds (no game, sport or
-  activity words; the user's ``--context`` as a hint). It points: kinds and boxes, nothing more.
+  :data:`MAP_BUDGET` seconds (one that times out is skipped, two in a row end them:
+  :class:`~cutpoint.events.feed_labels.VisionCalls`), with a generic prompt naming the wanted
+  kinds (no game, sport or activity words; the user's ``--context`` as a hint). It points:
+  kinds and boxes, nothing more.
   It sees the frames only, no file names or paths. Its words are logged at DEBUG only. An answer
   is cached per frame, model, prompt, kinds and ``--context``.
 * **OCR confirms.** The boxes of all answers are grouped (one kind, overlapping boxes: the union
   of what the model saw in each frame) and each group counts only when the OCR of the samples
   reads text of its kind in it (:func:`judge`): a scoreboard small score numbers, a gauge
-  numbers that change, a lower-third a line of words that comes and goes (in a band whose
-  other lines stay, too). A group the model
+  numbers that change, a lower-third a short line of words low in the picture that comes and
+  goes (:func:`_name_line`; beside a line that stays, too), not on a full card of text
+  (:func:`_card`). A group the model
   marked in one frame needs more OCR evidence (:data:`STRONG_FRAMES`). A group the OCR of the
   whole frames does not confirm is OCR'd again on a crop of its box in each sample frame
   (:func:`ocr_crops`): small text such as a score digit in a box of its own is missed when the
@@ -30,7 +33,8 @@ of its own: a scoreboard counts once OCR confirms one.
 * **Events** (``kind`` ``ocr``, flagged ``overlay``): a scoreboard's score changes as the HUD's
   score readout makes them, under the overlay rules (a change of 1 to 6 points, up to 3
   digits: :data:`~cutpoint.events.score_readout.OVERLAY_SCORE_RULES`; ``score`` events), a gauge's peaks (:func:`gauge_peaks`, ``gauge_peak``) and a lower-third coming on
-  screen (:func:`lower_thirds`, ``lower_third``). They add points through the event types
+  screen (:func:`lower_thirds`, ``lower_third``; the whole frame is OCR'd once it would be an
+  event, :class:`WholeFrames`, as the read sees the box alone). They add points through the event types
   (:data:`~cutpoint.events.eventtypes.OVERLAY_TYPES`): boost-only and at most
   :data:`~cutpoint.events.eventtypes.OVERLAY_MAX_POINTS` on a moment. The vision model never
   scores or names a moment.
@@ -62,7 +66,15 @@ from cutpoint.events.discover import (
     boxes_in,
     score_value,
 )
-from cutpoint.events.feed_labels import STOP_AFTER, StopLabelling, model_key
+from cutpoint.events.feed_labels import (
+    ASK_TIMEOUT,
+    MAX_TIMEOUTS_IN_A_ROW,
+    MIN_ASK,
+    STOP_AFTER,
+    SkipCall,
+    StopLabelling,
+    model_key,
+)
 from cutpoint.events.regions import (
     IDENTITY,
     REF_H,
@@ -86,6 +98,9 @@ VISION_FILE = "vision.json"  # the vision model's answers
 ANSWER_VERSION = 2
 RESULT_FILE = "result.json"  # the last run's overlay events of the source
 READ_VERSION = 2  # bump when a read's items change (2: their height, #1348): reads not reused
+FRAMES_FILE = "frames.json"  # the whole-frame OCR of the frames a lower-third was checked on
+# bump when the rules of a lower-third change: the events kept of an earlier run are not used
+LT_VERSION = 2  # 2: a short line low in the picture, no card (#1773)
 CROPS_FILE = "crops.json"  # the samples' OCR on a crop of each overlay OCR did not confirm
 SAMPLE_FRAMES = 12  # sample frames over the whole footage...
 SAMPLE_MAX = 24  # ...at least one per source, but no more than this
@@ -93,7 +108,10 @@ SAMPLE_SPAN = (0.1, 0.9)  # share of a source the samples are spread over
 SAMPLE_WIDTH = 1280  # px of a sample frame (its height keeps the aspect)
 MIN_SCORE = 0.6  # OCR text below this recognition score is dropped (as the HUD OCR)
 MAP_FRAMES = 3  # frames shown to the vision model, one call each
-MAP_BUDGET = 60  # seconds of vision calls per footage
+# seconds of vision calls per footage: room for the timeouts in a row that end them, each at its
+# full length (VisionCalls.ask takes a call the budget cut short for a budget stop, no timeout:
+# with a budget of one ASK_TIMEOUT every timeout was one, #1758)
+MAP_BUDGET = MAX_TIMEOUTS_IN_A_ROW * ASK_TIMEOUT + MIN_ASK
 NUM_PREDICT = 700  # reply tokens: a few elements
 PAD = 8  # reference px around the OCR boxes of a confirmed overlay
 # an overlay marked in one frame only counts when OCR backs it in this many sample frames
@@ -109,6 +127,15 @@ LT_MIN_FRAMES = 1  # ...in this many sample frames...
 # ...but not in more than this share of them (a title that stays); per line of words, so a
 # band that always shows a title or a headline counts when a name line comes and goes in it
 LT_MAX_SHARE = 0.6
+# a name line (_name_line), at confirmation and on every read (#1773): its centre this far down
+# the frame, at most this many lines of words in the box at once, this many characters and this
+# share of the frame's height. Characters, not words: some scripts write no spaces
+LT_MIN_Y = 0.6
+LT_MAX_LINES = 2
+LT_MAX_CHARS = 50
+LT_MIN_HEIGHT = 0.02
+# ...and not on a card: this many lines of words or more on the frame outside the box (_card)
+LT_CARD_LINES = 3
 # the read: one keyframe-only decode; a frame at most every READ_STEP_S is looked at, and OCR'd
 # only when the overlay's pixels changed since its last read (the HUD OCR's det skip measure)
 READ_STEP_S = 1.0
@@ -135,7 +162,7 @@ GAUGE_WINDOW_S = 20.0
 GAUGE_RISE = 0.15
 GAUGE_GAP_S = 30.0
 # lower-thirds (lower_thirds): a line of words (LT_MIN_LETTERS, LT_MIN_ALPHA) read in
-# LT_CONFIRM reads in a row is on screen; it comes on screen after LT_GAP_S without it. Each
+# LT_CONFIRM reads in a row as a name line (_name_line) is on screen; it comes on screen after LT_GAP_S without it. Each
 # line of a box is followed on its own (the same words: LT_SAME); words in more than
 # LT_MAX_READ_SHARE of its reads are a title that stays: no events. A line comes on screen
 # when the box showed fewer lines of words at the nearest read before with another count of
@@ -263,6 +290,50 @@ def _words(text: str) -> str | None:
     return t
 
 
+def _frame_span(size: Sequence[int]) -> tuple[float, float]:
+    """The top and the height of a frame of ``size`` (width, height) in reference px."""
+    m = ref_map(size[0], size[1])
+    return m.oy, size[1] * m.to_ref_y
+
+
+def _name_line(words: str, cy: float, height: float, lines: int, span: tuple[float, float]) -> bool:
+    """Whether a line of ``words`` can be a lower-third (rules at :data:`LT_MIN_Y`): ``cy`` and
+    ``height`` its centre y and height, ``lines`` the lines of words in the box with it,
+    ``span`` the frame's (:func:`_frame_span`)."""
+    top, full = span
+    return (
+        lines <= LT_MAX_LINES
+        and len(words) <= LT_MAX_CHARS
+        and cy >= top + LT_MIN_Y * full
+        and height >= LT_MIN_HEIGHT * full
+    )
+
+
+def _card(boxes: list[dict[str, Any]], rect: Sequence[int]) -> bool:
+    """Whether a frame's whole OCR ``boxes`` show a card of text: :data:`LT_CARD_LINES` lines of
+    words or more outside ``rect``."""
+    out = [b for b in boxes if not _in_rect((b["x0"] + b["x1"]) / 2, (b["y0"] + b["y1"]) / 2, rect)]
+    lines = [ln for ln in _lines(out) if _words(" ".join(b["text"] for b in ln))]
+    return len(lines) >= LT_CARD_LINES
+
+
+def _counting(
+    make_engine: Callable[[], Any], calls: dict[str, int], what: str
+) -> Callable[[], Any]:
+    """``make_engine`` whose engine counts each OCR call in ``calls[what]``."""
+
+    def make() -> Any:
+        engine = make_engine()
+
+        def ocr(img: np.ndarray, min_score: float) -> Any:
+            calls[what] += 1
+            return engine(img, min_score)
+
+        return ocr
+
+    return make
+
+
 # --------------------------------------------------------------------------- samples
 
 
@@ -299,6 +370,14 @@ def _source_mapping(s: Any) -> dict[str, Any] | None:
     except (FFmpegError, OSError):
         return None
     return _mapping((info.width, info.height))
+
+
+def _source_span(s: Any) -> tuple[float, float]:
+    """:func:`_frame_span` of source ``s``'s frames (a probe)."""
+    from cutpoint.ffmpeg_utils import probe  # noqa: PLC0415
+
+    info = probe(s.io_path)
+    return _frame_span((info.width, info.height))
 
 
 def _sample_key(s: Any) -> dict[str, Any]:
@@ -473,7 +552,8 @@ def point(
     """Ask the vision model where the overlays of ``kinds`` are on each of ``frames`` (cached
     per frame in its source's :data:`VISION_FILE`). Returns the elements per frame answered
     (:func:`cutpoint.events.hud_map.parse`) and the calls made. ``ask``: ``(prompt, jpegs,
-    schema, num_predict) -> reply or None``; it may raise :class:`StopLabelling`."""
+    schema, num_predict) -> reply or None``; it may raise :class:`StopLabelling`, or
+    :class:`~cutpoint.events.feed_labels.SkipCall` to skip that frame."""
     allowed = (*kinds, *IGNORE_KINDS)
     text, sch = prompt(kinds, context), schema(kinds)
     seen: list[list[dict[str, Any]]] = []
@@ -488,6 +568,9 @@ def point(
         if els is None:
             try:
                 reply = ask(text, [f["frame"].read_bytes()], sch, NUM_PREDICT)
+            except SkipCall as why:
+                logger.info("Overlays: %s; skipping that frame", why)
+                continue
             except StopLabelling as why:
                 logger.info("Overlays: %s; going on with the frames answered", why)
                 break
@@ -536,11 +619,13 @@ def ocr_stats(
     frames with a score number and its values (no box centred in one of ``clocks``, the grown
     boxes of the clocks the model marked: a match minute is no score), frames with a gauge
     number and its values, frames with a line of words and frames with a line of words that
-    comes and goes (:func:`_word_ids`: in at most :data:`LT_MAX_SHARE` of the frames), the
-    letter share."""
+    comes and goes (:func:`_word_ids`: in at most :data:`LT_MAX_SHARE` of the frames), those
+    of them where it is a name line (:func:`_name_line`) and the frame no card (:func:`_card`),
+    the letter share."""
     x, y, w, h = zone
-    per = [boxes_in(f, x, y, w, h) for f in frames]
-    inside = [bs for bs in per if bs]
+    per = [(f, boxes_in(f, x, y, w, h)) for f in frames]
+    shown = [f for f, bs in per if bs]
+    inside = [bs for _, bs in per if bs]
     texts = [b["text"] for bs in inside for b in bs]
 
     def clock(b: dict[str, Any]) -> bool:
@@ -551,7 +636,19 @@ def ocr_stats(
     gauges = [[b for b in bs if gauge_value(b["text"]) is not None] for bs in inside]
     words = [[ln for ln in _lines(bs) if _words(" ".join(b["text"] for b in ln))] for bs in inside]
     ids = _word_ids([[" ".join(b["text"] for b in ln) for ln in ls] for ls in words])
-    come = {i for _, got in ids if len(got) <= LT_MAX_SHARE * max(1, len(frames)) for i in got}
+    come = [(first, got) for first, got in ids if len(got) <= LT_MAX_SHARE * max(1, len(frames))]
+
+    def named(i: int, first: str) -> bool:
+        span = _frame_span(shown[i]["size"])
+        for ln in words[i]:
+            text = _words(" ".join(b["text"] for b in ln)) or ""
+            cy = float(np.mean([(b["y0"] + b["y1"]) / 2 for b in ln]))
+            height = float(np.median([b["y1"] - b["y0"] for b in ln]))
+            if _same_words(text, first) and _name_line(text, cy, height, len(words[i]), span):
+                return not _card(shown[i].get("whole", shown[i]["boxes"]), zone)
+        return False
+
+    names = {i for first, got in come for i in got if named(i, first)}
     return {
         "frames": len(inside),
         "share": round(len(inside) / max(1, len(frames)), 3),
@@ -561,7 +658,8 @@ def ocr_stats(
         "gauge_frames": sum(bool(bs) for bs in gauges),
         "gauge_values": len({gauge_value(b["text"]) for bs in gauges for b in bs}),
         "word_frames": sum(bool(ls) for ls in words),
-        "come_frames": len(come),
+        "come_frames": len({i for _, got in come for i in got}),
+        "name_frames": len(names),
         "_boxes": {
             "scoreboard": [b for bs in scores for b in bs],
             "gauge": [b for bs in gauges for b in bs],
@@ -587,6 +685,8 @@ def _test(kind: str, st: dict[str, Any]) -> str | None:
             return "OCR reads no words"
         if not st["come_frames"]:
             return "text there most of the time, no lower-third"
+        if not st["name_frames"]:
+            return "no short line low in the picture, or a full card of text"
         return None
     return "not a wanted kind"
 
@@ -776,10 +876,10 @@ def ocr_crops(
     force: bool = False,
 ) -> list[dict[str, Any]]:
     """The ``samples`` with the OCR of a crop of ``zone`` (reference px) in each instead of
-    their whole-frame OCR (:func:`ocr_samples`), so small text the whole frame's OCR misses is
-    read (a crop under :data:`READ_MIN_H` is upscaled, as in the read). Cached per source in
-    :data:`CROPS_FILE`, per sample frame and zone (a new :data:`READ_VERSION` reads them
-    again). A frame whose JPEG cannot be read keeps no
+    their whole-frame OCR (:func:`ocr_samples`; kept as ``whole``), so small text the whole
+    frame's OCR misses is read (a crop under :data:`READ_MIN_H` is upscaled, as in the read).
+    Cached per source in :data:`CROPS_FILE`, per sample frame and zone (a new
+    :data:`READ_VERSION` reads them again). A frame whose JPEG cannot be read keeps no
     boxes."""
     from cutpoint.imageio import read_image  # noqa: PLC0415
 
@@ -829,7 +929,7 @@ def ocr_crops(
             store["crops"][key] = boxes
             path.parent.mkdir(parents=True, exist_ok=True)
             cache.save_json(path, store)
-        out.append(f | {"boxes": boxes})
+        out.append(f | {"boxes": boxes, "whole": f.get("whole", f["boxes"])})
     return out
 
 
@@ -918,6 +1018,55 @@ def read_source(
         frames.close()
     cache.save_json(path, {"reads": reads}, indent=0)
     return reads
+
+
+class WholeFrames:
+    """The OCR of whole frames of source ``s``, for what a read of the boxes alone cannot see:
+    :meth:`boxes` grabs the keyframe read at a time and OCRs it once, sized as a sample frame
+    (cached per source in :data:`FRAMES_FILE`)."""
+
+    def __init__(self, s: Any, make_engine: Callable[[], Any], force: bool = False) -> None:
+        self.s = s
+        self.make_engine = make_engine
+        self.path = Path(s.cdir) / FOLDER / FRAMES_FILE
+        self.force = force
+        self.store: dict[str, Any] | None = None  # loaded at the first frame
+
+    def boxes(self, t: float) -> list[dict[str, Any]]:
+        """The text boxes (reference px) of the frame read at ``t``; none, and not cached, when
+        it cannot be grabbed."""
+        import cv2  # noqa: PLC0415
+
+        from cutpoint.errors import FFmpegError  # noqa: PLC0415
+        from cutpoint.ffmpeg_utils import grab_images  # noqa: PLC0415
+
+        if self.store is None:
+            key = cache.params_hash(_sample_key(self.s), 12)
+            loaded = None if self.force else cache.load_json(self.path)
+            ok = isinstance(loaded, dict) and loaded.get("key") == key
+            frames = loaded.get("frames") if ok and isinstance(loaded, dict) else None
+            self.store = {"key": key, "frames": frames if isinstance(frames, dict) else {}}
+        fid = f"{t:.2f}"
+        hit = _stored_boxes(self.store["frames"].get(fid))
+        if hit is not None:
+            return hit
+        try:
+            # a read's time is rounded to 0.01 s: a little later, so that its own keyframe is
+            # the one at or before it
+            at = t + 0.01
+            jpeg = grab_images(self.s.io_path, at, width=SAMPLE_WIDTH, quality=3, keyframe=True)[0]
+        except (FFmpegError, OSError) as err:
+            logger.debug("Overlays: no whole frame at %.1fs of %s: %s", t, self.s.name, err)
+            return []
+        img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            return []
+        h, w = img.shape[:2]
+        boxes = _to_boxes(self.make_engine()(img, MIN_SCORE), w, h)
+        self.store["frames"][fid] = boxes
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        cache.save_json(self.path, self.store)
+        return boxes
 
 
 # --------------------------------------------------------------------------- events
@@ -1178,22 +1327,34 @@ def _read_spacing(reads: list[list[Any]]) -> float:
     return float(np.median(np.diff([float(t) for t, _ in reads])))
 
 
-def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]], dict]:
+def lower_thirds(
+    name: str,
+    reads: list[list[Any]],
+    span: tuple[float, float] = (0.0, REF_H),
+    card: Callable[[float], bool] | None = None,
+) -> tuple[list[dict[str, Any]], dict]:
     """The ``lower_third`` events of a lower-third's reads (rules at :data:`LT_CONFIRM`): one
     when a line of its words comes on screen, ending at their last read, and its stats. Each
     line of words is followed on its own (:func:`_word_ids`), so a title or headline that
     stays in the box does not hide a name line that comes and goes; a line that mostly takes
     another's place when it comes on screen (:func:`_appears`) is a rotating title, no
-    lower-third."""
-    per: list[list[tuple[str, float]]] = []  # per read its lines of words: (words, mean score)
+    lower-third. Only the reads where it is a name line (:func:`_name_line`, ``span``: the
+    frame's, :func:`_frame_span`) count. ``card``: whether the whole frame read at a time is a
+    card of text, asked only of a line all else makes an event; it is then none."""
+    # per read its lines of words: (words, mean score, whether it can be a name line)
+    per: list[list[tuple[str, float, bool]]] = []
     for _, items in reads:
+        found = [(_words(" ".join(str(it[0]) for it in ln)), ln) for ln in _read_lines(items)]
+        n = sum(words is not None for words, _ in found)
         got = []
-        for ln in _read_lines(items):
-            words = _words(" ".join(str(it[0]) for it in ln))
+        for words, ln in found:
             if words is not None:
-                got.append((words, float(np.mean([it[1] for it in ln]))))
+                cy = float(np.mean([it[4] for it in ln]))
+                height = float(np.median([it[5] for it in ln]))
+                fits = _name_line(words, cy, height, n, span)
+                got.append((words, float(np.mean([it[1] for it in ln])), fits))
         per.append(got)
-    ids = _word_ids([[w for w, _ in got] for got in per])
+    ids = _word_ids([[w for w, *_ in got] for got in per])
     with_words = sum(bool(got) for got in per)
     stats: dict[str, Any] = {"reads": len(reads), "with_words": with_words, "shown": 0}
     come = [(first, idx) for first, idx in ids if len(idx) <= LT_MAX_READ_SHARE * len(reads)]
@@ -1201,7 +1362,7 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
         stats["disabled"] = bool(with_words)
         return [], stats
     events = []
-    rotating = 0
+    rotating = cards = 0
     # Reads far apart (keyframes) cannot hold a run under LT_GAP_S: the run gap and the look-back
     # of _appears scale with the spacing, as gauges' do. Denser footage keeps LT_GAP_S and
     # LT_APPEAR_S, so its output does not change.
@@ -1211,6 +1372,8 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
     for first, idx in come:
         runs: list[list[int]] = []
         for i in idx:
+            if not any(fits and _same_words(w, first) for w, _, fits in per[i]):
+                continue
             if runs and float(reads[i][0]) - float(reads[runs[-1][-1]][0]) < run_gap:
                 runs[-1].append(i)
             else:
@@ -1221,8 +1384,11 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
             rotating += 1
             continue
         for run in shown:
-            seen = [w for i in run for w, _ in per[i] if _same_words(w, first)]
-            confs = [c for i in run for w, c in per[i] if _same_words(w, first)]
+            if card is not None and card(float(reads[run[LT_CONFIRM - 1]][0])):
+                cards += 1
+                continue
+            seen = [w for i in run for w, *_ in per[i] if _same_words(w, first)]
+            confs = [c for i in run for w, c, _ in per[i] if _same_words(w, first)]
             events.append(
                 {
                     "t": round(float(reads[run[0]][0]), 2),
@@ -1237,6 +1403,8 @@ def lower_thirds(name: str, reads: list[list[Any]]) -> tuple[list[dict[str, Any]
     stats["shown"] = len(events)
     if rotating:
         stats["rotating"] = rotating
+    if cards:
+        stats["cards"] = cards
     return events, stats
 
 
@@ -1253,22 +1421,27 @@ def _appears(reads: list[list[Any]], per: list[list[Any]], i: int, appear_s: flo
     return n > 0
 
 
-_READERS = {"scoreboard": score_changes, "gauge": gauge_peaks, "lower_third": lower_thirds}
-
-
 def to_events(
-    regs: list[dict[str, Any]], reads: dict[str, list[list[Any]]]
+    regs: list[dict[str, Any]],
+    reads: dict[str, list[list[Any]]],
+    span: tuple[float, float] = (0.0, REF_H),
+    whole: Callable[[float], list[dict[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The overlay events of one source's ``reads`` (layer-1 OCR events flagged ``overlay``)
-    and the stats per region."""
+    and the stats per region. For the lower-thirds (:func:`lower_thirds`): ``span`` of the
+    source's frames and ``whole``, the OCR boxes of the whole frame read at a time."""
     events: list[dict[str, Any]] = []
     stats: dict[str, Any] = {}
     for r in regs:
         got_reads = reads.get(r["name"]) or []
         if r["kind"] == "scoreboard":
             got, st = score_changes(r["name"], got_reads, r.get("clocks") or ())
+        elif r["kind"] == "gauge":
+            got, st = gauge_peaks(r["name"], got_reads)
         else:
-            got, st = _READERS[r["kind"]](r["name"], got_reads)
+            rect = r["rect"]
+            card = None if whole is None else lambda t, rect=rect: _card(whole(t), rect)
+            got, st = lower_thirds(r["name"], got_reads, span, card)
         stats[r["name"]] = st
         events += [e | {"kind": "ocr", "overlay": True, "overlay_kind": r["kind"]} for e in got]
     events.sort(key=lambda e: e["t"])
@@ -1291,6 +1464,8 @@ def kept_events(s: Any, kinds: Sequence[str]) -> list[dict[str, Any]] | None:
     m = _source_mapping(s)
     if m is not None and data.get("mapping") != m.get("mapping"):
         return None  # made with another frame mapping (#1265)
+    if "lower_third" in kinds and data.get("lt") != LT_VERSION:
+        return None
     if data.get("kinds") != list(kinds) or not isinstance(data.get("events"), list):
         return None
     return [
@@ -1305,7 +1480,8 @@ def _keep(s: Any, kinds: Sequence[str], events: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     cache.save_json(
         path,
-        {"v": OVERLAY_VERSION, "kinds": list(kinds), "events": events} | (_source_mapping(s) or {}),
+        {"v": OVERLAY_VERSION, "lt": LT_VERSION, "kinds": list(kinds), "events": events}
+        | (_source_mapping(s) or {}),
     )
 
 
@@ -1367,7 +1543,11 @@ def run_overlays(
     if not calls.usable():
         return _kept_all(sources, kinds), stats | {"skipped": "no vision model answers"}
     progress.update(detail="finding on-screen overlays")
-    samples = ocr_samples(sample_plan(sources), make_engine, force)
+    # this run's OCR calls (none for what a cache or an unchanged picture gave): the samples, the
+    # crops of them, the reads of the confirmed boxes and the whole frames of the card check
+    ocr: dict[str, int] = dict.fromkeys(("samples", "crops", "reads", "frames"), 0)
+    stats["ocr_calls"] = ocr
+    samples = ocr_samples(sample_plan(sources), _counting(make_engine, ocr, "samples"), force)
     stats["samples"] = len(samples)
     if not any(f["boxes"] for f in samples):
         logger.info("Overlays: no text on the sample frames; nothing to read")
@@ -1377,7 +1557,8 @@ def run_overlays(
     model = model_key(rater)
     calls.begin(("overlays", tuple(str(s.path) for s in sources)), MAP_BUDGET)
     try:
-        found = map_overlays(samples, kinds, calls.ask, model, make_engine, context, force)
+        crops = _counting(make_engine, ocr, "crops")
+        found = map_overlays(samples, kinds, calls.ask, model, crops, context, force)
     finally:
         calls.release()
     if found is None:
@@ -1410,15 +1591,16 @@ def run_overlays(
             reads = read_source(
                 s,
                 regs,
-                make_engine,
+                _counting(make_engine, ocr, "reads"),
                 hwaccel=hwaccel,
                 avoid=(avoid or {}).get(str(s.path), ()),
                 force=force,
             )
+            whole = WholeFrames(s, _counting(make_engine, ocr, "frames"), force)
+            events, st = to_events(regs, reads, _source_span(s), whole.boxes)
         except Exception as err:  # noqa: BLE001 - one bad source (out of memory: SourceGuard)
             guard.skip(err, s.name, s.path)
             continue
-        events, st = to_events(regs, reads)
         _keep(s, kinds, events)
         per_source[s.name] = st
         counts.update(e["type"] for e in events)

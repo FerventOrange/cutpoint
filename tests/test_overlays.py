@@ -16,9 +16,9 @@ import cv2
 import numpy as np
 import pytest
 
-from cutpoint import jsonout, scorer, vision
+from cutpoint import ffmpeg_utils, jsonout, scorer, vision
 from cutpoint.errors import FFmpegError, LowMemoryError
-from cutpoint.events import eventtypes, hud_map, layers, overlays, pipeline, scoring
+from cutpoint.events import eventtypes, feed_labels, hud_map, layers, overlays, pipeline, scoring
 from cutpoint.events.common import Source
 from cutpoint.events.discover import score_value
 from cutpoint.events.feed_labels import VisionCalls
@@ -207,6 +207,41 @@ def test_the_model_answering_nothing_usable_reads_nothing(world) -> None:
     assert out == {} and stats["skipped"] == "no answer" and world.decodes == 0
 
 
+@pytest.mark.parametrize(
+    ("needs", "asked", "answered", "why"),
+    [
+        ((999, 5, 5), 3, 2, "skipping that frame"),
+        ((999, 999, 5), 2, 0, "2 calls in a row"),
+        ((50, 50, 50), 3, 2, "are spent"),  # the last one cut short by the budget: no timeout
+    ],
+)
+def test_a_timed_out_call_is_skipped_and_two_in_a_row_end_the_calls(
+    world, monkeypatch, caplog, needs, asked, answered, why
+) -> None:
+    """#1758: the first vision timeout ended the overlay layer's calls. ``needs``: the seconds
+    the model takes per call."""
+    clock = [0.0]
+    monkeypatch.setattr(feed_labels.time, "monotonic", lambda: clock[0])
+    sent: list[float] = []
+
+    def describe(*_a: Any, timeout: float, **_k: Any) -> dict | None:
+        need = needs[len(sent)]
+        sent.append(timeout)
+        clock[0] += min(need, timeout) + 0.1
+        world.rater.timed_out = need > timeout
+        return None if world.rater.timed_out else SCOREBOARD_ANSWER
+
+    world.rater.describe = describe
+    with caplog.at_level(logging.INFO, logger="cutpoint.events.overlays"):
+        out, stats = world.run()
+    assert len(sent) == asked
+    assert stats.get("frames_shown", 0) == answered
+    assert len(out.get(str(world.src.path), [])) == (len(CHANGES_AT) if answered else 0)
+    reasons = ("skipping that frame", "in a row", "are spent")
+    last = [r.getMessage() for r in caplog.records if any(x in r.getMessage() for x in reasons)][-1]
+    assert why in last
+
+
 class _Via:
     """A hosted Vision role stand-in answering with the next of ``replies`` (the last repeats)."""
 
@@ -263,7 +298,10 @@ def test_prose_nothing_gives_the_same_result_as_an_empty_json_answer(world, monk
     for f in Path(world.src.cdir).rglob(overlays.VISION_FILE):
         f.unlink()
     _hosted_replies(world, monkeypatch, [PROSE_NOTHING[0]])
-    assert world.run() == want
+    got = world.run()
+    for _, stats in (want, got):
+        stats.pop("ocr_calls")  # the second run has the samples cached
+    assert got == want
 
 
 @pytest.mark.parametrize(
@@ -899,8 +937,31 @@ def test_a_gauge_with_too_few_reads_has_no_peaks() -> None:
 # --------------------------------------------------------------------------- lower-thirds
 
 
+def _name(text: str, cy: float = 950.0, height: float = 40.0) -> list[Any]:
+    """A read's item of a line low in the picture."""
+    return [text, 0.9, 600.0, 400.0, cy, height]
+
+
 def _lt_reads(shown: dict[int, str], n: int = 100) -> list[list[Any]]:
-    return [[float(t), [[shown[t], 0.9, 100.0]] if t in shown else []] for t in range(n)]
+    return [[float(t), [_name(shown[t])] if t in shown else []] for t in range(n)]
+
+
+@pytest.mark.parametrize(
+    ("items", "span", "events"),
+    [
+        ([_name("Jane Doe Host", 648.0, 22.0), _name("N" * 50, 700.0)], (0.0, 1080.0), 2),
+        ([_name("Jane Doe Host", 640.0)], (0.0, 1080.0), 0),  # above 60% of the height
+        ([_name("Jane Doe Host", 640.0)], (135.0, 810.0), 1),  # 21:9: the picture is 135-945
+        ([_name("Jane Doe Host", 950.0, 21.0)], (0.0, 1080.0), 0),  # under 2% of the height
+        ([_name("N" * 51)], (0.0, 1080.0), 0),
+        ([_name("First Row Words", 800.0), _name("Second Line", 870.0), _name("Third Part")],
+         (0.0, 1080.0), 0),
+    ],
+)  # fmt: skip
+def test_only_a_short_line_low_in_the_picture_is_a_lower_third(items, span, events) -> None:
+    """#1773: paragraphs, small print and headings of pictures shown counted as name tags."""
+    reads = [[float(t), items if 20 <= t < 25 else []] for t in range(100)]
+    assert len(overlays.lower_thirds("lt", reads, span)[0]) == events
 
 
 def test_a_lower_third_is_an_event_when_its_words_come_on_screen() -> None:
@@ -929,7 +990,7 @@ def test_numbers_are_no_lower_third() -> None:
 
 def _spaced_reads(shown: dict[int, str], spacing: float, n: int) -> list[list[Any]]:
     """Reads ``spacing`` s apart; ``shown`` maps a read's index to the line on screen then."""
-    return [[k * spacing, [[shown[k], 0.9, 100.0]] if k in shown else []] for k in range(n)]
+    return [[k * spacing, [_name(shown[k])] if k in shown else []] for k in range(n)]
 
 
 def test_a_lower_third_is_an_event_when_reads_are_17_s_apart() -> None:
@@ -959,10 +1020,7 @@ def test_two_showings_of_a_name_more_than_32_s_apart_stay_two_events() -> None:
 def test_a_gap_over_the_cap_splits_a_name_even_when_the_scaled_gap_would_join_it() -> None:
     # median spacing 30 s: the scaled gap would be 45 s, the cap holds it to 32 s; the 40 s gap splits
     times = (0, 30, 60, 100, 130, 160, 190, 220, 250)
-    reads = [
-        [float(t), [["Jane Doe Host", 0.9, 100.0]] if t in (30, 60, 100, 130) else []]
-        for t in times
-    ]
+    reads = [[float(t), [_name("Jane Doe Host")] if t in (30, 60, 100, 130) else []] for t in times]
     events, _ = overlays.lower_thirds("lt", reads)
     # the second run (100, 130) follows a read with the line, so it is no appearance and is dropped;
     # uncapped, the 40 s gap would join the two into one event ending at 130
@@ -981,9 +1039,7 @@ def test_a_lower_third_is_an_event_when_reads_are_9_s_apart() -> None:
     """Bug #1764: lower-thirds need reads less than LT_GAP_S apart, so footage whose keyframes
     are 8 s or more apart never gave one; the gap now scales with the read spacing."""
     shown = {18, 27}
-    reads = [
-        [float(t), [["Jane Doe Host", 0.9, 100.0]] if t in shown else []] for t in range(0, 90, 9)
-    ]
+    reads = [[float(t), [_name("Jane Doe Host")] if t in shown else []] for t in range(0, 90, 9)]
     events, _ = overlays.lower_thirds("lt", reads)
     assert [(e["t"], e["end"], e["text"]) for e in events] == [(18.0, 27.0, "Jane Doe Host")]
 
@@ -1419,10 +1475,7 @@ def _band_reads(names: dict[int, str], n: int = 100) -> list[list[Any]]:
     """A news band: a tag line and a headline that stay, a name line that comes and goes."""
     reads = []
     for t in range(n):
-        items = [
-            ["Breaking Story", 0.99, 300.0, 400.0, 806.0, 40.0],
-            ["Headline Words Stay Here", 0.95, 800.0, 1400.0, 914.0, 60.0],
-        ]
+        items = [["Headline Words Stay Here", 0.95, 800.0, 1400.0, 880.0, 60.0]]
         if t in names:
             items.append([names[t], 0.97, 600.0, 1000.0, 950.0, 50.0])
         reads.append([float(t), items])
@@ -1451,10 +1504,7 @@ def test_rotating_headlines_give_no_events_but_a_name_line_does() -> None:
     )
     for t in range(200):
         head = "Headline One Words Here" if (t // 20) % 2 == 0 else "Other Story Second Words"
-        items = [
-            ["Breaking Story", 0.99, 300.0, 400.0, 806.0, 40.0],
-            [head, 0.95, 800.0, 1400.0, 914.0, 60.0],
-        ]
+        items = [[head, 0.95, 800.0, 1400.0, 914.0, 60.0]]
         if t in names:
             items.append([names[t], 0.97, 600.0, 1000.0, 980.0, 50.0])
         reads.append([float(t), items])
@@ -1562,11 +1612,9 @@ def _band_frames(names: dict[int, str], n: int = 12) -> list[dict[str, Any]]:
 
     return [
         {
-            "boxes": [
-                box("Breaking Story", 120, 786, 550, 826),
-                box("Headline Words Stay Here", 120, 880, 1580, 948),
-            ]
-            + ([box(names[i], 120, 952, 1300, 990)] if i in names else [])
+            "size": (1280, 720),
+            "boxes": [box("Headline Words Stay Here", 120, 880, 1580, 948)]
+            + ([box(names[i], 120, 952, 1300, 990)] if i in names else []),
         }
         for i in range(n)
     ]
@@ -1579,3 +1627,67 @@ def test_a_band_confirms_as_a_lower_third_when_a_line_in_it_comes_and_goes() -> 
     assert rec["confirmed"] and rec["evidence"]["come_frames"] == 2
     rec = overlays.judge(group, _band_frames({}))
     assert not rec["confirmed"] and rec["why"] == "text there most of the time, no lower-third"
+
+
+def test_a_band_seen_only_on_cards_or_high_in_the_picture_is_not_confirmed() -> None:
+    """#1773: the samples are OCR'd whole, so a card is seen at confirmation already."""
+    names = {2: "Jane Doe Host", 7: "John Roe Guest"}
+    group = {"kind": "lower_third", "box": (90, 780, 1760, 220), "frames": {0, 1, 2}}
+    card = _band_frames(names)
+    for f in card:
+        f["boxes"] += [
+            {"text": f"Offer Row {k}", "x0": 200, "y0": y, "x1": 900, "y1": y + 60}
+            for k, y in enumerate((100, 250, 400))
+        ]
+    high = _band_frames(names)
+    for f in high:
+        f["boxes"] = [b | {"y0": b["y0"] - 700, "y1": b["y1"] - 700} for b in f["boxes"]]
+    for g, frames in ((group, card), (group | {"box": (90, 80, 1760, 220)}, high)):
+        rec = overlays.judge(g, frames)
+        assert rec["evidence"]["come_frames"] == 2 and rec["evidence"]["name_frames"] == 0
+        assert not rec["confirmed"] and rec["why"].startswith("no short line low")
+
+
+def test_a_line_on_a_card_is_no_event_and_the_real_ocr_calls_are_counted(world) -> None:
+    """#1773, #1775: the read sees the box alone, so the whole frame is OCR'd once for each line
+    about to be an event; ``ocr_calls`` has those and no read of an unchanged picture."""
+    names = {1: "Jane Doe Host", 2: "Crisp Oats Daily"}
+    world.timeline = lambda t: 1 if 60 <= t < 71 else 2 if 200 <= t < 211 else 0
+    grab = ffmpeg_utils.grab_images
+    at: list[float] = []
+
+    def grab_images(path: Any, t: float, **k: Any) -> list[bytes]:
+        at.append(t)
+        return grab(path, t, **k)
+
+    def engine(img: np.ndarray, min_score: float) -> list:
+        if img.shape[1] == 1280:  # a whole frame; the second name is on a card
+            k = world.timeline(at[-1])
+            rows = [(quad(100, y, 400, 40), f"Offer Row {y}", 0.9) for y in (60, 160, 260)]
+            name = [(quad(400, 620, 300, 27), names[k], 0.9)] if k else []
+            return name + (rows if k == 2 else [])
+        k = round(float(img.mean()) / 40) - 1
+        return [(quad(10, 10, 400, 44), names[k], 0.9)] if k in names else []
+
+    world.make_engine = lambda: engine
+    answer = {"elements": [{"kind": "lower_third", "box": [300, 850, 600, 910], "text_seen": ""}]}
+    world.rater.describe = lambda *a, **k: answer
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("cutpoint.ffmpeg_utils.grab_images", grab_images)
+        out, stats = world.run(("lower_third",))
+        again, cached = world.run(("lower_third",))
+    assert [(e["t"], e["text"]) for e in out[str(world.src.path)]] == [(60.0, "Jane Doe Host")]
+    region = stats["sources"]["match.mp4"]["lower_third1"]
+    assert region["reads"] == 300 and region["cards"] == 1
+    assert stats["ocr_calls"] == {"samples": 12, "crops": 0, "reads": 5, "frames": 2}
+    # a read's time is rounded: the grab asks a little later, else it gets the keyframe before
+    assert at[12:] == pytest.approx([61.01, 201.01])
+    assert again == out and set(cached["ocr_calls"].values()) == {0}
+
+
+def test_lower_thirds_kept_from_older_rules_are_not_used(world, monkeypatch) -> None:
+    """#1773: without a vision model the events of an earlier run are kept, false ones too."""
+    overlays._keep(world.src, ("lower_third",), [{"t": 1.0, "overlay": True}])
+    assert overlays.kept_events(world.src, ("lower_third",))
+    monkeypatch.setattr(overlays, "LT_VERSION", overlays.LT_VERSION + 1)
+    assert overlays.kept_events(world.src, ("lower_third",)) is None
