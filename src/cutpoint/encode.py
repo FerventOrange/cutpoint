@@ -748,7 +748,8 @@ class OutputFormat:
         ``crop`` is applied first (trimmed to the output aspect when close, so a
         bordered recording fills the frame), then the usual scale/pad. ``color``
         (:func:`bt709_filter`, then any :func:`lut_filter`) goes just before
-        ``format=yuv420p``.
+        ``format=yuv420p``. ``fps`` comes before ``scale``: after it, ffmpeg 7.1 drops the
+        last frame (#1899).
         """
         w, h = self.width, self.height
         pre = ""
@@ -763,7 +764,7 @@ class OutputFormat:
                 f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
             )
         color = f"{color}," if color else ""
-        return f"{pre}{geo},setsar=1,fps={self.fps},{color}format=yuv420p"
+        return f"{pre}fps={self.fps},{geo},setsar=1,{color}format=yuv420p"
 
 
 def choose_format(

@@ -571,9 +571,10 @@ def _ffmpeg_runs(
         f"v360@cam={v360_in}:output=flat:{rot}:h_fov={init['h_fov']:.3f}:"
         f"v_fov={init['v_fov']:.3f}:w={fmt.width}:h={fmt.height}:interp=line"
     )
+    # fps before scale: after it, ffmpeg 7.1 drops the last frame (#1899)
     body = (
-        f"{sendcmd}{v360},setpts=PTS-STARTPTS,scale={in_range}out_range=tv,"
-        f"setsar=1,fps={fmt.fps}:round=down,{chain + ',' if chain else ''}format=yuv420p"
+        f"{sendcmd}{v360},setpts=PTS-STARTPTS,fps={fmt.fps}:round=down,"
+        f"scale={in_range}out_range=tv,setsar=1,{chain + ',' if chain else ''}format=yuv420p"
     )
     # One GPU decoder for every input, or the CPU: the probed one fits the GPU found here, and
     # only 8-bit H.264 without a display rotation (see gpu_pass_for) is decoded on a VAAPI GPU.
@@ -616,13 +617,15 @@ class _Runs:
 
     def stack_for(self, dec: HwDecoder | None) -> str:
         """The inputs joined for v360; VAAPI frames are downloaded first (CUDA and CPU ones
-        are not)."""
+        are not). Up to ffmpeg 7.1, hstack ends its stream where the last frame starts: a
+        held copy of that frame keeps it in the render (#1899), and ``-t`` cuts the copy."""
         dl = gpu_chain(dec, None)
         if not (self.src.projection == "dfisheye" and len(self.src.inputs) == 2):
             return f"[0:V]{dl}," if dl else "[0:V]"
+        stack = "hstack=inputs=2,tpad=stop=1:stop_mode=clone,"
         if not dl:
-            return "[0:V][1:V]hstack=inputs=2,"
-        return f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]hstack=inputs=2,"
+            return f"[0:V][1:V]{stack}"
+        return f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]{stack}"
 
     def args_for(
         self, enc: VideoEncoder, dec: HwDecoder | None, dst: Path, prog: Path | None = None

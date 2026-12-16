@@ -358,7 +358,7 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "h.mp4", src=_src("equirect", True), work_dir=tmp_path
         )
         args = ffmpeg[0]
-        assert ":round=down,zscale=tin=arib-std-b67:" in self._filter(args)
+        assert ",setsar=1,zscale=tin=arib-std-b67:" in self._filter(args)
         assert f"{encode.sdr_filter(info)},format=yuv420p" in self._filter(args)
         assert "m=bt709:r=tv,format=yuv420p" in self._filter(args)
         i = args.index("-color_range")
@@ -372,9 +372,11 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "s.mp4", src=_src("equirect", True), work_dir=tmp_path
         )
         args = ffmpeg[0]
-        assert "scale=in_range=pc:out_range=tv,setsar=1,fps=30:round=down,format=yuv420p[v]" in (
-            self._filter(args)
-        )
+        # fps before scale: ffmpeg 7.1 dropped the last frame otherwise (#1899)
+        assert (
+            "setpts=PTS-STARTPTS,fps=30:round=down,"
+            "scale=in_range=pc:out_range=tv,setsar=1,format=yuv420p[v]"
+        ) in self._filter(args)
         assert "-color_primaries" not in args and "-colorspace" not in args
 
     def test_lut_grades_the_render_after_the_bt709_conversion(
@@ -388,7 +390,7 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "g.mp4", src=_src("equirect", True),
             work_dir=tmp_path, grade=lut,
         )  # fmt: skip
-        assert f"round=down,{encode.TAG_BT709},{lut.filter()},format=yuv420p[v]" in self._filter(
+        assert f"setsar=1,{encode.TAG_BT709},{lut.filter()},format=yuv420p[v]" in self._filter(
             ffmpeg[0]
         )
 
@@ -409,7 +411,7 @@ class TestRenderSegmentSendcmd:
             clip, path, 3.0, 4.0, tmp_path / "u.mp4", src=_src("equirect", True), work_dir=tmp_path
         )
         args = ffmpeg[0]
-        assert f"fps=30:round=down,{color}" in self._filter(args)
+        assert f"setsar=1,{color}" in self._filter(args)
         i = args.index("-color_range")
         assert args[i : i + 8] == ["-color_range", "tv", *encode.BT709_TAGS]
 
@@ -426,7 +428,19 @@ class TestRenderSegmentSendcmd:
         assert args.count("-hwaccel_device") == 2  # one per fisheye input, not the audio input
         dl = "hwdownload,format=nv12,format=yuv420p"
         graph = self._filter(args)
-        assert graph.startswith(f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]hstack=inputs=2,v360")
+        stack = "hstack=inputs=2,tpad=stop=1:stop_mode=clone,v360"
+        assert graph.startswith(f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]{stack}")
+
+    def test_the_last_frame_of_two_stacked_lenses_is_held_for_the_frame_rate(
+        self, clip, tmp_path, ffmpeg
+    ):
+        """#1899: up to ffmpeg 7.1, ``hstack`` ends its stream where the last frame starts, and
+        the render came out a frame short."""
+        src = project.RenderSource("dfisheye", ("a.mp4", "b.mp4"), "dfisheye", True, True, "t")
+        path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
+        render.render_segment(clip, path, 3.0, 4.0, tmp_path / "d.mp4", src=src, work_dir=tmp_path)
+        graph = self._filter(ffmpeg[0])
+        assert graph.startswith("[0:V][1:V]hstack=inputs=2,tpad=stop=1:stop_mode=clone,v360")
 
     @pytest.mark.parametrize(("rotation", "vaapi_inputs"), [(0, 2), (90, 0)])
     def test_rotated_inputs_are_not_decoded_on_vaapi(
@@ -506,7 +520,7 @@ class TestRenderSegmentGuards:
         monkeypatch.setattr(render, "probe", lambda p: media_info(duration=1.0, color_range=tag))
         self._render(clip, tmp_path)
         graph = ffmpeg[0][ffmpeg[0].index("-filter_complex") + 1]
-        assert f"setpts=PTS-STARTPTS,scale={in_range}out_range=tv,setsar=1" in graph
+        assert f"fps=30:round=down,scale={in_range}out_range=tv,setsar=1" in graph
 
     def test_a_complete_render_with_read_errors_is_kept_whole_and_warned(
         self, clip, tmp_path, monkeypatch

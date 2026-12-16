@@ -94,7 +94,7 @@ def _qa(ffmpeg):
 
 
 CPU_CHAINS = {
-    _crash: "scale=8:4:flags=area,fps=5,format=rgb24",
+    _crash: "fps=5,scale=8:4:flags=area,format=rgb24",
     _visual: "fps=1,scale=8:4:flags=area,format=rgb24,showinfo",
     _qa: "fps=2:round=up,scale=8:4:flags=area,format=rgb24,showinfo",
 }

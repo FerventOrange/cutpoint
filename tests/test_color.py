@@ -30,8 +30,8 @@ FULL_BT709 = BT709 | {"color_range": "pc", "pix_fmt": "yuvj420p"}  # GoPro
 BT601 = {"color_transfer": "smpte170m", "color_primaries": "smpte170m", "color_space": "smpte170m"}
 SD = {"width": 720, "height": 480}
 TODAY = (
-    "scale=1920:1080:force_original_aspect_ratio=decrease:out_range=tv,"
-    "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p"
+    "fps=30,scale=1920:1080:force_original_aspect_ratio=decrease:out_range=tv,"
+    "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
 )
 
 
@@ -305,7 +305,17 @@ def test_video_filter_puts_the_conversion_just_before_the_8_bit_format():
     assert fmt.video_filter(False) == TODAY
     assert fmt.video_filter(False, color="X") == TODAY.replace("format=yuv420p", "X,format=yuv420p")
     vertical = fmt.video_filter(True, Crop(0, 0, 1000, 1000), "X")
-    assert vertical.endswith("setsar=1,fps=30,X,format=yuv420p")
+    assert vertical.endswith("setsar=1,X,format=yuv420p")
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+@pytest.mark.parametrize("crop", [None, Crop(1000, 1000, 0, 0)])
+def test_an_export_sets_the_frame_rate_before_it_scales(vertical, crop):
+    """#1899: ffmpeg 7.1's ``scale`` ends the stream where the last frame starts, so an ``fps``
+    after it dropped that frame from every exported clip. CI has no 7.1: the order is pinned."""
+    graded = encode.Lut(Path("look.cube"), 0.5).filter()  # scales too
+    vf = encode.OutputFormat(1080, 1920, 30).video_filter(vertical, crop, graded)
+    assert vf.count("fps=") == 1 and vf.index("fps=30,") < vf.index("scale=")
 
 
 # -- the export command line ---------------------------------------------------------------------
