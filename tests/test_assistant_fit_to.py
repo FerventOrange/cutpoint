@@ -1426,6 +1426,47 @@ def test_a_fit_that_cuts_nothing_names_speech_besides_exact_clips() -> None:
     assert "exact clips or speech)" in out.error, out.error
 
 
+@pytest.mark.parametrize(
+    ("clips", "talk", "events", "seconds", "speech"),
+    [
+        # a smaller shorten lands, a larger one found a word in the way
+        (((100.0, 115.0),), [(108.0, 117.0)], [], 25.0, True),
+        (((100.0, 115.0),), "running", [], 27.6, True),
+        # the halved try that cuts nothing is no reason: the event kept the clip
+        (((100.0, 103.0),), [(102.8, 103.2)], [(99.0, 102.5, "event")], 36.0, False),
+        # the clip ends past its only word, held by the event alone
+        (
+            ((100.0, 110.0), (150.0, 153.0)),
+            [(100.56, 104.73)],
+            [(105.56, 110.58, "event")],
+            37.5,
+            False,
+        ),
+    ],
+    ids=["larger-try-blocked", "running-words", "halved-try-event", "word-already-cut-past"],
+)
+def test_a_fit_names_speech_by_what_stops_the_clips_as_the_fit_leaves_them(
+    clips: tuple[tuple[float, float], ...],
+    talk: Any,
+    events: list[tuple[float, float, str]],
+    seconds: float,
+    speech: bool,
+) -> None:
+    """#1805: an exact 35 s clip and plain clips; speech is named when it keeps a plain clip
+    from giving more as the fit leaves it, not for a try that failed on the way, nor when only
+    an event holds the clip."""
+    rows = [{"id": "ex", "source": A, "start": 10.0, "end": 45.0, "label": "ex", "exact": True}]
+    rows += [
+        {"id": f"p{k}", "source": A, "start": a, "end": b, "label": f"p{k}"}
+        for k, (a, b) in enumerate(clips)
+    ]
+    words = _running(104.34, 125.0) if talk == "running" else [word(a, b) for a, b in talk]
+    out = fit(rows, seconds, [{**rows[0], "score": 50.0}], Planner({A: words}, {A: events}))
+    line = out.error or out.adjustments[0]
+    assert "exact clips" in line, line
+    assert ("speech" in line) is speech, line
+
+
 # -- the bound of the length, the removal order and tightened clips (#1781, #1780, #1804) --------
 
 
