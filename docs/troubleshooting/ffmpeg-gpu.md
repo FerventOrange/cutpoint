@@ -11,6 +11,7 @@ ffmpeg -version
 ```
 
 On Linux, install it with your package manager (`sudo apt install ffmpeg`, or `dnf`, `pacman`).
+Cutpoint needs ffmpeg 6.1 or newer. Ubuntu 22.04 and Debian 12 ship an older one: check `ffmpeg -version`.
 If the log says ffmpeg was not found, install it or point `CUTPOINT_FFMPEG` and
 `CUTPOINT_FFPROBE` at the binaries. For a custom build, set the variables:
 
