@@ -124,7 +124,7 @@ def test_sh_dry_run_warns_about_an_installed_old_ffmpeg(tmp_path, piped, lite):
 def test_sh_a_foreign_timeout_does_not_hide_an_old_ffmpeg(functions, tmp_path):
     """A ``timeout`` that is another program (Windows' timeout.exe, old busybox) must not stop
     ffmpeg from running."""
-    foreign = tmp_path / "bin"
+    foreign = tmp_path / "foreign-timeout"
     foreign.mkdir()
     (foreign / "timeout").write_text("#!/bin/sh\necho 'not the coreutils timeout' >&2\nexit 1\n")
     (foreign / "timeout").chmod(0o755)
