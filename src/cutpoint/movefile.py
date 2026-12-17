@@ -52,8 +52,9 @@ def move_new(src: Path, dst: Path) -> None:
       look at it and its removal. A write into ``src`` goes with a link; the copy refuses the
       file if it changed while copied, and keeps it at ``src`` if later. On NFS a link that
       worked but was reported as failed gives FileExistsError, with both names on the file.
-    - The copy and the link are taken back by name after a last look at them (Linux, macOS): a
-      file put at that name in the microseconds between is deleted.
+    - The copy and the link are taken back by name after a last look at them (on Windows once
+      the copy was renamed onto ``dst``): a file put at that name in the microseconds between is
+      deleted.
 
     Raises:
         FileExistsError: If ``dst`` is taken (or replaced during the copy); ``src`` stays as it
@@ -136,8 +137,8 @@ def _copy_new(src: Path, dst: Path) -> None:
             os.utime(out, ns=times)
         try:  # from here only through the file itself, never its name
             fd = os.open(out, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-        except OSError as err:  # a folder, a link or nothing there now
-            if err.errno not in (errno.EISDIR, errno.ELOOP, errno.ENOENT):
+        except OSError as err:  # a folder, a link, nothing or another's file there now
+            if err.errno not in (errno.EISDIR, errno.ELOOP, errno.ENOENT) and _same(made, out):
                 raise
             raise FileExistsError(errno.EEXIST, "Replaced while it was copied", str(out)) from err
         with os.fdopen(fd, "r+b") as f:
@@ -160,6 +161,14 @@ def _copy_new(src: Path, dst: Path) -> None:
             if made is not None and out is not None and os.path.samestat(made, out.lstat()):
                 _discard(out)
         raise
+
+
+def _same(made: os.stat_result, path: Path) -> bool:
+    """Whether ``path`` is still the file ``made`` (False if nothing is there)."""
+    try:
+        return os.path.samestat(made, path.lstat())
+    except FileNotFoundError:
+        return False
 
 
 def _remove_old(src: Path, dst: Path) -> None:

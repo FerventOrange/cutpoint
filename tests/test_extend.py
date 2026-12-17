@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import media_info, remap, write
+from conftest import media_info, remap, stamp_manifest, write
 from cutpoint import cache, extend, jsonout, planning, runstate, sources, srt
 from cutpoint.boundaries import SpeechSettings
 from cutpoint.planning import Padding
@@ -160,6 +160,7 @@ def test_extend_writes_each_clips_srt_for_its_new_range(tmp_path, monkeypatch, r
     clips = _srt_clips(tmp_path)
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
     out = clips if where == "in-place" else tmp_path / "proj" / "ext"
+    stamp_manifest(clips)  # as Cutpoint wrote it
     _run(clips, out_dir=out, force=True)
     # padded by 1 s on each side (9-21 s): both words are in, timed from 9 s
     want = srt.format_srt(srt.clip_cues(WORDS, 9.0, 21.0))
@@ -174,6 +175,7 @@ def test_extend_writes_each_clips_srt_for_its_new_range(tmp_path, monkeypatch, r
 def test_extend_in_place_without_a_transcript_removes_its_old_srt(tmp_path, monkeypatch, reads):
     clips = _srt_clips(tmp_path)
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)
+    stamp_manifest(clips)  # as Cutpoint wrote it
     _run(clips, out_dir=clips, force=True)
     assert not (clips / "001_a.srt").exists()  # listed, so an earlier run's: stale timing
     assert "srt" not in _manifest(clips)
@@ -223,6 +225,7 @@ def test_extend_in_place_ignores_a_folder_named_like_the_srt_of_a_clip_without_a
     (clips / "002_b.srt").mkdir()  # not listed: a folder the user made
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)
 
+    stamp_manifest(clips)  # as Cutpoint wrote it
     out = extend.extend_clips(
         clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False), out_dir=clips, force=True
     )
@@ -239,6 +242,7 @@ def test_extend_never_overwrites_an_srt_the_manifest_does_not_list(
 ):
     clips = _srt_clips(tmp_path, srt_file=None)  # 001_a.srt made by hand
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
+    stamp_manifest(clips)  # as Cutpoint wrote it
     _run(clips, out_dir=clips, force=True)
     assert "stale" in (clips / "001_a.srt").read_text(encoding="utf-8")
     assert "srt" not in _manifest(clips)
@@ -274,6 +278,7 @@ def test_extend_removes_the_listed_srt_of_a_clip_deleted_during_review(
     write(out / "manifest.json", json.dumps({"format": FMT, "clips": entries}))
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
 
+    stamp_manifest(out)  # as Cutpoint wrote it
     _run(clips, out_dir=out, force=True)
 
     assert not (out / "002_b.srt").exists()  # listed by the old manifest, its clip gone
@@ -294,7 +299,7 @@ def test_extend_out_force_removes_a_listed_clip_it_does_not_re_export_and_its_sr
     for n in ("001_a.mp4", "001_a.srt", "002_b.mp4", "002_b.srt"):
         write(out / n, "old")
     write(out / "009_mine.mp4", "mine")  # not listed: added by hand
-    write(out / ".001_x.part.mp4", "partial")  # left by a killed run
+    write(out / ".001_x.part.mp4", "partial")  # left by a killed run: kept until step 4
     entries = [
         {
             "file": "001_a.mp4",
@@ -316,9 +321,11 @@ def test_extend_out_force_removes_a_listed_clip_it_does_not_re_export_and_its_sr
     write(out / "manifest.json", json.dumps({"format": FMT, "clips": entries}))
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
 
+    stamp_manifest(out)  # as Cutpoint wrote it
     _run(clips, out_dir=out, force=True)
 
     assert sorted(p.name for p in out.iterdir()) == [
+        ".001_x.part.mp4",  # the swap deletes only what the manifest records
         "001_a.mp4",
         "001_a.srt",
         "009_mine.mp4",
@@ -347,13 +354,17 @@ def test_extend_without_a_transcript_removes_the_listed_srt_renamed_in_case(
     case_insensitive(clips)
     if where == "in-place":
         out = clips
+        stamp_manifest(out)  # as Cutpoint wrote it
         (clips / "001_a.srt").rename(clips / "001_A.srt")
     else:
         out = tmp_path / "proj" / "ext"
         case_insensitive(out)
-        write(out / "001_A.mp4", "old")
-        write(out / "001_A.srt", "old")
+        write(out / "001_a.mp4", "old")
+        write(out / "001_a.srt", "old")
         write(out / "manifest.json", (clips / "manifest.json").read_text(encoding="utf-8"))
+        stamp_manifest(out)  # as Cutpoint wrote it
+        for n in ("001_a.mp4", "001_a.srt"):
+            (out / n).rename(out / n.replace("_a", "_A"))
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)
 
     _run(clips, out_dir=out, force=True)
@@ -386,6 +397,7 @@ def test_extend_in_place_keeps_a_clip_renamed_in_case_only_and_its_srt(
     write(clips / "manifest.json", json.dumps(data))
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
 
+    stamp_manifest(clips)  # as Cutpoint wrote it
     _run(clips, out_dir=clips, force=True)
 
     assert (clips / "002_joke.mp4").read_text(encoding="utf-8") == "renamed"

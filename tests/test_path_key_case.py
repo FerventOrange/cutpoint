@@ -287,13 +287,15 @@ def test_swap_in_moves_a_case_variant_name_once(tmp_path, case_insensitive):
     dst = tmp_path / "clips"
     write(dst / "001_a.mp4", "old")
     case_insensitive(dst)
+    folders.save_manifest(dst, {"clips": [{"file": "001_a.mp4"}]})  # Cutpoint's file
     new = tmp_path / "staged"
     write(new / "001_a.mp4", "new")
 
     folders.swap_in(new, dst, ["001_A.mp4", "001_a.mp4"])
 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["clips"]  # no backup or staging
-    assert [p.name for p in dst.iterdir()] == ["001_a.mp4"]
+    # the staging folder has no manifest.json, so the old one stays
+    assert sorted(p.name for p in dst.iterdir()) == ["001_a.mp4", "manifest.json"]
     assert (dst / "001_a.mp4").read_text(encoding="utf-8") == "new"
 
 
@@ -320,7 +322,12 @@ def exported(home, monkeypatch):
     write(out / "001_a.mp4", b"old")
     data = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     data["clips"][0] |= {"file": "001_A.mp4", "srt": "001_A.srt"}
-    write(out / "manifest.json", json.dumps(data))
+    # stamped as a case-insensitive disk shows them under the listed names
+    for n in ("001_a.mp4", "001_a.srt"):
+        (out / n).rename(out / n.replace("_a", "_A"))
+    folders.save_manifest(out, data)
+    for n in ("001_A.mp4", "001_A.srt"):
+        (out / n).rename(out / n.replace("_A", "_a"))
     return project, seg, out
 
 

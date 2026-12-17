@@ -9,9 +9,11 @@ the real code; only the encoder is faked.
 from __future__ import annotations
 
 import builtins
+import errno
 import io
 import json
 import os
+import re
 import sys
 import unicodedata
 from collections.abc import Callable
@@ -19,8 +21,8 @@ from pathlib import Path
 
 import pytest
 
-from conftest import media_info, write
-from cutpoint import clips, config, extend, folders, planning, reset_state, sources
+from conftest import media_info, stamp_manifest, write
+from cutpoint import clips, config, extend, folders, movefile, planning, reset_state, sources
 from export_helpers import install_fake_export
 
 WORDS = [{"start": 101.0, "end": 101.4, "word": "hello"}]
@@ -83,11 +85,18 @@ def blind(tmp_path, monkeypatch):
     def opened(file, *a, **k):
         return real_open(actual(file), *a, **k)
 
+    def rename_new(src, dst):  # move_new's rename, which refuses a taken name in any spelling
+        src, taken = actual(src), actual(dst)
+        if real_lexists(taken) and os.fspath(taken) != os.fspath(src):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), os.fspath(dst))
+        real["rename"](src, dst)
+
     monkeypatch.setattr(os, "stat", look_up("stat"))
     monkeypatch.setattr(os, "lstat", look_up("lstat"))
     monkeypatch.setattr(os, "unlink", lambda p, **k: real["unlink"](actual(p), **k))
     monkeypatch.setattr(os, "replace", move("replace"))
     monkeypatch.setattr(os, "rename", move("rename"))
+    monkeypatch.setattr(movefile, "_rename_new", rename_new)
     monkeypatch.setattr(io, "open", opened)
     monkeypatch.setattr(builtins, "open", opened)
 
@@ -147,6 +156,7 @@ def _listed(out: Path, *names: str) -> None:
     entries = [{"file": n, "srt": n.replace(".mp4", ".srt")} for n in names]
     manifest = {"generator": planning.MANIFEST_GENERATOR, "clips": entries}
     write(out / "manifest.json", json.dumps(manifest))
+    stamp_manifest(out)  # the files there now are Cutpoint's
 
 
 def _files(folder: Path) -> dict[str, bytes]:
@@ -221,8 +231,8 @@ def test_cutpoints_own_clip_in_another_case_is_replaced(project, blind, encoded,
     out = project / "clips"
     write(out / "001_A.mp4", "old")
     write(out / "001_A.srt", "old")
-    _listed(out, listed)
     blind(out)
+    _listed(out, listed)  # stamped as the folder shows them
     RUNS[run](project)
     files = _files(out)
     assert sorted(files) == ["001_a.mp4", "001_a.srt", "manifest.json"]
@@ -244,7 +254,9 @@ def test_a_file_put_there_while_the_run_encodes_is_kept(project, blind, encoded,
         _other_clips(project)
     before = _files(out)
     encoded.on_call = lambda _b: write(out / name, "mine")
-    with pytest.raises(FileExistsError, match=rf"Cannot replace {name}".replace(".", r"\.")):
+    # the swap names the new file's spelling; a manifest of the user's: the whole folder
+    why = "cannot tell that they are its own" if name == "Manifest.json" else re.escape(name)
+    with pytest.raises(FileExistsError, match=f"(?i){why}"):
         RUNS[run](project)
     assert _files(out) == {**before, name: b"mine"}
     _no_leftovers(project)
@@ -259,7 +271,8 @@ def test_a_failed_swap_puts_the_original_in_another_case_back(
     lost."""
     dst, new = project / "clips", project / "staged"
     write(dst / "001_A.mp4", "old")
-    write(dst / "manifest.json", "old manifest")
+    folders.save_manifest(dst, {"clips": [{"file": "001_A.mp4"}]})
+    old_manifest = (dst / "manifest.json").read_bytes()
     write(new / "001_a.mp4", "new")
     write(new / "manifest.json", "new manifest")
     blind(dst)
@@ -269,7 +282,7 @@ def test_a_failed_swap_puts_the_original_in_another_case_back(
     calls: list[str] = []
 
     def failing(op, path, action, locked=None):
-        if action == "replace":
+        if action in ("replace", "move"):
             calls.append(path.name)
             if len(calls) == nth:
                 raise PermissionError("locked")
@@ -280,7 +293,7 @@ def test_a_failed_swap_puts_the_original_in_another_case_back(
         folders.swap_in(new, dst, ["001_A.mp4", "manifest.json"])
     assert {n.lower(): b for n, b in _files(dst).items()} == {
         "001_a.mp4": b"old",
-        "manifest.json": b"old manifest",
+        "manifest.json": old_manifest,
     }
     assert _files(new) == {"001_a.mp4": b"new", "manifest.json": b"new manifest"}
     _no_leftovers(project)
@@ -309,6 +322,7 @@ def test_recovery_keeps_the_original_when_the_folder_no_longer_says_it_folds(
     gets "no": the original just put back is not deleted as a new file."""
     dst, new = project / "clips", project / "staged"
     write(dst / "001_A.mp4", "old")
+    folders.save_manifest(dst, {"clips": [{"file": "001_A.mp4"}]})
     write(new / "001_a.mp4", "new")
     blind(dst)
 
@@ -320,7 +334,7 @@ def test_recovery_keeps_the_original_when_the_folder_no_longer_says_it_folds(
 
     with monkeypatch.context() as m:
         m.setattr(folders, "path_key", lambda p, _folder=None: p.lower())
-        m.setattr(folders, "_restore", killed)
+        m.setattr(folders, "_roll_back", killed)
         real = folders.cache.retry_locked
 
         def retry(op, path, action, locked=None):
@@ -331,19 +345,20 @@ def test_recovery_keeps_the_original_when_the_folder_no_longer_says_it_folds(
         m.setattr(folders.cache, "retry_locked", retry)
         with pytest.raises(Killed):
             folders.swap_in(new, dst, ["001_A.mp4"])
-    assert list(dst.iterdir()) == []
+    assert [p.name for p in dst.iterdir()] == ["manifest.json"]
     folders.recover_swap(dst)
-    assert list(_files(dst).values()) == [b"old"]
+    assert [b for n, b in _files(dst).items() if n != "manifest.json"] == [b"old"]
 
 
 def test_swap_in_moves_one_file_of_two_spellings_once(project, blind):
     """``old`` names it as 001_A, the folder lists 001_a."""
     dst, new = project / "clips", project / "staged"
     write(dst / "001_a.mp4", "old")
+    folders.save_manifest(dst, {"clips": [{"file": "001_a.mp4"}]})
     write(new / "001_a.mp4", "new")
     blind(dst)
     folders.swap_in(new, dst, ["001_A.mp4"])
-    assert _files(dst) == {"001_a.mp4": b"new"}
+    assert _files(dst)["001_a.mp4"] == b"new" and len(_files(dst)) == 2
     _no_leftovers(project)
 
 
@@ -412,7 +427,7 @@ def test_a_clip_in_another_case_beside_the_listed_one_in_another_form(tmp_path, 
     before = _files(out)
     with pytest.raises(FileExistsError, match=upper):
         planning.replace_plan(out, [nfc], set())
-    with pytest.raises(FileExistsError, match=upper):
+    with pytest.raises(FileExistsError, match=nfc):  # the swap names the spelling it writes
         folders.swap_in(new, out, [nfd])
     assert _files(out) == before
     if not same_stat:  # both are cutpoint's
@@ -423,9 +438,9 @@ def test_a_clip_in_another_case_beside_the_listed_one_in_another_form(tmp_path, 
 def test_cutpoints_own_clip_with_a_greek_final_sigma_is_replaced(tmp_path, blind):
     out, new = tmp_path / "clips", tmp_path / "staged"
     write(out / "001_οδος.mp4", "old")
-    _listed(out, "001_ΟΔΟΣ.mp4")
-    write(new / "001_ΟΔΟΣ.mp4", "new")
     blind(out, str.casefold)
+    _listed(out, "001_ΟΔΟΣ.mp4")  # stamped as the folder shows it
+    write(new / "001_ΟΔΟΣ.mp4", "new")
     plan = planning.replace_plan(out, ["001_ΟΔΟΣ.mp4"], set())
     assert plan.replace == ["001_οδος.mp4"]
     folders.swap_in(new, out, plan.replace)

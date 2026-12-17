@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from conftest import media_info, set_config, write
-from cutpoint import clips, color, encode, jsonout, sources
+from cutpoint import clips, color, encode, folders, jsonout, sources
 from cutpoint.boundaries import SpeechSettings
 from cutpoint.clips import ClipPlan, RenderResult, _entry
 from cutpoint.color import AutoGrade
@@ -213,7 +213,7 @@ def _old_manifest(project: Path, clips_entry: dict, **top) -> None:
     folder = project / "clips"
     write(folder / "001_a.mp4")
     data = {"generator": "cutpoint", "clips": [{"file": "001_a.mp4", **clips_entry}]} | top
-    write(folder / "manifest.json", json.dumps(data))
+    folders.save_manifest(folder, data)  # stamped: Cutpoint's, so --force replaces it
 
 
 def _run(home, monkeypatch, *, force=True, lut=None, old: dict | str | None = None, **top):

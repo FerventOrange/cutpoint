@@ -101,7 +101,11 @@ def test_a_resumed_run_records_the_stamps_of_its_finished_clips(home, monkeypatc
     }
 
 
-def test_a_manifest_without_stamps_still_works(home, monkeypatch):
+def test_a_manifest_without_stamps_is_read_but_its_folder_is_not_replaced(
+    home, monkeypatch, caplog
+):
+    """An older version's folder can still be extended into another; replacing it would take
+    files Cutpoint cannot tell are its own, so that stops with what to do."""
     project = _project(home)
     _Encoder(monkeypatch)
     assert _clips(project) == 0
@@ -111,16 +115,15 @@ def test_a_manifest_without_stamps_still_works(home, monkeypatch):
     for e in data["clips"]:
         del e["stamp"]
     cache.save_json(clips_dir / "manifest.json", data)  # as an older version wrote it
+    before = {p.name: p.read_bytes() for p in clips_dir.iterdir()}
     argv = ["extend", str(clips_dir), "--seconds", "1", "--no-speech-aware", "--out"]
     assert cli.main([*argv, str(project / "clips_x")]) == 0
     _check(project / "clips_x", srt=False)
-    cache.save_json(clips_dir / "manifest.json", data)
-    assert cli.main([*argv, str(clips_dir), "--force"]) == 0
-    _check(clips_dir, srt=False)
-    cache.save_json(clips_dir / "manifest.json", data)
+    assert cli.main([*argv, str(clips_dir), "--force"]) == 1
     _project(home, shift=1.0)
-    assert _clips(project, "--force") == 0
-    _check(clips_dir, srt=False)
+    assert _clips(project, "--force") == 1
+    assert {p.name: p.read_bytes() for p in clips_dir.iterdir()} == before
+    assert "cannot tell that they are its own" in caplog.text
 
 
 def test_set_stamp_rounds_down_to_an_even_second(tmp_path):
