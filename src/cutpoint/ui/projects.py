@@ -169,7 +169,7 @@ class _Storage:
     def _place(self, path: str) -> str | None:
         """The network mount, or on Windows the server or drive, that holds ``path``; None for
         local storage."""
-        absolute = os.path.abspath(path)  # noqa: PTH100
+        absolute = os.path.abspath(projectdelete.plain_path(path))  # noqa: PTH100
         if sys.platform != "win32":
             inside = [m for m in self.mounts if (absolute + "/").startswith(m.rstrip("/") + "/")]
             return max(inside, key=len, default=None)
