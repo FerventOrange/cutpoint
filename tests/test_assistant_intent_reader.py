@@ -151,15 +151,21 @@ PARSED = [
     (answer(pauses="every_pause"), Intent(every_pause=True)),
     (answer(output=True, edit=True), Intent(output=True, edit=True)),
     (answer(rename=True), Intent(renames=True)),
-    (answer(by_talk="new"), Intent(by_talk="new")),
-    (answer(by_talk="add"), Intent(by_talk="add")),
-    (answer(by_talk="kept", edit=True), Intent(edit=True)),  # of the clips already there
-    # a length is for the length tools, unless the message is about the talk
-    (answer(by_talk="new", target_seconds=120), Intent(120)),
+    # new or added clips of a topic or of the talk are best_talk's, an edit whatever the flags say
+    (answer(subject="x", subject_is="topic", clips="new"), Intent(edit=True, by_talk="new")),
+    (answer(subject_is="talk", clips="add", advice=True), Intent(edit=True, by_talk="add")),
     (
-        answer(by_talk="new", target_seconds=120, dialogue=True),
-        Intent(120, dialogue=True, by_talk="new"),
+        answer(subject_is="topic", clips="new", target_seconds=120),
+        Intent(120, edit=True, by_talk="new"),
     ),
+    # ... not what one has to see, how good the clips are, one thing pointed at, or a choice of
+    # the clips already there
+    (answer(subject_is="event", clips="new"), Intent()),
+    (answer(subject_is="quality", clips="new", target_seconds=120), Intent(120)),
+    (answer(subject_is="none", clips="new"), Intent()),
+    (answer(subject_is="topic", clips="add_one", edit=True), Intent(edit=True)),
+    (answer(subject_is="topic", clips="kept", edit=True), Intent(edit=True)),
+    (answer(subject_is="topic", clips="none", advice=True), Intent(advice=True)),
     # a shorter or longer length with no amount (#1833)
     (answer(length_direction="shorter", edit=True), Intent(edit=True, shorter=True)),
     (answer(length_direction="longer"), Intent(longer=True)),
@@ -222,14 +228,15 @@ def test_a_field_left_out_is_unread_not_a_failed_reading(name: str) -> None:
     """A hosted model without a schema may drop a field: the reading stands, the field is
     marked unread for the merge (#1787)."""
     got = parse(without(name))
-    assert got is not None and got.unread == tuple(sorted({name, *NULLS}))
+    also = {"by_talk"} if name in ("subject_is", "clips") else set()  # the role read from both
+    assert got is not None and got.unread == tuple(sorted({name, *NULLS, *also}))
     assert parse(answer()) == Intent(unread=NULLS)
     json.dumps(dataclasses.asdict(got))  # the evals write intents as JSON
 
 
 def test_a_reply_of_only_the_version_reads_nothing() -> None:
     got = parse({"v": INTENT_VERSION})
-    assert got is not None and got.unread == tuple(sorted(intent_reader.FIELDS[1:]))
+    assert got is not None and got.unread == tuple(sorted((*intent_reader.FIELDS[1:], "by_talk")))
     regex = Intent.from_regex("make it vertical, about 2 minutes")
     assert intent.merge(regex, got) == regex
 
@@ -249,8 +256,10 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "range_from",
         "range_to",
         "pauses",
-        "by_talk",
         *FLAGS,
+        "subject",
+        "subject_is",
+        "clips",
     }
     assert set(SCHEMA["required"]) == set(SCHEMA["properties"]) == want
     assert {"output", "rename"} <= set(FLAGS)
@@ -260,7 +269,9 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
     assert props["range_action"]["enum"] == ["none", "keep", "cut"]
     assert props["pauses"]["enum"] == ["none", "dead_air", "every_pause"]
     assert props["length_direction"]["enum"] == ["none", "shorter", "longer"]
-    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 7
+    assert props["subject_is"]["enum"] == ["none", "topic", "talk", "event", "quality"]
+    assert props["clips"]["enum"] == ["none", "new", "add", "add_one", "kept"]
+    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 8
     assert SCHEMA["additionalProperties"] is False
 
 

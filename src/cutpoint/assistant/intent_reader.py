@@ -8,10 +8,10 @@ provider reports JSON-schema output (Ollama's ``format``, an OpenAI-compatible
 :data:`JSON_ONLY` (Anthropic, the subscriptions), as the dialogue reader of
 :mod:`cutpoint.events.dialogue` asks. The model reads every role (schema 5, #1787): the length,
 a window, a change or a share of the length, the time taken off and where, a shorter or longer
-length with no amount (schema 6, #1833), an edit chosen by what is said (schema 7, #1870), a
+length with no amount (schema 6, #1833), what the clips asked for are about (schema 8, #1870), a
 clip's length, a range kept or cut, the pauses, the export and the names; it copies numbers and
-does no sums, code checks them and the turn builds the ops. :func:`parse` keeps a valid reply, a field left out read as unread; anything
-else, an error, the deadline (:data:`LOCAL_DEADLINE_S`, :data:`HOSTED_DEADLINE_S`) or a
+does no sums, code checks them and the turn builds the ops. :func:`parse` keeps a valid reply, a
+field left out read as unread; anything else, an error, the deadline (:data:`LOCAL_DEADLINE_S`, :data:`HOSTED_DEADLINE_S`) or a
 cancelled turn gives None, and the turn reads the message with the regexes alone
 (:meth:`cutpoint.assistant.intent.Intent.from_regex`); :func:`cutpoint.assistant.intent.merge`
 joins the two. Valid readings are kept in memory per endpoint, model, version and text
@@ -41,7 +41,7 @@ from cutpoint.utils import json_object
 logger = logging.getLogger(__name__)
 
 # bump when the SCHEMA changes or a cached reading would mean something else (the cache key)
-INTENT_VERSION = 7
+INTENT_VERSION = 8
 LOCAL_DEADLINE_S = 25.0  # an Ollama on this machine
 HOSTED_DEADLINE_S = 15.0  # every other model: hosted, or on another machine
 MAX_TARGET_S = 36000.0  # a longer target is read as this (10 h)
@@ -55,7 +55,8 @@ CHANGE_FROM = ("any", START, END)
 DIRECTIONS = ("none", "shorter", "longer")
 RANGE_ACTIONS = ("none", "keep", "cut")
 PAUSES = ("none", "dead_air", "every_pause")
-BY_TALK = ("none", "new", "add", "kept")
+SUBJECTS = ("none", "topic", "talk", "event", "quality")
+CLIPS = ("none", "new", "add", "add_one", "kept")
 NUMBERS = (
     "target_seconds",
     "max_seconds",
@@ -74,7 +75,8 @@ CHOICES: dict[str, tuple[str, ...]] = {
     "length_direction": DIRECTIONS,
     "range_action": RANGE_ACTIONS,
     "pauses": PAUSES,
-    "by_talk": BY_TALK,
+    "subject_is": SUBJECTS,
+    "clips": CLIPS,
 }
 FIELDS = (
     "v",
@@ -90,13 +92,16 @@ FIELDS = (
     "range_from",
     "range_to",
     "pauses",
-    "by_talk",
     *FLAGS,
+    "subject",  # after the flags: read before them, a question became an edit
+    "subject_is",
+    "clips",
 )
 _TYPES: dict[str, dict[str, Any]] = {
     **{name: {"type": ["number", "null"]} for name in NUMBERS},
     **{name: {"type": "string", "enum": list(values)} for name, values in CHOICES.items()},
     **{name: {"type": "boolean"} for name in FLAGS},
+    "subject": {"type": ["string", "null"]},
 }
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -112,6 +117,7 @@ EMPTY: dict[str, Any] = {
     **dict.fromkeys(NUMBERS),
     **{name: values[0] for name, values in CHOICES.items()},
     **dict.fromkeys(FLAGS, False),
+    "subject": None,
 }
 MAX_FACTOR = 10.0  # a share of the current length up to this
 
@@ -136,8 +142,10 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - remove: it asks to take whole clips out or replace them; taking time off (trim, shorten, a range, pauses) is not remove. clear: it asks to empty the whole sequence or start over.
 - mix: it asks to mix in, break up, alternate or spread one kind of moment between others. A word for how often something happens ("the audio occasionally cuts out") is no mix.
 - dialogue: it asks for talk, conversation, banter or commentary moments.
-- by_talk: new when it asks to make a video, a highlight or a set of clips chosen by what people say in them: what they talk about, how they say it or the mood of the talk, or the best of the talk. add when it asks to add clips chosen so to the ones already there. kept when the clips to choose from are the ones in the video now: some of them stay and the others go. Else none: a request about what is in the video now (to cut out, shorten, move or remove a clip or a thing that was said, or to keep only one kind of its clips), to find one thing that was said, to change only the length, order, sound or look, or a question.
 - color: it asks to fix or change the picture's colors. output: it asks to set or turn off an export setting (vertical 9:16, captions or subtitles, smart tails, loudness, transitions or fades between clips, a platform format such as shorts, reels or tiktok). rename: it asks to name or rename clips.
+- subject: what the video or the clips it asks for should be about or show, in the message's own words; null when it names nothing of the kind: only a length, an order, the sound, the look, or that they be the best.
+- subject_is: topic: something a film can be about: a person, a place, a thing, an idea, an opinion, an experience, a feeling someone has or shows, what is between people. talk: the talk itself, when it asks for the best or most interesting of what is said and names no topic. event: something one has to see or hear happen, not something that someone tells. quality: only how good, funny or exciting the clips should be. none: there is no subject.
+- clips: what it wants done with that subject. new: a video, a film, or the moments, parts or passages of it put together; also when the message names only the subject, or the subject and a length. add: more clips about it, beside the ones already there. add_one: one particular thing that was said or happened, which the message points at, put in. kept: it says that of the clips the video has now only some stay. none: there is no subject, or it asks to cut out, shorten, move, change or find something, or a question about the video.
 Anything the message says it does not want is false, none or null.
 Examples:
 """ + "\n".join(
@@ -195,10 +203,6 @@ Examples:
             {"edit": True, "color": True, "rename": True},
         ),
         ("短くして、だいたい40秒で", {"target_seconds": 40, "edit": True}),
-        (
-            "make a 4 minute video of the best things they say",
-            {"target_seconds": 240, "edit": True, "dialogue": True, "by_talk": "new"},
-        ),
     ]
 )
 # Added for a provider that cannot constrain its reply to SCHEMA.
@@ -237,9 +241,11 @@ def parse(reply: Any) -> Intent | None:
     ``cut_seconds`` taken off from ``change_from`` (``trims_time``); ``change_factor`` over 0, up
     to :data:`MAX_FACTOR`, 1 none; ``clip_seconds`` positive; a range of two times, the first
     under the second, both from 0 (``keep_range`` or ``cut_range``, which also ``trims_time``).
-    A change from the start or the end, or a range, ``names_part``. A false flag means "not
-    said": the merge (:func:`cutpoint.assistant.intent.merge`) never lets it undo a regex that
-    fired."""
+    A change from the start or the end, or a range, ``names_part``. New or added clips of a
+    ``topic`` or of the ``talk`` itself are ``by_talk``: an edit and no advice, whatever the flags
+    say; ``subject``, which the model names before it says what it is, is not used. A false flag
+    means "not said": the merge (:func:`cutpoint.assistant.intent.merge`) never lets it undo a
+    regex that fired."""
     if not isinstance(reply, dict) or not set(reply) <= set(FIELDS):
         return None
     v = reply.get("v")
@@ -287,11 +293,13 @@ def parse(reply: Any) -> Intent | None:
     where = got["change_from"] if cut is not None and got["change_from"] != "any" else None
     pauses = got["pauses"]
     flags = {FLAG_FIELDS.get(name, name): got[name] for name in FLAGS}
-    by_talk = got["by_talk"] if got["by_talk"] in ("new", "add") else None
-    if target is not None and not got["dialogue"] and "dialogue" not in unread:
-        by_talk = (
-            None  # a length and nothing about the talk: the length tools' (tk-news-best-2-min)
-        )
+    by_talk = None
+    if got["subject_is"] in ("topic", "talk") and got["clips"] in ("new", "add"):
+        by_talk = got["clips"]
+        # a message that only names the subject is read as a question too
+        flags |= {"edit": True, "advice": False}
+    if "subject_is" in unread or "clips" in unread:
+        unread = tuple(sorted((*unread, "by_talk")))
     return Intent(
         target,
         length_bound=bound,

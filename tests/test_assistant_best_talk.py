@@ -357,6 +357,9 @@ def test_the_tool_needs_enough_talk_whatever_the_mode(tmp_path: Path) -> None:
             assert not no and best_talk.NAME not in rules
 
 
+NEW = {"subject_is": "topic", "clips": "new"}  # a reading that leads to the tool
+
+
 class _Reader:
     """An intent reader that reads every message as the reply ``fields``."""
 
@@ -368,7 +371,9 @@ class _Reader:
         return intent_reader.parse(reply)
 
 
-def asked(proj: session.Project, caps: Capabilities, **fields: Any) -> list[tuple[set[str], str]]:
+def asked(
+    proj: session.Project, caps: Capabilities, text: str = "ein Video daraus", **fields: Any
+) -> list[tuple[set[str], str]]:
     """The tools offered and the rules of each round of a turn read as ``fields``, whose model
     looks a moment up first."""
     if caps.tool_calls:
@@ -378,7 +383,7 @@ def asked(proj: session.Project, caps: Capabilities, **fields: Any) -> list[tupl
         look = Reply(json.dumps(ask), [], {})
         done = Reply(json.dumps({"tool": "reply", "text": "hi"}), [], {})
     fake = FakeProvider([look, done, done], caps)
-    turn = session.Turn(fake, proj, "ein Video daraus", reader=_Reader(**fields))
+    turn = session.Turn(fake, proj, text, reader=_Reader(**fields))
     turn.start()
     assert turn.done.wait(10)
     out = []
@@ -397,7 +402,7 @@ def test_a_message_read_as_by_talk_offers_only_the_tool_first(
     caps: Capabilities, tmp_path: Path
 ) -> None:
     """qwen3.5:9b else searches the moments for most themed requests."""
-    rounds = asked(project(tmp_path), caps, edit=True, by_talk="new")
+    rounds = asked(project(tmp_path), caps, **NEW)
     assert [r[0] == {best_talk.NAME} for r in rounds] == [True, True, False]
     assert best_talk.TURN_RULE in rounds[0][1]
     assert {best_talk.NAME, "propose_edit", "find_moments"} <= rounds[2][0]
@@ -411,14 +416,16 @@ def test_whether_clips_are_added_is_the_message_s_reading(
     script = [found((2, 3)), found(), ranked({2: "strong"}), EDGES]
     fake = FakeProvider([call("best_talk", theme="it", add=said_add), *script])
     fake.context_tokens = 50_000
-    reader = _Reader(edit=True, by_talk=read_as)
+    reader = _Reader(subject_is="topic", clips=read_as)
     turn = session.Turn(fake, project(tmp_path, segments=SEQ), "x", reader=reader)
     turn.start()
     assert turn.done.wait(10)
     assert len(proposal(turn)["after"]) == kept + 1
 
 
-@pytest.mark.parametrize("fields", [{"target_seconds": 90}, {"by_talk": "kept"}, {}], ids=str)
+@pytest.mark.parametrize(
+    "fields", [{"target_seconds": 90}, {"subject_is": "topic", "clips": "kept"}, {}], ids=str
+)
 def test_a_message_not_read_as_by_talk_is_not_offered_the_tool(
     fields: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -452,7 +459,7 @@ def test_a_length_the_user_never_gave_is_not_taken(
     script = [found((2, 3)), found(), ranked({2: "strong"}), EDGES]
     fake = FakeProvider([call("best_talk", theme="it", seconds=300), *script])
     fake.context_tokens = 50_000
-    reader = _Reader(edit=True, by_talk="new")
+    reader = _Reader(**NEW)
     turn = session.Turn(fake, project(tmp_path), "x", earlier, reader=reader)
     turn.start()
     assert turn.done.wait(10)
@@ -461,7 +468,7 @@ def test_a_length_the_user_never_gave_is_not_taken(
 
 def test_an_answer_in_text_is_asked_for_the_tool_once(tmp_path: Path) -> None:
     fake = FakeProvider([Reply("Nothing like that.", [], {}), Reply("No.", [], {})])
-    reader = _Reader(edit=True, by_talk="new")
+    reader = _Reader(**NEW)
     turn = session.Turn(fake, project(tmp_path), "x", reader=reader)
     turn.start()
     assert turn.done.wait(10)
@@ -473,7 +480,7 @@ def test_an_error_of_the_tool_is_told_without_another_nudge(tmp_path: Path) -> N
     """The answer "there is no room" got "Nothing was read yet ... call best_talk now"."""
     answer = Reply("There is no room for more.", [], {})
     fake = FakeProvider([call("best_talk", theme="it"), answer])
-    reader = _Reader(edit=True, by_talk="add", target_seconds=1.0, dialogue=True)
+    reader = _Reader(subject_is="topic", clips="add", target_seconds=1.0)
     turn = session.Turn(fake, project(tmp_path, segments=SEQ), "x", reader=reader)
     turn.start()
     assert turn.done.wait(10)
@@ -483,11 +490,7 @@ def test_an_error_of_the_tool_is_told_without_another_nudge(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     ("said", "fields"),
-    [
-        (None, {"edit": True}),
-        (None, {"advice": True, "by_talk": "new"}),
-        ({}, {"edit": True, "by_talk": "new"}),
-    ],
+    [(None, {"edit": True}), (None, {"text": "what would you trim?", **NEW}), ({}, NEW)],
     ids=["not by talk", "advice", "no transcript"],
 )
 def test_any_other_message_offers_every_tool(said: Any, fields: Any, tmp_path: Path) -> None:
