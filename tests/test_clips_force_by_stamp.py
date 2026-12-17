@@ -118,7 +118,7 @@ def test_a_trimmed_clip_no_new_clip_needs_is_kept_with_the_warning(project, enco
     assert not (out / "002_b.srt").exists()  # Cutpoint's, and no longer listed
     assert (out / "001_a.mp4").read_bytes() != b"old 001_a.mp4"
     assert re.search(
-        r"Kept 002_b\.mp4 in .*: 002_b\.mp4 changed since cutpoint exported them .*so they are "
+        r"Kept 002_b\.mp4 in .*: 002_b\.mp4 changed since Cutpoint exported it .*so it is "
         r"yours; assemble includes them",
         _warnings(caplog),
     )
@@ -133,7 +133,7 @@ def test_a_renamed_clip_is_kept_with_the_warning(project, encoded, caplog, run):
         _other_clips(project)
     RUNS[run](project)
     assert (out / "my best.mp4").read_text(encoding="utf-8") == "old 002_b.mp4"
-    assert "cutpoint exported my best.mp4 as 002_b.mp4 (renamed during review)" in _warnings(caplog)
+    assert "Cutpoint exported my best.mp4 as 002_b.mp4 (renamed during review)" in _warnings(caplog)
 
 
 @pytest.mark.parametrize("run", RUNS)
@@ -282,6 +282,71 @@ def test_a_held_journal_and_a_failed_rollback_never_say_the_files_are_put_back(t
     assert "Could not put back every original file" in caplog.text
 
 
+@pytest.mark.parametrize("created", [False, True], ids=["existing", "created"])
+def test_a_journal_held_wherever_it_is_touched_gives_one_message(tmp_path, caplog, created):
+    """Windows: a program opens the journal without delete sharing once it is written, so its
+    "done" write, the rollback's delete of it and the removal of the backup all fail. Every
+    original is back, so the run says only that (no "Could not put back"); the record stays
+    for the next run, which removes it without a word."""
+    dst = tmp_path / "clips"
+    if not created:
+        write(dst / "a.mp4", "old a")
+        folders.save_manifest(dst, {"clips": [{"file": "a.mp4"}]})
+    before = {} if created else _files(dst)
+    new = folders.staging_path(dst)
+    write(new / "a.mp4", "the new clip a")
+    folders.save_manifest(new, {"clips": [{"file": "a.mp4"}]})
+    bak = folders.backup_path(dst)
+    journal = bak / ".cutpoint-swap.json"
+    holding: list[bool] = []
+    real = {n: getattr(os, n) for n in ("replace", "unlink", "rmdir")}
+    real_save = folders.save_json
+
+    def opened(path, data, **kw):  # the program opens it once it is written
+        real_save(path, data, **kw)
+        if Path(path) == journal:
+            holding.append(True)
+
+    def held(name):
+        def op(*args, **kw):
+            target = Path(args[1] if name == "replace" else args[0])
+            if holding and target in (journal, bak):
+                err = PermissionError(13, "Access is denied", str(target))
+                err.winerror = 32  # type: ignore[attr-defined]  # what Windows says
+                raise err
+            return real[name](*args, **kw)
+
+        return op
+
+    with pytest.MonkeyPatch.context() as m, caplog.at_level(logging.DEBUG):
+        m.setattr(folders, "save_json", opened)
+        m.setattr(cache.time, "sleep", lambda _s: None)
+        for name in real:
+            m.setattr(os, name, held(name))
+        with pytest.raises(PermissionError) as err:
+            folders.swap_in(new, dst, ["a.mp4", "manifest.json"])
+    message = str(err.value)
+    assert message.startswith(f"Cannot finish replacing the files of {dst}: Cutpoint's own record")
+    assert "so the old files are put back. Run again." in message
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert journal.exists()  # still held: left for the next run
+    if created:
+        assert not dst.exists()
+    else:
+        assert _files(dst) == before  # every original back
+    assert (new / "a.mp4").read_text(encoding="utf-8") == "the new clip a"  # back, resumable
+    # the next run, the program closed: clean, and its swap works
+    caplog.clear()
+    folders.recover_swap(dst)
+    assert not bak.exists()
+    write(new / "a.mp4", "the new clip a")
+    folders.save_manifest(new, {"clips": [{"file": "a.mp4"}]})
+    folders.swap_in(new, dst, ["a.mp4", "manifest.json"])
+    assert (dst / "a.mp4").read_text(encoding="utf-8") == "the new clip a"
+    assert not bak.exists() and not new.exists()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
 def test_a_temp_file_of_another_name_in_the_backup_is_still_named(tmp_path):
     assert folders._journal_temp(f".cutpoint-swap.json.12.{cache.host_tag()}.x1.tmp")
     assert not folders._journal_temp(".cutpoint-swap.json.12.00000000.x1.tmp")  # another host
@@ -307,6 +372,26 @@ def test_a_clip_renamed_in_case_only_goes_only_for_a_new_clip_of_its_name(
         assert sorted(plan.replace) == ["001_Joke.mp4", "001_Joke.srt"] and plan.kept == []
     else:
         assert plan.replace == [] and plan.kept == ["001_joke.mp4"] and plan.changed == []
+
+
+def test_a_clip_renamed_in_case_only_that_stays_keeps_its_srt(tmp_path, blind, caplog):
+    """Only the clip was renamed in case: its .srt, Cutpoint's, stays with it, and the
+    WARNING says it was renamed."""
+    out = tmp_path / "clips"
+    write(out / "001_A.mp4", "renamed")
+    write(out / "001_a.srt", "its subtitles")
+    blind(out)
+    folders.save_manifest(out, {"clips": [{"file": "001_a.mp4", "srt": "001_a.srt"}]})
+    plan = planning.replace_plan(out, ["002_b.mp4"], set())
+    assert plan.replace == [] and plan.kept == ["001_A.mp4"]
+    planning.warn_kept(out, plan, "")
+    assert (
+        f"Kept 001_A.mp4 in {out.absolute()}: Cutpoint exported 001_A.mp4 as 001_a.mp4 "
+        "(renamed in case only); assemble includes them"
+    ) in _warnings(caplog)
+    assert "does not list" not in _warnings(caplog)
+    plan = planning.replace_plan(out, ["001_a.mp4"], set())  # a new clip of its name: both go
+    assert sorted(plan.replace) == ["001_a.mp4", "001_a.srt"] and plan.kept == []
 
 
 # ------------------------------------------------- the temporary of an atomic write

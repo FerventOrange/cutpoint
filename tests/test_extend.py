@@ -406,7 +406,10 @@ def test_extend_in_place_keeps_a_clip_renamed_in_case_only_and_its_srt(
     assert (clips / "002_joke.mp4").read_text(encoding="utf-8") == "renamed"
     assert (clips / "002_joke.srt").read_text(encoding="utf-8") == "renamed subs"
     # In place it stays in the folder (and in the edit): a Kept warning, not "skipped".
-    assert f"Kept 002_joke.mp4 in {clips.absolute()}: the old manifest.json" in caplog.text
+    assert (
+        f"Kept 002_joke.mp4 in {clips.absolute()}: Cutpoint exported 002_joke.mp4 as 002_Joke.mp4 "
+        "(renamed in case only)"
+    ) in caplog.text
     assert "skipped" not in caplog.text
 
 

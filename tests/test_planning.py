@@ -1169,7 +1169,7 @@ def test_warn_kept_warns_kept_sources_and_kept_clips(tmp_path, caplog, capsys):
         f"Kept footage.mp4 in {out.absolute()}: a source of these clips is never replaced; {hint}"
     )
     clips_msg = (
-        f"Kept 099_mine.mp4 in {out.absolute()}: cutpoint exported 099_mine.mp4 as 001_a.mp4 "
+        f"Kept 099_mine.mp4 in {out.absolute()}: Cutpoint exported 099_mine.mp4 as 001_a.mp4 "
         f"(renamed during review); {hint}"
     )
     assert caplog.messages == [sources_msg, clips_msg]

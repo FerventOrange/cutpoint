@@ -789,24 +789,32 @@ def manifest_entries(folder: Path, files: list[Path]) -> dict[str, dict[str, Any
 def kept_why(
     kept: list[str], renamed: dict[str, str], had_manifest: bool, changed: Collection[str] = ()
 ) -> str:
-    """Why the clips ``kept`` stayed in a folder ``--force`` wrote into: renamed during review
-    (``renamed`` maps them to their exported names, see :func:`manifest_entries` on the old
-    manifest.json), listed but ``changed`` since Cutpoint wrote them, else not listed in the old
-    manifest.json, else no readable manifest.json."""
+    """Why the clips ``kept`` stayed in a folder ``--force`` wrote into: renamed during review or
+    in case only (``renamed`` maps them to their exported names, see :func:`manifest_entries`
+    on the old manifest.json), listed but ``changed`` since Cutpoint wrote them, else not listed
+    in the old manifest.json, else no readable manifest.json."""
     if not had_manifest:
         return "not replaced because there is no readable manifest.json"
-    ours = [f"{n} as {renamed[n]}" for n in kept if n in renamed]
+    cased = [n for n in kept if n in renamed and renamed[n].casefold() == n.casefold()]
+    ours = [f"{n} as {renamed[n]}" for n in kept if n in renamed and n not in cased]
     edited = [n for n in kept if n in changed and n not in renamed]
     others = [n for n in kept if n not in renamed and n not in changed]
-    if not ours and not edited:
+    if not ours and not edited and not cased:
         return "the old manifest.json does not list them (renamed during review or added by hand)"
     whys = []
     if ours:
-        whys.append(f"cutpoint exported {', '.join(ours)} (renamed during review)")
-    if edited:
+        whys.append(f"Cutpoint exported {', '.join(ours)} (renamed during review)")
+    if cased:
         whys.append(
-            f"{', '.join(edited)} changed since cutpoint exported them (trimmed or replaced?), "
-            "so they are yours"
+            "Cutpoint exported "
+            f"{', '.join(f'{n} as {renamed[n]}' for n in cased)} (renamed in case only)"
+        )
+    if edited:
+        one = len(edited) == 1
+        whys.append(
+            f"{', '.join(edited)} changed since Cutpoint exported "
+            f"{'it' if one else 'them'} (trimmed or replaced?), so "
+            f"{'it is' if one else 'they are'} yours"
         )
     if others:
         whys.append(f"the old manifest.json does not list {', '.join(others)} (added by hand?)")
@@ -1035,6 +1043,21 @@ def replace_plan(
         ):
             continue
         (kept_sources if folders.same_file(p, named_sources) else kept).append(p.name)
+    # a clip of Cutpoint's renamed in case only that stays keeps its .srt (same stem)
+    listed_as: dict[tuple[str, tuple[int, int, int] | None], str] = {
+        (folders._fold(n), now): n for n, now in ours.values()
+    }
+    cased = {
+        n: was
+        for n in kept
+        if (was := listed_as.get((folders._fold(n), folders.entry_stamp(out_dir / n))))
+    }
+    stems = {folders._fold(Path(n).stem) for n in cased.values()}
+    replace = [
+        n
+        for n in replace
+        if not (n.lower().endswith(".srt") and folders._fold(Path(n).stem) in stems)
+    ]
     entries = manifest_entries(out_dir, [out_dir / n for n in kept])
     listed_keys = {path_key(n, out_dir) for n in listed or []}
     changed = [n for n in kept if (k := path_key(n, out_dir)) in listed_keys and k not in ours]
@@ -1045,7 +1068,7 @@ def replace_plan(
         kept,
         listed is not None,
         protected,
-        {n: e["file"] for n, e in entries.items() if e["file"] != n},
+        {n: e["file"] for n, e in entries.items() if e["file"] != n} | cased,
         {n: folders.entry_stamp(out_dir / n) for n in stamped},
         [n for n in (*(listed or []), MANIFEST) if folders.entry_stamp(out_dir / n) is None],
         changed,

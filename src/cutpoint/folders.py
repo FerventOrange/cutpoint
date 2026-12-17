@@ -617,7 +617,9 @@ def _taken_error(dst: Path, bak: Path, taken: list[str], journal: dict[str, Any]
     )
 
 
-def _roll_back(dst: Path, bak: Path, journal: dict[str, Any], back: Path | None = None) -> None:
+def _roll_back(
+    dst: Path, bak: Path, journal: dict[str, Any], back: Path | None = None, *, close: bool = True
+) -> None:
     """Undo a swap into ``dst`` that is not done: each new file in ``dst`` that is as the
     journal recorded it goes back into ``back`` (the staging or resume folder it came from;
     deleted without one), then each original in ``bak`` returns into ``dst``. A new file not
@@ -626,7 +628,8 @@ def _roll_back(dst: Path, bak: Path, journal: dict[str, Any], back: Path | None 
 
     The journal (an older version's too: :func:`_restore_unstamped`) is removed last, and only
     once every original is back, so a rollback that fails half-way is redone by
-    :func:`recover_swap`. A ``dst`` the swap created is removed when empty.
+    :func:`recover_swap`. A ``dst`` the swap created is removed when empty. With ``close``
+    False, a version 2 journal is left for the caller to remove (:func:`_close_rollback`).
 
     Raises:
         UserError: Naming both files, if a name is taken by a file of the user's.
@@ -680,13 +683,26 @@ def _roll_back(dst: Path, bak: Path, journal: dict[str, Any], back: Path | None 
         raise errors[0]
     if taken:
         raise _taken_error(dst, bak, taken, journal)
-    _close_rollback(dst, bak, journal)
+    if close:
+        _close_rollback(dst, bak, journal)
 
 
 def _close_rollback(dst: Path, bak: Path, journal: dict[str, Any]) -> None:
+    """Remove the journal and ``bak`` once every original is back, and a ``dst`` the swap
+    created once empty (that even when the journal stays).
+
+    Raises:
+        OSError: If the journal or ``bak`` cannot be removed (held by another program): the
+            next run's :func:`recover_swap` removes them.
+    """
     for e in journal["new"]:  # a copy into dst cut short (Windows)
         cache.sweep_stale_tmp(dst / _entry_name(e), partial=False)
-    left = _drop_journal(bak, journal)
+    try:
+        left = _drop_journal(bak, journal)
+    finally:
+        if journal.get("created"):
+            with suppress(OSError):  # not empty: something else was put there meanwhile
+                dst.rmdir()
     if left := [n for n in left if not _journal_temp(n)]:
         logger.warning(
             "%s holds files Cutpoint did not put there (%s): it is kept. Move what you want to "
@@ -694,9 +710,6 @@ def _close_rollback(dst: Path, bak: Path, journal: dict[str, Any]) -> None:
             bak,
             ", ".join(left),
         )
-    if journal.get("created"):
-        with suppress(OSError):  # not empty: something else was put there meanwhile
-            dst.rmdir()
 
 
 def _restore_unstamped(dst: Path, bak: Path, journal: dict[str, Any]) -> None:
@@ -1270,7 +1283,7 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
         if _done_on_disk(bak):  # stopped in the flush of "done": recover_swap finishes it
             raise
         try:
-            _roll_back(dst, bak, journal, new)
+            _roll_back(dst, bak, journal, new, close=False)
         except BaseException as err:  # a second Ctrl+C too: say where the originals are
             logger.error(
                 "Could not put back every original file of %s (%s): the rest are in %s. "
@@ -1282,6 +1295,11 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
             if not isinstance(err, Exception):
                 raise
             held = None  # not put back: the original error stands
+        else:  # every original is back
+            try:
+                _close_rollback(dst, bak, journal)
+            except OSError as err:  # its record still held: recover_swap removes it next run
+                logger.debug("Could not remove %s yet (%s); the next run does", bak, err)
         if refused:
             _refuse(new, refused)
         if held is not None:  # put back: say so

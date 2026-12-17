@@ -635,7 +635,7 @@ def test_a_run_without_the_clip_keeps_the_refused_file(project, encoded, two, ca
     _moments(project, "a")
     _clips(project)
     assert mine.read_text(encoding="utf-8") == "something of mine"
-    assert "Kept 002_b.mp4 in" in caplog.text and "so they are yours" in caplog.text
+    assert "Kept 002_b.mp4 in" in caplog.text and "so it is yours" in caplog.text
     assert _entries(two) == ["001_a.mp4"]
 
 
