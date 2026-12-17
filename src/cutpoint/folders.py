@@ -553,7 +553,10 @@ def _taken_error(dst: Path, bak: Path, taken: list[str], journal: dict[str, Any]
         held = f"Cutpoint's earlier file is in {bak}"
         drop = f" (or delete {bak} to drop Cutpoint's)"
     else:  # changed since it was moved aside, or not provably Cutpoint's: yours too
-        held = f"The one in {bak} is not as Cutpoint recorded it, so it may be yours too"
+        held = (
+            f"The one in {bak} is not provably Cutpoint's (changed since it was moved aside, "
+            "or not recorded), so it may be yours too"
+        )
         drop = ""
     return UserError(
         f"An earlier replace of {dst} was interrupted. Cutpoint could not put back "

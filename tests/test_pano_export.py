@@ -316,11 +316,10 @@ def test_extend_in_place_keeps_every_360_clip_after_a_stop(run: Run, name: str) 
             run.extend()
         assert run.rendered == [] and mine.read_text(encoding="utf-8") == text
         return
-    if name != "manifest.json":
-        with pytest.raises(FileExistsError, match=f"Cannot replace {name}"):
-            run.extend()
-        assert run.rendered == [] and mine.read_text(encoding="utf-8") == text
-        mine.rename(run.project / "moved.mp4")
+    with pytest.raises(FileExistsError, match=f"Cannot replace {name}"):
+        run.extend()
+    assert run.rendered == [] and mine.read_text(encoding="utf-8") == text
+    mine.rename(run.project / "moved.mp4")
     assert run.extend() == []
     assert [(e["file"], e["start"]) for e in run.entries()] == [(NAMES[0], 0.0), (NAMES[1], 19.0)]
     assert all((run.out / n).is_file() for n in NAMES)
