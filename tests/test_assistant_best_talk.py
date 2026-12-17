@@ -760,3 +760,56 @@ def test_nothing_that_fits_without_a_theme_ends_the_turn(tmp_path: Path) -> None
     fake = FakeProvider([call("best_talk"), found()])
     turn = turn_of(fake, project(tmp_path), subject_is="talk", clips="new")
     assert [e["kind"] for e in turn.events] == ["tool", "reply"] and len(fake.requests) == 2
+
+
+def test_the_rest_alone_is_proposed_as_it_is_when_no_conversation_is_added(
+    tmp_path: Path,
+) -> None:
+    """The export setting was sent back for the length and filled with clips nobody asked for,
+    under "Nothing was changed"."""
+    rest = edit({"op": "set_output", "vertical": True})
+    fake = FakeProvider([call("best_talk", theme="it", seconds=30), *PICK, rest, rest])
+    proj = project(tmp_path, segments=SEQ)
+    turn = turn_of(fake, proj, output=True, target_seconds=30, **TOPIC)
+    event = proposal(turn)
+    assert event["output"] == {"vertical": True}
+    assert [r["id"] for r in event["after"]] == [s["id"] for s in SEQ]
+    assert "Auto-filled" not in event["summary"] and "auto" not in event
+    assert not [e for e in turn.events if e["kind"] == "rejected"]
+    said = next(e["text"] for e in turn.events if e["kind"] == "reply")
+    assert "No conversation was added." in said and "Nothing was changed" not in said
+
+
+def test_adds_after_nothing_fits_are_still_checked_for_the_length(tmp_path: Path) -> None:
+    look = edit({"op": "add", "id": "m2"})
+    fake = FakeProvider([call("best_talk", theme="it"), found(), look, look])
+    turn = turn_of(fake, project(tmp_path), target_seconds=300, **TOPIC)
+    assert [e for e in turn.events if e["kind"] == "rejected"]
+
+
+def test_what_else_was_asked_is_said_when_the_turn_proposes_nothing(tmp_path: Path) -> None:
+    answer = Reply("Try another subject.", [], {})
+    fake = FakeProvider([call("best_talk", theme="it"), found(), answer])
+    turn = turn_of(fake, project(tmp_path), output=True, color=True, **TOPIC)
+    assert [e["text"] for e in turn.events if e["kind"] == "reply"][1:] == [
+        "Try another subject.",
+        "Not done yet: the export settings and the colors. Ask for that next.",
+    ]
+
+
+def test_a_cut_beside_added_ones_says_they_are_whole(tmp_path: Path) -> None:
+    """The cut runs before the adds: the added ones keep their pauses and length."""
+    fake = FakeProvider(
+        [call("best_talk", theme="it"), *PICK, edit({"op": "shorten", "seconds": 2})]
+    )
+    event = proposal(turn_of(fake, project(tmp_path, segments=SEQ), change_seconds=-2, **ADD))
+    said = "The time came off the clips that were there, not the added conversations."
+    assert said in event["summary"] and "Not done" not in event["summary"]
+
+    pauses = best_talk.also(intent.Intent(tightens=True), True)
+    picked = best_talk.Picked(
+        ["n1"], [], talk.TalkPick("picked"), None, best_talk.Length(), "add", pauses
+    )
+    picked.ops = [{"op": "tighten"}]
+    main = {"diff": [{"id": "c2", "changes": ["shortened"]}, {"id": "n1", "changes": ["added"]}]}
+    assert picked.rest_said(main) == "Also: 1 shortened. The added conversations keep their pauses."

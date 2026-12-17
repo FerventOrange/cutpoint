@@ -587,7 +587,7 @@ class Proposing(TurnHost):
                 swapped = True
                 raw = []  # its suggestions were not kept
                 answer = ""  # it describes this call's proposal, not the one shown
-        over = target and self._rank(main)[0] and not _fits(main["ops"])
+        over = target and not self._as_is(main) and self._rank(main)[0] and not _fits(main["ops"])
         if over and self._length_backs < MAX_LENGTH_BACKS:  # over the length asked: fit_to
             self._length_backs += 1
             return self._rejected(self._over_line(main["length"]), self._fit_note(main["length"]))
@@ -724,7 +724,9 @@ class Proposing(TurnHost):
         left out (#1821) comes first of code's notes. Only the model's text and the edge note
         are cut."""
         left = _left_out_line(main.pop(LEFT_OUT, []))
-        code, main = self._paced(*self._filled("", main))  # the fill's and the pace's notes
+        code = ""
+        if not self._as_is(main):  # the fill's and the pace's notes
+            code, main = self._paced(*self._filled("", main))
         code = f"{left} {code.strip()}".strip()
         self._drop_fit_line(main)
         changes = f" ({self._true_summary(main)})" if changed else ""
@@ -1037,6 +1039,15 @@ class Proposing(TurnHost):
         note = " ".join(parts)
         return f"{text[: MAX_SUMMARY - len(note) - 1]} {note}".strip(), done
 
+    def _as_is(self, main: dict[str, Any]) -> bool:
+        """Whether the proposal ``main`` is the rest of a message whose talk ``best_talk`` found
+        nothing for, and adds no clip: the length asked was the talk's, so it is neither sent
+        back for it nor filled or spread (``ToolCalls._none_picked``)."""
+        adds = any(
+            isinstance(op, dict) and op.get("op") in ("add", "add_range") for op in main["ops"]
+        )
+        return self._unpicked and not adds
+
     def _send_back(
         self, summary: str, main: dict[str, Any], gap: str | None = None
     ) -> tuple[str, str] | None:
@@ -1058,7 +1069,7 @@ class Proposing(TurnHost):
         page: list[str] = []
         have = main["length"]
         by_length = False
-        target = self.intent.target_seconds
+        target = None if self._as_is(main) else self.intent.target_seconds
         fits = _fits(main["ops"])
         once = target and not fits and "fit_to" not in self._sent_back
         if (

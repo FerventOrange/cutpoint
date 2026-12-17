@@ -1077,7 +1077,9 @@ the transcript `analyze` made.
   to take out), the model adds that to the same proposal; the conversations stay as they were
   chosen. The reply lists what was changed and names what is not done yet.
 - When no conversation fits your theme, the reply says so, and the model goes on with the other
-  tools, as you may have meant something to be seen.
+  tools, as you may have meant something to be seen. A proposal of only the rest of your message
+  (an export setting, say) is then kept to that: no clips are added to reach a length. What you
+  asked for and did not get is named.
 - Adverts are left out unless you ask for them.
 - The card shows the theme and, per conversation, its title, length and why it was picked. While it
   reads, the chat shows how far it is ("Reading the talk: 2 of 6 parts"); Cancel stops it, and the

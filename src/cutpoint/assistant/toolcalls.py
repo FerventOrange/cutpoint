@@ -646,15 +646,18 @@ class ToolCalls(TurnHost):
             }
         )
         picks = [(best_talk.moment(x), x) for x in got.picks]
+        others = bool(best_talk.also(self.intent, self.intent.by_talk != "new"))
         if not picks:
             left = add and asked.seconds is not None
             # something seen can be read as a topic: the other tools look for it
             look = theme is not None and got.status == "none" and not got.covered
-            return self._none_picked(best_talk.nothing(got, self.table.file, left), look)
+            return self._none_picked(best_talk.nothing(got, self.table.file, left, others), look)
         ids = [m["id"] for m, _x in picks]
         now = [(s["id"], s["start"], s["end"]) for s in p.segments]
         if now == [(m["id"], m["start"], m["end"]) for m, _x in picks]:
-            text = "The sequence already has the conversations that fit best; I change nothing."
+            text = "The sequence already has the conversations that fit best; " + (
+                "no conversation was added." if others else "I change nothing."
+            )
             return self._none_picked(text)
         known = {c["id"] for c in self.found}
         self.found += [m for m, _x in picks if m["id"] not in known]
@@ -698,6 +701,7 @@ class ToolCalls(TurnHost):
         if not look and not asked:
             return "", True
         self._talks = False
+        self._unpicked, self._rest_asked = True, asked
         return best_talk.ask_others(look, asked), False
 
     def _exact_in(self, x: talk.Exchange) -> bool:

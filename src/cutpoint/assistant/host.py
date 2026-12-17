@@ -34,6 +34,7 @@ class TurnHost(Protocol):
     _found_words: bool
     _read_talk: bool  # best_talk was called in this turn
     _picked: best_talk.Picked | None  # its picks, until they are proposed
+    _unpicked: bool  # it picked nothing and the turn went on
     _splice: str | None
     _kinds: dict[str, str]
     _proposals: int

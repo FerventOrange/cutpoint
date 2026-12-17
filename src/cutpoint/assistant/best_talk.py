@@ -189,6 +189,13 @@ class Picked:
             made = change_counts(there, main.get("color"), main.get("output"))
             if made != "no change":
                 parts.append(f"Also: {made}.")
+        kinds = {op["op"] for op in self.ops}
+        if self.clips == "add" and "tighten" in kinds:  # it ran before the adds (edits)
+            parts.append("The added conversations keep their pauses.")
+        if self.clips == "add" and kinds & {"shorten", "cut_range", "keep_range"}:
+            parts.append(
+                "The time came off the clips that were there, not the added conversations."
+            )
         if missing := self.missing(main):
             parts.append(f"Not done yet: {names(missing)}. Ask for that next.")
         return " ".join(parts)
@@ -371,6 +378,14 @@ def repeated(seconds: float) -> str:
     return f"{_time(seconds)} of this is in the sequence already, so it plays twice."
 
 
+UNCHANGED = {False: "Nothing was changed.", True: "No conversation was added."}
+
+
+def not_done(asked: Sequence[Also]) -> str:
+    """The line on what else was asked and not proposed; "" for nothing."""
+    return f"Not done yet: {names(asked)}. Ask for that next." if asked else ""
+
+
 def unread(skipped: Sequence[Skipped], file: Callable[[str], str]) -> str:
     """The line on the stretches that could not be read; "" for none. Parts overlap, so
     stretches that touch are one."""
@@ -388,18 +403,23 @@ def unread(skipped: Sequence[Skipped], file: Callable[[str], str]) -> str:
     return f"Not read, as the model gave no usable answer: {', '.join(named)}."
 
 
-def nothing(got: TalkPick, file: Callable[[str], str], left: bool = False) -> str:
+def nothing(
+    got: TalkPick, file: Callable[[str], str], left: bool = False, others: bool = False
+) -> str:
     """The reply when there is nothing to propose; ``left``: the picks were to fill the time left
-    beside the clips kept."""
+    beside the clips kept; ``others``: the message asks for something else, which may still be
+    proposed."""
+    unchanged = UNCHANGED[others]
     if got.status == "failed":
         return (
             "I could not read the talk: the model gave no usable answer for any part of it. "
-            "Nothing was changed. Ask again, or choose another model in the Models tab."
+            f"{unchanged} Ask again, or choose another model in the Models tab."
         )
     if got.status == "not_compared":
         text = (
-            f"I found {counted(len(got.nominated))} that may fit, but could not weigh them against each other, so I "
-            "propose nothing. Ask again: the parts already read are kept."
+            f"I found {counted(len(got.nominated))} that may fit, but could not weigh them against "
+            f"each other, so I {'add none' if others else 'propose nothing'}. Ask again: the parts "
+            "already read are kept."
         )
     elif got.status == "too_long":
         each = "it is" if got.too_long == 1 else "each is"
@@ -410,7 +430,7 @@ def nothing(got: TalkPick, file: Callable[[str], str], left: bool = False) -> st
         )
         text = (
             f"I found {counted(got.too_long)} that would fit, but {each} more than {than}, "
-            "and I found no shorter whole one inside. Nothing was changed. Ask for a longer edit to "
+            f"and I found no shorter whole one inside. {unchanged} Ask for a longer edit to "
             "use a whole one."
         )
     elif got.covered:

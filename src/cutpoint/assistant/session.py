@@ -284,6 +284,10 @@ class Turn(Prompting, ToolCalls, Proposing):
         self.progress: dict[str, Any] | None = None
         self._read_talk = False  # best_talk was called in this turn
         self._picked: best_talk.Picked | None = None  # its picks, until they are proposed
+        # it picked nothing and the turn went on (ToolCalls._none_picked), for what else the
+        # message asks (said as not done if the turn proposes nothing)
+        self._unpicked = False
+        self._rest_asked: tuple[best_talk.Also, ...] = ()
         # preview_ranking: the styles offered ((name, note), ranking.listed) and the one the
         # moments are ranked in now; no other style, no tool
         self._styles: list[tuple[str, str]] = []
@@ -440,6 +444,11 @@ class Turn(Prompting, ToolCalls, Proposing):
             return True
 
     def _finish(self, status: str, error: str | None = None) -> None:
+        if status == "done" and self._rest_asked and self.status == "running":
+            with self.lock:
+                proposed = any(e["kind"] == "proposal" for e in self.events)
+            if not proposed:
+                self._emit({"kind": "reply", "text": best_talk.not_done(self._rest_asked)})
         # the error is the turn's reply in chat.json, sent to the model on later turns: no
         # folders of this computer in it (#1017); the log has the full text
         cleaned = errtext.no_paths(error) if error else error
