@@ -753,11 +753,11 @@ def set_stamp(path: Path, mtime_ns: int | None = None) -> dict[str, int] | None:
         st = path.stat()
         if mtime_ns is None:
             mtime_ns = st.st_mtime_ns - st.st_mtime_ns % 2_000_000_000
+        with suppress(OSError), path.open("r+b") as f:  # flushed first, so it cannot move the time
+            os.fsync(f.fileno())
         if mtime_ns != st.st_mtime_ns:
             with suppress(OSError):  # refused: what the disk shows is recorded
                 os.utime(path, ns=(st.st_atime_ns, mtime_ns))
-        with suppress(OSError), path.open("r+b") as f:  # before any move (swap_in)
-            os.fsync(f.fileno())
         st = path.stat()
     except OSError:
         return None
