@@ -50,8 +50,10 @@ def move_new(src: Path, dst: Path) -> None:
       Windows at the ``.tmp`` name), or come when the move is done.
     - Another file put at ``src`` meanwhile stays, except in the microseconds between the last
       look at it and its removal. A write into ``src`` goes with a link; the copy refuses the
-      file if it changed while copied, and keeps it at ``src`` if later. On NFS a link that worked but was reported as failed
-      gives FileExistsError, with both names on the file.
+      file if it changed while copied, and keeps it at ``src`` if later. On NFS a link that
+      worked but was reported as failed gives FileExistsError, with both names on the file.
+    - The copy and the link are taken back by name after a last look at them (Linux, macOS): a
+      file put at that name in the microseconds between is deleted.
 
     Raises:
         FileExistsError: If ``dst`` is taken (or replaced during the copy); ``src`` stays as it
@@ -127,12 +129,18 @@ def _copy_new(src: Path, dst: Path) -> None:
     made = out = None
     try:
         fd, out = _create(dst, stat.S_IMODE(st.st_mode) & 0o777 | stat.S_IWUSR)
+        made = os.fstat(fd)  # before src is opened: removed again if that fails
         with os.fdopen(fd, "wb") as f, src.open("rb") as fin:
-            made = os.fstat(fd)
             shutil.copyfileobj(fin, f, 1 << 20)
         if os.utime not in os.supports_fd:  # Windows: closed, as it sets the time on close
             os.utime(out, ns=times)
-        with out.open("r+b") as f:  # from here only through the file itself, never its name
+        try:  # from here only through the file itself, never its name
+            fd = os.open(out, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        except OSError as err:  # a folder, a link or nothing there now
+            if err.errno not in (errno.EISDIR, errno.ELOOP, errno.ENOENT):
+                raise
+            raise FileExistsError(errno.EEXIST, "Replaced while it was copied", str(out)) from err
+        with os.fdopen(fd, "r+b") as f:
             if not os.path.samestat(made, os.fstat(f.fileno())):
                 raise FileExistsError(errno.EEXIST, "Replaced while it was copied", str(out))
             if os.utime in os.supports_fd:

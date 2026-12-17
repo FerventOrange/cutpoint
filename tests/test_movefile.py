@@ -168,12 +168,13 @@ def test_a_name_taken_at_the_last_moment_is_refused(tmp_path, src, way, monkeypa
     assert sorted(p.name for p in (tmp_path / "b").iterdir()) == ["new.mp4"]
 
 
+@pytest.mark.parametrize("kind", ["file", "folder", "link", "dangling"])
 @pytest.mark.parametrize("when", ["copy", "utime"])
 def test_a_file_put_at_the_new_name_during_the_copy_is_not_touched(
-    tmp_path, src, copy, monkeypatch, when
+    tmp_path, src, copy, monkeypatch, when, kind
 ):
     """With the same size it once passed every check, got the moved file's time, and the
-    moved file was deleted."""
+    moved file was deleted. A folder or link there was opened (or followed) as the copy."""
     if when == "utime" and sys.platform == "win32":
         pytest.skip("Windows sets the time by the name, which only this run uses")
     dst = tmp_path / "b" / "new.mp4"
@@ -181,15 +182,24 @@ def test_a_file_put_at_the_new_name_during_the_copy_is_not_touched(
     real = getattr(owner, name)
     mine = write(tmp_path / "mine", b"MINE" * 1000)
     os.utime(mine, ns=(MTIME, MTIME + 10**9))
+    there: list[Path] = []
 
     def replaced(*args, **kwargs):
         if when == "copy":
             real(*args, **kwargs)
-        if mine.exists():
+        if not there:
+            there.append(_written(dst))
             try:
-                mine.replace(_written(dst))
+                if kind == "file":
+                    mine.replace(there[0])
+                else:
+                    there[0].unlink()
             except PermissionError:
                 pytest.skip("an open file cannot be replaced here")
+            if kind == "folder":
+                there[0].mkdir()
+            elif kind != "file":
+                link_file(there[0], mine if kind == "link" else tmp_path / "missing")
         if when == "utime":
             real(*args, **kwargs)
 
@@ -200,9 +210,30 @@ def test_a_file_put_at_the_new_name_during_the_copy_is_not_touched(
     with pytest.raises(FileExistsError, match="Replaced while it was copied"):
         move_new(src, dst)
     _is_whole(src, before)
-    theirs = _written(dst)
-    assert theirs.read_bytes() == b"MINE" * 1000
-    assert theirs.stat().st_mtime_ns == MTIME + 10**9
+    assert [p.name for p in (tmp_path / "b").iterdir()] == [there[0].name]
+    assert there[0].is_dir() if kind == "folder" else os.path.lexists(there[0])
+    assert not (tmp_path / "missing").exists()
+    if kind in ("file", "link"):
+        assert kind == "file" or mine.read_bytes() == b"MINE" * 1000
+        assert there[0].read_bytes() == b"MINE" * 1000
+        assert there[0].stat().st_mtime_ns == MTIME + 10**9
+
+
+def test_a_source_that_cannot_be_read_leaves_nothing(tmp_path, src, copy, monkeypatch):
+    real = Path.open
+
+    def held(self, *args, **kwargs):
+        if self == src:
+            raise PermissionError(errno.EACCES, "held by another program", str(src))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", held)
+    before = src.lstat()
+    with pytest.raises(PermissionError):
+        move_new(src, tmp_path / "b" / "new.mp4")
+    monkeypatch.setattr(Path, "open", real)
+    _is_whole(src, before)
+    assert list((tmp_path / "b").iterdir()) == []
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="renameat2 is Linux only")
