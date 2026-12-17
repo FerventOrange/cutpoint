@@ -1015,11 +1015,11 @@ def _write_extend_manifest(
     clip_overrides: dict[str, dict[str, Any]] | None,
 ) -> None:
     """Write ``work/manifest.json``: ``clips_dir``'s ``manifest`` with the run's settings and
-    the new ``entries``."""
+    the new ``entries``, with stamps (:func:`~cutpoint.folders.save_manifest`)."""
     # Off when every clip has "speech_aware": false (the pass left them all alone).
     speech_on = speech.enabled and any(p.entry.get("speech_aware") is not False for p in plans)
-    cache.save_json(
-        work / MANIFEST,
+    folders.save_manifest(
+        work,
         manifest
         | {
             "generator": MANIFEST_GENERATOR,

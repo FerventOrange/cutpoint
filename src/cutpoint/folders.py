@@ -744,6 +744,53 @@ def entry_stamp(path: Path) -> tuple[int, int, int] | None:
     return stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns
 
 
+def set_stamp(path: Path, mtime_ns: int | None = None) -> dict[str, int] | None:
+    """Set the mtime of the file ``path`` to ``mtime_ns`` (default: its own, rounded down to a
+    whole, even second, which FAT's 2 s steps keep exactly), flush it to disk and return its
+    stamp (manifest ``stamp``: ``{"size", "mtime_ns"}``) as the disk then reports it, also when
+    it refused the time; None if it cannot be read."""
+    try:
+        st = path.stat()
+        if mtime_ns is None:
+            mtime_ns = st.st_mtime_ns - st.st_mtime_ns % 2_000_000_000
+        if mtime_ns != st.st_mtime_ns:
+            with suppress(OSError):  # refused: what the disk shows is recorded
+                os.utime(path, ns=(st.st_atime_ns, mtime_ns))
+        with suppress(OSError), path.open("r+b") as f:  # before any move (swap_in)
+            os.fsync(f.fileno())
+        st = path.stat()
+    except OSError:
+        return None
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+def save_manifest(folder: Path, data: dict[str, Any]) -> None:
+    """Write ``folder``'s manifest.json from ``data`` (with a ``clips`` list) with stamps
+    (:func:`set_stamp`): ``stamp`` on each clip entry, ``srt_stamp`` on one with an ``.srt``,
+    and its own ``stamp``. For that, a whole, even second is picked and the size recorded is
+    the length of the bytes that record it (rendered again until they agree: more digits only
+    make it longer, so this ends); the file is written and flushed, then set to that time. On
+    a disk that keeps another time, its own stamp is left as written: it does not match."""
+    for e in data["clips"]:
+        for key, name in (("stamp", e["file"]), ("srt_stamp", e.get("srt"))):
+            stamp = set_stamp(folder / name) if name else None
+            if stamp is None:
+                e.pop(key, None)
+            else:
+                e[key] = stamp
+    now = time.time_ns()
+    own = {"size": 0, "mtime_ns": now - now % 2_000_000_000}
+    while True:
+        raw = cache.json_bytes(data | {"stamp": own})
+        if len(raw) == own["size"]:
+            break
+        own["size"] = len(raw)
+    path = folder / MANIFEST
+    cache.save_bytes(path, raw, durable=True)
+    if set_stamp(path, own["mtime_ns"]) != own:
+        logger.debug("%s: the disk did not keep its recorded size and time", path)
+
+
 def _changed(path: Path, stamp: tuple[int, int, int] | None) -> bool:
     """Whether ``path`` is there but not as ``stamp`` (:func:`entry_stamp`) says."""
     now = entry_stamp(path)
