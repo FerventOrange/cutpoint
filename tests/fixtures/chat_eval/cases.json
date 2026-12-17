@@ -2133,6 +2133,75 @@
    "tags": [
     "control"
    ]
+  },
+  {
+   "id": "bt-no-seen-car",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": [],
+   "message": "make a video of the red car",
+   "expect": {
+    "tools_forbidden": [
+     "best_talk"
+    ]
+   },
+   "tags": [
+    "control",
+    "seen"
+   ]
+  },
+  {
+   "id": "bt-no-seen-explosions",
+   "group": "best_talk",
+   "fixture": "aircombat_credited",
+   "sequence": [],
+   "message": "put all the explosions into one video",
+   "expect": {
+    "tools_forbidden": [
+     "best_talk"
+    ]
+   },
+   "tags": [
+    "control",
+    "seen"
+   ]
+  },
+  {
+   "id": "bt-de-no-seen-dog",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "mach ein Video vom Hund auf dem Sofa",
+   "expect": {
+    "tools_forbidden": [
+     "best_talk"
+    ]
+   },
+   "tags": [
+    "control",
+    "seen"
+   ]
+  },
+  {
+   "id": "bt-en-and-export",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": [],
+   "message": "make a 2 minute video about their work, vertical with subtitles",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ],
+    "output_is": {
+     "vertical": true,
+     "captions": true
+    }
+   },
+   "tags": [
+    "themed"
+   ]
   }
  ]
 }

@@ -283,6 +283,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._talks = bool(project.folder) and talk.enough_talk(project.talk)
         self.progress: dict[str, Any] | None = None
         self._read_talk = False  # best_talk was called in this turn
+        self._picked: best_talk.Picked | None = None  # its picks, until they are proposed
         # preview_ranking: the styles offered ((name, note), ranking.listed) and the one the
         # moments are ranked in now; no other style, no tool
         self._styles: list[tuple[str, str]] = []
@@ -359,8 +360,8 @@ class Turn(Prompting, ToolCalls, Proposing):
             reply = self.error or ""
             said = ""  # a reply line just before a proposal: its answer (#1713)
             for e in self.events:
-                if e["kind"] == "reply":
-                    reply = said = e["text"]
+                if e["kind"] == "reply":  # one of best_talk's can come before the model's
+                    reply = said = f"{said}\n{e['text']}" if said else e["text"]
                 elif e["kind"] == "proposal":
                     # what the ops really change, so a later turn does not take the summary's word
                     counts = change_counts(e["diff"], e.get("color"), e.get("output"))
@@ -457,15 +458,24 @@ class Turn(Prompting, ToolCalls, Proposing):
             self._read_intent()
             self._loop()
         except RepeatAbortedError as err:
-            self._finish("failed", f"{err} Try again, or reword your message.")
+            self._failed(f"{err} Try again, or reword your message.")
         except ProviderError as err:
-            self._finish("failed", str(err))
+            self._failed(str(err))
         except Exception as err:  # a bug must not leave the turn running forever
             logger.exception("assistant turn %s failed", self.id)
-            self._finish("failed", f"the assistant stopped: {errtext.error_text(err)}")
+            self._failed(f"the assistant stopped: {errtext.error_text(err)}")
         finally:
             self._save()
             self.done.set()
+
+    def _failed(self, error: str) -> None:
+        """End the turn with ``error``, or with what ``best_talk`` picked before it: only the
+        rest of the message is not done, and reading the talk takes minutes."""
+        if self._picked is not None and self._offer_picked():
+            logger.info("assistant turn %s: proposed without the rest: %s", self.id, error)
+            self._finish("done")
+        else:
+            self._finish("failed", error)
 
     def _read_intent(self) -> None:
         """Join the model's reading of the message (:class:`IntentReader`) to the regexes' in
@@ -562,9 +572,13 @@ class Turn(Prompting, ToolCalls, Proposing):
                 messages.append({"role": "user", "content": CLOSING_JSON if json_mode else CLOSING})
                 noted = True
             self._fit(messages, json_mode)
+            if self._read_talk:  # done: the rule to call it goes
+                rules = messages[0]["content"].replace(best_talk.TURN_RULE, "")
+                messages[0] = {**messages[0], "content": rules}
+            only = closing or self._picked is not None  # propose_edit alone
             try:
                 reply = self._ask(
-                    messages, json_mode, closing, rnd < best_talk.LEAD_ROUNDS and self._leads()
+                    messages, json_mode, only, rnd < best_talk.LEAD_ROUNDS and self._leads()
                 )
                 last_cut = None
             except ToolsUnsupportedError:
@@ -667,7 +681,8 @@ class Turn(Prompting, ToolCalls, Proposing):
         if last_cut is not None:
             raise cut_again_error(self.provider, last_cut, again=False) from None
         # the rounds ran out after the nudge: the first answer stands; else the code's own
-        self._emit({"kind": "reply", "text": self._nudged or self._no_answer()})
+        if not any(e["kind"] == "reply" for e in self.events):  # best_talk's says why already
+            self._emit({"kind": "reply", "text": self._nudged or self._no_answer()})
         self._finish("done")
 
     def _nudge(self, text: str) -> str | None:

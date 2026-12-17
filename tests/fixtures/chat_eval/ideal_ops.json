@@ -1059,6 +1059,10 @@
   "bt-fr-best": "the ideal is a best_talk tool call, not a sequence op",
   "bt-no-question": "a question: no proposal expected",
   "bt-no-find-said": "a question: no proposal expected",
-  "bt-no-clip-change": "the only check is that best_talk is not called"
+  "bt-no-clip-change": "the only check is that best_talk is not called",
+  "bt-no-seen-car": "the only check is that best_talk is not called",
+  "bt-no-seen-explosions": "the only check is that best_talk is not called",
+  "bt-de-no-seen-dog": "the only check is that best_talk is not called",
+  "bt-en-and-export": "the ideal starts with a best_talk tool call, not a sequence op"
  }
 }

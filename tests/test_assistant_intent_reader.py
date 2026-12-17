@@ -158,6 +158,15 @@ PARSED = [
         answer(subject_is="topic", clips="new", target_seconds=120),
         Intent(120, edit=True, by_talk="new"),
     ),
+    # ... what else the message asks for stays read (a second request was lost)
+    (
+        answer(subject_is="topic", clips="new", output=True, color=True, rename=True),
+        Intent(edit=True, output=True, color=True, renames=True, by_talk="new"),
+    ),
+    (
+        answer(subject_is="topic", clips="add", remove=True, pauses="every_pause"),
+        Intent(edit=True, remove=True, every_pause=True, by_talk="add"),
+    ),
     # ... not what one has to see, how good the clips are, one thing pointed at, or a choice of
     # the clips already there
     (answer(subject_is="event", clips="new"), Intent()),
@@ -378,6 +387,20 @@ MERGED = [
     # the roles: the model's value stands, its "none" too (#1787)
     (Intent(renames=True), Intent(), Intent()),
     (Intent(), Intent(by_talk="new"), Intent(by_talk="new")),
+    (Intent(), Intent(by_talk="add"), Intent(by_talk="add")),
+    # ... added to a sequence the message clears, whoever read that: a new edit
+    (
+        Intent(),
+        Intent(clear=True, by_talk="add"),
+        Intent(clear_model=True, by_talk="new"),
+    ),
+    (Intent(clear=True), Intent(by_talk="add"), Intent(clear=True, by_talk="new")),
+    # ... but not where the model's clear does not count
+    (
+        Intent(trim_excluded=True),
+        Intent(clear=True, by_talk="add"),
+        Intent(trim_excluded=True, by_talk="add"),
+    ),
     (Intent(tightens=True), Intent(every_pause=True), Intent(every_pause=True)),
     (Intent(clip_seconds=5), Intent(), Intent()),
     (Intent(keep_range=(120, 180)), Intent(), Intent()),

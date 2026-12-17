@@ -1740,7 +1740,8 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     beside the regexes' shorter leaves both set; :func:`asks_shorter` is false whenever the
     message says "longer", so the two do not meet in practice. The exceptions:
 
-    - mix and by_talk: the model's alone (#1478, #1870);
+    - mix and by_talk: the model's alone (#1478, #1870); clips added to a sequence the message
+      clears, whoever read that, are a new edit of them;
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
       model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
       when the regexes read an export or color setting and no advice, the model's advice does not
@@ -1802,6 +1803,9 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     advice = False if overruled else regex.advice or (model.advice and not setting)
     # a range the model read takes time off: its remove or clear removes no clip (#1787)
     off = regex.trim_excluded or model.keep_range is not None or model.cut_range is not None
+    by_talk = model.by_talk
+    if by_talk == "add" and (regex.clear or (model.clear and not off)):
+        by_talk = "new"
     return Intent(
         target_seconds=target,
         edit=regex.edit or model.edit,
@@ -1833,5 +1837,5 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         clear_model=not regex.clear and model.clear and not off,
         shorter=regex.shorter or model.shorter,
         longer=longer,
-        by_talk=model.by_talk,
+        by_talk=by_talk,
     )

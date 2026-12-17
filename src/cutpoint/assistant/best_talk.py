@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from cutpoint.assistant import intent
+from cutpoint.assistant.ops import change_counts
 from cutpoint.assistant.talk import LONGEST, Exchange, Progress, Skipped, TalkPick
 from cutpoint.clips import MIN_EXPORT_S
 from cutpoint.events.dialogue import Line
@@ -84,6 +85,113 @@ NUDGE = (
     f"chosen by what is said, call {NAME} now, without asking them for more: every argument is "
     "optional. Otherwise give your answer again."
 )
+
+
+@dataclass(frozen=True)
+class Also:
+    """Something else a message can ask for beside the clips: the :class:`intent.Intent` fields
+    that say so, the ops that do it (none: the picks stay whole, so nothing does) and its name.
+    ``clips``: it changes clips the sequence has, so only where those stay."""
+
+    flags: tuple[str, ...]
+    ops: tuple[str, ...]
+    name: str
+    clips: bool = False
+
+
+ALSO = (
+    Also(("output",), ("set_output",), "the export settings"),
+    Also(("color",), ("color",), "the colors"),
+    Also(("renames",), ("rename",), "the clip names"),
+    Also(("remove",), ("remove",), "the clips to take out", clips=True),
+    Also(("tightens", "every_pause"), ("tighten",), "the pauses"),
+    Also(
+        ("cut_seconds", "cut_range", "keep_range"),
+        ("shorten", "cut_range", "keep_range"),
+        "the time to take off",
+        clips=True,
+    ),
+    Also(("clip_seconds",), (), "the length of each clip"),
+)
+ON_CLIPS = ("remove", "tighten", "shorten", "cut_range", "keep_range")
+MAX_TRIES = 2  # proposals of the rest the model gets; then the picks go out without it
+
+
+def also(read: intent.Intent, kept: bool) -> tuple[Also, ...]:
+    """What the message ``read`` asks for beside the clips chosen by what is said; ``kept``:
+    whether the clips there stay (a new edit drops them, so nothing is left to do to them)."""
+    return tuple(
+        a for a in ALSO if (kept or not a.clips) and any(getattr(read, f) for f in a.flags)
+    )
+
+
+def names(asked: Sequence[Also]) -> str:
+    """``"the colors, the clip names and the pauses"``"""
+    said = [a.name for a in asked]
+    return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
+
+
+@dataclass
+class Picked:
+    """The picks of a turn while the model is asked for the rest of the message
+    (``ToolCalls._rest``)."""
+
+    ids: list[str]  # the clips picked, in order
+    gone: list[str]  # the clips of the sequence they replace
+    got: TalkPick
+    theme: str | None
+    asked: Length
+    clips: str  # as :func:`summary` takes it
+    also: tuple[Also, ...]
+    left: int = 0  # picks left out, as they would play a clip the sequence has again
+    ops: list[dict[str, Any]] = field(default_factory=list)  # for the rest, checked
+    tries: int = 0
+
+    def doable(self) -> list[str]:
+        """The ops that do what else was asked; on the clips there only when they stay."""
+        return [op for a in self.also for op in a.ops if op not in ON_CLIPS or self.clips == "add"]
+
+    def edits(self, rest: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """The ops of the proposal: ``rest`` on the clips there first, so that it cannot reach
+        the picks, then the picks, then the names and settings."""
+        before = [dict(op) for op in rest if op["op"] in ON_CLIPS]
+        return [
+            *before,
+            *({"op": "remove", "id": i} for i in self.gone),
+            *({"op": "add", "id": i} for i in self.ids),
+            *(dict(op) for op in rest if op["op"] not in ON_CLIPS),
+        ]
+
+    def missing(self, main: Mapping[str, Any]) -> tuple[Also, ...]:
+        """What else was asked and the checked proposal ``main`` does not do."""
+        there = [r for r in main["diff"] if r["id"] not in (*self.ids, *self.gone)]
+        changed = {c for r in there for c in r["changes"]}
+        kinds = {op["op"] for op in self.ops}
+        done = {
+            "set_output": bool(main.get("output")),
+            "color": bool(main.get("color")),
+            "rename": "rename" in kinds,
+            "remove": "removed" in changed,
+        }
+        cut = bool(changed - {"relabelled", "moved"})  # a tighten without a pause changes nothing
+        return tuple(
+            a for a in self.also if not any(op in kinds and done.get(op, cut) for op in a.ops)
+        )
+
+    def rest_said(self, main: Mapping[str, Any]) -> str:
+        """What ``main`` does beside the picks, and what was asked and is not done."""
+        there = [r for r in main["diff"] if r["id"] not in (*self.ids, *self.gone)]
+        # a pick's new name is no change of the diff: the clip is an added one
+        named = {op["id"] for op in self.ops if op["op"] == "rename"} & set(self.ids)
+        there += [{"changes": ["relabelled"]} for _ in named]
+        parts = []
+        if self.ops:
+            made = change_counts(there, main.get("color"), main.get("output"))
+            if made != "no change":
+                parts.append(f"Also: {made}.")
+        if missing := self.missing(main):
+            parts.append(f"Not done yet: {names(missing)}. Ask for that next.")
+        return " ".join(parts)
 
 
 @dataclass(frozen=True)
@@ -175,7 +283,7 @@ def _time(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
-def _count(n: int) -> str:
+def counted(n: int) -> str:
     return "1 conversation" if n == 1 else f"{n} conversations"
 
 
@@ -187,11 +295,12 @@ def summary(
     target: float | None,
     clips: str,
     file: Callable[[str], str],
+    rest: str = "",
 ) -> str:
     """The proposal's summary: ``count`` picks, an edit of ``seconds`` as exported, and how that
     differs from the length ``asked`` for or, without one, is over the project's ``target``.
     ``clips``: what becomes of the clips in the sequence: ``replace``, ``add`` (to them) or ""
-    (there are none)."""
+    (there are none). ``rest``: the lines on the rest of the message."""
     one = count == 1
     what = "the conversation that fits best" if one else f"the {count} conversations that fit best"
     order = "" if one else ", in the order of the footage"
@@ -212,7 +321,7 @@ def summary(
         text += f", to add to the sequence. With {'it' if one else 'them'} the edit is {has}."
     else:
         text += f": {has}." + (" The clips in the sequence go." if clips else "")
-    parts = [text]
+    parts = [text, rest]
     if got.inside is not None:
         parts.append(
             f"It is a shorter part of a conversation of {_time(got.inside)}: nothing that fits is "
@@ -220,13 +329,46 @@ def summary(
         )
     if got.too_long:
         parts.append(
-            f"Left out, as too long for this: {_count(got.too_long)} that also "
+            f"Left out, as too long for this: {counted(got.too_long)} that also "
             f"{'fits' if got.too_long == 1 else 'fit'}."
         )
     if not got.edges_checked:
         parts.append("I could not check where each one starts and ends, so look at the cuts.")
     parts.append(unread(got.skipped, file))
     return " ".join(p for p in parts if p)
+
+
+def ask_rest(picked: Picked, missing: Sequence[Also], rows: str) -> str:
+    """The result that asks the model for the ``missing`` part of the message; ``rows``: the
+    picks, in a data block."""
+    ops = dict.fromkeys(op for a in missing for op in a.ops if op in picked.doable())
+    return (
+        "The conversations are chosen and go into the proposal as they are, with their length: "
+        f"no add, trim or fit_to.\n{rows}\nThe user also asked for {names(missing)}: call "
+        f"propose_edit now with only the ops for that ({', '.join(ops)}) and only what they said."
+    )
+
+
+def ask_others(look: bool, asked: Sequence[Also]) -> str:
+    """The result when there is nothing to propose and the turn goes on with the other tools:
+    ``look`` for something seen, or the rest of the message (``asked``)."""
+    parts = ["No clips were proposed, and the user has been told why: do not say it again."]
+    if look:
+        parts.append(
+            "If what they want can be seen in the footage, look for it with the other tools and "
+            "propose that."
+        )
+    if asked:
+        parts.append(f"They also asked for {names(asked)}: propose that with propose_edit.")
+    parts.append("Otherwise propose nothing and say in one sentence what they could ask instead.")
+    return " ".join(parts)
+
+
+def repeated(seconds: float) -> str:
+    """The line on footage of the picks that a clip of the sequence plays too; "" for none."""
+    if round(seconds) < 1:
+        return ""
+    return f"{_time(seconds)} of this is in the sequence already, so it plays twice."
 
 
 def unread(skipped: Sequence[Skipped], file: Callable[[str], str]) -> str:
@@ -256,7 +398,7 @@ def nothing(got: TalkPick, file: Callable[[str], str], left: bool = False) -> st
         )
     if got.status == "not_compared":
         text = (
-            f"I found {_count(len(got.nominated))} that may fit, but could not weigh them against each other, so I "
+            f"I found {counted(len(got.nominated))} that may fit, but could not weigh them against each other, so I "
             "propose nothing. Ask again: the parts already read are kept."
         )
     elif got.status == "too_long":
@@ -267,7 +409,7 @@ def nothing(got: TalkPick, file: Callable[[str], str], left: bool = False) -> st
             else f"{LONGEST:.0f} times as long as the edit should be"
         )
         text = (
-            f"I found {_count(got.too_long)} that would fit, but {each} more than {than}, "
+            f"I found {counted(got.too_long)} that would fit, but {each} more than {than}, "
             "and I found no shorter whole one inside. Nothing was changed. Ask for a longer edit to "
             "use a whole one."
         )

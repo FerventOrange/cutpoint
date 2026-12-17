@@ -1070,7 +1070,14 @@ the transcript `analyze` made.
   inside. The reply gives the real length and says when it is not what you asked for, and what was
   left out as too long.
 - The proposal replaces the clips in the sequence, unless you ask to add to them; conversations
-  the sequence already has are then left out.
+  the sequence already has more than half of are then left out. When a clip there plays part of an
+  added one, the reply says how much plays twice; a conversation with a clip in it that was cut at
+  exact times is left out.
+- When your message asks for something else too (an export setting, the colors, clip names, a clip
+  to take out), the model adds that to the same proposal; the conversations stay as they were
+  chosen. The reply lists what was changed and names what is not done yet.
+- When no conversation fits your theme, the reply says so, and the model goes on with the other
+  tools, as you may have meant something to be seen.
 - Adverts are left out unless you ask for them.
 - The card shows the theme and, per conversation, its title, length and why it was picked. While it
   reads, the chat shows how far it is ("Reading the talk: 2 of 6 parts"); Cancel stops it, and the

@@ -14,6 +14,7 @@ import pytest
 from assistant_helpers import CANDS, SEQ, A, B, FakeProvider, call, durations, run
 from cutpoint.assistant import best_talk, intent, intent_reader, session, talk
 from cutpoint.assistant.providers import Capabilities, ProviderError, Reply
+from test_assistant_cut_range import PurePlanner
 
 JSON_ONLY = Capabilities(False, True)
 MINUTE = "one two three four five six seven eight nine ten " * 10  # 100 words
@@ -165,8 +166,7 @@ def test_what_was_not_read_is_said(tmp_path: Path) -> None:
     fake = FakeProvider([call("best_talk", theme="other"), bad, bad, found()])
     fake.context_tokens = 50_000
     turn = run(fake, "the talk", proj=project(tmp_path, said))
-    assert turn.events[-1]["kind"] == "reply"
-    assert turn.events[-1]["text"] == (
+    assert next(e for e in turn.events if e["kind"] == "reply")["text"] == (
         f"I read the talk and found no conversation that fits what you asked for. {unread}"
     )
 
@@ -561,3 +561,202 @@ def test_a_long_read_shows_progress_and_can_be_cancelled(tmp_path: Path) -> None
     assert view["status"] == "cancelled" and view["progress"] is None
     assert view["events"] == []
     assert "progress" not in turn.record()
+
+
+# -- a message that asks for something else too -------------------------------------------------
+PICK = [found((2, 3)), found(), ranked({2: "strong"}), EDGES]
+TOPIC = {"subject_is": "topic", "clips": "new"}
+ADD = {"subject_is": "topic", "clips": "add"}
+
+
+def turn_of(
+    fake: FakeProvider, proj: session.Project, text: str = "x", **fields: Any
+) -> session.Turn:
+    fake.context_tokens = 50_000
+    turn = session.Turn(fake, proj, text, reader=_Reader(**fields))
+    turn.start()
+    assert turn.done.wait(10)
+    return turn
+
+
+def edit(*ops: dict[str, Any]) -> Reply:
+    return call("propose_edit", summary="All of it is done", ops=list(ops))
+
+
+def test_an_export_setting_asked_with_a_topic_goes_into_the_same_proposal(tmp_path: Path) -> None:
+    """The export setting was dropped without a word. The picks stay as they were chosen, whatever
+    the model proposes beside it, and its summary is not used."""
+    rest = edit(
+        {"op": "set_output", "vertical": True, "captions": True},
+        {"op": "add", "id": "m1"},
+        {"op": "fit_to", "seconds": 20},
+    )
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK, rest])
+    turn = turn_of(fake, project(tmp_path, segments=SEQ), output=True, **TOPIC)
+    event = proposal(turn)
+    assert rows(event) == [(A, 120.0, 240.0, "A title 2")]
+    assert event["output"] == {"vertical": True, "captions": True}
+    assert event["summary"] == (
+        "Picked the conversation that fits best: 2:00 in all. The clips in the sequence go. "
+        "Also: vertical on, captions on."
+    )
+    asked = fake.requests[-1]
+    assert [t["function"]["name"] for t in asked["tools"]] == ["propose_edit"]
+    assert "The user also asked for the export settings" in asked["messages"][-1]["content"]
+    assert best_talk.TURN_RULE not in asked["messages"][0]["content"]
+    assert len([e for e in turn.events if e["kind"] == "proposal"]) == 1
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        [Reply("It is vertical now.", [], {})],
+        [edit({"op": "add", "id": "m1"}), edit({"op": "set_output", "vertical": "yes"})],
+        [lambda _m: (_ for _ in ()).throw(ProviderError("gone"))],
+        [Reply("", [], {})],
+    ],
+    ids=["text", "no valid op", "provider error", "empty"],
+)
+def test_what_was_not_done_is_said_and_the_picks_are_kept(after: list[Any], tmp_path: Path) -> None:
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK, *after])
+    turn = turn_of(fake, project(tmp_path), output=True, color=True, **TOPIC)
+    event = proposal(turn)
+    assert rows(event) == [(A, 120.0, 240.0, "A title 2")]
+    assert "output" not in event and "color" not in event
+    assert event["summary"].endswith(
+        "Not done yet: the export settings and the colors. Ask for that next."
+    )
+
+
+def test_the_part_the_model_leaves_out_is_asked_for_once_more(tmp_path: Path) -> None:
+    both = [edit({"op": "color", "mode": "auto"}), edit({"op": "set_output", "vertical": True})]
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK, *both])
+    event = proposal(turn_of(fake, project(tmp_path), output=True, color=True, **TOPIC))
+    assert event["summary"].endswith("Also: color auto, vertical on.")
+    last = fake.requests[-1]["messages"][-1]["content"]
+    assert "also asked for the export settings: call" in last
+
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK[2:], both[0], both[0]])
+    event = proposal(turn_of(fake, project(tmp_path), output=True, color=True, **TOPIC))
+    assert event["summary"].endswith(
+        "Also: color auto. Not done yet: the export settings. Ask for that next."
+    )
+
+
+def test_clips_there_are_changed_beside_the_added_ones(tmp_path: Path) -> None:
+    """ "remove the second clip and add ...": a remove of a pick, or a trim, is left out."""
+    rest = edit({"op": "remove", "id": "m3"}, {"op": "trim", "id": "m4", "end_delta": -9})
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK, rest])
+    event = proposal(turn_of(fake, project(tmp_path, segments=SEQ), remove=True, **ADD))
+    assert [r["id"] for r in event["after"]][:2] == ["c2", "x9"]
+    assert rows(event)[2:] == [(A, 120.0, 240.0, "A title 2")]
+    assert "Also: 1 removed." in event["summary"] and "Not done" not in event["summary"]
+
+
+def test_a_pick_can_be_named_but_its_pauses_stay(tmp_path: Path) -> None:
+    def names_it(messages: list[dict[str, Any]]) -> Reply:
+        short = re.findall(r'"id": "(m\d+)"', messages[-1]["content"])[-1]
+        return edit({"op": "rename", "id": short, "label": "One"}, {"op": "tighten"})
+
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK, names_it])
+    event = proposal(turn_of(fake, project(tmp_path), rename=True, pauses="every_pause", **TOPIC))
+    assert rows(event) == [(A, 120.0, 240.0, "One")]
+    assert event["summary"].endswith(
+        "Also: 1 renamed. Not done yet: the pauses. Ask for that next."
+    )
+
+
+def test_only_what_no_op_can_do_asks_the_model_nothing(tmp_path: Path) -> None:
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK])
+    event = proposal(turn_of(fake, project(tmp_path), pauses="dead_air", **TOPIC))
+    assert event["summary"].endswith("Not done yet: the pauses. Ask for that next.")
+
+
+@pytest.mark.parametrize("by", ["model", "regexes", "unread"])
+def test_a_start_over_drops_the_clips_there(by: str, tmp_path: Path) -> None:
+    """qwen3.5:9b reads "start over with only the dialogue bits" as clear and add: the old clips
+    stayed."""
+    fake = FakeProvider([call("best_talk", theme="it", add=True), *PICK])
+    proj = project(tmp_path, segments=SEQ)
+    if by == "unread":
+        event = proposal(run(fake_50k(fake), "start over with the talk", proj=proj))
+    else:
+        text = "x" if by == "model" else "start over with the talk"
+        event = proposal(turn_of(fake, proj, text, clear=by == "model", **ADD))
+    assert rows(event) == [(A, 120.0, 240.0, "A title 2")]
+
+
+def fake_50k(fake: FakeProvider) -> FakeProvider:
+    fake.context_tokens = 50_000
+    return fake
+
+
+# -- clips the sequence has already -------------------------------------------------------------
+def test_a_short_clip_of_a_conversation_does_not_make_it_there_already(tmp_path: Path) -> None:
+    """One 10 s clip in each conversation, and "add" said they were all in the sequence."""
+    has = [{"id": "r1", "source": A, "start": 150.0, "end": 160.0, "label": "there"}]
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK])
+    event = proposal(turn_of(fake, project(tmp_path, segments=has), **ADD))
+    assert [(r["start"], r["end"]) for r in event["after"]] == [(150.0, 160.0), (120.0, 240.0)]
+    assert event["summary"].endswith("0:10 of this is in the sequence already, so it plays twice.")
+
+
+def test_one_over_a_clip_cut_at_exact_times_is_left_out(tmp_path: Path) -> None:
+    """The export plays such a clip as it is, so the whole proposal was refused."""
+    has = [{"id": "r1", "source": A, "start": 150.0, "end": 160.0, "label": "there", "exact": True}]
+    planner = PurePlanner({}, {}, 1200.0)
+    proj = project(tmp_path, segments=has, edges=planner)
+    both = [found((2, 3), (8, 8)), found(), ranked({2: "strong", 8: "strong"}), EDGES]
+    fake = FakeProvider([call("best_talk", theme="it"), *both])
+    event = proposal(turn_of(fake, proj, **ADD))
+    assert [r["label"] for r in event["after"]] == ["there", "A title 8"]
+    left = "Left out, as a clip cut at exact times plays part of it already: 1 conversation."
+    assert left in event["summary"]
+
+    fake = FakeProvider([call("best_talk", theme="it"), ranked({2: "strong", 8: "no"})])
+    turn = turn_of(fake, proj, **ADD)  # the parts are cached
+    assert "cut at exact times, so I could not add them" in turn.events[-1]["text"]
+
+
+@pytest.mark.parametrize(("end", "there"), [(40.0, False), (70.0, True)])
+def test_clips_that_play_most_of_it_together_do(end: float, there: bool, tmp_path: Path) -> None:
+    has = [
+        {"id": "r1", "source": A, "start": 120.0, "end": 120.0 + end / 2, "label": "one"},
+        {"id": "r2", "source": A, "start": 180.0, "end": 180.0 + end / 2, "label": "two"},
+    ]
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK])
+    turn = turn_of(fake, project(tmp_path, segments=has), **ADD)
+    said = "The conversations that fit best are in the sequence already."
+    assert (turn.events[-1].get("text") == said) is there
+
+
+# -- nothing fits -------------------------------------------------------------------------------
+def test_when_no_talk_fits_the_other_tools_take_over(tmp_path: Path) -> None:
+    """Something seen can be read as a topic: the turn ended with "found no conversation"."""
+    seen = edit({"op": "add", "id": "m2"})
+    fake = FakeProvider(
+        [call("best_talk", theme="it"), found(), call("find_moments", query="jump"), seen]
+    )
+    turn = turn_of(fake, project(tmp_path), **TOPIC)
+    said = "I read the talk and found no conversation that fits what you asked for."
+    assert [e["text"] for e in turn.events if e["kind"] == "reply"] == [said]
+    assert len(proposal(turn)["after"]) == 1
+    offered = {t["function"]["name"] for t in fake.requests[2]["tools"]}
+    assert {"find_moments", "propose_edit"} <= offered and best_talk.NAME not in offered
+    assert turn.record()["reply"].startswith(f"{said}\nProposed: ")
+
+
+def test_nothing_that_fits_is_answered_and_the_sequence_stays(tmp_path: Path) -> None:
+    """No clear and no fill of other moments in the place of the talk that was not found."""
+    answer = Reply("Ask for another subject.", [], {})
+    fake = FakeProvider([call("best_talk", theme="it"), found(), answer])
+    proj = project(tmp_path, segments=SEQ)
+    turn = turn_of(fake, proj, "start over", clear=True, target_seconds=300, **TOPIC)
+    assert [e["kind"] for e in turn.events] == ["tool", "reply", "reply"]
+    assert turn.status == "done"
+
+
+def test_nothing_that_fits_without_a_theme_ends_the_turn(tmp_path: Path) -> None:
+    fake = FakeProvider([call("best_talk"), found()])
+    turn = turn_of(fake, project(tmp_path), subject_is="talk", clips="new")
+    assert [e["kind"] for e in turn.events] == ["tool", "reply"] and len(fake.requests) == 2

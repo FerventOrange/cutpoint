@@ -56,7 +56,7 @@ from cutpoint.assistant.providers import (
 )
 from cutpoint.assistant.words import _UNSPACED
 from cutpoint.events.dialogue import HOSTED_WORKERS, Line, _line_id, clean_title, split_pieces
-from cutpoint.intervals import overlap
+from cutpoint.intervals import merge, overlap
 from cutpoint.utils import data_block, footage_context, json_object
 
 logger = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ OVERLAP_SHARE = 0.1  # of a part that the next one reads again: 2 minutes of 20
 MIN_PART_S = 60.0  # a part is never made shorter than this
 SHRINK = 0.8  # a part too long for the context is tried again this much shorter
 MAX_PER_PART = 3  # exchanges nominated in one part
-COVERED = 0.5  # of the shorter one: an exchange a clip shares this much with is in the edit already
+COVERED = 0.5  # an exchange of which the clips kept play more than this is in the edit already
 MERGE_OVERLAP = 0.5  # two that share more than this of the shorter one are the same exchange
 OVER_SHARE = 0.25  # of the length asked for that the picks may go over it
 FILL_SHARE = 1 / 3  # of the target: strong picks that are less in all get one more, over the target
@@ -1020,12 +1020,11 @@ class _Reader:
             ranked[i] = x
 
     def covered(self, x: Nominee) -> bool:
-        """Whether a clip the edit keeps already plays ``x``, or most of the shorter one."""
+        """Whether the clips the edit keeps already play most of ``x``, together."""
         e = self.exchange(x)
-        return any(
-            overlap(start, end, e.start, e.end) > COVERED * min(end - start, e.seconds)
-            for start, end in self.there.get(e.source, ())
-        )
+        spans = merge(self.there.get(e.source, ()))
+        played = sum(overlap(start, end, e.start, e.end) for start, end in spans)
+        return played > COVERED * e.seconds
 
     def lengths(self, ranked: Sequence[Nominee]) -> list[tuple[Fit | None, float]]:
         """What :func:`pick` takes: ``(fit, seconds)`` of each; a :meth:`covered` one does not

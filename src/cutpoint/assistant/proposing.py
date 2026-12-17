@@ -536,6 +536,8 @@ class Proposing(TurnHost):
         return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
 
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
+        if self._picked is not None:  # best_talk chose the clips: only the rest of the message
+            return self._rest(args)
         # shown only above this call's own proposal; a placeholder ("None") is a real answer to a
         # question once the answer was asked for
         asked = self.intent.asks and "answer" in self._sent_back
@@ -1391,17 +1393,19 @@ class Proposing(TurnHost):
         return best if best is not None and not self._rank(best[1])[0] else None
 
     def _offer_end(self) -> bool:
-        """At the end of a turn with no proposal, offer the first of: the proposal sent back for
+        """At the end of a turn with no proposal, offer the first of: what ``best_talk`` picked
+        (``ToolCalls._offer_picked``), the proposal sent back for
         its answer (:meth:`_offer_unanswered`), the closest one sent back for its length
         (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the clear
         asked for (:meth:`_offer_clear`; before the fill, which would keep the clips) and the
         fill (:meth:`_offer_own`). False for none."""
         return (
-            self._offer_unanswered()
+            self._offer_picked()
+            or self._offer_unanswered()
             or self._offer_fallback()
             or self._offer_keep()
-            or self._offer_clear()
-            or self._offer_own()
+            # best_talk found nothing to put there: no clear, no fill of other moments
+            or (not self._read_talk and (self._offer_clear() or self._offer_own()))
         )
 
     def _offer_keep(self) -> bool:
