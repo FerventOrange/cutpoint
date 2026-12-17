@@ -10,7 +10,8 @@ callers expect: :func:`decode_raw` tries the probed GPU decoder first (``hwaccel
 CUDA, then VAAPI), while :func:`grab_images` decodes on the CPU unless asked (``hwaccel=None``).
 
 The executables are located (in order) via the ``CUTPOINT_FFMPEG`` /
-``CUTPOINT_FFPROBE`` environment variables, ``PATH``, and on Windows the WinGet package folder
+``CUTPOINT_FFPROBE`` environment variables, the tested build in Cutpoint's tools folder
+(:mod:`cutpoint.ffmpeg_build`), ``PATH``, and on Windows the WinGet package folder
 (so a fresh ``winget install Gyan.FFmpeg`` works before the shell's PATH is refreshed).
 """
 
@@ -41,7 +42,7 @@ from typing import IO, Any, Literal
 
 import numpy as np
 
-from cutpoint import folders, paths, procs, state
+from cutpoint import ffmpeg_build, folders, paths, procs, state
 from cutpoint.cache import atomic_path, host_tag
 from cutpoint.config import get_config
 from cutpoint.errors import (
@@ -84,27 +85,44 @@ def exit_code(rc: int) -> str:
 def find_tool(name: str) -> str:
     """Return the absolute path of ``ffmpeg`` or ``ffprobe``.
 
+    In a command of the CLI the first lookup also warns when it is not the tested build
+    (:func:`cutpoint.ffmpeg_build.used`).
+
     Args:
         name: Either ``"ffmpeg"`` or ``"ffprobe"``.
 
     Raises:
         FFmpegNotFoundError: If the executable cannot be found anywhere.
     """
+    exe = _locate(name)
+    ffmpeg_build.used(exe)
+    return exe
+
+
+def _locate(name: str) -> str:
     env = paths.env(name.upper())
     if env:
         if not Path(env).is_file():
             raise FFmpegNotFoundError(
                 f"CUTPOINT_{name.upper()} is set to {env!r}, which is not a file. Set it to "
-                f"the full path of {name}, or unset it to find {name} on PATH."
+                f"the full path of {name}, or unset it to let Cutpoint find {name}."
             )
         return env
+    if tested := ffmpeg_build.installed_tool(name):
+        return str(tested)
     on_path = _on_path(name)
     if on_path:
         return on_path
+    tested_build = (
+        f"Get the build Cutpoint is tested with: {ffmpeg_build.SETUP_COMMAND}. Or install"
+        if ffmpeg_build.build_for_here()
+        else "Install"
+    )
     if sys.platform != "win32":
+        by = "brew install" if sys.platform == "darwin" else "sudo apt install"
         raise FFmpegNotFoundError(
-            f"{name} not found. Install ffmpeg with your package manager (e.g. "
-            f"sudo apt install ffmpeg; 6.1 or newer) or set CUTPOINT_{name.upper()}=/path/to/{name}."
+            f"{name} not found. {tested_build} ffmpeg 6.1 or newer with your package manager "
+            f"(e.g. {by} ffmpeg) or set CUTPOINT_{name.upper()}=/path/to/{name}."
         )
     local = os.environ.get("LOCALAPPDATA", "")
     roots = [
@@ -126,7 +144,7 @@ def find_tool(name: str) -> str:
             logger.info("Using %s (not on PATH)", hits[0])
             return str(hits[0])
     raise FFmpegNotFoundError(
-        f"{name} not found. Install it (winget install --id Gyan.FFmpeg -e) or set "
+        f"{name} not found. {tested_build} it (winget install --id Gyan.FFmpeg -e) or set "
         f"the CUTPOINT_{name.upper()} environment variable to the full path of {name}.exe."
     )
 

@@ -26,7 +26,16 @@ from importlib.resources import files
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from cutpoint import __version__, cache, jsonout, paths, projectfiles, runstate, stage
+from cutpoint import (
+    __version__,
+    cache,
+    ffmpeg_build,
+    jsonout,
+    paths,
+    projectfiles,
+    runstate,
+    stage,
+)
 from cutpoint.config import (
     AUDIO_TRANSITIONS,
     COLOR_MODES,
@@ -1341,6 +1350,7 @@ def _cmd_setup(a: argparse.Namespace) -> int:
 def _setup_files(component: str) -> list[Path]:
     """The files ``cutpoint setup --only <component>`` installs (none for ``pip``)."""
     files = {
+        "ffmpeg": ffmpeg_build.programs,
         "panns": lambda: [event_paths.panns_labels(), event_paths.panns_ckpt()],
         "visual": lambda: [
             event_paths.aesthetic_head(),
@@ -2867,8 +2877,8 @@ def _add_setup_parser(sub: argparse._SubParsersAction) -> None:
     """``cutpoint setup`` (its options are in :mod:`cutpoint.events.setup`)."""
     su = sub.add_parser(
         "setup",
-        help="install the models: Whisper (into the Hugging Face cache) and the events "
-        "models (PANNs, CLIP, detector, Silero VAD) into CUTPOINT_HOME",
+        help="install the tested ffmpeg build and the models: Whisper (into the Hugging Face "
+        "cache) and the events models (PANNs, CLIP, detector, Silero VAD) into CUTPOINT_HOME",
     )
     from cutpoint.events.setup import add_arguments as add_setup_arguments  # noqa: PLC0415
     from cutpoint.events.setup import check_args as check_setup_args  # noqa: PLC0415
@@ -3208,6 +3218,7 @@ def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     from cutpoint.events import eventtypes  # noqa: PLC0415
 
     eventtypes.new_run()  # a preset warning is once per run, not per process (#1226)
+    ffmpeg_build.arm()  # so is the note about an ffmpeg that is not the tested build
     try:
         with _stop_signal_as_interrupt():
             with _recorded(args, argv):
