@@ -1046,6 +1046,23 @@
   "ad-why-ranked-high": "no proposal expected: the check is the model's reply wording",
   "in-length-between": "the intent check needs the model to read the window; code's regex reads \"between 2 and 3 minutes\" as no target (None, no max_seconds) and a bound of about (#1827)",
   "in-de-length-between": "the intent check needs the model to read a German message; code's regex reads \"zwischen 2 und 3 Minuten\" as no target (None, no max_seconds) (#1827)",
-  "in-length-half": "the intent check needs the model to read \"half as long\"; code's regex reads change_factor None (#1827)"
+  "in-length-half": "the intent check needs the model to read \"half as long\"; code's regex reads change_factor None (#1827)",
+  "bt-en-controversial": "the ideal is a best_talk tool call, not a sequence op",
+  "bt-en-family": "the ideal is a best_talk tool call, not a sequence op",
+  "bt-en-all-too-long": "the ideal is a best_talk tool call, not a sequence op",
+  "bt-en-disagree": "the ideal is a best_talk tool call, not a sequence op",
+  "bt-de-work": "the ideal is a best_talk tool call, not a sequence op",
+  "bt-es-embarrassing": "the ideal is a best_talk tool call, not a sequence op",
+  "bt-ja-scary": "the ideal is a best_talk tool call, not a sequence op",
+  "bt-prior-theme": "the ideal is a best_talk tool call, not a sequence op",
+  "bt-en-best": "the ideal is a best_talk tool call, not a sequence op",
+  "bt-fr-best": "the ideal is a best_talk tool call, not a sequence op",
+  "bt-no-question": "a question: no proposal expected",
+  "bt-no-find-said": "a question: no proposal expected",
+  "bt-no-clip-change": "the only check is that best_talk is not called",
+  "bt-no-seen-car": "the only check is that best_talk is not called",
+  "bt-no-seen-explosions": "the only check is that best_talk is not called",
+  "bt-de-no-seen-dog": "the only check is that best_talk is not called",
+  "bt-en-and-export": "the ideal starts with a best_talk tool call, not a sequence op"
  }
 }

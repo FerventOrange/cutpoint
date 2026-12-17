@@ -6,7 +6,7 @@ Ollama models), so the agent only issues commands and reads small JSON and text
 files. Video files are never uploaded, and local models are the default for the model features. A
 hosted provider is used only after you give consent in the Models tab or AI Chat of `cutpoint ui`.
 AI Chat then sends analysis results as text (moment labels, scores and detection signals,
-vision descriptions, transcript snippets, file names, times), whole transcripts (the dialogue reader sends them during `analyze`), and video frames only for a project where you allowed
+vision descriptions, transcript snippets, file names, times), whole transcripts (sent by the dialogue reader during `analyze`, and when you ask the chat to choose by what is said), and video frames only for a project where you allowed
 them for that provider and host (`frames-v1:<provider>@<host>`, one timeline sheet of 6 to 9
 frames per moment the assistant watches). A hosted Vision role sends still frames, transcript
 excerpts and times, with "source 1", "source 2" ... instead of file names (a vision model on this
@@ -16,7 +16,7 @@ assistant gets other data, so Vision has its own consent: agreeing for AI Chat n
 or the reverse. Both consents are versioned (`assistant-v3:<provider>@<host>` and
 `vision-v2:<provider>@<host>` in `config.json`, the host with its port when that is not the
 default, such as `192.168.1.5:8080`): a consent saved by an earlier version, under a shorter
-description, no longer counts, so you are asked again (AI Chat consent is at version 3: `cutpoint analyze` now also sends whole transcripts to a hosted chat model for its dialogue reader, so users of one are asked again; Vision is unchanged). An Ollama on this machine (`localhost` or
+description, no longer counts, so you are asked again (AI Chat consent is at version 3: `cutpoint analyze` now also sends whole transcripts to a hosted chat model for its dialogue reader, and AI Chat when you ask it to choose by what is said, so users of one are asked again; Vision is unchanged). An Ollama on this machine (`localhost` or
 a loopback address, except on the port of the Cutpoint proxy, which forwards to hosted models)
 needs no consent; an Ollama on another machine is hosted and needs the same consents: until Vision is allowed for it, vision steps skip it with a WARNING.
 

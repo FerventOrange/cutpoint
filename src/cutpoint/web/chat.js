@@ -18,6 +18,8 @@ const PROVIDER_NAMES = { ollama: 'Ollama', openai: 'OpenAI-compatible', anthropi
 const CONSENT_SENDS = "this project's analysis results (moment labels, scores and detection signals, vision descriptions, transcript snippets, file names (not full paths) and times) and your messages; never video frames unless you allow them for a project, and never audio";
 // What analyze's dialogue reader (cutpoint.events.dialogue) sends a hosted chat model: whole transcripts
 const ANALYSIS_SENDS = 'the whole transcripts of the footage (everything said in it), in pieces of about 8 minutes, to find funny, heated or story-telling talk';
+// best_talk (best_talk.py, #1870) sends them too, in longer pieces: part of the same consent
+const TALK_SENDS = 'The whole transcripts are also sent when you ask the chat to choose by what is said.';
 // What view_moment sends a hosted model once allowed (watch.py): one image per watched moment
 const FRAMES_SENDS = (host) => `To answer questions about what can be seen, the assistant can watch a few moments. Each one sends ${host} one image of 6 to 9 frames from the moment's clip, with its times, transcript and detected sounds. Nothing was sent. You allow it once for this project and host; Cutpoint saves it in config.json.`;
 // set_output's fields (#1385) as the Export panel names them
@@ -76,7 +78,7 @@ const timingMoved = (p) => !isRevert(p) && timingShape(withOutput(p.timing, p.ou
 /** Whether Apply would be refused: proposal ``p`` cuts by times or amounts planned with export settings that changed since. */
 const cutMoved = (p) => timingMoved(p) && (p.ops ?? []).some((op) => CUT_OPS.has(op?.op));
 /** A saved turn (chat.json) or a polled one, in one shape. */
-const chatTurn = (t) => ({ id: t.id, user: t.user ?? t.text ?? '', status: t.status, error: t.error, events: [...(t.events ?? [])], ranking_key: t.ranking_key ?? null, earlier_left_out: t.earlier_left_out ?? 0 });
+const chatTurn = (t) => ({ id: t.id, user: t.user ?? t.text ?? '', status: t.status, error: t.error, events: [...(t.events ?? [])], ranking_key: t.ranking_key ?? null, earlier_left_out: t.earlier_left_out ?? 0, progress: t.progress ?? null });
 const arrow = () => [h('span', { 'aria-hidden': 'true', text: ' → ' }), h('span', { class: 'vh', text: ' to ' })];
 
 /** "Auto, strength 80%" for a Color ({mode, strength}); Off has no strength, a strength the op left out is not named. */
@@ -232,10 +234,13 @@ async function pollTurn() {
   try {
     const v = await api(aiUrl(`/turns/${encodeURIComponent(run.id)}?after=${run.next}`));
     if (S.turn !== run) return; // cancelled, cleared or another project meanwhile
-    const news = v.events.length > 0 || v.status !== t.status;
+    // a long read's steps, not its every part
+    if (v.status === 'running' && v.progress?.step && v.progress.step !== t.progress?.step) $('#chatLive').textContent = progressText(v.progress);
+    const news = v.events.length > 0 || v.status !== t.status || progressText(v.progress) !== progressText(t.progress);
     t.events.push(...v.events);
     t.status = v.status;
     t.error = v.error;
+    t.progress = v.progress ?? null;
     t.ranking_key = v.ranking_key ?? t.ranking_key;
     t.earlier_left_out = v.earlier_left_out ?? t.earlier_left_out;
     run.next = v.next;
@@ -542,6 +547,7 @@ const TOOL_TEXT = {
     ? `Listed the moments with your credited kills: ${ev.found} found`
     : `Searched for “${ev.query}”: ${ev.found} found`,
   find_words: (ev) => `Looked for the words “${ev.query}”: said ${times(Number(ev.found) || 0)}`,
+  best_talk: (ev) => `Read the whole talk${ev.theme ? ` for “${ev.theme}”` : ''}: ${plural(Number(ev.found) || 0, 'conversation')} found${ev.compared && ev.found ? ' and weighed against each other' : ''}`,
   get_moment: (ev) => `Looked at ${momentName(ev.id)}`,
   get_transcript: (ev) => `Read the transcript around ${momentName(ev.id)}`,
   look_for: (ev) => ev.error ? (ev.reason || `Could not look through the footage for “${ev.query}”`)
@@ -571,6 +577,7 @@ const STEP_SUMMARY = {
   look_for: { icon: 'scan', text: (l) => `Looked through the footage ${times(l.n)} · ${l.found} found` },
   find_words: { icon: 'text', text: (l) => `Looked for words ${times(l.n)} · ${plural(l.found, 'place')} found` },
   view_moment: { icon: 'eye', text: (l) => `Watched ${plural(l.n, 'moment')}` },
+  best_talk: { icon: 'text', text: (l) => `Read the whole talk · ${plural(l.found, 'conversation')} found` },
   get_moment: { icon: 'clip', text: (l) => `Looked at ${plural(l.n, 'moment')}` },
   get_transcript: { icon: 'text', text: (l) => `Read ${plural(l.n, 'transcript')}` },
   preview_ranking: { icon: 'clip', text: (l) => `Previewed ${plural(l.n, 'ranking')}` },
@@ -612,6 +619,17 @@ function stepsItem(steps, id) {
 
 const stepText = (ev) => (ev.kind === 'rejected' ? `Not accepted, asked again: ${ev.text}` : (TOOL_TEXT[ev.name] ?? (() => ev.name))(ev));
 
+/** What the pending line says: how far best_talk's reading is (the turn's ``progress``), else that the model thinks. */
+function progressText(p) {
+  if (p?.tool !== 'best_talk') return 'Thinking…';
+  const found = p.found ? ` · ${plural(p.found, 'conversation')} found` : '';
+  if (p.step === 'read') return `Reading the talk: ${p.done} of ${plural(p.total, 'part')}${found}`;
+  if (p.step === 'themes') return 'Finding what the talk is about…';
+  if (p.step === 'compare') return `Weighing ${plural(p.found, 'conversation')} against each other…`;
+  if (p.step === 'inside') return 'Looking for a shorter part that is whole…';
+  return 'Checking where they start and end…';
+}
+
 /** Chat bubbles of turn ``t``: the user's message, then the model's steps, its answer and its proposals. */
 function turnItems(t) {
   const items = [h('li', { class: 'msg user', 'data-id': `${t.id}-u` }, h('span', { class: 'vh', text: 'You: ' }), h('p', { text: t.user }))];
@@ -644,7 +662,7 @@ function turnItems(t) {
   flush();
   if (t.status === 'running')
     items.push(h('li', { class: 'msg ai plain pending', 'data-id': `${t.id}-run` },
-      h('span', { class: 'spin', 'aria-hidden': 'true' }), h('span', { text: 'Thinking…' }),
+      h('span', { class: 'spin', 'aria-hidden': 'true' }), h('span', { text: progressText(t.progress) }),
       h('button', { type: 'button', class: 'btn small', 'data-act': 'cancel', onclick: cancelTurn, text: 'Cancel' })));
   else if (t.status === 'cancelled') items.push(h('li', { class: 'msg step', 'data-id': `${t.id}-x`, text: 'Cancelled.' }));
   else if (t.error && !t.events.some((e) => e.kind === 'error')) items.push(h('li', { class: 'msg ai bad', 'data-id': `${t.id}-x`, text: t.error }));
@@ -744,6 +762,7 @@ function proposalItem(ev, id) {
     h('p', { text: ev.summary }),
     proposalChips(ev),
     proposalStrip(ev),
+    talkPicks(ev.talk),
     note ? h('p', { class: 'msg-meta', text: note }) : null,
     h('span', { class: 'prop-acts' },
       applied || dismissed ? null : h('button', { type: 'button', class: 'btn primary', 'data-act': 'apply', disabled: !!S.applying, onclick: () => applyFromCard(ev) }, S.applying && previewing ? 'Applying…' : 'Apply'),
@@ -765,6 +784,17 @@ function proposalChips(ev) {
   if (spread) kids.push(h('span', { class: 'vh', text: ', ' }), h('span', { class: 'chip auto', title: 'Moved or added by Cutpoint to spread the clip kinds you asked to mix', text: `${spread} auto-spread` }));
   if (filled) kids.push(h('span', { class: 'vh', text: ', ' }), h('span', { class: 'chip auto', title: 'Added by Cutpoint to reach the length you asked for', text: `${filled} auto-filled` }));
   return h('span', { class: 'chips' }, kids);
+}
+
+/** best_talk's picks: the theme they were chosen for (or the ones found in the talk) and why each one was. The words are the model's: text only. */
+function talkPicks(talk) {
+  if (!talk?.picks?.length) return null;
+  const themes = talk.themes ?? [];
+  return h('div', { class: 'talk-picks' },
+    talk.theme ? h('p', { class: 'msg-meta', text: `Theme: ${talk.theme}` })
+      : themes.length ? h('p', { class: 'msg-meta', text: `Themes in the talk: ${themes.join(', ')}` }) : null,
+    h('ol', { 'aria-label': 'Why each conversation was picked' }, talk.picks.map((x) => h('li', {},
+      h('strong', { text: x.title || 'Untitled' }), ` (${fmtLen(x.seconds)})${x.reason ? `: ${x.reason}` : ''}`))));
 }
 
 /** The sequence after the change as a thin strip: a block per clip, as wide as the clip is long, in its kind's colour. */
@@ -1174,7 +1204,7 @@ export function renderChat() {
   $('#chatConsentOk').hidden = !consent;
   $('#chatConsentText').textContent = noKey ? sentence(noKey)
     : consent
-    ? `Each message sends ${CONSENT_SENDS} to ${PROVIDER_NAMES[prov?.name] ?? prov?.name ?? 'the provider'} at ${consent.host}. Analyzing footage with this model chosen also sends ${ANALYSIS_SENDS}. Nothing is sent until you agree. You agree once for this provider and host; Cutpoint saves it in config.json. Change the provider in the Models tab.`
+    ? `Each message sends ${CONSENT_SENDS} to ${PROVIDER_NAMES[prov?.name] ?? prov?.name ?? 'the provider'} at ${consent.host}. Analyzing footage with this model chosen also sends ${ANALYSIS_SENDS}. ${TALK_SENDS} Nothing is sent until you agree. You agree once for this provider and host; Cutpoint saves it in config.json. Change the provider in the Models tab.`
     : '';
   $('#chatClear').disabled = !c?.turns.length;
   const log = $('#chatLog');

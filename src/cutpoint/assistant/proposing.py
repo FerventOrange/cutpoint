@@ -563,6 +563,8 @@ class Proposing(TurnHost):
         return True
 
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
+        if self._picked is not None:  # best_talk chose the clips: only the rest of the message
+            return self._rest(args)
         # shown only above this call's own proposal; a placeholder ("None") is a real answer to a
         # question once the answer was asked for
         asked = self.intent.asks and "answer" in self._sent_back
@@ -612,7 +614,7 @@ class Proposing(TurnHost):
                 swapped = True
                 raw = []  # its suggestions were not kept
                 answer = ""  # it describes this call's proposal, not the one shown
-        over = target and self._rank(main)[0] and not _fits(main["ops"])
+        over = target and not self._as_is(main) and self._rank(main)[0] and not _fits(main["ops"])
         if (
             over and self._length_backs < MAX_LENGTH_BACKS and self._fires("fit_to", main)
         ):  # over the length asked: fit_to
@@ -752,7 +754,9 @@ class Proposing(TurnHost):
         left out (#1821) comes first of code's notes. Only the model's text and the edge note
         are cut."""
         left = _left_out_line(main.pop(LEFT_OUT, []))
-        code, main = self._paced(*self._filled("", main))  # the fill's and the pace's notes
+        code = ""
+        if not self._as_is(main):  # the fill's and the pace's notes
+            code, main = self._paced(*self._filled("", main))
         code = f"{left} {code.strip()}".strip()
         self._drop_fit_line(main)
         changes = f" ({self._true_summary(main)})" if changed else ""
@@ -1065,6 +1069,15 @@ class Proposing(TurnHost):
         note = " ".join(parts)
         return f"{text[: MAX_SUMMARY - len(note) - 1]} {note}".strip(), done
 
+    def _as_is(self, main: dict[str, Any]) -> bool:
+        """Whether the proposal ``main`` is the rest of a message whose talk ``best_talk`` found
+        nothing for, and adds no clip: the length asked was the talk's, so it is neither sent
+        back for it nor filled or spread (``ToolCalls._none_picked``)."""
+        adds = any(
+            isinstance(op, dict) and op.get("op") in ("add", "add_range") for op in main["ops"]
+        )
+        return self._unpicked and not adds
+
     def _send_back(
         self, summary: str, main: dict[str, Any], gap: str | None = None
     ) -> tuple[str, str] | None:
@@ -1086,7 +1099,7 @@ class Proposing(TurnHost):
         page: list[str] = []
         have = main["length"]
         by_length = False
-        target = self.intent.target_seconds
+        target = None if self._as_is(main) else self.intent.target_seconds
         fits = _fits(main["ops"])
         once = target and not fits and "fit_to" not in self._sent_back
         if (
@@ -1448,17 +1461,19 @@ class Proposing(TurnHost):
         return best if best is not None and not self._rank(best[1])[0] else None
 
     def _offer_end(self) -> bool:
-        """At the end of a turn with no proposal, offer the first of: the proposal sent back for
+        """At the end of a turn with no proposal, offer the first of: what ``best_talk`` picked
+        (``ToolCalls._offer_picked``), the proposal sent back for
         its answer (:meth:`_offer_unanswered`), the closest one sent back for its length
         (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the clear
         asked for (:meth:`_offer_clear`; before the fill, which would keep the clips) and the
         fill (:meth:`_offer_own`). False for none."""
         return (
-            self._offer_unanswered()
+            self._offer_picked()
+            or self._offer_unanswered()
             or self._offer_fallback()
             or self._offer_keep()
-            or self._offer_clear()
-            or self._offer_own()
+            # best_talk found nothing to put there: no clear, no fill of other moments
+            or (not self._read_talk and (self._offer_clear() or self._offer_own()))
         )
 
     def _offer_keep(self) -> bool:

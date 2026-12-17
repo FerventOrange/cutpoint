@@ -1,5 +1,6 @@
 """Reads all the talk of a project with the chat's model and picks the whole exchanges that fit a
-theme best, by weighing them against each other (#1870). Nothing in the chat offers it yet.
+theme best, by weighing them against each other (#1870), for the chat's ``best_talk``
+(:mod:`cutpoint.assistant.best_talk`).
 
 :func:`read_talk` runs these steps; code does every sum, the model only names line ids:
 
@@ -17,6 +18,8 @@ theme best, by weighing them against each other (#1870). Nothing in the chat off
   then the winners of the groups.
 * pick and edges: whole exchanges by fit until they reach the length, or go a little over it
   (:func:`pick`); the model sees the picks with :data:`EDGE_S` around them and may move their ends outwards only.
+* inside: an exchange over :func:`longest` is passed over. When all that fit are, the model names a
+  shorter whole exchange inside the best one that has one.
 
 A part whose request fails twice is skipped and reported with its time span. When the comparison
 fails there are no picks: the nominations come back in time order, not compared.
@@ -47,11 +50,13 @@ from cutpoint.assistant.providers import (
     OllamaProvider,
     Provider,
     ProviderError,
+    RepeatAbortedError,
+    TruncatedError,
     endpoint,
 )
 from cutpoint.assistant.words import _UNSPACED
 from cutpoint.events.dialogue import HOSTED_WORKERS, Line, _line_id, clean_title, split_pieces
-from cutpoint.intervals import overlap
+from cutpoint.intervals import merge, overlap
 from cutpoint.utils import data_block, footage_context, json_object
 
 logger = logging.getLogger(__name__)
@@ -63,8 +68,12 @@ OVERLAP_SHARE = 0.1  # of a part that the next one reads again: 2 minutes of 20
 MIN_PART_S = 60.0  # a part is never made shorter than this
 SHRINK = 0.8  # a part too long for the context is tried again this much shorter
 MAX_PER_PART = 3  # exchanges nominated in one part
+COVERED = 0.5  # an exchange of which the clips kept play more than this is in the edit already
 MERGE_OVERLAP = 0.5  # two that share more than this of the shorter one are the same exchange
 OVER_SHARE = 0.25  # of the length asked for that the picks may go over it
+FILL_SHARE = 1 / 3  # of the target: strong picks that are less in all get one more, over the target
+LONGEST = 2.0  # times the length asked for (else the target): a longer exchange is passed over
+MAX_INSIDE = 3  # exchanges that are too long looked into for a shorter one, the best first
 EDGE_S = 45.0  # seconds shown around a pick when its ends are checked
 MAX_THEMES = 5  # themes named when the user gave none
 MAX_REASON_WORDS = 15
@@ -76,6 +85,8 @@ REPLY_SHARE = 0.1  # ... or this share of it, whichever is more
 ENTRY_TOKENS = 60  # more of the reply for each exchange it has to name
 SEED = 42  # of the order the exchanges are compared in
 TRIES = 2  # requests for one answer: a failed one is asked once more
+# failures of one request, which say nothing about the next one
+ONE_REQUEST = (TruncatedError, RepeatAbortedError)
 POLL_S = 0.1  # how often a waiting read looks at the cancel
 FOLDER = "talk"  # in the assistant's folder of the project
 
@@ -84,7 +95,7 @@ ENOUGH_WORDS = 90  # ... at least this many spoken words
 UNSPACED_PER_WORD = 2  # letters counted as one word in a script written without spaces
 
 Fit = Literal["strong", "partly", "no"]
-Step = Literal["read", "themes", "compare", "edges"]
+Step = Literal["read", "themes", "compare", "edges", "inside"]
 FITS: tuple[Fit, ...] = ("strong", "partly", "no")
 
 
@@ -137,7 +148,8 @@ class TalkPick:
     Attributes:
         status: ``picked``; ``none`` (nothing in the talk fits; ``skipped`` says what was not
             read); ``not_compared`` (the comparison failed: ``nominated`` is in time order and
-            nothing is said to be best); ``failed`` (no part could be read).
+            nothing is said to be best); ``failed`` (no part could be read); ``too_long`` (all
+            that fit are over :func:`longest`, with no shorter one found inside).
         picks: The chosen exchanges in footage order, each with its rank.
         nominated: Every exchange found: by rank when compared, else in footage order.
         themes: The themes the model picked up from the talk; () when the user gave one.
@@ -146,9 +158,12 @@ class TalkPick:
         over_length: ``seconds`` is more than the length (or the target): the last exchange went
             a little over it, or the best one alone is longer and was kept whole.
         edges_checked: False when a check of the picks' ends failed; those kept their ends.
+        too_long: How many that fit were passed over, as they are over :func:`longest`.
+        inside: The length of the exchange the only pick is a shorter one of; None: it is whole.
+        covered: How many that fit were left out, as the sequence has them already.
     """
 
-    status: Literal["picked", "none", "not_compared", "failed"]
+    status: Literal["picked", "none", "not_compared", "failed", "too_long"]
     picks: tuple[Exchange, ...] = ()
     nominated: tuple[Exchange, ...] = ()
     themes: tuple[str, ...] = ()
@@ -156,6 +171,9 @@ class TalkPick:
     seconds: float = 0.0
     over_length: bool = False
     edges_checked: bool = True
+    too_long: int = 0
+    inside: float | None = None
+    covered: int = 0
 
 
 # --------------------------------------------------------------------------- the talk, in parts
@@ -305,12 +323,16 @@ _FOUND = _list(
 PART_SCHEMA = _object(exchanges=_FOUND)
 ABOUT_SCHEMA = _object(about=_STRING, exchanges=_FOUND)
 THEMES_SCHEMA = _object(themes=_list(_STRING, MAX_THEMES))
-COMPARE_SCHEMA = _object(
-    ranking=_list(_object(id=_INTEGER, fit={"type": "string", "enum": list(FITS)}, reason=_STRING))
-)
+_RANKED = _object(id=_INTEGER, fit={"type": "string", "enum": list(FITS)}, reason=_STRING)
 EDGES_SCHEMA = _object(
     exchanges=_list(_object(id=_INTEGER, first_line=_INTEGER, last_line=_INTEGER))
 )
+
+
+def compare_schema(count: int) -> dict[str, Any]:
+    """The reply of a comparison of ``count`` exchanges, an entry for each: qwen3.5:9b left the
+    list empty in one reply of five when it could."""
+    return _object(ranking={**_list(_RANKED, count), "minItems": count})
 
 
 def _example(schema: dict[str, Any]) -> Any:
@@ -370,6 +392,17 @@ EDGES_PROMPT = f"""You check where exchanges from the transcript of a recording 
 - {WHOLE}
 - If it really starts earlier or ends later than now, give the line where it does. Else give the lines it has now. You can only make it longer, never shorter.
 - exchanges: every exchange once, with its id, first_line and last_line (line ids)."""
+
+
+def inside_prompt(named: bool, aim: int, most: int) -> str:
+    """The instructions for a shorter exchange, of about ``aim`` and at most ``most`` lines, inside
+    one that is too long."""
+    by = "the theme the user gives, by what the user means" if named else "the themes given"
+    return f"""You read one exchange from the transcript of a recording for a video editor; it is too long to use. Each line is its id, a colon and the text. Find shorter exchanges inside it that are whole on their own and fit {by}.
+{TALK_RULE} {DATA_RULE}
+- {WHOLE}
+- Being whole on its own comes first. Of those that are, choose the ones closest to {aim} lines, from first_line to last_line (line ids); none has more than {most} lines. Name at most {MAX_PER_PART}, the best first. An empty list is a good answer when none is whole on its own.
+- title: 3 to 6 words that say who or what it is about. reason: at most {MAX_REASON_WORDS} words on why you chose it. Write both in the language of the theme."""
 
 
 def _clean(value: Any) -> str:
@@ -509,21 +542,44 @@ def join(talk: Talk, nominees: Sequence[Nominee]) -> list[Nominee]:
     return out
 
 
+def longest(length: float | None, target: float | None, most: float | None = None) -> float | None:
+    """The most seconds one exchange may have: :data:`LONGEST` times what was asked for (the upper
+    end ``most`` of it, if it has one), else times the ``target``; None: no limit."""
+    asked = target if length is None else most if most is not None else length
+    return None if asked is None else asked * LONGEST
+
+
+def _usable(ranked: Sequence[tuple[Fit | None, float]], length: float | None) -> list[int]:
+    """The indexes of ``ranked`` that fit, best first: ``partly`` ones only to reach a ``length``."""
+    fits: tuple[Fit, ...] = ("strong",) if length is None else ("strong", "partly")
+    return [i for fit in fits for i, (got, _s) in enumerate(ranked) if got == fit]
+
+
 def pick(
-    ranked: Sequence[tuple[Fit | None, float]], length: float | None, target: float | None
+    ranked: Sequence[tuple[Fit | None, float]],
+    length: float | None,
+    target: float | None,
+    most: float | None = None,
 ) -> list[int]:
     """The indexes of ``ranked`` (``(fit, seconds)``, the best first) to keep, best first.
 
-    Whole exchanges, the best one always, even when it alone is longer. With the ``length`` the
+    Whole exchanges, none over :func:`longest`; of the others the best one always, even when it
+    alone is longer than asked. With the ``length`` the
     user asked for: strong ones, then ``partly`` ones, until the total reaches it; the total may
-    go over it by :data:`OVER_SHARE`, and one that would go further is passed over for the next.
-    Without: strong ones only, each that still fits ``target`` (None: all of them)."""
-    fits: tuple[Fit, ...] = ("strong",) if length is None else ("strong", "partly")
-    usable = [i for fit in fits for i, (got, _s) in enumerate(ranked) if got == fit]
+    go over it up to ``most`` (None: by :data:`OVER_SHARE`), and one that would go further is
+    passed over for the next.
+    Without: strong ones only, each that still fits ``target`` (None: all of them). When they are
+    less than :data:`FILL_SHARE` of it in all, the next strong one is added although it goes over
+    the target, if the total stays within :func:`longest`."""
+    limit = longest(length, target, most)
+    usable = [i for i in _usable(ranked, length) if limit is None or ranked[i][1] <= limit]
     enough = target if length is None else length
     if enough is None:
         return usable
-    most = enough if length is None else length * (1 + OVER_SHARE)
+    if length is None:
+        most = enough
+    elif most is None:
+        most = length * (1 + OVER_SHARE)
     chosen = usable[:1]
     total = sum(ranked[i][1] for i in chosen)
     for i in usable[1:]:
@@ -532,6 +588,9 @@ def pick(
         if total + ranked[i][1] <= most:
             chosen.append(i)
             total += ranked[i][1]
+    if length is None and limit is not None and total < enough * FILL_SHARE:
+        more = (i for i in usable if i not in chosen and total + ranked[i][1] <= limit)
+        chosen += [i for i in (next(more, None),) if i is not None]
     return chosen
 
 
@@ -548,8 +607,10 @@ class _Reader:
         adverts: bool,
         on_progress: Callable[[Progress], None] | None,
         cancelled: Callable[[], bool] | None,
+        there: Mapping[str, Sequence[tuple[float, float]]] | None = None,
     ) -> None:
         self.project, self.talk, self.provider = project, talk, provider
+        self.there = there or {}
         self.theme, self.adverts = theme, adverts
         self.on_progress, self.cancelled = on_progress, cancelled
         self.over = threading.Event()  # the run ended: requests still in flight stop
@@ -620,12 +681,14 @@ class _Reader:
         self, prompt: str, body: str, schema: dict[str, Any], parse: Callable[[Any], R | None]
     ) -> R | None:
         """What ``parse`` makes of the model's reply, or None (logged) when :data:`TRIES`
-        requests gave nothing it takes. The second one is not deterministic: at temperature 0
-        the same request would get the same reply."""
+        requests gave nothing it takes; the last :class:`ProviderError` when each of them failed.
+        The second one is not deterministic: at temperature 0 the same request would get the same
+        reply."""
         if not self.schemas:
             shape = json.dumps(_example(schema), ensure_ascii=False)
             prompt += f"\nReply with JSON only, no other text, in this shape: {shape}"
         messages = [{"role": "system", "content": prompt}, {"role": "user", "content": body}]
+        errors: list[ProviderError] = []
         for attempt in range(TRIES):
             if self.stopped():
                 raise CancelledError("cancelled")
@@ -640,12 +703,15 @@ class _Reader:
                 raise
             except (ProviderError, keys.KeyringError) as err:
                 logger.info("Talk reader: request failed: %s", keys.redact(str(err)))
+                errors.append(err if isinstance(err, ProviderError) else ProviderError(str(err)))
                 continue
             # a thinking model's answer may be in its reasoning field (#986)
             found = parse(json_object(reply.text if reply.text.strip() else reply.reasoning))
             if found is not None:
                 return found
             logger.info("Talk reader: the reply is not usable (%d characters)", len(reply.text))
+        if len(errors) == TRIES:
+            raise errors[-1]
         return None
 
     def room(self, *fixed: str) -> int:
@@ -657,7 +723,10 @@ class _Reader:
 
     # -- read --------------------------------------------------------------------------
     def read(self) -> tuple[list[Nominee], list[str], list[Skipped], int]:
-        """``(nominees, what the parts are about, skipped parts, how many parts)``."""
+        """``(nominees, what the parts are about, skipped parts, how many parts)``. A part whose
+        requests all failed is skipped like one without a usable answer; with no part read yet
+        the :class:`ProviderError` is raised, at once unless it is one of :data:`ONE_REQUEST`:
+        the next parts would fail too, each after its own timeout."""
         prompt = part_prompt(self.theme, self.adverts)
         head = f"{data_block('theme', self.theme)}\n" if self.theme else ""
         parts, part_s = split_parts(self.talk, self.room(prompt, head))
@@ -668,30 +737,42 @@ class _Reader:
         self.from_cache = done = len(parts) - len(todo)
         self.nominated = sum(len(r.found) for r in got if r is not None)
 
+        errors: list[ProviderError] = []
+
         def one(i: int) -> PartRead | None:
             part = parts[i]
             text = "\n".join(_line(self.talk, n) for n in range(part.first, part.last + 1))
-            read = self.ask(
-                prompt,
-                head + data_block("transcript", text),
-                schema,
-                lambda reply: self.usable(parse_part(reply, part.first, part.last)),
-            )
+            try:
+                read = self.ask(
+                    prompt,
+                    head + data_block("transcript", text),
+                    schema,
+                    lambda reply: self.usable(parse_part(reply, part.first, part.last)),
+                )
+            except CancelledError:
+                raise
+            except ProviderError as err:
+                if not any(got) and not isinstance(err, ONE_REQUEST):
+                    raise
+                errors.append(err)
+                return None
             if read is not None:
                 if read.dropped:
                     logger.info("Talk reader: %d invalid entries dropped", read.dropped)
                 self.save(paths[i], read)
+                got[i] = read  # before the next part is asked
             return read
 
         self.progress("read", done, len(parts))
-        for k, read in self.each(todo, one):
-            got[todo[k]] = read
+        for _k, read in self.each(todo, one):
             done += 1
             if read is None:
                 self.failed += 1
             else:
                 self.nominated += len(read.found)
             self.progress("read", done, len(parts))
+        if errors and not any(got):
+            raise errors[-1]
         nominees: list[Nominee] = []
         about: list[str] = []
         skipped: list[Skipped] = []
@@ -834,7 +915,7 @@ class _Reader:
             order = self.ask(
                 prompt,
                 "\n".join([by, *blocks]),
-                COMPARE_SCHEMA,
+                compare_schema(len(group)),
                 lambda reply: parse_ranking(reply, len(group)),
             )
             if order is None:
@@ -909,9 +990,16 @@ class _Reader:
         groups = self.packed(blocks, room)
         self.progress("edges", 0, len(groups))
         bodies = ["\n".join(blocks[k] for k in g) for g in groups]
-        replies = self.each(
-            bodies, lambda body: self.ask(EDGES_PROMPT, body, EDGES_SCHEMA, parse_edges)
-        )
+
+        def check(body: str) -> dict[int, tuple[int | None, int | None]] | None:
+            try:
+                return self.ask(EDGES_PROMPT, body, EDGES_SCHEMA, parse_edges)
+            except CancelledError:
+                raise
+            except ProviderError:  # the picks stand without it
+                return None
+
+        replies = self.each(bodies, check)
         moved: dict[int, tuple[int | None, int | None]] = {}
         for done, (_k, reply) in enumerate(replies, 1):
             if reply is None:
@@ -931,26 +1019,94 @@ class _Reader:
                 x = replace(x, last=min([last, *(n - 1 for n in after)]))
             ranked[i] = x
 
+    def covered(self, x: Nominee) -> bool:
+        """Whether the clips the edit keeps already play most of ``x``, together."""
+        e = self.exchange(x)
+        spans = merge(self.there.get(e.source, ()))
+        played = sum(overlap(start, end, e.start, e.end) for start, end in spans)
+        return played > COVERED * e.seconds
+
+    def lengths(self, ranked: Sequence[Nominee]) -> list[tuple[Fit | None, float]]:
+        """What :func:`pick` takes: ``(fit, seconds)`` of each; a :meth:`covered` one does not
+        fit."""
+        return [("no" if self.covered(x) else x.fit, _seconds(self.talk, x)) for x in ranked]
+
     def choose(
-        self, ranked: list[Nominee], length: float | None, target: float | None
+        self,
+        ranked: list[Nominee],
+        length: float | None,
+        target: float | None,
+        most: float | None,
     ) -> list[int]:
         """:func:`pick` of ``ranked`` with the ends checked. Wider ends can change what fits the
         length, so it picks again until every pick has had its check (each one once)."""
         checked: set[int] = set()
         while True:
-            chosen = pick([(x.fit, _seconds(self.talk, x)) for x in ranked], length, target)
+            chosen = pick(self.lengths(ranked), length, target, most)
             todo = [i for i in chosen if i not in checked]
             if not todo:
                 return chosen
             self.widen(ranked, todo)
             checked.update(todo)
 
+    def inside(
+        self, x: Nominee, themes: Sequence[str], wanted: float, limit: float
+    ) -> Nominee | None:
+        """A shorter whole exchange of about ``wanted`` and at most ``limit`` seconds inside ``x``: the first the model
+        names that is one; None without any."""
+        lines = range(x.first, x.last + 1)
+        aim, most = (max(1, int(len(lines) * s / _seconds(self.talk, x))) for s in (wanted, limit))
+        prompt = inside_prompt(self.theme is not None, aim, most)
+        by = (
+            data_block("theme", self.theme)
+            if self.theme
+            else data_block("themes", "\n".join(themes))
+        )
+        text = self.shown(x.first, x.last, self.room(prompt, by), True)
+
+        def parse(reply: Any) -> Nominee | None:
+            read = parse_part(reply, x.first, x.last)
+            for a, b, title, reason in read.found if read is not None else ():
+                part = replace(
+                    x, first=x.first + a, last=x.first + b, title=title, reason=reason, open=False
+                )
+                if _seconds(self.talk, part) <= limit and not self.covered(part):
+                    return part
+            return None
+
+        body = f"{by}\n{data_block('transcript', text)}"
+        asked = self.each([body], lambda b: self.ask(prompt, b, PART_SCHEMA, parse))
+        try:
+            return next(asked)[1]
+        except ONE_REQUEST:  # the next one is looked into
+            return None
+
+    def shorten(
+        self,
+        ranked: list[Nominee],
+        too_long: Sequence[int],
+        themes: Sequence[str],
+        wanted: float,
+        limit: float,
+    ) -> tuple[int, float] | None:
+        """Put a shorter exchange in the place of the best of ``too_long`` that has one
+        (:meth:`inside`); ``(its index, the length of the whole one)``, None without any."""
+        tried = too_long[:MAX_INSIDE]
+        for done, i in enumerate(tried):
+            self.progress("inside", done, len(tried))
+            part = self.inside(ranked[i], themes, wanted, limit)
+            if part is not None:
+                whole = _seconds(self.talk, ranked[i])
+                ranked[i] = part
+                return i, whole
+        return None
+
     def exchange(self, x: Nominee, rank: int | None = None) -> Exchange:
         lines = self.talk.lines
         source = self.talk.span(x.first)[0]
         return Exchange(source, lines[x.first][0], lines[x.last][1], x.title, x.reason, x.fit, rank)
 
-    def run(self, length: float | None, target: float | None) -> TalkPick:
+    def run(self, length: float | None, target: float | None, most: float | None) -> TalkPick:
         raw, about, skipped, parts = self.read()
         missed = tuple(skipped)
         if parts and len(skipped) == parts:
@@ -964,20 +1120,38 @@ class _Reader:
         if ranked is None:
             found = tuple(self.exchange(x) for x in nominees)
             return TalkPick("not_compared", nominated=found, themes=themes or (), skipped=missed)
-        chosen = self.choose(ranked, length, target)
+        chosen = self.choose(ranked, length, target, most)
+        wanted = target if length is None else length
+        limit = longest(length, target, most)
+        lengths = self.lengths(ranked)
+        fit: list[tuple[Fit | None, float]] = [
+            (x.fit, s) for x, (_fit, s) in zip(ranked, lengths, strict=True)
+        ]
+        covered = len(_usable(fit, length)) - len(_usable(lengths, length))
+        too_long = [
+            i for i in _usable(lengths, length) if limit is not None and lengths[i][1] > limit
+        ]
+        whole = None
+        if too_long and not chosen and wanted is not None and limit is not None:
+            # its ends are not checked: wider ones could make it too long again
+            short = self.shorten(ranked, too_long, themes or (), wanted, limit)
+            if short is not None:
+                chosen, whole = [short[0]], short[1]
         everyone = tuple(self.exchange(x, n) for n, x in enumerate(ranked, 1))
         picks = tuple(everyone[i] for i in sorted(chosen, key=lambda i: ranked[i].first))
         seconds = sum(x.seconds for x in picks)
-        limit = target if length is None else length
         return TalkPick(
-            "picked" if picks else "none",
+            "picked" if picks else "too_long" if too_long else "none",
             picks,
             everyone,
             themes or (),
             missed,
             seconds,
-            limit is not None and seconds > limit,
+            wanted is not None and seconds > wanted,
             self.edges_checked,
+            len(too_long) - (whole is not None),
+            whole,
+            covered,
         )
 
 
@@ -992,10 +1166,12 @@ def read_talk(
     *,
     theme: str | None = None,
     length: float | None = None,
+    most: float | None = None,
     target: float | None = None,
     adverts: bool = False,
     on_progress: Callable[[Progress], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    there: Mapping[str, Sequence[tuple[float, float]]] | None = None,
 ) -> TalkPick:
     """The whole exchanges of a project's talk that fit ``theme`` best (see the module doc).
 
@@ -1007,14 +1183,18 @@ def read_talk(
             size and its model stays loaded.
         theme: What the user wants, in their own words; None: the model finds the themes.
         length: The length the user asked for, in seconds.
+        most: What the picks may add up to with a ``length``; None: :data:`OVER_SHARE` over it.
         target: Without a ``length``, what the strong ones may add up to; None: no limit.
         adverts: Whether adverts may be chosen.
         on_progress: Called in this thread as requests finish.
         cancelled: Looked at before and during each request.
+        there: ``(start, end)`` of the clips the edit keeps, per source: an exchange they have
+            already (:data:`COVERED`) is not picked.
 
     Raises:
         CancelledError: ``cancelled()`` turned true. Parts read until then stay cached.
-        ProviderError: The provider cannot be reached, or has no such model.
+        ProviderError: The provider cannot be reached, or has no such model; or its requests
+            failed before any part was read, or while the exchanges were compared.
     """
     reader = _Reader(
         project,
@@ -1024,8 +1204,9 @@ def read_talk(
         adverts,
         on_progress,
         cancelled,
+        there,
     )
     try:
-        return reader.run(length, target)
+        return reader.run(length, target, most)
     finally:
         reader.over.set()
