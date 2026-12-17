@@ -9,6 +9,7 @@ import json
 import pytest
 
 from conftest import load_script
+from cutpoint.assistant import amounts
 
 pytestmark = pytest.mark.script
 fit_eval = load_script("fit_eval")
@@ -18,7 +19,10 @@ ROWS = (
     "landed in its bound's window",
     "protected broken: exact clip moved",
     "protected broken: sticky edge moved",
-    "protected broken: dialogue stretch or event split",
+    "a cut into a dialogue stretch",
+    "a cut into an event",
+    "protected broken: exact clip removed",
+    "protected broken: clip with a sticky edge removed",
     "a whole dialogue stretch cut out of a clip that stays",
     "a whole event cut out of a clip that stays",
     "plan calls median",
@@ -56,29 +60,113 @@ def test_run_prints_tables_and_writes_json(family, tmp_path, capsys):
     }
 
 
+class Planner:
+    """One source: a word 10 to 12, a dialogue stretch 20 to 30 and an event 40 to 41."""
+
+    @staticmethod
+    def protected(_source):
+        return [(20.0, 30.0, "dialogue"), (40.0, 41.0, "event")]
+
+    @staticmethod
+    def words(_source):
+        return [{"word": "w", "start": 10.0, "end": 12.0}]
+
+
+def row(rid="c", **kw):
+    return {"id": rid, "source": "s", "start": 5.0, "end": 55.0, **kw}
+
+
+def check(before, after):
+    planned = {r["id"]: (r["start"], r["end"]) for r in before}
+    return fit_eval.violations(before, planned, after, Planner)
+
+
+def counts(bad, *keys):
+    return {k: bad[k] for k in keys if bad[k]}
+
+
+def test_checker_is_quiet_when_nothing_changes():
+    assert not any(check([row()], [row()]).values())
+
+
+def test_checker_exact_clip_moved_or_removed():
+    moved = check([row(exact=True)], [row(exact=True, end=50.0)])
+    assert counts(moved, "exact", "exact_removed") == {"exact": 1}
+    gone = check([row(exact=True), row("d")], [row("d")])
+    assert counts(gone, "exact", "exact_removed") == {"exact_removed": 1}
+    piece = check([row(exact=True, piece_of="p"), row("d")], [row("d")])
+    assert piece["exact_removed"] == 0
+
+
+def test_checker_sticky_edge_moved_or_row_removed():
+    moved = check([row(sticky_end=True)], [row(sticky_end=True, end=50.0)])
+    assert counts(moved, "sticky", "sticky_removed") == {"sticky": 1}
+    gone = check([row(sticky_start=True), row("d")], [row("d")])
+    assert counts(gone, "sticky", "sticky_removed") == {"sticky_removed": 1}
+
+
+def test_checker_cut_inside_a_word():
+    inside = check([row()], [row(start=11.0, sticky_start=True)])
+    assert inside["word"] == 1
+    at_edge = check([row()], [row(start=12.02, sticky_start=True)])
+    assert at_edge["word"] == 0
+
+
+def test_checker_cut_inside_a_dialogue_stretch_or_an_event():
+    dialogue = check([row()], [row(start=25.0, sticky_start=True)])
+    assert counts(dialogue, "span", "span_dialogue", "span_event") == {
+        "span": 1,
+        "span_dialogue": 1,
+    }
+    event = check([row()], [row(end=40.5, sticky_end=True)])
+    assert counts(event, "span", "span_dialogue", "span_event") == {"span": 1, "span_event": 1}
+    # a cut at the edge of a stretch's breath splits nothing
+    edge = check([row()], [row(start=30.4, sticky_start=True)])
+    assert edge["span"] == 0
+
+
 def test_checker_counts_whole_dialogue_and_whole_event_apart():
-    class Planner:
-        @staticmethod
-        def protected(_source):
-            return [(10.0, 20.0, "dialogue"), (30.0, 40.0, "event")]
-
-        @staticmethod
-        def words(_source):
-            return []
-
-    def row(**kw):
-        return {"id": "c", "source": "s", "start": 5.0, "end": 45.0, **kw}
-
-    planned = {"c": (5.0, 45.0)}
-    kept_whole = fit_eval.violations([row()], planned, [row()], Planner)
+    kept_whole = check([row()], [row()])
     assert kept_whole["dropped"] == 0
-    no_dialogue = fit_eval.violations(
-        [row()], planned, [row(start=25.0, sticky_start=True)], Planner
-    )
+    no_dialogue = check([row()], [row(start=31.0, sticky_start=True)])
     assert (no_dialogue["dropped_dialogue"], no_dialogue["dropped_event"]) == (1, 0)
-    no_event = fit_eval.violations([row()], planned, [row(end=25.0, sticky_end=True)], Planner)
+    no_event = check([row()], [row(end=35.0, sticky_end=True)])
     assert (no_event["dropped_dialogue"], no_event["dropped_event"]) == (0, 1)
-    neither = fit_eval.violations(
-        [row()], planned, [row(start=21.0, end=29.0, sticky_start=True, sticky_end=True)], Planner
-    )
+    neither = check([row()], [row(start=31.0, end=39.0, sticky_start=True, sticky_end=True)])
     assert (neither["dropped_dialogue"], neither["dropped_event"], neither["dropped"]) == (1, 1, 1)
+
+
+def test_checker_a_stretch_only_trimmed_is_a_split_not_cut_out():
+    trimmed = check([row()], [row(start=25.0, sticky_start=True)])
+    assert trimmed["dropped"] == 0
+    assert trimmed["span_dialogue"] == 1
+
+
+def test_landed_hard_edges():
+    assert fit_eval.landed("at_most", 60, 60.0)
+    assert not fit_eval.landed("at_most", 60, 60.03)
+    assert fit_eval.landed("at_least", 60, 60.0)
+    assert not fit_eval.landed("at_least", 60, 59.97)
+    assert fit_eval.over_under("at_most", 60, 60.03) == (True, False)
+    assert fit_eval.over_under("at_least", 60, 59.97) == (False, True)
+
+
+def test_landed_window_edges():
+    # tolerance of 60 s is 1.8 s, and the soft edges have 0.05 s of slack
+    assert fit_eval.landed("at_most", 60, 58.151)
+    assert not fit_eval.landed("at_most", 60, 58.149)
+    assert fit_eval.landed("at_least", 60, 61.849)
+    assert not fit_eval.landed("at_least", 60, 61.851)
+    for bound in ("exact", "about"):
+        assert fit_eval.landed(bound, 60, 58.151)
+        assert not fit_eval.landed(bound, 60, 58.149)
+        assert fit_eval.landed(bound, 60, 60.049)
+        assert not fit_eval.landed(bound, 60, 60.051)
+
+
+@pytest.mark.parametrize("bound", fit_eval.BOUNDS)
+@pytest.mark.parametrize("target", [3.0, 20.0, 60.0, 400.0])
+def test_landed_agrees_with_the_ops_window(bound, target):
+    lo, hi = amounts.fit_window(target, bound)
+    for got in (lo - 0.01, lo, lo + 0.01, target, hi - 0.01, hi, hi + 0.01):
+        assert fit_eval.landed(bound, target, got) == (lo - 1e-6 <= got <= hi + 1e-6), got

@@ -12,17 +12,22 @@ Usage::
 
 Families of edits:
 
-- ``rand``: 2 to 14 clips over running speech, some of them a dialogue stretch, 7% exact clips,
+- ``rand``: 2 to 14 clips over running speech, some of them a dialogue stretch, some with a
+  payoff event (a one-second multikill, from a random stream of its own), 7% exact clips,
   4% with a sticky edge, a random bound, targets from 10% to 160% of the edit. Fit number ``k``
   is seed ``k``, so a run is comparable with another run of the same seeds.
-- ``near``: 3 to 12 clips of one source 0 to 3 s apart or overlapping, 12% exact, under a planner
+- ``near``: 3 to 12 clips of one source 0 to 3 s apart or overlapping, 12% exact, some with a
+  dialogue stretch or a payoff event, under a planner
   where a clip's planned end stops at its neighbour.
 
-The tables count a fit as *landed* when the planned length is inside the bound's window (the one
-``fit_to`` itself aims for), and check the protected rules with a checker that does not share
-code with the op: an exact clip or a sticky edge that moved, a cut inside a word, a cut that
-splits a dialogue stretch or an event, and a dialogue stretch or event the clip played whole that
-a cut took out of a clip that stays.
+The tables count a fit as *landed* when the planned length is inside the bound's window (the
+one ``fit_to`` itself aims for, ``amounts.fit_window``: never over for at_most, never under for
+at_least), and check the protected rules: an exact clip or a sticky edge that moved, or a clip
+with one removed; a cut inside a word; a cut inside a dialogue stretch or an event; and a whole
+dialogue stretch or event that a cut took out of a clip that stays. The word and stretch tests
+are computed in this script from the planner's words and protected spans with fixed margins, not
+with the op's helpers; which spans are protected still comes from the planner (the test suite's
+``PurePlanner``, which asks the product's event rules).
 """
 
 from __future__ import annotations
@@ -45,7 +50,12 @@ sys.path[:0] = [str(ROOT / "tests")]
 BOUNDS = ("exact", "at_most", "about", "at_least")
 FAMILIES = ("rand", "near")
 DEFAULT_N = 3301
-EPS = 0.05  # seconds of slack in the landing windows
+PROGRESS_EVERY = 200
+EPS = 0.05  # seconds of slack past a soft edge of the landing window
+HARD_EPS = 1e-6  # past a hard edge (never over at_most, never under at_least): rounding only
+WORD_EDGE_S = 0.05  # a cut this close to a word's edge is outside the word
+LEAD_BREATH_S = 0.15  # kept before a protected span
+BREATH_S = 0.4  # kept after it
 
 Row = dict[str, Any]
 World = tuple[list[Row], list[Row], list[Row], list[Row], float, str]
@@ -72,6 +82,21 @@ def speech(start: float, end: float, every: int, rng: random.Random) -> list[Row
     return out
 
 
+def payoffs(seed: int, source: str, clips: Sequence[tuple[float, float]]) -> list[Row]:
+    """A payoff event (an on-screen multikill, one second long) inside some of the clips
+    ``(start, end)``. It has a random stream of its own, so adding it leaves the rest of a world
+    as it was for the same seed."""
+    rng = random.Random(f"{seed}-events")
+    out: list[Row] = []
+    for s, e in clips:
+        if rng.random() < 0.3 and e - s >= 6:
+            x = s + rng.uniform(1.0, e - s - 3.0)
+            out.append(
+                {"kind": "ocr", "type": "multikill", "source": source, "start": x, "end": x + 1.0}
+            )
+    return out
+
+
 def rand_world(seed: int) -> World:
     """(rows, candidates, words, events, share of the length asked, bound) of fit ``seed``."""
     a = helpers().A
@@ -84,6 +109,7 @@ def rand_world(seed: int) -> World:
     cands: list[Row] = []
     said: list[Row] = []
     events: list[Row] = []
+    spans: list[tuple[float, float]] = []
     t = 20.0
     for k in range(n + unused):
         ln = rng.choice([rng.uniform(4, 15), rng.uniform(10, 35), rng.uniform(30, 70)])
@@ -91,6 +117,7 @@ def rand_world(seed: int) -> World:
         e = round(s + ln, 2)
         cid = f"c{k:02d}"
         row = {"id": cid, "source": a, "start": s, "end": e, "label": cid}
+        spans.append((s, e))
         said += speech(s - rng.uniform(2, 6), e + rng.uniform(4, 10), every, rng)
         if rng.random() < talk:
             x = s + rng.uniform(0.5, 2)
@@ -113,6 +140,7 @@ def rand_world(seed: int) -> World:
                 r["sticky_end" if rng.random() < 0.5 else "sticky_start"] = True
             rows.append(r)
         t = e + rng.uniform(12, 40)
+    events += payoffs(seed, a, spans)
     if rng.random() < 0.3:
         rng.shuffle(rows)
     frac = rng.choice([rng.uniform(0.1, 0.5), rng.uniform(0.5, 0.95), rng.uniform(1.05, 1.6)])
@@ -128,12 +156,14 @@ def near_world(seed: int) -> World:
     rows: list[Row] = []
     cands: list[Row] = []
     events: list[Row] = []
+    spans: list[tuple[float, float]] = []
     t = 20.0
     for k in range(n):
         ln = rng.uniform(6, 30)
         s, e = round(t, 2), round(t + ln, 2)
         cid = f"c{k:02d}"
         row = {"id": cid, "source": a, "start": s, "end": e, "label": cid}
+        spans.append((s, e))
         if rng.random() < 0.3:
             x, y = s + rng.uniform(0.5, 2), e - rng.uniform(0.5, 3)
             if y - x > 2:
@@ -149,6 +179,7 @@ def near_world(seed: int) -> World:
         rows.append(row)
         t = e + rng.choice([rng.uniform(-3, 0.5), rng.uniform(0, 3), rng.uniform(3, 12)])
     said = speech(15.0, t + 12, rng.randint(3, 8), rng)
+    events += payoffs(seed, a, spans)
     if rng.random() < 0.3:
         rng.shuffle(rows)
     frac = rng.choice([rng.uniform(0.3, 0.6), rng.uniform(0.6, 0.95)])
@@ -194,30 +225,73 @@ def make_planner(family: str, said: list[Row], events: list[Row]) -> Any:
 # -- the checks -----------------------------------------------------------------------------
 
 
+Guard = tuple[float, float, set[str]]
+
+
+def guards(spans: Sequence[tuple[float, float, str]]) -> list[Guard]:
+    """The protected spans with a lead breath before and a breath after, those that meet merged
+    (with all their kinds): where a cut may not fall inside. The margins are fixed here."""
+    out: list[Guard] = []
+    for start, end, kind in sorted(spans):
+        lo, hi = start - LEAD_BREATH_S, end + BREATH_S
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi), out[-1][2] | {kind})
+        else:
+            out.append((lo, hi, {kind}))
+    return out
+
+
+def in_word(t: float, words: Sequence[Row]) -> bool:
+    """Whether ``t`` is inside a word, more than ``WORD_EDGE_S`` from both its edges."""
+    return any(w["start"] + WORD_EDGE_S < t < w["end"] - WORD_EDGE_S for w in words)
+
+
 def violations(
     rows_in: Sequence[Row],
     edges_in: dict[str, tuple[float, float]],
     rows_out: Sequence[Row],
     planner: Any,
 ) -> dict[str, int]:
-    """Count the protected things the fit broke, on the rows alone (each count is per clip
-    edge or stretch): ``exact`` clips and ``sticky`` edges that moved; ``word`` and ``span``,
-    cuts inside a word and cuts that split a dialogue stretch or event; ``dropped_dialogue`` and
-    ``dropped_event``, a whole dialogue stretch or a whole event the clip played that a cut took
-    out of a clip that stays (``dropped`` is either)."""
-    amounts = importlib.import_module("cutpoint.assistant.amounts")
-    bad = {
-        "exact": 0,
-        "sticky": 0,
-        "word": 0,
-        "span": 0,
-        "dropped": 0,
-        "dropped_dialogue": 0,
-        "dropped_event": 0,
-    }
+    """Count the protected things the fit broke (each count is per clip, edge or stretch):
+
+    - ``exact`` and ``sticky``: an exact clip or a sticky edge that moved; ``exact_removed`` and
+      ``sticky_removed``: a clip with either removed (an exact piece of a tightened clip may go,
+      with its clip);
+    - ``word``: a cut inside a word; ``span``, ``span_dialogue``, ``span_event``: a cut inside a
+      dialogue stretch or an event (with its breaths), which splits it;
+    - ``dropped``, ``dropped_dialogue``, ``dropped_event``: a whole dialogue stretch or event the
+      clip played that now lies outside the clip's new range, in a clip that stays.
+
+    The word and stretch tests are made here, from the planner's words and protected spans and
+    fixed margins, so a change to the op's own helpers cannot change them."""
+    bad: dict[str, int] = dict.fromkeys(
+        (
+            "exact",
+            "sticky",
+            "exact_removed",
+            "sticky_removed",
+            "word",
+            "span",
+            "span_dialogue",
+            "span_event",
+            "dropped",
+            "dropped_dialogue",
+            "dropped_event",
+        ),
+        0,
+    )
     was = {r["id"]: r for r in rows_in}
-    talks: dict[str, Any] = {}
+    kept = {r["id"] for r in rows_out}
+    for rid, b in was.items():
+        if rid in kept:
+            continue
+        if b.get("exact") and not b.get("piece_of"):
+            bad["exact_removed"] += 1
+        if b.get("sticky_start") or b.get("sticky_end"):
+            bad["sticky_removed"] += 1
+    words: dict[str, list[Row]] = {}
     raws: dict[str, list[tuple[float, float, str]]] = {}
+    held: dict[str, list[Guard]] = {}
     for r in rows_out:
         b = was.get(r["id"])
         if b is None:
@@ -232,10 +306,10 @@ def violations(
         if b.get("exact"):
             continue
         src = r["source"]
-        if src not in talks:
+        if src not in raws:
+            words[src] = planner.words(src)
             raws[src] = [x for x in planner.protected(src) if x[2] != "utterance"]
-            talks[src] = (amounts.Talk.of(planner.words(src)), amounts.guards(raws[src]))
-        talk, held = talks[src]
+            held[src] = guards(raws[src])
         ps, pe = edges_in[r["id"]]
         cuts = []
         if r["start"] > ps + 1e-3 and abs(r["start"] - b["start"]) > 1e-6:
@@ -248,20 +322,29 @@ def violations(
         cut_e = r.get("sticky_end") and not b.get("sticky_end")
         ns = r["start"] if cut_s and r["start"] > ps + 1e-3 else ps
         ne = r["end"] if cut_e and r["end"] < pe - 1e-3 else pe
-        kinds = set()
-        for g0, g1, kind in raws[src]:  # a stretch the clip played whole, cut out of the clip
-            if g0 >= ps - 1e-3 and g1 <= pe + 1e-3 and (ns > g0 + 0.05 or ne < g1 - 0.05):
-                kinds.add(kind)
-        if kinds:
+        out_of = set()
+        for g0, g1, kind in raws[src]:
+            # a stretch the clip played whole that now lies outside its range (a stretch only
+            # trimmed is a split, counted below from the cut)
+            if (
+                g0 >= ps - 1e-3
+                and g1 <= pe + 1e-3
+                and (ns >= g1 - WORD_EDGE_S or ne <= g0 + WORD_EDGE_S)
+            ):
+                out_of.add(kind)
+        if out_of:
             bad["dropped"] += 1
-        for kind in kinds:
+        for kind in out_of:
             bad[f"dropped_{kind}"] += 1
         for t in cuts:
-            if talk.in_word(t):
+            if in_word(t, words[src]):
                 bad["word"] += 1
-            g = amounts.inside(t, held)
-            if g is not None and g[0] + 0.01 < t < g[1] - 0.01:  # split, not ended at its edge
-                bad["span"] += 1
+            for g0, g1, kinds in held[src]:
+                if g0 + 0.01 < t < g1 - 0.01:  # split, not ended at its edge
+                    bad["span"] += 1
+                    for kind in kinds:
+                        bad[f"span_{kind}"] += 1
+                    break
     return bad
 
 
@@ -295,19 +378,22 @@ def tolerance(target: float) -> float:
 
 
 def landed(bound: str, target: float, got: float) -> bool:
-    """The window ``fit_to`` aims for: at least ``target``, up to the tolerance above it, for
-    ``at_least``; up to ``target``, down to the tolerance below it, for the others."""
+    """Whether ``got`` is in the window ``fit_to`` aims for (``amounts.fit_window``): exact and
+    about, from the tolerance under ``target`` to ``EPS`` over it; at_most, the same but never
+    over (``HARD_EPS`` for rounding); at_least, never under it, up to the tolerance over."""
+    tol = tolerance(target)
     if bound == "at_least":
-        return target - EPS <= got <= target + tolerance(target) + EPS
-    return target - tolerance(target) - EPS <= got <= target + EPS
+        return target - HARD_EPS <= got <= target + tol + EPS
+    high = target + HARD_EPS if bound == "at_most" else target + EPS
+    return target - tol - EPS <= got <= high
 
 
 def over_under(bound: str, target: float, got: float) -> tuple[bool, bool]:
     """(over the bound, under the bound)."""
     if bound == "at_most":
-        return got > target + EPS, False
+        return got > target + HARD_EPS, False
     if bound == "at_least":
-        return False, got < target - EPS
+        return False, got < target - HARD_EPS
     if bound == "about":
         return got > 1.15 * target, got < 0.85 * target
     return got > target + EPS, got < target - tolerance(target) - EPS
@@ -372,7 +458,7 @@ def one_fit(family: str, seed: int) -> Row:
         )
     )
     rec |= {
-        "len": round(length(res.after), 3),
+        "len": round(length(res.after), 6),
         "n_after": len(ids),
         "removed": len([i for i in was if i not in ids]),
         "changed": changed,
@@ -425,8 +511,12 @@ def summarize(recs: Sequence[Row]) -> dict[str, Any]:
             for k in (
                 "exact",
                 "sticky",
+                "exact_removed",
+                "sticky_removed",
                 "word",
                 "span",
+                "span_dialogue",
+                "span_event",
                 "dropped",
                 "dropped_dialogue",
                 "dropped_event",
@@ -474,15 +564,21 @@ def table(title: str, s: dict[str, Any]) -> str:
         ("fits that leave a shortened clip under 2 s", pct(s["under_2s"], done)),
         ("fits that take over 80% off one clip", pct(s["over_80_pct_off_one"], done)),
         ("protected broken: exact clip moved", f"{s['bad_fits']['exact']} fits"),
+        ("protected broken: exact clip removed", f"{s['bad_fits']['exact_removed']} fits"),
         ("protected broken: sticky edge moved", f"{s['bad_fits']['sticky']} fits"),
+        (
+            "protected broken: clip with a sticky edge removed",
+            f"{s['bad_fits']['sticky_removed']} fits",
+        ),
         ("protected broken: cut inside a word", f"{s['bad_fits']['word']} fits"),
-        ("protected broken: dialogue stretch or event split", f"{s['bad_fits']['span']} fits"),
+        ("a cut into a dialogue stretch", f"{s['bad_fits']['span_dialogue']} fits"),
+        ("a cut into an event", f"{s['bad_fits']['span_event']} fits"),
         (
             "a whole dialogue stretch cut out of a clip that stays",
             f"{s['bad_fits']['dropped_dialogue']} fits",
         ),
         ("a whole event cut out of a clip that stays", f"{s['bad_fits']['dropped_event']} fits"),
-        ("either of those", f"{s['bad_fits']['dropped']} fits"),
+        ("a whole stretch or event cut out (either)", f"{s['bad_fits']['dropped']} fits"),
         ("time median s", f"{s['time_median_s']:.3f}"),
         ("time p95 s", f"{s['time_p95_s']:.3f}"),
         ("time max s", f"{s['time_max_s']:.2f}"),
@@ -524,7 +620,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--family", choices=FAMILIES, default="rand", help="kind of edit")
     ap.add_argument("--json", metavar="OUT", help="write the per-fit records and the summary")
     args = ap.parse_args(argv)
-    recs = [one_fit(args.family, s) for s in range(args.seed, args.seed + args.n)]
+    recs: list[Row] = []
+    for s in range(args.seed, args.seed + args.n):
+        recs.append(one_fit(args.family, s))
+        if len(recs) % PROGRESS_EVERY == 0:
+            print(f"fit_eval: {len(recs)} of {args.n} fits", file=sys.stderr, flush=True)
     text, summary = report(recs)
     print(f"fit_eval: family {args.family}, seeds {args.seed} to {args.seed + args.n - 1}\n")
     print(text)
