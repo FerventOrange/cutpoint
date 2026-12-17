@@ -20,6 +20,7 @@ from conftest import link_file, messages, write
 from cutpoint import cache, movefile
 from cutpoint.movefile import move_new
 
+MINE_BYTES = b"MINE" * 10
 MTIME = 1_700_000_001_123_456_700  # 100 ns steps, as NTFS has
 COPIES = ["copy", "copy-beside"]
 WAYS = ["rename", "link", *COPIES]
@@ -217,6 +218,41 @@ def test_a_file_put_at_the_new_name_during_the_copy_is_not_touched(
         assert kind == "file" or mine.read_bytes() == b"MINE" * 1000
         assert there[0].read_bytes() == b"MINE" * 1000
         assert there[0].stat().st_mtime_ns == MTIME + 10**9
+
+
+@pytest.mark.parametrize("replaced", [True, False], ids=["another-file", "own-file"])
+def test_a_reopen_refused_for_another_file_is_a_taken_name(
+    tmp_path, src, copy, monkeypatch, replaced
+):
+    """F12: a read-only file (or another user's) put at the name during the copy makes the
+    reopen fail with EACCES: that is a taken name, not a lock. On the copy's own file the
+    EACCES is raised as it is."""
+    dst = tmp_path / "b" / "new.mp4"
+    real_copy, real_open = shutil.copyfileobj, os.open
+    there: list[Path] = []
+
+    def copied(*args, **kwargs):
+        real_copy(*args, **kwargs)
+        there.append(_written(dst))
+        if replaced:
+            write(tmp_path / "mine", MINE_BYTES).replace(there[0])
+
+    def reopen(path, flags, *args, **kwargs):
+        if there and Path(path) == there[0] and flags & os.O_RDWR:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfileobj", copied)
+    monkeypatch.setattr(os, "open", reopen)
+    before = src.lstat()
+    with pytest.raises(FileExistsError if replaced else PermissionError) as err:
+        move_new(src, dst)
+    assert replaced or not isinstance(err.value, FileExistsError)
+    _is_whole(src, before)
+    if replaced:
+        assert there[0].read_bytes() == MINE_BYTES
+    else:
+        assert not os.path.lexists(there[0])
 
 
 def test_a_source_that_cannot_be_read_leaves_nothing(tmp_path, src, copy, monkeypatch):
@@ -506,21 +542,63 @@ def test_the_old_name_goes_where_each_name_has_its_own_inode_number(tmp_path, sr
     assert not src.exists() and (tmp_path / "b" / "other.mp4").exists()
 
 
+_FREE_FOR_TESTS = 1 << 30  # a fuller disk is never written to
+# read before conftest's isolation clears every CUTPOINT_* variable
+_OTHER_DISK = os.environ.get("CUTPOINT_TEST_OTHER_DISK")
+
+
+def _other_disk_folders() -> list[Path]:
+    """Existing temporary folders that may be on another volume; never a drive's root."""
+    if _OTHER_DISK:
+        return [Path(_OTHER_DISK)]
+    if sys.platform != "win32":
+        return [Path("/dev/shm")]
+    found = [Path(f) for f in (os.environ.get("RUNNER_TEMP"),) if f]
+    for drive in os.listdrives():
+        found += [Path(drive) / "Temp", Path(drive) / "tmp"]
+    return found
+
+
+@pytest.fixture
+def other_disk(tmp_path):
+    """A new temporary folder, removed afterwards, on another volume than ``tmp_path``:
+    ``CUTPOINT_TEST_OTHER_DISK`` when set, else an existing temporary folder (Windows: the
+    runner's, or ``Temp`` or ``tmp`` on another drive; elsewhere /dev/shm) with 1 GB free.
+    Skipped without one."""
+    here = tmp_path.stat().st_dev
+    chosen = bool(_OTHER_DISK)
+    tried = _other_disk_folders()
+    for base in tried:
+        try:
+            if not base.is_dir() or base.stat().st_dev == here or base == Path(base.anchor):
+                continue
+            if not chosen and shutil.disk_usage(base).free < _FREE_FOR_TESTS:
+                continue
+            folder = Path(tempfile.mkdtemp(dir=base, prefix="cutpoint-test-"))
+            break
+        except OSError:  # not writable, not ready (an empty card reader), or gone
+            continue
+    else:
+        pytest.skip(
+            f"needs a writable temporary folder with 1 GB free on another volume than "
+            f"{tmp_path.anchor} (tried {[str(f) for f in tried]}); set "
+            "CUTPOINT_TEST_OTHER_DISK to one"
+        )
+    yield folder
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 @pytest.mark.parametrize("beside", [False, True])
-def test_moves_to_another_disk(tmp_path, src, monkeypatch, beside):
-    shm = Path("/dev/shm")
-    if not os.access(shm, os.W_OK) or shm.stat().st_dev == tmp_path.stat().st_dev:
-        pytest.skip("needs a second disk")
+def test_moves_to_another_disk(tmp_path, src, monkeypatch, beside, other_disk):
     monkeypatch.setattr(movefile, "_BESIDE", beside)
     before = src.lstat()
-    with tempfile.TemporaryDirectory(dir=shm, prefix="cutpoint-test-") as folder:
-        dst = Path(folder) / "new.mp4"
+    dst = other_disk / "new.mp4"
+    move_new(src, dst)
+    _is_whole(dst, before)
+    assert not src.exists()
+    src.write_bytes(b"other")
+    with pytest.raises(FileExistsError):
         move_new(src, dst)
-        _is_whole(dst, before)
-        assert not src.exists()
-        src.write_bytes(b"other")
-        with pytest.raises(FileExistsError):
-            move_new(src, dst)
-        _is_whole(dst, before)
-        assert src.read_bytes() == b"other"
-        assert [p.name for p in Path(folder).iterdir()] == ["new.mp4"]
+    _is_whole(dst, before)
+    assert src.read_bytes() == b"other"
+    assert [p.name for p in other_disk.iterdir()] == ["new.mp4"]

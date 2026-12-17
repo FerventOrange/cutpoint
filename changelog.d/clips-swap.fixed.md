@@ -1,0 +1,1 @@
+Clips: a file of yours in a clips folder is never replaced or deleted when an export is interrupted or runs at the same moment; Cutpoint replaces only files whose size and time are as it recorded them.
