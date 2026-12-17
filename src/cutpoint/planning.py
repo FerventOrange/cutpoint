@@ -1012,14 +1012,11 @@ def replace_plan(
             "keeps every other file",
             out_dir,
         )
-    manifest_key = path_key(MANIFEST, out_dir)
     new_keys = {path_key(n, out_dir) for n in new}
     present = {p.name for p in out_dir.iterdir()}
     replace: list[str] = []
     kept_sources: list[str] = []
     for k, (n, _) in ours.items():
-        if k == manifest_key:
-            continue
         # renamed in case only (the folder ignores case): Cutpoint's, but only a new clip of its
         # name replaces it with its .srt (owner's answer 3); else it stays, as a renamed clip
         clip = path_key(Path(n).with_suffix(".mp4").name, out_dir)
@@ -1041,7 +1038,7 @@ def replace_plan(
     entries = manifest_entries(out_dir, [out_dir / n for n in kept])
     listed_keys = {path_key(n, out_dir) for n in listed or []}
     changed = [n for n in kept if (k := path_key(n, out_dir)) in listed_keys and k not in ours]
-    stamped = [*replace, *([MANIFEST] if manifest_key in ours else [])]
+    stamped = replace
     return ReplacePlan(
         replace,
         kept_sources,

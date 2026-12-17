@@ -256,6 +256,32 @@ def test_a_held_journal_gives_one_message_and_the_next_run_cleans_up(tmp_path, c
     assert not _warnings(caplog)
 
 
+def test_a_held_journal_and_a_failed_rollback_never_say_the_files_are_put_back(tmp_path, caplog):
+    dst = tmp_path / "clips"
+    write(dst / "a.mp4", "old a")
+    folders.save_manifest(dst, {"clips": [{"file": "a.mp4"}]})
+    new = folders.staging_path(dst)
+    write(new / "a.mp4", "the new clip a")
+    folders.save_manifest(new, {"clips": [{"file": "a.mp4"}]})
+    real = folders.save_json
+
+    def held(path, data, **kw):
+        if path.name == ".cutpoint-swap.json" and isinstance(data, dict) and data.get("done"):
+            raise PermissionError(13, "Access is denied", str(path))
+        real(path, data, **kw)
+
+    def broken(*_a, **_kw):
+        raise OSError("disk trouble")
+
+    with pytest.MonkeyPatch.context() as m, caplog.at_level(logging.ERROR):
+        m.setattr(folders, "save_json", held)
+        m.setattr(folders, "_roll_back", broken)
+        with pytest.raises(PermissionError) as err:
+            folders.swap_in(new, dst, ["a.mp4", "manifest.json"])
+    assert "put back" not in str(err.value)
+    assert "Could not put back every original file" in caplog.text
+
+
 def test_a_temp_file_of_another_name_in_the_backup_is_still_named(tmp_path):
     assert folders._journal_temp(f".cutpoint-swap.json.12.{cache.host_tag()}.x1.tmp")
     assert not folders._journal_temp(".cutpoint-swap.json.12.00000000.x1.tmp")  # another host

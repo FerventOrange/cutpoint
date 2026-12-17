@@ -1230,6 +1230,7 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
     bak = backup_path(dst)
     bak.mkdir()
     refused: list[str] = []
+    held: PermissionError | None = None
     try:
         save_json(bak / _SWAP_JOURNAL, journal, durable=True)
         if created:
@@ -1257,11 +1258,8 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
         try:
             save_json(bak / _SWAP_JOURNAL, journal | {"done": True}, durable=True)
         except PermissionError as err:  # its own record, held (a virus scanner on Windows)
-            raise PermissionError(
-                f"Cannot finish replacing the files of {dst}: Cutpoint's own record "
-                f"{bak / _SWAP_JOURNAL} {_short(err)}, so the old files are put back. Run "
-                "again."
-            ) from err
+            held = err
+            raise
     except BaseException:
         if _done_on_disk(bak):  # stopped in the flush of "done": recover_swap finishes it
             raise
@@ -1277,8 +1275,15 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
             )
             if not isinstance(err, Exception):
                 raise
+            held = None  # not put back: the original error stands
         if refused:
             _refuse(new, refused)
+        if held is not None:  # put back: say so
+            raise PermissionError(
+                f"Cannot finish replacing the files of {dst}: Cutpoint's own record "
+                f"{bak / _SWAP_JOURNAL} {_short(held)}, so the old files are put back. Run "
+                "again."
+            ) from held
         raise
     # The new set is complete: the originals still as recorded are no longer needed.
     record = new / RESUME_FILE  # at once: its refused names are cutpoint's own clips now
