@@ -37,8 +37,11 @@ A shorten *lands* when the planned seconds it took off are within the op's toler
 (``amounts.tolerance``) of those asked: in all from the start, the end or evenly; from each clip
 (and ``to``), every clip that can give its amount gives it. Its checks add a clip that got longer,
 a clip outside ``ids`` changed, a clip removed from each, a clip at or under ``to`` changed, and from
-the start or end a clip's other edge moved or a clip changed past the one cut short. A shorten may
-move a sticky edge (the edges it moves become sticky), so that is counted apart, not as broken;
+the start or end a clip's other edge moved or a clip changed past one cut short while the shorten
+took more than asked (the clip cut short gives all it can and the next gives the rest); all of these
+are counted as broken. From the start or end, a named clip left as it was while a later one
+changed (``skipped``) is only shown: a clip that can give nothing passes the amount on. A shorten
+may move a sticky edge (the edges it moves become sticky), so that is counted apart, not as broken;
 an exact shorten cuts where the amount says, so its cuts are not checked against words and spans.
 """
 
@@ -549,17 +552,23 @@ def shorten_checks(
     edges_out: dict[str, tuple[float, float]],
     op: Row,
     mode: str,
+    over: bool = False,
 ) -> dict[str, int]:
     """Count what a ``shorten`` broke of its own rules (per clip): ``longer``, a clip planned
     longer than before; ``outward``, an edge stored outside the clip's planned range;
     ``outside_ids``, a clip ``ids`` does not name changed or removed; ``each_removed``, a clip
     removed from each (or ``to``); ``to_changed``, a clip at or under ``to`` changed; from the
     start (end): ``other_edge``, an end (start) moved, and ``past_first``, a clip changed or
-    removed after (before) the one it cut short."""
+    removed after (before) one it cut short while the shorten took more than asked (``over``:
+    the cut-short clip gave all it could short of the amount, so the next gives the rest, and
+    only a later cut not needed to reach it is broken). Shown, not broken: ``skipped``, a named plain
+    clip left as it was while one after it in walk order changed (from the start or end; a
+    clip that can give nothing passes the amount on, one that can give some may not)."""
     bad = dict.fromkeys(
         ("longer", "outward", "outside_ids", "each_removed", "to_changed", "other_edge"), 0
     )
-    bad["past_first"] = 0
+    bad["past_first"] = bad["skipped"] = 0
+    passed = 0  # named plain clips left as they were since the last one changed, in walk order
     now = {r["id"]: r for r in rows_out}
     named = set(op.get("ids") or [r["id"] for r in rows_in])
     to = op.get("to")
@@ -589,8 +598,12 @@ def shorten_checks(
             if mode == "end" and all(abs(new["start"] - x) > 1e-6 for x in starts):
                 bad["other_edge"] += 1
         if mode in ("start", "end") and rid in named and not r.get("exact"):
-            if kept_one and changed:
+            if kept_one and changed and over:
                 bad["past_first"] += 1
+            if changed:  # those left as they were before it were passed over
+                bad["skipped"], passed = bad["skipped"] + passed, 0
+            elif size > 0:
+                passed += 1
             kept_one = kept_one or (new is not None and changed)
     return bad
 
@@ -664,7 +677,8 @@ def one_shorten(family: str, seed: int) -> Row:
     else:
         ok = abs(got - asked) <= tolerance(asked) + 0.01
     bad = violations(rows, edges_in, res.after, planner)
-    bad |= shorten_checks(rows, edges_in, res.after, edges_out, op, mode)
+    over = got > asked + tolerance(asked) + 0.01
+    bad |= shorten_checks(rows, edges_in, res.after, edges_out, op, mode, over)
     if op.get("exact"):  # cut where the amount says, words and spans or not
         for k in ("word", "span", "span_dialogue", "span_event"):
             bad[k] = 0
@@ -686,7 +700,7 @@ SHORTEN_BROKEN = (
     "shared_split", "longer", "outward", "outside_ids", "each_removed", "to_changed",
     "other_edge", "past_first",
 )  # fmt: skip
-SHORTEN_SHOWN = ("sticky", "dropped_event")
+SHORTEN_SHOWN = ("sticky", "dropped_event", "skipped")
 
 
 def summarize_shorten(recs: Sequence[Row]) -> dict[str, Any]:

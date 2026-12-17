@@ -67,6 +67,7 @@ SHORTEN_ROWS = (
     "broken: dropped_dialogue",
     "broken: shared_split",
     "broken: past_first",
+    "shown: skipped",
     "plan calls median / max",
 )
 
@@ -193,6 +194,34 @@ def test_checker_shared_stretch_split():
     a, b = row("a", end=25.0), row("b", start=25.0, end=50.0)
     assert check([a, b], [a])["shared_split"] == 1
     assert check([a, b], [a, b])["shared_split"] == 0
+
+
+def test_shorten_checks_count_a_clip_passed_over_and_one_changed_past_the_first():
+    """Review of #1999 (F2, F4): from the start, a clip left as it was while a later one is cut
+    is shown as ``skipped`` (also after a clip removed); a second clip cut after the first is
+    ``past_first`` only when the shorten took more than asked."""
+    a, b, c = row("a", end=15.0), row("b", start=20.0, end=30.0), row("c", start=40.0)
+    edges = {r["id"]: (r["start"], r["end"]) for r in (a, b, c)}
+    op = {"op": "shorten", "seconds": 5, "from": "start"}
+
+    def checks(after):
+        out = {r["id"]: (r["start"], r["end"]) for r in after}
+        return fit_eval.shorten_checks([a, b, c], edges, after, out, op, "start")
+
+    first = checks([{**a, "start": 10.0}, b, c])
+    assert (first["skipped"], first["past_first"]) == (0, 0)
+    passed = checks([a, {**b, "start": 25.0}, c])
+    assert (passed["skipped"], passed["past_first"]) == (1, 0)
+    both = checks([{**a, "start": 10.0}, {**b, "start": 25.0}, c])
+    assert (both["skipped"], both["past_first"]) == (0, 0)  # a gave all it could, b the rest
+    out = {r["id"]: (r["start"], r["end"]) for r in (a, b, c)}
+    taken = [{**a, "start": 10.0}, {**b, "start": 25.0}, c]
+    more = fit_eval.shorten_checks([a, b, c], edges, taken, out, op, "start", over=True)
+    assert more["past_first"] == 1  # b cut though a took enough
+    assert fit_eval.shorten_checks([a, b, c], edges, [b, c], edges, op, "start")["skipped"] == 0
+    # removed first, then the next passed over and the third cut: still passed over
+    gone = fit_eval.shorten_checks([a, b, c], edges, [b, {**c, "start": 45.0}], edges, op, "start")
+    assert gone["skipped"] == 1
 
 
 def test_landed_hard_edges():

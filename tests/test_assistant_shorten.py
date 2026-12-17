@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import random
 import re
+from typing import Any
 
 import pytest
 
@@ -20,7 +21,7 @@ from test_assistant_cut_range import (
     snapped_within_the_bound,
     world,
 )
-from test_assistant_tighten import Planner, word
+from test_assistant_tighten import Planner, total, word
 
 SHORT = re.compile(r"; (clips? [\d, and]+) came [\d.]+ s short in all")
 BY = re.compile(r" by ([\d.]+) s(?: in all)?[ ,(]")
@@ -233,3 +234,51 @@ def test_a_shorten_from_the_start_keeps_a_stretch_across_touching_clips_in_one_p
     assert set(got) == {"A", "B"}
     assert 20.0 < got["A"]["start"] <= 36.0 and got["A"]["end"] == 38.0
     assert got["B"] == rows[1]
+
+
+def _pair_and_c(**a: Any) -> list[dict[str, Any]]:
+    """A (20-28 s) and B (28-48 s) touch and share a dialogue stretch (26-30 s); C is 60-80 s."""
+    return [
+        {"id": "A", "source": A, "start": 20.0, "end": 28.0, "label": "A", **a},
+        {"id": "B", "source": A, "start": 28.0, "end": 48.0, "label": "B"},
+        {"id": "C", "source": A, "start": 60.0, "end": 80.0, "label": "C"},
+    ]
+
+
+def _talk_planner() -> Planner:
+    talk = [word(15.0 + 0.5 * k, 15.4 + 0.5 * k) for k in range(140)]
+    return Planner({A: talk}, {A: [(26.0, 30.0, "dialogue")]})
+
+
+def test_a_shorten_from_the_start_takes_all_a_clip_gives_then_the_next() -> None:
+    """Review of #1999 (F2): 10 s from the start. A and B go only together (28 s, too much), so
+    A's start gives all it can, short of the stretch; B's start is in the stretch and gives
+    nothing; C gives the rest. C is never cut while A is left as it was."""
+    rows = _pair_and_c()
+    durations = ops.Durations({A: 2000.0}, lambda _p: None)
+    op = {"op": "shorten", "seconds": 10, "from": "start"}
+    planner = _talk_planner()
+    out = ops.apply_ops(rows, [op], [], durations, planner=planner)
+    assert out.error is None and out.after is not None, out.error
+    got = {r["id"]: r for r in out.after}
+    assert 25.0 < got["A"]["start"] <= 26.0 and got["A"]["end"] == 28.0
+    assert got["B"] == rows[1]
+    assert 60.0 < got["C"]["start"] < 66.0 and got["C"]["end"] == 80.0
+    took = total(rows, planner) - total(out.after, planner)
+    assert took == pytest.approx(10.0, abs=amounts.tolerance(10.0)), took
+    assert out.adjustments[0].startswith("Shortened the opening of the edit by "), out.adjustments
+
+
+def test_an_exact_shorten_from_the_start_takes_no_touching_group() -> None:
+    """Review of #1999 (F3): an exact shorten cuts where it is asked, stretches or not, so the
+    touching pair is no group: 10 s from the start removes A (8 s) and cuts B's start exactly,
+    as main did."""
+    rows = _pair_and_c()
+    durations = ops.Durations({A: 2000.0}, lambda _p: None)
+    op = {"op": "shorten", "seconds": 10, "from": "start", "exact": True}
+    out = ops.apply_ops(rows, [op], [], durations, planner=_talk_planner())
+    assert out.error is None and out.after is not None, out.error
+    got = {r["id"]: r for r in out.after}
+    assert set(got) == {"B", "C"} and out.range_removed == ["A"]
+    assert 29.5 <= got["B"]["start"] <= 30.6 and got["B"].get("exact")  # main: 30.5
+    assert got["C"] == rows[2]

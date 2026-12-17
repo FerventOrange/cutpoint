@@ -51,7 +51,9 @@ Ops (positions count from 1):
   as ``"each"`` with each clip's own amount (one already that short stays as it is: a shorten
   never lengthens; no ``from``); ``ids`` shortens only those clips. ``from``: ``"start"`` or ``"end"`` takes them off its opening or close,
   clip by clip (a clip that fits wholly in what is left goes, with the touching clips it
-  shares a dialogue stretch with; what a clip cannot give, the next one gives); ``"each"``
+  shares a dialogue stretch with; the next is cut short at its first edge, giving all it can
+  short of what is left, and the next gives the rest; a clip that can give nothing passes it
+  on); ``"each"``
   takes ``seconds`` off every clip, each on its own (a clip that cannot give them gives what
   it can, never another clip's share); ``"evenly"`` (the default) takes ``seconds`` in all,
   free room first, then shared by clip length, a clip that cannot give its share passing it
@@ -938,7 +940,7 @@ def _range_row(
 
 
 class _Places:
-    """Where a range or shorten op's cut in a source goes (:meth:`place`): onto a found word,
+    """Where a range op's cut in a source goes (:meth:`place`): onto a found word,
     out of a dialogue stretch or an event, else to a pause (:func:`amounts.snap`); exactly where
     asked with ``exact``. The words and spans of each source are read once."""
 
@@ -2256,7 +2258,8 @@ def _shortened(
     are chosen by menus (:mod:`cutmenu`): evenly, :func:`cutmenu.shorten` over the clips it may
     shorten; from each clip or to a length, :func:`cutmenu.each`; from the start or end, the
     clips that fit in what is left go and the next gives the rest at its first edge
-    (:func:`cutmenu.shorten` over that edge alone)."""
+    (:func:`cutmenu.shorten` over that edge alone); a clip that gives all it can short of the
+    rest keeps that cut, and the next clip gives the rest."""
     seconds = _number(op, "seconds", where)
     to = _number(op, "to", where)
     if seconds is not None and to is not None:
@@ -2320,19 +2323,29 @@ def _shortened(
     def pinned(row: Mapping[str, Any], _side: str) -> bool:
         return row["id"] not in named
 
+    made_cuts: dict[int, dict[tuple[int, str], amounts.Cut]] = {}  # by id of the rows made
+
     def made_by(
         drop: Sequence[str] = (),
+        fixed: Mapping[tuple[int, str], amounts.Cut] | None = None,
+        base: Sequence[Mapping[str, Any]] | None = None,
     ) -> Callable[..., tuple[list[dict[str, Any]], _Shortened] | None]:
-        """The rows of the cuts the menus chose (by index into ``rows`` less ``drop``), with the
-        rows ``drop`` names removed (:func:`_cut_at`, on the op's own planned edges)."""
-        at = [k for k, r in enumerate(rows) if r["id"] not in drop]
+        """The rows of the cuts the menus chose (by index into ``base``, the rows they were
+        shown: by default ``rows`` less ``drop``), with the cuts ``fixed`` (by index into
+        ``rows``) made too and the rows ``drop`` names removed (:func:`_cut_at`, on the op's
+        own planned edges)."""
+        index = {r["id"]: k for k, r in enumerate(rows)}
+        shown = base if base is not None else [r for r in rows if r["id"] not in drop]
+        at = [index[r["id"]] for r in shown]
 
         def make(
             cuts: Mapping[tuple[int, str], amounts.Cut], _edges: Any
         ) -> tuple[list[dict[str, Any]], _Shortened] | None:
-            got = _cut_at(rows, {(at[i], side): c for (i, side), c in cuts.items()}, edges,
-                          planner, exact, drop)  # fmt: skip
+            every = {**(fixed or {}), **{(at[i], side): c for (i, side), c in cuts.items()}}
+            got = _cut_at(rows, every, edges, planner, exact, drop)
             refused[0] |= got is None
+            if got is not None:
+                made_cuts[id(got[0])] = every
             return got
 
         return make
@@ -2403,34 +2416,45 @@ def _shortened(
         if short:
             missing = sum(asks[i] - gave[i] for i in asks if rows[i]["id"] in short)
             why = why_short(out, missing, lambda r, _side: r["id"] not in short)
-    else:  # from the start or end, clip by clip: a clip that fits in what is left goes (with the
-        # touching clips that share a dialogue stretch with it, #1995), the next is cut short at
-        # its first edge and ends it when that lands; one that cannot give what is left keeps
-        # its edges and leaves it to the next, and when none lands the nearest try is kept (an
-        # exact shorten takes the first or last seconds: the clip gives what it can)
+    else:  # from the start or end, clip by clip in walk order (#1999): a clip that fits in what
+        # is left goes (with the touching clips that share a dialogue stretch with it, #1995, not
+        # for an exact one); the next is cut short at its first edge, as near what is left as its
+        # cuts go, and when it gives all it can short of that, the next gives the rest, until it
+        # lands or no clip is left; one that gives nothing passes it on
         side = "start" if mode == "start" else "end"
         walk = open_ if mode == "start" else open_[::-1]
-        groups = {x: g for g in cutmenu.joined(rows, edges, planner) for x in g}
+        # an exact shorten cuts where it is asked, stretches or not: no touching groups
+        groups = {} if exact else {x: g for g in cutmenu.joined(rows, edges, planner) for x in g}
         drop: list[str] = []
+        fixed: dict[
+            tuple[int, str], amounts.Cut
+        ] = {}  # the cuts of the clips that gave all they could
         left, k = asked, 0
-        found: cutmenu.Made[_Shortened] | None = None
-        tries: list[cutmenu.Made[_Shortened]] = []  # cuts that gave less or more than was left
+        found: tuple[list[dict[str, Any]], _Shortened] | None = None
         while k < len(walk) and left > tol:
             i = walk[k]
             group = groups.get(rows[i]["id"], (rows[i]["id"],))
             run = walk[k : k + len(group)]
             size = sum(sizes[j] for j in run)
             if {rows[j]["id"] for j in run} == set(group) and size <= left + tol:
-                drop += [rows[j]["id"] for j in run]  # it fits in what is left: it goes
-                # what is left as planned: a neighbour's planned edge may move once it is gone
-                # (or stay pinned, next to a clip made exact)
-                gone = made_by(drop)({}, None)
-                left = asked - (total - length(gone[0])) if gone is not None else left - size
-                k += len(run)
-                continue
-            rest = [r for r in rows if r["id"] not in drop]
-            now_s = length(rest)
-            left = asked - (total - now_s)  # what the clips removed gave, as planned
+                # it fits in what is left: it goes, unless that takes more than is left as
+                # planned (a neighbour's planned edge may move once it is gone, or stay pinned
+                # next to a clip made exact), when it is cut instead
+                gone = made_by([*drop, *(rows[j]["id"] for j in run)], fixed)({}, None)
+                after = asked - (total - length(gone[0])) if gone is not None else left - size
+                if after >= -tol:
+                    drop += [rows[j]["id"] for j in run]
+                    left = after
+                    k += len(run)
+                    continue
+            cur = [r for r in rows if r["id"] not in drop]
+            if fixed:  # the clips cut before as they are now
+                now_rows = made_by(drop, fixed)({}, None)
+                if now_rows is None:
+                    raise fail()
+                cur = now_rows[0]
+            now_s = length(cur)
+            left = asked - (total - now_s)  # what the clips before gave, as planned
             if left <= tol:
                 break
             allow = left + max(amounts.tolerance(left), amounts.RANGE_SNAP_S)
@@ -2439,37 +2463,43 @@ def _shortened(
             # export plan the clip further out, and a cut there would give it new footage (an
             # exact cut goes where it is asked, its neighbours pinned)
             ps, pe = (edges or {}).get(rows[i]["id"], (rows[i]["start"], rows[i]["end"]))
-            ns, ne = planner.plan(rest)[rows[i]["id"]] if planner is not None else (ps, pe)
+            ns, ne = planner.plan(cur)[rows[i]["id"]] if planner is not None else (ps, pe)
             least = 0.0 if exact else max(0.0, ps - ns if side == "start" else ne - pe)
             want = max(left, least + 2 * amounts.TOLERANCE_S) if least > 1e-6 else left
             made = cutmenu.shorten(
-                rest, planner, words, (now_s - want - tol, now_s - want + tol), now_s - want,
-                made_by(drop), _first_edge(rows[i]["id"], side), exact=exact, aimed=True,
+                cur, planner, words, (now_s - want - tol, now_s - want + tol), now_s - want,
+                made_by(drop, fixed, cur), _first_edge(rows[i]["id"], side), exact=exact, aimed=True,
                 from_aim=True, pauses=True,
             )  # fmt: skip
-            able = [  # inside the clip's own planned edges
+            before = {id(c) for c in fixed.values()}  # the cuts of the clips before
+            able = [  # this clip's cut inside its own planned edges
                 m
                 for m in made
                 if 1e-6 < now_s - m.total <= allow + 1e-6
-                and (exact or all(ps - 1e-6 <= c.t <= pe + 1e-6 for c in m.info.cuts))
+                and (
+                    exact
+                    or all(
+                        ps - 1e-6 <= c.t <= pe + 1e-6 for c in m.info.cuts if id(c) not in before
+                    )
+                )
             ]
             if able:
                 best = min(able, key=lambda m: (round(abs(now_s - m.total - left), 3), -m.total))
+                found = (best.out, best.info)
                 if exact or abs(now_s - best.total - left) <= tol:  # exact: the first seconds
-                    found = best
                     break
-                tries.append(best)
+                # all it gives short of what is left: kept, and the next clip gives the rest
+                fixed = dict(made_cuts.get(id(best.out), fixed))
+                left = asked - (total - best.total)
+                found = None
             elif refused[0]:  # its cut would replay or play new footage: not another clip's
                 raise fail()
             k += 1
-        if found is not None:
-            out, info = found.out, found.info
-        else:
-            only = made_by(drop)({}, None) if drop else None
-            options = [(m.out, m.info) for m in tries] + ([only] if only is not None else [])
-            if not options:
+        if found is None:
+            found = made_by(drop, fixed)({}, None) if drop or fixed else None
+            if found is None:
                 raise fail()
-            out, info = min(options, key=lambda o: abs(total - length(o[0]) - asked))
+        out, info = found
         got = total - length(out)
         if got <= 1e-6 or not (info.shortened or info.removed):
             raise fail()
