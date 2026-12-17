@@ -259,10 +259,12 @@ def _gray(path: Path, *pre: str) -> np.ndarray:
     return np.frombuffer(data, np.uint8).reshape(-1, 48, 64).astype(np.int16)
 
 
-def _check_picture(src: Path, out: Path, start: float, count: int = 49, slack: float = 0.1) -> None:
+def _check_picture(
+    src: Path, out: Path, start: float, count: int = 49, slack: float = 0.1, *read: str
+) -> None:
     """Each frame of ``out``, at least ``count``, is the one ``src`` shows then, give or take the
-    rounding to frames (``slack``, s)."""
-    frames, got = _gray(src), _gray(out)
+    rounding to frames (``slack``, s). ``read``: options for reading ``src``."""
+    frames, got = _gray(src, *read), _gray(out)
     times = probe(src).vstart + np.arange(len(frames)) / FMT.fps
     assert len(got) >= count
     off = []
@@ -610,10 +612,12 @@ def _copied(
     keys: int = 1,
     picture: tuple[float, float] | None = None,
     second: tuple[float, float] | None = None,
+    level: bool = False,
 ) -> Path:
     """The moving bars with the same sound on two audio tracks: the second one and the picture
     start ``lead`` (s) after the file, unless ``second`` and ``picture`` give their (start, end);
-    the first one lasts for ``first``. A key frame every ``keys`` frames."""
+    the first one lasts for ``first``. A key frame every ``keys`` frames. ``level``: each half of a
+    picture is one gray, the two another pair every frame, which a 360 view of the middle shows."""
     picture, second = picture or (lead, LENGTH), second or (lead, LENGTH)
     args = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi"]
     args += ["-i", f"color=black:s=64x48:r=25:d={LENGTH}", "-f", "lavfi", "-i"]
@@ -621,6 +625,7 @@ def _copied(
     tone = f"(0.03+0.4*gte(t,{LOUD}))*sin(2*PI*(300*t+50*t*t))"
     args += [f"aevalsrc='{tone}':s=48000:d={LENGTH}"]
     bars = "lum='if(lt(X,mod(N,64)),220,30)*lt(Y,24)+if(lt(X,mod(N/8,64)),220,30)*gte(Y,24)'"
+    bars = "lum='30+if(lt(Y,24),12*floor(N/16),12*mod(N,16))'" if level else bars
     graph = f"[0]geq={bars}:cb=128:cr=128,trim={picture[0]}:{picture[1]}[v];[1]asplit[x][y];"
     graph += f"[x]atrim={first[0]}:{first[1]}[a];[y]atrim={second[0]}:{second[1]}[b]"
     args += ["-filter_complex", graph, "-map", "[v]", "-map", "[a]", "-map", "[b]"]
@@ -1209,6 +1214,28 @@ def test_no_360_warning_where_the_recording_has_no_sound(source, tmp_path, runs,
 def test_a_360_clip_with_sound_is_rendered_once(source, tmp_path, runs):
     assert _render(source("mp4", (0.0, 4.0)), tmp_path / "c.mp4", 1.0, 3.0)["read_error"] is None
     assert len(runs) == 1
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("clip", [(5.0, 7.0), (1.0, 2.0)], ids=["with sound", "silent"])
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_360_clip_is_in_place_when_a_left_out_track_starts_first(
+    tmp_path, runs, monkeypatch, unread, ext, clip
+):
+    """As a flat clip; picture and sound have graphs of their own, the silence no input."""
+    src = _copied(tmp_path / f"src.{ext}", 0.5, second=(3.0, 8.0), level=True)
+    out = tmp_path / "clip.mp4"
+    monkeypatch.setattr(encode, "export_tracks", lambda *_a, **_k: (1,))
+    assert unread(lambda: _render(src, out, *clip, audio_fade=0.0)) == []
+    args = runs[-1]
+    assert "-copyts" in args and "lavfi" not in args and args.count("-filter_complex") == 2
+    # a 360 render reads a picture without a range as full range
+    full = ["-color_range", "pc"] if probe(src).color_range is None else []
+    _check_picture(src, out, clip[0], round((clip[1] - clip[0]) * FMT.fps), 0.1, *full)
+    if clip[0] < 3.0:
+        _check_silent(out, clip[1] - clip[0])
+    else:
+        _check_sound(decode_pcm(out, sr=16000), clip[0], clip[1] - clip[0])
 
 
 @needs_ffmpeg

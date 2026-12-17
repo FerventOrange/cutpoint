@@ -969,6 +969,14 @@ def clip_window(
     starts = [*(info.astarts[i] for i in tracks), *([info.vstart] if video else [])]
     if min(starts) < 5e-6:  # half a tick of the 90 kHz clock; the file's earliest stream has 0
         return plain
+    return placed_window(info, start, dur, video, digits)
+
+
+def placed_window(
+    info: MediaInfo, start: float, dur: float, video: bool = True, digits: int = 3
+) -> ClipWindow:
+    """The read of :func:`clip_window` by the file's own timestamps, for any input of a command
+    with ``-copyts``."""
     first = max(0.0, start - (PLACE_LEAD_S if video else PLACE_SLACK_S))
     length = start - first + dur + PLACE_SLACK_S
     pts = f"PTS-({info.fstart + round(start, digits):.6f})/TB"
