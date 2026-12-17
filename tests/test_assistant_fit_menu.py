@@ -112,7 +112,7 @@ def test_a_clip_that_cannot_give_its_share_passes_it_on() -> None:
 
 def _blocked_world(kind: str) -> tuple[list[dict], Planner]:
     """An exact 30 s clip and one plain unscored clip of 10 s that ``kind`` keeps from giving
-    all it would: ``dialogue``, a stretch over most of it; ``event``, a kill that starts before it and runs to near its end;
+    all it would: ``dialogue``, a stretch over most of it; ``event``, a kill that starts before it and ends after it;
     ``words``, two long words with one pause between them; ``running``, speech with a pause
     after every word; ``sticky``, a start the user set and an end inside one long word."""
     exact = {"id": "ex", "source": A, "start": 200.0, "end": 230.0, "label": "ex", "exact": True}
@@ -120,7 +120,7 @@ def _blocked_world(kind: str) -> tuple[list[dict], Planner]:
     if kind == "dialogue":
         return [exact, plain], Planner({A: []}, {A: [(100.5, 109.5, "dialogue")]})
     if kind == "event":
-        return [exact, plain], Planner({A: []}, {A: [(99.0, 109.5, "event")]})
+        return [exact, plain], Planner({A: []}, {A: [(99.0, 111.0, "event")]})
     if kind == "words":
         return [exact, plain], Planner({A: [word(99.0, 104.5), word(104.6, 111.0)]})
     if kind == "running":
@@ -135,8 +135,8 @@ def _blocked_world(kind: str) -> tuple[list[dict], Planner]:
         ("dialogue", 33.0, "a dialogue stretch or exact clips"),
         ("event", 33.0, "an event and its reaction or exact clips"),
         ("words", 33.0, "exact clips or speech"),
-        # a cut lands at any pause: the clip is cut to its last word, only the exact clip is left
-        ("running", 30.3, "exact clips"),
+        # a cut lands at any pause: the clip is cut to its last word, at its shortest
+        ("running", 30.3, "exact clips or clips at their shortest"),
         ("sticky", 33.0, "exact clips or speech or clips with edges you set"),
     ],
 )
@@ -192,7 +192,7 @@ def test_a_fit_cuts_a_clip_at_the_pauses_of_running_speech_1887() -> None:
     assert out.adjustments[0].startswith("Fit the edit to 20.7 s: "), out.adjustments
 
 
-def test_a_fit_over_many_clips_plans_a_few_times_1884() -> None:
+def test_a_fit_over_many_clips_plans_a_few_times_1884(monkeypatch: pytest.MonkeyPatch) -> None:
     """#1884: 25 clips, each one dialogue stretch, fit to 56% of the edit, plan the sequence a
     few dozen times at most (each edge's cuts are listed once and chosen by arithmetic), where
     shortening by tries planned it hundreds of times."""
@@ -206,10 +206,48 @@ def test_a_fit_over_many_clips_plans_a_few_times_1884() -> None:
         calls[0] += 1
         return real(rs, **kw)
 
-    planner.plan = counted
+    monkeypatch.setattr(planner, "plan", counted)
     out = fit(rows, target, cands, planner)
-    planner.plan = real
+    monkeypatch.undo()
     assert out.error is None and out.after is not None, out.error
     assert target - amounts.tolerance(target) <= length(out.after, planner) <= target + 0.05
     assert stretches_kept(rows, out.after, planner)
     assert calls[0] <= 30, calls
+
+
+def test_clips_cut_to_their_shortest_are_named_as_what_holds_the_rest() -> None:
+    """Ten silent 1 s clips without a score, fit to 0.5 s: each is cut to its shortest and the
+    line says so, not speech (review of #1995)."""
+    rows = [
+        {"id": f"s{k}", "source": A, "start": 10.0 + 5 * k, "end": 11.0 + 5 * k, "label": "s"}
+        for k in range(10)
+    ]
+    out = fit(rows, 0.5, [], Planner({A: []}))
+    line = out.error or out.adjustments[0]
+    assert "(the rest would cut into clips at their shortest)" in line, line
+
+
+def test_edges_the_user_set_alone_are_not_named_with_speech() -> None:
+    """A silent clip whose two edges the user set, fit to half: nothing but those edges holds
+    it, and the line names them alone."""
+    rows = [
+        {"id": "st", "source": A, "start": 10.0, "end": 20.0, "label": "st",
+         "sticky_start": True, "sticky_end": True},
+    ]  # fmt: skip
+    out = fit(rows, 5.0, [], Planner({A: []}))
+    line = out.error or out.adjustments[0]
+    assert "would cut into clips with edges you set)" in line, line
+    assert "speech" not in line
+
+
+def test_a_silent_clip_can_be_cut_to_its_shortest() -> None:
+    """Five silent 2 s clips, fit to 1 s: the cut points include the far end of each clip's
+    free room, so the fit lands (review of #1995)."""
+    rows = [
+        {"id": f"s{k}", "source": A, "start": 10.0 + 5 * k, "end": 12.0 + 5 * k, "label": "s"}
+        for k in range(5)
+    ]
+    planner = Planner({A: []})
+    out = fit(rows, 1.0, [], planner)
+    assert out.error is None and out.after is not None, out.error
+    assert 1.0 - amounts.tolerance(1.0) - 0.05 <= length(out.after, planner) <= 1.05

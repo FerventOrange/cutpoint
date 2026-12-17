@@ -228,7 +228,8 @@ def _clips(
 def _points(clip: _Clip) -> list[float]:
     """Where a cut of ``clip`` can be asked so that every place the cut rule can put it is met:
     either side of each gap between words, steps inside a long silence, the sides and middle of
-    each dialogue stretch and event, the found words, steps through the free head and tail."""
+    each dialogue stretch and event, the found words, steps through the free head and tail and
+    their far ends."""
     a0, b0, near = clip.start, clip.end, clip.near
     out: set[float] = set()
 
@@ -252,6 +253,8 @@ def _points(clip: _Clip) -> list[float]:
             add(t)
     for t in near.hits:
         add(t)
+    add(a0 + clip.head)  # the shortest cut of the free head and of the free tail
+    add(b0 - clip.tail)
     k = 1
     while k * FREE_STEP < max(clip.head, clip.tail):
         if k * FREE_STEP < clip.head:
@@ -525,10 +528,12 @@ def _measure(
 @dataclass
 class Blocked:
     """What keeps clips from giving more: the kinds of spans in the way (``dialogue``,
-    ``event``) and speech (no pause near enough)."""
+    ``event``), speech (no pause near enough) and clips with less than
+    :data:`amounts.TOLERANCE_S` left to give (``shortest``)."""
 
     kinds: set[str] = field(default_factory=set)
     talk: bool = False
+    shortest: bool = False
 
 
 def blocked(
@@ -544,10 +549,10 @@ def blocked(
     pause, and the least that counts), shared out the same way. A cut the cut rule moves back by
     more than :data:`amounts.TOLERANCE_S` was held by the span it was moved out of, else by speech;
     one that would leave out a dialogue stretch the clip plays whole, by that stretch (#1768,
-    #1805)."""
+    #1805). A clip with less than :data:`amounts.TOLERANCE_S` left to give is at its shortest."""
     edges = planner.plan(rows) if planner is not None else None
     clips = _clips(rows, edges, _Sources(planner, words), pinned)
-    found = Blocked()
+    found = Blocked(shortest=any(c.most < amounts.TOLERANCE_S for c in clips))
     asks = [shares(clips, missing)]
     for most in (amounts.RANGE_SNAP_S, amounts.TOLERANCE_S):
         asks.append(

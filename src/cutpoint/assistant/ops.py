@@ -88,11 +88,12 @@ Ops (positions count from 1):
   Under the window, the ends of the plain clips move later within :func:`end_room`, snapped to
   a phrase end (plain, as Auto-fill's); it adds no moment. Its length is measured as planned,
   snaps included; cuts land at pauses and never inside a word, a dialogue stretch or an event.
-  A clip that stays keeps every dialogue stretch it plays whole; an event may be cut out whole
-  (#1884). When it stops over, the line names what holds the rest (:func:`cutmenu.blocked`,
-  #1768). Exact clips (but whole tightened clips), sticky edges and clips without a moment
-  score stay. An edit already within the window, and a fit that changes nothing, is an error;
-  one that comes short or over says so in its line, with the length it has. The ids it removes join
+  A clip that stays keeps every dialogue stretch it plays whole (one that runs on into a
+  touching clip is played whole by neither); an event may be cut out whole (#1884). When it
+  stops over, the line names what holds the rest (:func:`cutmenu.blocked`, #1768). Exact clips
+  (but whole tightened clips), sticky edges and clips without a moment score stay. An edit
+  already within the window, and a fit that changes nothing, is an error; one that comes short
+  or over says so in its line, with the length it has. The ids it removes join
   :attr:`Outcome.range_removed`.
 * ``{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`` (#1386, #1711): take the pauses between
   words out of the clips ``ids`` (default: every clip). ``mode`` (:data:`TIGHTEN_MODES`) is
@@ -2245,11 +2246,8 @@ def _shortened(
     planner: Planner | None,
     words: Sequence[tuple[str, float]],
     name: Callable[[str], str] = str,
-    keep_sticky: bool = False,
 ) -> _Run:
-    """A ``shorten`` op on ``rows`` (see the module's docstring), nothing reported yet.
-    ``keep_sticky`` (:func:`_fit_to`): a sticky edge stays where it is, its clip gives its
-    seconds at the other edge, and a clip with both edges sticky is not shortened."""
+    """A ``shorten`` op on ``rows`` (see the module's docstring), nothing reported yet."""
     seconds = _number(op, "seconds", where)
     to = _number(op, "to", where)
     if seconds is not None and to is not None:
@@ -2282,17 +2280,11 @@ def _shortened(
     total = spans[-1][1] if spans else 0.0
     sizes = [e - s for s, e in spans]
 
-    def pinned(r: dict[str, Any], side: str) -> bool:  # a sticky edge it keeps
-        return keep_sticky and r.get(f"sticky_{side}") is True
-
     # the clips it may shorten, in edit order: not exact, not dropped by the export, named
     open_ = [
         i
         for i, r in enumerate(rows)
-        if not r.get("exact")
-        and sizes[i] > 0
-        and (chosen is None or r["id"] in chosen)
-        and not (pinned(r, "start") and pinned(r, "end"))
+        if not r.get("exact") and sizes[i] > 0 and (chosen is None or r["id"] in chosen)
     ]
     if not open_:
         raise OpsError(f"{where}: no clip to shorten (exact clips are cut where they are)")
@@ -2323,10 +2315,6 @@ def _shortened(
         most = max(0.0, min(sizes[i], base[i][1] - base[i][0]) - MIN_EXPORT_S)
         src = rows[i]["source"]
         head, tail = amounts.free_room(places.talk(src), *base[i], places.held(src))
-        head, tail = (
-            (0.0 if pinned(rows[i], "start") else head),
-            (0.0 if pinned(rows[i], "end") else tail),
-        )
         room[i] = (min(head, most), min(tail, most), most)
 
     def takes(amount: float) -> tuple[dict[int, float], bool]:
@@ -2401,10 +2389,6 @@ def _shortened(
                 continue
             off_start, off_end, speech = split(i, min(x, room[i][2]))
             first = min(speech, (caps or {}).get(i, math.inf))
-            if pinned(row, "end"):  # its speech goes from the edge it may move
-                first = 0.0
-            elif pinned(row, "start"):
-                first = speech
             off_start += speech - first
             off_end += first
             (ps, pe), src = base[i], row["source"]
@@ -2974,7 +2958,8 @@ def _fit_to(
         """What the rest of the fit would cut into, for its line (#1768, #1805): the dialogue
         stretches, events and speech that keep a plain clip of ``rs``, as the fit leaves them,
         from giving more (:func:`cutmenu.blocked`; the edges the fit cut, ``cut``, may move on),
-        exact clips, and the edges the user set; speech when nothing else is known."""
+        exact clips, clips at their shortest, and the edges the user set; speech when nothing
+        else is known."""
 
         def pinned(r: Mapping[str, Any], side: str) -> bool:
             return _sticky(r, side) and (r["source"], side, round(r[side], 6)) not in cut
@@ -2982,10 +2967,10 @@ def _fit_to(
         stops = cutmenu.blocked(rs, planner, words, now - seconds, pinned)
         why = [KEPT_WHOLE[k] for k in KEPT_WHOLE if k in stops.kinds]
         why += ["exact clips"] * any(r.get("exact") for r in rs)
-        why += ["speech"] * (stops.talk or not why)
-        why += ["clips with edges you set"] * any(
-            r.get("sticky_start") or r.get("sticky_end") for r in rows
-        )
+        why += ["clips at their shortest"] * stops.shortest
+        set_by_user = any(r.get("sticky_start") or r.get("sticky_end") for r in rows)
+        why += ["speech"] * (stops.talk or not (why or set_by_user))
+        why += ["clips with edges you set"] * set_by_user
         return why
 
     def shorter(f: _Fit) -> list[_Fit]:
