@@ -289,8 +289,10 @@ def test_no_warning_for_an_unreadable_manifest(tmp_path, caplog):
 
 
 def test_a_foreign_manifest_still_stops_the_run_before_the_warning(home, monkeypatch, caplog):
-    with pytest.raises(FileExistsError, match="may not be one cutpoint wrote"):
-        _run(home, monkeypatch, old=GRADED, generator="other-tool")
+    with pytest.raises(FileExistsError, match="Cutpoint cannot tell that they are its own"):
+        # another tool's: written without Cutpoint's record of its size and time
+        foreign = {"generator": "other-tool", "clips": [{"file": "001_a.mp4", **GRADED}]}
+        _run(home, monkeypatch, old=json.dumps(foreign))
     assert "were graded" not in caplog.text
 
 

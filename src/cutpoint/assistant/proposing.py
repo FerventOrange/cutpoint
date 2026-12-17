@@ -21,6 +21,7 @@ from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import (
     EDGE_S,
     TIMING_FIELDS,
+    _whole,
     apply_ops,
     change_counts,
     diff,
@@ -117,8 +118,23 @@ LEFT_OUT_NAMES = {
 LONGER_SLACK_S = 0.5
 LONGER_PAGE = "The proposal made the edit longer; asked again."
 
+# Slips in an op that apply_ops refuses, repaired by code in place of a send-back (_repaired): an
+# add whose at is a fraction is put at that time of the edit, as the sequence block gives each
+# row's at in edit seconds (_at_time); one below 0 is added last; a remove of a
+# clip not in the sequence is left out; an add of a clip already there, with no times, is a move
+# to its at (left out without one, or at the place it has). A shorten "from each" of more than the
+# whole edit is sent back: no field of the reading tells time off each clip from time off the
+# whole edit. The key of each, for the eval hook below
+REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present")
+# The error of one op from apply_ops: "op 2 (add m4): already in the sequence; use move or trim"
+_OP_ERROR = re.compile(r"op (\d+) \((add|remove)\b[^)]*\): (.+)", re.S)
+REPAIRED = "repaired"  # a proposal's lines on the slips code repaired
+LEAVE = "leave"  # ... and (label, ops) of the "leave it" choice: no move made of an add
+
 # Eval hook (scripts/chat_eval.py sets these while it plays cases; the app never does): the keys of
-# the send-back checks, which of them are off, and who is told when one fires with the ops sent back
+# the send-back checks, which of them are off, and who is told when one fires with the ops sent
+# back. A repair's key (REPAIRS) is told when code repaired the model's ops (it is told the model's
+# ops); switched off, the slip is sent back to the model as before the repairs.
 SEND_BACKS = (
     "fit_to",
     "fit_seconds",
@@ -130,6 +146,7 @@ SEND_BACKS = (
     "summary",
     "export",
     "answer",
+    *REPAIRS,
 )
 SEND_BACK_OFF: frozenset[str] = frozenset()
 SEND_BACK_SEEN: Callable[[str, list[Any]], None] | None = None
@@ -154,12 +171,150 @@ class Proposing(TurnHost):
                 "the proposal only changed export settings the user did not ask for "
                 f"({_listed(left)}); propose only what was asked"
             )
-        checked, problem = self._checked_real(mapped)
+        checked, problem = self._repaired(mapped) if asked else self._checked_real(mapped)
         if left and checked is None:  # the model learns why its set_output went
             problem = f"{problem} ({_left_out_note(left)})"
         elif left and checked is not None:
             checked[LEFT_OUT] = left
         return checked, problem
+
+    def _repaired(self, mapped: Any) -> tuple[dict[str, Any] | None, str]:
+        """:meth:`_checked_real` of ``mapped``, with the slips of :data:`REPAIRS` repaired by
+        code (:meth:`_repair`, one op at a time, in the order apply_ops refuses them) when
+        that makes the ops apply: the proposal then has a user's line on each in
+        :data:`REPAIRED`, and the choice without the move made of an add in :data:`LEAVE`. When an
+        op is refused for anything else, a slip is not one of those or a repair is switched off,
+        the model's ops are refused for their first problem, as before the repairs."""
+        checked, problem = self._checked_real(mapped)
+        if checked is not None or not isinstance(mapped, list):
+            return checked, problem
+        ops = _orders_as_adds(mapped, bool(self.project.segments))
+        keys: list[str] = []
+        lines: list[str] = []
+        move: dict[str, Any] | None = None
+        now = problem
+        for _ in range(len(ops)):
+            fix = self._repair(ops, now)
+            if fix is None or fix[0] in SEND_BACK_OFF:
+                return None, problem
+            key, ops, line, made = fix
+            keys.append(key)
+            lines.append(line)
+            move = made or move
+            checked, now = self._checked_real(ops)
+            if checked is not None:
+                break
+        if checked is None:
+            return None, problem
+        for key in keys:
+            if SEND_BACK_SEEN is not None:
+                SEND_BACK_SEEN(key, list(mapped))
+        logger.info("assistant: code repaired the proposal's ops: %s", keys)
+        checked[REPAIRED] = lines
+        if move is not None:
+            label = f"Leave {self.table.name(move['id'])} where it is"
+            checked[LEAVE] = (label, [op for op in ops if op is not move])
+        return checked, ""
+
+    def _repair(
+        self, ops: list[Any], problem: str
+    ) -> tuple[str, list[Any], str, dict[str, Any] | None] | None:
+        """``(key, ops, line, move)``: ``ops`` with the slip apply_ops refused for ``problem``
+        repaired (:data:`REPAIRS`), the user's line on it and the move op made of an add (None
+        for any other repair); None when ``problem`` is no such slip or what the op meant is
+        unclear (a position in words, an add with times of its own)."""
+        found = _OP_ERROR.fullmatch(problem)
+        n = int(found[1]) if found else 0
+        op = ops[n - 1] if 0 < n <= len(ops) else None
+        if found is None or not isinstance(op, dict) or op.get("op") != found[2]:
+            return None
+        kind, why = found[2], found[3]
+        sid = op.get("id")
+        name = self.table.name(sid) if isinstance(sid, str) else ""
+        head, tail = ops[: n - 1], ops[n:]
+        if kind == "add" and why.startswith("at must be a position"):
+            at = _num(op.get("at"))
+            if at is None:  # "end", "first": unclear
+                return None
+            if at < 0:
+                place, line = (
+                    None,
+                    (
+                        f"The assistant put {name} at position {at:g}, which is not one; "
+                        "Cutpoint adds it last."
+                    ),
+                )
+            else:  # a fraction: the edit seconds of the sequence block's at
+                rows = self._rows_after(head, ops)
+                if rows is None:
+                    return None
+                place, line = self._at_time(at, rows, name)
+            fixed = {k: v for k, v in op.items() if k != "at"}
+            if place is not None:
+                fixed["at"] = place
+            return "repair_add_at", [*head, fixed, *tail], line, None
+        if kind == "remove" and why.endswith("there is nothing to remove"):
+            line = (
+                f"The assistant removed {name}, which is not in the sequence; "
+                "Cutpoint left that out."
+            )
+            return "repair_remove", [*head, *tail], line, None
+        if kind == "add" and why.startswith("already in the sequence"):
+            if any(k in op for k in ("start", "end", "exact")):  # a trim, maybe: unclear
+                return None
+            at = _whole(op.get("at"))  # 3, 3.0 or "3", as apply_ops reads it
+            if at is not None and (isinstance(at, bool) or not isinstance(at, int) or at < 0):
+                return None  # a position in words or none: unclear
+            rows = self._rows_after(head, ops)
+            place = next((i for i, r in enumerate(rows or []) if r["id"] == sid), None)
+            if rows is None or place is None:
+                return None
+            to = 1 if at == 0 else None if at is None else min(at, len(rows))
+            if to is None or to == place + 1:  # no position, or the one it has
+                line = (
+                    f"The assistant added {name}, which is already in the sequence; "
+                    "Cutpoint left that out."
+                )
+                return "repair_add_present", [*head, *tail], line, None
+            move = {"op": "move", "id": sid, "to": to}
+            line = (
+                f"The assistant added {name} at position {at}, but it is already in the "
+                f"sequence; Cutpoint moves it to position {to}."
+            )
+            return "repair_add_present", [*head, move, *tail], line, move
+        return None
+
+    def _rows_after(self, head: list[Any], ops: list[Any]) -> list[dict[str, Any]] | None:
+        """The sequence rows after the ops ``head`` (a start of ``ops``), planned as ``ops``
+        plan them; None when one of them is wrong."""
+        p = self.project
+        snap = p.edges.phrase_end if p.edges is not None else None
+        moments = [*p.candidates, *self.found]
+        return rows_after(p.segments, head, moments, p.durations, snap, self._planner_for(ops))
+
+    def _at_time(self, t: float, rows: list[dict[str, Any]], name: str) -> tuple[int | None, str]:
+        """``(at, line)``: where an add whose ``at`` is ``t`` edit seconds goes in ``rows`` (the
+        sequence after the ops before it), and the user's line. It goes before the first clip
+        that starts at or after ``t`` in the sequence the model was shown, its starts as the
+        sequence block rounds them (:func:`context.sequence_block`), so several adds placed by
+        time keep the times they were given: between the clips around ``t``. A clip of those
+        the ops before it removed gives way to the next one; past every one, or past the end,
+        it is last (``at`` None)."""
+        p = self.project
+        planned = p.edges.plan(p.segments) if p.edges is not None else None
+        spans = edit_map(p.segments, planned) if p.segments else []
+        said = f"The assistant put {name} at {t:g} s of the edit"
+        if spans and t > spans[-1][1] + 0.05:
+            return None, f"{said}, past its end; Cutpoint adds it last."
+        later = [s["id"] for s, (a, _z) in zip(p.segments, spans, strict=True) if round(a, 1) >= t]
+        ids = [r["id"] for r in rows]
+        i = next((ids.index(x) for x in later if x in ids), None)
+        if i == 0:
+            return 1, f"{said}; Cutpoint adds it there, first."
+        if not ids:
+            return None, f"{said}; Cutpoint adds it last."
+        after = self.table.name(ids[-1 if i is None else i - 1])
+        return (None if i is None else i + 1), f"{said}; Cutpoint adds it there, after {after}."
 
     def _asked_output(self, ops: Any) -> tuple[Any, list[str]]:
         """``(ops, left out)``: ``ops`` with the :data:`DROPPABLE` set_output fields the message
@@ -579,6 +734,7 @@ class Proposing(TurnHost):
                 problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
         main = proposed
+        leave = main.get(LEAVE)  # the "leave it where it is" choice of a repaired add
         if (kept := self._kept(main)) is not None:  # code's keep_range in place of a miss
             summary, main = kept  # with its own line only: no fill or pacing of code's op
             summary = f"{summary} {_left_out_line(proposed.get(LEFT_OUT, []))}".strip()
@@ -614,6 +770,7 @@ class Proposing(TurnHost):
                 swapped = True
                 raw = []  # its suggestions were not kept
                 answer = ""  # it describes this call's proposal, not the one shown
+                leave = main.get(LEAVE)
         over = target and not self._as_is(main) and self._rank(main)[0] and not _fits(main["ops"])
         if (
             over and self._length_backs < MAX_LENGTH_BACKS and self._fires("fit_to", main)
@@ -638,6 +795,8 @@ class Proposing(TurnHost):
             answer = ""  # answer describes the model's proposal, not the one shown
         own = self._cut_suggestion(main) or self._fit_suggestion(main)
         suggestions = [own] if own is not None else []
+        if (left_as := self._leave_suggestion(leave)) is not None:  # first: the model's reading
+            suggestions.insert(0, left_as)
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
             label = sug.get("label") if isinstance(sug, dict) else None
             checked = (
@@ -655,6 +814,21 @@ class Proposing(TurnHost):
             self._emit({"kind": "reply", "text": answer})  # checked for claims (#1713)
         self._emit({**event, "suggestions": suggestions})
         return "", True
+
+    def _leave_suggestion(self, leave: tuple[str, list[Any]] | None) -> dict[str, Any] | None:
+        """The "Leave m4 where it is" suggestion for a proposal whose add of a clip already in
+        the sequence code made a move (:meth:`_repair`; ``leave``, its :data:`LEAVE`): its ops
+        without that move. None for any other proposal, or when they change nothing or do not
+        apply."""
+        if leave is None:
+            return None
+        label, ops = leave
+        checked = self._checked_real(ops)[0]
+        if checked is None:
+            return None
+        for key in ("notes", "ignored", "adjustments"):
+            checked.pop(key, None)
+        return self._numbered("s", label, checked)
 
     @staticmethod
     def _ignored_line(count: int) -> str:
@@ -750,10 +924,12 @@ class Proposing(TurnHost):
         """``(summary, proposal)`` as shown, within :data:`MAX_SUMMARY`: the model's text, then
         the fill's (:meth:`_filled`) and pace's (:meth:`_paced`) notes, the edge note
         (:meth:`_edge_note`) and, when ``changed`` (the model's summary says a change the ops do
-        not make), what the proposal shown does (#1478). The line on the export settings code
-        left out (#1821) comes first of code's notes. Only the model's text and the edge note
-        are cut."""
-        left = _left_out_line(main.pop(LEFT_OUT, []))
+        not make), what the proposal shown does (#1478). The lines on the slips code repaired
+        (:meth:`_repaired`), then the one on the export settings code left out (#1821), come
+        first of code's notes. Only the model's text and the edge note are cut."""
+        lines = [*main.pop(REPAIRED, []), _left_out_line(main.pop(LEFT_OUT, []))]
+        left = " ".join(line for line in lines if line)
+        main.pop(LEAVE, None)
         code = ""
         if not self._as_is(main):  # the fill's and the pace's notes
             code, main = self._paced(*self._filled("", main))

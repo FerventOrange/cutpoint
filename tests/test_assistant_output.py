@@ -363,7 +363,8 @@ def test_a_proposal_left_with_no_op_is_refused_saying_why() -> None:
     ],
 )
 def test_a_refused_proposal_tells_the_model_what_was_left_out(extra: dict, note: str) -> None:
-    again = {"op": "add", "id": "m2"}  # already in the sequence: refused
+    # already in the sequence, with times of its own (a trim, maybe): refused, not repaired
+    again = {"op": "add", "id": "m2", "start": 41.0}
     fake = FakeProvider(
         [
             call("propose_edit", summary="Done.", ops=[again, {**OUT, "vertical": True, **extra}]),

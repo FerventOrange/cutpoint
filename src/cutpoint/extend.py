@@ -335,9 +335,9 @@ def extend_clips(
         out_dir: Output folder (default :func:`default_out_dir`, or
             ``<clips_dir>_speech`` without padding).
         force: Allow writing into a non-empty folder, including ``clips_dir``. Like
-            ``clips --force``, only the clips and ``.srt`` files its manifest.json lists, and
-            leftover ``.part.mp4`` files of an interrupted run, are replaced; listed ones this
-            run does not write are removed.
+            ``clips --force``, only the clips and ``.srt`` files its manifest.json lists, as
+            it recorded them (size and time), are replaced; listed ones this run does not write
+            are removed.
         speech: Speech-aware boundary settings (default: on, 8 s / 5 s caps);
             entries with ``"speech_aware": false`` are left alone, and an
             entry's ``speech_max_extend`` / ``speech_max_lead`` replace the
@@ -437,7 +437,7 @@ def extend_clips(
                 clip_overrides=clip_overrides,
             )
             if work != out_dir:  # staged: all or nothing; only the files named are replaced
-                folders.swap_in(work, out_dir, replaced.replace, replaced.stamps)
+                folders.swap_in(work, out_dir, replaced.replace)
         warn_kept(out_dir, replaced, "a source of these clips is never replaced;")
         skipped = job.skipped if not in_place else {}  # in place they stay: Kept names them
         _report_extend(clips_dir, out_dir, padding, len(entries), skipped, reused, reuse_dir)
@@ -746,10 +746,10 @@ def _replace_set(
     """What the re-export replaces in ``out_dir`` (:func:`replace_plan`).
 
     Like clips --force: replace only the clips and .srt files out_dir's manifest.json lists
-    (and leftover .part.mp4 files), never a file this run reads. Listed ones this run does not
-    write (a clip not re-exported, the .srt of a clip deleted during review) are removed, as
-    the new manifest.json no longer lists them; unlisted ones are never replaced. A clip
-    renamed in case only (skipped as having no entry) stays.
+    whose size and time are as it recorded them, never a file this run reads. Listed ones this
+    run does not write (a clip not re-exported, the .srt of a clip deleted during review) are
+    removed, as the new manifest.json no longer lists them; any other file is the user's and
+    stays.
     """
     # Only clips with a manifest entry are written; none may be a file this run reads.
     reads = []
@@ -763,12 +763,8 @@ def _replace_set(
     # a clip whose source has no cached transcript gets no .srt (srt.ClipSubtitles.write), so
     # a folder named like one is no reason to stop the run
     no_srt = {p.name for p in job.plans if words(p.entry["source"]) is None}
-    plan = replace_plan(out_dir, names, sources, clip_sources=job.all_sources, no_srt=no_srt)
-    # what the swap would refuse, before any encoding
-    srts = [Path(n).with_suffix(".srt").name for n in names if n not in no_srt]
-    srts = [n for n in srts if path_key(n, out_dir) not in plan.protected_srts]
-    folders.check_own_files(out_dir, [*names, *srts])
-    return plan
+    # stops what the swap would refuse, before any encoding
+    return replace_plan(out_dir, names, sources, clip_sources=job.all_sources, no_srt=no_srt)
 
 
 def _render(

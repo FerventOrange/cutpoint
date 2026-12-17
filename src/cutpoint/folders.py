@@ -107,9 +107,42 @@ def protect_direct(srt: Path, protected: set[str]) -> None:
         _DIRECT[srt.parent].add(_fold(srt.name))
 
 
+def new_temp(folder: Path, stem: str, ext: str) -> Path:
+    """Create the empty file ``<stem><ext>`` in ``folder``, or ``<stem>.<token><ext>`` if that
+    name is taken (any file, folder or link there: never written over or removed), and
+    return it: a temporary that is provably this run's.
+
+    Raises:
+        OSError: If it cannot be created (a missing folder, no permission).
+    """
+    path = folder / f"{stem}{ext}"
+    while True:
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+        except FileExistsError:
+            pass
+        except PermissionError:
+            # Windows gives EACCES, not EEXIST, when a folder (or a file being deleted) has
+            # the name: taken all the same; a real permission error recurs on the next name
+            if not os.path.lexists(path):
+                raise
+        else:
+            return path
+        path = folder / f"{stem}.{uuid.uuid4().hex[:8]}{ext}"
+
+
+def _new_part(out: Path) -> Path:
+    """:func:`part_path` of ``out``, created by :func:`new_temp`."""
+    return new_temp(out.parent, f".{out.stem}", f".part{out.suffix}")
+
+
 @contextmanager
 def atomic_output(out: Path) -> Iterator[Path]:
     """Yield :func:`part_path` of ``out`` to write to, renamed onto ``out`` on success.
+
+    The temporary is created here, only where its name is free: a file already there (the
+    user's, or a hard-killed run's, which is not provably Cutpoint's) is never written over or
+    removed; a unique name (``.<stem>.<token>.part<suffix>``) is used instead.
 
     On any failure (Ctrl+C included) the partial file is removed and ``out`` is left as
     it was, so a truncated file never appears under the final name. On Windows the rename
@@ -118,7 +151,7 @@ def atomic_output(out: Path) -> Iterator[Path]:
     Raises:
         FileExistsError: See :func:`check_direct`.
     """
-    part = part_path(out)
+    part = _new_part(out)
     try:
         yield part
         check_direct(out)
@@ -475,10 +508,25 @@ def _entry_name(entry: Any) -> str:
     return entry["name"] if isinstance(entry, dict) else entry
 
 
+def _journal_temp(name: str) -> bool:
+    """Whether ``name`` in a backup folder is a temp file of a write of its journal on this
+    computer (:func:`cutpoint.cache.atomic_path`): Cutpoint's own, swept once its run is gone,
+    never a file to name to the user."""
+    fields = name.removeprefix(f"{_SWAP_JOURNAL}.").split(".")
+    return (
+        name.startswith(f"{_SWAP_JOURNAL}.")
+        and len(fields) == 4
+        and fields[0].isdigit()
+        and fields[1] == cache.host_tag()
+        and fields[3] == "tmp"
+    )
+
+
 def _drop_journal(bak: Path, journal: dict[str, Any] | None = None) -> list[str]:
     """Remove the journal and ``bak`` once nothing else is in it (the temp files a dead run
     left beside the journal and, on Windows, beside each file ``journal`` names go too: a copy
-    cut short); else the names left in it, which keep both."""
+    cut short); else the names left in it, which keep both. Only temp files of this run's
+    journal writes (still held) keep ``bak`` alone, for the next run, and are not named."""
     for e in journal["old"] if journal else ():
         cache.sweep_stale_tmp(bak / _entry_name(e), partial=False)
     journal_file = bak / _SWAP_JOURNAL
@@ -487,6 +535,10 @@ def _drop_journal(bak: Path, journal: dict[str, Any] | None = None) -> list[str]
     if not left:
         cache.retry_locked(partial(journal_file.unlink, missing_ok=True), journal_file, "delete")
         cache.retry_locked(bak.rmdir, bak, "remove")
+    elif all(_journal_temp(n) for n in left):  # held by a scanner: the next run sweeps them
+        with suppress(OSError):
+            journal_file.unlink(missing_ok=True)
+        return []
     return left
 
 
@@ -531,7 +583,7 @@ def _finish(dst: Path, bak: Path, journal: dict[str, Any]) -> None:
         )
     if left := _drop_journal(bak, journal):
         unknown = sorted(set(left) - {e["name"] for e in journal["old"]})
-        if unknown:
+        if unknown := [n for n in unknown if not _journal_temp(n)]:
             logger.warning(
                 "%s holds files Cutpoint did not put there (%s): it is kept. Move what you want "
                 "to keep out of it, then delete it.",
@@ -565,7 +617,9 @@ def _taken_error(dst: Path, bak: Path, taken: list[str], journal: dict[str, Any]
     )
 
 
-def _roll_back(dst: Path, bak: Path, journal: dict[str, Any], back: Path | None = None) -> None:
+def _roll_back(
+    dst: Path, bak: Path, journal: dict[str, Any], back: Path | None = None, *, close: bool = True
+) -> None:
     """Undo a swap into ``dst`` that is not done: each new file in ``dst`` that is as the
     journal recorded it goes back into ``back`` (the staging or resume folder it came from;
     deleted without one), then each original in ``bak`` returns into ``dst``. A new file not
@@ -574,7 +628,8 @@ def _roll_back(dst: Path, bak: Path, journal: dict[str, Any], back: Path | None 
 
     The journal (an older version's too: :func:`_restore_unstamped`) is removed last, and only
     once every original is back, so a rollback that fails half-way is redone by
-    :func:`recover_swap`. A ``dst`` the swap created is removed when empty.
+    :func:`recover_swap`. A ``dst`` the swap created is removed when empty. With ``close``
+    False, a version 2 journal is left for the caller to remove (:func:`_close_rollback`).
 
     Raises:
         UserError: Naming both files, if a name is taken by a file of the user's.
@@ -628,22 +683,33 @@ def _roll_back(dst: Path, bak: Path, journal: dict[str, Any], back: Path | None 
         raise errors[0]
     if taken:
         raise _taken_error(dst, bak, taken, journal)
-    _close_rollback(dst, bak, journal)
+    if close:
+        _close_rollback(dst, bak, journal)
 
 
 def _close_rollback(dst: Path, bak: Path, journal: dict[str, Any]) -> None:
+    """Remove the journal and ``bak`` once every original is back, and a ``dst`` the swap
+    created once empty (that even when the journal stays).
+
+    Raises:
+        OSError: If the journal or ``bak`` cannot be removed (held by another program): the
+            next run's :func:`recover_swap` removes them.
+    """
     for e in journal["new"]:  # a copy into dst cut short (Windows)
         cache.sweep_stale_tmp(dst / _entry_name(e), partial=False)
-    if left := _drop_journal(bak, journal):
+    try:
+        left = _drop_journal(bak, journal)
+    finally:
+        if journal.get("created"):
+            with suppress(OSError):  # not empty: something else was put there meanwhile
+                dst.rmdir()
+    if left := [n for n in left if not _journal_temp(n)]:
         logger.warning(
             "%s holds files Cutpoint did not put there (%s): it is kept. Move what you want to "
             "keep out of it, then delete it.",
             bak,
             ", ".join(left),
         )
-    if journal.get("created"):
-        with suppress(OSError):  # not empty: something else was put there meanwhile
-            dst.rmdir()
 
 
 def _restore_unstamped(dst: Path, bak: Path, journal: dict[str, Any]) -> None:
@@ -725,8 +791,10 @@ def recover_swap(dst: Path) -> None:
         elif journal.get("done") is True:
             _finish(dst, bak, journal)
         else:
+            aside = any(entry_stamp(bak / _entry_name(e)) for e in journal["old"])
             _roll_back(dst, bak, journal, back)
-            logger.warning("Put back the original files of %s from an interrupted replace", dst)
+            if aside:  # else nothing had been moved: only the record is cleaned up
+                logger.warning("Put back the original files of %s from an interrupted replace", dst)
     keep = resume_path(dst)
     new = keep.with_name(f"{keep.name}-new")  # a hard kill inside _keep_for_resume
     if new.exists():  # the newer clips: they replace an older resume folder
@@ -1132,12 +1200,7 @@ def check_own_files(dst: Path, names: Iterable[str] = ()) -> None:
         raise _not_ours_error(dst, taken)
 
 
-def swap_in(
-    new: Path,
-    dst: Path,
-    old: Iterable[str] = (),
-    planned: Mapping[str, tuple[int, int, int] | None] | None = None,
-) -> None:
+def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
     """Move every file of ``new`` into ``dst``, all or nothing, and remove ``new``.
 
     Only files of Cutpoint's are replaced or deleted: those whose size and mtime are as its
@@ -1150,8 +1213,6 @@ def swap_in(
     error is re-raised. If even that fails, the backup is kept and the next run puts them back
     (:func:`recover_swap`). A missing ``dst`` is created, and removed again on failure.
 
-    ``planned`` is not used: the stamps Cutpoint recorded decide.
-
     Raises:
         FileExistsError: If a new file would replace one that is not Cutpoint's, or one is put
             at a new name meanwhile; nothing was moved (or all was put back), and a
@@ -1159,7 +1220,6 @@ def swap_in(
         PermissionError: Naming the file, if one stays locked (see
             :func:`cutpoint.cache.retry_locked`).
     """
-    del planned
     created = not dst.exists()
     # manifest.json last in, first out: it never lists a clip that is not there; the resume
     # record stays in new until every file is in (a failed swap keeps the clips resumable)
@@ -1189,6 +1249,7 @@ def swap_in(
     bak = backup_path(dst)
     bak.mkdir()
     refused: list[str] = []
+    held: PermissionError | None = None
     try:
         save_json(bak / _SWAP_JOURNAL, journal, durable=True)
         if created:
@@ -1213,12 +1274,16 @@ def swap_in(
                 refused.append(n)
                 raise _not_ours_error(dst, [n]) from err
         cache._fsync_dir(dst)
-        save_json(bak / _SWAP_JOURNAL, journal | {"done": True}, durable=True)
+        try:
+            save_json(bak / _SWAP_JOURNAL, journal | {"done": True}, durable=True)
+        except PermissionError as err:  # its own record, held (a virus scanner on Windows)
+            held = err
+            raise
     except BaseException:
         if _done_on_disk(bak):  # stopped in the flush of "done": recover_swap finishes it
             raise
         try:
-            _roll_back(dst, bak, journal, new)
+            _roll_back(dst, bak, journal, new, close=False)
         except BaseException as err:  # a second Ctrl+C too: say where the originals are
             logger.error(
                 "Could not put back every original file of %s (%s): the rest are in %s. "
@@ -1229,8 +1294,20 @@ def swap_in(
             )
             if not isinstance(err, Exception):
                 raise
+            held = None  # not put back: the original error stands
+        else:  # every original is back
+            try:
+                _close_rollback(dst, bak, journal)
+            except OSError as err:  # its record still held: recover_swap removes it next run
+                logger.debug("Could not remove %s yet (%s); the next run does", bak, err)
         if refused:
             _refuse(new, refused)
+        if held is not None:  # put back: say so
+            raise PermissionError(
+                f"Cannot finish replacing the files of {dst}: Cutpoint's own record "
+                f"{bak / _SWAP_JOURNAL} {_short(held)}, so the old files are put back. Run "
+                "again."
+            ) from held
         raise
     # The new set is complete: the originals still as recorded are no longer needed.
     record = new / RESUME_FILE  # at once: its refused names are cutpoint's own clips now

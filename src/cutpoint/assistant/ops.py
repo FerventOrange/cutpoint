@@ -5,7 +5,7 @@ A sequence is the review's segment list (``{id, source, start, end, label}``, as
 copy and checks the result with the same rules, so a proposal that applies here also saves.
 Its errors are plain sentences the model reads and retries on.
 
-Ops (positions count from 1):
+Ops (positions count from 1; an ``at`` or ``to`` of 0 is the first):
 
 * ``{"op": "add", "id", "at"?, "start"?, "end"?, "exact"?}``: a moment into the sequence
   (default: last, the moment's own range). ``"exact": true`` (the chat sets it on an add at a
@@ -483,6 +483,15 @@ def _whole(v: Any) -> Any:
     return v
 
 
+def _first_or_last(at: int | None, count: int) -> int:
+    """An add's checked ``at`` (None or a whole number from 0) in a sequence of ``count`` rows,
+    as a position from 1: 0 is the first, as a model counting from 0 means it; none, or past
+    the end, is the last."""
+    if at == 0:
+        return 1
+    return at if at is not None and at <= count + 1 else count + 1
+
+
 def _position(op: dict[str, Any], key: str, top: int, where: str) -> int | None:
     v = _whole(op.get(key))
     if v is None:
@@ -557,7 +566,7 @@ def _apply(
                 at = _whole(op.get("at"))
                 if at is not None and (isinstance(at, bool) or not isinstance(at, int) or at < 0):
                     raise OpsError(f"{where}: {_at_error(len(rows))}")
-                at = at if at and at <= len(rows) + 1 else len(rows) + 1  # 0 or too far: append
+                at = _first_or_last(at, len(rows))
                 start, end = _number(op, "start", where), _number(op, "end", where)
                 own = f"{cand['start']:g}-{cand['end']:g}"
                 mark = len(notes)
@@ -640,7 +649,9 @@ def _apply(
                 adjustments += _removed_line(pins)
             elif kind == "move":
                 i = index(sid, where, kind)
-                to = _position(op, "to", len(rows) + 1, where)  # one past the end: last
+                # 0: the first, as a model counting from 0 means it; one past the end: last
+                zero = _whole(op.get("to")) == 0 and not isinstance(op.get("to"), bool)
+                to = 1 if zero else _position(op, "to", len(rows) + 1, where)
                 to = None if to is None else min(to, len(rows))
                 if to is None:
                     raise OpsError(f"{where}: needs to, a position from 1 to {len(rows)}")
@@ -917,7 +928,7 @@ def _range_row(
     at = _whole(op.get("at"))
     if at is not None and (isinstance(at, bool) or not isinstance(at, int) or at < 0):
         raise OpsError(f"{where}: {_at_error(len(rows))}")
-    at = at if at and at <= len(rows) + 1 else len(rows) + 1  # 0 or too far: append
+    at = _first_or_last(at, len(rows))
     label = op.get("label")
     if label is not None and not isinstance(label, str):
         raise OpsError(f"{where}: label must be text")

@@ -79,8 +79,22 @@ def without(*names: str, **fields: Any) -> dict[str, Any]:
     return {k: v for k, v in answer(**fields).items() if k not in names}
 
 
-def nulls(raw: dict[str, Any]) -> tuple[str, ...]:
-    """The numbers ``raw`` gives as null: unread, so the regexes' stand (#1787)."""
+def nulls(raw: dict[str, Any], read: Intent | None = None) -> tuple[str, ...]:
+    """The numbers ``raw`` gives as null: unread, so the regexes' stand (#1787), when its
+    reading ``read`` has no number or range at all; once it has one, none (#1749)."""
+    if read is not None and any(
+        n is not None
+        for n in (
+            read.target_seconds,
+            read.length_change,
+            read.cut_seconds,
+            read.change_factor,
+            read.clip_seconds,
+            read.keep_range,
+            read.cut_range,
+        )
+    ):
+        return ()
     return tuple(sorted(n for n in intent_reader.UNREAD_NULL if n in raw and raw[n] is None))
 
 
@@ -227,7 +241,7 @@ INVALID = [
 
 @pytest.mark.parametrize(("raw", "want"), PARSED)
 def test_a_valid_reply_is_an_intent(raw: dict[str, Any], want: Intent) -> None:
-    assert parse(raw) == dataclasses.replace(want, unread=nulls(raw))
+    assert parse(raw) == dataclasses.replace(want, unread=nulls(raw, want))
 
 
 @pytest.mark.parametrize("raw", INVALID)
@@ -428,11 +442,11 @@ MERGED = [
     (Intent(target_seconds=120), Intent(length_change=30), Intent(length_change=30)),
     (Intent(), Intent(target_seconds=279.5, length_change=30), Intent(length_change=30)),
     (Intent(length_change=30), Intent(edit=True), Intent(edit=True)),
-    # ... the regexes' where its reply left the change out, still over the model's length
+    # ... the regexes' where a reply with no number left the change out (#1749)
     (
         Intent(length_change=30),
-        Intent(target_seconds=279.5, unread=UNREAD_CHANGE),
-        Intent(length_change=30),
+        Intent(edit=True, unread=UNREAD_CHANGE),
+        Intent(edit=True, length_change=30),
     ),
     # a cut of time: the model's, where it comes off too
     (
@@ -663,11 +677,107 @@ def test_the_model_unlocks_removal_only_without_an_english_trim(text: str, remov
     ],
 )
 def test_a_cut_range_the_model_read_blocks_its_removal(text: str) -> None:
-    """v4 read "cut out X to Y" as a removal; the model's range takes time off (#1787)."""
+    """v4 read "cut out X to Y" as a removal; the model's range takes time off (#1787), and the
+    regexes' removal no longer counts beside it either (#1462)."""
     model = Intent(edit=True, remove=True, cut_range=(60.0, 90.0), trims_time=True)
     merged = intent.merge(Intent.from_regex(text), model)
     assert merged.cut_range == (60.0, 90.0) and not merged.clear_model
-    assert merged.remove is Intent.from_regex(text).remove
+    assert merged.remove is False
+
+
+# -- the regexes are the fallback, frozen (#1749): beside a reading they only switch a flag on ---
+
+
+def test_a_null_beside_a_number_the_model_gave_is_none() -> None:
+    """#1749: the regexes read a statement of the length as a target; the model's clip length
+    with a null target is no target. Before, the null was unread and the regexes' 120 stood."""
+    text = "the video is 2 minutes long, make the first clip 30 s"
+    assert Intent.from_regex(text).target_seconds == 120
+    model = parse(answer(clip_seconds=30, edit=True))
+    assert model is not None and model.unread == ()
+    got = intent.merge(Intent.from_regex(text), model)
+    assert (got.target_seconds, got.clip_seconds, got.length_bound) == (None, 30, "about")
+
+
+def test_both_lengths_the_model_gave_stand() -> None:
+    """#1740: a clip's length and the whole video's in one message; the regexes read the clip."""
+    text = "make the first clip 30 seconds and the whole video 2 minutes"
+    got = merged(text, clip_seconds=30, target_seconds=120, edit=True)
+    assert (got.target_seconds, got.clip_seconds) == (120, 30)
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "bound"),
+    [("no shorter than a minute", 60, AT_LEAST), ("keep it under 90 seconds", 90, AT_MOST)],
+)
+def test_a_reply_with_no_number_still_keeps_the_regexes_length(
+    text: str, target: float, bound: str
+) -> None:
+    """The rescue the rule keeps (D6): a reply with no number at all leaves the regexes'."""
+    got = merged(text, edit=True)
+    assert (got.target_seconds, got.length_bound) == (target, bound)
+
+
+def test_the_regexes_switch_flags_on_beside_a_reading_with_numbers() -> None:
+    """A flag the model missed is still the regexes' (remove, output, dialogue)."""
+    text = "don't remove the intro, remove the outro, and make it 60 s"
+    assert Intent.from_regex(text).remove
+    assert merged(text, target_seconds=60, edit=True).remove
+    got = merged("add a fade between the clips and make it 60 s", target_seconds=60, edit=True)
+    assert got.output and got.target_seconds == 60
+    regex = Intent(dialogue=True, output=True, color=True, remove=True, advice=True)
+    got = intent.merge(regex, Intent(clip_seconds=5))
+    assert got.dialogue and got.output and got.color and got.remove and got.advice
+
+
+def test_a_part_the_regexes_read_does_not_stand_beside_the_models_numbers() -> None:
+    """#1807: "only" read as naming a part; the model's window names none."""
+    text = "make it only 2 to 3 minutes"
+    assert Intent.from_regex(text).names_part
+    got = merged(text, target_seconds=120, max_seconds=180, edit=True)
+    assert not got.names_part
+    assert (got.target_seconds, got.max_seconds, got.length_bound) == (120, 180, BETWEEN)
+
+
+def test_time_taken_off_goes_with_the_numbers() -> None:
+    """``trims_time`` is the model's once it gave a number; with none, the regexes' stands
+    ("trim it a bit" has no amount for the model to give)."""
+    regex = Intent(trims_time=True)
+    assert not intent.merge(regex, Intent(target_seconds=120, edit=True)).trims_time
+    assert intent.merge(regex, Intent(edit=True)).trims_time
+    got = intent.merge(regex, Intent(cut_seconds=20, trims_time=True))
+    assert got.trims_time and got.cut_seconds == 20
+
+
+@pytest.mark.parametrize(
+    ("text", "span"),
+    [
+        ("cut out 1:00 to 1:30", (60.0, 90.0)),
+        ("delete the section between 0:20 and 0:35", (20, 35)),
+    ],
+)
+def test_a_regex_removal_does_not_count_beside_a_range_the_model_read(
+    text: str, span: tuple[float, float]
+) -> None:
+    """#1462: the regexes read a removal; the model reads a range and no removal. Before, the
+    regexes' removal unlocked the removal guard."""
+    assert Intent.from_regex(text).remove
+    got = merged(text, range_action="cut", range_from=span[0], range_to=span[1], edit=True)
+    assert got.cut_range == span and got.remove is False
+    # a clear the regexes read does not count beside a range either
+    got = intent.merge(Intent(clear=True, remove=True), Intent(keep_range=(60.0, 90.0)))
+    assert not (got.clear or got.remove or got.clear_model)
+
+
+def test_a_removal_beside_a_range_does_not_count_either() -> None:
+    """The known cost of the range veto (measured in intent_eval, kept by the owner's rule):
+    a message that asks for a removal and a range cut loses its removal, the regexes' and the
+    model's alike."""
+    text = "remove clip 2 and cut 1:00 to 1:30"
+    assert Intent.from_regex(text).remove
+    fields = {"range_action": "cut", "range_from": 60, "range_to": 90, "remove": True}
+    got = merged(text, edit=True, **fields)
+    assert got.cut_range == (60, 90) and got.remove is False
 
 
 @pytest.mark.parametrize(
@@ -693,7 +803,7 @@ def test_a_question_asks_an_edit_as_the_merge_reads_it(
 def test_a_schema_provider_gets_the_schema_and_only_the_message() -> None:
     fake = FakeProvider([reply(target_seconds=90, edit=True)])
     got = IntentReader(fake).read("mach daraus ein 90-Sekunden-Video")
-    assert got == Intent(target_seconds=90.0, edit=True, unread=nulls(answer(target_seconds=90)))
+    assert got == Intent(target_seconds=90.0, edit=True)  # a number given: its nulls are none
     (sent,) = fake.requests
     assert sent["schema"] == SCHEMA and sent["tools"] is None
     assert sent["messages"] == [
@@ -1175,11 +1285,31 @@ def test_the_models_change_stands_where_the_regexes_set_it_aside(text: str) -> N
     assert intent.merge(Intent.from_regex(text), Intent(edit=True)).length_change is None
 
 
-def test_30_s_longer_keeps_its_change_when_the_reply_left_the_change_out() -> None:
+def test_a_change_left_out_is_none_beside_a_number_the_reply_gave() -> None:
+    """#1749: a reply with a number gives its numbers whole, so a change it left out is none and
+    its length stands (before, the regexes' 30 s change took the length's place). A reply with
+    no number that left the change out keeps the regexes' change."""
     regex = Intent.from_regex("make it 30 s longer")
-    reading = Intent(target_seconds=279.5, edit=True, unread=("change_seconds",))
-    merged = intent.merge(regex, reading)
+    model = parse(without("change_seconds", target_seconds=279.5, edit=True))
+    assert model is not None and "change_seconds" not in model.unread
+    merged = intent.merge(regex, model)
+    assert merged.target_seconds == 279.5 and merged.length_change is None
+    model = parse(without("change_seconds", edit=True))
+    assert model is not None and "change_seconds" in model.unread
+    merged = intent.merge(regex, model)
     assert merged.target_seconds is None and merged.length_change == 30
+
+
+def test_a_number_left_out_beside_a_number_given_is_none() -> None:
+    """#1749 on a provider that drops nulls: only the clip length given, the target left out."""
+    text = "the video is 2 minutes long, make the first clip 30 s"
+    reply = {"v": INTENT_VERSION, "clip_seconds": 30, "edit": True}
+    model = parse(reply)
+    assert model is not None
+    assert {"target_seconds", "range_action", "range_from"}.isdisjoint(model.unread)
+    assert {"pauses", "length_bound", "remove"} <= set(model.unread)  # choices and flags stay
+    got = intent.merge(Intent.from_regex(text), model)
+    assert (got.target_seconds, got.clip_seconds) == (None, 30)
 
 
 @pytest.mark.parametrize(

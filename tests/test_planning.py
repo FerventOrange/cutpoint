@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 import cutpoint
-from conftest import media_info, write
+from conftest import media_info, stamp_manifest, write
 from cutpoint import boundaries, clips, config, extend, folders, jsonout, planning
 from cutpoint.encode import OutputFormat
 from cutpoint.events.tails import EventTailSettings
@@ -1070,16 +1070,18 @@ def test_replace_plan_replaces_only_what_an_earlier_run_made(tmp_path, mode):
     )
     for n in ("001_a.mp4", "001_a.srt", "002_b.mp4", "050_mine.mp4", "050_mine.srt", "notes.txt"):
         write(out / n, n)
-    write(out / ".003_c.part.mp4", "leftover of a hard-killed run")
+    stamp_manifest(out)
+    write(out / ".003_c.part.mp4", "a leftover of a hard-killed run, or the user's")
+    write(out / "003_c.srt", "the user's")
     src = write(tmp_path / "footage.mp4", "source")
     plan = planning.replace_plan(
         out, ["001_a.mp4", "003_c.mp4"], _keys(src), clip_sources=MODES[mode](_keys(src))
     )
     # 002_b is not written again: the new manifest.json no longer lists it, so it goes too
-    assert sorted(plan.replace) == [".003_c.part.mp4", "001_a.mp4", "001_a.srt", "002_b.mp4"]
+    assert sorted(plan.replace) == ["001_a.mp4", "001_a.srt", "002_b.mp4"]
     assert plan.kept == ["050_mine.mp4"] and plan.kept_sources == []
     assert plan.had_manifest is True and plan.renamed == {}
-    assert plan.protected_srts == {config.path_key("050_mine.srt", out)}
+    assert plan.protected_srts == {config.path_key("003_c.srt", out)}
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -1088,6 +1090,7 @@ def test_replace_plan_never_replaces_a_source_in_the_folder(tmp_path, mode):
     listed_src = write(out / "002_b.mp4", "a listed clip used as a source")
     src = write(out / "footage.mp4", "source")
     write(out / "001_a.mp4", "old")
+    stamp_manifest(out)
     keys = _keys(src, listed_src)
     plan = planning.replace_plan(out, ["001_a.mp4"], keys, clip_sources=MODES[mode](keys))
     assert plan.replace == ["001_a.mp4"]
@@ -1097,25 +1100,10 @@ def test_replace_plan_never_replaces_a_source_in_the_folder(tmp_path, mode):
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_replace_plan_keeps_a_clip_renamed_in_case_only(tmp_path, mode, case_insensitive):
-    """The manifest lists 001_Joke; review renamed it 001_joke. On a case-insensitive file
-    system the listed name finds it, but it stays (kept, with its .srt) unless the run writes
-    its clip again; then it goes under the spelling on disk, .srt included."""
-    out = _clips_folder(tmp_path, [{"file": "001_Joke.mp4", "srt": "001_Joke.srt"}])
-    write(out / "001_joke.mp4", "renamed")
-    write(out / "001_joke.srt", "its subtitles")
-    case_insensitive(out)
-    clip_sources = MODES[mode](set())
-    plan = planning.replace_plan(out, ["001_b.mp4"], set(), clip_sources=clip_sources)
-    assert plan.replace == [] and plan.kept == ["001_joke.mp4"]
-    plan = planning.replace_plan(out, ["001_Joke.mp4"], set(), clip_sources=clip_sources)
-    assert sorted(plan.replace) == ["001_joke.mp4", "001_joke.srt"] and plan.kept == []
-
-
-@pytest.mark.parametrize("mode", MODES)
 def test_replace_plan_names_a_clip_renamed_during_review(tmp_path, mode):
     out = _clips_folder(tmp_path, [{"file": "001_a.mp4", "size": 7}])
     write(out / "099_mine.mp4", "renamed")  # 7 bytes, and 001_a.mp4 is gone
+    stamp_manifest(out)
     plan = planning.replace_plan(out, ["001_b.mp4"], set(), clip_sources=MODES[mode](set()))
     assert plan.kept == ["099_mine.mp4"] and plan.renamed == {"099_mine.mp4": "001_a.mp4"}
 
@@ -1124,27 +1112,28 @@ def test_replace_plan_names_a_clip_renamed_during_review(tmp_path, mode):
 def test_replace_plan_stops_before_replacing_what_cutpoint_did_not_make(tmp_path, mode):
     out = _clips_folder(tmp_path, [{"file": "001_a.mp4"}])
     write(out / "002_mine.mp4", "added by hand")
+    stamp_manifest(out)
     clip_sources = MODES[mode](set())
-    with pytest.raises(FileExistsError, match=r"Cannot replace 002_mine.mp4"):
+    with pytest.raises(FileExistsError, match=r"Cannot replace 002_mine.mp4 .*so it is yours"):
         planning.replace_plan(out, ["002_mine.mp4"], set(), clip_sources=clip_sources)
     write(out / "manifest.json", json.dumps({"generator": "another tool", "clips": []}))
-    with pytest.raises(FileExistsError, match="may not be one cutpoint wrote"):
+    with pytest.raises(FileExistsError, match="Cutpoint cannot tell that they are its own"):
         planning.replace_plan(out, ["001_a.mp4"], set(), clip_sources=clip_sources)
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_replace_plan_without_a_manifest_keeps_all_but_leftovers(tmp_path, mode, caplog):
+def test_replace_plan_without_a_manifest_keeps_all(tmp_path, mode, caplog):
     out = _clips_folder(tmp_path, None)
-    for n in ("001_a.mp4", "001_a.srt"):
+    for n in ("001_a.mp4", "001_a.srt", "002_b.srt"):
         write(out / n, n)
     write(out / ".001_a.part.mp4", "leftover")
     clip_sources = MODES[mode](set())
     plan = planning.replace_plan(out, ["002_b.mp4"], set(), clip_sources=clip_sources)
-    assert plan.replace == [".001_a.part.mp4"] and plan.kept == ["001_a.mp4"]
+    assert plan.replace == [] and plan.kept == ["001_a.mp4"]
     assert plan.had_manifest is False
-    assert plan.protected_srts == {config.path_key("001_a.srt", out)}
+    assert plan.protected_srts == {config.path_key("002_b.srt", out)}
     assert "has no readable manifest.json" in caplog.text
-    with pytest.raises(FileExistsError, match=r"no readable manifest.json"):
+    with pytest.raises(FileExistsError, match=r"Cannot replace 001_a.mp4 .*so it is yours"):
         planning.replace_plan(out, ["001_a.mp4"], set(), clip_sources=clip_sources)
 
 
@@ -1161,6 +1150,7 @@ def test_replace_plan_names_a_source_of_the_clips_as_one_only_in_extend(tmp_path
     this run, it is protected no further than clips --force protects it."""
     out = _clips_folder(tmp_path, [{"file": "001_a.mp4"}])
     other = write(out / "other.mp4", "source of a clip not re-exported")
+    stamp_manifest(out)
     as_clips = planning.replace_plan(out, ["001_a.mp4"], set())
     assert as_clips.kept == ["other.mp4"] and as_clips.kept_sources == []
     as_extend = planning.replace_plan(out, ["001_a.mp4"], set(), clip_sources=_keys(other))
@@ -1179,7 +1169,7 @@ def test_warn_kept_warns_kept_sources_and_kept_clips(tmp_path, caplog, capsys):
         f"Kept footage.mp4 in {out.absolute()}: a source of these clips is never replaced; {hint}"
     )
     clips_msg = (
-        f"Kept 099_mine.mp4 in {out.absolute()}: cutpoint exported 099_mine.mp4 as 001_a.mp4 "
+        f"Kept 099_mine.mp4 in {out.absolute()}: Cutpoint exported 099_mine.mp4 as 001_a.mp4 "
         f"(renamed during review); {hint}"
     )
     assert caplog.messages == [sources_msg, clips_msg]

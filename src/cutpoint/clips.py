@@ -2081,10 +2081,6 @@ def export_clips(
             ),
             no_srt=no_srt,
         )
-        # what the swap would refuse, before any encoding
-        srts = [Path(p.name).with_suffix(".srt").name for p in plans if p.name not in no_srt]
-        srts = [n for n in srts if path_key(n, out_dir) not in replaced.protected_srts]
-        folders.check_own_files(out_dir, [*(p.name for p in plans), *srts])
         if work != out_dir and not temporary:
             folders.record_plan(work, replaced.stamps, replaced.absent)
         _level_and_grade(planned, setup, options, out_dir, force)
@@ -2111,7 +2107,7 @@ def export_clips(
             edges=setup.edges,
         )
         if work != out_dir:  # staged, not exported into directly
-            folders.swap_in(work, out_dir, [*replaced.replace, MANIFEST], replaced.stamps)
+            folders.swap_in(work, out_dir, [*replaced.replace, MANIFEST])
     warn_kept(
         out_dir,
         replaced,
