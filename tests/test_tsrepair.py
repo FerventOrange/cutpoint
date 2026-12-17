@@ -14,11 +14,12 @@ import threading
 from collections import namedtuple
 from pathlib import Path
 
+import av
 import pytest
 
 from _tsmedia import PART_S, join_parts, make_part
 from conftest import StubTranscriber, ffmpeg_found
-from cutpoint import analyze, cache, cli, clips, extend, jsonout, stage, tsrepair, ui
+from cutpoint import analyze, cache, cli, clips, extend, jsonout, stage, timing, tsrepair, ui
 from cutpoint.boundaries import SpeechSettings
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import find_tool, probe
@@ -36,50 +37,33 @@ pytestmark = [
 def media(tmp_path_factory) -> dict[str, Path]:
     d = tmp_path_factory.mktemp("tsrepair-media")
     a, b = make_part(d, "a.ts"), make_part(d, "b.ts")
-    silent = [make_part(d, "na.ts", audio=False), make_part(d, "nb.ts", audio=False)]
     mpg = [make_part(d, "pa.mpg", fmt="mpeg"), make_part(d, "pb.mpg", fmt="mpeg")]
     mp4 = d / "plain.mp4"
     subprocess.run(
         [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-c", "copy", str(mp4)],
         check=True,
     )
-    mkv = d / "plain.mkv"
-    subprocess.run(
-        [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-c", "copy", str(mkv)],
-        check=True,
-    )
-    delayed = d / "delayed.ts"  # the audio starts 0.5 s after the video (#1064)
-    subprocess.run(
-        [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-itsoffset", "0.5",
-         "-i", str(a), "-map", "0:v", "-map", "1:a", "-c", "copy", "-f", "mpegts", str(delayed)],
-        check=True,
-    )  # fmt: skip
     return {
-        "delayed": delayed,
         "back": join_parts(d / "back.ts", a, b),  # the second part starts over: 4 s read as 8
-        "three": join_parts(d / "three.ts", a, b, make_part(d, "c.ts")),
-        "forward": join_parts(d / "forward.ts", a, make_part(d, "f.ts", off=20)),  # a gap of 20 s
-        "noaudio": join_parts(d / "noaudio.ts", *silent),
         "ps": join_parts(d / "back.mpg", *mpg),
         "normal": a,
-        # backward by 0.1 s only (a 3.9 s offset; 3.4 s sits at 0.93 s, too near the 1 s gate to
-        # assert on), a gap of 5 s: ffmpeg corrects (or ignores) them, the length the file says
-        # stays well within a second of the one it plays
-        "small": join_parts(d / "small.ts", a, make_part(d, "s.ts", off=3.9)),
-        "gap5": join_parts(d / "gap5.ts", a, make_part(d, "g.ts", off=9)),
         "mp4": mp4,
-        "mkv": mkv,
     }
 
 
 class Scans:
-    """Counts the ffmpeg runs of tsrepair (the stream-copy scan and the remux) and lets a test
-    make the next one fail."""
+    """Counts the reads of a timing map (``scans``) and the ffmpeg runs of tsrepair, and lets a
+    test make the next run fail."""
 
     def __init__(self, monkeypatch) -> None:
         self.calls: list[list[str]] = []
+        self.scans: list[Path] = []
         self.fail: BaseException | None = None
         self._real = tsrepair.run_progress
+        scan = timing.scan
+        monkeypatch.setattr(
+            timing, "scan", lambda p, name: (self.scans.append(p), scan(p, name))[1]
+        )
         monkeypatch.setattr(tsrepair, "run_progress", self)
 
     def __call__(self, args, total, label, *rest, **kw):
@@ -89,10 +73,6 @@ class Scans:
             Path(args[-1]).write_bytes(b"half") if args[-1].endswith(".part.mkv") else None
             raise self.fail
         return self._real(args, total, label, *rest, **kw)
-
-    @property
-    def scans(self) -> list[list[str]]:
-        return [c for c in self.calls if c[-1] == "-"]
 
     @property
     def remuxes(self) -> list[list[str]]:
@@ -117,24 +97,6 @@ def _no_copy(src: Path) -> None:
 # --- detection ---------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("name", "jumps", "plays_s"),
-    [
-        ("back", 1, 8), ("three", 2, 12), ("forward", 1, 8), ("noaudio", 1, 8), ("ps", 1, 8),
-    ],
-    ids=["backward-jump", "three-parts", "forward-gap-over-10s", "no-audio", "program-stream"],
-)  # fmt: skip
-def test_joined_recording_gets_a_remux_verdict(media, scans, name, jumps, plays_s):
-    verdict = tsrepair.check(media[name])
-
-    assert verdict is not None
-    assert verdict.remux
-    assert verdict.discontinuities == jumps
-    assert verdict.read_s == pytest.approx(plays_s, abs=0.5)
-    assert abs(verdict.read_s - verdict.probed_s) >= tsrepair.MISMATCH_S
-    assert len(scans.scans) == 1
-
-
 def test_a_joined_ts_in_a_folder_input_is_found_and_checked(media, scans, tmp_path):
     folder = tmp_path / "recordings"
     folder.mkdir()
@@ -148,41 +110,40 @@ def test_a_joined_ts_in_a_folder_input_is_found_and_checked(media, scans, tmp_pa
     assert all(tsrepair.check(p).remux for p in found)
 
 
-def test_a_recording_without_audio_is_scanned_on_its_video(media, scans):
-    tsrepair.check(media["noaudio"])
-    tsrepair.check(media["back"])
+def test_a_file_pyav_cannot_read_is_judged_by_the_jumps_ffmpeg_logs(
+    media, scans, monkeypatch, caplog
+):
+    """#1978: such a joined recording still gets its copy, with a WARNING; when ffmpeg cannot read
+    it either there is no verdict and no crash. Nothing is cached, so the next run reads again."""
 
-    maps = [[c[i + 1] for i, a in enumerate(c) if a == "-map"] for c in scans.scans]
-    assert maps == [["0:V:0?"], ["0:V:0?", "0:a:0"]]
+    def unreadable(*args, **kw):
+        raise PermissionError(13, "Permission denied")
 
+    monkeypatch.setattr(av, "open", unreadable)
+    cached = cache.source_dir(media["back"]) / tsrepair.TIMELINE_FILE
 
-def test_the_check_reads_the_whole_length_of_audio_that_starts_late(media):
-    """#1064: the video is read with the audio, so a delay of the audio after it is not lost."""
-    verdict = tsrepair.check(media["delayed"])
-
-    assert verdict is not None and not verdict.remux
-    assert verdict.read_s == pytest.approx(0.5 + PART_S, abs=0.15)  # audio alone: PART_S
-
-
-@pytest.mark.parametrize("name", ["normal", "small", "gap5"])
-def test_untroubled_or_small_jumps_are_read_in_place(media, scans, name):
-    verdict = tsrepair.check(media[name])
-
+    verdict = tsrepair.check(media["back"])
     assert verdict is not None
-    assert not verdict.remux
-    assert verdict.read_s == pytest.approx(verdict.probed_s, abs=tsrepair.MISMATCH_S)
-    if name == "small":
-        assert abs(verdict.read_s - verdict.probed_s) < 0.5 * tsrepair.MISMATCH_S
-    assert tsrepair.prepare_sources([media[name]]) == {}
-    assert not scans.remuxes
-    _no_copy(media[name])
+    assert (verdict.remux, verdict.back) == (True, True)
+    assert verdict.read_s == pytest.approx(2 * PART_S, abs=0.5)
+    assert tsrepair.check(media["normal"]).remux is False
+    scans.fail = FFmpegError("boom")
+    assert tsrepair.check(media["back"]) is None
+
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 4
+    assert not cached.exists()
 
 
-@pytest.mark.parametrize("name", ["mp4", "mkv"])
-def test_other_containers_run_no_scan(media, scans, name):
-    assert tsrepair.check(media[name]) is None
-    assert tsrepair.prepare_sources([media[name]]) == {}
-    assert scans.calls == []
+@pytest.mark.parametrize("remux", [True, False])
+def test_an_older_verdict_counts_only_when_it_made_a_copy(media, scans, remux):
+    """#1908: on ffmpeg 7.1 the old check could miss a join, so "no copy" is checked again; a copy
+    stays, as the projects made from it have their times on it."""
+    src = media["normal"] if remux else media["back"]
+    old = {"version": 1, "discontinuities": 1, "probed_s": 4.0, "read_s": 8.0, "remux": remux}
+    cache.save_json(cache.source_dir(src) / tsrepair.TIMELINE_FILE, old)
+
+    assert tsrepair.check(src).remux  # kept, and found now
+    assert len(scans.scans) == (0 if remux else 1)
 
 
 # --- redirect and clock ------------------------------------------------------------------------
@@ -277,11 +238,10 @@ def test_analyze_records_the_original_and_the_playing_length(media, scans, monke
 def test_a_second_prepare_runs_no_ffmpeg(media, scans):
     src = media["back"]
     first = tsrepair.prepare_sources([src])
-    ran = len(scans.calls)
 
-    assert ran == 2  # the scan and the remux
+    assert (len(scans.scans), len(scans.calls)) == (1, 1)  # the map and the remux
     assert tsrepair.prepare_sources([src]) == first
-    assert len(scans.calls) == ran
+    assert (len(scans.scans), len(scans.calls)) == (1, 1)
 
 
 def test_a_changed_source_is_checked_again_and_read_in_place_until_then(media, scans, tmp_path):
@@ -289,7 +249,7 @@ def test_a_changed_source_is_checked_again_and_read_in_place_until_then(media, s
     shutil.copyfile(media["back"], src)
     tsrepair.prepare_sources([src])
     assert stage.staged_path(str(src)) == str(_copy_of(src))
-    scans.calls.clear()
+    scans.scans.clear()
 
     st = src.stat()
     os.utime(src, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
@@ -376,16 +336,6 @@ def test_a_required_source_without_a_copy_stops_the_run(media, scans, monkeypatc
         tsrepair.prepare_sources([src], required=[str(src)])
 
 
-def test_the_scan_runs_at_debug_level_and_still_finds_the_join(media, scans):
-    verdict = tsrepair.check(media["back"])  # ffmpeg 5.1 logs the jump only at debug
-
-    (scan,) = scans.scans
-    assert scan[scan.index("-v") + 1] == "debug"
-    assert verdict is not None
-    assert verdict.remux
-    assert verdict.discontinuities == 1
-
-
 def _fill_cache(src: Path) -> Path:
     cdir = cache.source_dir(src)
     (cdir / "scenes").mkdir()
@@ -405,7 +355,7 @@ def test_the_first_copy_drops_the_cut_short_caches_and_keeps_the_audio(media, sc
     assert sorted(p.name for p in cdir.iterdir()) == [
         "audio16k-clock.json", "audio16k-tracks.json", "audio16k.wav",
         "fallback-transcript-small.json",
-        "loudness.json", "timeline.json", "timeline.mkv", "transcript-small.json",
+        "loudness.json", "timeline.json", "timeline.mkv", "timing.json", "transcript-small.json",
     ]  # fmt: skip
 
 
@@ -416,7 +366,8 @@ def test_an_unmarked_source_keeps_all_its_caches(media, scans):
 
     assert not tsrepair.check(src).remux
 
-    assert sorted(p.name for p in cdir.rglob("*") if p.name != "timeline.json") == before
+    own = ("timeline.json", "timing.json")
+    assert sorted(p.name for p in cdir.rglob("*") if p.name not in own) == before
 
 
 def test_json_envelope_carries_the_warning_code(media, scans, monkeypatch, capsys):

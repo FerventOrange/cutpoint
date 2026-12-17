@@ -17,6 +17,7 @@ classifiers = [
 # uv.lock, cannot pick up a breaking release; uv.lock pins the exact versions for a clone.
 dependencies = [
     "faster-whisper>=1.2.1,<2",
+    "av==19.0.2",  # PyAV: the timing map; exact, as its ffmpeg libraries decide what is read (#1978)
     "scenedetect>=0.7.2,<1",
     "opencv-python>=5.0.0.93,<6",
     "numpy>=2.5.4,<3",
