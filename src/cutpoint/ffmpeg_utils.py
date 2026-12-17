@@ -951,14 +951,19 @@ class ClipWindow(NamedTuple):
 
 
 def clip_window(
-    info: MediaInfo, start: float, dur: float, tracks: Sequence[int], video: bool = True
+    info: MediaInfo,
+    start: float,
+    dur: float,
+    tracks: Sequence[int],
+    video: bool = True,
+    digits: int = 3,
 ) -> ClipWindow:
     """How to read ``dur`` s from ``start`` of ``info``, of which the audio ``tracks`` are used,
-    and the picture if ``video``: a plain seek, but by the file's own timestamps when an audio
+    and the picture if ``video``, seeking to ``digits`` decimals: a plain seek, but by the file's own timestamps when an audio
     track of an MPEG-TS/PS is left out and no stream in use starts as early as the file. ffmpeg
     puts such a seek up to 1.4 s off, by version (#1968). Only then, as ffmpeg does not follow a
     jump of the timestamps with ``-copyts``, which holds for every input of the command."""
-    plain = ClipWindow(["-ss", f"{start:.3f}", "-t", f"{dur:.3f}"])
+    plain = ClipWindow(["-ss", f"{start:.{digits}f}", "-t", f"{dur:.3f}"])
     if not ts_clock(info) or len(tracks) == info.audio_streams:
         return plain
     starts = [*(info.astarts[i] for i in tracks), *([info.vstart] if video else [])]
@@ -966,7 +971,7 @@ def clip_window(
         return plain
     first = max(0.0, start - (PLACE_LEAD_S if video else PLACE_SLACK_S))
     length = start - first + dur + PLACE_SLACK_S
-    pts = f"PTS-({info.fstart + round(start, 3):.6f})/TB"
+    pts = f"PTS-({info.fstart + round(start, digits):.6f})/TB"
     # No picture is dropped: ``fps`` takes the last one at 0, the one shown when the clip starts,
     # and the first one after the clip is held when there is no other. ``tpad`` repeats the last
     # one of the source once, as ``fps`` gives none when all are at 0.

@@ -1145,10 +1145,12 @@ def _render(src: Path, out: Path, start: float, end: float, **kw) -> dict:
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize("ends", [(4.0,), (4.0, 3.0)], ids=["one track", "two tracks"])
 @pytest.mark.parametrize(("fade", "peaks"), [(0.0, ""), (0.25, PEAKS)])
-def test_a_360_clip_after_the_sound_is_silent(source, tmp_path, runs, fade, peaks):
+def test_a_360_clip_after_the_sound_is_silent(source, tmp_path, runs, ends, fade, peaks):
     out = tmp_path / "clip.mp4"
-    rec = _render(source("mp4", (0.0, 4.0)), out, *CLIP, audio_fade=fade, peaks=peaks)
+    src = source("mp4", *((0.0, end) for end in ends))
+    rec = _render(src, out, *CLIP, audio_fade=fade, peaks=peaks)
     assert rec["read_error"] is None
     _check_silent(out, 2.0)
     assert len(runs) == 2
@@ -1164,6 +1166,36 @@ def test_a_360_clip_with_unreadable_sound_is_silent_with_a_warning(
     src, out = _damage(source("mp4", (0.0, LENGTH)), *where), tmp_path / "clip.mp4"
     assert unread(lambda: _render(src, out, *CLIP)) == [_unread_warning("clip.mp4", src)]
     _check_silent(out, 2.0)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("track", [0, 1])
+def test_unreadable_sound_on_any_track_of_a_360_recording_is_warned_about(
+    source, tmp_path, runs, unread, track
+):
+    spans = [(0.0, 4.0), (0.0, 4.0)]
+    spans[track] = (0.0, LENGTH)
+    src, out = _damage(source("mp4", *spans), track=track), tmp_path / "clip.mp4"
+    assert unread(lambda: _render(src, out, *CLIP)) == [_unread_warning("clip.mp4", src)]
+    _check_silent(out, 2.0)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("track", [0, 1])
+def test_a_damaged_track_beside_a_healthy_one_stops_a_360_export_as_a_flat_one(
+    source, tmp_path, runs, unread, track
+):
+    src = _damage(source("mp4", (0.0, LENGTH), (0.0, LENGTH)), track=track)
+    out = tmp_path / "clip.mp4"
+
+    def stops():
+        for export in (_export, lambda src, out: _render(src, out, *CLIP)):
+            with pytest.raises(FFmpegError):
+                export(src, out)
+
+    assert unread(stops) == []
+    assert [encode.SILENCE in r for r in runs] == [False, False]  # no clip with silence
+    assert not out.exists()
 
 
 @needs_ffmpeg
@@ -1205,7 +1237,7 @@ def test_empty_audio_is_not_a_failure_of_the_360_gpu_decoder(monkeypatch, tmp_pa
 
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     monkeypatch.setattr(render, "gpu_pass_for", lambda _p: decoder)
-    monkeypatch.setattr(render, "has_sound", lambda *_a: False)
+    monkeypatch.setattr(encode, "has_sound", lambda *_a, **_k: False)
     monkeypatch.setattr(render, "run", run)
     monkeypatch.setattr(render, "probe", lambda p: media_info(Path(p), duration=2.0))
     caplog.set_level("WARNING")

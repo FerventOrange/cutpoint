@@ -971,19 +971,27 @@ def _source_audio(
     audio_fade: float,
     peaks: str,
     tracks: tuple[int, ...] | None = None,
+    *,
+    input_idx: int = 0,
+    digits: int = 3,
+    video: bool = True,
 ) -> tuple[list[str], str]:
     """The input arguments and the audio graph of a clip with the source's audio, of ``tracks``
-    (None: all it mixes). They may hold ``-copyts`` (:func:`~cutpoint.ffmpeg_utils.clip_window`):
-    the video then needs the filters of that window too."""
+    (None: all it mixes). A 360 render reads the audio after its video inputs: ``input_idx`` is
+    the place of the first input given here, ``digits`` the decimals of its seek, ``video`` whether
+    the same input's picture is read. The arguments may hold ``-copyts``
+    (:func:`~cutpoint.ffmpeg_utils.clip_window`): each video input then needs the filters of that
+    window too."""
     dur = end - start
     audio = None if info.audio_duration is None else min(end, info.audio_duration) - start
     # several tracks are summed (e.g. ShadowPlay game + mic), duplicates left out, each on the
     # clock first so a track that starts later keeps its delay (mix_head, #1724)
     if tracks is None:
         tracks = _clip_tracks(src, info, start, end)
-    window = clip_window(info, start, dur, tracks)
+    window = clip_window(info, start, dur, tracks, video, digits)
     chain = _audio_chain(dur, audio_fade, audio, peaks)
-    return [*window.seek, "-i", str(src)], f"{mix_head(tracks, place=window.audio)}{chain}[a]"
+    head = mix_head(tracks, input_idx, place=window.audio)
+    return [*window.seek, "-i", str(src)], f"{head}{chain}[a]"
 
 
 def _clip_tracks(src: Path, info: MediaInfo, start: float, end: float) -> tuple[int, ...]:
@@ -1001,17 +1009,31 @@ def _known_tracks(src: Path, tracks: tuple[int, ...]) -> tuple[int, ...]:
 
 
 def _heard(
-    src: Path, info: MediaInfo, start: float, end: float, audio_fade: float, peaks: str
+    src: Path,
+    info: MediaInfo,
+    start: float,
+    end: float,
+    audio_fade: float,
+    peaks: str,
+    *,
+    digits: int = 3,
+    video: bool = True,
 ) -> bool:
     """Whether a clip may have sound in its range. Each track is read on its own, as ffmpeg fails
     on all of them when it cannot read one. Not looked for (True) in an MPEG-TS/PS with several
-    tracks, unless placed by its timestamps: ffmpeg places a track read alone elsewhere."""
+    tracks, unless placed by its timestamps: ffmpeg places a track read alone elsewhere.
+    ``digits`` as in :func:`_source_audio`, ``video`` as in :func:`has_sound`."""
     tracks = _clip_tracks(src, info, start, end)
-    placed = clip_window(info, start, end - start, tracks).video
+    placed = clip_window(info, start, end - start, tracks, video).audio
     if info.audio_streams > 1 and ts_clock(info) and not placed:
         return True
     return any(
-        has_sound(*_source_audio(src, info, start, end, audio_fade, peaks, (i,)), video=True)
+        has_sound(
+            *_source_audio(
+                src, info, start, end, audio_fade, peaks, (i,), digits=digits, video=video
+            ),
+            video=video,
+        )
         for i in tracks
     )
 

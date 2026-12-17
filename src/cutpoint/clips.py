@@ -1323,21 +1323,17 @@ def peak_filters(plans: list[ClipPlan], preset: str) -> tuple[list[str], list[fl
 
     Each clip's span of its source is measured with the tracks the export mixes, then again
     through its gain and compressor for the makeup (:func:`~cutpoint.encode.plan_makeup`).
-    360 clips are rendered by the 360 exporter, which maps the first audio track only: that
-    track is measured and filtered like a flat clip's.
+    360 clips have the same mix, so they are measured like flat ones.
     """
     none: list[float | None] = [None] * len(plans)
     if preset == "off":
         return [""] * len(plans), none
 
-    def tracks(p: ClipPlan) -> int:  # the 360 exporter maps the first track only
-        return min(p.info.audio_streams, 1) if p.pano else p.info.audio_streams
-
     def measure(i: int, chain: str) -> list[float]:
         p = plans[i]
-        return clip_momentary(p.src, tracks(p), p.start, p.end - p.start, chain)
+        return clip_momentary(p.src, p.info.audio_streams, p.start, p.end - p.start, chain)
 
-    for p in {(q.src, q.info.audio_streams) for q in plans if not q.pano}:
+    for p in {(q.src, q.info.audio_streams) for q in plans}:
         export_tracks(*p)  # compared once here, not by the measuring threads
     plan = plan_set(preset, measure, [p.end - p.start for p in plans], [True] * len(plans))
     if plan is None:
