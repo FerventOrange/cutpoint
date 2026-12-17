@@ -2506,7 +2506,9 @@ sequence row by its `id` from `sequence show`. The ops:
   `at_most`: never over the length; `at_least`: never under it, up to 0.5 s or 3% over.
   It keeps the best-scoring clips that fit: when the cut is more than about 25% of the edit, or shortening alone cannot reach the length, it removes
   clips (the line says `removed N clips, keeping the best that fit`), then shortens the rest evenly by
-  free room, as `shorten` from `evenly`; dialogue stretches and events stay whole. When the edit is
+  free room, as `shorten` from `evenly`. A cut never falls inside a word, a dialogue stretch or an event; a clip
+  that stays keeps every dialogue stretch it plays whole, but may lose an event whole (a clip with five kills can
+  end before the fourth). When the edit is
   shorter, it lengthens clip ends within their room; it never adds moments. A clip `tighten` made
   is removed whole or kept whole, never piece by piece. Exact clips that are not tightened pieces
   and clips with sticky edges are never removed, and sticky edges are kept. It is an error
