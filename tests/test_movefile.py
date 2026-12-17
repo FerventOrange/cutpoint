@@ -1,5 +1,6 @@
 """``movefile.move_new``: a move never replaces a file and never loses one (design of the
-clips folder rule, step 1). Each way is forced by failing the system call before it."""
+clips folder rule, step 1). Each way is forced by failing the system call before it; the copy
+runs both into ``dst`` itself and, as on Windows, beside it (``copy-beside``)."""
 
 from __future__ import annotations
 
@@ -20,7 +21,8 @@ from cutpoint import cache, movefile
 from cutpoint.movefile import move_new
 
 MTIME = 1_700_000_001_123_456_700  # 100 ns steps, as NTFS has
-WAYS = ["rename", "link", "copy"]
+COPIES = ["copy", "copy-beside"]
+WAYS = ["rename", "link", *COPIES]
 
 
 def _fail(code: int):
@@ -31,15 +33,25 @@ def _fail(code: int):
 
 
 def _force(monkeypatch, way: str) -> None:
+    if way == "copy" and sys.platform == "win32":
+        pytest.skip("Windows always copies beside the new name")
     if way != "rename":
-        monkeypatch.setattr(movefile, "_rename_new", _fail(errno.EINVAL))
-    if way == "copy":
+        real = movefile._rename_new
+
+        def rename(a, b):  # the copy beside dst is still renamed onto it
+            if not str(a).endswith(".tmp"):
+                raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+            real(a, b)
+
+        monkeypatch.setattr(movefile, "_rename_new", rename)
+    if way in COPIES:
         monkeypatch.setattr(os, "link", _fail(errno.EPERM))
+        monkeypatch.setattr(movefile, "_BESIDE", way == "copy-beside")
 
 
 @pytest.fixture(params=WAYS)
 def way(request, monkeypatch) -> str:
-    if request.param == "rename" and sys.platform != "win32":
+    if request.param == "rename":
         real = movefile._rename_new
 
         def rename(src, dst):  # a disk without it would run another way unseen
@@ -51,6 +63,12 @@ def way(request, monkeypatch) -> str:
                 raise
 
         monkeypatch.setattr(movefile, "_rename_new", rename)
+    _force(monkeypatch, request.param)
+    return request.param
+
+
+@pytest.fixture(params=COPIES)
+def copy(request, monkeypatch) -> str:
     _force(monkeypatch, request.param)
     return request.param
 
@@ -67,6 +85,11 @@ def _is_whole(f: Path, like: os.stat_result) -> None:
     st = f.lstat()
     assert (st.st_size, st.st_mtime_ns) == (like.st_size, like.st_mtime_ns)
     assert f.read_bytes() == b"clip" * 1000
+
+
+def _written(dst: Path) -> Path:
+    """The name the copy writes to: ``dst``, or its temporary name beside it."""
+    return next(dst.parent.glob(f"{dst.name}.*.tmp"), dst)
 
 
 @pytest.mark.parametrize("name", ["new.mp4", "Größe_日本_🎬 é.mp4", "n" * 200 + ".mp4"])
@@ -107,33 +130,82 @@ def test_a_taken_name_is_refused(tmp_path, src, way, taken):
         assert not (tmp_path / "missing").exists()
     elif taken != "folder":
         assert there.read_text(encoding="utf-8") == "mine"
+    assert sorted(p.name for p in (tmp_path / "b").iterdir()) == [there.name]
 
 
 def test_a_name_taken_at_the_last_moment_is_refused(tmp_path, src, way, monkeypatch):
     """The file appears right before the system call: a check before it would have passed."""
     dst = tmp_path / "b" / "new.mp4"
-    owner, name = {
-        "rename": (movefile, "_rename_new"),
-        "link": (os, "link"),
-        "copy": (os, "open"),
+    calls = {
+        "rename": [(movefile, "_rename_new")],
+        "link": [(os, "link")],
+        "copy": [(os, "open")],
+        "copy-beside": [(movefile, "_rename_new")],
     }[way]
-    real = getattr(owner, name)
 
-    def late(*args, **kwargs):
-        if str(dst) in map(str, args) and not dst.exists():
-            with tempfile.TemporaryDirectory(dir=tmp_path) as folder:
-                write(Path(folder) / "mine", "mine").replace(dst)
-        return real(*args, **kwargs)
+    def late(real):
+        def call(*args, **kwargs):
+            # the copy's own call, not the forced failure before it
+            moving = str(args[0]) == str(src)
+            if (
+                str(dst) in map(str, args)
+                and moving == (way in ("rename", "link"))
+                and not os.path.lexists(dst)
+            ):
+                with tempfile.TemporaryDirectory(dir=tmp_path) as folder:
+                    write(Path(folder) / "mine", "mine").replace(dst)
+            return real(*args, **kwargs)
 
-    monkeypatch.setattr(owner, name, late)
+        return call
+
+    for owner, name in calls:
+        monkeypatch.setattr(owner, name, late(getattr(owner, name)))
     before = src.lstat()
     with pytest.raises(FileExistsError):
         move_new(src, dst)
     assert dst.read_text(encoding="utf-8") == "mine"
     _is_whole(src, before)
+    assert sorted(p.name for p in (tmp_path / "b").iterdir()) == ["new.mp4"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows renames with os.rename")
+@pytest.mark.parametrize("when", ["copy", "utime"])
+def test_a_file_put_at_the_new_name_during_the_copy_is_not_touched(
+    tmp_path, src, copy, monkeypatch, when
+):
+    """With the same size it once passed every check, got the moved file's time, and the
+    moved file was deleted."""
+    if when == "utime" and sys.platform == "win32":
+        pytest.skip("Windows sets the time by the name, which only this run uses")
+    dst = tmp_path / "b" / "new.mp4"
+    owner, name = (shutil, "copyfileobj") if when == "copy" else (os, "utime")
+    real = getattr(owner, name)
+    mine = write(tmp_path / "mine", b"MINE" * 1000)
+    os.utime(mine, ns=(MTIME, MTIME + 10**9))
+
+    def replaced(*args, **kwargs):
+        if when == "copy":
+            real(*args, **kwargs)
+        if mine.exists():
+            try:
+                mine.replace(_written(dst))
+            except PermissionError:
+                pytest.skip("an open file cannot be replaced here")
+        if when == "utime":
+            real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, replaced)
+    if real in os.supports_fd:  # the stand-in takes a descriptor too
+        monkeypatch.setattr(os, "supports_fd", {*os.supports_fd, replaced})
+    before = src.lstat()
+    with pytest.raises(FileExistsError, match="Replaced while it was copied"):
+        move_new(src, dst)
+    _is_whole(src, before)
+    theirs = _written(dst)
+    assert theirs.read_bytes() == b"MINE" * 1000
+    assert theirs.stat().st_mtime_ns == MTIME + 10**9
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="renameat2 is Linux only")
 @pytest.mark.parametrize(
     "code", [errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, None]
 )
@@ -142,9 +214,7 @@ def test_a_refused_or_missing_system_call_falls_back(tmp_path, src, monkeypatch,
         ctypes.set_errno(code)
         return -1
 
-    libc = (
-        SimpleNamespace() if code is None else SimpleNamespace(renameat2=refuse, renamex_np=refuse)
-    )
+    libc = SimpleNamespace() if code is None else SimpleNamespace(renameat2=refuse)
     monkeypatch.setattr(movefile.ctypes, "CDLL", lambda *_a, **_k: libc)
     before = src.lstat()
     move_new(src, tmp_path / "b" / "new.mp4")
@@ -169,7 +239,7 @@ def test_a_link_is_moved_itself_and_never_copied(tmp_path, src, way):
             os.link(link, tmp_path / "probe", follow_symlinks=False)
         except OSError:
             pytest.skip("links have no hard links here")
-    if way == "copy":
+    if way in COPIES:
         with pytest.raises(OSError, match="Cannot copy a link"):
             move_new(link, dst)
         assert link.is_symlink() and not os.path.lexists(dst)
@@ -181,15 +251,18 @@ def test_a_link_is_moved_itself_and_never_copied(tmp_path, src, way):
 
 @pytest.mark.parametrize("exc", [OSError(errno.ENOSPC, "full"), KeyboardInterrupt()])
 @pytest.mark.parametrize("replaced", [False, True])
-def test_a_failed_copy_removes_only_its_own_partial_file(tmp_path, src, monkeypatch, exc, replaced):
-    _force(monkeypatch, "copy")
+def test_a_failed_copy_removes_only_its_own_partial_file(
+    tmp_path, src, copy, monkeypatch, exc, replaced
+):
     dst = tmp_path / "b" / "new.mp4"
+    there = []
 
     def dies(_fin, out, *_args):
         out.write(b"clip")
+        there.append(_written(dst))
         if replaced:
             try:
-                write(tmp_path / "mine", "mine").replace(dst)
+                write(tmp_path / "mine", "mine").replace(there[0])
             except PermissionError:
                 pytest.skip("an open file cannot be replaced here")
         raise exc
@@ -199,11 +272,25 @@ def test_a_failed_copy_removes_only_its_own_partial_file(tmp_path, src, monkeypa
     with pytest.raises(type(exc)):
         move_new(src, dst)
     _is_whole(src, before)
-    assert (dst.read_text(encoding="utf-8") == "mine") if replaced else not dst.exists()
+    left = [p.name for p in (tmp_path / "b").iterdir()]
+    assert left == ([there[0].name] if replaced else [])
+    assert not replaced or there[0].read_text(encoding="utf-8") == "mine"
 
 
-def test_a_file_changed_during_the_copy_stays(tmp_path, src, monkeypatch):
-    _force(monkeypatch, "copy")
+def test_a_crashed_copy_beside_is_known_as_a_leftover(tmp_path, src, monkeypatch):
+    _force(monkeypatch, "copy-beside")
+    monkeypatch.setattr(movefile, "_discard", lambda _p: None)  # as after a hard kill
+    monkeypatch.setattr(shutil, "copyfileobj", _fail(errno.EIO))
+    dst = tmp_path / "b" / "new.mp4"
+    with pytest.raises(OSError):
+        move_new(src, dst)
+    assert _written(dst) != dst
+    monkeypatch.setattr(cache.procs, "pid_alive", lambda _pid, _t: False)
+    cache.sweep_stale_tmp(dst)
+    assert list((tmp_path / "b").iterdir()) == []
+
+
+def test_a_file_changed_during_the_copy_stays(tmp_path, src, copy, monkeypatch):
     real = shutil.copyfileobj
 
     def edited(*args):
@@ -214,20 +301,37 @@ def test_a_file_changed_during_the_copy_stays(tmp_path, src, monkeypatch):
     with pytest.raises(OSError, match="Changed while it was moved"):
         move_new(src, tmp_path / "b" / "new.mp4")
     assert src.read_bytes() == b"edited"
-    assert not (tmp_path / "b" / "new.mp4").exists()
+    assert list((tmp_path / "b").iterdir()) == []
 
 
-def test_a_copy_that_cannot_keep_the_time_is_refused(tmp_path, src, monkeypatch):
+def test_a_copy_that_cannot_keep_the_time_is_refused(tmp_path, src, copy, monkeypatch):
     """FAT has 2 s steps: the moved file would not match its record any more."""
-    _force(monkeypatch, "copy")
-    real = os.utime
-    step = 2 * 10**9
+    real, step = os.utime, 2 * 10**9
     monkeypatch.setattr(os, "utime", lambda p, ns: real(p, ns=tuple(t // step * step for t in ns)))
     before = src.lstat()
     with pytest.raises(OSError, match="not the same size and time"):
         move_new(src, tmp_path / "b" / "new.mp4")
     _is_whole(src, before)
-    assert not (tmp_path / "b" / "new.mp4").exists()
+    assert list((tmp_path / "b").iterdir()) == []
+
+
+def test_the_copy_is_on_disk_before_the_old_name_goes(tmp_path, src, copy, monkeypatch):
+    events = []
+    real_fsync, real_unlink = os.fsync, Path.unlink
+
+    def fsync(fd):
+        events.append(("fsync", os.fstat(fd).st_size))
+        real_fsync(fd)
+
+    def unlink(self, missing_ok=False):
+        events.append(("unlink", self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    move_new(src, tmp_path / "b" / "new.mp4")
+    assert ("fsync", 4000) in events
+    assert events.index(("fsync", 4000)) < events.index(("unlink", src))
 
 
 def _on_unlink(monkeypatch, path: Path, action) -> None:
@@ -249,7 +353,7 @@ def _locked() -> PermissionError:
     return err
 
 
-@pytest.mark.parametrize("way", ["link", "copy"])
+@pytest.mark.parametrize("way", ["link", *COPIES])
 @pytest.mark.parametrize("times", [1, 99])
 def test_an_old_name_that_stays_locked_takes_the_new_one_back(
     tmp_path, src, monkeypatch, way, times
@@ -275,7 +379,7 @@ def test_an_old_name_that_stays_locked_takes_the_new_one_back(
         with pytest.raises(PermissionError):
             move_new(src, dst)
         _is_whole(src, before)
-        assert not dst.exists()
+        assert list((tmp_path / "b").iterdir()) == []
 
 
 @pytest.mark.parametrize("times", [1, 99])
@@ -299,8 +403,7 @@ def test_a_locked_file_is_tried_again(tmp_path, src, monkeypatch, times):
     assert (src.exists(), dst.exists()) == ((times != 1), (times == 1))
 
 
-def test_both_names_stay_if_neither_can_be_removed(tmp_path, src, monkeypatch, caplog):
-    _force(monkeypatch, "copy")
+def test_both_names_stay_if_neither_can_be_removed(tmp_path, src, copy, monkeypatch, caplog):
     monkeypatch.setattr(cache.time, "sleep", lambda _s: None)
 
     def unlink(_self, missing_ok=False):
@@ -315,7 +418,7 @@ def test_both_names_stay_if_neither_can_be_removed(tmp_path, src, monkeypatch, c
     assert "still there too" in messages(caplog)[0]
 
 
-@pytest.mark.parametrize("way", ["link", "copy"])
+@pytest.mark.parametrize("way", ["link", *COPIES])
 def test_ctrl_c_right_after_the_old_name_went_keeps_the_new_one(tmp_path, src, monkeypatch, way):
     """The new name is the only one left then: taking it back would lose the file."""
     _force(monkeypatch, way)
@@ -331,7 +434,7 @@ def test_ctrl_c_right_after_the_old_name_went_keeps_the_new_one(tmp_path, src, m
     _is_whole(tmp_path / "b" / "new.mp4", before)
 
 
-@pytest.mark.parametrize("way", ["link", "copy"])
+@pytest.mark.parametrize("way", ["link", *COPIES])
 def test_a_file_put_at_the_old_name_meanwhile_stays(tmp_path, src, monkeypatch, way):
     _force(monkeypatch, way)
     before = src.lstat()
@@ -342,6 +445,20 @@ def test_a_file_put_at_the_old_name_meanwhile_stays(tmp_path, src, monkeypatch, 
     move_new(src, tmp_path / "b" / "new.mp4")
     assert src.read_text(encoding="utf-8") == "mine"
     _is_whole(tmp_path / "b" / "new.mp4", before)
+
+
+def test_a_write_to_a_linked_file_still_moves_it(tmp_path, src, monkeypatch):
+    """Both names showed the new size, unlike the one remembered: the file stayed under both."""
+    _force(monkeypatch, "link")
+
+    def append(_folder):
+        with src.open("ab") as f:
+            f.write(b"more")
+
+    monkeypatch.setattr(cache, "_fsync_dir", append)
+    move_new(src, tmp_path / "b" / "new.mp4")
+    assert not src.exists()
+    assert (tmp_path / "b" / "new.mp4").read_bytes().endswith(b"more")
 
 
 def test_the_old_name_goes_where_each_name_has_its_own_inode_number(tmp_path, src, monkeypatch):
@@ -358,10 +475,12 @@ def test_the_old_name_goes_where_each_name_has_its_own_inode_number(tmp_path, sr
     assert not src.exists() and (tmp_path / "b" / "other.mp4").exists()
 
 
-def test_moves_to_another_disk(tmp_path, src):
+@pytest.mark.parametrize("beside", [False, True])
+def test_moves_to_another_disk(tmp_path, src, monkeypatch, beside):
     shm = Path("/dev/shm")
     if not os.access(shm, os.W_OK) or shm.stat().st_dev == tmp_path.stat().st_dev:
         pytest.skip("needs a second disk")
+    monkeypatch.setattr(movefile, "_BESIDE", beside)
     before = src.lstat()
     with tempfile.TemporaryDirectory(dir=shm, prefix="cutpoint-test-") as folder:
         dst = Path(folder) / "new.mp4"
@@ -373,3 +492,4 @@ def test_moves_to_another_disk(tmp_path, src):
             move_new(src, dst)
         _is_whole(dst, before)
         assert src.read_bytes() == b"other"
+        assert [p.name for p in Path(folder).iterdir()] == ["new.mp4"]
