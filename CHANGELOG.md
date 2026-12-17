@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clips whose display matrix mirrors the picture come out right in the final video, alone or mixed with others (#1936).
 - Games with black bars around them in a vertical or ultrawide video get the same still and text menu checks as without bars (#1665).
 - Crossfade joins no longer play clips that carry a rotation tag partly upside down or turned twice (#1902).
+- A clip without any sound in its range, such as one after the recording's audio has ended, is exported with a silent audio track; on ffmpeg 7 and later it stopped the whole export, and still does in a `.ts` or `.mpg` recording with several audio tracks (#1955).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
 - Audio: some duplicate audio tracks (mainly speech and music) that play up to 1 ms off the other one are now left out of the mix, so the sound is no longer too loud (#1897).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
@@ -43,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deleting a project keeps every video another project uses, also one in its source folder that is not analysed yet, read through `source_remap` or spelled differently (#1933).
 - Deleting a project keeps its final videos and clips while another project's files cannot be read, and keeps the videos a stopped first analysis uses (#1942).
 - `highlights.json` of action-cam projects records what the overlay layer did (#1776).
+- A damaged or cut-off spot inside a clip is noticed in recordings without audio too: the clip ends before it and you are told (#1952).
 - On-screen overlays: text in pictures and on full-screen cards no longer counts as a name caption (#1773).
 - Clip labels, clip file names and the project folders `cutpoint ui` makes keep the letters and accents of every script (`001_東京の夜.mp4`) (#1745, #1872).
 - `cutpoint ui`: Describe the footage and Look closer with vision can be set before an analysis, the first one too, in every style (#1068).
