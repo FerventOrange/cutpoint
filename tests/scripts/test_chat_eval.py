@@ -1348,3 +1348,30 @@ def test_the_report_says_how_often_each_send_back_fired(capsys: pytest.CaptureFi
     }
     ce.print_report("t", {"summary": summary, "cases": {}})
     assert "send-backs, runs of 2: fit_to 1 (50.0%)" in capsys.readouterr().out
+
+
+def test_a_send_back_from_another_turns_thread_is_not_recorded(work: Path) -> None:
+    """A timed-out turn's thread may still be in propose_edit when the next case runs: only the
+    send-backs of the turn being played (its thread is ``assistant-<id>``) are kept."""
+    stray = call("propose_edit", summary="Vertical", ops=[{"op": "set_output", "vertical": True}])
+    runner = ce.Runner(FakeProvider([stray] * 3), ce.Budget(), work)
+    import threading  # noqa: PLC0415
+
+    real = runner.note_send_back
+    done: list[str] = []
+
+    def late(key: str, ops: list[Any]) -> None:
+        if not done:  # the old turn reports once, during the new one
+            done.append(key)
+            old = threading.Thread(
+                target=lambda: real("longer", [{"op": "sort"}]), name="assistant-old"
+            )
+            old.start()
+            old.join()
+        real(key, ops)
+
+    runner.note_send_back = late  # type: ignore[method-assign]
+    data = ce.run_all(runner, [_length_case()])
+    run = data["cases"]["in-length-at-least"]["runs"][0]
+    assert "longer" not in _keys(run)
+    assert "fit_to" in _keys(run)

@@ -46,7 +46,10 @@ per exact op whether the model sent ``exact`` or code added it (``exact_by``).
 Each run also records the send-backs of its turn (``send_backs``: the check's key and the ops it
 sent back), and the report says how many runs each key fired in. ``--without KEY`` (repeatable)
 switches that send-back check off, for the forced-arm comparison: the proposal goes on as if the
-check had found nothing. ``--compare old.json new.json`` lists the cases that regressed and those fixed.
+check had found nothing. It is not only that check that changes: ``summary`` fires only with a
+``fit_to`` send-back, so ``--without fit_to`` stops it too, and switching off ``fit_edge``,
+``shorten_edge``, ``shorten_range`` or ``cut_missed`` lets the checks they hold back fire.
+``--compare old.json new.json`` lists the cases that regressed and those fixed.
 """
 
 from __future__ import annotations
@@ -63,6 +66,7 @@ import shutil
 import statistics
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, is_dataclass
@@ -850,7 +854,9 @@ class Runner:
 
     def note_send_back(self, key: str, ops: list[Any]) -> None:
         """The hook of :mod:`cutpoint.assistant.proposing`: a check sent ``ops`` back."""
-        self.send_backs.append({"key": key, "ops": copy.deepcopy(ops)})
+        self.send_backs.append(
+            {"key": key, "ops": copy.deepcopy(ops), "thread": threading.current_thread().name}
+        )
 
     def project(self, fixture: str) -> Path | None:
         if fixture not in self.staged:
@@ -956,6 +962,7 @@ class Runner:
             "send_backs": [
                 {"key": b["key"], "ops": [_cli_op(op, cli) for op in b["ops"]]}
                 for b in self.send_backs
+                if b["thread"] == f"assistant-{tid}"  # not a timed-out turn still running
             ],
             "intent": _plain(getattr(turn, "intent", None)),
             "before": before,
@@ -1230,7 +1237,9 @@ def main(argv: list[str] | None = None) -> int:
         metavar="KEY",
         help="switch this send-back check off for the run (repeatable); keys: "
         "fit_to, fit_seconds, fit_edge, shorten_edge, shorten_range, cut_missed, longer, "
-        "summary, export, answer",
+        "summary, export, answer. Checks that depend on it go off too (summary needs fit_to), "
+        "and checks it holds back (after fit_edge, shorten_edge, shorten_range, cut_missed) "
+        "may fire",
     )
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
