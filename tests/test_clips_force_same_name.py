@@ -37,7 +37,12 @@ blind = test_case_blind_folder.blind
 
 @pytest.fixture
 def encoded(monkeypatch):
-    """The faked encoder, writing through the real atomic_output; ``.names``: what it encoded."""
+    """The faked encoder, writing through the real atomic_output; ``.names``: what it encoded.
+
+    One clip at a time, whatever the host's encoder: with a GPU (NVENC) auto picks two export
+    workers, the clips then start and finish in any order and ``.names`` and the stops of
+    :func:`_stopped`, which count calls, would not say which clip was encoded."""
+    monkeypatch.setenv("CUTPOINT_EXPORT_WORKERS", "1")
     fake = install_fake_export(monkeypatch, clips, extend)
     fake.names = []
 
