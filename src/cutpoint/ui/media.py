@@ -19,7 +19,7 @@ from typing import Any, overload
 
 from fastapi import HTTPException
 
-from cutpoint import audio_tracks, cache, procs, stage
+from cutpoint import audio_tracks, cache, procs, stage, tsrepair
 from cutpoint import envelope as audio_envelope
 from cutpoint.config import remap_source
 from cutpoint.encode import BT709_TAGS, TV_RANGE, preview_filter, still_filter
@@ -27,11 +27,12 @@ from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
     AUDIO_CLOCK,
     ChildScope,
+    ClipWindow,
     VideoEncoder,
     child_scope,
+    clip_window,
     clocked_mix,
     grab_images,
-    left_out_args,
     probe,
     source_tracks,
     ts_clock,
@@ -104,7 +105,7 @@ def proxy_args(
     out: Path,
     tracks: Sequence[int],
     *,
-    left_out: Sequence[int] = (),
+    place: ClipWindow | None = None,
     encoder: VideoEncoder | None = None,
     color: str = "",
     lo: float | None = None,
@@ -112,8 +113,8 @@ def proxy_args(
 ) -> list[str]:
     """ffmpeg command for a 720p H.264/AAC preview. ``tracks``: the audio tracks to mix of a
     source with several, each on the container's clock first, so a track that starts later keeps
-    its delay (#1724); empty for a source with one audio track or none. ``left_out``: the other
-    tracks of the source (:func:`~cutpoint.ffmpeg_utils.left_out_args`).
+    its delay (#1724); empty for a source with one audio track or none. ``place``: how to
+    read it when ffmpeg would put it at the wrong time (:meth:`Media._placed_tracks`).
 
     ``encoder``: a GPU encoder (NVENC, VAAPI or AMF), else libx264. Decoding stays on the CPU:
     ``-hwaccel cuda`` halved the CPU time but made the build two to three times slower on an RTX 3080.
@@ -121,10 +122,12 @@ def proxy_args(
     Rec.709, tagged so; full-range BT.601 becomes TV range, its tags kept). ``lo``/``hi``: only
     that part of the source, in seconds (a window proxy, whose 0 is ``lo``).
     """
+    place = place or ClipWindow(["-ss", f"{lo:.3f}"] if lo is not None else [])
+    clock = place.audio + AUDIO_CLOCK
     audio = (
-        ["-filter_complex", f"{clocked_mix(tracks)}[a]", "-map", "[a]"]
+        ["-filter_complex", f"{clocked_mix(tracks, clock=clock)}[a]", "-map", "[a]"]
         if len(tracks) > 1
-        else ["-map", f"0:a:{tracks[0]}", "-af", AUDIO_CLOCK]
+        else ["-map", f"0:a:{tracks[0]}", "-af", clock]
         if tracks
         else ["-map", "0:a:0?"]
     )
@@ -134,25 +137,17 @@ def proxy_args(
         else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p"]
     )
     scale = "scale=-2:min(720\\,ih)"
-    vf = f"{scale},{color},format=yuv420p" if color else scale
+    vf = place.video + (f"{scale},{color},format=yuv420p" if color else scale)
     if encoder:
         vf = encoder.chain(vf)
-    start = ["-ss", f"{lo:.3f}"] if lo is not None else []
-    seconds = hi - (lo or 0.0) if hi is not None else None
-    length = ["-t", f"{seconds:.3f}"] if seconds is not None else []
-    others = left_out_args(left_out, seconds)
+    length = ["-t", f"{hi - (lo or 0.0):.3f}"] if hi is not None else []
     return [
-        "ffmpeg", "-y", "-nostdin", "-v", "error", *start, "-i", str(real), *others,
+        "ffmpeg", "-y", "-nostdin", "-v", "error", *place.seek, "-i", str(real),
         "-map", "0:V:0", *audio, "-vf", vf, *video,
         *(BT709_TAGS if color and color != TV_RANGE else []), *length,
         "-g", str(PROXY_GOP), "-fpsmax", str(PROXY_FPS_MAX),
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out),
     ]  # fmt: skip
-
-
-def _left_out(tracks: Sequence[int], streams: int) -> list[int]:
-    """The audio tracks of a source with ``streams`` that the mix of ``tracks`` leaves out."""
-    return [i for i in range(streams) if i not in tracks] if tracks else []
 
 
 def _tail(output: str, lines: int = 5) -> str:
@@ -306,8 +301,10 @@ class Media:
         # key -> still_filter of its stills (#412, #441): also for a source the browser plays
         # as is
         self.still_color: dict[str, str] = {}
-        # the comparisons of audio tracks for whole proxies and envelopes (a window has its own)
-        self.scope = ChildScope(low_priority=True)
+        # the comparisons of audio tracks for whole proxies and envelopes (a window has its own):
+        # the short one, which a window may wait for, and the one across the whole source
+        self.scope = ChildScope()
+        self.whole_scope = ChildScope(low_priority=True)
         # (source, the whole of it or only its short windows) -> held while its tracks are compared
         self.comparing: dict[tuple[Path, bool], threading.Lock] = {}
         # source path -> whether the probed file the browser plays as is is a fragmented MP4
@@ -560,12 +557,11 @@ class Media:
             _own(p, f"{name}.part.mp4")  # a link made while this window was queued
             gpu = self._gpu_encoder()
             span = (win.lo / 100, (win.hi - win.lo) / 100)
-            tracks = self._mix_tracks(win.real, win.audio_streams, win.scope, span)
-            left_out = _left_out(tracks, win.audio_streams)
+            tracks, place = self._placed_tracks(win.real, win.audio_streams, win.scope, span)
 
             def encode(enc: VideoEncoder | None) -> tuple[int, str]:
                 args = proxy_args(
-                    win.real, tmp, tracks, left_out=left_out, encoder=enc, color=win.color,
+                    win.real, tmp, tracks, place=place, encoder=enc, color=win.color,
                     lo=win.lo / 100, hi=win.hi / 100,
                 )  # fmt: skip
                 return self._encode(args, win)
@@ -759,7 +755,7 @@ class Media:
             if not left:
                 break
             key, res = self._lookup(real)
-            if key and res:  # unreadable now: its names stay as they are
+            if key and res:  # else it may still have several tracks: keep the marked name
                 keys -= {key, self._tagged_key(key, "", True)}  # an earlier tone map or mix
                 keys.add(self._proxy_key(key))
                 left.discard(self._proxy_key(key))
@@ -825,11 +821,10 @@ class Media:
             # a link made while this build was queued
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")
             gpu = self._gpu_encoder()
-            tracks = self._mix_tracks(real, audio_streams, self.scope)
-            left_out = _left_out(tracks, audio_streams)
+            tracks, place = self._placed_tracks(real, audio_streams, self.scope)
             track = ((project, key), duration)  # the page shows how far the whole proxy got
             code, tail = self._encode(
-                proxy_args(real, tmp, tracks, left_out=left_out, encoder=gpu, color=color),
+                proxy_args(real, tmp, tracks, place=place, encoder=gpu, color=color),
                 progress=track,
             )
             if code != 0 and gpu and not self.closing:
@@ -838,7 +833,7 @@ class Media:
                     "proxy of %s: %s failed (%s); retrying with libx264", real.name, gpu.codec, tail
                 )
                 code, tail = self._encode(
-                    proxy_args(real, tmp, tracks, left_out=left_out, color=color),
+                    proxy_args(real, tmp, tracks, place=place, color=color),
                     progress=track,
                 )
                 self.gpu_failed = code == 0
@@ -912,7 +907,7 @@ class Media:
                     audio_tracks.export_tracks(real, streams, length)
                 if span is not None:
                     return audio_tracks.window_tracks(real, streams, length, span)
-                with self._compare_once(real, True, scope):
+                with self._compare_once(real, True, scope), child_scope(self.whole_scope):
                     found = source_tracks(real, info)
                 return every if found is None else found
         except KeyboardInterrupt:  # ``scope`` was stopped
@@ -922,6 +917,43 @@ class Media:
                 "could not compare the audio tracks of %s; mixing all", real.name, exc_info=True
             )
             return every
+
+    def _placed_tracks(
+        self,
+        real: Path,
+        streams: int,
+        scope: ChildScope,
+        span: tuple[float, float] | None = None,
+    ) -> tuple[tuple[int, ...], ClipWindow | None]:
+        """:meth:`_mix_tracks`, and how to read them and the video at the right time when ffmpeg
+        would not: in an MPEG-TS/PS without a left-out track that starts first. Without ``span``
+        that is one delay for the whole file. It would fit only the first part of a recording
+        whose timestamps jump, so that one mixes every track."""
+        tracks = self._mix_tracks(real, streams, scope, span)
+        every = tuple(range(streams))
+        if not tracks or tracks == every:
+            return tracks, None
+        try:
+            with stage.unrepaired():  # the file ffmpeg reads here, not its timeline copy
+                info = probe(real)
+            if span is not None:
+                window = clip_window(info, *span, tracks)
+                return tracks, window if window.video else None
+            later = audio_envelope.start_lost(info, tracks)
+            if not later:
+                return tracks, None
+            with self._compare_once(real, True, scope), child_scope(self.whole_scope):
+                verdict = tsrepair.check(real, info)
+            if verdict is None or verdict.discontinuities:
+                return every, None
+            return tracks, ClipWindow(audio_envelope.shift_args(later))
+        except KeyboardInterrupt:  # the scope was stopped: no encode starts
+            return every, None
+        except Exception:  # the choice of tracks never costs the preview
+            logger.warning(
+                "could not place the audio tracks of %s; mixing all", real.name, exc_info=True
+            )
+            return every, None
 
     def _gpu_encoder(self) -> VideoEncoder | None:
         """The GPU encoder for proxies: the one exports use (``video_encoder``, probed once),
@@ -1186,9 +1218,9 @@ class Media:
         # file ffmpeg reads here, the recording itself, not the timeline copy probe() would see
         with stage.unrepaired():
             ts = ts_clock(probe(real))
-        mixed = self._mix_tracks(real, tracks, self.scope)
-        left_out = _left_out(mixed, tracks)
-        args = audio_envelope.ffmpeg_args(str(real), mixed, video=ts, left_out=left_out)
+        mixed, place = self._placed_tracks(real, tracks, self.scope)
+        seek = place.seek if place else []
+        args = audio_envelope.ffmpeg_args(str(real), mixed, video=ts, before=seek)
         with self.lock:  # as in ``_encode``: shutdown sees the process, or none starts
             if self.closing:
                 raise FFmpegError("the server is shutting down")
@@ -1277,6 +1309,7 @@ class Media:
             self.closing = True
             running = list(self.procs)
             self.scope.kill()
+            self.whole_scope.kill()
             if self.window_lane.running is not None:
                 self.window_lane.running.scope.kill()
             self.window_lane.close()  # the window lane ends

@@ -607,7 +607,7 @@ def test_the_tracks_are_compared_once_in_the_workers_without_the_lock(
 
     assert waves == [(0,)]
     assert window_ffmpeg.procs
-    assert all(maps(pr.args) == ["0:a:1", "0:V:0", "0:a:0"] for pr in window_ffmpeg.procs)
+    assert all(maps(pr.args) == ["0:V:0", "0:a:0"] for pr in window_ffmpeg.procs)
     assert len(decoded) == len(set(decoded))
 
 
@@ -639,23 +639,54 @@ def test_a_window_does_not_wait_for_the_comparison_of_the_whole_source(
     assert maps(proc.args) == ["0:V:0", "[a]"]  # None, nothing could be compared: every track
 
 
-def test_only_the_comparison_for_a_window_runs_at_normal_priority(
+def test_only_the_comparison_across_the_whole_source_runs_at_low_priority(
     two_tracks: tuple[ui.Media, Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     media, _, src = two_tracks
-    low: set[bool] = set()
+    low: list[tuple[str, bool]] = []
+    for module, name in (
+        (audio_tracks, "export_tracks"),
+        (audio_tracks, "window_tracks"),
+        (media_module, "source_tracks"),
+    ):
 
-    def decode(*a: object, **kw: object):
-        low.add(ffmpeg_utils._SCOPE.current.low_priority)
-        return same_sound(*a, **kw)
+        def compare(*_a: object, name: str = name) -> tuple[int, ...]:
+            low.append((name, ffmpeg_utils._SCOPE.current.low_priority))
+            return (0,)
 
-    monkeypatch.setattr(audio_tracks, "decode_tracks", decode)
+        monkeypatch.setattr(module, name, compare)
     win = ui.ProxyWindow(src.parent, src, "k" * 16, 0, 1000, 2, "")
-    assert media._mix_tracks(src, 2, win.scope, (0.0, 10.0)) == (0,)
-    assert low == {False}
-    low.clear()
+    # a window may wait for the first one, whoever runs it
     assert media._mix_tracks(src, 2, media.scope) == (0,)
-    assert low == {True}
+    assert low == [("export_tracks", False), ("source_tracks", True)]
+    low.clear()
+    assert media._mix_tracks(src, 2, win.scope, (0.0, 10.0)) == (0,)
+    assert low == [("export_tracks", False), ("window_tracks", False)]
+
+
+@needs_ffmpeg
+def test_shutdown_stops_the_comparison_of_the_whole_source(
+    two_tracks: tuple[ui.Media, Path, Path],
+    window_ffmpeg: FakeWindowFfmpeg,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media, p, src = two_tracks
+    started = threading.Event()
+
+    def whole(*_a: object) -> None:
+        started.set()
+        endless()
+
+    monkeypatch.setattr(audio_tracks, "export_tracks", lambda *_a: (0,))
+    monkeypatch.setattr(media_module, "source_tracks", whole)
+    media.prepare(p, str(src))
+    assert started.wait(30)
+    media.shutdown()
+    ended = threading.Thread(target=media.pool.shutdown, daemon=True)
+    ended.start()
+    ended.join(20)
+    assert not ended.is_alive()
+    assert window_ffmpeg.procs == []
 
 
 def test_a_failed_comparison_mixes_every_track(

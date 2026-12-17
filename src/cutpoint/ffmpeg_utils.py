@@ -1100,16 +1100,6 @@ def video_clock_args(duration: float | None = None) -> list[str]:
     return ["-map", "0:V:0?", "-c:v", "copy", *dur, "-f", "null", "-"]
 
 
-def left_out_args(tracks: Sequence[int], duration: float | None = None) -> list[str]:
-    """ffmpeg outputs that decode the audio ``tracks`` of input 0 and discard them, for a mix
-    that leaves them out: ffmpeg 6.1 starts the clock of an MPEG-TS/PS at the earliest stream it
-    reads, so without one that starts first the rest came up to 1.4 s off (measured, after a
-    seek). Decoded, as ffmpeg refuses a copy of an MPEG-TS/PS track that starts late (its sample
-    rate is not known yet). ``duration``: the ``-t`` of the mix."""
-    length = ["-t", f"{duration:.3f}"] if duration is not None else []
-    return [arg for i in tracks for arg in ("-map", f"0:a:{i}", *length, "-f", "null", "-")]
-
-
 def audio_clock_args(tracks: Sequence[int]) -> list[str]:
     """The opposite of :func:`video_clock_args`: an output that reads the audio ``tracks`` of
     input 0 without decoding them and discards them, so a run that uses only the video of an

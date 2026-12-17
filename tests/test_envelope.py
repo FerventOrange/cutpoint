@@ -48,10 +48,8 @@ def test_the_tracks_to_mix_are_picked_and_a_source_with_one_is_read_as_it_is() -
         *("ffmpeg", "-v", "error", "-nostdin", "-i", "a.mp4", "-vn", "-af", AUDIO_CLOCK),
         *("-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"),
     ]
-    one = envelope.ffmpeg_args("a.mp4", (1,), left_out=(0, 2))
-    # read, so a TS keeps its clock; an output each, so none waits for a track that starts late
-    others = ["-map", "0:a:0", "-f", "null", "-", "-map", "0:a:2", "-f", "null", "-"]
-    assert one == [*plain[:6], *others, "-vn", "-map", "0:a:1", *plain[7:]]
+    one = envelope.ffmpeg_args("a.mp4", (1,))
+    assert one == [*plain[:6], "-vn", "-map", "0:a:1", *plain[7:]]
     two = envelope.ffmpeg_args("a.mp4", (0, 2))
     graph = two[two.index("-filter_complex") + 1]
     assert graph == f"{clocked_mix((0, 2), clock=PCM_MIX_CLOCK)}[a]"

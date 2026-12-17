@@ -16,8 +16,9 @@ import numpy as np
 from cutpoint.ffmpeg_utils import (
     AUDIO_CLOCK,
     PCM_MIX_CLOCK,
+    MediaInfo,
     clocked_mix,
-    left_out_args,
+    ts_clock,
     video_clock_args,
 )
 
@@ -28,16 +29,31 @@ PER_BUCKET = round(RATE * BASE_S)  # samples
 READ_BUCKETS = 4096  # buckets per read: about 3.2 MB of PCM at a time
 
 
+def start_lost(info: MediaInfo, tracks: Sequence[int]) -> float:
+    """How early (s) ffmpeg puts everything it reads of the whole of ``info``, when that is the
+    video and the audio ``tracks``: it starts the clock of an MPEG-TS/PS at the earliest stream
+    in use, so without a left-out track that starts first, the time until the next one is lost."""
+    if not ts_clock(info):
+        return 0.0
+    first = min(info.vstart, *(info.astarts[i] for i in tracks))
+    return first if first >= 5e-6 else 0.0  # as clip_window
+
+
+def shift_args(later: float) -> list[str]:
+    """ffmpeg arguments before an ``-i`` that put all of that input ``later`` (s)."""
+    return ["-itsoffset", f"{later:.6f}"]
+
+
 def ffmpeg_args(
-    src: str, tracks: Sequence[int] = (), *, video: bool = False, left_out: Sequence[int] = ()
+    src: str, tracks: Sequence[int] = (), *, video: bool = False, before: Sequence[str] = ()
 ) -> list[str]:
     """ffmpeg arguments (first item the tool name) that write ``src``'s audio as raw mono
     16-bit little-endian PCM at ``RATE`` Hz to stdout. ``tracks``: the audio tracks to
     mix of a source with several (a game track and a separate mic), each on the clock first, so
     a track that starts later keeps its delay (#1724); empty for a source with one audio track.
     ``video``: also read the video and discard it, so an MPEG-TS/PS keeps the delay of audio
-    that starts after the video (:func:`~cutpoint.ffmpeg_utils.ts_clock`, #1064). ``left_out``:
-    the other tracks of the source (:func:`~cutpoint.ffmpeg_utils.left_out_args`)."""
+    that starts after the video (:func:`~cutpoint.ffmpeg_utils.ts_clock`, #1064). ``before``:
+    arguments before the ``-i`` (:func:`shift_args`)."""
     # on the container's clock, so a gap in the timestamps is silence, not cut out (#1056)
     pick = (
         ["-filter_complex", f"{clocked_mix(tracks, clock=PCM_MIX_CLOCK)}[a]", "-map", "[a]"]
@@ -45,8 +61,7 @@ def ffmpeg_args(
         else [*(("-map", f"0:a:{tracks[0]}") if tracks else ()), "-af", AUDIO_CLOCK]
     )
     return [
-        "ffmpeg", "-v", "error", "-nostdin", "-i", src,
-        *left_out_args(left_out), "-vn", *pick,
+        "ffmpeg", "-v", "error", "-nostdin", *before, "-i", src, "-vn", *pick,
         *("-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"),
         *(video_clock_args() if video else ()),
     ]  # fmt: skip
