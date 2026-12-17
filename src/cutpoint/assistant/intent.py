@@ -1576,8 +1576,8 @@ class Intent:
     (:func:`colors`) also set ``edit``.
 
     The roles, read by the regexes in English and by the model in any language
-    (:mod:`cutpoint.assistant.intent_reader`); the model's reading wins where it gives one
-    (:func:`merge`):
+    (:mod:`cutpoint.assistant.intent_reader`); the model's reading wins where it gives one, the
+    regexes only switch a flag on beside it (:func:`merge`):
 
     - ``target_seconds`` and ``length_bound``: the whole video's length and how it bounds the
       sequence (:data:`BOUNDS`; ``exactly`` is checked as about). A window the model read both
@@ -1722,16 +1722,20 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     """``regex`` (:meth:`Intent.from_regex`) joined with the model's reading
     (:mod:`cutpoint.assistant.intent_reader`; None: no reading, the regexes' alone).
 
-    The model's reading wins for every number and role it gives (#1787): the length, its bound
-    and window; the change and the factor; the time taken off and where; a clip's length; the
-    range kept or cut; the pauses, the names and a longer length with no amount
-    (``length_direction``, #1833). Where its reply left a field out, or gave a number as null
-    (:attr:`Intent.unread`), the regexes' stands: the model wins a number only with a number, so
-    a null length keeps the regexes' length and bound ("at least 2 minutes"). A change or a
-    factor takes the place of a length, so the turn works it out from the planned length
-    (:meth:`Intent.with_length`). ``trims_time`` is either's (the model reads no time
-    taken off without an amount), and ``names_part`` the model's when it read a change and a
-    range, else either's when it read a range but no change.
+    The regexes are the fallback, frozen (#1749): once the model answered they may only switch a
+    flag on; they never set, change or veto a number, a range, a part or a bound. The model's
+    reading wins for every number and role it gives (#1787): the length, its bound and window;
+    the change and the factor; the time taken off and where; a clip's length; the range kept or
+    cut; the pauses, the names and a longer length with no amount (``length_direction``,
+    #1833). Once its reply gives any number or range, a number or range it gave as null or left
+    out is none ("the video is 2 minutes long, make the first clip 30 s": no length); only a
+    reply with no number at all leaves the regexes' numbers there ("no shorter than a minute"
+    read with no number keeps the regexes' length and bound), and a field
+    :attr:`Intent.unread` names leaves the regexes' value. A change or a factor takes the place
+    of a length, so the turn works it out from the planned length (:meth:`Intent.with_length`).
+    ``names_part`` and ``trims_time`` go with the numbers: the model's once it gave one ("make it
+    only 2 to 3 minutes" names no part, #1807); with no number, the regexes' (``trims_time``
+    either's: the model reads no time taken off without an amount).
 
     A flag (``edit``, ``dialogue``, ``color``, ``output``) is set when either sets it (a model's
     false means "not said": "turn off smart tails" still sets an export setting), and so is
@@ -1748,10 +1752,11 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
       count ("don't normalize the loudness" asks for a change, #1478), but a message that ends in
       a question mark is left to the model's reading ("Ist die Farbe ok?"); a question the regexes
       read as advice stays advice;
-    - removal and clearing: the model's count only when the message has no English trim, cut or
-      shorten verb and no length an English rule set aside (``trim_excluded``) and the model read
-      no range: "trim the first 5 minutes" or "cut out 1:00 to 1:30" takes time off, it removes
-      no clip. A removal in another language ("lösche den Clip bei 1:30") still counts. A clear
+    - removal and clearing: none counts, the regexes' or the model's, when the model read a
+      range: "cut out 1:00 to 1:30" takes time off, it removes no clip (#1462). The model's count
+      only when the message also has no English trim, cut or shorten verb and no length an
+      English rule set aside (``trim_excluded``): "trim the first 5 minutes" removes no clip
+      either. A removal in another language ("lösche den Clip bei 1:30") still counts. A clear
       only the model read is ``clear_model``: it never opens the guard against removing every
       clip, which only the regexes' ``clear`` does.
 
@@ -1790,28 +1795,42 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     tightens, every = regex.tightens, regex.every_pause
     if given("pauses"):
         tightens, every = model.tightens, model.every_pause
-    part = regex.names_part
-    if given("change_seconds", "range_action"):
-        part = model.names_part
-    elif given("range_action"):  # a null change: the regexes' change, the model's range
-        part = regex.names_part or model.names_part
+    # the model's numbers stand once it gave one: the part and the time taken off go with them
+    # (#1807); a reply with no number leaves the regexes' numbers, and theirs with them
+    numbered = any(
+        n is not None
+        for n in (
+            model.target_seconds,
+            model.length_change,
+            model.cut_seconds,
+            model.change_factor,
+            model.clip_seconds,
+            model.keep_range,
+            model.cut_range,
+        )
+    )
+    part = model.names_part if numbered else regex.names_part
+    trims = model.trims_time if numbered else regex.trims_time or model.trims_time
     renames = model.renames if given("rename") else regex.renames
     longer = model.longer if given("length_direction") else regex.longer
     clip = model.clip_seconds if given("clip_seconds") else regex.clip_seconds
     overruled = regex.advice_default and model.edit and not model.advice
     setting = (regex.output or regex.color) and not regex.advice and not regex.question
     advice = False if overruled else regex.advice or (model.advice and not setting)
-    # a range the model read takes time off: its remove or clear removes no clip (#1787)
-    off = regex.trim_excluded or model.keep_range is not None or model.cut_range is not None
+    # a range the model read takes time off: no remove or clear, the regexes' or its own, removes
+    # a clip ("cut out 1:00 to 1:30", #1462, #1787); an English trim holds back only the model's
+    ranged = model.keep_range is not None or model.cut_range is not None
+    off = regex.trim_excluded or ranged
+    clear = regex.clear and not ranged
     by_talk = model.by_talk
-    if by_talk == "add" and (regex.clear or (model.clear and not off)):
+    if by_talk == "add" and (clear or (model.clear and not off)):
         by_talk = "new"
     return Intent(
         target_seconds=target,
         edit=regex.edit or model.edit,
         advice=advice,
-        remove=regex.remove or (model.remove and not off),
-        clear=regex.clear,
+        remove=(regex.remove and not ranged) or (model.remove and not off),
+        clear=clear,
         mix=model.mix,
         dialogue=regex.dialogue or model.dialogue,
         names_part=part,
@@ -1819,7 +1838,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         question=regex.question,
         asks=regex.asks,
         trim_excluded=regex.trim_excluded,
-        trims_time=regex.trims_time or model.trims_time,
+        trims_time=trims,
         cut_seconds=cut,
         clip_seconds=clip,
         tightens=tightens,

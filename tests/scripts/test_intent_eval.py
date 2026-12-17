@@ -3,6 +3,8 @@ per-field agreement of the model, the regexes and the merge, with a scripted rea
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 import pytest
 
 from conftest import load_script
@@ -72,7 +74,7 @@ def test_no_prompt_example_is_an_eval_message() -> None:
 
 
 def test_every_role_case_names_only_known_roles_and_sets() -> None:
-    assert {c[0] for c in ie.ROLE_CASES} == {"B", "H", "D3", "D4"}
+    assert {c[0] for c in ie.ROLE_CASES} == {"B", "H", "D3", "D4", "F"}
     assert sum(c[0] == "B" for c in ie.ROLE_CASES) == 72
     assert sum(c[0] == "H" for c in ie.ROLE_CASES) == 44
     texts = [c[3] for c in ie.ROLE_CASES if c[0] == "D3"]
@@ -211,3 +213,84 @@ def test_a_role_agrees_within_its_tolerance(
     field: str, got: object, want: object, right: bool
 ) -> None:
     assert ie.role_agrees(field, got, want) is right
+
+
+# -- the frozen fallback (#1749): the issues' examples, and the replay of recorded readings -----
+
+
+def test_the_fallback_issues_each_have_a_row() -> None:
+    """Each issue closed as "fallback, frozen" has its example as a row: #1749 (a length
+    stated), #1740, #1827, #1839, #1807, the "cut out X to Y" half of #1462; #1756's three
+    messages were rows already."""
+    texts = {c[3] for c in ie.ROLE_CASES}
+    for text in (
+        "the video is 2 minutes long, make the first clip 30 s",  # 1749
+        "make the first clip 30 seconds and the whole video 2 minutes",  # 1740
+        "make it 30 seconds less",  # 1827
+        "don't trim the first 5 minutes",  # 1839
+        "make it exactly 90 seconds",  # 1756
+        "genau 45 Sekunden bitte",
+        "1分にして",
+        "make it only 2 to 3 minutes",  # 1807
+        "keep it only 2-3 minutes",
+        "cut out 1:00 to 1:30",  # 1462
+    ):
+        assert text in texts, text
+    rows = {c[3]: c[4] for c in ie.ROLE_CASES}
+    assert rows["keep it only 2-3 minutes"]["part"] is False
+    assert rows["don't trim the first 5 minutes"]["trims"] is False
+
+
+def test_part_and_trims_are_scored_from_the_reading() -> None:
+    cases = [("F", "scope", "en", "keep it only 2-3 minutes", {"part": False, "trims": False})]
+    from cutpoint.assistant.intent import BETWEEN  # noqa: PLC0415
+
+    reader = Reader({cases[0][3]: Intent(120.0, max_seconds=180.0, length_bound=BETWEEN)})
+    (row,) = ie.read_roles(reader, cases)
+    assert row.regex["part"] is True and not row.right("regex")  # #1807
+    assert row.right("model") and row.right("merged")
+
+
+def recorded(text: str, model: Intent | None, merged: Intent, want: dict) -> dict:
+    """A role row as ``--json`` writes it (spans as lists)."""
+
+    def words(read: Intent | None) -> dict | None:
+        if read is None:
+            return None
+        return {
+            k: list(v) if isinstance(v, tuple) else v for k, v in ie.roles(asdict(read)).items()
+        }
+
+    return {"text": text, "want": want, "model": words(model), "merged": words(merged)}
+
+
+def test_the_replay_scores_recorded_readings_with_this_merge() -> None:
+    """The recorded merge kept the regexes' 120 beside the model's clip length (#1749); the
+    replay parses the recorded reading again and merges it with this checkout's rule."""
+    text = "the video is 2 minutes long, make the first clip 30 s"
+    model = Intent(clip_seconds=30.0, edit=True)
+    rows = [
+        recorded(text, model, Intent(120.0, clip_seconds=30.0, edit=True), {"target": None}),
+        # no reading: the regexes alone, as in a turn
+        recorded("start over", None, Intent(clear=True, edit=True), {"clear": True}),
+    ]
+    data = ie.replay(rows)
+    assert data["rows"] == 2 and data["rebuilt_differs"] == 0
+    assert data["right"] == {"regex": 1, "model": 1, "recorded": 1, "merged": 2}
+    assert data["wrong"] == {}
+
+
+def test_a_recorded_reading_parses_back_as_it_was() -> None:
+    """The rebuilt reply gives the recorded reading back: a window, a range, a cut from the end."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+    from cutpoint.assistant.intent import BETWEEN  # noqa: PLC0415
+
+    for read in (
+        Intent(120.0, max_seconds=180.0, length_bound=BETWEEN, edit=True),
+        Intent(cut_range=(60.0, 90.0), trims_time=True, names_part=True, edit=True),
+        Intent(cut_seconds=10.0, cut_from="end", trims_time=True, names_part=True),
+        Intent(change_factor=0.5, shorter=True, tightens=True, renames=True),
+    ):
+        words = ie.roles(asdict(read))
+        back = intent_reader.parse(ie.reply_of(words))
+        assert back is not None and ie.roles(asdict(back)) == words
