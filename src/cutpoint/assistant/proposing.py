@@ -21,6 +21,7 @@ from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import (
     EDGE_S,
     TIMING_FIELDS,
+    _whole,
     apply_ops,
     change_counts,
     diff,
@@ -120,9 +121,10 @@ LONGER_PAGE = "The proposal made the edit longer; asked again."
 # Slips in an op that apply_ops refuses, repaired by code in place of a send-back (_repaired): an
 # add whose at is a number but no position (negative, a fraction) is added last; a remove of a
 # clip not in the sequence is left out; an add of a clip already there, with no times, is a move
-# to its at (or left out without one); a shorten "from each" on a turn read as that time off the
-# whole edit is a shorten of that time. The key of each, for the eval hook below
-REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present", "repair_shorten_each")
+# to its at (left out without one, or at the place it has). A shorten "from each" of more than the
+# whole edit is sent back: no field of the reading tells time off each clip from time off the
+# whole edit. The key of each, for the eval hook below
+REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present")
 # The error of one op from apply_ops: "op 2 (add m4): already in the sequence; use move or trim"
 _OP_ERROR = re.compile(r"op (\d+) \((add|remove|shorten)\b[^)]*\): (.+)", re.S)
 REPAIRED = "repaired"  # a proposal's lines on the slips code repaired
@@ -219,8 +221,7 @@ class Proposing(TurnHost):
         """``(key, ops, line, move)``: ``ops`` with the slip apply_ops refused for ``problem``
         repaired (:data:`REPAIRS`), the user's line on it and the move op made of an add (None
         for any other repair); None when ``problem`` is no such slip or what the op meant is
-        unclear (a position in words, an add with times of its own, a shorten from each on a
-        turn that read no such cut)."""
+        unclear (a position in words, an add with times of its own)."""
         found = _OP_ERROR.fullmatch(problem)
         n = int(found[1]) if found else 0
         op = ops[n - 1] if 0 < n <= len(ops) else None
@@ -249,42 +250,30 @@ class Proposing(TurnHost):
         if kind == "add" and why.startswith("already in the sequence"):
             if any(k in op for k in ("start", "end", "exact")):  # a trim, maybe: unclear
                 return None
-            if op.get("at") is None:
+            at = _whole(op.get("at"))  # 3, 3.0 or "3", as apply_ops reads it
+            if at is not None and (isinstance(at, bool) or not isinstance(at, int) or at < 0):
+                return None  # a position in words or none: unclear
+            p = self.project
+            planner = self._planner_for(ops)
+            snap = p.edges.phrase_end if p.edges is not None else None
+            moments = [*p.candidates, *self.found]
+            rows = rows_after(p.segments, head, moments, p.durations, snap, planner)
+            place = next((i for i, r in enumerate(rows or []) if r["id"] == sid), None)
+            if rows is None or place is None:
+                return None
+            to = 1 if at == 0 else None if at is None else min(at, len(rows))
+            if to is None or to == place + 1:  # no position, or the one it has
                 line = (
                     f"The assistant added {name}, which is already in the sequence; "
                     "Cutpoint left that out."
                 )
                 return "repair_add_present", [*head, *tail], line, None
-            at = _num(op.get("at"))
-            if at is None or at < 0 or at != int(at):
-                return None
-            move = {"op": "move", "id": sid, "to": int(at)}
+            move = {"op": "move", "id": sid, "to": to}
             line = (
-                f"The assistant added {name} at position {at:g}, but it is already in the "
+                f"The assistant added {name} at position {at}, but it is already in the "
                 "sequence; Cutpoint moves it there instead."
             )
             return "repair_add_present", [*head, move, *tail], line, move
-        if kind == "shorten" and "is the whole edit (" in why:
-            seconds, read = _num(op.get("seconds")), self.intent
-            if (
-                op.get("from") != "each"
-                or "to" in op
-                or "ids" in op
-                or seconds is None
-                or read.cut_seconds is None
-                or abs(read.cut_seconds - seconds) > 1e-6
-                or read.cut_from is not None
-                or read.clip_seconds is not None
-                or read.cut_range is not None
-                or read.keep_range is not None
-            ):
-                return None
-            line = (
-                f"The assistant took {seconds:g} s off each clip, more than the whole edit; "
-                f"Cutpoint takes {seconds:g} s off the whole edit, as you asked."
-            )
-            fixed = {k: v for k, v in op.items() if k != "from"}
-            return "repair_shorten_each", [*head, fixed, *tail], line, None
         return None
 
     def _asked_output(self, ops: Any) -> tuple[Any, list[str]]:

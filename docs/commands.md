@@ -829,10 +829,9 @@ and what Cutpoint changed. An `add` at a position that is a number but none of t
 (below 0, or a fraction) adds the clip last; a `remove` of a clip that is not in the sequence is
 left out; an `add` of a clip already there becomes a `move` to its position, with "Leave m3 where
 it is" (the proposal without that move) as a suggestion under it, or is left out without a
-position; a `shorten` of N s from each clip, more than the whole edit, on a message that asks for N
-s off the whole edit is a `shorten` of N s. Anything else, such as a position in words, an `add`
-of a clip already there with times of its own, or a proposal with nothing left after the
-repair, is sent back as before.
+position or at the position it has. Anything else, such as a position in words, an `add` of a
+clip already there with times of its own, a `shorten` from each clip of more than the whole edit,
+or a proposal with nothing left after the repair, is sent back as before.
 
 Mixing kinds: when your message asks to break up, mix in or intersperse kinds ("an occasional
 funny moment to break up the action", "sprinkle in", "now and then", "alternate", "vary the
