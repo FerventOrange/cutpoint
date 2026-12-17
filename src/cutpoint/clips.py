@@ -61,6 +61,7 @@ from cutpoint.encode import (
 )
 from cutpoint.errors import FFmpegError
 from cutpoint.events.tails import EventTailSettings, event_tail, load_events
+from cutpoint.extend import AUDIO_MIX_VERSION
 from cutpoint.ffmpeg_utils import (
     STOP_GRACE_S,
     ChildScope,
@@ -1385,6 +1386,7 @@ def _entry(
         **{k: True for k in ("sticky_start", "sticky_end") if m.get(k) is True},
         **{k: m[k] for k in (*boundaries.LIMIT_KEYS, *BOUND_KEYS) if m.get(k) is not None},
         "audio_fade": exact_fade(m, audio_fade),
+        "audio_mix": AUDIO_MIX_VERSION,
         **({"exact": True} if m.get("exact") is True else {}),
         **({"compress_peaks": peaks} if peaks else {}),
         **({"compress_peaks_makeup_db": plan.makeup or 0.0} if peaks else {}),

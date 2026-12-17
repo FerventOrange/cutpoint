@@ -74,6 +74,7 @@ def test_extend_reuse_copies_unchanged_clips_when_only_the_file_read_differs(tmp
     entry = {"file": "001_a.mp4", "source": str(orig), "start": 9.0, "end": 21.0}
     entry["pick"] = {"start": 10.0, "end": 20.0}
     entry |= {"read_from": str(tmp_path / "copy.mp4"), "audio_fade": 0.25}
+    entry["audio_mix"] = extend.AUDIO_MIX_VERSION
     write(prior / "manifest.json", json.dumps({"format": FMT, "clips": [entry]}))
 
     out = extend.extend_clips(
@@ -85,6 +86,40 @@ def test_extend_reuse_copies_unchanged_clips_when_only_the_file_read_differs(tmp
 
     assert reads == []
     assert (out / "001_a.mp4").read_text(encoding="utf-8") == "earlier"
+
+
+@pytest.mark.parametrize(
+    ("mix", "copied"),
+    [
+        (extend.AUDIO_MIX_VERSION, True),
+        (extend.AUDIO_MIX_VERSION - 1, False),
+        (None, False),  # a manifest from before the version was recorded
+        ("old", False),  # unreadable: encoded again, no crash
+    ],
+)
+def test_extend_reuse_encodes_a_clip_made_with_another_audio_mix_again(
+    tmp_path, reads, mix, copied
+):
+    """``extend --reuse`` copied clips made before an audio fix, which kept the old sound
+    (#1940); the new manifest records the audio mix of each clip."""
+    orig = write(tmp_path / "a.mp4")
+    prior = tmp_path / "proj" / "earlier"
+    write(prior / "001_a.mp4", "earlier")
+    entry = {"file": "001_a.mp4", "source": str(orig), "start": 9.0, "end": 21.0}
+    entry |= {"pick": {"start": 10.0, "end": 20.0}, "audio_fade": 0.25}
+    entry |= {} if mix is None else {"audio_mix": mix}
+    write(prior / "manifest.json", json.dumps({"format": FMT, "clips": [entry]}))
+
+    out = extend.extend_clips(
+        _clips_dir(tmp_path, source=str(orig)),
+        Padding(1.0, 1.0),
+        speech=SpeechSettings(enabled=False),
+        reuse_dir=prior,
+    )
+
+    assert (reads == []) is copied
+    assert (out / "001_a.mp4").read_text(encoding="utf-8") == ("earlier" if copied else "encoded")
+    assert _manifest(out)["audio_mix"] == extend.AUDIO_MIX_VERSION
 
 
 @pytest.mark.parametrize(("entry", "on"), [({}, True), ({"speech_aware": False}, False)])
