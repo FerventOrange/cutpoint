@@ -83,12 +83,12 @@ def session():
 
 # -- model files the install expects and does not have (#1718) -------------------------
 # The ``cutpoint setup`` components the page may start; the Ollama model is pulled by hand.
-SETUP_COMPONENTS = ("whisper", "panns", "visual", "voice")
+SETUP_COMPONENTS = ("ffmpeg", "whisper", "panns", "visual", "voice")
 
 
 @secure.get("/models/missing")
 def missing_models():
-    """The model files this install expects and lacks (``capabilities``' ``missing_models``),
+    """The files (models, the tested ffmpeg) this install expects and lacks (``capabilities``' ``missing_models``),
     for the page's banner, read in a child process (it loads torch). Nothing is downloaded;
     ``downloadable``: ``POST /models/download`` can fetch it. A check that fails or takes too
     long reads as nothing missing: the banner is only a hint."""
@@ -123,7 +123,7 @@ def download_models(request: Request, body: dict[str, Any]):
     except RuntimeError as err:
         raise bad(f"could not check which model files are missing: {err}", 500) from err
     if gone := [c for c in wanted if c not in have]:
-        raise bad(f"nothing to download for {', '.join(gone)}: its model files are there", 409)
+        raise bad(f"nothing to download for {', '.join(gone)}: its files are there", 409)
     args = cutpoint_cmd("setup", "--only", *wanted, "--json")
     return request.app.state.jobs.start("", "models", args).view()
 

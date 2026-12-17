@@ -1,4 +1,4 @@
-"""Download and install everything ``cutpoint events`` needs.
+"""Download and install ffmpeg and everything ``cutpoint events`` needs.
 
 Usage::
 
@@ -14,6 +14,8 @@ from the installer when it is not lite; torch then comes from the PyTorch CUDA
 12.6 index on Windows and Linux when there is an NVIDIA GPU.
 
 Components (models go to CUTPOINT_HOME, see ``cutpoint paths``):
+    ffmpeg   the ffmpeg build Cutpoint is tested with (100-150 MB) -> tools/ffmpeg; see
+             :mod:`cutpoint.ffmpeg_build`. There is none for macOS.
     pip      check that the ``events`` extra is installed; print the install
              command when it is not (installs nothing)
     whisper  the faster-whisper model ``analyze`` uses by default (medium with CUDA,
@@ -46,7 +48,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from cutpoint import cache
+from cutpoint import cache, ffmpeg_build
 from cutpoint import paths as cutpoint_paths
 from cutpoint.errors import DownloadError
 from cutpoint.events import paths
@@ -96,7 +98,7 @@ EVENTS_MODULES = (
     "onnxruntime",
     "scipy",
 )
-COMPONENTS = ("pip", "whisper", "panns", "visual", "voice")
+COMPONENTS = ("ffmpeg", "pip", "whisper", "panns", "visual", "voice")
 
 
 class SlowDownloadError(Exception):
@@ -424,6 +426,7 @@ def run_args(args: argparse.Namespace) -> int:
         args._whisper_result = install_whisper(getattr(args, "whisper_model", None))
 
     steps = {
+        "ffmpeg": ffmpeg_build.install,
         "pip": check_python_packages,
         "whisper": whisper,
         "panns": install_panns,

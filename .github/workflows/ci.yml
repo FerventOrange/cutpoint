@@ -71,11 +71,6 @@ jobs:
 
   test:
     runs-on: ${{ matrix.os }}
-    env:
-      FFMPEG_LINUX_URL: https://github.com/FerventOrange/cutpoint/releases/download/ffmpeg-n9.0.2/ffmpeg-n9.0.2-48-gd4070a14ce-linux64-gpl-9.0.tar.xz
-      FFMPEG_LINUX_SHA256: bf5e935a51afb65ddd14bf67104361508bcc7c77026a66d7e193a05a56ab8d77
-      FFMPEG_WIN_VERSION: "9.0.2"
-      FFMPEG_WIN_SHA256: 60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba
     strategy:
       fail-fast: false
       matrix:
@@ -86,133 +81,67 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.13"
-      # The real-ffmpeg tests skip when ffmpeg/ffprobe are not found, so install them.
-      # Linux: pinned static GPL build (BtbN/FFmpeg-Builds n9.0.2; libx264, xfade, acrossfade,
-      # loudnorm, zscale, tonemap), verified by SHA256. BtbN prunes old autobuild tags, so the
-      # exact tarball is mirrored as an asset of this repo's `ffmpeg-n9.0.2` release, and the
-      # verified tarball is also cached under the SHA256. If both fail, a loud ::warning:: is
-      # raised and a bounded apt install (Ubuntu 24.04 ships ffmpeg 6.1) is the fallback. The
-      # cache is saved only after a successful static install, never after an apt fallback.
-      # To bump: upload the new tarball to a new `ffmpeg-<version>` release of this repo (create it with
-      # `gh release create --latest=false`: a mirror must never be Latest, #1251) and
-      # change FFMPEG_LINUX_URL and FFMPEG_LINUX_SHA256 both in this job's env and in the
-      # Dockerfile ARGs (the docker job checks they match; BtbN's release API lists
-      # `digest: sha256:...` per asset).
-      - name: Restore ffmpeg cache (Linux)
-        id: ffmpeg-cache
-        if: runner.os == 'Linux'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ffmpeg-cache
-          key: ffmpeg-linux-${{ env.FFMPEG_LINUX_SHA256 }}
-      - name: Install ffmpeg (Linux)
-        id: ffmpeg-linux
-        if: runner.os == 'Linux'
-        timeout-minutes: 25
-        run: |
-          install_static() {
-            local dir="$RUNNER_TEMP/ffmpeg-cache" tarball
-            tarball="$dir/ffmpeg.tar.xz"
-            mkdir -p "$dir" || return 1
-            if ! echo "$FFMPEG_LINUX_SHA256  $tarball" | sha256sum -c --status 2>/dev/null; then
-              rm -f "$tarball"
-              curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --retry-max-time 420 --connect-timeout 30 --max-time 300 \
-                -o "$tarball" "$FFMPEG_LINUX_URL" || { rm -f "$tarball"; return 1; }
-              echo "$FFMPEG_LINUX_SHA256  $tarball" | sha256sum -c --status || { echo "ffmpeg checksum mismatch" >&2; rm -f "$tarball"; return 1; }
-            fi
-            rm -rf "$RUNNER_TEMP/ffmpeg"
-            mkdir -p "$RUNNER_TEMP/ffmpeg"
-            tar -xJf "$tarball" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1 || return 1
-            test -x "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" && test -x "$RUNNER_TEMP/ffmpeg/bin/ffprobe" || return 1
-            "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" -version >/dev/null || return 1
-            "$RUNNER_TEMP/ffmpeg/bin/ffprobe" -version >/dev/null || return 1
-            echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
-            "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" -version | head -1
-          }
-          if install_static; then
-            echo "static=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          rm -rf "$RUNNER_TEMP/ffmpeg-cache"
-          echo "::warning title=ffmpeg static build unavailable::Download of $FFMPEG_LINUX_URL failed; falling back to apt ffmpeg (not the pinned n9.0.2 build). Check the ffmpeg-n9.0.2 release asset."
-          # apt hung on the runner twice (no output, no timeout): bound every call and retry.
-          apt_opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
-          for attempt in 1 2 3; do
-            if sudo timeout 90 apt-get $apt_opts update \
-              && sudo timeout 120 apt-get $apt_opts install -y --no-install-recommends ffmpeg; then
-              ffmpeg -version | head -1
-              exit 0
-            fi
-            echo "apt attempt $attempt failed" >&2
-            sudo timeout 60 dpkg --configure -a || true
-            if [ "$attempt" -lt 3 ]; then sleep 10; fi
-          done
-          echo "::error::Installing ffmpeg failed after 3 attempts"
-          exit 1
-      - name: Save ffmpeg cache (Linux)
-        if: runner.os == 'Linux' && steps.ffmpeg-linux.outputs.static == 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ffmpeg-cache
-          key: ffmpeg-linux-${{ env.FFMPEG_LINUX_SHA256 }}
-      # Windows has no ffmpeg: pinned gyan.dev 9.0.2 essentials build (the version the pano code was
-      # measured on), downloaded from the GyanD/codexffmpeg release and verified by SHA256. The
-      # zip is cached under its SHA256 and the download retries with backoff (HTTP 504s happen).
-      # To bump: change FFMPEG_WIN_VERSION and FFMPEG_WIN_SHA256 in this job's env; the cache key follows.
-      - name: Restore ffmpeg cache (Windows)
-        id: ffmpeg-cache-win
-        if: runner.os == 'Windows'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ffmpeg-cache
-          key: ffmpeg-windows-${{ env.FFMPEG_WIN_SHA256 }}
-      - name: Install ffmpeg (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        timeout-minutes: 25
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP "ffmpeg-cache"
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          $zip = Join-Path $dir "ffmpeg.zip"
-          $uri = "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_WIN_VERSION/ffmpeg-$env:FFMPEG_WIN_VERSION-essentials_build.zip"
-          $want = $env:FFMPEG_WIN_SHA256.ToUpper()
-          function Test-Zip { (Test-Path $zip) -and ((Get-FileHash -Algorithm SHA256 $zip).Hash -eq $want) }
-          if (-not (Test-Zip)) {
-            Remove-Item -Force -ErrorAction SilentlyContinue $zip
-            $ok = $false
-            foreach ($attempt in 1..5) {
-              try {
-                Invoke-WebRequest -Uri $uri -OutFile $zip -TimeoutSec 300
-                if (Test-Zip) { $ok = $true; break }
-                $got = (Get-FileHash -Algorithm SHA256 $zip).Hash
-                Remove-Item -Force $zip
-                throw "ffmpeg checksum mismatch: $got"
-              } catch {
-                if ($_.Exception.Message -like "ffmpeg checksum mismatch*") { throw }
-                Write-Host "download attempt $attempt failed: $($_.Exception.Message)"
-                if ($attempt -lt 5) { Start-Sleep -Seconds (10 * $attempt) }
-              }
-            }
-            if (-not $ok) { throw "ffmpeg download failed after 5 attempts" }
-          }
-          Expand-Archive $zip -DestinationPath (Join-Path $env:RUNNER_TEMP "ffmpeg")
-          $bin = Join-Path $env:RUNNER_TEMP "ffmpeg/ffmpeg-$env:FFMPEG_WIN_VERSION-essentials_build/bin"
-          Add-Content -Path $env:GITHUB_PATH -Value $bin
-      - name: Save ffmpeg cache (Windows)
-        if: runner.os == 'Windows' && steps.ffmpeg-cache-win.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ffmpeg-cache
-          key: ffmpeg-windows-${{ env.FFMPEG_WIN_SHA256 }}
-      - name: Show ffmpeg
-        run: |
-          ffmpeg -version
-          ffprobe -version
       # The tests are CPU-only; the dev group plus ocr-test (rapidocr + onnxruntime, for the discovery
       # e2e test) are synced (no gpu/events extras, no torch). `--no-group full` skips the default
       # `full` group (events + gpu, so torch); `uv run --no-sync` below does not sync anything.
       - run: uv sync --locked --no-group full --group ocr-test
+      # The build Cutpoint installs for its users: pinned and checked in src/cutpoint/ffmpeg_build.py
+      # (how to change it: CONTRIBUTING.md). The installed folder is cached under that file's hash;
+      # setup checks a restored one by running it. No fallback: the tests must run on this build.
+      - name: ffmpeg cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cutpoint-tools/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/cutpoint/ffmpeg_build.py') }}
+      - name: Install ffmpeg
+        shell: bash
+        timeout-minutes: 25
+        env:
+          CUTPOINT_TOOLS_DIR: ${{ runner.temp }}/cutpoint-tools
+        run: |
+          echo "CUTPOINT_TOOLS_DIR=$CUTPOINT_TOOLS_DIR" >> "$GITHUB_ENV"
+          for attempt in 1 2 3 4 5; do
+            uv run --no-sync cutpoint setup --only ffmpeg && break
+            [ "$attempt" -lt 5 ] || { echo "::error::Installing ffmpeg failed after 5 attempts"; exit 1; }
+            sleep $((10 * attempt))  # a stopped download goes on where it was
+          done
+          # fails unless the tests find the tested build
+          uv run --no-sync python -c "from cutpoint import ffmpeg_build as b; i = b.status(); print(b.describe(i)); raise SystemExit(i['status'] != 'tested')"
       - run: uv run --no-sync pytest -q -rs
+
+  # Linux on ARM has its own ffmpeg build: install it as a user does and run the ffmpeg tests with it.
+  test-arm:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - run: uv sync --locked --no-group full
+      # The build Cutpoint installs for its users: pinned and checked in src/cutpoint/ffmpeg_build.py
+      # (how to change it: CONTRIBUTING.md). The installed folder is cached under that file's hash;
+      # setup checks a restored one by running it. No fallback: the tests must run on this build.
+      - name: ffmpeg cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cutpoint-tools/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/cutpoint/ffmpeg_build.py') }}
+      - name: Install ffmpeg
+        shell: bash
+        timeout-minutes: 25
+        env:
+          CUTPOINT_TOOLS_DIR: ${{ runner.temp }}/cutpoint-tools
+        run: |
+          echo "CUTPOINT_TOOLS_DIR=$CUTPOINT_TOOLS_DIR" >> "$GITHUB_ENV"
+          for attempt in 1 2 3 4 5; do
+            uv run --no-sync cutpoint setup --only ffmpeg && break
+            [ "$attempt" -lt 5 ] || { echo "::error::Installing ffmpeg failed after 5 attempts"; exit 1; }
+            sleep $((10 * attempt))  # a stopped download goes on where it was
+          done
+          # fails unless the tests find the tested build
+          uv run --no-sync python -c "from cutpoint import ffmpeg_build as b; i = b.status(); print(b.describe(i)); raise SystemExit(i['status'] != 'tested')"
+      - run: uv run --no-sync pytest -q -rs -m ffmpeg
 
   # install.sh (Linux one-step installer) and install.ps1 (Windows one-step installer).
   installer:
@@ -513,15 +442,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The Dockerfile pins the same ffmpeg as the test job above; fail if they drift apart.
+      # The Dockerfile pins the same ffmpeg as src/cutpoint/ffmpeg_build.py; fail if they drift apart.
       - name: Check ffmpeg pin matches the Dockerfile
         run: |
-          for v in FFMPEG_LINUX_URL FFMPEG_LINUX_SHA256; do
-            a=$(grep -m1 "^ *$v:" .github/workflows/ci.yml | sed 's/^[^:]*: *//')
-            b=$(grep -m1 "^ARG $v=" Dockerfile | sed 's/^[^=]*=//')
-            [ -n "$a" ] && [ "$a" = "$b" ] || { echo "::error::$v differs between ci.yml and Dockerfile"; exit 1; }
-            c=$(grep -m1 "^ *$v:" .github/workflows/events-tests.yml | sed 's/^[^:]*: *//')
-            [ "$a" = "$c" ] || { echo "::error::$v differs between ci.yml and events-tests.yml"; exit 1; }
+          url=$(sed -n 's/^ARG FFMPEG_LINUX_URL=//p' Dockerfile)
+          sha=$(sed -n 's/^ARG FFMPEG_LINUX_SHA256=//p' Dockerfile)
+          for v in "${url%/*}/" "${url##*/}" "$sha"; do
+            [ ${#v} -gt 1 ] && grep -qF "\"$v\"" src/cutpoint/ffmpeg_build.py || { echo "::error::the Dockerfile's ffmpeg pin ($v) is not in src/cutpoint/ffmpeg_build.py"; exit 1; }
           done
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -539,7 +466,7 @@ jobs:
       - run: docker run --rm --entrypoint /app/.venv/bin/python cutpoint:ci -c "import cv2, scenedetect"
       # Burned-in captions need fontconfig and a font.
       - run: docker run --rm --entrypoint fc-match cutpoint:ci sans-serif | grep -F DejaVu
-      # Hard gate: fails when the Dockerfile fell back to apt ffmpeg (the release asset is missing): fix the ffmpeg-n9.0.2 release or bump FFMPEG_LINUX_URL/SHA256 in both places.
+      # Hard gate: fails when the Dockerfile fell back to apt ffmpeg (the release asset is missing): fix the ffmpeg-n9.0.2 release or change the build in both places (CONTRIBUTING.md).
       - run: docker run --rm --entrypoint ffmpeg cutpoint:ci -version | head -1 | grep -F "n9.0.2"
       - run: docker run --rm cutpoint:ci capabilities
       # Non-root with an arbitrary uid, as users run it with --user.

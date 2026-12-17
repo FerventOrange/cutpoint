@@ -145,6 +145,7 @@ So do these combinations:
 | `feature_not_computed` | `style create`, `style validate` | A weight names a feature the style's base never measures (for example a telemetry feature over a generic base), so it has no effect |
 | `invalid_style` | `style list` | A file in the styles folder is not a usable style; the message gives the reason. Run `style validate NAME` |
 | `style_sources_disagree` | `analyze`, `detect` (so `edit`) | With `--style auto` (the default), sources making up more than 10% of the footage look like another category than the project's; the whole project still gets one style. `files` names them: analyze them apart, or give `--style` |
+| `ffmpeg_not_tested` | Any command that runs ffmpeg | ffmpeg or ffprobe is not the build Cutpoint is tested with; it is used all the same. The message names the version, the path and the fix. See [ffmpeg and GPU](troubleshooting/ffmpeg-gpu.md#the-warning-not-the-build-cutpoint-is-tested-with) |
 | `torch_no_cuda`, `sdk_needs_nvidia` | `capabilities`, `360 stitch` (the second only) | The warnings of the report, see [GPU troubleshooting](troubleshooting/ffmpeg-gpu.md#torch-and-the-insta360-sdk-in-capabilities) |
 | `exclusions_ignored` | `mix` | Exclusions whose source is relative to the current folder of a drive were ignored |
 | `content_qa_failed` | `mix` | The content checks of the mix failed |
@@ -186,10 +187,10 @@ So do these combinations:
 | `extend` | As `clips` (`taken_over` included), and `seconds` (`{"start", "end"}`) |
 | `assemble` | `format` (`mp4`, `fcpxml` or `otio`); the file written: `final` (the video, `mp4`), or `fcpxml` or `otio` (the timeline); `srt` (`null` if none was written), `duration` (of the video or the timeline), `clip_count`, and `joins` with `--joins` (one `{from, to, transition}` per pair in the file that matched, with the transition used: `cut` or `fade`). From a project with `--format fcpxml\|otio`, also the outputs of `clips` for the kept clips; with `mp4`, no clip paths (warning `temporary_clips`) |
 | `edit` | `kind`, the outputs of `analyze` (`visual_candidates` only for action-cam, action and sport), `clips` (none with `--no-keep-clips`) and `assemble`, and `copy` and `copy_srt` (the `<name>-final` files: the video, or the timeline with `--format fcpxml\|otio`; `copy_srt` is `null` if none was written). One envelope holds the warnings of all steps |
-| `capabilities` | The report's own keys (as printed by `capabilities` without `--json`, including `edition`, `torch`, `insta360_sdk` and `missing_models`) |
+| `capabilities` | The report's own keys (as printed by `capabilities` without `--json`, including `edition`, `ffmpeg`, `torch`, `insta360_sdk` and `missing_models`) |
 | `mix` | `segments`, `report`, `sheet`, `moments` (each `id`, `source`, `start`, `end`, `duration`, `category`), `count`, `total_seconds`, `target_seconds`, `categories` (per category `n` and `seconds`), `content_qa_pass` |
 | `stage` | `stage_dir`. Staging: `files`, `copied`, `skipped`, `bytes`, `read_s`, `mb_per_s`. `--list`: `files` (each `source`, `staged`, `bytes`, `read_s`). `--clear`: `removed` |
-| `setup` | `components`: one key per component (all by default, or those given to `--only`): `files` (each `path`, `bytes`, `status` of `downloaded`, `found` or `missing`); for `pip`, `installed` and `missing`; for `whisper`, `model` (its name), `path` (its folder in the Hugging Face cache) and `status` (`downloaded`, `found`, or `missing` with `model` and `path` `null` when the step did not finish) |
+| `setup` | `components`: one key per component (all by default, or those given to `--only`): `files` (each `path`, `bytes`, `status` of `downloaded`, `found` or `missing`; empty for `ffmpeg` where there is no tested build); for `pip`, `installed` and `missing`; for `whisper`, `model` (its name), `path` (its folder in the Hugging Face cache) and `status` (`downloaded`, `found`, or `missing` with `model` and `path` `null` when the step did not finish) |
 | `360 scan` | `pano`, `timings`, `clips` (each `id` (the clip number, or `YYYYMMDD_HHMMSS_NNN` when recordings share it), `mode`, `duration`, `frames`, `insv`, `insv_bytes`, `lrv`), `count`, `total_seconds` |
 | `360 analyze` | `timings` (`pano_timings.json`: this run's `views`, `analyze_s`, `events_s`, `paths_s`, `scan_s` with `--scan` and `total_s`; with `--views-only` the earlier file's keys stay, with this run's `views` and `views_only_s`; `analyze_total_s` was removed, older files may still have it; see [360 video](workflows/360.md#commands); `null` in the envelope of a run that failed after `highlights.json` changed, as the earlier run's file was removed, or kept with a `stale_timings_kept` warning), `views` (`cached`, `computed`); with `--scan`, also those of `360 scan`; unless `--views-only`, also the outputs of `analyze` (`highlights`, `transcript`, `candidates`, `visual_candidates`, `suggested_top`, `style`); unless `--views-only` or `--no-events`, also `events`; unless `--views-only`, also `candidate_paths` (`dir`, `candidates`, `computed`, `cached`, `skipped`, `failed`, `seconds`, `flags`: candidates per flag code; see [360 video](workflows/360.md#camera-paths-of-the-candidates)) |
 | `360 status` | `sdk` (`exe`, `origin`, `found`, `runs`, `timed_out`, `version`); with a project, `clips` (each `id`, `mode`, `duration`, `views`, `render`, `render_file`) |
@@ -1214,7 +1215,10 @@ faster-whisper's transcription device.
 It also reports torch (installed, CUDA or CPU-only build, whether it reaches the GPU; with the
 reinstall command when it is CPU-only on a machine with a usable NVIDIA driver) and the Insta360
 Media SDK (found or not, and a warning when no NVIDIA GPU is found). `360 stitch` logs that
-warning before it runs. The JSON keys are `edition` (`"full"` or `"lite"`), `gpu_vendors_present`
+warning before it runs. The JSON keys are `edition` (`"full"` or `"lite"`), `ffmpeg` (`null` without ffmpeg; `status`: `tested`, `other` or
+`none_for_this_system`; `source`: `env`, `cutpoint` (its own folder), `path` or `folder`; `path`,
+`version`, `ffprobe_path`, `ffprobe_version`; `expected`, the tested version; `command`, what
+installs it, or `null`), `gpu_vendors_present`
 (`nvidia`, `amd`, `intel`, `apple`: hardware found; Intel and Apple are reported only: neither is
 used for transcription or torch models, and an Intel GPU may encode through VAAPI on Linux), `torch` (with `backend`: `cuda`, `rocm`, `xpu`, `mps` or `none`, and `backend_version`)
 `insta360_sdk` and `missing_models`; see
@@ -1222,8 +1226,9 @@ used for transcription or torch models, and an Intel GPU may encode through VAAP
 Encoder checks actually encode a short clip; an encoder listed by ffmpeg is not necessarily
 usable. Without ffmpeg or ffprobe it reports nothing and exits 1 with `ffmpeg_missing` (see
 [ffmpeg or ffprobe not found](troubleshooting/ffmpeg-gpu.md#ffmpeg-or-ffprobe-not-found)).
-`missing_models` lists the model files this install can use and does not have, so an agent or
-the UI can offer them: one object per `cutpoint setup` component (`whisper`; in a full install
+`missing_models` lists the files this install can use and does not have, so an agent or
+the UI can offer them: one object per `cutpoint setup` component (`ffmpeg` while another ffmpeg is used that
+`CUTPOINT_FFMPEG` did not choose; `whisper`; in a full install
 also `panns`, `visual` and `voice`) and for the Ollama vision model, with `component`, `name`,
 `path` (the first missing file; for Ollama its `host:port`), `size_bytes` (download size, about
 for most; `null` when not known), `command` (what fetches it: `cutpoint setup --only ...` or
@@ -2812,12 +2817,14 @@ fails with `ERROR Nothing selected in <project>: ...`, exit code 1, and writes n
 ## setup
 
 ```text
-cutpoint setup [--only pip whisper panns visual voice] [--whisper-model NAME] [--json]
+cutpoint setup [--only ffmpeg pip whisper panns visual voice] [--whisper-model NAME] [--json]
 ```
 
-Downloads the Whisper model and the models for `events` (about 2.5 GB, 3.5 GB with an NVIDIA
-GPU): Whisper, PANNs, CLIP ViT-L/14, the Faster R-CNN detector, the aesthetic head and Silero
-VAD. `whisper` fetches the model `analyze` uses without `--model` (`medium` with CUDA, about
+Downloads the ffmpeg build Cutpoint is tested with, the Whisper model and the models for `events`
+(about 2.5 GB, 3.5 GB with an NVIDIA GPU): ffmpeg, Whisper, PANNs, CLIP ViT-L/14, the Faster R-CNN detector, the aesthetic head and Silero
+VAD. `ffmpeg` (100 to 150 MB; Windows and Linux) goes to `tools/ffmpeg` in the data folder and is used
+before one on `PATH`; an install that works is left as it is, and an older build there is
+removed, so do not run it while another cutpoint run works with that build. `whisper` fetches the model `analyze` uses without `--model` (`medium` with CUDA, about
 1.5 GB; `small` without, about 0.5 GB) into the Hugging Face cache; `--whisper-model NAME` fetches
 another faster-whisper name (such as `large-v3`) or Hugging Face repo id instead (with
 `whisper` in `--only`; without it, exit 2). It needs no

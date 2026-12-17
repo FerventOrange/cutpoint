@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `cutpoint ui` shows a banner listing the model files the install expects and lacks, with each command; Download runs `cutpoint setup` as a job after a confirmation (#1718).
 
+- `cutpoint setup --only ffmpeg` (also part of `cutpoint setup`) installs the one ffmpeg build Cutpoint is tested with, 9.0.2, into Cutpoint's own folder on Windows and Linux; `cutpoint capabilities` shows which ffmpeg is used.
+
 ### Changed
 
+- Cutpoint uses its tested ffmpeg build before one on `PATH`, and warns once per command when it uses another one.
 - The overlay layer is off by default: `analyze`, `edit` and a plain `events` no longer run it, `cutpoint events <project> --layers overlay` does, and overlay events found earlier are kept (#1485).
 - The oldest ffmpeg Cutpoint supports is now 6.1 (was 5.1); the docs, installer and error hints say so (#1900).
 
