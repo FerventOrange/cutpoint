@@ -72,8 +72,8 @@ NUMBERS = (
     "range_from",
     "range_to",
 )
-# the numbers a null leaves unread, so the merge keeps the regexes' (#1787): a range's times go
-# with its range_action
+# the numbers a null leaves unread, so the merge keeps the regexes' (#1787), in a reply that gives
+# no number or range at all (#1749): a range's times go with its range_action
 UNREAD_NULL = ("target_seconds", "max_seconds", "change_seconds", "change_factor", "clip_seconds")
 CHOICES: dict[str, tuple[str, ...]] = {
     "length_bound": BOUNDS,
@@ -249,8 +249,10 @@ def parse(reply: Any) -> Intent | None:
     left out takes its :data:`EMPTY` value and is named in
     :attr:`~cutpoint.assistant.intent.Intent.unread`, so the merge takes the regexes' there (a
     hosted model without a schema may drop one); so is a number of :data:`UNREAD_NULL` given as
-    null: the model wins only with a number. ``target_seconds`` must be positive (clamped to
-    1-:data:`MAX_TARGET_S`).
+    null in a reply that gives no number or range at all (after the checks below), so the
+    regexes' numbers stand there. Once the reply gives one, its nulls are none (#1749): "the
+    video is 2 minutes long, make the first clip 30 s" is a clip's length and no target.
+    ``target_seconds`` must be positive (clamped to 1-:data:`MAX_TARGET_S`).
 
     Code checks the rest and drops what does not hold: ``max_seconds`` only over a target (then
     the bound is :data:`~cutpoint.assistant.intent.BETWEEN`); ``change_seconds`` up to
@@ -269,13 +271,6 @@ def parse(reply: Any) -> Intent | None:
     if type(v) is not int or v != INTENT_VERSION:
         return None
     got = {**EMPTY, **reply}
-    unread = tuple(
-        sorted(
-            name
-            for name in FIELDS[1:]
-            if name not in reply or (name in UNREAD_NULL and got[name] is None)
-        )
-    )
     if any(type(got[name]) is not bool for name in FLAGS):
         return None
     if any(got[name] not in values for name, values in CHOICES.items()):
@@ -308,6 +303,17 @@ def parse(reply: Any) -> Intent | None:
         span = None
     cut = -change if change is not None and change < 0 else None
     where = got["change_from"] if cut is not None and got["change_from"] != "any" else None
+    # a null number is unread only in a reply that gives no number or range at all: once it
+    # gives one, its nulls are none ("the video is 2 minutes long, make the first clip 30 s",
+    # #1749)
+    numbered = any(n is not None for n in (target, change, factor, clip, span))
+    unread = tuple(
+        sorted(
+            name
+            for name in FIELDS[1:]
+            if name not in reply or (not numbered and name in UNREAD_NULL and got[name] is None)
+        )
+    )
     pauses = got["pauses"]
     flags = {FLAG_FIELDS.get(name, name): got[name] for name in FLAGS}
     by_talk = None

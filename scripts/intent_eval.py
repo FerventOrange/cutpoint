@@ -9,6 +9,7 @@ Usage::
     uv run --offline python scripts/intent_eval.py --local --ollama-model qwen3.5:9b
     uv run --offline python scripts/intent_eval.py --chat
     uv run --offline python scripts/intent_eval.py --local --chat --json out.json
+    uv run --offline python scripts/intent_eval.py --replay run1.json run2.json
 
 ``--local`` asks an Ollama (``--ollama-url``, default the configured one; ``--ollama-model``,
 default the AI Chat model when that is an Ollama, else ``qwen3.5:9b``), with AI Chat's
@@ -24,6 +25,12 @@ replies were usable; the median and slowest request; and the messages the merge 
 #1787, #1833):
 per role, how many of the messages that name it each reading gets right, and per set, category
 and language the messages it gets wholly right.
+
+``--replay`` calls no model: it scores the readings recorded by earlier ``--json`` runs again,
+with this checkout's regexes, :func:`~cutpoint.assistant.intent_reader.parse` and
+:func:`~cutpoint.assistant.intent.merge` (:func:`replay`), so a change to the merge is measured
+on the same model replies before and after. The regexes are the frozen fallback (#1749): a
+phrase they miss becomes a row here and is fixed in the reader's prompt, not in a new pattern.
 """
 
 from __future__ import annotations
@@ -141,6 +148,8 @@ CASES: list[tuple[str, dict[str, Any]]] = [
 #   pauses       none | dead_air | every_pause
 #   direction    none | shorter | longer: the whole video's, with no amount (schema 6, #1833),
 #                or a tuple of them: any one is right (a row that names an amount: none or its own)
+#   part         a length of the message names a part of the video (names_part, #1807)
+#   trims        it asks to take time off, with or without an amount (trims_time, #1839)
 #   remove clear advice dialogue output rename edit mix color   booleans
 ROLE_FIELDS = (
     "target",
@@ -153,6 +162,8 @@ ROLE_FIELDS = (
     "range",
     "pauses",
     "direction",
+    "part",
+    "trims",
     "remove",
     "clear",
     "advice",
@@ -166,7 +177,8 @@ ROLE_FIELDS = (
 RANGE_TOLERANCE_S = 1.0
 N = None
 # (set, category, language, message, the fields scored); set B from the reader's bug history,
-# set H held out, D3 the change to the length (#1787), D4 its direction with no amount (#1833)
+# set H held out, D3 the change to the length (#1787), D4 its direction with no amount (#1833),
+# F the regex fallback's open issues, closed as "fallback, frozen" (#1749)
 ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
     ("D4", "direction", "en", "make it a bit shorter", {"direction": "shorter", "target": N}),
     ("D4", "direction", "de", "mach es etwas kürzer", {"direction": "shorter", "target": N}),
@@ -532,6 +544,88 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
         {"remove": True, "target": None, "range": None},
     ),
     ("H", "language", "it", "non ricominciare da capo", {"clear": False}),
+    # F: the examples of the regex fallback's open issues; the model reads them, and the regexes
+    # only switch a flag on beside its reading (#1749). A length stated, not asked (#1749):
+    (
+        "F",
+        "scope",
+        "en",
+        "it's 3 minutes long now, make the last clip 10 s",
+        {"target": None, "clip": 10},
+    ),
+    (
+        "F",
+        "scope",
+        "de",
+        "das Video ist 2 Minuten lang, mach den ersten Clip 30 Sekunden",
+        {"target": None, "clip": 30},
+    ),
+    # ... a clip's length and the whole video's together (#1740)
+    (
+        "F",
+        "scope",
+        "en",
+        "make the first clip 30 seconds, 2 minutes in total",
+        {"clip": 30, "target": 120},
+    ),
+    # ... a change, a window and a share (#1827)
+    ("F", "numbers", "en", "make it 30 seconds less", {"change": -30, "target": None}),
+    ("F", "scope", "en", "make it 2 to 3 minutes long", {"window": (120, 180), "range": None}),
+    ("F", "scope", "en", "make it between 2 and 3 minutes", {"window": (120, 180)}),
+    ("F", "numbers", "en", "make it half as long", {"factor": 0.5, "target": None}),
+    # ... time taken off: negated, inside a part, an edge after the length (#1839)
+    (
+        "F",
+        "negation",
+        "en",
+        "don't trim the first 5 minutes",
+        {"change": None, "trims": False, "remove": False},
+    ),
+    ("F", "scope", "en", "tighten the first 5 minutes", {"change": None, "remove": False}),
+    (
+        "F",
+        "scope",
+        "en",
+        "keep the first 5 minutes and trim the rest",
+        {"range": ("keep", 0, 300), "target": None, "remove": False},
+    ),
+    (
+        "F",
+        "numbers",
+        "en",
+        "trim 10 s off the end",
+        {"change": -10, "change_from": "end", "target": None},
+    ),
+    (
+        "F",
+        "scope",
+        "en",
+        "drop the first 10 seconds",
+        {"change": -10, "change_from": "start", "remove": False},
+    ),
+    # ... a length with "only" names no part (#1807)
+    (
+        "F",
+        "scope",
+        "en",
+        "keep it only 2-3 minutes",
+        {"window": (120, 180), "range": None, "part": False},
+    ),
+    # ... a range cut out is no removal of clips (#1462)
+    (
+        "F",
+        "scope",
+        "en",
+        "remove the part from 0:50 to 1:20",
+        {"range": ("cut", 50, 80), "remove": False, "trims": True},
+    ),
+    (
+        "F",
+        "scope",
+        "es",
+        "quita la parte de 0:50 a 1:20",
+        {"range": ("cut", 50, 80), "remove": False},
+    ),
 ]
 
 
@@ -563,6 +657,8 @@ def roles(read: dict[str, Any]) -> dict[str, Any]:
         if read["tightens"]
         else "none",
         "direction": "shorter" if read["shorter"] else "longer" if read["longer"] else "none",
+        "part": read["names_part"],
+        "trims": read["trims_time"],
         "remove": read["remove"],
         "clear": read["clear"] or read["clear_model"],
         "advice": read["advice"],
@@ -703,6 +799,116 @@ def print_roles(name: str, data: dict[str, Any]) -> None:
         print(f"  merge wrong: {w['text']!r}: {', '.join(w['fields'])}")
 
 
+# -- the replay of recorded readings (no model call) ------------------------------------------
+REPLAYED = ("regex", "model", "recorded", "merged")
+
+
+def _tuple(value: Any) -> Any:
+    """``value`` with a JSON list made a tuple again, as :data:`ROLE_CASES` writes spans."""
+    return tuple(value) if isinstance(value, list) else value
+
+
+def reply_of(read: dict[str, Any]) -> dict[str, Any]:
+    """A reader reply that parses back to the recorded model reading ``read`` (in the words of
+    :data:`ROLE_FIELDS`), for :func:`replay`. It names no subject: the recorded flags already
+    hold what a subject changed."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    window, span, bound = read["window"], read["range"], read["bound"]
+    return {
+        "v": intent_reader.INTENT_VERSION,
+        **intent_reader.EMPTY,
+        "target_seconds": window[0] if window else read["target"],
+        "max_seconds": window[1] if window else None,
+        "length_bound": bound if bound in intent_reader.CHOICES["length_bound"] else "about",
+        "change_seconds": read["change"],
+        "change_from": read["change_from"],
+        "change_factor": read["factor"],
+        "clip_seconds": read["clip"],
+        "range_action": span[0] if span else "none",
+        "range_from": span[1] if span else None,
+        "range_to": span[2] if span else None,
+        "pauses": read["pauses"],
+        "length_direction": read["direction"],
+        **{flag: read[flag] for flag in intent_reader.FLAGS},
+    }
+
+
+def replay(recorded: list[dict[str, Any]]) -> dict[str, Any]:
+    """The role rows of ``--json`` runs (``role_rows``) scored again with this checkout, no model
+    called: the regexes on the text, the recorded model reading through the reader's
+    :func:`~cutpoint.assistant.intent_reader.parse` (:func:`reply_of`) and the
+    :func:`~cutpoint.assistant.intent.merge` of the two. A row is scored on the fields of its
+    :data:`ROLE_CASES` row (the recorded ones for a message no longer there).
+
+    Per reading of :data:`REPLAYED` (``recorded``: the merge as the run recorded it; ``merged``:
+    this checkout's), the rows it gets wholly right; the messages this merge gets wrong, with how
+    many rows; ``rebuilt_differs``, the rows whose model reading does not parse back as recorded
+    (each one makes the replay less exact)."""
+    from cutpoint.assistant import intent, intent_reader  # noqa: PLC0415
+
+    wants = {c[3]: c[4] for c in ROLE_CASES}
+    right: dict[str, int] = dict.fromkeys(REPLAYED, 0)
+    wrong: dict[str, int] = {}
+    differs = 0
+    for row in recorded:
+        want = wants.get(row["text"]) or {f: _tuple(w) for f, w in row["want"].items()}
+        regex = intent.Intent.from_regex(row["text"])
+        model = None
+        if row["model"] is not None:
+            model = intent_reader.parse(reply_of(row["model"]))
+            back = None if model is None else roles(asdict(model))
+            if back is None or any(
+                back[f] != _tuple(v) for f, v in row["model"].items() if f in back
+            ):
+                differs += 1
+        reads = {
+            "regex": roles(asdict(regex)),
+            "model": row["model"],
+            "recorded": row["merged"],
+            "merged": roles(asdict(intent.merge(regex, model))),
+        }
+        for name, got in reads.items():
+            ok = got is not None and all(
+                role_agrees(f, _tuple(got.get(f)), w) for f, w in want.items()
+            )
+            right[name] += ok
+            if name == "merged" and not ok:
+                wrong[row["text"]] = wrong.get(row["text"], 0) + 1
+    return {
+        "rows": len(recorded),
+        "right": right,
+        "wrong": dict(sorted(wrong.items(), key=lambda kv: -kv[1])),
+        "rebuilt_differs": differs,
+    }
+
+
+def print_replay(name: str, data: dict[str, Any]) -> None:
+    n = data["rows"] or 1
+    print(f"\n{name}, replayed: {data['rows']} recorded rows")
+    labels = {
+        "regex": "regexes alone",
+        "model": "model alone",
+        "recorded": "merge as recorded",
+        "merged": "merge (this checkout)",
+    }
+    for key, label in labels.items():
+        got = data["right"][key]
+        print(f"  {label:<22} {got:>4}/{data['rows']} ({got / n:.1%})")
+    print(f"  model readings not rebuilt exactly: {data['rebuilt_differs']}")
+    for text, runs in data["wrong"].items():
+        print(f"  merge wrong ({runs}x): {text!r}")
+
+
+def load_recorded(paths: list[Path]) -> dict[str, list[dict[str, Any]]]:
+    """The role rows of ``--json`` files, per model, all files together."""
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for path in paths:
+        for name, data in json.loads(path.read_text("utf-8")).items():
+            rows.setdefault(name, []).extend(data["role_rows"])
+    return rows
+
+
 def expected(fields: dict[str, Any]) -> dict[str, Any]:
     """Every field of a case: null and false where it names none."""
     out: dict[str, Any] = {
@@ -830,6 +1036,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ollama-model", help="Ollama model (default: AI Chat's or qwen3.5:9b)")
     ap.add_argument("--chat", action="store_true", help="ask the AI Chat model of config.json")
     ap.add_argument("--json", type=Path, help="also write the rows and summaries here")
+    ap.add_argument(
+        "--replay", nargs="+", type=Path, metavar="JSON", help="score recorded runs, no model"
+    )
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -840,8 +1049,12 @@ def main(argv: list[str] | None = None) -> int:
     reconfigure = getattr(sys.stdout, "reconfigure", None)  # a cp1252 console: no mojibake
     if reconfigure is not None:
         reconfigure(encoding="utf-8", errors="replace")
+    if args.replay:
+        for name, recorded in load_recorded(args.replay).items():
+            print_replay(name, replay(recorded))
+        return 0
     if not (args.local or args.chat):
-        ap.error("give --local, --chat or both")
+        ap.error("give --local, --chat, both, or --replay")
     from cutpoint.assistant.intent_reader import IntentReader  # noqa: PLC0415
     from cutpoint.assistant.providers import ProviderError  # noqa: PLC0415
 
