@@ -86,8 +86,10 @@ def test_a_crop_in_displayed_pixels_fits(tmp_path):
     assert (crop.w, crop.h, origin) == (180, 300, "segment")
 
 
-def test_a_rotated_source_keeps_no_frames_on_the_gpu(monkeypatch):
-    """VAAPI is skipped and the CUDA pass downloads its frames, so ffmpeg turns them upright."""
+@pytest.mark.parametrize(("rotation", "mirrored"), [(90, False), (0, True)])
+def test_a_rotated_source_keeps_no_frames_on_the_gpu(monkeypatch, rotation, mirrored):
+    """VAAPI is skipped and the CUDA pass downloads its frames, so ffmpeg turns them upright;
+    also those of a source flipped top to bottom, whose angle is 0 (#1936)."""
     seen = []
 
     def args(path, **kw):
@@ -95,7 +97,8 @@ def test_a_rotated_source_keeps_no_frames_on_the_gpu(monkeypatch):
         raise RuntimeError("stop")
 
     monkeypatch.setattr(ffmpeg_utils, "decode_raw_args", args)
-    monkeypatch.setattr(ffmpeg_utils, "display_rotation", lambda path: 90)
+    info = media_info(rotation=rotation, mirrored=mirrored)
+    monkeypatch.setattr(ffmpeg_utils, "probe", lambda path: info)
     for dec in (ffmpeg_utils.HwDecoder("cuda"), ffmpeg_utils.HwDecoder("vaapi", "/dev/dri/x")):
         monkeypatch.setattr(ffmpeg_utils, "decoder_for", lambda path, dec=dec: dec)
         with pytest.raises(RuntimeError):

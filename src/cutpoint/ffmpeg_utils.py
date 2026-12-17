@@ -527,6 +527,9 @@ class MediaInfo:
     # matrix: 0, 90, 180 or 270). ffmpeg turns decoded frames upright, so ``width`` and
     # ``height`` are the displayed size: a phone clip stored 1920x1080 at 90 is 1080x1920.
     rotation: int = 0
+    # Whether the display matrix also mirrors the picture (:func:`stream_mirrored`): top to bottom
+    # at ``rotation`` 0, left to right at 180, with a quarter turn at 90 and 270.
+    mirrored: bool = False
     # Where the earliest audio stream starts (s, from the container start); 0 without audio.
     astart: float = 0.0
     # Where each audio stream starts (s, from the container start), in track order; empty
@@ -556,6 +559,7 @@ class MediaInfo:
             self.pix_fmt,
             self.vindex,
             self.rotation,
+            self.mirrored,
             *colour,
         )
 
@@ -714,6 +718,7 @@ def _probe(path: Path) -> MediaInfo:
         astarts=a_starts,
         vindex=int(video.get("index") or 0),
         rotation=rotation,
+        mirrored=stream_mirrored(video),
     )
 
 
@@ -736,6 +741,24 @@ def stream_rotation(stream: dict[str, Any]) -> int:
     return quarter % 4 * 90 if abs(angle - quarter * 90) <= 1 else 0
 
 
+def stream_mirrored(stream: dict[str, Any]) -> bool:
+    """Whether the display matrix of an ffprobe video ``stream`` mirrors the picture: the
+    determinant of its turn is negative. ffprobe's ``rotation`` is only an angle, -180 for a
+    left-to-right mirror and 0 for a top-to-bottom one (#1936). Only for the quarter turns of
+    :func:`stream_rotation`: ffmpeg does not mirror a frame it turns by another angle."""
+    for side in stream.get("side_data_list") or []:
+        if isinstance(side, dict) and side.get("rotation") is not None:
+            # three lines "00000000:   a   b   u", each number 16.16 fixed point
+            rows = [r.split(":")[-1].split() for r in str(side.get("displaymatrix")).split("\n")]
+            try:
+                (a, b, _), (c, d, _) = [[int(n) for n in row] for row in rows if row][:2]
+            except ValueError:
+                return False
+            angle = _number(side["rotation"]) or 0.0
+            return a * d - b * c < 0 and abs(angle - round(angle / 90) * 90) <= 1
+    return False
+
+
 def _number(value: Any) -> float | None:
     """``value`` as a float, or None when it is missing or not a number."""
     try:
@@ -751,6 +774,15 @@ def display_rotation(path: Path | str) -> int:
         return probe(Path(path)).rotation
     except (OSError, FFmpegError):
         return 0
+
+
+def display_turned(path: Path | str) -> bool:
+    """Whether ffmpeg turns or mirrors the decoded frames of ``path`` to show them upright
+    (memoised :func:`probe`); False when it cannot be probed."""
+    try:
+        return bool(display_rotation(path)) or probe(Path(path)).mirrored
+    except (OSError, FFmpegError):
+        return False
 
 
 def rotation_key(path: Path | str) -> dict[str, int]:
@@ -2348,7 +2380,7 @@ def _hw_passes(
     if dec is None:
         return (None,)
     # VAAPI frames stay on the GPU, where ffmpeg does not turn a rotated picture upright
-    if dec.kind == "vaapi" and display_rotation(path):
+    if dec.kind == "vaapi" and display_turned(path):
         return (None,)
     return (dec, None) if fallback_cpu else (dec,)
 
@@ -2667,7 +2699,7 @@ def decode_raw(
     if pix_fmt not in PIX_CHANNELS:
         raise ValueError(f"unsupported pix_fmt {pix_fmt!r} (expected one of {list(PIX_CHANNELS)})")
     passes = _hw_passes(hwaccel, fallback_cpu, path)
-    if vf_cuda is not None and passes[0] is not None and display_rotation(path):
+    if vf_cuda is not None and passes[0] is not None and display_turned(path):
         vf_cuda = None  # frames kept on the GPU are not turned upright: download them
     width, height = size
     channels = PIX_CHANNELS[pix_fmt]

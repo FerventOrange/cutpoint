@@ -23,10 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat: a "make it shorter" proposal that adds clips you did not ask for and makes the edit longer is sent back (#1852).
 - AI Chat: on Windows, a private login or key file swapped while it is being checked is refused (#1860).
 - Recordings whose audio tracks end at different times keep all their sound in the analysis, clips, preview and waveform; affected audio is made again once (#1917).
+- Vision rating: Ollama rating requests carry a fixed seed and a fixed context size, so the same frames repeat their rating with the same model setup; `analyze` rates moments with older cached ratings again (`rerank` leaves them unrated until then), and ratings can still differ between setups, as a hosted model's can (#1771).
 - Crossfade joins with a long row of very short clips no longer re-encode the whole video on Windows (#1480).
+- Clips whose display matrix mirrors the picture come out right in the final video, alone or mixed with others (#1936).
 - Games with black bars around them in a vertical or ultrawide video get the same still and text menu checks as without bars (#1665).
 - Crossfade joins no longer play clips that carry a rotation tag partly upside down or turned twice (#1902).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
+- Audio: some duplicate audio tracks (mainly speech and music) that play up to 1 ms off the other one are now left out of the mix, so the sound is no longer too loud (#1897).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
 - 360: the levelled view is upright right after a gap in the camera's motion data; clips exported before keep the tilt until exported again (#1867).
 - Audio: when an audio track ends early and another track holds the same sound for longer, the longer one is now used, so the sound no longer stops early (#1889).
