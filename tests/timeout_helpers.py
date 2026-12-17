@@ -73,7 +73,19 @@ def _mark(item: pytest.Item) -> Path | None:
     return Path(root) / hashlib.sha1(item.nodeid.encode()).hexdigest()
 
 
+def _has_timeout_plugin(config: pytest.Config) -> bool:
+    """Whether pytest-timeout is loaded (not installed in an older venv, or ``-p no:timeout``)."""
+    return config.pluginmanager.hasplugin("timeout")
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    if not _has_timeout_plugin(config):
+        if not hasattr(config, "workerinput"):  # once, not once per xdist worker
+            sys.stderr.write(
+                "WARNING: pytest-timeout is not installed: no time limit per test. "
+                "Run `uv sync` to install it.\n"
+            )
+        return
     if not hasattr(config, "workerinput") and _MARKS_ENV not in os.environ:
         os.environ[_MARKS_ENV] = tempfile.mkdtemp(prefix="cutpoint-timeout-")
         config._cutpoint_marks = os.environ[_MARKS_ENV]  # type: ignore[attr-defined]
@@ -87,7 +99,11 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 
 def _limit(item: pytest.Item) -> float | None:
-    """The time limit pytest-timeout applies to ``item``: marker, then --timeout, env, ini."""
+    """The time limit pytest-timeout applies to ``item``: marker, then --timeout, env, ini.
+
+    None without the plugin: its ``timeout`` option and ini value do not exist then."""
+    if not _has_timeout_plugin(item.config):
+        return None
     marker = item.get_closest_marker("timeout")
     raw = None
     if marker is not None:
