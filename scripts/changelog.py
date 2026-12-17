@@ -1,7 +1,7 @@
 """Join the changelog fragments in `changelog.d/` into `CHANGELOG.md`.
 
-Each change adds one file `changelog.d/<issue>.<added|changed|fixed|removed>.md` holding one
-line: the user-facing effect and the issue number, as a line of `CHANGELOG.md` without the
+Each change adds one file `changelog.d/<issue or PR number>.<type>.md` (type: added, changed,
+fixed, removed or security) holding one line: the user-facing effect and the number, as a line of `CHANGELOG.md` without the
 leading `- `. At release the lines are appended, by issue number, under the matching heading of
 `## [Unreleased]` (a missing heading is added) and the files are deleted. `--check` only
 validates. Stdlib only: `python scripts/changelog.py [--check]`.
@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TYPES = ("added", "changed", "fixed", "removed")
+TYPES = ("added", "changed", "fixed", "removed", "security")
 NAME_RE = re.compile(r"(\d+)\.(\w+)\.md")
 
 
@@ -24,7 +24,9 @@ def read(folder: Path) -> tuple[list[tuple[int, str, str, Path]], list[str]]:
     for path in sorted(folder.iterdir() if folder.is_dir() else []):
         m = NAME_RE.fullmatch(path.name)
         if not m or m[2] not in TYPES:
-            problems.append(f"{path.name}: name must be <issue>.<{'|'.join(TYPES)}>.md")
+            problems.append(
+                f"{path.name}: name must be <issue or PR number>.<{'|'.join(TYPES)}>.md"
+            )
             continue
         lines = path.read_text(encoding="utf-8").splitlines()
         if len(lines) != 1 or not lines[0].strip() or lines[0].startswith("- "):
@@ -43,12 +45,15 @@ def join(text: str, fragments: list[tuple[int, str, str, Path]]) -> str:
         raise ValueError("CHANGELOG.md has no '## [Unreleased]' section")
     body, nxt, tail = rest.partition("\n## [")
     pre, *parts = re.split(r"(?m)^### (\w+)\n", body)
+    if len(set(parts[::2])) != len(parts[::2]):
+        raise ValueError("[Unreleased] has two sections with the same heading")
     sections = {parts[i]: parts[i + 1].strip("\n") for i in range(0, len(parts), 2)}
     for _, kind, line, _ in fragments:
         name = kind.capitalize()
         sections[name] = f"{sections[name]}\n- {line}" if name in sections else f"- {line}"
     order = [t.capitalize() for t in TYPES]
     names = [n for n in order if n in sections] + [n for n in sections if n not in order]
+    pre = pre or ("\n" if names else "")  # an empty [Unreleased] has no blank line yet
     body = pre + "\n".join(f"### {n}\n\n{sections[n]}\n" for n in names)
     return head + sep + body + nxt + tail
 

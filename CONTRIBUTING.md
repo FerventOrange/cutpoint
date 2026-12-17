@@ -93,10 +93,11 @@ ffmpeg skip themselves when Cutpoint cannot find it (`PATH`, `CUTPOINT_FFMPEG`, 
 - Keep a pull request to one topic. Describe what changed and how you checked it.
 - Update the docs in `docs/` when behaviour changes. Only document what the code does.
 - A user-facing change adds one fragment file to `changelog.d/`, never a line to `CHANGELOG.md`
-  (two pull requests then never edit the same file). Name it `<issue>.<type>.md` with `<type>`
-  one of `added`, `changed`, `fixed` or `removed`, for example `1975.fixed.md`. It holds one line
+  (two pull requests then never edit the same file). Name it `<issue or PR number>.<type>.md`
+  with `<type>` one of `added`, `changed`, `fixed`, `removed` or `security`, for example
+  `1975.fixed.md`. It holds one line
   in the style of `CHANGELOG.md`, without the leading `- `: the effect for the user, and the
-  issue as `(#1975)`. `python scripts/changelog.py --check` validates the fragments; a test does
+  number as `(#1975)`. `python scripts/changelog.py --check` validates the fragments; a test does
   the same in CI. Lines already in `[Unreleased]` stay where they are.
 - A pull request that changes scoring, ranking or footage detection reports its delta on the
   cross-category benchmark (`scripts/bench.py`, see [docs/workflows/benchmark.md](docs/workflows/benchmark.md)):

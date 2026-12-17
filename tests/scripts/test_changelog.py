@@ -72,6 +72,25 @@ def test_a_missing_heading_is_added_in_order_and_without_fragments_nothing_chang
     assert changelog.join(CHANGELOG, []) == CHANGELOG
 
 
+def test_an_empty_unreleased_gets_a_blank_line_before_its_first_heading(tmp_path):
+    text = "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n\n- x\n"
+    fragment = (3, "security", "Safer (#3).", Path("3.security.md"))
+    assert changelog.join(text, []) == text
+    assert changelog.join(text, [fragment]) == text.replace(
+        "## [Unreleased]\n", "## [Unreleased]\n\n### Security\n\n- Safer (#3).\n"
+    )
+
+
+def test_a_repeated_heading_in_unreleased_is_an_error_not_a_lost_section(tmp_path):
+    root = _project(tmp_path, {"7.fixed.md": "Fine (#7).\n"})
+    text = CHANGELOG.replace("### Added", "### Fixed")
+    (root / "CHANGELOG.md").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="same heading"):
+        changelog.join(text, [])
+    assert changelog.main(["--check"], root) == 1
+    assert (root / "CHANGELOG.md").read_text(encoding="utf-8") == text
+
+
 def test_check_validates_and_changes_nothing(tmp_path):
     root = _project(tmp_path, {"7.fixed.md": "Fine (#7).\n"})
     assert changelog.main(["--check"], root) == 0
