@@ -825,9 +825,11 @@ removes half or more of the clips when you did not ask to remove any is sent bac
 
 Slips Cutpoint repairs: a few slips in the assistant's ops that would make the proposal fail are
 repaired in code instead of going back to the model, and the summary says what the assistant asked
-and what Cutpoint changed. An `add` at a position that is a number but none of the sequence's
-(below 0, or a fraction) adds the clip last; a `remove` of a clip that is not in the sequence is
-left out; an `add` of a clip already there becomes a `move` to its position, with "Leave m3 where
+and what Cutpoint changed. An `add` whose `at` is a fraction is read as that time of the edited
+video, as the sequence the assistant sees gives each clip's `at` in edit seconds: the clip goes in
+before the first clip that starts at or after that time (past the end: last), and the line says
+after which clip; an `add` at a position below 0 adds the clip last; a `remove` of a clip that is
+not in the sequence is left out; an `add` of a clip already there becomes a `move` to its position, with "Leave m3 where
 it is" (the proposal without that move) as a suggestion under it, or is left out without a
 position or at the position it has. Anything else, such as a position in words, an `add` of a
 clip already there with times of its own, a `shorten` from each clip of more than the whole edit,

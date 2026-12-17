@@ -119,14 +119,15 @@ LONGER_SLACK_S = 0.5
 LONGER_PAGE = "The proposal made the edit longer; asked again."
 
 # Slips in an op that apply_ops refuses, repaired by code in place of a send-back (_repaired): an
-# add whose at is a number but no position (negative, a fraction) is added last; a remove of a
+# add whose at is a fraction is put at that time of the edit, as the sequence block gives each
+# row's at in edit seconds (_at_time); one below 0 is added last; a remove of a
 # clip not in the sequence is left out; an add of a clip already there, with no times, is a move
 # to its at (left out without one, or at the place it has). A shorten "from each" of more than the
 # whole edit is sent back: no field of the reading tells time off each clip from time off the
 # whole edit. The key of each, for the eval hook below
 REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present")
 # The error of one op from apply_ops: "op 2 (add m4): already in the sequence; use move or trim"
-_OP_ERROR = re.compile(r"op (\d+) \((add|remove|shorten)\b[^)]*\): (.+)", re.S)
+_OP_ERROR = re.compile(r"op (\d+) \((add|remove)\b[^)]*\): (.+)", re.S)
 REPAIRED = "repaired"  # a proposal's lines on the slips code repaired
 LEAVE = "leave"  # ... and (label, ops) of the "leave it" choice: no move made of an add
 
@@ -235,11 +236,22 @@ class Proposing(TurnHost):
             at = _num(op.get("at"))
             if at is None:  # "end", "first": unclear
                 return None
-            line = (
-                f"The assistant put {name} at position {at:g}, which is not one; "
-                "Cutpoint adds it last."
-            )
+            if at < 0:
+                place, line = (
+                    None,
+                    (
+                        f"The assistant put {name} at position {at:g}, which is not one; "
+                        "Cutpoint adds it last."
+                    ),
+                )
+            else:  # a fraction: the edit seconds of the sequence block's at
+                rows = self._rows_after(head, ops)
+                if rows is None:
+                    return None
+                place, line = self._at_time(at, rows, name)
             fixed = {k: v for k, v in op.items() if k != "at"}
+            if place is not None:
+                fixed["at"] = place
             return "repair_add_at", [*head, fixed, *tail], line, None
         if kind == "remove" and why.endswith("there is nothing to remove"):
             line = (
@@ -253,11 +265,7 @@ class Proposing(TurnHost):
             at = _whole(op.get("at"))  # 3, 3.0 or "3", as apply_ops reads it
             if at is not None and (isinstance(at, bool) or not isinstance(at, int) or at < 0):
                 return None  # a position in words or none: unclear
-            p = self.project
-            planner = self._planner_for(ops)
-            snap = p.edges.phrase_end if p.edges is not None else None
-            moments = [*p.candidates, *self.found]
-            rows = rows_after(p.segments, head, moments, p.durations, snap, planner)
+            rows = self._rows_after(head, ops)
             place = next((i for i, r in enumerate(rows or []) if r["id"] == sid), None)
             if rows is None or place is None:
                 return None
@@ -271,10 +279,42 @@ class Proposing(TurnHost):
             move = {"op": "move", "id": sid, "to": to}
             line = (
                 f"The assistant added {name} at position {at}, but it is already in the "
-                "sequence; Cutpoint moves it there instead."
+                f"sequence; Cutpoint moves it to position {to}."
             )
             return "repair_add_present", [*head, move, *tail], line, move
         return None
+
+    def _rows_after(self, head: list[Any], ops: list[Any]) -> list[dict[str, Any]] | None:
+        """The sequence rows after the ops ``head`` (a start of ``ops``), planned as ``ops``
+        plan them; None when one of them is wrong."""
+        p = self.project
+        snap = p.edges.phrase_end if p.edges is not None else None
+        moments = [*p.candidates, *self.found]
+        return rows_after(p.segments, head, moments, p.durations, snap, self._planner_for(ops))
+
+    def _at_time(self, t: float, rows: list[dict[str, Any]], name: str) -> tuple[int | None, str]:
+        """``(at, line)``: where an add whose ``at`` is ``t`` edit seconds goes in ``rows`` (the
+        sequence after the ops before it), and the user's line. It goes before the first clip
+        that starts at or after ``t`` in the sequence the model was shown, its starts as the
+        sequence block rounds them (:func:`context.sequence_block`), so several adds placed by
+        time keep the times they were given: between the clips around ``t``. A clip of those
+        the ops before it removed gives way to the next one; past every one, or past the end,
+        it is last (``at`` None)."""
+        p = self.project
+        planned = p.edges.plan(p.segments) if p.edges is not None else None
+        spans = edit_map(p.segments, planned) if p.segments else []
+        said = f"The assistant put {name} at {t:g} s of the edit"
+        if spans and t > spans[-1][1] + 0.05:
+            return None, f"{said}, past its end; Cutpoint adds it last."
+        later = [s["id"] for s, (a, _z) in zip(p.segments, spans, strict=True) if round(a, 1) >= t]
+        ids = [r["id"] for r in rows]
+        i = next((ids.index(x) for x in later if x in ids), None)
+        if i == 0:
+            return 1, f"{said}; Cutpoint adds it there, first."
+        if not ids:
+            return None, f"{said}; Cutpoint adds it last."
+        after = self.table.name(ids[-1 if i is None else i - 1])
+        return (None if i is None else i + 1), f"{said}; Cutpoint adds it there, after {after}."
 
     def _asked_output(self, ops: Any) -> tuple[Any, list[str]]:
         """``(ops, left out)``: ``ops`` with the :data:`DROPPABLE` set_output fields the message

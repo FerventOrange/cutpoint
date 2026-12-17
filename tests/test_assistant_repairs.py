@@ -1,5 +1,5 @@
 """Slips in a proposal's ops that code repairs in place of a send-back (``Proposing._repaired``,
-chat study step 3): an add at a position that is none, a remove of a clip that is not there and
+chat study step 3): an add at a position that is none (a fraction is a time of the edit), a remove of a clip that is not there and
 an add of a clip that is there. The proposal says what code changed; anything unclear goes back
 to the model as before, as does a shorten "from each" of more than the whole edit (no field of
 the reading tells time off each clip from time off the whole edit).
@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from assistant_helpers import FakeProvider, call, run
+from assistant_helpers import A, B, FakeProvider, call, project, run
 from cutpoint.assistant import proposing
 
 MOVE = {"op": "move", "id": "m3", "to": 1}
@@ -22,7 +22,7 @@ RENAME = {"op": "rename", "id": "m2", "label": "the jump"}
 AT_LINE = "The assistant put m1 at position -1, which is not one; Cutpoint adds it last."
 MOVED_LINE = (
     "The assistant added m3 at position 1, but it is already in the sequence; Cutpoint moves it "
-    "there instead."
+    "to position 1."
 )
 LEFT_LINE = "The assistant added m3, which is already in the sequence; Cutpoint left that out."
 
@@ -61,6 +61,16 @@ def _propose(*ops: dict[str, Any]) -> Any:
             [{"op": "add", "id": "m3", "at": "1"}],
             ["c3", "c2", "x9"],
             [MOVED_LINE],
+            ["repair_add_present"],
+        ),
+        (  # a position past the end: the line names the one used
+            "put the crash last",
+            [{"op": "add", "id": "m3", "at": 9}],
+            ["c2", "x9", "c3"],
+            [
+                "The assistant added m3 at position 9, but it is already in the sequence; "
+                "Cutpoint moves it to position 3."
+            ],
             ["repair_add_present"],
         ),
         (  # no position: left out, the other ops stay
@@ -133,6 +143,36 @@ def test_an_unclear_slip_still_goes_back_to_the_model(
     assert not [k for k in seen if k.startswith("repair_")]
 
 
+# c2 0-9.5 s, c3 9.5-13.5 s, x9 (m4) 13.5-23.5 s of the edit
+TIMED = [
+    {"id": "c2", "source": A, "start": 40.0, "end": 49.5, "label": "jump"},
+    {"id": "c3", "source": B, "start": 5.0, "end": 9.0, "label": "crash"},
+    {"id": "x9", "source": A, "start": 60.0, "end": 70.0, "label": "kept by hand"},
+]
+ONE = [{"id": "c3", "source": B, "start": 5.0, "end": 11.5, "label": "crash"}]  # 6.5 s
+
+
+@pytest.mark.parametrize(
+    ("seq", "at", "after", "line"),
+    [
+        (TIMED, 12.5, ["c2", "c3", "c1", "x9"], "; Cutpoint adds it there, after m3."),
+        (TIMED, 9.5, ["c2", "c1", "c3", "x9"], "; Cutpoint adds it there, after m2."),  # c3's start
+        (TIMED, 30.5, ["c2", "c3", "x9", "c1"], ", past its end; Cutpoint adds it last."),
+        (ONE, 6.5, ["c3", "c1"], "; Cutpoint adds it there, after m3."),  # the edit's end
+    ],
+)
+def test_an_add_at_a_fraction_goes_in_at_that_time_of_the_edit(
+    seen: list[str], seq: list[dict[str, Any]], at: float, after: list[str], line: str
+) -> None:
+    """The model gives at in the edit seconds the sequence block shows each row's at in."""
+    fake = FakeProvider([_propose({"op": "add", "id": "m1", "at": at})])
+    prop = run(fake, "add the laugh", proj=project(seq)).events[-1]
+    assert prop["kind"] == "proposal", prop
+    assert [r["id"] for r in prop["after"]] == after
+    assert prop["summary"] == f"Done. The assistant put m1 at {at:g} s of the edit{line}"
+    assert seen == ["repair_add_at"] and len(fake.requests) == 1
+
+
 def test_a_repair_switched_off_by_the_eval_sends_the_slip_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -155,3 +195,17 @@ def test_a_clip_already_there_moved_by_code_has_leave_it_where_it_is_as_the_seco
     assert first["ops"] == [{**RENAME, "id": "c2"}]
     assert [r["id"] for r in first["after"]] == ["c2", "c3", "x9"]
     assert first["id"] != prop["id"]
+
+
+def test_adds_by_time_into_an_empty_sequence_keep_their_order(seen: list[str]) -> None:
+    """The bench's shape: the model fills an empty sequence, giving each add its time in the
+    edit it builds; nothing was there, so each goes after the one before."""
+    ops = [{"op": "add", "id": "m1", "at": 0}, {"op": "add", "id": "m2", "at": 6.5}]
+    fake = FakeProvider([_propose(*ops)])
+    prop = run(fake, "make a mix", proj=project([])).events[-1]
+    assert prop["kind"] == "proposal", prop
+    assert [r["id"] for r in prop["after"]] == ["c1", "c2"]
+    assert prop["summary"] == (
+        "Done. The assistant put m2 at 6.5 s of the edit; Cutpoint adds it there, after m1."
+    )
+    assert seen == ["repair_add_at"]
