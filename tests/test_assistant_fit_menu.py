@@ -112,8 +112,8 @@ def test_a_clip_that_cannot_give_its_share_passes_it_on() -> None:
 
 def _blocked_world(kind: str) -> tuple[list[dict], Planner]:
     """An exact 30 s clip and one plain unscored clip of 10 s that ``kind`` keeps from giving
-    all it would: ``dialogue``, a stretch over most of it; ``event``, a kill that starts before it and ends after it;
-    ``words``, two long words with one pause between them; ``running``, speech with a pause
+    all it would: ``dialogue``, a stretch over most of it; ``event``, a kill that starts before
+    it and ends after it; ``words``, two long words with one pause between them; ``running``, speech with a pause
     after every word; ``sticky``, a start the user set and an end inside one long word."""
     exact = {"id": "ex", "source": A, "start": 200.0, "end": 230.0, "label": "ex", "exact": True}
     plain = {"id": "p", "source": A, "start": 100.0, "end": 110.0, "label": "p"}
@@ -135,8 +135,8 @@ def _blocked_world(kind: str) -> tuple[list[dict], Planner]:
         ("dialogue", 33.0, "a dialogue stretch or exact clips"),
         ("event", 33.0, "an event and its reaction or exact clips"),
         ("words", 33.0, "exact clips or speech"),
-        # a cut lands at any pause: the clip is cut to its last word, at its shortest
-        ("running", 30.3, "exact clips or clips at their shortest"),
+        # a cut lands at any pause: under 30 s the clip would have to go below its shortest
+        ("running", 30.0, "exact clips or clips at their shortest"),
         ("sticky", 33.0, "exact clips or speech or clips with edges you set"),
     ],
 )
@@ -251,3 +251,63 @@ def test_a_silent_clip_can_be_cut_to_its_shortest() -> None:
     out = fit(rows, 1.0, [], planner)
     assert out.error is None and out.after is not None, out.error
     assert 1.0 - amounts.tolerance(1.0) - 0.05 <= length(out.after, planner) <= 1.05
+
+
+def test_one_cut_of_a_clip_lands_where_its_two_cuts_would_cross() -> None:
+    """Review of #1995: the running-speech clip of 10 s next to an exact 30 s clip, fit to 30.3 s.
+    One start cut near the clip's end lands (30.175 s); an end cut and a start cut that cross are
+    never chosen together, as they once were (the fit stopped at 30.4 s)."""
+    rows, planner = _blocked_world("running")
+    out = fit(rows, 30.3, [], planner)
+    assert out.error is None and out.after is not None, out.error
+    assert 30.3 - amounts.tolerance(30.3) <= length(out.after, planner) <= 30.3 + ops.LENGTH_EPS
+    assert out.adjustments[0].startswith("Fit the edit to 30.3 s: "), out.adjustments
+
+
+def _touching(
+    scores: tuple[float, float, float] | None = None,
+) -> tuple[list[dict], list[dict], Planner]:
+    """Clips A (20-38 s) and B (38-56 s) that touch, with a dialogue stretch from 36 to 40 s
+    across their edge, and a third clip C (100-118 s), in running speech; ``scores`` their moment
+    scores (none: no clip may be removed)."""
+    rows = [
+        {"id": "A", "source": A, "start": 20.0, "end": 38.0, "label": "A"},
+        {"id": "B", "source": A, "start": 38.0, "end": 56.0, "label": "B"},
+        {"id": "C", "source": A, "start": 100.0, "end": 118.0, "label": "C"},
+    ]
+    said = [word(15.0 + 0.5 * k, 15.4 + 0.5 * k) for k in range(90)]
+    said += [word(95.0 + 0.5 * k, 95.4 + 0.5 * k) for k in range(60)]
+    cands = [{**r, "score": x} for r, x in zip(rows, scores, strict=True)] if scores else []
+    return rows, cands, Planner({A: said}, {A: [(36.0, 40.0, "dialogue")]})
+
+
+def test_a_stretch_across_touching_clips_is_never_cut_from_either() -> None:
+    """Owner's rule (review of #1995): a dialogue stretch across the edge of two touching clips
+    is one piece. Fit to 45 s, A keeps 36-38 s and B keeps 38-40 s; the cut lands elsewhere."""
+    rows, cands, planner = _touching()
+    out = fit(rows, 45.0, cands, planner)
+    assert out.error is None and out.after is not None, out.error
+    got = {r["id"]: r for r in out.after}
+    assert got["A"]["end"] >= 38.0 - 1e-6 and got["B"]["start"] <= 38.0 + 1e-6
+    assert 45.0 - amounts.tolerance(45.0) - 0.05 <= length(out.after, planner) <= 45.05
+
+
+def test_touching_clips_that_share_a_stretch_go_or_stay_together() -> None:
+    """The two touching clips are removed or kept as one, by the better score of them: B is the
+    lowest clip, but removing it alone would cut the stretch in two, so A and B stay (and C
+    goes) or go together."""
+    rows, cands, planner = _touching((60.0, 5.0, 30.0))
+    out = fit(rows, 20.0, cands, planner)
+    assert out.error is None and out.after is not None, out.error
+    ids = {r["id"] for r in out.after}
+    assert ("A" in ids) == ("B" in ids), ids
+    if "A" in ids:
+        got = {r["id"]: r for r in out.after}
+        assert got["A"]["end"] >= 38.0 - 1e-6 and got["B"]["start"] <= 38.0 + 1e-6
+
+
+def test_joined_groups_touching_clips_by_their_shared_stretch() -> None:
+    """:func:`cutmenu.joined`: A and B share the stretch; C touches nothing."""
+    rows, _cands, planner = _touching()
+    any_planner: Any = planner
+    assert cutmenu.joined(rows, planner.plan(rows), any_planner) == [("A", "B")]

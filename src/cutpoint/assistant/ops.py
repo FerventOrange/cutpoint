@@ -77,8 +77,10 @@ Ops (positions count from 1):
   and the next tried, and never every clip; the others are removed, and
   :func:`cutmenu.shorten` takes the rest (shared as a shorten from ``"evenly"`` shares it: free
   room first, then in proportion to each clip's length, a clip that cannot give its share
-  passing it on), keeping sticky edges where they are, or the plain ends lengthen back up. A unit is a plain clip, or every piece of one tightened clip (``piece_of``), removed
-  whole by the clip's score and never cut. With the lowest scores removed first as before
+  passing it on), keeping sticky edges where they are, or the plain ends lengthen back up. A
+  unit is a plain clip, every piece of one tightened clip (``piece_of``), removed whole by the
+  clip's score and never cut, or touching clips that share a dialogue stretch
+  (:func:`cutmenu.joined`). With the lowest scores removed first as before
   (each while the edit stays at least ``seconds`` long), these kept sets are fitted the most
   kept moment score first, and the first that lands is kept (of two as good, the fewer
   removed); when none lands, the fit outside the window kept is, at most, the closest at or
@@ -88,8 +90,9 @@ Ops (positions count from 1):
   Under the window, the ends of the plain clips move later within :func:`end_room`, snapped to
   a phrase end (plain, as Auto-fill's); it adds no moment. Its length is measured as planned,
   snaps included; cuts land at pauses and never inside a word, a dialogue stretch or an event.
-  A clip that stays keeps every dialogue stretch it plays whole (one that runs on into a
-  touching clip is played whole by neither); an event may be cut out whole (#1884). When it
+  A clip that stays keeps every dialogue stretch it plays whole, and a stretch across the edge
+  of two touching clips is one piece: neither is cut into its part, and the two are removed or
+  kept as one unit, by the better score; an event may be cut out whole (#1884). When it
   stops over, the line names what holds the rest (:func:`cutmenu.blocked`, #1768). Exact clips
   (but whole tightened clips), sticky edges and clips without a moment score stay. An edit
   already within the window, and a fit that changes nothing, is an error; one that comes short
@@ -3029,7 +3032,7 @@ def _fit_to(
     edges = planner.plan(rows) if planner is not None else None
     spans = amounts.edit_map(rows, edges)
     sizes = {r["id"]: e - s for r, (s, e) in zip(rows, spans, strict=True)}
-    units = _fit_units(rows, sizes, given.cands)
+    units = _fit_units(rows, sizes, given.cands, cutmenu.joined(rows, edges, planner))
     every = sum(u.score for u in units)
     fixed = total - sum(u.size for u in units)
     widest = high / (1 - FIT_REMOVE_SHARE)  # what a shorten of at most the share takes in
@@ -3041,9 +3044,8 @@ def _fit_to(
         if budget != math.inf and not dropped and math.inf not in budgets:
             continue  # a cut over the share removes some: never shorten-only
         sets.setdefault(frozenset(i for u in dropped for i in u.ids), dropped)
-    by_id = {u.ids[0]: u for u in units if len(u.ids) == 1}
     out, now, gone, pins = _fit_remove(rows, planner, given.cands, total_of, total, aim, seconds)
-    lowest = [by_id[i] for i in gone if i in by_id]
+    lowest = [u for u in units if set(u.ids) <= set(gone)]
     sets.setdefault(frozenset(gone), lowest)
     # the most score kept first (the least removed), then the fewest units removed
     order = sorted(
@@ -3139,12 +3141,17 @@ def _piece_parent(rows: list[dict[str, Any]], rid: str) -> str:
 
 
 def _fit_units(
-    rows: list[dict[str, Any]], sizes: Mapping[str, float], cands: Mapping[str, dict[str, Any]]
+    rows: list[dict[str, Any]],
+    sizes: Mapping[str, float],
+    cands: Mapping[str, dict[str, Any]],
+    joined: Sequence[tuple[str, ...]] = (),
 ) -> list[_Unit]:
     """The units of ``rows`` that ``fit_to`` may remove: each plain clip with a moment score,
     and the pieces of each tightened clip (``piece_of``) as one, by that clip's score, while
-    none has a sticky edge and all are there. Other exact clips, clips with a sticky edge,
-    clips the export drops and clips without a score stay."""
+    none has a sticky edge and all are there; the clips of each group of ``joined`` (touching
+    clips that share a dialogue stretch, :func:`cutmenu.joined`) as one, by the best score of
+    them, while each could go on its own. Other exact clips, clips with a sticky edge, clips
+    the export drops and clips without a score stay."""
 
     def score(cid: str) -> float | None:
         v = (cands.get(cid) or {}).get("score")
@@ -3171,6 +3178,13 @@ def _fit_units(
         size = sum(max(0.0, sizes[rows[i]["id"]]) for i in idx)
         if size > 0:
             units.append(_Unit(tuple(rows[i]["id"] for i in idx), s, size, idx[0]))
+    for group in joined:  # a shared stretch goes or stays whole: its clips as one unit
+        alone = [u for u in units if len(u.ids) == 1 and u.ids[0] in group]
+        units = [u for u in units if not set(u.ids) & set(group)]
+        if len(alone) == len(group):
+            ids = tuple(u.ids[0] for u in sorted(alone, key=lambda u: u.at))
+            units.append(_Unit(ids, max(u.score for u in alone), sum(u.size for u in alone),
+                               min(u.at for u in alone)))  # fmt: skip
     return units
 
 
@@ -3248,9 +3262,11 @@ def _cut_at(
 
 def _removable(
     rows: list[dict[str, Any]], planner: Planner | None, cands: Mapping[str, dict[str, Any]]
-) -> list[str]:
-    """The ids of the clips ``fit_to`` may remove, in the order it removes them: the lowest
-    moment score first (of two as low, the later). Exact clips, pieces of a tightened clip,
+) -> list[tuple[str, ...]]:
+    """The ids of the clips ``fit_to`` may remove, in the order it removes them, each with the
+    clips that go with it: the lowest moment score first (of two as low, the later); touching
+    clips that share a dialogue stretch (:func:`cutmenu.joined`) go together, by the best score
+    of them, and only when each could go on its own. Exact clips, pieces of a tightened clip,
     clips with a sticky edge, clips the export drops and clips with no moment score stay."""
     edges = planner.plan(rows) if planner is not None else None
     sizes = {r["id"]: e - s for r, (s, e) in zip(rows, amounts.edit_map(rows, edges), strict=True)}
@@ -3269,7 +3285,19 @@ def _removable(
         and sizes[r["id"]] > 0
         and scored(r)
     ]
-    return [r["id"] for _i, r in sorted(able, key=lambda x: (_score(cands.get(x[1]["id"])), -x[0]))]
+    ok = {r["id"]: (i, _score(cands.get(r["id"]))) for i, r in able}
+    groups: list[tuple[str, ...]] = []
+    taken: set[str] = set()
+    for group in cutmenu.joined(rows, edges, planner):
+        taken.update(group)
+        if all(x in ok for x in group):
+            groups.append(group)
+    groups += [(x,) for x in ok if x not in taken]
+
+    def order(group: tuple[str, ...]) -> tuple[float, int]:
+        return max(ok[x][1] for x in group), -max(ok[x][0] for x in group)
+
+    return sorted(groups, key=order)
 
 
 def _fit_remove(
@@ -3290,17 +3318,17 @@ def _fit_remove(
     pins = _Pins()
     if now - aim <= FIT_REMOVE_SHARE * now:
         return out, now, gone, pins
-    for rid in _removable(rows, planner, cands):
+    for ids in _removable(rows, planner, cands):
         if now - aim <= FIT_REMOVE_SHARE * now:
             break
-        trial, more = _guard_walls(out, [x for x in out if x["id"] != rid], planner)
+        trial, more = _guard_walls(out, [x for x in out if x["id"] not in ids], planner)
         if more.refused:
             continue
         length = total_of(trial)
         if length < seconds - 1e-6:  # it would go under the length asked: stop removing there
             break
         out, now = trial, length
-        gone.append(rid)
+        gone.extend(ids)
         pins = _merge(pins, more)
     return out, now, gone, pins
 

@@ -8,13 +8,16 @@ place its cut can land as the shorten's cut rule places it (:func:`amounts.snap`
 dialogue stretch or an event to the side that keeps it, #1692), with the seconds each gives:
 either side of each gap between words, steps through long silences and free room, the sides of
 the dialogue stretches and events, the found words. A clip that stays keeps every dialogue
-stretch it plays whole: no entry cuts one out of it (it may still be removed whole). An event
-may be cut out whole; nothing is cut inside either.
+stretch it plays whole: no entry cuts one out of it (it may still be removed whole). A dialogue
+stretch that runs across the edge of two touching clips is one piece: neither clip cuts its part
+of it (:func:`joined` makes the two one unit to remove). An event may be cut out whole; nothing
+is cut inside either.
 
 :func:`shorten` takes one entry per edge so the planned length lands in a window. A subset sum
-over the menus (bitsets, exact to :data:`Q` seconds) says which amounts can be reached at all.
-Each edge takes the entry nearest its share that still lets the amount be reached, in edit
-order, and what it gives short of its share passes on to the edges after it. The shares are the
+over the clips (bitsets, exact to :data:`Q` seconds), each clip one item whose choices are the
+pairs of its end and start entries that leave it a clip, says which amounts can be reached at
+all. Each clip takes the pair nearest its share that still lets the amount be reached, in edit
+order, and what it gives short of its share passes on to the clips after it. The shares are the
 shorten's even rule (:func:`shares`): the clips' free room first, then the rest of each clip in
 proportion; a clip that cannot give its share passes the rest on to the others. One plan checks
 the result. Where it differs from the arithmetic (a neighbour's plan moved, or a clip's two cuts
@@ -81,6 +84,27 @@ class Menu:
 
 
 @dataclass(frozen=True)
+class _Pair:
+    """One choice of a clip: its end's entry and its start's, and the seconds they give."""
+
+    give: float
+    end: Entry
+    start: Entry
+
+
+@dataclass(frozen=True)
+class _Item:
+    """A clip as one item of the subset sum: its row index and its pairs (:func:`_pairs`)."""
+
+    i: int
+    entries: list[_Pair]
+
+    @property
+    def most(self) -> float:
+        return max(p.give for p in self.entries)
+
+
+@dataclass(frozen=True)
 class _Near:
     """What decides where a clip's cuts land: the dialogue stretches and events around it (with
     their breaths, :func:`amounts.guards`), its words, the found words, and the dialogue stretches
@@ -117,6 +141,10 @@ class _Sources:
                 [(s, e) for s, e, kind in spans if kind == "dialogue"],
             )
         return self._read[source]
+
+    def dialogue(self, source: str) -> list[tuple[float, float]]:
+        """The dialogue stretches of ``source``."""
+        return self._of(source)[4]
 
     def near(self, source: str, start: float, end: float) -> _Near:
         """What decides the cuts of a clip planned from ``start`` to ``end`` of ``source``."""
@@ -199,6 +227,66 @@ class _Clip:
         return {"start": off_start, "end": off_end}
 
 
+def _shared(
+    rows: Sequence[dict[str, Any]],
+    edges: Mapping[str, tuple[float, float]] | None,
+    sources: _Sources,
+) -> dict[int, list[tuple[float, float, int]]]:
+    """For each row of ``rows`` (by index), its parts of the dialogue stretches it shares with a
+    touching row of its source (as planned, ``edges``): ``(start, end, the other row)`` for each
+    stretch that runs across the edge of the two and that neither plays whole."""
+    spans = amounts.edit_map(rows, edges)
+    by_source: dict[str, list[tuple[float, float, int]]] = {}
+    for i, row in enumerate(rows):
+        if spans[i][1] - spans[i][0] > 0:
+            a, b = (edges or {}).get(row["id"], (row["start"], row["end"]))
+            by_source.setdefault(row["source"], []).append((a, b, i))
+    out: dict[int, list[tuple[float, float, int]]] = {}
+    for source, placed in by_source.items():
+        dialogue = sources.dialogue(source)
+        placed.sort()
+        for k, (a1, b1, i) in enumerate(placed):
+            for a2, b2, j in placed[k + 1 :]:
+                if a2 > b1 + 1e-3:  # starts after this one ends: no later one touches it
+                    break
+                for s, e in dialogue:
+                    across = s < min(b1, b2) + 1e-3 and e > max(a1, a2) - 1e-3
+                    if not across or (s >= a1 - 1e-3 and e <= b1 + 1e-3):
+                        continue  # not at their edge, or played whole by the first
+                    if s >= a2 - 1e-3 and e <= b2 + 1e-3:
+                        continue  # played whole by the second
+                    if s < b1 and e > a1:
+                        out.setdefault(i, []).append((max(s, a1), min(e, b1), j))
+                    if s < b2 and e > a2:
+                        out.setdefault(j, []).append((max(s, a2), min(e, b2), i))
+    return out
+
+
+def joined(
+    rows: Sequence[dict[str, Any]],
+    edges: Mapping[str, tuple[float, float]] | None,
+    planner: Planner | None,
+) -> list[tuple[str, ...]]:
+    """The ids of the rows of ``rows`` that share a dialogue stretch across their touching edges
+    (:func:`_shared`), each group in edit order: a fit removes or keeps such rows together."""
+    shared = _shared(rows, edges, _Sources(planner, ()))
+    parent = list(range(len(rows)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, parts in shared.items():
+        for _s, _e, j in parts:
+            parent[root(i)] = root(j)
+    groups: dict[int, list[int]] = {}
+    for i in shared:
+        groups.setdefault(root(i), []).append(i)
+    return [tuple(rows[i]["id"] for i in sorted(g)) for g in groups.values() if len(g) > 1]
+
+
 def _clips(
     rows: Sequence[dict[str, Any]],
     edges: Mapping[str, tuple[float, float]] | None,
@@ -206,8 +294,10 @@ def _clips(
     pinned: Pinned,
 ) -> list[_Clip]:
     """The clips of ``rows`` a cut may shorten, in edit order: not exact, played, with an edge
-    that may move."""
+    that may move; their parts of a dialogue stretch shared with a touching clip are kept as a
+    stretch they play whole."""
     spans = amounts.edit_map(rows, edges)
+    shared = _shared(rows, edges, sources)
     out: list[_Clip] = []
     for i, row in enumerate(rows):
         size = spans[i][1] - spans[i][0]
@@ -216,6 +306,8 @@ def _clips(
             continue
         start, end = (edges or {}).get(row["id"], (row["start"], row["end"]))
         near = sources.near(row["source"], start, end)
+        if i in shared:
+            near = replace(near, whole=[*near.whole, *((s, e) for s, e, _j in shared[i])])
         most = max(0.0, min(size, end - start) - MIN_EXPORT_S)
         head, tail = amounts.free_room(near.talk, start, end, near.held)
         head = min(head, most) if "start" in free else 0.0
@@ -284,6 +376,8 @@ def _menus(clip: _Clip) -> list[Menu]:
                 continue
             if clip.near.talk.in_word(c.t):  # a pause between words that a longer word covers
                 continue
+            if amounts.inside(c.t, clip.near.held) is not None:  # off a word, into a guard
+                continue
             seen.add(at)
             entries.append(Entry(give, c))
         if len(entries) > 1:
@@ -336,14 +430,39 @@ def _targets(
     return [k for k in order if k in menus], out
 
 
-def _reach(menus: Sequence[Menu], top: int) -> list[int]:
-    """Bitsets of the amounts each tail of ``menus`` can give (bit k: k * Q seconds, up to bit
-    ``top``): item k for ``menus[k:]``."""
+def _pairs(clip: _Clip, menus: Mapping[Key, Menu], aims: Mapping[Key, float]) -> _Item | None:
+    """``clip`` as one item: each pair of an entry of its end's menu and one of its start's (the
+    edge as it is when it has none) that gives at most what the clip has and leaves it a clip;
+    of pairs that give the same (to :data:`Q`), the one nearest each edge's share (``aims``).
+    None when no pair cuts anything."""
+    none = [Entry(0.0)]
+    ends = menus[(clip.i, "end")].entries if (clip.i, "end") in menus else none
+    starts = menus[(clip.i, "start")].entries if (clip.i, "start") in menus else none
+    aim_e, aim_s = aims.get((clip.i, "end"), 0.0), aims.get((clip.i, "start"), 0.0)
+    best: dict[int, tuple[float, _Pair]] = {}
+    for e in ends:
+        for st in starts:
+            give = e.give + st.give
+            if give > clip.most + 1e-6:
+                continue
+            if e.cut is not None and st.cut is not None and too_short(st.cut.t, e.cut.t):
+                continue  # the two cuts meet or cross
+            b, off = round(give / Q), abs(e.give - aim_e) + abs(st.give - aim_s)
+            if b not in best or off < best[b][0]:
+                best[b] = (off, _Pair(give, e, st))
+    if len(best) < 2:
+        return None
+    return _Item(clip.i, sorted((p for _off, p in best.values()), key=lambda p: p.give))
+
+
+def _reach(items: Sequence[_Item], top: int) -> list[int]:
+    """Bitsets of the amounts each tail of ``items`` can give (bit k: k * Q seconds, up to bit
+    ``top``): item k for ``items[k:]``."""
     mask = (1 << (top + 1)) - 1
-    reach = [0] * len(menus) + [1]
-    for k in range(len(menus) - 1, -1, -1):
+    reach = [0] * len(items) + [1]
+    for k in range(len(items) - 1, -1, -1):
         after, r = reach[k + 1], 0
-        for g in {round(e.give / Q) for e in menus[k].entries}:
+        for g in {round(p.give / Q) for p in items[k].entries}:
             r |= after << g
         reach[k] = r & mask
     return reach
@@ -364,24 +483,22 @@ def _nearest(bits: int, lo: int, hi: int, aim: int) -> int | None:
 
 
 def _choose(
-    menus: Sequence[Menu], reach: Sequence[int], s: int, aims: Mapping[Key, float]
+    items: Sequence[_Item], reach: Sequence[int], s: int, aims: Mapping[Key, float]
 ) -> dict[Key, Entry]:
-    """An entry per menu, giving ``s`` bits in all: in order, each the nearest to its aim (and
-    what the edges before it gave short of theirs) that leaves an amount the edges after it can
-    give; of a clip's two cuts, one that leaves the clip a clip if any can."""
+    """An entry per clip edge, giving ``s`` bits in all: in order, each clip's pair nearest its
+    aim (its edges' shares and what the clips before it gave short of theirs) that leaves an
+    amount the clips after it can give."""
     out: dict[Key, Entry] = {}
     owed = 0.0
-    for k, m in enumerate(menus):
-        aim = aims[m.key] + owed
-        other = out.get((m.key[0], "end")) if m.key[1] == "start" else None
+    for k, item in enumerate(items):
+        aim = aims.get((item.i, "end"), 0.0) + aims.get((item.i, "start"), 0.0) + owed
         able = [
-            e for e in m.entries if (g := round(e.give / Q)) <= s and (reach[k + 1] >> (s - g)) & 1
+            p
+            for p in item.entries
+            if (g := round(p.give / Q)) <= s and (reach[k + 1] >> (s - g)) & 1
         ]
-        if other is not None and other.cut is not None:  # the start of a clip whose end is cut
-            apart = [e for e in able if e.cut is None or not too_short(e.cut.t, other.cut.t)]
-            able = apart or able
-        pick = min(able, key=lambda e: (abs(e.give - aim), e.give))
-        out[m.key] = pick
+        pick = min(able, key=lambda p: (abs(p.give - aim), p.give))
+        out[(item.i, "end")], out[(item.i, "start")] = pick.end, pick.start
         owed = aim - pick.give
         s -= round(pick.give / Q)
     return out
@@ -426,6 +543,7 @@ def shorten[T](
         return []
     order, aims = _targets(clips, menus, total - aim)
     full = [menus[k] for k in order]
+    cut_clips = [c for c in clips if any((c.i, side) in menus for side in SIDES)]
     tried: list[Made[T]] = []
     seen: set[tuple[tuple[Key, float], ...]] = set()
 
@@ -459,20 +577,29 @@ def shorten[T](
     def inside(m: Made[T]) -> bool:
         return low - 1e-6 <= m.total <= high + 1e-6
 
-    pad_s = min(len(full) * Q / 2, max(0.0, (high - low) / 4))  # the rounding of the sum
+    pad_s = min(len(cut_clips) * Q / 2, max(0.0, (high - low) / 4))  # the rounding of the sum
     lo_b = math.ceil(max(0.0, total - high + pad_s) / Q)
     hi_b = math.floor((total - low - pad_s) / Q)
     aim_b = round((total - aim) / Q)
+
+    def items(width: float) -> list[_Item]:
+        """The clips as items, each edge's entries up to ``width`` past its share (with what a
+        plan measured)."""
+        edges_now = {
+            m.key: m
+            if width == math.inf
+            else replace(m, entries=[e for e in m.entries if e.give <= aims[m.key] + width])
+            for m in full
+        }
+        made = (_pairs(c, edges_now, aims) for c in cut_clips)
+        return [x for x in made if x is not None]
+
     for width in WIDTHS:
         # first each edge near its share, then further from it, then all it can give
-        if width == math.inf:
-            now = full
-        else:
-            now = [
-                replace(m, entries=[e for e in m.entries if e.give <= aims[m.key] + width])
-                for m in full
-            ]
         for _round in range(1 + REPAIRS):
+            now = items(width)
+            if not now:
+                break
             reach = _reach(now, hi_b)
             s = _nearest(reach[0], lo_b, hi_b, aim_b)
             if s is not None and s > 0:
