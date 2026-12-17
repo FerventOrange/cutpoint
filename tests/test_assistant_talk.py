@@ -14,7 +14,13 @@ from typing import Any
 import pytest
 
 from cutpoint.assistant import talk
-from cutpoint.assistant.providers import CancelledError, Capabilities, ProviderError, Reply
+from cutpoint.assistant.providers import (
+    CancelledError,
+    Capabilities,
+    ProviderError,
+    Reply,
+    TruncatedError,
+)
 
 SRC, OTHER = "/private/folder/evening-recording.mp4", "/private/folder/second-tape.mp4"
 LINE_ID = re.compile(r"^(\d+): ", re.MULTILINE)
@@ -541,11 +547,34 @@ def test_the_cache_is_keyed_on_the_resolved_model(tmp_path: Path) -> None:
 
 
 def test_no_part_read_is_not_nothing_found(tmp_path: Path) -> None:
+    got = read(tmp_path, Model([], read=lambda _b: "nothing"))
+    assert (got.status, len(got.skipped)) == ("failed", 1)
+
+
+@pytest.mark.parametrize(
+    ("error", "asked"), [(ProviderError, 2), (TruncatedError, 6)], ids=["any", "this reply's"]
+)
+def test_a_provider_that_fails_the_first_part_is_not_asked_for_the_next(
+    tmp_path: Path, error: type[ProviderError], asked: int
+) -> None:
+    """Each part could wait for the whole read timeout. A reply that was cut off says nothing
+    about the next part."""
+
+    def down(_body: str) -> Any:
+        raise error("the reason")
+
+    model = Model([], read=down)
+    with pytest.raises(error, match="the reason"):
+        read(tmp_path, model, said(40))
+    assert len(model.asked) == asked
+
+
+def test_a_failed_check_of_the_ends_keeps_the_picks(tmp_path: Path) -> None:
     def down(_body: str) -> Any:
         raise ProviderError("no answer")
 
-    got = read(tmp_path, Model([], read=down))
-    assert (got.status, len(got.skipped)) == ("failed", 1)
+    got = read(tmp_path, Model([(5, 10)], edges=down))
+    assert (got.status, times(got.picks), got.edges_checked) == ("picked", [(50, 110)], False)
 
 
 @pytest.mark.parametrize(("theme", "step"), [("what they say", "compare"), (None, "themes")])

@@ -50,6 +50,8 @@ from cutpoint.assistant.providers import (
     OllamaProvider,
     Provider,
     ProviderError,
+    RepeatAbortedError,
+    TruncatedError,
     endpoint,
 )
 from cutpoint.assistant.words import _UNSPACED
@@ -66,6 +68,7 @@ OVERLAP_SHARE = 0.1  # of a part that the next one reads again: 2 minutes of 20
 MIN_PART_S = 60.0  # a part is never made shorter than this
 SHRINK = 0.8  # a part too long for the context is tried again this much shorter
 MAX_PER_PART = 3  # exchanges nominated in one part
+COVERED = 0.5  # of the shorter one: an exchange a clip shares this much with is in the edit already
 MERGE_OVERLAP = 0.5  # two that share more than this of the shorter one are the same exchange
 OVER_SHARE = 0.25  # of the length asked for that the picks may go over it
 FILL_SHARE = 1 / 3  # of the target: strong picks that are less in all get one more, over the target
@@ -82,6 +85,8 @@ REPLY_SHARE = 0.1  # ... or this share of it, whichever is more
 ENTRY_TOKENS = 60  # more of the reply for each exchange it has to name
 SEED = 42  # of the order the exchanges are compared in
 TRIES = 2  # requests for one answer: a failed one is asked once more
+# failures of one request, which say nothing about the next one
+ONE_REQUEST = (TruncatedError, RepeatAbortedError)
 POLL_S = 0.1  # how often a waiting read looks at the cancel
 FOLDER = "talk"  # in the assistant's folder of the project
 
@@ -155,6 +160,7 @@ class TalkPick:
         edges_checked: False when a check of the picks' ends failed; those kept their ends.
         too_long: How many that fit were passed over, as they are over :func:`longest`.
         inside: The length of the exchange the only pick is a shorter one of; None: it is whole.
+        covered: How many that fit were left out, as the sequence has them already.
     """
 
     status: Literal["picked", "none", "not_compared", "failed", "too_long"]
@@ -167,6 +173,7 @@ class TalkPick:
     edges_checked: bool = True
     too_long: int = 0
     inside: float | None = None
+    covered: int = 0
 
 
 # --------------------------------------------------------------------------- the talk, in parts
@@ -600,8 +607,10 @@ class _Reader:
         adverts: bool,
         on_progress: Callable[[Progress], None] | None,
         cancelled: Callable[[], bool] | None,
+        there: Mapping[str, Sequence[tuple[float, float]]] | None = None,
     ) -> None:
         self.project, self.talk, self.provider = project, talk, provider
+        self.there = there or {}
         self.theme, self.adverts = theme, adverts
         self.on_progress, self.cancelled = on_progress, cancelled
         self.over = threading.Event()  # the run ended: requests still in flight stop
@@ -672,12 +681,14 @@ class _Reader:
         self, prompt: str, body: str, schema: dict[str, Any], parse: Callable[[Any], R | None]
     ) -> R | None:
         """What ``parse`` makes of the model's reply, or None (logged) when :data:`TRIES`
-        requests gave nothing it takes. The second one is not deterministic: at temperature 0
-        the same request would get the same reply."""
+        requests gave nothing it takes; the last :class:`ProviderError` when each of them failed.
+        The second one is not deterministic: at temperature 0 the same request would get the same
+        reply."""
         if not self.schemas:
             shape = json.dumps(_example(schema), ensure_ascii=False)
             prompt += f"\nReply with JSON only, no other text, in this shape: {shape}"
         messages = [{"role": "system", "content": prompt}, {"role": "user", "content": body}]
+        errors: list[ProviderError] = []
         for attempt in range(TRIES):
             if self.stopped():
                 raise CancelledError("cancelled")
@@ -692,12 +703,15 @@ class _Reader:
                 raise
             except (ProviderError, keys.KeyringError) as err:
                 logger.info("Talk reader: request failed: %s", keys.redact(str(err)))
+                errors.append(err if isinstance(err, ProviderError) else ProviderError(str(err)))
                 continue
             # a thinking model's answer may be in its reasoning field (#986)
             found = parse(json_object(reply.text if reply.text.strip() else reply.reasoning))
             if found is not None:
                 return found
             logger.info("Talk reader: the reply is not usable (%d characters)", len(reply.text))
+        if len(errors) == TRIES:
+            raise errors[-1]
         return None
 
     def room(self, *fixed: str) -> int:
@@ -709,7 +723,10 @@ class _Reader:
 
     # -- read --------------------------------------------------------------------------
     def read(self) -> tuple[list[Nominee], list[str], list[Skipped], int]:
-        """``(nominees, what the parts are about, skipped parts, how many parts)``."""
+        """``(nominees, what the parts are about, skipped parts, how many parts)``. A part whose
+        requests all failed is skipped like one without a usable answer; with no part read yet
+        the :class:`ProviderError` is raised, at once unless it is one of :data:`ONE_REQUEST`:
+        the next parts would fail too, each after its own timeout."""
         prompt = part_prompt(self.theme, self.adverts)
         head = f"{data_block('theme', self.theme)}\n" if self.theme else ""
         parts, part_s = split_parts(self.talk, self.room(prompt, head))
@@ -720,30 +737,42 @@ class _Reader:
         self.from_cache = done = len(parts) - len(todo)
         self.nominated = sum(len(r.found) for r in got if r is not None)
 
+        errors: list[ProviderError] = []
+
         def one(i: int) -> PartRead | None:
             part = parts[i]
             text = "\n".join(_line(self.talk, n) for n in range(part.first, part.last + 1))
-            read = self.ask(
-                prompt,
-                head + data_block("transcript", text),
-                schema,
-                lambda reply: self.usable(parse_part(reply, part.first, part.last)),
-            )
+            try:
+                read = self.ask(
+                    prompt,
+                    head + data_block("transcript", text),
+                    schema,
+                    lambda reply: self.usable(parse_part(reply, part.first, part.last)),
+                )
+            except CancelledError:
+                raise
+            except ProviderError as err:
+                if not any(got) and not isinstance(err, ONE_REQUEST):
+                    raise
+                errors.append(err)
+                return None
             if read is not None:
                 if read.dropped:
                     logger.info("Talk reader: %d invalid entries dropped", read.dropped)
                 self.save(paths[i], read)
+                got[i] = read  # before the next part is asked
             return read
 
         self.progress("read", done, len(parts))
-        for k, read in self.each(todo, one):
-            got[todo[k]] = read
+        for _k, read in self.each(todo, one):
             done += 1
             if read is None:
                 self.failed += 1
             else:
                 self.nominated += len(read.found)
             self.progress("read", done, len(parts))
+        if errors and not any(got):
+            raise errors[-1]
         nominees: list[Nominee] = []
         about: list[str] = []
         skipped: list[Skipped] = []
@@ -961,9 +990,16 @@ class _Reader:
         groups = self.packed(blocks, room)
         self.progress("edges", 0, len(groups))
         bodies = ["\n".join(blocks[k] for k in g) for g in groups]
-        replies = self.each(
-            bodies, lambda body: self.ask(EDGES_PROMPT, body, EDGES_SCHEMA, parse_edges)
-        )
+
+        def check(body: str) -> dict[int, tuple[int | None, int | None]] | None:
+            try:
+                return self.ask(EDGES_PROMPT, body, EDGES_SCHEMA, parse_edges)
+            except CancelledError:
+                raise
+            except ProviderError:  # the picks stand without it
+                return None
+
+        replies = self.each(bodies, check)
         moved: dict[int, tuple[int | None, int | None]] = {}
         for done, (_k, reply) in enumerate(replies, 1):
             if reply is None:
@@ -983,6 +1019,19 @@ class _Reader:
                 x = replace(x, last=min([last, *(n - 1 for n in after)]))
             ranked[i] = x
 
+    def covered(self, x: Nominee) -> bool:
+        """Whether a clip the edit keeps already plays ``x``, or most of the shorter one."""
+        e = self.exchange(x)
+        return any(
+            overlap(start, end, e.start, e.end) > COVERED * min(end - start, e.seconds)
+            for start, end in self.there.get(e.source, ())
+        )
+
+    def lengths(self, ranked: Sequence[Nominee]) -> list[tuple[Fit | None, float]]:
+        """What :func:`pick` takes: ``(fit, seconds)`` of each; a :meth:`covered` one does not
+        fit."""
+        return [("no" if self.covered(x) else x.fit, _seconds(self.talk, x)) for x in ranked]
+
     def choose(
         self,
         ranked: list[Nominee],
@@ -994,7 +1043,7 @@ class _Reader:
         length, so it picks again until every pick has had its check (each one once)."""
         checked: set[int] = set()
         while True:
-            chosen = pick([(x.fit, _seconds(self.talk, x)) for x in ranked], length, target, most)
+            chosen = pick(self.lengths(ranked), length, target, most)
             todo = [i for i in chosen if i not in checked]
             if not todo:
                 return chosen
@@ -1022,13 +1071,16 @@ class _Reader:
                 part = replace(
                     x, first=x.first + a, last=x.first + b, title=title, reason=reason, open=False
                 )
-                if _seconds(self.talk, part) <= limit:
+                if _seconds(self.talk, part) <= limit and not self.covered(part):
                     return part
             return None
 
         body = f"{by}\n{data_block('transcript', text)}"
         asked = self.each([body], lambda b: self.ask(prompt, b, PART_SCHEMA, parse))
-        return next(asked)[1]
+        try:
+            return next(asked)[1]
+        except ONE_REQUEST:  # the next one is looked into
+            return None
 
     def shorten(
         self,
@@ -1072,7 +1124,11 @@ class _Reader:
         chosen = self.choose(ranked, length, target, most)
         wanted = target if length is None else length
         limit = longest(length, target, most)
-        lengths: list[tuple[Fit | None, float]] = [(x.fit, _seconds(self.talk, x)) for x in ranked]
+        lengths = self.lengths(ranked)
+        fit: list[tuple[Fit | None, float]] = [
+            (x.fit, s) for x, (_fit, s) in zip(ranked, lengths, strict=True)
+        ]
+        covered = len(_usable(fit, length)) - len(_usable(lengths, length))
         too_long = [
             i for i in _usable(lengths, length) if limit is not None and lengths[i][1] > limit
         ]
@@ -1096,6 +1152,7 @@ class _Reader:
             self.edges_checked,
             len(too_long) - (whole is not None),
             whole,
+            covered,
         )
 
 
@@ -1115,6 +1172,7 @@ def read_talk(
     adverts: bool = False,
     on_progress: Callable[[Progress], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    there: Mapping[str, Sequence[tuple[float, float]]] | None = None,
 ) -> TalkPick:
     """The whole exchanges of a project's talk that fit ``theme`` best (see the module doc).
 
@@ -1131,10 +1189,13 @@ def read_talk(
         adverts: Whether adverts may be chosen.
         on_progress: Called in this thread as requests finish.
         cancelled: Looked at before and during each request.
+        there: ``(start, end)`` of the clips the edit keeps, per source: an exchange they have
+            already (:data:`COVERED`) is not picked.
 
     Raises:
         CancelledError: ``cancelled()`` turned true. Parts read until then stay cached.
-        ProviderError: The provider cannot be reached, or has no such model.
+        ProviderError: The provider cannot be reached, or has no such model; or its requests
+            failed before any part was read, or while the exchanges were compared.
     """
     reader = _Reader(
         project,
@@ -1144,6 +1205,7 @@ def read_talk(
         adverts,
         on_progress,
         cancelled,
+        there,
     )
     try:
         return reader.run(length, target, most)

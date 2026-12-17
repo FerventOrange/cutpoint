@@ -13,7 +13,7 @@ import pytest
 
 from assistant_helpers import CANDS, SEQ, A, B, FakeProvider, call, durations, run
 from cutpoint.assistant import best_talk, intent, intent_reader, session, talk
-from cutpoint.assistant.providers import Capabilities, Reply
+from cutpoint.assistant.providers import Capabilities, ProviderError, Reply
 
 JSON_ONLY = Capabilities(False, True)
 MINUTE = "one two three four five six seven eight nine ten " * 10  # 100 words
@@ -27,7 +27,7 @@ def project(
     tmp_path: Path, said: dict[str, Any] | None = None, segments=(), **kw: Any
 ) -> session.Project:
     said = {A: lines(20)} if said is None else said
-    known = {A: 1200.0, B: 1200.0}
+    known = {s: max([1200.0, *(end for _a, end, _t in said.get(s, ()))]) for s in (A, B)}
     times = durations()
     times.known.update(known)
     return session.Project(
@@ -235,6 +235,76 @@ def test_add_keeps_the_clips_and_takes_no_exchange_twice(tmp_path: Path) -> None
     assert "the sequence is 110 s already" in fake.requests[1]["messages"][-1]["content"]
 
 
+@pytest.mark.parametrize(("text", "target"), [("make it 8 minutes", None), ("more of it", 240.0)])
+def test_add_passes_over_what_the_sequence_has_and_takes_the_next(
+    text: str, target: float | None, tmp_path: Path
+) -> None:
+    """The best two are there already: they used up the free time, and nothing was added."""
+    has = [
+        {"id": f"r{a}", "source": A, "start": a * 60.0, "end": a * 60.0 + 120, "label": f"has {a}"}
+        for a in (2, 8)
+    ]
+    best = {2: "strong", 8: "strong", 14: "strong"}
+    fake = FakeProvider(
+        [
+            call("best_talk", theme="it", add=True),
+            found((2, 3), (8, 9), (14, 15)),
+            found(),
+            ranked(best),
+            EDGES,
+        ]
+    )
+    fake.context_tokens = 50_000
+    proj = project(tmp_path, segments=has, target_total=target)
+    event = proposal(run(fake, text, proj=proj))
+    assert [r["label"] for r in event["after"]] == ["has 2", "has 8", "A title 14"]
+
+    fake = FakeProvider([call("best_talk", theme="it", add=True), ranked({**best, 14: "no"})])
+    fake.context_tokens = 50_000  # the parts are cached
+    turn = run(fake, text, proj=proj)
+    assert turn.events[-1]["text"] == "The conversations that fit best are in the sequence already."
+
+
+def test_one_too_long_for_the_time_left_is_said_so(tmp_path: Path) -> None:
+    """The limit of an added one is twice the free time, not twice the edit."""
+    has = [{"id": "r1", "source": A, "start": 0.0, "end": 240.0, "label": "there"}]
+    script = [found((8, 9)), found(), ranked({8: "strong"}), found(), found()]
+    fake = FakeProvider([call("best_talk", theme="it", add=True), *script])
+    fake.context_tokens = 50_000
+    turn = run(fake, "make it 250 seconds", proj=project(tmp_path, segments=has))
+    assert "it is more than 2 times the time that is left, and" in turn.events[-1]["text"]
+
+
+def test_a_last_line_after_the_footage_s_end_is_cut_to_it(tmp_path: Path) -> None:
+    """The whole proposal was refused: "end 1200.3s is past the source's 1200s"."""
+    said = lines(20)
+    said[-1] = (1140.0, 1200.3, said[-1][2])
+    said.append((1200.1, 1200.3, "said20 thanks"))  # wholly after it
+    proj = project(tmp_path, {A: said})
+    proj.durations.known[A] = 1200.0
+    script = [found((2, 3), (18, 19)), found(), ranked({2: "strong", 18: "strong"}), EDGES]
+    fake = FakeProvider([call("best_talk", theme="it"), *script])
+    fake.context_tokens = 50_000
+    event = proposal(run(fake, "the talk", proj=proj))
+    assert [(r["start"], r["end"]) for r in event["after"]] == [(120.0, 240.0), (1080.0, 1200.0)]
+    assert "thanks" not in json.dumps(fake.requests)
+
+
+@pytest.mark.parametrize("compare", [False, True], ids=["read", "compare"])
+def test_the_provider_s_own_message_is_shown(compare: bool, tmp_path: Path) -> None:
+    """A refused key was "the model gave no usable answer"; every part was still asked."""
+
+    def refused(_messages: list[dict[str, Any]]) -> Reply:
+        raise ProviderError("Example refused the key (401)")
+
+    reads = [found((2, 3)), found((20, 21)), found()] if compare else []
+    fake = FakeProvider([call("best_talk", theme="it"), *reads, refused, refused])
+    fake.context_tokens = 50_000
+    turn = run(fake, "the talk", proj=project(tmp_path, {A: lines(45)}))
+    assert (turn.status, turn.error) == ("failed", "Example refused the key (401)")
+    assert len(fake.requests) == 3 + len(reads)
+
+
 def test_the_same_picks_again_change_nothing(tmp_path: Path) -> None:
     script = [found((2, 3)), found(), ranked({2: "strong"}), EDGES]
     fake = FakeProvider([call("best_talk", theme="it"), *script])
@@ -397,6 +467,18 @@ def test_an_answer_in_text_is_asked_for_the_tool_once(tmp_path: Path) -> None:
     assert turn.done.wait(10)
     assert fake.requests[1]["messages"][-1]["content"] == best_talk.NUDGE
     assert [e["text"] for e in turn.events if e["kind"] == "reply"] == ["No."]
+
+
+def test_an_error_of_the_tool_is_told_without_another_nudge(tmp_path: Path) -> None:
+    """The answer "there is no room" got "Nothing was read yet ... call best_talk now"."""
+    answer = Reply("There is no room for more.", [], {})
+    fake = FakeProvider([call("best_talk", theme="it"), answer])
+    reader = _Reader(edit=True, by_talk="add", target_seconds=1.0, dialogue=True)
+    turn = session.Turn(fake, project(tmp_path, segments=SEQ), "x", reader=reader)
+    turn.start()
+    assert turn.done.wait(10)
+    assert turn.status == "done" and len(fake.requests) == 2
+    assert [e["text"] for e in turn.events if e["kind"] == "reply"] == [answer.text]
 
 
 @pytest.mark.parametrize(

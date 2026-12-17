@@ -28,7 +28,6 @@ from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import EDGE_S
 from cutpoint.assistant.proposing import MAX_SUMMARY, _num
 from cutpoint.assistant.providers import ToolCall
-from cutpoint.intervals import overlap
 from cutpoint.utils import footage_context
 
 logger = logging.getLogger(__name__)
@@ -593,6 +592,7 @@ class ToolCalls(TurnHost):
     def _tool_best_talk(self, args: dict[str, Any]) -> tuple[str, bool]:
         """Read the whole talk, propose the exchanges that fit best and end the turn; without any,
         a reply that says why. Nothing is offered as best that was not compared."""
+        self._read_talk = True
         p = self.project
         theme = footage_context(args.get("theme"))
         # a small model says add for a new edit too: the reading of the message decides, if any
@@ -614,10 +614,13 @@ class ToolCalls(TurnHost):
         def on_progress(now: talk.Progress) -> None:
             self.progress = best_talk.progress(now)
 
+        there: dict[str, list[tuple[float, float]]] = {}
+        for s in p.segments if add else []:
+            there.setdefault(s["source"], []).append((s["start"], s["end"]))
         try:
             got = talk.read_talk(
                 Path(p.folder),
-                p.talk,
+                best_talk.within(p.talk, p.durations),
                 self.provider,
                 theme=theme,
                 length=asked.seconds,
@@ -626,6 +629,7 @@ class ToolCalls(TurnHost):
                 adverts=args.get("adverts") is True,
                 on_progress=on_progress,
                 cancelled=lambda: self.status != "running",
+                there=there,
             )
         finally:
             self.progress = None
@@ -638,13 +642,10 @@ class ToolCalls(TurnHost):
                 "compared": got.status not in ("not_compared", "failed"),
             }
         )
-        rows = p.segments if add else []
-        picks = [(m, x) for x in got.picks if not _covered(m := best_talk.moment(x), rows)]
+        picks = [(best_talk.moment(x), x) for x in got.picks]
         if not picks:
-            text = best_talk.nothing(got, self.table.file)
-            if got.picks:
-                text = "The conversations that fit best are in the sequence already."
-            self._emit({"kind": "reply", "text": text})
+            left = add and asked.seconds is not None
+            self._emit({"kind": "reply", "text": best_talk.nothing(got, self.table.file, left)})
             return "", True
         ids = [m["id"] for m, _x in picks]
         now = [(s["id"], s["start"], s["end"]) for s in p.segments]
@@ -673,16 +674,6 @@ class ToolCalls(TurnHost):
         event = {"kind": "proposal", **self._numbered("p", said, main), "talk": shown}
         self._emit({**event, "suggestions": []})
         return "", True
-
-
-def _covered(m: Mapping[str, Any], rows: Iterable[Mapping[str, Any]]) -> bool:
-    """Whether a clip of ``rows`` already plays the moment ``m``, or most of the shorter one."""
-    return any(
-        r["source"] == m["source"]
-        and overlap(r["start"], r["end"], m["start"], m["end"])
-        > best_talk.COVERED * min(r["end"] - r["start"], m["end"] - m["start"])
-        for r in rows
-    )
 
 
 def _edit_end(

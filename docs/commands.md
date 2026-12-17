@@ -1066,16 +1066,19 @@ the transcript `analyze` made.
   third of the target, the next one that fits well is added too, up to twice the target in all.
   Conversations are kept whole, so the edit can be up to 25% longer, or up to twice as long when one conversation alone is; "at most"
   is passed only by one kept whole. A conversation over twice that length (the one you ask for, else
-  the project's target) is left out. When all that fit are, the model looks for a shorter whole one
+  the project's target; when you add to a length you ask for, the time still left) is left out. When all that fit are, the model looks for a shorter whole one
   inside. The reply gives the real length and says when it is not what you asked for, and what was
   left out as too long.
-- The proposal replaces the clips in the sequence, unless you ask to add to them.
+- The proposal replaces the clips in the sequence, unless you ask to add to them; conversations
+  the sequence already has are then left out.
 - Adverts are left out unless you ask for them.
 - The card shows the theme and, per conversation, its title, length and why it was picked. While it
   reads, the chat shows how far it is ("Reading the talk: 2 of 6 parts"); Cancel stops it, and the
   parts already read are kept for the next time.
 - A part the model gave no usable answer for is named in the reply. When the conversations could not
-  be weighed against each other, nothing is proposed.
+  be weighed against each other, nothing is proposed. When the model cannot be asked (a refused key,
+  a limit, no answer in time) before any part is read, or while they are weighed, the chat stops and
+  shows the provider's message.
 
 `find_words` finds where a word or a short phrase is said, to the word. It reads the word times
 that analysis cached with the transcript; nothing is transcribed again. It matches the words in

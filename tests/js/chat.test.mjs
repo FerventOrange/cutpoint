@@ -1353,6 +1353,7 @@ test('the pending line says how far the talk is read, and Cancel stays there', a
   } });
   await m.send('the best conversations');
   const pending = () => m.$('#chatLog .msg.pending').textContent;
+  const said = [];
   await m.tick(1000);
   assert.match(pending(), /Thinking…/);
   for (const [p, want] of [
@@ -1367,6 +1368,12 @@ test('the pending line says how far the talk is read, and Cancel stays there', a
     await m.tick(5000);
     assert.match(pending(), want);
     assert.ok(m.$('#chatLog .msg.pending button'), 'Cancel');
+    said.push(m.$('#chatLive').textContent);
   }
+  // a screen reader hears each step once, not every part
+  assert.equal(said[0], 'Reading the talk: 1 of 6 parts');
+  assert.equal(said[1], said[0]);
+  assert.equal(said[2], 'Finding what the talk is about…');
+  assert.equal(new Set(said).size, 5);
   m.page.assertNoUnhandled();
 });

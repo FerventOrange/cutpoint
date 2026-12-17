@@ -32,6 +32,7 @@ class TurnHost(Protocol):
     found: list[dict[str, Any]]  # look_for's new moments
     _word_edges: list[tuple[str, float]]  # (source, s): both edges of each find_words hit
     _found_words: bool
+    _read_talk: bool  # best_talk was called in this turn
     _splice: str | None
     _kinds: dict[str, str]
     _proposals: int

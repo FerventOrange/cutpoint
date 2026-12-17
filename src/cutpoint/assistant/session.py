@@ -282,6 +282,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         # the page while it runs
         self._talks = bool(project.folder) and talk.enough_talk(project.talk)
         self.progress: dict[str, Any] | None = None
+        self._read_talk = False  # best_talk was called in this turn
         # preview_ranking: the styles offered ((name, note), ranking.listed) and the one the
         # moments are ranked in now; no other style, no tool
         self._styles: list[tuple[str, str]] = []
@@ -675,7 +676,9 @@ class Turn(Prompting, ToolCalls, Proposing):
         edit request, or an edit asked for and answered in text: :data:`NUDGE` (with a phrase
         found, :data:`SPLICE_NUDGE`). Otherwise a lookup promised and not made (#1013):
         :data:`PROMISE_NUDGE`. First, for an edit chosen by what is said:
-        :data:`best_talk.NUDGE`."""
+        :data:`best_talk.NUDGE`; none once ``best_talk`` ran, as its error is there to be told."""
+        if self._read_talk:
+            return None
         if self._leads():
             return best_talk.NUDGE
         if (

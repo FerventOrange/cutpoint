@@ -234,6 +234,8 @@ async function pollTurn() {
   try {
     const v = await api(aiUrl(`/turns/${encodeURIComponent(run.id)}?after=${run.next}`));
     if (S.turn !== run) return; // cancelled, cleared or another project meanwhile
+    // a long read's steps, not its every part
+    if (v.status === 'running' && v.progress?.step && v.progress.step !== t.progress?.step) $('#chatLive').textContent = progressText(v.progress);
     const news = v.events.length > 0 || v.status !== t.status || progressText(v.progress) !== progressText(t.progress);
     t.events.push(...v.events);
     t.status = v.status;

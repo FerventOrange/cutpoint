@@ -1765,6 +1765,17 @@ def test_the_talk_goes_to_a_hosted_model_only_after_consent_and_without_paths(
     assert "clip.mp4" not in reader  # not even the file name
 
 
+def test_a_missing_source_file_does_not_stop_the_chat(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """Its transcript lines were read without a guard: every message failed with a 500."""
+    _p, seq, _ids = proj
+    use(monkeypatch, FakeProvider([Reply("hi", [], {})]))
+    Path(seq[0]["source"]).unlink()
+    view = ask(ui_client, "hello", seq)
+    assert (view["status"], view["events"][-1]["text"]) == ("done", "hi")
+
+
 def test_a_best_talk_proposal_is_applied_like_any_other(
     ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
 ) -> None:

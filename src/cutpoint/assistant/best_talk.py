@@ -14,21 +14,20 @@ model outside a data block.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from cutpoint.assistant import intent
 from cutpoint.assistant.talk import LONGEST, Exchange, Progress, Skipped, TalkPick
+from cutpoint.clips import MIN_EXPORT_S
+from cutpoint.events.dialogue import Line
 from cutpoint.segments import moment_id
 
 NAME = "best_talk"
 JSON_TOOL = f"{NAME} {{theme?, seconds?, add?, adverts?}}"
 MAX_SKIPPED = 3  # stretches not read that a reply names; the rest is counted
 CLOSE = 0.02  # a length this close to the one asked (a share of it) is the one asked
-COVERED = (
-    0.5  # of the shorter one: an exchange a clip of the sequence shares this much with is in it
-)
 
 TOOL = {
     "type": "function",
@@ -120,6 +119,22 @@ def length_asked(read: intent.Intent, seconds: Any, kept: float) -> Length:
     ):
         target = float(seconds)
     return Length(target - kept, None, target, target) if target else Length()
+
+
+def within(
+    said: Mapping[str, Sequence[Line]], durations: Mapping[str, float | None]
+) -> dict[str, list[Line]]:
+    """The lines of ``said`` (source -> lines) inside the footage: Whisper's last line can end
+    after it does. One with under :data:`~cutpoint.clips.MIN_EXPORT_S` left is dropped."""
+    out: dict[str, list[Line]] = {}
+    for source, lines in said.items():
+        stop = durations.get(source) or math.inf
+        out[source] = [
+            (start, min(end, stop), text)
+            for start, end, text in lines
+            if end <= stop or stop - start >= MIN_EXPORT_S
+        ]
+    return out
 
 
 def moment(x: Exchange) -> dict[str, Any]:
@@ -231,8 +246,9 @@ def unread(skipped: Sequence[Skipped], file: Callable[[str], str]) -> str:
     return f"Not read, as the model gave no usable answer: {', '.join(named)}."
 
 
-def nothing(got: TalkPick, file: Callable[[str], str]) -> str:
-    """The reply when there is nothing to propose."""
+def nothing(got: TalkPick, file: Callable[[str], str], left: bool = False) -> str:
+    """The reply when there is nothing to propose; ``left``: the picks were to fill the time left
+    beside the clips kept."""
     if got.status == "failed":
         return (
             "I could not read the talk: the model gave no usable answer for any part of it. "
@@ -245,11 +261,18 @@ def nothing(got: TalkPick, file: Callable[[str], str]) -> str:
         )
     elif got.status == "too_long":
         each = "it is" if got.too_long == 1 else "each is"
-        text = (
-            f"I found {_count(got.too_long)} that would fit, but {each} more than {LONGEST:.0f} "
-            "times as long as the edit should be, and I found no shorter whole one inside. Nothing "
-            "was changed. Ask for a longer edit to use a whole one."
+        than = (
+            f"{LONGEST:.0f} times the time that is left"
+            if left
+            else f"{LONGEST:.0f} times as long as the edit should be"
         )
+        text = (
+            f"I found {_count(got.too_long)} that would fit, but {each} more than {than}, "
+            "and I found no shorter whole one inside. Nothing was changed. Ask for a longer edit to "
+            "use a whole one."
+        )
+    elif got.covered:
+        text = "The conversations that fit best are in the sequence already."
     else:
         text = "I read the talk and found no conversation that fits what you asked for."
     return f"{text} {unread(got.skipped, file)}".strip()
