@@ -985,7 +985,7 @@ def replace_plan(
     if not out_dir.is_dir():
         return ReplacePlan([], [], [], True, set(), {})
     present = {p.name for p in out_dir.iterdir()}
-    srts = [Path(n).with_suffix(".srt").name for n in new if n not in no_srt]
+    srts = [Path(n).with_suffix(".srt").name for n in new]
     hidden = folders.hidden_spellings(out_dir, [*new, *srts, MANIFEST], sorted(present))
     check_own_manifest(out_dir, next(iter(hidden.get(MANIFEST, [])), MANIFEST))
     listed = listed_files(out_dir)

@@ -750,7 +750,7 @@ def _replace_set(
     # a clip whose source has no cached transcript gets no .srt (srt.ClipSubtitles.write), so
     # a folder named like one is no reason to stop the run
     words = srt.words_lookup(language)
-    no_srt = [p.name for p in job.plans if words(p.entry["source"]) is None]
+    no_srt = {p.name for p in job.plans if words(p.entry["source"]) is None}
     return replace_plan(out_dir, names, sources, clip_sources=job.all_sources, no_srt=no_srt)
 
 
