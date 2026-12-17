@@ -718,23 +718,20 @@ def _undecodable(src: Path, track: int) -> Path:
 
 @needs_ffmpeg
 @pytest.mark.parametrize(
-    ("ext", "broken", "runs"),
+    ("ext", "broken"),
     [
-        ("ts", "undecodable", 2),
-        ("ts", "damaged", None),
-        ("ts", "ended", None),
-        ("ts", "late", 1),
-        ("ts", "empty", 1),
-        ("mpg", "damaged", None),
-        ("mpg", "ended", None),
-        ("mpg", "late", 1),
+        ("ts", "undecodable"),
+        ("ts", "damaged"),
+        ("ts", "ended"),
+        ("ts", "late"),
+        ("ts", "empty"),
+        ("mpg", "damaged"),
+        ("mpg", "ended"),
+        ("mpg", "late"),
     ],
 )
-def test_a_broken_left_out_track_stops_nothing(
-    copied, monkeypatch, tmp_path, unread, ext, broken, runs
-):
-    """Nor does it move the clip: one that ffmpeg knows is read, undecoded when it fails else. One
-    it does not know (late, empty) is not read. An MPEG-PS lists no track without packets."""
+def test_a_broken_left_out_track_stops_nothing(copied, monkeypatch, tmp_path, unread, ext, broken):
+    """Nor does it move the clip. An MPEG-PS lists no track without packets."""
     kept = 0 if (ext, broken) == ("mpg", "late") else 1  # listed in the order they start there
     if broken == "late":
         src = _copied(tmp_path / f"late.{ext}", 0.0, (8.0, LENGTH))
@@ -759,54 +756,112 @@ def test_a_broken_left_out_track_stops_nothing(
     out = tmp_path / "clip.mp4"
     assert unread(lambda: _export(src, out)) == []
     _check_clip(src, out, CLIP)
-    if runs:
-        assert len(calls) == runs
+    assert len(calls) == 1
     assert len(ffmpeg_utils.clip_momentary(src, 2, 5.0, 2.0)) == pytest.approx(20, abs=1)
 
 
+@needs_ffmpeg
+@pytest.mark.parametrize("off", [36000.0, 2**33 / 90000 - 4], ids=["10 h", "wrapped"])
+def test_a_clip_is_in_place_far_into_the_clock(copied, second_only, tmp_path, off):
+    """A recording whose timestamps start high, or wrap around within it."""
+    src, out = tmp_path / "far.ts", tmp_path / "clip.mp4"
+    cmd = [find_tool("ffmpeg"), "-v", "error", "-i", str(copied("ts", 0.5)), "-map", "0"]
+    cmd += ["-c", "copy", "-output_ts_offset", f"{off:.6f}", str(src)]
+    subprocess.run(cmd, check=True)
+    _export(src, out, (5.0, 8.0))
+    _check_clip(src, out, (5.0, 8.0))
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("early", [True, False], ids=["early", "late"])
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_clip_is_in_place_however_ffmpeg_seeks(
+    copied, second_only, monkeypatch, tmp_path, ext, early
+):
+    """Versions of ffmpeg seek off by the file's start time in such a file, or do not."""
+    src, out = copied(ext, 0.5), tmp_path / "clip.mp4"
+    off = -probe(src).fstart if early else probe(src).fstart
+
+    def shifted(module):
+        def run(args, **kw):
+            args = list(args)
+            at = args.index("-ss") + 1
+            args[at] = f"{float(args[at]) + off:.3f}"
+            return real(args, **kw)
+
+        real = module.run
+        monkeypatch.setattr(module, "run", run)
+
+    shifted(encode)
+    _export(src, out, (5.0, 8.0))
+    _check_clip(src, out, (5.0, 8.0))
+    out.unlink()
+    encode._encode(
+        VideoEncoder("cpu"), src, probe(src), *CLIP, out, FMT, False, None, 0.0, silent=True
+    )
+    _check_picture(src, out, CLIP[0], slack=0.2)
+    shifted(ffmpeg_utils)
+    blocks = ffmpeg_utils.clip_momentary(src, 2, 5.0, 3.0)
+    assert len(blocks) == pytest.approx(30, abs=1)
+    assert next(i for i, b in enumerate(blocks) if b > -25) == pytest.approx(10, abs=1)
+
+
 @pytest.mark.parametrize(
-    ("container", "kept", "rates", "read"),
+    ("container", "kept", "starts", "placed"),
     [
-        ("mov,mp4,m4a,3gp,3g2,mj2", (1,), (48000, 48000), ()),
-        ("matroska,webm", (0, 2), (48000, 48000, 48000), ()),
-        ("mpegts", (0,), (48000,), ()),
-        ("mpeg", (0, 1), (48000, 48000), ()),
-        ("mpegts", (1,), (0, 48000), ()),
-        ("mpeg", (1,), (48000, 48000, 0), (0,)),
-        ("mpegts", (1,), (48000, 48000, 48000), (0, 2)),
+        ("mov,mp4,m4a,3gp,3g2,mj2", (1,), (0.0, 0.5), False),
+        ("matroska,webm", (0, 2), (0.5, 0.0, 0.5), False),
+        ("mpegts", (0,), (0.5,), False),
+        ("mpeg", (0, 1), (0.5, 0.5), False),
+        ("mpegts", (1,), (0.5, 0.0), False),
+        ("mpegts", (1,), (0.0, 0.5), True),
+        ("mpeg", (1, 2), (0.0, 0.02, 0.5), True),
     ],
 )
-def test_only_a_ts_or_ps_export_reads_the_tracks_left_out(
-    monkeypatch, tmp_path, container, kept, rates, read
+def test_only_a_left_out_track_that_starts_first_changes_the_export(
+    monkeypatch, tmp_path, container, kept, starts, placed
 ):
-    """Those ffmpeg knows; the others keep their arguments. One run each, without ffprobe."""
+    """It is not read either: what ffmpeg writes is the clip alone, so it stops at its end and
+    holds nothing of the rest of the source in memory. One run each, without ffprobe."""
     calls: list[list[str]] = []
     info = media_info(
-        tmp_path / "v", LENGTH, container=container, audio_streams=len(rates), arates=rates
-    )
+        tmp_path / "v", LENGTH, container=container, audio_streams=len(starts),
+        astarts=starts, vstart=0.5, fstart=1.4,
+    )  # fmt: skip
     for module in (encode, ffmpeg_utils):
         monkeypatch.setattr(module, "run", lambda args, **_k: calls.append(args) or "")
+        monkeypatch.setattr(module, "sample_rates", lambda _p: [48000] * len(starts), raising=False)
         monkeypatch.setattr(module, "ffprobe_json", lambda *_a, **_k: pytest.fail("ffprobe ran"))
     for module in (encode, audio_tracks):
         monkeypatch.setattr(module, "export_tracks", lambda *_a, **_k: kept)
     monkeypatch.setattr(ffmpeg_utils, "probe", lambda _p: info)
 
-    encode._encode(VideoEncoder("cpu"), info.path, info, *CLIP, Path("c.mp4"), FMT, False, None, 0)
-    ffmpeg_utils.clip_momentary(info.path, len(rates), 5.0, 2.0)
+    def export(silent: bool) -> None:
+        enc = VideoEncoder("cpu")
+        encode._encode(
+            enc, info.path, info, *CLIP, Path("c.mp4"), FMT, False, None, 0, silent=silent
+        )
 
-    clip, loudness = calls
-    others = ffmpeg_utils.left_out_args(read)
-    source = ["-ss", "5.000", "-t", "2.000", "-i", str(info.path)]
-    head = ["ffmpeg", "-y", "-v", "error", *source, *others, "-filter_complex"]
-    assert clip[: len(head)] == head
-    assert f"{ffmpeg_utils.mix_head(kept)}{encode.A_FMT}" in clip[len(head)]
-    assert clip.count("-map") == 2 + len(read)
-    tail = [*others, *ffmpeg_utils.video_clock_args()] if read else []
-    graph = f"{ffmpeg_utils.mix_head(kept)}ebur128=peak=none"
-    assert loudness == [
-        "ffmpeg", "-nostats", "-hide_banner", *source, "-filter_complex", graph,
-        "-vn", "-sn", "-dn", "-f", "null", "-", *tail,
-    ]  # fmt: skip
+    export(False)
+    export(True)
+    ffmpeg_utils.clip_momentary(info.path, len(starts), 5.0, 2.0)
+
+    plain = ["-ss", "5.000", "-t", "2.000", "-i", str(info.path)]
+    for args in calls:
+        graph = args[args.index("-filter_complex") + 1]
+        assert ("-copyts" in args) == ("setpts=PTS-(" in graph) == placed
+        at = args.index("-i")
+        assert (args[at - 4 : at + 2] == plain) != placed
+    clip, silent, loudness = calls
+    assert clip.count("-map") == 2
+    assert loudness[-1] == "-"
+    if placed:
+        assert silent.count("-map") == 2
+        assert "null" not in [*clip, *silent]
+    else:
+        assert f"{ffmpeg_utils.mix_head(kept)}{encode.A_FMT}" in clip[clip.index("-map") - 1]
+        graph = f"{ffmpeg_utils.mix_head(kept)}ebur128=peak=none"
+        assert loudness[loudness.index("-filter_complex") + 1] == graph
 
 
 # --- failures and encoders ---------------------------------------------------------------------
@@ -957,7 +1012,7 @@ def test_a_failed_gpu_encoder_keeps_a_clip_with_a_track_left_out(
     src, out = copied("ts", 0.02), tmp_path / "clip.mp4"
     assert unread(lambda: _export(src, out)) == []
     _check_clip(src, out, CLIP)
-    assert calls == [True, True, False]  # with the GPU also without decoding the other track
+    assert calls == [True, False]
 
 
 @pytest.mark.parametrize("container", ["mpegts", "mpeg"])

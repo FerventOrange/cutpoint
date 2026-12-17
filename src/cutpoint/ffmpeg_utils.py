@@ -31,13 +31,13 @@ import time
 import uuid
 import wave
 from collections import deque
-from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cache
 from pathlib import Path
-from typing import IO, Any, Literal
+from typing import IO, Any, Literal, NamedTuple
 
 import numpy as np
 
@@ -535,9 +535,6 @@ class MediaInfo:
     # Where each audio stream starts (s, from the container start), in track order; empty
     # without audio.
     astarts: tuple[float, ...] = ()
-    # The sample rate of each audio stream, in track order; 0 when ffprobe cannot tell it, as for
-    # one of which nothing can be decoded; empty without audio.
-    arates: tuple[int, ...] = ()
 
     @property
     def stored_width(self) -> int:
@@ -736,7 +733,6 @@ def _probe(path: Path) -> MediaInfo:
         container=container,
         astart=min(a_starts, default=0.0),
         astarts=a_starts,
-        arates=tuple(int(s.get("sample_rate") or 0) for s in audios),
         vindex=int(video.get("index") or 0),
         rotation=rotation,
         mirrored=stream_mirrored(video),
@@ -914,15 +910,16 @@ def clocked_tracks(
     return pads, ins
 
 
-def mix_head(tracks: Sequence[int], input_idx: int = 0) -> str:
-    """Start of a filter chain reading ``tracks`` (audio track indices) of input ``input_idx``.
+def mix_head(tracks: Sequence[int], input_idx: int = 0, place: str = "") -> str:
+    """Start of a filter chain reading ``tracks`` (audio track indices) of input ``input_idx``,
+    each through the filters ``place`` first (of :func:`clip_window`, ending in a comma).
 
     One track gives its pad (``[0:a:0]``); several are summed on the container's clock
     (:func:`clocked_mix`), with a trailing comma. Either way the next filter follows directly.
     """
     if len(tracks) > 1:
-        return f"{clocked_mix(tracks, input_idx)},"
-    return "".join(f"[{input_idx}:a:{i}]" for i in tracks)
+        return f"{clocked_mix(tracks, input_idx, place + AUDIO_CLOCK)},"
+    return "".join(f"[{input_idx}:a:{i}]{place}" for i in tracks)
 
 
 # Containers whose timestamps may jump (ffprobe's format_name, first name): ffmpeg starts their
@@ -935,6 +932,43 @@ def ts_clock(info: MediaInfo) -> bool:
     """Whether ``info`` is of an MPEG-TS or MPEG-PS file, whose audio reads also read the video
     (:func:`video_clock_args`)."""
     return info.container.split(",")[0] in TS_CONTAINERS
+
+
+# Read this much (s) around a clip placed by the file's timestamps, so nothing of it is missing
+# where a version of ffmpeg seeks off by the file's start time (about 1.4 s in an MPEG-TS)
+PLACE_SLACK_S = 2.0
+
+
+class ClipWindow(NamedTuple):
+    """How to read a span of a source (:func:`clip_window`)."""
+
+    seek: list[str]  # arguments before its ``-i``
+    video: str = ""  # filters the picture goes through first, ending in a comma
+    audio: str = ""  # filters each audio track goes through first, ending in a comma
+
+
+def clip_window(
+    info: MediaInfo, start: float, dur: float, tracks: Sequence[int], video: bool = True
+) -> ClipWindow:
+    """How to read ``dur`` s from ``start`` of ``info``, of which the audio ``tracks`` are used,
+    and the picture if ``video``: a plain seek, but by the file's own timestamps when an audio
+    track of an MPEG-TS/PS is left out and no stream in use starts as early as the file. ffmpeg
+    puts such a seek up to 1.4 s off, by version (#1968). Only then, as ffmpeg does not follow a
+    jump of the timestamps with ``-copyts``, which holds for every input of the command."""
+    plain = ClipWindow(["-ss", f"{start:.3f}", "-t", f"{dur:.3f}"])
+    if not ts_clock(info) or len(tracks) == info.audio_streams:
+        return plain
+    starts = [*(info.astarts[i] for i in tracks), *([info.vstart] if video else [])]
+    if min(starts) < 5e-6:  # half a tick of the 90 kHz clock; the file's earliest stream has 0
+        return plain
+    first = max(0.0, start - PLACE_SLACK_S)
+    length = start - first + dur + PLACE_SLACK_S
+    pts = f"PTS-({info.fstart + round(start, 3):.6f})/TB"
+    return ClipWindow(
+        ["-copyts", "-ss", f"{first:.3f}", "-t", f"{length:.3f}"],
+        f"setpts={pts},trim=0:{dur:.3f},",
+        f"asetpts={pts},atrim=0:{dur:.3f},",
+    )
 
 
 # Containers (ffprobe's format_name, first name) without an index of where each track starts:
@@ -1055,54 +1089,20 @@ def video_clock_args(duration: float | None = None) -> list[str]:
     return ["-map", "0:V:0?", "-c:v", "copy", *dur, "-f", "null", "-"]
 
 
-def left_out_args(tracks: Sequence[int], duration: float | None = None) -> list[str]:
-    """ffmpeg outputs that decode the audio ``tracks`` of input 0 and discard them, for a mix
-    that leaves them out: ffmpeg 6.1 starts the clock of an MPEG-TS/PS at the earliest stream it
-    reads, so without one that starts first the rest came up to 1.4 s off (measured, after a
-    seek). Decoded, as ffmpeg refuses a copy of an MPEG-TS/PS track that starts late (its sample
-    rate is not known yet). ``duration``: the ``-t`` of the mix."""
-    length = ["-t", f"{duration:.3f}"] if duration is not None else []
-    return [arg for i in tracks for arg in ("-map", f"0:a:{i}", *length, "-f", "null", "-")]
-
-
 def audio_clock_args(tracks: Sequence[int]) -> list[str]:
     """The opposite of :func:`video_clock_args`: an output that reads the audio ``tracks`` of
     input 0 without decoding them and discards them, so a run that uses only the video of an
     MPEG-TS/PS places it as one that uses these tracks too. ffmpeg refuses such an output for a
-    track without a known sample rate (:func:`known_tracks`)."""
+    track without a known sample rate (:func:`sample_rates`)."""
     maps = [a for i in tracks for a in ("-map", f"0:a:{i}")]
     return [*maps, "-c:a", "copy", "-f", "null", "-"]
 
 
 def sample_rates(src: Path) -> list[int]:
-    """:attr:`MediaInfo.arates` of ``src``."""
-    return list(probe(src).arates)
-
-
-def known_tracks(src: Path, tracks: Iterable[int]) -> tuple[int, ...]:
-    """Those of the audio ``tracks`` with a known sample rate, which ffmpeg needs to read one
-    without decoding it. It knows none of an unreadable or empty track, nor of a healthy one that
-    starts late in an MPEG-TS/PS (:func:`sample_rates`)."""
-    rates = sample_rates(src)
-    return tuple(i for i in tracks if i < len(rates) and rates[i])
-
-
-def read_all_tracks(
-    read: Callable[[list[str]], str], src: Path, info: MediaInfo, tracks: Sequence[int]
-) -> str:
-    """``read(outputs)``, an ffmpeg run on ``src`` that uses its audio ``tracks``, with the
-    outputs that read the ones it leaves out of an MPEG-TS/PS (:func:`left_out_args`, #1968),
-    none elsewhere. Only :func:`known_tracks`: ffmpeg fails on one without any packet. When the
-    run fails, perhaps on damage in one of them, it runs again with them copied, not decoded."""
-    others = [i for i in range(info.audio_streams) if i not in tracks] if ts_clock(info) else []
-    known = known_tracks(src, others) if others else ()
-    if not known:
-        return read([])
-    try:
-        return read(left_out_args(known))
-    except FFmpegError as err:
-        logger.debug("%s: read again without decoding the tracks left out: %s", src.name, err)
-    return read(audio_clock_args(known))
+    """The sample rate of each audio track of ``src``; 0 when ffprobe cannot tell it, as for a
+    track of which nothing can be decoded."""
+    streams = ffprobe_json(src, entries="stream=sample_rate", streams="a").get("streams", [])
+    return [int(s.get("sample_rate") or 0) for s in streams]
 
 
 def _map_tracks(tracks: Sequence[int]) -> list[str]:
@@ -1460,28 +1460,30 @@ def clip_momentary(
     span += ["-t", f"{duration:.3f}"] if duration is not None else []
     clip = (start or 0.0, duration) if duration is not None else None
     tracks = export_tracks(src, streams, span=clip)
-    args = [
-        "ffmpeg",
-        "-nostats",
-        "-hide_banner",
-        *span,
-        "-i",
-        str(src),
-        "-filter_complex",
-        f"{mix_head(tracks)}{chain}ebur128=peak=none",
-        "-vn",
-        "-sn",
-        "-dn",
-        "-f",
-        "null",
-        "-",
-    ]
-
-    def read(others: list[str]) -> str:  # the video too, as the export reads it
-        return run([*args, *others, *(video_clock_args() if others else ())])
-
-    all_used = len(tracks) == streams
-    out = run(args) if all_used else read_all_tracks(read, src, probe(src), tracks)
+    place = ""
+    if clip and len(tracks) < streams:
+        window = clip_window(probe(src), *clip, tracks, video=False)
+        if window.audio:
+            span, place = window.seek, window.audio
+    head = mix_head(tracks, place=place)
+    out = run(
+        [
+            "ffmpeg",
+            "-nostats",
+            "-hide_banner",
+            *span,
+            "-i",
+            str(src),
+            "-filter_complex",
+            f"{head}{chain}ebur128=peak=none",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-f",
+            "null",
+            "-",
+        ]
+    )
     return [-120.0 if m.group(2) == "-inf" else float(m.group(2)) for m in _EBUR_RE.finditer(out)]
 
 
