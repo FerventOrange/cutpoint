@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from cutpoint import boundaries, cache, folders, jsonout, projectfiles, runstate, srt, tsrepair
+from cutpoint.clipresume import VERSION as _RESUME_VERSION
 from cutpoint.clipresume import ClipResume, clip_key
 from cutpoint.color import COLOR_VERSION, AutoGrade
 from cutpoint.config import path_key, remap_source, source_path
@@ -264,6 +265,15 @@ def _crop_box(entry: dict[str, Any]) -> Crop | None:
     return box if isinstance(box, Crop) else None
 
 
+# The version of the audio mix every manifest.json clip entry records (``audio_mix``): `extend
+# --reuse` encodes a clip made with another one, or none (a manifest from before), again, not
+# copied. It is the version of cutpoint.clipresume, which is raised for the same reason: raise
+# `clipresume.VERSION` (not this name) in any change that alters the sound of clips already
+# exported (which tracks are mixed, how they are placed or leveled), so clips copied from before
+# the change and clips finished by an interrupted run are both made again.
+AUDIO_MIX_VERSION = _RESUME_VERSION
+
+
 def _reusable(
     old: dict[str, Any] | None, new: dict[str, Any], same_format: bool, audio_fade: float
 ) -> bool:
@@ -284,6 +294,7 @@ def _reusable(
         and old.get("crop") == new.get("crop")
         and grade_from_entry(old) == grade_from_entry(new)
         and float(old.get("audio_fade", -1)) == float(audio_fade)
+        and old.get("audio_mix") == AUDIO_MIX_VERSION
     )
 
 
@@ -976,6 +987,7 @@ def _clip_entry(
         "extend": rec,
         **({"speech": speech_recs[name]} if name in speech_recs else {}),
         "audio_fade": exact_fade(e, audio_fade),
+        "audio_mix": AUDIO_MIX_VERSION,
         **(
             {"compress_peaks": peak[2], "compress_peaks_makeup_db": peak[1] or 0.0}
             if peak[0]

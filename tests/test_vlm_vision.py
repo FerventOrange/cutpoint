@@ -199,6 +199,7 @@ def test_describe_windows_with_the_vision_client(ollama, tmp_path, monkeypatch) 
         "temperature": 0.2,
         "num_ctx": vw.NUM_CTX,
         "num_predict": 2 * vw.MAX_TOKENS,
+        "seed": vision.RATING_SEED,
     }
     assert "input_audio" not in json.dumps(body)
     (res,) = results
@@ -209,6 +210,7 @@ def test_describe_windows_with_the_vision_client(ollama, tmp_path, monkeypatch) 
     stored = cache.load_json(layer_cache_path(src.cdir, "vlm", params.key()))
     assert stored["params"]["model"] == "qwen3.5:9b"
     assert stored["windows"]["5.0-20.0"]["summary"] == REPLY["summary"]
+    assert stored["windows"]["5.0-20.0"]["seed"] == vision.RATING_SEED
     assert not layer_cache_path(src.cdir, "vlm", vw.VlmParams(model="other").key()).exists()
     # a rerun takes the window from the cache and asks nothing
     _, _, again, stats = _describe(tmp_path, monkeypatch, vision.VisionRater())
@@ -251,6 +253,86 @@ def test_describe_windows_retry_succeeds(ollama, tmp_path, monkeypatch) -> None:
     ollama.replies = ['{"events": [', REPLY]
     _, _, results, stats = _describe(tmp_path, monkeypatch, vision.VisionRater())
     assert len(ollama.chats) == 2 and stats["ok"] == 1 and len(results) == 1
+
+
+def test_describe_sends_the_seed_it_is_given_to_ollama_and_none_to_a_hosted_role(
+    ollama, monkeypatch
+) -> None:
+    ollama.replies = [REPLY]
+    vision.VisionRater().describe("describe", JPEGS, vw.RESPONSE_SCHEMA, seed=7)
+    assert ollama.chats[0]["options"]["seed"] == 7
+
+
+def test_describe_hosted_request_carries_no_seed(hosted) -> None:
+    """#1866 is open: a hosted Vision role is asked as before."""
+    rater = vision.VisionRater()
+    assert rater.describe("describe", JPEGS, vw.RESPONSE_SCHEMA, seed=7) == REPLY
+    assert "seed" not in json.dumps(hosted.kwargs, default=str)
+
+
+OLLAMA_KEY = "ollama@127.0.0.1:11434:qwen3.5:9b"
+
+
+def _unseeded_cache(src: Source, params: vw.VlmParams, win: vw.Window, **rec: Any) -> None:
+    """A description cached before #1871: no ``seed`` in its record."""
+    path = layer_cache_path(src.cdir, "vlm", params.key())
+    old = {"source": win.source, "start": win.start, "end": win.end, **vw.parse_reply(REPLY)}
+    cache.save_json(path, {"windows": {win.key: old | rec}, "params": params.key()})
+
+
+def _one_window(tmp_path: Path, monkeypatch, model: str):
+    src = _source(tmp_path)
+    monkeypatch.setattr(vw, "grab_frames", lambda *a, **k: list(JPEGS))
+    win = vw.Window(str(src.path), 5.0, 20.0, 1.0, ["seed"])
+    params = vw.VlmParams(model=model)
+    _unseeded_cache(src, params, win, summary="asked before the seed")
+    return src, win, params
+
+
+def test_a_description_cached_without_the_seed_is_asked_again(
+    ollama, tmp_path, monkeypatch
+) -> None:
+    """#1871: window descriptions of an Ollama went out without the ratings' seed; those
+    cached then are asked again once, with the seed."""
+    ollama.replies = [REPLY]
+    src, win, params = _one_window(tmp_path, monkeypatch, OLLAMA_KEY)
+    sources = {str(src.path): src}
+    results, stats = vw.describe_windows(vision.VisionRater(), sources, [win], params, {}, [], {})
+    assert ollama.chats[0]["options"]["seed"] == vision.RATING_SEED
+    assert stats["ok"] == 1 and stats["cached"] == 0
+    assert results[0]["summary"] == REPLY["summary"]
+    _, again = vw.describe_windows(vision.VisionRater(), sources, [win], params, {}, [], {})
+    assert again["cached"] == 1 and len(ollama.chats) == 1  # asked once, then cached
+
+
+def test_a_hosted_description_cached_before_is_not_asked_again(
+    ollama, tmp_path, monkeypatch
+) -> None:
+    """A hosted request carries no seed before or after (#1866): nothing to ask again."""
+    src, win, params = _one_window(tmp_path, monkeypatch, "claude@api.anthropic.com:m")
+    results, stats = vw.describe_windows(
+        vision.VisionRater(), {str(src.path): src}, [win], params, {}, [], {}
+    )
+    assert ollama.chats == [] and stats["cached"] == 1
+    assert results[0]["summary"] == "asked before the seed"
+
+
+def test_an_old_description_stays_while_no_vision_model_answers(
+    ollama, tmp_path, monkeypatch
+) -> None:
+    """#1871: without a model to ask again (cached results only, a layer that stopped, a
+    request that fails) the description from before the seed is still the window's result;
+    it is not counted as cached, so the layer asks again when it can."""
+    src, win, params = _one_window(tmp_path, monkeypatch, OLLAMA_KEY)
+    sources = {str(src.path): src}
+    results, stats = vw.describe_windows(None, sources, [win], params, {}, [], {})
+    assert [r["summary"] for r in results] == ["asked before the seed"] and stats["cached"] == 0
+    ollama.replies = ["garbage", "garbage"]
+    results, stats = vw.describe_windows(vision.VisionRater(), sources, [win], params, {}, [], {})
+    assert [r["summary"] for r in results] == ["asked before the seed"]
+    assert stats["failed"] == 1 and stats["ok"] == 0
+    stored = cache.load_json(layer_cache_path(src.cdir, "vlm", params.key()))
+    assert "seed" not in stored["windows"][win.key]  # still old: asked again next time
 
 
 class ScriptedRater:
@@ -473,6 +555,52 @@ def test_run_events_without_the_vision_model_keeps_going(
     # --json callers see that the layer was skipped
     (warning,) = res.warnings
     assert warning["code"] == "vlm_unavailable" and "not available" in warning["message"]
+
+
+def _unseed_cached_windows(tmp_path: Path) -> None:
+    """Make every cached window description one from before #1871 (no ``seed``)."""
+    (path,) = (tmp_path / "cache").glob("events-vlm-*.json")
+    doc = cache.load_json(path)
+    for rec in doc["windows"].values():
+        del rec["seed"]
+    cache.save_json(path, doc)
+
+
+def test_run_events_asks_again_for_a_description_cached_without_the_seed(
+    extra_ok, ollama, tmp_path, monkeypatch
+) -> None:
+    """#1871: a description from before the seed is asked again once, then cached."""
+    ollama.replies = [REPLY]
+    _run_vlm(tmp_path, monkeypatch)
+    _unseed_cached_windows(tmp_path)
+    ollama.replies = [REPLY | {"summary": "again"}]
+    data = _run_vlm(tmp_path, monkeypatch)
+    assert len(ollama.chats) == 2 and ollama.chats[1]["options"]["seed"] == vision.RATING_SEED
+    assert data["stats"]["vlm"]["ok"] == 1
+    _run_vlm(tmp_path, monkeypatch)
+    assert len(ollama.chats) == 2  # the new description is cached
+
+
+def test_run_events_without_the_vision_model_keeps_a_description_cached_without_the_seed(
+    extra_ok, ollama, tmp_path, monkeypatch
+) -> None:
+    """#1871: with no vision model reachable a description from before the seed is not lost
+    from the events (nor the layer, nor the window): it stays until the model can ask again."""
+    ollama.replies = [REPLY]
+    _run_vlm(tmp_path, monkeypatch)
+    _unseed_cached_windows(tmp_path)
+
+    def down(*_a, **_k):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(vision.requests, "get", down)
+    monkeypatch.setattr(vision.requests, "post", down)
+    with jsonout.run("events") as res:
+        data = _run_vlm(tmp_path, monkeypatch)
+    vlm = [e for e in data["events"] if e["kind"] == "vlm"]
+    assert [e["label"] for e in vlm] == ["player gets a kill"]
+    assert [w["code"] for w in res.warnings] == ["vlm_unavailable"]
+    assert "vlm" in data["settings"]["layers_ran"]
 
 
 @pytest.mark.parametrize("force", [(), ("vlm",)], ids=["cached", "force-vlm"])

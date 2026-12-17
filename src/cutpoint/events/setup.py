@@ -1,4 +1,4 @@
-"""Download and install everything ``cutpoint events`` needs.
+"""Download and install ffmpeg and everything ``cutpoint events`` needs.
 
 Usage::
 
@@ -14,6 +14,8 @@ from the installer when it is not lite; torch then comes from the PyTorch CUDA
 12.6 index on Windows and Linux when there is an NVIDIA GPU.
 
 Components (models go to CUTPOINT_HOME, see ``cutpoint paths``):
+    ffmpeg   the ffmpeg build Cutpoint is tested with (100-150 MB) -> tools/ffmpeg; see
+             :mod:`cutpoint.ffmpeg_build`. There is none for macOS.
     pip      check that the ``events`` extra is installed; print the install
              command when it is not (installs nothing)
     whisper  the faster-whisper model ``analyze`` uses by default (medium with CUDA,
@@ -46,9 +48,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from cutpoint import cache
+from cutpoint import cache, ffmpeg_build
 from cutpoint import paths as cutpoint_paths
-from cutpoint.errors import DownloadError
+from cutpoint.errors import DownloadError, FolderBusyError
 from cutpoint.events import paths
 from cutpoint.extras import LITE, install_hint
 
@@ -96,7 +98,7 @@ EVENTS_MODULES = (
     "onnxruntime",
     "scipy",
 )
-COMPONENTS = ("pip", "whisper", "panns", "visual", "voice")
+COMPONENTS = ("ffmpeg", "pip", "whisper", "panns", "visual", "voice")
 
 
 class SlowDownloadError(Exception):
@@ -417,6 +419,10 @@ def run_args(args: argparse.Namespace) -> int:
     """Run the setup steps selected in ``args``; returns a process exit code.
 
     The whisper step leaves its result (:func:`install_whisper`) in ``args._whisper_result``.
+    A failed ffmpeg step does not stop the others; its error is raised once they ran.
+
+    Raises:
+        DownloadError: The ffmpeg step failed (after the other steps), or another step failed.
     """
     logger.info("models -> %s", cutpoint_paths.models_dir())
 
@@ -424,13 +430,30 @@ def run_args(args: argparse.Namespace) -> int:
         args._whisper_result = install_whisper(getattr(args, "whisper_model", None))
 
     steps = {
+        "ffmpeg": ffmpeg_build.install,
         "pip": check_python_packages,
         "whisper": whisper,
         "panns": install_panns,
         "visual": install_visual,
         "voice": install_voice,
     }
+    ffmpeg_error: Exception | None = None
     for name in args.only:
         logger.info("== %s", name)
-        steps[name]()
+        if name != "ffmpeg":
+            steps[name]()
+            continue
+        try:  # the models do not need it: install them anyway, then fail
+            steps[name]()
+        except (DownloadError, FolderBusyError, OSError) as err:
+            logger.error("ffmpeg was not installed: %s", err)
+            ffmpeg_error = err
+    if ffmpeg_error is not None:
+        if args.only == ["ffmpeg"]:
+            raise ffmpeg_error
+        retry = ffmpeg_build.SETUP_COMMAND
+        raise DownloadError(
+            f"The other steps ran, but ffmpeg was not installed: {ffmpeg_error}"
+            + ("" if retry in str(ffmpeg_error) else f" To retry only ffmpeg: {retry}")
+        ) from ffmpeg_error
     return 0
