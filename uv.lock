@@ -326,6 +326,7 @@ version = "0.7.0"
 source = { editable = "." }
 default-groups = ["dev", "full"]
 dependencies = [
+    { name = "av" },
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "faster-whisper" },
@@ -395,6 +396,7 @@ ocr-test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "av", specifier = "==19.0.2" },
     { name = "cryptography", specifier = ">=46" },
     { name = "cutpoint", extras = ["events", "gpu"], marker = "extra == 'all'" },
     { name = "fastapi", specifier = ">=0.116,<1" },

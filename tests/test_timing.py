@@ -1,0 +1,87 @@
+"""The timing map of a recording (#1978) and what :func:`cutpoint.tsrepair.check` makes of it.
+
+The recordings are made here; a joined one is two parts joined byte by byte.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from _tsmedia import damage_timestamps, join_parts, make_recording
+from conftest import needs_ffmpeg
+from cutpoint import tsrepair
+from cutpoint.timing import read
+
+FULL = (0, 4)
+LATE = (2, 4)  # starts 2 s after the picture
+SHORT = (0, 1)  # ends 3 s before it
+PAUSED = (0, 0)  # silent from 1 s to 13 s: no packets there
+WRAP_S = 2**33 / 90000  # where the clock of an MPEG-TS starts again at 0
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("ext", "video_s", "tracks", "joined", "jump", "plays_s", "copy"),
+    [
+        ("ts", 4, [FULL], None, None, 4, False),
+        ("ts", 4, [LATE], None, None, 4, False),
+        ("ts", 4, [SHORT, LATE], None, None, 4, False),
+        ("ts", 4, [(2, 6)], None, None, 6, False),
+        ("ts", 16, [PAUSED], None, None, 16, False),
+        ("ts wrap", 4, [FULL], None, None, 4, False),
+        ("ts damaged", 4, [FULL], None, None, 4, False),  # one picture 1 h ahead, then right again
+        ("ts", 4, [FULL], 0, -4, 8, True),
+        ("ts", 4, [], 0, -4, 8, True),
+        ("ts", 4, [SHORT, LATE], 0, -4, 8, True),
+        ("ts", 4, [(2, 6)], 2, -2, 10, True),  # #1908; the length the file says is right
+        ("ts", 4, [FULL], 3.9, -0.3, 8, False),
+        ("ts", 4, [FULL], 9, None, 13, False),
+        ("ts", 4, [FULL], 20, 16, 8, True),
+        ("mpg", 4, [FULL, LATE], None, None, 4, False),
+        ("mpg", 4, [SHORT, LATE], 0, -4, 8, True),
+        ("mkv", 4, [SHORT, LATE], None, None, 4, None),
+        ("mp4", 4, [SHORT, LATE], None, None, 4, None),
+    ],
+    ids=[
+        "ts", "ts-late", "ts-short-and-late", "ts-sound-ends-last", "ts-pause", "ts-wrap", "ts-damaged",
+        "ts-joined", "ts-joined-no-sound", "ts-joined-short-and-late", "ts-joined-sound-ends-last",
+        "ts-joined-back-0.3s", "ts-joined-gap-5s", "ts-joined-ahead-16s", "mpg-late",
+        "mpg-joined-short-and-late", "mkv", "mp4",
+    ],
+)  # fmt: skip
+def test_a_recordings_timing_and_whether_it_gets_a_copy(
+    tmp_path, home, ext, video_s, tracks, joined, jump, plays_s, copy
+):
+    """``joined``: the clock the second part starts at (the first starts at 0); ``jump``: how far
+    the timestamps jump there; ``copy``: the verdict of the check, None where it does not look.
+    ``ts wrap``: the 33-bit clock wraps in the middle, which is no join; ``ts damaged``: one
+    picture's timestamps are off, which ffmpeg corrects away and back."""
+    ext, _, wrap = ext.partition(" ")
+    src = make_recording(
+        tmp_path / f"a.{ext}", video_s, tracks, off=WRAP_S - 3.4 if wrap == "wrap" else 0.0
+    )  # (the muxer adds 1.4 s: the wrap is in the middle)
+    if wrap == "damaged":
+        damage_timestamps(src, 256, 20, 3600)
+    if joined is not None:
+        second = make_recording(tmp_path / f"b.{ext}", video_s, tracks, off=joined)
+        src = join_parts(tmp_path / f"joined.{ext}", src, second)
+
+    found = read(src)
+    verdict = tsrepair.check(src)
+
+    assert [s.kind for s in found.streams] == ["video", *["audio"] * len(tracks)]
+    video, *audio = found.streams
+    starts = [s.start - video.start for s in audio]
+    assert starts == pytest.approx([start for start, _ in tracks], abs=0.15)
+    if joined is None:
+        ends = [s.end - video.start for s in audio]
+        assert ends == pytest.approx([end or video_s for _, end in tracks], abs=0.15)
+    assert found.plays_s == pytest.approx(plays_s, abs=0.35)
+    jumps = [0 if jump is None else 1] * len(found.streams)
+    assert [len(s.jumps) for s in found.streams] == ([2, 0] if wrap == "damaged" else jumps)
+    if jump is not None:
+        assert video.jumped == pytest.approx(jump, abs=0.35)
+    assert (verdict and verdict.remux) is copy
+    if verdict:
+        assert verdict.read_s == pytest.approx(found.plays_s, abs=0.001)
+        assert verdict.back is (jump is not None and jump < 0)
