@@ -113,8 +113,9 @@ ffmpeg skip themselves when Cutpoint cannot find it (`CUTPOINT_FFMPEG`, the test
 - Source videos are never modified; outputs go to the project folder.
 - Import heavy optional dependencies lazily and mark the import (see existing `noqa: PLC0415`).
 - AI Chat's English regexes (`src/cutpoint/assistant/intent.py`) are a frozen fallback: after a
-  model answer they only switch flags on, and they get no new pattern; a message read wrong
-  becomes a row in `scripts/intent_eval.py` and is fixed in the reader's prompt (`intent_reader.py`).
+  model answer they only switch flags on (they fill numbers only when the answer has none), and
+  they get no new pattern; a message read wrong becomes a row in `scripts/intent_eval.py` and is
+  fixed in the reader's prompt (`intent_reader.py`).
 - Do not commit media files, model weights, caches or `config.json`.
 - Never commit the Insta360 SDK or paste its output or documentation into issues, pull requests
   or docs. See [docs/insta360-sdk.md](docs/insta360-sdk.md).

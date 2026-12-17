@@ -1727,16 +1727,15 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     reading wins for every number and role it gives (#1787): the length, its bound and window;
     the change and the factor; the time taken off and where; a clip's length; the range kept or
     cut; the pauses, the names and a longer length with no amount (``length_direction``,
-    #1833). Its null is none ("the video is 2 minutes long, make the first clip 30 s": no
-    length) once its reply gives any number or range; only a reply with no number at all, or a
-    field it left out (:attr:`Intent.unread`), leaves the regexes' there ("no shorter than a
-    minute" read with no number keeps the regexes' length and bound). A change or a factor
-    takes the place of a length, so the turn works it out from the planned length
-    (:meth:`Intent.with_length`). ``names_part`` and ``trims_time`` go with the numbers: the
-    model's once it gave one ("make it only 2 to 3 minutes" names no part, #1807); with no
-    number, ``trims_time`` is either's (the model reads no time taken off without an amount),
-    and ``names_part`` the model's when it read a change and a range, else either's when it read
-    a range but no change.
+    #1833). Once its reply gives any number or range, a number or range it gave as null or left
+    out is none ("the video is 2 minutes long, make the first clip 30 s": no length); only a
+    reply with no number at all leaves the regexes' numbers there ("no shorter than a minute"
+    read with no number keeps the regexes' length and bound), and a field
+    :attr:`Intent.unread` names leaves the regexes' value. A change or a factor takes the place
+    of a length, so the turn works it out from the planned length (:meth:`Intent.with_length`).
+    ``names_part`` and ``trims_time`` go with the numbers: the model's once it gave one ("make it
+    only 2 to 3 minutes" names no part, #1807); with no number, the regexes' (``trims_time``
+    either's: the model reads no time taken off without an amount).
 
     A flag (``edit``, ``dialogue``, ``color``, ``output``) is set when either sets it (a model's
     false means "not said": "turn off smart tails" still sets an export setting), and so is
@@ -1810,11 +1809,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
             model.cut_range,
         )
     )
-    part = regex.names_part
-    if numbered or given("change_seconds", "range_action"):
-        part = model.names_part
-    elif given("range_action"):  # a null change: the regexes' change, the model's range
-        part = regex.names_part or model.names_part
+    part = model.names_part if numbered else regex.names_part
     trims = model.trims_time if numbered else regex.trims_time or model.trims_time
     renames = model.renames if given("rename") else regex.renames
     longer = model.longer if given("length_direction") else regex.longer

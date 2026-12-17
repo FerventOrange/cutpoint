@@ -626,6 +626,14 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
         "quita la parte de 0:50 a 1:20",
         {"range": ("cut", 50, 80), "remove": False},
     ),
+    # ... a removal beside a range: the range veto holds the removal back (measured, #1998)
+    (
+        "F",
+        "scope",
+        "en",
+        "remove clip 2 and cut 1:00 to 1:30",
+        {"range": ("cut", 60, 90), "remove": True},
+    ),
 ]
 
 

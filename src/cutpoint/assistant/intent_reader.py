@@ -75,6 +75,8 @@ NUMBERS = (
 # the numbers a null leaves unread, so the merge keeps the regexes' (#1787), in a reply that gives
 # no number or range at all (#1749): a range's times go with its range_action
 UNREAD_NULL = ("target_seconds", "max_seconds", "change_seconds", "change_factor", "clip_seconds")
+# the fields that are none, null or left out, in a reply that gives a number or a range (#1749)
+NUMBERED_NONE = (*NUMBERS, "range_action")
 CHOICES: dict[str, tuple[str, ...]] = {
     "length_bound": BOUNDS,
     "change_from": CHANGE_FROM,
@@ -250,8 +252,10 @@ def parse(reply: Any) -> Intent | None:
     :attr:`~cutpoint.assistant.intent.Intent.unread`, so the merge takes the regexes' there (a
     hosted model without a schema may drop one); so is a number of :data:`UNREAD_NULL` given as
     null in a reply that gives no number or range at all (after the checks below), so the
-    regexes' numbers stand there. Once the reply gives one, its nulls are none (#1749): "the
-    video is 2 minutes long, make the first clip 30 s" is a clip's length and no target.
+    regexes' numbers stand there. Once the reply gives one, its other numbers and its range are
+    none (#1749), null or left out (:data:`NUMBERED_NONE`): "the video is 2 minutes long, make
+    the first clip 30 s" is a clip's length and no target; a flag or a choice it left out stays
+    unread.
     ``target_seconds`` must be positive (clamped to 1-:data:`MAX_TARGET_S`).
 
     Code checks the rest and drops what does not hold: ``max_seconds`` only over a target (then
@@ -304,14 +308,15 @@ def parse(reply: Any) -> Intent | None:
     cut = -change if change is not None and change < 0 else None
     where = got["change_from"] if cut is not None and got["change_from"] != "any" else None
     # a null number is unread only in a reply that gives no number or range at all: once it
-    # gives one, its nulls are none ("the video is 2 minutes long, make the first clip 30 s",
-    # #1749)
+    # gives one, its other numbers and its range are none, null or left out ("the video is 2
+    # minutes long, make the first clip 30 s", #1749); a flag or a choice left out stays unread
     numbered = any(n is not None for n in (target, change, factor, clip, span))
     unread = tuple(
         sorted(
             name
             for name in FIELDS[1:]
-            if name not in reply or (not numbered and name in UNREAD_NULL and got[name] is None)
+            if (name not in reply and not (numbered and name in NUMBERED_NONE))
+            or (not numbered and name in UNREAD_NULL and got[name] is None)
         )
     )
     pauses = got["pauses"]

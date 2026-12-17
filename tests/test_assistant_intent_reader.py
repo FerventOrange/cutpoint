@@ -442,11 +442,11 @@ MERGED = [
     (Intent(target_seconds=120), Intent(length_change=30), Intent(length_change=30)),
     (Intent(), Intent(target_seconds=279.5, length_change=30), Intent(length_change=30)),
     (Intent(length_change=30), Intent(edit=True), Intent(edit=True)),
-    # ... the regexes' where its reply left the change out, still over the model's length
+    # ... the regexes' where a reply with no number left the change out (#1749)
     (
         Intent(length_change=30),
-        Intent(target_seconds=279.5, unread=UNREAD_CHANGE),
-        Intent(length_change=30),
+        Intent(edit=True, unread=UNREAD_CHANGE),
+        Intent(edit=True, length_change=30),
     ),
     # a cut of time: the model's, where it comes off too
     (
@@ -767,6 +767,17 @@ def test_a_regex_removal_does_not_count_beside_a_range_the_model_read(
     # a clear the regexes read does not count beside a range either
     got = intent.merge(Intent(clear=True, remove=True), Intent(keep_range=(60.0, 90.0)))
     assert not (got.clear or got.remove or got.clear_model)
+
+
+def test_a_removal_beside_a_range_does_not_count_either() -> None:
+    """The known cost of the range veto (measured in intent_eval, kept by the owner's rule):
+    a message that asks for a removal and a range cut loses its removal, the regexes' and the
+    model's alike."""
+    text = "remove clip 2 and cut 1:00 to 1:30"
+    assert Intent.from_regex(text).remove
+    fields = {"range_action": "cut", "range_from": 60, "range_to": 90, "remove": True}
+    got = merged(text, edit=True, **fields)
+    assert got.cut_range == (60, 90) and got.remove is False
 
 
 @pytest.mark.parametrize(
@@ -1274,11 +1285,31 @@ def test_the_models_change_stands_where_the_regexes_set_it_aside(text: str) -> N
     assert intent.merge(Intent.from_regex(text), Intent(edit=True)).length_change is None
 
 
-def test_30_s_longer_keeps_its_change_when_the_reply_left_the_change_out() -> None:
+def test_a_change_left_out_is_none_beside_a_number_the_reply_gave() -> None:
+    """#1749: a reply with a number gives its numbers whole, so a change it left out is none and
+    its length stands (before, the regexes' 30 s change took the length's place). A reply with
+    no number that left the change out keeps the regexes' change."""
     regex = Intent.from_regex("make it 30 s longer")
-    reading = Intent(target_seconds=279.5, edit=True, unread=("change_seconds",))
-    merged = intent.merge(regex, reading)
+    model = parse(without("change_seconds", target_seconds=279.5, edit=True))
+    assert model is not None and "change_seconds" not in model.unread
+    merged = intent.merge(regex, model)
+    assert merged.target_seconds == 279.5 and merged.length_change is None
+    model = parse(without("change_seconds", edit=True))
+    assert model is not None and "change_seconds" in model.unread
+    merged = intent.merge(regex, model)
     assert merged.target_seconds is None and merged.length_change == 30
+
+
+def test_a_number_left_out_beside_a_number_given_is_none() -> None:
+    """#1749 on a provider that drops nulls: only the clip length given, the target left out."""
+    text = "the video is 2 minutes long, make the first clip 30 s"
+    reply = {"v": INTENT_VERSION, "clip_seconds": 30, "edit": True}
+    model = parse(reply)
+    assert model is not None
+    assert {"target_seconds", "range_action", "range_from"}.isdisjoint(model.unread)
+    assert {"pauses", "length_bound", "remove"} <= set(model.unread)  # choices and flags stay
+    got = intent.merge(Intent.from_regex(text), model)
+    assert (got.target_seconds, got.clip_seconds) == (None, 30)
 
 
 @pytest.mark.parametrize(
