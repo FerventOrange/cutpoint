@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `cutpoint ui` shows a banner listing the model files the install expects and lacks, with each command; Download runs `cutpoint setup` as a job after a confirmation (#1718).
-- AI Chat makes an edit from what people say: ask for a theme, or the best conversations, and it reads the whole transcript and proposes whole conversations (#1870).
 
 ### Changed
 
@@ -29,7 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clips whose display matrix mirrors the picture come out right in the final video, alone or mixed with others (#1936).
 - Games with black bars around them in a vertical or ultrawide video get the same still and text menu checks as without bars (#1665).
 - Crossfade joins no longer play clips that carry a rotation tag partly upside down or turned twice (#1902).
+- A clip without any sound in its range, such as one after the recording's audio has ended, is exported with a silent audio track; on ffmpeg 7 and later it stopped the whole export, and still does in a `.ts` or `.mpg` recording with several audio tracks (#1955).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
+- 360 clips and previews have the sound of every audio track, as flat clips do, not only the first track's (#1931).
 - Audio: some duplicate audio tracks (mainly speech and music) that play up to 1 ms off the other one are now left out of the mix, so the sound is no longer too loud (#1897).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
 - 360: the levelled view is upright right after a gap in the camera's motion data; clips exported before keep the tilt until exported again (#1867).
@@ -43,7 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat: "cut 2:00 to 3:00" answered with a new length for the whole edit is corrected to that cut, no longer to keeping only that part (#1840).
 - Deleting a project keeps every video another project uses, also one in its source folder that is not analysed yet, read through `source_remap` or spelled differently (#1933).
 - Deleting a project keeps its final videos and clips while another project's files cannot be read, and keeps the videos a stopped first analysis uses (#1942).
+- Deleting a project keeps a video or folder another project has typed with a `\\?\` prefix on Windows, as it does without it (#1948).
+- `cutpoint ui`: deleting a project with a locked file whose name is not valid Unicode answers that the file is in use, no longer an error (#1950).
+- `clips --force` no longer stops at a folder named like a clip's `.srt` when that clip has no transcript, so gets no `.srt`; with a transcript it still stops (#1964).
+- `clips --force` with the clips folder open in another program on Windows stops before the export, names the folder and says to close it and re-run (#1961).
 - `highlights.json` of action-cam projects records what the overlay layer did (#1776).
+- A damaged or cut-off spot inside a clip is noticed in recordings without audio too: the clip ends before it and you are told (#1952).
 - On-screen overlays: text in pictures and on full-screen cards no longer counts as a name caption (#1773).
 - Clip labels, clip file names and the project folders `cutpoint ui` makes keep the letters and accents of every script (`001_東京の夜.mp4`) (#1745, #1872).
 - `cutpoint ui`: Describe the footage and Look closer with vision can be set before an analysis, the first one too, in every style (#1068).
@@ -51,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `clips --force` and `extend --force` no longer replace your own clip or subtitles whose name differs from a new one only in upper or lower case on network and FUSE folders that ignore case (#1930).
 - `clips --force` no longer replaces your own clip whose name differs from an exported one only in upper or lower case when the folder also holds a hard link of that kind (`README` and `readme`) (#1913).
 - `clips`, `edit` and `extend` no longer delete a folder of yours named like a new clip or its `.srt`, nor a file you add under such a name during the export: they stop and name it (#1937, #1938).
+- `extend` no longer stops at a folder named like a clip's `.srt` when that clip has no transcript, so gets no `.srt` (#1961).
 - Crossfades and re-encoded cut joins work on ffmpeg 7.1 (#1881).
 - AI Chat: the check that a private login or key file was not swapped uses the 128-bit file id on Windows, as ReFS (Dev Drive) does not keep the 64-bit one unique (#1685).
 - AI Chat: when a fit to a length falls short, its line names speech as well as exact clips when speech kept a clip from being cut (#1805).

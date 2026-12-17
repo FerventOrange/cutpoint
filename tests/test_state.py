@@ -24,6 +24,7 @@ from cutpoint import (
     backends,
     config,
     features,
+    ffmpeg_build,
     ffmpeg_utils,
     reset_state,
     stage,
@@ -69,6 +70,10 @@ MODULE_STATE = _module_state()
 def _fill_find_tool(tmp: Path, mp: pytest.MonkeyPatch) -> None:
     mp.setenv("CUTPOINT_FFMPEG", str(write(tmp / "ffmpeg.exe")))
     ffmpeg_utils.find_tool("ffmpeg")
+
+
+def _fill_ffmpeg_version(tmp: Path, mp: pytest.MonkeyPatch) -> None:
+    ffmpeg_build.version_of(str(tmp / "missing"))
 
 
 def _fill_encoder(tmp: Path, mp: pytest.MonkeyPatch) -> None:
@@ -147,6 +152,7 @@ CACHE_FILLERS: dict[str, Callable[[Path, pytest.MonkeyPatch], None]] = {
     "cutpoint.config._drive_remote": lambda t, m: _REAL_DRIVE_REMOTE("Z:"),
     "cutpoint.stage._stage_index": lambda t, m: stage._stage_index(),
     "cutpoint.stage.staged_path": lambda t, m: stage.staged_path("-"),
+    "cutpoint.ffmpeg_build.version_of": _fill_ffmpeg_version,
     "cutpoint.ffmpeg_utils.find_tool": _fill_find_tool,
     "cutpoint.ffmpeg_utils._probe_stamp": lambda t, m: (
         _fill_find_tool(t, m),
@@ -244,6 +250,7 @@ PROCESS_STATE = {
     "cutpoint.runstate._ACTIVE": "the run recorder of the command running now",
     "cutpoint.runstate._RESUMING": "the record the running `cutpoint resume` replays",
     "cutpoint.procs._JOB_HANDLE": "the Windows job object that ends the children with the process",
+    "cutpoint.ffmpeg_build._armed": "the command running now has not looked ffmpeg up yet",
     "cutpoint.jsonout._active": "the --json result of the command running now",
     "cutpoint.assistant.keys._SEEN": "every key read, masked in logs for the whole process",
     "cutpoint.assistant.keys._CAPTURED": "key variables taken out of os.environ; only copy left",

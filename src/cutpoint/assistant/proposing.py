@@ -117,6 +117,23 @@ LEFT_OUT_NAMES = {
 LONGER_SLACK_S = 0.5
 LONGER_PAGE = "The proposal made the edit longer; asked again."
 
+# Eval hook (scripts/chat_eval.py sets these while it plays cases; the app never does): the keys of
+# the send-back checks, which of them are off, and who is told when one fires with the ops sent back
+SEND_BACKS = (
+    "fit_to",
+    "fit_seconds",
+    "fit_edge",
+    "shorten_edge",
+    "shorten_range",
+    "cut_missed",
+    "longer",
+    "summary",
+    "export",
+    "answer",
+)
+SEND_BACK_OFF: frozenset[str] = frozenset()
+SEND_BACK_SEEN: Callable[[str, list[Any]], None] | None = None
+
 
 class Proposing(TurnHost):
     """The proposals of :class:`cutpoint.assistant.session.Turn` (it works on the turn's
@@ -535,6 +552,16 @@ class Proposing(TurnHost):
             return op
         return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
 
+    @staticmethod
+    def _fires(key: str, main: dict[str, Any]) -> bool:
+        """Whether the send-back ``key`` (:data:`SEND_BACKS`), whose other conditions hold, is on;
+        the eval hook is told when it is."""
+        if key in SEND_BACK_OFF:
+            return False
+        if SEND_BACK_SEEN is not None:
+            SEND_BACK_SEEN(key, list(main["ops"]))
+        return True
+
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
         if self._picked is not None:  # best_talk chose the clips: only the rest of the message
             return self._rest(args)
@@ -588,7 +615,9 @@ class Proposing(TurnHost):
                 raw = []  # its suggestions were not kept
                 answer = ""  # it describes this call's proposal, not the one shown
         over = target and not self._as_is(main) and self._rank(main)[0] and not _fits(main["ops"])
-        if over and self._length_backs < MAX_LENGTH_BACKS:  # over the length asked: fit_to
+        if (
+            over and self._length_backs < MAX_LENGTH_BACKS and self._fires("fit_to", main)
+        ):  # over the length asked: fit_to
             self._length_backs += 1
             return self._rejected(self._over_line(main["length"]), self._fit_note(main["length"]))
         summary, main = self._finished(summary, main, changed)
@@ -599,6 +628,7 @@ class Proposing(TurnHost):
             and self.intent.asks
             and not self._closing
             and "answer" not in self._sent_back
+            and self._fires("answer", main)
         ):
             self._sent_back.add("answer")  # once a turn, after the length checks above
             self._unanswered = (summary, main)  # offered if the turn ends without a proposal
@@ -1076,6 +1106,7 @@ class Proposing(TurnHost):
             once
             and self._length_backs < MAX_LENGTH_BACKS
             and (self._short(have) or self._over(have))
+            and self._fires("fit_to", main)
         ):
             self._length_backs += 1
             self._sent_back.add("fit_to")
@@ -1094,7 +1125,13 @@ class Proposing(TurnHost):
                 if x is not None and abs(x - (target or 0)) > FIT_OFF * (target or 0)
             ]
             right = target or 0.0
-        if target and off and "fit_seconds" not in self._sent_back and intent.fits(self.intent):
+        if (
+            target
+            and off
+            and "fit_seconds" not in self._sent_back
+            and intent.fits(self.intent)
+            and self._fires("fit_seconds", main)
+        ):
             self._sent_back.add("fit_seconds")
             note = (
                 f"The user asked for {self._asked('g')}, not {off[0]:g} s: give "
@@ -1109,7 +1146,11 @@ class Proposing(TurnHost):
         # a fit_to op where every length of the message names a part of the video ("trim
         # the first 5 min", "keep only 2:00 to 3:00"): asked once, the second proposal goes through
         fit_edge = (
-            fits and not target and self.intent.names_part and "fit_edge" not in self._sent_back
+            fits
+            and not target
+            and self.intent.names_part
+            and "fit_edge" not in self._sent_back
+            and self._fires("fit_edge", main)
         )
         if fit_edge:
             self._sent_back.add("fit_edge")
@@ -1119,7 +1160,7 @@ class Proposing(TurnHost):
         # the first 5 minutes": evenly, or off the other end): asked once, as the fit_to above,
         # and not with its note, which asks for other ops
         outside = not fit_edge and not target and "shorten_edge" not in self._sent_back
-        shorten_edge = outside and self._outside_edge(main)
+        shorten_edge = outside and self._outside_edge(main) and self._fires("shorten_edge", main)
         if shorten_edge:
             self._sent_back.add("shorten_edge")
             seconds = self.intent.cut_seconds or 0.0
@@ -1131,7 +1172,12 @@ class Proposing(TurnHost):
         # with either note above (never with the edge's: a message that names an edge has it)
         cut_range = self.intent.cut_range
         outside = outside and "shorten_range" not in self._sent_back
-        shorten_range = outside and cut_range is not None and self._outside_range(main)
+        shorten_range = (
+            outside
+            and cut_range is not None
+            and self._outside_range(main)
+            and self._fires("shorten_range", main)
+        )
         if shorten_range and cut_range is not None:
             self._sent_back.add("shorten_range")
             notes.append(SHORTEN_RANGE.format(start=cut_range[0], end=cut_range[1]))
@@ -1141,6 +1187,8 @@ class Proposing(TurnHost):
         missed = None
         if not (fit_edge or target or shorten_edge or shorten_range):
             missed = None if "cut_missed" in self._sent_back else self._missed_cut(main)
+            if missed and not self._fires("cut_missed", main):
+                missed = None
         if missed:
             self._sent_back.add("cut_missed")
             notes.append(missed)
@@ -1157,7 +1205,11 @@ class Proposing(TurnHost):
         once = "longer" not in self._sent_back and not edge_note
         shorter = self.intent.shorter and not target and once
         shorter = shorter and not (adds and intent.asks_add(self.text))
-        if shorter and have > (was := self._now_seconds()) + LONGER_SLACK_S:
+        if (
+            shorter
+            and have > (was := self._now_seconds()) + LONGER_SLACK_S
+            and self._fires("longer", main)
+        ):
             self._sent_back.add("longer")
             why = (
                 "Leave out the adds the user did not ask for, and shorten "
@@ -1171,13 +1223,18 @@ class Proposing(TurnHost):
                 f"now; the user asked for shorter. {why}your other ops, and propose again."
             )
             page.append(LONGER_PAGE)
-        if by_length and gap and "summary" not in self._sent_back:
+        if by_length and gap and "summary" not in self._sent_back and self._fires("summary", main):
             self._sent_back.add("summary")
             notes.append(gap)
             page.append(gap)
         # a set_output op on a turn that did not ask to change the export: asked once, the second
         # proposal goes through
-        unasked = bool(main.get("output")) and not self.intent.output and not self._output_sent_back
+        unasked = (
+            bool(main.get("output"))
+            and not self.intent.output
+            and not self._output_sent_back
+            and self._fires("export", main)
+        )
         if unasked:
             self._output_sent_back = True
             notes.append(OUTPUT_NOT_ASKED)

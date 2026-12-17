@@ -273,6 +273,13 @@ def _missing_track(src: Path, params: ViewParams | None = None) -> Path | None:
         return None
 
 
+def track_pending(src: Path, params: ViewParams | None = None) -> bool:
+    """Whether ``src`` has a view layer but no orientation track yet, with an IMU file to fuse
+    one from (as after an update that raised ``ORIENT_VERSION``): :func:`views_current` takes
+    the layer as it is until the track exists, and may then reject it. Reads no IMU."""
+    return _missing_track(src, params) is not None
+
+
 def ensure_track(clip: Any, src: Path, params: ViewParams | None = None) -> None:
     """Fuse and cache the orientation track of a clip that has a view layer but no track (as
     after an upgrade that changed the tracks), so :func:`views_current` and

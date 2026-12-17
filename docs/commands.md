@@ -132,18 +132,20 @@ So do these combinations:
 | `read_error_trimmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A source could not be read to the end of a clip, so the clip ends before the unreadable spot; `files` names the source, the message the clip |
 | `log_footage` | `clips`, `extend` (so `edit`, `assemble <project>`) | A 10-bit source looks like log/flat footage (low saturation, compressed luma); the clips keep that look. Give the camera's LUT with `--lut FILE` or apply it in an editor; `files` names the source |
 | `read_errors_in_clip` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is complete but ffmpeg reported read errors inside it (a damaged spot in the source); it was kept as exported. `files` names the source, the message the clip and the errors |
+| `sound_unreadable` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is silent although its recording has sound there: none of it could be decoded (a damaged spot, or a damaged audio track). `files` names the source, the message the clip. A clip where the recording has no sound gives no warning |
 | `nested_clip_dropped` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip's range lies inside a longer clip of the same source, or inside an exact clip of it; it was left out (the longer clip shows its footage), the message names it |
 | `step_failed` | `analyze` (so `edit`), `crashes`, `events` | An analysis step (reactions, keyframes or crashes) failed with an `ERROR` line; the run went on without it. The dialogue step adds it too when there was not enough free memory for its text model (`Dialogue skipped: ...`). A failed HUD OCR (keyframes for `gaming` and `funny`) is a `WARNING` instead, whose message names the effect (menu filtering and HUD events skipped) and the source it failed on; `files` lists the sources it did not read. So is a source whose telemetry (or IMU) could not be read, in the action-cam telemetry step and in crash detection (`<file>: telemetry not read (<error>); scored without it`): `files` names it, it is scored without telemetry and keeps its crash moments (found from sound, speech and the visual layer), its contact sheets are not masked, and it is warned for once per step (the telemetry step and crash detection each name it). So is a source whose cached layers crash detection could not read (`<file>: crash detection skipped this source (<error>)`): `files` names it, it gets no crash moments and the other sources keep theirs. A GPU out of memory in a step's per-source work or in the HUD OCR is no `step_failed`: the run stops with `low_memory` (see the errors above). A background OCR read that runs out of memory is first read again in its turn |
 | `read_stopped_early` | `analyze` (so `edit`) | A source's read stopped before its end (a truncated or damaged file); the footage after that point was left out, or analysed again from where the read resumed with `--recover`. The run still ends `done`. `files` names the source, the message the time where the read stopped |
 | `transcript_fallback` | `analyze` (so `edit`) | Without `--model`, Whisper ran (or an earlier run's transcript made so is reused) with `small` on the CPU instead of `medium` on the GPU, which was short of memory or failed; `files` names the sources. Speech-based moments can be weaker. A later run without `--model` transcribes them again with `medium` once it fits on the GPU (close the programs using it); after a CUDA failure the `small` transcript is kept (`--model medium` transcribes it again) |
 | `action_cam_no_telemetry` | `analyze` (so `edit`, `360 analyze`) | An action-cam style (`action-cam`, or a style of yours over it) on footage without GoPro or Insta360 X3 telemetry. When no source has any, the run used the `action` style instead (not in `360 analyze`): `highlights.json` has `style` `action`, `settings.style_requested` the style given and `settings.style_fallback` (`from`, `reason`); `files` lists every source; give `--style action` (or `auto`) to choose it. When no telemetry could be read from any source (a read error, not a file without telemetry), the `action` style is used for that run too, with a message naming the unreadable files, `settings.style_fallback.reason` `telemetry not read`, and nothing cached, so a later run reads the telemetry again. When some sources have telemetry, or some source's telemetry could not be read, the style stays and `files` names the sources scored from sound, speech and visual features only (no speed, airtime or masking), their scores taken over those features so their moments rank with the others |
-| `timeline_remuxed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | A joined MPEG-TS or MPEG-PS recording's timestamps jump back (or far ahead) at a join, so the file says it is shorter (or longer) than it plays; `files` names it. It is read through a stream copy (video and audio, no re-encode) remuxed into its cache folder (`timeline.mkv`), so all of it is analysed and clipped. `highlights.json` records `timeline` on the source (`remuxed`, `probed_s`, `read_s`, `discontinuities`); `source` stays the original path. The copy takes about as much space as the recording and stays until the cache is cleared |
+| `timeline_remuxed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | A joined MPEG-TS or MPEG-PS recording's timestamps jump back (or far ahead) at a join, so the file usually says it is shorter (or longer) than it plays; `files` names it. It is read through a stream copy (video and audio, no re-encode) remuxed into its cache folder (`timeline.mkv`), so all of it is analysed and clipped. `highlights.json` records `timeline` on the source (`remuxed`, `probed_s`, `read_s`, `discontinuities`); `source` stays the original path. The copy takes about as much space as the recording and stays until the cache is cleared |
 | `timeline_remux_failed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | Such a recording got no stream copy (less free space in the cache folder than 1.05 times its size, or ffmpeg failed; the WARNING says which); `files` names it. It is read as it is, so the footage after its first join may be left out. For too little space, free space and run again; report an ffmpeg failure. `clips` and `events` stop instead for a source the analysis read through a copy |
 | `style_ambiguous` | `analyze`, `detect` (so `edit`) | `--style auto` (the default) could not tell the footage category apart (the message gives the evidence), so the run used its best guess's style when that is gameplay (`gaming`), else the General style (`action`), for `analyze` and `edit` alike (the message names the style used; `funny` for `funny-moments` either way); `files` lists the sources that were not clear. Give `--style` to choose one |
 | `unknown_profile` | `style create`, `style validate` | The style's `profile` or an `applies_to` profile is not in the [activity profile library](#profile); it is stored as written |
 | `feature_not_computed` | `style create`, `style validate` | A weight names a feature the style's base never measures (for example a telemetry feature over a generic base), so it has no effect |
 | `invalid_style` | `style list` | A file in the styles folder is not a usable style; the message gives the reason. Run `style validate NAME` |
 | `style_sources_disagree` | `analyze`, `detect` (so `edit`) | With `--style auto` (the default), sources making up more than 10% of the footage look like another category than the project's; the whole project still gets one style. `files` names them: analyze them apart, or give `--style` |
+| `ffmpeg_not_tested` | Any command that runs ffmpeg | ffmpeg or ffprobe is not the build Cutpoint is tested with; it is used all the same. The message names the version, the path and the fix. See [ffmpeg and GPU](troubleshooting/ffmpeg-gpu.md#the-warning-not-the-build-cutpoint-is-tested-with) |
 | `torch_no_cuda`, `sdk_needs_nvidia` | `capabilities`, `360 stitch` (the second only) | The warnings of the report, see [GPU troubleshooting](troubleshooting/ffmpeg-gpu.md#torch-and-the-insta360-sdk-in-capabilities) |
 | `exclusions_ignored` | `mix` | Exclusions whose source is relative to the current folder of a drive were ignored |
 | `content_qa_failed` | `mix` | The content checks of the mix failed |
@@ -185,10 +187,10 @@ So do these combinations:
 | `extend` | As `clips` (`taken_over` included), and `seconds` (`{"start", "end"}`) |
 | `assemble` | `format` (`mp4`, `fcpxml` or `otio`); the file written: `final` (the video, `mp4`), or `fcpxml` or `otio` (the timeline); `srt` (`null` if none was written), `duration` (of the video or the timeline), `clip_count`, and `joins` with `--joins` (one `{from, to, transition}` per pair in the file that matched, with the transition used: `cut` or `fade`). From a project with `--format fcpxml\|otio`, also the outputs of `clips` for the kept clips; with `mp4`, no clip paths (warning `temporary_clips`) |
 | `edit` | `kind`, the outputs of `analyze` (`visual_candidates` only for action-cam, action and sport), `clips` (none with `--no-keep-clips`) and `assemble`, and `copy` and `copy_srt` (the `<name>-final` files: the video, or the timeline with `--format fcpxml\|otio`; `copy_srt` is `null` if none was written). One envelope holds the warnings of all steps |
-| `capabilities` | The report's own keys (as printed by `capabilities` without `--json`, including `edition`, `torch`, `insta360_sdk` and `missing_models`) |
+| `capabilities` | The report's own keys (as printed by `capabilities` without `--json`, including `edition`, `ffmpeg`, `torch`, `insta360_sdk` and `missing_models`) |
 | `mix` | `segments`, `report`, `sheet`, `moments` (each `id`, `source`, `start`, `end`, `duration`, `category`), `count`, `total_seconds`, `target_seconds`, `categories` (per category `n` and `seconds`), `content_qa_pass` |
 | `stage` | `stage_dir`. Staging: `files`, `copied`, `skipped`, `bytes`, `read_s`, `mb_per_s`. `--list`: `files` (each `source`, `staged`, `bytes`, `read_s`). `--clear`: `removed` |
-| `setup` | `components`: one key per component (all by default, or those given to `--only`): `files` (each `path`, `bytes`, `status` of `downloaded`, `found` or `missing`); for `pip`, `installed` and `missing`; for `whisper`, `model` (its name), `path` (its folder in the Hugging Face cache) and `status` (`downloaded`, `found`, or `missing` with `model` and `path` `null` when the step did not finish) |
+| `setup` | `components`: one key per component (all by default, or those given to `--only`): `files` (each `path`, `bytes`, `status` of `downloaded`, `found` or `missing`; empty for `ffmpeg` where there is no tested build); for `pip`, `installed` and `missing`; for `whisper`, `model` (its name), `path` (its folder in the Hugging Face cache) and `status` (`downloaded`, `found`, or `missing` with `model` and `path` `null` when the step did not finish) |
 | `360 scan` | `pano`, `timings`, `clips` (each `id` (the clip number, or `YYYYMMDD_HHMMSS_NNN` when recordings share it), `mode`, `duration`, `frames`, `insv`, `insv_bytes`, `lrv`), `count`, `total_seconds` |
 | `360 analyze` | `timings` (`pano_timings.json`: this run's `views`, `analyze_s`, `events_s`, `paths_s`, `scan_s` with `--scan` and `total_s`; with `--views-only` the earlier file's keys stay, with this run's `views` and `views_only_s`; `analyze_total_s` was removed, older files may still have it; see [360 video](workflows/360.md#commands); `null` in the envelope of a run that failed after `highlights.json` changed, as the earlier run's file was removed, or kept with a `stale_timings_kept` warning), `views` (`cached`, `computed`); with `--scan`, also those of `360 scan`; unless `--views-only`, also the outputs of `analyze` (`highlights`, `transcript`, `candidates`, `visual_candidates`, `suggested_top`, `style`); unless `--views-only` or `--no-events`, also `events`; unless `--views-only`, also `candidate_paths` (`dir`, `candidates`, `computed`, `cached`, `skipped`, `failed`, `seconds`, `flags`: candidates per flag code; see [360 video](workflows/360.md#camera-paths-of-the-candidates)) |
 | `360 status` | `sdk` (`exe`, `origin`, `found`, `runs`, `timed_out`, `version`); with a project, `clips` (each `id`, `mode`, `duration`, `views`, `render`, `render_file`) |
@@ -1257,7 +1259,10 @@ faster-whisper's transcription device.
 It also reports torch (installed, CUDA or CPU-only build, whether it reaches the GPU; with the
 reinstall command when it is CPU-only on a machine with a usable NVIDIA driver) and the Insta360
 Media SDK (found or not, and a warning when no NVIDIA GPU is found). `360 stitch` logs that
-warning before it runs. The JSON keys are `edition` (`"full"` or `"lite"`), `gpu_vendors_present`
+warning before it runs. The JSON keys are `edition` (`"full"` or `"lite"`), `ffmpeg` (`null` without ffmpeg; `status`: `tested`, `other` or
+`none_for_this_system`; `source`: `env`, `cutpoint` (its own folder), `path` or `folder`; `path`,
+`version`, `ffprobe_path`, `ffprobe_version`; `expected`, the tested version; `command`, what
+installs it, or `null`), `gpu_vendors_present`
 (`nvidia`, `amd`, `intel`, `apple`: hardware found; Intel and Apple are reported only: neither is
 used for transcription or torch models, and an Intel GPU may encode through VAAPI on Linux), `torch` (with `backend`: `cuda`, `rocm`, `xpu`, `mps` or `none`, and `backend_version`)
 `insta360_sdk` and `missing_models`; see
@@ -1265,8 +1270,9 @@ used for transcription or torch models, and an Intel GPU may encode through VAAP
 Encoder checks actually encode a short clip; an encoder listed by ffmpeg is not necessarily
 usable. Without ffmpeg or ffprobe it reports nothing and exits 1 with `ffmpeg_missing` (see
 [ffmpeg or ffprobe not found](troubleshooting/ffmpeg-gpu.md#ffmpeg-or-ffprobe-not-found)).
-`missing_models` lists the model files this install can use and does not have, so an agent or
-the UI can offer them: one object per `cutpoint setup` component (`whisper`; in a full install
+`missing_models` lists the files this install can use and does not have, so an agent or
+the UI can offer them: one object per `cutpoint setup` component (`ffmpeg` while another ffmpeg is used that
+`CUTPOINT_FFMPEG` did not choose; `whisper`; in a full install
 also `panns`, `visual` and `voice`) and for the Ollama vision model, with `component`, `name`,
 `path` (the first missing file; for Ollama its `host:port`), `size_bytes` (download size, about
 for most; `null` when not known), `command` (what fetches it: `cutpoint setup --only ...` or
@@ -1686,11 +1692,11 @@ failure time. `--recover` then probes past the bad region and continues from the
 readable point.
 
 A recording joined from several in an MPEG-TS or MPEG-PS file (`.ts`, `.m2ts`, `.mpg`) can have
-timestamps that jump back to zero, or far ahead, at each join, so ffprobe reports a length that
-is not what plays. `analyze` checks such files once (one stream-copy read, cached), and one
-whose timestamps jump is read through a stream copy remuxed into its cache folder, with an INFO
-line and the `timeline_remuxed` warning (see [JSON output](#json-output)); `clips`, `events`
-and `detect` read the same copy.
+timestamps that jump back to zero, or far ahead, at each join, so ffprobe usually reports a length
+that is not what plays. `analyze` checks such files once (one read of the file without decoding,
+cached), and one whose timestamps jump by 1 s or more (ahead: over 10 s) is read through a stream
+copy remuxed into its cache folder, with an INFO line and the `timeline_remuxed` warning (see [JSON
+output](#json-output)); `clips`, `events` and `detect` read the same copy.
 
 #### Typical cost
 
@@ -1840,7 +1846,7 @@ The footage `events` reads is the one `highlights.json` names (`settings.inputs`
 | `visual` | CLIP frame embeddings, person detection, beauty and group scores |
 | `crash` | Runs `cutpoint crashes` (action-cam projects) |
 | `overlay` | Off by default (it runs only with `--layers overlay`; `analyze`, `edit` and `rerank --analyze` never run it; `resume` runs it only when the interrupted command was `events --layers overlay`): on-screen overlays of footage that is not gameplay: the vision model points at a scoreboard (`sport`, `action`), speed or altitude gauges (`action`, `sport`, `action-cam`) or lower-thirds (`commentary` only), and OCR confirms and reads them (when the OCR of the whole frame misses the text, such as score digits in boxes of their own, it reads a crop of the marked box). Confirmed changes add at most 3 points to a moment through the existing scoring: a scoreboard change 3, a gauge peak 2, a lower-third 1. In `action-cam` projects gauges are recorded but add no points. It only boosts: the vision model never scores on its own. Scoreboards count increases only (a drop is a reset; steps of 1 to 6, or a larger jump that holds such as tennis 0, 15, 30, 40; up to 3 digits; a one-box score such as `2-1` is read as two numbers; clocks inside a scoreboard and a trailing minute mark such as `65'` are ignored; sides stacked in rows are read per row); gauges accept thousands separators, and a gauge drawn with other numbers (a heading, scale marks) is read on its tallest changing number; a lower-third is a line of words that comes on screen, also beside a title or headline that stays: at most 50 characters, its centre below 60% of the frame height, at least 2% of that height tall, at most 2 lines of words in the marked box at once, and no full card of text (3 or more lines of words on the rest of the frame); a line that only takes turns with another (a rotating headline) is no lower-third. Results are cached; `stats.overlays.ocr_calls` in `events.json` counts this run's OCR calls (`samples`, `crops`, `reads`, `frames`: the whole frames checked for a card), without reads reused because the picture did not change. A hosted Vision model is used only under the Vision consent and gets no file paths. For gameplay styles it reads nothing; in Cutpoint lite, with `--no-vision`, without a vision model, or when the layer is not asked for it reads no new frames, and overlay events an earlier run found with vision are kept (cached per source) and still count in `analyze`, `events`, `rerank` and `resume`. A failure gives a WARNING and a `step_failed` warning, and the run goes on with the overlay events found earlier. A summary is recorded as `settings.overlays` in `highlights.json` (`v`, `kinds`, `model`, `calls`, `events`, `confirmed`, `not_read` with each source left out while the layer itself ran: `why`, and `kept`, its earlier events that still count; and `skipped` with the reason when it read nothing: not run, earlier events kept, vision off, no vision client, no vision consent, no vision model answers, no answer, too few answers, no sample frames or failed; `events` counts the kept events too) |
-| `vlm` | The shared vision model describes candidate windows from frames, the transcript and the other layers' hints (no audio is sent): Ollama with `qwen3.5:9b` (`CUTPOINT_VISION_MODEL` changes it), or the hosted (API or subscription) Vision model of the Models tab in `cutpoint ui` ([`vision_assistant`](configuration.md#vision_assistant)) once you allowed vision requests there. If the model does not answer, the layer keeps its cached descriptions; without the Vision consent for the provider it uses none of them and warns (`vision_consent_needed`) |
+| `vlm` | The shared vision model describes candidate windows from frames, the transcript and the other layers' hints (no audio is sent): Ollama with `qwen3.5:9b` (`CUTPOINT_VISION_MODEL` changes it), or the hosted (API or subscription) Vision model of the Models tab in `cutpoint ui` ([`vision_assistant`](configuration.md#vision_assistant)) once you allowed vision requests there. Ollama requests carry the fixed seed of the vision ratings, so a run on an empty cache repeats (a hosted model is sent none, #1866); a description cached without it is asked again once. If the model does not answer, the layer keeps its cached descriptions (those too); without the Vision consent for the provider it uses none of them and warns (`vision_consent_needed`) |
 
 Default layers: `audio ocr vlm`; action-cam projects: `audio voice visual crash vlm`. `overlay` is off by default: `analyze`, `edit` and `rerank --analyze` never run it, and `--layers overlay` is how to ask for it; `resume` runs it only when the interrupted command was `events --layers overlay`. Overlay events found earlier are kept without it and still count. `events.json` keeps `settings.layers` as the layers of the last run and adds `settings.layers_ran`, the sources each layer finished for, with its result kept (nothing found counts, a failure does not; a source file replaced since does not count): for `audio` and `ocr` those whose events this run read or found (cached ones of a layer left out too; a source without audio or without a HUD preset keeps its entry from an earlier run), for `voice`, `visual` and `crash` those of this run and earlier runs (`crash` while `crashes.json` is there). `rerank` asks for `--analyze` only for a layer the style needs that is not there for every source of the project, so a run with only `--layers overlay` does not make it ask for the layers that ran before; a run with `--only` holds the events of those sources only, so it does. An `events.json` from before this field counts its `layers` only when its `sources` hold every source of the project.
 
@@ -2111,6 +2117,9 @@ Notes:
   `"speech_aware": false`, records `false`). `extend` and
   `assemble` read it. Manifests without `size` or `generator` (written by earlier versions)
   still work; their clips are matched by name only.
+  Each clip entry also has `stamp` (`size` and `mtime_ns`, the clip's modification time set to an
+  even second when written) and one with an `.srt` has `srt_stamp`, the same for it.
+  The manifest records its own as `stamp` at the top. Nothing reads them yet.
 - **Subtitles.** Each clip gets `001_<label>.srt` next to it, from the source's cached
   transcript (the one `analyze` made; no transcription runs), timed to the clip's padded start.
   A source without a cached transcript gets no `.srt` (one INFO line); a transcript without
@@ -2120,6 +2129,11 @@ Notes:
   retried once; a clip still short is re-encoded to end cleanly, with a `read_error` record in
   the manifest (`failure_time` set). A clip of full length is kept even when ffmpeg printed read
   errors; the `read_error` record then has `failure_time` null and only the messages.
+- A clip of a recording without audio, or without any sound in the clip's range, gets a silent
+  audio track as long as the clip; the check for silent truncation then looks at its video.
+  When the recording has sound there that could not be read, a `sound_unreadable` warning names
+  the clip. A clip without sound in a `.ts` or `.mpg` recording with several audio tracks still
+  stops the export on ffmpeg 7 and later.
 
 ## extend
 
@@ -2156,7 +2170,9 @@ cutpoint extend projects/my-edit/clips                      # speech boundaries 
   measured again for the new range; an unreadable `color` entry, or one from a newer Cutpoint,
   stops the run before exporting.
 - `--reuse DIR` copies a clip from an earlier output instead of re-encoding when source, in/out
-  points, crop, grade (`lut` or `color` parameters), format and fade are identical.
+  points, crop, grade (`lut` or `color` parameters), format and fade are identical. A clip
+  is not copied when its `manifest.json` entry records an older `audio_mix` (the version of the
+  sound's mix, raised when a fix changes the sound of exported clips) or none: it is exported again.
 - The clips are exported into a hidden staging folder next to the output folder and moved in
   only when all of them were exported, also into a new or empty `--out` folder: a failed or
   cancelled run makes no new folder and keeps its finished clips for the next run (see
@@ -2396,7 +2412,7 @@ toward -14 LUFS.
 `manifest.json` and tags the file (container comment
 `cutpoint:compress_peaks`). `assemble` does not compress those clips again, also after they
 are renamed. `extend` applies the same preset to the re-exported clips, measured again on their new spans
-(360 clips too, on their first audio track); a manifest without it re-exports them uncompressed.
+(360 clips too); a manifest without it re-exports them uncompressed.
 
 ## stage
 
@@ -2850,12 +2866,16 @@ fails with `ERROR Nothing selected in <project>: ...`, exit code 1, and writes n
 ## setup
 
 ```text
-cutpoint setup [--only pip whisper panns visual voice] [--whisper-model NAME] [--json]
+cutpoint setup [--only ffmpeg pip whisper panns visual voice] [--whisper-model NAME] [--json]
 ```
 
-Downloads the Whisper model and the models for `events` (about 2.5 GB, 3.5 GB with an NVIDIA
-GPU): Whisper, PANNs, CLIP ViT-L/14, the Faster R-CNN detector, the aesthetic head and Silero
-VAD. `whisper` fetches the model `analyze` uses without `--model` (`medium` with CUDA, about
+Downloads the ffmpeg build Cutpoint is tested with, the Whisper model and the models for `events`
+(about 2.5 GB, 3.5 GB with an NVIDIA GPU): ffmpeg, Whisper, PANNs, CLIP ViT-L/14, the Faster R-CNN detector, the aesthetic head and Silero
+VAD. `ffmpeg` (100 to 150 MB; Windows and Linux) goes to `tools/ffmpeg` in the data folder and is used
+before one on `PATH`; an install that works is left as it is, and an older build Cutpoint
+installed there is removed (folders it did not make are left alone), so do not run it while another
+cutpoint run works with that build. A failed `ffmpeg` step does not stop the other steps: `setup`
+runs them, then exits 1 with the ffmpeg error; `cutpoint setup --only ffmpeg` retries only it. `whisper` fetches the model `analyze` uses without `--model` (`medium` with CUDA, about
 1.5 GB; `small` without, about 0.5 GB) into the Hugging Face cache; `--whisper-model NAME` fetches
 another faster-whisper name (such as `large-v3`) or Hugging Face repo id instead (with
 `whisper` in `--only`; without it, exit 2). It needs no

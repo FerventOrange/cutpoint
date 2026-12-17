@@ -777,7 +777,11 @@ def test_manifest_and_names_are_the_same_for_one_and_two_workers(home, monkeypat
     assert files1 == files2
     assert [c["file"] for c in manifest1] == [c["file"] for c in manifest2]
     assert [c["file"] for c in manifest2] == sorted(c["file"] for c in manifest2)
-    assert manifest1 == manifest2
+    assert all("stamp" in c for c in manifest1 + manifest2)
+    times = ("stamp", "srt_stamp")  # the times differ between two runs
+    assert [{k: v for k, v in c.items() if k not in times} for c in manifest1] == [
+        {k: v for k, v in c.items() if k not in times} for c in manifest2
+    ]
     assert len(manifest2) == n
     out = home / "projects" / "p" / "clips"
     assert [(out / c["file"]).read_bytes() for c in manifest2] == [

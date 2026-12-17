@@ -39,11 +39,11 @@ All optional.
 | `CUTPOINT_HOME` | Data root |
 | `CUTPOINT_CONFIG` | Alternative path to `config.json` |
 | `CUTPOINT_CACHE_DIR` | Cache location |
-| `CUTPOINT_MODELS_DIR`, `CUTPOINT_TOOLS_DIR` | Model weights, the CLIProxyAPI binary |
+| `CUTPOINT_MODELS_DIR`, `CUTPOINT_TOOLS_DIR` | Model weights; the tested ffmpeg build and the CLIProxyAPI binary |
 | `CUTPOINT_PROJECTS_DIR` | Projects folder (overrides `projects_dir`) |
 | `CUTPOINT_STAGE_DIR` | Folder for `cutpoint stage` copies (overrides `stage_dir`) |
 | `CUTPOINT_STYLES_DIR` | Your styles and learned styles (see [Custom styles](#custom-styles)) |
-| `CUTPOINT_FFMPEG`, `CUTPOINT_FFPROBE` | Full paths to ffmpeg and ffprobe |
+| `CUTPOINT_FFMPEG`, `CUTPOINT_FFPROBE` | Full paths to ffmpeg and ffprobe, used instead of the tested build (see [ffmpeg lookup](getting-started.md#ffmpeg-lookup)) |
 | `CUTPOINT_VIDEO_ENCODER` | Video encoder for exported clips, assembled videos and rendered 360 clips: `auto` (default), `nvenc`, `amf`, `vaapi` or `cpu`. Overrides `video_encoder` |
 | `CUTPOINT_EXPORT_WORKERS` | Clips `clips` and `edit` export at once: `auto` (default) or a number from 1 to 3. Overrides `export_workers` |
 | `CUTPOINT_VIDEO_DECODER` | `cpu` decodes every video on the CPU instead of NVDEC or VAAPI (analysis, HUD OCR, 360, UI proxies); unset or any other value detects the GPU decoder as usual (see [GPU troubleshooting](troubleshooting/ffmpeg-gpu.md#which-video-encoder-is-used-and-why-not-the-gpu)) |

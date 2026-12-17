@@ -735,6 +735,7 @@ def test_clip_momentary_measures_the_tracks_the_export_mixes(monkeypatch):
         return (0,)
 
     monkeypatch.setattr(audio_tracks, "export_tracks", tracks)
+    monkeypatch.setattr(ffmpeg_utils, "probe", lambda p: media_info(p, audio_streams=4))
     ffmpeg_utils.clip_momentary(Path("v.mp4"), 4, 1.0, 2.0)
     assert seen == [(1.0, 2.0)]  # the clip's span, as the export checks it
     assert calls[0][calls[0].index("-filter_complex") + 1] == "[0:a:0]ebur128=peak=none"

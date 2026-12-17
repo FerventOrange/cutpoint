@@ -564,6 +564,16 @@ def _remove_leftover(path: Path, why: str) -> None:
         ) from err
 
 
+def has_files(folder: Path) -> bool:
+    """Whether the folder ``folder`` holds anything.
+
+    Raises:
+        PermissionError: Naming ``folder`` and saying to close the program that holds it, if
+            it stays locked (Windows) after a few tries.
+    """
+    return cache.retry_locked(lambda: any(folder.iterdir()), folder, "read")
+
+
 @contextmanager
 def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False) -> Iterator[Path]:
     """Yield a fresh :func:`staging_path` of ``dst`` to export into, removed on failure
@@ -579,8 +589,9 @@ def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False
         ValueError: If ``dst`` is a drive root, a mount point or a bind mount that is not
             exported into directly, before the caller exports anything (see
             :func:`check_swap_target`).
+        PermissionError: If ``dst`` is held open by another program (see :func:`has_files`).
     """
-    direct = direct_if_empty and dst.exists() and not any(dst.iterdir())
+    direct = direct_if_empty and dst.exists() and not has_files(dst)
     try:
         check_swap_target(dst)
         stageable = True
@@ -731,6 +742,53 @@ def entry_stamp(path: Path) -> tuple[int, int, int] | None:
     except FileNotFoundError:
         return None
     return stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns
+
+
+def set_stamp(path: Path, mtime_ns: int | None = None) -> dict[str, int] | None:
+    """Set the mtime of the file ``path`` to ``mtime_ns`` (default: its own, rounded down to a
+    whole, even second, which FAT's 2 s steps keep exactly), flush it to disk and return its
+    stamp (manifest ``stamp``: ``{"size", "mtime_ns"}``) as the disk then reports it, also when
+    it refused the time; None if it cannot be read."""
+    try:
+        st = path.stat()
+        if mtime_ns is None:
+            mtime_ns = st.st_mtime_ns - st.st_mtime_ns % 2_000_000_000
+        with suppress(OSError), path.open("r+b") as f:  # flushed first, so it cannot move the time
+            os.fsync(f.fileno())
+        if mtime_ns != st.st_mtime_ns:
+            with suppress(OSError):  # refused: what the disk shows is recorded
+                os.utime(path, ns=(st.st_atime_ns, mtime_ns))
+        st = path.stat()
+    except OSError:
+        return None
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+def save_manifest(folder: Path, data: dict[str, Any]) -> None:
+    """Write ``folder``'s manifest.json from ``data`` (with a ``clips`` list) with stamps
+    (:func:`set_stamp`): ``stamp`` on each clip entry, ``srt_stamp`` on one with an ``.srt``,
+    and its own ``stamp``. For that, a whole, even second is picked and the size recorded is
+    the length of the bytes that record it (rendered again until they agree: more digits only
+    make it longer, so this ends); the file is written and flushed, then set to that time. On
+    a disk that keeps another time, its own stamp is left as written: it does not match."""
+    for e in data["clips"]:
+        for key, name in (("stamp", e["file"]), ("srt_stamp", e.get("srt"))):
+            stamp = set_stamp(folder / name) if name else None
+            if stamp is None:
+                e.pop(key, None)
+            else:
+                e[key] = stamp
+    now = time.time_ns()
+    own = {"size": 0, "mtime_ns": now - now % 2_000_000_000}
+    while True:
+        raw = cache.json_bytes(data | {"stamp": own})
+        if len(raw) == own["size"]:
+            break
+        own["size"] = len(raw)
+    path = folder / MANIFEST
+    cache.save_bytes(path, raw, durable=True)
+    if set_stamp(path, own["mtime_ns"]) != own:
+        logger.debug("%s: the disk did not keep its recorded size and time", path)
 
 
 def _changed(path: Path, stamp: tuple[int, int, int] | None) -> bool:

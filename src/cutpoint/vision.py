@@ -206,7 +206,8 @@ RATINGS_FILE = "vision-ratings.json"
 # 2: Ollama rating requests carry RATING_SEED (#1771).
 RATING_VERSION = 2
 # Sampling seed of every Ollama rating request, so the same frames and prompt rate the same on
-# an empty cache (#1771). The seed is not in the rating key: RATING_VERSION says when it began.
+# an empty cache (#1771); the window descriptions of ``events`` send it too (#1871). The seed is
+# not in the rating key: RATING_VERSION says when it began.
 # The seed alone is not enough: qwen3.5:9b's score also moved with the context the request
 # ran in (see _ATTEMPTS). No hosted provider is sent a seed (AssistantVision.ask has none):
 # its ratings may vary, and another Ollama or GPU may rate a moment slightly differently.
@@ -811,6 +812,7 @@ class VisionRater:
         num_ctx: int = 16384,
         num_predict: int = 700,
         temperature: float = 0.2,
+        seed: int | None = None,
         timeout: float = 600,
     ) -> dict[str, Any] | None:
         """Describe a moment: ``prompt`` with the JPEG ``images`` in order, the reply
@@ -823,7 +825,8 @@ class VisionRater:
         ``timeout``: seconds Ollama may take to answer (a request that runs out fails like any
         other); a hosted Vision role has its own limits and ignores it. ``num_ctx``: the context
         the request needs; Ollama is asked for more when the model is loaded with more already
-        (:meth:`_context`).
+        (:meth:`_context`). ``seed`` (None: none sent) is Ollama's sampling seed, which with a
+        fixed temperature makes the reply repeatable; a hosted Vision role ignores it (#1866).
         """
         self.last_prompt_tokens = None
         if self.via:
@@ -856,7 +859,8 @@ class VisionRater:
             "stream": False,
             "think": False,
             "format": schema,
-            "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": num_predict},
+            "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": num_predict}
+            | ({} if seed is None else {"seed": seed}),
         }
         try:
             body = self._ollama_chat(payload, timeout)

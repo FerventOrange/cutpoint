@@ -6,7 +6,7 @@
 |---|---|
 | Python 3.13 | `pyproject.toml` pins `>=3.13,<3.14`. uv installs it for you; use that uv-managed Python, not the Microsoft Store build. |
 | [uv](https://docs.astral.sh/uv/) | Manages the virtual environment and dependencies. |
-| ffmpeg and ffprobe 6.1 or newer | Decoding, loudness, encoding. Working NVIDIA/AMD encoders are probed; libx264 is the software fallback. |
+| ffmpeg and ffprobe 6.1 or newer | Decoding, loudness, encoding. `cutpoint setup --only ffmpeg` gets the build Cutpoint is tested with (Windows, Linux). Working NVIDIA/AMD encoders are probed; libx264 is the software fallback. |
 | NVIDIA GPU (recommended) | Whisper transcription uses CUDA when the `gpu` extra is installed and falls back to the CPU otherwise. The optional `events` layers pick the GPU automatically and run on the CPU otherwise, much more slowly. |
 | Ollama (optional) | Several optional steps use it, some of them on by default ([the full list](#optional-ollama-for-frame-rating-and-ai-chat)); everything works without it. |
 | Disk space | Caches and models live under the data folder. Models for `cutpoint setup` are large (see [Download models](#download-models-only-for-cutpoint-events)). Clips and finals are re-encoded, so budget for them in the project folder. |
@@ -17,8 +17,12 @@ the `gpu` extra (the CUDA libraries cuBLAS and cuDNN, about 3.6 GB).
 
 ## Install
 
-Run the installer. It installs uv and ffmpeg when they are missing, then Cutpoint as a global
-`cutpoint` command with the torch build for your machine.
+Run the installer. It installs uv when it is missing, then Cutpoint as a global `cutpoint` command
+with the torch build for your machine, then the ffmpeg build Cutpoint is tested with (100 to 150 MB,
+the same one in the Docker image), by running `cutpoint setup --only ffmpeg`. Lite gets it too. An
+ffmpeg you already have is left alone. Where there is no tested build (macOS, Windows on ARM, other rare systems),
+the installer uses Homebrew's, WinGet's or your package manager's ffmpeg instead; Cutpoint uses it and
+warns once per command that it is not the tested build.
 
 Linux and macOS (macOS gets CPU torch only):
 
@@ -76,8 +80,8 @@ combined with `--cpu` or `--cuda`. `cutpoint capabilities` shows the edition.
   or `git@REF` (a branch, tag or commit of the GitHub repository), or a local path (a checkout,
   wheel or sdist). `CUTPOINT_VERSION=X.Y.Z` picks the release for `pypi`; the installers refuse a version below 0.4.0 (exit 1, nothing installed). A `git@REF` or local source is not checked, but it also needs 0.4.0 or later: older releases need the `ui` extra, which the installers no longer ask for.
 - `--cpu` / `--cuda` (`CUTPOINT_TORCH=cpu|cuda`): force the CPU or the CUDA (cu126) torch build.
-- `--no-ffmpeg`: do not install ffmpeg. `CUTPOINT_NO_MODIFY_PATH=1`: do not run
-  `uv tool update-shell`.
+- `--no-ffmpeg` (`CUTPOINT_NO_FFMPEG=1`): do not install ffmpeg (later: `cutpoint setup --only ffmpeg`).
+  `CUTPOINT_NO_MODIFY_PATH=1`: do not run `uv tool update-shell`.
 - `--dry-run` (`-DryRun`): print every command and change nothing.
 
 ### Prompts
@@ -94,7 +98,7 @@ read from the terminal, so they also work under `curl | sh`; with no terminal th
 Lite asks none of them. To skip the prompts: `--yes` (`-Yes`, `CUTPOINT_YES=1`) answers yes to
 all; `--ollama` / `--no-ollama` (`-Ollama` / `-NoOllama`, `CUTPOINT_OLLAMA=1|0`) decide only the
 Ollama question. The Ollama question defaults to No; the other two default to Yes. If you answer No,
-run `cutpoint setup` later; `cutpoint capabilities` lists the model files still missing.
+run `cutpoint setup` later; `cutpoint capabilities` lists the files still missing.
 
 ### Upgrade
 
@@ -131,18 +135,15 @@ torch is CPU-only on Windows. Check the result with `cutpoint capabilities`.
 
 ### From a clone
 
-Install ffmpeg and uv. On Windows:
+Install uv. On Windows:
 
 ```powershell
-winget install --id Gyan.FFmpeg -e
 winget install --id astral-sh.uv -e
 ```
 
-On Linux (Ubuntu 22.04 and Debian 12 have an older ffmpeg: use Ubuntu 24.04, Debian 13 or a newer static build):
+On Linux:
 
 ```bash
-sudo apt install ffmpeg        # or dnf, pacman, zypper, ...
-ffmpeg -version                # must say 6.1 or newer
 curl -LsSf https://astral.sh/uv/install.sh | sh
 . "$HOME/.local/bin/env"
 ```
@@ -153,8 +154,14 @@ Get the code and install it:
 git clone https://github.com/FerventOrange/cutpoint.git
 cd cutpoint
 uv sync
+uv run cutpoint setup --only ffmpeg
 uv run cutpoint --help
 ```
+
+`setup --only ffmpeg` downloads the ffmpeg build Cutpoint is tested with (100 to 150 MB). There is
+none for macOS: use `brew install ffmpeg` there (not tested). In a plain `cutpoint setup`, a failed
+ffmpeg download does not stop the model downloads; setup exits 1 at the end, and
+`cutpoint setup --only ffmpeg` retries only ffmpeg.
 
 In a clone, `uv sync` installs everything, including the `events` and `gpu` extras (the `full`
 dependency group, about 7 GB or more with torch). For a lite environment without them, use
@@ -195,10 +202,10 @@ The workspace is local-only and supports standard video. Source files are never 
 Insta360 X3 folders and files (`.insv`, `.lrv`) make 360 projects, analyzed and reframed as by
 the CLI ([360 video](workflows/360.md#in-the-ui)); a folder mixing 360 and regular videos is refused.
 Analysis can download a Whisper model when speech transcription first needs it, just as the
-CLI does. When model files the install expects are missing, the workspace shows a banner
+CLI does. When files the install expects are missing (models, the tested ffmpeg), the workspace shows a banner
 listing each with its size and command (the `missing_models` of `cutpoint capabilities`; checked
 once when the page loads, and Dismiss hides that list). Its Download button runs
-`cutpoint setup --only ...` for the Whisper, PANNs, CLIP and Silero parts as a job, only after
+`cutpoint setup --only ...` for the ffmpeg, Whisper, PANNs, CLIP and Silero parts as a job, only after
 you confirm; the Ollama model is listed with its `ollama pull` command to run yourself. Nothing
 downloads without that confirmation. Selecting a browser-incompatible source prepares
 a cached preview conversion, which may take time and extra disk space.
@@ -264,7 +271,8 @@ The repository also has wrappers that use `.venv` without activating it: `.\cutp
 
 ### Docker (Linux, CPU only)
 
-The repository `Dockerfile` builds an Ubuntu 24.04 image with ffmpeg and the browser workspace. uv is pinned to an exact
+The repository `Dockerfile` builds an Ubuntu 24.04 image with the browser workspace and the tested ffmpeg
+build (installed with `cutpoint setup --only ffmpeg`, so it is the same one as on your computer; the image build downloads it). uv is pinned to an exact
 release and image digest, and the container runs as the non-root user `cutpoint` (uid 1000).
 No model weights are downloaded at build or start-up. No GPU is forwarded, so inference and video
 encoding run on the CPU. Create your footage folder first, then:
@@ -367,7 +375,7 @@ uv run cutpoint setup
 ```
 
 This downloads about 2.5 GB (3.5 GB with an NVIDIA GPU): the Whisper model into the Hugging
-Face cache, and into `CUTPOINT_HOME` the PANNs sound-event checkpoint, CLIP ViT-L/14, a Faster
+Face cache, and into `CUTPOINT_HOME` the tested ffmpeg, the PANNs sound-event checkpoint, CLIP ViT-L/14, a Faster
 R-CNN person detector, an aesthetic head and Silero VAD. Downloads resume if
 interrupted. Choose parts with `--only`:
 
@@ -375,7 +383,7 @@ interrupted. Choose parts with `--only`:
 uv run cutpoint setup --only panns voice
 ```
 
-Valid components: `pip`, `whisper`, `panns`, `visual`, `voice`. `setup` installs no Python
+Valid components: `ffmpeg`, `pip`, `whisper`, `panns`, `visual`, `voice`. `setup` installs no Python
 packages; the `pip` step only checks them and prints the install command. The VLM layer of
 `cutpoint events` downloads nothing here: it uses the shared vision model (see
 [Ollama](#optional-ollama-for-frame-rating-and-ai-chat)).
@@ -461,9 +469,10 @@ open the AI Chat tab in `cutpoint ui` on an analyzed project. If it does not con
 
 ### ffmpeg lookup
 
-Cutpoint finds ffmpeg through `CUTPOINT_FFMPEG` / `CUTPOINT_FFPROBE` (full paths), then
-`PATH`, then (Windows) the WinGet package folder. A fresh winget install therefore works before your
-shell's `PATH` refreshes.
+Cutpoint finds ffmpeg through `CUTPOINT_FFMPEG` / `CUTPOINT_FFPROBE` (full paths), then the
+tested build that `cutpoint setup` puts in its own folder, then `PATH`, then (Windows) the WinGet
+package folder. With any other ffmpeg than the tested build it warns once per command; see
+[ffmpeg and GPU](troubleshooting/ffmpeg-gpu.md#the-warning-not-the-build-cutpoint-is-tested-with).
 
 ## Your first edit
 

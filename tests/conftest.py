@@ -17,7 +17,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from cutpoint import analyze, cache, clips, config, ffmpeg_utils, paths, reset_state
+from cutpoint import (
+    analyze,
+    cache,
+    clips,
+    config,
+    ffmpeg_build,
+    ffmpeg_utils,
+    paths,
+    reset_state,
+)
 from cutpoint.errors import FFmpegNotFoundError
 from cutpoint.ffmpeg_utils import MediaInfo, find_tool
 
@@ -29,6 +38,7 @@ pytest_plugins = [
     "event_candidates_helpers",
     "export_helpers",
     "planning_helpers",
+    "timeout_helpers",
     "ui_helpers",
 ]
 
@@ -66,6 +76,11 @@ def _resolve_ffmpeg() -> dict[str, str]:
 _FFMPEG = _resolve_ffmpeg()
 
 
+def _same_file(found: str | None, exe: str) -> bool:
+    """Whether ``found`` is ``exe`` (Windows: ``ffmpeg.EXE`` from PATHEXT is ``ffmpeg.exe``)."""
+    return found is not None and os.path.normcase(found) == os.path.normcase(exe)
+
+
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path):
     """Point CUTPOINT_HOME and every platform default at ``tmp_path``; yields the home.
@@ -80,10 +95,15 @@ def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for name in list(os.environ):
         if name.startswith("CUTPOINT_"):
             monkeypatch.delenv(name)
-    # ffmpeg found off PATH (CUTPOINT_FFMPEG, WinGet folders) stays found once those are cleared.
+    # ffmpeg found off PATH (CUTPOINT_FFMPEG, the tested build of `cutpoint setup`, WinGet
+    # folders) stays found once those are cleared, also by tests that run plain `ffmpeg`.
     for name, exe in _FFMPEG.items():
-        if ffmpeg_utils._on_path(name) != exe:
+        if not _same_file(ffmpeg_utils._on_path(name), exe):
+            monkeypatch.setenv("PATH", str(Path(exe).parent), prepend=os.pathsep)
+        if not _same_file(ffmpeg_utils._on_path(name), exe):  # a CUTPOINT_FFMPEG named otherwise
             monkeypatch.setenv(f"CUTPOINT_{name.upper()}", exe)
+    # no warning about the developer's own ffmpeg in a test of a command's output
+    monkeypatch.setattr(ffmpeg_build, "arm", lambda: None)
     # A user's TORCH_HOME would point paths.detector_weights() at their real checkpoint. The
     # setenv records its value (or its absence), so a TORCH_HOME apply_torch_home sets during
     # the test is undone too.

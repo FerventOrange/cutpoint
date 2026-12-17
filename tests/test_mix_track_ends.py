@@ -17,7 +17,9 @@ from conftest import media_info, needs_ffmpeg, patch_ui
 from cutpoint import analyze, cache, encode, envelope, ffmpeg_utils, ui
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import decode_pcm, find_tool, mix_cut, probe
+from cutpoint.pano import project, render
 from cutpoint.ui.media import proxy_args
+from pano_helpers import x3clip
 
 LENGTH = 12.0  # of every file (s)
 TONES = (440, 1000, 2300)  # Hz, one per track
@@ -190,6 +192,57 @@ def test_a_clip_with_compressed_peaks_holds_every_track(source, tmp_path, monkey
     encode.export_clip_checked(src, probe(src), *CLIP, out, FMT, False, None, 0.1, peaks)
 
     _check(decode_pcm(out, sr=SR), spans, *CLIP, fade=0.1, level=CLIP_LEVEL)
+
+
+def _render_360(src: Path, out: Path, start: float, end: float, fade: float, peaks: str) -> None:
+    clip = x3clip(lrv=str(src), fps=25.0, frames=300, duration=LENGTH)
+    path = {"keys": [{"t": t, "yaw": 10.0, "pitch": 0.0, "fov": 90.0} for t in (0.0, LENGTH)]}
+    lens = project.RenderSource("sdk", (str(src),), "equirect", True, False, "test")
+    fmt = render.Format360(64, 48, 25)
+    render.render_segment(
+        clip, path, start, end, out, fmt=fmt, src=lens, audio_fade=fade, peaks=peaks
+    )
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("peaked", [False, True], ids=["plain", "peaks"])
+@pytest.mark.parametrize(
+    ("spans", "clip"),
+    [
+        (_ends(4, 12), (2.0, 8.0)),
+        (_ends(12, 4), (2.0, 8.0)),
+        (_ends(4, 12), CLIP),
+        (((6.5, 12), (0, 5.5)), CLIP),
+        (_ends(8, 4, 12), CLIP),
+        (_ends(12), CLIP),
+    ],
+    ids=["first ends", "second ends", "first ended", "a gap between", "three", "one track"],
+)
+def test_a_360_clip_has_the_sound_of_a_flat_one(source, tmp_path, monkeypatch, spans, clip, peaked):
+    """It had the first track only (#1931)."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    peaks = encode.PeakPlan("light", -0.1, (0.0,)).filter(0) if peaked else ""
+    src, out, flat = source(spans), tmp_path / "360.mp4", tmp_path / "flat.mp4"
+
+    _render_360(src, out, *clip, 0.1, peaks)
+    encode.export_clip_checked(src, probe(src), *clip, flat, FMT, False, None, 0.1, peaks)
+
+    got = decode_pcm(out, sr=SR)
+    _check(got, spans, *clip, fade=0.1, level=CLIP_LEVEL)
+    assert np.array_equal(got, decode_pcm(flat, sr=SR))
+
+
+@needs_ffmpeg
+def test_a_360_clip_leaves_a_copied_track_out(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    one, src, out = _make(tmp_path / "1.mov", _ends(12)), tmp_path / "2.mov", tmp_path / "c.mp4"
+    args = ["-map", "0:v", "-map", "0:a", "-map", "0:a", "-c", "copy", str(src)]
+    subprocess.run([find_tool("ffmpeg"), "-v", "error", "-i", str(one), *args], check=True)
+    assert probe(src).audio_streams == 2
+
+    _render_360(src, out, *CLIP, 0.1, "")
+
+    _check(decode_pcm(out, sr=SR), _ends(12), *CLIP, fade=0.1, level=CLIP_LEVEL)
 
 
 @needs_ffmpeg

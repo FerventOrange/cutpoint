@@ -7,8 +7,16 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from cutpoint import backends, capabilities, transcribe, vision
+from cutpoint import backends, capabilities, ffmpeg_build, transcribe, vision
 from cutpoint.events import paths as event_paths
+
+
+@pytest.fixture(autouse=True)
+def no_tested_ffmpeg_build(monkeypatch):
+    """No tested ffmpeg build for this system, so ``missing_models`` has no ffmpeg entry whatever
+    ffmpeg the machine has (it lists the build when another one is in use; test_ffmpeg_build
+    covers that)."""
+    monkeypatch.setattr(ffmpeg_build, "build_for_here", lambda: None)
 
 
 @pytest.fixture

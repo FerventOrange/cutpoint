@@ -446,7 +446,8 @@ def test_install_sh_ollama_install_prompt_still_defaults_to_no():
 
 @_POSIX_ONLY
 def test_install_sh_finds_ffmpeg_through_cutpoint_ffmpeg_off_path(tmp_path):
-    """CUTPOINT_FFMPEG/CUTPOINT_FFPROBE count as found: no package manager runs (#1490)."""
+    """CUTPOINT_FFMPEG/CUTPOINT_FFPROBE count as found: no package manager runs (#1490). This is the
+    old way (no tested build for the system); install_ffmpeg asks ``cutpoint setup`` first."""
     for name in ("ffmpeg", "ffprobe"):
         tool = tmp_path / f"my-{name}"
         tool.write_text("#!/bin/sh\n")
@@ -458,7 +459,7 @@ OS=Linux; DRY_RUN=0; NO_FFMPEG=0; FFMPEG_MISSING=0
 have() {{ return 1; }}
 run() {{ echo "RAN $*"; }}
 priv_run() {{ echo "PRIV $*"; }}
-install_ffmpeg
+install_ffmpeg_old_way
 echo "missing=$FFMPEG_MISSING"
 """
     )

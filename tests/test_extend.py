@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,7 @@ def test_extend_reuse_copies_unchanged_clips_when_only_the_file_read_differs(tmp
     entry = {"file": "001_a.mp4", "source": str(orig), "start": 9.0, "end": 21.0}
     entry["pick"] = {"start": 10.0, "end": 20.0}
     entry |= {"read_from": str(tmp_path / "copy.mp4"), "audio_fade": 0.25}
+    entry["audio_mix"] = extend.AUDIO_MIX_VERSION
     write(prior / "manifest.json", json.dumps({"format": FMT, "clips": [entry]}))
 
     out = extend.extend_clips(
@@ -85,6 +87,40 @@ def test_extend_reuse_copies_unchanged_clips_when_only_the_file_read_differs(tmp
 
     assert reads == []
     assert (out / "001_a.mp4").read_text(encoding="utf-8") == "earlier"
+
+
+@pytest.mark.parametrize(
+    ("mix", "copied"),
+    [
+        (extend.AUDIO_MIX_VERSION, True),
+        (extend.AUDIO_MIX_VERSION - 1, False),
+        (None, False),  # a manifest from before the version was recorded
+        ("old", False),  # unreadable: encoded again, no crash
+    ],
+)
+def test_extend_reuse_encodes_a_clip_made_with_another_audio_mix_again(
+    tmp_path, reads, mix, copied
+):
+    """``extend --reuse`` copied clips made before an audio fix, which kept the old sound
+    (#1940); the new manifest records the audio mix of each clip."""
+    orig = write(tmp_path / "a.mp4")
+    prior = tmp_path / "proj" / "earlier"
+    write(prior / "001_a.mp4", "earlier")
+    entry = {"file": "001_a.mp4", "source": str(orig), "start": 9.0, "end": 21.0}
+    entry |= {"pick": {"start": 10.0, "end": 20.0}, "audio_fade": 0.25}
+    entry |= {} if mix is None else {"audio_mix": mix}
+    write(prior / "manifest.json", json.dumps({"format": FMT, "clips": [entry]}))
+
+    out = extend.extend_clips(
+        _clips_dir(tmp_path, source=str(orig)),
+        Padding(1.0, 1.0),
+        speech=SpeechSettings(enabled=False),
+        reuse_dir=prior,
+    )
+
+    assert (reads == []) is copied
+    assert (out / "001_a.mp4").read_text(encoding="utf-8") == ("earlier" if copied else "encoded")
+    assert _manifest(out)["audio_mix"] == extend.AUDIO_MIX_VERSION
 
 
 @pytest.mark.parametrize(("entry", "on"), [({}, True), ({"speech_aware": False}, False)])
@@ -141,6 +177,61 @@ def test_extend_in_place_without_a_transcript_removes_its_old_srt(tmp_path, monk
     _run(clips, out_dir=clips, force=True)
     assert not (clips / "001_a.srt").exists()  # listed, so an earlier run's: stale timing
     assert "srt" not in _manifest(clips)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows locks a folder that is open")
+def test_extend_in_place_with_the_clips_folder_open_elsewhere_names_it_and_stops(tmp_path, reads):
+    """A folder held by another program stopped the run with a raw [WinError 32] (#1961)."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    clips = _srt_clips(tmp_path)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW(str(clips), 0x80000000, 0, None, 3, 0x02000000, None)
+    assert handle not in (None, wintypes.HANDLE(-1).value)
+    try:
+        with pytest.raises(PermissionError) as err:
+            _run(clips, out_dir=clips, force=True)
+    finally:
+        kernel.CloseHandle(handle)
+    assert str(clips) in str(err.value) and "Close it and re-run" in str(err.value)
+    assert "WinError" not in str(err.value)
+    assert reads == []  # nothing was exported
+
+
+def test_extend_in_place_ignores_a_folder_named_like_the_srt_of_a_clip_without_a_transcript(
+    tmp_path, monkeypatch, reads
+):
+    """extend in place refused a folder named like a clip's .srt (Cannot replace ...) even
+    when that clip gets no .srt because its source has no cached transcript."""
+    clips = _srt_clips(tmp_path)
+    data = json.loads((clips / "manifest.json").read_text(encoding="utf-8"))
+    src = data["clips"][0]["source"]
+    data["clips"].append(
+        {
+            "file": "002_b.mp4",
+            "source": src,
+            "start": 30.0,
+            "end": 40.0,
+            "pick": {"start": 30.0, "end": 40.0},
+        }
+    )
+    write(clips / "manifest.json", json.dumps(data))
+    write(clips / "002_b.mp4", "old")
+    (clips / "002_b.srt").mkdir()  # not listed: a folder the user made
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)
+
+    out = extend.extend_clips(
+        clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False), out_dir=clips, force=True
+    )
+
+    assert (clips / "002_b.srt").is_dir()
+    assert (out / "002_b.mp4").read_text(encoding="utf-8") == "encoded"
+    doc = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"]
+    assert [c["file"] for c in doc] == ["001_a.mp4", "002_b.mp4"]
+    assert "srt" not in doc[1]  # no transcript: no .srt written for it
 
 
 def test_extend_never_overwrites_an_srt_the_manifest_does_not_list(

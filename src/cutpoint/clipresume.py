@@ -2,7 +2,8 @@
 
 A staged export (:func:`cutpoint.folders.staged_dir`) writes ``resume.json`` into its staging
 folder after each finished clip: per clip file name the :func:`clip_key` of what it rendered,
-its size, its read-error record and, for a 360 clip, its manifest ``pano`` record. When the run
+its size and stamp (:func:`cutpoint.folders.set_stamp`), its read-error record and, for a 360
+clip, its manifest ``pano`` record. When the run
 fails, is cancelled or is killed hard, the staging folder is kept as the hidden ``.<folder>.cutpoint-resume`` next to the clips folder
 (:func:`cutpoint.folders.resume_path`). The next export into that folder moves the clips whose
 name, key and size match its own plan into its staging folder and encodes only the rest; the
@@ -33,7 +34,9 @@ from cutpoint.utils import file_stamp
 logger = logging.getLogger(__name__)
 
 # 2: clips finished before the longer copy of an audio track was chosen are encoded again (#1889)
-VERSION = 2
+# 3: 360 clips finished with the first audio track only are encoded again (#1931)
+# 4: clips of a .ts or .mpg placed early beside a left-out audio track are encoded again (#1968)
+VERSION = 4
 
 
 def clip_key(
@@ -264,9 +267,16 @@ class ClipResume:
         key = self.keys.get(name)
         if key is None:
             return
-        size = (self.path.parent / name).stat().st_size
+        path = self.path.parent / name
+        size = path.stat().st_size
+        stamp = folders.set_stamp(path)
         with self._lock:
-            self.data["clips"][name] = {"key": key, "size": size, "read_error": read_error}
+            self.data["clips"][name] = {
+                "key": key,
+                "size": size,
+                "stamp": stamp,
+                "read_error": read_error,
+            }
             if pano is not None:
                 self.data["clips"][name]["pano"] = pano
             cache.save_json(self.path, self.data)
