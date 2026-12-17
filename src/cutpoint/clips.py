@@ -1420,6 +1420,7 @@ def write_manifest(
 
     ``options.compress_peaks`` is recorded when not ``off``, and on each clip its
     :attr:`~ClipPlan.peak` gave a filter, with its makeup; each clip's grade is recorded on it.
+    Clips, subtitles and the manifest get stamps (:func:`~cutpoint.folders.save_manifest`).
     """
     tail, speech = edges.tail, edges.speech
     total_ext = 0.0
@@ -1444,8 +1445,8 @@ def write_manifest(
     # row's (kept through sequence.load, #1467) or an exact row's can.
     tails_on = _smart_tail_used(tail, [p.entry for p in plans])
     speech_on = speech.enabled and any(p.entry.get("speech_aware") is not False for p in plans)
-    cache.save_json(
-        out_dir / MANIFEST,
+    folders.save_manifest(
+        out_dir,
         {
             "generator": MANIFEST_GENERATOR,
             "created": datetime.now().isoformat(timespec="seconds"),

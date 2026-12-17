@@ -2073,6 +2073,9 @@ Notes:
   `"speech_aware": false`, records `false`). `extend` and
   `assemble` read it. Manifests without `size` or `generator` (written by earlier versions)
   still work; their clips are matched by name only.
+  Each clip entry also has `stamp` (`size` and `mtime_ns`, the clip's modification time set to an
+  even second when written) and one with an `.srt` has `srt_stamp`, the same for it.
+  The manifest records its own as `stamp` at the top. Nothing reads them yet.
 - **Subtitles.** Each clip gets `001_<label>.srt` next to it, from the source's cached
   transcript (the one `analyze` made; no transcription runs), timed to the clip's padded start.
   A source without a cached transcript gets no `.srt` (one INFO line); a transcript without
