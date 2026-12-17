@@ -234,11 +234,11 @@ def test_a_reopen_refused_for_another_file_is_a_taken_name(
     def copied(*args, **kwargs):
         real_copy(*args, **kwargs)
         there.append(_written(dst))
-        if replaced:
-            write(tmp_path / "mine", MINE_BYTES).replace(there[0])
 
     def reopen(path, flags, *args, **kwargs):
         if there and Path(path) == there[0] and flags & os.O_RDWR:
+            if replaced:  # once the copy was closed (Windows cannot replace an open file)
+                write(tmp_path / "mine", MINE_BYTES).replace(there[0])
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
         return real_open(path, flags, *args, **kwargs)
 

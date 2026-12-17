@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from conftest import media_info, needs_ffmpeg, transcribed_both
-from cutpoint import assemble, cache, clips, jsonout, planning, sources, srt, timeline
+from cutpoint import assemble, cache, clips, folders, jsonout, planning, sources, srt, timeline
 from cutpoint.config import path_key
 from cutpoint.ffmpeg_utils import MediaInfo, find_tool
 from export_helpers import install_fake_export
@@ -252,9 +252,10 @@ def test_clips_force_keeps_a_clip_renamed_in_case_only_and_its_srt(home, monkeyp
         pytest.skip("case-sensitive file system")
     data = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     data["clips"][0] |= {"file": "001_Joke.mp4", "srt": "001_Joke.srt"}
-    (out / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
     (out / "001_a.mp4").rename(out / "001_joke.mp4")
     (out / "001_a.srt").rename(out / "001_joke.srt")
+    # as Cutpoint wrote it (001_Joke, stamped): a rename in case only keeps size and time
+    folders.save_manifest(out, data)
     pick = json.loads(seg.read_text(encoding="utf-8"))[0] | {"label": "b"}
     seg.write_text(json.dumps([pick]), encoding="utf-8")
     clips.export_clips(project, selection=clips.Selection(segments=seg), force=True)

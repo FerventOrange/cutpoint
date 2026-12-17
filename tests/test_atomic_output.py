@@ -776,25 +776,24 @@ def test_failed_swap_keeps_an_original_named_in_another_case_than_its_replacemen
     if not (dst / "001_A.MP4").exists():
         pytest.skip("case-sensitive file system")
     monkeypatch.setattr(folders, "path_key", lambda p, _folder=None: p.lower())
-    write(dst / "manifest.json", "old manifest")
+    folders.save_manifest(dst, {"clips": [{"file": "001_A.mp4"}]})  # Cutpoint's, as edited
+    old_manifest = (dst / "manifest.json").read_bytes()
     new = tmp_path / "staged"
     write(new / "001_a.mp4", "new")
     write(new / "manifest.json", "new manifest")
-    real = cache.retry_locked
+    monkeypatch.setattr(cache.time, "sleep", lambda _s: None)
 
-    def locked_manifest(op, path, action, locked=None):
-        moving_in = getattr(getattr(op, "func", None), "__self__", None) == new / path.name
-        if action == "replace" and path.name == "manifest.json" and moving_in:
-            raise PermissionError("locked")
-        return real(op, path, action, locked)
+    def locked_manifest(src, _dst):
+        if src == new / "manifest.json":  # the last one moved in
+            raise PermissionError(13, "locked")
 
-    monkeypatch.setattr(cache, "retry_locked", locked_manifest)
+    on_moves(monkeypatch, locked_manifest)
 
     with pytest.raises(PermissionError):
         folders.swap_in(new, dst, ["001_A.mp4", "manifest.json"])
 
     assert (dst / "001_a.mp4").read_text(encoding="utf-8") == "old"
-    assert (dst / "manifest.json").read_text(encoding="utf-8") == "old manifest"
+    assert (dst / "manifest.json").read_bytes() == old_manifest
     assert sorted(p.name.lower() for p in dst.iterdir()) == ["001_a.mp4", "manifest.json"]
 
 
