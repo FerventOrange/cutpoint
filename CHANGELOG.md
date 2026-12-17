@@ -28,9 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clips whose display matrix mirrors the picture come out right in the final video, alone or mixed with others (#1936).
 - Games with black bars around them in a vertical or ultrawide video get the same still and text menu checks as without bars (#1665).
 - Crossfade joins no longer play clips that carry a rotation tag partly upside down or turned twice (#1902).
-- `extend --reuse` no longer copies a clip exported before the last fix of the sound: `manifest.json` records the audio mix of each clip (`audio_mix`), and a clip made with an older one, or from a manifest without it, is exported again once (#1940).
-- 360: after an update that makes the cached orientation track outdated, `360 qa` computes it before the horizon check of exported clips (a recording it cannot read is named), and `360 status` shows `views:old?` instead of `yes` for a view layer the new track may reject (#1916).
-- Events: the vision model's window descriptions on Ollama are asked with the same fixed seed as the ratings, so a run on an empty cache repeats; descriptions cached before are asked again once, and kept while no vision model answers (#1871).
 - A clip without any sound in its range, such as one after the recording's audio has ended, is exported with a silent audio track; on ffmpeg 7 and later it stopped the whole export, and still does in a `.ts` or `.mpg` recording with several audio tracks (#1955).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
 - 360 clips and previews have the sound of every audio track, as flat clips do, not only the first track's (#1931).
