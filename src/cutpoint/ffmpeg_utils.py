@@ -937,6 +937,9 @@ def ts_clock(info: MediaInfo) -> bool:
 # Read this much (s) around a clip placed by the file's timestamps, so nothing of it is missing
 # where a version of ffmpeg seeks off by the file's start time (about 1.4 s in an MPEG-TS)
 PLACE_SLACK_S = 2.0
+# The picture is read from this much (s) before it: a seek in an MPEG-TS may land on any packet,
+# and nothing can be decoded before the next key frame (x264: every 250 frames at most)
+PLACE_LEAD_S = 12.0
 
 
 class ClipWindow(NamedTuple):
@@ -961,12 +964,15 @@ def clip_window(
     starts = [*(info.astarts[i] for i in tracks), *([info.vstart] if video else [])]
     if min(starts) < 5e-6:  # half a tick of the 90 kHz clock; the file's earliest stream has 0
         return plain
-    first = max(0.0, start - PLACE_SLACK_S)
+    first = max(0.0, start - (PLACE_LEAD_S if video else PLACE_SLACK_S))
     length = start - first + dur + PLACE_SLACK_S
     pts = f"PTS-({info.fstart + round(start, 3):.6f})/TB"
+    # No picture is dropped: ``fps`` takes the last one at 0, the one shown when the clip starts,
+    # and the first one after the clip is held when there is no other. ``tpad`` repeats the last
+    # one of the source once, as ``fps`` gives none when all are at 0.
     return ClipWindow(
         ["-copyts", "-ss", f"{first:.3f}", "-t", f"{length:.3f}"],
-        f"setpts={pts},trim=0:{dur:.3f},",
+        f"setpts='max(0,{pts})',tpad=stop=1:stop_mode=clone,",
         f"asetpts={pts},atrim=0:{dur:.3f},",
     )
 

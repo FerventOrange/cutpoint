@@ -1005,12 +1005,14 @@ def _heard(
 ) -> bool:
     """Whether a clip may have sound in its range. Each track is read on its own, as ffmpeg fails
     on all of them when it cannot read one. Not looked for (True) in an MPEG-TS/PS with several
-    tracks: ffmpeg places a track read alone elsewhere in such a file."""
-    if info.audio_streams > 1 and ts_clock(info):
+    tracks, unless placed by its timestamps: ffmpeg places a track read alone elsewhere."""
+    tracks = _clip_tracks(src, info, start, end)
+    placed = clip_window(info, start, end - start, tracks).video
+    if info.audio_streams > 1 and ts_clock(info) and not placed:
         return True
     return any(
         has_sound(*_source_audio(src, info, start, end, audio_fade, peaks, (i,)), video=True)
-        for i in _clip_tracks(src, info, start, end)
+        for i in tracks
     )
 
 
@@ -1078,9 +1080,13 @@ def _encode(
     dur = end - start
     if silent or info.audio_streams == 0:
         seek, read, place = _silent_place(src, info, start, end)
-        inputs = [*seek, "-i", str(src)]
-        inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", SILENCE, *read]
-        af = f"[1:a]{_audio_chain(dur, audio_fade, None, peaks)}[a]"
+        inputs, silence = [*seek, "-i", str(src)], "[1:a]"
+        if "-copyts" in (*seek, *read):  # see below; also when a second input ends
+            silence = f"{SILENCE}:d={dur:.3f},"
+        else:
+            inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", SILENCE]
+        inputs += read
+        af = f"{silence}{_audio_chain(dur, audio_fade, None, peaks)}[a]"
     else:
         tracks = _clip_tracks(src, info, start, end)
         inputs, af = _source_audio(src, info, start, end, audio_fade, peaks, tracks)
@@ -1088,14 +1094,17 @@ def _encode(
     color = bt709_filter(info)
     chain = ",".join(f for f in (color, grade.filter() if grade else "") if f)
     vf = f"[0:V:0]{place}{enc.chain(fmt.video_filter(vertical, crop, chain))}[v]"
+    graphs = ["-filter_complex", f"{vf};{af}"]
+    if "-copyts" in inputs:
+        # ffmpeg 9.0.2 may never end with it when the picture and the sound share a graph (#1968)
+        graphs = ["-filter_complex", vf, "-filter_complex", af]
     args = [
         "ffmpeg",
         "-y",
         "-v",
         "error",
         *inputs,
-        "-filter_complex",
-        f"{vf};{af}",
+        *graphs,
         "-map",
         "[v]",
         "-map",
