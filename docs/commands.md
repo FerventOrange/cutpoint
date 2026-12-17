@@ -2568,7 +2568,11 @@ sequence row by its `id` from `sequence show`. The ops:
   a shorten never lengthens.
   Each edge it moves on a plain clip is sticky, so the export does not finish the utterance it
   cut into and continuous talk loses the seconds asked; an edge that would fall in a dialogue
-  stretch or event moves to the span's edge, so that clip gives less.
+  stretch or event moves to the span's edge, so that clip gives less. As `fit_to`, a clip that
+  stays keeps every dialogue stretch it plays whole, an event may be cut out whole, and a stretch
+  across the edge of two touching clips is one piece: neither clip is cut into it, and from
+  `start` or `end` the two are removed together or not at all. `evenly` takes free room first,
+  then shares the rest by clip length; a clip that cannot give its share passes it on.
 - `{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`: cuts the pauses between words inside the
   clips `ids` (default: all). `mode` `dead_air` (the default) cuts each pause longer than
   `max_pause` (default 2 s, 2-10) down to a 1 s beat and leaves no piece under 4 s, so

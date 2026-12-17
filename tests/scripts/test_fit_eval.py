@@ -36,7 +36,7 @@ def test_worlds_repeat_per_seed():
     assert fit_eval.rand_world(7) != fit_eval.rand_world(8)
 
 
-@pytest.mark.parametrize("family", fit_eval.FAMILIES)
+@pytest.mark.parametrize("family", ["rand", "near"])
 def test_run_prints_tables_and_writes_json(family, tmp_path, capsys):
     out = tmp_path / "fits.json"
     code = fit_eval.main(["--n", "6", "--seed", "3", "--family", family, "--json", str(out)])
@@ -57,6 +57,51 @@ def test_run_prints_tables_and_writes_json(family, tmp_path, capsys):
     first = doc["fits"][0]
     assert {k: v for k, v in again.items() if k != "t"} == {
         k: v for k, v in first.items() if k != "t"
+    }
+
+
+SHORTEN_ROWS = (
+    "### Shortens by mode",
+    "landed without cutting dialogue out",
+    "clips that gave their amount (each, to)",
+    "broken: dropped_dialogue",
+    "broken: shared_split",
+    "broken: past_first",
+    "plan calls median / max",
+)
+
+
+def test_shorten_ops_repeat_per_seed():
+    rows, *_rest = fit_eval.rand_world(7)
+    edges = {r["id"]: (r["start"], r["end"]) for r in rows}
+    assert fit_eval.shorten_op(7, rows, edges) == fit_eval.shorten_op(7, rows, edges)
+    ops = [fit_eval.shorten_op(s, *_world_edges(s)) for s in range(40)]
+    assert {"to" if "to" in op else op.get("from", "evenly") for op in ops} == set(fit_eval.MODES)
+
+
+def _world_edges(seed):
+    rows, *_rest = fit_eval.rand_world(seed)
+    return rows, {r["id"]: (r["start"], r["end"]) for r in rows}
+
+
+@pytest.mark.parametrize("family", ["shorten", "shorten_near"])
+def test_shorten_run_prints_its_table_and_writes_json(family, tmp_path, capsys):
+    out = tmp_path / "shortens.json"
+    code = fit_eval.main(["--n", "6", "--seed", "3", "--family", family, "--json", str(out)])
+    assert code == 0
+    text = capsys.readouterr().out
+    for part in (*SHORTEN_ROWS, *fit_eval.MODES):
+        assert part in text
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert (doc["family"], doc["n"]) == (family, 6)
+    assert set(doc["summary"]) == {*fit_eval.MODES, "all"}
+    assert doc["summary"]["all"]["fits"] == 6
+    for fit in doc["fits"]:
+        assert {"mode", "op", "asked", "plans", "planned_rows", "t"} <= set(fit)
+        assert "error" in fit or {"got", "landed", "bad"} <= set(fit)
+    again = fit_eval.one_fit(family, 3)
+    assert {k: v for k, v in again.items() if k != "t"} == {
+        k: v for k, v in doc["fits"][0].items() if k != "t"
     }
 
 
@@ -140,6 +185,14 @@ def test_checker_a_stretch_only_trimmed_is_a_split_not_cut_out():
     trimmed = check([row()], [row(start=25.0, sticky_start=True)])
     assert trimmed["dropped"] == 0
     assert trimmed["span_dialogue"] == 1
+
+
+def test_checker_shared_stretch_split():
+    """Carry-over of #1995 (F9): the stretch 20-30 runs across the edge of two touching clips;
+    removing one and keeping the other splits it, keeping both whole does not."""
+    a, b = row("a", end=25.0), row("b", start=25.0, end=50.0)
+    assert check([a, b], [a])["shared_split"] == 1
+    assert check([a, b], [a, b])["shared_split"] == 0
 
 
 def test_landed_hard_edges():

@@ -9,6 +9,7 @@ Usage::
     uv run python scripts/fit_eval.py --n 200 --seed 1000
     uv run python scripts/fit_eval.py --family near --n 600
     uv run python scripts/fit_eval.py --json out.json      # the per-fit records and the summary
+    uv run python scripts/fit_eval.py --family shorten --n 2000   # the shorten op instead
 
 Families of edits:
 
@@ -19,6 +20,9 @@ Families of edits:
 - ``near``: 3 to 12 clips of one source 0 to 3 s apart or overlapping, 12% exact, some with a
   dialogue stretch or a payoff event, under a planner
   where a clip's planned end stops at its neighbour.
+- ``shorten`` and ``shorten_near``: the edits of ``rand`` and ``near``, each with a random
+  ``shorten`` op in place of the fit (:func:`shorten_op`): from the start, the end, each clip or
+  evenly, by ``seconds`` or ``to`` each clip's length, some naming ``ids``, some ``exact``.
 
 The tables count a fit as *landed* when the planned length is inside the bound's window (the
 one ``fit_to`` itself aims for, ``amounts.fit_window``: never over for at_most, never under for
@@ -28,6 +32,14 @@ dialogue stretch or event that a cut took out of a clip that stays. The word and
 are computed in this script from the planner's words and protected spans with fixed margins, not
 with the op's helpers; which spans are protected still comes from the planner (the test suite's
 ``PurePlanner``, which asks the product's event rules).
+
+A shorten *lands* when the planned seconds it took off are within the op's tolerance
+(``amounts.tolerance``) of those asked: in all from the start, the end or evenly; from each clip
+(and ``to``), every clip that can give its amount gives it. Its checks add a clip that got longer,
+a clip outside ``ids`` changed, a clip removed from each, a clip at or under ``to`` changed, and from
+the start or end a clip's other edge moved or a clip changed past the one cut short. A shorten may
+move a sticky edge (the edges it moves become sticky), so that is counted apart, not as broken;
+an exact shorten cuts where the amount says, so its cuts are not checked against words and spans.
 """
 
 from __future__ import annotations
@@ -48,7 +60,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests")]
 
 BOUNDS = ("exact", "at_most", "about", "at_least")
-FAMILIES = ("rand", "near")
+FAMILIES = ("rand", "near", "shorten", "shorten_near")
+MODES = ("start", "end", "each", "to", "evenly")  # a shorten set's rows: "to" is each clip's length
 DEFAULT_N = 3301
 PROGRESS_EVERY = 200
 EPS = 0.05  # seconds of slack past a soft edge of the landing window
@@ -220,6 +233,33 @@ def make_planner(family: str, said: list[Row], events: list[Row]) -> Any:
             return out
 
     return Neighbour({a: said}, {a: events}, 8000.0)
+
+
+def shorten_op(seed: int, rows: Sequence[Row], edges: dict[str, tuple[float, float]]) -> Row:
+    """The random ``shorten`` op of fit ``seed`` on ``rows`` (planned ``edges``), from a stream of
+    its own: a mode of :data:`MODES`, an amount (5% to 60% of the edit in all; 0.3 to 6 s from
+    each clip; ``to`` 30% to 100% of a typical clip's length), 20% naming some of the plain clips
+    (``ids``), 6% ``exact``."""
+    rng = random.Random(f"{seed}-shorten")
+    mode = rng.choice(MODES)
+    sizes = [max(0.0, e - s) for s, e in (edges[r["id"]] for r in rows)]
+    total = sum(sizes)
+    plain = [r["id"] for r, n in zip(rows, sizes, strict=True) if not r.get("exact") and n > 0]
+    op: Row = {"op": "shorten"}
+    if mode == "to":
+        typical = statistics.median(n for n in sizes if n > 0) if total > 0 else 1.0
+        op["to"] = round(max(0.5, rng.uniform(0.3, 1.0) * typical), 1)
+    elif mode == "each":
+        op |= {"from": "each", "seconds": round(rng.uniform(0.3, 6.0), 2)}
+    else:
+        op["seconds"] = round(max(0.1, rng.uniform(0.05, 0.6) * total), 2)
+        if mode != "evenly" or rng.random() < 0.5:
+            op["from"] = mode
+    if len(plain) > 2 and rng.random() < 0.2:
+        op["ids"] = rng.sample(plain, rng.randint(1, len(plain) - 1))
+    if rng.random() < 0.06:
+        op["exact"] = True
+    return op
 
 
 # -- the checks -----------------------------------------------------------------------------
@@ -431,7 +471,10 @@ def over_under(bound: str, target: float, got: float) -> tuple[bool, bool]:
 
 
 def one_fit(family: str, seed: int) -> Row:
-    """Run ``fit_to`` of the current ``cutpoint.assistant.ops`` on fit number ``seed``."""
+    """Run ``fit_to`` of the current ``cutpoint.assistant.ops`` on fit number ``seed`` (for a
+    shorten family, a ``shorten``: :func:`one_shorten`)."""
+    if family.startswith("shorten"):
+        return one_shorten(family, seed)
     amounts = importlib.import_module("cutpoint.assistant.amounts")
     ops = importlib.import_module("cutpoint.assistant.ops")
     a = helpers().A
@@ -497,6 +540,226 @@ def one_fit(family: str, seed: int) -> Row:
         "line": res.adjustments[0][:240] if res.adjustments else "",
     }
     return rec
+
+
+def shorten_checks(
+    rows_in: Sequence[Row],
+    edges_in: dict[str, tuple[float, float]],
+    rows_out: Sequence[Row],
+    edges_out: dict[str, tuple[float, float]],
+    op: Row,
+    mode: str,
+) -> dict[str, int]:
+    """Count what a ``shorten`` broke of its own rules (per clip): ``longer``, a clip planned
+    longer than before; ``outward``, an edge stored outside the clip's planned range;
+    ``outside_ids``, a clip ``ids`` does not name changed or removed; ``each_removed``, a clip
+    removed from each (or ``to``); ``to_changed``, a clip at or under ``to`` changed; from the
+    start (end): ``other_edge``, an end (start) moved, and ``past_first``, a clip changed or
+    removed after (before) the one it cut short."""
+    bad = dict.fromkeys(
+        ("longer", "outward", "outside_ids", "each_removed", "to_changed", "other_edge"), 0
+    )
+    bad["past_first"] = 0
+    now = {r["id"]: r for r in rows_out}
+    named = set(op.get("ids") or [r["id"] for r in rows_in])
+    to = op.get("to")
+    order = rows_in if mode != "end" else list(reversed(rows_in))
+    kept_one = False
+    for r in order:
+        rid, (ps, pe) = r["id"], edges_in[r["id"]]
+        new = now.get(rid)
+        size = max(0.0, pe - ps)
+        changed = new is None or any(abs(new[k] - r[k]) > 1e-6 for k in ("start", "end"))
+        if changed and rid not in named:
+            bad["outside_ids"] += 1
+        if new is None:
+            bad["each_removed"] += mode in ("each", "to")
+        else:
+            ns, ne = edges_out[rid]
+            bad["longer"] += max(0.0, ne - ns) > size + 0.05
+            bad["outward"] += new["start"] < min(ps, r["start"]) - 1e-3
+            bad["outward"] += new["end"] > max(pe, r["end"]) + 1e-3
+            if to is not None and size <= to + 1e-6 and changed:
+                bad["to_changed"] += 1
+            # an exact shorten may keep a clip's planned edge where it does not cut
+            ends = (r["end"], pe) if op.get("exact") else (r["end"],)
+            starts = (r["start"], ps) if op.get("exact") else (r["start"],)
+            if mode == "start" and all(abs(new["end"] - x) > 1e-6 for x in ends):
+                bad["other_edge"] += 1
+            if mode == "end" and all(abs(new["start"] - x) > 1e-6 for x in starts):
+                bad["other_edge"] += 1
+        if mode in ("start", "end") and rid in named and not r.get("exact"):
+            if kept_one and changed:
+                bad["past_first"] += 1
+            kept_one = kept_one or (new is not None and changed)
+    return bad
+
+
+def one_shorten(family: str, seed: int) -> Row:
+    """Run a random ``shorten`` (:func:`shorten_op`) of the current ``cutpoint.assistant.ops`` on
+    the edit of fit number ``seed`` of ``rand`` (``shorten``) or ``near`` (``shorten_near``)."""
+    amounts = importlib.import_module("cutpoint.assistant.amounts")
+    ops = importlib.import_module("cutpoint.assistant.ops")
+    a = helpers().A
+    base = "near" if family == "shorten_near" else "rand"
+    rows, cands, said, events, _frac, _bound = (near_world if base == "near" else rand_world)(seed)
+    planner = make_planner(base, said, events)
+    durs = ops.Durations({a: 8000.0}, lambda _p: None)
+    calls = [0, 0]
+    real: Callable[..., dict[str, tuple[float, float]]] = planner.plan
+
+    def counted(rs: Sequence[Row], **kw: Any) -> dict[str, tuple[float, float]]:
+        calls[0] += 1
+        calls[1] += len(rs)
+        return real(rs, **kw)
+
+    planner.plan = counted
+    edges_in = real(rows)
+    op = shorten_op(seed, rows, edges_in)
+    mode = "to" if "to" in op else op.get("from", "evenly")
+    named = set(op.get("ids") or [r["id"] for r in rows])
+    sizes = {
+        r["id"]: max(0.0, e - s)
+        for r, (s, e) in zip(rows, (edges_in[r["id"]] for r in rows), strict=True)
+    }
+    open_ = [
+        r["id"] for r in rows if r["id"] in named and not r.get("exact") and sizes[r["id"]] > 0
+    ]
+    # what each clip is asked to give, from each clip or to a length: those that can
+    if mode == "each":
+        asks = {i: op["seconds"] for i in open_ if sizes[i] >= op["seconds"] + 0.1}
+    elif mode == "to":
+        asks = {i: sizes[i] - op["to"] for i in open_ if sizes[i] - op["to"] > 0.05}
+    else:
+        asks = {}
+    asked = sum(asks.values()) if mode in ("each", "to") else op["seconds"]
+    before = sum(sizes.values())
+    rec: Row = {
+        "seed": seed,
+        "family": family,
+        "mode": mode,
+        "op": op,
+        "n": len(rows),
+        "before": round(before, 2),
+        "asked": round(asked, 3),
+        "clips_asked": len(asks),
+    }
+    t0 = time.perf_counter()
+    res = ops.apply_ops(rows, [op], cands, durs, planner=planner)
+    rec |= {"t": round(time.perf_counter() - t0, 4), "plans": calls[0], "planned_rows": calls[1]}
+    if res.error:
+        rec["error"] = res.error[:200]
+        return rec
+    edges_out = real(res.after)
+    sp = amounts.edit_map(res.after, edges_out)
+    got = before - (sp[-1][1] if sp else 0.0)
+    lost = {
+        r["id"]: sizes[r["id"]] - max(0.0, edges_out[r["id"]][1] - edges_out[r["id"]][0])
+        for r in res.after
+        if r["id"] in sizes
+    }
+    hit = [i for i, x in asks.items() if abs(lost.get(i, 0.0) - x) <= tolerance(x) + 0.01]
+    if mode in ("each", "to"):
+        ok = len(hit) == len(asks)
+    else:
+        ok = abs(got - asked) <= tolerance(asked) + 0.01
+    bad = violations(rows, edges_in, res.after, planner)
+    bad |= shorten_checks(rows, edges_in, res.after, edges_out, op, mode)
+    if op.get("exact"):  # cut where the amount says, words and spans or not
+        for k in ("word", "span", "span_dialogue", "span_event"):
+            bad[k] = 0
+    rec |= {
+        "got": round(got, 4),
+        "landed": ok,
+        "clips_landed": len(hit),
+        "removed": len([r for r in rows if r["id"] not in {x["id"] for x in res.after}]),
+        "bad": bad,
+        **evenness(rows, edges_in, res.after, edges_out),
+        "line": res.adjustments[0][:240] if res.adjustments else "",
+    }
+    return rec
+
+
+# what a shorten may not do (counted in fits), and what is only shown
+SHORTEN_BROKEN = (
+    "exact", "exact_removed", "word", "span_dialogue", "span_event", "dropped_dialogue",
+    "shared_split", "longer", "outward", "outside_ids", "each_removed", "to_changed",
+    "other_edge", "past_first",
+)  # fmt: skip
+SHORTEN_SHOWN = ("sticky", "dropped_event")
+
+
+def summarize_shorten(recs: Sequence[Row]) -> dict[str, Any]:
+    """The figures of one set of shortens, as plain numbers."""
+    ok = [r for r in recs if "got" in r]
+    hit = [r for r in ok if r["landed"]]
+    plans = [r["plans"] for r in recs]
+    secs = [r["t"] for r in recs]
+    return {
+        "fits": len(recs),
+        "errors": len(recs) - len(ok),
+        "landed": len(hit),
+        # as D2 has it: no whole dialogue stretch cut out of a clip that stays, none split
+        "landed_d2": sum(
+            r["bad"]["dropped_dialogue"] == 0 and r["bad"]["shared_split"] == 0 for r in hit
+        ),
+        "clips_asked": sum(r["clips_asked"] for r in ok),
+        "clips_landed": sum(r["clips_landed"] for r in ok),
+        "mean_abs_miss_s": round(statistics.mean(abs(r["got"] - r["asked"]) for r in ok), 3)
+        if ok
+        else None,
+        "removed_mean": round(statistics.mean(r["removed"] for r in ok), 3) if ok else None,
+        "under_2s": sum(r["min_left"] is not None and r["min_left"] < 2.0 for r in ok),
+        "bad_fits": {k: sum(r["bad"][k] > 0 for r in ok) for k in SHORTEN_BROKEN + SHORTEN_SHOWN},
+        "time_total_s": round(sum(secs), 1),
+        "time_max_s": round(max(secs), 2) if secs else None,
+        "plans_median": statistics.median(plans) if plans else None,
+        "plans_max": max(plans) if plans else None,
+        "planned_rows_total": sum(r["planned_rows"] for r in recs),
+    }
+
+
+def table_shorten(by_mode: dict[str, dict[str, Any]]) -> str:
+    """The shorten sets by mode, one column each, as a markdown table."""
+    names = list(by_mode)
+
+    def fits_with(key: str) -> Callable[[dict[str, Any]], Any]:
+        return lambda s: s["bad_fits"][key]
+
+    rows: list[tuple[str, Callable[[dict[str, Any]], Any]]] = [
+        ("fits", lambda s: s["fits"]),
+        ("errors (nothing cut)", lambda s: s["errors"]),
+        ("landed", lambda s: pct(s["landed"], s["fits"])),
+        ("landed without cutting dialogue out", lambda s: pct(s["landed_d2"], s["fits"])),
+        (
+            "clips that gave their amount (each, to)",
+            lambda s: pct(s["clips_landed"], s["clips_asked"]),
+        ),
+        ("mean abs(got - asked) s", lambda s: s["mean_abs_miss_s"]),
+        ("mean clips removed", lambda s: s["removed_mean"]),
+        ("fits that leave a shortened clip under 2 s", lambda s: s["under_2s"]),
+        *((f"broken: {k}", fits_with(k)) for k in SHORTEN_BROKEN),
+        *((f"shown: {k}", fits_with(k)) for k in SHORTEN_SHOWN),
+        ("time total s", lambda s: f"{s['time_total_s']:.1f}"),
+        ("time max s", lambda s: f"{s['time_max_s']:.2f}" if s["fits"] else "-"),
+        (
+            "plan calls median / max",
+            lambda s: f"{s['plans_median']} / {s['plans_max']}" if s["fits"] else "-",
+        ),
+        ("rows planned, total", lambda s: s["planned_rows_total"]),
+    ]
+    lines = ["### Shortens by mode", "", "| | " + " | ".join(names) + " |"]
+    lines.append("|---" * (len(names) + 1) + "|")
+    for name, get in rows:
+        lines.append(f"| {name} | " + " | ".join(str(get(by_mode[m])) for m in names) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def report_shorten(recs: Sequence[Row]) -> tuple[str, dict[str, Any]]:
+    """The shorten table and the summaries behind it, by mode and for all."""
+    by_mode = {m: summarize_shorten([r for r in recs if r["mode"] == m]) for m in MODES}
+    by_mode["all"] = summarize_shorten(recs)
+    return table_shorten(by_mode), by_mode
 
 
 # -- the tables -----------------------------------------------------------------------------
@@ -658,7 +921,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         recs.append(one_fit(args.family, s))
         if len(recs) % PROGRESS_EVERY == 0:
             print(f"fit_eval: {len(recs)} of {args.n} fits", file=sys.stderr, flush=True)
-    text, summary = report(recs)
+    text, summary = (report_shorten if args.family.startswith("shorten") else report)(recs)
     print(f"fit_eval: family {args.family}, seeds {args.seed} to {args.seed + args.n - 1}\n")
     print(text)
     if args.json:

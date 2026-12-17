@@ -20,6 +20,7 @@ from test_assistant_cut_range import (
     snapped_within_the_bound,
     world,
 )
+from test_assistant_tighten import Planner, word
 
 SHORT = re.compile(r"; (clips? [\d, and]+) came [\d.]+ s short in all")
 BY = re.compile(r" by ([\d.]+) s(?: in all)?[ ,(]")
@@ -192,3 +193,43 @@ def test_shorten_ids_scopes_the_clips_it_shortens() -> None:
 )
 def test_shorten_to_and_ids_errors(op: dict, error: str) -> None:
     assert shorten_to(**op).error == f"op 1 (shorten): {error}"
+
+
+@pytest.mark.parametrize(
+    "op",
+    [{"seconds": 5}, {"seconds": 5, "from": "start"}, {"seconds": 5, "from": "each"}, {"to": 25}],
+    ids=["evenly", "start", "each", "to"],
+)
+def test_a_shorten_never_cuts_a_whole_dialogue_stretch_out_of_a_clip_that_stays(op: dict) -> None:
+    """D2 (step 2b): a clip 20-50 s plays the stretch 21-24 s whole; its end lies in a stretch
+    that runs past it. Main cut the start to 25 s, leaving the stretch out of a clip that stays;
+    the menus cut only before the stretch, give less, and say what kept the rest."""
+    talk = [word(15.0 + 0.5 * k, 15.4 + 0.5 * k) for k in range(90)]
+    planner = Planner({A: talk}, {A: [(21.0, 24.0, "dialogue"), (35.0, 55.0, "dialogue")]})
+    rows = [{"id": "c", "source": A, "start": 20.0, "end": 50.0, "label": "c"}]
+    durations = ops.Durations({A: 2000.0}, lambda _p: None)
+    out = ops.apply_ops(rows, [{"op": "shorten", **op}], [], durations, planner=planner)
+    assert out.error is None and out.after is not None, out.error
+    (row,) = out.after
+    assert row["start"] <= 21.0 and row["end"] == 50.0, row
+    assert "the rest would cut into a dialogue stretch" in out.adjustments[0], out.adjustments
+
+
+def test_a_shorten_from_the_start_keeps_a_stretch_across_touching_clips_in_one_piece() -> None:
+    """Touching clips (step 2b, as #1995): A (20-38 s) and B (38-56 s) share the stretch 36-40 s.
+    Shortening the opening by A's 18 s removed A alone on main, splitting the stretch; A goes
+    only with B, so A's start is cut instead, short of the stretch."""
+    talk = [word(15.0 + 0.5 * k, 15.4 + 0.5 * k) for k in range(90)]
+    planner = Planner({A: talk}, {A: [(36.0, 40.0, "dialogue")]})
+    rows = [
+        {"id": "A", "source": A, "start": 20.0, "end": 38.0, "label": "A"},
+        {"id": "B", "source": A, "start": 38.0, "end": 56.0, "label": "B"},
+    ]
+    durations = ops.Durations({A: 2000.0}, lambda _p: None)
+    op = {"op": "shorten", "seconds": 18, "from": "start"}
+    out = ops.apply_ops(rows, [op], [], durations, planner=planner)
+    assert out.error is None and out.after is not None, out.error
+    got = {r["id"]: r for r in out.after}
+    assert set(got) == {"A", "B"}
+    assert 20.0 < got["A"]["start"] <= 36.0 and got["A"]["end"] == 38.0
+    assert got["B"] == rows[1]
