@@ -199,7 +199,8 @@ def _stand_ins(tmp_path: Path, report: str, rc: int = 0) -> Path:
     bin_dir.mkdir()
     log = tmp_path / "log"
     (bin_dir / "cutpoint").write_text(
-        f"#!/bin/sh\necho \"cutpoint $*\" >> '{log.as_posix()}'\necho '{report}'\nexit {rc}\n"
+        f"#!/bin/sh\n[ \"$1\" = --version ] && echo 'cutpoint 0.7.0' && exit 0\n"
+        f"echo \"cutpoint $*\" >> '{log.as_posix()}'\necho '{report}'\nexit {rc}\n"
     )
     (bin_dir / "apt-get").write_text(f"#!/bin/sh\necho \"apt-get $*\" >> '{log.as_posix()}'\n")
     (bin_dir / "sudo").write_text('#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n')
@@ -252,6 +253,27 @@ def test_sh_linux_with_a_tested_build_never_uses_the_package_manager(functions, 
     assert res.returncode == 0, res.stderr
     assert "cutpoint setup --only ffmpeg --json" in log
     assert "apt-get" not in log
+
+
+@pytest.mark.skipif(SH is None, reason="no sh")
+def test_sh_linux_a_warning_with_no_files_is_not_a_missing_build(functions, tmp_path):
+    report = HAS_BUILD.replace('"outputs"', '"warnings": [{"files": []}], "outputs"')
+    _stand_ins(tmp_path, report)
+    res, log = _install_ffmpeg_sh(functions, tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert "apt-get" not in log
+
+
+@pytest.mark.skipif(SH is None, reason="no sh")
+def test_sh_linux_a_cutpoint_without_the_ffmpeg_component_uses_the_package_manager(
+    functions, tmp_path
+):
+    """Cutpoint 0.4.0 to 0.7.0 refuses ``setup --only ffmpeg`` (exit 2)."""
+    _stand_ins(tmp_path, "", rc=2)
+    res, log = _install_ffmpeg_sh(functions, tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert "apt-get install -y ffmpeg" in log
+    assert "cutpoint 0.7.0 has no tested build to install" in res.stdout
 
 
 @pytest.mark.skipif(SH is None, reason="no sh")
@@ -384,7 +406,9 @@ def _ps_install_ffmpeg(
     Invoke-Run (it prints the command instead of running winget)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "cutpoint.cmd").write_text(f"@echo off\r\necho {report}\r\nexit /b {rc}\r\n")
+    (bin_dir / "cutpoint.cmd").write_text(
+        f'@echo off\r\nif "%1"=="--version" (echo cutpoint 0.7.0& exit /b 0)\r\necho {report}\r\nexit /b {rc}\r\n'
+    )
     (bin_dir / "winget.cmd").write_text("@exit /b 0\r\n")
     if user_ffmpeg:
         (tmp_path / "ffmpeg.exe").write_text("")
@@ -466,3 +490,21 @@ def test_ps1_no_ffmpeg_skips_both_paths(tmp_path, shell):
     assert "skipped (-NoFfmpeg)" in out
     assert "cutpoint setup" not in out.replace("Later: cutpoint setup", "")
     assert "winget" not in out
+
+
+@pytest.mark.skipif(not _SHELLS, reason="needs PowerShell on Windows")
+@pytest.mark.parametrize("shell", _SHELLS, ids=lambda p: Path(p).stem)
+def test_ps1_a_warning_with_no_files_is_not_a_missing_build(tmp_path, shell):
+    report = PS_HAS_BUILD.replace('"outputs"', '"warnings": [{"files": []}]^, "outputs"')
+    out = _ps_install_ffmpeg(shell, tmp_path, report)
+    assert "+ cutpoint setup --only ffmpeg --json" in out, out
+    assert "winget" not in out
+
+
+@pytest.mark.skipif(not _SHELLS, reason="needs PowerShell on Windows")
+@pytest.mark.parametrize("shell", _SHELLS, ids=lambda p: Path(p).stem)
+def test_ps1_a_cutpoint_without_the_ffmpeg_component_uses_winget(tmp_path, shell):
+    """Cutpoint 0.4.0 to 0.7.0 refuses ``setup --only ffmpeg`` (exit 2)."""
+    out = _ps_install_ffmpeg(shell, tmp_path, "usage: cutpoint setup", rc=2)
+    assert "cutpoint 0.7.0 has no tested build to install" in out, out
+    assert "+ winget install --id Gyan.FFmpeg -e" in out, out

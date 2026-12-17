@@ -569,12 +569,20 @@ install_ffmpeg() {
     return 0
   fi
   show_cmd cutpoint setup --only ffmpeg --json
-  if ! if_out=$(cutpoint setup --only ffmpeg --json); then
+  if_rc=0
+  if_out=$(cutpoint setup --only ffmpeg --json) || if_rc=$?
+  if [ "$if_rc" = 2 ]; then
+    # Cutpoint 0.4.0 to 0.7.0 has no ffmpeg component: the command line is refused (exit 2).
+    say "ffmpeg: $(cutpoint --version 2>&1 | head -n 1) has no tested build to install; using the old way."
+    install_ffmpeg_old_way
+    return 0
+  elif [ "$if_rc" != 0 ]; then
     warn "cutpoint setup --only ffmpeg failed; run it again later."
     return 0
   fi
+  # The ffmpeg entry itself (a warning can carry "files": [] too).
   case "$if_out" in
-    *'"files": []'*) install_ffmpeg_old_way ;;
+    *'"ffmpeg": {"files": []}'*) install_ffmpeg_old_way ;;
   esac
 }
 

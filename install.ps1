@@ -516,11 +516,19 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
             return
         }
         $report = ((& cutpoint setup --only ffmpeg --json | ForEach-Object { "$_" }) -join "`n")
+        if ($LASTEXITCODE -eq 2) {
+            # Cutpoint 0.4.0 to 0.7.0 has no ffmpeg component: the command line is refused (exit 2).
+            $ver = [string]((& cutpoint --version 2>&1 | Select-Object -First 1))
+            Say "ffmpeg: $ver has no tested build to install; using the old way."
+            Install-FfmpegOldWay
+            return
+        }
         if ($LASTEXITCODE -ne 0) {
             Warn "cutpoint setup --only ffmpeg failed; run it again later."
             return
         }
-        if ($report -match '"files": \[\]') { Install-FfmpegOldWay }
+        # The ffmpeg entry itself (a warning can carry "files": [] too).
+        if ($report -match '"ffmpeg": \{"files": \[\]\}') { Install-FfmpegOldWay }
     }
 
     # ------------------------------------------------------------ uv
