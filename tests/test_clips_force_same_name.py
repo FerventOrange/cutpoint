@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 
 import test_case_blind_folder
-from conftest import write
-from cutpoint import clips, config, extend, folders, planning, sources
+from conftest import stamp_manifest, write
+from cutpoint import clips, config, extend, folders, movefile, planning, sources
 from export_helpers import install_fake_export
 from test_case_blind_folder import (
     RUNS,
@@ -58,6 +58,14 @@ def _old_clips(project: Path) -> Path:
     write(out / "002_b.mp4", "old")
     _listed(out, "002_b.mp4")
     return out
+
+
+NOT_OURS = "cannot tell that they are its own"  # the swap, for a manifest that is not as recorded
+
+
+def _refused(name: str) -> str:
+    """What the swap's error says for a file of the user's at ``name`` (any spelling)."""
+    return NOT_OURS if name.lower() == "manifest.json" else f"(?i)Cannot replace {re.escape(name)}"
 
 
 def _once(encoded, action) -> None:
@@ -282,7 +290,7 @@ def test_what_appears_during_the_export_is_kept_and_so_are_the_clips(
     encoded.names.clear()
     mine = out / name if kind == "file" else out / name / "mine.txt"
     _once(encoded, lambda: write(mine, "mine"))
-    with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} in"):
+    with pytest.raises(FileExistsError, match=_refused(name)):
         RUNS[run](project)
     assert mine.read_text(encoding="utf-8") == "mine"
     assert sorted(p.name for p in out.iterdir()) == sorted([name, "notes.txt"])
@@ -317,7 +325,7 @@ def test_what_takes_the_place_of_a_listed_file_is_kept(project, encoded, name, k
         write(mine, "something of mine")
 
     _once(encoded, swap)
-    with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} in"):
+    with pytest.raises(FileExistsError, match=_refused(name)):
         _clips(project)
     assert mine.read_text(encoding="utf-8") == "something of mine"
     assert (folders.resume_path(out) / "001_a.mp4").is_file()
@@ -498,7 +506,11 @@ def test_in_place_a_file_in_another_case_stops_every_run(
 
 @pytest.mark.parametrize("run", BOTH)
 @pytest.mark.parametrize("also", [None, "001_a.mp4"])
-def test_a_manifest_edited_during_the_run_stops_only_that_run(project, encoded, two, run, also):
+def test_a_manifest_edited_during_the_run_is_the_users_and_stops_the_run(
+    project, encoded, two, run, also
+):
+    """Not as Cutpoint recorded it: nothing in the folder is provably its own, so nothing is
+    replaced; renamed as the error says, the folder is kept and nothing is encoded again."""
     if run == "extend":
         _other_clips(project)
         encoded.names.clear()
@@ -511,18 +523,17 @@ def test_a_manifest_edited_during_the_run_stops_only_that_run(project, encoded, 
             _put(two / also)
 
     _once(encoded, edit)
-    with pytest.raises(FileExistsError, match=r"manifest\.json in .* run again") as err:
+    with pytest.raises(FileExistsError, match=rf"{NOT_OURS}.*Rename the folder"):
         BOTH[run](project)
-    assert json.loads(manifest.read_bytes())["note"] == "mine"
-    assert ("Move or rename 001_a.mp4." in str(err.value)) == bool(also)
-    assert "Move or rename it" not in str(err.value)
-    if also:
-        (two / also).rename(project / "moved")
+    assert manifest.read_text(encoding="utf-8") == edited
+    assert not also or (two / also).read_text(encoding="utf-8") == "something of mine"
+    if run == "in place":  # its input is that folder
+        return
+    two.rename(project / "mine")
     BOTH[run](project)
     assert encoded.names == ["001_a.mp4", "002_b.mp4"]
     assert _names(two) == TWO
-    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
-    assert ("note" in json.loads(manifest.read_bytes())) == (run == "in place")
+    assert json.loads((project / "mine" / "manifest.json").read_bytes())["note"] == "mine"
 
 
 @pytest.mark.parametrize("run", BOTH)
@@ -531,15 +542,16 @@ def test_a_foreign_manifest_put_there_during_the_run_is_never_replaced(project, 
         _other_clips(project)
         encoded.names.clear()
     manifest = two / "manifest.json"
-    own = manifest.read_bytes()
+    own, own_stat = manifest.read_bytes(), manifest.stat()
     foreign = json.dumps({"generator": "other", "format": {}, "clips": []})
     _once(encoded, lambda: _put(manifest, foreign))
-    with pytest.raises(FileExistsError, match="put Cutpoint's back first"):
+    with pytest.raises(FileExistsError, match=NOT_OURS):
         BOTH[run](project)
     with pytest.raises((FileExistsError, ValueError), match=r"manifest\.json"):
         BOTH[run](project)
     assert manifest.read_text(encoding="utf-8") == foreign
-    manifest.write_bytes(own)  # what the error says to do
+    manifest.write_bytes(own)  # Cutpoint's put back, with its time (as cp -p does)
+    os.utime(manifest, ns=(own_stat.st_atime_ns, own_stat.st_mtime_ns))
     BOTH[run](project)
     assert encoded.names == ["001_a.mp4", "002_b.mp4"]
     assert _names(two) == TWO
@@ -548,9 +560,11 @@ def test_a_foreign_manifest_put_there_during_the_run_is_never_replaced(project, 
 def test_a_manifest_that_appears_where_there_was_none_stays_refused(project, encoded):
     out = project / "clips"
     write(out / "notes.txt", "notes")
-    _once(encoded, lambda: _listed(out, "009_z.mp4"))  # it looks like cutpoint's
-    for _ in range(2):
-        with pytest.raises(FileExistsError, match=r"Cannot replace manifest\.json .*Move or ren"):
+    manifest = {"generator": planning.MANIFEST_GENERATOR, "clips": [{"file": "009_z.mp4"}]}
+    # it looks like cutpoint's, but without the stamps Cutpoint writes
+    _once(encoded, lambda: write(out / "manifest.json", json.dumps(manifest)))
+    for _ in range(2):  # the second run is stopped before its export, as it was refused
+        with pytest.raises(FileExistsError, match=rf"{NOT_OURS}|Cannot replace manifest\.json"):
             _clips(project)
         assert "009_z.mp4" in (out / "manifest.json").read_text(encoding="utf-8")
     (out / "manifest.json").rename(project / "moved")
@@ -615,7 +629,7 @@ def test_a_file_in_another_case_added_where_path_key_folds_is_kept(
     blind(out)
     monkeypatch.setattr(config, "folds_case", lambda _folder: True)
     _once(encoded, lambda: write(out / name, "mine"))
-    with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} in"):
+    with pytest.raises(FileExistsError, match=_refused(name)):
         _clips(project)
     assert _files(out) == {name: b"mine", "notes.txt": b"notes"}
     assert (folders.resume_path(out) / "001_a.mp4").is_file()
@@ -667,7 +681,7 @@ def _kill(m: pytest.MonkeyPatch) -> None:
         raise Killed
 
     m.setattr(folders, "_keep_for_resume", dead)
-    m.setattr(folders, "_restore", dead)
+    m.setattr(folders, "_roll_back", dead)
     m.setattr(folders.shutil, "rmtree", dead)
     raise Killed
 
@@ -740,11 +754,13 @@ def test_a_stopped_run_without_a_swap_leaves_nothing_behind(project, encoded, tw
     assert _names(two) == TWO
 
 
-def test_a_file_swapped_after_the_run_was_stopped_is_replaced(project, encoded, two):
+def test_a_file_swapped_after_the_run_was_stopped_is_kept(project, encoded, two):
+    """Not as Cutpoint recorded it, so it is the user's (it was replaced before step 3)."""
     _stopped(encoded, lambda: _clips(project), "ctrl+c", 1)
     _put(two / "001_a.mp4")
-    _clips(project)
-    assert (two / "001_a.mp4").read_bytes() == b"new"
+    with pytest.raises(FileExistsError, match=r"001_a\.mp4.*it is yours"):
+        _clips(project)
+    assert (two / "001_a.mp4").read_text(encoding="utf-8") == "something of mine"
 
 
 @pytest.mark.parametrize("stop", STOPS)
@@ -788,15 +804,18 @@ def test_a_stopped_run_with_another_plan_passes_the_name_on(project, encoded, tw
 
 @pytest.mark.parametrize("run", BOTH)
 @pytest.mark.parametrize("stop", STOPS)
-def test_a_manifest_edited_during_a_stopped_run_stops_no_other(project, encoded, two, run, stop):
+def test_a_manifest_edited_during_a_stopped_run_stops_the_next_one(
+    project, encoded, two, run, stop
+):
     if run == "extend":
         _other_clips(project)
         encoded.names.clear()
     manifest = two / "manifest.json"
     edited = json.dumps(json.loads(manifest.read_bytes()) | {"note": "mine"}) + "\n" * 50
     _stopped(encoded, lambda: BOTH[run](project), stop, 1, lambda: _put(manifest, edited))
-    BOTH[run](project)
-    assert encoded.names == ["001_a.mp4", "002_b.mp4"]
+    with pytest.raises(FileExistsError, match=NOT_OURS):
+        BOTH[run](project)
+    assert manifest.read_text(encoding="utf-8") == edited
     assert _names(two) == TWO
 
 
@@ -852,6 +871,7 @@ def test_a_kill_at_any_step_never_refuses_cutpoints_own_files(project, encoded, 
     while True:
         for f in two.iterdir():  # else the new clips have the size and time of the old ones
             os.utime(f, ns=(10**18, 10**18))
+        stamp_manifest(two)  # as recorded again: still Cutpoint's
         if older:
             # a file of the user's was in the way, and was moved: its name is passed on
             _stopped(encoded, lambda: BOTH[run](project), "ctrl+c", 1, lambda: _put(srt))
@@ -870,6 +890,7 @@ def test_a_kill_at_any_step_never_refuses_cutpoints_own_files(project, encoded, 
 
             for op in ("replace", "rename", "unlink", "mkdir", "rmdir"):
                 m.setattr(Path, op, counted(getattr(Path, op)))
+            m.setattr(movefile, "_rename_new", counted(movefile._rename_new))
             m.setattr(folders.shutil, "rmtree", counted(shutil.rmtree))
             try:
                 BOTH[run](project)

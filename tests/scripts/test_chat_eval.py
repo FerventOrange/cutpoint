@@ -263,7 +263,7 @@ def test_evaluate_fails_a_turn_that_did_not_finish() -> None:
 # -- cases and fixtures ---------------------------------------------------------------------------
 def test_cases_file_is_valid_and_covers_every_group() -> None:
     cases = ce.load_cases()
-    assert 50 <= len(cases) <= 110
+    assert 50 <= len(cases) <= 125
     groups = {c["group"] for c in cases}
     assert groups >= {
         "kill_credit",
@@ -277,6 +277,7 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
         "output",
         "color",
         "answer",
+        "best_talk",
     }
     output = [c for c in cases if c["group"] == "output"]
     assert output and all("set_output" in c["tags"] for c in output)
@@ -284,6 +285,10 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
     assert color and all("color" in c["tags"] for c in color)
     scalpel = [c for c in cases if c["group"] == "scalpel"]
     assert scalpel and all("scalpel" in c["tags"] for c in scalpel)
+    for c in cases:  # the themed and the plain requests want the tool, the controls forbid it
+        if c["group"] == "best_talk":
+            want = "tools_forbidden" if "control" in c["tags"] else "tools_required"
+            assert want in c["expect"], c["id"]
     for c in scalpel:  # a planned op's case is xfail (and every xfail cites an issue)
         planned = not set(c["expect"].get("ops_required", [])) <= set(ops.OPS)
         assert planned <= bool(c.get("xfail")), c["id"]

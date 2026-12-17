@@ -359,11 +359,12 @@ asks again; see [AI Chat](commands.md#ai-chat)), and Other model… takes any ot
   host has its port when that is not the scheme's default); the AI Chat tab adds them. An entry without the `assistant-v3:` prefix (including `assistant-v2:`), saved by an earlier version
   under a shorter description, no longer counts, and AI Chat asks again. Version 3 names the whole
   transcripts that `cutpoint analyze` sends to a hosted chat model (or an Ollama on another machine) for
-  its [dialogue reader](commands.md#dialogue-reader); without it that step is skipped with a
+  its [dialogue reader](commands.md#dialogue-reader), and that AI Chat sends when you ask it to choose
+  by [what is said](commands.md#ai-chat); without it the `analyze` step is skipped with a
   `chat_consent_needed` warning.
   The assistant gets analysis results (moment labels, scores and detection signals,
   vision descriptions, transcript snippets, file names without paths, times) and your messages, and
-  whole transcripts (the dialogue reader sends them during `analyze`); frames only when you allow them for a project; never video or audio.
+  whole transcripts (sent by the dialogue reader during `analyze`, and when you ask the chat to choose by what is said); frames only when you allow them for a project; never video or audio.
   This consent never covers the [Vision role](#vision_assistant), which has its own.
   Remove an entry to be asked again. A provider is local when its host is `localhost` or a
   loopback address, except on the port of the [`cutpoint proxy`](commands.md#proxy) (the running
@@ -371,11 +372,14 @@ asks again; see [AI Chat](commands.md#ai-chat)), and Other model… takes any ot
   is hosted.
 - `read_intent`: `true` (default) or `false`. With `true`, AI Chat first asks its own model what
   your message asks for (the length of the whole video, an edit, advice, a removal, clearing the
-  sequence, a mix of kinds, dialogue), as a small JSON answer, so a message in any language gets
+  sequence, a mix of kinds, dialogue, clips chosen by what is said), as a small JSON answer, so a message in any language gets
   the length target, the nudges and the mix that English wording gets. It is one short extra
   request per message to the same provider and model (only your message, which the chat sends
-  anyway; the same consent), given up after 25 s for Ollama on this machine and 15 s for
-  other models (hosted or another machine), and asked at temperature 0 where the provider takes
+  anyway; the same consent), and a second one when the message adds clips about a subject (one
+  particular thing, or more about it). The two together are given up after 25 s for Ollama on this
+  machine and 15 s for other models (hosted or another machine); when only the second one is not
+  answered by then, or fails, the first answer is used without it (and asked again next time). Both
+  are asked at temperature 0 where the provider takes
   it (not through the subscription providers). The English rules still read every message and
   win where they find something; the model only fills in what they did not, gives no length where
   English rules set every time in the message aside as no length of the video (a place, a change, a

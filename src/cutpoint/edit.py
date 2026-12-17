@@ -263,6 +263,8 @@ def _edit_targets(
     kept = keep_clips and runstate.clips_kept(project, clips_dir)
     if keep_clips and clips_dir.exists() and any(clips_dir.iterdir()) and not (force or kept):
         raise FileExistsError(f"{clips_dir} is not empty; {runstate.force_hint()}")
+    if keep_clips and not kept:  # its manifest.json is replaced: it must be Cutpoint's
+        folders.check_own_files(clips_dir)
     return _EditTargets(videos, clips_dir, final_name, named, named_srt, kept)
 
 

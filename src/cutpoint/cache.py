@@ -652,13 +652,15 @@ def host_tag() -> str:
     return f"{zlib.crc32(socket.gethostname().encode('utf-8', 'replace')):08x}"
 
 
-def sweep_stale_tmp(path: Path) -> None:
+def sweep_stale_tmp(path: Path, *, partial: bool = True) -> None:
     """Remove the temp files of :func:`atomic_path` for ``path`` that runs which are gone left
     behind (a hard kill cannot clean up): names tagged with the process id and computer, and
     only those of dead processes of this computer; a live process's stay, and so do those of
-    another computer. Also the ``<name>.partial`` of older versions."""
-    with contextlib.suppress(OSError):
-        path.with_name(path.name + ".partial").unlink(missing_ok=True)
+    another computer. Also the ``<name>.partial`` of older versions, unless ``partial`` is
+    False (in a folder of the user's that name may be theirs)."""
+    if partial:
+        with contextlib.suppress(OSError):
+            path.with_name(path.name + ".partial").unlink(missing_ok=True)
     for tmp in path.parent.glob(f"{glob.escape(path.name)}.*.tmp"):
         fields = tmp.name[len(path.name) + 1 :].split(".")
         try:

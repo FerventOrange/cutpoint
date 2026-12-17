@@ -763,7 +763,12 @@ def _replace_set(
     # a clip whose source has no cached transcript gets no .srt (srt.ClipSubtitles.write), so
     # a folder named like one is no reason to stop the run
     no_srt = {p.name for p in job.plans if words(p.entry["source"]) is None}
-    return replace_plan(out_dir, names, sources, clip_sources=job.all_sources, no_srt=no_srt)
+    plan = replace_plan(out_dir, names, sources, clip_sources=job.all_sources, no_srt=no_srt)
+    # what the swap would refuse, before any encoding
+    srts = [Path(n).with_suffix(".srt").name for n in names if n not in no_srt]
+    srts = [n for n in srts if path_key(n, out_dir) not in plan.protected_srts]
+    folders.check_own_files(out_dir, [*names, *srts])
+    return plan
 
 
 def _render(

@@ -44,6 +44,9 @@ from cutpoint.assistant.intent_reader import (
     INTENT_VERSION,
     JSON_ONLY,
     LOCAL_DEADLINE_S,
+    ONE_JSON_ONLY,
+    ONE_PROMPT,
+    ONE_SCHEMA,
     PROMPT,
     SCHEMA,
     IntentReader,
@@ -151,6 +154,30 @@ PARSED = [
     (answer(pauses="every_pause"), Intent(every_pause=True)),
     (answer(output=True, edit=True), Intent(output=True, edit=True)),
     (answer(rename=True), Intent(renames=True)),
+    # new or added clips of a topic or of the talk are best_talk's, an edit whatever the flags say
+    (answer(subject="x", subject_is="topic", clips="new"), Intent(edit=True, by_talk="new")),
+    (answer(subject_is="talk", clips="add", advice=True), Intent(edit=True, by_talk="add")),
+    (
+        answer(subject_is="topic", clips="new", target_seconds=120),
+        Intent(120, edit=True, by_talk="new"),
+    ),
+    # ... what else the message asks for stays read (a second request was lost)
+    (
+        answer(subject_is="topic", clips="new", output=True, color=True, rename=True),
+        Intent(edit=True, output=True, color=True, renames=True, by_talk="new"),
+    ),
+    (
+        answer(subject_is="topic", clips="add", remove=True, pauses="every_pause"),
+        Intent(edit=True, remove=True, every_pause=True, by_talk="add"),
+    ),
+    # ... not what one has to see, how good the clips are, one thing pointed at, or a choice of
+    # the clips already there
+    (answer(subject_is="event", clips="new"), Intent()),
+    (answer(subject_is="quality", clips="new", target_seconds=120), Intent(120)),
+    (answer(subject_is="none", clips="new"), Intent()),
+    (answer(subject_is="topic", clips="add_one", edit=True), Intent(edit=True)),
+    (answer(subject_is="topic", clips="kept", edit=True), Intent(edit=True)),
+    (answer(subject_is="topic", clips="none", advice=True), Intent(advice=True)),
     # a shorter or longer length with no amount (#1833)
     (answer(length_direction="shorter", edit=True), Intent(edit=True, shorter=True)),
     (answer(length_direction="longer"), Intent(longer=True)),
@@ -213,14 +240,15 @@ def test_a_field_left_out_is_unread_not_a_failed_reading(name: str) -> None:
     """A hosted model without a schema may drop a field: the reading stands, the field is
     marked unread for the merge (#1787)."""
     got = parse(without(name))
-    assert got is not None and got.unread == tuple(sorted({name, *NULLS}))
+    also = {"by_talk"} if name in ("subject_is", "clips") else set()  # the role read from both
+    assert got is not None and got.unread == tuple(sorted({name, *NULLS, *also}))
     assert parse(answer()) == Intent(unread=NULLS)
     json.dumps(dataclasses.asdict(got))  # the evals write intents as JSON
 
 
 def test_a_reply_of_only_the_version_reads_nothing() -> None:
     got = parse({"v": INTENT_VERSION})
-    assert got is not None and got.unread == tuple(sorted(intent_reader.FIELDS[1:]))
+    assert got is not None and got.unread == tuple(sorted((*intent_reader.FIELDS[1:], "by_talk")))
     regex = Intent.from_regex("make it vertical, about 2 minutes")
     assert intent.merge(regex, got) == regex
 
@@ -241,6 +269,9 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "range_to",
         "pauses",
         *FLAGS,
+        "subject",
+        "subject_is",
+        "clips",
     }
     assert set(SCHEMA["required"]) == set(SCHEMA["properties"]) == want
     assert {"output", "rename"} <= set(FLAGS)
@@ -250,7 +281,9 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
     assert props["range_action"]["enum"] == ["none", "keep", "cut"]
     assert props["pauses"]["enum"] == ["none", "dead_air", "every_pause"]
     assert props["length_direction"]["enum"] == ["none", "shorter", "longer"]
-    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 6
+    assert props["subject_is"]["enum"] == ["none", "topic", "talk", "event", "quality"]
+    assert props["clips"]["enum"] == ["none", "new", "add", "add_one", "kept"]
+    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 8
     assert SCHEMA["additionalProperties"] is False
 
 
@@ -356,6 +389,21 @@ MERGED = [
     (Intent(), Intent(output=True), Intent(output=True)),
     # the roles: the model's value stands, its "none" too (#1787)
     (Intent(renames=True), Intent(), Intent()),
+    (Intent(), Intent(by_talk="new"), Intent(by_talk="new")),
+    (Intent(), Intent(by_talk="add"), Intent(by_talk="add")),
+    # ... added to a sequence the message clears, whoever read that: a new edit
+    (
+        Intent(),
+        Intent(clear=True, by_talk="add"),
+        Intent(clear_model=True, by_talk="new"),
+    ),
+    (Intent(clear=True), Intent(by_talk="add"), Intent(clear=True, by_talk="new")),
+    # ... but not where the model's clear does not count
+    (
+        Intent(trim_excluded=True),
+        Intent(clear=True, by_talk="add"),
+        Intent(trim_excluded=True, by_talk="add"),
+    ),
     (Intent(tightens=True), Intent(every_pause=True), Intent(every_pause=True)),
     (Intent(clip_seconds=5), Intent(), Intent()),
     (Intent(keep_range=(120, 180)), Intent(), Intent()),
@@ -724,6 +772,140 @@ def test_only_an_ollama_on_this_machine_gets_the_longer_deadline(
     make: Any, deadline: float
 ) -> None:
     assert IntentReader(make()).deadline == deadline
+
+
+ADD = {"subject_is": "topic", "clips": "add", "edit": True}  # clips to add about a subject
+# a message, whether it wants one particular thing in, and the reading that stands
+ONE_OR_MORE = [
+    ("add the dead twin theory", True, None),
+    ("füg die Geschichte mit dem Hund noch ein", True, None),
+    ("añade la parte en la que habla de su abuela", True, None),
+    ("犬が逃げた話も入れて", True, None),
+    ("add more about the war", False, "add"),
+    ("nimm noch mehr über ihre Arbeit dazu", False, "add"),
+    ("ajoute d'autres moments où ils parlent de cuisine", False, "add"),
+    ("仕事についての話をもっと足して", False, "add"),
+]
+
+
+@pytest.mark.parametrize(("text", "one", "by_talk"), ONE_OR_MORE, ids=[o[0] for o in ONE_OR_MORE])
+def test_clips_to_add_are_asked_whether_they_are_one_thing(
+    text: str, one: bool, by_talk: str | None
+) -> None:
+    """ "add the dead twin theory" was read as more about the theory: best_talk added another
+    conversation (#1870). One particular thing is found by the chat as before; the question is
+    its own request, with only the message, as a field of the reading moved its other answers."""
+    fake = FakeProvider(
+        [reply(**ADD), Reply(json.dumps({"wants": "single" if one else "several"}))]
+    )
+    got = IntentReader(fake).read(text)
+    assert got is not None and got.by_talk == by_talk and got.edit and not got.advice
+    first, second = fake.requests
+    assert first["schema"] == SCHEMA and second["schema"] == ONE_SCHEMA
+    assert second["messages"] == [
+        {"role": "system", "content": ONE_PROMPT},
+        {"role": "user", "content": text},
+    ]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"subject_is": "topic", "clips": "new"},
+        {"subject_is": "talk", "clips": "new"},
+        {"subject_is": "event", "clips": "add"},
+        {"subject_is": "topic", "clips": "add_one"},
+        {"edit": True},
+    ],
+    ids=str,
+)
+def test_only_clips_to_add_about_a_subject_get_the_question(fields: dict[str, Any]) -> None:
+    fake = FakeProvider([reply(**fields)])
+    assert IntentReader(fake).read("x") is not None
+    assert len(fake.requests) == 1
+
+
+def _fail(_messages: Any) -> Reply:
+    raise ProviderError("Ollama answered 500: boom")
+
+
+@pytest.mark.parametrize(
+    "second",
+    [Reply("yes"), Reply(json.dumps({"wants": "one"})), Reply(json.dumps({})), _fail],
+    ids=["no JSON", "other", "left out", "error"],
+)
+def test_without_an_answer_to_the_question_the_reading_stands(second: Any) -> None:
+    fake = FakeProvider([reply(**ADD), second])
+    got = IntentReader(fake).read("add the dead twin theory")
+    assert got is not None and got.by_talk == "add"
+
+
+def test_a_reading_without_an_answer_to_the_question_is_not_cached() -> None:
+    """F18 of #1967: a failed question cached "add", and the same message later went to
+    best_talk alone without being asked."""
+    fake = FakeProvider([reply(**ADD), _fail, reply(**ADD), Reply('{"wants":"single"}')])
+    reader = IntentReader(fake)
+    first = reader.read("add the dead twin theory")
+    assert first is not None and first.by_talk == "add"
+    again = reader.read("add the dead twin theory")
+    assert again is not None and again.by_talk is None
+    assert len(fake.requests) == 4
+
+
+class _Cancellable(FakeProvider):
+    """A fake that keeps each request's ``cancelled``, for a step that honours it."""
+
+    def chat(self, messages: Any, **kw: Any) -> Reply:
+        self.cancelled = kw.get("cancelled")
+        return super().chat(messages, **kw)
+
+
+def test_the_deadline_during_the_question_keeps_the_reading() -> None:
+    """F19 of #1967: the two requests share the deadline; the first reading was lost when the
+    question passed it."""
+    gate = threading.Event()
+
+    def first(_messages: Any) -> Reply:
+        gate.wait(0.3)
+        return reply(**ADD)
+
+    def second(_messages: Any) -> Reply:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 1.0:
+            if fake.cancelled is not None and fake.cancelled():
+                raise providers.CancelledError("given up")
+            time.sleep(0.02)
+        return Reply('{"wants":"single"}')
+
+    fake = _Cancellable([first, second, reply(**ADD), Reply('{"wants":"single"}')])
+    reader = IntentReader(fake, deadline=0.6)
+    t0 = time.monotonic()
+    got = reader.read("add the dead twin theory")
+    assert time.monotonic() - t0 < 0.9
+    assert got is not None and got.by_talk == "add" and got.edit
+    deadline = time.monotonic() + 2
+    while len(fake.requests) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.1)  # the given-up question ends without caching
+    assert reader.read("add the dead twin theory").by_talk is None  # asked again
+
+
+def test_a_provider_without_a_schema_is_asked_the_question_for_json_only() -> None:
+    fake = FakeProvider(
+        [Reply(json.dumps(answer(**ADD))), Reply('{"wants": "single"}')],
+        caps=Capabilities(True, False),
+    )
+    got = IntentReader(fake).read("add that story about the flat tyre")
+    assert got is not None and got.by_talk is None
+    assert fake.requests[1]["schema"] is None
+    assert fake.requests[1]["messages"][0]["content"] == ONE_PROMPT + ONE_JSON_ONLY
+
+
+def test_the_answer_to_the_question_is_cached_with_the_reading() -> None:
+    fake = FakeProvider([reply(**ADD), Reply('{"wants": "single"}')])
+    reader = IntentReader(fake)
+    assert reader.read("add the dead twin theory") == reader.read("add the dead twin theory")
+    assert len(fake.requests) == 2
 
 
 def test_a_reading_is_cached_per_model_and_text() -> None:

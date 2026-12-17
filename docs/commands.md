@@ -960,7 +960,7 @@ another machine counts too), or whose URL is on this machine on the port of the 
 and host (with its port when that is not the default), to send the project's analysis results (moment labels, scores and detection signals, vision
 descriptions, transcript snippets, file names (not full paths) and times) and your messages, never video
 frames unless you allow them for a project (below), and never audio. The answer is kept in
-`config.json` (`assistant.consent`, as `assistant-v3:<provider>@<host>`); it also covers the whole transcripts `analyze` sends to a hosted chat model for its [dialogue reader](#dialogue-reader). It never covers the
+`config.json` (`assistant.consent`, as `assistant-v3:<provider>@<host>`); it also covers the whole transcripts `analyze` sends to a hosted chat model for its [dialogue reader](#dialogue-reader), and those the chat sends when you ask it to choose by what is said (`best_talk`, below). It never covers the
 Vision role, which asks separately. Until then nothing is sent. A hosted reply is not streamed,
 so Cancel takes effect when it arrives.
 
@@ -1050,6 +1050,46 @@ not certainty: a match is likely or possible, never sure. It needs the full edit
 says "not available in Cutpoint lite" with the install command), the CLIP weights (`cutpoint
 setup --only visual`) and a cached visual layer (`analyze` writes it for the `action-cam`,
 `action` and `sport` styles); without one it says so and the model falls back on `find_moments`.
+
+`best_talk` makes an edit from what people say. Ask for a theme in your own words, in any language
+("make a highlight from the more controversial clips"), or for no theme ("the best conversations"):
+the themes are then found in the talk itself. The model reads the whole transcript in parts, names
+whole conversations from setup to payoff, weighs them against each other and proposes the ones that
+fit best, in the order of the footage. Nothing changes until you apply the proposal. It is offered
+when the footage has enough talk (at least 5 minutes with 90 words or more), in any style, and needs
+the transcript `analyze` made.
+
+- The chat's reading of your message (above) decides whether you ask for such an edit, in any
+  language. To keep some of the clips you have, to add one particular thing that was said, or to
+  change only the length, the other tools are used. Without a reading (with [`assistant.read_intent`](configuration.md#assistant) off, or when it
+  failed) the model chooses the tool by itself, and a small local model then often searches the
+  moments instead.
+- Length: the length you ask for, else up to the project's target; when what fits best is less than a
+  third of the target, the next one that fits well is added too, up to twice the target in all.
+  Conversations are kept whole, so the edit can be up to 25% longer, or up to twice as long when one conversation alone is; "at most"
+  is passed only by one kept whole. A conversation over twice that length (the one you ask for, else
+  the project's target; when you add to a length you ask for, the time still left) is left out. When all that fit are, the model looks for a shorter whole one
+  inside. The reply gives the real length and says when it is not what you asked for, and what was
+  left out as too long.
+- The proposal replaces the clips in the sequence, unless you ask to add to them; conversations
+  the sequence already has more than half of are then left out. When a clip there plays part of an
+  added one, the reply says how much plays twice; a conversation with a clip in it that was cut at
+  exact times is left out.
+- When your message asks for something else too (an export setting, the colors, clip names, a clip
+  to take out), the model adds that to the same proposal; the conversations stay as they were
+  chosen. The reply lists what was changed and names what is not done yet.
+- When no conversation fits your theme, the reply says so, and the model goes on with the other
+  tools, as you may have meant something to be seen. A proposal of only the rest of your message
+  (an export setting, say) is then kept to that: no clips are added to reach a length. What you
+  asked for and did not get is named.
+- Adverts are left out unless you ask for them.
+- The card shows the theme and, per conversation, its title, length and why it was picked. While it
+  reads, the chat shows how far it is ("Reading the talk: 2 of 6 parts"); Cancel stops it, and the
+  parts already read are kept for the next time.
+- A part the model gave no usable answer for is named in the reply. When the conversations could not
+  be weighed against each other, nothing is proposed. When the model cannot be asked (a refused key,
+  a limit, no answer in time) before any part is read, or while they are weighed, the chat stops and
+  shows the provider's message.
 
 `find_words` finds where a word or a short phrase is said, to the word. It reads the word times
 that analysis cached with the transcript; nothing is transcribed again. It matches the words in
@@ -1164,7 +1204,11 @@ model asked to watch without it, `tool` events named `view_moment` (`id`, `frame
 `found`, `new`, `weak`, `unconfirmed`, `possible` (the unconfirmed windows: `id`, `source`,
 `start`, `end`, `label`, `confidence`), or `error`: why it could not search, with `reason`, a short
 sentence for the page, when there is one) and `find_words` (`query`, `found`: the places
-it is said, `hits`: the places given to the model, each `source`, `start` and `end`); a `proposal` event can carry `color`
+it is said, `hits`: the places given to the model, each `source`, `start` and `end`) and `best_talk`
+(`theme` or null, `found`: the conversations named, `compared`: whether they were weighed against
+each other). A running turn has `progress` while `best_talk` reads (`tool`, `step`: `read`, `themes`,
+`compare`, `edges` or `inside`, `done`, `total`, `found`), else null. A `proposal` event can carry `talk` (`theme`,
+`themes`, and `picks`: `id`, `title`, `reason` and `seconds` of each conversation), `color`
 (`mode`, `strength` or null), `output` (the fields of its `set_output` op; with `smart_tail` or
 `speech_aware` that change the timing also `timing_after`, the settings it was planned with, and
 `length_before`, the sequence's length before as exported) and `moments` (the `look_for` moments

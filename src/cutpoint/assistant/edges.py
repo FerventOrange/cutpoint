@@ -37,6 +37,7 @@ from cutpoint.clips import EXACT_KEYS, plan_edges
 from cutpoint.config import remap_source
 from cutpoint.events import eventtypes
 from cutpoint.events.audio_events import REACTION_GROUPS
+from cutpoint.events.dialogue import Line, lines_from_segments
 from cutpoint.events.report import is_dialogue
 from cutpoint.events.tails import EventTailSettings, group_events, is_payoff, payoff_span
 from cutpoint.ffmpeg_utils import probe
@@ -199,6 +200,7 @@ class EdgePlanner:
         # caches them)
         self._chains: dict[str, tuple[tuple[Any, ...], list[tuple[float, float]]]] = {}
         self._words: dict[str, tuple[tuple[Any, ...], list[dict[str, Any]]]] = {}
+        self._lines: dict[str, tuple[tuple[Any, ...], list[Line]]] = {}
         self._marks: dict[str, tuple[tuple[Any, ...], list[Span]]] = {}
         # the analysis files as last parsed, by name: (file_stamp, parsed JSON), and the events
         # grouped for the export (tails.load_events) with the event types they were grouped by;
@@ -627,6 +629,17 @@ class EdgePlanner:
         if held is None or held[0] != key:
             held = (key, sources.source_words(self.resolve(source), key[1]) or [])
             self._words[key[0]] = held
+        return held[1]
+
+    def lines(self, source: str) -> list[Line]:
+        """The cached transcript lines of ``source`` (``(start, end, text)`` in source seconds),
+        as analysis wrote them; [] without a transcript. Nothing is transcribed."""
+        key = self._key(source)
+        held = self._lines.get(key[0])
+        if held is None or held[0] != key:
+            segments = sources.source_segments(self.resolve(source), key[1]) or []
+            held = (key, lines_from_segments(segments))
+            self._lines[key[0]] = held
         return held[1]
 
     def _phrases(self, source: str) -> list[tuple[float, float]]:

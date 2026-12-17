@@ -9,13 +9,27 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any
 
-from cutpoint.assistant import amounts, context, errtext, lookfor, ops, ranking, watch, words
+from cutpoint.assistant import (
+    amounts,
+    best_talk,
+    context,
+    errtext,
+    lookfor,
+    ops,
+    ranking,
+    talk,
+    watch,
+    words,
+)
 from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import EDGE_S
-from cutpoint.assistant.proposing import MAX_SUMMARY, _num
+from cutpoint.assistant.proposing import MAX_SUMMARY, _num, _real_ops
 from cutpoint.assistant.providers import ToolCall
+from cutpoint.intervals import merge, overlap
+from cutpoint.utils import footage_context
 
 logger = logging.getLogger(__name__)
 
@@ -575,6 +589,237 @@ class ToolCalls(TurnHost):
             )
         self._emit({"kind": "ranking", **payload, "reason": reason})
         return "", True
+
+    def _tool_best_talk(self, args: dict[str, Any]) -> tuple[str, bool]:
+        """Read the whole talk and propose the exchanges that fit best; without any, a reply that
+        says why. Nothing is offered as best that was not compared. The turn ends there, unless
+        the message asks for something else too (:meth:`_rest`, :meth:`_none_picked`)."""
+        self._read_talk = True
+        p = self.project
+        theme = footage_context(args.get("theme"))
+        # a small model says add for a new edit too: the reading of the message decides, if any
+        by_talk = self.intent.by_talk
+        clears = self.intent.clear or self.intent.clear_model
+        add = (
+            args.get("add") is True and not clears if by_talk is None else by_talk == "add"
+        ) and bool(p.segments)
+        kept = context.sequence_length(self.table) if add else 0.0
+        # the call's length is one given earlier in the chat, or one only the model could read; a
+        # small model also makes one up
+        seconds = args.get("seconds") if by_talk is None or self.earlier else None
+        asked = best_talk.length_asked(self.intent, seconds, kept)
+        if asked.seconds is not None and asked.seconds <= 0:
+            return (
+                f"error: the sequence is {kept:.0f} s already, and the user asked for "
+                f"{asked.seconds + kept:.0f} s: there is no room to add more. Tell the user"
+            ), False
+
+        def on_progress(now: talk.Progress) -> None:
+            self.progress = best_talk.progress(now)
+
+        there: dict[str, list[tuple[float, float]]] = {}
+        for s in p.segments if add else []:
+            there.setdefault(s["source"], []).append((s["start"], s["end"]))
+        try:
+            got = talk.read_talk(
+                Path(p.folder),
+                best_talk.within(p.talk, p.durations),
+                self.provider,
+                theme=theme,
+                length=asked.seconds,
+                most=asked.most,
+                target=p.target_total,
+                adverts=args.get("adverts") is True,
+                on_progress=on_progress,
+                cancelled=lambda: self.status != "running",
+                there=there,
+            )
+        finally:
+            self.progress = None
+        self._emit(
+            {
+                "kind": "tool",
+                "name": best_talk.NAME,
+                "theme": theme,
+                "found": len(got.nominated),
+                "compared": got.status not in ("not_compared", "failed"),
+            }
+        )
+        picks = [(best_talk.moment(x), x) for x in got.picks]
+        others = bool(best_talk.also(self.intent, self.intent.by_talk != "new"))
+        if not picks:
+            left = add and asked.seconds is not None
+            # something seen can be read as a topic: the other tools look for it
+            look = theme is not None and got.status == "none" and not got.covered
+            return self._none_picked(best_talk.nothing(got, self.table.file, left, others), look)
+        ids = [m["id"] for m, _x in picks]
+        now = [(s["id"], s["start"], s["end"]) for s in p.segments]
+        if now == [(m["id"], m["start"], m["end"]) for m, _x in picks]:
+            text = "The sequence already has the conversations that fit best; " + (
+                "no conversation was added." if others else "I change nothing."
+            )
+            return self._none_picked(text)
+        known = {c["id"] for c in self.found}
+        self.found += [m for m, _x in picks if m["id"] not in known]
+        gone = [] if add else list(dict.fromkeys(s["id"] for s in p.segments))
+        clips = "add" if add else "replace" if gone else ""
+        picked = best_talk.Picked(
+            ids, gone, got, theme, asked, clips, best_talk.also(self.intent, add)
+        )
+        main, problem = self._with_picks(picked)
+        if main is None and add:
+            # the export plays a clip cut at exact times as it is: none over one of those
+            apart = [i for i, x in zip(ids, got.picks, strict=True) if not self._exact_in(x)]
+            picked.left, picked.ids = len(ids) - len(apart), apart
+            if not apart:
+                return self._none_picked(
+                    "The conversations that fit best have a clip in the sequence already that was "
+                    "cut at exact times, so I could not add them. Remove it and ask again."
+                )
+            main, problem = self._with_picks(picked)
+        if main is None:
+            return self._rejected(
+                problem,
+                f"error: the conversations found could not be put into the sequence: {problem}. "
+                "Tell the user",
+            )
+        self._picked = picked
+        self._talks = False
+        if picked.doable():
+            for m, _x in picks:  # a rename needs their ids
+                if m["id"] in picked.ids:
+                    self.table.add(m, rank=False)
+            return self._ask_rest(picked.also), False
+        self._offer_picked()
+        return "", True
+
+    def _none_picked(self, text: str, look: bool = False) -> tuple[str, bool]:
+        """Nothing to propose: the user reads ``text``. The turn goes on with the other tools to
+        ``look`` for what was asked, or for what else the message asks."""
+        self._emit({"kind": "reply", "text": text})
+        asked = best_talk.also(self.intent, self.intent.by_talk != "new")
+        if not look and not asked:
+            return "", True
+        self._talks = False
+        self._unpicked, self._rest_asked = True, asked
+        return best_talk.ask_others(look, asked), False
+
+    def _exact_in(self, x: talk.Exchange) -> bool:
+        """Whether a clip of the sequence cut at exact times plays some of ``x``."""
+        return any(
+            bool(s.get("exact"))
+            and s["source"] == x.source
+            and overlap(s["start"], s["end"], x.start, x.end) > 0
+            for s in self.project.segments
+        )
+
+    # -- the picks and the rest of the message -------------------------------------------
+    def _with_picks(
+        self, picked: best_talk.Picked, ops: Iterable[Mapping[str, Any]] = ()
+    ) -> tuple[dict[str, Any] | None, str]:
+        """The picks with the ``ops`` for the rest of the message, checked: ``(None, why)`` too
+        when those would change a pick."""
+        main, problem = self._checked_real(picked.edits(list(ops)), clears=bool(picked.gone))
+        if main is None:
+            return None, problem
+        spans = {c["id"]: (c["start"], c["end"]) for c in self.found}
+        now = [(r["id"], r["start"], r["end"]) for r in main["after"] if r["id"] in picked.ids]
+        if ops and now != [(i, *spans[i]) for i in picked.ids]:
+            return None, "these ops change the conversations chosen"
+        return main, ""
+
+    def _ask_rest(self, missing: Iterable[best_talk.Also]) -> str:
+        assert self._picked is not None
+        rows = "\n".join(
+            json.dumps(self.table.row(i), ensure_ascii=False) for i in self._picked.ids
+        )
+        can = self._picked.doable()
+        left = [a for a in missing if any(op in can for op in a.ops)]
+        return best_talk.ask_rest(self._picked, left, context.data_block("moments", rows))
+
+    def _rest(self, args: dict[str, Any]) -> tuple[str, bool]:
+        """A ``propose_edit`` after ``best_talk`` picked: its ops for the rest of the message go
+        with the picks, any other is left out. Asked once more for what is missing; then the
+        proposal says what is not done."""
+        picked = self._picked
+        assert picked is not None
+        picked.tries += 1
+        mapped, problem = _real_ops(args.get("ops"), self.table)
+        mapped, _left = self._asked_output(mapped)
+        here = {s["id"] for s in self.project.segments if s["id"] not in picked.gone}
+        have = {op["op"] for op in picked.ops}
+        ops = [
+            op
+            for op in (mapped if isinstance(mapped, list) else [])
+            if isinstance(op, dict)
+            and op.get("op") in picked.doable()
+            and op["op"] not in have
+            and (op["op"] != "rename" or op.get("id") in here.union(picked.ids))
+        ]
+        if ops:
+            main, problem = self._with_picks(picked, [*picked.ops, *ops])
+            if main is not None:
+                picked.ops += ops
+        main = self._with_picks(picked, picked.ops)[0]
+        can = picked.doable()
+        missing = [
+            a for a in (picked.missing(main) if main else ()) if any(op in can for op in a.ops)
+        ]
+        if missing and picked.tries < best_talk.MAX_TRIES:
+            why = f"error: {problem}. " if problem else ""
+            return why + self._ask_rest(missing), False
+        self._offer_picked()
+        return "", True
+
+    def _offer_picked(self) -> bool:
+        """Propose the picks, with what the model proposed for the rest of the message; the
+        summary says what was asked and is not in it. False without picks."""
+        picked, self._picked = self._picked, None
+        if picked is None:
+            return False
+        main = self._with_picks(picked, picked.ops)[0]
+        if main is None:
+            return False
+        for key in ("notes", "ignored", "adjustments"):
+            main.pop(key, None)
+        shown = {i: x for x in picked.got.picks if (i := best_talk.moment(x)["id"]) in picked.ids}
+        rest = [picked.rest_said(main)]
+        if picked.clips == "add":
+            rest.insert(0, best_talk.repeated(self._twice(main, picked.ids)))
+        if picked.left:
+            rest.insert(
+                0,
+                f"Left out, as a clip cut at exact times plays part of it already: "
+                f"{best_talk.counted(picked.left)}.",
+            )
+        said = best_talk.summary(
+            picked.got,
+            len(picked.ids),
+            main["length"],
+            picked.asked,
+            self.project.target_total,
+            picked.clips,
+            self.table.file,
+            " ".join(r for r in rest if r),
+        )
+        card = best_talk.card(picked.theme, picked.got, [(i, shown[i]) for i in picked.ids])
+        event = {"kind": "proposal", **self._numbered("p", said, main), "talk": card}
+        return self._emit({**event, "suggestions": []})
+
+    def _twice(self, main: dict[str, Any], ids: list[str]) -> float:
+        """The seconds of the clips ``ids`` of the proposal ``main`` that its other clips play
+        too, as exported."""
+        planner = self._planner_for(main["ops"])
+        planned = planner.plan(main["after"]) if planner is not None else {}
+        spans: dict[bool, list[tuple[str, float, float]]] = {True: [], False: []}
+        for r in main["after"]:
+            start, end = planned.get(r["id"], (r["start"], r["end"]))
+            spans[r["id"] in ids].append((r["source"], start, end))
+        return sum(
+            overlap(a, b, start, end)
+            for source, start, end in spans[True]
+            for a, b in merge((a, b) for src, a, b in spans[False] if src == source)
+        )
 
 
 def _edit_end(

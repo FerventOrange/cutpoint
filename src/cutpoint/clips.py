@@ -2072,14 +2072,19 @@ def export_clips(
         # a clip whose source has no cached transcript gets no .srt (srt.ClipSubtitles.write), so
         # a folder named like one is no reason to stop the run
         words = srt.words_lookup(setup.language)
+        no_srt = {p.name for p in plans if words(p.entry["source"]) is None}
         replaced = replace_plan(
             out_dir,
             [p.name for p in plans],
             folders.source_keys(
                 (s, p, pano.inputs(s) if pano else []) for s, p in planned.io_paths.items()
             ),
-            no_srt={p.name for p in plans if words(p.entry["source"]) is None},
+            no_srt=no_srt,
         )
+        # what the swap would refuse, before any encoding
+        srts = [Path(p.name).with_suffix(".srt").name for p in plans if p.name not in no_srt]
+        srts = [n for n in srts if path_key(n, out_dir) not in replaced.protected_srts]
+        folders.check_own_files(out_dir, [*(p.name for p in plans), *srts])
         if work != out_dir and not temporary:
             folders.record_plan(work, replaced.stamps, replaced.absent)
         _level_and_grade(planned, setup, options, out_dir, force)

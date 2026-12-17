@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +24,8 @@ from cutpoint import (
     config,
     ffmpeg_build,
     ffmpeg_utils,
+    folders,
+    movefile,
     paths,
     reset_state,
 )
@@ -270,6 +272,31 @@ def ui_client() -> Iterator:
     with TestClient(app, base_url=f"http://127.0.0.1:{port}") as c:
         c.headers["X-Cutpoint-Token"] = app.state.token
         yield c
+
+
+def stamp_manifest(folder: Path) -> None:
+    """Write ``folder``'s hand-made manifest.json again as Cutpoint does, with the size and
+    time of each listed file and its own (:func:`cutpoint.folders.save_manifest`): from then
+    on those files are Cutpoint's, which a swap may replace."""
+    path = folder / "manifest.json"
+    folders.save_manifest(folder, json.loads(path.read_text(encoding="utf-8")))
+
+
+def on_moves(monkeypatch: pytest.MonkeyPatch, before: Callable[[Path, Path], None]) -> None:
+    """Call ``before(src, dst)`` ahead of each move of a file: ``Path.replace`` and the
+    rename of :func:`cutpoint.movefile.move_new` (inside its retries, as a lock is)."""
+    real_replace, real_rename = Path.replace, movefile._rename_new
+
+    def replace(self: Path, target: str | os.PathLike[str]) -> Path:
+        before(self, Path(target))
+        return real_replace(self, target)
+
+    def rename(src: Path, dst: Path) -> None:
+        before(Path(src), Path(dst))
+        real_rename(src, dst)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(movefile, "_rename_new", rename)
 
 
 def write(path: Path, text: str | bytes = "x") -> Path:
