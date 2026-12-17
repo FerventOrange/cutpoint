@@ -34,7 +34,8 @@ logger = logging.getLogger(__name__)
 
 # 2: clips finished before the longer copy of an audio track was chosen are encoded again (#1889)
 # 3: 360 clips finished with the first audio track only are encoded again (#1931)
-VERSION = 3
+# 4: clips of a .ts or .mpg placed early beside a left-out audio track are encoded again (#1968)
+VERSION = 4
 
 
 def clip_key(

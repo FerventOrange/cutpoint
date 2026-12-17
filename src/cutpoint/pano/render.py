@@ -91,6 +91,7 @@ from cutpoint.ffmpeg_utils import (
     encode_with_fallback,
     gpu_chain,
     gpu_pass_for,
+    placed_window,
     probe,
     run,
 )
@@ -685,19 +686,38 @@ class _Runs:
         args = ["ffmpeg", "-y", "-v", "error"]
         if prog is not None:
             args += ["-progress", str(prog), "-nostats"]
-        # Read moved footage through source_remap; the record keeps the original inputs.
-        for inp in self.src.inputs:
-            args += (dec.input_args() if dec else []) + self.seek + ["-i", str(remap_source(inp))]
+        n = len(self.src.inputs)
+        sound, af = [], ""
+        if self.span[1].audio_streams:
+            sound, af = _source_audio(*self.span, input_idx=n, digits=6, video=False)
+        placed = "-copyts" in sound
         if self.sound.silent:
-            af = f"[{len(self.src.inputs)}:a]{self.silent_fmt}[a]"
-            args += ["-f", "lavfi", "-t", f"{self.dur:.3f}", "-i", SILENCE]
-        else:
-            inputs, af = _source_audio(*self.span, input_idx=len(self.src.inputs), digits=6)
-            args += inputs
+            af = f"[{n}:a]{self.silent_fmt}[a]"
+            sound = ["-f", "lavfi", "-t", f"{self.dur:.3f}", "-i", SILENCE]
+        # Read moved footage through source_remap; the record keeps the original inputs.
+        paths = [remap_source(inp) for inp in self.src.inputs]
+        seeks, stack = [self.seek] * n, self.stack_for(dec)
+        graphs = ["-filter_complex", f"{stack}{enc.chain(self.body)}[v];{af}"]
+        if placed:
+            # The sound is placed by its file's timestamps (#1968), so each picture is too: the
+            # option holds for every input. ffmpeg 9.0.2 may never end with a lavfi input
+            # beside it, or with the picture and the sound in one graph.
+            windows = [placed_window(probe(p), self.span[2], self.dur, digits=6) for p in paths]
+            seeks = [w.seek for w in windows]
+            dl = gpu_chain(dec, None)
+            stack = self.stack_for(None)
+            for i, w in enumerate(windows):
+                stack = stack.replace(f"[{i}:V]", f"[p{i}]")
+                stack = f"[{i}:V]{dl + ',' if dl else ''}{w.video}null[p{i}];{stack}"
+            if self.sound.silent:
+                sound, af = [], f"{SILENCE}:d={self.dur:.3f},{self.silent_fmt}[a]"
+            graphs = ["-filter_complex", f"{stack}{enc.chain(self.body)}[v]", "-filter_complex", af]
+        for p, seek in zip(paths, seeks, strict=True):
+            args += (dec.input_args() if dec else []) + seek + ["-i", str(p)]
+        args += sound
         return [
             *args,
-            "-filter_complex",
-            f"{self.stack_for(dec)}{enc.chain(self.body)}[v];{af}",
+            *graphs,
             "-map",
             "[v]",
             "-map",
