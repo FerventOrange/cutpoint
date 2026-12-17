@@ -615,6 +615,13 @@ def test_a_track_that_starts_later_keeps_its_delay_in_the_preview_proxy(late, tm
     assert _onset(decode_pcm(out, sr=16000).astype(np.float64)) == pytest.approx(BEEP_S, abs=0.03)
 
 
+def _codecs(fmt: str) -> list[str]:
+    """Muxer arguments: an MPEG-PS gets codecs it holds, the others copy H.264 and AAC."""
+    if fmt != "mpg":
+        return ["-c", "copy"]
+    return ["-c:v", "mpeg2video", "-g", "25", "-bf", "0", "-c:a", "mp2"]
+
+
 EVENT_S = 3.0  # the flash and the beep of _left_out, on the file's clock
 
 
@@ -642,7 +649,7 @@ def left_out(tmp_path_factory):
 
     def get(fmt: str) -> Path:
         out = d / f"src.{fmt}"
-        maps = ["-map", "1:v", "-map", "0:a", "-map", "2:a", "-c", "copy"]
+        maps = ["-map", "1:v", "-map", "0:a", "-map", "2:a", *_codecs(fmt)]
         subprocess.run([find_tool("ffmpeg"), "-v", "error", "-y", *late, *maps, out], check=True)
         return out
 
@@ -650,7 +657,7 @@ def left_out(tmp_path_factory):
 
 
 @pytest.mark.parametrize("lo", [None, 1.0, 2.5])
-@pytest.mark.parametrize("fmt", ["mp4", "mkv", "ts"])
+@pytest.mark.parametrize("fmt", ["mp4", "mkv", "ts", "mpg"])
 def test_the_one_track_left_is_in_sync_and_on_the_clock_in_the_preview(left_out, tmp_path, fmt, lo):
     """#1959: ffmpeg 6.1 starts a TS at the earliest stream it reads; without the first track,
     which is left out, a window was 1.4 s off."""
@@ -672,7 +679,7 @@ def test_the_one_track_left_is_in_sync_and_on_the_clock_in_the_preview(left_out,
     assert flash == pytest.approx(want, abs=0.05)
 
 
-@pytest.mark.parametrize("fmt", ["mp4", "mkv", "ts"])
+@pytest.mark.parametrize("fmt", ["mp4", "mkv", "ts", "mpg"])
 def test_the_one_track_left_is_on_the_clock_in_the_waveform(left_out, fmt):
     src = left_out(fmt)
     args = envelope.ffmpeg_args(
@@ -682,3 +689,46 @@ def test_the_one_track_left_is_on_the_clock_in_the_waveform(left_out, fmt):
     pcm = np.frombuffer(done.stdout, dtype="<i2").astype(np.float64)
 
     assert _onset(pcm, rate=envelope.RATE) == pytest.approx(EVENT_S, abs=0.05)
+
+
+@pytest.mark.parametrize("span", [(0, 3), (13, 16)], ids=["ended", "late"])
+@pytest.mark.parametrize("fmt", ["mp4", "ts", "mpg"])
+def test_a_window_without_any_sound_of_the_track_left_out_is_as_long_as_the_mix(
+    tmp_path, fmt, span
+):
+    """#1959: the second track ends before the window from 8 to 11 s, or starts after it; its
+    discarded output then gets no sound of the window."""
+    pytest.importorskip("fastapi")
+    from cutpoint.ui.media import proxy_args  # noqa: PLC0415 - the ui extra
+
+    parts, src = tmp_path / "parts.mkv", tmp_path / f"src.{fmt}"
+    start, end = span
+    tone = "sine=440:r=48000:d="
+    ffmpeg = [find_tool("ffmpeg"), "-v", "error"]
+    subprocess.run(
+        [*ffmpeg, "-f", "lavfi", "-i", "testsrc2=s=64x48:r=25:d=16", "-f", "lavfi", "-i",
+         f"{tone}16", "-itsoffset", str(start), "-f", "lavfi", "-i", f"{tone}{end - start}",
+         "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-g", "25", "-bf", "0",
+         "-c:a", "aac", str(parts)],
+        check=True,
+    )  # fmt: skip
+    subprocess.run([*ffmpeg, "-i", str(parts), "-map", "0", *_codecs(fmt), str(src)], check=True)
+
+    def window(name: str, tracks: tuple[int, ...], left_out: tuple[int, ...]) -> tuple[int, float]:
+        """The pictures and the seconds of sound of the window."""
+        out = tmp_path / name
+        args = proxy_args(src, out, tracks, left_out=left_out, lo=8.0, hi=11.0)
+        subprocess.run([find_tool("ffmpeg"), *args[1:]], check=True)
+        sound = decode_pcm(out, sr=16000)
+        assert np.abs(sound[4000:-4000]).max() > 1000
+        pictures = subprocess.run(
+            [*ffmpeg, "-i", str(out), "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-"],
+            capture_output=True, check=True,
+        ).stdout  # fmt: skip
+        return len(pictures), len(sound) / 16000
+
+    pictures, seconds = window("one.mp4", (0,), (1,))
+    all_pictures, all_seconds = window("all.mp4", (0, 1), ())
+    assert abs(pictures - all_pictures) <= 2
+    assert seconds == pytest.approx(all_seconds, abs=0.05)
+    assert seconds == pytest.approx(3.0, abs=0.1) and abs(pictures - 75) <= 2
