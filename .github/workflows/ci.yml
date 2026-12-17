@@ -172,6 +172,15 @@ jobs:
           expect "$out" 'uv tool install "cutpoint[events]=='
           expect "$out" '--torch-backend cpu'
           expect "$out" '--python 3.13 --reinstall'
+          # ffmpeg: the tested build through cutpoint setup, in lite too, after Cutpoint is installed; --no-ffmpeg skips it.
+          out=$(sh install.sh --dry-run < /dev/null)
+          expect "$out" '+ cutpoint setup --only ffmpeg'
+          out=$(sh install.sh --dry-run --lite < /dev/null)
+          expect "$out" '+ cutpoint setup --only ffmpeg'
+          case "$out" in *'apt-get'*|*'brew install'*) echo "::error::the Linux installer must not install ffmpeg through a package manager"; exit 1 ;; esac
+          out=$(sh install.sh --dry-run --lite --no-ffmpeg < /dev/null)
+          expect "$out" 'ffmpeg: skipped (--no-ffmpeg)'
+          if printf '%s\n' "$out" | grep -qF '+ cutpoint setup --only ffmpeg'; then echo "::error::--no-ffmpeg must not run setup"; exit 1; fi
           # A release before 0.4.0 is refused at once (exit 1), before anything runs.
           rc=0; out=$(CUTPOINT_VERSION=0.3.0 sh install.sh --dry-run --no-ffmpeg < /dev/null 2>&1) || rc=$?
           [ "$rc" = 1 ] || { echo "::error::CUTPOINT_VERSION=0.3.0 must exit 1, got $rc"; exit 1; }
@@ -258,27 +267,27 @@ jobs:
           printf '#!/bin/sh\necho Darwin\n' > "$RUNNER_TEMP/mac-bin/uname"
           printf '#!/bin/sh\nexit 0\n' > "$RUNNER_TEMP/mac-bin/brew"
           chmod +x "$RUNNER_TEMP/mac-bin/uname" "$RUNNER_TEMP/mac-bin/brew"
+          out=$(PATH="$RUNNER_TEMP/mac-bin" sh install.sh --dry-run --lite < /dev/null)
+          expect "$out" '+ brew install ffmpeg'
+          expect "$out" "macOS has no tested build; Homebrew's is used, untested."
+          if printf '%s\n' "$out" | grep -qF 'cutpoint setup --only ffmpeg'; then echo "::error::macOS must keep Homebrew's ffmpeg"; exit 1; fi
           out=$(PATH="$RUNNER_TEMP/mac-bin" sh install.sh --dry-run --no-ffmpeg --ollama < /dev/null)
           expect "$out" '+ brew install ollama'
           expect "$out" '+ brew services start ollama'
           rc=0; sh install.sh --dry-run --ollama --no-ollama > /dev/null 2>&1 || rc=$?; [ "$rc" = 2 ] || { echo "::error::--ollama --no-ollama must exit 2, got $rc"; exit 1; }
           # curl | sh: the script is read from stdin.
           cat install.sh | sh -s -- --dry-run --lite --no-ffmpeg | grep -F 'uv tool install'
-      # Package-manager ffmpeg commands on other distributions (dry run only, nothing installed).
-      - name: Dry runs in Fedora and Arch containers (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          out=$(docker run --rm -v "$PWD/install.sh:/install.sh:ro" fedora:42 sh /install.sh --dry-run --lite)
-          printf '%s\n' "$out" | grep -F 'dnf install -y ffmpeg'
-          out=$(docker run --rm -v "$PWD/install.sh:/install.sh:ro" archlinux:base sh /install.sh --dry-run --lite)
-          printf '%s\n' "$out" | grep -F 'pacman -S --needed --noconfirm ffmpeg'
       # Real lite install of this checkout into the runner (no torch, no models), stdin closed.
+      # It installs the tested ffmpeg too, into a scratch tools folder.
       - name: Install (lite, from this checkout)
         if: runner.os == 'Linux'
+        env:
+          CUTPOINT_TOOLS_DIR: ${{ runner.temp }}/cutpoint-tools
         run: |
-          sh install.sh --lite --yes --no-ffmpeg --source . < /dev/null
+          sh install.sh --lite --yes --source . < /dev/null
           export PATH="$(uv tool dir --bin):$PATH"
           cutpoint --version | grep -F cutpoint
+          cutpoint capabilities --json | grep -E '"status": *"tested"' || { echo "::error::the installer did not leave the tested ffmpeg in use"; exit 1; }
       - name: Lint install.ps1 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -335,6 +344,15 @@ jobs:
             Expect $r 'uv tool install "cutpoint[events]=='
             Expect $r '--torch-backend cpu'
             Expect $r '--python 3.13 --reinstall'
+            # ffmpeg: the tested build through cutpoint setup, in lite too; -NoFfmpeg skips it.
+            $r = Invoke-Installer $sh @('-DryRun'); Expect-Rc $r 0 'dry run with ffmpeg'
+            Expect $r '+ cutpoint setup --only ffmpeg'
+            Refuse $r 'winget install --id Gyan.FFmpeg'
+            $r = Invoke-Installer $sh @('-DryRun', '-Lite'); Expect-Rc $r 0 'lite dry run with ffmpeg'
+            Expect $r '+ cutpoint setup --only ffmpeg'
+            $r = Invoke-Installer $sh @('-DryRun', '-Lite', '-NoFfmpeg')
+            Expect $r 'ffmpeg: skipped (-NoFfmpeg)'
+            Refuse $r '+ cutpoint setup --only ffmpeg'
             $r = Invoke-Installer $sh @('-DryRun', '-NoFfmpeg') @{ CUTPOINT_VERSION = '0.3.0' }; Expect-Rc $r 1 'CUTPOINT_VERSION=0.3.0'
             Expect $r 'Cutpoint 0.3.0 is older than 0.4.0, the oldest release this installer can install'
             $r = Invoke-Installer $sh @('-DryRun', '-Lite', '-NoFfmpeg')
@@ -431,27 +449,23 @@ jobs:
           }
           $global:LASTEXITCODE = 0  # the last case fails on purpose; the step's exit code must not inherit it
       # Real lite install of this checkout into the runner (no torch, no models), no prompts.
+      # It installs the tested ffmpeg too, into a scratch tools folder.
       - name: Install (lite, from this checkout) (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          CUTPOINT_TOOLS_DIR: ${{ runner.temp }}\cutpoint-tools
         run: |
-          .\install.ps1 -Lite -Yes -NoFfmpeg -Source .
+          .\install.ps1 -Lite -Yes -Source .
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
           $bin = (uv tool dir --bin)
           if (-not (& "$bin\cutpoint.exe" --version | Select-String -SimpleMatch -Quiet cutpoint)) { throw "cutpoint --version did not print cutpoint" }
+          if (-not (& "$bin\cutpoint.exe" capabilities --json | Select-String -Pattern '"status": *"tested"' -Quiet)) { throw "the installer did not leave the tested ffmpeg in use" }
 
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The Dockerfile pins the same ffmpeg as src/cutpoint/ffmpeg_build.py; fail if they drift apart.
-      - name: Check ffmpeg pin matches the Dockerfile
-        run: |
-          url=$(sed -n 's/^ARG FFMPEG_LINUX_URL=//p' Dockerfile)
-          sha=$(sed -n 's/^ARG FFMPEG_LINUX_SHA256=//p' Dockerfile)
-          for v in "${url%/*}/" "${url##*/}" "$sha"; do
-            [ ${#v} -gt 1 ] && grep -qF "\"$v\"" src/cutpoint/ffmpeg_build.py || { echo "::error::the Dockerfile's ffmpeg pin ($v) is not in src/cutpoint/ffmpeg_build.py"; exit 1; }
-          done
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -464,12 +478,13 @@ jobs:
           cache-to: type=gha,scope=docker,mode=min
       # The image's ENTRYPOINT is the cutpoint CLI.
       - run: docker run --rm cutpoint:ci --version
-      # cv2 needs libGL/glib/xcb now that ffmpeg no longer comes from apt.
+      # cv2 needs libGL/glib/xcb (ffmpeg is a static build, not apt's).
       - run: docker run --rm --entrypoint /app/.venv/bin/python cutpoint:ci -c "import cv2, scenedetect"
       # Burned-in captions need fontconfig and a font.
       - run: docker run --rm --entrypoint fc-match cutpoint:ci sans-serif | grep -F DejaVu
-      # Hard gate: fails when the Dockerfile fell back to apt ffmpeg (the release asset is missing): fix the ffmpeg-n9.0.2 release or change the build in both places (CONTRIBUTING.md).
-      - run: docker run --rm --entrypoint ffmpeg cutpoint:ci -version | head -1 | grep -F "n9.0.2"
+      # Hard gate: the image uses the tested ffmpeg that `cutpoint setup --only ffmpeg` installed (pinned in src/cutpoint/ffmpeg_build.py), also as another uid.
+      - run: |
+          docker run --rm --user 4242:4242 cutpoint:ci capabilities --json | grep -E '"status": *"tested"'
       - run: docker run --rm cutpoint:ci capabilities
       # Non-root with an arbitrary uid, as users run it with --user.
       - run: docker run --rm --user 4242:4242 cutpoint:ci paths

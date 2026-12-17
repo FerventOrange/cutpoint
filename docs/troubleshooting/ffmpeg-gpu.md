@@ -2,7 +2,7 @@
 
 ## ffmpeg or ffprobe not found
 
-On Windows and Linux (x64, and Linux on ARM), get the ffmpeg build Cutpoint is tested with:
+The installers (`install.ps1`, `install.sh`, lite too) and the Docker image already run the command below. If it failed or you used `--no-ffmpeg`, on Windows and Linux (x64, and Linux on ARM) run it yourself to get the ffmpeg build Cutpoint is tested with:
 
 ```text
 cutpoint setup --only ffmpeg
@@ -18,7 +18,7 @@ tested build in its own folder, `PATH`, then (Windows) the WinGet package folder
 archive and the folder to put it in. Download the archive elsewhere, copy it there and run the
 command again: it checks the file and unpacks it.
 
-On macOS there is no tested build: `brew install ffmpeg`. Cutpoint uses it, untested.
+Where there is no tested build (macOS, Windows on ARM, other rare systems) the installer installs ffmpeg the old way when none is found: `brew install ffmpeg`, `winget install --id Gyan.FFmpeg -e`, or your Linux package manager. Cutpoint uses it, untested.
 
 To use an ffmpeg of your own (6.1 or newer), set the variables:
 

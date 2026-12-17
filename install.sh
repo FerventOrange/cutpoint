@@ -4,8 +4,10 @@
 #   curl -LsSf https://github.com/FerventOrange/cutpoint/releases/latest/download/install.sh | sh
 #   curl -LsSf https://github.com/FerventOrange/cutpoint/releases/latest/download/install.sh | sh -s -- --lite
 #
-# Installs uv and ffmpeg when they are missing, then installs Cutpoint as a uv tool
-# with the right torch build for this machine. Re-running it upgrades or switches mode.
+# Installs uv when it is missing, then Cutpoint as a uv tool with the right torch build for this
+# machine, then the ffmpeg build Cutpoint is tested with (cutpoint setup --only ffmpeg). macOS:
+# Homebrew's ffmpeg; a system with no tested build: the package manager's. Re-running it upgrades
+# or switches mode.
 # Run `sh install.sh --help` for the options. POSIX sh; checked with shellcheck, sh -n, dash -n.
 #
 # Release stamping: the release process sets the line below to the version just published on
@@ -35,7 +37,9 @@ Cutpoint installer
 
 Usage: install.sh [options]
 
-Installs uv and ffmpeg when missing, then Cutpoint as a uv tool (run again to upgrade).
+Installs uv when missing, then Cutpoint as a uv tool (run again to upgrade), then the ffmpeg
+build Cutpoint is tested with (macOS: Homebrew's, untested; a system with no tested build: your
+package manager's). An ffmpeg you have is left alone.
 
 Modes:
   (default)         Full: every feature. With an NVIDIA GPU: CUDA torch and GPU libraries
@@ -493,26 +497,42 @@ warn_old_ffmpeg() {
   fi
 }
 
-install_ffmpeg() {
+# macOS has no tested build: Homebrew's ffmpeg, installed here before Cutpoint.
+install_ffmpeg_mac() {
   if have_ffmpeg; then
     say "ffmpeg: found ($(find_media_tool ffmpeg))"
     warn_old_ffmpeg
-    return 0
-  fi
-  if [ "$NO_FFMPEG" = 1 ]; then
+  elif [ "$NO_FFMPEG" = 1 ]; then
     say "ffmpeg: not found, skipped (--no-ffmpeg). Install ffmpeg and ffprobe before using Cutpoint."
     FFMPEG_MISSING=1
     return 0
-  fi
-  FFMPEG_MISSING=1
-  say "ffmpeg: not found. Installing it with your package manager (sudo may ask for your password)."
-  if [ "$OS" = Darwin ]; then
+  else
+    FFMPEG_MISSING=1
+    say "ffmpeg: not found. Installing it with Homebrew."
     if have brew; then
       run brew install ffmpeg || warn "brew install ffmpeg failed; install ffmpeg yourself."
     else
       warn "Install ffmpeg (for example with Homebrew: brew install ffmpeg)."
     fi
-  elif have apt-get; then
+    if [ "$DRY_RUN" != 1 ] && have_ffmpeg; then
+      FFMPEG_MISSING=0
+      warn_old_ffmpeg
+    fi
+  fi
+  say "ffmpeg: macOS has no tested build; Homebrew's is used, untested."
+}
+
+# A system with no tested build (see install_ffmpeg): ffmpeg from the package manager, as before.
+# An ffmpeg you already have is not touched. Cutpoint uses the one installed here and says it is
+# not the tested build.
+install_ffmpeg_old_way() {
+  if have_ffmpeg; then
+    say "ffmpeg: found ($(find_media_tool ffmpeg))"
+    warn_old_ffmpeg
+    return 0
+  fi
+  say "ffmpeg: no tested build for this system; installing one with your package manager (sudo may ask for your password)."
+  if have apt-get; then
     if ! { priv_run apt-get update && priv_run apt-get install -y ffmpeg; }; then
       warn "Could not install ffmpeg; run: sudo apt-get install ffmpeg"
     fi
@@ -529,9 +549,33 @@ install_ffmpeg() {
     warn "No supported package manager (apt-get, dnf, pacman, zypper) found: install ffmpeg yourself."
   fi
   if [ "$DRY_RUN" != 1 ] && have_ffmpeg; then
-    FFMPEG_MISSING=0
     warn_old_ffmpeg
   fi
+}
+
+# Linux: the tested build, into Cutpoint's own folder (lite and full alike). An ffmpeg you
+# already have is not touched; Cutpoint prefers the tested one and says so when it uses another.
+# Whether this system has a tested build is asked of Cutpoint (ffmpeg_build.py is the one list):
+# without one, setup installs nothing and reports no files, and the old way follows.
+install_ffmpeg() {
+  if [ "$NO_FFMPEG" = 1 ]; then
+    say "ffmpeg: skipped (--no-ffmpeg). Later: cutpoint setup --only ffmpeg"
+    return 0
+  fi
+  say "ffmpeg: installing the build Cutpoint is tested with (100-150 MB)."
+  if [ "$DRY_RUN" = 1 ]; then
+    show_cmd cutpoint setup --only ffmpeg --json
+    say "  (a system with no tested build gets ffmpeg from the package manager instead)"
+    return 0
+  fi
+  show_cmd cutpoint setup --only ffmpeg --json
+  if ! if_out=$(cutpoint setup --only ffmpeg --json); then
+    warn "cutpoint setup --only ffmpeg failed; run it again later."
+    return 0
+  fi
+  case "$if_out" in
+    *'"files": []'*) install_ffmpeg_old_way ;;
+  esac
 }
 
 # ---------------------------------------------------------------- uv
@@ -949,7 +993,7 @@ summary() {
     say "  - Open a new terminal so cutpoint is on your PATH (or: export PATH=\"$BIN_DIR:\$PATH\")."
   fi
   if [ "${FFMPEG_MISSING:-0}" = 1 ]; then
-    say "  - Install ffmpeg and ffprobe (not found)."
+    say "  - Install ffmpeg and ffprobe (not found): cutpoint setup --only ffmpeg (macOS: brew install ffmpeg)"
   fi
   if [ "${FFMPEG_OLD:-0}" = 1 ]; then
     say "  - Install ffmpeg 6.1 or newer and set CUTPOINT_FFMPEG and CUTPOINT_FFPROBE to it."
@@ -996,11 +1040,12 @@ main() {
   fi
   [ "$DRY_RUN" = 0 ] || say "Dry run: printing commands, changing nothing."
 
-  install_ffmpeg
+  [ "$OS" != Darwin ] || install_ffmpeg_mac
   ensure_uv
   sync_bin_dir
   install_cutpoint
   update_shell
+  [ "$OS" = Darwin ] || install_ffmpeg
   verify
   optional_downloads
   summary

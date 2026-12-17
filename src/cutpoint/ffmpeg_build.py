@@ -4,7 +4,9 @@
 runs the tests with) into ``<tools>/ffmpeg/<build>/``; :func:`cutpoint.ffmpeg_utils.find_tool`
 looks there before ``PATH``. Another ffmpeg is used too, with one warning per command
 (:func:`arm`). A build is recognised by the version it prints, not by its folder, so a copy on
-``PATH`` (the Docker image's) counts as tested. There is no tested build for macOS.
+``PATH`` counts as tested. (The Docker image installs it with ``cutpoint setup --only ffmpeg`` too, into its
+``CUTPOINT_TOOLS_DIR``.) There is no tested build for macOS and the other systems not in :data:`BUILDS`:
+the installers use the package manager's ffmpeg there.
 
 To change a build: see "Changing the ffmpeg build" in CONTRIBUTING.md.
 """
