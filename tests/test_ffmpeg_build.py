@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -150,6 +152,49 @@ def test_setup_repairs_a_damaged_install_and_leaves_a_good_one(monkeypatch, tmp_
     ffprobe.unlink()
     assert ffmpeg_build.installed_tool("ffmpeg") is None  # never one of the two
     ffmpeg_build.install()
+    assert ffmpeg_build.installed_tool("ffprobe") == ffprobe
+
+
+def test_a_delete_stopped_by_a_locked_file_keeps_the_build_cutpoints(monkeypatch, tmp_path):
+    pin(monkeypatch, tmp_path)
+    ffmpeg_build.install()
+    ffmpeg, ffprobe = ffmpeg_build.programs()
+    folder = ffmpeg.parent.parent
+    ffprobe.unlink()
+    rmtree = shutil.rmtree
+
+    def locked_rmtree(path, ignore_errors=False, **kw):  # NTFS: the marker goes first
+        (Path(path) / ffmpeg_build.MARKER).unlink(missing_ok=True)
+        if not ignore_errors:
+            raise PermissionError(13, "in use", str(path))
+        rmtree(path, ignore_errors=True)
+
+    monkeypatch.setattr(ffmpeg_build.shutil, "rmtree", locked_rmtree)
+    ffmpeg_build.install()
+    monkeypatch.setattr(ffmpeg_build.shutil, "rmtree", rmtree)
+    assert (folder / ffmpeg_build.MARKER).is_file()
+    assert ffmpeg_build.installed_tool("ffprobe") == ffprobe
+
+
+def test_a_failed_rename_leaves_the_broken_build_and_its_marker(monkeypatch, tmp_path):
+    pin(monkeypatch, tmp_path)
+    ffmpeg_build.install()
+    ffmpeg, ffprobe = ffmpeg_build.programs()
+    folder = ffmpeg.parent.parent
+    ffprobe.unlink()
+    replace = os.replace
+
+    def locked_replace(src, dst):
+        if Path(src) == folder:
+            raise PermissionError(13, "in use", str(src))
+        replace(src, dst)
+
+    monkeypatch.setattr(ffmpeg_build.os, "replace", locked_replace)
+    with pytest.raises(PermissionError):
+        ffmpeg_build.install()
+    monkeypatch.setattr(ffmpeg_build.os, "replace", replace)
+    assert (folder / ffmpeg_build.MARKER).is_file() and ffmpeg.is_file()
+    ffmpeg_build.install()  # a later setup still repairs it
     assert ffmpeg_build.installed_tool("ffprobe") == ffprobe
 
 

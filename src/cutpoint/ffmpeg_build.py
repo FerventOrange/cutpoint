@@ -320,7 +320,11 @@ def _unpack_into(archive: Path, dst: Path, build: Build) -> None:
                     f"{dst} is not a folder Cutpoint made, so it is left as it is. Move or "
                     f"rename it, then run: {SETUP_COMMAND}"
                 )
-            retry_locked(partial(shutil.rmtree, dst), dst, "replace")
+            # Renamed first: a delete stopped by a locked file would leave the folder without
+            # its marker, and a failed rename leaves it whole. _remove_others removes leftovers.
+            gone = dst.with_name(f".{uuid.uuid4().hex}.tmp")
+            retry_locked(partial(os.replace, dst, gone), dst, "replace")
+            shutil.rmtree(gone, ignore_errors=True)
         retry_locked(partial(os.replace, tmp, dst), dst, "write")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
