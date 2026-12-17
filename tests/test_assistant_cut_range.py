@@ -1570,6 +1570,7 @@ def test_finished_drops_an_edge_line_that_does_not_fit_and_counts_it(monkeypatch
     code = "Auto-filled towards ~4:00: lengthened 5 clips. " * 2
     main: dict[str, Any] = {"adjustments": ["a" * 200, "b" * 200], "ignored": 0}
     plain = object.__new__(Proposing)
+    monkeypatch.setattr(Proposing, "_as_is", lambda self, m: False)  # a proposal of the model's
     monkeypatch.setattr(Proposing, "_filled", lambda self, text, m: (text, m))
     monkeypatch.setattr(Proposing, "_paced", lambda self, text, m: (code, m))
     monkeypatch.setattr(Proposing, "_noted", lambda self, m: None)
