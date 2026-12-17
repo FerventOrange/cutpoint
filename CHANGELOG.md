@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Crossfade joins no longer play clips that carry a rotation tag partly upside down or turned twice (#1902).
 - A clip without any sound in its range, such as one after the recording's audio has ended, is exported with a silent audio track; on ffmpeg 7 and later it stopped the whole export, and still does in a `.ts` or `.mpg` recording with several audio tracks (#1955).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
+- Clips of `.ts` and `.mpg` recordings with a duplicate audio track start at the right moment and keep their sound (#1968).
 - Audio: some duplicate audio tracks (mainly speech and music) that play up to 1 ms off the other one are now left out of the mix, so the sound is no longer too loud (#1897).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
 - 360: the levelled view is upright right after a gap in the camera's motion data; clips exported before keep the tilt until exported again (#1867).
@@ -53,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `clips --force` and `extend --force` no longer replace your own clip or subtitles whose name differs from a new one only in upper or lower case on network and FUSE folders that ignore case (#1930).
 - `clips --force` no longer replaces your own clip whose name differs from an exported one only in upper or lower case when the folder also holds a hard link of that kind (`README` and `readme`) (#1913).
 - `clips`, `edit` and `extend` no longer delete a folder of yours named like a new clip or its `.srt`, nor a file you add under such a name during the export: they stop and name it (#1937, #1938).
+- `extend` no longer stops at a folder named like a clip's `.srt` when that clip has no transcript, so gets no `.srt` (#1961).
 - Crossfades and re-encoded cut joins work on ffmpeg 7.1 (#1881).
 - AI Chat: the check that a private login or key file was not swapped uses the 128-bit file id on Windows, as ReFS (Dev Drive) does not keep the 64-bit one unique (#1685).
 - AI Chat: when a fit to a length falls short, its line names speech as well as exact clips when speech kept a clip from being cut (#1805).
