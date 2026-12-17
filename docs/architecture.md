@@ -48,6 +48,7 @@ a detailed diagram of each analyze step, the background OCR and the `edit --kind
 | `intervals.py` | Time intervals `(start, end)`: merge, overlap (half-open) and the free stretch around a time; stdlib only |
 | `segments.py` | One rule set for a review's segment list, shared by the review UI and the AI Chat ops |
 | `memguard.py`, `winvol.py` | Memory guard: a model loads only when its memory is free; Windows drive and volume queries |
+| `movefile.py` | Moves a file to a free name, never onto another file |
 | `hub.py`, `imageio.py` | One copy of the Hugging Face Hub warnings on stderr; picture files read and written through bytes (non-ASCII paths on Windows) |
 | `analyze.py`, `sources.py`, `scenes.py`, `vision_step.py`, `crash_moments.py`, `reanalyze.py` | Signals, peak picking, merging, snapping, `highlights.json`; cached audio and transcripts per source; scene cuts (`scenes.py`); the vision step of the ranking (`vision_step.py`); crash moments outside action-cam (`crash_moments.py`); re-analysis and the candidate ids it keeps (`reanalyze.py`) |
 | `features.py`, `scorer.py`, `dsp.py`, `audio_tracks.py` | Named scoring features and the weighted scorer; signal processing; audio track selection |
