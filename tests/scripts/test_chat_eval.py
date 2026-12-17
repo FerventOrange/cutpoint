@@ -1252,3 +1252,99 @@ def test_a_tighten_op_lands_in_the_eval_band(work: Path, cid: str) -> None:
     for r in out.after:
         for t in after_edges[r["id"]]:
             assert not any(w["start"] + 0.02 < t < w["end"] - 0.02 for w in words), (r, t)
+
+
+# -- send-backs: recorded per run, and switched off with --without --------------------------------
+def _length_case() -> dict[str, Any]:
+    return next(c for c in ce.load_cases() if c["id"] == "in-length-at-least")
+
+
+def _vertical():
+    """A proposal that is short of the length asked and sets an export field nobody asked for:
+    two send-backs at once (``fit_to``, ``export``)."""
+    return call("propose_edit", summary="Vertical", ops=[{"op": "set_output", "vertical": True}])
+
+
+def _keys(run: dict[str, Any]) -> list[str]:
+    return [b["key"] for b in run["send_backs"]]
+
+
+def test_a_send_back_is_recorded_with_its_key_and_the_ops_sent_back(work: Path) -> None:
+    fit = call("propose_edit", summary="Made it longer", ops=[{"op": "fit_to", "seconds": 120}])
+    runner = ce.Runner(FakeProvider([_vertical(), fit]), ce.Budget(), work)
+    data = ce.run_all(runner, [_length_case()])
+    run = data["cases"]["in-length-at-least"]["runs"][0]
+    ops = [{"op": "set_output", "vertical": True}]
+    assert run["send_backs"] == [{"key": "fit_to", "ops": ops}, {"key": "export", "ops": ops}]
+    assert data["summary"]["send_backs"] == {
+        "runs": 1,
+        "keys": {"export": {"runs": 1, "times": 1}, "fit_to": {"runs": 1, "times": 1}},
+    }
+
+
+def test_without_switches_a_send_back_off_for_the_run(work: Path) -> None:
+    from cutpoint.assistant import proposing  # noqa: PLC0415
+
+    runner = ce.Runner(FakeProvider([_vertical()] * 3), ce.Budget(), work, without=["fit_to"])
+    data = ce.run_all(runner, [_length_case()])
+    run = data["cases"]["in-length-at-least"]["runs"][0]
+    assert _keys(run) == ["export"]  # the other check still fires
+    assert "fit_to" not in data["summary"]["send_backs"]["keys"]
+    assert not proposing.SEND_BACK_OFF  # put back after the run
+    assert proposing.SEND_BACK_SEEN is None
+
+
+def test_without_takes_several_keys(work: Path) -> None:
+    runner = ce.Runner(
+        FakeProvider([_vertical()] * 3), ce.Budget(), work, without=["fit_to", "export"]
+    )
+    data = ce.run_all(runner, [_length_case()])
+    run = data["cases"]["in-length-at-least"]["runs"][0]
+    assert run["send_backs"] == []
+    assert run["proposal"]["ops"][0]["op"] == "set_output"  # went through at once
+
+
+def test_count_send_backs_counts_runs_and_times_and_skips_skipped_runs() -> None:
+    runs = [
+        {"status": "done", "send_backs": [{"key": "a", "ops": []}, {"key": "a", "ops": []}]},
+        {"status": "done", "send_backs": [{"key": "b", "ops": []}]},
+        {"status": "done"},
+        {"status": "skipped"},
+    ]
+    assert ce.count_send_backs(runs) == {
+        "runs": 3,
+        "keys": {"a": {"runs": 1, "times": 2}, "b": {"runs": 1, "times": 1}},
+    }
+
+
+def test_every_send_back_key_is_one_a_check_names() -> None:
+    from cutpoint.assistant import proposing  # noqa: PLC0415
+
+    source = Path(proposing.__file__).read_text("utf-8")
+    assert set(re.findall(r'_fires\("(\w+)"', source)) == set(proposing.SEND_BACKS)
+
+
+def test_main_refuses_an_unknown_without_key(
+    work: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        ce.main(["--local", "--work", str(work), "--without", "nope"])
+    assert "unknown nope" in capsys.readouterr().err
+
+
+def test_the_report_says_how_often_each_send_back_fired(capsys: pytest.CaptureFixture[str]) -> None:
+    runs = [{"status": "done", "send_backs": [{"key": "fit_to", "ops": []}]}, {"status": "done"}]
+    summary = {
+        "groups": {},
+        "overall": {"passed": 0, "runs": 0, "rate": None},
+        "flaky": [],
+        "xfail": 0,
+        "xpass": [],
+        "skipped": [],
+        "median_wall_s": None,
+        "slowest": {"case": "", "wall_s": 0.0},
+        "requests": 0,
+        "send_backs": ce.count_send_backs(runs),
+    }
+    ce.print_report("t", {"summary": summary, "cases": {}})
+    assert "send-backs, runs of 2: fit_to 1 (50.0%)" in capsys.readouterr().out

@@ -43,13 +43,17 @@ It prints, per case, pass or fail with the failing checks; the pass rate per gro
 with ``--runs`` over 1, the cases whose result changed between runs; the median and slowest
 turn; and the requests sent. ``--json`` also writes every turn's events, ops and lengths, and
 per exact op whether the model sent ``exact`` or code added it (``exact_by``).
-``--compare old.json new.json`` lists the cases that regressed and those fixed.
+Each run also records the send-backs of its turn (``send_backs``: the check's key and the ops it
+sent back), and the report says how many runs each key fired in. ``--without KEY`` (repeatable)
+switches that send-back check off, for the forced-arm comparison: the proposal goes on as if the
+check had found nothing. ``--compare old.json new.json`` lists the cases that regressed and those fixed.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import fnmatch
 import json
 import logging
@@ -60,7 +64,7 @@ import statistics
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -806,8 +810,11 @@ class Runner:
         project_map: dict[str, str] | None = None,
         fixtures: Path = FIXTURES,
         timeout: float = TURN_TIMEOUT_S,
+        without: Collection[str] = (),
     ) -> None:
         self.provider, self.budget, self.work = provider, budget, work
+        self.without = frozenset(without)  # send-back checks switched off (proposing.SEND_BACKS)
+        self.send_backs: list[dict[str, Any]] = []  # the turn's, as the hook is told of them
         self.projects_dir, self.fixtures, self.timeout = projects_dir, fixtures, timeout
         self.project_map = project_map or {}
         self.staged: dict[str, Path | None] = {}
@@ -820,18 +827,30 @@ class Runner:
         from fastapi.testclient import TestClient  # noqa: PLC0415
 
         from cutpoint import ui  # noqa: PLC0415
+        from cutpoint.assistant import proposing  # noqa: PLC0415
         from cutpoint.ui.routes import assistant as route  # noqa: PLC0415
 
         stubs = (
             fixture_stubs(self.durations) if self.projects_dir is None else contextlib.nullcontext()
         )
         provider = counted(self.provider, self.budget)
-        with stubs, patched((route, "assistant_provider", lambda: provider)):
+        with (
+            stubs,
+            patched(
+                (route, "assistant_provider", lambda: provider),
+                (proposing, "SEND_BACK_OFF", self.without),
+                (proposing, "SEND_BACK_SEEN", self.note_send_back),
+            ),
+        ):
             self.app = ui.create_app(PORT)
             with TestClient(self.app, base_url=f"http://127.0.0.1:{PORT}") as client:
                 client.headers["X-Cutpoint-Token"] = self.app.state.token
                 self.client = client
                 yield self
+
+    def note_send_back(self, key: str, ops: list[Any]) -> None:
+        """The hook of :mod:`cutpoint.assistant.proposing`: a check sent ``ops`` back."""
+        self.send_backs.append({"key": key, "ops": copy.deepcopy(ops)})
 
     def project(self, fixture: str) -> Path | None:
         if fixture not in self.staged:
@@ -900,6 +919,7 @@ class Runner:
         before_edges = planner.plan(segments)
         self.budget.turn = 0
         self.budget.sent = []
+        self.send_backs = []
         t0 = time.perf_counter()
         r = self.client.post(
             f"/api/projects/{p.name}/assistant/turns",
@@ -933,6 +953,10 @@ class Runner:
             "events": [_compact(e, cli) for e in events],
             "requests": self.budget.turn,
             "wall_s": round(wall, 2),
+            "send_backs": [
+                {"key": b["key"], "ops": [_cli_op(op, cli) for op in b["ops"]]}
+                for b in self.send_backs
+            ],
             "intent": _plain(getattr(turn, "intent", None)),
             "before": before,
             "before_edges": {cli.get(k, k): v for k, v in before_edges.items()},
@@ -1063,6 +1087,7 @@ def summarize(cases: dict[str, dict[str, Any]], requests: int) -> dict[str, Any]
             total[0] += r["passed"]
             total[1] += 1
     verdicts = [c["verdict"] for c in cases.values()]
+    send_backs = count_send_backs([r for c in cases.values() for r in c["runs"]])
     slow = max(walls, default=(0.0, ""))
     return {
         "groups": {
@@ -1080,7 +1105,22 @@ def summarize(cases: dict[str, dict[str, Any]], requests: int) -> dict[str, Any]
         "median_wall_s": round(statistics.median(w for w, _ in walls), 2) if walls else None,
         "slowest": {"case": slow[1], "wall_s": slow[0]},
         "requests": requests,
+        "send_backs": send_backs,
     }
+
+
+def count_send_backs(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """How often each send-back key fired: ``{runs, keys: {key: {runs, times}}}`` over the runs
+    that were played (a skipped one has no turn)."""
+    played = [r for r in runs if r["status"] != "skipped"]
+    keys: dict[str, dict[str, int]] = {}
+    for r in played:
+        fired = [b["key"] for b in r.get("send_backs") or []]
+        for key in set(fired):
+            counts = keys.setdefault(key, {"runs": 0, "times": 0})
+            counts["runs"] += 1
+            counts["times"] += fired.count(key)
+    return {"runs": len(played), "keys": dict(sorted(keys.items()))}
 
 
 def print_report(name: str, data: dict[str, Any]) -> None:
@@ -1104,6 +1144,11 @@ def print_report(name: str, data: dict[str, Any]) -> None:
     print(f"  xfail: {s['xfail']}; xpass: {', '.join(s['xpass']) or 'none'}")
     if s["skipped"]:
         print(f"  skipped: {', '.join(s['skipped'])}")
+    sb = s["send_backs"]
+    fired = ", ".join(
+        f"{k} {v['runs']} ({v['runs'] / sb['runs']:.1%})" for k, v in sb["keys"].items()
+    )
+    print(f"  send-backs, runs of {sb['runs']}: {fired or 'none'}")
     print(
         f"  turns: median {s['median_wall_s']}s, slowest {s['slowest']['wall_s']}s "
         f"({s['slowest']['case']}); requests: {s['requests']}"
@@ -1178,6 +1223,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=float, default=TURN_TIMEOUT_S, help="seconds per turn")
     ap.add_argument("--json", type=Path, help="also write every turn and the summaries here")
     ap.add_argument("--compare", nargs=2, type=Path, metavar=("OLD", "NEW"))
+    ap.add_argument(
+        "--without",
+        action="append",
+        default=[],
+        metavar="KEY",
+        help="switch this send-back check off for the run (repeatable); keys: "
+        "fit_to, fit_seconds, fit_edge, shorten_edge, shorten_range, cut_missed, longer, "
+        "summary, export, answer",
+    )
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -1224,8 +1278,13 @@ def main(argv: list[str] | None = None) -> int:
     work = args.work or Path(tempfile.mkdtemp(prefix="chat-eval-"))
     work.mkdir(parents=True, exist_ok=True)
     scratch_env(work, keep_cache=args.projects_dir is not None)
+    from cutpoint.assistant import proposing  # noqa: PLC0415
     from cutpoint.assistant.providers import ProviderError  # noqa: PLC0415
 
+    if unknown := sorted(set(args.without) - set(proposing.SEND_BACKS)):
+        ap.error(
+            f"--without: unknown {', '.join(unknown)}; keys: {', '.join(proposing.SEND_BACKS)}"
+        )
     try:
         targets = []
         if args.local:
@@ -1246,11 +1305,13 @@ def main(argv: list[str] | None = None) -> int:
             projects_dir=args.projects_dir,
             project_map=project_map,
             timeout=args.timeout,
+            without=args.without,
         )
         data = run_all(runner, cases, args.runs)
         data["meta"] = {
             "target": name,
             "runs": args.runs,
+            "without": sorted(set(args.without)),
             "cases": len(cases),
             "fixtures": "projects-dir" if args.projects_dir else "fixtures",
             "started": time.strftime("%Y-%m-%d %H:%M:%S"),
