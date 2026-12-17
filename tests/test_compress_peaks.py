@@ -302,6 +302,7 @@ def test_peak_filters_skip_baked_clips_and_measure_nothing_when_off(monkeypatch,
 
 def test_extend_does_not_reuse_or_keep_compressed_clips():
     old = {"source": "a.mp4", "start": 1.0, "end": 2.0, "crop": None, "audio_fade": 0.25}
+    old["audio_mix"] = extend.AUDIO_MIX_VERSION  # so only the compression decides
     new = {"source": "a.mp4", "start": 1.0, "end": 2.0, "crop": None}
     assert extend._reusable(old, new, True, 0.25)
     assert not extend._reusable(old | {"compress_peaks": "light"}, new, True, 0.25)

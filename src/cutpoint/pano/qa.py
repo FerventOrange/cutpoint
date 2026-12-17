@@ -943,6 +943,51 @@ def horizon(item: dict[str, Any], src_times: np.ndarray) -> np.ndarray | None:
     return horizon_roll(orient, path, src_times)
 
 
+def ensure_horizon_tracks(items: list[dict[str, Any]], project: Path) -> None:
+    """Compute the cached orientation track of every IMU-levelled clip of ``items`` that has
+    none, so :func:`horizon` and :func:`cone_self` can use it. After an update that raised
+    ``ORIENT_VERSION`` the old file is no longer read and the check of clips exported before
+    would be skipped (#1916). Fusing a track reads the clip's IMU (seconds a clip, over a
+    network share too), so it is computed once per source and only when missing; a recording
+    that cannot be read, or has no clip in ``project``'s ``pano.json``, is named in a WARNING
+    and its horizon is not checked."""
+    from cutpoint.config import remap_source  # noqa: PLC0415
+    from cutpoint.pano import geometry as G  # noqa: PLC0415
+    from cutpoint.pano.project import clip_for, load  # noqa: PLC0415
+    from cutpoint.pano.render import clip_orientation  # noqa: PLC0415
+
+    lacking: dict[str, str] = {}  # source -> the first clip file that needs its track
+    for it in items:
+        path = it.get("path")
+        if path is None or not it.get("imu_levelled") or not path.get("source"):
+            continue
+        if (
+            path["source"] not in lacking
+            and G.load_orientation(remap_source(path["source"])) is None
+        ):
+            lacking[path["source"]] = it["file"]
+    if not lacking:
+        return
+    clips = load(project)
+    for src, file in lacking.items():
+        clip = clip_for(clips, src)
+        try:
+            if clip is None:
+                raise ValueError(f"no clip for it in {project / 'pano.json'}")
+            logger.info(
+                "%s: computing the orientation track of %s for the horizon", file, clip.clip_id
+            )
+            clip_orientation(clip)
+        except Exception as err:  # noqa: BLE001 - any IMU or file error: the check is skipped
+            logger.warning(
+                "%s: horizon not checked: the orientation track of %s is not cached and cannot "
+                "be computed (%s)",
+                file,
+                Path(src).name,
+                err,
+            )
+
+
 def horizon_source(item: dict[str, Any]) -> str:
     """``commands`` (measured from the emitted ``v360`` commands) or ``model``."""
     return "commands" if item.get("commands") is not None else "model"
@@ -1230,6 +1275,7 @@ def run_qa(
     out_dir = qa_dir.with_name(qa_dir.name + "_qa")
     prompts = project_prompts(_project_of(qa_dir))
     logger.debug("360 qa: the %s prompts", prompts.name)
+    ensure_horizon_tracks(items, _project_of(qa_dir))
     # a failed run leaves no empty folder behind
     with folders.output_dir(out_dir), use_prompts(prompts):
         _clear_sheets(out_dir)

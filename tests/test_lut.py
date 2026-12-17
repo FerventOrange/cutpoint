@@ -534,6 +534,7 @@ def _auto_entry(**over) -> dict:
 )
 def test_extend_reuse_needs_the_same_grade(grade, changed):
     old = {"source": "a.mp4", "start": 1.0, "end": 2.0, "audio_fade": 0.25} | grade
+    old["audio_mix"] = extend.AUDIO_MIX_VERSION  # so only the grade decides
     ungraded = {k: v for k, v in old.items() if k not in grade}
     assert extend._reusable(old, dict(old), True, 0.25)
     assert not extend._reusable(old, old | changed, True, 0.25)
