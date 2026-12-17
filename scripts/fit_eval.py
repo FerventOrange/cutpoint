@@ -260,7 +260,9 @@ def violations(
     - ``word``: a cut inside a word; ``span``, ``span_dialogue``, ``span_event``: a cut inside a
       dialogue stretch or an event (with its breaths), which splits it;
     - ``dropped``, ``dropped_dialogue``, ``dropped_event``: a whole dialogue stretch or event the
-      clip played that now lies outside the clip's new range, in a clip that stays.
+      clip played that now lies outside the clip's new range, in a clip that stays;
+    - ``shared_split``: a dialogue stretch across the edge of two touching clips (neither plays
+      it whole) that lost part of itself: one of the two removed, or a part cut off.
 
     The word and stretch tests are made here, from the planner's words and protected spans and
     fixed margins, so a change to the op's own helpers cannot change them."""
@@ -277,6 +279,7 @@ def violations(
             "dropped",
             "dropped_dialogue",
             "dropped_event",
+            "shared_split",
         ),
         0,
     )
@@ -291,6 +294,7 @@ def violations(
             bad["sticky_removed"] += 1
     words: dict[str, list[Row]] = {}
     raws: dict[str, list[tuple[float, float, str]]] = {}
+    now: dict[str, tuple[float, float]] = {}  # each kept clip's range after the fit
     held: dict[str, list[Guard]] = {}
     for r in rows_out:
         b = was.get(r["id"])
@@ -322,6 +326,7 @@ def violations(
         cut_e = r.get("sticky_end") and not b.get("sticky_end")
         ns = r["start"] if cut_s and r["start"] > ps + 1e-3 else ps
         ne = r["end"] if cut_e and r["end"] < pe - 1e-3 else pe
+        now[r["id"]] = (ns, ne)
         out_of = set()
         for g0, g1, kind in raws[src]:
             # a stretch the clip played whole that now lies outside its range (a stretch only
@@ -345,6 +350,29 @@ def violations(
                     for kind in kinds:
                         bad[f"span_{kind}"] += 1
                     break
+    placed = sorted(
+        ((edges_in[r["id"]], r) for r in rows_in if r["id"] in edges_in), key=lambda x: x[0]
+    )
+    for k, ((a1, b1), r1) in enumerate(placed):
+        for (a2, b2), r2 in placed[k + 1 :]:
+            if a2 > b1 + 1e-3 or r2["source"] != r1["source"]:
+                continue
+            for g0, g1, kind in planner.protected(r1["source"]):
+                whole = (g0 >= a1 - 1e-3 and g1 <= b1 + 1e-3) or (
+                    g0 >= a2 - 1e-3 and g1 <= b2 + 1e-3
+                )
+                if kind != "dialogue" or whole or not (g0 < min(b1, b2) and g1 > max(a2, a1)):
+                    continue
+                parts = [(r1["id"], max(g0, a1), min(g1, b1)), (r2["id"], max(g0, a2), min(g1, b2))]
+                if any(
+                    rid not in kept
+                    or (
+                        rid in now
+                        and (now[rid][0] > p0 + WORD_EDGE_S or now[rid][1] < p1 - WORD_EDGE_S)
+                    )
+                    for rid, p0, p1 in parts
+                ) and any(rid in kept for rid, _p0, _p1 in parts):
+                    bad["shared_split"] += 1
     return bad
 
 
@@ -520,6 +548,7 @@ def summarize(recs: Sequence[Row]) -> dict[str, Any]:
                 "dropped",
                 "dropped_dialogue",
                 "dropped_event",
+                "shared_split",
             )
         },
         "by_bound": {
@@ -579,6 +608,10 @@ def table(title: str, s: dict[str, Any]) -> str:
         ),
         ("a whole event cut out of a clip that stays", f"{s['bad_fits']['dropped_event']} fits"),
         ("a whole stretch or event cut out (either)", f"{s['bad_fits']['dropped']} fits"),
+        (
+            "a dialogue stretch across touching clips split",
+            f"{s['bad_fits']['shared_split']} fits",
+        ),
         ("time median s", f"{s['time_median_s']:.3f}"),
         ("time p95 s", f"{s['time_p95_s']:.3f}"),
         ("time max s", f"{s['time_max_s']:.2f}"),

@@ -294,16 +294,17 @@ def test_a_fit_left_over_the_length_is_corrected_into_the_window(
 
 
 def test_a_fit_that_cannot_land_in_the_window_keeps_the_closest_under_within_a_tenth() -> None:
-    """90.4 s of 90 s before: every cut lands at a pause, none in the window, so the closest
-    fit at or under the length is kept, as it keeps more than ops.FIT_UNDER_SHARE of it
-    (Auto-fill can top it up), and the line says how long it is and how short."""
-    rows, cands, planner = talk_world((12.0, 26.0, 19.0, 23.0), 6)
-    out = fit_far(rows, 90.0, cands, planner)
+    """Dialogue stretches fill the clips, 79 s asked: no cut lands in the window, so the
+    closest fit at or under the length is kept (75.3 s), as it keeps more than
+    ops.FIT_UNDER_SHARE of it (Auto-fill can top it up), and the line says how long it is and how
+    short. (The world before, four clips with speech to 90 s, now lands: #1887.)"""
+    rows, cands, planner = talk_world((30.0, 30.0, 30.0), 4, whole=True)
+    out = fit_far(rows, 79.0, cands, planner)
     assert out.error is None, out.error
     got = length(out.after, planner)
-    assert ops.FIT_UNDER_SHARE * 90.0 <= got <= 90.0 + ops.LENGTH_EPS
+    assert ops.FIT_UNDER_SHARE * 79.0 <= got <= 79.0 - ops.LENGTH_EPS - amounts.tolerance(79.0)
     line = out.adjustments[0]
-    assert line.startswith(f"Fit the edit to {got:.1f} s, of the 90 s asked ("), line
+    assert line.startswith(f"Fit the edit to {got:.1f} s, of the 79 s asked ("), line
     assert "s short: no clip has more room; add moments)" in line
     assert stated(line) == pytest.approx(got, abs=0.05)
 
@@ -328,18 +329,19 @@ def test_a_fit_far_under_gives_way_to_a_nearer_one_over_the_length(monkeypatch) 
 
 
 def test_a_fit_under_within_a_tenth_is_kept_though_one_over_is_nearer(monkeypatch) -> None:
-    """The closest fit under 60 s is 58 s, within ops.FIT_UNDER_SHARE of it: it is kept, never
-    over, though 60.7 s is nearer (the nearer of the two once the share is out of reach)."""
-    rows, cands, planner = talk_world((40.0, 25.0, 35.0), 4, whole=True)
-    out = fit_far(rows, 60.0, cands, planner)
+    """The closest fit under 63 s is 60.2 s, within ops.FIT_UNDER_SHARE of it: it is kept, never
+    over, though 63.2 s is nearer (the nearer of the two once the share is out of reach). (The
+    world before, 60 s of three clips, now lands: #1887.)"""
+    rows, cands, planner = talk_world((20.0, 33.0, 27.0), 4, whole=True)
+    out = fit_far(rows, 63.0, cands, planner)
     assert out.error is None, out.error
     got = length(out.after, planner)
-    assert got == pytest.approx(57.98, abs=0.05) and got >= ops.FIT_UNDER_SHARE * 60.0
+    assert got == pytest.approx(60.21, abs=0.05) and got >= ops.FIT_UNDER_SHARE * 63.0
     line = out.adjustments[0]
-    assert line.startswith("Fit the edit to 58 s, of the 60 s asked (2 s short: "), line
+    assert line.startswith("Fit the edit to 60.2 s, of the 63 s asked (2.8 s short: "), line
     monkeypatch.setattr(ops, "FIT_UNDER_SHARE", 2.0)  # never in reach: the nearer of the two
-    nearest = fit_far(rows, 60.0, cands, planner)
-    assert length(nearest.after, planner) == pytest.approx(60.68, abs=0.05)
+    nearest = fit_far(rows, 63.0, cands, planner)
+    assert length(nearest.after, planner) == pytest.approx(63.2, abs=0.05)
 
 
 def test_a_fit_kept_from_before_a_removal_budget_takes_none_of_its_pins(monkeypatch) -> None:
@@ -1501,16 +1503,16 @@ def _running(start: float, end: float) -> list[dict[str, Any]]:
 
 def _speech_world(kind: str) -> tuple[list[dict], Planner]:
     """An exact 35 s clip and plain clips p3 (3 s) and p10 (10 s); ``kind`` sets what is around
-    them: ``running`` speech over both, ``long`` words over both, ``half`` a silent head then one
-    word over the rest of p10 (the 38 s case: p10 gives up part of its seconds), ``event`` no
-    words and a cheering event in p3."""
+    them: ``running`` speech over both, ``long`` words over both, ``half`` two long words over
+    p10 with one pause between them (p10 gives up part of its seconds), ``event`` no words and a
+    cheering event in p3."""
     rows = [
         {"id": "ex", "source": A, "start": 10.0, "end": 45.0, "label": "ex", "exact": True},
         {"id": "p3", "source": A, "start": 100.0, "end": 103.0, "label": "p3"},
         {"id": "p10", "source": A, "start": 200.0, "end": 210.0, "label": "p10"},
     ]
     if kind == "half":
-        return [rows[0], rows[2]], Planner({A: [word(204.0, 230.0)]})
+        return [rows[0], rows[2]], Planner({A: [word(195.0, 203.0), word(203.1, 230.0)]})
     if kind == "event":
         return rows, Planner({A: []}, {A: [(100.5, 102.0, "event")]})
     if kind == "long":
@@ -1521,8 +1523,10 @@ def _speech_world(kind: str) -> tuple[list[dict], Planner]:
 @pytest.mark.parametrize(
     ("kind", "scored", "seconds", "speech"),
     [
-        ("running", (), 20.0, True),  # the clips blocked by speech are cut by nothing
-        ("half", (), 38.0, True),  # p10 gives up only part of its seconds
+        # the pauses of running speech let both clips be cut to their last word (#1887): only
+        # the exact clip is left in the way
+        ("running", (), 20.0, False),
+        ("half", (), 37.0, True),  # p10 gives up only part of its seconds
         ("long", ("p10",), 20.0, True),  # p10 removed, p3 left whole: no shorten is possible
         ("event", (), 20.0, False),  # an event kept p3, not speech
     ],
@@ -1555,21 +1559,23 @@ def test_a_fit_that_cuts_nothing_names_speech_besides_exact_clips() -> None:
 @pytest.mark.parametrize(
     ("clips", "talk", "events", "seconds", "speech"),
     [
-        # a smaller shorten lands, a larger one found a word in the way
-        (((100.0, 115.0),), [(108.0, 117.0)], [], 25.0, True),
-        (((100.0, 115.0),), "running", [], 27.6, True),
+        # the clip is cut into its silent head down to a stub (#1887): no word holds it, only the
+        # exact clip is in the way
+        (((100.0, 115.0),), [(108.0, 117.0)], [], 25.0, False),
+        (((100.0, 115.0),), "running", [], 27.6, False),
         # the halved try that cuts nothing is no reason: the event kept the clip
         (((100.0, 103.0),), [(102.8, 103.2)], [(99.0, 102.5, "event")], 36.0, False),
-        # the clip ends past its only word, held by the event alone
+        # the clip's only word lies in an event that holds the clip: the event alone holds it
+        # (an event the clip plays whole may now be cut out, so this one starts before it)
         (
             ((100.0, 110.0), (150.0, 153.0)),
             [(100.56, 104.73)],
-            [(105.56, 110.58, "event")],
+            [(99.0, 110.58, "event")],
             37.5,
             False,
         ),
     ],
-    ids=["larger-try-blocked", "running-words", "halved-try-event", "word-already-cut-past"],
+    ids=["silent-head", "running-words", "halved-try-event", "word-in-an-event"],
 )
 def test_a_fit_names_speech_by_what_stops_the_clips_as_the_fit_leaves_them(
     clips: tuple[tuple[float, float], ...],
