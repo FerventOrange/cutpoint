@@ -92,6 +92,12 @@ ffmpeg skip themselves when Cutpoint cannot find it (`PATH`, `CUTPOINT_FFMPEG`, 
   this repository include `feat`, `fix`, `docs`, `chore`, `refactor`, `test`.
 - Keep a pull request to one topic. Describe what changed and how you checked it.
 - Update the docs in `docs/` when behaviour changes. Only document what the code does.
+- A user-facing change adds one fragment file to `changelog.d/`, never a line to `CHANGELOG.md`
+  (two pull requests then never edit the same file). Name it `<issue>.<type>.md` with `<type>`
+  one of `added`, `changed`, `fixed` or `removed`, for example `1975.fixed.md`. It holds one line
+  in the style of `CHANGELOG.md`, without the leading `- `: the effect for the user, and the
+  issue as `(#1975)`. `python scripts/changelog.py --check` validates the fragments; a test does
+  the same in CI. Lines already in `[Unreleased]` stay where they are.
 - A pull request that changes scoring, ranking or footage detection reports its delta on the
   cross-category benchmark (`scripts/bench.py`, see [docs/workflows/benchmark.md](docs/workflows/benchmark.md)):
   the per-bucket deltas and the gate verdict against a baseline of the same edition.
@@ -126,7 +132,10 @@ skill names exists.
 
 ## Releasing
 
-1. Bump `version` in `pyproject.toml` and add a `CHANGELOG.md` entry for it.
+1. Bump `version` in `pyproject.toml`. Run `python scripts/changelog.py`: it appends the
+   `changelog.d/` fragments to `[Unreleased]` in `CHANGELOG.md` and deletes them. Then turn
+   `## [Unreleased]` into the `## [X.Y.Z] - date` entry (add its compare link at the bottom) and
+   put an empty `## [Unreleased]` above it.
 2. Set `CUTPOINT_VERSION_DEFAULT` to the new version in `install.sh` and `install.ps1`.
 3. Merge the pull request.
 4. Create a GitHub release with tag `X.Y.Z` (no `v` prefix) and the CHANGELOG notes.
