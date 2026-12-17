@@ -61,6 +61,7 @@ from cutpoint.encode import (
 )
 from cutpoint.errors import FFmpegError
 from cutpoint.events.tails import EventTailSettings, event_tail, load_events
+from cutpoint.extend import AUDIO_MIX_VERSION
 from cutpoint.ffmpeg_utils import (
     STOP_GRACE_S,
     ChildScope,
@@ -1381,6 +1382,7 @@ def _entry(
         **{k: True for k in ("sticky_start", "sticky_end") if m.get(k) is True},
         **{k: m[k] for k in (*boundaries.LIMIT_KEYS, *BOUND_KEYS) if m.get(k) is not None},
         "audio_fade": exact_fade(m, audio_fade),
+        "audio_mix": AUDIO_MIX_VERSION,
         **({"exact": True} if m.get("exact") is True else {}),
         **({"compress_peaks": peaks} if peaks else {}),
         **({"compress_peaks_makeup_db": plan.makeup or 0.0} if peaks else {}),
@@ -1983,6 +1985,7 @@ def _render_export(
     out_dir: Path,
     *,
     protected_srts: set[str],
+    words: Callable[[str], list[dict[str, Any]] | None],
     temporary: bool,
 ) -> list[RenderResult]:
     """Encode the planned clips of :func:`export_clips` into ``work`` (resuming an interrupted
@@ -2001,7 +2004,7 @@ def _render_export(
         fmt=planned.fmt,
         options=options,
         pano=planned.pano,
-        subs=srt.ClipSubtitles(protected_srts, setup.language, out_dir),
+        subs=srt.ClipSubtitles(protected_srts, setup.language, out_dir, words),
         workers=workers,
         resume=resume,
     )
@@ -2065,12 +2068,16 @@ def export_clips(
         if temporary:
             check_free_space(out_dir.parent, plans, planned.fmt)
         # --force replaces only what an earlier run made, never a file this run reads.
+        # a clip whose source has no cached transcript gets no .srt (srt.ClipSubtitles.write), so
+        # a folder named like one is no reason to stop the run
+        words = srt.words_lookup(setup.language)
         replaced = replace_plan(
             out_dir,
             [p.name for p in plans],
             folders.source_keys(
                 (s, p, pano.inputs(s) if pano else []) for s, p in planned.io_paths.items()
             ),
+            no_srt={p.name for p in plans if words(p.entry["source"]) is None},
         )
         if work != out_dir and not temporary:
             folders.record_plan(work, replaced.stamps, replaced.absent)
@@ -2082,6 +2089,7 @@ def export_clips(
             work,
             out_dir,
             protected_srts=replaced.protected_srts,
+            words=words,
             temporary=temporary,
         )
         folders.check_direct(work / MANIFEST)

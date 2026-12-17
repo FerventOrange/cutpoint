@@ -169,7 +169,7 @@ class _Storage:
     def _place(self, path: str) -> str | None:
         """The network mount, or on Windows the server or drive, that holds ``path``; None for
         local storage."""
-        absolute = os.path.abspath(path)  # noqa: PTH100
+        absolute = os.path.abspath(projectdelete.plain_path(path))  # noqa: PTH100
         if sys.platform != "win32":
             inside = [m for m in self.mounts if (absolute + "/").startswith(m.rstrip("/") + "/")]
             return max(inside, key=len, default=None)
@@ -197,14 +197,6 @@ def plain_text(text: str) -> str:
     return valid_text(" ".join(text.split()))
 
 
-def _plain_target(target: str) -> str:
-    """A link target without the ``\\\\?\\`` that ``os.readlink`` puts before an absolute one on
-    Windows, where it would pass for a network path."""
-    if target[:8].upper() == "\\\\?\\UNC\\":
-        return "\\\\" + target[8:]
-    return target[4:] if re.match(r"\\\\\?\\[A-Za-z]:", target) else target
-
-
 def _links(folder: str, rule: projectdelete.SourceFolder, storage: _Storage) -> list[str]:
     """Where the video links in ``folder`` point, and the junctions ``find_videos`` goes into:
     what a project reads through its source folder but has elsewhere."""
@@ -218,7 +210,7 @@ def _links(folder: str, rule: projectdelete.SourceFolder, storage: _Storage) -> 
                 for e in entries:
                     if e.is_symlink():
                         if os.path.splitext(e.name)[1].lower() in rule.exts:  # noqa: PTH122
-                            target = _plain_target(os.readlink(e.path))  # noqa: PTH115
+                            target = projectdelete.plain_path(os.readlink(e.path))  # noqa: PTH115
                             to = os.path.join(here, target)  # noqa: PTH118
                             if not storage.elsewhere(to):
                                 found.append(to)

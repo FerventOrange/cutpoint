@@ -2,18 +2,25 @@
 
 ## ffmpeg or ffprobe not found
 
-Cutpoint looks for ffmpeg in this order: `CUTPOINT_FFMPEG` / `CUTPOINT_FFPROBE` (full paths),
-`PATH`, then the WinGet package folder.
+On Windows and Linux (x64, and Linux on ARM), get the ffmpeg build Cutpoint is tested with:
 
-```powershell
-winget install --id Gyan.FFmpeg -e
-ffmpeg -version
+```text
+cutpoint setup --only ffmpeg
 ```
 
-On Linux, install it with your package manager (`sudo apt install ffmpeg`, or `dnf`, `pacman`).
-Cutpoint needs ffmpeg 6.1 or newer. Ubuntu 22.04 and Debian 12 ship an older one: check `ffmpeg -version`.
-If the log says ffmpeg was not found, install it or point `CUTPOINT_FFMPEG` and
-`CUTPOINT_FFPROBE` at the binaries. For a custom build, set the variables:
+It is a download of 100 to 150 MB into Cutpoint's own folder (`tools/ffmpeg`, see `cutpoint paths`);
+another ffmpeg on your computer is not changed. `cutpoint capabilities` shows which ffmpeg is used.
+
+Cutpoint looks for ffmpeg in this order: `CUTPOINT_FFMPEG` / `CUTPOINT_FFPROBE` (full paths), the
+tested build in its own folder, `PATH`, then (Windows) the WinGet package folder.
+
+**Without internet on that computer:** run the command once. It fails and prints the address of the
+archive and the folder to put it in. Download the archive elsewhere, copy it there and run the
+command again: it checks the file and unpacks it.
+
+On macOS there is no tested build: `brew install ffmpeg`. Cutpoint uses it, untested.
+
+To use an ffmpeg of your own (6.1 or newer), set the variables:
 
 ```powershell
 setx CUTPOINT_FFMPEG C:\tools\ffmpeg\bin\ffmpeg.exe
@@ -26,6 +33,14 @@ Open a new shell afterwards; `setx` does not change the current one. On Linux:
 export CUTPOINT_FFMPEG=/opt/ffmpeg/bin/ffmpeg
 export CUTPOINT_FFPROBE=/opt/ffmpeg/bin/ffprobe
 ```
+
+## The warning "not the build Cutpoint is tested with"
+
+Cutpoint uses any ffmpeg from 6.1 on, but its tests run with one build per system (9.0.2).
+With another one it warns once per command, because results can differ: filters and encoders
+change between versions, and some builds leave libraries out. To get the tested build, run
+`cutpoint setup --only ffmpeg`. If `CUTPOINT_FFMPEG` or `CUTPOINT_FFPROBE` is set, it is used
+first: unset it too.
 
 ## GPU support today
 
@@ -102,8 +117,8 @@ nothing; move the files from it back into the clips folder, delete the backup fo
 
 Common causes when the GPU encoder is not used:
 
-- **NVENC:** no NVIDIA GPU, a very old driver (check `nvidia-smi`), an ffmpeg build without
-  NVENC, or too many simultaneous NVENC sessions on consumer GPUs.
+- **NVENC:** no NVIDIA GPU, a driver that is too old for the ffmpeg build (the tested Linux
+  build was made for driver 610 or newer; check `nvidia-smi`), an ffmpeg build without NVENC, or too many simultaneous NVENC sessions on consumer GPUs.
 - **VAAPI (Linux, AMD or Intel):** no `/dev/dri/renderD*` device, no permission on it (your user
   needs the `render` or `video` group), a missing Mesa/VAAPI driver, or an ffmpeg build without
   VAAPI. Every render node is tried in name order and the first one that encodes is used, so a

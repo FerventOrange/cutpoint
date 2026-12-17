@@ -44,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat: "cut 2:00 to 3:00" answered with a new length for the whole edit is corrected to that cut, no longer to keeping only that part (#1840).
 - Deleting a project keeps every video another project uses, also one in its source folder that is not analysed yet, read through `source_remap` or spelled differently (#1933).
 - Deleting a project keeps its final videos and clips while another project's files cannot be read, and keeps the videos a stopped first analysis uses (#1942).
+- Deleting a project keeps a video or folder another project has typed with a `\\?\` prefix on Windows, as it does without it (#1948).
+- `cutpoint ui`: deleting a project with a locked file whose name is not valid Unicode answers that the file is in use, no longer an error (#1950).
+- `clips --force` no longer stops at a folder named like a clip's `.srt` when that clip has no transcript, so gets no `.srt`; with a transcript it still stops (#1964).
+- `clips --force` with the clips folder open in another program on Windows stops before the export, names the folder and says to close it and re-run (#1961).
 - `highlights.json` of action-cam projects records what the overlay layer did (#1776).
 - A damaged or cut-off spot inside a clip is noticed in recordings without audio too: the clip ends before it and you are told (#1952).
 - On-screen overlays: text in pictures and on full-screen cards no longer counts as a name caption (#1773).

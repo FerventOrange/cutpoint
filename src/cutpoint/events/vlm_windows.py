@@ -40,7 +40,7 @@ from cutpoint.events.eventtypes import BANNER_SEED, BANNER_SEEDS, EventType, fir
 from cutpoint.events.regions import HudPreset, is_installed_path, load_preset
 from cutpoint.ffmpeg_utils import grab_images
 from cutpoint.utils import clock, context_block, context_hash, json_object, slugify
-from cutpoint.vision import VisionRater
+from cutpoint.vision import RATING_SEED, VisionRater
 
 if TYPE_CHECKING:
     from cutpoint.activity import Prompts
@@ -1075,6 +1075,7 @@ def _ask(
         # Ollama's structured output indents the JSON: 700 tokens cut off a full reply
         num_predict=2 * MAX_TOKENS,
         temperature=0.2 if attempt == 0 else 0.0,
+        seed=RATING_SEED,
     )
     if data is None:
         raise VlmRequestError("no usable reply from the vision model")
@@ -1087,6 +1088,30 @@ def source_name(server: VisionRater, src: Source, number: int) -> str:
     ``source <number>``: a file name is host information, never sent to a hosted provider or
     an Ollama on another machine (A653)."""
     return src.name if getattr(server, "local", False) is True else f"source {number}"
+
+
+def _result(rec: dict[str, Any], win: Window, play: bool) -> dict[str, Any]:
+    """A described window as :func:`describe_windows` returns it: the cached reply (its
+    non-play clamp applied for a gameplay window), the window's reasons and priority."""
+    return {
+        **(clamp_non_play(rec) if play else rec),
+        "reasons": win.reasons,
+        "priority": win.priority,
+    }
+
+
+def seeded(params: VlmParams) -> bool:
+    """Whether the requests of ``params.model`` carry :data:`~cutpoint.vision.RATING_SEED`
+    (``"seed"`` in a cached description): Ollama's do (a model without ``provider@``, from
+    before the key named one, too); a hosted Vision role's cannot (#1866)."""
+    provider, at, _ = params.model.partition("@")
+    return not at or provider == "ollama"
+
+
+def unseeded(rec: dict[str, Any], params: VlmParams) -> bool:
+    """Whether the cached description ``rec`` was asked of an Ollama without the seed, before
+    #1871: asked again when the model answers, kept while it does not."""
+    return seeded(params) and rec.get("seed") != RATING_SEED
 
 
 MAX_FAILS_IN_A_ROW = 3  # windows without a reply in a row after which the layer stops
@@ -1116,7 +1141,10 @@ def describe_windows(
         prompts: ``{source_path: game prompt}`` (missing: a generic video game).
         transcript_lines: Parsed transcript.txt.
         layer1: Layer-1 events per source (for hints).
-        force: Ignore cached results (until the layer has stopped).
+        force: Ignore cached results (until the layer has stopped). A description an Ollama gave
+            without the seed (:func:`unseeded`) is asked again like that, but it is also the
+            result of a window that is not asked: with ``server`` None, after the layer
+            stopped, or when the new request fails (not counted as ``cached``).
         fails: Windows in a row without a usable reply before this call (a batch before);
             ``stats["streak"]`` gives the count at its end.
         timeouts: Windows in a row that timed out before this call, not reset by another
@@ -1149,12 +1177,14 @@ def describe_windows(
             caches[win.source] = (cpath, cache.load_json(cpath) or {"windows": {}})
         cpath, store = caches[win.source]
         hit = store["windows"].get(win.key)
-        if hit and (not force or "stopped" in stats):
-            stats["cached"] += 1
-            got = clamp_non_play(hit) if play else hit
-            results.append({**got, "reasons": win.reasons, "priority": win.priority})
+        old = bool(hit) and unseeded(hit, params)  # from before the seed: asked again
+        stopped = "stopped" in stats
+        if hit and (stopped or (not force and (not old or server is None))):
+            if not (old and server is None):  # one to be asked again is not counted as cached
+                stats["cached"] += 1
+            results.append(_result(hit, win, play))
             continue
-        if server is None or "stopped" in stats:  # a stopped layer keeps only the cache
+        if server is None or stopped:  # a stopped layer keeps only the cache
             continue
         t0 = time.perf_counter()
         frames = grab_frames(
@@ -1167,6 +1197,8 @@ def describe_windows(
         if not frames:
             logger.warning("%s %s: no frames decoded; skipping", src.name, win.key)
             stats["failed"] += 1
+            if hit and old and not force:  # the description from before is still the best one
+                results.append(_result(hit, win, play))
             continue
         msgs = build_messages(
             src,
@@ -1196,6 +1228,8 @@ def describe_windows(
         if not parsed:
             stats["failed"] += 1
             logger.warning("%s %s: unusable VLM reply (%s)", src.name, win.key, err)
+            if hit and old and not force:  # the description from before is still the best one
+                results.append(_result(hit, win, play))
             fails += 1
             if timed_out:
                 timeouts += 1
@@ -1217,6 +1251,7 @@ def describe_windows(
             "frames": len(frames),
             "elapsed_s": elapsed,
             "prompt_tokens": usage.get("prompt_tokens"),
+            **({"seed": RATING_SEED} if seeded(params) else {}),
         }
         store["windows"][win.key] = rec
         cache.save_json(cpath, {**store, "params": params.key(prompt)})
@@ -1224,7 +1259,7 @@ def describe_windows(
         stats["seconds"].append(elapsed)
         stats["prompt_tokens"].append(usage.get("prompt_tokens"))
         shown = clamp_non_play(rec) if play else rec
-        results.append({**shown, "reasons": win.reasons, "priority": win.priority})
+        results.append(_result(rec, win, play))
         tokens = usage.get("prompt_tokens")
         logger.info(
             "VLM %s %s-%s (%.1fs%s): hl %d funny %d '%s' %s",
