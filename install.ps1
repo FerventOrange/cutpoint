@@ -3,8 +3,9 @@
 #   irm https://github.com/FerventOrange/cutpoint/releases/latest/download/install.ps1 | iex
 #   $env:CUTPOINT_LITE = 1; irm https://github.com/FerventOrange/cutpoint/releases/latest/download/install.ps1 | iex
 #
-# Installs uv and ffmpeg when they are missing, then installs Cutpoint as a uv tool
-# with the right torch build for this machine. Re-running it upgrades or switches mode.
+# Installs uv when it is missing, then Cutpoint as a uv tool with the right torch build for this
+# machine, then the ffmpeg build Cutpoint is tested with (cutpoint setup --only ffmpeg; a system with
+# no tested build: WinGet's). Re-running it upgrades or switches mode.
 # Run `.\install.ps1 -Help` for the options. `irm | iex` cannot pass parameters, so every
 # option also has a CUTPOINT_* environment variable. ASCII only (Windows PowerShell 5.1
 # reads a file without a byte order mark as ANSI).
@@ -49,8 +50,8 @@ function Invoke-CutpointInstaller {
     $OLLAMA_MODEL = "qwen3.5:9b"
     $OLLAMA_URL = "http://127.0.0.1:11434"
     $OLLAMA_WINGET_ID = "Ollama.Ollama"
-    $OLLAMA_DOWNLOAD_URL = "https://ollama.com/download"
     $FFMPEG_ID = "Gyan.FFmpeg"
+    $OLLAMA_DOWNLOAD_URL = "https://ollama.com/download"
 
     # Native commands print their own errors; the script checks $LASTEXITCODE.
     $ErrorActionPreference = "Continue"
@@ -93,8 +94,9 @@ Cutpoint installer
 Usage: install.ps1 [options]
        irm https://github.com/FerventOrange/cutpoint/releases/latest/download/install.ps1 | iex
 
-Installs uv and ffmpeg when missing, then Cutpoint as a uv tool (run again to upgrade;
-do not use `uv tool upgrade`, it drops the torch build).
+Installs uv when missing, then Cutpoint as a uv tool (run again to upgrade;
+do not use `uv tool upgrade`, it drops the torch build), then the ffmpeg build Cutpoint
+is tested with (a system with no tested build: WinGet's). An ffmpeg you have is left alone.
 
 Modes:
   (default)         Full: every feature. With an NVIDIA GPU: CUDA torch and GPU libraries
@@ -472,23 +474,22 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
         }
     }
 
-    function Install-Ffmpeg {
+    # A system with no tested build (see Install-Ffmpeg): ffmpeg from WinGet, as before. An ffmpeg
+    # you already have is not touched. Cutpoint uses the one installed here and says it is not the
+    # tested build.
+    function Install-FfmpegOldWay {
         if (Test-Ffmpeg) {
             Say "ffmpeg: found ($(Find-MediaTool 'ffmpeg'))"
             Warn-OldFfmpeg
             return
         }
         $S.FfmpegMissing = $true
-        if ($S.NoFfmpeg) {
-            Say "ffmpeg: not found, skipped (-NoFfmpeg). Install ffmpeg and ffprobe before using Cutpoint."
-            return
-        }
         if (-not (Have "winget")) {
-            Say "ffmpeg: not found."
+            Say "ffmpeg: no tested build for this system, and not found."
             Warn "winget is not available: install ffmpeg yourself (winget install --id $FFMPEG_ID -e, or https://www.gyan.dev/ffmpeg/builds/)."
             return
         }
-        Say "ffmpeg: not found. Installing it with winget ($FFMPEG_ID)."
+        Say "ffmpeg: no tested build for this system; installing one with winget ($FFMPEG_ID)."
         $ok = Invoke-Run @("winget", "install", "--id", $FFMPEG_ID, "-e", "--accept-package-agreements", "--accept-source-agreements")
         if (-not $ok) {
             Warn "winget install failed; run: winget install --id $FFMPEG_ID -e"
@@ -497,6 +498,37 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
             Update-SessionPath
             if (Test-Ffmpeg) { $S.FfmpegMissing = $false; Warn-OldFfmpeg }
         }
+    }
+
+    # The tested build, into Cutpoint's own folder (lite and full alike). An ffmpeg you already
+    # have is not touched; Cutpoint prefers the tested one and says so when it uses another.
+    # Whether this system has a tested build is asked of Cutpoint (ffmpeg_build.py is the one list):
+    # without one, setup installs nothing and reports no files, and the old way follows.
+    function Install-Ffmpeg {
+        if ($S.NoFfmpeg) {
+            Say "ffmpeg: skipped (-NoFfmpeg). Later: cutpoint setup --only ffmpeg"
+            return
+        }
+        Say "ffmpeg: installing the build Cutpoint is tested with (100-150 MB)."
+        Show-Cmd @("cutpoint", "setup", "--only", "ffmpeg", "--json")
+        if ($S.DryRun) {
+            Say "  (a system with no tested build gets ffmpeg from winget instead)"
+            return
+        }
+        $report = ((& cutpoint setup --only ffmpeg --json | ForEach-Object { "$_" }) -join "`n")
+        if ($LASTEXITCODE -eq 2) {
+            # Cutpoint 0.4.0 to 0.7.0 has no ffmpeg component: the command line is refused (exit 2).
+            $ver = [string]((& cutpoint --version 2>&1 | Select-Object -First 1))
+            Say "ffmpeg: $ver has no tested build to install; using the old way."
+            Install-FfmpegOldWay
+            return
+        }
+        if ($LASTEXITCODE -ne 0) {
+            Warn "cutpoint setup --only ffmpeg failed; run it again later."
+            return
+        }
+        # The ffmpeg entry itself (a warning can carry "files": [] too).
+        if ($report -match '"ffmpeg": \{"files": \[\]\}') { Install-FfmpegOldWay }
     }
 
     # ------------------------------------------------------------ uv
@@ -863,7 +895,7 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
             Say "  - Open a new terminal so cutpoint is on your PATH (or: `$env:PATH = `"$($S.BinDir);`$env:PATH`")."
         }
         if ($S.FfmpegMissing) {
-            Say "  - Install ffmpeg and ffprobe (not found): winget install --id $FFMPEG_ID -e"
+            Say "  - Install ffmpeg and ffprobe (not found): cutpoint setup --only ffmpeg (no tested build for this system: winget install --id $FFMPEG_ID -e)"
         }
         if ($S.FfmpegOld) {
             Say "  - Install ffmpeg 6.1 or newer and set CUTPOINT_FFMPEG and CUTPOINT_FFPROBE to it."
@@ -913,11 +945,11 @@ to Yes: Enter accepts them; with no interactive console the answer is No unless 
         }
         if ($S.DryRun) { Say "Dry run: printing commands, changing nothing." }
 
-        Install-Ffmpeg
         Confirm-Uv
         Sync-BinDir
         Install-Cutpoint
         Update-Shell
+        Install-Ffmpeg
         Test-Install
         Invoke-OptionalDownloads
         Write-Summary

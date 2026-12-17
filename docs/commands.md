@@ -138,7 +138,7 @@ So do these combinations:
 | `read_stopped_early` | `analyze` (so `edit`) | A source's read stopped before its end (a truncated or damaged file); the footage after that point was left out, or analysed again from where the read resumed with `--recover`. The run still ends `done`. `files` names the source, the message the time where the read stopped |
 | `transcript_fallback` | `analyze` (so `edit`) | Without `--model`, Whisper ran (or an earlier run's transcript made so is reused) with `small` on the CPU instead of `medium` on the GPU, which was short of memory or failed; `files` names the sources. Speech-based moments can be weaker. A later run without `--model` transcribes them again with `medium` once it fits on the GPU (close the programs using it); after a CUDA failure the `small` transcript is kept (`--model medium` transcribes it again) |
 | `action_cam_no_telemetry` | `analyze` (so `edit`, `360 analyze`) | An action-cam style (`action-cam`, or a style of yours over it) on footage without GoPro or Insta360 X3 telemetry. When no source has any, the run used the `action` style instead (not in `360 analyze`): `highlights.json` has `style` `action`, `settings.style_requested` the style given and `settings.style_fallback` (`from`, `reason`); `files` lists every source; give `--style action` (or `auto`) to choose it. When no telemetry could be read from any source (a read error, not a file without telemetry), the `action` style is used for that run too, with a message naming the unreadable files, `settings.style_fallback.reason` `telemetry not read`, and nothing cached, so a later run reads the telemetry again. When some sources have telemetry, or some source's telemetry could not be read, the style stays and `files` names the sources scored from sound, speech and visual features only (no speed, airtime or masking), their scores taken over those features so their moments rank with the others |
-| `timeline_remuxed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | A joined MPEG-TS or MPEG-PS recording's timestamps jump back (or far ahead) at a join, so the file says it is shorter (or longer) than it plays; `files` names it. It is read through a stream copy (video and audio, no re-encode) remuxed into its cache folder (`timeline.mkv`), so all of it is analysed and clipped. `highlights.json` records `timeline` on the source (`remuxed`, `probed_s`, `read_s`, `discontinuities`); `source` stays the original path. The copy takes about as much space as the recording and stays until the cache is cleared |
+| `timeline_remuxed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | A joined MPEG-TS or MPEG-PS recording's timestamps jump back (or far ahead) at a join, so the file usually says it is shorter (or longer) than it plays; `files` names it. It is read through a stream copy (video and audio, no re-encode) remuxed into its cache folder (`timeline.mkv`), so all of it is analysed and clipped. `highlights.json` records `timeline` on the source (`remuxed`, `probed_s`, `read_s`, `discontinuities`); `source` stays the original path. The copy takes about as much space as the recording and stays until the cache is cleared |
 | `timeline_remux_failed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | Such a recording got no stream copy (less free space in the cache folder than 1.05 times its size, or ffmpeg failed; the WARNING says which); `files` names it. It is read as it is, so the footage after its first join may be left out. For too little space, free space and run again; report an ffmpeg failure. `clips` and `events` stop instead for a source the analysis read through a copy |
 | `style_ambiguous` | `analyze`, `detect` (so `edit`) | `--style auto` (the default) could not tell the footage category apart (the message gives the evidence), so the run used its best guess's style when that is gameplay (`gaming`), else the General style (`action`), for `analyze` and `edit` alike (the message names the style used; `funny` for `funny-moments` either way); `files` lists the sources that were not clear. Give `--style` to choose one |
 | `unknown_profile` | `style create`, `style validate` | The style's `profile` or an `applies_to` profile is not in the [activity profile library](#profile); it is stored as written |
@@ -1648,11 +1648,11 @@ failure time. `--recover` then probes past the bad region and continues from the
 readable point.
 
 A recording joined from several in an MPEG-TS or MPEG-PS file (`.ts`, `.m2ts`, `.mpg`) can have
-timestamps that jump back to zero, or far ahead, at each join, so ffprobe reports a length that
-is not what plays. `analyze` checks such files once (one stream-copy read, cached), and one
-whose timestamps jump is read through a stream copy remuxed into its cache folder, with an INFO
-line and the `timeline_remuxed` warning (see [JSON output](#json-output)); `clips`, `events`
-and `detect` read the same copy.
+timestamps that jump back to zero, or far ahead, at each join, so ffprobe usually reports a length
+that is not what plays. `analyze` checks such files once (one read of the file without decoding,
+cached), and one whose timestamps jump by 1 s or more (ahead: over 10 s) is read through a stream
+copy remuxed into its cache folder, with an INFO line and the `timeline_remuxed` warning (see [JSON
+output](#json-output)); `clips`, `events` and `detect` read the same copy.
 
 #### Typical cost
 
@@ -2073,6 +2073,9 @@ Notes:
   `"speech_aware": false`, records `false`). `extend` and
   `assemble` read it. Manifests without `size` or `generator` (written by earlier versions)
   still work; their clips are matched by name only.
+  Each clip entry also has `stamp` (`size` and `mtime_ns`, the clip's modification time set to an
+  even second when written) and one with an `.srt` has `srt_stamp`, the same for it.
+  The manifest records its own as `stamp` at the top. Nothing reads them yet.
 - **Subtitles.** Each clip gets `001_<label>.srt` next to it, from the source's cached
   transcript (the one `analyze` made; no transcription runs), timed to the clip's padded start.
   A source without a cached transcript gets no `.srt` (one INFO line); a transcript without

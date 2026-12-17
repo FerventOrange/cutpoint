@@ -17,8 +17,12 @@ the `gpu` extra (the CUDA libraries cuBLAS and cuDNN, about 3.6 GB).
 
 ## Install
 
-Run the installer. It installs uv and ffmpeg when they are missing, then Cutpoint as a global
-`cutpoint` command with the torch build for your machine.
+Run the installer. It installs uv when it is missing, then Cutpoint as a global `cutpoint` command
+with the torch build for your machine, then the ffmpeg build Cutpoint is tested with (100 to 150 MB,
+the same one in the Docker image), by running `cutpoint setup --only ffmpeg`. Lite gets it too. An
+ffmpeg you already have is left alone. Where there is no tested build (macOS, Windows on ARM, other rare systems),
+the installer uses Homebrew's, WinGet's or your package manager's ffmpeg instead; Cutpoint uses it and
+warns once per command that it is not the tested build.
 
 Linux and macOS (macOS gets CPU torch only):
 
@@ -76,8 +80,8 @@ combined with `--cpu` or `--cuda`. `cutpoint capabilities` shows the edition.
   or `git@REF` (a branch, tag or commit of the GitHub repository), or a local path (a checkout,
   wheel or sdist). `CUTPOINT_VERSION=X.Y.Z` picks the release for `pypi`; the installers refuse a version below 0.4.0 (exit 1, nothing installed). A `git@REF` or local source is not checked, but it also needs 0.4.0 or later: older releases need the `ui` extra, which the installers no longer ask for.
 - `--cpu` / `--cuda` (`CUTPOINT_TORCH=cpu|cuda`): force the CPU or the CUDA (cu126) torch build.
-- `--no-ffmpeg`: do not install ffmpeg. `CUTPOINT_NO_MODIFY_PATH=1`: do not run
-  `uv tool update-shell`.
+- `--no-ffmpeg` (`CUTPOINT_NO_FFMPEG=1`): do not install ffmpeg (later: `cutpoint setup --only ffmpeg`).
+  `CUTPOINT_NO_MODIFY_PATH=1`: do not run `uv tool update-shell`.
 - `--dry-run` (`-DryRun`): print every command and change nothing.
 
 ### Prompts
@@ -267,7 +271,8 @@ The repository also has wrappers that use `.venv` without activating it: `.\cutp
 
 ### Docker (Linux, CPU only)
 
-The repository `Dockerfile` builds an Ubuntu 24.04 image with ffmpeg and the browser workspace. uv is pinned to an exact
+The repository `Dockerfile` builds an Ubuntu 24.04 image with the browser workspace and the tested ffmpeg
+build (installed with `cutpoint setup --only ffmpeg`, so it is the same one as on your computer; the image build downloads it). uv is pinned to an exact
 release and image digest, and the container runs as the non-root user `cutpoint` (uid 1000).
 No model weights are downloaded at build or start-up. No GPU is forwarded, so inference and video
 encoding run on the CPU. Create your footage folder first, then:

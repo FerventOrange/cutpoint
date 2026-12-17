@@ -174,7 +174,7 @@ for users, and CI installs it the same way and runs the tests with it. To change
    its complete source (ffmpeg, the build scripts and every library built in): it is GPL software.
 2. Change its entry in `BUILDS`: `url`, `size`, `sha256`, and `version`, the word after
    `ffmpeg version` in the output of `ffmpeg -version`.
-3. For Linux x64, set the same URL and SHA256 in the `Dockerfile` (CI checks that they match).
+3. Nothing else pins it: the installers and the `Dockerfile` run `cutpoint setup --only ffmpeg`.
 4. Check that CI passes, and that an NVIDIA, an AMD and a CPU export work where you can.
 
 ## The aesthetic head file

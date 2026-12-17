@@ -267,6 +267,21 @@ def test_the_error_of_setup_without_ffmpeg_says_how_to_retry_it(monkeypatch):
     assert "does not run" in str(err.value) and ffmpeg_build.SETUP_COMMAND in str(err.value)
 
 
+def test_setup_json_without_a_build_has_the_entry_the_installers_look_for(
+    monkeypatch, tmp_path, capsys
+):
+    """install.sh and install.ps1 fall back to the old install when this exact text is in the
+    output of ``setup --only ffmpeg --json``: keep the three in step."""
+    monkeypatch.setenv("CUTPOINT_TOOLS_DIR", str(tmp_path))
+    monkeypatch.setattr(ffmpeg_build, "build_for_here", lambda: None)
+    assert cli.main(["setup", "--only", "ffmpeg", "--json"]) == 0
+    out = capsys.readouterr().out
+    root = Path(__file__).resolve().parents[1]
+    assert '"ffmpeg": {"files": []}' in out
+    assert '"ffmpeg": {"files": []}' in (root / "install.sh").read_text(encoding="utf-8")
+    assert r'"ffmpeg": \{"files": \[\]\}' in (root / "install.ps1").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("member", ["top/bin/../../evil", "../bin/evil/x", "/bin/../evil", "evil"])
 def test_a_member_outside_the_two_folders_is_not_unpacked(monkeypatch, tmp_path, member):
     pin(monkeypatch, tmp_path, extra={member: b"evil"})

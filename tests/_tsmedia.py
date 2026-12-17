@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 from cutpoint.ffmpeg_utils import find_tool
@@ -35,6 +36,52 @@ def make_part(
     cmd += ["-output_ts_offset", str(off), "-f", fmt, str(out)]
     subprocess.run(cmd, check=True)
     return out
+
+
+def make_recording(
+    out: Path, video_s: float, tracks: Sequence[tuple[float, float]], *, off: float = 0.0
+) -> Path:
+    """A recording of ``video_s`` seconds of picture and one sound track per ``(start, end)``;
+    its container is the suffix of ``out``; ``off`` shifts its timestamps. A track ``(0, 0)`` has
+    the whole length with a pause from 1 s to 13 s."""
+    mpg = out.suffix == ".mpg"
+    cmd = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+           f"testsrc=size=128x96:rate=10:duration={video_s}"]  # fmt: skip
+    graph = []
+    for i, (start, end) in enumerate(tracks):
+        pause = "" if end else "aselect='lt(t,1)+gte(t,13)',"
+        cmd += ["-f", "lavfi", "-i", f"sine=sample_rate=16000:duration={(end or video_s) - start}"]
+        graph.append(f"[{i + 1}:a]{pause}asetpts=PTS+{start}/TB[a{i}]")
+    if graph:
+        cmd += ["-filter_complex", ";".join(graph)]
+    cmd += ["-map", "0:v", *[a for i in range(len(graph)) for a in ("-map", f"[a{i}]")]]
+    cmd += ["-c:v", "mpeg2video" if mpg else "libx264", "-pix_fmt", "yuv420p", "-c:a", "mp2"]
+    cmd += ["-output_ts_offset", str(off), str(out)]
+    subprocess.run(cmd, check=True)
+    return out
+
+
+def damage_timestamps(path: Path, pid: int, nth: int, shift_s: float) -> Path:
+    """Move the timestamps of the ``nth`` (from 1) PES packet of ``pid`` in the MPEG-TS ``path``
+    by ``shift_s``, as a bit error in them does."""
+    data, seen = bytearray(path.read_bytes()), 0
+    for p in range(0, len(data) - 187, 188):
+        if (data[p + 1] & 0x1F) << 8 | data[p + 2] != pid or not data[p + 1] & 0x40:
+            continue  # another stream, or no packet starts here
+        i = p + 4 + (1 + data[p + 4] if data[p + 3] & 0x20 else 0)
+        seen += 1
+        if seen != nth:
+            continue
+        fields = {2: 1, 3: 2}.get(data[i + 7] >> 6, 0)  # PTS, or PTS and DTS
+        for j in range(i + 9, i + 9 + 5 * fields, 5):
+            b = data[j : j + 5]
+            ts = (b[0] >> 1 & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1
+            v = (ts + round(shift_s * 90000)) % 2**33
+            data[j : j + 5] = bytes([b[0] & 0xF1 | (v >> 30 & 7) << 1, v >> 22 & 255,
+                                     (v >> 15 & 127) << 1 | 1, v >> 7 & 255, (v & 127) << 1 | 1])  # fmt: skip
+        break
+    path.write_bytes(data)
+    return path
 
 
 def join_parts(out: Path, *parts: Path) -> Path:

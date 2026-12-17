@@ -12,7 +12,8 @@ CUDA, then VAAPI), while :func:`grab_images` decodes on the CPU unless asked (``
 The executables are located (in order) via the ``CUTPOINT_FFMPEG`` /
 ``CUTPOINT_FFPROBE`` environment variables, the tested build in Cutpoint's tools folder
 (:mod:`cutpoint.ffmpeg_build`), ``PATH``, and on Windows the WinGet package folder
-(so a fresh ``winget install Gyan.FFmpeg`` works before the shell's PATH is refreshed).
+(so a fresh ``winget install Gyan.FFmpeg``, which the installer runs on a Windows system with no
+tested build, works before the shell's PATH is refreshed).
 """
 
 from __future__ import annotations
@@ -116,7 +117,7 @@ def _locate(name: str) -> str:
     tested_build = (
         f"Get the build Cutpoint is tested with: {ffmpeg_build.SETUP_COMMAND}. Or install"
         if ffmpeg_build.build_for_here()
-        else "Install"
+        else "There is no build Cutpoint is tested with for this system: install"
     )
     if sys.platform != "win32":
         by = "brew install" if sys.platform == "darwin" else "sudo apt install"
