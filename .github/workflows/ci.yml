@@ -71,6 +71,10 @@ jobs:
 
   test:
     runs-on: ${{ matrix.os }}
+    # The pytest step takes about 8 min on Ubuntu and 10 to 16 min on Windows, setup included
+    # a few more. A hung test is failed by the per-test limit (pyproject.toml); this is the
+    # backstop for a hang outside a test (install, collection, a stuck runner).
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 20 }}
     env:
       FFMPEG_LINUX_URL: https://github.com/FerventOrange/cutpoint/releases/download/ffmpeg-n9.0.2/ffmpeg-n9.0.2-48-gd4070a14ce-linux64-gpl-9.0.tar.xz
       FFMPEG_LINUX_SHA256: bf5e935a51afb65ddd14bf67104361508bcc7c77026a66d7e193a05a56ab8d77

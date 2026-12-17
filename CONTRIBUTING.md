@@ -13,7 +13,7 @@ cd cutpoint
 uv sync
 ```
 
-The dev tools (pytest with pytest-xdist, ruff, pre-commit) are a default dependency group, so no flag is needed.
+The dev tools (pytest with pytest-xdist and pytest-timeout, ruff, pre-commit) are a default dependency group, so no flag is needed.
 A plain `uv sync` also installs the `full` group (events and gpu extras: torch and CUDA, about
 7 GB or more). For a lighter, CI-like environment use `uv sync --no-group full`; add
 `--extra events` when working on that module. CI runs this way. See
@@ -33,6 +33,10 @@ Tests run in parallel by default (pytest-xdist, `-n auto --dist loadfile` in `py
 one worker per CPU, each test file on one worker). Use `-n 0` to run serially, which you need for
 `pdb` / `--pdb` and for readable output while debugging, or `-n 4` to cap the workers. Tests must
 not share state: use `tmp_path`, `monkeypatch` and free ports, never a fixed path or port.
+Each test has a time limit of 300 s (pytest-timeout, `timeout` in `pyproject.toml`): a test over it
+fails with its name and where it was waiting, after its child processes (a hung ffmpeg) are killed,
+and the rest of the suite still reports. A test that really needs longer takes
+`@pytest.mark.timeout(600)`; a debugger run is not limited, and `--timeout=0` turns the limit off.
 Both runs deselect only tests marked `hardware`. CI also syncs `--group ocr-test` (CPU OCR for
 the slow discovery end-to-end test). For a
 quicker local run, skip the slow and ffmpeg tests (about a third of the time):
