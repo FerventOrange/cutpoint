@@ -823,6 +823,17 @@ from the current sequence itself and shows it next to the text, labelled "the as
 propose an edit" (not for a question). A proposal that
 removes half or more of the clips when you did not ask to remove any is sent back and never used.
 
+Slips Cutpoint repairs: a few slips in the assistant's ops that would make the proposal fail are
+repaired in code instead of going back to the model, and the summary says what the assistant asked
+and what Cutpoint changed. An `add` at a position that is a number but none of the sequence's
+(below 0, or a fraction) adds the clip last; a `remove` of a clip that is not in the sequence is
+left out; an `add` of a clip already there becomes a `move` to its position, with "Leave m3 where
+it is" (the proposal without that move) as a suggestion under it, or is left out without a
+position; a `shorten` of N s from each clip, more than the whole edit, on a message that asks for N
+s off the whole edit is a `shorten` of N s. Anything else, such as a position in words, an `add`
+of a clip already there with times of its own, or a proposal with nothing left after the
+repair, is sent back as before.
+
 Mixing kinds: when your message asks to break up, mix in or intersperse kinds ("an occasional
 funny moment to break up the action", "sprinkle in", "now and then", "alternate", "vary the
 pace", "between the runs", "between the action clips"; an audio mix and a bare "between the
@@ -842,7 +853,7 @@ wording ("don't break up the action", "no dialogue") and a fade or transition be
 count. These are `move`, `add` and `remove` ops marked
 `auto` (one `order` op when a sequence needs more moves than the 100-op cap allows); the preview marks the rows "Auto-spread" and the summary says how many clips of each kind
 were spread. Without such wording the order is the assistant's. `move` and `add` positions
-written as `3.0` or `"3"` count as 3.
+written as `3.0` or `"3"` count as 3, and a position of 0 is the first.
 
 Reading your message: the length, edit, advice, removal, mix and dialogue rules above read
 English wording. Before it answers, the chat also asks its model what your message asks for, in
@@ -2579,7 +2590,7 @@ sequence row by its `id` from `sequence show`. The ops:
   transcript stay as they are; no pause to cut is an error.
 - `{"op": "order", "ids"}`; `{"op": "sort", "by": "time" | "score" | "length", "desc"?}`.
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
-  the times given or worked out; an edge the op did not set keeps its planned lead or tail; a clip an exact op would leave inside an exact clip (a piece it made or a clip it pinned) keeps its planned edges, unless the op grew a clip over it. Positions count from 1.
+  the times given or worked out; an edge the op did not set keeps its planned lead or tail; a clip an exact op would leave inside an exact clip (a piece it made or a clip it pinned) keeps its planned edges, unless the op grew a clip over it. Positions count from 1; an `at` or `to` of 0 is the first.
   A row's pieces keep its `smart_tail` and `speech_aware` settings; an op that moves a sticky edge,
   and a piece's new inner edge, are not sticky (the export plans them), except the edges `shorten` and a plain `trim` move. The `color` op of the chat is refused:
   use `clips --color`. So is its `set_output` op: the message names the flags to give
