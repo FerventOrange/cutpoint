@@ -638,10 +638,18 @@ def on_fixed_drive(absolute: str) -> bool:
         return False
 
 
+def plain_path(path: str) -> str:
+    """``path`` without the ``\\\\?\\`` Windows takes before a drive path (``\\\\?\\D:\\a``) or a share
+    (``\\\\?\\UNC\\server\\share``), which names the same file; any other path is unchanged."""
+    if path[:8].upper() == "\\\\?\\UNC\\":
+        return "\\\\" + path[8:]
+    return path[4:] if re.match(r"\\\\\?\\[A-Za-z]:", path) else path
+
+
 def source_key(path: str) -> str:
     """Normcased path for comparing ``path`` with project items: resolved (``realpath``) only on
     a local fixed drive; a network or removable path is never resolved, which could hang."""
-    absolute = os.path.abspath(path)  # noqa: PTH100 - Path.resolve() would follow links
+    absolute = os.path.abspath(plain_path(path))  # noqa: PTH100 - Path.resolve() would follow links
     if sys.platform == "win32" and not on_fixed_drive(absolute):
         return os.path.normcase(absolute)
     return os.path.normcase(os.path.realpath(absolute))
