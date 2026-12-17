@@ -30,7 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Crossfade joins no longer play clips that carry a rotation tag partly upside down or turned twice (#1902).
 - A clip without any sound in its range, such as one after the recording's audio has ended, is exported with a silent audio track; on ffmpeg 7 and later it stopped the whole export, and still does in a `.ts` or `.mpg` recording with several audio tracks (#1955).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
-- Clips of `.ts` and `.mpg` recordings with a duplicate audio track start at the right moment and keep their sound (#1968).
 - 360 clips and previews have the sound of every audio track, as flat clips do, not only the first track's (#1931).
 - Audio: some duplicate audio tracks (mainly speech and music) that play up to 1 ms off the other one are now left out of the mix, so the sound is no longer too loud (#1897).
 - AI Chat: a cut in a different place than the part you named, such as "remove 0:40-1:00", is sent back (#1851).
