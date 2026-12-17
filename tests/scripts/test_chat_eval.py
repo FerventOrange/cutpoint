@@ -1326,7 +1326,11 @@ def test_every_send_back_key_is_one_a_check_names() -> None:
     from cutpoint.assistant import proposing  # noqa: PLC0415
 
     source = Path(proposing.__file__).read_text("utf-8")
-    assert set(re.findall(r'_fires\("(\w+)"', source)) == set(proposing.SEND_BACKS)
+    fired = set(re.findall(r'_fires\("(\w+)"', source))
+    # a repair's key is told once code's repair applies (Proposing._repaired), not by _fires
+    repaired = {k for k in proposing.REPAIRS if re.search(rf'return\s*\(?\s*"{k}"', source)}
+    assert repaired == set(proposing.REPAIRS)
+    assert fired | repaired == set(proposing.SEND_BACKS)
 
 
 def test_main_refuses_an_unknown_without_key(

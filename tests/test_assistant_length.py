@@ -1816,12 +1816,30 @@ def test_sorted_by_time_over_added_clips_is_not_a_move_claim() -> None:
 
 
 # a position out of range appends (T4)
-@pytest.mark.parametrize("at", [0, 4, 9])
+@pytest.mark.parametrize("at", [4, 9])
 def test_an_add_at_a_position_out_of_range_is_appended(at: int) -> None:
     out = ops.apply_ops(SEQ, [{"op": "add", "id": "c1", "at": at}], CANDS, durations())
     assert out.error is None and out.after[-1]["id"] == "c1"
     empty = ops.apply_ops([], [{"op": "add", "id": "c1", "at": at}], CANDS, durations())
     assert empty.error is None and [r["id"] for r in empty.after] == ["c1"]
+
+
+@pytest.mark.parametrize(
+    ("op", "first"),
+    [
+        ({"op": "add", "id": "c1", "at": 0}, "c1"),
+        ({"op": "add_range", "source": "/v/a.mp4", "start": 1.0, "end": 2.0, "at": 0}, "r"),
+        ({"op": "move", "id": "x9", "to": 0}, "x9"),
+        ({"op": "move", "id": "x9", "to": "0"}, "x9"),
+    ],
+)
+def test_a_position_0_is_the_first_as_a_model_counting_from_0_means_it(
+    op: dict[str, Any], first: str
+) -> None:
+    """An add at 0 was appended, though the model's summary said it went first."""
+    out = ops.apply_ops(SEQ, [op], CANDS, durations())
+    assert out.error is None, out.error
+    assert out.after[0]["id"].startswith(first)
 
 
 @pytest.mark.parametrize("at", [-1, 1.5, "two", "-1", "1.5", True])
