@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -141,6 +142,28 @@ def test_extend_in_place_without_a_transcript_removes_its_old_srt(tmp_path, monk
     _run(clips, out_dir=clips, force=True)
     assert not (clips / "001_a.srt").exists()  # listed, so an earlier run's: stale timing
     assert "srt" not in _manifest(clips)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows locks a folder that is open")
+def test_extend_in_place_with_the_clips_folder_open_elsewhere_names_it_and_stops(tmp_path, reads):
+    """A folder held by another program stopped the run with a raw [WinError 32] (#1961)."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    clips = _srt_clips(tmp_path)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW(str(clips), 0x80000000, 0, None, 3, 0x02000000, None)
+    assert handle not in (None, wintypes.HANDLE(-1).value)
+    try:
+        with pytest.raises(PermissionError) as err:
+            _run(clips, out_dir=clips, force=True)
+    finally:
+        kernel.CloseHandle(handle)
+    assert str(clips) in str(err.value) and "Close it and re-run" in str(err.value)
+    assert "WinError" not in str(err.value)
+    assert reads == []  # nothing was exported
 
 
 def test_extend_in_place_ignores_a_folder_named_like_the_srt_of_a_clip_without_a_transcript(

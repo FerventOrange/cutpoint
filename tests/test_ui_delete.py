@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import ntpath
 import os
 import random
@@ -318,6 +319,48 @@ def test_a_plain_permission_error_is_not_a_missing_trash(
     assert "code" not in res.json() and "in use" in res.json()["detail"]
     assert (p / "highlights.json").is_file() and (p / "clips" / "001_a.mp4").is_file()
     assert not ui.DELETING
+
+
+def test_a_locked_file_with_a_name_that_is_not_valid_unicode_answers_409(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The message could not be encoded as JSON, so the answer was 500 (#1950)."""
+    caplog.set_level(logging.CRITICAL)  # a record with that name cannot be sent by xdist
+    p = make()
+    name = "bad\udcff.mp4"
+
+    def locked(paths: list[str]) -> None:
+        raise PermissionError(13, "Access is denied", name)
+
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", locked)
+    res = ui_client.request("DELETE", "/api/projects/trip")
+    assert res.status_code == 409
+    assert "A file is in use (bad" in res.json()["detail"]
+    assert (p / "final.mp4").is_file()
+
+
+@pytest.mark.parametrize("kind", ["no_trash", "other"])
+def test_the_other_delete_failures_name_a_file_that_is_not_valid_unicode_too(
+    ui_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+) -> None:
+    caplog.set_level(logging.CRITICAL)
+    make()
+    name = "bad\udcff.mp4"
+    error = (
+        projectdelete.NoTrash(f"the trash refused {name}")
+        if kind == "no_trash"
+        else OSError(5, name)
+    )
+
+    def fail(paths: list[str]) -> None:
+        raise error
+
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", fail)
+    res = ui_client.request("DELETE", "/api/projects/trip")
+    assert res.status_code == (409 if kind == "no_trash" else 500) and "bad" in res.json()["detail"]
 
 
 @pytest.fixture
@@ -1082,6 +1125,60 @@ def test_the_old_side_of_a_remap_on_the_storage_of_the_projects_is_resolved(
     monkeypatch.setattr(ui_projects._Storage, "remote", lambda self, path: Path(path).name == "cur")
     reads("other", sources=(tmp_path / "archive" / "trip" / "final.mp4",))
     assert plan_of(p).kept == [f"final.mp4 {USED}"]
+
+
+@pytest.mark.parametrize(
+    ("typed", "plain"),
+    [
+        ("\\\\?\\D:\\a\\b.mp4", "D:\\a\\b.mp4"),
+        ("\\\\?\\d:\\a", "d:\\a"),
+        ("\\\\?\\UNC\\nas\\share\\b.mp4", "\\\\nas\\share\\b.mp4"),
+        ("\\\\?\\unc\\nas\\share", "\\\\nas\\share"),
+        ("\\\\nas\\share\\b.mp4", "\\\\nas\\share\\b.mp4"),
+        ("D:\\a", "D:\\a"),
+        ("\\\\?\\Volume{1}\\a", "\\\\?\\Volume{1}\\a"),
+    ],
+)
+def test_the_extended_length_prefix_is_taken_off(typed: str, plain: str) -> None:
+    assert projectdelete.plain_path(typed) == plain
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows extended-length paths")
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_a_source_typed_with_the_extended_length_prefix_is_kept(kind: str) -> None:
+    """``\\\\?\\D:`` was read as a network place, so nothing was compared (#1948)."""
+    p = make()
+    target = p / "final.mp4" if kind == "file" else p / "clips"
+    reads("other", sources=("\\\\?\\" + str(target),))
+    plan = plan_of(p)
+    if kind == "file":
+        assert f"final.mp4 {USED}" in plan.kept
+    else:
+        assert not gone(plan) & set(target.rglob("*"))
+        assert f"clips/ {USED}" in plan.kept or any(x.startswith("clips") for x in plan.kept)
+    assert target.exists()
+
+
+@pytest.mark.parametrize(
+    ("typed", "place"),
+    [
+        ("D:\\f\\a.mp4", None),
+        ("\\\\?\\D:\\f\\a.mp4", None),
+        ("\\\\nas\\share\\a.mp4", "\\\\nas"),
+        ("\\\\?\\UNC\\nas\\share\\a.mp4", "\\\\nas"),
+    ],
+)
+def test_a_typed_prefix_does_not_change_the_place(
+    monkeypatch: pytest.MonkeyPatch, typed: str, place: str | None
+) -> None:
+    storage = object.__new__(ui_projects._Storage)
+    storage.home = None
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        m.setattr(ui_projects, "os", SimpleNamespace(path=ntpath))
+        m.setattr(ui_projects, "unc_path", lambda p: p)
+        m.setattr(projectdelete, "on_fixed_drive", lambda path: path[:2] == "D:")
+        assert storage._place(typed) == place
 
 
 @pytest.mark.parametrize(
