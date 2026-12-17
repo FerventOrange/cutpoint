@@ -564,7 +564,7 @@ def _remove_leftover(path: Path, why: str) -> None:
         ) from err
 
 
-def _has_files(folder: Path) -> bool:
+def has_files(folder: Path) -> bool:
     """Whether the folder ``folder`` holds anything.
 
     Raises:
@@ -589,9 +589,9 @@ def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False
         ValueError: If ``dst`` is a drive root, a mount point or a bind mount that is not
             exported into directly, before the caller exports anything (see
             :func:`check_swap_target`).
-        PermissionError: If ``dst`` is held open by another program (see :func:`_has_files`).
+        PermissionError: If ``dst`` is held open by another program (see :func:`has_files`).
     """
-    direct = direct_if_empty and dst.exists() and not _has_files(dst)
+    direct = direct_if_empty and dst.exists() and not has_files(dst)
     try:
         check_swap_target(dst)
         stageable = True

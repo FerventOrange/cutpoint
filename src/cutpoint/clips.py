@@ -1983,6 +1983,7 @@ def _render_export(
     out_dir: Path,
     *,
     protected_srts: set[str],
+    words: Callable[[str], list[dict[str, Any]] | None],
     temporary: bool,
 ) -> list[RenderResult]:
     """Encode the planned clips of :func:`export_clips` into ``work`` (resuming an interrupted
@@ -2001,7 +2002,7 @@ def _render_export(
         fmt=planned.fmt,
         options=options,
         pano=planned.pano,
-        subs=srt.ClipSubtitles(protected_srts, setup.language, out_dir),
+        subs=srt.ClipSubtitles(protected_srts, setup.language, out_dir, words),
         workers=workers,
         resume=resume,
     )
@@ -2086,6 +2087,7 @@ def export_clips(
             work,
             out_dir,
             protected_srts=replaced.protected_srts,
+            words=words,
             temporary=temporary,
         )
         folders.check_direct(work / MANIFEST)
