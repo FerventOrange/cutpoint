@@ -840,6 +840,56 @@ def test_without_an_answer_to_the_question_the_reading_stands(second: Any) -> No
     assert got is not None and got.by_talk == "add"
 
 
+def test_a_reading_without_an_answer_to_the_question_is_not_cached() -> None:
+    """F18 of #1967: a failed question cached "add", and the same message later went to
+    best_talk alone without being asked."""
+    fake = FakeProvider([reply(**ADD), _fail, reply(**ADD), Reply('{"wants":"single"}')])
+    reader = IntentReader(fake)
+    first = reader.read("add the dead twin theory")
+    assert first is not None and first.by_talk == "add"
+    again = reader.read("add the dead twin theory")
+    assert again is not None and again.by_talk is None
+    assert len(fake.requests) == 4
+
+
+class _Cancellable(FakeProvider):
+    """A fake that keeps each request's ``cancelled``, for a step that honours it."""
+
+    def chat(self, messages: Any, **kw: Any) -> Reply:
+        self.cancelled = kw.get("cancelled")
+        return super().chat(messages, **kw)
+
+
+def test_the_deadline_during_the_question_keeps_the_reading() -> None:
+    """F19 of #1967: the two requests share the deadline; the first reading was lost when the
+    question passed it."""
+    gate = threading.Event()
+
+    def first(_messages: Any) -> Reply:
+        gate.wait(0.3)
+        return reply(**ADD)
+
+    def second(_messages: Any) -> Reply:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 1.0:
+            if fake.cancelled is not None and fake.cancelled():
+                raise providers.CancelledError("given up")
+            time.sleep(0.02)
+        return Reply('{"wants":"single"}')
+
+    fake = _Cancellable([first, second, reply(**ADD), Reply('{"wants":"single"}')])
+    reader = IntentReader(fake, deadline=0.6)
+    t0 = time.monotonic()
+    got = reader.read("add the dead twin theory")
+    assert time.monotonic() - t0 < 0.9
+    assert got is not None and got.by_talk == "add" and got.edit
+    deadline = time.monotonic() + 2
+    while len(fake.requests) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.1)  # the given-up question ends without caching
+    assert reader.read("add the dead twin theory").by_talk is None  # asked again
+
+
 def test_a_provider_without_a_schema_is_asked_the_question_for_json_only() -> None:
     fake = FakeProvider(
         [Reply(json.dumps(answer(**ADD))), Reply('{"wants": "single"}')],

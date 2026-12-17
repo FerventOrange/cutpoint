@@ -376,8 +376,10 @@ asks again; see [AI Chat](commands.md#ai-chat)), and Other model… takes any ot
   the length target, the nudges and the mix that English wording gets. It is one short extra
   request per message to the same provider and model (only your message, which the chat sends
   anyway; the same consent), and a second one when the message adds clips about a subject (one
-  particular thing, or more about it), both given up after 25 s for Ollama on this machine and 15 s for
-  other models (hosted or another machine), and asked at temperature 0 where the provider takes
+  particular thing, or more about it). The two together are given up after 25 s for Ollama on this
+  machine and 15 s for other models (hosted or another machine); when only the second one is not
+  answered by then, or fails, the first answer is used without it (and asked again next time). Both
+  are asked at temperature 0 where the provider takes
   it (not through the subscription providers). The English rules still read every message and
   win where they find something; the model only fills in what they did not, gives no length where
   English rules set every time in the message aside as no length of the video (a place, a change, a

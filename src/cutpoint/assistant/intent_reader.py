@@ -359,7 +359,9 @@ class IntentReader:
         """The model's :class:`Intent` of ``text``, or None (logged) when the request fails, its
         reply is not valid (:func:`parse`), :attr:`deadline` passes or ``cancelled()`` turns
         true. Never raises. The request runs on a daemon thread, so a server that does not
-        answer holds the turn up for the deadline only; it is closed soon after."""
+        answer holds the turn up for the deadline only; it is closed soon after. When the
+        deadline passes during the question of :meth:`_one`, the reading without its answer is
+        given, not cached (F19 of #1967)."""
         done = threading.Event()
         stop = threading.Event()  # the read was given up: the request stops at its next chance
         box: dict[str, Any] = {}
@@ -369,7 +371,7 @@ class IntentReader:
 
         def work() -> None:
             try:
-                box["intent"] = self._ask(text, stopped)
+                box["intent"] = self._ask(text, stopped, box)
             except Exception as err:  # noqa: BLE001 - never fails the turn: the regexes read it
                 box["error"] = err
             finally:
@@ -384,6 +386,14 @@ class IntentReader:
                 return None
             if time.monotonic() >= end:
                 stop.set()
+                if (first := box.get("first")) is not None:
+                    logger.info(
+                        "assistant: %s gave no answer to one thing or more within %g s; the "
+                        "reading stands without it",
+                        self.provider.model,
+                        self.deadline,
+                    )
+                    return first
                 logger.info(
                     "assistant: %s gave no intent within %g s; reading the message with the "
                     "regexes alone",
@@ -399,9 +409,11 @@ class IntentReader:
             return None
         return box.get("intent")
 
-    def _ask(self, text: str, stopped: Callable[[], bool]) -> Intent | None:
+    def _ask(self, text: str, stopped: Callable[[], bool], box: dict[str, Any]) -> Intent | None:
         """One request (or the cached reading) for ``text``; None for a reply :func:`parse`
-        does not take. Raises what the provider raises."""
+        does not take. Raises what the provider raises. A reading that gets the question of
+        :meth:`_one` is put in ``box["first"]`` before it is asked; without an answer it is
+        given as it is and not cached, so the message is asked again next time."""
         caps = self.provider.capabilities()  # resolves an unset model, which the key names
         key = (
             self.provider.name,
@@ -429,18 +441,23 @@ class IntentReader:
                 self.provider.model,
             )
             return None
-        if found.by_talk == "add" and self._one(text, schema is not None, stopped):
-            found = dataclasses.replace(found, by_talk=None)
+        if found.by_talk == "add":
+            box["first"] = found
+            one = self._one(text, schema is not None, stopped)
+            if one is None:
+                return found
+            if one:
+                found = dataclasses.replace(found, by_talk=None)
         with _LOCK:
             _CACHE[key] = found
             while len(_CACHE) > MAX_CACHED:
                 _CACHE.popitem(last=False)
         return found
 
-    def _one(self, text: str, constrained: bool, stopped: Callable[[], bool]) -> bool:
+    def _one(self, text: str, constrained: bool, stopped: Callable[[], bool]) -> bool | None:
         """Whether ``text``, read as clips to add about a subject, wants one particular thing
-        in (:data:`ONE_PROMPT`); False for a reply without ``wants`` single or several (the reading
-        stands), and for a failed request. ``constrained``: the provider takes
+        in (:data:`ONE_PROMPT`); None for a reply without ``wants`` single or several and for a
+        failed, cancelled or given-up request. ``constrained``: the provider takes
         :data:`ONE_SCHEMA`."""
         messages = [
             {
@@ -456,14 +473,14 @@ class IntentReader:
             )
         except Exception as err:  # noqa: BLE001 - the reading without it stands
             logger.info("assistant: asking for one thing or more failed (%s)", err)
-            return False
+            return None
         got = json_object(reply.text or reply.reasoning)
         wants = got.get("wants") if isinstance(got, dict) else None
         if wants not in ("several", "single"):
             logger.info(
                 "assistant: %s gave no valid answer to one thing or more", self.provider.model
             )
-            return False
+            return None
         return wants == "single"
 
 
