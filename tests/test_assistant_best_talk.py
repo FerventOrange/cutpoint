@@ -13,6 +13,7 @@ import pytest
 
 from assistant_helpers import CANDS, SEQ, A, B, FakeProvider, call, durations, run
 from cutpoint.assistant import best_talk, intent, intent_reader, session, talk
+from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.providers import Capabilities, ProviderError, Reply
 from test_assistant_cut_range import PurePlanner
 
@@ -434,6 +435,45 @@ def test_a_message_not_read_as_by_talk_is_not_offered_the_tool(
     for names, rules in asked(project(tmp_path), caps, edit=True, **fields):
         assert "propose_edit" in names and best_talk.NAME not in names
         assert best_talk.NAME not in rules
+
+
+# clips to add about a subject: a message, and whether it wants one particular thing in
+ADDS = [
+    ("add the dead twin theory", True),
+    ("füg die Geschichte mit dem Hund noch ein", True),
+    ("añade la parte en la que habla de su abuela", True),
+    ("犬が逃げた話も入れて", True),
+    ("add more about the war", False),
+    ("nimm noch mehr über ihre Arbeit dazu", False),
+    ("ajoute d'autres moments où ils parlent de cuisine", False),
+    ("仕事についての話をもっと足して", False),
+]
+
+
+@pytest.mark.parametrize(("text", "one"), ADDS, ids=[a[0] for a in ADDS])
+def test_one_particular_thing_to_add_is_found_by_the_chat(
+    text: str, one: bool, tmp_path: Path
+) -> None:
+    """ "add the dead twin theory" was read as more about the theory: best_talk added another
+    conversation (#1870). One thing the message points at goes the way of any other message."""
+    read = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY}
+    read |= {"subject_is": "topic", "clips": "add", "edit": True}
+    reader = FakeProvider(
+        [
+            Reply(json.dumps(read), [], {}),
+            Reply(json.dumps({"wants": "single" if one else "several"}), [], {}),
+        ]
+    )
+    fake = FakeProvider([Reply("hi", [], {}), Reply("hi", [], {})])
+    turn = session.Turn(fake, project(tmp_path, segments=SEQ), text, reader=IntentReader(reader))
+    turn.start()
+    assert turn.done.wait(10)
+    first = fake.requests[0]
+    names = {t["function"]["name"] for t in first["tools"]}
+    assert turn.intent.edit and turn.intent.by_talk == (None if one else "add")
+    assert (names == {best_talk.NAME}) is not one
+    assert ("propose_edit" in names) is one
+    assert (best_talk.TURN_RULE in first["messages"][0]["content"]) is not one
 
 
 def test_a_reading_that_leaves_by_talk_out_offers_the_tool(tmp_path: Path) -> None:

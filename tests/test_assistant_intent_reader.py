@@ -44,6 +44,9 @@ from cutpoint.assistant.intent_reader import (
     INTENT_VERSION,
     JSON_ONLY,
     LOCAL_DEADLINE_S,
+    ONE_JSON_ONLY,
+    ONE_PROMPT,
+    ONE_SCHEMA,
     PROMPT,
     SCHEMA,
     IntentReader,
@@ -769,6 +772,90 @@ def test_only_an_ollama_on_this_machine_gets_the_longer_deadline(
     make: Any, deadline: float
 ) -> None:
     assert IntentReader(make()).deadline == deadline
+
+
+ADD = {"subject_is": "topic", "clips": "add", "edit": True}  # clips to add about a subject
+# a message, whether it wants one particular thing in, and the reading that stands
+ONE_OR_MORE = [
+    ("add the dead twin theory", True, None),
+    ("füg die Geschichte mit dem Hund noch ein", True, None),
+    ("añade la parte en la que habla de su abuela", True, None),
+    ("犬が逃げた話も入れて", True, None),
+    ("add more about the war", False, "add"),
+    ("nimm noch mehr über ihre Arbeit dazu", False, "add"),
+    ("ajoute d'autres moments où ils parlent de cuisine", False, "add"),
+    ("仕事についての話をもっと足して", False, "add"),
+]
+
+
+@pytest.mark.parametrize(("text", "one", "by_talk"), ONE_OR_MORE, ids=[o[0] for o in ONE_OR_MORE])
+def test_clips_to_add_are_asked_whether_they_are_one_thing(
+    text: str, one: bool, by_talk: str | None
+) -> None:
+    """ "add the dead twin theory" was read as more about the theory: best_talk added another
+    conversation (#1870). One particular thing is found by the chat as before; the question is
+    its own request, with only the message, as a field of the reading moved its other answers."""
+    fake = FakeProvider(
+        [reply(**ADD), Reply(json.dumps({"wants": "single" if one else "several"}))]
+    )
+    got = IntentReader(fake).read(text)
+    assert got is not None and got.by_talk == by_talk and got.edit and not got.advice
+    first, second = fake.requests
+    assert first["schema"] == SCHEMA and second["schema"] == ONE_SCHEMA
+    assert second["messages"] == [
+        {"role": "system", "content": ONE_PROMPT},
+        {"role": "user", "content": text},
+    ]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"subject_is": "topic", "clips": "new"},
+        {"subject_is": "talk", "clips": "new"},
+        {"subject_is": "event", "clips": "add"},
+        {"subject_is": "topic", "clips": "add_one"},
+        {"edit": True},
+    ],
+    ids=str,
+)
+def test_only_clips_to_add_about_a_subject_get_the_question(fields: dict[str, Any]) -> None:
+    fake = FakeProvider([reply(**fields)])
+    assert IntentReader(fake).read("x") is not None
+    assert len(fake.requests) == 1
+
+
+def _fail(_messages: Any) -> Reply:
+    raise ProviderError("Ollama answered 500: boom")
+
+
+@pytest.mark.parametrize(
+    "second",
+    [Reply("yes"), Reply(json.dumps({"wants": "one"})), Reply(json.dumps({})), _fail],
+    ids=["no JSON", "other", "left out", "error"],
+)
+def test_without_an_answer_to_the_question_the_reading_stands(second: Any) -> None:
+    fake = FakeProvider([reply(**ADD), second])
+    got = IntentReader(fake).read("add the dead twin theory")
+    assert got is not None and got.by_talk == "add"
+
+
+def test_a_provider_without_a_schema_is_asked_the_question_for_json_only() -> None:
+    fake = FakeProvider(
+        [Reply(json.dumps(answer(**ADD))), Reply('{"wants": "single"}')],
+        caps=Capabilities(True, False),
+    )
+    got = IntentReader(fake).read("add that story about the flat tyre")
+    assert got is not None and got.by_talk is None
+    assert fake.requests[1]["schema"] is None
+    assert fake.requests[1]["messages"][0]["content"] == ONE_PROMPT + ONE_JSON_ONLY
+
+
+def test_the_answer_to_the_question_is_cached_with_the_reading() -> None:
+    fake = FakeProvider([reply(**ADD), Reply('{"wants": "single"}')])
+    reader = IntentReader(fake)
+    assert reader.read("add the dead twin theory") == reader.read("add the dead twin theory")
+    assert len(fake.requests) == 2
 
 
 def test_a_reading_is_cached_per_model_and_text() -> None:

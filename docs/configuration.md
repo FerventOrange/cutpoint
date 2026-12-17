@@ -375,7 +375,8 @@ asks again; see [AI Chat](commands.md#ai-chat)), and Other model… takes any ot
   sequence, a mix of kinds, dialogue, clips chosen by what is said), as a small JSON answer, so a message in any language gets
   the length target, the nudges and the mix that English wording gets. It is one short extra
   request per message to the same provider and model (only your message, which the chat sends
-  anyway; the same consent), given up after 25 s for Ollama on this machine and 15 s for
+  anyway; the same consent), and a second one when the message adds clips about a subject (one
+  particular thing, or more about it), both given up after 25 s for Ollama on this machine and 15 s for
   other models (hosted or another machine), and asked at temperature 0 where the provider takes
   it (not through the subscription providers). The English rules still read every message and
   win where they find something; the model only fills in what they did not, gives no length where

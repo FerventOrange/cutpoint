@@ -1058,8 +1058,8 @@ when the footage has enough talk (at least 5 minutes with 90 words or more), in 
 the transcript `analyze` made.
 
 - The chat's reading of your message (above) decides whether you ask for such an edit, in any
-  language. To keep some of the clips you have, or to change only the length, the other tools are
-  used. Without a reading (with [`assistant.read_intent`](configuration.md#assistant) off, or when it
+  language. To keep some of the clips you have, to add one particular thing that was said, or to
+  change only the length, the other tools are used. Without a reading (with [`assistant.read_intent`](configuration.md#assistant) off, or when it
   failed) the model chooses the tool by itself, and a small local model then often searches the
   moments instead.
 - Length: the length you ask for, else up to the project's target; when what fits best is less than a
