@@ -38,6 +38,7 @@ pytest_plugins = [
     "event_candidates_helpers",
     "export_helpers",
     "planning_helpers",
+    "timeout_helpers",
     "ui_helpers",
 ]
 

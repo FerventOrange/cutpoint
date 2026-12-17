@@ -26,6 +26,7 @@ from cutpoint.ffmpeg_utils import (
     MediaInfo,
     VideoEncoder,
     audio_clock_args,
+    clip_window,
     decode_raw,
     encode_with_fallback,
     ffmpeg_filters,
@@ -973,18 +974,24 @@ def _source_audio(
     *,
     input_idx: int = 0,
     digits: int = 3,
+    video: bool = True,
 ) -> tuple[list[str], str]:
     """The input arguments and the audio graph of a clip with the source's audio, of ``tracks``
     (None: all it mixes). A 360 render reads the audio after its video inputs: ``input_idx`` is
-    the place of the first input given here, ``digits`` the decimals of its seek."""
+    the place of the first input given here, ``digits`` the decimals of its seek, ``video`` whether
+    the same input's picture is read. The arguments may hold ``-copyts``
+    (:func:`~cutpoint.ffmpeg_utils.clip_window`): each video input then needs the filters of that
+    window too."""
     dur = end - start
     audio = None if info.audio_duration is None else min(end, info.audio_duration) - start
     # several tracks are summed (e.g. ShadowPlay game + mic), duplicates left out, each on the
     # clock first so a track that starts later keeps its delay (mix_head, #1724)
     if tracks is None:
         tracks = _clip_tracks(src, info, start, end)
-    af = f"{mix_head(tracks, input_idx)}{_audio_chain(dur, audio_fade, audio, peaks)}[a]"
-    return ["-ss", f"{start:.{digits}f}", "-t", f"{dur:.3f}", "-i", str(src)], af
+    window = clip_window(info, start, dur, tracks, video, digits)
+    chain = _audio_chain(dur, audio_fade, audio, peaks)
+    head = mix_head(tracks, input_idx, place=window.audio)
+    return [*window.seek, "-i", str(src)], f"{head}{chain}[a]"
 
 
 def _clip_tracks(src: Path, info: MediaInfo, start: float, end: float) -> tuple[int, ...]:
@@ -1014,31 +1021,41 @@ def _heard(
 ) -> bool:
     """Whether a clip may have sound in its range. Each track is read on its own, as ffmpeg fails
     on all of them when it cannot read one. Not looked for (True) in an MPEG-TS/PS with several
-    tracks: ffmpeg places a track read alone elsewhere in such a file. ``digits`` as in
-    :func:`_source_audio`, ``video`` as in :func:`has_sound`."""
-    if info.audio_streams > 1 and ts_clock(info):
+    tracks, unless placed by its timestamps: ffmpeg places a track read alone elsewhere.
+    ``digits`` as in :func:`_source_audio`, ``video`` as in :func:`has_sound`."""
+    tracks = _clip_tracks(src, info, start, end)
+    placed = clip_window(info, start, end - start, tracks, video).audio
+    if info.audio_streams > 1 and ts_clock(info) and not placed:
         return True
     return any(
         has_sound(
-            *_source_audio(src, info, start, end, audio_fade, peaks, (i,), digits=digits),
+            *_source_audio(
+                src, info, start, end, audio_fade, peaks, (i,), digits=digits, video=video
+            ),
             video=video,
         )
-        for i in _clip_tracks(src, info, start, end)
+        for i in tracks
     )
 
 
-def _silent_place(src: Path, info: MediaInfo, start: float, end: float) -> tuple[list[str], str]:
-    """Output arguments and a video filter prefix that give a clip with silence the picture it
-    has with the source's audio: ffmpeg places the video of an MPEG-TS/PS by the streams it
-    reads, and 6.1 puts it later when the audio starts first and is not read."""
+def _silent_place(
+    src: Path, info: MediaInfo, start: float, end: float
+) -> tuple[list[str], list[str], str]:
+    """Input and output arguments and a video filter prefix that give a clip with silence the
+    picture it has with the source's audio: ffmpeg places the video of an MPEG-TS/PS by the
+    streams it reads, and 6.1 puts it later when the audio starts first and is not read."""
+    seek = ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}"]
     if not (info.audio_streams and ts_clock(info)):
-        return [], ""
+        return seek, [], ""
     tracks = _clip_tracks(src, info, start, end)
+    window = clip_window(info, start, end - start, tracks)
+    if window.video:
+        return window.seek, [], window.video
     if _known_tracks(src, tracks) == tracks:
-        return audio_clock_args(tracks), ""
+        return seek, audio_clock_args(tracks), ""
     # Not to be read without decoding: placed by the file's own timestamps. Only then, as ffmpeg
     # does not follow a jump of the timestamps with them.
-    return ["-copyts"], f"setpts=PTS-({info.fstart + round(start, 3):.6f})/TB,"
+    return seek, ["-copyts"], f"setpts=PTS-({info.fstart + round(start, 3):.6f})/TB,"
 
 
 def _audio_chain(dur: float, audio_fade: float, audio: float | None, peaks: str) -> str:
@@ -1083,25 +1100,33 @@ def _encode(
 ) -> str:
     """One ffmpeg run of :func:`_export` with ``enc``; ``silent``: with silence as audio."""
     dur = end - start
-    place = ""
     if silent or info.audio_streams == 0:
-        read, place = _silent_place(src, info, start, end)
-        inputs = ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(src)]
-        inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", SILENCE, *read]
-        af = f"[1:a]{_audio_chain(dur, audio_fade, None, peaks)}[a]"
+        seek, read, place = _silent_place(src, info, start, end)
+        inputs, silence = [*seek, "-i", str(src)], "[1:a]"
+        if "-copyts" in (*seek, *read):  # see below; also when a second input ends
+            silence = f"{SILENCE}:d={dur:.3f},"
+        else:
+            inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", SILENCE]
+        inputs += read
+        af = f"{silence}{_audio_chain(dur, audio_fade, None, peaks)}[a]"
     else:
-        inputs, af = _source_audio(src, info, start, end, audio_fade, peaks)
+        tracks = _clip_tracks(src, info, start, end)
+        inputs, af = _source_audio(src, info, start, end, audio_fade, peaks, tracks)
+        place = clip_window(info, start, dur, tracks).video
     color = bt709_filter(info)
     chain = ",".join(f for f in (color, grade.filter() if grade else "") if f)
     vf = f"[0:V:0]{place}{enc.chain(fmt.video_filter(vertical, crop, chain))}[v]"
+    graphs = ["-filter_complex", f"{vf};{af}"]
+    if "-copyts" in inputs:
+        # ffmpeg 9.0.2 may never end with it when the picture and the sound share a graph (#1968)
+        graphs = ["-filter_complex", vf, "-filter_complex", af]
     args = [
         "ffmpeg",
         "-y",
         "-v",
         "error",
         *inputs,
-        "-filter_complex",
-        f"{vf};{af}",
+        *graphs,
         "-map",
         "[v]",
         "-map",

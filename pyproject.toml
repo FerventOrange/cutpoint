@@ -61,7 +61,7 @@ all = ["cutpoint[events,gpu]"]
 
 [dependency-groups]
 # Installed by default by `uv sync` / `uv run`; not part of the published wheel.
-dev = ["pytest>=8", "pytest-xdist>=3.6", "ruff==0.17.1", "pre-commit>=3.7", "httpx>=0.27"]
+dev = ["pytest>=8", "pytest-xdist>=3.6", "pytest-timeout>=2.4", "ruff==0.17.1", "pre-commit>=3.7", "httpx>=0.27"]
 # Everything optional (events, gpu), so a clone's plain `uv sync` installs it all, torch
 # included. Skip it with `--no-group full` (or UV_NO_GROUP=full) for a lite environment.
 full = ["cutpoint[all]"]
@@ -113,6 +113,11 @@ explicit = true
 testpaths = ["tests"]
 # Only `hardware` is deselected by default; CI runs everything else (slow and ffmpeg included).
 addopts = "-m \"not hardware\" --strict-markers -n auto --dist loadfile"
+# Per-test time limit (pytest-timeout, thread method on every OS: a hung test fails with its name
+# and stack in the log, its worker restarts). A slower test takes @pytest.mark.timeout(N); a
+# debugger run or --timeout=0 turns it off. See tests/timeout_helpers.py and CONTRIBUTING.md.
+timeout = 300
+timeout_method = "thread"
 markers = [
     "slow: real subprocess or interpreter spawns, process trees, or over about 2 s",
     "ffmpeg: runs the real ffmpeg or ffprobe",

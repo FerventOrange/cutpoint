@@ -2,7 +2,10 @@
 they have with sound (#1955), a warning tells when the sound there could not be read, and a
 damaged spot is noticed although that track has full length (#1952). ffmpeg 7 and later fail on
 such a clip, 6.1 leaves the audio stream out: the tests run as the ffmpeg here does and with
-:func:`_as_ffmpeg_7`. In an MPEG-TS/PS with several audio tracks that failure stays one."""
+:func:`_as_ffmpeg_7`. In an MPEG-TS/PS with several audio tracks that failure stays one.
+
+There, a clip that leaves audio tracks out of the mix has picture and sound in the same place
+as one that mixes them all, also when a left-out track starts first (#1968)."""
 
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ import numpy as np
 import pytest
 
 from conftest import media_info, needs_ffmpeg
-from cutpoint import assemble, encode, ffmpeg_utils, jsonout
+from cutpoint import assemble, audio_tracks, encode, ffmpeg_utils, jsonout
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import VideoEncoder, decode_pcm, find_tool, probe
 from cutpoint.pano import project, render
@@ -256,17 +259,19 @@ def _gray(path: Path, *pre: str) -> np.ndarray:
     return np.frombuffer(data, np.uint8).reshape(-1, 48, 64).astype(np.int16)
 
 
-def _check_picture(src: Path, out: Path, start: float) -> None:
-    """Each frame of ``out`` is the one ``src`` shows then, give or take the rounding to
-    frames."""
-    frames, got = _gray(src), _gray(out)
+def _check_picture(
+    src: Path, out: Path, start: float, count: int = 49, slack: float = 0.1, *read: str
+) -> None:
+    """Each frame of ``out``, at least ``count``, is the one ``src`` shows then, give or take the
+    rounding to frames (``slack``, s). ``read``: options for reading ``src``."""
+    frames, got = _gray(src, *read), _gray(out)
     times = probe(src).vstart + np.arange(len(frames)) / FMT.fps
-    assert len(got) >= 49
+    assert len(got) >= count
     off = []
     for n, frame in enumerate(got):
         near = np.abs(frames - frame).mean(axis=(1, 2)).argmin()
         off.append(times[near] - start - n / FMT.fps)
-    assert np.abs(off).max() < 0.1, np.round(off, 2)
+    assert np.abs(off).max() < slack, np.round(off, 2)
 
 
 def _moving(out: Path, audio: float, video: float, sound: float, *extra: str) -> Path:
@@ -594,6 +599,365 @@ def test_the_end_of_the_video_in_an_mkv(monkeypatch, tags, end):
     assert ffmpeg_utils.video_end(info) == pytest.approx(end)
 
 
+# --- tracks left out of the mix ----------------------------------------------------------------
+
+LOUD = 6.0  # where both tracks of :func:`_copied` turn from quiet to loud (s)
+
+
+def _copied(
+    out: Path,
+    lead: float,
+    first: tuple[float, float] = (0.0, LENGTH),
+    *,
+    keys: int = 1,
+    picture: tuple[float, float] | None = None,
+    second: tuple[float, float] | None = None,
+    level: bool = False,
+) -> Path:
+    """The moving bars with the same sound on two audio tracks: the second one and the picture
+    start ``lead`` (s) after the file, unless ``second`` and ``picture`` give their (start, end);
+    the first one lasts for ``first``. A key frame every ``keys`` frames. ``level``: each half of a
+    picture is one gray, the two another pair every frame, which a 360 view of the middle shows."""
+    picture, second = picture or (lead, LENGTH), second or (lead, LENGTH)
+    args = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi"]
+    args += ["-i", f"color=black:s=64x48:r=25:d={LENGTH}", "-f", "lavfi", "-i"]
+    # a rising tone: after a seek, ffmpeg can lose the MP2 frames of a steady one
+    tone = f"(0.03+0.4*gte(t,{LOUD}))*sin(2*PI*(300*t+50*t*t))"
+    args += [f"aevalsrc='{tone}':s=48000:d={LENGTH}"]
+    bars = "lum='if(lt(X,mod(N,64)),220,30)*lt(Y,24)+if(lt(X,mod(N/8,64)),220,30)*gte(Y,24)'"
+    bars = "lum='30+if(lt(Y,24),12*floor(N/16),12*mod(N,16))'" if level else bars
+    graph = f"[0]geq={bars}:cb=128:cr=128,trim={picture[0]}:{picture[1]}[v];[1]asplit[x][y];"
+    graph += f"[x]atrim={first[0]}:{first[1]}[a];[y]atrim={second[0]}:{second[1]}[b]"
+    args += ["-filter_complex", graph, "-map", "[v]", "-map", "[a]", "-map", "[b]"]
+    codecs = ("mpeg2video", "mp2") if out.suffix == ".mpg" else ("libx264", "aac")
+    args += ["-c:v", codecs[0], "-c:a", codecs[1], "-pix_fmt", "yuv420p", "-b:v", "1M"]
+    args += ["-g", str(keys), "-sc_threshold", "0" if codecs[0] == "libx264" else "1000000000"]
+    subprocess.run([*args, str(out)], check=True)
+    return out
+
+
+@pytest.fixture(scope="module")
+def copied(tmp_path_factory):
+    """``copied(ext, lead)``: the file of :func:`_copied`, made once."""
+    folder = tmp_path_factory.mktemp("copied")
+    made: dict[tuple[str, float], Path] = {}
+
+    def get(ext: str, lead: float) -> Path:
+        if (ext, lead) not in made:
+            made[ext, lead] = _copied(folder / f"{lead}.{ext}", lead)
+        return made[ext, lead]
+
+    return get
+
+
+@pytest.fixture
+def second_only(monkeypatch) -> None:
+    """Only the second audio track is mixed; clips are made on the CPU."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    monkeypatch.setattr(encode, "export_tracks", lambda *_a, **_k: (1,))
+    monkeypatch.setattr(audio_tracks, "export_tracks", lambda *_a, **_k: (1,))
+
+
+def _check_sound(pcm: np.ndarray, start: float, length: float) -> None:
+    """16 kHz samples of ``length`` s from ``start`` have sound at once, loud from LOUD on."""
+    level = np.abs(pcm.astype(np.int32))
+    assert len(pcm) / 16000 == pytest.approx(length, abs=0.06)
+    assert np.argmax(level > 300) / 16000 < 0.06
+    assert start + np.argmax(level > 5000) / 16000 == pytest.approx(LOUD, abs=0.06)
+
+
+def _check_clip(src: Path, out: Path, clip: tuple[float, float]) -> None:
+    length = clip[1] - clip[0]
+    # a seek in an MPEG-PS may land in a frame, so the next one is shown until then
+    _check_picture(src, out, clip[0], round(length * FMT.fps) - 1, slack=0.2)
+    assert probe(out).vduration == pytest.approx(length, abs=0.081)
+    _check_sound(decode_pcm(out, sr=16000), clip[0], length)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("clip", [(5.0, 8.0), (5.4, 6.2)], ids=["long", "short"])
+@pytest.mark.parametrize("lead", [0.02, 0.5])
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_clip_is_in_place_when_a_left_out_track_starts_first(
+    copied, second_only, tmp_path, unread, ext, lead, clip
+):
+    src, out = copied(ext, lead), tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out, clip)) == []
+    _check_clip(src, out, clip)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_the_silent_export_has_the_same_picture(copied, second_only, tmp_path, ext):
+    src, out = copied(ext, 0.5), tmp_path / "clip.mp4"
+    encode._encode(
+        VideoEncoder("cpu"), src, probe(src), *CLIP, out, FMT, False, None, 0.0, silent=True
+    )
+    _check_silent(out, 2.0)
+    _check_picture(src, out, CLIP[0])
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_the_loudness_is_measured_where_the_clip_is(copied, second_only, ext):
+    blocks = ffmpeg_utils.clip_momentary(copied(ext, 0.5), 2, 5.0, 3.0)
+    assert len(blocks) == pytest.approx(30, abs=1)
+    assert next(i for i, b in enumerate(blocks) if b > -25) == pytest.approx(10, abs=1)
+
+
+def _undecodable(src: Path, track: int) -> Path:
+    """The TS ``src`` with the AAC frames of an audio ``track`` from 4 s on damaged behind their
+    headers, so ffmpeg finds each one and can decode none."""
+    streams = ffmpeg_utils.ffprobe_json(src, entries="stream=id", streams="a")["streams"]
+    pid, data = int(streams[track]["id"], 16), bytearray(src.read_bytes())
+    spots: list[int] = []  # where each byte of the track is in the file
+    for at in range(0, len(data), 188):
+        if (data[at + 1] & 0x1F) << 8 | data[at + 2] != pid:
+            continue
+        first = at + 4 + (1 + data[at + 4] if data[at + 3] & 0x20 else 0)
+        if data[at + 1] & 0x40:  # the header of a PES packet
+            first += 9 + data[first + 8]
+        spots += range(first, at + 188)
+    frame = pos = 0
+    while pos + 7 <= len(spots):
+        head = [data[i] for i in spots[pos : pos + 7]]
+        assert head[0] == 0xFF
+        size = (head[3] & 3) << 11 | head[4] << 3 | head[5] >> 5
+        if frame * 1024 / 48000 >= 4.0:
+            for n, i in enumerate(spots[pos + 7 : pos + size]):
+                data[i] = 0xFF if n else 0x01
+        pos, frame = pos + size, frame + 1
+    out = src.with_stem(f"{src.stem}-undecodable-{track}")
+    out.write_bytes(data)
+    return out
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("ext", "broken"),
+    [
+        ("ts", "undecodable"),
+        ("ts", "damaged"),
+        ("ts", "ended"),
+        ("ts", "late"),
+        ("ts", "empty"),
+        ("mpg", "damaged"),
+        ("mpg", "ended"),
+        ("mpg", "late"),
+    ],
+)
+def test_a_broken_left_out_track_stops_nothing(copied, monkeypatch, tmp_path, unread, ext, broken):
+    """Nor does it move the clip. An MPEG-PS lists no track without packets."""
+    kept = 0 if (ext, broken) == ("mpg", "late") else 1  # listed in the order they start there
+    if broken == "late":
+        src = _copied(tmp_path / f"late.{ext}", 0.0, (8.0, LENGTH))
+    elif broken == "ended":
+        src = _copied(tmp_path / f"ended.{ext}", 0.02, (0.0, 4.0))
+    elif broken == "damaged":
+        src = _damage(copied(ext, 0.02), 4.0, zeros=True)
+    else:
+        src = (_undecodable if broken == "undecodable" else _emptied)(copied(ext, 0.02), 0)
+    rates = ffmpeg_utils.sample_rates(src)
+    assert bool(rates[1 - kept]) == (broken not in ("late", "empty"))
+    calls: list[list[str]] = []
+
+    def run(args, **kw):
+        calls.append(args)
+        return ffmpeg_utils.run(args, **kw)
+
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    monkeypatch.setattr(encode, "run", run)
+    monkeypatch.setattr(encode, "export_tracks", lambda *_a, **_k: (kept,))
+    monkeypatch.setattr(audio_tracks, "export_tracks", lambda *_a, **_k: (kept,))
+    out = tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out)) == []
+    _check_clip(src, out, CLIP)
+    assert len(calls) == 1
+    assert len(ffmpeg_utils.clip_momentary(src, 2, 5.0, 2.0)) == pytest.approx(20, abs=1)
+
+
+def _encode_silent(info: ffmpeg_utils.MediaInfo, out: Path, clip: tuple[float, float]) -> None:
+    encode._encode(
+        VideoEncoder("cpu"), info.path, info, *clip, out, FMT, False, None, 0.0, silent=True
+    )
+
+
+def _export_silent(src: Path, out: Path, clip: tuple[float, float]) -> None:
+    _encode_silent(probe(src), out, clip)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_clip_between_two_key_frames_shows_its_pictures(tmp_path_factory, second_only, ext):
+    """A seek in a TS lands behind the last key frame, so ffmpeg has to start well before it."""
+    folder = tmp_path_factory.mktemp("keys")
+    src, out = _copied(folder / f"src.{ext}", 0.5, keys=250), folder / "clip.mp4"
+    for clip in ((3.0, 4.0), (8.0, 9.0), (9.0, 10.0)):
+        count = round((clip[1] - clip[0]) * FMT.fps) - 1
+        _export(src, out, clip)
+        _check_picture(src, out, clip[0], count)
+        assert np.abs(decode_pcm(out, sr=16000)).max() > 300
+        _export_silent(src, out, clip)
+        _check_picture(src, out, clip[0], count)
+        _check_silent(out, clip[1] - clip[0])
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("picture", [(4.0, LENGTH), (0.5, 4.0)], ids=["later", "ended"])
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_clip_without_a_picture_of_its_own_is_exported(tmp_path, second_only, ext, picture):
+    """It shows the first picture after it, or the last one before it."""
+    src, out = _copied(tmp_path / f"src.{ext}", 0.5, picture=picture), tmp_path / "clip.mp4"
+    clip = (1.0, 2.0) if picture[0] == 4.0 else (4.5, 5.5)
+    shown = _gray(src)[0 if picture[0] == 4.0 else -1]
+    for export in (_export, _export_silent):
+        export(src, out, clip)
+        assert all(np.abs(frame - shown).mean() < 8 for frame in _gray(out))
+        assert probe(out).duration == pytest.approx(1.0, abs=0.081)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("clip", [(1.0, 2.0), (8.5, 9.5)], ids=["before", "after"])
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_clip_outside_the_kept_sound_is_silent(tmp_path, runs, second_only, unread, ext, clip):
+    """Also with an ffmpeg that fails on empty audio, as the clip's place does not depend on the
+    tracks read."""
+    src, out = _copied(tmp_path / f"src.{ext}", 0.5, second=(3.0, 8.0)), tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out, clip)) == []
+    _check_silent(out, 1.0)
+    _check_picture(src, out, clip[0], 24)
+    assert [any(encode.SILENCE in a for a in r) for r in runs] == [False, True]
+    assert ffmpeg_utils.clip_momentary(src, 2, clip[0], 1.0) == []
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("off", [36000.0, 2**33 / 90000 - 4], ids=["10 h", "wrapped"])
+def test_a_clip_is_in_place_far_into_the_clock(copied, second_only, tmp_path, off):
+    """A recording whose timestamps start high, or wrap around within it."""
+    src, out = tmp_path / "far.ts", tmp_path / "clip.mp4"
+    cmd = [find_tool("ffmpeg"), "-v", "error", "-i", str(copied("ts", 0.5)), "-map", "0"]
+    cmd += ["-c", "copy", "-output_ts_offset", f"{off:.6f}", str(src)]
+    subprocess.run(cmd, check=True)
+    _export(src, out, (5.0, 8.0))
+    _check_clip(src, out, (5.0, 8.0))
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("early", [True, False], ids=["early", "late"])
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_clip_is_in_place_however_ffmpeg_seeks(
+    copied, second_only, monkeypatch, tmp_path, ext, early
+):
+    """Versions of ffmpeg seek off by the file's start time in such a file, or do not."""
+    src, out = copied(ext, 0.5), tmp_path / "clip.mp4"
+    off = -probe(src).fstart if early else probe(src).fstart
+
+    def shifted(module):
+        def run(args, **kw):
+            args = list(args)
+            at = args.index("-ss") + 1
+            args[at] = f"{float(args[at]) + off:.3f}"
+            return real(args, **kw)
+
+        real = module.run
+        monkeypatch.setattr(module, "run", run)
+
+    shifted(encode)
+    _export(src, out, (5.0, 8.0))
+    _check_clip(src, out, (5.0, 8.0))
+    out.unlink()
+    encode._encode(
+        VideoEncoder("cpu"), src, probe(src), *CLIP, out, FMT, False, None, 0.0, silent=True
+    )
+    _check_picture(src, out, CLIP[0], slack=0.2)
+    shifted(ffmpeg_utils)
+    blocks = ffmpeg_utils.clip_momentary(src, 2, 5.0, 3.0)
+    assert len(blocks) == pytest.approx(30, abs=1)
+    assert next(i for i, b in enumerate(blocks) if b > -25) == pytest.approx(10, abs=1)
+
+
+@pytest.mark.parametrize("container", ["mpegts", "mpeg"])
+def test_silence_is_no_input_of_its_own_beside_copyts(monkeypatch, tmp_path, container):
+    """ffmpeg 9.0.2 may hang on both. Here for a track without a known sample rate."""
+    calls: list[list[str]] = []
+    info = media_info(tmp_path / "v", LENGTH, container=container, audio_streams=1)
+    monkeypatch.setattr(encode, "run", lambda args, **_k: calls.append(args) or "")
+    monkeypatch.setattr(encode, "export_tracks", lambda *_a, **_k: (0,))
+    monkeypatch.setattr(encode, "sample_rates", lambda _p: [0])
+    _encode_silent(info, Path("c.mp4"), CLIP)
+    (args,) = calls
+    assert "-copyts" in args
+    assert "lavfi" not in args
+    at = args.index("-filter_complex")
+    assert args[at + 2 : at + 4] == [
+        "-filter_complex",
+        f"{encode.SILENCE}:d=2.000,{encode.A_FMT}[a]",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("container", "kept", "starts", "placed"),
+    [
+        ("mov,mp4,m4a,3gp,3g2,mj2", (1,), (0.0, 0.5), False),
+        ("matroska,webm", (0, 2), (0.5, 0.0, 0.5), False),
+        ("mpegts", (0,), (0.5,), False),
+        ("mpeg", (0, 1), (0.5, 0.5), False),
+        ("mpegts", (1,), (0.5, 0.0), False),
+        ("mpegts", (1,), (0.0, 0.5), True),
+        ("mpeg", (1, 2), (0.0, 0.02, 0.5), True),
+    ],
+)
+def test_only_a_left_out_track_that_starts_first_changes_the_export(
+    monkeypatch, tmp_path, container, kept, starts, placed
+):
+    """It is not read either: what ffmpeg writes is the clip alone, so it stops at its end and
+    holds nothing of the rest of the source in memory. One run each, without ffprobe."""
+    calls: list[list[str]] = []
+    info = media_info(
+        tmp_path / "v", LENGTH, container=container, audio_streams=len(starts),
+        astarts=starts, vstart=0.5, fstart=1.4,
+    )  # fmt: skip
+    for module in (encode, ffmpeg_utils):
+        monkeypatch.setattr(module, "run", lambda args, **_k: calls.append(args) or "")
+        monkeypatch.setattr(module, "sample_rates", lambda _p: [48000] * len(starts), raising=False)
+        monkeypatch.setattr(module, "ffprobe_json", lambda *_a, **_k: pytest.fail("ffprobe ran"))
+    for module in (encode, audio_tracks):
+        monkeypatch.setattr(module, "export_tracks", lambda *_a, **_k: kept)
+    monkeypatch.setattr(ffmpeg_utils, "probe", lambda _p: info)
+
+    def export(silent: bool) -> None:
+        enc = VideoEncoder("cpu")
+        encode._encode(
+            enc, info.path, info, *CLIP, Path("c.mp4"), FMT, False, None, 0, silent=silent
+        )
+
+    export(False)
+    export(True)
+    ffmpeg_utils.clip_momentary(info.path, len(starts), 5.0, 2.0)
+
+    plain = ["-ss", "5.000", "-t", "2.000", "-i", str(info.path)]
+    for args in calls:
+        graph = args[args.index("-filter_complex") + 1]
+        assert ("-copyts" in args) == ("PTS-(" in graph) == placed
+        at = args.index("-i")
+        assert (args[at - 4 : at + 2] == plain) != placed
+        # ffmpeg 9.0.2 may hang with either beside -copyts
+        assert not ("-copyts" in args and "lavfi" in args)
+        assert args.count("-filter_complex") == (
+            2 if "-copyts" in args and "-vn" not in args else 1
+        )
+    clip, silent, loudness = calls
+    assert clip.count("-map") == 2
+    assert loudness[-1] == "-"
+    if placed:
+        assert silent.count("-map") == 2
+        assert "null" not in [*clip, *silent]
+    else:
+        assert f"{ffmpeg_utils.mix_head(kept)}{encode.A_FMT}" in clip[clip.index("-map") - 1]
+        graph = f"{ffmpeg_utils.mix_head(kept)}ebur128=peak=none"
+        assert loudness[loudness.index("-filter_complex") + 1] == graph
+
+
 # --- failures and encoders ---------------------------------------------------------------------
 
 
@@ -618,7 +982,6 @@ def _fake(monkeypatch, tmp_path, results, *, sound: bool):
     monkeypatch.setattr(encode, "run", run)
     monkeypatch.setattr(encode, "probe", lambda p: media_info(Path(p), duration=2.0))
     monkeypatch.setattr(encode, "warn_if_log", lambda *_a: None)
-    monkeypatch.setattr(encode, "sample_rates", lambda _src: [48000])
 
     def export():
         info = media_info(tmp_path / "src.mp4")
@@ -726,6 +1089,27 @@ def test_a_failed_gpu_encoder_keeps_the_sound_of_the_second_track(
     assert ["h264_nvenc" in c for c in calls] == [True, False]
 
 
+@needs_ffmpeg
+def test_a_failed_gpu_encoder_keeps_a_clip_with_a_track_left_out(
+    gpu, monkeypatch, copied, tmp_path, unread
+):
+    real, calls = ffmpeg_utils.run, []
+
+    def run(args, **kw):
+        if "framecrc" not in args:  # the check for sound
+            calls.append("h264_nvenc" in args)
+        if "h264_nvenc" in args:
+            raise FFmpegError(NVENC_FAILED)
+        return real(args, **kw)
+
+    monkeypatch.setattr(encode, "run", run)
+    monkeypatch.setattr(encode, "export_tracks", lambda *_a, **_k: (1,))
+    src, out = copied("ts", 0.02), tmp_path / "clip.mp4"
+    assert unread(lambda: _export(src, out)) == []
+    _check_clip(src, out, CLIP)
+    assert calls == [True, False]
+
+
 @pytest.mark.parametrize("container", ["mpegts", "mpeg"])
 def test_sound_is_not_looked_for_in_several_ts_tracks(monkeypatch, tmp_path, container):
     monkeypatch.setattr(encode, "run", lambda *_a, **_k: pytest.fail("a process was started"))
@@ -830,6 +1214,28 @@ def test_no_360_warning_where_the_recording_has_no_sound(source, tmp_path, runs,
 def test_a_360_clip_with_sound_is_rendered_once(source, tmp_path, runs):
     assert _render(source("mp4", (0.0, 4.0)), tmp_path / "c.mp4", 1.0, 3.0)["read_error"] is None
     assert len(runs) == 1
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("clip", [(5.0, 7.0), (1.0, 2.0)], ids=["with sound", "silent"])
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_360_clip_is_in_place_when_a_left_out_track_starts_first(
+    tmp_path, runs, monkeypatch, unread, ext, clip
+):
+    """As a flat clip; picture and sound have graphs of their own, the silence no input."""
+    src = _copied(tmp_path / f"src.{ext}", 0.5, second=(3.0, 8.0), level=True)
+    out = tmp_path / "clip.mp4"
+    monkeypatch.setattr(encode, "export_tracks", lambda *_a, **_k: (1,))
+    assert unread(lambda: _render(src, out, *clip, audio_fade=0.0)) == []
+    args = runs[-1]
+    assert "-copyts" in args and "lavfi" not in args and args.count("-filter_complex") == 2
+    # a 360 render reads a picture without a range as full range
+    full = ["-color_range", "pc"] if probe(src).color_range is None else []
+    _check_picture(src, out, clip[0], round((clip[1] - clip[0]) * FMT.fps), 0.1, *full)
+    if clip[0] < 3.0:
+        _check_silent(out, clip[1] - clip[0])
+    else:
+        _check_sound(decode_pcm(out, sr=16000), clip[0], clip[1] - clip[0])
 
 
 @needs_ffmpeg
