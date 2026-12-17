@@ -15,8 +15,16 @@ from cutpoint.timing import read
 FULL = (0, 4)
 LATE = (2, 4)  # starts 2 s after the picture
 SHORT = (0, 1)  # ends 3 s before it
+WHOLE = (0, None)  # as long as the picture
 PAUSED = (0, 0)  # silent from 1 s to 13 s: no packets there
 WRAP_S = 2**33 / 90000  # where the clock of an MPEG-TS starts again at 0
+# Damaged timestamps: (stream's PID, its nth packet, moved by seconds). ffmpeg corrects them away
+# and back, so they make no copy.
+DAMAGE = {
+    "damaged": (256, 20, 3600),  # one picture 1 h ahead
+    "damaged-back": (256, 300, -20),  # one picture back into what the sound has played
+    "damaged-sound-back": (257, 150, -12),
+}
 
 
 @needs_ffmpeg
@@ -29,7 +37,9 @@ WRAP_S = 2**33 / 90000  # where the clock of an MPEG-TS starts again at 0
         ("ts", 4, [(2, 6)], None, None, 6, False),
         ("ts", 16, [PAUSED], None, None, 16, False),
         ("ts wrap", 4, [FULL], None, None, 4, False),
-        ("ts damaged", 4, [FULL], None, None, 4, False),  # one picture 1 h ahead, then right again
+        ("ts damaged", 4, [FULL], None, None, 4, False),
+        ("ts damaged-back", 40, [WHOLE], None, None, 40, False),
+        ("ts damaged-sound-back", 40, [WHOLE], None, None, 40, False),
         ("ts", 4, [FULL], 0, -4, 8, True),
         ("ts", 4, [], 0, -4, 8, True),
         ("ts", 4, [SHORT, LATE], 0, -4, 8, True),
@@ -44,6 +54,7 @@ WRAP_S = 2**33 / 90000  # where the clock of an MPEG-TS starts again at 0
     ],
     ids=[
         "ts", "ts-late", "ts-short-and-late", "ts-sound-ends-last", "ts-pause", "ts-wrap", "ts-damaged",
+        "ts-damaged-back", "ts-damaged-sound-back",
         "ts-joined", "ts-joined-no-sound", "ts-joined-short-and-late", "ts-joined-sound-ends-last",
         "ts-joined-back-0.3s", "ts-joined-gap-5s", "ts-joined-ahead-16s", "mpg-late",
         "mpg-joined-short-and-late", "mkv", "mp4",
@@ -54,14 +65,16 @@ def test_a_recordings_timing_and_whether_it_gets_a_copy(
 ):
     """``joined``: the clock the second part starts at (the first starts at 0); ``jump``: how far
     the timestamps jump there; ``copy``: the verdict of the check, None where it does not look.
-    ``ts wrap``: the 33-bit clock wraps in the middle, which is no join; ``ts damaged``: one
-    picture's timestamps are off, which ffmpeg corrects away and back."""
+    ``ts wrap``: the 33-bit clock wraps in the middle, which is no join; ``ts damaged...``: one
+    packet's timestamps are off (:data:`DAMAGE`)."""
     ext, _, wrap = ext.partition(" ")
-    src = make_recording(
-        tmp_path / f"a.{ext}", video_s, tracks, off=WRAP_S - 3.4 if wrap == "wrap" else 0.0
-    )  # (the muxer adds 1.4 s: the wrap is in the middle)
-    if wrap == "damaged":
-        damage_timestamps(src, 256, 20, 3600)
+    off = {"wrap": WRAP_S - 3.4, "": 0.0}.get(wrap, 100.0)  # (the muxer adds 1.4 s)
+    src = make_recording(tmp_path / f"a.{ext}", video_s, tracks, off=off)
+    damaged = [0] * (1 + len(tracks))
+    if wrap in DAMAGE:
+        pid, nth, shift_s = DAMAGE[wrap]
+        damage_timestamps(src, pid, nth, shift_s)
+        damaged[pid - 256] = 2
     if joined is not None:
         second = make_recording(tmp_path / f"b.{ext}", video_s, tracks, off=joined)
         src = join_parts(tmp_path / f"joined.{ext}", src, second)
@@ -78,10 +91,11 @@ def test_a_recordings_timing_and_whether_it_gets_a_copy(
         assert ends == pytest.approx([end or video_s for _, end in tracks], abs=0.15)
     assert found.plays_s == pytest.approx(plays_s, abs=0.35)
     jumps = [0 if jump is None else 1] * len(found.streams)
-    assert [len(s.jumps) for s in found.streams] == ([2, 0] if wrap == "damaged" else jumps)
+    assert [len(s.jumps) for s in found.streams] == (damaged if wrap in DAMAGE else jumps)
     if jump is not None:
         assert video.jumped == pytest.approx(jump, abs=0.35)
     assert (verdict and verdict.remux) is copy
     if verdict:
         assert verdict.read_s == pytest.approx(found.plays_s, abs=0.001)
+    if verdict and verdict.remux:  # (the way is only said with a copy)
         assert verdict.back is (jump is not None and jump < 0)

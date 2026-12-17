@@ -143,6 +143,8 @@ def _jumps_ahead(track: _Track, at: float, others: Iterable[_Track]) -> bool:
     alone: more than :data:`AHEAD_S` in which no other stream plays either."""
     if at - track.next <= AHEAD_S:
         return False
+    if track.jumps and track.jumps[-1].size < 0 and at >= track.jumps[-1].before - BACK_S:
+        return True  # back to the clock it jumped back from: one damaged timestamp
     played = max(
         (min(o.end, at) - max(o.run_start, track.next) for o in others if o is not track),
         default=0.0,
@@ -157,6 +159,7 @@ def scan(path: Path, name: str) -> TimingMap:
         FFmpegError: When the file cannot be opened or read to its end.
     """
     import av  # noqa: PLC0415 - loads the ffmpeg libraries
+    from av.error import FFmpegError as AVError  # noqa: PLC0415
 
     tracks: dict[int, _Track] = {}
     pos = 0
@@ -173,11 +176,12 @@ def scan(path: Path, name: str) -> TimingMap:
                         logger.info("  timing of %s: %d%% (%.0fs elapsed)", name, pct, now - t0)
                 kind = packet.stream.type
                 dts, pts = packet.dts, packet.pts
-                if (dts is None and pts is None) or kind not in ("video", "audio"):
+                ts = dts if pts is None else pts
+                if ts is None or kind not in ("video", "audio"):
                     continue
                 base = float(packet.time_base)
                 length = (packet.duration or 0) * base
-                shown = (dts if pts is None else pts) * base
+                shown = ts * base
                 track = tracks.get(packet.stream_index)
                 if track is None:
                     at = shown if dts is None else dts * base
@@ -199,7 +203,7 @@ def scan(path: Path, name: str) -> TimingMap:
                     track.start = min(track.start, shown)
                 track.last = at
                 track.next = at + length
-    except (av.error.FFmpegError, OSError) as err:
+    except (AVError, OSError) as err:
         raise FFmpegError(f"PyAV could not read the packets of {path}: {err}") from err
     return TimingMap(
         tuple(
