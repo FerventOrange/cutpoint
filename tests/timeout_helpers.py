@@ -251,6 +251,8 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem):
 
 def pytest_exception_interact(node: pytest.Item) -> None:
     """A failure is being debugged (``--pdb``): leave the process alone."""
+    if not node.config.getvalue("usepdb"):  # called for every failed phase, not only under --pdb
+        return
     state = node.stash.get(_STATE, None)
     if state is not None:
         state.stop()
