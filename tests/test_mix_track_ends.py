@@ -15,9 +15,10 @@ import numpy as np
 import pytest
 
 from conftest import media_info, needs_ffmpeg, patch_ui
-from cutpoint import analyze, cache, encode, envelope, ffmpeg_utils, ui
+from cutpoint import analyze, cache, encode, envelope, ffmpeg_utils, track_copy, ui
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import decode_pcm, find_tool, mix_apart, mix_cut, probe
+from cutpoint.track_copy import tracks_apart
 from cutpoint.ui.media import proxy_args
 
 LENGTH = 12.0  # of every file (s)
@@ -218,10 +219,11 @@ def test_the_preview_and_the_waveform_hold_every_track(source, tmp_path, name):
 # --- memory -------------------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module", params=["ends early", "starts late"])
+@pytest.fixture(scope="module", params=["ends early", "starts late", "ends early, ts"])
 def waiting(request, tmp_path_factory):
     """10 minutes whose first track has only the first or the last 5 s: the mix waits for it."""
-    out = tmp_path_factory.mktemp("waiting") / "w.mkv"
+    ext = "ts" if request.param.endswith("ts") else "mkv"
+    out = tmp_path_factory.mktemp("waiting") / f"w.{ext}"
     late = ["-itsoffset", "595"] if request.param == "starts late" else []
     args = [find_tool("ffmpeg"), "-v", "error", "-y"]
     args += ["-f", "lavfi", "-i", "testsrc=size=64x48:rate=5:duration=600"]
@@ -250,21 +252,39 @@ def waiting(request, tmp_path_factory):
 def test_a_track_the_mix_waits_for_takes_no_memory(waiting, tmp_path, monkeypatch, reader):
     """#1939: the other track's sound was kept in memory until the file ended: 375 MB to 1.7 GB
     in these 10 minutes, several GB in a recording of hours."""
+    if waiting.suffix == ".ts" and "clip" in reader:
+        pytest.skip("a clip reads an MPEG-TS from one input")
     _every_track(monkeypatch)
     monkeypatch.setattr("cutpoint.audio_tracks.export_tracks", lambda *_a, **_k: (0, 1))
     info, out = probe(waiting), tmp_path / "out.mp4"
     calls: list[list[str]] = []
+    with track_copy.keep_copies():
+        _record(reader, waiting, info, out, calls, monkeypatch)
+        args = [str(a).replace("error", "info") for a in calls[-1][1:]]  # after other reads
+        done = subprocess.run(
+            [find_tool("ffmpeg"), "-benchmark", *args], capture_output=True, check=True
+        )
+
+    peak = re.search(rb"maxrss=\s*(\d+)", done.stderr)
+    assert peak is not None
+    assert int(peak[1]) / 1024 < 130, "MB"
+
+
+def _record(reader, waiting, info, out, calls, monkeypatch) -> None:
+    """Append the ffmpeg command of ``reader`` to ``calls``; a copy of the tracks is made."""
     if reader == "analysis":
         monkeypatch.setattr(ffmpeg_utils, "run_progress", lambda args, *_: calls.append(args))
         monkeypatch.setattr(Path, "replace", lambda self, dst: dst)
-        ffmpeg_utils.extract_audio(waiting, tmp_path / "a.wav", info, tracks=(0, 1))
+        ffmpeg_utils.extract_audio(waiting, out.with_name("a.wav"), info, tracks=(0, 1))
     elif reader == "waveform":
-        calls.append(envelope.ffmpeg_args(str(waiting), 2, apart=mix_apart(info, (0, 1))))
+        with tracks_apart(waiting, info, (0, 1)) as apart:
+            calls.append(envelope.ffmpeg_args(str(waiting), 2, apart=apart))
     elif reader == "preview window":
-        apart = mix_apart(info, (0, 1), 100.0)
-        calls.append(proxy_args(waiting, out, 2, lo=100.0, hi=110.0, apart=apart))
+        with tracks_apart(waiting, info, (0, 1), 100.0, 10.0, output_limit=True) as apart:
+            calls.append(proxy_args(waiting, out, 2, lo=100.0, hi=110.0, apart=apart))
     elif reader == "preview":
-        calls.append(proxy_args(waiting, out, 2, apart=mix_apart(info, (0, 1))))
+        with tracks_apart(waiting, info, (0, 1)) as apart:
+            calls.append(proxy_args(waiting, out, 2, apart=apart))
     elif "clip" in reader:
         monkeypatch.setattr(encode, "run", calls.append)
         cpu = ffmpeg_utils.VideoEncoder("cpu")
@@ -284,17 +304,6 @@ def test_a_track_the_mix_waits_for_takes_no_memory(waiting, tmp_path, monkeypatc
     else:
         monkeypatch.setattr(ffmpeg_utils, "run", lambda args: calls.append(args) or "")
         ffmpeg_utils.clip_momentary(waiting, 2, 1.0, 598.0)
-
-    args = [
-        str(a).replace("error", "info") for a in calls[-1][1:]
-    ]  # a window compares the tracks first
-    done = subprocess.run(
-        [find_tool("ffmpeg"), "-benchmark", *args], capture_output=True, check=True
-    )
-
-    peak = re.search(rb"maxrss=\s*(\d+)", done.stderr)
-    assert peak is not None
-    assert int(peak[1]) / 1024 < 130, "MB"
 
 
 @pytest.mark.parametrize(

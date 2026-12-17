@@ -872,6 +872,25 @@ APART_MIN_S = 60.0
 # ``adelay`` counts its samples in 32-bit float, up to 4 off at 44.1 kHz: a multiple of this many
 # seconds is exact at every usual rate, for 13 hours
 LATE_STEP_S = 32
+# Added to the times of a :class:`TrackCopy`; a power of 2, so taking it off is exact
+COPY_SHIFT_S = 128
+
+
+@dataclass(frozen=True)
+class TrackCopy:
+    """The mixed tracks of an MPEG-TS/PS, copied into a file of their own in the order they are
+    mixed (:func:`cutpoint.track_copy.tracks_apart`). ``start``: where the file starts (s);
+    ``duration``: how much of it is read (None: all)."""
+
+    path: Path
+    start: str
+    duration: float | None = None
+
+    @property
+    def trim(self) -> str:
+        """Filter keeping the samples a read of the recording gives."""
+        end = f":end={COPY_SHIFT_S + self.duration:.3f}" if self.duration is not None else ""
+        return f"atrim=start={COPY_SHIFT_S}{end},"
 
 
 def mix_apart(
@@ -911,9 +930,14 @@ def mix_apart(
     return tuple(int(s // LATE_STEP_S) * LATE_STEP_S for s in late)
 
 
-def mix_inputs(src: Path | str, tracks: Sequence[int], apart: object, *options: str) -> list[str]:
+def mix_inputs(
+    src: Path | str, tracks: Sequence[int], apart: Sequence[int] | TrackCopy | bool, *options: str
+) -> list[str]:
     """Input arguments (each with the input ``options``) reading ``tracks`` of ``src``: one input
-    per track when ``apart`` (:func:`mix_apart`), else one for all."""
+    per track when ``apart`` (:func:`mix_apart`), else one for all. A :class:`TrackCopy` has the
+    seek and the length in it."""
+    if isinstance(apart, TrackCopy):
+        return ["-itsoffset", apart.start, "-i", str(apart.path)] * len(tracks)
     return [*options, "-i", str(src)] * (len(tracks) if apart else 1)
 
 
@@ -921,7 +945,7 @@ def clocked_mix(
     tracks: Sequence[int],
     input_idx: int = 0,
     clock: str = AUDIO_CLOCK,
-    apart: Sequence[int] = (),
+    apart: Sequence[int] | TrackCopy = (),
 ) -> str:
     """Filters summing ``tracks`` (two or more audio track indices) of input ``input_idx``, or
     with ``apart`` (:func:`mix_apart`) of that input and the ones after it, one each, each put
@@ -943,9 +967,14 @@ def clocked_mix(
     The clock makes the silence before a late track in one piece (1.5 GB for half an hour), so
     the part ``apart`` tells is left to ``adelay``, which makes it bit by bit (#1939)."""
     parts = []
-    for n, i in enumerate(tracks):
-        late = apart[n] if apart else 0
-        chain = f"asetpts=PTS-{late}/TB,{clock},adelay={late}s:all=1" if late else clock
+    for n, track in enumerate(tracks):
+        i, late, shift, trim = track, 0, 0, ""
+        if isinstance(apart, TrackCopy):
+            i, shift, trim = n, COPY_SHIFT_S, apart.trim
+        elif apart:
+            late = apart[n]
+        chain = f"{trim}asetpts=PTS-{shift + late}/TB,{clock}" if shift + late else clock
+        chain += f",adelay={late}s:all=1" if late else ""
         idx = input_idx + n if apart else input_idx
         parts.append(clocked_tracks((i,), idx, chain if n else chain + MIX_FIRST_PAD))
     pads, ins = ("".join(p) for p in zip(*parts, strict=True))
@@ -962,7 +991,9 @@ def clocked_tracks(
     return pads, ins
 
 
-def mix_head(tracks: Sequence[int], input_idx: int = 0, apart: Sequence[int] = ()) -> str:
+def mix_head(
+    tracks: Sequence[int], input_idx: int = 0, apart: Sequence[int] | TrackCopy = ()
+) -> str:
     """Start of a filter chain reading ``tracks`` (audio track indices) of input ``input_idx``
     (``apart``: as :func:`clocked_mix`).
 
@@ -1104,7 +1135,7 @@ def video_clock_args(duration: float | None = None) -> list[str]:
     return ["-map", "0:V:0?", "-c:v", "copy", *dur, "-f", "null", "-"]
 
 
-def _map_tracks(tracks: Sequence[int], apart: Sequence[int] = ()) -> list[str]:
+def _map_tracks(tracks: Sequence[int], apart: Sequence[int] | TrackCopy = ()) -> list[str]:
     """ffmpeg arguments reading ``tracks`` (audio track indices) of input 0 (``apart``: of an
     input each, :func:`mix_apart`) as one stream on the container's clock (:data:`AUDIO_CLOCK`)
     for 16-bit PCM: one is mapped directly, several are each put on the clock and summed
@@ -1154,6 +1185,8 @@ def extract_audio(
     Returns:
         ffmpeg's diagnostics; check them (and the WAV length) for read errors.
     """
+    from cutpoint.track_copy import tracks_apart  # noqa: PLC0415 - it imports this module
+
     if info.audio_streams == 0:
         raise FFmpegError(f"No audio stream in {src}")
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -1162,14 +1195,14 @@ def extract_audio(
     seek = ["-ss", f"{start:.3f}"] if start > 0 else []
     if tracks is None:
         tracks = _tracks_or_every(src, info)
-    apart = mix_apart(info, tracks, start)
-    args = ["ffmpeg", "-y", "-v", "error", *mix_inputs(src, tracks, apart, *seek), "-vn"]
-    args += _map_tracks(tracks, apart)
-    args += ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(tmp)]
-    if ts_clock(info):
-        args += video_clock_args()
     try:
-        res = run_progress(args, info.duration - start, f"audio extract {src.name}")
+        with tracks_apart(src, info, tracks, start) as apart:
+            args = ["ffmpeg", "-y", "-v", "error", *mix_inputs(src, tracks, apart, *seek), "-vn"]
+            args += _map_tracks(tracks, apart)
+            args += ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(tmp)]
+            if ts_clock(info) and not apart:
+                args += video_clock_args()
+            res = run_progress(args, info.duration - start, f"audio extract {src.name}")
         tmp.replace(dst)
     except BaseException:
         with suppress(OSError):  # still locked (Windows, right after Ctrl+C): keep the real error
@@ -1332,19 +1365,21 @@ def read_pcm_window(src: Path, info: MediaInfo, t0: float, t1: float) -> bytes:
     source.
     """
     from cutpoint.audio_tracks import window_tracks  # noqa: PLC0415 - it imports this module
+    from cutpoint.track_copy import tracks_apart  # noqa: PLC0415 - it imports this module
 
     start = max(0.0, t0)
     tracks = window_tracks(src, info.audio_streams, info.duration, (start, t1 - start))
     try:
-        pcm = decode_pcm(
-            src,
-            sr=16000,
-            start=start,
-            duration=t1 - start,
-            tracks=tracks,
-            video=ts_clock(info),
-            apart=mix_apart(info, tracks or (), start),
-        )
+        with tracks_apart(src, info, tracks or (), start, t1 - start, output_limit=True) as apart:
+            pcm = decode_pcm(
+                src,
+                sr=16000,
+                start=start,
+                duration=t1 - start,
+                tracks=tracks,
+                video=ts_clock(info) and not apart,
+                apart=apart,
+            )
     except FFmpegError as err:
         raise FFmpegError(f"Audio window {t0:.1f}-{t1:.1f}s of {src.name} failed: {err}") from err
     return pcm.tobytes()
@@ -1463,6 +1498,7 @@ def clip_momentary(
     ``streams`` 0 or no blocks.
     """
     from cutpoint.audio_tracks import export_tracks  # noqa: PLC0415 - it imports this module
+    from cutpoint.track_copy import tracks_apart  # noqa: PLC0415 - it imports this module
 
     if streams < 1:
         return []
@@ -1470,23 +1506,18 @@ def clip_momentary(
     span += ["-t", f"{duration:.3f}"] if duration is not None else []
     clip = (start or 0.0, duration) if duration is not None else None
     tracks = export_tracks(src, streams, span=clip)
-    apart = mix_apart(probe(src), tracks, start or 0.0, duration) if len(tracks) > 1 else ()
-    out = run(
-        [
-            "ffmpeg",
-            "-nostats",
-            "-hide_banner",
-            *mix_inputs(src, tracks, apart, *span),
-            "-filter_complex",
-            f"{mix_head(tracks, apart=apart)}{chain}ebur128=peak=none",
-            "-vn",
-            "-sn",
-            "-dn",
-            "-f",
-            "null",
-            "-",
-        ]
-    )
+    command = ["-vn", "-sn", "-dn", "-f", "null", "-"]
+    with ExitStack() as stack:
+        apart: Sequence[int] | TrackCopy = ()
+        if len(tracks) > 1:
+            apart = stack.enter_context(
+                tracks_apart(src, probe(src), tracks, start or 0.0, duration)
+            )
+        graph = f"{mix_head(tracks, apart=apart)}{chain}ebur128=peak=none"
+        inputs = mix_inputs(src, tracks, apart, *span)
+        out = run(
+            ["ffmpeg", "-nostats", "-hide_banner", *inputs, "-filter_complex", graph, *command]
+        )
     return [-120.0 if m.group(2) == "-inf" else float(m.group(2)) for m in _EBUR_RE.finditer(out)]
 
 
@@ -2933,7 +2964,7 @@ def decode_pcm_args(
     duration: float | None = None,
     tracks: Sequence[int] | None = None,
     video: bool = False,
-    apart: Sequence[int] = (),
+    apart: Sequence[int] | TrackCopy = (),
 ) -> list[str]:
     """ffmpeg arguments (without the executable) for :func:`decode_pcm`; the samples are on
     the container's clock (:data:`AUDIO_CLOCK`), as in the analysis WAV (#1290). ``video``:
@@ -2958,7 +2989,7 @@ def decode_pcm(
     timeout: float | None = None,
     tracks: Sequence[int] | None = None,
     video: bool = False,
-    apart: Sequence[int] = (),
+    apart: Sequence[int] | TrackCopy = (),
 ) -> np.ndarray:
     """Decode the audio of ``path`` (its staged copy if any) to 16-bit PCM.
 

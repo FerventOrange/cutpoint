@@ -92,6 +92,7 @@ from cutpoint.planning import (
 from cutpoint.projectfiles import EVENTS_JSON, MANIFEST
 from cutpoint.styles import Style, analysis_style, recorded_name
 from cutpoint.tail import TailResult, TailSettings, smart_tail
+from cutpoint.track_copy import keep_copies
 from cutpoint.utils import seconds_keys, slugify
 
 if TYPE_CHECKING:
@@ -1339,7 +1340,8 @@ def peak_filters(plans: list[ClipPlan], preset: str) -> tuple[list[str], list[fl
 
     for p in {(q.src, q.info.audio_streams) for q in plans if not q.pano}:
         export_tracks(*p)  # compared once here, not by the measuring threads
-    plan = plan_set(preset, measure, [p.end - p.start for p in plans], [True] * len(plans))
+    with keep_copies():  # each clip is measured twice
+        plan = plan_set(preset, measure, [p.end - p.start for p in plans], [True] * len(plans))
     if plan is None:
         return [""] * len(plans), none
     return [plan.filter(i) for i in range(len(plans))], list(plan.makeup)

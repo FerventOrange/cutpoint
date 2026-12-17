@@ -57,6 +57,7 @@ a detailed diagram of each analyze step, the background OCR and the `edit --kind
 | `category.py` | Footage category detection: `--style auto` and `cutpoint detect` |
 | `rerank.py` | `cutpoint rerank`: re-rank an analysed project with another style from its caches |
 | `sequence.py`, `moments.py` | `cutpoint sequence`: the AI Chat's edit ops on a project's sequence (`ui/review.json`); the analysis moments as the UI and the chat see them (`moments_view`), without FastAPI |
+| `track_copy.py` | Temporary copy of the audio tracks of a `.ts` or `.mpg` recording, so a mix of tracks that end or start far apart stays small in memory |
 | `tsrepair.py`, `envelope.py` | Joined `.ts` and `.mpg` recordings whose timestamps jump (read through a stream copy in the cache); audio peak envelope for the UI's trim rail |
 | `cacheprune.py` | `cutpoint cache --prune` and `--max-size`: remove source cache folders not used for a number of days, or the least recently used until the cache fits a size cap (also the `cache_max_size` pass at the end of `analyze`, `edit`, `events` and `360 analyze`) |
 | `srt.py` | Subtitles of clips and finals |

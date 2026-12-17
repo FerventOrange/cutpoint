@@ -674,7 +674,8 @@ no LUT option. Previews do not apply the grade.
 
 For codecs the browser cannot preview directly, selecting a source starts a local H.264/AAC proxy
 under `<project>/ui/proxy/`. Multiple audio tracks are mixed for preview, all of them (clip export leaves out tracks that
-copy another one).
+copy another one). When the tracks of an MPEG-TS or MPEG-PS end or start far apart, its audio is
+first copied into the cache folder, as [`analyze`](#analyze) does.
 While that whole-source proxy builds, a short proxy of the selected moment (10 s before it to
 20 s after it) is encoded first, so the moment can be previewed and trimmed within seconds.
 Scrubbing or playing past it shows "Preparing this part of the source…" and prepares that part
@@ -1647,6 +1648,13 @@ is not what plays. `analyze` checks such files once (one stream-copy read, cache
 whose timestamps jump is read through a stream copy remuxed into its cache folder, with an INFO
 line and the `timeline_remuxed` warning (see [JSON output](#json-output)); `clips`, `events`
 and `detect` read the same copy.
+
+When the mixed audio tracks of an MPEG-TS or MPEG-PS recording end at different times, the part
+of them that is read is first copied into the recording's cache folder, so the mix needs little
+memory: about 80 MB for an hour of two 160 kbit/s tracks, and decoded for a part of up to 3
+minutes, about 0.4 MB per second and stereo track. The copy is removed after the read. With too little free space, or a track that starts after the
+first seconds of the file, the tracks are mixed without it, with a log line; that can take
+several GB of memory for a long recording.
 
 #### Typical cost
 

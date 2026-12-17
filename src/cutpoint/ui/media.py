@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, overload
@@ -25,12 +25,14 @@ from cutpoint.config import remap_source
 from cutpoint.encode import BT709_TAGS, TV_RANGE, preview_filter, still_filter
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
+    ChildScope,
     MediaInfo,
+    TrackCopy,
     VideoEncoder,
+    child_scope,
     clocked_mix,
     ends_unsure,
     grab_images,
-    mix_apart,
     mix_cut,
     mix_inputs,
     probe,
@@ -38,6 +40,7 @@ from cutpoint.ffmpeg_utils import (
     ts_clock,
     video_encoder,
 )
+from cutpoint.track_copy import tracks_apart
 from cutpoint.ui.common import (
     BROWSER_AUDIO,
     BROWSER_CONTAINERS,
@@ -112,7 +115,7 @@ def proxy_args(
     color: str = "",
     lo: float | None = None,
     hi: float | None = None,
-    apart: Sequence[int] = (),
+    apart: Sequence[int] | TrackCopy = (),
 ) -> list[str]:
     """ffmpeg command for a 720p H.264/AAC preview; several audio tracks are mixed as in exports,
     each on the container's clock first, so a track that starts later keeps its delay (#1724).
@@ -122,7 +125,7 @@ def proxy_args(
     ``color``: the source's :func:`~cutpoint.encode.preview_filter` (HDR and BT.2020 become SDR
     Rec.709, tagged so; full-range BT.601 becomes TV range, its tags kept). ``lo``/``hi``: only
     that part of the source, in seconds (a window proxy, whose 0 is ``lo``). ``apart``: read
-    each mixed track from an input of its own (:func:`~cutpoint.ffmpeg_utils.mix_apart`).
+    each mixed track from an input of its own (:func:`~cutpoint.track_copy.tracks_apart`).
     """
     tracks = range(audio_streams)
     audio = ["-map", "0:a:0?"]
@@ -140,7 +143,7 @@ def proxy_args(
         vf = encoder.chain(vf)
     start = ["-ss", f"{lo:.3f}"] if lo is not None else []
     length = ["-t", f"{hi - (lo or 0.0):.3f}"] if hi is not None else []
-    inputs = [*start, "-i", str(real), *(mix_inputs(real, tracks, True, *start) if apart else [])]
+    inputs = [*start, "-i", str(real), *(mix_inputs(real, tracks, apart, *start) if apart else [])]
     return [
         "ffmpeg", "-y", "-nostdin", "-v", "error", *inputs, "-map", "0:V:0",
         *audio, "-vf", vf, *video,
@@ -157,11 +160,27 @@ def _probe_itself(real: Path) -> MediaInfo:
         return probe(real)
 
 
-def _mix_apart(real: Path, audio_streams: int, start: float = 0.0) -> tuple[int, ...]:
-    """:func:`~cutpoint.ffmpeg_utils.mix_apart` of all tracks of ``real`` for its preview."""
-    if audio_streams < 2:
-        return ()
-    return mix_apart(_probe_itself(real), range(audio_streams), start)
+@contextlib.contextmanager
+def _mix_apart(
+    real: Path,
+    audio_streams: int,
+    scope: ChildScope,
+    start: float = 0.0,
+    duration: float | None = None,
+) -> Iterator[Sequence[int] | TrackCopy]:
+    """:func:`~cutpoint.track_copy.tracks_apart` of all tracks of ``real`` for its preview or
+    envelope, which limit their output. Once ``scope`` is stopped, it stops too and gives ``()``:
+    the caller's ffmpeg does not start either."""
+    with contextlib.ExitStack() as stack:
+        apart: Sequence[int] | TrackCopy = ()
+        if audio_streams > 1:
+            with contextlib.suppress(KeyboardInterrupt), child_scope(scope), stage.unrepaired():
+                apart = stack.enter_context(
+                    tracks_apart(
+                        real, probe(real), range(audio_streams), start, duration, output_limit=True
+                    )
+                )
+        yield apart
 
 
 def _tail(output: str, lines: int = 5) -> str:
@@ -220,10 +239,19 @@ class ProxyWindow:
         self.audio_streams, self.color = audio_streams, color
         self.proc: subprocess.Popen[str] | None = None  # set and cleared under ``Media.lock``
         self.cancelled = False  # superseded or no longer needed: never starts, or is killed
+        self.scope = ChildScope()  # the ffmpeg runs that prepare its audio tracks
 
     @property
     def name(self) -> str:
         return f"{self.key}.w{self.lo}-{self.hi}"
+
+    def cancel(self) -> subprocess.Popen[str] | None:
+        """Under ``Media.lock``: never start the encode, stop what prepares its audio; returns
+        the running encode, for the caller to kill."""
+        self.cancelled = True
+        self.scope.kill()
+        proc, self.proc = self.proc, None
+        return proc
 
 
 # --------------------------------------------------------------------------- playable media
@@ -277,6 +305,9 @@ class Media:
         # (project, key) -> share of its whole proxy encoded, 0-1
         self.progress: dict[tuple[Path, str], float] = {}
         self.procs: set[subprocess.Popen[Any]] = set()
+        # the ffmpeg runs that prepare the audio of whole proxies and envelopes (a window has
+        # its own)
+        self.scope = ChildScope()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cutpoint-proxy")
         # (project, key) -> {(lo, hi) centiseconds: file} of ready windows, least recently used first
         self.windows: dict[tuple[Path, str], dict[tuple[int, int], Path]] = {}
@@ -578,8 +609,7 @@ class Media:
                 and run is not None
                 and not (mine and run.lo < span[1] and span[0] < run.hi)
             ):
-                run.cancelled = True  # does not start if it has not yet
-                kill, run.proc = run.proc, None
+                kill = run.cancel()
         if kill is not None:
             threading.Thread(
                 target=procs.kill_tree, args=(kill, procs.SOFT_STOP_S), daemon=True
@@ -594,23 +624,24 @@ class Media:
             _ui_folder(p, "proxy")  # ui or ui/proxy a file: a clear refusal, not a traceback
             _own(p, f"{name}.part.mp4")  # a link made while this window was queued
             gpu = self._gpu_encoder()
-            apart = _mix_apart(win.real, win.audio_streams, win.lo / 100)
+            lo, hi = win.lo / 100, win.hi / 100
+            with _mix_apart(win.real, win.audio_streams, win.scope, lo, hi - lo) as apart:
 
-            def encode(enc: VideoEncoder | None) -> tuple[int, str]:
-                args = proxy_args(
-                    win.real, tmp, win.audio_streams, encoder=enc, color=win.color,
-                    lo=win.lo / 100, hi=win.hi / 100, apart=apart,
-                )  # fmt: skip
-                return self._encode(args, win)
+                def encode(enc: VideoEncoder | None) -> tuple[int, str]:
+                    args = proxy_args(
+                        win.real, tmp, win.audio_streams, encoder=enc, color=win.color,
+                        lo=lo, hi=hi, apart=apart,
+                    )  # fmt: skip
+                    return self._encode(args, win)
 
-            code, tail = encode(gpu)
-            if code != 0 and gpu and not self.closing and not win.cancelled:
-                logger.warning(
-                    "window proxy of %s: %s failed (%s); retrying with libx264",
-                    what, gpu.codec, tail,
-                )  # fmt: skip
-                code, tail = encode(None)
-                self.gpu_failed = code == 0
+                code, tail = encode(gpu)
+                if code != 0 and gpu and not self.closing and not win.cancelled:
+                    logger.warning(
+                        "window proxy of %s: %s failed (%s); retrying with libx264",
+                        what, gpu.codec, tail,
+                    )  # fmt: skip
+                    code, tail = encode(None)
+                    self.gpu_failed = code == 0
             if code == 0 and not self.closing and not win.cancelled:
                 _own(p, f"{name}.mp4")  # a link made during the encode
                 with self.lock:
@@ -693,8 +724,7 @@ class Media:
                 self.window_lane.queue.remove(win)
             run = self.window_lane.running
             if run is not None and (run.project, run.key) == (project, key):
-                run.cancelled = True
-                kill, run.proc = run.proc, None
+                kill = run.cancel()
         if kill is not None:
             threading.Thread(
                 target=procs.kill_tree, args=(kill, procs.SOFT_STOP_S), daemon=True
@@ -856,22 +886,25 @@ class Media:
             # a link made while this build was queued
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")
             gpu = self._gpu_encoder()
-            apart = _mix_apart(real, audio_streams)
-            track = ((project, key), duration)  # the page shows how far the whole proxy got
-            code, tail = self._encode(
-                proxy_args(real, tmp, audio_streams, encoder=gpu, color=color, apart=apart),
-                progress=track,
-            )
-            if code != 0 and gpu and not self.closing:
-                # The probe encodes 0.2 s of black: a driver can still fail on real footage.
-                logger.warning(
-                    "proxy of %s: %s failed (%s); retrying with libx264", real.name, gpu.codec, tail
-                )
+            with _mix_apart(real, audio_streams, self.scope) as apart:
+                track = ((project, key), duration)  # the page shows how far the whole proxy got
                 code, tail = self._encode(
-                    proxy_args(real, tmp, audio_streams, color=color, apart=apart),
+                    proxy_args(real, tmp, audio_streams, encoder=gpu, color=color, apart=apart),
                     progress=track,
                 )
-                self.gpu_failed = code == 0
+                if code != 0 and gpu and not self.closing:
+                    # The probe encodes 0.2 s of black: a driver can still fail on real footage.
+                    logger.warning(
+                        "proxy of %s: %s failed (%s); retrying with libx264",
+                        real.name,
+                        gpu.codec,
+                        tail,
+                    )
+                    code, tail = self._encode(
+                        proxy_args(real, tmp, audio_streams, color=color, apart=apart),
+                        progress=track,
+                    )
+                    self.gpu_failed = code == 0
             if code == 0 and not self.closing:
                 _own(project, f"{UI_DIR}/proxy/{key}.mp4")  # a link made during the encode
                 tmp.replace(proxy)
@@ -1159,37 +1192,38 @@ class Media:
     def _write_envelope(self, project: Path, real: Path, tracks: int, out: Path) -> None:
         _ui_folder(project, "envelope")
         # an MPEG-TS/PS reads its video too, to keep a delay of the audio (#1064)
-        info = _probe_itself(real)
-        args = audio_envelope.ffmpeg_args(
-            str(real), tracks, video=ts_clock(info), apart=mix_apart(info, range(tracks))
-        )
-        with self.lock:  # as in ``_encode``: shutdown sees the process, or none starts
-            if self.closing:
-                raise FFmpegError("the server is shutting down")
-            proc = spawn(args, binary=True)
-            self.procs.add(proc)
-        timed_out = threading.Event()
+        ts = ts_clock(_probe_itself(real))
+        with _mix_apart(real, tracks, self.scope) as apart:
+            args = audio_envelope.ffmpeg_args(
+                str(real), tracks, video=ts and not apart, apart=apart
+            )
+            with self.lock:  # as in ``_encode``: shutdown sees the process, or none starts
+                if self.closing:
+                    raise FFmpegError("the server is shutting down")
+                proc = spawn(args, binary=True)
+                self.procs.add(proc)
+            timed_out = threading.Event()
 
-        def expire() -> None:
-            timed_out.set()
-            procs.kill_tree(proc, 0.0)
-
-        timer = threading.Timer(ENVELOPE_TIMEOUT_S, expire)
-        timer.daemon = True
-        timer.start()
-        try:
-            assert proc.stdout is not None
-            peaks = audio_envelope.read_peaks(proc.stdout)
-            proc.wait()
-        finally:
-            timer.cancel()
-            if proc.poll() is None:
+            def expire() -> None:
+                timed_out.set()
                 procs.kill_tree(proc, 0.0)
+
+            timer = threading.Timer(ENVELOPE_TIMEOUT_S, expire)
+            timer.daemon = True
+            timer.start()
+            try:
+                assert proc.stdout is not None
+                peaks = audio_envelope.read_peaks(proc.stdout)
                 proc.wait()
-            if proc.stdout is not None:
-                proc.stdout.close()
-            with self.lock:
-                self.procs.discard(proc)
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    procs.kill_tree(proc, 0.0)
+                    proc.wait()
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                with self.lock:
+                    self.procs.discard(proc)
         if timed_out.is_set():
             raise FFmpegError(f"decoding the audio took longer than {ENVELOPE_TIMEOUT_S:.0f} s")
         if proc.returncode != 0:
@@ -1249,6 +1283,9 @@ class Media:
         with self.lock:  # as in ``_encode``: no proxy ffmpeg starts after this
             self.closing = True
             running = list(self.procs)
+            self.scope.kill()
+            if self.window_lane.running is not None:
+                self.window_lane.running.scope.kill()
             self.window_lane.close()  # the window lane ends
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.envelope_pool.shutdown(wait=False, cancel_futures=True)

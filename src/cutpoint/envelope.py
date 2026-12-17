@@ -16,6 +16,7 @@ import numpy as np
 from cutpoint.ffmpeg_utils import (
     AUDIO_CLOCK,
     PCM_MIX_CLOCK,
+    TrackCopy,
     clocked_mix,
     mix_inputs,
     video_clock_args,
@@ -29,7 +30,7 @@ READ_BUCKETS = 4096  # buckets per read: about 3.2 MB of PCM at a time
 
 
 def ffmpeg_args(
-    src: str, tracks: int = 1, *, video: bool = False, apart: Sequence[int] = ()
+    src: str, tracks: int = 1, *, video: bool = False, apart: Sequence[int] | TrackCopy = ()
 ) -> list[str]:
     """ffmpeg arguments (first item the tool name) that write ``src``'s audio as raw mono
     16-bit little-endian PCM at ``RATE`` Hz to stdout. ``tracks``: the source's audio streams;
