@@ -829,9 +829,71 @@ MIX_FIRST_PAD = ",apad=pad_len=1"
 MIX_END = ",asetnsamples=n=1024:p=0,asetpts=N/SR/TB,aselect='gt(n+samples_n,1)'"
 
 
-def clocked_mix(tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CLOCK) -> str:
-    """Filters summing ``tracks`` (two or more audio track indices) of input ``input_idx``,
-    each put on the container's clock (``clock``, :data:`AUDIO_CLOCK`) first: ``amix`` lines its
+# Containers (ffprobe's format_name, first name) whose tracks a mix reads from an input each
+# (:func:`mix_apart`). Not an MPEG-TS/PS: alone in its input, a track that starts over 10 s late
+# loses that delay (ffmpeg takes it for a jump of the timestamps), and after a seek past its end
+# one that ended plays its last packet again.
+APART_CONTAINERS = ("mov", "matroska")
+# Shortest wait (s) for one track that is worth it: a wait takes up to 3 MB per second, while
+# every input holds the index of an MP4 (70 MB for 2 hours with 4 tracks)
+APART_MIN_S = 60.0
+# ``adelay`` counts its samples in 32-bit float, up to 4 off at 44.1 kHz: a multiple of this many
+# seconds is exact at every usual rate, for 13 hours
+LATE_STEP_S = 32
+
+
+def mix_apart(
+    info: MediaInfo, tracks: Sequence[int], start: float = 0.0, duration: float | None = None
+) -> tuple[int, ...]:
+    """Whether a mix of ``tracks`` of ``info``'s file, read from ``start`` for ``duration`` s
+    (None: to the end), opens it once per track (:func:`mix_inputs`): when it may wait
+    :data:`APART_MIN_S` or more for one. Empty: one input for all. Else how much silence
+    (s, a multiple of :data:`LATE_STEP_S`) each track surely starts with, for :func:`clocked_mix`.
+
+    ffmpeg learns that a track has ended, or starts late, only where the file ends or the track's
+    first packet comes, and ``amix`` keeps the sound of every other track until then: with one
+    input for all tracks, up to several GB per hour (#1939). With an input of its own, a track is
+    read on alone while the others wait. A short read waits as long: after a track's end, ffmpeg
+    looks for more of it up to the end of the file. An MP4 tells where each track starts and
+    ends; for an MKV any wait is possible (:data:`UNSURE_START_CONTAINERS`).
+
+    ``duration`` is for a read limited as an input (``-t`` before ``-i``). With an output limit,
+    ffmpeg still reads a track that starts after it: leave it out."""
+    container = info.container.split(",")[0]
+    if len(tracks) < 2 or container not in APART_CONTAINERS:
+        return ()
+    if max(tracks) >= len(info.astarts):
+        return (0,) * len(tracks)
+    if container == "mov":
+        ends = [end for i in tracks if (end := info.audio_ends[i]) is not None]
+        prompt = max(info.astarts[i] for i in tracks) < APART_MIN_S
+        if len(ends) == len(tracks) and prompt and max(ends) - min(ends) < APART_MIN_S:
+            return ()
+    if duration is not None and duration <= LATE_STEP_S:  # no silence to make bit by bit
+        return (0,) * len(tracks)
+    known = track_starts(info, tracks)[0]
+    starts = [known[i] - start for i in tracks]
+    stop = float("inf") if duration is None else duration
+    # a second less than the start, which is a probe's; none for a track the read has nothing of
+    late = (max(s - 1, 0) if s < stop - 1 else 0 for s in starts)
+    return tuple(int(s // LATE_STEP_S) * LATE_STEP_S for s in late)
+
+
+def mix_inputs(src: Path | str, tracks: Sequence[int], apart: object, *options: str) -> list[str]:
+    """Input arguments (each with the input ``options``) reading ``tracks`` of ``src``: one input
+    per track when ``apart`` (:func:`mix_apart`), else one for all."""
+    return [*options, "-i", str(src)] * (len(tracks) if apart else 1)
+
+
+def clocked_mix(
+    tracks: Sequence[int],
+    input_idx: int = 0,
+    clock: str = AUDIO_CLOCK,
+    apart: Sequence[int] = (),
+) -> str:
+    """Filters summing ``tracks`` (two or more audio track indices) of input ``input_idx``, or
+    with ``apart`` (:func:`mix_apart`) of that input and the ones after it, one each, each put
+    on the container's clock (``clock``, :data:`AUDIO_CLOCK`) first: ``amix`` lines its
     inputs up by sample count, so a track that starts later than another keeps its delay only
     when it is padded to the clock before the sum (#1724). No normalisation, so a game and a
     separate mic track both keep their level; the output pad is left open for the next filter.
@@ -844,11 +906,18 @@ def clocked_mix(tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CL
     version, and ``afade`` takes them as time 0 (silence): they are timed by their sample count,
     which is the container's clock, as every track is padded from 0 on. A read in which no track
     has sound (a clip after all of them ended) gives no audio at all, not the one silent sample
-    (:data:`MIX_END`): a clip with such an audio stream cannot be joined."""
-    pads, ins = clocked_tracks(tracks[:1], input_idx, clock + MIX_FIRST_PAD)
-    rest, more = clocked_tracks(tracks[1:], input_idx, clock)
-    amix = f"amix=inputs={len(tracks)}:normalize=0:duration=longest"
-    return f"{pads}{rest}{ins}{more}{amix}{MIX_END}"
+    (:data:`MIX_END`): a clip with such an audio stream cannot be joined.
+
+    The clock makes the silence before a late track in one piece (1.5 GB for half an hour), so
+    the part ``apart`` tells is left to ``adelay``, which makes it bit by bit (#1939)."""
+    parts = []
+    for n, i in enumerate(tracks):
+        late = apart[n] if apart else 0
+        chain = f"asetpts=PTS-{late}/TB,{clock},adelay={late}s:all=1" if late else clock
+        idx = input_idx + n if apart else input_idx
+        parts.append(clocked_tracks((i,), idx, chain if n else chain + MIX_FIRST_PAD))
+    pads, ins = ("".join(p) for p in zip(*parts, strict=True))
+    return f"{pads}{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest{MIX_END}"
 
 
 def clocked_tracks(
@@ -861,14 +930,15 @@ def clocked_tracks(
     return pads, ins
 
 
-def mix_head(tracks: Sequence[int], input_idx: int = 0) -> str:
-    """Start of a filter chain reading ``tracks`` (audio track indices) of input ``input_idx``.
+def mix_head(tracks: Sequence[int], input_idx: int = 0, apart: Sequence[int] = ()) -> str:
+    """Start of a filter chain reading ``tracks`` (audio track indices) of input ``input_idx``
+    (``apart``: as :func:`clocked_mix`).
 
     One track gives its pad (``[0:a:0]``); several are summed on the container's clock
     (:func:`clocked_mix`), with a trailing comma. Either way the next filter follows directly.
     """
     if len(tracks) > 1:
-        return f"{clocked_mix(tracks, input_idx)},"
+        return f"{clocked_mix(tracks, input_idx, apart=apart)},"
     return "".join(f"[{input_idx}:a:{i}]" for i in tracks)
 
 
@@ -1002,14 +1072,16 @@ def video_clock_args(duration: float | None = None) -> list[str]:
     return ["-map", "0:V:0?", "-c:v", "copy", *dur, "-f", "null", "-"]
 
 
-def _map_tracks(tracks: Sequence[int]) -> list[str]:
-    """ffmpeg arguments reading ``tracks`` (audio track indices) of input 0 as one stream on
-    the container's clock (:data:`AUDIO_CLOCK`) for 16-bit PCM: one is mapped directly, several
-    are each put on the clock and summed (:func:`clocked_mix`, :data:`PCM_MIX_CLOCK`), so a
-    track that starts later keeps its delay (#1724)."""
+def _map_tracks(tracks: Sequence[int], apart: Sequence[int] = ()) -> list[str]:
+    """ffmpeg arguments reading ``tracks`` (audio track indices) of input 0 (``apart``: of an
+    input each, :func:`mix_apart`) as one stream on the container's clock (:data:`AUDIO_CLOCK`)
+    for 16-bit PCM: one is mapped directly, several are each put on the clock and summed
+    (:func:`clocked_mix`, :data:`PCM_MIX_CLOCK`), so a track that starts later keeps its delay
+    (#1724)."""
     if len(tracks) < 2:  # none: ffmpeg reports the missing stream, as before
         return ["-map", f"0:a:{tracks[0] if tracks else 0}", "-af", AUDIO_CLOCK]
-    return ["-filter_complex", f"{clocked_mix(tracks, clock=PCM_MIX_CLOCK)}[a]", "-map", "[a]"]
+    mix = clocked_mix(tracks, clock=PCM_MIX_CLOCK, apart=apart)
+    return ["-filter_complex", f"{mix}[a]", "-map", "[a]"]
 
 
 def source_tracks(src: Path, info: MediaInfo) -> tuple[int, ...] | None:
@@ -1056,8 +1128,11 @@ def extract_audio(
     sweep_tmp(dst)
     tmp = unique_tmp(dst)
     seek = ["-ss", f"{start:.3f}"] if start > 0 else []
-    args = ["ffmpeg", "-y", "-v", "error", *seek, "-i", str(src), "-vn"]
-    args += _map_tracks(_tracks_or_every(src, info) if tracks is None else tracks)
+    if tracks is None:
+        tracks = _tracks_or_every(src, info)
+    apart = mix_apart(info, tracks, start)
+    args = ["ffmpeg", "-y", "-v", "error", *mix_inputs(src, tracks, apart, *seek), "-vn"]
+    args += _map_tracks(tracks, apart)
     args += ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(tmp)]
     if ts_clock(info):
         args += video_clock_args()
@@ -1230,7 +1305,13 @@ def read_pcm_window(src: Path, info: MediaInfo, t0: float, t1: float) -> bytes:
     tracks = window_tracks(src, info.audio_streams, info.duration, (start, t1 - start))
     try:
         pcm = decode_pcm(
-            src, sr=16000, start=start, duration=t1 - start, tracks=tracks, video=ts_clock(info)
+            src,
+            sr=16000,
+            start=start,
+            duration=t1 - start,
+            tracks=tracks,
+            video=ts_clock(info),
+            apart=mix_apart(info, tracks or (), start),
         )
     except FFmpegError as err:
         raise FFmpegError(f"Audio window {t0:.1f}-{t1:.1f}s of {src.name} failed: {err}") from err
@@ -1356,17 +1437,16 @@ def clip_momentary(
     span = [*(["-ss", f"{start:.3f}"] if start is not None else [])]
     span += ["-t", f"{duration:.3f}"] if duration is not None else []
     clip = (start or 0.0, duration) if duration is not None else None
-    head = mix_head(export_tracks(src, streams, span=clip))
+    tracks = export_tracks(src, streams, span=clip)
+    apart = mix_apart(probe(src), tracks, start or 0.0, duration) if len(tracks) > 1 else ()
     out = run(
         [
             "ffmpeg",
             "-nostats",
             "-hide_banner",
-            *span,
-            "-i",
-            str(src),
+            *mix_inputs(src, tracks, apart, *span),
             "-filter_complex",
-            f"{head}{chain}ebur128=peak=none",
+            f"{mix_head(tracks, apart=apart)}{chain}ebur128=peak=none",
             "-vn",
             "-sn",
             "-dn",
@@ -2821,18 +2901,18 @@ def decode_pcm_args(
     duration: float | None = None,
     tracks: Sequence[int] | None = None,
     video: bool = False,
+    apart: Sequence[int] = (),
 ) -> list[str]:
     """ffmpeg arguments (without the executable) for :func:`decode_pcm`; the samples are on
     the container's clock (:data:`AUDIO_CLOCK`), as in the analysis WAV (#1290). ``video``:
-    also read the video and discard it (:func:`video_clock_args`, MPEG-TS/PS)."""
-    args = ["-hide_banner", "-v", "error"]
-    if start is not None:
-        args += ["-ss", f"{start:.3f}"]
-    args += ["-i", str(path)]
+    also read the video and discard it (:func:`video_clock_args`, MPEG-TS/PS). ``apart``:
+    :func:`mix_apart` of the ``tracks``."""
+    seek = ["-ss", f"{start:.3f}"] if start is not None else []
+    args = ["-hide_banner", "-v", "error", *mix_inputs(path, tracks or (), apart, *seek)]
     if duration is not None:
         args += ["-t", f"{duration:.3f}"]
     args.append("-vn")
-    args += _map_tracks(tracks) if tracks is not None else ["-af", AUDIO_CLOCK]
+    args += _map_tracks(tracks, apart) if tracks is not None else ["-af", AUDIO_CLOCK]
     args += ["-ac", "1", "-ar", str(sr), "-f", "s16le", "-"]
     return [*args, *video_clock_args(duration)] if video else args
 
@@ -2846,6 +2926,7 @@ def decode_pcm(
     timeout: float | None = None,
     tracks: Sequence[int] | None = None,
     video: bool = False,
+    apart: Sequence[int] = (),
 ) -> np.ndarray:
     """Decode the audio of ``path`` (its staged copy if any) to 16-bit PCM.
 
@@ -2859,6 +2940,8 @@ def decode_pcm(
             choice to ffmpeg's default stream selection.
         video: Also read the video stream and discard it, so the samples of an MPEG-TS/PS
             keep the delay of audio that starts after the video (:func:`ts_clock`, #1064).
+        apart: :func:`mix_apart` of the ``tracks`` from ``start``, each then read from an input
+            of its own.
 
     Returns:
         Read-only ``int16`` samples (1-D); ``pcm_float`` turns them into -1..1 floats.
@@ -2873,6 +2956,7 @@ def decode_pcm(
         duration=duration,
         tracks=tracks,
         video=video,
+        apart=apart,
     )
     proc = _exec("ffmpeg", args, timeout, path)
     if proc.returncode != 0:

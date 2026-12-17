@@ -6,6 +6,7 @@ the tests tell which track sounds in which half second."""
 from __future__ import annotations
 
 import dataclasses
+import re
 import subprocess
 import wave
 from pathlib import Path
@@ -16,7 +17,7 @@ import pytest
 from conftest import media_info, needs_ffmpeg, patch_ui
 from cutpoint import analyze, cache, encode, envelope, ffmpeg_utils, ui
 from cutpoint.errors import FFmpegError
-from cutpoint.ffmpeg_utils import decode_pcm, find_tool, mix_cut, probe
+from cutpoint.ffmpeg_utils import decode_pcm, find_tool, mix_apart, mix_cut, probe
 from cutpoint.ui.media import proxy_args
 
 LENGTH = 12.0  # of every file (s)
@@ -214,6 +215,123 @@ def test_the_preview_and_the_waveform_hold_every_track(source, tmp_path, name):
         assert loudest == pytest.approx(tracks * LEVEL, abs=0.2 * LEVEL), t
 
 
+# --- memory -------------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module", params=["ends early", "starts late"])
+def waiting(request, tmp_path_factory):
+    """10 minutes whose first track has only the first or the last 5 s: the mix waits for it."""
+    out = tmp_path_factory.mktemp("waiting") / "w.mkv"
+    late = ["-itsoffset", "595"] if request.param == "starts late" else []
+    args = [find_tool("ffmpeg"), "-v", "error", "-y"]
+    args += ["-f", "lavfi", "-i", "testsrc=size=64x48:rate=5:duration=600"]
+    args += [*late, "-f", "lavfi", "-i", "sine=d=5:r=48000"]
+    args += ["-f", "lavfi", "-i", "sine=d=600:r=48000"]
+    args += ["-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg2video", "-g", "5"]
+    subprocess.run([*args, "-c:a", "mp2", "-ac", "2", str(out)], check=True)
+    return out
+
+
+@needs_ffmpeg
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "reader",
+    [
+        "analysis",
+        "waveform",
+        "preview",
+        "clip",
+        "short clip",
+        "loudness",
+        "window",
+        "preview window",
+    ],
+)
+def test_a_track_the_mix_waits_for_takes_no_memory(waiting, tmp_path, monkeypatch, reader):
+    """#1939: the other track's sound was kept in memory until the file ended: 375 MB to 1.7 GB
+    in these 10 minutes, several GB in a recording of hours."""
+    _every_track(monkeypatch)
+    monkeypatch.setattr("cutpoint.audio_tracks.export_tracks", lambda *_a, **_k: (0, 1))
+    info, out = probe(waiting), tmp_path / "out.mp4"
+    calls: list[list[str]] = []
+    if reader == "analysis":
+        monkeypatch.setattr(ffmpeg_utils, "run_progress", lambda args, *_: calls.append(args))
+        monkeypatch.setattr(Path, "replace", lambda self, dst: dst)
+        ffmpeg_utils.extract_audio(waiting, tmp_path / "a.wav", info, tracks=(0, 1))
+    elif reader == "waveform":
+        calls.append(envelope.ffmpeg_args(str(waiting), 2, apart=mix_apart(info, (0, 1))))
+    elif reader == "preview window":
+        apart = mix_apart(info, (0, 1), 100.0)
+        calls.append(proxy_args(waiting, out, 2, lo=100.0, hi=110.0, apart=apart))
+    elif reader == "preview":
+        calls.append(proxy_args(waiting, out, 2, apart=mix_apart(info, (0, 1))))
+    elif "clip" in reader:
+        monkeypatch.setattr(encode, "run", calls.append)
+        cpu = ffmpeg_utils.VideoEncoder("cpu")
+        span = (100.0, 110.0) if reader == "short clip" else (1.0, 599.0)
+        encode._encode(cpu, waiting, info, *span, out, FMT, False, None, 0.1)
+    elif reader == "window":
+        real = ffmpeg_utils._exec
+
+        def record(tool, args, *rest):
+            if tool == "ffprobe":
+                return real(tool, args, *rest)
+            calls.append([tool, *args])
+            return subprocess.CompletedProcess([], 0, b"", b"")
+
+        monkeypatch.setattr(ffmpeg_utils, "_exec", record)
+        ffmpeg_utils.read_pcm_window(waiting, info, 100.0, 110.0)
+    else:
+        monkeypatch.setattr(ffmpeg_utils, "run", lambda args: calls.append(args) or "")
+        ffmpeg_utils.clip_momentary(waiting, 2, 1.0, 598.0)
+
+    args = [
+        str(a).replace("error", "info") for a in calls[-1][1:]
+    ]  # a window compares the tracks first
+    done = subprocess.run(
+        [find_tool("ffmpeg"), "-benchmark", *args], capture_output=True, check=True
+    )
+
+    peak = re.search(rb"maxrss=\s*(\d+)", done.stderr)
+    assert peak is not None
+    assert int(peak[1]) / 1024 < 130, "MB"
+
+
+@pytest.mark.parametrize(
+    ("container", "starts", "ends", "span", "apart"),
+    [
+        (
+            "mov,mp4,m4a",
+            (0.0, 0.0),
+            (3600.0, 3590.0),
+            (0.0, None),
+            (),
+        ),  # no wait: one open, one index
+        ("mov,mp4,m4a", (0.0, 0.0), (300.0, 3600.0), (0.0, None), (0, 0)),
+        ("mov,mp4,m4a", (1800.5, 0.0), (3600.0, 3600.0), (0.0, None), (1792, 0)),
+        ("mov,mp4,m4a", (1800.5, 0.0), (3600.0, 3600.0), (1700.0, 900.0), (96, 0)),
+        ("mov,mp4,m4a", (1800.5, 0.0), (3600.0, 3600.0), (0.0, 900.0), (0, 0)),  # not in it
+        (
+            "matroska,webm",
+            (0.0, 0.0),
+            (3600.0, 3600.0),
+            (0.0, None),
+            (0, 0),
+        ),  # may start late all the same
+        ("matroska,webm", (0.0, 0.0), (300.0, 3600.0), (600.0, 15.0), (0, 0)),  # waits as long
+        ("mpegts", (0.0, 0.0), (300.0, 3600.0), (0.0, None), ()),  # its clock needs every track
+    ],
+)
+def test_tracks_are_read_apart_only_where_the_mix_may_wait_long(
+    monkeypatch, container, starts, ends, span, apart
+):
+    monkeypatch.setattr(ffmpeg_utils, "track_starts", lambda info, _tracks: (info.astarts, True))
+    info = media_info(
+        duration=3600.0, audio_streams=2, container=container, astarts=starts, audio_ends=ends
+    )
+    assert mix_apart(info, (0, 1), *span) == apart
+
+
 # --- what must not change -----------------------------------------------------------------------
 
 
@@ -240,6 +358,32 @@ def test_tracks_of_equal_length_keep_their_samples(source):
     assert abs(len(new) - len(old)) <= 1
     same = len(old) - SR // 100
     assert np.array_equal(old[:same], new[:same])
+
+
+@needs_ffmpeg
+def test_tracks_read_apart_keep_their_samples(tmp_path, monkeypatch):
+    """#1939: 44.1 kHz, where ``adelay`` is inexact for most delays."""
+    monkeypatch.setattr(ffmpeg_utils, "APART_MIN_S", 1.0)
+    src = tmp_path / "late.mkv"
+    args = [find_tool("ffmpeg"), "-v", "error", "-y"]
+    args += ["-f", "lavfi", "-i", "testsrc=size=64x48:rate=5:duration=75", "-itsoffset", "67.137"]
+    args += ["-f", "lavfi", "-i", "sine=d=5:r=44100", "-f", "lavfi", "-i", "sine=d=30:r=44100"]
+    args += ["-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg2video", "-c:a", "pcm_s16le"]
+    subprocess.run([*args, str(src)], check=True)
+    apart = mix_apart(probe(src), (0, 1))
+    assert apart == (64, 0)
+
+    one, each = (
+        subprocess.run(
+            [find_tool("ffmpeg"), "-v", "error", *ffmpeg_utils.mix_inputs(src, (0, 1), delays),
+             *ffmpeg_utils._map_tracks((0, 1), delays), "-ar", "44100", "-f", "s16le", "-"],
+            capture_output=True, check=True,
+        ).stdout
+        for delays in ((), apart)
+    )  # fmt: skip
+
+    assert len(one) > 70 * 44100 * 2
+    assert one == each
 
 
 def test_one_track_is_read_without_a_mix():

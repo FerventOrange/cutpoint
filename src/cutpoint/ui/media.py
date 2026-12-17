@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 from collections import deque
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, overload
@@ -24,11 +25,14 @@ from cutpoint.config import remap_source
 from cutpoint.encode import BT709_TAGS, TV_RANGE, preview_filter, still_filter
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
+    MediaInfo,
     VideoEncoder,
     clocked_mix,
     ends_unsure,
     grab_images,
+    mix_apart,
     mix_cut,
+    mix_inputs,
     probe,
     track_starts,
     ts_clock,
@@ -108,6 +112,7 @@ def proxy_args(
     color: str = "",
     lo: float | None = None,
     hi: float | None = None,
+    apart: Sequence[int] = (),
 ) -> list[str]:
     """ffmpeg command for a 720p H.264/AAC preview; several audio tracks are mixed as in exports,
     each on the container's clock first, so a track that starts later keeps its delay (#1724).
@@ -116,13 +121,14 @@ def proxy_args(
     ``-hwaccel cuda`` halved the CPU time but made the build two to three times slower on an RTX 3080.
     ``color``: the source's :func:`~cutpoint.encode.preview_filter` (HDR and BT.2020 become SDR
     Rec.709, tagged so; full-range BT.601 becomes TV range, its tags kept). ``lo``/``hi``: only
-    that part of the source, in seconds (a window proxy, whose 0 is ``lo``).
+    that part of the source, in seconds (a window proxy, whose 0 is ``lo``). ``apart``: read
+    each mixed track from an input of its own (:func:`~cutpoint.ffmpeg_utils.mix_apart`).
     """
-    audio = (
-        ["-filter_complex", f"{clocked_mix(range(audio_streams))}[a]", "-map", "[a]"]
-        if audio_streams > 1
-        else ["-map", "0:a:0?"]
-    )
+    tracks = range(audio_streams)
+    audio = ["-map", "0:a:0?"]
+    if audio_streams > 1:  # apart from the video's input too: it would wait, encoded, for the mix
+        mix = clocked_mix(tracks, 1 if apart else 0, apart=apart)
+        audio = ["-filter_complex", f"{mix}[a]", "-map", "[a]"]
     video = (
         [*encoder.args(PROXY_GPU_QUALITY), *(PROXY_NVENC_RATE if encoder.kind == "nvenc" else [])]
         if encoder
@@ -134,13 +140,28 @@ def proxy_args(
         vf = encoder.chain(vf)
     start = ["-ss", f"{lo:.3f}"] if lo is not None else []
     length = ["-t", f"{hi - (lo or 0.0):.3f}"] if hi is not None else []
+    inputs = [*start, "-i", str(real), *(mix_inputs(real, tracks, True, *start) if apart else [])]
     return [
-        "ffmpeg", "-y", "-nostdin", "-v", "error", *start, "-i", str(real), "-map", "0:V:0",
+        "ffmpeg", "-y", "-nostdin", "-v", "error", *inputs, "-map", "0:V:0",
         *audio, "-vf", vf, *video,
         *(BT709_TAGS if color and color != TV_RANGE else []), *length,
         "-g", str(PROXY_GOP), "-fpsmax", str(PROXY_FPS_MAX),
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out),
     ]  # fmt: skip
+
+
+def _probe_itself(real: Path) -> MediaInfo:
+    """The probe of the recording ``real`` itself, which a preview and an envelope read, not of
+    the timeline copy probe() would see."""
+    with stage.unrepaired():
+        return probe(real)
+
+
+def _mix_apart(real: Path, audio_streams: int, start: float = 0.0) -> tuple[int, ...]:
+    """:func:`~cutpoint.ffmpeg_utils.mix_apart` of all tracks of ``real`` for its preview."""
+    if audio_streams < 2:
+        return ()
+    return mix_apart(_probe_itself(real), range(audio_streams), start)
 
 
 def _tail(output: str, lines: int = 5) -> str:
@@ -573,11 +594,12 @@ class Media:
             _ui_folder(p, "proxy")  # ui or ui/proxy a file: a clear refusal, not a traceback
             _own(p, f"{name}.part.mp4")  # a link made while this window was queued
             gpu = self._gpu_encoder()
+            apart = _mix_apart(win.real, win.audio_streams, win.lo / 100)
 
             def encode(enc: VideoEncoder | None) -> tuple[int, str]:
                 args = proxy_args(
                     win.real, tmp, win.audio_streams, encoder=enc, color=win.color,
-                    lo=win.lo / 100, hi=win.hi / 100,
+                    lo=win.lo / 100, hi=win.hi / 100, apart=apart,
                 )  # fmt: skip
                 return self._encode(args, win)
 
@@ -834,9 +856,11 @@ class Media:
             # a link made while this build was queued
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")
             gpu = self._gpu_encoder()
+            apart = _mix_apart(real, audio_streams)
             track = ((project, key), duration)  # the page shows how far the whole proxy got
             code, tail = self._encode(
-                proxy_args(real, tmp, audio_streams, encoder=gpu, color=color), progress=track
+                proxy_args(real, tmp, audio_streams, encoder=gpu, color=color, apart=apart),
+                progress=track,
             )
             if code != 0 and gpu and not self.closing:
                 # The probe encodes 0.2 s of black: a driver can still fail on real footage.
@@ -844,7 +868,8 @@ class Media:
                     "proxy of %s: %s failed (%s); retrying with libx264", real.name, gpu.codec, tail
                 )
                 code, tail = self._encode(
-                    proxy_args(real, tmp, audio_streams, color=color), progress=track
+                    proxy_args(real, tmp, audio_streams, color=color, apart=apart),
+                    progress=track,
                 )
                 self.gpu_failed = code == 0
             if code == 0 and not self.closing:
@@ -1133,11 +1158,11 @@ class Media:
 
     def _write_envelope(self, project: Path, real: Path, tracks: int, out: Path) -> None:
         _ui_folder(project, "envelope")
-        # an MPEG-TS/PS reads its video too, to keep a delay of the audio (#1064); judged by the
-        # file ffmpeg reads here, the recording itself, not the timeline copy probe() would see
-        with stage.unrepaired():
-            ts = ts_clock(probe(real))
-        args = audio_envelope.ffmpeg_args(str(real), tracks, video=ts)
+        # an MPEG-TS/PS reads its video too, to keep a delay of the audio (#1064)
+        info = _probe_itself(real)
+        args = audio_envelope.ffmpeg_args(
+            str(real), tracks, video=ts_clock(info), apart=mix_apart(info, range(tracks))
+        )
         with self.lock:  # as in ``_encode``: shutdown sees the process, or none starts
             if self.closing:
                 raise FFmpegError("the server is shutting down")

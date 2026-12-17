@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Chat: "cut 2:00 to 3:00" answered with a new length for the whole edit is corrected to that cut, no longer to keeping only that part (#1840).
 - Deleting a project keeps every video another project uses, also one in its source folder that is not analysed yet, read through `source_remap` or spelled differently (#1933).
 - Deleting a project keeps its final videos and clips while another project's files cannot be read, and keeps the videos a stopped first analysis uses (#1942).
+- A long MP4 or MKV whose audio tracks start or end at different times no longer takes several GB of memory to analyse, preview or export (#1939).
 - `highlights.json` of action-cam projects records what the overlay layer did (#1776).
 - On-screen overlays: text in pictures and on full-screen cards no longer counts as a name caption (#1773).
 - Clip labels, clip file names and the project folders `cutpoint ui` makes keep the letters and accents of every script (`001_東京の夜.mp4`) (#1745, #1872).

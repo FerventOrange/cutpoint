@@ -141,6 +141,7 @@ def test_makeup_goes_after_the_compressor_and_is_not_measured():
 def test_clip_momentary_applies_the_chain_before_the_meter(monkeypatch):
     calls: list[list[str]] = []
     monkeypatch.setattr(ffmpeg_utils, "run", lambda args, **_: calls.append(args) or "")
+    monkeypatch.setattr(ffmpeg_utils, "probe", lambda src: media_info(src, 12.0, audio_streams=2))
     ffmpeg_utils.clip_momentary(Path("v.mp4"), 1, chain="acompressor=x,")
     ffmpeg_utils.clip_momentary(Path("v.mp4"), 2, chain="acompressor=x,")
     ffmpeg_utils.clip_momentary(Path("v.mp4"), 1)
@@ -467,6 +468,7 @@ def test_real_makeup_keeps_the_set_loudness(tmp_path, preset, layout):
 def test_clip_momentary_reads_audio_only(monkeypatch):
     calls: list[list[str]] = []
     monkeypatch.setattr(ffmpeg_utils, "run", lambda args, **_: calls.append(args) or "")
+    monkeypatch.setattr(ffmpeg_utils, "probe", lambda src: media_info(src, 12.0, audio_streams=2))
     ffmpeg_utils.clip_momentary(Path("v.mp4"), 2, 1.0, 2.0)
     assert {"-vn", "-sn", "-dn"} <= set(calls[0])
 

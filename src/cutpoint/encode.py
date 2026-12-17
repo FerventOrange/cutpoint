@@ -29,7 +29,9 @@ from cutpoint.ffmpeg_utils import (
     encode_with_fallback,
     ffmpeg_filters,
     has_soxr,
+    mix_apart,
     mix_head,
+    mix_inputs,
     probe,
     run,
 )
@@ -871,18 +873,8 @@ def _encode(
 ) -> str:
     """One ffmpeg run of :func:`_export` with ``enc``."""
     dur = end - start
-    args = [
-        "ffmpeg",
-        "-y",
-        "-v",
-        "error",
-        "-ss",
-        f"{start:.3f}",
-        "-t",
-        f"{dur:.3f}",
-        "-i",
-        str(src),
-    ]
+    span = ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}"]
+    args = ["ffmpeg", "-y", "-v", "error", *span, "-i", str(src)]
     color = bt709_filter(info)
     chain = ",".join(f for f in (color, grade.filter() if grade else "") if f)
     vf = f"[0:V:0]{enc.chain(fmt.video_filter(vertical, crop, chain))}[v]"
@@ -897,7 +889,10 @@ def _encode(
         # on the clock first so a track that starts later keeps its delay (mix_head, #1724)
         length = info.audio_duration or info.duration
         tracks = export_tracks(src, info.audio_streams, length, (start, dur))
-        af = f"{mix_head(tracks)}{a_fmt}[a]"
+        apart = mix_apart(info, tracks, start, dur)
+        if apart:  # from the video's input too: it would wait, encoded, for the mix (#1939)
+            args += mix_inputs(src, tracks, True, *span)
+        af = f"{mix_head(tracks, 1 if apart else 0, apart)}{a_fmt}[a]"
     args += [
         "-filter_complex",
         f"{vf};{af}",

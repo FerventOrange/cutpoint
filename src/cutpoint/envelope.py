@@ -8,11 +8,18 @@ neighbouring buckets (keeping the peak) until at most ``MAX_POINTS`` remain.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import IO
 
 import numpy as np
 
-from cutpoint.ffmpeg_utils import AUDIO_CLOCK, PCM_MIX_CLOCK, clocked_mix, video_clock_args
+from cutpoint.ffmpeg_utils import (
+    AUDIO_CLOCK,
+    PCM_MIX_CLOCK,
+    clocked_mix,
+    mix_inputs,
+    video_clock_args,
+)
 
 RATE = 8000  # Hz: plenty for a level meter
 BASE_S = 0.05  # seconds per bucket as decoded
@@ -21,21 +28,23 @@ PER_BUCKET = round(RATE * BASE_S)  # samples
 READ_BUCKETS = 4096  # buckets per read: about 3.2 MB of PCM at a time
 
 
-def ffmpeg_args(src: str, tracks: int = 1, *, video: bool = False) -> list[str]:
+def ffmpeg_args(
+    src: str, tracks: int = 1, *, video: bool = False, apart: Sequence[int] = ()
+) -> list[str]:
     """ffmpeg arguments (first item the tool name) that write ``src``'s audio as raw mono
     16-bit little-endian PCM at ``RATE`` Hz to stdout. ``tracks``: the source's audio streams;
     2 or more are mixed as the analysis audio mixes them (a game track and a separate mic),
     each on the clock first, so a track that starts later keeps its delay (#1724).
     ``video``: also read the video and discard it, so an MPEG-TS/PS keeps the delay of audio
-    that starts after the video (:func:`~cutpoint.ffmpeg_utils.ts_clock`, #1064)."""
+    that starts after the video (:func:`~cutpoint.ffmpeg_utils.ts_clock`, #1064). ``apart``: read
+    each track from an input of its own (:func:`~cutpoint.ffmpeg_utils.mix_apart`)."""
     # on the container's clock, so a gap in the timestamps is silence, not cut out (#1056)
-    pick = (
-        ["-filter_complex", f"{clocked_mix(range(tracks), clock=PCM_MIX_CLOCK)}[a]", "-map", "[a]"]
-        if tracks > 1
-        else ["-af", AUDIO_CLOCK]
-    )
+    pick = ["-af", AUDIO_CLOCK]
+    if tracks > 1:
+        mix = clocked_mix(range(tracks), clock=PCM_MIX_CLOCK, apart=apart)
+        pick = ["-filter_complex", f"{mix}[a]", "-map", "[a]"]
     return [
-        "ffmpeg", "-v", "error", "-nostdin", "-i", src, "-vn", *pick,
+        "ffmpeg", "-v", "error", "-nostdin", *mix_inputs(src, range(tracks), apart), "-vn", *pick,
         *("-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"),
         *(video_clock_args() if video else ()),
     ]  # fmt: skip
