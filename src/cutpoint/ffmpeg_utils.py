@@ -654,6 +654,23 @@ def _mkv_stream_end(stream: dict[str, Any], container_s: float, f_start: float) 
     return end if 0 < end <= container_s + 0.5 else None
 
 
+def video_end(info: MediaInfo) -> float:
+    """Where the video of ``info``'s file ends (s, from the container start) as the file tells
+    it, also when the file is cut off before. ffprobe gives no stream duration for MKV: there
+    the video's ``DURATION`` tag is read, else the container's end counts."""
+    if info.container.split(",")[0] == "matroska":
+        for s in ffprobe_json(info.path, show_streams=True).get("streams", []):
+            if s.get("index") != info.vindex:
+                continue
+            if _mkvmerge_tags(s):  # a length, not an end
+                length = _mkv_stream_end(s, info.duration, 0.0)
+                end = None if length is None else info.vstart + length
+            else:
+                end = _mkv_stream_end(s, info.duration, info.fstart)
+            return info.duration if end is None else end
+    return info.vstart + info.vduration
+
+
 def _mkvmerge_tags(stream: dict[str, Any]) -> bool:
     """Whether ``stream`` has mkvmerge's statistics tags: its ``DURATION`` is then the track's
     length, not its end, which differ for a track that starts late (#1917)."""
@@ -1054,6 +1071,22 @@ def left_out_args(tracks: Sequence[int], duration: float | None = None) -> list[
     their sound until the last one starts. ``duration``: the ``-t`` of the mix."""
     length = ["-t", f"{duration:.3f}"] if duration is not None else []
     return [arg for i in tracks for arg in ("-map", f"0:a:{i}", *length, "-f", "null", "-")]
+
+
+def audio_clock_args(tracks: Sequence[int]) -> list[str]:
+    """The opposite of :func:`video_clock_args`: an output that reads the audio ``tracks`` of
+    input 0 without decoding them and discards them, so a run that uses only the video of an
+    MPEG-TS/PS places it as one that uses these tracks too. ffmpeg refuses such an output for a
+    track without a known sample rate (:func:`sample_rates`)."""
+    maps = [a for i in tracks for a in ("-map", f"0:a:{i}")]
+    return [*maps, "-c:a", "copy", "-f", "null", "-"]
+
+
+def sample_rates(src: Path) -> list[int]:
+    """The sample rate of each audio track of ``src``; 0 when ffprobe cannot tell it, as for a
+    track of which nothing can be decoded."""
+    streams = ffprobe_json(src, entries="stream=sample_rate", streams="a").get("streams", [])
+    return [int(s.get("sample_rate") or 0) for s in streams]
 
 
 def _map_tracks(tracks: Sequence[int]) -> list[str]:
