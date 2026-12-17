@@ -6,8 +6,8 @@ its size and stamp (:func:`cutpoint.folders.set_stamp`), its read-error record a
 clip, its manifest ``pano`` record. When the run
 fails, is cancelled or is killed hard, the staging folder is kept as the hidden ``.<folder>.cutpoint-resume`` next to the clips folder
 (:func:`cutpoint.folders.resume_path`). The next export into that folder moves the clips whose
-name, key and size match its own plan into its staging folder and encodes only the rest; the
-resume folder is then removed, so a run with another plan deletes it. The key of a 360 clip
+name and key match its own plan, and whose size and time are as recorded, into its staging
+folder and encodes only the rest; the resume folder is then removed, so a run with another plan deletes it. The key of a 360 clip
 (:func:`pano_key`) needs its camera path, so it is compared when the clip's turn comes
 (:meth:`ClipResume.export_pano`). Clips with a read_error record (trimmed, or complete with
 ffmpeg read-error messages) are taken over only after a complete export whose swap was refused
@@ -177,8 +177,9 @@ class ClipResume:
             read_error = c.get("read_error")
             if read_error and not complete:
                 continue
+            # as recorded when it was finished (size and time): else not provably Cutpoint's
             try:
-                if f.stat().st_size == c.get("size"):
+                if folders._own(folders.entry_stamp(f), c.get("stamp")):
                     found[name] = c
             except OSError as err:
                 logger.debug("Not taking over %s: %s", f, err)

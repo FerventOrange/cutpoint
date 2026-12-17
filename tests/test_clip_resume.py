@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 from pathlib import Path
 
@@ -146,6 +147,20 @@ def test_a_changed_resume_record_is_not_trusted(home, monkeypatch):
     _Encoder(monkeypatch, stop_at="003_c.mp4")
     assert _clips(project) == 130
     (_resume_dir(project) / "002_b.mp4").write_bytes(b"truncated")  # another size
+    second = _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert second.encoded == NAMES[1:]
+
+
+def test_a_resume_clip_of_the_same_size_and_another_time_is_exported_again(home, monkeypatch):
+    """Taken over only as recorded (size and time): one edited in place is not Cutpoint's."""
+    project = _project(home)
+    _Encoder(monkeypatch, stop_at="003_c.mp4")
+    assert _clips(project) == 130
+    clip = _resume_dir(project) / "002_b.mp4"
+    st = clip.stat()
+    clip.write_bytes(b"X" * st.st_size)  # same size, an edit of the user's
+    os.utime(clip, ns=(st.st_atime_ns, st.st_mtime_ns + 4_000_000_000))
     second = _Encoder(monkeypatch)
     assert _clips(project) == 0
     assert second.encoded == NAMES[1:]
