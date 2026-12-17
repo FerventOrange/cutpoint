@@ -98,13 +98,22 @@ def test_sh_says_nothing_without_ffmpeg(functions, tmp_path):
     assert err == ""
 
 
+def _has_ollama(directory: str) -> bool:
+    return any((Path(directory) / n).exists() for n in ("ollama", "ollama.exe"))
+
+
 def _sh_dry_run(tmp_path: Path, system: str, args: list[str], piped: bool, **env_vars: str):
     """``install.sh --dry-run`` as ``system`` (a stand-in uname, so it also works on a Windows host)."""
     uname = tmp_path / "uname"
     uname.write_text(f'#!/bin/sh\n[ "$1" = -m ] && echo x86_64 || echo {system}\n')
     uname.chmod(0o755)
     env = _env(tmp_path, **env_vars)
-    env["PATH"] = f"{tmp_path}{os.pathsep}{env['PATH']}"
+    # No Ollama, whatever this computer has: none on PATH and no server (a curl that fails), so a
+    # full run prints the Ollama hint, which names sudo.
+    (tmp_path / "curl").write_text("#!/bin/sh\nexit 22\n")
+    (tmp_path / "curl").chmod(0o755)
+    kept = [d for d in env["PATH"].split(os.pathsep) if d and not _has_ollama(d)]
+    env["PATH"] = os.pathsep.join([str(tmp_path), *kept])
     if not _path_wins(tmp_path, "uname", env):
         pytest.skip("this sh does not take a stand-in uname from PATH")
     if piped:
@@ -174,8 +183,10 @@ def test_sh_linux_installs_the_tested_build_and_leaves_another_ffmpeg_alone(tmp_
         < out.index("+ cutpoint setup --only ffmpeg")
         < out.index("+ cutpoint --version")
     )
+    # no package manager for ffmpeg (other lines, such as the Ollama hint, may name sudo)
+    ffmpeg_lines = "\n".join(line for line in (out + err).splitlines() if "ffmpeg" in line)
     for other in ("apt-get", "dnf", "pacman", "zypper", "brew", "sudo"):
-        assert other not in out + err
+        assert other not in ffmpeg_lines
     assert (
         "too old" not in err
     )  # the user's ffmpeg is not looked at; the tested build is used instead
