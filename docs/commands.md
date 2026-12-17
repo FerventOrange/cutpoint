@@ -2363,7 +2363,7 @@ toward -14 LUFS.
 `manifest.json` and tags the file (container comment
 `cutpoint:compress_peaks`). `assemble` does not compress those clips again, also after they
 are renamed. `extend` applies the same preset to the re-exported clips, measured again on their new spans
-(360 clips too, on their first audio track); a manifest without it re-exports them uncompressed.
+(360 clips too); a manifest without it re-exports them uncompressed.
 
 ## stage
 
