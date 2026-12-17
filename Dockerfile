@@ -3,47 +3,13 @@ FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7
 
 # ubuntu 24.04, pinned by multi-arch index digest so a rebuild at the same commit starts from the same base.
 # Dependabot (docker ecosystem) proposes updates.
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base
-
-# ffmpeg: the same pinned BtbN static GPL build n9.0.2 that Linux CI uses, mirrored as an asset of this repo's
-# `ffmpeg-n9.0.2` release (BtbN prunes old tags), verified by SHA256.
-# Keep FFMPEG_LINUX_URL and FFMPEG_LINUX_SHA256 identical to the env of the test job in
-# .github/workflows/ci.yml (the docker job fails if they differ). To bump, change both places.
-# Downloaded in its own stage so curl and xz stay out of the runtime image.
-FROM base AS ffmpeg
-ARG FFMPEG_LINUX_URL=https://github.com/FerventOrange/cutpoint/releases/download/ffmpeg-n9.0.2/ffmpeg-n9.0.2-48-gd4070a14ce-linux64-gpl-9.0.tar.xz
-ARG FFMPEG_LINUX_SHA256=bf5e935a51afb65ddd14bf67104361508bcc7c77026a66d7e193a05a56ab8d77
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl xz-utils ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-# A missing asset (404) leaves /tmp/ffmpeg/bin empty and the
-# final stage then installs Ubuntu's apt ffmpeg instead, with a WARNING; a checksum mismatch or other
-# failure fails the build, and the docker job's version check in CI is the hard gate.
-RUN mkdir -p /tmp/ffmpeg/bin \
-    && code=$(curl -sSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 --max-time 300 -w '%{http_code}' -o /tmp/ffmpeg.tar.xz "$FFMPEG_LINUX_URL") || code=000; \
-    if [ "$code" = 200 ]; then \
-        echo "$FFMPEG_LINUX_SHA256  /tmp/ffmpeg.tar.xz" | sha256sum -c - \
-        && tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=1 \
-        && /tmp/ffmpeg/bin/ffmpeg -version | head -1 \
-        && /tmp/ffmpeg/bin/ffprobe -version >/dev/null \
-        && rm -f /tmp/ffmpeg/bin/ffplay; \
-    elif [ "$code" = 404 ]; then \
-        echo "WARNING: static ffmpeg not found (HTTP 404, release asset missing?) at $FFMPEG_LINUX_URL; falling back to apt ffmpeg" >&2; \
-    else \
-        echo "ffmpeg download failed (HTTP $code)" >&2; exit 1; \
-    fi
-
-FROM base
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ENV DEBIAN_FRONTEND=noninteractive
 # libgl1, libglib2.0-0t64, libxcb1: needed by the opencv-python wheel (cv2 import); fontconfig and
 # fonts-dejavu-core: burned-in captions (libass).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgl1 libglib2.0-0t64 libxcb1 fontconfig fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=ffmpeg /tmp/ffmpeg/bin/ /usr/local/bin/
-# Fallback when the static download failed in the ffmpeg stage.
-RUN [ -x /usr/local/bin/ffmpeg ] || (apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*)
 # uv from the first stage.
 COPY --from=uv /uv /uvx /usr/local/bin/
 # Managed Python lives outside /root so the non-root user can run the venv.
@@ -57,6 +23,17 @@ RUN if [ "$INSTALL_EVENTS" = true ]; then uv sync --locked --no-install-project 
 
 COPY src ./src
 RUN uv pip install --no-deps --editable . && uv cache clean
+
+# ffmpeg: the build Cutpoint is tested with, installed the way users get it (`cutpoint setup --only ffmpeg`;
+# the URL and SHA256 are pinned in src/cutpoint/ffmpeg_build.py, the one place to change it). It goes
+# outside /data, which a volume hides, and is readable by any uid. No apt ffmpeg: a failed download fails the build.
+ENV CUTPOINT_TOOLS_DIR=/opt/cutpoint-tools
+RUN for attempt in 1 2 3 4 5; do \
+        /app/.venv/bin/cutpoint setup --only ffmpeg && break; \
+        [ "$attempt" -lt 5 ] || exit 1; \
+        sleep $((10 * attempt)); \
+    done \
+    && chmod -R a+rX /opt/cutpoint-tools
 
 # Non-root runtime user. ubuntu:24.04 ships "ubuntu" (1000:1000); remove it so the ids are free.
 # An existing group with the same gid (e.g. 100 "users") is reused.

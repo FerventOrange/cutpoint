@@ -69,8 +69,8 @@ its session token. See the
 
 ## Install
 
-Run the installer. It sets up uv, ffmpeg and Cutpoint as a global `cutpoint` command, with the
-torch build for your machine.
+Run the installer. It sets up uv and Cutpoint as a global `cutpoint` command, with the
+torch build for your machine, and the ffmpeg build Cutpoint is tested with.
 
 Linux and macOS:
 
