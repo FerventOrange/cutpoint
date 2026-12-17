@@ -673,8 +673,8 @@ without `auto` or `underwater`, and `color` together with `lut` are refused with
 no LUT option. Previews do not apply the grade.
 
 For codecs the browser cannot preview directly, selecting a source starts a local H.264/AAC proxy
-under `<project>/ui/proxy/`. Multiple audio tracks are mixed for preview, all of them (clip export leaves out tracks that
-copy another one).
+under `<project>/ui/proxy/`. Multiple audio tracks are mixed for preview; a track that copies another one is left out, as in the
+analysis audio and in clip exports.
 While that whole-source proxy builds, a short proxy of the selected moment (10 s before it to
 20 s after it) is encoded first, so the moment can be previewed and trimmed within seconds.
 Scrubbing or playing past it shows "Preparing this part of the source…" and prepares that part
@@ -710,7 +710,7 @@ gets no filmstrip until the page reloads. With the browser's data saver on
 (the pressed one shows the current width; a level longer than the source is off); pressing the pressed
 level again fits the view to the clip, and Ctrl+wheel over the rail zooms. The source's audio level is drawn in a band under the filmstrip (`GET
 /api/projects/<id>/sources/<sid>/envelope`: the peak per bucket of 0.05 s, merged to at most 6000
-values for a long source, 0 to 1, `peaks` empty without audio; all audio tracks mixed; decoded once with ffmpeg at low
+values for a long source, 0 to 1, `peaks` empty without audio; the audio tracks mixed as in the whole preview; decoded once with ffmpeg at low
 priority, one source at a time, and cached in `<project>/ui/envelope/`, keyed on the source's path,
 size and modification time; the call answers `202` with `{"pending": true}` while the decode runs,
 and the page asks again every 5 s). A time ruler runs under the rail. Below it, the events `analyze` and `events`

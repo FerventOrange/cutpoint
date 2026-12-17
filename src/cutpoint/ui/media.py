@@ -12,25 +12,27 @@ import subprocess
 import threading
 import time
 from collections import deque
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, overload
 
 from fastapi import HTTPException
 
-from cutpoint import cache, procs, stage
+from cutpoint import audio_tracks, cache, procs, stage
 from cutpoint import envelope as audio_envelope
 from cutpoint.config import remap_source
 from cutpoint.encode import BT709_TAGS, TV_RANGE, preview_filter, still_filter
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
+    AUDIO_CLOCK,
+    ChildScope,
     VideoEncoder,
+    child_scope,
     clocked_mix,
-    ends_unsure,
     grab_images,
-    mix_cut,
     probe,
-    track_starts,
+    source_tracks,
     ts_clock,
     video_encoder,
 )
@@ -64,9 +66,6 @@ PROXY_FPS_MAX = 30
 # libx264's size, so it needs no cap. AMF was not measured (no Windows machine): AMF proxies
 # stay on libx264 (Media._gpu_encoder).
 PROXY_GPU_QUALITY = 32  # NVENC CQ; the same number as QP for VAAPI
-# A source whose audio tracks start this far (s) or more apart has proxies of a key of their
-# own: one made before each track was put on the clock lost the later track's delay (#1724)
-PROXY_TRACK_OFFSET_S = 0.1
 PROXY_NVENC_RATE = ["-maxrate", "1500k", "-bufsize", "3000k"]
 # Window proxies (#323): while the whole proxy builds, the focused moment plays from a short
 # proxy of [start - BEFORE, end + AFTER], its edges rounded outward to STEP so nearby requests
@@ -102,15 +101,18 @@ PROXY_PROGRESS_LINE = re.compile(r"([a-z0-9_]+)= *(\S*)")  # bitrate= 4.1kbits/s
 def proxy_args(
     real: Path,
     out: Path,
-    audio_streams: int,
+    tracks: Sequence[int],
     *,
+    left_out: bool = False,
     encoder: VideoEncoder | None = None,
     color: str = "",
     lo: float | None = None,
     hi: float | None = None,
 ) -> list[str]:
-    """ffmpeg command for a 720p H.264/AAC preview; several audio tracks are mixed as in exports,
-    each on the container's clock first, so a track that starts later keeps its delay (#1724).
+    """ffmpeg command for a 720p H.264/AAC preview. ``tracks``: the audio tracks to mix of a
+    source with several, each on the container's clock first, so a track that starts later keeps
+    its delay (#1724); empty for a source with one audio track or none. ``left_out``: the source
+    has more tracks than these (:func:`~cutpoint.envelope.left_out_args`).
 
     ``encoder``: a GPU encoder (NVENC, VAAPI or AMF), else libx264. Decoding stays on the CPU:
     ``-hwaccel cuda`` halved the CPU time but made the build two to three times slower on an RTX 3080.
@@ -119,8 +121,10 @@ def proxy_args(
     that part of the source, in seconds (a window proxy, whose 0 is ``lo``).
     """
     audio = (
-        ["-filter_complex", f"{clocked_mix(range(audio_streams))}[a]", "-map", "[a]"]
-        if audio_streams > 1
+        ["-filter_complex", f"{clocked_mix(tracks)}[a]", "-map", "[a]"]
+        if len(tracks) > 1
+        else ["-map", f"0:a:{tracks[0]}", "-af", AUDIO_CLOCK]
+        if tracks
         else ["-map", "0:a:0?"]
     )
     video = (
@@ -133,10 +137,12 @@ def proxy_args(
     if encoder:
         vf = encoder.chain(vf)
     start = ["-ss", f"{lo:.3f}"] if lo is not None else []
-    length = ["-t", f"{hi - (lo or 0.0):.3f}"] if hi is not None else []
+    seconds = hi - (lo or 0.0) if hi is not None else None
+    length = ["-t", f"{seconds:.3f}"] if seconds is not None else []
+    others = audio_envelope.left_out_args(seconds) if left_out else []
     return [
-        "ffmpeg", "-y", "-nostdin", "-v", "error", *start, "-i", str(real), "-map", "0:V:0",
-        *audio, "-vf", vf, *video,
+        "ffmpeg", "-y", "-nostdin", "-v", "error", *start, "-i", str(real), *others,
+        "-map", "0:V:0", *audio, "-vf", vf, *video,
         *(BT709_TAGS if color and color != TV_RANGE else []), *length,
         "-g", str(PROXY_GOP), "-fpsmax", str(PROXY_FPS_MAX),
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out),
@@ -183,11 +189,6 @@ def _covers(span: tuple[int, int], want: tuple[int, int], dur_cs: int) -> bool:
     )
 
 
-def _tracks_apart(starts: tuple[float, ...]) -> bool:
-    """Whether audio tracks with these ``starts`` begin PROXY_TRACK_OFFSET_S or more apart."""
-    return len(starts) > 1 and max(starts) - min(starts) >= PROXY_TRACK_OFFSET_S
-
-
 class ProxyWindow:
     """One queued or running window proxy encode: ``lo``/``hi`` in centiseconds of the source."""
 
@@ -199,10 +200,19 @@ class ProxyWindow:
         self.audio_streams, self.color = audio_streams, color
         self.proc: subprocess.Popen[str] | None = None  # set and cleared under ``Media.lock``
         self.cancelled = False  # superseded or no longer needed: never starts, or is killed
+        self.scope = ChildScope()  # the ffmpeg runs that compare its audio tracks
 
     @property
     def name(self) -> str:
         return f"{self.key}.w{self.lo}-{self.hi}"
+
+    def cancel(self) -> subprocess.Popen[str] | None:
+        """Under ``Media.lock``: never start the encode, stop the comparison of the tracks;
+        returns the running encode, for the caller to kill."""
+        self.cancelled = True
+        self.scope.kill()
+        proc, self.proc = self.proc, None
+        return proc
 
 
 # --------------------------------------------------------------------------- playable media
@@ -290,14 +300,10 @@ class Media:
         # key -> still_filter of its stills (#412, #441): also for a source the browser plays
         # as is
         self.still_color: dict[str, str] = {}
-        # keys of sources whose audio tracks start PROXY_TRACK_OFFSET_S or more apart (#1724)
-        self.offset_tracks: set[str] = set()
-        # keys of sources with a track whose start could not be read (#1878): they may belong in
-        # offset_tracks and, in an MPEG-TS/PS, in cut_mixes
-        self.unread_starts: set[str] = set()
-        # keys of sources whose proxies and envelope made before #1917 may lack the sound of the
-        # first audio track after another one ended (mix_cut)
-        self.cut_mixes: set[str] = set()
+        # the comparisons of audio tracks for whole proxies and envelopes (a window has its own)
+        self.scope = ChildScope()
+        # (source, the whole of it or only its short windows) -> held while its tracks are compared
+        self.comparing: dict[tuple[Path, bool], threading.Lock] = {}
         # source path -> whether the probed file the browser plays as is is a fragmented MP4
         # (#1014), for the page's slow-start notice; the last probe of that path wins
         self.fragmented: dict[str, bool] = {}
@@ -351,17 +357,6 @@ class Media:
             )
             color = preview_filter(i)
             self.still_color[key] = still_filter(i)
-            # the true starts are read only when the reported ones are together (#1878) or do not
-            # tell where a track ends (#1917)
-            starts, complete = i.astarts, True
-            if not _tracks_apart(starts) or ends_unsure(i):
-                starts, complete = track_starts(i)
-            if _tracks_apart(starts):
-                self.offset_tracks.add(key)
-            if not complete:
-                self.unread_starts.add(key)
-            if mix_cut(i, starts=starts if complete else None):
-                self.cut_mixes.add(key)
             self.fragmented[str(real)] = ok and fragmented_mp4(real)
             self.probed[key] = (ok, i.duration, i.audio_streams, "" if ok else color)
         except (FFmpegError, OSError, ValueError, KeyError):
@@ -375,32 +370,18 @@ class Media:
         """The key naming a source's proxies (whole, windows, builds): its content key, mixed
         with the colour filter of a probed source that has one (HDR, BT.2020, full-range
         BT.601), so a changed filter rebuilds its proxies while the others keep their names;
-        also with a mark for a source whose audio tracks start apart, whose proxies made before
-        #1724 lost a track's delay, and one for a source whose first track outlasts another,
-        whose proxies made before #1917 may lack its sound from there. Never runs ffprobe."""
-        if not key:
-            return key
-        return self._tagged_key(key, key in self.offset_tracks, key in self.cut_mixes)
+        also with a mark for a source with several audio tracks (:meth:`_tagged_key`). Never
+        runs ffprobe."""
+        res = self.probed.get(key) if key else None
+        return self._tagged_key(key, res[3], res[2] > 1) if key and res else key
 
-    def _tagged_key(self, key: str, apart: bool, cut: bool) -> str:
-        """:meth:`_proxy_key` of a source that is one of ``offset_tracks`` (``apart``) and of
-        ``cut_mixes`` (``cut``) or not."""
-        res = self.probed.get(key)
-        tag = (res[3] if res else "") + ("|tracks-clock" if apart else "")
-        tag += "|tracks-end" if cut else ""
-        if not tag:
-            return key
-        return hashlib.sha1(f"{key}|{tag}".encode()).hexdigest()[:16]
-
-    def _kept_keys(self, key: str | None) -> set[str]:
-        """The keys whose proxies a cleanup keeps for a source: its :meth:`_proxy_key` and, when
-        its tracks' starts could not be read, every one it may have once they are (#1878)."""
-        if not key:
-            return set()
-        if key not in self.unread_starts:
-            return {self._proxy_key(key)}
-        both = (False, True)
-        return {self._tagged_key(key, apart, cut) for apart in both for cut in both}
+    @staticmethod
+    def _tagged_key(key: str, color: str, several: bool) -> str:
+        """:meth:`_proxy_key` of a source with the colour filter ``color`` and, if ``several``,
+        more than one audio track: its proxies made before #1959 may play a copied track twice
+        (before #1724 and #1917 also lose a track's delay or sound)."""
+        tag = color + ("|tracks-copies" if several else "")
+        return hashlib.sha1(f"{key}|{tag}".encode()).hexdigest()[:16] if tag else key
 
     def _lookup(
         self, real: Path, key: str | None = None
@@ -557,8 +538,7 @@ class Media:
                 and run is not None
                 and not (mine and run.lo < span[1] and span[0] < run.hi)
             ):
-                run.cancelled = True  # does not start if it has not yet
-                kill, run.proc = run.proc, None
+                kill = run.cancel()
         if kill is not None:
             threading.Thread(
                 target=procs.kill_tree, args=(kill, procs.SOFT_STOP_S), daemon=True
@@ -573,10 +553,13 @@ class Media:
             _ui_folder(p, "proxy")  # ui or ui/proxy a file: a clear refusal, not a traceback
             _own(p, f"{name}.part.mp4")  # a link made while this window was queued
             gpu = self._gpu_encoder()
+            span = (win.lo / 100, (win.hi - win.lo) / 100)
+            tracks = self._mix_tracks(win.real, win.audio_streams, win.scope, span)
+            left_out = 0 < len(tracks) < win.audio_streams
 
             def encode(enc: VideoEncoder | None) -> tuple[int, str]:
                 args = proxy_args(
-                    win.real, tmp, win.audio_streams, encoder=enc, color=win.color,
+                    win.real, tmp, tracks, left_out=left_out, encoder=enc, color=win.color,
                     lo=win.lo / 100, hi=win.hi / 100,
                 )  # fmt: skip
                 return self._encode(args, win)
@@ -671,8 +654,7 @@ class Media:
                 self.window_lane.queue.remove(win)
             run = self.window_lane.running
             if run is not None and (run.project, run.key) == (project, key):
-                run.cancelled = True
-                kill, run.proc = run.proc, None
+                kill = run.cancel()
         if kill is not None:
             threading.Thread(
                 target=procs.kill_tree, args=(kill, procs.SOFT_STOP_S), daemon=True
@@ -716,9 +698,10 @@ class Media:
             any_ready = any(p == project and r for (p, _), r in self.windows.items())
         if not busy and not any_ready:
             return [], []
-        key = self._proxy_key(key or self.key(remap_source(path)))
-        if key is None:
+        content = key or self.key(remap_source(path))
+        if content not in self.probed:  # whether its adopted windows are current is not known yet
             return [], []
+        key = self._proxy_key(content)
         with self.lock:
             ready = sorted(self.windows.get((project, key), {}))
             run = self.window_lane.running
@@ -736,11 +719,11 @@ class Media:
         probed only when such a proxy has been idle that long.
 
         A proxy no known key names may be of a source with a colour filter (HDR, BT.2020,
-        full-range BT.601) or with audio tracks that start or end apart, not probed yet (its
-        proxy key holds the filter or a mark): sources are then probed, in order, until every
-        such proxy is matched, so this may run ffprobe. Proxies and windows such a source's bare
-        content key names (built before it had a filter or that mark) go once a proxy or window
-        of its current key exists, on a later run."""
+        full-range BT.601) not probed yet (its proxy key holds the filter): sources are then
+        probed, in order, until every such proxy is matched, so this may run ffprobe. Proxies and
+        windows such a source's bare content key names (built before it had a filter) go once a
+        proxy or window of its current key exists, on a later run; so do those of a source with
+        several audio tracks, whose marked key tells it apart without a probe (#1959)."""
         folder = project / UI_DIR / "proxy"
         if project in self.proxies_pruned:
             return
@@ -749,7 +732,13 @@ class Media:
         reals = [remap_source(path) for path in paths]
         contents = [self.key(real) for real in reals]
         unsure = None in contents  # a source is unreachable: its proxies' names are unknown
-        keys = {k for content in contents for k in self._kept_keys(content)}
+        named = {m[1] for f in folder.glob("*.mp4") if (m := PROXY_FILE.fullmatch(f.name))}
+
+        keys = set()
+        for content in contents:
+            if content:
+                marked = self._tagged_key(content, "", True)  # there: it has several audio tracks
+                keys.add(marked if marked in named else self._proxy_key(content))
         if unsure:  # probe only for a proxy idle long enough to go if no source names it
             left = {
                 m[1]
@@ -759,19 +748,15 @@ class Media:
                 and _idle(f, offline_cutoff)
             }
         else:
-            named = {
-                m[1] for m in (PROXY_FILE.fullmatch(f.name) for f in folder.glob("*.mp4")) if m
-            }
             left = named - keys
         for real in reals:
             if not left:
                 break
             key = self._lookup(real)[0]
-            kept = self._kept_keys(key)
-            if key and key not in kept:  # a colour filter, or tracks that start or end apart
-                keys.discard(key)  # its windows from an earlier tone map or mix go
-            keys |= kept
-            left -= kept
+            if key:
+                keys -= {key, self._tagged_key(key, "", True)}  # an earlier tone map or mix
+                keys.add(self._proxy_key(key))
+                left.discard(self._proxy_key(key))
         drop: list[Path] = []
         with self.lock:
             self.proxies_pruned.add(project)
@@ -834,9 +819,12 @@ class Media:
             # a link made while this build was queued
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")
             gpu = self._gpu_encoder()
+            tracks = self._mix_tracks(real, audio_streams, self.scope)
+            left_out = 0 < len(tracks) < audio_streams
             track = ((project, key), duration)  # the page shows how far the whole proxy got
             code, tail = self._encode(
-                proxy_args(real, tmp, audio_streams, encoder=gpu, color=color), progress=track
+                proxy_args(real, tmp, tracks, left_out=left_out, encoder=gpu, color=color),
+                progress=track,
             )
             if code != 0 and gpu and not self.closing:
                 # The probe encodes 0.2 s of black: a driver can still fail on real footage.
@@ -844,7 +832,8 @@ class Media:
                     "proxy of %s: %s failed (%s); retrying with libx264", real.name, gpu.codec, tail
                 )
                 code, tail = self._encode(
-                    proxy_args(real, tmp, audio_streams, color=color), progress=track
+                    proxy_args(real, tmp, tracks, left_out=left_out, color=color),
+                    progress=track,
                 )
                 self.gpu_failed = code == 0
             if code == 0 and not self.closing:
@@ -873,6 +862,60 @@ class Media:
                     for folder in made:  # failed: the folders it created, while still empty
                         with contextlib.suppress(OSError):
                             folder.rmdir()
+
+    @contextlib.contextmanager
+    def _compare_once(self, real: Path, whole: bool, scope: ChildScope) -> Iterator[None]:
+        """In the block, no other worker compares the audio tracks of ``real`` (``whole``: across
+        all of it), so a second one finds the result cached.
+
+        Raises:
+            KeyboardInterrupt: If ``scope`` is stopped while waiting for the other worker.
+        """
+        with self.lock:
+            gate = self.comparing.setdefault((real, whole), threading.Lock())
+        while not gate.acquire(timeout=0.1):
+            scope.check()
+        try:
+            yield
+        finally:
+            gate.release()
+
+    def _mix_tracks(
+        self,
+        real: Path,
+        streams: int,
+        scope: ChildScope,
+        span: tuple[float, float] | None = None,
+    ) -> tuple[int, ...]:
+        """The audio tracks a proxy or the envelope of ``real`` mixes: of its ``streams``, those
+        the analysis audio mixes, so a copied track does not play twice (#1959). Empty with
+        fewer than two; all of them when they cannot be compared.
+
+        Runs on a background worker only: across a long source this can take minutes. ``span``:
+        a window's ``(start, duration)`` (s), which waits only for the comparison of a few short
+        windows of the source and of itself. When ``scope`` is stopped, the caller's encode does
+        not start either."""
+        if streams < 2:
+            return ()
+        every = tuple(range(streams))
+        try:
+            with child_scope(scope):
+                info = probe(real)
+                length = info.audio_duration or info.duration  # as source_tracks
+                with self._compare_once(real, False, scope):
+                    audio_tracks.export_tracks(real, streams, length)
+                if span is not None:
+                    return audio_tracks.window_tracks(real, streams, length, span)
+                with self._compare_once(real, True, scope):
+                    found = source_tracks(real, info)
+                return every if found is None else found
+        except KeyboardInterrupt:  # ``scope`` was stopped
+            return every
+        except Exception:  # the comparison never costs the preview
+            logger.warning(
+                "could not compare the audio tracks of %s; mixing all", real.name, exc_info=True
+            )
+            return every
 
     def _gpu_encoder(self) -> VideoEncoder | None:
         """The GPU encoder for proxies: the one exports use (``video_encoder``, probed once),
@@ -1066,10 +1109,10 @@ class Media:
             self._drop_frames([*stale, *folder.glob("*.part")])
 
     @staticmethod
-    def _envelope_name(content: str, cut: bool) -> str:
-        """The file name of the envelope of the source with key ``content``; ``cut``: it is one
-        of ``cut_mixes``, so an envelope of the usual name made before #1917 is not used."""
-        return f"{content}-{ENVELOPE_VERSION}{'-end' if cut else ''}.json"
+    def _envelope_name(content: str, several: bool) -> str:
+        """The file name of the envelope of the source with key ``content``; ``several``: it has
+        more than one audio track, so an envelope made before #1959 is not used."""
+        return f"{content}-{ENVELOPE_VERSION}{'-tracks' if several else ''}.json"
 
     def envelope(self, project: Path, path: str) -> dict[str, Any] | None:
         """The audio envelope of ``path``: ``{"step": seconds per value, "peaks": [0-1, ...]}``,
@@ -1092,7 +1135,7 @@ class Media:
             return None
         if res[2] == 0:
             return {"step": audio_envelope.BASE_S, "peaks": []}
-        name = self._envelope_name(content, content in self.cut_mixes)
+        name = self._envelope_name(content, res[2] > 1)
         out = _own(project, f"{UI_DIR}/envelope/{name}")
         hit = cache.load_json(out)
         if isinstance(hit, dict) and isinstance(hit.get("peaks"), list):
@@ -1137,7 +1180,9 @@ class Media:
         # file ffmpeg reads here, the recording itself, not the timeline copy probe() would see
         with stage.unrepaired():
             ts = ts_clock(probe(real))
-        args = audio_envelope.ffmpeg_args(str(real), tracks, video=ts)
+        mixed = self._mix_tracks(real, tracks, self.scope)
+        left_out = 0 < len(mixed) < tracks
+        args = audio_envelope.ffmpeg_args(str(real), mixed, video=ts, left_out=left_out)
         with self.lock:  # as in ``_encode``: shutdown sees the process, or none starts
             if self.closing:
                 raise FFmpegError("the server is shutting down")
@@ -1182,12 +1227,13 @@ class Media:
         self.envelopes_pruned.add(project)
         if not folder.is_dir() or not _inside(project, f"{UI_DIR}/envelope"):
             return
-        keep = {
-            self._envelope_name(key, cut)
-            for path in paths
-            if (key := self.key(remap_source(path)))
-            for cut in (False, True)  # not probed yet, so which one it uses is not known
-        }
+        keep = set()
+        for path in paths:
+            if key := self.key(remap_source(path)):
+                # not probed yet: one of the marked name tells that it has several audio tracks
+                marked = self._envelope_name(key, True)
+                several = (folder / marked).is_file()
+                keep.add(marked if several else self._envelope_name(key, False))
         for f in folder.glob("*.json"):
             if f.name not in keep:
                 with contextlib.suppress(OSError):
@@ -1224,6 +1270,9 @@ class Media:
         with self.lock:  # as in ``_encode``: no proxy ffmpeg starts after this
             self.closing = True
             running = list(self.procs)
+            self.scope.kill()
+            if self.window_lane.running is not None:
+                self.window_lane.running.scope.kill()
             self.window_lane.close()  # the window lane ends
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.envelope_pool.shutdown(wait=False, cancel_futures=True)

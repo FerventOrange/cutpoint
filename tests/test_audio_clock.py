@@ -156,8 +156,8 @@ def test_only_a_ts_or_ps_read_reads_the_video_too(monkeypatch, tmp_path):
     ts = decode_pcm_args("v.ts", sr=16000, start=1.0, duration=2.0, video=True)
     assert ts[-9:] == ["-map", "0:V:0?", "-c:v", "copy", "-t", "2.000", "-f", "null", "-"]
     assert ts[ts.index("-i") + 1 : ts.index("-i") + 4] == ["v.ts", "-t", "2.000"]
-    assert "null" not in envelope.ffmpeg_args("a.mkv", 2)
-    assert envelope.ffmpeg_args("a.ts", 2, video=True)[-len(video_clock_args()) :] == (
+    assert "null" not in envelope.ffmpeg_args("a.mkv", (0, 1))
+    assert envelope.ffmpeg_args("a.ts", (0, 1), video=True)[-len(video_clock_args()) :] == (
         video_clock_args()
     )
 
@@ -202,7 +202,7 @@ def test_a_gap_is_no_read_error(media, tmp_path):
 def test_the_waveform_follows_the_clock_too(media):
     one = envelope.ffmpeg_args("a.ts")
     assert one[one.index("-af") + 1] == AUDIO_CLOCK
-    two = envelope.ffmpeg_args("a.ts", 2)
+    two = envelope.ffmpeg_args("a.ts", (0, 1))
     graph = two[two.index("-filter_complex") + 1]
     assert graph == f"{ffmpeg_utils.clocked_mix((0, 1), clock=ffmpeg_utils.PCM_MIX_CLOCK)}[a]"
     done = subprocess.run(
@@ -597,7 +597,7 @@ def test_each_track_of_a_mix_keeps_its_level_read_alone(tmp_path, layouts, toned
 @pytest.mark.parametrize("fmt", ["mp4", "ts"])
 def test_a_track_that_starts_later_keeps_its_delay_in_the_waveform(late, fmt):
     src = late[fmt]
-    args = envelope.ffmpeg_args(str(src), 2, video=ffmpeg_utils.ts_clock(probe(src)))
+    args = envelope.ffmpeg_args(str(src), (0, 1), video=ffmpeg_utils.ts_clock(probe(src)))
     done = subprocess.run([find_tool("ffmpeg"), *args[1:]], capture_output=True, check=True)
     pcm = np.frombuffer(done.stdout, dtype="<i2").astype(np.float64)
 
@@ -610,6 +610,75 @@ def test_a_track_that_starts_later_keeps_its_delay_in_the_preview_proxy(late, tm
     from cutpoint.ui.media import proxy_args  # noqa: PLC0415 - the ui extra
 
     out = tmp_path / "proxy.mp4"
-    subprocess.run([find_tool("ffmpeg"), *proxy_args(late[fmt], out, 2)[1:]], check=True)
+    subprocess.run([find_tool("ffmpeg"), *proxy_args(late[fmt], out, (0, 1))[1:]], check=True)
 
     assert _onset(decode_pcm(out, sr=16000).astype(np.float64)) == pytest.approx(BEEP_S, abs=0.03)
+
+
+EVENT_S = 3.0  # the flash and the beep of _left_out, on the file's clock
+
+
+@pytest.fixture(scope="module")
+def left_out(tmp_path_factory):
+    """``left_out(fmt)``: 8 s with a flash and a beep at EVENT_S; the first audio track starts
+    at 0, the video and the second track, its copy, at 0.5 s."""
+    d = tmp_path_factory.mktemp("left-out-media")
+    on = f"between(t,{EVENT_S},{EVENT_S}+0.19)"
+    beep = f"aevalsrc='0.02*sin(1256*t)+0.5*sin(6283*t)*{on}':s=48000:d=8"
+    picture = f"color=black:s=64x48:r=25:d=8,drawbox=c=white:t=fill:enable='{on}'"
+    late = []
+    for i, (graph, codec) in enumerate(((beep, "aac"), (picture, "libx264"), (beep, "aac"))):
+        audio = codec == "aac"
+        cut = f"{'a' if audio else ''}trim=start={0.5 if i else 0},"
+        cut += f"{'a' if audio else ''}setpts=PTS-STARTPTS"
+        part = d / f"part{i}.mkv"
+        subprocess.run(
+            [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", f"{graph},{cut}",
+             "-c:a" if audio else "-c:v", codec, *([] if audio else ["-g", "25", "-bf", "0"]),
+             str(part)],
+            check=True,
+        )  # fmt: skip
+        late += ["-itsoffset", "0.5" if i else "0", "-i", str(part)]
+
+    def get(fmt: str) -> Path:
+        out = d / f"src.{fmt}"
+        maps = ["-map", "1:v", "-map", "0:a", "-map", "2:a", "-c", "copy"]
+        subprocess.run([find_tool("ffmpeg"), "-v", "error", "-y", *late, *maps, out], check=True)
+        return out
+
+    return get
+
+
+@pytest.mark.parametrize("lo", [None, 1.0, 2.5])
+@pytest.mark.parametrize("fmt", ["mp4", "mkv", "ts"])
+def test_the_one_track_left_is_in_sync_and_on_the_clock_in_the_preview(left_out, tmp_path, fmt, lo):
+    """#1959: ffmpeg 6.1 starts a TS at the earliest stream it reads; without the first track,
+    which is left out, a window was 1.4 s off."""
+    pytest.importorskip("fastapi")
+    from cutpoint.ui.media import proxy_args  # noqa: PLC0415 - the ui extra
+
+    out, hi = tmp_path / "proxy.mp4", None if lo is None else 6.0
+    args = proxy_args(left_out(fmt), out, (1,), left_out=True, lo=lo, hi=hi)
+    subprocess.run([find_tool("ffmpeg"), *args[1:]], check=True)
+
+    want = EVENT_S - (lo or 0.0)
+    assert _onset(decode_pcm(out, sr=16000).astype(np.float64)) == pytest.approx(want, abs=0.05)
+    frames = subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-i", str(out),
+         "-vf", "fps=25:start_time=0,scale=1:1,format=gray", "-f", "rawvideo", "-"],
+        capture_output=True, check=True,
+    ).stdout  # fmt: skip
+    flash = int(np.argmax(np.frombuffer(frames, np.uint8) > 128)) / 25
+    assert flash == pytest.approx(want, abs=0.05)
+
+
+@pytest.mark.parametrize("fmt", ["mp4", "mkv", "ts"])
+def test_the_one_track_left_is_on_the_clock_in_the_waveform(left_out, fmt):
+    src = left_out(fmt)
+    args = envelope.ffmpeg_args(
+        str(src), (1,), video=ffmpeg_utils.ts_clock(probe(src)), left_out=True
+    )
+    done = subprocess.run([find_tool("ffmpeg"), *args[1:]], capture_output=True, check=True)
+    pcm = np.frombuffer(done.stdout, dtype="<i2").astype(np.float64)
+
+    assert _onset(pcm, rate=envelope.RATE) == pytest.approx(EVENT_S, abs=0.05)

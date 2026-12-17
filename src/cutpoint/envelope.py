@@ -8,6 +8,7 @@ neighbouring buckets (keeping the peak) until at most ``MAX_POINTS`` remain.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import IO
 
 import numpy as np
@@ -21,21 +22,34 @@ PER_BUCKET = round(RATE * BASE_S)  # samples
 READ_BUCKETS = 4096  # buckets per read: about 3.2 MB of PCM at a time
 
 
-def ffmpeg_args(src: str, tracks: int = 1, *, video: bool = False) -> list[str]:
+def left_out_args(duration: float | None = None) -> list[str]:
+    """An ffmpeg output that reads every audio track of input 0 and discards it, for a mix that
+    leaves tracks out: ffmpeg 6.1 starts the clock of an MPEG-TS/PS at the earliest stream it
+    reads, so without one that starts first the rest came up to 1.4 s off (measured, after a
+    seek). ``duration``: the ``-t`` of the mix."""
+    length = ["-t", f"{duration:.3f}"] if duration is not None else []
+    return ["-map", "0:a", "-c", "copy", *length, "-f", "null", "-"]
+
+
+def ffmpeg_args(
+    src: str, tracks: Sequence[int] = (), *, video: bool = False, left_out: bool = False
+) -> list[str]:
     """ffmpeg arguments (first item the tool name) that write ``src``'s audio as raw mono
-    16-bit little-endian PCM at ``RATE`` Hz to stdout. ``tracks``: the source's audio streams;
-    2 or more are mixed as the analysis audio mixes them (a game track and a separate mic),
-    each on the clock first, so a track that starts later keeps its delay (#1724).
+    16-bit little-endian PCM at ``RATE`` Hz to stdout. ``tracks``: the audio tracks to
+    mix of a source with several (a game track and a separate mic), each on the clock first, so
+    a track that starts later keeps its delay (#1724); empty for a source with one audio track.
     ``video``: also read the video and discard it, so an MPEG-TS/PS keeps the delay of audio
-    that starts after the video (:func:`~cutpoint.ffmpeg_utils.ts_clock`, #1064)."""
+    that starts after the video (:func:`~cutpoint.ffmpeg_utils.ts_clock`, #1064). ``left_out``:
+    the source has more tracks than ``tracks`` (:func:`left_out_args`)."""
     # on the container's clock, so a gap in the timestamps is silence, not cut out (#1056)
     pick = (
-        ["-filter_complex", f"{clocked_mix(range(tracks), clock=PCM_MIX_CLOCK)}[a]", "-map", "[a]"]
-        if tracks > 1
-        else ["-af", AUDIO_CLOCK]
+        ["-filter_complex", f"{clocked_mix(tracks, clock=PCM_MIX_CLOCK)}[a]", "-map", "[a]"]
+        if len(tracks) > 1
+        else [*(("-map", f"0:a:{tracks[0]}") if tracks else ()), "-af", AUDIO_CLOCK]
     )
     return [
-        "ffmpeg", "-v", "error", "-nostdin", "-i", src, "-vn", *pick,
+        "ffmpeg", "-v", "error", "-nostdin", "-i", src,
+        *(left_out_args() if left_out else ()), "-vn", *pick,
         *("-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"),
         *(video_clock_args() if video else ()),
     ]  # fmt: skip

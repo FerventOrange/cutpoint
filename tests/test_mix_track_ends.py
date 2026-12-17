@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from conftest import media_info, needs_ffmpeg, patch_ui
-from cutpoint import analyze, cache, encode, envelope, ffmpeg_utils, ui
+from conftest import media_info, needs_ffmpeg
+from cutpoint import analyze, cache, encode, envelope, ffmpeg_utils
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import decode_pcm, find_tool, mix_cut, probe
 from cutpoint.ui.media import proxy_args
@@ -200,10 +200,10 @@ def test_the_preview_and_the_waveform_hold_every_track(source, tmp_path, name):
     spans = SPANS[name]
     src, out = source(spans), tmp_path / "proxy.mp4"
 
-    subprocess.run([find_tool("ffmpeg"), *proxy_args(src, out, len(spans))[1:]], check=True)
+    subprocess.run([find_tool("ffmpeg"), *proxy_args(src, out, range(len(spans)))[1:]], check=True)
     _check(decode_pcm(out, sr=SR), spans)
 
-    args = envelope.ffmpeg_args(str(src), len(spans))
+    args = envelope.ffmpeg_args(str(src), range(len(spans)))
     pcm = subprocess.run([find_tool("ffmpeg"), *args[1:]], capture_output=True, check=True).stdout
     peaks = envelope._fold(np.frombuffer(pcm, "<i2"))
     for t in np.arange(0, LENGTH, STEP):
@@ -333,29 +333,6 @@ def test_a_version_4_wav_is_not_read_for_late_starts_again(tmp_path, monkeypatch
     assert (tmp_path / "audio16k.wav").exists()
 
 
-@pytest.mark.parametrize(("ends", "own"), [((30.0, 15.0), True), ((15.0, 30.0), False)])
-def test_only_a_source_that_may_lack_sound_gets_a_new_preview_and_waveform(
-    tmp_path, monkeypatch, ends, own
-):
-    src, project = tmp_path / "a.mkv", tmp_path / "project"
-    src.write_bytes(b"x")
-    info = media_info(duration=30.0, audio_streams=2, audio_ends=ends, astarts=(0.0, 0.0))
-    patch_ui(monkeypatch, "probe", lambda _path: info)
-    media = ui.Media()
-    monkeypatch.setattr(media, "_write_envelope", lambda *_a: None)
-    key = media.key(src)
-    assert key is not None
-    old = {"step": 0.05, "peaks": [0.5]}
-    folder = project / ui.UI_DIR / "envelope"
-    folder.mkdir(parents=True)
-    cache.save_json(folder / f"{key}-{ui.ENVELOPE_VERSION}.json", old)
-
-    assert media.envelope(project, str(src)) == ({"pending": True} if own else old)
-    assert (media._proxy_key(key) != key) == own
-    assert media._kept_keys(key) == {media._proxy_key(key)}
-    media.shutdown()
-
-
 # --- a track that starts after the part ffprobe reads -------------------------------------------
 # ffprobe reports such a track to start with the file and, as its length, the container's
 
@@ -441,24 +418,6 @@ def test_a_version_4_wav_that_lacks_nothing_is_kept(late_source, tmp_path, packe
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("ext", ["mkv", "ts"])
-@pytest.mark.parametrize("name", ["late", "late, the first not at 0", "equal"])
-def test_the_waveform_and_the_preview_of_a_late_track(late_source, name, ext):
-    src = late_source(name, ext)
-    media = ui.Media()
-    key = media.key(src)
-    assert key is not None
-    media.info(src, key)
-
-    cut = name != "equal"
-    assert (key in media.cut_mixes) == cut
-    assert media._envelope_name(key, key in media.cut_mixes).endswith("-end.json") == cut
-    # not the name of the previews made after #1724 and before #1917
-    assert media._proxy_key(key) == media._tagged_key(key, apart=cut, cut=cut)
-    media.shutdown()
-
-
-@needs_ffmpeg
 def test_an_mkv_track_ends_where_its_tag_says(late_source):
     info = probe(late_source("late", "mkv"))
     assert info.audio_ends == pytest.approx((30.0, 20.0), abs=0.1)
@@ -535,7 +494,7 @@ def test_the_length_of_an_mkvmerge_track_counts_from_its_start(tmp_path):
 
 
 def test_an_unread_start_of_a_ts_track_is_tried_again(tmp_path, monkeypatch):
-    """The WAV stays, unmarked, and a cleanup keeps the preview a good read would name."""
+    """The WAV stays, unmarked, until a good read."""
     info = media_info(
         duration=30.0, audio_streams=2, audio_ends=(29.9, 30.0), astarts=(0.0, 0.0),
         container="mpegts",
@@ -549,21 +508,12 @@ def test_an_unread_start_of_a_ts_track_is_tried_again(tmp_path, monkeypatch):
         return {"packets": [{"pts_time": late[streams]}]}
 
     monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", packets)
-    patch_ui(monkeypatch, "probe", lambda _path: info)
     wav = _marked(tmp_path / "cdir", 4)
 
     analyze._audio_clock(Path("a.ts"), info, 0.0, wav.parent)
     assert wav.exists()
     assert cache.load_json(wav.parent / analyze.CLOCK_FILE) == {"version": 4}
-    unread = ui.Media()
-    unread.info(tmp_path / "a.ts", "k")
-    assert unread._proxy_key("k") == "k"
 
     fail = False
     analyze._audio_clock(Path("a.ts"), info, 0.0, wav.parent)
     assert not wav.exists()
-    read = ui.Media()
-    read.info(tmp_path / "a.ts", "k")
-    assert read._proxy_key("k") in unread._kept_keys("k")
-    for media in (unread, read):
-        media.shutdown()

@@ -7,6 +7,7 @@ import io
 import numpy as np
 
 from cutpoint import envelope
+from cutpoint.ffmpeg_utils import AUDIO_CLOCK, PCM_MIX_CLOCK, clocked_mix
 
 
 def pcm(values: list[float]) -> bytes:
@@ -39,3 +40,17 @@ def test_shrink_merges_neighbours_by_their_maximum_up_to_the_cap() -> None:
     assert step == 0.15
     assert len(values) == envelope.MAX_POINTS * 2 // 3 + 1
     assert values[1] == 0.7 and max(values[2:]) == 0.0
+
+
+def test_the_tracks_to_mix_are_picked_and_a_source_with_one_is_read_as_it_is() -> None:
+    plain = envelope.ffmpeg_args("a.mp4")
+    assert plain == [
+        *("ffmpeg", "-v", "error", "-nostdin", "-i", "a.mp4", "-vn", "-af", AUDIO_CLOCK),
+        *("-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"),
+    ]
+    one = envelope.ffmpeg_args("a.mp4", (1,), left_out=True)
+    others = ["-map", "0:a", "-c", "copy", "-f", "null", "-"]  # read, so a TS keeps its clock
+    assert one == [*plain[:6], *others, "-vn", "-map", "0:a:1", *plain[7:]]
+    two = envelope.ffmpeg_args("a.mp4", (0, 2))
+    graph = two[two.index("-filter_complex") + 1]
+    assert graph == f"{clocked_mix((0, 2), clock=PCM_MIX_CLOCK)}[a]"
