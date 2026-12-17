@@ -156,8 +156,8 @@ def test_only_a_ts_or_ps_read_reads_the_video_too(monkeypatch, tmp_path):
     ts = decode_pcm_args("v.ts", sr=16000, start=1.0, duration=2.0, video=True)
     assert ts[-9:] == ["-map", "0:V:0?", "-c:v", "copy", "-t", "2.000", "-f", "null", "-"]
     assert ts[ts.index("-i") + 1 : ts.index("-i") + 4] == ["v.ts", "-t", "2.000"]
-    assert "null" not in envelope.ffmpeg_args("a.mkv", 2)
-    assert envelope.ffmpeg_args("a.ts", 2, video=True)[-len(video_clock_args()) :] == (
+    assert "null" not in envelope.ffmpeg_args("a.mkv", (0, 1))
+    assert envelope.ffmpeg_args("a.ts", (0, 1), video=True)[-len(video_clock_args()) :] == (
         video_clock_args()
     )
 
@@ -202,7 +202,7 @@ def test_a_gap_is_no_read_error(media, tmp_path):
 def test_the_waveform_follows_the_clock_too(media):
     one = envelope.ffmpeg_args("a.ts")
     assert one[one.index("-af") + 1] == AUDIO_CLOCK
-    two = envelope.ffmpeg_args("a.ts", 2)
+    two = envelope.ffmpeg_args("a.ts", (0, 1))
     graph = two[two.index("-filter_complex") + 1]
     assert graph == f"{ffmpeg_utils.clocked_mix((0, 1), clock=ffmpeg_utils.PCM_MIX_CLOCK)}[a]"
     done = subprocess.run(
@@ -597,7 +597,7 @@ def test_each_track_of_a_mix_keeps_its_level_read_alone(tmp_path, layouts, toned
 @pytest.mark.parametrize("fmt", ["mp4", "ts"])
 def test_a_track_that_starts_later_keeps_its_delay_in_the_waveform(late, fmt):
     src = late[fmt]
-    args = envelope.ffmpeg_args(str(src), 2, video=ffmpeg_utils.ts_clock(probe(src)))
+    args = envelope.ffmpeg_args(str(src), (0, 1), video=ffmpeg_utils.ts_clock(probe(src)))
     done = subprocess.run([find_tool("ffmpeg"), *args[1:]], capture_output=True, check=True)
     pcm = np.frombuffer(done.stdout, dtype="<i2").astype(np.float64)
 
@@ -610,6 +610,6 @@ def test_a_track_that_starts_later_keeps_its_delay_in_the_preview_proxy(late, tm
     from cutpoint.ui.media import proxy_args  # noqa: PLC0415 - the ui extra
 
     out = tmp_path / "proxy.mp4"
-    subprocess.run([find_tool("ffmpeg"), *proxy_args(late[fmt], out, 2)[1:]], check=True)
+    subprocess.run([find_tool("ffmpeg"), *proxy_args(late[fmt], out, (0, 1))[1:]], check=True)
 
     assert _onset(decode_pcm(out, sr=16000).astype(np.float64)) == pytest.approx(BEEP_S, abs=0.03)

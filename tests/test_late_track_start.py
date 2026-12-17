@@ -1,10 +1,9 @@
 """A track of an MKV or MPEG-TS/PS that starts after the part of the file ffprobe reads is reported
-to start with the others: its first packet tells the true start, so the analysis audio and the
-preview made before #1724 are made again (#1878)."""
+to start with the others: its first packet tells the true start, so the analysis audio made
+before #1724 is made again (#1878)."""
 
 from __future__ import annotations
 
-import os
 import subprocess
 from pathlib import Path
 
@@ -14,7 +13,6 @@ from conftest import media_info, needs_ffmpeg
 from cutpoint import analyze, cache, ffmpeg_utils
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import find_tool, probe, track_starts
-from cutpoint.ui import media as ui_media
 
 MKV, TS, MP4 = "matroska,webm", "mpegts", "mov,mp4,m4a,3gp,3g2,mj2"
 LATE = {"mkv": 5.5, "ts": 8.0, "mpg": 9.0, "mp4": 5.5}
@@ -100,22 +98,6 @@ def _cache(cdir: Path, version: int) -> None:
 @pytest.mark.parametrize("fmt", ["mkv", "ts", "mpg"])
 def test_offset_lost_sees_a_track_ffprobe_reports_with_the_others(late, fmt):
     assert analyze._offset_lost(probe(late[fmt]), 0.0, None) == pytest.approx(LATE[fmt], abs=0.1)
-
-
-@needs_ffmpeg
-@pytest.mark.parametrize("fmt", ["mkv", "ts", "mpg"])
-def test_the_preview_of_a_late_track_gets_a_new_key_read_once(late, reads, fmt):
-    media = ui_media.Media()
-    key = media.key(late[fmt])
-    assert key
-    media.info(late[fmt], key)
-
-    assert media._proxy_key(key) != key
-    asked = len(reads)
-    for _ in range(3):  # what a page asks: the answer is remembered
-        media.info(late[fmt], key)
-        media._proxy_key(key)
-    assert len(reads) == asked <= 2
 
 
 @needs_ffmpeg
@@ -211,10 +193,6 @@ def test_a_failed_read_falls_back_to_the_reported_start(monkeypatch, tmp_path, c
 
     assert (cdir / "audio16k.wav").exists()
     assert "could not read where audio track 2 starts" in caplog.text
-    monkeypatch.setattr(ui_media, "probe", lambda _path: _info())
-    media = ui_media.Media()
-    assert media.info(tmp_path / "a.mkv", "k") is not None
-    assert media._proxy_key("k") == "k"
 
 
 def test_a_failed_read_does_not_make_the_other_track_look_apart(monkeypatch):
@@ -256,40 +234,3 @@ def test_a_read_past_the_limit_is_stopped(late, monkeypatch, caplog):
 
     assert track_starts(info) == (info.astarts, False)
     assert "timed out" in caplog.text
-
-
-# --- the preview is reused after a restart ------------------------------------------------------
-
-
-@pytest.mark.parametrize("probed", [False, True])
-@pytest.mark.parametrize("read_fails", [False, True])
-def test_the_new_preview_survives_the_next_runs_cleanup(monkeypatch, tmp_path, read_fails, probed):
-    """The cleanup of a later run must not take the preview of a late-track source, named by the
-    key with the mark, for a leftover: not when it has not probed the source yet, nor when the
-    read of the tracks' starts fails in that run."""
-    _fake_packets(monkeypatch, {"a:0": "0.0", "a:1": "5.5"})
-    monkeypatch.setattr(ui_media, "probe", lambda _path: _info())
-    src = tmp_path / "a.mkv"
-    src.write_bytes(b"x")
-    first = ui_media.Media()
-    content = first.key(src)
-    assert content
-    first.info(src, content)
-    folder = tmp_path / "proj" / ui_media.UI_DIR / "proxy"
-    folder.mkdir(parents=True)
-    old, new = folder / f"{content}.mp4", folder / f"{first._proxy_key(content)}.mp4"
-    other = folder / f"{'0' * 16}.mp4"  # of a source that left
-    for f in (old, new, other):
-        f.write_bytes(b"x")
-        os.utime(f, (1e9, 1e9))
-
-    if read_fails:
-        _fake_packets(monkeypatch, {"a:0": FFmpegError("timed out")})
-    later = ui_media.Media()
-    if probed:
-        later.info(src, content)
-    later.prune_proxies(tmp_path / "proj", [str(src)])
-
-    # after a failed read nothing tells which of the two is right: both stay
-    kept = {old.name, new.name} if read_fails else {new.name}
-    assert {f.name for f in folder.iterdir()} == kept

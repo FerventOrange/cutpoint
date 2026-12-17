@@ -24,7 +24,9 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
 from conftest import media_info, needs_ffmpeg, patch_ui, remap, set_config, write
-from cutpoint import cache, encode, procs, ui
+from cutpoint import audio_tracks, cache, encode, ffmpeg_utils, procs, ui
+from cutpoint.errors import FFmpegError
+from cutpoint.ui import media as media_module
 from ui_helpers import PORT, FakeProc, ffmpeg, make_project, media_link, wait_until
 
 # the encoder probe and the keyring stay stubbed in every test (ui_helpers fixtures)
@@ -134,7 +136,7 @@ def test_the_server_loop_uses_the_quiet_reset_handler() -> None:
 @pytest.mark.parametrize("kind", [None, "nvenc", "vaapi"])
 def test_proxy_has_short_keyframe_interval_and_at_most_30_fps(kind: str | None) -> None:
     enc = ui.VideoEncoder(kind, "/dev/dri/renderD128") if kind else None
-    args = ui.proxy_args(Path("in.mkv"), Path("out.mp4"), 1, encoder=enc)
+    args = ui.proxy_args(Path("in.mkv"), Path("out.mp4"), (), encoder=enc)
     assert args[args.index("-g") + 1] == "30"
     assert args[args.index("-fpsmax") + 1] == "30"
     codec = args[args.index("-c:v") + 1]
@@ -291,7 +293,7 @@ WINDOW_BYTES = b"0123456789"
 
 
 def test_proxy_args_defaults_are_the_whole_source_command() -> None:
-    assert ui.proxy_args(Path("in.mkv"), Path("out.mp4"), 1) == [
+    assert ui.proxy_args(Path("in.mkv"), Path("out.mp4"), ()) == [
         *("ffmpeg", "-y", "-nostdin", "-v", "error", "-i", "in.mkv", "-map", "0:V:0"),
         *("-map", "0:a:0?", "-vf", "scale=-2:min(720\\,ih)"),
         *("-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p"),
@@ -301,7 +303,7 @@ def test_proxy_args_defaults_are_the_whole_source_command() -> None:
 
 
 def test_proxy_args_window_seeks_before_the_input_and_limits_after_it() -> None:
-    args = ui.proxy_args(Path("in.mkv"), Path("out.mp4"), 1, lo=3.0, hi=33.5)
+    args = ui.proxy_args(Path("in.mkv"), Path("out.mp4"), (), lo=3.0, hi=33.5)
     assert args[args.index("-ss") + 1] == "3.000"
     assert args.index("-ss") < args.index("-i") < args.index("-t")
     assert args[args.index("-t") + 1] == "30.500"  # the window's length, not hi
@@ -309,11 +311,11 @@ def test_proxy_args_window_seeks_before_the_input_and_limits_after_it() -> None:
 
 def test_proxy_args_color_filters_go_between_scale_and_the_pixel_format_with_bt709_tags() -> None:
     color = "zscale=t=bt709"
-    args = ui.proxy_args(Path("in.mkv"), Path("out.mp4"), 1, color=color)
+    args = ui.proxy_args(Path("in.mkv"), Path("out.mp4"), (), color=color)
     assert args[args.index("-vf") + 1] == f"scale=-2:min(720\\,ih),{color},format=yuv420p"
     tags = ui.BT709_TAGS
     assert args[args.index(tags[0]) :][: len(tags)] == tags
-    plain = ui.proxy_args(Path("in.mkv"), Path("out.mp4"), 1)
+    plain = ui.proxy_args(Path("in.mkv"), Path("out.mp4"), ())
     assert "-colorspace" not in plain
 
 
@@ -362,7 +364,7 @@ def test_info_narrows_only_full_range_bt601_proxies_and_keeps_the_others_keys(
     want = {"range": encode.TV_RANGE, "sdr": encode.sdr_filter(info), "": ""}[color]
     assert got == want == encode.preview_filter(info)
     assert (media._proxy_key("k") == "k") == (color == "")
-    args = ui.proxy_args(src, tmp_path / "out.mp4", 1, color=got)
+    args = ui.proxy_args(src, tmp_path / "out.mp4", (), color=got)
     if color == "range":
         assert args[args.index("-vf") + 1] == (
             "scale=-2:min(720\\,ih),scale=out_range=tv,format=yuv420p"
@@ -399,22 +401,24 @@ def test_proxy_key_mixes_in_the_colour_filter_only_when_the_source_has_one() -> 
     assert media._proxy_key("hdr") not in (old, "hdr")
 
 
-@pytest.mark.parametrize(
-    ("astarts", "own"), [((0.0, 0.5), True), ((0.0, 0.05), False), ((0.3,), False)]
-)
-def test_a_source_whose_tracks_start_apart_gets_proxies_of_a_new_key(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, astarts: tuple[float, ...], own: bool
-) -> None:
-    """#1724: proxies made before each track was put on the clock lost a later track's delay,
-    so such a source's proxies are built again under a new key; the others keep theirs."""
-    src = tmp_path / "a.mkv"
-    src.write_bytes(b"x")
-    info = media_info(duration=10.0, audio_streams=len(astarts), astarts=astarts)
-    patch_ui(monkeypatch, "probe", lambda _path: info)
+@pytest.mark.parametrize("color", ["", "zscale=a"])
+def test_a_source_with_several_audio_tracks_gets_proxies_of_a_new_key(color: str) -> None:
+    """#1959: one made before may play a copied track twice; also not one of the names of
+    #1724 and #1917."""
     media = ui.Media()
-    media.info(src, "k")
+    media.probed["k"] = (False, 10.0, 1, color)
+    one = media._proxy_key("k")
+    media.probed["k"] = (False, 10.0, 2, color)
+    several = media._proxy_key("k")
+    assert several not in {one, *old_keys("k", color)}
+    media.probed["k"] = (False, 10.0, 3, color)
+    assert media._proxy_key("k") == several
 
-    assert (media._proxy_key("k") != "k") == own
+
+def old_keys(key: str, color: str = "") -> list[str]:
+    """The keys the proxies of a source with several audio tracks had before #1959."""
+    tags = [color + m for m in ("", "|tracks-clock", "|tracks-end", "|tracks-clock|tracks-end")]
+    return [hashlib.sha1(f"{key}|{t}".encode()).hexdigest()[:16] if t else key for t in tags]
 
 
 def test_hlg_proxy_built_with_another_tone_map_is_not_served_but_rebuilt(
@@ -540,6 +544,344 @@ def focus(
         res = (res[0], dur, res[2], res[3])
     media._focus(p, real, key, res, lo, hi, queue=queue)
     return key
+
+
+# --- copied audio tracks (#1959) ---
+
+
+@pytest.fixture
+def two_tracks(
+    window_media: tuple[ui.Media, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> tuple[ui.Media, Path, Path]:
+    """``window_media`` whose source has two audio tracks."""
+    info = media_info(vcodec="hevc", duration=1000.0, audio_streams=2)
+    patch_ui(monkeypatch, "probe", lambda _path: info)
+    return window_media
+
+
+def same_sound(_path: Path, streams: int, *, sr: int, duration: float, **_kw: object):
+    """``decode_tracks`` of a source whose tracks are all the same."""
+    noise = np.random.default_rng(1).normal(0, 3000, int(sr * duration)).astype(np.int16)
+    return np.stack([noise] * streams)
+
+
+def endless(*_a: object, **_kw: object) -> None:
+    """A decode that only ends when its ffmpeg is killed."""
+    ffmpeg_utils.run(["ffmpeg", "-v", "error", "-re", "-f", "lavfi", "-i", "anullsrc",
+                      "-f", "null", "-"])  # fmt: skip
+
+
+def maps(args: list[str]) -> list[str]:
+    return [args[i + 1] for i, a in enumerate(args) if a == "-map"]
+
+
+def test_the_tracks_are_compared_once_in_the_workers_without_the_lock(
+    two_tracks: tuple[ui.Media, Path, Path],
+    window_ffmpeg: FakeWindowFfmpeg,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media, p, src = two_tracks
+    window_ffmpeg.hold = False
+    decoded: list[tuple[float, float]] = []
+
+    def decode(path: Path, streams: int, *, start: float, duration: float, **kw):
+        assert threading.current_thread().name.startswith("cutpoint-")
+        assert media.lock.acquire(timeout=5)  # not held by this thread
+        media.lock.release()
+        decoded.append((start, duration))
+        time.sleep(0.02)  # the workers meet
+        return same_sound(path, streams, duration=duration, **kw)
+
+    monkeypatch.setattr(audio_tracks, "decode_tracks", decode)
+    waves: list[tuple[int, ...]] = []
+    monkeypatch.setattr(
+        media,
+        "_write_envelope",
+        lambda _p, real, n, _out: waves.append(media._mix_tracks(real, n, media.scope)),
+    )
+    assert media.envelope(p, str(src)) == {"pending": True}
+    assert media.prepare(p, str(src), (100.0, 110.0)) == "preparing"
+    media.pool.submit(int).result(30)
+    media.envelope_pool.submit(int).result(30)
+    wait_until(lambda: lane_idle(media))
+
+    assert waves == [(0,)]
+    assert window_ffmpeg.procs
+    assert all(maps(pr.args) == ["0:V:0", "0:a:0"] for pr in window_ffmpeg.procs)
+    assert len(decoded) == len(set(decoded))
+
+
+def test_a_window_does_not_wait_for_the_comparison_of_the_whole_source(
+    two_tracks: tuple[ui.Media, Path, Path],
+    window_ffmpeg: FakeWindowFfmpeg,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media, p, src = two_tracks
+    window_ffmpeg.hold = False
+    monkeypatch.setattr(audio_tracks, "decode_tracks", same_sound)
+    started, release = threading.Event(), threading.Event()
+
+    def whole(*_a: object) -> None:
+        started.set()
+        release.wait(30)
+
+    monkeypatch.setattr(media_module, "source_tracks", whole)
+    try:
+        assert media.prepare(p, str(src), (100.0, 110.0)) == "preparing"
+        assert started.wait(30)
+        wait_until(lambda: media.windows_of(p, str(src))[0] == [(9000, 13000)])
+        assert media.cached_view(p, str(src)) == ("preparing", True, None)  # not failed, no share
+    finally:
+        release.set()
+    media.pool.submit(int).result(30)
+    assert media.status(p, str(src))[0] == "ready"
+    [proc] = [pr for pr in window_ffmpeg.procs if pr.low_priority]
+    assert maps(proc.args) == ["0:V:0", "[a]"]  # None, nothing could be compared: every track
+
+
+def test_only_the_comparison_across_the_whole_source_runs_at_low_priority(
+    two_tracks: tuple[ui.Media, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media, _, src = two_tracks
+    low: list[tuple[str, bool]] = []
+    for module, name in (
+        (audio_tracks, "export_tracks"),
+        (audio_tracks, "window_tracks"),
+        (media_module, "source_tracks"),
+    ):
+
+        def compare(*_a: object, name: str = name) -> tuple[int, ...]:
+            low.append((name, ffmpeg_utils._SCOPE.current.low_priority))
+            return (0,)
+
+        monkeypatch.setattr(module, name, compare)
+    win = ui.ProxyWindow(src.parent, src, "k" * 16, 0, 1000, 2, "")
+    # a window may wait for the first one, whoever runs it
+    assert media._mix_tracks(src, 2, media.scope) == (0,)
+    assert low == [("export_tracks", False), ("source_tracks", True)]
+    low.clear()
+    assert media._mix_tracks(src, 2, win.scope, (0.0, 10.0)) == (0,)
+    assert low == [("export_tracks", False), ("window_tracks", False)]
+
+
+@needs_ffmpeg
+def test_shutdown_stops_the_comparison_of_the_whole_source(
+    two_tracks: tuple[ui.Media, Path, Path],
+    window_ffmpeg: FakeWindowFfmpeg,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media, p, src = two_tracks
+    started = threading.Event()
+
+    def whole(*_a: object) -> None:
+        started.set()
+        endless()
+
+    monkeypatch.setattr(audio_tracks, "export_tracks", lambda *_a: (0,))
+    monkeypatch.setattr(media_module, "source_tracks", whole)
+    media.prepare(p, str(src))
+    assert started.wait(30)
+    media.shutdown()
+    ended = threading.Thread(target=media.pool.shutdown, daemon=True)
+    ended.start()
+    ended.join(20)
+    assert not ended.is_alive()
+    assert window_ffmpeg.procs == []
+
+
+def test_a_failed_comparison_mixes_every_track(
+    two_tracks: tuple[ui.Media, Path, Path],
+    window_ffmpeg: FakeWindowFfmpeg,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media, p, src = two_tracks
+    window_ffmpeg.hold = False
+
+    def fail(*_a: object, **_kw: object):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(audio_tracks, "decode_tracks", fail)
+    media.prepare(p, str(src), (100.0, 110.0))
+    media.pool.submit(int).result(30)
+    wait_until(lambda: lane_idle(media))
+    assert media.status(p, str(src))[0] == "ready"
+    assert media.failed_windows(p, str(src)) == []
+    mix = f"{ffmpeg_utils.clocked_mix((0, 1))}[a]"
+    assert all(mix in pr.args for pr in window_ffmpeg.procs)
+
+
+def test_a_source_with_one_audio_track_is_not_compared(
+    window_media: tuple[ui.Media, Path, Path],
+    window_ffmpeg: FakeWindowFfmpeg,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media, p, src = window_media
+    window_ffmpeg.hold = False
+    calls: list[object] = []
+    for module, name in ((audio_tracks, "export_tracks"), (audio_tracks, "window_tracks"),
+                         (media_module, "source_tracks")):  # fmt: skip
+        monkeypatch.setattr(module, name, lambda *a: calls.append(a))
+    media.prepare(p, str(src), (100.0, 110.0))
+    media.pool.submit(int).result(30)
+    wait_until(lambda: lane_idle(media))
+    assert calls == []
+    assert window_ffmpeg.procs
+    assert all(maps(pr.args) == ["0:V:0", "0:a:0?"] for pr in window_ffmpeg.procs)
+
+
+@needs_ffmpeg
+def test_shutdown_stops_the_comparisons_and_no_encode_follows(
+    two_tracks: tuple[ui.Media, Path, Path],
+    window_ffmpeg: FakeWindowFfmpeg,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media, p, src = two_tracks
+    started = threading.Event()
+
+    def decode(*_a: object, **_kw: object) -> None:
+        started.set()
+        endless()
+
+    monkeypatch.setattr(audio_tracks, "decode_tracks", decode)
+    # one of the three workers compares, the others wait for it
+    media.envelope(p, str(src))
+    media.prepare(p, str(src), (100.0, 110.0))
+    assert started.wait(30)
+    wait_until(lambda: media.window_lane.running is not None)
+    media.shutdown()
+    for pool in (media.pool, media.envelope_pool):
+        ended = threading.Thread(target=pool.shutdown, daemon=True)  # waits for its worker
+        ended.start()
+        ended.join(20)
+        assert not ended.is_alive()
+    assert media.window_lane.thread is not None
+    media.window_lane.thread.join(20)
+    assert not media.window_lane.thread.is_alive()
+    assert window_ffmpeg.procs == []
+
+
+@needs_ffmpeg
+def test_a_cancelled_window_stops_its_comparison_and_the_next_one_starts(
+    two_tracks: tuple[ui.Media, Path, Path],
+    window_ffmpeg: FakeWindowFfmpeg,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media, p, src = two_tracks
+    window_ffmpeg.hold = False
+    started = threading.Event()
+
+    def decode(*a: object, **kw: object):
+        if not started.is_set():
+            started.set()
+            endless()
+        return same_sound(*a, **kw)
+
+    monkeypatch.setattr(audio_tracks, "decode_tracks", decode)
+    key = focus(media, p, src, 100, 110)
+    assert started.wait(30)
+    focus(media, p, src, 500, 510)  # the user moved on
+    wait_until(lambda: lane_idle(media))
+    pkey = media._proxy_key(key)
+    assert [pr.start for pr in window_ffmpeg.procs] == [490.0]
+    assert not media.window_failures.get((p, pkey))
+
+
+def tone_tracks(out: Path, own: str = "0") -> Path:
+    """36 s with the same tone (peak 0.2) on two audio tracks; ``own``: more sound (an
+    expression of ``t``) on the second one."""
+    tone = "0.2*sin(2*PI*(300+20*t)*t)"
+    ffmpeg("-f", "lavfi", "-i", "color=gray:s=64x48:r=10:d=36",
+           "-f", "lavfi", "-i", f"aevalsrc='{tone}':s=48000:d=36",
+           "-f", "lavfi", "-i", f"aevalsrc='{tone}+{own}':s=48000:d=36",
+           "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-c:a", "aac", str(out),
+    )  # fmt: skip
+    return out
+
+
+def peak_in(file: Path, t0: float, t1: float) -> float:
+    """The level most of ``[t0, t1]`` of ``file`` peaks at."""
+    pcm = ffmpeg_utils.decode_pcm(file, sr=16000, start=t0, duration=t1 - t0)
+    return float(np.median([np.abs(x).max() for x in np.array_split(pcm / 32768, 20)]))
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("talks", [False, True])
+def test_a_copied_track_plays_once_and_one_with_its_own_sound_stays(
+    tmp_path: Path, talks: bool
+) -> None:
+    """The talk (5.2 to 6.4 s) is between the short windows compared first: a preview window
+    without it leaves the track out, one with it mixes both, like the whole source."""
+    talk = "0.2*sin(2*PI*2000*t)*between(t,5.2,6.4)"
+    src = tone_tracks(tmp_path / "a.mkv", talk if talks else "0")
+    media, p = ui.Media(), tmp_path / "proj"
+    p.mkdir()
+    built = {}
+    for lo, hi in ((1200, 1700), (400, 800)):
+        win = ui.ProxyWindow(p, src, "k" * 16, lo, hi, 2, "")
+        media._build_window(win)
+        built[lo] = p / "ui" / "proxy" / f"{win.name}.mp4"
+    proxy = p / "ui" / "proxy" / f"{'k' * 16}.mp4"
+    assert peak_in(built[1200], 1.0, 4.0) == pytest.approx(0.2, abs=0.03)
+    doubled = 0.4 if talks else 0.2  # the tone of both tracks, below the talk
+    assert peak_in(built[400], 2.6, 3.8) == pytest.approx(doubled, abs=0.04)
+    media._build(p, src, proxy, "k" * 16, 2)
+    assert peak_in(proxy, 12.0, 17.0) == pytest.approx(doubled, abs=0.04)
+    media._write_envelope(p, src, 2, tmp_path / "wave.json")
+    wave = json.loads((tmp_path / "wave.json").read_text(encoding="utf-8"))
+    part = wave["peaks"][round(12 / wave["step"]) : round(17 / wave["step"])]
+    assert np.median(part) == pytest.approx(doubled, abs=0.04)
+    if talks:  # it is heard
+        assert peak_in(built[400], 1.3, 2.3) > 0.5 and peak_in(proxy, 5.3, 6.3) > 0.5
+    media.shutdown()
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("start", [12, 25])
+def test_a_ts_with_a_copied_track_and_one_that_starts_late_is_built(
+    tmp_path: Path, start: int
+) -> None:
+    """ffmpeg does not know the sample rate of such a track when the encode starts."""
+    two = tone_tracks(tmp_path / "two.mkv")
+    src = tmp_path / "a.ts"
+    ffmpeg("-i", str(two), "-itsoffset", str(start), "-i", str(two),
+           "-map", "0", "-map", "1:a:0", "-c", "copy", "-t", "36", str(src))  # fmt: skip
+    assert ffmpeg_utils.probe(src).audio_streams == 3
+    media, p = ui.Media(), tmp_path / "proj"
+    p.mkdir()
+    win = ui.ProxyWindow(p, src, "k" * 16, 100, 900, 3, "")
+    media._build_window(win)
+    assert (p / "ui" / "proxy" / f"{win.name}.mp4").is_file()
+    proxy = p / "ui" / "proxy" / f"{'k' * 16}.mp4"
+    media._build(p, src, proxy, "k" * 16, 3)
+    assert peak_in(proxy, 2.0, 8.0) == pytest.approx(0.2, abs=0.04)  # the copy is left out
+    media._write_envelope(p, src, 3, tmp_path / "wave.json")
+    wave = json.loads((tmp_path / "wave.json").read_text(encoding="utf-8"))
+    assert len(wave["peaks"]) * wave["step"] == pytest.approx(36, abs=1.5)
+    media.shutdown()
+
+
+@needs_ffmpeg
+def test_a_remapped_source_is_compared_as_analyze_does_and_nothing_is_written_beside_it(
+    tmp_path: Path, isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    src = tone_tracks(moved / "a.mkv")
+    remap(isolated_env, monkeypatch, tmp_path / "gone", moved)
+    media, p = ui.Media(), tmp_path / "proj"
+    p.mkdir()
+    media.prepare(p, str(tmp_path / "gone" / "a.mkv"))
+    media.pool.submit(int).result(60)
+    assert media.status(p, str(tmp_path / "gone" / "a.mkv"))[0] == "ready"
+    media.shutdown()
+    cached = cache.load_json(cache.source_dir(src) / audio_tracks.TRACKS_CACHE)
+    assert cached is not None and cached["analysis"] == [0]
+    assert [f.name for f in moved.iterdir()] == ["a.mkv"]
+
+    audio_tracks._KEPT.clear()  # analyze, a process of its own, finds it
+    monkeypatch.setattr(audio_tracks, "decode_tracks", lambda *_a, **_k: pytest.fail("compared"))
+    io = ui.remap_source(str(tmp_path / "gone" / "a.mkv"))
+    assert ffmpeg_utils.source_tracks(io, ffmpeg_utils.probe(io)) == (0,)
 
 
 @pytest.mark.parametrize(
@@ -1373,6 +1715,112 @@ def prune_setup(tmp_path: Path) -> tuple[ui.Media, Path, list[str], str, str]:
         paths.append(str(tmp_path / name))
     keys = [ui.Media.key(ui.remap_source(s)) or "" for s in paths]
     return ui.Media(), folder, paths, keys[0], keys[1]
+
+
+@pytest.mark.parametrize("probed_first", [False, True])
+def test_old_previews_and_waveforms_of_several_tracks_are_made_again_once_and_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probed_first: bool
+) -> None:
+    """#1959: a.mp4 has two audio tracks, b.mp4 one. Each ``Media`` is a run of its own."""
+    probed: list[str] = []
+
+    def probe(path: Path):
+        probed.append(Path(path).name)
+        streams = 2 if Path(path).name == "a.mp4" else 1
+        return media_info(vcodec="hevc", duration=100.0, audio_streams=streams)
+
+    patch_ui(monkeypatch, "probe", probe)
+    monkeypatch.setattr(media_module, "source_tracks", lambda *_a: (0,))
+    monkeypatch.setattr(audio_tracks, "export_tracks", lambda *_a: (0,))
+    made: list[str] = []
+
+    def spawn(args: list[str], **_kw: object) -> FakeWindowProc:
+        made.append(Path(args[-1]).name)
+        return FakeWindowProc(args, held=False)
+
+    patch_ui(monkeypatch, "spawn", spawn)
+
+    def write_envelope(_self: ui.Media, _project: Path, _real: Path, _n: int, out: Path) -> None:
+        made.append(out.name)
+        out.write_text('{"step": 0.05, "peaks": [0.5]}', encoding="utf-8")
+
+    monkeypatch.setattr(ui.Media, "_write_envelope", write_envelope)
+    media, folder, paths, a, b = prune_setup(tmp_path)
+    p = folder.parents[1]
+    waves = p / ui.UI_DIR / "envelope"
+    waves.mkdir()
+    old = [f"{k}.mp4" for k in old_keys(a)] + [f"{a}.w0-500.mp4"]
+    for name in [*old, f"{b}.mp4"]:
+        (folder / name).write_bytes(b"old")
+    age(*folder.iterdir())
+    version = ui.ENVELOPE_VERSION
+    for name in (f"{a}-{version}", f"{a}-{version}-end", f"{b}-{version}"):
+        (waves / f"{name}.json").write_text('{"step": 0.05, "peaks": [1.0]}', encoding="utf-8")
+
+    def opened(media: ui.Media) -> None:
+        if probed_first:
+            for path in paths:
+                media._lookup(ui.remap_source(path))
+        media.prune_proxies(p, paths)
+        media.prune_envelopes(p, paths)
+        for path in paths:
+            media.prepare(p, path)
+            media.envelope(p, path)
+        media.pool.submit(int).result(30)
+        media.envelope_pool.submit(int).result(30)
+        for path, peak in zip(paths, (0.5, 1.0), strict=True):
+            assert media.status(p, path)[0] == "ready"
+            assert media.envelope(p, path) == {"step": 0.05, "peaks": [peak]}
+        media.shutdown()
+
+    opened(media)
+    new = ui.Media._tagged_key(a, "", True)
+    assert sorted(made) == sorted([f"{new}.part.mp4", f"{a}-{version}-tracks.json"])
+    made.clear()
+    age(*folder.iterdir())
+    probed.clear()
+    later = ui.Media()
+    later.prune_proxies(p, paths)
+    assert probed == []  # the new name alone tells it
+    for media in (ui.Media(), ui.Media()):
+        opened(media)
+    assert made == []
+    assert {f.name for f in folder.iterdir()} == {f"{new}.mp4", f"{b}.mp4"}
+    assert {f.name for f in waves.iterdir()} == {
+        f"{a}-{version}-tracks.json",
+        f"{b}-{version}.json",
+    }
+
+
+def test_a_failed_probe_does_not_delete_the_new_preview_of_several_tracks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media, folder, paths, a, _ = prune_setup(tmp_path)
+    new = folder / f"{ui.Media._tagged_key(a, '', True)}.mp4"
+    stale = folder / f"{'0' * 16}.mp4"  # no source names it: the sources are probed
+    for f in (new, stale):
+        f.write_bytes(b"x")
+    age(new, stale)
+
+    def probe(_path: Path) -> None:
+        raise FFmpegError("a drive that dropped out")
+
+    patch_ui(monkeypatch, "probe", probe)
+    media.prune_proxies(folder.parents[1], paths)
+    assert media.probed[a] is None
+    assert [f.name for f in folder.iterdir()] == [new.name]
+
+
+def test_an_old_window_of_a_source_not_probed_yet_is_not_listed(tmp_path: Path) -> None:
+    media, folder, paths, a, _ = prune_setup(tmp_path)
+    (folder / f"{a}.w0-500.mp4").write_bytes(b"x")
+    p = folder.parents[1]
+    media.prune_proxies(p, paths)
+    assert media.windows_of(p, paths[0]) == ([], [])
+    media.probed[a] = (False, 100.0, 2, "")
+    assert media.windows_of(p, paths[0]) == ([], [])
+    media.probed[a] = (False, 100.0, 1, "")
+    assert media.windows_of(p, paths[0]) == ([(0, 500)], [])
 
 
 @pytest.mark.ffmpeg  # probes the sources with the real ffprobe

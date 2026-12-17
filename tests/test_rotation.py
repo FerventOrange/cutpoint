@@ -142,7 +142,7 @@ def test_the_ui_proxy_and_stills_of_a_rotated_source_are_portrait(tmp_path):
 
     src = _rotated(tmp_path, 90)
     out = tmp_path / "proxy.mp4"
-    cmd = proxy_args(src, out, 1)
+    cmd = proxy_args(src, out, ())
     subprocess.run([find_tool("ffmpeg"), *cmd[1:]], check=True)
     got = probe(out)
     assert got.height > got.width and got.rotation == 0
