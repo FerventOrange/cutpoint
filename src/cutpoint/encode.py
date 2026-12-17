@@ -31,10 +31,11 @@ from cutpoint.ffmpeg_utils import (
     ffmpeg_filters,
     ffprobe_json,
     has_soxr,
+    known_tracks,
     mix_head,
     probe,
+    read_all_tracks,
     run,
-    sample_rates,
     ts_clock,
     video_end,
 )
@@ -989,14 +990,6 @@ def _clip_tracks(src: Path, info: MediaInfo, start: float, end: float) -> tuple[
     return export_tracks(src, info.audio_streams, length, (start, end - start))
 
 
-def _known_tracks(src: Path, tracks: tuple[int, ...]) -> tuple[int, ...]:
-    """Those of the audio ``tracks`` with a known sample rate, which ffmpeg needs to read one
-    without decoding it. It knows none of an unreadable track, nor of a healthy one that starts
-    late in an MPEG-TS (:func:`~cutpoint.ffmpeg_utils.sample_rates`)."""
-    rates = sample_rates(src)
-    return tuple(i for i in tracks if i < len(rates) and rates[i])
-
-
 def _heard(
     src: Path, info: MediaInfo, start: float, end: float, audio_fade: float, peaks: str
 ) -> bool:
@@ -1017,9 +1010,9 @@ def _silent_place(src: Path, info: MediaInfo, start: float, end: float) -> tuple
     reads, and 6.1 puts it later when the audio starts first and is not read."""
     if not (info.audio_streams and ts_clock(info)):
         return [], ""
-    tracks = _clip_tracks(src, info, start, end)
-    if _known_tracks(src, tracks) == tracks:
-        return audio_clock_args(tracks), ""
+    known = known_tracks(src, range(info.audio_streams))  # also those the mix leaves out (#1968)
+    if set(_clip_tracks(src, info, start, end)) <= set(known):
+        return audio_clock_args(known), ""
     # Not to be read without decoding: placed by the file's own timestamps. Only then, as ffmpeg
     # does not follow a jump of the timestamps with them.
     return ["-copyts"], f"setpts=PTS-({info.fstart + round(start, 3):.6f})/TB,"
@@ -1068,22 +1061,20 @@ def _encode(
     """One ffmpeg run of :func:`_export` with ``enc``; ``silent``: with silence as audio."""
     dur = end - start
     place = ""
+    tracks = tuple(range(info.audio_streams))
     if silent or info.audio_streams == 0:
         read, place = _silent_place(src, info, start, end)
         inputs = ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(src)]
         inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", SILENCE, *read]
         af = f"[1:a]{_audio_chain(dur, audio_fade, None, peaks)}[a]"
     else:
-        inputs, af = _source_audio(src, info, start, end, audio_fade, peaks)
+        tracks = _clip_tracks(src, info, start, end)
+        inputs, af = _source_audio(src, info, start, end, audio_fade, peaks, tracks)
     color = bt709_filter(info)
     chain = ",".join(f for f in (color, grade.filter() if grade else "") if f)
     vf = f"[0:V:0]{place}{enc.chain(fmt.video_filter(vertical, crop, chain))}[v]"
+    head = ["ffmpeg", "-y", "-v", "error", *inputs]
     args = [
-        "ffmpeg",
-        "-y",
-        "-v",
-        "error",
-        *inputs,
         "-filter_complex",
         f"{vf};{af}",
         "-map",
@@ -1107,7 +1098,7 @@ def _encode(
         "+faststart",
         str(out),
     ]
-    return run(args)
+    return read_all_tracks(lambda others: run([*head, *others, *args]), src, info, tracks)
 
 
 def export_clip_checked(
