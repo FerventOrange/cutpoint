@@ -73,6 +73,11 @@ jobs:
 
   test:
     runs-on: ${{ matrix.os }}
+    # The pytest step takes about 8 min on Ubuntu and 10 to 16 min on Windows, setup included
+    # a few more. A hung test is failed by the per-test limit (pyproject.toml); this is the
+    # backstop for a hang outside a test (install, collection, a stuck runner). Ubuntu stays above
+    # the 25 min of the ffmpeg install step.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 35 }}
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +114,7 @@ jobs:
           done
           # fails unless the tests find the tested build
           uv run --no-sync python -c "from cutpoint import ffmpeg_build as b; i = b.status(); print(b.describe(i)); raise SystemExit(i['status'] != 'tested')"
-      - run: uv run --no-sync pytest -q -rs
+      - run: uv run --no-sync pytest -q -rs --durations=20
 
   # Linux on ARM has its own ffmpeg build: install it as a user does and run the ffmpeg tests with it.
   test-arm:
