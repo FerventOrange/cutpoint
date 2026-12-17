@@ -345,3 +345,31 @@ def test_recovery_with_nothing_moved_aside_does_not_say_it_put_files_back(tmp_pa
     folders.recover_swap(dst)
     assert not bak.exists() and (dst / "a.mp4").read_text(encoding="utf-8") == "old a"
     assert "Put back" not in _warnings(caplog)
+
+
+def test_a_temporary_name_taken_by_a_folder_is_skipped_where_open_says_access_denied(
+    tmp_path, monkeypatch
+):
+    """Windows' open() says EACCES, not EEXIST, when a folder has the name."""
+    real_open = os.open
+
+    def windows_open(path, flags, *args):
+        if flags & os.O_EXCL and Path(path).is_dir():
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, flags, *args)
+
+    taken = tmp_path / ".final.part.mp4"
+    write(taken / "notes.txt", "mine")
+    monkeypatch.setattr(folders.os, "open", windows_open)
+    made = folders.new_temp(tmp_path, ".final", ".part.mp4")
+    assert made != taken and made.is_file() and made.parent == tmp_path
+    assert (taken / "notes.txt").read_text(encoding="utf-8") == "mine"
+
+
+def test_a_folder_without_write_permission_still_raises(tmp_path, monkeypatch):
+    def denied(path, flags, *args):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(folders.os, "open", denied)
+    with pytest.raises(PermissionError):
+        folders.new_temp(tmp_path, ".final", ".part.mp4")

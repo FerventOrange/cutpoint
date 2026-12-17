@@ -120,9 +120,15 @@ def new_temp(folder: Path, stem: str, ext: str) -> Path:
         try:
             os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
         except FileExistsError:
-            path = folder / f"{stem}.{uuid.uuid4().hex[:8]}{ext}"
-            continue
-        return path
+            pass
+        except PermissionError:
+            # Windows gives EACCES, not EEXIST, when a folder (or a file being deleted) has
+            # the name: taken all the same; a real permission error recurs on the next name
+            if not os.path.lexists(path):
+                raise
+        else:
+            return path
+        path = folder / f"{stem}.{uuid.uuid4().hex[:8]}{ext}"
 
 
 def _new_part(out: Path) -> Path:
