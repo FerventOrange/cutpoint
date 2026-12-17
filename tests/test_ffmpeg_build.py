@@ -105,7 +105,13 @@ def test_setup_installs_the_build_and_cutpoint_uses_it_before_path(monkeypatch, 
     assert Path(ffmpeg_utils.find_tool("ffmpeg")) == folder / "bin" / f"ffmpeg{EXE}"
     assert Path(ffmpeg_utils.find_tool("ffprobe")) == folder / "bin" / f"ffprobe{EXE}"
     kept = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
-    assert kept == {f"bin/ffmpeg{EXE}", f"bin/ffprobe{EXE}", "bin/avcodec-63.dll", "LICENSE"}
+    assert kept == {
+        f"bin/ffmpeg{EXE}",
+        f"bin/ffprobe{EXE}",
+        "bin/avcodec-63.dll",
+        "LICENSE",
+        ffmpeg_build.MARKER,
+    }
     assert [p.name for p in ffmpeg_build.root().iterdir()] == [build.name]  # no archive, no temp
 
 
@@ -155,6 +161,65 @@ def test_a_new_build_replaces_the_older_one(monkeypatch, tmp_path):
     ffmpeg_build.install()
     assert old.name != new.name
     assert [p.name for p in ffmpeg_build.root().iterdir()] == [new.name]
+
+
+def test_folders_cutpoint_did_not_make_survive_install(monkeypatch, tmp_path):
+    """A user's own ffmpeg in the tools folder (C:\\tools\\ffmpeg\\bin) is not Cutpoint's to remove."""
+    home = ffmpeg_build.root()
+    (home / "bin").mkdir(parents=True)
+    (home / "bin" / f"ffmpeg{EXE}").write_bytes(b"theirs")
+    (home / "my-build" / "bin").mkdir(parents=True)
+    leftover = home / f".ffmpeg-old.{'a' * 32}.tmp"  # an install stopped before its marker
+    leftover.mkdir()
+    build = pin(monkeypatch, tmp_path)
+    ffmpeg_build.install()
+    assert (home / "bin" / f"ffmpeg{EXE}").read_bytes() == b"theirs"
+    assert sorted(p.name for p in home.iterdir()) == sorted(["bin", "my-build", build.name])
+
+
+def test_a_folder_with_the_build_name_that_cutpoint_did_not_make_is_kept(monkeypatch, tmp_path):
+    build = pin(monkeypatch, tmp_path)
+    theirs = ffmpeg_build.root() / build.name / "bin"
+    theirs.mkdir(parents=True)
+    (theirs / "notes.txt").write_text("mine")
+    with pytest.raises(DownloadError, match="not a folder Cutpoint made"):
+        ffmpeg_build.install()
+    assert (theirs / "notes.txt").read_text() == "mine"
+
+
+def test_plain_setup_installs_the_models_when_ffmpeg_fails(monkeypatch, tmp_path):
+    from cutpoint.events import setup  # noqa: PLC0415
+
+    def fail():
+        raise DownloadError("Could not download ffmpeg: offline")
+
+    ran = []
+    monkeypatch.setattr(ffmpeg_build, "install", fail)
+    for name in ("check_python_packages", "install_panns", "install_visual", "install_voice"):
+        monkeypatch.setattr(setup, name, lambda name=name: ran.append(name))
+    monkeypatch.setattr(setup, "install_whisper", lambda model: ran.append("whisper") or {})
+    assert cli.main(["setup"]) == 1
+    assert ran == [
+        "check_python_packages",
+        "whisper",
+        "install_panns",
+        "install_visual",
+        "install_voice",
+    ]
+
+
+def test_the_error_of_setup_without_ffmpeg_says_how_to_retry_it(monkeypatch):
+    from cutpoint.events import setup  # noqa: PLC0415
+
+    def fail():
+        raise DownloadError("The ffmpeg of x.zip does not run on this computer")
+
+    monkeypatch.setattr(ffmpeg_build, "install", fail)
+    monkeypatch.setattr(setup, "install_voice", lambda: None)
+    args = SimpleNamespace(only=["ffmpeg", "voice"])
+    with pytest.raises(DownloadError) as err:
+        setup.run_args(args)
+    assert "does not run" in str(err.value) and ffmpeg_build.SETUP_COMMAND in str(err.value)
 
 
 @pytest.mark.parametrize("member", ["top/bin/../../evil", "../bin/evil/x", "/bin/../evil", "evil"])

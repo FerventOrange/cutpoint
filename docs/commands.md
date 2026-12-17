@@ -2823,8 +2823,10 @@ cutpoint setup [--only ffmpeg pip whisper panns visual voice] [--whisper-model N
 Downloads the ffmpeg build Cutpoint is tested with, the Whisper model and the models for `events`
 (about 2.5 GB, 3.5 GB with an NVIDIA GPU): ffmpeg, Whisper, PANNs, CLIP ViT-L/14, the Faster R-CNN detector, the aesthetic head and Silero
 VAD. `ffmpeg` (100 to 150 MB; Windows and Linux) goes to `tools/ffmpeg` in the data folder and is used
-before one on `PATH`; an install that works is left as it is, and an older build there is
-removed, so do not run it while another cutpoint run works with that build. `whisper` fetches the model `analyze` uses without `--model` (`medium` with CUDA, about
+before one on `PATH`; an install that works is left as it is, and an older build Cutpoint
+installed there is removed (folders it did not make are left alone), so do not run it while another
+cutpoint run works with that build. A failed `ffmpeg` step does not stop the other steps: `setup`
+runs them, then exits 1 with the ffmpeg error; `cutpoint setup --only ffmpeg` retries only it. `whisper` fetches the model `analyze` uses without `--model` (`medium` with CUDA, about
 1.5 GB; `small` without, about 0.5 GB) into the Hugging Face cache; `--whisper-model NAME` fetches
 another faster-whisper name (such as `large-v3`) or Hugging Face repo id instead (with
 `whisper` in `--only`; without it, exit 2). It needs no

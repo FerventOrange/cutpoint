@@ -155,7 +155,9 @@ uv run cutpoint --help
 ```
 
 `setup --only ffmpeg` downloads the ffmpeg build Cutpoint is tested with (100 to 150 MB). There is
-none for macOS: use `brew install ffmpeg` there (not tested).
+none for macOS: use `brew install ffmpeg` there (not tested). In a plain `cutpoint setup`, a failed
+ffmpeg download does not stop the model downloads; setup exits 1 at the end, and
+`cutpoint setup --only ffmpeg` retries only ffmpeg.
 
 In a clone, `uv sync` installs everything, including the `events` and `gpu` extras (the `full`
 dependency group, about 7 GB or more with torch). For a lite environment without them, use

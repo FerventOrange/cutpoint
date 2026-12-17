@@ -50,7 +50,7 @@ from pathlib import Path
 
 from cutpoint import cache, ffmpeg_build
 from cutpoint import paths as cutpoint_paths
-from cutpoint.errors import DownloadError
+from cutpoint.errors import DownloadError, FolderBusyError
 from cutpoint.events import paths
 from cutpoint.extras import LITE, install_hint
 
@@ -419,6 +419,10 @@ def run_args(args: argparse.Namespace) -> int:
     """Run the setup steps selected in ``args``; returns a process exit code.
 
     The whisper step leaves its result (:func:`install_whisper`) in ``args._whisper_result``.
+    A failed ffmpeg step does not stop the others; its error is raised once they ran.
+
+    Raises:
+        DownloadError: The ffmpeg step failed (after the other steps), or another step failed.
     """
     logger.info("models -> %s", cutpoint_paths.models_dir())
 
@@ -433,7 +437,23 @@ def run_args(args: argparse.Namespace) -> int:
         "visual": install_visual,
         "voice": install_voice,
     }
+    ffmpeg_error: Exception | None = None
     for name in args.only:
         logger.info("== %s", name)
-        steps[name]()
+        if name != "ffmpeg":
+            steps[name]()
+            continue
+        try:  # the models do not need it: install them anyway, then fail
+            steps[name]()
+        except (DownloadError, FolderBusyError, OSError) as err:
+            logger.error("ffmpeg was not installed: %s", err)
+            ffmpeg_error = err
+    if ffmpeg_error is not None:
+        if args.only == ["ffmpeg"]:
+            raise ffmpeg_error
+        retry = ffmpeg_build.SETUP_COMMAND
+        raise DownloadError(
+            f"The other steps ran, but ffmpeg was not installed: {ffmpeg_error}"
+            + ("" if retry in str(ffmpeg_error) else f" To retry only ffmpeg: {retry}")
+        ) from ffmpeg_error
     return 0

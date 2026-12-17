@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 TOOLS = ("ffmpeg", "ffprobe")
 SETUP_COMMAND = "cutpoint setup --only ffmpeg"
 NOT_TESTED = "ffmpeg_not_tested"  # the --json warning code
+MARKER = ".cutpoint-ffmpeg-build"  # in each build folder Cutpoint made; holds the build's version
+# The temporary folders this module makes in root(): ``_unpack_into``'s and ``_remove_others``'s.
+_OUR_TEMP = re.compile(r"\.(?:.+\.)?[0-9a-f]{32}\.tmp")
 
 
 @dataclass(frozen=True)
@@ -248,7 +251,8 @@ def install() -> None:
 
     An archive already in :func:`root` (put there by hand, for a computer without internet) is
     used when its SHA256 matches. The new build appears under its name only once both programs
-    ran, so a stopped install leaves nothing half done. Other builds in the folder are removed.
+    ran, so a stopped install leaves nothing half done. Other builds Cutpoint made there are
+    removed; folders it did not make are left alone.
 
     Raises:
         DownloadError: The archive could not be downloaded or is not the pinned one, or its
@@ -298,6 +302,7 @@ def _unpack_into(archive: Path, dst: Path, build: Build) -> None:
     try:
         logger.info("unpacking %s", archive.name)
         (tmp / "bin").mkdir(parents=True)
+        (tmp / MARKER).write_text(build.version + "\n", encoding="utf-8")
         for name, src in _members(archive):
             out = tmp / name
             with out.open("wb") as fh:
@@ -310,6 +315,11 @@ def _unpack_into(archive: Path, dst: Path, build: Build) -> None:
                 f"{build.version}. Cutpoint can use another ffmpeg (6.1 or newer) from PATH"
             )
         if dst.exists():  # incomplete or changed
+            if not _ours(dst):
+                raise DownloadError(
+                    f"{dst} is not a folder Cutpoint made, so it is left as it is. Move or "
+                    f"rename it, then run: {SETUP_COMMAND}"
+                )
             retry_locked(partial(shutil.rmtree, dst), dst, "replace")
         retry_locked(partial(os.replace, tmp, dst), dst, "write")
     finally:
@@ -345,11 +355,19 @@ def _members(archive: Path) -> Iterator[tuple[str, IO[bytes]]]:
                     yield name, src
 
 
+def _ours(folder: Path) -> bool:
+    """Whether Cutpoint made ``folder``: a build folder holding :data:`MARKER`."""
+    return not folder.is_symlink() and (folder / MARKER).is_file()
+
+
 def _remove_others(home: Path, keep: Path) -> None:
-    """Remove the other builds in ``home`` and what stopped installs left. One whose program is
+    """Remove the other builds Cutpoint made in ``home`` and the temporary folders stopped installs
+    left. Anything else there (a user's own ffmpeg, say) is left alone. One whose program is
     running is kept on Windows (its folder cannot be renamed)."""
     for old in home.iterdir():
-        if old == keep or not old.is_dir():
+        if old == keep or old.is_symlink() or not old.is_dir():
+            continue
+        if not (_ours(old) or _OUR_TEMP.fullmatch(old.name)):
             continue
         gone = home / f".{uuid.uuid4().hex}.tmp"
         with suppress(OSError):
