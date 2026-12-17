@@ -480,9 +480,9 @@ def _drop_journal(bak: Path, journal: dict[str, Any] | None = None) -> list[str]
     left beside the journal and, on Windows, beside each file ``journal`` names go too: a copy
     cut short); else the names left in it, which keep both."""
     for e in journal["old"] if journal else ():
-        cache.sweep_stale_tmp(bak / _entry_name(e))
+        cache.sweep_stale_tmp(bak / _entry_name(e), partial=False)
     journal_file = bak / _SWAP_JOURNAL
-    cache.sweep_stale_tmp(journal_file)
+    cache.sweep_stale_tmp(journal_file, partial=False)
     left = sorted(p.name for p in bak.iterdir() if p.name != _SWAP_JOURNAL)
     if not left:
         cache.retry_locked(partial(journal_file.unlink, missing_ok=True), journal_file, "delete")
@@ -548,11 +548,17 @@ def _taken_error(dst: Path, bak: Path, taken: list[str], journal: dict[str, Any]
         else "a file has its name: the new one of that run, or yours (an older version did not "
         "record which)"
     )
+    stamps = {e["name"]: e["stamp"] for e in journal["old"]} if stamped else {}
+    if all(_own(entry_stamp(bak / n), stamps.get(n)) for n in taken):
+        held = f"Cutpoint's earlier file is in {bak}"
+        drop = f" (or delete {bak} to drop Cutpoint's)"
+    else:  # changed since it was moved aside, or not provably Cutpoint's: yours too
+        held = f"The one in {bak} is not as Cutpoint recorded it, so it may be yours too"
+        drop = ""
     return UserError(
         f"An earlier replace of {dst} was interrupted. Cutpoint could not put back "
-        f"{', '.join(taken)}: {why} in {dst}, and stays there. Cutpoint's earlier "
-        f"file is in {bak}. Keep the one you want, move the other out of the way (or delete "
-        f"{bak} to drop Cutpoint's), then run again."
+        f"{', '.join(taken)}: {why} in {dst}, and stays there. {held}. Keep the one you "
+        f"want, move the other out of the way{drop}, then run again."
     )
 
 
@@ -624,7 +630,7 @@ def _roll_back(dst: Path, bak: Path, journal: dict[str, Any], back: Path | None 
 
 def _close_rollback(dst: Path, bak: Path, journal: dict[str, Any]) -> None:
     for e in journal["new"]:  # a copy into dst cut short (Windows)
-        cache.sweep_stale_tmp(dst / _entry_name(e))
+        cache.sweep_stale_tmp(dst / _entry_name(e), partial=False)
     if left := _drop_journal(bak, journal):
         logger.warning(
             "%s holds files Cutpoint did not put there (%s): it is kept. Move what you want to "
@@ -1068,6 +1074,16 @@ def _not_ours_error(dst: Path, taken: list[str]) -> FileExistsError:
     )
 
 
+def _done_on_disk(bak: Path) -> bool:
+    """Whether the journal in ``bak`` says done: then the new set is complete, and a rollback
+    cut short would leave :func:`recover_swap` to delete the originals it did not put back."""
+    try:
+        journal = _read_journal(bak)
+    except UserError:
+        return False
+    return journal is not None and journal.get("done") is True
+
+
 def _split(
     dst: Path, recorded: dict[str, Any], names: Iterable[str]
 ) -> tuple[dict[str, tuple[str, tuple[int, int, int]]], dict[str, str]]:
@@ -1079,8 +1095,11 @@ def _split(
         if (now := entry_stamp(dst / n)) is not None:
             found.setdefault(path_key(n, dst), (n, now))
     ours = {k: v for k, v in found.items() if _own(v[1], recorded.get(k))}
-    same = {now for _, now in ours.values()}  # another name of one of them (a FUSE folder)
-    return ours, {k: n for k, (n, now) in found.items() if k not in ours and now not in same}
+    # another spelling of one of them (a FUSE folder that folds case path_key does not know)
+    same = {(_fold(n), now) for n, now in ours.values()}
+    return ours, {
+        k: n for k, (n, now) in found.items() if k not in ours and (_fold(n), now) not in same
+    }
 
 
 def check_own_files(dst: Path, names: Iterable[str] = ()) -> None:
@@ -1193,6 +1212,8 @@ def swap_in(
         cache._fsync_dir(dst)
         save_json(bak / _SWAP_JOURNAL, journal | {"done": True}, durable=True)
     except BaseException:
+        if _done_on_disk(bak):  # stopped in the flush of "done": recover_swap finishes it
+            raise
         try:
             _roll_back(dst, bak, journal, new)
         except BaseException as err:  # a second Ctrl+C too: say where the originals are

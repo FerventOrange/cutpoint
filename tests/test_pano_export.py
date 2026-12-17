@@ -296,7 +296,7 @@ def test_after_a_refused_swap_no_360_clip_is_rendered_again(run: Run) -> None:
 def test_extend_in_place_keeps_every_360_clip_after_a_stop(run: Run, name: str) -> None:
     run.clips()
     mine = run.out / name
-    text = mine.read_text(encoding="utf-8") + "\n" * 50  # the manifest: still cutpoint's
+    text = mine.read_text(encoding="utf-8") + "\n" * 50
 
     def put(rendered: str) -> None:
         if rendered == NAMES[1]:
@@ -304,9 +304,18 @@ def test_extend_in_place_keeps_every_360_clip_after_a_stop(run: Run, name: str) 
             write(mine, text)
 
     run.on_render = put
-    with pytest.raises(FileExistsError, match=f"Cannot replace {name}"):
+    # a manifest not as Cutpoint recorded it: none of the folder is provably its own
+    said = (
+        "cannot tell that they are its own" if name == "manifest.json" else f"Cannot replace {name}"
+    )
+    with pytest.raises(FileExistsError, match=said):
         run.extend()
     run.on_render = lambda name: None
+    if name == "manifest.json":  # stopped before any render from now on, the file kept
+        with pytest.raises(FileExistsError, match=said):
+            run.extend()
+        assert run.rendered == [] and mine.read_text(encoding="utf-8") == text
+        return
     if name != "manifest.json":
         with pytest.raises(FileExistsError, match=f"Cannot replace {name}"):
             run.extend()

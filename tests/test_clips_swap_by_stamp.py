@@ -469,3 +469,62 @@ def test_a_kill_inside_a_linked_or_copied_move_loses_nothing(dst, monkeypatch, w
 
 def _raise(code: int):
     raise OSError(code, os.strerror(code))
+
+
+def test_a_stop_while_done_is_flushed_keeps_the_new_set_for_recovery(dst, monkeypatch):
+    """F1: the journal says done on disk; a rollback then, cut short, would have left the next
+    run's clean-up to delete the originals it had not put back."""
+    real = folders.save_json
+
+    def save(path, data, **kw):
+        real(path, data, **kw)
+        if isinstance(data, dict) and data.get("done") is True:
+            raise KeyboardInterrupt  # in its flush, after the rename
+
+    monkeypatch.setattr(folders, "save_json", save)
+    with pytest.raises(KeyboardInterrupt):
+        _swap(dst)
+    monkeypatch.undo()
+    assert {n: (dst / n).read_text(encoding="utf-8") for n in NEW} == {
+        n: f"the new clip {n}" for n in NEW
+    }
+    _old_files_kept(dst)  # not put back: in the backup, for the clean-up
+    folders.recover_swap(dst)
+    assert {p.name for p in dst.iterdir()} == {*NEW, "manifest.json"}
+    assert not _bak(dst).exists()
+
+
+def test_recovery_never_deletes_a_users_partial_file(dst, monkeypatch):
+    """F2: ``<name>.partial`` is an older version's temp name only in Cutpoint's own files."""
+    _kill_at(monkeypatch, dst, _moving_in(dst, "c.mp4"))
+    write(dst / "c.mp4.partial", MINE)
+    write(_bak(dst) / "a.mp4.partial", MINE)
+    _recover(dst)
+    assert (dst / "c.mp4.partial").read_bytes() == MINE
+    assert (_bak(dst) / "a.mp4.partial").read_bytes() == MINE
+
+
+def test_a_taken_name_with_a_changed_original_does_not_call_it_cutpoints(dst, monkeypatch):
+    """F3: the original in the backup was changed after it was moved aside: both are the
+    user's, so deleting the backup is not offered."""
+    _kill_at(monkeypatch, dst, _moving_in(dst, "a.mp4"))
+    write(dst / "a.mp4", MINE)
+    err = _recover(dst)
+    assert err is not None and "Cutpoint's earlier file" in str(err)
+    write(_bak(dst) / "a.mp4", b"edited in the backup")
+    err = _recover(dst)
+    assert err is not None and "may be yours too" in str(err)
+    assert "drop Cutpoint's" not in str(err)
+    assert (_bak(dst) / "a.mp4").read_bytes() == b"edited in the backup"
+
+
+def test_a_copy_that_keeps_the_time_of_a_clip_is_not_taken_for_it(dst):
+    """F4: same size and time as Cutpoint's a.mp4, at another name the run writes."""
+    copy = dst / "c.mp4"
+    copy.write_bytes((dst / "a.mp4").read_bytes())
+    st = (dst / "a.mp4").stat()
+    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
+    with pytest.raises(FileExistsError, match=r"Cannot replace c\.mp4"):
+        folders.check_own_files(dst, ["c.mp4"])
+    assert _swap_error(dst) is not None
+    assert copy.read_text(encoding="utf-8") == "old a.mp4"
