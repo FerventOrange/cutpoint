@@ -547,7 +547,7 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
             logger.warning("could not move %s to the trash: %s", p, err)
             return JSONResponse(
                 {
-                    "detail": f"The Recycle Bin / Trash cannot be used: {err}.",
+                    "detail": f"The Recycle Bin / Trash cannot be used: {valid_text(str(err))}.",
                     "code": "no_trash",
                 },
                 status_code=409,
@@ -558,10 +558,14 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
             name = (
                 Path(f[0] if isinstance(f, (list, tuple)) and f else str(f)).name if f else "a file"
             )
-            raise bad(f"A file is in use ({name}); close it and try again.", 409) from err
+            raise bad(
+                f"A file is in use ({valid_text(name)}); close it and try again.", 409
+            ) from err
         except OSError as err:
             logger.warning("deleting %s failed: %s", p, err)
-            raise bad(f"could not delete the project: {err.strerror or err}", 500) from err
+            raise bad(
+                f"could not delete the project: {valid_text(str(err.strerror or err))}", 500
+            ) from err
         projectdelete.remove_folder(p)
     finally:
         lookups.forget(p)  # before the 409 ends: the media routes check it again

@@ -399,7 +399,8 @@ def extend_clips(
             split_padding(job.plans)  # as clips: padded neighbours of one source share the gap
             pano = _pano_exporter(job, clips_dir, out_dir, pano_source, pano_cmd_every)
             peaks = _peak_plan(manifest, job.plans, parallel)
-            replaced = _replace_set(job, out_dir, pano, pano_source, language)
+            words = srt.words_lookup(language)  # one, shared by the plan and the subtitles
+            replaced = _replace_set(job, out_dir, pano, pano_source, words)
             if work != out_dir:
                 folders.record_plan(work, replaced.stamps, replaced.absent)
             entries, reused = _render(
@@ -409,6 +410,7 @@ def extend_clips(
                 grades=grades,
                 replaced=replaced,
                 language=language,
+                words=words,
                 speech_recs=speech_recs,
                 pano=pano,
                 pano_source=pano_source,
@@ -537,7 +539,7 @@ def _claim(
         held.enter_context(folders.swap_lock(out_dir))
         # a hard-killed earlier replace, before the folder is looked at
         folders.recover_swap(out_dir)
-    non_empty = out_dir.exists() and any(out_dir.iterdir())
+    non_empty = out_dir.exists() and folders.has_files(out_dir)
     if (in_place or non_empty) and not force:
         raise FileExistsError(
             f"{out_dir} {'is the input folder' if in_place else 'is not empty'}; "
@@ -739,7 +741,7 @@ def _replace_set(
     out_dir: Path,
     pano: PanoExporter | None,
     pano_source: str | None,
-    language: str | None,
+    words: Callable[[str], list[dict[str, Any]] | None],
 ) -> ReplacePlan:
     """What the re-export replaces in ``out_dir`` (:func:`replace_plan`).
 
@@ -760,7 +762,6 @@ def _replace_set(
     sources = folders.source_keys(reads)
     # a clip whose source has no cached transcript gets no .srt (srt.ClipSubtitles.write), so
     # a folder named like one is no reason to stop the run
-    words = srt.words_lookup(language)
     no_srt = {p.name for p in job.plans if words(p.entry["source"]) is None}
     return replace_plan(out_dir, names, sources, clip_sources=job.all_sources, no_srt=no_srt)
 
@@ -773,6 +774,7 @@ def _render(
     grades: dict[str, Grade | None],
     replaced: ReplacePlan,
     language: str | None,
+    words: Callable[[str], list[dict[str, Any]] | None],
     speech_recs: dict[str, dict[str, Any]],
     pano: PanoExporter | None,
     pano_source: str | None,
@@ -788,7 +790,7 @@ def _render(
         ``(manifest entries, clips copied from the reuse folder)``.
     """
     peaks = peaks or {}
-    subs = srt.ClipSubtitles(replaced.protected_srts, language, out_dir)
+    subs = srt.ClipSubtitles(replaced.protected_srts, language, out_dir, words)
     # A staged run takes over the finished clips of an interrupted one with the same plan
     # and keeps its own when interrupted (cutpoint.clipresume).
     resume = None
