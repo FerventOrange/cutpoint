@@ -786,20 +786,31 @@ def manifest_entries(folder: Path, files: list[Path]) -> dict[str, dict[str, Any
     return found
 
 
-def kept_why(kept: list[str], renamed: dict[str, str], had_manifest: bool) -> str:
+def kept_why(
+    kept: list[str], renamed: dict[str, str], had_manifest: bool, changed: Collection[str] = ()
+) -> str:
     """Why the clips ``kept`` stayed in a folder ``--force`` wrote into: renamed during review
     (``renamed`` maps them to their exported names, see :func:`manifest_entries` on the old
-    manifest.json), else not listed in the old manifest.json, else no readable manifest.json."""
+    manifest.json), listed but ``changed`` since Cutpoint wrote them, else not listed in the old
+    manifest.json, else no readable manifest.json."""
     if not had_manifest:
         return "not replaced because there is no readable manifest.json"
     ours = [f"{n} as {renamed[n]}" for n in kept if n in renamed]
-    others = [n for n in kept if n not in renamed]
-    if not ours:
+    edited = [n for n in kept if n in changed and n not in renamed]
+    others = [n for n in kept if n not in renamed and n not in changed]
+    if not ours and not edited:
         return "the old manifest.json does not list them (renamed during review or added by hand)"
-    why = f"cutpoint exported {', '.join(ours)} (renamed during review)"
+    whys = []
+    if ours:
+        whys.append(f"cutpoint exported {', '.join(ours)} (renamed during review)")
+    if edited:
+        whys.append(
+            f"{', '.join(edited)} changed since cutpoint exported them (trimmed or replaced?), "
+            "so they are yours"
+        )
     if others:
-        why += f"; the old manifest.json does not list {', '.join(others)} (added by hand?)"
-    return why
+        whys.append(f"the old manifest.json does not list {', '.join(others)} (added by hand?)")
+    return "; ".join(whys)
 
 
 # ------------------------------------------------- what clips --force / extend may replace
@@ -928,7 +939,7 @@ class ReplacePlan:
 
     replace: list[str]  # names replaced or removed besides the clips the run writes
     kept_sources: list[str]  # files kept because the run reads them as sources
-    kept: list[str]  # other .mp4 kept: renamed during review or added by hand
+    kept: list[str]  # other .mp4 kept: renamed, changed or added by hand
     had_manifest: bool  # whether the old manifest.json was readable
     protected_srts: set[str]  # path_key of the .srt names no subtitles are written under
     renamed: dict[str, str]  # the exported name of each kept clip renamed during review
@@ -937,6 +948,7 @@ class ReplacePlan:
     # names an earlier run listed, and manifest.json, that are not there: a file that takes one
     # while the run exports is the user's
     absent: list[str] = field(default_factory=lambda: [MANIFEST])
+    changed: list[str] = field(default_factory=list)  # kept: listed, but not as recorded
 
 
 def replace_plan(
@@ -949,22 +961,13 @@ def replace_plan(
 ) -> ReplacePlan:
     """What a run that writes the clip names ``new`` into ``out_dir`` replaces there.
 
-    Only files an earlier run made are replaced: the clips and their ``.srt`` subtitles
-    listed in the old manifest.json (those the run does not write too, as the new
-    manifest.json no longer lists them) and leftover ``.<name>.part.mp4`` files of a
-    hard-killed run. A file the run reads (``sources``, see
-    :func:`~cutpoint.folders.source_keys`) is never replaced; neither is any other ``.mp4``,
-    so a name in ``new`` that is such a file stops the run (:func:`check_unlisted_clips`).
-    Every other ``.srt`` (all of them without a readable manifest.json) is protected: no
-    subtitles are written under its name. A manifest.json cutpoint did not write stops the
-    run (:func:`check_own_manifest`).
-
-    Only a name spelled on disk as listed is replaced: a clip renamed in case only still
-    matches its listed name on a case-insensitive file system and must stay (kept, with a
-    warning). A listed name spelled otherwise on disk goes, under that spelling, only if the
-    run writes or replaces its clip: an ``.srt`` beside it would keep the old cues, unlisted.
-    The same holds where only the folder itself says that a name is taken
-    (:func:`~cutpoint.folders.hidden_spellings`).
+    Only Cutpoint's files are replaced or removed: those whose size and time are as the old
+    manifest.json recorded them (:func:`~cutpoint.folders.recorded_stamps`), the clips and
+    ``.srt`` subtitles the run does not write too included, as the new manifest.json no longer
+    lists them. Any other file is the user's and stays: a renamed, trimmed or replaced clip
+    (kept, with a WARNING, :func:`warn_kept`) and an ``.srt`` (no subtitles are written under
+    its name). A file the run reads (``sources``, see :func:`~cutpoint.folders.source_keys`) is
+    never replaced. The file system says which names are taken, in any case or Unicode form.
 
     Args:
         clip_sources: More :func:`~cutpoint.folders.file_keys` (``extend``: every source of
@@ -976,84 +979,79 @@ def replace_plan(
 
     Raises:
         ValueError: If a name in ``new`` is a source of this run (before any export).
-        FileExistsError: If a name in ``new`` is another ``.mp4`` the old manifest.json
-            does not list, a folder has the name of one or of its ``.srt``, that
-            manifest.json is not one cutpoint wrote, or a file that stopped an earlier run is
-            still in the way (:func:`~cutpoint.folders.check_refused`) (before any export).
+        FileExistsError: Before any export, if the old manifest.json is not as Cutpoint
+            recorded it (one message for the folder: nothing there is provably Cutpoint's),
+            or a name in ``new`` (or a folder the name of one of their ``.srt``) is the user's
+            (:func:`~cutpoint.folders.check_own_files`).
     """
     folders.check_not_sources(out_dir, new, sources)
     if not out_dir.is_dir():
         return ReplacePlan([], [], [], True, set(), {})
-    present = {p.name for p in out_dir.iterdir()}
-    srts = [Path(n).with_suffix(".srt").name for n in new]
-    hidden = folders.hidden_spellings(out_dir, [*new, *srts, MANIFEST], sorted(present))
-    check_own_manifest(out_dir, next(iter(hidden.get(MANIFEST, [])), MANIFEST))
+    recorded = folders.recorded_stamps(out_dir)
     listed = listed_files(out_dir)
-    folders.check_not_sources(out_dir, [s for n in new for s in hidden.get(n, [])], sources)
-    check_unlisted_clips(out_dir, new, listed, hidden, no_srt)
+    srts = [Path(n).with_suffix(".srt").name for n in new if n not in no_srt]
+    ours, theirs = folders._split(out_dir, recorded, [*(listed or []), *new, *srts])
+    # a listed spelling of a new name the folder folds (a FUSE folder path_key does not know)
+    folds = {folders._fold(n) for n in new}
+    folders.check_not_sources(
+        out_dir, [n for n, _ in ours.values() if folders._fold(n) in folds], sources
+    )
+    # the user's .srt is kept and its clip gets no subtitles; a folder of that name stops the run
+    protected = {
+        k
+        for n in srts
+        if (k := path_key(n, out_dir)) in theirs and not folders.is_folder(out_dir / n)
+    }
+    # what the swap would refuse, before any export (a manifest.json not as recorded: the folder)
+    folders.check_own_files(
+        out_dir, [*new, *(n for n in srts if path_key(n, out_dir) not in protected)]
+    )
     if listed is None and any(out_dir.iterdir()):
         logger.warning(
             "%s has no readable manifest.json: --force adds the clips this run writes and "
             "keeps every other file",
             out_dir,
         )
-    parts = [p.name for p in out_dir.glob(".*.part.mp4")]
-    on_disk = {path_key(n, out_dir): n for n in present}
-    names: list[str] = list(dict.fromkeys([*(listed or []), *parts]))
+    manifest_key = path_key(MANIFEST, out_dir)
+    new_keys = {path_key(n, out_dir) for n in new}
+    present = {p.name for p in out_dir.iterdir()}
     replace: list[str] = []
     kept_sources: list[str] = []
-
-    def add(n: str) -> None:
-        f = out_dir / n
-        if f.is_file() or f.is_symlink():
-            (kept_sources if folders.same_file(f, sources) else replace).append(n)
-
-    for n in names:
-        if n in present:
-            add(n)
-    # what is left in hidden and not cutpoint's is an .srt: protected below
-    for n, shown in hidden.items():
-        if n == MANIFEST or _is_ours(out_dir, n, shown, listed):
-            for s in shown:
-                if s not in (*replace, *kept_sources):
-                    add(s)
-    gone = {path_key(n, out_dir) for n in (*new, *replace)}
-    for n in names:
-        if (
-            n not in present
-            and (d := on_disk.get(path_key(n, out_dir))) is not None
-            and path_key(Path(n).with_suffix(".mp4").name, out_dir) in gone
-        ):
-            add(d)
-    touched = {*new, *srts, *replace, MANIFEST}
-    folders.check_refused(out_dir, [*touched, *(s for n in touched for s in hidden.get(n, []))])
+    for k, (n, _) in ours.items():
+        if k == manifest_key:
+            continue
+        # renamed in case only (the folder ignores case): Cutpoint's, but only a new clip of its
+        # name replaces it with its .srt (owner's answer 3); else it stays, as a renamed clip
+        clip = path_key(Path(n).with_suffix(".mp4").name, out_dir)
+        if n not in present and k not in new_keys and clip not in new_keys:
+            continue
+        (kept_sources if folders.same_file(out_dir / n, sources) else replace).append(n)
+    # the names already decided; with the stamp, so a spelling path_key does not fold is too
     done = {path_key(n, out_dir) for n in (*new, *replace, *kept_sources)}
+    same = {(folders._fold(n), ours[path_key(n, out_dir)][1]) for n in (*replace, *kept_sources)}
     named_sources = sources | (clip_sources or set())
     kept: list[str] = []
     for p in clip_files(out_dir):
-        if path_key(p.name, out_dir) not in done:
-            (kept_sources if folders.same_file(p, named_sources) else kept).append(p.name)
+        if (
+            path_key(p.name, out_dir) in done
+            or (folders._fold(p.name), folders.entry_stamp(p)) in same
+        ):
+            continue
+        (kept_sources if folders.same_file(p, named_sources) else kept).append(p.name)
     entries = manifest_entries(out_dir, [out_dir / n for n in kept])
-    old_manifest = on_disk.get(path_key(MANIFEST, out_dir))
-    stamped = [*replace, *([old_manifest] if old_manifest else [])]
-    looked_up = {*new, *srts, MANIFEST}  # by hidden_spellings
-    absent = [
-        n
-        for n in (*(listed or []), MANIFEST)
-        if path_key(n, out_dir) not in on_disk
-        and n not in hidden
-        and (n in looked_up or folders.entry_stamp(out_dir / n) is None)
-    ]
+    listed_keys = {path_key(n, out_dir) for n in listed or []}
+    changed = [n for n in kept if (k := path_key(n, out_dir)) in listed_keys and k not in ours]
+    stamped = [*replace, *([MANIFEST] if manifest_key in ours else [])]
     return ReplacePlan(
         replace,
         kept_sources,
         kept,
         listed is not None,
-        unlisted_srts(out_dir, listed)
-        | {path_key(n, out_dir) for n in srts if n in hidden and not {*hidden[n]} & {*replace}},
+        protected,
         {n: e["file"] for n, e in entries.items() if e["file"] != n},
         {n: folders.entry_stamp(out_dir / n) for n in stamped},
-        absent,
+        [n for n in (*(listed or []), MANIFEST) if folders.entry_stamp(out_dir / n) is None],
+        changed,
     )
 
 
@@ -1068,7 +1066,7 @@ def warn_kept(out_dir: Path, plan: ReplacePlan, sources_why: str) -> None:
         logger.warning("%s", message)
         jsonout.warn("kept_sources", message, [out_dir / n for n in plan.kept_sources])
     if plan.kept:
-        why = kept_why(plan.kept, plan.renamed, plan.had_manifest)
+        why = kept_why(plan.kept, plan.renamed, plan.had_manifest, plan.changed)
         message = f"Kept {', '.join(plan.kept)} in {shown}: {why}; {hint}"
         logger.warning("%s", message)
         jsonout.warn("kept_clips", message, [out_dir / n for n in plan.kept])

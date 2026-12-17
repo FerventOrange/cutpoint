@@ -557,6 +557,21 @@ def test_burned_in_captions_come_from_the_clips_subtitles_without_transcribing(
     assert res.warnings == []
 
 
+@pytest.mark.parametrize("loudnorm", [False, True], ids=["plain", "loudnorm"])
+def test_the_staged_join_never_takes_a_name_that_is_in_use(tmp_path, monkeypatch, loudnorm):
+    """``.final.stage.mp4`` is a name anyone may use in the project folder: main wrote over it
+    and then deleted it."""
+    clips_dir = tmp_path / "proj" / "clips"
+    clips_dir.mkdir(parents=True)
+    (clips_dir / "001_a.mp4").write_bytes(b"x")
+    (clips_dir / "001_a.srt").write_text("1\n00:00:00,500 --> 00:00:01,500\nhi\n", "utf-8")
+    mine = tmp_path / "proj" / ".final.stage.mp4"
+    mine.write_bytes(b"MINE, the user's file")
+    _captioned_assemble(monkeypatch, clips_dir, loudnorm)
+    assert mine.read_bytes() == b"MINE, the user's file"
+    assert [p.name for p in mine.parent.glob(".final*")] == [mine.name]  # its own one is gone
+
+
 def test_a_clip_without_subtitles_gets_no_captions_and_one_warning(tmp_path, monkeypatch):
     clips_dir = tmp_path / "proj" / "clips"
     clips_dir.mkdir(parents=True)

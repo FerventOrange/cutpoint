@@ -893,7 +893,7 @@ def test_clips_force_replaces_only_clips_of_the_old_manifest(monkeypatch, home, 
     ]
     assert (out / "001_a.mp4").read_bytes() == b"new"
     assert (out / "009_user.mp4").read_bytes() == b"old"
-    # no record says a .part.mp4 is Cutpoint's: it stays (planning.py still lists it, step 4)
+    # no record says a .part.mp4 is Cutpoint's: it stays
     assert (out / ".004_x.part.mp4").read_bytes() == b"old"
     assert "009_user.mp4" in _warnings(caplog)
 
@@ -910,15 +910,15 @@ def test_clips_force_without_a_readable_manifest_replaces_no_clip(
     if manifest is not None:  # #145: an unreadable manifest.json may not be cutpoint's
         before = _snapshot(out)
         assert cli.main(_argv("clips", project, "--force")) == 1
-        assert "manifest.json may not be one cutpoint wrote" in _errors(caplog)
+        assert "Cutpoint cannot tell that they are its own" in _errors(caplog)
         assert not exported
         assert _snapshot(out) == before
         (out / "manifest.json").rename(out / "manifest.mine.json")
         caplog.clear()
     before = _snapshot(out)
     assert cli.main(_argv("clips", project, "--force")) == 1
-    assert "001_a.mp4" in _errors(caplog)
-    assert "no readable manifest.json" in _errors(caplog)
+    assert "Cannot replace 001_a.mp4" in _errors(caplog)
+    assert "so it is yours" in _errors(caplog)
     assert not exported
     assert _snapshot(out) == before
     # moved out of the way: the new clip is written and every other file stays
@@ -951,6 +951,7 @@ def test_force_refuses_a_hand_added_clip_under_a_new_clips_name_before_exporting
         data = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         data["clips"] = [e for e in data["clips"] if e["file"] != "002_b.mp4"]
         (out / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+        stamp_manifest(out)  # as Cutpoint would have written it
         name, module = "002_b.mp4", extend
         argv = ["extend", str(project / "clips"), "--seconds", "1", "--no-speech-aware"]
         argv += ["--out", str(out), "--force"]
@@ -960,7 +961,7 @@ def test_force_refuses_a_hand_added_clip_under_a_new_clips_name_before_exporting
     assert cli.main(argv) == 1
     errors = _errors(caplog)
     assert name in errors
-    assert "does not list" in errors
+    assert "so it is yours" in errors
     assert "Move or rename" in errors
     assert not exported
     assert _snapshot(out) == before
@@ -1667,17 +1668,11 @@ def test_extend_names_a_clip_renamed_during_review(monkeypatch, home, caplog):
 
 @pytest.mark.parametrize("cmd", ["clips", "extend-out"])
 @pytest.mark.parametrize(
-    ("manifest", "why"),
-    [
-        ({"generator": "resolve", "clips": [{"file": "001_a.mp4"}]}, "its generator is 'resolve'"),
-        ({"name": "My app", "icons": []}, "it does not list clips as cutpoint does"),
-        ([1, 2], "it is not a clips manifest"),
-    ],
+    "manifest",
+    [{"generator": "resolve", "clips": [{"file": "001_a.mp4"}]}, {"name": "My app"}, [1, 2]],
     ids=["other-generator", "other-shape", "not-an-object"],
 )
-def test_force_refuses_a_manifest_cutpoint_did_not_write(
-    monkeypatch, home, caplog, cmd, manifest, why
-):
+def test_force_refuses_a_manifest_cutpoint_did_not_write(monkeypatch, home, caplog, cmd, manifest):
     project = _setup(home, monkeypatch)
     out = project / ("clips" if cmd == "clips" else "out")
     if cmd == "clips":  # the old clips stay: the manifest is checked before them
@@ -1692,8 +1687,10 @@ def test_force_refuses_a_manifest_cutpoint_did_not_write(
     monkeypatch.setattr(extend, "export_clip_checked", lambda *a, **_kw: exported.append(a))
     assert cli.main(argv) == 1
     errors = _errors(caplog)
-    assert f"{out / 'manifest.json'} may not be one cutpoint wrote ({why})" in errors
-    assert "Move or rename it" in errors
+    assert (
+        f"Cannot replace the clips in {out}: Cutpoint cannot tell that they are its own" in errors
+    )
+    assert "Rename the folder, or use --out with a new one" in errors
     assert not exported
     assert _snapshot(out) == before
     assert sorted(p.name for p in project.iterdir() if p.name.startswith(".")) == []

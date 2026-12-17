@@ -134,7 +134,7 @@ def test_the_set_of_new_names_is_not_built_again_for_each_entry(tmp_path, monkey
 def test_a_folder_named_manifest_json_stops_the_run(project, encoded):
     mine = write(project / "clips" / "manifest.json" / "mine.txt", "mine")
     encoded.on_call = lambda _b: pytest.fail("nothing may be exported")
-    with pytest.raises(FileExistsError, match=r"manifest\.json may not be one cutpoint wrote"):
+    with pytest.raises(FileExistsError, match=NOT_OURS):
         _clips(project)
     assert mine.read_text(encoding="utf-8") == "mine"
 
@@ -147,7 +147,8 @@ def test_a_folder_in_another_case_stops_the_run(project, blind, encoded, monkeyp
     blind(out)
     if known:
         monkeypatch.setattr(config, "folds_case", lambda _folder: True)
-    with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} in"):
+    # the file system finds it under the run's spelling, which is named
+    with pytest.raises(FileExistsError, match=rf"(?i)Cannot replace {re.escape(name)} in"):
         _clips(project)
     assert encoded.names == []
     assert (out / name / "mine.txt").read_text(encoding="utf-8") == "mine"
@@ -345,11 +346,15 @@ def test_a_refused_file_with_a_listed_name_stops_the_next_run_too(project, encod
 
     encoded.names.clear()
     _once(encoded, swap)
-    for _ in range(3):
+    for _ in range(1 if name.endswith(".srt") else 3):
         with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} .*Move"):
             _clips(project)
         assert mine.read_text(encoding="utf-8") == "something of mine"
     assert encoded.names == ["001_a.mp4"]
+    if name.endswith(".srt"):  # kept, and the clip gets no subtitles (design section 5)
+        _srt_of_mine_kept(out, name, lambda: _clips(project))
+        assert encoded.names == ["001_a.mp4"]  # nothing encoded again
+        return
     if then == "deleted":
         mine.unlink()
     else:
@@ -374,6 +379,10 @@ def test_a_refused_file_edited_in_place_stays_refused(project, encoded, name):
     with pytest.raises(FileExistsError):
         _clips(project)
     write(mine, "something of mine, edited and longer")
+    if name.endswith(".srt"):  # kept, and the clip gets no subtitles (design section 5)
+        _clips(project)
+        assert mine.read_text(encoding="utf-8") == "something of mine, edited and longer"
+        return
     for _ in range(2):
         with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} .*Move"):
             _clips(project)
@@ -428,6 +437,16 @@ def _entries(out: Path) -> list[str]:
     return [e["file"] for e in json.loads((out / "manifest.json").read_bytes())["clips"]]
 
 
+def _srt_of_mine_kept(two: Path, name: str, run) -> None:
+    """The user's ``.srt`` at a clip's subtitles: the next run keeps it and writes that clip
+    without subtitles (design section 5), each clip encoded once."""
+    run()
+    assert (two / name).read_text(encoding="utf-8") == "something of mine"
+    entry = next(e for e in json.loads((two / "manifest.json").read_bytes())["clips"]
+                 if e["file"] == name.replace(".srt", ".mp4"))  # fmt: skip
+    assert "srt" not in entry and "srt_stamp" not in entry
+
+
 def _interrupt(_bound) -> None:
     raise KeyboardInterrupt
 
@@ -439,10 +458,14 @@ def test_once_the_file_is_moved_no_clip_is_lost_or_encoded_again(project, encode
         _other_clips(project)
         encoded.names.clear()
     _once(encoded, lambda: _put(two / name))
-    for _ in range(2):
+    for _ in range(1 if name.endswith(".srt") else 2):
         with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} .*Move"):
             BOTH[run](project)
         assert (two / name).read_text(encoding="utf-8") == "something of mine"
+    if name.endswith(".srt"):
+        _srt_of_mine_kept(two, name, lambda: BOTH[run](project))
+        assert encoded.names == ["001_a.mp4", "002_b.mp4"]
+        return
     (two / name).rename(project / "moved")
     BOTH[run](project)
     assert encoded.names == ["001_a.mp4", "002_b.mp4"]
@@ -603,17 +626,17 @@ def test_a_run_that_leaves_the_refused_file_alone_is_not_stopped(project, encode
     assert _entries(out) == ["001_a.mp4", "002_b.mp4"]
 
 
-def test_a_run_that_would_remove_the_refused_file_is_stopped(project, encoded, two):
-    """Its name is listed, so a run without that clip removes it."""
+def test_a_run_without_the_clip_keeps_the_refused_file(project, encoded, two, caplog):
+    """Its name is listed, but it is not as recorded: the user's, kept with the warning."""
     mine = two / "002_b.mp4"
     _once(encoded, lambda: _put(mine))
     with pytest.raises(FileExistsError):
         _clips(project)
     _moments(project, "a")
-    with pytest.raises(FileExistsError, match=r"Cannot replace 002_b\.mp4 .*Move"):
-        _clips(project)
+    _clips(project)
     assert mine.read_text(encoding="utf-8") == "something of mine"
-    assert (folders.resume_path(two) / "002_b.mp4").is_file()
+    assert "Kept 002_b.mp4 in" in caplog.text and "so they are yours" in caplog.text
+    assert _entries(two) == ["001_a.mp4"]
 
 
 def test_a_drive_root_has_no_refused_names():
@@ -727,6 +750,10 @@ def test_a_file_swapped_during_a_stopped_run_stops_the_next_ones(
         _other_clips(project)
         encoded.names.clear()
     _stopped(encoded, lambda: BOTH[run](project), stop, after, lambda: _put(two / name))
+    if name.endswith(".srt"):
+        _srt_of_mine_kept(two, name, lambda: BOTH[run](project))
+        assert encoded.names == ["001_a.mp4", "002_b.mp4"]  # each clip once
+        return
     for _ in range(2):
         with pytest.raises(FileExistsError, match=rf"Cannot replace {re.escape(name)} .*Move"):
             BOTH[run](project)
@@ -790,14 +817,14 @@ def test_a_run_stopped_before_its_first_clip_keeps_the_older_finished_clips(
 
 @pytest.mark.parametrize("stop", STOPS)
 def test_a_stopped_run_with_another_plan_passes_the_name_on(project, encoded, two, stop):
-    mine = two / "001_a.srt"
+    mine = two / "001_a.mp4"
     _stopped(encoded, lambda: _clips(project), stop, 0, lambda: _put(mine))
     mine.rename(project / "moved")
     _moments(project, "b")
     _stopped(encoded, lambda: _clips(project), stop)
     (project / "moved").rename(mine)
     _moments(project, "a", "b")
-    with pytest.raises(FileExistsError, match=r"Cannot replace 001_a\.srt .*Move"):
+    with pytest.raises(FileExistsError, match=r"Cannot replace 001_a\.mp4 .*Move"):
         _clips(project)
     assert mine.read_text(encoding="utf-8") == "something of mine"
 
@@ -821,16 +848,19 @@ def test_a_manifest_edited_during_a_stopped_run_stops_the_next_one(
 
 @pytest.mark.parametrize("stop", STOPS)
 def test_a_folder_of_clips_put_there_during_a_stopped_run_is_kept(project, encoded, stop):
-    """With a manifest.json of cutpoint's, its clips would pass for this folder's."""
+    """Copied in with new times, its manifest.json is not as recorded: nothing there is
+    provably Cutpoint's. (A copy that keeps the times, cp -p, is Cutpoint's by the rule.)"""
     out = project / "clips"
     write(out / "notes.txt", "notes")
 
     def put():
         write(out / "009_z.mp4", "mine")
         _listed(out, "009_z.mp4")
+        manifest = out / "manifest.json"
+        os.utime(manifest, ns=(0, manifest.stat().st_mtime_ns + 6_000_000_000))
 
     _stopped(encoded, lambda: _clips(project), stop, 0, put)
-    with pytest.raises(FileExistsError, match=r"Cannot replace manifest\.json .*Move"):
+    with pytest.raises(FileExistsError, match=NOT_OURS):
         _clips(project)
     (out / "manifest.json").rename(project / "moved")
     _clips(project)

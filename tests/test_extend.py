@@ -9,12 +9,15 @@ from pathlib import Path
 
 import pytest
 
+import test_case_blind_folder
 from conftest import media_info, remap, stamp_manifest, write
 from cutpoint import cache, extend, jsonout, planning, runstate, sources, srt
 from cutpoint.boundaries import SpeechSettings
 from cutpoint.planning import Padding
 
 FMT = {"width": 1920, "height": 1080, "fps": 30, "vertical": False}
+
+blind = test_case_blind_folder.blind  # finds a name in any case, as a folder that folds it
 
 
 @pytest.fixture
@@ -345,20 +348,20 @@ def test_extend_out_force_removes_a_listed_clip_it_does_not_re_export_and_its_sr
 
 @pytest.mark.parametrize("where", ["in-place", "other-out"])
 def test_extend_without_a_transcript_removes_the_listed_srt_renamed_in_case(
-    tmp_path, monkeypatch, reads, where, case_insensitive
+    tmp_path, monkeypatch, reads, where, blind
 ):
     """The listed 001_a.srt (in place) or 001_a.mp4 and .srt (in out) were renamed to 001_A
     during review. 001_a.mp4 is written again with no transcript: its old .srt must go, not
     stay unlisted with the old timing."""
     clips = _srt_clips(tmp_path)
-    case_insensitive(clips)
+    blind(clips)
     if where == "in-place":
         out = clips
         stamp_manifest(out)  # as Cutpoint wrote it
         (clips / "001_a.srt").rename(clips / "001_A.srt")
     else:
         out = tmp_path / "proj" / "ext"
-        case_insensitive(out)
+        blind(out)
         write(out / "001_a.mp4", "old")
         write(out / "001_a.srt", "old")
         write(out / "manifest.json", (clips / "manifest.json").read_text(encoding="utf-8"))
@@ -374,12 +377,12 @@ def test_extend_without_a_transcript_removes_the_listed_srt_renamed_in_case(
 
 
 def test_extend_in_place_keeps_a_clip_renamed_in_case_only_and_its_srt(
-    tmp_path, monkeypatch, reads, caplog, case_insensitive
+    tmp_path, monkeypatch, reads, caplog, blind
 ):
     """The manifest lists 002_Joke; review renamed it 002_joke. It has no entry, so it is not
     re-exported, and the listed name must not remove it on a case-insensitive file system."""
     clips = _srt_clips(tmp_path)
-    case_insensitive(clips)
+    blind(clips)
     write(clips / "002_joke.mp4", "renamed")
     write(clips / "002_joke.srt", "renamed subs")
     data = json.loads((clips / "manifest.json").read_text(encoding="utf-8"))

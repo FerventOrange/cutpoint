@@ -17,11 +17,14 @@ from pathlib import Path
 
 import pytest
 
+import test_case_blind_folder
 from conftest import media_info, write
 from cutpoint import clips, config, folders, planning, reset_state, sources, srt
 from export_helpers import install_fake_export
 
 WORDS = [{"start": 101.0, "end": 101.4, "word": "hello"}]
+
+blind = test_case_blind_folder.blind  # finds a name in any case, as a folder that folds it
 
 
 def _case_sensitive(folder: Path) -> bool:
@@ -353,7 +356,7 @@ def test_clips_force_on_a_case_sensitive_folder_keeps_the_other_spelling(
     assert (out / "001_a.mp4").read_bytes() == b"old"
 
 
-def test_clips_force_pairs_a_listed_srt_renamed_in_case(home, monkeypatch, case_insensitive):
+def test_clips_force_pairs_a_listed_srt_renamed_in_case(home, monkeypatch, blind):
     """The #256 pairing pass, now also outside Windows: review renamed 001_a.srt to 001_A.srt
     and the run replaces 001_a.mp4 without a transcript, so the old .srt goes too."""
     project, seg, out = _project(home)
@@ -362,7 +365,7 @@ def test_clips_force_pairs_a_listed_srt_renamed_in_case(home, monkeypatch, case_
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
     clips.export_clips(project, selection=clips.Selection(segments=seg))
     (out / "001_a.srt").rename(out / "001_A.srt")
-    case_insensitive(out)
+    blind(out)
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)
 
     clips.export_clips(project, selection=clips.Selection(segments=seg), force=True)

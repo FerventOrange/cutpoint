@@ -1,0 +1,1 @@
+`clips --force` and `extend` keep a clip you trimmed, replaced or renamed, and your edited subtitles, instead of replacing them; they stop before encoding only when a new clip needs that name (#0000).

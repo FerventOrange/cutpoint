@@ -1591,7 +1591,9 @@ def _write_mp4(clips_dir: Path, files: list[Path], out: Path, join: JoinOptions)
         limit = join.loudnorm or join.compress_peaks != "off"
         # Written to a temporary name: final.mp4 only appears once complete.
         with folders.atomic_output(out) as part:
-            stage = out.with_name(f".{out.stem}.stage.mp4") if (limit or join.captions) else part
+            # never over a file of that name: the project folder holds the user's files too
+            staged = limit or join.captions
+            stage = folders.new_temp(out.parent, f".{out.stem}", ".stage.mp4") if staged else part
             try:
                 used_fade = _join(files, infos, clips_dir, stage, join, peaks=peaks, kinds=kinds)
                 captions = _captions(clips_dir, files, infos, used_fade) if join.captions else None
