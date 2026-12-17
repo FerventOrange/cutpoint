@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -18,10 +19,11 @@ import pytest
 
 import test_case_blind_folder
 from conftest import write
-from cutpoint import clips, config, extend, folders, planning
+from cutpoint import clips, config, extend, folders, planning, sources
 from export_helpers import install_fake_export
 from test_case_blind_folder import (
     RUNS,
+    WORDS,
     _clips,
     _files,
     _listed,
@@ -152,6 +154,85 @@ def test_a_folder_in_another_unicode_form_stops_the_run(tmp_path, blind, suffix)
     with pytest.raises(FileExistsError) as err:
         planning.check_unlisted_clips(out, [f"{nfc}.mp4"], [f"{nfc}.mp4"])
     assert f"Cannot replace {nfd}{suffix} in" in str(err.value)
+
+
+def test_clips_force_ignores_a_folder_named_like_the_srt_of_a_clip_without_a_transcript(
+    project, encoded, monkeypatch
+):
+    """Cannot replace 001_a.srt stopped the run although no .srt is written for the clip (#1964)."""
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)
+    out = _old_clips(project)
+    write(out / "001_a.srt" / "mine.txt", "mine")
+    _clips(project)
+    assert (out / "001_a.srt" / "mine.txt").read_text(encoding="utf-8") == "mine"
+    assert (out / "001_a.mp4").read_bytes() == b"new"
+    assert "srt" not in json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"][0]
+    _no_leftovers(project)
+
+
+def test_clips_force_with_a_partial_transcript_checks_only_the_clips_that_get_an_srt(
+    project, encoded, monkeypatch
+):
+    """Two clips, only the first with a transcript: a folder named like the first's .srt still
+    stops the run, one named like the second's does not."""
+    src = project / "src.mp4"
+    other = write(project / "src2.mp4", b"x")
+    moments = [
+        {"source": str(src), "start": 100.0, "end": 104.0, "label": "a"},
+        {"source": str(other), "start": 100.0, "end": 104.0, "label": "b"},
+    ]
+    write(project / "seg.json", json.dumps(moments))
+    monkeypatch.setattr(
+        sources, "source_words", lambda s, _lang=None: WORDS if Path(s) == src else None
+    )
+    out = project / "clips"
+    write(out / "001_a.srt" / "mine.txt", "mine")
+    encoded.on_call = lambda _b: pytest.fail("nothing may be exported")
+    with pytest.raises(FileExistsError, match=r"Cannot replace 001_a\.srt in"):
+        _clips(project)
+    (out / "001_a.srt" / "mine.txt").unlink()
+    (out / "001_a.srt").rmdir()
+    write(out / "002_b.srt" / "mine.txt", "mine")
+    encoded.on_call = None
+    _clips(project)
+    assert (out / "002_b.srt" / "mine.txt").read_text(encoding="utf-8") == "mine"
+    assert sorted(p.name for p in out.iterdir()) == [
+        "001_a.mp4",
+        "001_a.srt",
+        "002_b.mp4",
+        "002_b.srt",
+        "manifest.json",
+    ]
+    _no_leftovers(project)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows locks a folder that is open")
+def test_clips_force_with_the_clips_folder_open_elsewhere_names_it_and_stops(project, encoded):
+    """Another program holding the clips folder stopped the run with a raw [WinError 32] (#1961)."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    out = _old_clips(project)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    # read access, shared with nobody, as a program holding the folder open has it
+    handle = kernel.CreateFileW(str(out), 0x80000000, 0, None, 3, 0x02000000, None)
+    assert handle not in (None, wintypes.HANDLE(-1).value)
+    encoded.on_call = lambda _b: pytest.fail("nothing may be exported")
+    try:
+        with pytest.raises(PermissionError) as err:
+            _clips(project)
+    finally:
+        kernel.CloseHandle(handle)
+    assert str(out) in str(err.value)
+    assert "open in another program" in str(err.value) and "Close it and re-run" in str(err.value)
+    assert "WinError" not in str(err.value)
+    assert (out / "002_b.mp4").read_text(encoding="utf-8") == "old"
+    _no_leftovers(project)
+    encoded.on_call = None
+    _clips(project)  # closed: the same command goes on
+    assert (out / "001_a.mp4").read_bytes() == b"new"
 
 
 def test_a_folder_with_another_name_is_left_alone(project, encoded):

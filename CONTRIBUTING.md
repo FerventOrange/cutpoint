@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, fixes, docs and focused features are welcome.
 
 ## Set up
 
-Requirements: Python 3.13 (a uv-managed one, not the Microsoft Store build), [uv](https://docs.astral.sh/uv/), ffmpeg 6.1 or newer. A GPU is not needed for the
+Requirements: Python 3.13 (a uv-managed one, not the Microsoft Store build), [uv](https://docs.astral.sh/uv/), ffmpeg (`uv run cutpoint setup --only ffmpeg` gets the build CI tests with; 6.1 or newer works). A GPU is not needed for the
 tests.
 
 ```powershell
@@ -64,7 +64,7 @@ harness is in `tests/js`). Older Node, such as 20, is not supported, even where 
 
 Add tests only for cases that deserve them: logic that is valuable and easy to get wrong. Tests
 must not need models, a GPU or real footage; build small synthetic inputs instead. Tests that need
-ffmpeg skip themselves when Cutpoint cannot find it (`PATH`, `CUTPOINT_FFMPEG`, the WinGet folders).
+ffmpeg skip themselves when Cutpoint cannot find it (`CUTPOINT_FFMPEG`, the tested build, `PATH`, the WinGet folders).
 
 - Test behaviour the pipeline (analyze -> clips -> assemble, mix -> director -> qa -> repair ->
   render, stitch) or an agent depends on: outputs, `--json` shapes, exit codes, file layout. Not
@@ -92,6 +92,13 @@ ffmpeg skip themselves when Cutpoint cannot find it (`PATH`, `CUTPOINT_FFMPEG`, 
   this repository include `feat`, `fix`, `docs`, `chore`, `refactor`, `test`.
 - Keep a pull request to one topic. Describe what changed and how you checked it.
 - Update the docs in `docs/` when behaviour changes. Only document what the code does.
+- A user-facing change adds one fragment file to `changelog.d/`, never a line to `CHANGELOG.md`
+  (two pull requests then never edit the same file). Name it `<issue or PR number>.<type>.md`
+  with `<type>` one of `added`, `changed`, `fixed`, `removed` or `security`, for example
+  `1975.fixed.md`. It holds one line
+  in the style of `CHANGELOG.md`, without the leading `- `: the effect for the user, and the
+  number as `(#1975)`. `python scripts/changelog.py --check` validates the fragments; a test does
+  the same in CI. Lines already in `[Unreleased]` stay where they are.
 - A pull request that changes scoring, ranking or footage detection reports its delta on the
   cross-category benchmark (`scripts/bench.py`, see [docs/workflows/benchmark.md](docs/workflows/benchmark.md)):
   the per-bucket deltas and the gate verdict against a baseline of the same edition.
@@ -126,7 +133,10 @@ skill names exists.
 
 ## Releasing
 
-1. Bump `version` in `pyproject.toml` and add a `CHANGELOG.md` entry for it.
+1. Bump `version` in `pyproject.toml`. Run `python scripts/changelog.py`: it appends the
+   `changelog.d/` fragments to `[Unreleased]` in `CHANGELOG.md` and deletes them. Then turn
+   `## [Unreleased]` into the `## [X.Y.Z] - date` entry (add its compare link at the bottom) and
+   put an empty `## [Unreleased]` above it.
 2. Set `CUTPOINT_VERSION_DEFAULT` to the new version in `install.sh` and `install.ps1`.
 3. Merge the pull request.
 4. Create a GitHub release with tag `X.Y.Z` (no `v` prefix) and the CHANGELOG notes.
@@ -148,6 +158,19 @@ only, never to PyPI. It also stamps and checksums the installers and uploads the
 workflow artifact only, not to a release. One-time setup first: add a pending trusted publisher on test.pypi.org for
 project `cutpoint` (owner `FerventOrange`, repository `cutpoint`, workflow `release.yml`,
 environment `testpypi`), and create a `testpypi` environment in the repository settings.
+
+## Changing the ffmpeg build
+
+`src/cutpoint/ffmpeg_build.py` pins one build per system. `cutpoint setup --only ffmpeg` installs it
+for users, and CI installs it the same way and runs the tests with it. To change it:
+
+1. Take a build from a place that keeps its files: gyan.dev's GitHub releases do, BtbN's daily
+   builds are deleted. Mirror a BtbN build in a new `ffmpeg-<version>` release here, together with
+   its complete source (ffmpeg, the build scripts and every library built in): it is GPL software.
+2. Change its entry in `BUILDS`: `url`, `size`, `sha256`, and `version`, the word after
+   `ffmpeg version` in the output of `ffmpeg -version`.
+3. For Linux x64, set the same URL and SHA256 in the `Dockerfile` (CI checks that they match).
+4. Check that CI passes, and that an NVIDIA, an AMD and a CPU export work where you can.
 
 ## The aesthetic head file
 

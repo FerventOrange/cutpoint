@@ -173,6 +173,8 @@ class ClipSubtitles:
     ``language``: the transcript language, as in :func:`words_lookup`.
     ``folder``: the clips folder the keys of ``protected`` were made for (default: the
     folder each clip is written to).
+    ``words``: the :func:`words_lookup` to use (default: a new one of ``language``), so a run
+    that asked it before shares its answers.
     """
 
     def __init__(
@@ -180,8 +182,9 @@ class ClipSubtitles:
         protected: set[str] | None = None,
         language: str | None = None,
         folder: Path | None = None,
+        words: Callable[[str], list[dict[str, Any]] | None] | None = None,
     ) -> None:
-        self.words = words_lookup(language)
+        self.words = words if words is not None else words_lookup(language)
         self.protected = protected or set()
         self.folder = folder
         self.no_words: list[str] = []

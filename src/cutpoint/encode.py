@@ -970,17 +970,21 @@ def _source_audio(
     audio_fade: float,
     peaks: str,
     tracks: tuple[int, ...] | None = None,
+    *,
+    input_idx: int = 0,
+    digits: int = 3,
 ) -> tuple[list[str], str]:
     """The input arguments and the audio graph of a clip with the source's audio, of ``tracks``
-    (None: all it mixes)."""
+    (None: all it mixes). A 360 render reads the audio after its video inputs: ``input_idx`` is
+    the place of the first input given here, ``digits`` the decimals of its seek."""
     dur = end - start
     audio = None if info.audio_duration is None else min(end, info.audio_duration) - start
     # several tracks are summed (e.g. ShadowPlay game + mic), duplicates left out, each on the
     # clock first so a track that starts later keeps its delay (mix_head, #1724)
     if tracks is None:
         tracks = _clip_tracks(src, info, start, end)
-    af = f"{mix_head(tracks)}{_audio_chain(dur, audio_fade, audio, peaks)}[a]"
-    return ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(src)], af
+    af = f"{mix_head(tracks, input_idx)}{_audio_chain(dur, audio_fade, audio, peaks)}[a]"
+    return ["-ss", f"{start:.{digits}f}", "-t", f"{dur:.3f}", "-i", str(src)], af
 
 
 def _clip_tracks(src: Path, info: MediaInfo, start: float, end: float) -> tuple[int, ...]:
@@ -998,15 +1002,27 @@ def _known_tracks(src: Path, tracks: tuple[int, ...]) -> tuple[int, ...]:
 
 
 def _heard(
-    src: Path, info: MediaInfo, start: float, end: float, audio_fade: float, peaks: str
+    src: Path,
+    info: MediaInfo,
+    start: float,
+    end: float,
+    audio_fade: float,
+    peaks: str,
+    *,
+    digits: int = 3,
+    video: bool = True,
 ) -> bool:
     """Whether a clip may have sound in its range. Each track is read on its own, as ffmpeg fails
     on all of them when it cannot read one. Not looked for (True) in an MPEG-TS/PS with several
-    tracks: ffmpeg places a track read alone elsewhere in such a file."""
+    tracks: ffmpeg places a track read alone elsewhere in such a file. ``digits`` as in
+    :func:`_source_audio`, ``video`` as in :func:`has_sound`."""
     if info.audio_streams > 1 and ts_clock(info):
         return True
     return any(
-        has_sound(*_source_audio(src, info, start, end, audio_fade, peaks, (i,)), video=True)
+        has_sound(
+            *_source_audio(src, info, start, end, audio_fade, peaks, (i,), digits=digits),
+            video=video,
+        )
         for i in _clip_tracks(src, info, start, end)
     )
 

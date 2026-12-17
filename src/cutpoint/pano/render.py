@@ -67,20 +67,18 @@ import numpy as np
 from cutpoint import cache, folders, jsonout, state
 from cutpoint.dsp import gauss_smooth
 from cutpoint.encode import (
-    A_FMT,
     BT709_TAGS,
-    CLIP_LIMIT_DB,
     CLIP_SHORT_S,
     PEAK_TAG,
     SILENCE,
     ClipSound,
     Grade,
-    audio_fade_filter,
+    _audio_chain,
+    _clip_tracks,
+    _heard,
+    _source_audio,
     bt709_filter,
     edge_keyframes,
-    has_sound,
-    has_soxr,
-    limiter_chain,
     video_complete,
     warn_if_unread,
 )
@@ -88,6 +86,7 @@ from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
     READ_ERROR_RE,
     HwDecoder,
+    MediaInfo,
     VideoEncoder,
     encode_with_fallback,
     gpu_chain,
@@ -436,8 +435,9 @@ def render_segment(
 ) -> dict[str, Any]:
     """Render ``[start, end]`` of ``clip`` along ``path`` into ``out``; ``grade`` grades it
     after the BT.709 conversion, and ``peaks`` (:meth:`~cutpoint.encode.PeakPlan.filter`)
-    compresses and levels the audio before the fade, as in a flat export. A source without
-    audio, or without any in the span (#1955), gets silence.
+    compresses and levels the audio before the fade, as in a flat export. The audio is the mix
+    a flat export of the span has (#1931). A source without audio, or without any in the span
+    (#1955), gets silence.
 
     Unlevelled sources are levelled with :func:`clip_orientation`, or with
     :func:`upright_orientation` when the path's ``level`` is :data:`UPRIGHT` (a
@@ -460,8 +460,6 @@ def render_segment(
     Raises:
         FFmpegError: If ffmpeg fails with and without GPU decoding.
     """
-    from cutpoint.config import remap_source  # noqa: PLC0415
-
     src = src or resolve_source(clip)
     cmd_every = int(cmd_every or pano_cmd_every())
     # Start on a frame, so the audio seek matches the first video frame.
@@ -486,10 +484,10 @@ def render_segment(
     el = time.perf_counter() - t0
     read_err = _read_error(text, got, start, end, out.name, [clip.source, *src.inputs])
     if runs.sound.silent:
-        heard = probe(remap_source(clip.source))
+        read, info, *_ = runs.span
         last = read_err["end"] if read_err else end
-        tracks = (0,) if heard.audio_streams else ()
-        warn_if_unread(out.name, Path(clip.source), heard, start, last, tracks)
+        tracks = _clip_tracks(read, info, start, last)
+        warn_if_unread(out.name, Path(clip.source), info, start, last, tracks)
     if runs.prog is not None:
         runs.prog.done()
     return {
@@ -604,12 +602,8 @@ def _ffmpeg_runs(
         v360_in = f"input=dfisheye:ih_fov={G.DFISHEYE_FOV:g}:iv_fov={G.DFISHEYE_FOV:g}"
     else:
         v360_in = "input=equirect"
-    info = probe(remap_source(clip.source))
-    audio_end = info.audio_duration
-    audio = None if audio_end is None else min(end, audio_end) - start
-    limiter = "," + limiter_chain(CLIP_LIMIT_DB, has_soxr()) if peaks else ""
-    a_fmt = A_FMT + peaks + audio_fade_filter(dur, audio_fade, audio) + limiter
-    silent_fmt = A_FMT + peaks + audio_fade_filter(dur, audio_fade) + limiter
+    read = remap_source(clip.source)
+    info = probe(read)
     # HDR / BT.2020 footage is converted to SDR Rec.709 before the 8-bit format (#289), BT.601
     # to BT.709 and untagged HD tagged bt709 (#290), as in a flat export. Insta360 X3 files are
     # tagged BT.709 (full range), so for them nothing changes.
@@ -633,12 +627,11 @@ def _ffmpeg_runs(
     # only 8-bit H.264 without a display rotation (see gpu_pass_for) is decoded on a VAAPI GPU.
     decs = {gpu_pass_for(remap_source(inp)) for inp in src.inputs}
     return _Runs(
-        clip=clip,
         src=src,
         seek=["-ss", f"{start:.6f}", "-t", f"{dur:.3f}"],
         body=body,
-        a_fmt=a_fmt,
-        silent_fmt=silent_fmt,
+        span=(read, info, start, end, audio_fade, peaks),
+        silent_fmt=_audio_chain(dur, audio_fade, None, peaks),
         sound=ClipSound(info.audio_streams == 0),
         peaked=bool(peaks),
         bt709=bool(color),
@@ -652,15 +645,15 @@ def _ffmpeg_runs(
 class _Runs:
     """The ffmpeg runs of one :func:`render_segment`: the command line per encoder and
     decoder, and the decoder fallback. ``hw`` is the GPU decoder still tried (None after it
-    failed once: every later run decodes on the CPU); ``a_fmt`` and ``silent_fmt`` are the
-    audio filters of the clip's sound and of silence, ``sound`` says which is used; ``name``
-    names the output in the fallback's WARNING; ``prog`` gets each run's progress."""
+    failed once: every later run decodes on the CPU); ``span`` is the clip's sound (the first
+    arguments of :func:`~cutpoint.encode._source_audio`), ``silent_fmt`` the audio filters of
+    silence, ``sound`` says which is used; ``name`` names the output in the fallback's WARNING;
+    ``prog`` gets each run's progress."""
 
-    clip: X3Clip
     src: RenderSource
     seek: list[str]
     body: str
-    a_fmt: str
+    span: tuple[Path, MediaInfo, float, float, float, str]
     silent_fmt: str
     sound: ClipSound
     peaked: bool
@@ -699,8 +692,8 @@ class _Runs:
             af = f"[{len(self.src.inputs)}:a]{self.silent_fmt}[a]"
             args += ["-f", "lavfi", "-t", f"{self.dur:.3f}", "-i", SILENCE]
         else:
-            af = f"[{len(self.src.inputs)}:a:0]{self.a_fmt}[a]"
-            args += [*self.seek, "-i", str(remap_source(self.clip.source))]
+            inputs, af = _source_audio(*self.span, input_idx=len(self.src.inputs), digits=6)
+            args += inputs
         return [
             *args,
             "-filter_complex",
@@ -736,10 +729,7 @@ class _Runs:
 
     def heard(self) -> bool:
         """Whether the clip has any sound in the span."""
-        from cutpoint.config import remap_source  # noqa: PLC0415
-
-        inputs = [*self.seek, "-i", str(remap_source(self.clip.source))]
-        return has_sound(inputs, f"[0:a:0]{self.a_fmt}[a]")
+        return _heard(*self.span, digits=6, video=False)  # the audio has an input of its own
 
     def run_one(self, enc: VideoEncoder, dec: HwDecoder | None, dst: Path) -> str:
         # inside the decoder and encoder fallbacks: empty audio is not their failure

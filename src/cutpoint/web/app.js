@@ -5039,7 +5039,7 @@ const dismissedModels = () => {
   return Array.isArray(kept) ? kept : []; // an older or odd value: nothing dismissed
 };
 
-/** Ask the server which model files the install lacks (once per page load and after a download job); the banner shows them unless each was dismissed (a new one shows it again; a shorter list stays hidden). Never throws. */
+/** Ask the server which files (models, the tested ffmpeg) the install lacks (once per page load and after a download job); the banner shows them unless each was dismissed (a new one shows it again; a shorter list stays hidden). Never throws. */
 async function checkModels() {
   let models = [];
   try {
@@ -5068,7 +5068,7 @@ async function downloadModels() {
   if (!todo.length) return;
   const total = todo.reduce((n, m) => n + (m.size_bytes ?? 0), 0);
   const ok = await confirmAction(
-    'Download model files?',
+    'Download these files?',
     `Cutpoint will run ${todo.map((m) => m.command).join(' and ')}: ${todo.map((m) => m.name).join(', ')}${total ? `, about ${sizeText(total)} in all` : ''}. It runs as a job; you can stop it from Jobs.`,
     'Download',
     false,
@@ -5084,7 +5084,7 @@ async function downloadModels() {
     $('#modelsStatus').textContent = '';
     return fail(e);
   }
-  $('#modelsStatus').textContent = 'Downloading model files. Progress is in Jobs.';
+  $('#modelsStatus').textContent = 'Downloading. Progress is in Jobs.';
   pollJobs();
 }
 
