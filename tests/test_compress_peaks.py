@@ -328,18 +328,37 @@ def test_clips_peak_filters_measure_each_span_with_the_export_tracks(monkeypatch
             )
 
     got, makeup = clips.peak_filters([Plan(10.0), Plan(50.0, pano=True)], "light")
-    # the 360 clip is measured on its first track only (all the 360 exporter maps); each clip
-    # again through its compressor for the makeup
+    # the 360 clip has every track too (#1931); each clip again through its compressor for the
+    # makeup
     assert sorted(seen) == [
-        ("s.mp4", 1, 50.0, 5.0, False),
-        ("s.mp4", 1, 50.0, 5.0, True),
         ("s.mp4", 2, 10.0, 5.0, False),
         ("s.mp4", 2, 10.0, 5.0, True),
+        ("s.mp4", 2, 50.0, 5.0, False),
+        ("s.mp4", 2, 50.0, 5.0, True),
     ]
     assert all("acompressor" in g for g in got)
     assert makeup[0] == pytest.approx(3.0, abs=0.25) and makeup[1] == pytest.approx(3.0, abs=0.25)
     assert got[0].endswith(f",volume={makeup[0]:.2f}dB")
     assert clips.peak_filters([Plan(10.0)], "off") == ([""], [None])
+
+
+@needs_ffmpeg
+def test_a_360_clip_gets_the_peak_filter_of_a_flat_one(tmp_path):
+    """It has the same mix (#1931): the threshold of a quiet first track alone squashed it."""
+    src = tmp_path / "s.mov"
+    tracks = ["sine=f=440:d=6,volume=-20dB", "anoisesrc=d=6:a=0.5:seed=1"]
+    args = [a for t in ("testsrc=size=64x48:rate=25:duration=6", *tracks) for a in ("-i", t)]
+    args = [a for i in range(0, 6, 2) for a in ("-f", "lavfi", *args[i : i + 2])]
+    args += ["-map", "0", "-map", "1", "-map", "2", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"]
+    ffmpeg_utils.run(["ffmpeg", "-v", "error", *args, str(src)])
+    info = ffmpeg_utils.probe(src)
+
+    def peaks(pano):
+        plan = SimpleNamespace(src=src, info=info, start=1.0, end=5.0, pano=pano)
+        return clips.peak_filters([plan], "light")
+
+    assert "acompressor" in peaks(True)[0][0]
+    assert peaks(True) == peaks(False)
 
 
 def test_manifest_records_the_makeup_of_compressed_clips_only():
