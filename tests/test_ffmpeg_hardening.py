@@ -139,6 +139,28 @@ def test_spawn_isolates_and_registers_the_child(monkeypatch) -> None:
     assert len(made) == 2  # a cancelled scope starts no child
 
 
+@pytest.mark.parametrize("isolate", [True, False])
+@pytest.mark.parametrize("low", [True, False])
+def test_spawn_lowers_the_priority_only_in_a_scope_that_asks_for_it(monkeypatch, low, isolate):
+    made = []
+
+    def popen(cmd, **kw):
+        made.append(_Proc(cmd, **kw))
+        return made[-1]
+
+    monkeypatch.setattr(fu.subprocess, "Popen", popen)
+    monkeypatch.setattr(fu.procs, "kill_with_parent", lambda _proc: None)
+    monkeypatch.setattr(fu.procs.shutil, "which", lambda name: f"/usr/bin/{name}")
+    proc = fu._spawn(["ffmpeg"], fu.ChildScope(low_priority=low), isolate=isolate)
+    want = fu.procs.isolated_kwargs() if isolate else {}
+    if os.name == "nt" and low:
+        below = fu.subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        want["creationflags"] = want.get("creationflags", 0) | below
+    assert made == [proc] and proc.kwargs == want
+    nice = low and os.name != "nt"
+    assert proc.cmd == (["/usr/bin/nice", "-n", "10", "ffmpeg"] if nice else ["ffmpeg"])
+
+
 @pytest.mark.parametrize("step", ["job", "scope"])
 def test_spawn_stops_the_child_when_a_ctrl_c_hits_right_after_the_start(monkeypatch, step):
     """Review F1: a KeyboardInterrupt in the job-object or scope step stops the child (it is

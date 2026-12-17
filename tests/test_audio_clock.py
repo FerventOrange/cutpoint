@@ -658,7 +658,7 @@ def test_the_one_track_left_is_in_sync_and_on_the_clock_in_the_preview(left_out,
     from cutpoint.ui.media import proxy_args  # noqa: PLC0415 - the ui extra
 
     out, hi = tmp_path / "proxy.mp4", None if lo is None else 6.0
-    args = proxy_args(left_out(fmt), out, (1,), left_out=True, lo=lo, hi=hi)
+    args = proxy_args(left_out(fmt), out, (1,), left_out=(0,), lo=lo, hi=hi)
     subprocess.run([find_tool("ffmpeg"), *args[1:]], check=True)
 
     want = EVENT_S - (lo or 0.0)
@@ -676,7 +676,7 @@ def test_the_one_track_left_is_in_sync_and_on_the_clock_in_the_preview(left_out,
 def test_the_one_track_left_is_on_the_clock_in_the_waveform(left_out, fmt):
     src = left_out(fmt)
     args = envelope.ffmpeg_args(
-        str(src), (1,), video=ffmpeg_utils.ts_clock(probe(src)), left_out=True
+        str(src), (1,), video=ffmpeg_utils.ts_clock(probe(src)), left_out=(0,)
     )
     done = subprocess.run([find_tool("ffmpeg"), *args[1:]], capture_output=True, check=True)
     pcm = np.frombuffer(done.stdout, dtype="<i2").astype(np.float64)

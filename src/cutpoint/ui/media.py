@@ -31,6 +31,7 @@ from cutpoint.ffmpeg_utils import (
     child_scope,
     clocked_mix,
     grab_images,
+    left_out_args,
     probe,
     source_tracks,
     ts_clock,
@@ -103,7 +104,7 @@ def proxy_args(
     out: Path,
     tracks: Sequence[int],
     *,
-    left_out: bool = False,
+    left_out: Sequence[int] = (),
     encoder: VideoEncoder | None = None,
     color: str = "",
     lo: float | None = None,
@@ -111,8 +112,8 @@ def proxy_args(
 ) -> list[str]:
     """ffmpeg command for a 720p H.264/AAC preview. ``tracks``: the audio tracks to mix of a
     source with several, each on the container's clock first, so a track that starts later keeps
-    its delay (#1724); empty for a source with one audio track or none. ``left_out``: the source
-    has more tracks than these (:func:`~cutpoint.envelope.left_out_args`).
+    its delay (#1724); empty for a source with one audio track or none. ``left_out``: the other
+    tracks of the source (:func:`~cutpoint.ffmpeg_utils.left_out_args`).
 
     ``encoder``: a GPU encoder (NVENC, VAAPI or AMF), else libx264. Decoding stays on the CPU:
     ``-hwaccel cuda`` halved the CPU time but made the build two to three times slower on an RTX 3080.
@@ -139,7 +140,7 @@ def proxy_args(
     start = ["-ss", f"{lo:.3f}"] if lo is not None else []
     seconds = hi - (lo or 0.0) if hi is not None else None
     length = ["-t", f"{seconds:.3f}"] if seconds is not None else []
-    others = audio_envelope.left_out_args(seconds) if left_out else []
+    others = left_out_args(left_out, seconds)
     return [
         "ffmpeg", "-y", "-nostdin", "-v", "error", *start, "-i", str(real), *others,
         "-map", "0:V:0", *audio, "-vf", vf, *video,
@@ -147,6 +148,11 @@ def proxy_args(
         "-g", str(PROXY_GOP), "-fpsmax", str(PROXY_FPS_MAX),
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out),
     ]  # fmt: skip
+
+
+def _left_out(tracks: Sequence[int], streams: int) -> list[int]:
+    """The audio tracks of a source with ``streams`` that the mix of ``tracks`` leaves out."""
+    return [i for i in range(streams) if i not in tracks] if tracks else []
 
 
 def _tail(output: str, lines: int = 5) -> str:
@@ -301,7 +307,7 @@ class Media:
         # as is
         self.still_color: dict[str, str] = {}
         # the comparisons of audio tracks for whole proxies and envelopes (a window has its own)
-        self.scope = ChildScope()
+        self.scope = ChildScope(low_priority=True)
         # (source, the whole of it or only its short windows) -> held while its tracks are compared
         self.comparing: dict[tuple[Path, bool], threading.Lock] = {}
         # source path -> whether the probed file the browser plays as is is a fragmented MP4
@@ -555,7 +561,7 @@ class Media:
             gpu = self._gpu_encoder()
             span = (win.lo / 100, (win.hi - win.lo) / 100)
             tracks = self._mix_tracks(win.real, win.audio_streams, win.scope, span)
-            left_out = 0 < len(tracks) < win.audio_streams
+            left_out = _left_out(tracks, win.audio_streams)
 
             def encode(enc: VideoEncoder | None) -> tuple[int, str]:
                 args = proxy_args(
@@ -752,8 +758,8 @@ class Media:
         for real in reals:
             if not left:
                 break
-            key = self._lookup(real)[0]
-            if key:
+            key, res = self._lookup(real)
+            if key and res:  # unreadable now: its names stay as they are
                 keys -= {key, self._tagged_key(key, "", True)}  # an earlier tone map or mix
                 keys.add(self._proxy_key(key))
                 left.discard(self._proxy_key(key))
@@ -820,7 +826,7 @@ class Media:
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")
             gpu = self._gpu_encoder()
             tracks = self._mix_tracks(real, audio_streams, self.scope)
-            left_out = 0 < len(tracks) < audio_streams
+            left_out = _left_out(tracks, audio_streams)
             track = ((project, key), duration)  # the page shows how far the whole proxy got
             code, tail = self._encode(
                 proxy_args(real, tmp, tracks, left_out=left_out, encoder=gpu, color=color),
@@ -1181,7 +1187,7 @@ class Media:
         with stage.unrepaired():
             ts = ts_clock(probe(real))
         mixed = self._mix_tracks(real, tracks, self.scope)
-        left_out = 0 < len(mixed) < tracks
+        left_out = _left_out(mixed, tracks)
         args = audio_envelope.ffmpeg_args(str(real), mixed, video=ts, left_out=left_out)
         with self.lock:  # as in ``_encode``: shutdown sees the process, or none starts
             if self.closing:

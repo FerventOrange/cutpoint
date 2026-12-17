@@ -171,9 +171,12 @@ class ChildScope:
 
     GPU encodes of the scope's threads also hold a slot (:meth:`acquire_gpu`): once NVENC has
     no free encode session (#470), :meth:`limit_gpu` lets one GPU encode run at a time.
+
+    ``low_priority``: its children run at low priority, as background jobs of the UI do.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, low_priority: bool = False) -> None:
+        self.low_priority = low_priority
         self._lock = threading.Lock()
         self._procs: set[subprocess.Popen] = set()
         self._stopped = threading.Event()
@@ -295,7 +298,15 @@ def _spawn(
     """
     if scope is not None:
         scope.check()
-    proc = subprocess.Popen(cmd, **popen, **(procs.isolated_kwargs() if isolate else {}))
+    if isolate:
+        popen |= procs.isolated_kwargs()
+    if scope is not None and scope.low_priority:
+        if os.name == "nt":
+            flags = popen.get("creationflags", 0)
+            popen["creationflags"] = flags | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        else:
+            cmd = procs.nice_prefix(cmd)
+    proc = subprocess.Popen(cmd, **popen)
     try:
         if isolate:
             procs.kill_with_parent(proc)
@@ -1032,6 +1043,17 @@ def video_clock_args(duration: float | None = None) -> list[str]:
     output ``-t`` of the audio read, so this output stops there too."""
     dur = ["-t", f"{duration:.3f}"] if duration is not None else []
     return ["-map", "0:V:0?", "-c:v", "copy", *dur, "-f", "null", "-"]
+
+
+def left_out_args(tracks: Sequence[int], duration: float | None = None) -> list[str]:
+    """ffmpeg outputs that decode the audio ``tracks`` of input 0 and discard them, for a mix
+    that leaves them out: ffmpeg 6.1 starts the clock of an MPEG-TS/PS at the earliest stream it
+    reads, so without one that starts first the rest came up to 1.4 s off (measured, after a
+    seek). Decoded, as a copy needs the parameters of a track that starts late, which ffmpeg does
+    not know at the start of an MPEG-TS/PS; one output each, as an output of several holds back
+    their sound until the last one starts. ``duration``: the ``-t`` of the mix."""
+    length = ["-t", f"{duration:.3f}"] if duration is not None else []
+    return [arg for i in tracks for arg in ("-map", f"0:a:{i}", *length, "-f", "null", "-")]
 
 
 def _map_tracks(tracks: Sequence[int]) -> list[str]:
