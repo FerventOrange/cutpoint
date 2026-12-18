@@ -697,6 +697,15 @@ TRIMS_TIME = [
     ("skip the first 5 minutes", True),
     ("add 20 s to m3", False),
     ("start with the clip at 2:15", False),  # a moment's place
+    # negated: no time off (#1839)
+    ("please don't trim the first 4 minutes", False),
+    ("never shorten it", False),
+    ("do not cut the first 3 minutes", False),
+    ("don't trim the crowd shot, trim 20 s", True),  # the second trim stands
+    # a removal right before an edge of the video takes time off it (#1839)
+    ("delete the opening 40 seconds", True),
+    ("drop the last minute", True),
+    ("don't delete the opening 40 seconds", False),
 ]
 
 
@@ -776,6 +785,10 @@ CUT_SECONDS = [
     ("make it 30 s longer", None),  # lengthens
     ("trim the intro and add 20 s of the jump", None),
     ("trim 30 seconds, don't remove any clips", 30.0),  # #1750: a negated removal
+    # a negated trim takes nothing off (#1839)
+    ("please don't trim 45 seconds", None),
+    ("never cut 3 minutes from the opener", None),
+    ("don't trim the crowd shot, trim 20 s", 20.0),  # the second trim is not negated
 ]
 
 
@@ -798,7 +811,10 @@ def test_the_time_a_message_asks_to_cut_is_read_only_from_one_plain_amount(
 CUT_EDGES = [
     ("trim the first 5 minutes", 300.0, "start"),
     ("cut the first 2 minutes", 120.0, "start"),
-    ("shorten the opening 90 s", 90.0, "start"),
+    # an edge after "shorten" or "tighten" is a part to shorten, no time off (#1839)
+    ("shorten the opening 90 s", None, None),
+    ("shorten the last minute", None, None),
+    ("tighten the first 4 minutes", None, None),
     ("Trim the first minute", 60.0, "start"),
     ("trim the last 30 seconds", 30.0, "end"),
     ("trim just the last minute", 60.0, "end"),
@@ -809,10 +825,17 @@ CUT_EDGES = [
     ("cut the last second", 1.0, "end"),
     ("don't cut anything else, trim the last minute", 60.0, "end"),  # another clause
     ("trim 30 seconds", 30.0, None),  # no edge
-    ("trim 10 s off the end", 10.0, None),
+    # an edge after the length (#1839); not of a part
+    ("trim 10 s off the end", 10.0, "end"),
+    ("cut 40 seconds off the beginning", 40.0, "start"),
+    ("shave 12 s from the start", 12.0, "start"),
+    ("trim 8 s off the end of the video", 8.0, "end"),
+    ("trim 8 s off the end of the warmup", 8.0, None),
+    ("cut 2 minutes from the intro", 120.0, None),
     ("trim the next 5 minutes", 300.0, None),  # no edge of the video
     ("trim the first 5 minutes and the last minute", 300.0, None),  # two edges
-    ("don't trim the first 5 minutes", 300.0, None),  # negated
+    ("don't trim the first 5 minutes", None, None),  # negated: no cut (#1839)
+    ("please do not cut the last 40 seconds", None, None),
     ("don't trim the last minute", None, None),
     ("trim the last minutes", None, None),  # no number, no one minute
     ("trim the next minute", None, None),
@@ -823,8 +846,13 @@ CUT_EDGES = [
     ("move the last clip first", None, None),  # no trim
     ("make the first 5 minutes faster", None, None),
     ("make the last minute brighter", None, None),
-    ("remove the first 5 minutes", None, None),  # a removal: the regexes read no cut
-    ("drop the last minute", None, None),
+    # a removal right before an edge of the video: time off that edge (#1839)
+    ("remove the first 5 minutes", 300.0, "start"),
+    ("drop the last minute", 60.0, "end"),
+    ("delete the closing 45 seconds", 45.0, "end"),
+    ("remove the first 4 minutes of the warmup", None, None),  # a part: a removal
+    ("don't remove the first 4 minutes", None, None),
+    ("remove the crowd shot and the last 30 seconds", None, None),  # no edge right after it
     # a part of the video after the length: not the whole edit's edge; of the video is
     ("trim the last minute of the intro", None, None),
     ("trim the first 5 minutes of the interview", 300.0, None),
@@ -839,7 +867,7 @@ CUT_EDGES = [
     ("trim it down, the last 30 seconds drag", 30.0, None),  # no trim verb in its clause
     ("trim everything to keep the last 30 seconds", 30.0, None),  # a keep in its clause
     ("trim the intro and the last 30 seconds", 30.0, None),
-    ("shorten the intro then the last 30 seconds", 30.0, None),
+    ("shorten the intro then the last 30 seconds", None, None),  # shorten's part (#1839)
     # more than one minute
     ("trim the last minute and a half", None, None),
     ("trim the first minute or two", None, None),
@@ -874,6 +902,35 @@ def test_the_models_reading_of_the_cut_wins_over_the_regexes_edge(
 ) -> None:
     merged = intent.merge(intent.Intent.from_regex("trim the first 5 minutes"), model)
     assert (merged.cut_seconds, merged.cut_from) == want
+
+
+# The rule a turn gets from the regexes' reading alone, or with a model reply that gives no number
+# (its change unread: the regexes' cut stands), #1839
+CUT_TURNS = [
+    ("don't trim the first 4 minutes", ""),  # negated: no cut and no cut rule
+    ("tighten the first 4 minutes", "remove pauses"),  # the pause rule, no length
+    ("shorten the first 4 minutes", "cut time:"),  # no amount
+    ("remove the first 4 minutes", '"seconds": 240, "from": "start"'),
+    ("trim 12 s off the end", '"seconds": 12, "from": "end"'),
+]
+
+
+@pytest.mark.parametrize(("text", "rule"), CUT_TURNS, ids=[t for t, _ in CUT_TURNS])
+@pytest.mark.parametrize("numberless", [False, True], ids=["regex", "numberless-model"])
+def test_a_negated_or_part_edge_gives_no_cut_and_an_edge_after_the_length_is_read(
+    text: str, rule: str, numberless: bool
+) -> None:
+    from cutpoint.assistant import prompting  # noqa: PLC0415
+
+    read = intent.Intent.from_regex(text)
+    if numberless:  # a reply with no number and no pauses: the regexes' cut and pauses stand
+        model = intent.Intent(edit=True, unread=("change_from", "change_seconds", "pauses"))
+        read = intent.merge(read, model)
+    got = prompting.cut_rule(read)
+    assert rule in got if rule else got == ""
+    # a removal of an edge stays a removal (#1839); tighten's edge is the pauses' part
+    assert read.remove is text.startswith("remove")
+    assert read.tightens is text.startswith("tighten")
 
 
 @pytest.mark.parametrize(("msg", "want"), INTENTS)
