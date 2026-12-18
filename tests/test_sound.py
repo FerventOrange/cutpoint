@@ -156,7 +156,7 @@ def test_the_same_pass_writes_a_missing_timing_map(tmp_path, monkeypatch):
 
 def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path):
     """The files made before the copy are dropped with the copy's stale caches; then they are
-    made from the copy, on its clock (8 s, not the 4 s of the jumping timestamps)."""
+    made from the copy, on its clock; both reads span the 8 s the recording plays."""
     a = make_recording(tmp_path / "a.ts", 4, [(0, None)], off=100)
     b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
     src = join_parts(tmp_path / "joined.ts", a, b)
