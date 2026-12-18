@@ -1139,6 +1139,11 @@ def test_the_old_side_of_a_remap_on_the_storage_of_the_projects_is_resolved(
         ("\\\\nas\\share\\b.mp4", "\\\\nas\\share\\b.mp4"),
         ("D:\\a", "D:\\a"),
         ("\\\\?\\Volume{1}\\a", "\\\\?\\Volume{1}\\a"),
+        # a loopback share of a drive names the same file as the drive path (#1982)
+        ("\\\\localhost\\H$\\trip\\final.mp4", "H:\\trip\\final.mp4"),
+        ("\\\\?\\UNC\\localhost\\h$\\trip\\final.mp4", "h:\\trip\\final.mp4"),
+        ("\\\\LOCALHOST\\H$", "H:\\"),
+        ("\\\\localhost\\share\\b.mp4", "\\\\localhost\\share\\b.mp4"),
     ],
 )
 def test_the_extended_length_prefix_is_taken_off(typed: str, plain: str) -> None:
