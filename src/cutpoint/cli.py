@@ -1663,13 +1663,8 @@ def _cmd_style_features(a: argparse.Namespace) -> None:
 
 
 def _cmd_guide(a: argparse.Namespace) -> None:
-    # The wheel ships AGENTS.md inside the package; editable installs read the repo-root file.
-    packaged = files("cutpoint") / "AGENTS.md"
-    if packaged.is_file():
-        data = packaged.read_bytes()
-    else:
-        data = (Path(__file__).resolve().parents[2] / "AGENTS.md").read_bytes()
-    _write_stdout_bytes(data)
+    # guide.md sits inside the package, so wheels and editable installs read the same file.
+    _write_stdout_bytes((files("cutpoint") / "guide.md").read_bytes())
 
 
 def _write_stdout_bytes(data: bytes) -> None:

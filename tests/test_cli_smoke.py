@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -157,9 +158,25 @@ def test_360_qa_bad_size_is_a_usage_error(capsys):
     assert "--size" in capsys.readouterr().err
 
 
-def test_guide_prints_agents_md(capsys):
+def test_guide_prints_the_packaged_user_guide(capsysbinary):
+    """The guide lives in the package (not the repo root), so wheels and editable installs agree;
+    the root AGENTS.md is the contributors' file (#1624)."""
     assert cli.main(["guide"]) == 0
-    assert capsys.readouterr().out.startswith("# Cutpoint for AI agents")
+    out = capsysbinary.readouterr().out
+    root = Path(__file__).resolve().parents[1]
+    assert out == (root / "src" / "cutpoint" / "guide.md").read_bytes()
+    assert out.startswith(b"# Cutpoint for AI agents")
+    assert b"docs/commands.md#json-output" in out  # the warnings table, not a restated list
+    assert b"kept_clips" not in out
+
+
+def test_root_agents_md_is_a_short_contributor_file_with_working_links():
+    root = Path(__file__).resolve().parents[1]
+    text = (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert len(text.splitlines()) < 150
+    assert "CONTRIBUTING.md" in text and "docs/architecture.md" in text
+    for target in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", text):
+        assert (root / target).exists(), target
 
 
 def test_shared_vision_and_source_filter_options_parse_alike():

@@ -205,6 +205,12 @@ CACHE_FILLERS: dict[str, Callable[[Path, pytest.MonkeyPatch], None]] = {
     "cutpoint.assistant.intent.names_part": lambda t, m: importlib.import_module(
         "cutpoint.assistant.intent"
     ).names_part("trim the first 5 minutes"),
+    "cutpoint.assistant.intent._first_negator_end": lambda t, m: importlib.import_module(
+        "cutpoint.assistant.intent"
+    )._first_negator_end("don't trim 30 s"),
+    "cutpoint.assistant.intent._removes_edge": lambda t, m: importlib.import_module(
+        "cutpoint.assistant.intent"
+    )._removes_edge("remove the first 5 minutes"),
 }
 
 

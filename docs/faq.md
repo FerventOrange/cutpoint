@@ -10,7 +10,7 @@ subscription logins in `cutpoint ui`) are optional and off by default.
 
 **Which agents work with it?**
 Any agent that can run shell commands (Claude Code, Codex, Grok CLI, others). See
-[AGENTS.md](../AGENTS.md) and [Using Cutpoint from an agent](agents.md).
+[the guide](../src/cutpoint/guide.md) and [Using Cutpoint from an agent](agents.md).
 
 **Do I need a GPU?**
 No, but transcription and the optional model layers are faster on an NVIDIA GPU (add the `gpu`

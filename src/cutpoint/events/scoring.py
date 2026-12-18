@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from cutpoint import cache, projectfiles, repeats, scorer, selfcheck, sources, state
+from cutpoint.dialogue_mark import has_dialogue_nomination, is_nominated_dialogue
 from cutpoint.events.audio_events import CHEERING, DEFAULT_GROUPS, LAUGHTER, SCREAM
 from cutpoint.events.eventtypes import (
     DEFAULT_EVENT_TYPES,
@@ -370,8 +371,7 @@ def is_long(c: dict[str, Any]) -> bool:
 def is_long_dialogue(c: dict[str, Any]) -> bool:
     """Whether ``c`` is a whole dialogue stretch (nominated by one) longer than
     :data:`DIALOGUE_WIDEN_MAX_S`."""
-    nominated = ((c.get("signals") or {}).get("events") or {}).get("nominated") or []
-    return is_long(c) and any(str(n).startswith("dialogue-") for n in nominated)
+    return is_long(c) and is_nominated_dialogue(c)
 
 
 def _open_list(names: tuple[str, ...]) -> bool:
@@ -1011,7 +1011,7 @@ def nominate(
             for c in analyze.nominate_candidates(part, style, here, taken):
                 rec = analyze.candidate_record(c, part.index, style)
                 rec["signals"]["events"] = {"nominated": c.nominated}
-                if any(str(n).startswith("dialogue-") for n in c.nominated) and (
+                if has_dialogue_nomination(c.nominated) and (
                     title := stretch_title(by_src[src], src, rec["start"], rec["end"])
                 ):
                     rec["dialogue_title"] = title
@@ -1079,7 +1079,7 @@ def _raised_talk(recs: list[dict[str, Any]], span_s: float) -> set[int]:
     talk = [
         i
         for i, r in enumerate(recs)
-        if any(str(n).startswith("dialogue-") for n in r["signals"]["events"]["nominated"])
+        if has_dialogue_nomination(r["signals"]["events"]["nominated"])
     ]
     k = max(DIALOGUE_FLOOR_MIN, math.floor(DIALOGUE_FLOOR_PER_H * span_s / 3600.0 + 0.5))
     ranked = sorted(talk, key=lambda i: (-recs[i]["score"], recs[i]["start"]))

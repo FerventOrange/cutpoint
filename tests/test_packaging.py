@@ -360,7 +360,7 @@ def test_the_wheel_ships_the_web_page_skill_guide_and_activity_profiles(tmp_path
     }
     assert {f"cutpoint/web/{n}" for n in web} <= names
     assert {f"cutpoint/presets/activities/{n}" for n in profiles} <= names
-    assert {"cutpoint/skill/SKILL.md", "cutpoint/AGENTS.md"} <= names
+    assert {"cutpoint/skill/SKILL.md", "cutpoint/guide.md"} <= names
     assert "base.json" in profiles and "index.html" in web  # the globs found the real folders
     assert {"events", "gpu"} <= set(meta.get_all("Provides-Extra"))
     assert {"ui", "keyring"}.isdisjoint(meta.get_all("Provides-Extra"))

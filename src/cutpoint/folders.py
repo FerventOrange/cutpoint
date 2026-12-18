@@ -188,8 +188,8 @@ def atomic_output(out: Path) -> Iterator[Path]:
 # removed on failure, Ctrl+C or after a hard kill: it is renamed to ``.<name>.cutpoint-resume``
 # (:func:`resume_path`), whose matching clips the next run takes over. recover_swap leaves it.
 # When swap_in refused to replace files of the user's, resume.json also has ``complete`` (every
-# clip was finished) and ``refused``: their names, passed on from run to run until a swap works.
-# A later run that needs such a name stops while anything is there under it (check_refused).
+# clip was finished) and ``refused``: their names, passed on from run to run until a swap works,
+# so ``extend`` in place still plans a listed clip whose name such a file took (refused_names).
 # For a run stopped or killed before its swap, resume.json holds ``planned`` from the start
 # (record_plan): what changed since is added to ``refused`` when the folder is kept, also without
 # a finished clip (``added``: those that had no file at the start). swap_in replaces ``planned``
@@ -828,27 +828,6 @@ def added_names(dst: Path) -> list[str]:
     return sorted(_bare_names(rec.get("added"))) if isinstance(rec, dict) else []
 
 
-def check_refused(dst: Path, touched: Iterable[str]) -> None:
-    """Fail if a file an earlier run into ``dst`` refused to replace (:func:`refused_names`) is
-    still there, edited or not, under one of ``touched``, the names this run writes, replaces
-    or removes: under a listed name it would pass for one of Cutpoint's own.
-
-    Raises:
-        FileExistsError: Naming it; the finished clips stay for the next run.
-    """
-    refused = refused_names(dst)
-    if not refused:
-        return
-    keys = {path_key(n, dst) for n in touched}
-    still = [n for n in refused if path_key(n, dst) in keys and entry_stamp(dst / n) is not None]
-    if still:
-        raise FileExistsError(
-            f"Cannot replace {', '.join(still)} in {dst}: added or changed since an earlier run "
-            "began, so not a file this run may replace. Move or rename it, then run again "
-            "(finished clips are kept)."
-        )
-
-
 def _remove_leftover(path: Path, why: str) -> None:
     """Remove the folder ``path`` (retried briefly while a file in it is locked).
 
@@ -1007,45 +986,6 @@ def check_not_sources(dst: Path, names: Iterable[str], sources: set[Any]) -> Non
                 f"Cannot write {dst / n}: this run reads it as a source. Move the source out "
                 f"of {dst}, or export into another folder (--out)."
             )
-
-
-def hidden_spellings(
-    folder: Path, names: Iterable[str], listing: Iterable[str]
-) -> dict[str, list[str]]:
-    """The ``names`` that exist in ``folder`` though its ``listing`` does not show them, each
-    with the listed names it can be (one, if size and mtime tell): the folder ignores case (or
-    merges Unicode forms) and :func:`~cutpoint.config.path_key` does not know, as on network
-    and FUSE folders that give each spelling its own inode number.
-
-    No listed name is like it: an empty list, so the caller must not take the name for free.
-    One ``lstat`` per name that is not listed, none for the others (more only if several
-    listed names are like it).
-
-    Raises:
-        OSError: If a name cannot be looked up.
-    """
-
-    shown = list(listing)
-    keys = {path_key(n, folder) for n in shown}
-    hidden: dict[str, list[str]] = {}
-    for n in dict.fromkeys(names):
-        if path_key(n, folder) in keys:
-            continue
-        try:
-            st = (folder / n).lstat()
-        except FileNotFoundError:
-            continue
-        like = [s for s in shown if _fold(s) == _fold(n)]
-        if len(like) > 1:  # the folder keeps case or Unicode forms apart: which one is it?
-            stats = {s: (folder / s).lstat() for s in like}
-            same = [
-                s
-                for s, o in stats.items()
-                if (o.st_size, o.st_mtime_ns) == (st.st_size, st.st_mtime_ns)
-            ]
-            like = same if len(same) == 1 else like
-        hidden[n] = like
-    return hidden
 
 
 def is_folder(path: Path) -> bool:
@@ -1287,7 +1227,7 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
         except BaseException as err:  # a second Ctrl+C too: say where the originals are
             logger.error(
                 "Could not put back every original file of %s (%s): the rest are in %s. "
-                "The next cutpoint run on this folder puts them back.",
+                "The next Cutpoint run on this folder puts them back.",
                 dst,
                 err or type(err).__name__,
                 bak,
