@@ -16,6 +16,7 @@ import pytest
 
 from assistant_helpers import A, B, FakeProvider, call, project, run
 from cutpoint.assistant import proposing
+from test_assistant_length import Planner
 
 MOVE = {"op": "move", "id": "m3", "to": 1}
 RENAME = {"op": "rename", "id": "m2", "label": "the jump"}
@@ -155,7 +156,13 @@ ONE = [{"id": "c3", "source": B, "start": 5.0, "end": 11.5, "label": "crash"}]  
 @pytest.mark.parametrize(
     ("seq", "at", "after", "line"),
     [
-        (TIMED, 12.5, ["c2", "c3", "c1", "x9"], "; Cutpoint adds it there, after m3."),
+        # inside c3: after the clip playing then, not "there" (#1997 F7)
+        (
+            TIMED,
+            12.5,
+            ["c2", "c3", "c1", "x9"],
+            "; Cutpoint adds it after m3, the clip playing then.",
+        ),
         (TIMED, 9.5, ["c2", "c1", "c3", "x9"], "; Cutpoint adds it there, after m2."),  # c3's start
         (TIMED, 30.5, ["c2", "c3", "x9", "c1"], ", past its end; Cutpoint adds it last."),
         (ONE, 6.5, ["c3", "c1"], "; Cutpoint adds it there, after m3."),  # the edit's end
@@ -170,6 +177,43 @@ def test_an_add_at_a_fraction_goes_in_at_that_time_of_the_edit(
     assert prop["kind"] == "proposal", prop
     assert [r["id"] for r in prop["after"]] == after
     assert prop["summary"] == f"Done. The assistant put m1 at {at:g} s of the edit{line}"
+    assert seen == ["repair_add_at"] and len(fake.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("at", "after", "line"),
+    [
+        (11.8, ["c2", "c1", "c3", "x9"], "; Cutpoint adds it there, after m2."),  # c3's at
+        (12.2, ["c2", "c3", "c1", "x9"], "; Cutpoint adds it after m3, the clip playing then."),
+    ],
+)
+def test_an_add_at_a_time_goes_by_the_times_as_planned(
+    seen: list[str], at: float, after: list[str], line: str
+) -> None:
+    """#1997 F9: every end 2.25 s later (smart tails), so c3 starts at 11.75 s, shown as 11.8;
+    the times the sequence block shows are the planned ones, so are the times read."""
+    proj = project(TIMED)
+    proj.edges = Planner(2.25)
+    fake = FakeProvider([_propose({"op": "add", "id": "m1", "at": at})])
+    prop = run(fake, "add the laugh", proj=proj).events[-1]
+    assert prop["kind"] == "proposal", prop
+    assert [r["id"] for r in prop["after"]] == after
+    assert prop["summary"] == f"Done. The assistant put m1 at {at:g} s of the edit{line}"
+    assert seen == ["repair_add_at"] and len(fake.requests) == 1
+
+
+def test_an_add_range_at_a_fraction_goes_in_at_that_time_as_an_add_does(seen: list[str]) -> None:
+    """#1997 follow-up: the range of a file goes after the clip playing at 12.5 s."""
+    add = {"op": "add_range", "file": "a.mp4", "start": 50, "end": 55, "at": 12.5}
+    fake = FakeProvider([_propose(add)])
+    prop = run(fake, "add 0:50 to 0:55 of a.mp4", proj=project(TIMED)).events[-1]
+    assert prop["kind"] == "proposal", prop
+    ids = [r["id"] for r in prop["after"]]
+    assert ids[:2] == ["c2", "c3"] and ids[3] == "x9" and len(ids) == 4
+    assert prop["summary"] == (
+        "Done. The assistant put the clip from a.mp4 at 12.5 s of the edit; Cutpoint adds it "
+        "after m3, the clip playing then."
+    )
     assert seen == ["repair_add_at"] and len(fake.requests) == 1
 
 
@@ -206,6 +250,6 @@ def test_adds_by_time_into_an_empty_sequence_keep_their_order(seen: list[str]) -
     assert prop["kind"] == "proposal", prop
     assert [r["id"] for r in prop["after"]] == ["c1", "c2"]
     assert prop["summary"] == (
-        "Done. The assistant put m2 at 6.5 s of the edit; Cutpoint adds it there, after m1."
+        "Done. The assistant put m2 at 6.5 s of the edit; Cutpoint adds it after m1."
     )
     assert seen == ["repair_add_at"]

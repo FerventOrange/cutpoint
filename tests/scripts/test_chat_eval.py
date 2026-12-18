@@ -1265,10 +1265,13 @@ def _length_case() -> dict[str, Any]:
     return next(c for c in ce.load_cases() if c["id"] == "in-length-at-least")
 
 
+COLOR = [{"op": "color", "mode": "underwater"}]
+
+
 def _vertical():
-    """A proposal that is short of the length asked and sets an export field nobody asked for:
-    two send-backs at once (``fit_to``, ``export``)."""
-    return call("propose_edit", summary="Vertical", ops=[{"op": "set_output", "vertical": True}])
+    """A proposal that is short of the length asked and whose summary says an export change it
+    does not make: two send-backs at once (``fit_to``, ``summary``)."""
+    return call("propose_edit", summary="Made it vertical.", ops=COLOR)
 
 
 def _keys(run: dict[str, Any]) -> list[str]:
@@ -1280,34 +1283,36 @@ def test_a_send_back_is_recorded_with_its_key_and_the_ops_sent_back(work: Path) 
     runner = ce.Runner(FakeProvider([_vertical(), fit]), ce.Budget(), work)
     data = ce.run_all(runner, [_length_case()])
     run = data["cases"]["in-length-at-least"]["runs"][0]
-    ops = [{"op": "set_output", "vertical": True}]
-    assert run["send_backs"] == [{"key": "fit_to", "ops": ops}, {"key": "export", "ops": ops}]
+    assert run["send_backs"] == [
+        {"key": "fit_to", "ops": COLOR},
+        {"key": "summary", "ops": COLOR},
+    ]
     assert data["summary"]["send_backs"] == {
         "runs": 1,
-        "keys": {"export": {"runs": 1, "times": 1}, "fit_to": {"runs": 1, "times": 1}},
+        "keys": {"fit_to": {"runs": 1, "times": 1}, "summary": {"runs": 1, "times": 1}},
     }
 
 
 def test_without_switches_a_send_back_off_for_the_run(work: Path) -> None:
     from cutpoint.assistant import proposing  # noqa: PLC0415
 
-    runner = ce.Runner(FakeProvider([_vertical()] * 3), ce.Budget(), work, without=["fit_to"])
+    runner = ce.Runner(FakeProvider([_vertical()] * 3), ce.Budget(), work, without=["summary"])
     data = ce.run_all(runner, [_length_case()])
     run = data["cases"]["in-length-at-least"]["runs"][0]
-    assert _keys(run) == ["export"]  # the other check still fires
-    assert "fit_to" not in data["summary"]["send_backs"]["keys"]
+    assert _keys(run) == ["fit_to"]  # the other check still fires
+    assert "summary" not in data["summary"]["send_backs"]["keys"]
     assert not proposing.SEND_BACK_OFF  # put back after the run
     assert proposing.SEND_BACK_SEEN is None
 
 
 def test_without_takes_several_keys(work: Path) -> None:
     runner = ce.Runner(
-        FakeProvider([_vertical()] * 3), ce.Budget(), work, without=["fit_to", "export"]
+        FakeProvider([_vertical()] * 3), ce.Budget(), work, without=["fit_to", "summary"]
     )
     data = ce.run_all(runner, [_length_case()])
     run = data["cases"]["in-length-at-least"]["runs"][0]
     assert run["send_backs"] == []
-    assert run["proposal"]["ops"][0]["op"] == "set_output"  # went through at once
+    assert run["proposal"]["ops"][0]["op"] == "color"  # went through at once
 
 
 def test_count_send_backs_counts_runs_and_times_and_skips_skipped_runs() -> None:
@@ -1363,7 +1368,7 @@ def test_the_report_says_how_often_each_send_back_fired(capsys: pytest.CaptureFi
 def test_a_send_back_from_another_turns_thread_is_not_recorded(work: Path) -> None:
     """A timed-out turn's thread may still be in propose_edit when the next case runs: only the
     send-backs of the turn being played (its thread is ``assistant-<id>``) are kept."""
-    stray = call("propose_edit", summary="Vertical", ops=[{"op": "set_output", "vertical": True}])
+    stray = _vertical()
     runner = ce.Runner(FakeProvider([stray] * 3), ce.Budget(), work)
     import threading  # noqa: PLC0415
 

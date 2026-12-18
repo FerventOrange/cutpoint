@@ -826,15 +826,32 @@ removes half or more of the clips when you did not ask to remove any, or to keep
 
 Slips Cutpoint repairs: a few slips in the assistant's ops that would make the proposal fail are
 repaired in code instead of going back to the model, and the summary says what the assistant asked
-and what Cutpoint changed. An `add` whose `at` is a fraction is read as that time of the edited
-video, as the sequence the assistant sees gives each clip's `at` in edit seconds: the clip goes in
-before the first clip that starts at or after that time (past the end: last), and the line says
-after which clip; an `add` at a position below 0 adds the clip last; a `remove` of a clip that is
+and what Cutpoint changed. An `add` or `add_range` whose `at` is a fraction is read as that time
+of the edited video, as the sequence the assistant sees gives each clip's `at` in edit seconds: the
+clip goes in where a clip starts at that time, or at the end of the edit, and the line says
+"there"; a time inside a clip puts it after that clip ("after m2, the clip playing then"); past the
+end it goes last. Several such adds go in time order, and adds into the same gap keep the order
+the assistant gave them. An `add` at a position below 0 adds the clip last; a `remove` of a clip that is
 not in the sequence is left out; an `add` of a clip already there becomes a `move` to its position, with "Leave m3 where
 it is" (the proposal without that move) as a suggestion under it, or is left out without a
 position or at the position it has. Anything else, such as a position in words, an `add` of a
 clip already there with times of its own, a `shorten` from each clip of more than the whole edit,
 or a proposal with nothing left after the repair, is sent back as before.
+
+Proposals Cutpoint builds: when the reading of your message says in full what to change and the
+assistant's proposal misses it, Cutpoint builds the edit from the reading and shows it first; the
+assistant's own proposal stays on the card as the suggestion "As the assistant proposed", so
+nothing goes back to the model. This covers a range kept ("keep only 2:00 to 3:00": a
+`keep_range` of it), a part cut ("cut 2:00 to 3:00", "trim the first 5 minutes": a `cut_range` of
+the range or a `shorten` off that end, in place of a `fit_to` of the whole edit, a `shorten` that
+changes clips outside the part, or a `cut_range` elsewhere; the assistant's other ops are kept), a
+length the `fit_to` missed by more than 15% (or outside the window asked), and a `shorten` given
+in the minutes you said ("cut 2 minutes" as `"seconds": 2`). A range kept wins over a length of
+the same numbers ("keep only 2 to 3 minutes" read as both is the range). Time taken off besides
+or inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is not one op, so the
+assistant's proposal is shown as it is. An export setting the message did not ask to change is
+left out of the proposal, and the summary says which ("Left out vertical 9:16: you didn't ask to
+change it.").
 
 Mixing kinds: when your message asks to break up, mix in or intersperse kinds ("an occasional
 funny moment to break up the action", "sprinkle in", "now and then", "alternate", "vary the

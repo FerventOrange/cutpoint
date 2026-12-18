@@ -416,18 +416,6 @@ def test_a_removal_that_makes_a_shorter_edit_shorter_goes_through(gone: str) -> 
     assert not any("asked for shorter" in text for text in sent_back(fake))
 
 
-def test_the_longer_note_waits_for_a_round_without_the_shorten_edge_note(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """#1815 after #1814: two notes asking for other ops do not go out in one round."""
-    monkeypatch.setattr(proposing.Proposing, "_outside_edge", lambda _self, _main: True)
-    turn, fake = run_on("a bit shorter", {"op": "remove", "id": "m5"})
-    notes = sent_back(fake)
-    assert "outside the" in notes[0] and "asked for shorter" not in notes[0]
-    assert "asked for shorter" in notes[1]
-    assert kinds(turn) == ["rejected", "rejected", "proposal"]
-
-
 def test_an_add_asked_with_a_shorter_part_is_not_sent_back_for_a_longer_edit() -> None:
     """An add the user asked for may make the edit longer: nothing is sent back (#1815)."""
     turn, fake = run_on("keep the intro shorter but add the outro", {"op": "add", "id": "m2"})
@@ -2914,39 +2902,39 @@ def test_a_fit_to_proposal_is_not_sent_back_for_its_length_and_a_short_one_is_fi
     assert not shown["suggestions"]  # no cut or fit suggestion next to a fit_to
 
 
-def test_a_fit_to_far_off_the_length_asked_is_sent_back_once_naming_it() -> None:
+def test_a_fit_to_far_off_the_length_asked_gets_code_s_fit_first() -> None:
+    """D4: code's fit_to of the length read first, the model's proposal its second choice."""
     off = propose("Fit it", {"op": "fit_to", "seconds": 12})
     fake = FakeProvider([off, off])
     turn = run(fake, "make it 20 s")
-    assert kinds(turn) == ["rejected", "proposal"]
-    sent = fake.requests[1]["messages"][-1]["content"]
-    assert 'The user asked for 20 s, not 12 s: give {"op": "fit_to", "seconds": 20}' in sent
-    assert turn.view()["events"][0]["text"] == (
-        "The proposal fit the edit to 12 s, not the 20 s asked; asked again."
-    )
-    both = propose(
-        "Fit it", {"op": "fit_to", "seconds": 12}, {"op": "set_output", "vertical": True}
-    )
-    fake_both = FakeProvider([both, both])
-    run(fake_both, "make it 20 s and export vertical")
-    assert (
-        "keep your other ops (such as set_output"
-        in fake_both.requests[1]["messages"][-1]["content"]
-    )
+    assert kinds(turn) == ["proposal"] and len(fake.requests) == 1
+    shown = turn.view()["events"][0]
+    assert shown["ops"] == [{"op": "fit_to", "seconds": 20.0, "bound": "about"}]
+    assert shown["summary"].startswith(
+        "Fit the edit to 20 s for the 20 s you asked for (the assistant's fit was 12 s)."
+    ), shown["summary"]
+    [second] = shown["suggestions"]
+    assert second["summary"] == proposing.AS_PROPOSED
+    assert second["ops"] == [{"op": "fit_to", "seconds": 12}]
+    vertical = {"op": "set_output", "vertical": True}
+    both = propose("Fit it", {"op": "fit_to", "seconds": 12}, vertical)
+    turn = run(FakeProvider([both, both]), "make it 20 s and export vertical")
+    assert turn.view()["events"][0]["ops"] == [
+        {"op": "fit_to", "seconds": 20.0, "bound": "about"},
+        vertical,
+    ]
     near = propose("Fit it", {"op": "fit_to", "seconds": 18})  # within 15%: taken
     assert kinds(run(FakeProvider([near]), "make it 20 s")) == ["proposal"]
 
 
-def test_a_fit_to_in_minutes_is_sent_back() -> None:
+def test_a_fit_to_in_minutes_gets_code_s_fit_in_seconds_first() -> None:
     slip = propose("Fit it", {"op": "fit_to", "seconds": 2})
-    fake = FakeProvider([slip, propose("Fit it", {"op": "fit_to", "seconds": 120})])
+    fake = FakeProvider([slip, slip])
     turn = run(fake, "make it 2 minutes")
-    sent = fake.requests[1]["messages"][-1]["content"]
-    assert (
-        "op 1 (fit_to): seconds counts seconds, not minutes: the user asked for 120 s, so give "
-        '"seconds": 120' in sent
-    )
-    assert kinds(turn)[0] == "rejected"
+    assert kinds(turn) == ["proposal"] and len(fake.requests) == 1
+    shown = turn.view()["events"][0]
+    assert shown["ops"] == [{"op": "fit_to", "seconds": 120.0, "bound": "about"}]
+    assert shown["suggestions"][0]["ops"] == [{"op": "fit_to", "seconds": 2}]
     assert "fit_to" in proposing.CUT_BY  # code picks the cut: no "cut exactly" suggestion
 
 

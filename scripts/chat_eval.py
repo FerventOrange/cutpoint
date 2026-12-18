@@ -47,8 +47,9 @@ Each run also records the send-backs of its turn (``send_backs``: the check's ke
 sent back), and the report says how many runs each key fired in. ``--without KEY`` (repeatable)
 switches that send-back check off, for the forced-arm comparison: the proposal goes on as if the
 check had found nothing. It is not only that check that changes: ``summary`` fires only with a
-``fit_to`` send-back, so ``--without fit_to`` stops it too, and switching off ``fit_edge``,
-``shorten_edge``, ``shorten_range`` or ``cut_missed`` lets the checks they hold back fire.
+``fit_to`` send-back, so ``--without fit_to`` stops it too. The same keys name code's repairs
+(``repair_*``) and the proposals code builds from a complete reading in the place of the model's
+(``built_*``: the model's goes through as it gave it when switched off).
 ``--compare old.json new.json`` lists the cases that regressed and those fixed.
 """
 
@@ -1235,11 +1236,10 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         metavar="KEY",
-        help="switch this send-back check off for the run (repeatable); keys: "
-        "fit_to, fit_seconds, fit_edge, shorten_edge, shorten_range, cut_missed, longer, "
-        "summary, export, answer. Checks that depend on it go off too (summary needs fit_to), "
-        "and checks it holds back (after fit_edge, shorten_edge, shorten_range, cut_missed) "
-        "may fire",
+        help="switch this send-back check, repair or built proposal off for the run "
+        "(repeatable); keys: fit_to, longer, summary, answer, repair_add_at, repair_remove, "
+        "repair_add_present, built_keep, built_cut, built_shorten, built_fit, built_minutes. "
+        "Checks that depend on it go off too (summary needs fit_to)",
     )
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
