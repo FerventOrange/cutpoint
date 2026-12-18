@@ -553,24 +553,22 @@ _NEG = re.compile(
 _CLAUSE_BREAK = re.compile(r"[,;:.!?]|(?<![\w-])(?:but|just|instead|rather|then)(?![\w-])", re.I)
 
 
-# A negation before a verb, up to three words between and no "and", "so", "but" or "then" ("don't
-# trim", "I don't want to remove", "no need to trim", "don't trim or cut"): unlike _NEG, not one of
-# another clause ("don't move clips and trim 30 s", "it's not great so trim 30 s"), nor "why not"
-# or "don't forget to", which ask for it (#1839)
-_NEG_VERB = re.compile(
-    r"(?<![\w-])(?<!\bwhy\s)(?:don['\u2019]?t|do\s+not|never|not|no\s+need\s+to)\s+(?!forget\b)"
-    r"(?:(?!(?:and|so|but|then)\b)[\w']+\s+){0,3}$",
+# Any negating word anywhere before a cut verb ("don't trim", "I wouldn't trim", "no transitions
+# and trim 30 s"): in doubt the backup reading stays silent and the model decides (#1839)
+_NEGATOR = re.compile(
+    r"(?<![\w-])(?:not|never|no|without|stop|avoid|cannot|dont|cant|\w+n['\u2019]t)(?![\w-])",
     re.I,
 )
 
 
 def _verb_negated(text: str, start: int) -> bool:
-    """Whether the verb at ``start`` in ``text`` is negated before it (:data:`_NEG_VERB`)."""
-    return bool(_NEG_VERB.search(text, max(0, start - 40), start))
+    """Whether a negating word (:data:`_NEGATOR`) comes anywhere before the verb at ``start`` in
+    ``text``; one after it does not count ("trim 30 s but don't touch the intro")."""
+    return bool(_NEGATOR.search(text, 0, start))
 
 
 def _verb_wanted(pattern: re.Pattern[str], text: str) -> bool:
-    """Whether ``pattern`` (a verb) matches ``text`` somewhere not negated right before it."""
+    """Whether ``pattern`` (a verb) matches ``text`` somewhere with no negating word before it."""
     return any(not _verb_negated(text, m.start()) for m in pattern.finditer(text))
 
 
@@ -1070,8 +1068,9 @@ def trims_time(text: str) -> bool:
     intro", "cut the first 5 minutes"), as is a take, lose or skip verb or "shorter" with one
     ("take 30 seconds off the end", "skip the first 5 minutes", "make it 30 s shorter"; not
     "make it 30 s longer" or "the clip at 1:30"), and a remove, delete or drop verb right before
-    an edge of the video (:func:`_removes_edge`: "remove the first 5 minutes"). Not where the words
-    before the verb negate it ("don't trim the first 5 minutes", #1839). Such a turn gets a late
+    an edge of the video (:func:`_removes_edge`: "remove the first 5 minutes"). Not where any
+    negating word comes before the verb (:func:`_verb_negated`: "don't trim the first 5 minutes",
+    "no transitions and trim 30 s"; in doubt the model decides, #1839). Such a turn gets a late
     rule to cut with ``shorten`` or ``cut_range`` (``Prompting._messages``)."""
     if _verb_wanted(_TRIMS_TIME, text):
         return True
@@ -1493,7 +1492,8 @@ _SHORTENS = re.compile(r"(?:shorten|tighten)\w*", re.I)
 # ("trim 20 s from the start and the end" names both: none)
 _EDGE_AFTER = re.compile(
     r"\s+(?:off|from)\s+the\s+(?:(start|beginning)|end)\b"
-    r"(?!,?\s+(?:and|or|&)\s+(?:(?:off|from)\s+)?(?:the\s+)?(?:start|beginning|end)\b)",
+    r"(?!,?\s+(?:(?:and|or|&)\s+)?(?:(?:then|also)\s+)?(?:(?:off|from)\s+)?(?:the\s+)?"
+    r"(?:start|beginning|end)\b)",
     re.I,
 )
 
@@ -1521,7 +1521,8 @@ def _cut_verb(text: str, start: int) -> re.Match[str] | None:
 
 def _not_cut(text: str, start: int, edge: bool) -> bool:
     """Whether the length at ``start`` (the "the" of its edge when ``edge``) is no time to take
-    off: its verb is negated ("don't trim the first 5 minutes"), or it is an edge after "shorten"
+    off: a negating word anywhere before its verb (:func:`_verb_negated`: "don't trim the first 5
+    minutes", "I wouldn't trim 30 s"), or it is an edge after "shorten"
     or "tighten", a part to shorten ("shorten the first 5 minutes"; #1839)."""
     verb = _cut_verb(text, start)
     if verb is None:
@@ -1533,7 +1534,8 @@ def cut_seconds(text: str) -> float | None:
     """The seconds an English message asks to take off the sequence ("trim 30 seconds" 30, "cut
     2 minutes from the intro" 120, "trim the first 5 minutes" 300, "shorten it by 20 seconds"
     20, "trim 10 s off the end" 10), else None: only for a trim or cut verb (:func:`trims_time`)
-    not negated ("don't trim 30 s"), or a removal right before an edge of the video ("remove
+    with no negating word before it (:func:`_verb_negated`: "don't trim 30 s", "no transitions
+    and trim 30 s"; in doubt the model decides), or a removal right before an edge of the video ("remove
     the first 5 minutes", :data:`_REMOVES_EDGE`), with no other removal, no length of the video, no word that lengthens or goes clip by clip ("add",
     "longer", "each clip"), no clock time and exactly one length in English units that is
     neither a clip's ("10 s clips", "m3 by 10 s") nor a moment's place ("trim the clip at 3

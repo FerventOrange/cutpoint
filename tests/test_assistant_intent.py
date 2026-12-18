@@ -701,36 +701,50 @@ TRIMS_TIME = [
     ("please don't trim the first 4 minutes", False),
     ("never shorten it", False),
     ("do not cut the first 3 minutes", False),
-    ("don't trim the crowd shot, trim 20 s", True),  # the second trim stands
     # a removal right before an edge of the video takes time off it (#1839)
     ("delete the opening 40 seconds", True),
     ("drop the last minute", True),
     ("don't delete the opening 40 seconds", False),
-    # a negation of another clause leaves the trim (F1 of #1839)
-    ("don't move clips and trim 30 s", True),
-    ("no transitions and trim 30 s", True),
-    ("it's not great so trim 30 s", True),
-    ("not too much - trim 30 s", True),
-    # another removal besides the edge's: a removal, no time off (F2 of #1839)
+    # another removal besides the edge's: a removal, no time off (#1839)
     ("remove the first 5 minutes and drop the crowd shot", False),
     ("drop the last minute and delete the blurry shot", False),
     ("remove the first 2 minutes then remove the crowd shot", False),
-    # negated a few words before the verb, also with a curly apostrophe; not "why not" or "don't
-    # forget to", which ask for it (F4-F6 of #1839)
+    # any negating word before the verb: no time off, the model decides (#1839)
     ("I don't want to trim 30 s", False),
     ("I don't want to cut 30 s", False),
     ("no need to trim 30 s", False),
     ("don't trim or cut 30 s", False),
     ("don't trim or shorten it by 30 s", False),
     ("don\u2019t trim 30 s", False),
+    ("dont trim 30 s", False),
+    ("please do not just cut 30 s", False),
+    ("you shouldn't trim the first 5 minutes", False),
+    ("I wouldn't trim the first 5 minutes", False),
+    ("I'd rather you didn't trim the first 5 minutes", False),
+    ("I don't want you to ever trim the first 5 minutes", False),
+    ("do not, under any circumstances, trim the first 5 minutes", False),
+    ("no trimming the first 5 minutes", False),
+    ("stop trimming the first 5 minutes", False),
+    ("avoid trimming the first 5 minutes", False),
+    ("without trimming the first 5 minutes", False),
     ("I don't want to remove the first 5 minutes", False),
     ("don't really want to drop the last minute", False),
     ("don\u2019t trim the first 5 minutes", False),
-    ("why not trim 30 s?", True),
-    ("why not just trim 30 s", True),
-    ("don't forget to trim 30 s", True),
-    ("why not trim the first 5 minutes", True),
-    ("why not remove the first 5 minutes", True),
+    ("don't trim the crowd shot, trim 20 s", False),
+    ("don't move clips and trim 30 s", False),
+    ("no transitions and trim 30 s", False),
+    ("it's not great so trim 30 s", False),
+    ("not too much - trim 30 s", False),
+    ("don't change anything just trim 30 s", False),
+    ("don't move clips just trim 30 s", False),
+    ("I do not care just trim 30 s", False),
+    ("don't fade instead trim 30 s", False),
+    ("never mind trim 30 s", False),
+    ("I don't mind if you trim 30 s", False),
+    ("don't mind me trim 30 s", False),
+    ("don't only trim 30 s", False),
+    ("not only trim 30 s but tighten too", False),
+    ("trim 30 s but don't touch the intro", True),  # a negation after the verb
 ]
 
 
@@ -813,22 +827,30 @@ CUT_SECONDS = [
     # a negated trim takes nothing off (#1839)
     ("please don't trim 45 seconds", None),
     ("never cut 3 minutes from the opener", None),
-    ("don't trim the crowd shot, trim 20 s", 20.0),  # the second trim is not negated
-    # a negation of another clause leaves the cut (F1 of #1839)
-    ("don't move clips and trim 30 s", 30.0),
-    ("no transitions and trim 30 s", 30.0),
-    ("it's not great so trim 30 s", 30.0),
-    ("not too much - trim 30 s", 30.0),
-    # negated a few words before the verb; "why not" and "don't forget to" ask (F4-F6 of #1839)
+    # any negating word before the verb: no cut, the model decides (#1839)
     ("I don't want to trim 30 s", None),
     ("I don't want to cut 30 s", None),
     ("no need to trim 30 s", None),
     ("don't trim or cut 30 s", None),
     ("don't trim or shorten it by 30 s", None),
     ("don\u2019t trim 30 s", None),
-    ("why not trim 30 s?", 30.0),
-    ("why not just trim 30 s", 30.0),
-    ("don't forget to trim 30 s", 30.0),
+    ("dont trim 30 s", None),
+    ("please do not just cut 30 s", None),
+    ("don't trim the crowd shot, trim 20 s", None),
+    ("don't move clips and trim 30 s", None),
+    ("no transitions and trim 30 s", None),
+    ("it's not great so trim 30 s", None),
+    ("not too much - trim 30 s", None),
+    ("don't change anything just trim 30 s", None),
+    ("don't move clips just trim 30 s", None),
+    ("I do not care just trim 30 s", None),
+    ("don't fade instead trim 30 s", None),
+    ("never mind trim 30 s", None),
+    ("I don't mind if you trim 30 s", None),
+    ("don't mind me trim 30 s", None),
+    ("don't only trim 30 s", None),
+    ("not only trim 30 s but tighten too", None),
+    ("trim 30 s but don't touch the intro", 30.0),  # a negation after the verb
 ]
 
 
@@ -863,7 +885,7 @@ CUT_EDGES = [
     ("trim the closing 20 seconds", 20.0, "end"),
     ("trim the last minute", 60.0, "end"),
     ("cut the last second", 1.0, "end"),
-    ("don't cut anything else, trim the last minute", 60.0, "end"),  # another clause
+    ("don't cut anything else, trim the last minute", None, None),  # a negation before (#1839)
     ("trim 30 seconds", 30.0, None),  # no edge
     # an edge after the length (#1839); not of a part
     ("trim 10 s off the end", 10.0, "end"),
@@ -872,17 +894,30 @@ CUT_EDGES = [
     ("trim 8 s off the end of the video", 8.0, "end"),
     ("trim 8 s off the end of the warmup", 8.0, None),
     ("cut 2 minutes from the intro", 120.0, None),
-    ("trim 20 s from the start and the end", 20.0, None),  # both edges (F3 of #1839)
+    ("trim 20 s from the start and the end", 20.0, None),  # both edges (#1839)
     ("trim 20 s from the start and from the end", 20.0, None),
     ("trim 20 s off the start and off the end", 20.0, None),
     ("trim 20 s from the start, and the end", 20.0, None),
+    # an edge named after the first one: both (#1839)
+    ("trim 20 s from the start and then the end", 20.0, None),
+    ("trim 20 s from the start, then from the end", 20.0, None),
+    ("trim 20 s off the start and also the end", 20.0, None),
+    # any negating word before the verb: no cut, no edge (#1839)
+    ("you shouldn't trim the first 5 minutes", None, None),
+    ("I wouldn't trim the first 5 minutes", None, None),
+    ("I'd rather you didn't trim the first 5 minutes", None, None),
+    ("I don't want you to ever trim the first 5 minutes", None, None),
+    ("do not, under any circumstances, trim the first 5 minutes", None, None),
+    ("no trimming the first 5 minutes", None, None),
+    ("stop trimming the first 5 minutes", None, None),
+    ("avoid trimming the first 5 minutes", None, None),
+    ("without trimming the first 5 minutes", None, None),
     ("I don't want to remove the first 5 minutes", None, None),
     ("don't really want to drop the last minute", None, None),
     ("don\u2019t trim the first 5 minutes", None, None),
-    ("why not trim the first 5 minutes", 300.0, "start"),
-    ("why not remove the first 5 minutes", 300.0, "start"),
-    ("the end is not good so trim 10 s off the end", 10.0, "end"),  # another clause's "not"
-    ("don't move clips and trim the first 5 minutes", 300.0, "start"),
+    ("the end is not good so trim 10 s off the end", None, None),
+    ("don't move clips and trim the first 5 minutes", None, None),
+    ("don't remove the first 5 minutes", None, None),
     ("trim the next 5 minutes", 300.0, None),  # no edge of the video
     ("trim the first 5 minutes and the last minute", 300.0, None),  # two edges
     ("don't trim the first 5 minutes", None, None),  # negated: no cut (#1839)
@@ -904,7 +939,7 @@ CUT_EDGES = [
     ("remove the first 4 minutes of the warmup", None, None),  # a part: a removal
     ("don't remove the first 4 minutes", None, None),
     ("remove the crowd shot and the last 30 seconds", None, None),  # no edge right after it
-    # another removal besides the edge's: no cut (F2 of #1839)
+    # another removal besides the edge's: no cut (#1839)
     ("remove the first 5 minutes and drop the crowd shot", None, None),
     ("drop the last minute and delete the blurry shot", None, None),
     ("remove the first 2 minutes then remove the crowd shot", None, None),
