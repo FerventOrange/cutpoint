@@ -188,6 +188,15 @@ def test_a_cut_never_falls_inside_a_word() -> None:
         assert not any(w["start"] < t < w["end"] for w in WORDS)
 
 
+def test_a_gap_a_longer_overlapping_word_covers_is_not_cut() -> None:
+    """Overlapping speakers (#1999 review, F5): another speaker's long word (10.55-13.9 s) covers
+    the 3 s gap after 11.0, so that gap is no pause and is not cut through the word; the gaps
+    left (13.9-14.0, 15.0-16.1) are under max_pause, so there is nothing to cut."""
+    talk = [*WORDS, word(10.55, 13.9, "long")]
+    out = tighten([row()], planner=Planner({A: talk}))
+    assert out.error is not None and "no pause over 1 s" in out.error, out
+
+
 def test_a_pause_in_an_event_is_kept() -> None:
     planner = Planner({A: WORDS}, {A: [(10.0, 15.0, "event")]})
     out = tighten([row()], planner=planner)
