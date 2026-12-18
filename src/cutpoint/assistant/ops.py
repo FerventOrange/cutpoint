@@ -2442,6 +2442,7 @@ def _shortened(
         ] = {}  # the cuts of the clips that gave all they could
         left, k = asked, 0
         found: tuple[list[dict[str, Any]], _Shortened] | None = None
+        passed = False  # a clip passed the rest on as every cut of it was refused
         while k < len(walk) and left > tol:
             i = walk[k]
             group = groups.get(rows[i]["id"], (rows[i]["id"],))
@@ -2472,17 +2473,31 @@ def _shortened(
             refused[0] = False
             # the cut stays inside the clip's own planned edges: a neighbour gone may let the
             # export plan the clip further out, and a cut there would give it new footage (an
-            # exact cut goes where it is asked, its neighbours pinned)
+            # exact cut goes where it is asked, its neighbours pinned); the menu offers no cut
+            # past them, so the clip gives what it can inside them, nearest what is left
             ps, pe = (edges or {}).get(rows[i]["id"], (rows[i]["start"], rows[i]["end"]))
-            ns, ne = planner.plan(cur)[rows[i]["id"]] if planner is not None else (ps, pe)
-            least = 0.0 if exact else max(0.0, ps - ns if side == "start" else ne - pe)
-            want = max(left, least + 2 * amounts.TOLERANCE_S) if least > 1e-6 else left
+            cut_rows, held = made_by(drop, fixed, cur), _first_edge(rows[i]["id"], side)
             made = cutmenu.shorten(
-                cur, planner, words, (now_s - want - tol, now_s - want + tol), now_s - want,
-                made_by(drop, fixed, cur), _first_edge(rows[i]["id"], side), exact=exact, aimed=True,
-                from_aim=True, pauses=True,
+                cur, planner, words, (now_s - left - tol, now_s - left + tol), now_s - left,
+                cut_rows, held, exact=exact, aimed=True, from_aim=True, pauses=True,
+                within=None if exact else {rows[i]["id"]: (ps, pe)},
             )  # fmt: skip
             before = {id(c) for c in fixed.values()}  # the cuts of the clips before
+            if exact and made and all(abs(now_s - m.total - left) > tol for m in made):
+                # an exact cut pins the clip next to it, which may give seconds of its own past
+                # the cut's: ask again, aimed by what the nearest try gave past its cut
+                near = min(made, key=lambda m: abs(now_s - m.total - left))
+                cut = [c for c in near.info.cuts if id(c) not in before]
+                if cut:
+                    ns, ne = planner.plan(cur)[rows[i]["id"]] if planner is not None else (ps, pe)
+                    own = cut[0].t - ns if side == "start" else ne - cut[0].t
+                    want = left - (now_s - near.total - own)
+                    if abs(want - left) > tol and want > 0.0:
+                        made += cutmenu.shorten(
+                            cur, planner, words, (now_s - want - tol, now_s - want + tol),
+                            now_s - want, cut_rows, held, exact=True, aimed=True, from_aim=True,
+                            pauses=True,
+                        )  # fmt: skip
             able = [  # this clip's cut inside its own planned edges
                 m
                 for m in made
@@ -2503,9 +2518,11 @@ def _shortened(
                 fixed = dict(made_cuts.get(id(best.out), fixed))
                 left = asked - (total - best.total)
                 found = None
-            elif refused[0]:  # its cut would replay or play new footage: not another clip's
-                raise fail()
+            else:  # it gives nothing (every cut of it refused, or none it may make): the next
+                # clip gives the rest
+                passed |= refused[0]
             k += 1
+        refused[0] |= passed  # nothing cut at all: the error says a cut was refused
         if found is None:
             found = made_by(drop, fixed)({}, None) if drop or fixed else None
             if found is None:

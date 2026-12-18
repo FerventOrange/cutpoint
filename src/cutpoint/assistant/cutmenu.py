@@ -186,6 +186,7 @@ class _Clip:
     near: _Near
     exact: bool = False
     pauses: bool = False  # a cut may also go to any pause between words as it is
+    within: tuple[float, float] | None = None  # where its cuts may land, when bounded
 
     def place(self, t: float, side: str) -> amounts.Cut:
         """The cut of the clip's ``side`` asked at ``t``, as a shorten places it: snapped
@@ -228,10 +229,14 @@ class _Clip:
 
     def keeps(self, t: float, side: str) -> bool:
         """Whether a cut of ``side`` at ``t`` leaves the row a clip with its other own edge (which
-        may lie inside the planned one)."""
+        may lie inside the planned one; an exact cut keeps the planned one, as the row is made
+        exact at its planned edges) and lands ``within`` its bound."""
+        if self.within is not None and not (self.within[0] - 1e-6 <= t <= self.within[1] + 1e-6):
+            return False
+        a, b = (self.start, self.end) if self.exact else self.raw
         if side == "start":
-            return not too_short(t, self.raw[1])
-        return not too_short(self.raw[0], t)
+            return not too_short(t, b)
+        return not too_short(a, t)
 
     def asked(self, side: str, give: float) -> float:
         """Where a cut of ``side`` that gives ``give`` planned seconds is asked."""
@@ -318,11 +323,12 @@ def _clips(
     pinned: Pinned,
     exact: bool = False,
     pauses: bool = False,
+    within: Mapping[str, tuple[float, float]] | None = None,
 ) -> list[_Clip]:
     """The clips of ``rows`` a cut may shorten, in edit order: not exact, played, with an edge
     that may move; their parts of a dialogue stretch shared with a touching clip are kept as a
     stretch they play whole. ``exact``: the cuts go where they are asked; ``pauses``: also to
-    any pause between words, not snapped."""
+    any pause between words, not snapped; ``within``: by row id, where its cuts may land."""
     spans = amounts.edit_map(rows, edges)
     shared = _shared(rows, edges, sources)
     out: list[_Clip] = []
@@ -340,7 +346,10 @@ def _clips(
         head = min(head, most) if "start" in free else 0.0
         tail = min(tail, most) if "end" in free else 0.0
         raw = (float(row["start"]), float(row["end"]))
-        out.append(_Clip(i, start, end, raw, size, most, head, tail, free, near, exact, pauses))
+        bound = (within or {}).get(row["id"])
+        out.append(
+            _Clip(i, start, end, raw, size, most, head, tail, free, near, exact, pauses, bound)
+        )
     return out
 
 
@@ -614,6 +623,7 @@ def shorten[T](
     aimed: bool = False,
     from_aim: bool = False,
     pauses: bool = False,
+    within: Mapping[str, tuple[float, float]] | None = None,
 ) -> list[Made[T]]:
     """The cuts tried to bring ``rows`` to a planned length in ``window`` (low, high), near
     ``aim``: the last one in it when one lands there; else the closest that stays over it and
@@ -621,13 +631,13 @@ def shorten[T](
     planned edges), or None when it may not; edges ``pinned`` stay. ``exact``: each cut where it
     is asked; ``aimed``: each edge may also take the cut its share asks for; ``from_aim``: the
     cuts are told as moved from where their share asked for them (else only where they land
-    there); ``pauses``: a cut may also go to any pause between words as it is. Nothing when no
-    clip can be cut."""
+    there); ``pauses``: a cut may also go to any pause between words as it is; ``within``: by row
+    id, where its cuts may land (no entry past it is offered). Nothing when no clip can be cut."""
     low, high = window
     edges = planner.plan(rows) if planner is not None else None
     spans = amounts.edit_map(rows, edges)
     total = spans[-1][1] if spans else 0.0
-    clips = _clips(rows, edges, _Sources(planner, words), pinned, exact, pauses)
+    clips = _clips(rows, edges, _Sources(planner, words), pinned, exact, pauses, within)
     by_i = {c.i: c for c in clips}
     menus = {m.key: m for c in clips for m in _menus(c)}
     if not menus and not aimed:

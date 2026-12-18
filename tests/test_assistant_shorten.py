@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from assistant_helpers import A, B
+from conftest import load_script
 from cutpoint.assistant import amounts, ops
 from test_assistant_cut_range import (
     SHORTEN_KINDS,
@@ -282,3 +283,141 @@ def test_an_exact_shorten_from_the_start_takes_no_touching_group() -> None:
     assert set(got) == {"B", "C"} and out.range_removed == ["A"]
     assert 29.5 <= got["B"]["start"] <= 30.6 and got["B"].get("exact")  # main: 30.5
     assert got["C"] == rows[2]
+
+
+class _Follows(Planner):
+    """A :class:`Planner` whose row ``who`` is planned at ``alone`` once the row ``gone`` is out of
+    the rows (an edge a shorten cut, sticky, stays where it is cut): a neighbour's planned edge
+    that moves when the clip next to it is removed."""
+
+    def __init__(self, words, spans, who: str, gone: str, alone: tuple[float, float], edges=None):
+        super().__init__(words, spans, edges)
+        self.who, self.gone, self.alone = who, gone, alone
+
+    def plan(self, rows):
+        out = super().plan(rows)
+        if self.who in out and all(r["id"] != self.gone for r in rows):
+            (r,) = (r for r in rows if r["id"] == self.who)
+            out[self.who] = (
+                r["start"] if r.get("sticky_start") else self.alone[0],
+                r["end"] if r.get("sticky_end") else self.alone[1],
+            )
+        return out
+
+
+def test_a_shorten_from_the_start_cuts_inside_a_clips_planned_edges_when_one_is_near() -> None:
+    """Review of #1999 (F2, as shorten_near seed 9): A goes, and B (row 40-65 s, planned 40-60 s)
+    is then planned to 65 s. The start cut nearest what is left is at the pause just past B's
+    planned end (60.2 s), which would play only footage B did not; it was the one cut tried, so B
+    was passed over and D cut, though the pause at 59.7 s is inside B's planned edges. The menu
+    offers no cut past them: B gives what it can inside them and the op lands."""
+    talk = [word(30.0, 59.6), word(59.8, 60.1), word(60.3, 80.0)]  # pauses after 59.6 and 60.1
+    planner = _Follows({A: talk}, {}, "B", "A", (40.0, 65.0), {"B": (40.0, 60.0)})
+    rows = [
+        {"id": "A", "source": A, "start": 10.0, "end": 20.0, "label": "A"},
+        {"id": "B", "source": A, "start": 40.0, "end": 65.0, "label": "B"},
+        {"id": "D", "source": A, "start": 100.0, "end": 140.0, "label": "D"},
+    ]
+    durations = ops.Durations({A: 2000.0}, lambda _p: None)
+    op = {"op": "shorten", "seconds": 25.2, "from": "start"}
+    out = ops.apply_ops(rows, [op], [], durations, planner=planner)
+    assert out.error is None and out.after is not None, out.error
+    b, d = out.after
+    assert out.range_removed == ["A"]
+    assert 59.6 <= b["start"] <= 59.8 and b["end"] == 65.0, b
+    assert d == rows[2]
+    took = total(rows, planner) - total(out.after, planner)
+    assert took == pytest.approx(25.2, abs=amounts.tolerance(25.2)), took
+
+
+def test_an_exact_shorten_from_the_start_cuts_past_a_rows_own_end_inside_its_planned_one() -> None:
+    """Review of #1999 (F7, as shorten_near seed 572): A (10 s) goes and B (33-40 s, planned
+    33-48 s) gives the other 12 s exactly, its start at 45 s: past its own end, inside the
+    planned one an exact row keeps. As on main; the menus stopped B short of its own end."""
+    rows = [
+        {"id": "A", "source": A, "start": 20.0, "end": 30.0, "label": "A"},
+        {"id": "B", "source": A, "start": 33.0, "end": 40.0, "label": "B"},
+    ]
+    planner = Planner({A: []}, {}, {"B": (33.0, 48.0)})
+    durations = ops.Durations({A: 2000.0}, lambda _p: None)
+    op = {"op": "shorten", "seconds": 22, "from": "start", "exact": True}
+    out = ops.apply_ops(rows, [op], [], durations, planner=planner)
+    assert out.error is None and out.after is not None, out.error
+    (b,) = out.after
+    assert out.range_removed == ["A"]
+    assert b["start"] == pytest.approx(45.0, abs=1e-3) and b["end"] == 48.0 and b.get("exact"), b
+    assert out.adjustments[0].startswith("Shortened the opening of the edit by 22 s (22 s asked)")
+
+
+def test_a_clip_that_fits_is_cut_instead_when_removing_it_takes_more_than_is_left() -> None:
+    """Review of #1999 (F8): A (8 s) fits in the 10 s asked, but once it is gone B is planned
+    from 44 s, not 40 s: removing A takes 12 s. A is cut instead, giving all it can, and B gives
+    the rest at its start."""
+    planner = _Follows({A: []}, {}, "B", "A", (44.0, 60.0))
+    rows = [
+        {"id": "A", "source": A, "start": 20.0, "end": 28.0, "label": "A"},
+        {"id": "B", "source": A, "start": 40.0, "end": 60.0, "label": "B"},
+    ]
+    durations = ops.Durations({A: 2000.0}, lambda _p: None)
+    out = ops.apply_ops(rows, [{"op": "shorten", "seconds": 10, "from": "start"}], [], durations,
+                        planner=planner)  # fmt: skip
+    assert out.error is None and out.after is not None, out.error
+    a, b = out.after
+    assert out.range_removed == []
+    assert a["id"] == "A" and 20.0 < a["start"] < 28.0 and a["end"] == 28.0, a
+    assert b["id"] == "B" and 40.0 < b["start"] < 44.0 and b["end"] == 60.0, b
+    took = total(rows, planner) - total(out.after, planner)
+    assert took == pytest.approx(10.0, abs=amounts.tolerance(10.0)), took
+
+
+def test_a_clip_whose_every_cut_is_refused_passes_the_rest_to_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #1999 (F8), "take part, then next": from the start, every cut of A is refused
+    (as a guard or pin refuses one that would replay or play new footage; refused here by a
+    stub). A gives nothing, so B gives the 5 s. With A alone named, nothing can give: the error
+    says a cut was refused."""
+    real = ops._cut_at
+
+    def refuse_a(rows, cuts, *a, **kw):
+        if any(rows[i]["id"] == "A" for i, _side in cuts):
+            return None
+        return real(rows, cuts, *a, **kw)
+
+    monkeypatch.setattr(ops, "_cut_at", refuse_a)
+    rows = [
+        {"id": "A", "source": A, "start": 20.0, "end": 30.0, "label": "A"},
+        {"id": "B", "source": A, "start": 40.0, "end": 60.0, "label": "B"},
+    ]
+    planner = Planner({A: []})
+    durations = ops.Durations({A: 2000.0}, lambda _p: None)
+    op = {"op": "shorten", "seconds": 5, "from": "start"}
+    out = ops.apply_ops(rows, [op], [], durations, planner=planner)
+    assert out.error is None and out.after is not None, out.error
+    a, b = out.after
+    assert a == rows[0]
+    assert b["start"] == pytest.approx(45.0, abs=amounts.tolerance(5.0)) and b["end"] == 60.0, b
+    alone = ops.apply_ops(rows, [{**op, "ids": ["A"]}], [], durations, planner=planner)
+    assert alone.error == f"op 1 (shorten): {ops.REPLAYS}"
+
+
+@pytest.mark.script
+@pytest.mark.parametrize(
+    ("seed", "near"),
+    [(9, amounts.tolerance(59.63)), (572, 0.05), (519, 0.05)],
+    ids=["seed9-plain-start", "seed572-exact-start", "seed519-exact-end"],
+)
+def test_near_shortens_from_the_reviews_of_1999_land(seed: int, near: float) -> None:
+    """Review of #1999 on fit_eval's ``shorten_near`` worlds. Seed 9 (F2): c08 was passed over,
+    its one cut tried just past its planned end, and the op came 3.8 s short. Seeds 572 and 519
+    (F7, exact): main lands each to the hundredth, the exact share's cut past a row's own edge
+    (519: past c07's own start, and the clip next to it pinned gives seconds of its own)."""
+    fe = load_script("fit_eval")
+    rows, cands, said_, events, *_ = fe.near_world(seed)
+    planner = fe.make_planner("near", said_, events)
+    op = fe.shorten_op(seed, rows, planner.plan(rows))
+    durations = ops.Durations({A: 8000.0}, lambda _p: None)
+    out = ops.apply_ops(rows, [op], cands, durations, planner=planner)
+    assert out.error is None and out.after is not None, out.error
+    took = total(rows, planner) - total(out.after, planner)
+    assert took == pytest.approx(op["seconds"], abs=near), (op, out.adjustments)
