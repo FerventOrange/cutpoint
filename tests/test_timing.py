@@ -99,3 +99,35 @@ def test_a_recordings_timing_and_whether_it_gets_a_copy(
         assert verdict.read_s == pytest.approx(found.plays_s, abs=0.001)
     if verdict and verdict.remux:  # (the way is only said with a copy)
         assert verdict.back is (jump is not None and jump < 0)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("parts", "plays_s", "jumps", "discontinuities"),
+    [
+        ([(4, [FULL], 100), (4, [FULL], 50), (4, [FULL], 108)], 12, [2, 2], 2),
+        ([(16, [PAUSED], 100), (16, [PAUSED], 104)], 32, [1, 2], 1),
+    ],
+    ids=["ts-joined-back-and-return", "ts-joined-back-sound-paused"],
+)  # fmt: skip
+def test_a_clock_that_jumps_back_gets_a_copy_said_back(
+    tmp_path, home, parts, plays_s, jumps, discontinuities
+):
+    """``parts``: ``(video_s, tracks, off)`` joined in order. ``back-and-return``: the second part
+    is on another clock and the third returns to the first's exactly, so the jumps add up to 0
+    (#1978). ``back-sound-paused``: the pause of the second part's sound ends past where the first
+    part ended, which reads as a return of its clock; the picture's jump is the one reported."""
+    recordings = [
+        make_recording(tmp_path / f"{i}.ts", video_s, tracks, off=off)
+        for i, (video_s, tracks, off) in enumerate(parts)
+    ]
+    src = join_parts(tmp_path / "joined.ts", *recordings)
+
+    found = read(src)
+    verdict = tsrepair.check(src)
+
+    assert [len(s.jumps) for s in found.streams] == jumps
+    assert found.plays_s == pytest.approx(plays_s, abs=0.35)
+    assert verdict is not None
+    assert (verdict.remux, verdict.back, verdict.discontinuities) == (True, True, discontinuities)
+    assert verdict.read_s == pytest.approx(found.plays_s, abs=0.001)

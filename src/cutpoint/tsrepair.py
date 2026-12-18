@@ -38,13 +38,15 @@ from cutpoint.ffmpeg_utils import TS_CONTAINERS, MediaInfo, probe, run_progress
 
 logger = logging.getLogger(__name__)
 
-VERSION = 2  # 2: from the timing map, not ffmpeg's progress (#1908)
+# 2: from the timing map, not ffmpeg's progress (#1908); 3: a clock that jumps and returns (#1978)
+VERSION = 3
 TIMELINE_FILE = "timeline.json"  # in the source's cache folder: the verdict
 COPY_FILE = "timeline.mkv"  # in the source's cache folder: the stream copy
 # Containers whose probed length libavformat takes from the first and last timestamp
 # (ffprobe's format_name, first name)
 CONTAINERS = TS_CONTAINERS
 JUMPED_S = 1.0  # timestamp jumps of a stream that add up to this much make a copy
+HELD_S = 1.0  # as does a stretch this long on a clock JUMPED_S or more off (#1978)
 FREE_FACTOR = 1.05  # free space the copy needs, times the source's size
 _DISCONTINUITY = re.compile(r"timestamp discontinuity[^\n]*?: (-?\d+), new offset")  # in us
 _PART = re.compile(r"timeline\.(\d+)\.[0-9a-f]{8}\.part\.mkv")
@@ -96,13 +98,13 @@ class Verdict:
 
     @classmethod
     def from_json(cls, data: Any) -> Verdict | None:
-        """The verdict stored in ``data``. One of version 1 counts only when it asked for a copy:
-        projects have their times on that copy, while one that asked for none may be wrong
-        (#1908)."""
+        """The verdict stored in ``data``. One of an older version counts only when it asked for
+        a copy: projects have their times on that copy, while one that asked for none may be
+        wrong (#1908; version 2 missed a clock that jumps and returns, #1978)."""
         if not isinstance(data, dict):
             return None
         version = data.get("version")
-        if version != VERSION and not (version == 1 and data.get("remux") is True):
+        if version != VERSION and not (version in (1, 2) and data.get("remux") is True):
             return None
         try:
             probed_s, read_s = float(data["probed_s"]), float(data["read_s"])
@@ -137,8 +139,10 @@ def check(src: Path, info: MediaInfo | None = None) -> Verdict | None:
 
     A source whose timestamps jump by :data:`JUMPED_S` or more in all (the jumps of a stream
     added up, back negative) gets a copy, whatever its probed length: a jump can leave that right
-    by chance. Damaged timestamps that jump away and back cancel out, as ffmpeg's corrections of
-    them do; a stream that only starts late or ends early does not jump.
+    by chance. So does one whose clock jumps and later returns, when it runs :data:`JUMPED_S` or
+    more off for :data:`HELD_S` or longer in between (#1978). Damaged timestamps that jump away
+    and back at once cancel out, as ffmpeg's corrections of them do; a stream that only starts
+    late or ends early does not jump.
 
     ``info``: the probe of the recording itself (not of its copy); probed when None.
     """
@@ -155,12 +159,29 @@ def check(src: Path, info: MediaInfo | None = None) -> Verdict | None:
             streams = timing.read(src)
         except FFmpegError as err:
             return _check_log(src, io, info, err)
-    jumps = max((s.jumps for s in streams.streams), key=len, default=())
-    remux = any(abs(s.jumped) >= JUMPED_S for s in streams.streams)
-    back = sum(j.size for j in jumps) < 0
+    jumps = max(
+        (s.jumps for s in streams.streams),
+        key=lambda js: (abs(sum(j.size for j in js)), len(js)),
+        default=(),
+    )
+    remux = any(abs(s.jumped) >= JUMPED_S or _held_off(s) for s in streams.streams)
+    net = sum(j.size for j in jumps)
+    back = net < 0 if abs(net) >= JUMPED_S or not jumps else jumps[0].size < 0
     verdict = Verdict(len(jumps), info.duration, streams.plays_s, remux, back)
     cache.save_json(cache.source_dir(src) / TIMELINE_FILE, verdict.to_json())
     return verdict
+
+
+def _held_off(stream: timing.StreamTiming) -> bool:
+    """Whether ``stream`` runs :data:`JUMPED_S` or more off its first clock for :data:`HELD_S` or
+    longer between its jumps (or after its last): a clock that jumps and later returns."""
+    off = 0.0
+    for i, jump in enumerate(stream.jumps):
+        off += jump.size
+        until = stream.jumps[i + 1].before if i + 1 < len(stream.jumps) else stream.end
+        if abs(off) >= JUMPED_S and until - jump.after >= HELD_S:
+            return True
+    return False
 
 
 def _check_log(src: Path, io: Path, info: MediaInfo, why: FFmpegError) -> Verdict | None:
@@ -182,7 +203,9 @@ def _check_log(src: Path, io: Path, info: MediaInfo, why: FFmpegError) -> Verdic
         )
         return None
     jumps = [int(us) / 1e6 for us in _DISCONTINUITY.findall(res.stderr)]
-    # the net jump: ffmpeg logs a pause of one stream as a jump ahead and one back
+    # the net jump: ffmpeg logs a pause of one stream as a jump ahead and one back. A clock
+    # that jumps and later returns (HELD_S, #1978) is not seen here: the log gives the jumps'
+    # sizes, not where they are
     net = sum(jumps)
     return Verdict(len(jumps), info.duration, info.duration - net, abs(net) >= JUMPED_S, net < 0)
 
