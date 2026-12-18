@@ -11,6 +11,7 @@ too, and :func:`merge` joins the two (#1167).
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -555,16 +556,28 @@ _CLAUSE_BREAK = re.compile(r"[,;:.!?]|(?<![\w-])(?:but|just|instead|rather|then)
 
 # Any negating word anywhere before a cut verb ("don't trim", "I wouldn't trim", "no transitions
 # and trim 30 s"): in doubt the backup reading stays silent and the model decides (#1839)
+# ("don't", "don`t", "wouldnt"; not "want" or "front")
 _NEGATOR = re.compile(
-    r"(?<![\w-])(?:not|never|no|without|stop|avoid|cannot|dont|cant|\w+n['\u2019]t)(?![\w-])",
+    r"(?<![\w-])(?:not|never|no|without|stop|avoid|cannot|dont|cant"
+    r"|(?:did|does|is|are|was|were|has|have|had|could|should|would|must|need|wo)nt"
+    r"|\w+n['\u2019\u2018\u02bc`\u00b4]t)(?![\w-])",
     re.I,
 )
+
+
+@state.register_cache
+@lru_cache(maxsize=64)
+def _first_negator_end(text: str) -> int:
+    """Where the first :data:`_NEGATOR` of ``text`` ends, else past its end: one search per
+    message, not one per verb (#1839)."""
+    m = _NEGATOR.search(text)
+    return m.end() if m else len(text) + 1
 
 
 def _verb_negated(text: str, start: int) -> bool:
     """Whether a negating word (:data:`_NEGATOR`) comes anywhere before the verb at ``start`` in
     ``text``; one after it does not count ("trim 30 s but don't touch the intro")."""
-    return bool(_NEGATOR.search(text, 0, start))
+    return _first_negator_end(text) <= start
 
 
 def _verb_wanted(pattern: re.Pattern[str], text: str) -> bool:
@@ -1490,24 +1503,29 @@ _CUT_VERB = re.compile(rf"\b(?:{_TRIM_VERBS}|cut(?:s|ting)?)\b|{_REMOVE_VERB}", 
 _SHORTENS = re.compile(r"(?:shorten|tighten)\w*", re.I)
 # An edge after the length it takes off ("trim 10 s off the end", "cut 30 s from the beginning")
 # ("trim 20 s from the start and the end" names both: none)
-_EDGE_AFTER = re.compile(
-    r"\s+(?:off|from)\s+the\s+(?:(start|beginning)|end)\b"
-    r"(?!,?\s+(?:(?:and|or|&)\s+)?(?:(?:then|also)\s+)?(?:(?:off|from)\s+)?(?:the\s+)?"
-    r"(?:start|beginning|end)\b)",
-    re.I,
-)
+_EDGE_AFTER = re.compile(r"\s+(?:off|from)\s+the\s+(?:(start|beginning)|end)\b", re.I)
+# Another edge named after it ("... and the end", "Same for the end", "? no, the start"): none
+_OTHER_EDGE = re.compile(r"\b(?:start|beginning|end(?:ing)?)\b", re.I)
 
 
+@state.register_cache
+@lru_cache(maxsize=4)
 def _removes_edge(text: str) -> re.Match[str] | None:
     """The first :data:`_REMOVES_EDGE` of ``text`` that is not negated (:func:`_verb_negated`),
     names no part of the video after it ("remove the first 5 minutes of the intro" removes, as
     before) and is the message's only removal ("remove the first 5 minutes and drop the crowd
-    shot" removes a clip too: no cut), else None."""
-    for m in _REMOVES_EDGE.finditer(text):
+    shot" removes a clip too: no cut), else None. The removals are found once, so a long message
+    with many edges stays linear."""
+    edges = list(_REMOVES_EDGE.finditer(text))
+    if not edges:
+        return None
+    removals = [r.start() for r in _REMOVES.finditer(text) if not _negated(text, r.start())]
+    for m in edges:
+        inside = bisect_left(removals, m.end()) - bisect_left(removals, m.start())
         if (
             not _verb_negated(text, m.start())
             and not _EDGE_OF_PART.match(text, m.end())
-            and not _wanted(_REMOVES, f"{text[: m.start()]} {text[m.end() :]}")
+            and len(removals) == inside  # no removal besides this one
         ):
             return m
     return None
@@ -1615,7 +1633,14 @@ def _cut(text: str) -> tuple[float | None, str | None]:
     if _not_cut(text, m.start(), edge=edge is not None):
         return None, None
     after = _EDGE_AFTER.match(text, m.end())  # "trim 10 s off the end" (#1839)
-    if edge is None and not edges and after and not _EDGE_OF_PART.match(text, after.end()):
+    if (
+        edge is None
+        and not edges
+        and after
+        and not _EDGE_OF_PART.match(text, after.end())
+        and not _OTHER_EDGE.search(text, after.end())
+        and not _negated(text, m.start())  # "trim the intro, not 30 s off the end"
+    ):
         return seconds, (START if after.group(1) else END)
     if (
         edge is None

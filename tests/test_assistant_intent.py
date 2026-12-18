@@ -744,6 +744,12 @@ TRIMS_TIME = [
     ("don't mind me trim 30 s", False),
     ("don't only trim 30 s", False),
     ("not only trim 30 s but tighten too", False),
+    ("I wouldnt trim the first 5 minutes", False),
+    ("I shouldnt trim 30 s", False),
+    ("you didnt need to trim 30 s", False),
+    ("we wont trim 30 s", False),
+    ("I wouldnt remove the first 5 minutes", False),
+    ("don`t trim 30 s", False),
     ("trim 30 s but don't touch the intro", True),  # a negation after the verb
 ]
 
@@ -850,6 +856,10 @@ CUT_SECONDS = [
     ("don't mind me trim 30 s", None),
     ("don't only trim 30 s", None),
     ("not only trim 30 s but tighten too", None),
+    ("I shouldnt trim 30 s", None),
+    ("you didnt need to trim 30 s", None),
+    ("we wont trim 30 s", None),
+    ("don`t trim 30 s", None),
     ("trim 30 s but don't touch the intro", 30.0),  # a negation after the verb
 ]
 
@@ -899,6 +909,16 @@ CUT_EDGES = [
     ("trim 20 s off the start and off the end", 20.0, None),
     ("trim 20 s from the start, and the end", 20.0, None),
     # an edge named after the first one: both (#1839)
+    ("trim 20 s from the start and then also the end", 20.0, None),
+    ("trim 20 s from the start as well as the end", 20.0, None),
+    ("trim 20 s from the start and at the end", 20.0, None),
+    ("trim 20 s from the start and the ending", 20.0, None),
+    ("trim 20 s from the start and the very end", 20.0, None),
+    ("trim 20 s off the start. Same for the end", 20.0, None),
+    ("trim 30 s off the end? no, the start", 30.0, None),  # a correction
+    ("trim the intro, not 30 s off the end", 30.0, None),  # the edge is refused
+    ("I wouldnt trim the first 5 minutes", None, None),
+    ("I wouldnt remove the first 5 minutes", None, None),
     ("trim 20 s from the start and then the end", 20.0, None),
     ("trim 20 s from the start, then from the end", 20.0, None),
     ("trim 20 s off the start and also the end", 20.0, None),
