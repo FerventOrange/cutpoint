@@ -43,6 +43,7 @@ from cutpoint.events.scoring import LAUGH_STRONG
 from cutpoint.projectfiles import EVENTS_TXT, HIGHLIGHTS, TRANSCRIPT
 from cutpoint.segments import LABEL_MAX
 from cutpoint.selfcheck import KILL_WORDS
+from cutpoint.transcript_head import heading_path
 from cutpoint.utils import data_block
 
 logger = logging.getLogger(__name__)
@@ -179,8 +180,6 @@ _GENERIC = re.compile(r"(?:[\w-]+-moment|vlm)?")
 _LINE = re.compile(
     r"\[(.+) (\d{2,}):(\d{2}):(\d{2}(?:\.\d+)?)-(\d{2,}):(\d{2}):(\d{2}(?:\.\d+)?)\]"
 )
-# the part of a transcript heading after its source path: " (from 01:02:03)", a recovered part
-_HEAD = re.compile(r" \(from [\d:.]+\)$")
 
 
 @dataclass(frozen=True)
@@ -794,8 +793,8 @@ def _transcript_rows(transcript: str) -> tuple[tuple[PurePath, ...], tuple[_Row,
     heads: list[PurePath] = []
     rows: list[_Row] = []
     for line in transcript.splitlines():
-        if line.startswith("# "):
-            head = source_path(_HEAD.sub("", line[2:]))
+        if (heading := heading_path(line)) is not None:
+            head = source_path(heading)
             heads.append(head)
             rows.append(head)
             continue

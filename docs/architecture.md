@@ -54,6 +54,8 @@ a detailed diagram of each analyze step, the background OCR and the `edit --kind
 | `features.py`, `scorer.py`, `dsp.py`, `audio_tracks.py` | Named scoring features and the weighted scorer; signal processing; audio track selection |
 | `vision_record.py` | The vision rating's record on a candidate: the blend into its score, and whether the rating (and the default edit's skip mark) still holds for its span; stdlib only, so `scorer.py` and the event layers import it without a cycle through `analyze.py` |
 | `pool_record.py` | The visual pool's mark on a candidate (`POOL`, `is_pool`); stdlib only, so `scorer.py` and the event scoring import it without a cycle through `actioncam.py` |
+| `dialogue_mark.py` | What marks a candidate as a dialogue stretch: a `dialogue-` entry in `signals.events.nominated`, or `widened_from`; stdlib only |
+| `transcript_head.py` | The `# <path>` heading of a `transcript.txt` section (without a recovered part's ` (from <clock>)`), parsed once for `events/common.py` and `assistant/context.py`; stdlib only |
 | `default_fit.py`, `repeats.py`, `selfcheck.py`, `visual_pool.py` | The default moment selection that fits a style's `target_total`; repeat damping of keys a source says or shows often; self-checks of a finished analysis (`settings.self_checks`); visual candidates (`v001`...) for `action-cam`, `action` and `sport` |
 | `category.py` | Footage category detection: `--style auto` and `cutpoint detect` |
 | `rerank.py` | `cutpoint rerank`: re-rank an analysed project with another style from its caches |

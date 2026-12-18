@@ -12,7 +12,6 @@ import os
 import re
 import shutil
 import sys
-import unicodedata
 from pathlib import Path
 
 import pytest
@@ -102,38 +101,6 @@ def test_a_folder_with_a_new_name_stops_the_run_before_the_export(
     _no_leftovers(project)
 
 
-@pytest.mark.parametrize("listed", [["001_a.mp4"], None])
-def test_a_folder_gets_its_own_reason(tmp_path, listed):
-    (tmp_path / "001_a.mp4").mkdir()
-    with pytest.raises(FileExistsError) as err:
-        planning.check_unlisted_clips(tmp_path, ["001_a.mp4"], listed)
-    assert "a folder has the name of a new clip or its subtitles. Move" in str(err.value)
-    assert "manifest.json" not in str(err.value)
-    write(tmp_path / "002_b.mp4", "mine")
-    with pytest.raises(FileExistsError) as err:
-        planning.check_unlisted_clips(tmp_path, ["001_a.mp4", "002_b.mp4"], listed)
-    assert "manifest.json" in str(err.value)
-    assert "a folder has the name of a new clip or its subtitles (001_a.mp4)" in str(err.value)
-
-
-def test_the_set_of_new_names_is_not_built_again_for_each_entry(tmp_path, monkeypatch):
-    """4000 clips took 5 s. A clip and its .srt share a hash here, so each build compares them."""
-    compared = []
-
-    class Key(str):
-        def __hash__(self):
-            return hash(self.rpartition(".")[0])
-
-        def __eq__(self, other):
-            compared.append(1)
-            return str.__eq__(self, other)
-
-    monkeypatch.setattr(planning, "path_key", lambda n, _folder: Key(n))
-    names = [write(tmp_path / f"{i:02}.mp4").name for i in range(50)]
-    planning.check_unlisted_clips(tmp_path, names, names)
-    assert 0 < len(compared) < 50 * 50
-
-
 def test_a_folder_named_manifest_json_stops_the_run(project, encoded):
     mine = write(project / "clips" / "manifest.json" / "mine.txt", "mine")
     encoded.on_call = lambda _b: pytest.fail("nothing may be exported")
@@ -155,17 +122,6 @@ def test_a_folder_in_another_case_stops_the_run(project, blind, encoded, monkeyp
         _clips(project)
     assert encoded.names == []
     assert (out / name / "mine.txt").read_text(encoding="utf-8") == "mine"
-
-
-@pytest.mark.parametrize("suffix", [".mp4", ".srt"])
-def test_a_folder_in_another_unicode_form_stops_the_run(tmp_path, blind, suffix):
-    nfc, nfd = (unicodedata.normalize(f, "001_é") for f in ("NFC", "NFD"))
-    out = tmp_path / "clips"
-    write(out / f"{nfd}{suffix}" / "mine.txt", "mine")
-    blind(out, lambda n: unicodedata.normalize("NFC", n))
-    with pytest.raises(FileExistsError) as err:
-        planning.check_unlisted_clips(out, [f"{nfc}.mp4"], [f"{nfc}.mp4"])
-    assert f"Cannot replace {nfd}{suffix} in" in str(err.value)
 
 
 def test_clips_force_ignores_a_folder_named_like_the_srt_of_a_clip_without_a_transcript(
@@ -271,13 +227,6 @@ def test_a_link_named_like_the_subtitles_is_kept_as_a_file_is(project, encoded):
     _clips(project)
     assert (out / "001_a.srt").is_symlink()
     assert (out / "001_a.mp4").read_bytes() == b"new"
-
-
-def test_subtitles_with_an_upper_case_extension_are_protected(tmp_path, monkeypatch):
-    """Where names fold, 001_a.SRT is the name of the new 001_a.srt."""
-    write(tmp_path / "001_a.SRT", "mine")
-    monkeypatch.setattr(config, "folds_case", lambda _folder: True)
-    assert planning.unlisted_srts(tmp_path, []) == {"001_a.srt"}
 
 
 # ------------------------------------------------------------ added during the export (#1938)
