@@ -134,12 +134,15 @@ def test_a_file_pyav_cannot_read_is_judged_by_the_jumps_ffmpeg_logs(
     assert not cached.exists()
 
 
+@pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("remux", [True, False])
-def test_an_older_verdict_counts_only_when_it_made_a_copy(media, scans, remux):
-    """#1908: on ffmpeg 7.1 the old check could miss a join, so "no copy" is checked again; a copy
-    stays, as the projects made from it have their times on it."""
+def test_an_older_verdict_counts_only_when_it_made_a_copy(media, scans, remux, version):
+    """#1908: on ffmpeg 7.1 the old check could miss a join, and version 2 a clock that jumps and
+    returns (#1978), so "no copy" is checked again; a copy stays, as the projects made from it
+    have their times on it."""
     src = media["normal"] if remux else media["back"]
-    old = {"version": 1, "discontinuities": 1, "probed_s": 4.0, "read_s": 8.0, "remux": remux}
+    old = {"version": version, "discontinuities": 1, "probed_s": 4.0, "read_s": 8.0}
+    old["remux"] = remux
     cache.save_json(cache.source_dir(src) / tsrepair.TIMELINE_FILE, old)
 
     assert tsrepair.check(src).remux  # kept, and found now

@@ -12,14 +12,18 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from cutpoint import cache, stage
 from cutpoint.config import remap_source
 from cutpoint.errors import FFmpegError
+
+if TYPE_CHECKING:
+    from av.container import InputContainer
+    from av.packet import Packet
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +140,7 @@ class _Track:
     next: float  # where the packet after it is due
     end: float
     jumps: list[Jump] = field(default_factory=list)
+    offset: float = 0.0  # the sum of its jumps so far
 
 
 def _jumps_ahead(track: _Track, at: float, others: Iterable[_Track]) -> bool:
@@ -152,6 +157,57 @@ def _jumps_ahead(track: _Track, at: float, others: Iterable[_Track]) -> bool:
     return at - track.next - max(played, 0.0) > AHEAD_S
 
 
+def walk(container: InputContainer) -> Generator[tuple[Packet, float], None, TimingMap]:
+    """Every packet of ``container`` in file order, with how far its stream's clock has jumped
+    so far (s, the sum of its jumps, back negative; 0 for a packet without a time or of a stream
+    that is neither picture nor sound): its time minus that is on the clock it started on, with
+    the jumps taken out. Returns the timing map once the packets are read.
+
+    Raises:
+        av.error.FFmpegError, OSError: When a packet cannot be read.
+    """
+    tracks: dict[int, _Track] = {}
+    for packet in container.demux():
+        kind = packet.stream.type
+        dts, pts = packet.dts, packet.pts
+        ts = dts if pts is None else pts
+        track = tracks.get(packet.stream_index)
+        if ts is None or kind not in ("video", "audio"):
+            yield packet, track.offset if track is not None else 0.0
+            continue
+        base = float(packet.time_base)
+        length = (packet.duration or 0) * base
+        shown = ts * base
+        if track is None:
+            at = shown if dts is None else dts * base
+            last = -math.inf if dts is None else at
+            tracks[packet.stream_index] = _Track(kind, shown, at, last, at + length, shown + length)
+            yield packet, 0.0
+            continue
+        if dts is None:  # an MKV's first pictures: their decoding time is not known
+            track.end = max(track.end, shown + length)
+            yield packet, track.offset
+            continue
+        at = dts * base
+        if at < track.last - BACK_S or _jumps_ahead(track, at, tracks.values()):
+            track.jumps.append(Jump(track.next, at))
+            track.offset += at - track.next
+            track.run_start = at
+            track.end = -math.inf
+        track.end = max(track.end, shown + length)
+        if not track.jumps:
+            track.start = min(track.start, shown)
+        track.last = at
+        track.next = at + length
+        yield packet, track.offset
+    return TimingMap(
+        tuple(
+            StreamTiming(i, t.kind, t.start, t.end, tuple(t.jumps))
+            for i, t in sorted(tracks.items())
+        )
+    )
+
+
 def scan(path: Path, name: str) -> TimingMap:
     """Read the timing map from every packet of ``path``; ``name`` is for the log.
 
@@ -161,53 +217,22 @@ def scan(path: Path, name: str) -> TimingMap:
     import av  # noqa: PLC0415 - loads the ffmpeg libraries
     from av.error import FFmpegError as AVError  # noqa: PLC0415
 
-    tracks: dict[int, _Track] = {}
     pos = 0
     t0 = logged = time.monotonic()
     try:
         size = path.stat().st_size
         with av.open(str(path)) as media:
-            for packet in media.demux():
+            packets = walk(media)
+            while True:
+                try:
+                    packet, _ = next(packets)
+                except StopIteration as done:
+                    return done.value
                 if packet.pos is not None and packet.pos > pos:
                     pos = packet.pos
                     if (now := time.monotonic()) - logged >= PROGRESS_S:
                         logged = now
                         pct = int(pos / size * 100)
                         logger.info("  timing of %s: %d%% (%.0fs elapsed)", name, pct, now - t0)
-                kind = packet.stream.type
-                dts, pts = packet.dts, packet.pts
-                ts = dts if pts is None else pts
-                if ts is None or kind not in ("video", "audio"):
-                    continue
-                base = float(packet.time_base)
-                length = (packet.duration or 0) * base
-                shown = ts * base
-                track = tracks.get(packet.stream_index)
-                if track is None:
-                    at = shown if dts is None else dts * base
-                    last = -math.inf if dts is None else at
-                    tracks[packet.stream_index] = _Track(
-                        kind, shown, at, last, at + length, shown + length
-                    )
-                    continue
-                if dts is None:  # an MKV's first pictures: their decoding time is not known
-                    track.end = max(track.end, shown + length)
-                    continue
-                at = dts * base
-                if at < track.last - BACK_S or _jumps_ahead(track, at, tracks.values()):
-                    track.jumps.append(Jump(track.next, at))
-                    track.run_start = at
-                    track.end = -math.inf
-                track.end = max(track.end, shown + length)
-                if not track.jumps:
-                    track.start = min(track.start, shown)
-                track.last = at
-                track.next = at + length
     except (AVError, OSError) as err:
         raise FFmpegError(f"PyAV could not read the packets of {path}: {err}") from err
-    return TimingMap(
-        tuple(
-            StreamTiming(i, t.kind, t.start, t.end, tuple(t.jumps))
-            for i, t in sorted(tracks.items())
-        )
-    )

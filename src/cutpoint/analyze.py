@@ -52,6 +52,7 @@ from cutpoint import (
     runstate,
     scorer,
     selfcheck,
+    sound,
     stage,
     tsrepair,
     vision_step,
@@ -1397,6 +1398,16 @@ def find_resume_point(src: Path, fail_t: float, duration: float) -> tuple[float,
     )
 
 
+def _sound_files(src: Path) -> None:
+    """Make the sound files of ``src`` (experimental, ``CUTPOINT_SOUND_FILES=1``; nothing reads
+    them yet, #1978). A failure is a WARNING: the analysis goes on as without the setting."""
+    try:
+        sound.ensure(src)
+    except Exception as err:  # an experiment never stops the analysis
+        logger.warning("%s: no sound files made (%s: %s)", src.name, type(err).__name__, err)
+        logger.debug("sound files of %s", src, exc_info=True)
+
+
 def analyze_source(
     src: Path,
     style: Style,
@@ -1450,6 +1461,8 @@ def analyze_source(
     t0 = time.perf_counter()
     info = probe(io)
     stages["probe_s"] = round(time.perf_counter() - t0, 2)
+    if offset == 0 and info.audio_streams and sound.enabled():
+        _sound_files(src)
     cdir = cache.source_dir(src, offset)
     span = info.duration - offset
     read_error: dict[str, Any] | None = None
