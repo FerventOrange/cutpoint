@@ -575,6 +575,7 @@ UNPROBED = "unprobed"  # the encoder must not be probed: the answer is certain w
     ids=["auto-gpu", "auto-cpu", "number", "one-clip", "360-clip", "one-worker", "no-encoder"],
 )
 def test_export_workers(home, monkeypatch, configured, plans, kind, expected):
+    monkeypatch.delenv("CUTPOINT_EXPORT_WORKERS")  # the suite sets 1; config.json decides here
     set_config(home, export_workers=configured)
     if kind == UNPROBED:
 
@@ -611,6 +612,7 @@ UNSET = object()
     ],
 )
 def test_config_export_workers_values(home, monkeypatch, env, value, expected):
+    monkeypatch.delenv("CUTPOINT_EXPORT_WORKERS")  # the suite sets 1; only `env` sets it
     set_config(home, **({} if value is UNSET else {"export_workers": value}))
     if env is not None:
         monkeypatch.setenv("CUTPOINT_EXPORT_WORKERS", env)
@@ -626,6 +628,7 @@ def test_config_export_workers_values(home, monkeypatch, env, value, expected):
 
 
 def test_env_export_workers_is_in_the_cache_key(home, monkeypatch):
+    monkeypatch.delenv("CUTPOINT_EXPORT_WORKERS")  # the suite sets 1; config.json decides
     set_config(home, export_workers=1)
     assert config.export_workers() == 1
     monkeypatch.setenv("CUTPOINT_EXPORT_WORKERS", "3")  # no cache_clear: the key changed

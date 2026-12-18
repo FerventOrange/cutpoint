@@ -337,6 +337,7 @@ def test_dialogue_is_named_by_its_words(text: str, named: bool) -> None:
 
 # -- the whole intent of a message ----------------------------------------------------------------
 
+ALL_SETTINGS = ("captions", "loudnorm", "smart_tail", "speech_aware", "transition", "vertical")
 INTENTS = [
     ("make it 4 minutes", {"target_seconds": 240, "edit": True}),
     (
@@ -360,14 +361,23 @@ INTENTS = [
     ),
     ("remove the intro", {"edit": True, "remove": True}),
     ("start over", {"remove": True, "clear": True}),
-    ("add an occasional funny moment to break up the action", {"edit": True}),  # mix: model
-    ("add some banter", {"edit": True, "dialogue": True}),
+    # mix: the model's
+    ("add an occasional funny moment to break up the action", {"edit": True, "adds": True}),
+    ("add some banter", {"edit": True, "dialogue": True, "adds": True}),
     ("hello there", {}),
     (
         "ok like that?",
-        {"advice": True, "advice_default": True, "question": True, "asks": True},
+        {
+            "advice": True,
+            "advice_default": True,
+            "question": True,
+            "asks": True,
+            # "ok" leaves any export setting to the model: every one named (#1855)
+            "settings": ALL_SETTINGS,
+        },
     ),  # only the question mark
-    ("turn on captions", {"edit": True, "output": True}),  # an export setting is an edit (#1385)
+    # an export setting is an edit (#1385)
+    ("turn on captions", {"edit": True, "output": True, "settings": ("captions",)}),
 ]
 
 

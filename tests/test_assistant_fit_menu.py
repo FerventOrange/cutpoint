@@ -311,3 +311,43 @@ def test_joined_groups_touching_clips_by_their_shared_stretch() -> None:
     rows, _cands, planner = _touching()
     any_planner: Any = planner
     assert cutmenu.joined(rows, planner.plan(rows), any_planner) == [("A", "B")]
+
+
+def _chain(change: str) -> tuple[list[dict], list[dict], Planner]:
+    """Clips A (20-38 s), B (38-56 s) and C (56-74 s) in a chain of touching clips, with dialogue
+    stretches at 36-40 s and 54-58 s across their edges, and D (100-118 s) far away, in running
+    speech; D has the lowest score. ``change``: what one member is (exact, a sticky end, or
+    without a score)."""
+    rows = [
+        {"id": "A", "source": A, "start": 20.0, "end": 38.0, "label": "A"},
+        {"id": "B", "source": A, "start": 38.0, "end": 56.0, "label": "B"},
+        {"id": "C", "source": A, "start": 56.0, "end": 74.0, "label": "C"},
+        {"id": "D", "source": A, "start": 100.0, "end": 118.0, "label": "D"},
+    ]
+    said = [word(15.0 + 0.5 * k, 15.4 + 0.5 * k) for k in range(130)]
+    said += [word(95.0 + 0.5 * k, 95.4 + 0.5 * k) for k in range(60)]
+    cands = [{**r, "score": x} for r, x in zip(rows, (60.0, 40.0, 50.0, 5.0), strict=True)]
+    if change == "exact":
+        rows[1]["exact"] = True
+    elif change == "sticky_end":
+        rows[2]["sticky_end"] = True
+    else:
+        cands = [c for c in cands if c["id"] != "B"]
+    spans = [(36.0, 40.0, "dialogue"), (54.0, 58.0, "dialogue")]
+    return rows, cands, Planner({A: said}, {A: spans})
+
+
+@pytest.mark.parametrize("change", ["exact", "sticky_end", "unscored"])
+def test_a_chain_of_three_touching_clips_goes_or_stays_as_one(change: str) -> None:
+    """Carry-over of #1995 (F8): A, B and C share stretches pairwise, so they are one group; a
+    fit to 30 s keeps the group (none of it removed, whatever one member is) and removes D."""
+    rows, cands, planner = _chain(change)
+    any_planner: Any = planner
+    assert cutmenu.joined(rows, planner.plan(rows), any_planner) == [("A", "B", "C")]
+    out = fit(rows, 30.0, cands, planner)
+    assert out.error is None and out.after is not None, out.error
+    assert not {"A", "B", "C"} & set(out.range_removed), out.range_removed
+    assert {r["id"] for r in out.after} == {"A", "B", "C"}
+    got = {r["id"]: r for r in out.after}
+    assert got["A"]["end"] >= 38.0 - 1e-6 and got["B"]["start"] <= 38.0 + 1e-6
+    assert got["B"]["end"] >= 56.0 - 1e-6 and got["C"]["start"] <= 56.0 + 1e-6

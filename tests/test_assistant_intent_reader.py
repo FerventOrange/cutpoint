@@ -80,8 +80,9 @@ def without(*names: str, **fields: Any) -> dict[str, Any]:
 
 
 def nulls(raw: dict[str, Any], read: Intent | None = None) -> tuple[str, ...]:
-    """The numbers ``raw`` gives as null: unread, so the regexes' stand (#1787), when its
-    reading ``read`` has no number or range at all; once it has one, none (#1749)."""
+    """The numbers ``raw`` gives as null, or that its reading ``read`` drops ("change_seconds":
+    0, F4 of #1998): unread, so the regexes' stand (#1787), when ``read`` has no number or range
+    at all; once it has one, none (#1749)."""
     if read is not None and any(
         n is not None
         for n in (
@@ -95,7 +96,9 @@ def nulls(raw: dict[str, Any], read: Intent | None = None) -> tuple[str, ...]:
         )
     ):
         return ()
-    return tuple(sorted(n for n in intent_reader.UNREAD_NULL if n in raw and raw[n] is None))
+    if read is None:
+        return tuple(sorted(n for n in intent_reader.UNREAD_NULL if n in raw and raw[n] is None))
+    return tuple(sorted(n for n in intent_reader.UNREAD_NULL if n in raw))
 
 
 NULLS = nulls(answer())  # every number of a reply that gives none
@@ -170,7 +173,10 @@ PARSED = [
     (answer(rename=True), Intent(renames=True)),
     # new or added clips of a topic or of the talk are best_talk's, an edit whatever the flags say
     (answer(subject="x", subject_is="topic", clips="new"), Intent(edit=True, by_talk="new")),
-    (answer(subject_is="talk", clips="add", advice=True), Intent(edit=True, by_talk="add")),
+    (
+        answer(subject_is="talk", clips="add", advice=True),
+        Intent(edit=True, by_talk="add", adds=True),
+    ),
     (
         answer(subject_is="topic", clips="new", target_seconds=120),
         Intent(120, edit=True, by_talk="new"),
@@ -182,15 +188,31 @@ PARSED = [
     ),
     (
         answer(subject_is="topic", clips="add", remove=True, pauses="every_pause"),
-        Intent(edit=True, remove=True, every_pause=True, by_talk="add"),
+        Intent(edit=True, remove=True, every_pause=True, by_talk="add", adds=True),
     ),
     # ... not what one has to see, how good the clips are, one thing pointed at, or a choice of
     # the clips already there
     (answer(subject_is="event", clips="new"), Intent()),
     (answer(subject_is="quality", clips="new", target_seconds=120), Intent(120)),
     (answer(subject_is="none", clips="new"), Intent()),
-    (answer(subject_is="topic", clips="add_one", edit=True), Intent(edit=True)),
-    (answer(subject_is="topic", clips="kept", edit=True), Intent(edit=True)),
+    (answer(subject_is="topic", clips="add_one", edit=True), Intent(edit=True, adds=True)),
+    (answer(subject_is="topic", clips="kept", edit=True), Intent(edit=True, keeps=True)),
+    # ... but they are clips asked in, or only some of those there kept, whatever the subject
+    # (#1855); a reply that names none is no add
+    (answer(subject_is="event", clips="add_one", edit=True), Intent(edit=True, adds=True)),
+    (answer(subject_is="event", clips="add"), Intent(adds=True)),
+    (answer(subject_is="event", clips="kept", edit=True), Intent(edit=True, keeps=True)),
+    (answer(clips="none", edit=True, length_direction="shorter"), Intent(edit=True, shorter=True)),
+    # the export settings it names (#1855), sorted; none for an empty list
+    (
+        answer(output=True, settings=["vertical", "captions"]),
+        Intent(output=True, settings=("captions", "vertical")),
+    ),
+    (
+        answer(output=True, settings=["loudnorm", "loudnorm"]),
+        Intent(output=True, settings=("loudnorm",)),
+    ),
+    (answer(output=True, settings=[]), Intent(output=True)),
     (answer(subject_is="topic", clips="none", advice=True), Intent(advice=True)),
     # a shorter or longer length with no amount (#1833)
     (answer(length_direction="shorter", edit=True), Intent(edit=True, shorter=True)),
@@ -223,6 +245,10 @@ INVALID = [
     answer(length_direction="less"),  # #1833
     answer(length_direction=None),
     answer(length_direction=True),
+    answer(settings="vertical"),  # a list of the settings (#1855)
+    answer(settings=None),
+    answer(settings=["portrait"]),  # not one of them
+    answer(settings=[True]),
     answer(target_seconds="90"),
     answer(target_seconds=True),
     answer(target_seconds=0),  # no length: null
@@ -283,6 +309,7 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "range_to",
         "pauses",
         *FLAGS,
+        "settings",
         "subject",
         "subject_is",
         "clips",
@@ -297,6 +324,14 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
     assert props["length_direction"]["enum"] == ["none", "shorter", "longer"]
     assert props["subject_is"]["enum"] == ["none", "topic", "talk", "event", "quality"]
     assert props["clips"]["enum"] == ["none", "new", "add", "add_one", "kept"]
+    assert props["settings"]["items"]["enum"] == [
+        "vertical",
+        "captions",
+        "loudnorm",
+        "transition",
+        "smart_tail",
+        "speech_aware",
+    ]
     assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 8
     assert SCHEMA["additionalProperties"] is False
 
@@ -716,6 +751,81 @@ def test_a_reply_with_no_number_still_keeps_the_regexes_length(
     """The rescue the rule keeps (D6): a reply with no number at all leaves the regexes'."""
     got = merged(text, edit=True)
     assert (got.target_seconds, got.length_bound) == (target, bound)
+
+
+@pytest.mark.parametrize(
+    ("text", "fields", "role", "want"),
+    [
+        ("trim the first 5 minutes", {"change_seconds": 0}, "cut_seconds", 300),
+        ("make each clip 5 s", {"clip_seconds": 0}, "clip_seconds", 5),
+    ],
+)
+def test_a_number_code_drops_is_unread_as_a_null_is(
+    text: str, fields: dict[str, Any], role: str, want: float
+) -> None:
+    """F4 of #1998: a reply with no number but a change of 0 (or a clip of 0 s, a factor of 1)
+    gets the rescue a null gets. Before, the model's empty value took the regexes' number away."""
+    model = parse(answer(edit=True, **fields))
+    assert model is not None and set(fields) <= set(model.unread)
+    assert getattr(intent.merge(Intent.from_regex(text), model), role) == want
+
+
+def test_an_add_is_the_models_reading_of_the_clips() -> None:
+    """#1855: the English words read "add" in a negated ask; the model's clips decide, the
+    regexes' only when the reply left ``clips`` out."""
+    text = "make it shorter, I didn't ask you to add clips"
+    assert Intent.from_regex(text).adds
+    assert not merged(text, length_direction="shorter", edit=True).adds
+    model = parse(without("clips", length_direction="shorter", edit=True))
+    assert model is not None and intent.merge(Intent.from_regex(text), model).adds
+    assert intent.merge(Intent.from_regex(text), None).adds  # no reading: the regexes' whole
+    # an add in another language, which the English words do not read
+    german = "mach es kürzer, aber nimm das Tor wieder rein"
+    assert not Intent.from_regex(german).adds
+    got = merged(german, subject_is="event", clips="add_one", edit=True, length_direction="shorter")
+    assert got.adds and not got.keeps
+
+
+def test_clips_kept_are_the_models_alone() -> None:
+    """#1855: "keep only the kills" keeps some of the clips there (the half-removed guard)."""
+    assert not Intent.from_regex("keep only the kills").keeps
+    assert merged("keep only the kills", subject_is="event", clips="kept", edit=True).keeps
+    assert not merged("keep only the kills", edit=True).keeps
+
+
+@pytest.mark.parametrize(
+    ("text", "settings", "want"),
+    [
+        # the model's names, and the regexes' beside them
+        ("vertical, and level the sound", ["vertical"], ("loudnorm", "vertical")),
+        ("make it vertical", ["vertical"], ("vertical",)),
+        # in another language the regexes name none; the model does
+        ("mach es hochkant mit Untertiteln", ["vertical", "captions"], ("captions", "vertical")),
+        # none named by the model (a platform, the settings as a whole): nothing left out
+        ("vertical, and level the sound", [], None),
+        ("export it for tiktok", [], None),
+        # a platform or the settings as a whole name every one in English: nothing left out,
+        # though the model names vertical for it
+        ("export it for tiktok", ["vertical"], tuple(sorted(intent_reader.SETTINGS))),
+        (
+            "vertical, and use the best export settings",
+            ["vertical"],
+            tuple(sorted(intent_reader.SETTINGS)),
+        ),
+    ],
+)
+def test_the_settings_named_are_the_models_and_the_regexes_only_add(
+    text: str, settings: list[str], want: tuple[str, ...] | None
+) -> None:
+    got = merged(text, output=True, edit=True, settings=settings)
+    assert got.settings == want
+
+
+def test_settings_a_reply_left_out_are_the_regexes() -> None:
+    text = "vertical, and level the sound"
+    model = parse(without("settings", output=True, edit=True))
+    assert model is not None and "settings" in model.unread
+    assert intent.merge(Intent.from_regex(text), model).settings == ("loudnorm", "vertical")
 
 
 def test_the_regexes_switch_flags_on_beside_a_reading_with_numbers() -> None:

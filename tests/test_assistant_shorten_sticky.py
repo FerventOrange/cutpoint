@@ -135,10 +135,12 @@ def test_an_inward_trim_after_a_shorten_that_moved_a_raw_edge_out_is_not_an_outw
     """A shorten's cut can lie outside the raw edge (the planned one); trimming it back in the
     same proposal never errors as growing the clip."""
     planner, rows, src = talk
-    first = shorten(planner, rows, src, seconds=1, **{"from": "each"})
-    assert first.after[4]["end"] > rows[4]["end"] + 5  # c5's end is its planned one, past its raw
+    # from the end: c5's end is cut inside its planned one, past its raw (from each, the menus
+    # take c5's second from its start)
+    first = shorten(planner, rows, src, seconds=1, **{"from": "end"})
+    assert first.after[4]["end"] > rows[4]["end"] + 5
     monkeypatch.setattr(ops, "MAX_GROW_S", 5.0)  # the raw edge is further out than a trim may go
     nudge = {"op": "trim", "id": "c5", "end_delta": -0.5}
-    out = shorten(planner, rows, src, nudge, seconds=1, **{"from": "each"})
+    out = shorten(planner, rows, src, nudge, seconds=1, **{"from": "end"})
     assert out.error is None, out.error
     assert out.after[4]["end"] == pytest.approx(first.after[4]["end"] - 0.5)

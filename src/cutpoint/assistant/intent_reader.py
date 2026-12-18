@@ -9,8 +9,9 @@ provider reports JSON-schema output (Ollama's ``format``, an OpenAI-compatible
 :mod:`cutpoint.events.dialogue` asks. The model reads every role (schema 5, #1787): the length,
 a window, a change or a share of the length, the time taken off and where, a shorter or longer
 length with no amount (schema 6, #1833), what the clips asked for are about (schema 8, #1870), a
-clip's length, a range kept or cut, the pauses, the export and the names; it copies numbers and
-does no sums, code checks them and the turn builds the ops. :func:`parse` keeps a valid reply, a
+clip's length, a range kept or cut, the pauses, the export and the settings it names (#1855) and
+the names; it copies numbers and does no sums, code checks them and the turn builds the ops.
+:func:`parse` keeps a valid reply, a
 field left out read as unread; anything else, an error, the deadline (:data:`LOCAL_DEADLINE_S`, :data:`HOSTED_DEADLINE_S`) or a
 cancelled turn gives None, and the turn reads the message with the regexes alone
 (:meth:`cutpoint.assistant.intent.Intent.from_regex`); :func:`cutpoint.assistant.intent.merge`
@@ -63,6 +64,8 @@ RANGE_ACTIONS = ("none", "keep", "cut")
 PAUSES = ("none", "dead_air", "every_pause")
 SUBJECTS = ("none", "topic", "talk", "event", "quality")
 CLIPS = ("none", "new", "add", "add_one", "kept")
+# the export settings a message may name (ops.OUTPUT_FIELDS), for its set_output op (#1821)
+SETTINGS = ("vertical", "captions", "loudnorm", "transition", "smart_tail", "speech_aware")
 NUMBERS = (
     "target_seconds",
     "max_seconds",
@@ -72,8 +75,9 @@ NUMBERS = (
     "range_from",
     "range_to",
 )
-# the numbers a null leaves unread, so the merge keeps the regexes' (#1787), in a reply that gives
-# no number or range at all (#1749): a range's times go with its range_action
+# the numbers a null (or one code drops: a change of 0, a factor of 1) leaves unread, so the merge
+# keeps the regexes' (#1787), in a reply that gives no number or range at all (#1749): a range's
+# times go with its range_action
 UNREAD_NULL = ("target_seconds", "max_seconds", "change_seconds", "change_factor", "clip_seconds")
 # the fields that are none, null or left out, in a reply that gives a number or a range (#1749)
 NUMBERED_NONE = (*NUMBERS, "range_action")
@@ -101,6 +105,7 @@ FIELDS = (
     "range_to",
     "pauses",
     *FLAGS,
+    "settings",
     "subject",  # after the flags: read before them, a question became an edit
     "subject_is",
     "clips",
@@ -110,6 +115,11 @@ _TYPES: dict[str, dict[str, Any]] = {
     **{name: {"type": "string", "enum": list(values)} for name, values in CHOICES.items()},
     **{name: {"type": "boolean"} for name in FLAGS},
     "subject": {"type": ["string", "null"]},
+    "settings": {
+        "type": "array",
+        "items": {"type": "string", "enum": list(SETTINGS)},
+        "uniqueItems": True,
+    },
 }
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -125,6 +135,7 @@ EMPTY: dict[str, Any] = {
     **dict.fromkeys(NUMBERS),
     **{name: values[0] for name, values in CHOICES.items()},
     **dict.fromkeys(FLAGS, False),
+    "settings": [],
     "subject": None,
 }
 MAX_FACTOR = 10.0  # a share of the current length up to this
@@ -151,9 +162,10 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - mix: it asks to mix in, break up, alternate or spread one kind of moment between others. A word for how often something happens ("the audio occasionally cuts out") is no mix.
 - dialogue: it asks for talk, conversation, banter or commentary moments.
 - color: it asks to fix or change the picture's colors. output: it asks to set or turn off an export setting (vertical 9:16, captions or subtitles, smart tails, loudness, transitions or fades between clips, a platform format such as shorts, reels or tiktok). rename: it asks to name or rename clips.
+- settings: each export setting the message names, to turn on or off: vertical (9:16, portrait, upright), captions (subtitles), loudnorm (the loudness, volume or sound levels), transition (fades or hard cuts between clips), smart_tail (how clips end, letting them play out), speech_aware (not cutting into speech). Empty when it names none. Also empty when it names a platform or its format (tiktok, shorts, reels, youtube), the export settings as a whole ("the best settings") or those of an earlier message, even beside a named setting: the assistant chooses them then. A word for what the footage shows ("the vertical wall", "a quiet moment") names no setting: output false and settings empty.
 - subject: what the video or the clips it asks for should be about or show, in the message's own words; null when it names nothing of the kind: only a length, an order, the sound, the look, or that they be the best.
 - subject_is: topic: something a film can be about: a person, a place, a thing, an idea, an opinion, an experience, a feeling someone has or shows, what is between people. talk: the talk itself, when it asks for the best or most interesting of what is said and names no topic. event: something one has to see or hear happen, not something that someone tells. quality: only how good, funny or exciting the clips should be. none: there is no subject.
-- clips: what it wants done with that subject. new: a video, a film, or the moments, parts or passages of it put together; also when the message names only the subject, or the subject and a length. add: more clips about it, beside the ones already there. add_one: one particular thing that was said or happened, which the message points at, put in. kept: it says that of the clips the video has now only some stay. none: there is no subject, or it asks to cut out, shorten, move, change or find something, or a question about the video.
+- clips: what it wants done with that subject. new: a video, a film, or the moments, parts or passages of it put together; also when the message names only the subject, or the subject and a length. add: more clips about it, beside the ones already there. add_one: one particular thing that was said or happened, which the message points at, put in. kept: it says that of the clips the video has now only some stay. none: there is no subject, or it only asks to cut out, shorten, move, change or find something, or a question about the video. A clip it wants put in, put back or swapped in is add or add_one also beside a shorter video or another change, and so is a question why it is missing.
 Anything the message says it does not want is false, none or null.
 Examples:
 """ + "\n".join(
@@ -204,13 +216,29 @@ Examples:
         ("it runs 6 minutes, make it a third of that", {"change_factor": 0.333, "edit": True}),
         (
             "9:16 with subtitles, and start from scratch",
-            {"edit": True, "clear": True, "remove": True, "output": True},
+            {
+                "edit": True,
+                "clear": True,
+                "remove": True,
+                "output": True,
+                "settings": ["vertical", "captions"],
+            },
         ),
         (
             "the colours look washed out, and give the clips better names",
             {"edit": True, "color": True, "rename": True},
         ),
         ("短くして、だいたい40秒で", {"target_seconds": 40, "edit": True}),
+        (
+            "make it shorter and put the crash back in",
+            {
+                "length_direction": "shorter",
+                "edit": True,
+                "subject": "the crash",
+                "subject_is": "event",
+                "clips": "add_one",
+            },
+        ),
     ]
 )
 # Added for a provider that cannot constrain its reply to SCHEMA.
@@ -251,11 +279,11 @@ def parse(reply: Any) -> Intent | None:
     left out takes its :data:`EMPTY` value and is named in
     :attr:`~cutpoint.assistant.intent.Intent.unread`, so the merge takes the regexes' there (a
     hosted model without a schema may drop one); so is a number of :data:`UNREAD_NULL` given as
-    null in a reply that gives no number or range at all (after the checks below), so the
-    regexes' numbers stand there. Once the reply gives one, its other numbers and its range are
-    none (#1749), null or left out (:data:`NUMBERED_NONE`): "the video is 2 minutes long, make
-    the first clip 30 s" is a clip's length and no target; a flag or a choice it left out stays
-    unread.
+    null, or dropped by the checks below, in a reply that gives no number or range at all
+    (``"change_seconds": 0`` with nothing else, F4 of #1998), so the regexes' numbers stand
+    there. Once the reply gives one, its other numbers and its range are none (#1749), null or
+    left out (:data:`NUMBERED_NONE`): "the video is 2 minutes long, make the first clip 30 s" is
+    a clip's length and no target; a flag or a choice it left out stays unread.
     ``target_seconds`` must be positive (clamped to 1-:data:`MAX_TARGET_S`).
 
     Code checks the rest and drops what does not hold: ``max_seconds`` only over a target (then
@@ -266,9 +294,11 @@ def parse(reply: Any) -> Intent | None:
     under the second, both from 0 (``keep_range`` or ``cut_range``, which also ``trims_time``).
     A change from the start or the end, or a range, ``names_part``. New or added clips of a
     ``topic`` or of the ``talk`` itself are ``by_talk``: an edit and no advice, whatever the flags
-    say; ``subject``, which the model names before it says what it is, is not used. A false flag
-    means "not said": the merge (:func:`cutpoint.assistant.intent.merge`) never lets it undo a
-    regex that fired."""
+    say; ``subject``, which the model names before it says what it is, is not used. ``clips``
+    add or add_one is ``adds``, kept ``keeps`` (#1855), whatever the subject; ``settings``, a
+    list of :data:`SETTINGS`, are the export settings named, none for an empty list. A false
+    flag means "not said": the merge (:func:`cutpoint.assistant.intent.merge`) never lets it
+    undo a regex that fired."""
     if not isinstance(reply, dict) or not set(reply) <= set(FIELDS):
         return None
     v = reply.get("v")
@@ -278,6 +308,11 @@ def parse(reply: Any) -> Intent | None:
     if any(type(got[name]) is not bool for name in FLAGS):
         return None
     if any(got[name] not in values for name, values in CHOICES.items()):
+        return None
+    settings = got["settings"]
+    if not isinstance(settings, list) or any(
+        not isinstance(name, str) or name not in SETTINGS for name in settings
+    ):
         return None
     try:
         num = {name: _number(got[name]) for name in NUMBERS}
@@ -311,12 +346,21 @@ def parse(reply: Any) -> Intent | None:
     # gives one, its other numbers and its range are none, null or left out ("the video is 2
     # minutes long, make the first clip 30 s", #1749); a flag or a choice left out stays unread
     numbered = any(n is not None for n in (target, change, factor, clip, span))
+    # a number is none when code dropped it as well as when it is null: "change_seconds": 0 in a
+    # reply with no other number leaves the regexes' numbers too (F4 of #1998)
+    checked = {
+        "target_seconds": target,
+        "max_seconds": high,
+        "change_seconds": change,
+        "change_factor": factor,
+        "clip_seconds": clip,
+    }
     unread = tuple(
         sorted(
             name
             for name in FIELDS[1:]
             if (name not in reply and not (numbered and name in NUMBERED_NONE))
-            or (not numbered and name in UNREAD_NULL and got[name] is None)
+            or (not numbered and name in UNREAD_NULL and checked[name] is None)
         )
     )
     pauses = got["pauses"]
@@ -346,6 +390,9 @@ def parse(reply: Any) -> Intent | None:
         shorter=got["length_direction"] == "shorter",
         longer=got["length_direction"] == "longer",
         by_talk=by_talk,
+        adds=got["clips"] in ("add", "add_one"),
+        keeps=got["clips"] == "kept",
+        settings=tuple(sorted(set(settings))) or None,
         unread=unread,
         **flags,
     )

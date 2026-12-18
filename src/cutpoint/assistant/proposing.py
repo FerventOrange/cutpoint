@@ -318,11 +318,11 @@ class Proposing(TurnHost):
 
     def _asked_output(self, ops: Any) -> tuple[Any, list[str]]:
         """``(ops, left out)``: ``ops`` with the :data:`DROPPABLE` set_output fields the message
-        does not name (:func:`intent.output_fields`) taken out of its set_output op, and the op
+        does not name (:attr:`intent.Intent.settings`) taken out of its set_output op, and the op
         dropped when none is left (#1821); the fields taken out, in the op's order. As they are
         when the turn asks no export setting (the #1385 send-back asks the model instead) or the
         message's words name none or leave them to the model."""
-        named = intent.output_fields(self.text) if self.intent.output else None
+        named = self.intent.settings if self.intent.output else None
         if named is None or not isinstance(ops, list):
             return ops, []
         out: list[Any] = []
@@ -395,7 +395,7 @@ class Proposing(TurnHost):
         if (
             p.segments
             and 2 * removed >= len(p.segments)
-            and not (self.intent.remove or wants_less or clears)
+            and not (self.intent.remove or self.intent.keeps or wants_less or clears)
         ):
             return None, (
                 f"you removed {removed} of {len(p.segments)} clips; the user didn't ask to "
@@ -1268,7 +1268,8 @@ class Proposing(TurnHost):
         make (once a turn: a summary alone sends nothing back, it gets the ops' changes next to it
         instead); once a turn for a proposal that makes the edit longer when the user asked for
         a shorter one with no length, unless it adds clips and the message asks to add
-        (:func:`intent.asks_add`, #1852) or an edge note above asks for other ops (#1815); and,
+        (:attr:`intent.Intent.adds`, #1852, #1855) or an edge note above asks for other ops
+        (#1815); and,
         once a turn, for a set_output op the message did not ask for (#1385). The page's line for
         a proposal over the length is a plain one."""
         notes: list[str] = []
@@ -1371,16 +1372,15 @@ class Proposing(TurnHost):
             page.append(CUT_MISSED_PAGE)
         # a shorter edit asked with no length, and a proposal that makes it longer (removing clips
         # lets their neighbours run on, or it adds clips): asked once, the second goes through; an
-        # add this message asks for may lengthen it (#1852; read in English only, so the note
-        # leaves room for one asked in another language). Not with an edge note above, which asks
-        # for other ops
+        # add this message asks for may lengthen it (#1852, #1855; read by the model, so the note
+        # leaves room for one it missed). Not with an edge note above, which asks for other ops
         adds = any(
             isinstance(op, dict) and op.get("op") in ("add", "add_range") for op in main["ops"]
         )
         edge_note = fit_edge or shorten_edge or shorten_range or missed
         once = "longer" not in self._sent_back and not edge_note
         shorter = self.intent.shorter and not target and once
-        shorter = shorter and not (adds and intent.asks_add(self.text))
+        shorter = shorter and not (adds and self.intent.adds)
         if (
             shorter
             and have > (was := self._now_seconds()) + LONGER_SLACK_S

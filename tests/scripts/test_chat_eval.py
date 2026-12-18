@@ -802,10 +802,11 @@ def test_a_shorten_from_the_end_of_14_clips_plans_within_its_ceiling(
 def test_an_even_shorten_of_14_clips_reads_its_plan_inputs_once_per_op(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#1769: an even shorten plans the sequence over a hundred times, and each plan stamped
-    every source file and resolved the events' HUD presets again, cache hits included (about
-    1.6 s of a 14-clip shorten, 7.5 s of a fit_to). Within an op the planner reads them once;
-    the next op, and a plan outside an op, read them again."""
+    """#1769: an even shorten plans the sequence more than once (over a hundred times before
+    it chose its cuts by menus), and each plan stamped every source file and resolved the
+    events' HUD presets again, cache hits included (about 1.6 s of a 14-clip shorten, 7.5 s of
+    a fit_to). Within an op the planner reads them once; the next op, and a plan outside an
+    op, read them again."""
     from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
     from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
 
@@ -831,7 +832,7 @@ def test_an_even_shorten_of_14_clips_reads_its_plan_inputs_once_per_op(
         calls.update(dict.fromkeys(calls, 0))
         out = ops.apply_ops(seq, [{"op": "shorten", "seconds": 30}], view, d, planner=planner)
         assert out.error is None and len(seq) == 14
-        assert calls["plan"] > 100 and calls["source_inputs"] == calls["stamp"] == 1, calls
+        assert calls["plan"] > 1 and calls["source_inputs"] == calls["stamp"] == 1, calls
         calls.update(dict.fromkeys(calls, 0))
         both = [{"op": "shorten", "seconds": 10}, {"op": "shorten", "seconds": 10}]
         assert ops.apply_ops(seq, both, view, d, planner=planner).error is None

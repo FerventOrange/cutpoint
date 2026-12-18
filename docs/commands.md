@@ -821,7 +821,8 @@ the summary says how far it got. Without search results it adds the best-scoring
 text while the sequence is still short of the length you asked for, Cutpoint builds this fill
 from the current sequence itself and shows it next to the text, labelled "the assistant didn't
 propose an edit" (not for a question). A proposal that
-removes half or more of the clips when you did not ask to remove any is sent back and never used.
+removes half or more of the clips when you did not ask to remove any, or to keep only some of them
+("keep only the kills", in any language), is sent back and never used.
 
 Slips Cutpoint repairs: a few slips in the assistant's ops that would make the proposal fail are
 repaired in code instead of going back to the model, and the summary says what the assistant asked
@@ -2582,7 +2583,15 @@ sequence row by its `id` from `sequence show`. The ops:
   a shorten never lengthens.
   Each edge it moves on a plain clip is sticky, so the export does not finish the utterance it
   cut into and continuous talk loses the seconds asked; an edge that would fall in a dialogue
-  stretch or event moves to the span's edge, so that clip gives less.
+  stretch or event moves to the span's edge, so that clip gives less. As `fit_to`, a clip that
+  stays keeps every dialogue stretch it plays whole, an event may be cut out whole, and a stretch
+  across the edge of two touching clips is one piece: neither clip is cut into it, and from
+  `start` or `end` the two are removed together or not at all. From `start` or `end`, the clips
+  are taken in order: a clip that fits in what is left goes, the next gives all it can at its
+  first edge, and the one after gives the rest, until the amount is reached or no clip is left
+  (the line says what the rest would cut into). A clip that can give nothing passes the rest
+  on; no clip is passed over while one before it could still give. `evenly` takes free room first, then shares the rest by clip length; a clip
+  that cannot give its share passes it on.
 - `{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`: cuts the pauses between words inside the
   clips `ids` (default: all). `mode` `dead_air` (the default) cuts each pause longer than
   `max_pause` (default 2 s, 2-10) down to a 1 s beat and leaves no piece under 4 s, so

@@ -10,6 +10,7 @@ functions.
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 from collections.abc import Callable
@@ -168,6 +169,22 @@ def test_a_cut_in_speech_goes_to_the_nearest_sentence_end_within_3_s_else_betwee
     side = amounts.snap(15.1, amounts.guards([(14.0, 15.3, "dialogue")]), talk=talk)
     assert side.kinds == ("dialogue",) and side.t == pytest.approx(15.975)  # 15.7 is in w14
     assert not talk.in_word(side.t)
+
+
+def test_a_gap_a_longer_overlapping_word_covers_is_no_pause() -> None:
+    """Overlapping words (two speakers): the gap after a short word that a longer one still
+    covers is no cut point, and a cut asked there leaves the longer word whole."""
+    words = [
+        {"word": " long", "start": 10.0, "end": 12.0},  # the other speaker, over both
+        {"word": " a", "start": 10.2, "end": 10.5},
+        {"word": " b", "start": 11.0, "end": 11.4},
+        {"word": " c.", "start": 12.5, "end": 13.0},
+    ]
+    talk = amounts.Talk.of(words)
+    inner = [(a, b) for a, b, _ends in talk.gaps if math.isfinite(a) and math.isfinite(b)]
+    assert inner == [(12.0, 12.5)]  # not 10.5-11.0 nor 11.4-12.5, both inside "long"
+    cut = amounts.snap(10.8, [], talk=talk)
+    assert not 10.0 < cut.t < 12.0 and not talk.in_word(cut.t)
 
 
 def test_settle_moves_the_edge_by_what_is_missing_and_keeps_the_closest_try() -> None:
@@ -642,9 +659,9 @@ def test_shorten_exact_cuts_where_the_amount_says_and_makes_the_rows_exact() -> 
 
 def test_shorten_of_continuous_talk_takes_the_amount_asked_and_marks_the_end_sticky() -> None:
     out = shorten(4, PurePlanner({A: said(39.0, *[0.5] * 24)}, {}), [SEQ[0]])  # all talk
-    assert out.adjustments == [
+    assert out.adjustments == [  # asked at 4 s off the planned end, it moved earlier to a pause
         "Shortened 1 clip by 4.4 s in all (4 s asked); 1 end moved at a pause between words "
-        "(+0.2 s)."
+        "(-0.4 s)."
     ]
     assert out.after[0]["sticky_end"] is True and "sticky_start" not in out.after[0]
 

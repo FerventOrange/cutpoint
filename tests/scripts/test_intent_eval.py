@@ -74,7 +74,7 @@ def test_no_prompt_example_is_an_eval_message() -> None:
 
 
 def test_every_role_case_names_only_known_roles_and_sets() -> None:
-    assert {c[0] for c in ie.ROLE_CASES} == {"B", "H", "D3", "D4", "F"}
+    assert {c[0] for c in ie.ROLE_CASES} == {"B", "H", "D3", "D4", "F", "A"}
     assert sum(c[0] == "B" for c in ie.ROLE_CASES) == 72
     assert sum(c[0] == "H" for c in ie.ROLE_CASES) == 44
     texts = [c[3] for c in ie.ROLE_CASES if c[0] == "D3"]
@@ -294,3 +294,50 @@ def test_a_recorded_reading_parses_back_as_it_was() -> None:
         words = ie.roles(asdict(read))
         back = intent_reader.parse(ie.reply_of(words))
         assert back is not None and ie.roles(asdict(back)) == words
+
+
+def test_the_add_rows_of_1855_1857_and_pr_1856_are_rows() -> None:
+    rows = {c[3]: c[4] for c in ie.ROLE_CASES}
+    for text, adds in (
+        ("make it shorter, I didn't ask you to add clips", False),  # 1855
+        ("make it shorter, you shouldn't add more clips", False),  # PR 1856
+        ("make it shorter, why didn't you add the goal", True),
+        ("make it shorter, why you didn't add the goal", True),
+        ("you did not add the goal", True),  # 1857
+        ("the goal did not show so add it", True),
+        ("why did you not add the goal", True),
+        ("I wasn't asking you to add clips", False),
+        ("I haven't asked you to add clips", False),
+        ("I didn't ask you to add or insert clips", False),
+    ):
+        assert rows[text]["adds"] is adds, text
+
+
+def test_a_reading_with_clips_and_settings_parses_back_as_it_was() -> None:
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    for read in (
+        Intent(edit=True, adds=True),
+        Intent(edit=True, keeps=True),
+        Intent(edit=True, output=True, settings=("captions", "vertical")),
+    ):
+        words = ie.roles(asdict(read))
+        back = intent_reader.parse(ie.reply_of(words))
+        assert back is not None and ie.roles(asdict(back)) == words
+
+
+def test_a_reading_recorded_before_the_clips_roles_is_scored_without_them() -> None:
+    """A run recorded before #1855 has no adds, keeps or settings: the rebuilt reply leaves
+    clips and settings out (the regexes' stand), and the recorded readings are not scored on
+    them."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    text = "make it vertical with captions"
+    old = recorded(text, Intent(edit=True, output=True), Intent(edit=True, output=True), {})
+    for reading in ("model", "merged"):
+        for role in ("adds", "keeps", "settings"):
+            del old[reading][role]
+    back = intent_reader.parse(ie.reply_of(old["model"]))
+    assert back is not None and {"clips", "settings"} <= set(back.unread)
+    data = ie.replay([old])
+    assert data["right"] == {"regex": 1, "model": 1, "recorded": 1, "merged": 1}
