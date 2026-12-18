@@ -538,7 +538,9 @@ class Proposing(TurnHost):
         to 3 minutes" may be read as the range 120-180 and also as a window of 120 to 180 s. The
         range wins and the turn drops the length (its target, window, change and factor), so no
         fit, length send-back or fill fights the keep. A length that is not the range's own edges
-        or its length (within :data:`SAME_S`) stays. Called where proposing starts."""
+        or its length (within :data:`SAME_S`) stays. Called before the prompt is built
+        (``Turn._loop``), so the model is given no length target or fit rule the proposal drops,
+        and where proposing starts."""
         read = self.intent
         kept, target, high = read.keep_range, read.target_seconds, read.max_seconds
         if kept is None or not target:

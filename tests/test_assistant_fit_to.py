@@ -1251,6 +1251,63 @@ def test_a_length_not_of_the_range_kept_stays() -> None:
     assert _kinds(turn)[0] == "rejected"  # the length asked is the model's to fit: sent back
 
 
+def _first_prompt(text: str, reading: intent.Intent) -> tuple[str, str, Any]:
+    """The rules and the context of a turn's first request, and the turn."""
+    reply = Reply("That part has the jump.", [], {"role": "assistant"})
+    fake = FakeProvider([reply] * 3)
+    turn = session.Turn(fake, _keep_world(), text, reader=_Reads(reading))
+    turn.start()
+    assert turn.done.wait(10)
+    messages = fake.requests[0]["messages"]
+    return messages[0]["content"], messages[1]["content"], turn
+
+
+# the prompt side of #1842: the length the range wins over is not in the prompt either; the
+# "keep only 2 to 3 minutes" case is from contributor PR #1845 by jay23606
+@pytest.mark.parametrize(
+    ("message", "reading"),
+    [
+        (
+            "keep only 2 to 3 minutes",
+            replace(
+                KEEP_READ,
+                keep_range=(120.0, 180.0),
+                target_seconds=120.0,
+                max_seconds=180.0,
+                length_bound=intent.BETWEEN,
+            ),
+        ),
+        ("keep only 0:30 to 1:00", replace(KEEP_READ, target_seconds=60.0)),
+        (
+            "keep only 0:30 to 1:00",
+            replace(KEEP_READ, target_seconds=30.0, max_seconds=60.0, length_bound=intent.BETWEEN),
+        ),
+    ],
+)
+def test_a_keep_range_turn_s_prompt_has_no_length_of_the_range_s_own_numbers(
+    message: str, reading: intent.Intent
+) -> None:
+    rules, context_message, turn = _first_prompt(message, reading)
+    assert "The user asks for" not in rules  # no fit rule
+    assert "The user asked for" not in context_message  # no length goal
+    assert turn.intent.target_seconds is None and turn.intent.keep_range == reading.keep_range
+
+
+def test_a_length_turn_s_prompt_still_has_the_length() -> None:
+    reading = intent.Intent(target_seconds=60.0, edit=True)
+    rules, context_message, _turn = _first_prompt("make it 1 minute", reading)
+    assert '\nThe user asks for about 60 s: use {"op": "fit_to", "seconds": 60}' in rules
+    assert "The user asked for about 60 s." in context_message
+
+
+def test_a_keep_range_turn_s_prompt_keeps_a_length_not_of_the_range() -> None:
+    reading = replace(KEEP_READ, target_seconds=20.0)
+    rules, context_message, turn = _first_prompt("keep only 0:30 to 1:00, 20 s long", reading)
+    assert '\nThe user asks for about 20 s: use {"op": "fit_to", "seconds": 20}' in rules
+    assert "The user asked for about 20 s." in context_message
+    assert turn.intent.keep_range == (30.0, 60.0)
+
+
 def test_code_s_keep_range_drops_a_set_output_the_message_did_not_ask_for() -> None:
     cut = {"op": "cut_range", "edit_from": 30, "edit_to": 60}
     _fake, turn = _kept_turn("keep only 0:30 to 1:00", cut, OUT_V)

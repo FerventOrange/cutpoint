@@ -250,7 +250,6 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._proposals = 0
         self._sent_back: set[str] = set()  # summary problem sent back already (once a turn)
         self._searches: list[list[str]] = []  # real ids each search found, in order (top-up)
-        self._output_sent_back = False  # a set_output nobody asked for sent back (once a turn)
         self._closing = False  # the closing round is running its calls (no answer send-back)
         # the proposal sent back only for its answer, finished: offered if the turn ends without one
         self._unanswered: tuple[str, dict[str, Any]] | None = None
@@ -563,6 +562,9 @@ class Turn(Prompting, ToolCalls, Proposing):
         # a change to the length ("30 s longer") or a share of it ("half that"): about the
         # planned length plus it, or times it (#1787)
         self.intent = self.intent.with_length(context.sequence_length(self.table))
+        # a length of the range kept's own numbers goes before the prompt is built, so the model
+        # is given no length the proposal drops (#1842)
+        self._keep_wins()
         self._watch = self.viewer is not None and watch.takes_images(self.provider, caps)
         messages = self._messages(json_mode)
         base = len(messages)  # the context built up front; what follows is this turn's exchange
