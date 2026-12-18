@@ -8,6 +8,7 @@ The model is the scripted ``FakeProvider``; the planner a stand-in whose smart t
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Any
 
@@ -16,6 +17,7 @@ import pytest
 from assistant_helpers import CANDS, SEQ, FakeProvider, call, durations, project, run
 from cutpoint import cli
 from cutpoint.assistant import edges, intent, intent_reader, ops, prompting, proposing, session
+from cutpoint.assistant.providers import Reply
 from test_assistant_cut_range import trims
 
 OUT = {"op": "set_output"}
@@ -537,9 +539,12 @@ def _read_turn(text: str, settings: list[str], sets: dict) -> dict:
     return turn.events[-1]
 
 
-def _read_turn_of(text: str, proposals: list, **fields: Any) -> tuple[session.Turn, FakeProvider]:
+def _read_turn_of(
+    text: str, proposals: list, proj: session.Project | None = None, **fields: Any
+) -> tuple[session.Turn, FakeProvider]:
     fake = FakeProvider(proposals)
-    turn = session.Turn(fake, project(), text, reader=_Reads(edit=True, **fields))
+    reader = _Reads(**{"edit": True, **fields})
+    turn = session.Turn(fake, proj or project(), text, reader=reader)
     turn.start()
     assert turn.done.wait(10)
     return turn, fake
@@ -585,9 +590,21 @@ def test_a_setting_the_reading_does_not_name_is_left_out_and_offered_as_proposed
     assert "left_out" not in first and "proposed" not in prop
 
 
-def test_an_export_only_proposal_the_reading_does_not_ask_is_shown_never_sent_back() -> None:
+def test_an_export_only_proposal_on_a_turn_that_asks_an_edit_is_sent_back_once() -> None:
+    """#2007 F3: the model may have missed the edit asked; asked once, then shown as no change."""
     sets = [{**OUT, "vertical": True}]
     turn, fake = _read_turn_of("bitte", _proposals(sets, sets, sets), settings=[])
+    assert len(fake.requests) == 2  # sent back once (the reader is no request here)
+    assert "propose only what was asked" in fake.requests[1]["messages"][-1]["content"]
+    prop = turn.events[-1]
+    assert prop["kind"] == "proposal" and prop["ops"] == [] and not prop.get("output"), prop
+    (sug,) = prop["suggestions"]
+    assert sug["summary"] == proposing.AS_PROPOSED and sug["output"] == {"vertical": True}
+
+
+def test_an_export_only_proposal_the_reading_does_not_ask_is_shown_never_sent_back() -> None:
+    sets = [{**OUT, "vertical": True}]
+    turn, fake = _read_turn_of("bitte", _proposals(sets, sets, sets), settings=[], edit=False)
     assert len(fake.requests) == 1  # one proposal (the reader is no request here)
     assert not [e for e in turn.events if e["kind"] == "rejected"]
     prop = turn.events[-1]
@@ -596,6 +613,73 @@ def test_an_export_only_proposal_the_reading_does_not_ask_is_shown_never_sent_ba
     assert all(not row["changes"] for row in prop["diff"])
     (sug,) = prop["suggestions"]
     assert sug["summary"] == proposing.AS_PROPOSED and sug["output"] == {"vertical": True}
+
+
+def test_the_export_only_send_back_can_be_switched_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset({"export_only"}))
+    sets = [{**OUT, "vertical": True}]
+    turn, fake = _read_turn_of("bitte", _proposals(sets, sets, sets), settings=[])
+    assert len(fake.requests) == 1
+    assert turn.events[-1]["kind"] == "proposal" and turn.events[-1]["ops"] == []
+
+
+def test_an_export_only_proposal_with_a_range_kept_read_in_full_gets_code_s_keep_range() -> None:
+    """#2007 F3: sent back once, the model's second export-only proposal makes way for the
+    keep_range code builds from the reading, the model's own its suggestion."""
+    from test_assistant_fit_to import _keep_world  # noqa: PLC0415 (it imports this module)
+
+    sets = [{**OUT, "vertical": True}]
+    turn, fake = _read_turn_of(
+        "behalte nur 0:30 bis 1:00",
+        _proposals(sets, sets, sets),
+        proj=_keep_world(),
+        settings=[],
+        range_action="keep",
+        range_from=30,
+        range_to=60,
+    )
+    assert len(fake.requests) == 2
+    prop = turn.events[-1]
+    assert prop["kind"] == "proposal", prop
+    assert prop["ops"] == [{"op": "keep_range", "edit_from": 30.0, "edit_to": 60.0}]
+    assert prop["summary"].startswith(proposing.KEPT_LINE)
+    (sug,) = prop["suggestions"]
+    assert sug["summary"] == proposing.AS_PROPOSED and sug["output"] == {"vertical": True}
+
+
+def test_a_proposal_sent_back_for_its_answer_keeps_the_model_s_as_a_suggestion() -> None:
+    """#2007 F2: the turn ends with a text reply; the proposal offered keeps the model's own,
+    with the setting left out of it, as its suggestion."""
+    said = Reply("Yes, c2 jumps.", [], {"role": "assistant", "content": "Yes, c2 jumps."})
+    turn, fake = _read_turn_of(
+        "do any clips have a jump in them? and reorder it so it flows better",
+        [*_proposals([MOVE, {**OUT, "vertical": True}]), said, said],
+        settings=[],
+    )
+    assert any("answer" in json.dumps(r["messages"][-1]) for r in fake.requests[1:])
+    prop = [e for e in turn.events if e["kind"] == "proposal"][-1]
+    assert [o["op"] for o in prop["ops"]] == ["move"] and not prop.get("output"), prop
+    (sug,) = prop["suggestions"]
+    assert sug["summary"] == proposing.AS_PROPOSED and sug["output"] == {"vertical": True}
+    assert [o["op"] for o in sug["ops"]] == ["move", "set_output"]
+
+
+def test_the_closest_proposal_sent_back_for_its_length_keeps_the_model_s_as_a_suggestion() -> None:
+    """#2007 F2: sent back for its length, then text replies: the closest is offered with the
+    model's own, with the setting left out of it, as its suggestion."""
+    said = Reply("Done.", [], {"role": "assistant", "content": "Done."})
+    add = {"op": "add", "id": "m1", "start": 10, "end": 20}
+    turn, _fake = _read_turn_of(
+        "make it 240 s and reorder",
+        [*_proposals([add, MOVE, {**OUT, "vertical": True}]), *[said] * 4],
+        settings=[],
+        target_seconds=240,
+    )
+    prop = [e for e in turn.events if e["kind"] == "proposal"][-1]
+    assert not prop.get("output"), prop
+    (sug, *_rest) = prop["suggestions"]
+    assert sug["summary"] == proposing.AS_PROPOSED and sug["output"] == {"vertical": True}
+    assert [o["op"] for o in sug["ops"]] == ["add", "move", "set_output"]
 
 
 def test_the_settings_the_reader_names_are_kept_and_the_others_left_out() -> None:

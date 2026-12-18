@@ -106,7 +106,7 @@ LEAVE = "leave"  # ... and (label, ops) of the "leave it" choice: no move made o
 # ops); switched off, the slip is sent back to the model as before the repairs. A key of BUILT is
 # told when code's proposal from the reading takes the place of the model's (told the model's
 # ops); switched off, the model's proposal goes on as if it missed nothing.
-SEND_BACKS = ("fit_to", "longer", "summary", "export", "answer", *REPAIRS, *BUILT)
+SEND_BACKS = ("fit_to", "longer", "summary", "export", "export_only", "answer", *REPAIRS, *BUILT)
 SEND_BACK_OFF: frozenset[str] = frozenset()
 SEND_BACK_SEEN: Callable[[str, list[Any]], None] | None = None
 
@@ -125,18 +125,22 @@ class Proposing(TurnHost):
         or ``(None, why)``. ``asked``: the main proposal's, whose set_output fields the message
         did not name are left out (:meth:`_asked_output`); a suggestion's are left alone. A
         proposal with fields left out keeps the model's own, those fields with it, in
-        :data:`PROPOSED` (the user may pick it); one that only set them is no change
-        (:meth:`_no_change`), not sent back for them, or sent back once where the message asks
-        other export settings."""
+        :data:`PROPOSED` (the user may pick it); one that only set them is sent back once where
+        the message asks an edit or other export settings (the ``export_only`` send-back), else
+        no change (:meth:`_no_change`)."""
         mapped, problem = _real_ops(ops, self.table)
         if mapped is None:
             return None, problem
         sets = [op for op in mapped if _sets_output(op)] if isinstance(mapped, list) else []
         mapped, left = self._asked_output(mapped) if asked else (mapped, [])
         if left and mapped == []:  # nothing but the settings left out
-            # where the message asks other export settings, sent back once first (the model may
-            # have missed the one asked), as before #2007
-            again = self.intent.output and "export_only" not in self._sent_back
+            # where the message asks an edit or other export settings, sent back once first (the
+            # model may have missed what was asked), as before #2007
+            again = (
+                (self.intent.output or self.intent.edit)
+                and "export_only" not in self._sent_back
+                and self._fires("export_only", {"ops": sets})
+            )
             full = None if again else self._checked_real(sets)[0]
             if full is None:
                 self._sent_back.add("export_only")
@@ -932,11 +936,11 @@ class Proposing(TurnHost):
                 problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
         main = proposed
-        if PROPOSED in main and not main["ops"]:  # only set_output fields left out: no send-back
-            return self._show_left_out(main, answer)
         leave = main.get(LEAVE)  # the "leave it where it is" choice of a repaired add
         if (built := self._built_from_reading(main)) is not None:  # code's, the model's second
             return self._show_built(*built, main, answer)
+        if PROPOSED in main and not main["ops"]:  # only set_output fields left out: no change
+            return self._show_left_out(main, answer)
         gap = summary_gap(summary, main["diff"], main.get("color"), main.get("output"))
         if wrong := self._length_gap(summary, main, lambda: self._other_lengths(main)):
             gap = f"{gap} {wrong}" if gap else wrong
@@ -978,7 +982,7 @@ class Proposing(TurnHost):
             and self._fires("answer", main)
         ):
             self._sent_back.add("answer")  # once a turn, after the length checks above
-            self._unanswered = (summary, main)  # offered if the turn ends without a proposal
+            self._unanswered = (summary, main, full)  # offered if the turn ends without one
             logger.info("assistant: proposal sent back for the answer to a question")
             return ANSWER_ASKED, False  # no page line: the model is asked, nobody is told
         if main.get("auto") or main.get("pace"):  # filled, topped up or spread by code: the
@@ -1769,24 +1773,36 @@ class Proposing(TurnHost):
 
     def _offer_unanswered(self) -> bool:
         """Show the proposal that was sent back only for its answer, when the turn would end
-        without one: finished by code, with no reply line. False when there is none."""
+        without one: finished by code, with no reply line, and the model's own proposal with the
+        settings left out of it as the suggestion :data:`AS_PROPOSED`. False when there is
+        none."""
         if self._unanswered is None:
             return False
-        summary, main = self._unanswered
+        summary, main, full = self._unanswered
         self._unanswered = None
+        return self._offer_as_end(summary, main, full)
+
+    def _offer_as_end(
+        self, summary: str, main: dict[str, Any], full: dict[str, Any] | None
+    ) -> bool:
+        """Show ``main``, finished, at the end of a turn, with ``full`` (the model's proposal
+        with the settings left out of it, :data:`PROPOSED`) as :data:`AS_PROPOSED` when there
+        is one."""
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        return self._emit({**event, "suggestions": []})
+        suggestions = [self._numbered("s", AS_PROPOSED, full)] if full is not None else []
+        return self._emit({**event, "suggestions": suggestions})
 
     def _offer_fallback(self) -> bool:
-        """Show the closest proposal that was sent back, when the turn would end without one.
-        False when there is none."""
+        """Show the closest proposal that was sent back, when the turn would end without one, as
+        :meth:`_offer_as_end` (the model's own proposal as :data:`AS_PROPOSED`). False when there
+        is none."""
         found = self._closest()
         if found is None:
             return False
+        full = found[1].pop(PROPOSED, None)  # the model's, with the settings left out of it
         summary, main = self._finished(*found)
         self._candidates = []
-        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        return self._emit({**event, "suggestions": []})
+        return self._offer_as_end(summary, main, full)
 
     def _numbered(self, kind: str, summary: str, checked: dict[str, Any]) -> dict[str, Any]:
         self._proposals += 1
