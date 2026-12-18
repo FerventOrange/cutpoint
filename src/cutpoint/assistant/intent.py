@@ -11,6 +11,7 @@ too, and :func:`merge` joins the two (#1167).
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -553,6 +554,37 @@ _NEG = re.compile(
 _CLAUSE_BREAK = re.compile(r"[,;:.!?]|(?<![\w-])(?:but|just|instead|rather|then)(?![\w-])", re.I)
 
 
+# Any negating word anywhere before a cut verb ("don't trim", "I wouldn't trim", "no transitions
+# and trim 30 s"): in doubt the backup reading stays silent and the model decides (#1839)
+# ("don't", "don`t", "wouldnt"; not "want" or "front")
+_NEGATOR = re.compile(
+    r"(?<![\w-])(?:not|never|no|without|stop|avoid|cannot|dont|cant"
+    r"|(?:did|does|is|are|was|were|has|have|had|could|should|would|must|need|wo)nt"
+    r"|\w+n['\u2019\u2018\u02bc`\u00b4]t)(?![\w-])",
+    re.I,
+)
+
+
+@state.register_cache
+@lru_cache(maxsize=64)
+def _first_negator_end(text: str) -> int:
+    """Where the first :data:`_NEGATOR` of ``text`` ends, else past its end: one search per
+    message, not one per verb (#1839)."""
+    m = _NEGATOR.search(text)
+    return m.end() if m else len(text) + 1
+
+
+def _verb_negated(text: str, start: int) -> bool:
+    """Whether a negating word (:data:`_NEGATOR`) comes anywhere before the verb at ``start`` in
+    ``text``; one after it does not count ("trim 30 s but don't touch the intro")."""
+    return _first_negator_end(text) <= start
+
+
+def _verb_wanted(pattern: re.Pattern[str], text: str) -> bool:
+    """Whether ``pattern`` (a verb) matches ``text`` somewhere with no negating word before it."""
+    return any(not _verb_negated(text, m.start()) for m in pattern.finditer(text))
+
+
 def _wanted(pattern: re.Pattern[str], text: str) -> bool:
     """Whether ``pattern`` matches ``text`` somewhere that the words before it do not negate."""
     return any(not _negated(text, m.start()) for m in pattern.finditer(text))
@@ -1048,13 +1080,20 @@ def trims_time(text: str) -> bool:
     length an English rule sets aside (any, :func:`_set_aside`: "cut 2 minutes from the
     intro", "cut the first 5 minutes"), as is a take, lose or skip verb or "shorter" with one
     ("take 30 seconds off the end", "skip the first 5 minutes", "make it 30 s shorter"; not
-    "make it 30 s longer" or "the clip at 1:30"). Such a turn gets a late rule to cut with
-    ``shorten`` or ``cut_range`` (``Prompting._messages``)."""
-    if _TRIMS_TIME.search(text):
+    "make it 30 s longer" or "the clip at 1:30"), and a remove, delete or drop verb right before
+    an edge of the video (:func:`_removes_edge`: "remove the first 5 minutes"). Not where any
+    negating word comes before the verb (:func:`_verb_negated`: "don't trim the first 5 minutes",
+    "no transitions and trim 30 s"; in doubt the model decides, #1839). Such a turn gets a late
+    rule to cut with ``shorten`` or ``cut_range`` (``Prompting._messages``)."""
+    if _verb_wanted(_TRIMS_TIME, text):
         return True
     if not _set_aside(text)[0]:
         return False
-    return bool(_TRIMS.search(text)) or bool(_TAKES_OFF.search(text) and not _LONGER.search(text))
+    return (
+        _verb_wanted(_TRIMS, text)
+        or (_verb_wanted(_TAKES_OFF, text) and not _LONGER.search(text))
+        or _removes_edge(text) is not None
+    )
 
 
 # A shorter whole edit asked in English: "shorter" or "tighter" after it, this, that or the edit
@@ -1148,17 +1187,24 @@ _PAUSE_LENGTH = re.compile(
     rf"\s+{_NUM}{_UNIT}|(?<![\w:.]){_NUM}{_UNIT}\s+(?:long\s+)?{_PAUSE_WORDS}(?![\w-])",
     re.I,
 )
+# An edge of the video after "tighten": a part to tighten, not time to cut ("tighten the first 5
+# minutes", #1839)
+_TIGHTEN_EDGE = re.compile(
+    r"(?<![\w-])tighten(?:s|ed|ing)?\s+(?:(?:just|only)\s+)?the\s+"
+    rf"(?:first|opening|last|final|closing)\s+{_NUM}{_UNIT}",
+    re.I,
+)
 
 
 def tightens(text: str) -> bool:
     """Whether an English message asks to take the pauses out of its clips: a verb that takes
     out pauses, silences or dead air with no clip between them ("cut the dead air", "remove
     long pauses in clip 3"; not "remove the clip with the long silence"), or "tighten"; either
-    with no length in English units but one of the pauses ("remove pauses longer than 2 s";
-    "tighten it by 20 s", "remove the pauses and cut 20 s" take time off). Negated, it asks
-    none ("don't remove the pauses"). Such a turn gets a late rule to use ``tighten``
-    (``prompting.cut_rule``)."""
-    if _NUM_UNIT.search(_PAUSE_LENGTH.sub(" ", text)):  # a length to cut: shorten
+    with no length in English units but one of the pauses or an edge it tightens ("remove pauses
+    longer than 2 s", "tighten the first 5 minutes"; "tighten it by 20 s", "remove the pauses
+    and cut 20 s" take time off). Negated, it asks none ("don't remove the pauses"). Such a turn
+    gets a late rule to use ``tighten`` (``prompting.cut_rule``)."""
+    if _NUM_UNIT.search(_TIGHTEN_EDGE.sub(" ", _PAUSE_LENGTH.sub(" ", text))):  # a cut: shorten
         return False
     return _wanted(_TIGHTENS, text) or _wanted(_TIGHTEN_VERB, text)
 
@@ -1441,18 +1487,80 @@ _EDGE_OF_PART = re.compile(
 # and trim the rest": the edge is the keep's, not the trim's)
 _EDGE_CLAUSE = re.compile(r"[,;:.!?]|\b(?:and|then|but|instead|rather)\b", re.I)
 _KEEPS = re.compile(r"\bkeep\w*\b", re.I)
+# A remove, delete or drop verb right before an edge of the whole edit: time off that edge, with
+# the removal still asked ("remove the first 5 minutes", "drop the last minute"; #1839)
+_REMOVE_VERB = r"\b(?:remov(?:e|es|ing)|delet(?:e|es|ing)|drop(?:s|ping)?)\b"
+_REMOVES_EDGE = re.compile(
+    rf"{_REMOVE_VERB}\s+(?:(?:just|only)\s+)?the\s+(?:first|opening|last|final|closing)\s+"
+    rf"(?:{_NUM}{_UNIT}|(?:minute|min|second|sec)\b)",
+    re.I,
+)
+# The verb that takes off a length: the last one before it (a trim or cut verb, or one of
+# _REMOVES_EDGE's)
+_CUT_VERB = re.compile(rf"\b(?:{_TRIM_VERBS}|cut(?:s|ting)?)\b|{_REMOVE_VERB}", re.I)
+# Verbs that make an edge after them a part to shorten or tighten, not time off it ("shorten the
+# first 5 minutes", "tighten the last minute"; #1839)
+_SHORTENS = re.compile(r"(?:shorten|tighten)\w*", re.I)
+# An edge after the length it takes off ("trim 10 s off the end", "cut 30 s from the beginning")
+# ("trim 20 s from the start and the end" names both: none)
+_EDGE_AFTER = re.compile(r"\s+(?:off|from)\s+the\s+(?:(start|beginning)|end)\b", re.I)
+# Another edge named after it ("... and the end", "Same for the end", "? no, the start"): none
+_OTHER_EDGE = re.compile(r"\b(?:start|beginning|end(?:ing)?)\b", re.I)
+
+
+@state.register_cache
+@lru_cache(maxsize=4)
+def _removes_edge(text: str) -> re.Match[str] | None:
+    """The first :data:`_REMOVES_EDGE` of ``text`` that is not negated (:func:`_verb_negated`),
+    names no part of the video after it ("remove the first 5 minutes of the intro" removes, as
+    before) and is the message's only removal ("remove the first 5 minutes and drop the crowd
+    shot" removes a clip too: no cut), else None. The removals are found once, so a long message
+    with many edges stays linear."""
+    edges = list(_REMOVES_EDGE.finditer(text))
+    if not edges:
+        return None
+    removals = [r.start() for r in _REMOVES.finditer(text) if not _negated(text, r.start())]
+    for m in edges:
+        inside = bisect_left(removals, m.end()) - bisect_left(removals, m.start())
+        if (
+            not _verb_negated(text, m.start())
+            and not _EDGE_OF_PART.match(text, m.end())
+            and len(removals) == inside  # no removal besides this one
+        ):
+            return m
+    return None
+
+
+def _cut_verb(text: str, start: int) -> re.Match[str] | None:
+    """The last :data:`_CUT_VERB` before ``start`` in ``text``, else None."""
+    verbs = list(_CUT_VERB.finditer(text, 0, start))
+    return verbs[-1] if verbs else None
+
+
+def _not_cut(text: str, start: int, edge: bool) -> bool:
+    """Whether the length at ``start`` (the "the" of its edge when ``edge``) is no time to take
+    off: a negating word anywhere before its verb (:func:`_verb_negated`: "don't trim the first 5
+    minutes", "I wouldn't trim 30 s"), or it is an edge after "shorten"
+    or "tighten", a part to shorten ("shorten the first 5 minutes"; #1839)."""
+    verb = _cut_verb(text, start)
+    if verb is None:
+        return False
+    return _verb_negated(text, verb.start()) or (edge and bool(_SHORTENS.fullmatch(verb.group(0))))
 
 
 def cut_seconds(text: str) -> float | None:
     """The seconds an English message asks to take off the sequence ("trim 30 seconds" 30, "cut
     2 minutes from the intro" 120, "trim the first 5 minutes" 300, "shorten it by 20 seconds"
     20, "trim 10 s off the end" 10), else None: only for a trim or cut verb (:func:`trims_time`)
-    with no removal, no length of the video, no word that lengthens or goes clip by clip ("add",
+    with no negating word before it (:func:`_verb_negated`: "don't trim 30 s", "no transitions
+    and trim 30 s"; in doubt the model decides), or a removal right before an edge of the video ("remove
+    the first 5 minutes", :data:`_REMOVES_EDGE`), with no other removal, no length of the video, no word that lengthens or goes clip by clip ("add",
     "longer", "each clip"), no clock time and exactly one length in English units that is
     neither a clip's ("10 s clips", "m3 by 10 s") nor a moment's place ("trim the clip at 3
     minutes"), and no clip named anywhere (:func:`names_one_clip`). It goes in that late rule, and a proposal that trims or removes instead gets
     a suggestion to shorten by it (``Proposing._cut_suggestion``). "The last minute" or "the
-    first second" alone is one (:func:`cut_edge`)."""
+    first second" alone is one (:func:`cut_edge`). An edge after "shorten" or "tighten" is a part
+    to shorten, no time to take off ("shorten the first 5 minutes": none, #1839)."""
     return _cut(text)[0]
 
 
@@ -1462,18 +1570,20 @@ def cut_edge(text: str) -> str | None:
     ("trim the first 5 minutes", "trim the first minute"), :data:`END` for "the last", "the
     final" or "the closing" ("trim the last 30 seconds", "trim the last minute"), else None (also
     when the words before it negate the edge, or another edge of the video is named:
-    "trim the first 5 minutes and the last minute"). Without a reading of the model it makes
+    "trim the first 5 minutes and the last minute"). An edge right after the length counts too
+    ("trim 10 s off the end", "cut 30 s from the beginning"; not "from the end of the intro").
+    Without a reading of the model it makes
     the ``shorten`` send-back for a part named (``Proposing._outside_edge``, #1830)."""
     return _cut(text)[1]
 
 
 def _edge_asked(text: str, start: int, end: int) -> bool:
     """Whether the edge of :func:`_cut` from ``start`` (its "the") to ``end`` (its length) is
-    the cut's: a trim or cut verb before it in its clause, no keep there, no negation and no part
+    the cut's: a trim, cut or remove verb before it in its clause, no keep there, no negation and no part
     of the video after it ("of the intro")."""
     clause = _EDGE_CLAUSE.split(text[:start])[-1]
     return (
-        bool(_TRIMS.search(clause))
+        bool(_CUT_VERB.search(clause))
         and not _KEEPS.search(clause)
         and not _negated(text, start)
         and not _EDGE_OF_PART.match(text, end)
@@ -1482,9 +1592,10 @@ def _edge_asked(text: str, start: int, end: int) -> bool:
 
 def _cut(text: str) -> tuple[float | None, str | None]:
     """(:func:`cut_seconds`, :func:`cut_edge`) of ``text``."""
+    removes_edge = _removes_edge(text) is not None  # "remove the first 5 minutes" (#1839)
     if (
-        not (trims_time(text) and _TRIMS.search(text))
-        or wants_removal(text)
+        not (trims_time(text) and (_TRIMS.search(text) or removes_edge))
+        or (wants_removal(text) and not removes_edge)
         or target_seconds(text) is not None  # a length of the video ("cut it to 2 minutes")
         or not excludes_length(text)
         or _NOT_A_CUT.search(text)
@@ -1497,7 +1608,12 @@ def _cut(text: str) -> tuple[float | None, str | None]:
     if not found and len(edges) == 1:
         one = _CUT_EDGE_ONE.match(text, edges[0].start())
         # pauses asked: their rule stands ("trim the first minute, then tighten the rest")
-        if one is None or not _edge_asked(text, one.start(), one.end()) or tightens(text):
+        if (
+            one is None
+            or not _edge_asked(text, one.start(), one.end())
+            or tightens(text)
+            or _not_cut(text, one.start(), edge=True)
+        ):
             return None, None
         return (60.0 if one.group(2) else 1.0), (START if one.group(1) else END)
     if len(found) != 1:
@@ -1514,6 +1630,18 @@ def _cut(text: str) -> tuple[float | None, str | None]:
         return None, None
     seconds = _count(m.group(1)) * (60 if minutes else 1)
     edge = _CUT_EDGE.search(before, _last_words(before, 2))
+    if _not_cut(text, m.start(), edge=edge is not None):
+        return None, None
+    after = _EDGE_AFTER.match(text, m.end())  # "trim 10 s off the end" (#1839)
+    if (
+        edge is None
+        and not edges
+        and after
+        and not _EDGE_OF_PART.match(text, after.end())
+        and not _OTHER_EDGE.search(text, after.end())
+        and not _negated(text, m.start())  # "trim the intro, not 30 s off the end"
+    ):
+        return seconds, (START if after.group(1) else END)
     if (
         edge is None
         or edges
