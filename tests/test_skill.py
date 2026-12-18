@@ -68,6 +68,13 @@ def test_differing_target_is_kept_without_force_and_replaced_with_it(tmp_path, c
     assert str(target) in errors[0].getMessage()
 
 
+def test_skill_sends_the_agent_to_the_guide_not_the_contributor_file():
+    """`cutpoint guide` is the user guide; the root AGENTS.md is for contributors (#1624)."""
+    text = _skill_text()
+    assert "`cutpoint guide`" in text
+    assert "AGENTS.md" not in text
+
+
 def test_print_writes_skill_to_stdout(capsysbinary):
     assert cli.main(["skill", "print"]) == 0
     assert capsysbinary.readouterr().out == skill.skill_bytes()

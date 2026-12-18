@@ -20,14 +20,14 @@ description, no longer counts, so you are asked again (AI Chat consent is at ver
 a loopback address, except on the port of the Cutpoint proxy, which forwards to hosted models)
 needs no consent; an Ollama on another machine is hosted and needs the same consents: until Vision is allowed for it, vision steps skip it with a WARNING.
 
-The instructions the agent itself should follow are in [AGENTS.md](../AGENTS.md) at the
-repository root; `cutpoint guide` prints the same text, so an agent using the installed
+The instructions the agent itself should follow are in [guide.md](../src/cutpoint/guide.md) in
+`src/cutpoint`; `cutpoint guide` prints the same text, so an agent using the installed
 `cutpoint` command can read it too. This page is for the person setting it up.
 
 ## What exists today
 
 The list of what is available and what is planned is the "Status" table in
-[AGENTS.md](../AGENTS.md#status-what-you-can-rely-on). One item is not in that table: the Python
+[guide.md](../src/cutpoint/guide.md#status-what-you-can-rely-on). One item is not in that table: the Python
 library (`import cutpoint`) is available, with no stable API promise yet.
 
 ## Give the agent access
@@ -37,10 +37,10 @@ file (`CLAUDE.md`, `AGENTS.md` or your tool's equivalent):
 
 ```markdown
 Video editing: use the Cutpoint CLI (`uv run cutpoint ...` in D:\tools\cutpoint).
-Read D:\tools\cutpoint\AGENTS.md first. Never edit source videos.
+Run `uv run cutpoint guide` first. Never edit source videos.
 ```
 
-On Linux, for example `uv run cutpoint ...` in ~/tools/cutpoint, and read ~/tools/cutpoint/AGENTS.md.
+On Linux, for example `uv run cutpoint ...` in ~/tools/cutpoint, and run `uv run cutpoint guide` first.
 
 With a tool install (the installer) there is no repository path:
 
@@ -68,7 +68,7 @@ naming the file; add `--force` to replace it. Re-run it after upgrading Cutpoint
 The skill is short: it covers the first run, the edit loop and the rules, and tells the agent to
 run `cutpoint guide` for everything else.
 
-Other CLIs (Codex, Grok CLI, scripts) do not use this skill folder; they work from AGENTS.md,
+Other CLIs (Codex, Grok CLI, scripts) do not use this skill folder; they work from the guide,
 through the repository file or `cutpoint guide`, as set up above. To give such an agent the
 skill text anyway, `cutpoint skill print` prints it to stdout.
 
@@ -76,7 +76,7 @@ skill text anyway, `cutpoint skill print` prints it to stdout.
 
 These work today:
 
-- "Using Cutpoint (D:\tools\cutpoint, see AGENTS.md), find the funniest moments in
+- "Using Cutpoint (D:\tools\cutpoint, run `cutpoint guide` first), find the funniest moments in
   D:\Videos\stream.mp4 (Linux: ~/Videos/stream.mp4), export the top 6 clips and tell me their
   labels and lengths."
 - "Make a 60 second vertical highlights video from ~/Videos/ride.mp4 with Cutpoint."

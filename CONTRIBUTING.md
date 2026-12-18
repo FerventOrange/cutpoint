@@ -135,8 +135,9 @@ scoring for that project.
 
 ## Agent docs
 
-`AGENTS.md` ships in the wheel and is what `cutpoint guide` prints. The Claude Code skill,
-`src/cutpoint/skill/SKILL.md`, is its short form: when a command, option or rule in `AGENTS.md`
+`src/cutpoint/guide.md` is the CLI user guide for agents that run Cutpoint. It ships in the wheel
+and is what `cutpoint guide` prints; the root `AGENTS.md` is the short file for contributors. The Claude Code skill,
+`src/cutpoint/skill/SKILL.md`, is its short form: when a command, option or rule in the guide
 changes, update the skill too. `tests/test_skill.py` checks that every command and option the
 skill names exists.
 

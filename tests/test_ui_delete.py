@@ -761,7 +761,7 @@ def test_junctions_are_listed_and_never_followed(ui_client: TestClient, tmp_path
     assert not (p / "highlights.json").exists()
 
 
-# Placeholders of the AGENTS.md "Project files" table, filled in as a run would
+# Placeholders of the guide's "Project files" table, filled in as a run would
 PLACEHOLDERS = {
     "<label>": "x", "<name>": "trip", "<id>": "run1", "<folder>": "clips",
     "<date>": "20261203", "<time>": "101500",
@@ -769,8 +769,10 @@ PLACEHOLDERS = {
 
 
 def agents_project_files() -> list[str]:
-    """The names in the first column of AGENTS.md's "Project files" table."""
-    text = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
+    """The names in the first column of the guide's "Project files" table."""
+    text = (Path(__file__).resolve().parents[1] / "src" / "cutpoint" / "guide.md").read_text(
+        encoding="utf-8"
+    )
     table = text.split("## Project files", 1)[1].split("\n## ", 1)[0]
     names: list[str] = []
     for row in table.splitlines():  # the heading and |---| rows have no backticks
