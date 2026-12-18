@@ -1325,6 +1325,38 @@ def test_second_thread_cannot_take_a_lock_being_created(monkeypatch, tmp_path, p
     assert folders.path_key(str(folders.lock_path(dst))) not in folders._HELD_LOCKS
 
 
+def test_second_thread_cannot_take_a_lock_while_it_is_being_removed(monkeypatch, tmp_path):
+    """A second thread cannot treat a held lock as stale while its owner removes it."""
+    dst = tmp_path / "out"
+    lock = folders.lock_path(dst)
+    inside, release = threading.Event(), threading.Event()
+    real_unlink = Path.unlink
+
+    def paused_unlink(path, *args, **kwargs):
+        if path == lock and threading.current_thread().name == "holder":
+            inside.set()
+            assert release.wait(10)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", paused_unlink)
+
+    def hold():
+        with folders.swap_lock(dst):
+            pass
+
+    holder = threading.Thread(target=hold, name="holder")
+    holder.start()
+    try:
+        assert inside.wait(10)
+        with pytest.raises(FolderBusyError), folders.swap_lock(dst):
+            pytest.fail("locked by the other thread")
+        assert lock.exists()
+    finally:
+        release.set()
+        holder.join(10)
+    assert not holder.is_alive()
+    assert not lock.exists()
+
 @pytest.mark.parametrize("failing", ["write", "close"])
 def test_lock_is_not_held_when_its_record_cannot_be_written(monkeypatch, tmp_path, failing):
     dst = tmp_path / "out"

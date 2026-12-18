@@ -1481,10 +1481,10 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
         try:
             yield
         finally:
-            _HELD_LOCKS.discard(key)
             found = _read_lock(lock)
             if found is not None and found[0] == data:  # never another run's lock
                 try:
                     cache.retry_locked(lock.unlink, lock, "delete")
                 except OSError as err:  # a stale lock: the next run takes it over
                     logger.warning("Could not remove %s (%s)", lock, err)
+            _HELD_LOCKS.discard(key)
