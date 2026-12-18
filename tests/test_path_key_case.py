@@ -19,7 +19,7 @@ import pytest
 
 import test_case_blind_folder
 from conftest import media_info, write
-from cutpoint import clips, config, folders, planning, reset_state, sources, srt
+from cutpoint import clips, config, folders, reset_state, sources, srt
 from export_helpers import install_fake_export
 
 WORDS = [{"start": 101.0, "end": 101.4, "word": "hello"}]
@@ -269,16 +269,14 @@ def test_case_sensitive_folder_keeps_two_spellings_apart(tmp_path, case_sensitiv
     assert config.path_key("001_A.mp4", tmp_path) != config.path_key("001_a.mp4", tmp_path)
 
 
-def test_a_linked_name_does_not_let_a_run_replace_an_unlisted_clip(
-    tmp_path, monkeypatch, case_sensitive_fs
-):
-    """#1913: the user's ``001_a.mp4`` was taken for the listed ``001_A.mp4``."""
+def test_a_linked_name_keeps_two_spellings_apart(tmp_path, monkeypatch, case_sensitive_fs):
+    """#1913: the user's ``001_a.mp4`` was taken for the listed ``001_A.mp4``; the case
+    probe, kept for source paths, must still tell them apart."""
     _link(tmp_path / "readme", write(tmp_path / "README"), "hard link")
     write(tmp_path / "001_A.mp4", "listed")
     write(tmp_path / "001_a.mp4", "mine")
     _scan_in_order(monkeypatch, "README")
-    with pytest.raises(FileExistsError, match=r"001_a\.mp4"):
-        planning.check_unlisted_clips(tmp_path, ["001_a.mp4"], ["001_A.mp4"])
+    assert config.path_key("001_a.mp4", tmp_path) != config.path_key("001_A.mp4", tmp_path)
 
 
 # -- swaps and clips --force on a case-insensitive folder ---------------------------------
@@ -382,7 +380,8 @@ def test_protected_srt_is_matched_in_the_clips_folder_not_the_staging_one(
     write(out / "001_a.srt", "mine")
     case_insensitive(out)
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
-    subs = srt.ClipSubtitles(planning.unlisted_srts(out, []), None, out)
+    protected = {config.path_key("001_a.srt", out)}  # as replace_plan records the user's .srt
+    subs = srt.ClipSubtitles(protected, None, out)
     assert subs.write(staging / "001_A.mp4", "src.mp4", 100.0, 104.0) is None
     assert not (staging / "001_A.srt").exists()
 

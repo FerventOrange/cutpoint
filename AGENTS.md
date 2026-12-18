@@ -87,11 +87,12 @@ To let Claude Code find Cutpoint on its own, the user can install the skill with
   and [#progress-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/commands.md#progress-output).
 - Custom styles: run `style list`, `style show` and `style features` before `style create`; never invent feature names (`style features` lists them). `style delete` asks nothing: only delete a style you created. A project analyzed with a deleted style keeps working with its built-in base (`style_base` in `highlights.json`); an older file without it needs `analyze` again.
 - Commands are re-runnable. Per-source results are cached (path, size, modification time).
-- `clips` refuses a non-empty output folder without `--force`. `--force` replaces only the clips
-  its `manifest.json` lists, once every new clip is exported; every other file stays, sources
-  included. Clips renamed or added by hand stay and are assembled: a WARNING names them. Tell
+- `clips` refuses a non-empty output folder without `--force`. `--force` replaces only the files
+  Cutpoint wrote (size and time still as its `manifest.json` recorded them), once every new clip
+  is exported; every other file stays, sources included. Clips renamed, changed since export or
+  added by hand stay and are assembled: a WARNING (`kept_clips`) names them. Tell
   the user; move them out only if you exported them, and never delete a file you did not
-  export. If such a clip has the name of a new clip, the run stops before exporting with an
+  export. If a new clip needs the name of such a file, the run stops before exporting with an
   `ERROR` naming it; tell the user to move or rename it. To keep every file of an existing
   folder, export into a new one with `clips <project> --out projects/<project>/<new folder>` (or an
   absolute path), then `assemble` that folder: nothing is replaced.
@@ -106,8 +107,9 @@ To let Claude Code find Cutpoint on its own, the user can install the skill with
 - One run at a time works on a clips folder (lock file `.<folder>.cutpoint-lock`). If `clips`,
   `extend` or `assemble` stops with an `ERROR` that another run holds the lock, wait for it;
   delete the lock file only if you are sure no run is active. If `clips --force` or `extend`
-  refuses a `manifest.json` Cutpoint did not write (or cannot read), tell the user; never delete
-  or overwrite their manifest.
+  stops because Cutpoint cannot tell that the clips are its own (the folder was copied, synced or
+  made by an older version, or its `manifest.json` was changed), tell the user to rename the
+  folder or use `--out` with a new one; never delete or overwrite their files.
 - Transcription, `analyze` steps, `events` and export can take minutes to hours. Run them in the background or
   with a long timeout.
 - Never modify or delete the user's source videos. You may delete or rename clips in a project's

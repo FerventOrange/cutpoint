@@ -95,7 +95,7 @@ So do these combinations:
 | `resume_sources_changed` | `resume` | Sources of the recorded run are missing now (one found through `source_remap` is not); `files` names them |
 | `resume_clips_kept` | `resume` | The record is a `partial` `edit` whose clips were already exported: they are kept and come from the ranking before the failed step; to export them again run `clips <project> --force` (or `assemble <project>`); `files` names the project |
 | `resume_args_changed` | `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` | The run replaced the `progress.json` of an interrupted or `low_memory` run with a different command or options; `files` names `<project>/progress.json` |
-| `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files the old manifest does not list stayed in the folder (the message names clips renamed during review); `assemble` includes them |
+| `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files that are not as Cutpoint wrote them (not listed in the old manifest, or changed since export) stayed in the folder (the message names clips renamed during review); `assemble` includes them |
 | `kept_sources` | `clips`, `extend` | A file the run reads, or the clips were cut from, was not replaced |
 | `join_unmatched` | `assemble` with `--joins` | A pair in the joins file is not two clips next to each other in this order; `files` names the two clips. That join uses `--transition` |
 | `sequence_joins_dropped` | `assemble <project> --sequence` | The `joins` saved in `ui/review.json` are invalid (an old format, an unknown transition, a duplicate pair, a value that is no list), as `cutpoint ui` would refuse them: none of them is used, so every join takes `--transition`. The message gives the reason and names each join dropped (`a → b`, or `from → to`); `files` names `ui/review.json`. Set the joins again in `cutpoint ui`, or fix the file; `--joins` replaces them |
@@ -127,7 +127,7 @@ So do these combinations:
 | `discovery_timed_out` | `analyze`, `events` (so `edit`) | The vision model timed out during a game's HUD discovery (the message names the game and the HUD map or feed labels): its kill feed and other HUD regions may be missing, so the run may read no kills. The preset is marked and discovered again on the next run where the vision model answers, up to 3 times per preset and model (then delete the preset to try again) |
 | `preset_relabelled` | `analyze`, `events` (so `edit`) | A discovered HUD preset labelled by an older version was labelled again by the vision model and replaced (once); `player_tags`, phrases and feed keys were kept. `files` names the new preset and the old file, kept next to it as `<game>.json.before-label<n>`: regions edited by hand are only in that old file |
 | `preset_rediscovered` | `analyze`, `events` (so `edit`) | A discovered HUD preset of footage that is not 16:9, made before discovery measured it on the picture inside the black bars, was discovered again and replaced (once; one the vision model labelled only when the model answered); `player_tags`, phrases and feed keys were kept. `files` names the new preset and the old file, kept next to it as `<game>.json.before-geometry<n>`: regions edited by hand are only in that old file |
-| `kept_srt` | `clips`, `extend` (so `edit`) | `.srt` files the old manifest does not list were not replaced, so those clips got no new subtitles; `files` names them |
+| `kept_srt` | `clips`, `extend` (so `edit`) | `.srt` files that are not as Cutpoint wrote them (not listed in the old manifest, or changed since export) were not replaced, so those clips got no new subtitles; `files` names them |
 | `event_tails_no_events` | `clips` (so `edit`, `assemble <project>`) | `--event-tails` was given but the project has no `events.json`; the clips were exported without event tails |
 | `read_error_trimmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A source could not be read to the end of a clip, so the clip ends before the unreadable spot; `files` names the source, the message the clip |
 | `log_footage` | `clips`, `extend` (so `edit`, `assemble <project>`) | A 10-bit source looks like log/flat footage (low saturation, compressed luma); the clips keep that look. Give the camera's LUT with `--lut FILE` or apply it in an editor; `files` names the source |
@@ -1920,19 +1920,22 @@ character (a redirected cp1252 console on Windows) shows it as an escape such as
 With `--force`, the new clips are exported
 into a hidden `.<folder>.cutpoint-tmp` next to the folder and swapped in only when every clip
 succeeded; a failed or cancelled run leaves the old clips as they were. `--force` replaces only
-what an earlier run made: the clips listed in the old `manifest.json`, leftover `.part.mp4`
-files, the names this run writes and `manifest.json`. A file the run reads as a source is never
+what Cutpoint wrote: a file whose size and modification time are still those the old
+`manifest.json` recorded (manifest `stamp`), and that manifest. A file the run reads as a source is never
 replaced; if a new clip name is one, the run stops with an error before exporting. Every other
-file stays, including `.mp4` files the old manifest does not list (renamed or added by hand); a
-WARNING names them, since `assemble` includes every `.mp4` in the folder; move them out before
-re-running `clips --force` if they are not part of the edit. If such a file has the name of a
-new clip, the run stops with an error naming it before exporting; move or rename it. Without a
-readable old manifest, every existing `.mp4` counts as such a file. A clip renamed during
+file is yours and stays, including `.mp4` files the old manifest does not list (renamed or added
+by hand) and listed clips changed since the export (trimmed or replaced); a
+WARNING (`kept_clips`) names them, since `assemble` includes every `.mp4` in the folder; move them out before
+re-running `clips --force` if they are not part of the edit. If a new clip needs the name of
+such a file, the run stops with an error naming it before exporting; move or rename it. A `.srt`
+of yours under a new clip's subtitle name stays, and that clip gets no subtitles. A clip renamed during
 review is recognised by its size (manifest `size`) when its exported name is gone and no
-other unlisted clip or missing entry has that size; the WARNING then names it as a clip cutpoint exported,
-with its exported name, and it still stays. A `manifest.json` that cutpoint may not have
-written (unreadable, another `generator`, or no `clips` list of entries with a `file`) is
-never replaced: the run stops with an error before exporting; move or rename it. Because the staging folder sits next to the output
+other unlisted clip or missing entry has that size; the WARNING then names it as a clip Cutpoint exported,
+with its exported name, and it still stays. When the old `manifest.json` is not as Cutpoint
+recorded it (the folder was copied, synced or made by an older version, or the manifest was
+changed), nothing in the folder is provably Cutpoint's: the run stops before exporting and
+changes nothing; rename the folder, or use `--out` with a new one. Without a `manifest.json`,
+the new clips are added and every other file stays. Because the staging folder sits next to the output
 folder, `clips --force` refuses before any export a non-empty output folder that is a drive
 root, a mount point or a bind mount; use `--out` with a folder on that drive. An empty drive
 root or mount point is exported into directly, each clip under a temporary name until it is
@@ -1957,8 +1960,8 @@ exported) is never replaced: it stops every later run that needs its name until 
 rename it, and the next run then takes over the finished clips. The same holds when you swapped
 one of Cutpoint's clips or `.srt` files for a file of your own during an export that was then
 stopped or killed, even before its first clip was finished. If you edit Cutpoint's
-`manifest.json` during an export, a run that gets to its end stops too; leave the file there and
-run again, and the new run goes by the edited one. Temporary clips (`assemble <project>`, `edit --no-keep-clips`)
+`manifest.json` during an export, the run stops too, and so does every later one: nothing in the
+folder is provably Cutpoint's then; rename the folder, or use `--out` with a new one. Temporary clips (`assemble <project>`, `edit --no-keep-clips`)
 and an export straight into an empty drive root or mount point keep no resume folder. Delete
 the folder by hand to start over; it only holds clips Cutpoint exported and the names of such
 files of yours, so move those first.
@@ -2194,15 +2197,14 @@ cutpoint extend projects/my-edit/clips                      # speech boundaries 
   the clips are swapped in only when all of them were re-exported: a failed or cancelled run,
   or a clip locked by another program, leaves the original clips as they were. The same holds for
   `--out DIR --force` into a non-empty `DIR`: `DIR` is unchanged unless every clip was exported.
-  As with `clips --force`, only the clips and `.srt` files `DIR`'s `manifest.json` lists, and
-  leftover `.part.mp4` files, are replaced, and listed ones this run does not re-export (deleted
+  As with `clips --force`, only the clips and `.srt` files `DIR`'s `manifest.json` lists, with
+  the size and time it recorded, are replaced, and listed ones this run does not re-export (deleted
   from the input folder during review) are removed with their `.srt`. Other files in `DIR` stay; a WARNING names `.mp4`
-  clips left there, because `assemble` will include them. An `.mp4` in `DIR` that `DIR`'s
-  `manifest.json` does not list and that has the name of a clip to re-export stops the run
-  before any export, as with `clips --force`. `--out DIR --force` is refused
+  clips left there, because `assemble` will include them. Such a file that has the name of a
+  clip to re-export stops the run before any export, as with `clips --force`. `--out DIR --force` is refused
   before any export when a non-empty `DIR` is a drive root, a mount point or a bind mount, and
   so is in-place `extend` of such a clips folder; use `--out` with a folder on that drive.
-  As with `clips --force`, a `manifest.json` in `DIR` that cutpoint may not have written stops
+  As with `clips --force`, a `manifest.json` in `DIR` that is not as Cutpoint recorded it stops
   the run before any export.
 - The project is the one `manifest.json` records (`project`), else the clips folder's parent:
   its `highlights.json` and, for 360 clips, its clip list are read there. When the recorded
@@ -2217,7 +2219,7 @@ cutpoint extend projects/my-edit/clips                      # speech boundaries 
 - **Subtitles.** Each re-exported clip gets its `.srt` for the new range, as `clips` writes it,
   and the manifest records it (`srt`). An `.srt` the target folder's manifest lists for a
   re-exported clip is replaced (removed if the source has no cached transcript); one it does
-  not list (made or renamed by hand) is never overwritten, and that clip gets no new `.srt`
+  not list (made or renamed by hand) or that changed since export is never overwritten, and that clip gets no new `.srt`
   (one WARNING). The `.srt` it lists for a clip no longer in the folder (deleted during review)
   is removed, as with `clips --force`.
 
