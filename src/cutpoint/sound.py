@@ -260,10 +260,12 @@ def _make(src: Path, cdir: Path, versions: dict[str, tuple[int, ...]]) -> SoundF
         (folder / SIDECAR).unlink(missing_ok=True)  # the old files no longer count
         for old in folder.glob("*.tmp.wav"):  # of a run killed meanwhile: this one holds the lock
             old.unlink()
+        known = timing.TimingMap.from_json(cache.load_json(cdir / timing.MAP_FILE))
         writers: dict[int, _Writer] = {}
         try:
             with av.open(str(path)) as media:
-                if not _room(src, folder, media.streams.audio, media.duration):
+                seconds = known.plays_s if known is not None else (media.duration or 0) / 1e6
+                if not _room(src, folder, media.streams.audio, seconds):
                     return None
                 for n, stream in enumerate(media.streams.audio):
                     writers[stream.index] = _Writer(n, stream, folder)
@@ -277,10 +279,7 @@ def _make(src: Path, cdir: Path, versions: dict[str, tuple[int, ...]]) -> SoundF
                 w.discard()
     libav = {"pyav": av.__version__} | {k: ".".join(map(str, v)) for k, v in versions.items()}
     files = SoundFiles(folder, origin, found.plays_s, tracks, read, libav)
-    if (
-        not read["timeline"]
-        and timing.TimingMap.from_json(cache.load_json(cdir / timing.MAP_FILE)) is None
-    ):
+    if not read["timeline"] and known is None:
         cache.save_json(cdir / timing.MAP_FILE, found.to_json())
     for old in folder.glob("track-*.wav"):
         if old not in {t.file for t in tracks}:
@@ -289,10 +288,9 @@ def _make(src: Path, cdir: Path, versions: dict[str, tuple[int, ...]]) -> SoundF
     return files
 
 
-def _room(src: Path, folder: Path, streams: Any, duration: int | None) -> bool:
-    """Whether ``folder`` has room for the files of ``streams`` (``duration``: of the
-    recording, in microseconds); a WARNING when not."""
-    seconds = (duration or 0) / 1e6
+def _room(src: Path, folder: Path, streams: Any, seconds: float) -> bool:
+    """Whether ``folder`` has room for the files of ``streams`` (``seconds``: how long the
+    recording plays); a WARNING when not."""
     rate = sum(
         4 * (s.codec_context.sample_rate or 48000) * (s.codec_context.channels or 2)
         for s in streams
@@ -452,7 +450,7 @@ class _Writer:
             off = at - self._here()
             if off > HARD_S:
                 self._gap(off)
-                self._write(np.zeros((round(off * self.rate), self.channels), np.float32))
+                self._silence(round(off * self.rate))
             elif off < -HARD_S:
                 drop = round(-off * self.rate)
                 self._gap(-drop / self.rate)
@@ -475,6 +473,14 @@ class _Writer:
         self.gap_count += 1
         if len(self.gaps) < LISTED:
             self.gaps.append((self._here(), s))
+
+    def _silence(self, n: int) -> None:
+        """Write ``n`` samples of silence, in blocks of at most 10 s (a long pause stays small)."""
+        block = np.zeros((min(n, 10 * self.rate), self.channels), np.float32)
+        while n > 0:
+            k = min(n, len(block))
+            self._write(block[:k])
+            n -= k
 
     def _write(self, data: np.ndarray) -> None:
         if len(data) and self.out is not None:

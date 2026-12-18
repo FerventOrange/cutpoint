@@ -81,13 +81,20 @@ def test_each_track_starts_and_ends_on_the_recordings_clock(tmp_path, ext, chann
         assert round(_pitch(x[:, 0], rate) / 440) == pitches[t.number]
 
 
-def test_a_pause_is_silence_and_listed(tmp_path):
+def test_a_pause_is_silence_and_listed(tmp_path, monkeypatch):
+    """The 12 s pause is written in blocks of at most 10 s (a long pause stays small in memory)."""
     src = make_recording(tmp_path / "a.ts", 16, [(0, 0)])
+    written = []
+    real = sound._Writer._write
+    monkeypatch.setattr(
+        sound._Writer, "_write", lambda self, d: written.append(len(d)) or real(self, d)
+    )
 
     files = sound.ensure(src)
 
     assert files is not None
     (t,) = files.tracks
+    assert max(written) <= 10 * t.rate
     assert t.end == pytest.approx(16, abs=0.15)
     assert t.gap_count == 1
     (at, length), = t.gaps  # fmt: skip
@@ -153,9 +160,13 @@ def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path):
     a = make_recording(tmp_path / "a.ts", 4, [(0, None)], off=100)
     b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
     src = join_parts(tmp_path / "joined.ts", a, b)
+    timing.read(src)  # as a run does first (tsrepair.prepare_sources)
     before = sound.ensure(src)
     assert before is not None
     assert before.read["timeline"] is False
+    (t,) = before.tracks  # read from the jumping timestamps, each part placed by its offset
+    assert t.end - t.start == pytest.approx(8, abs=0.15)
+    assert all(abs(s) < 0.1 for _, s in t.gaps)
 
     tsrepair.prepare_sources([src])
     assert not (_folder(src) / sound.SIDECAR).exists()
@@ -166,6 +177,22 @@ def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path):
     (t,) = files.tracks
     assert t.end - t.start == pytest.approx(8, abs=0.15)
     assert all(abs(s) < 0.1 for _, s in t.gaps)  # the first part's last frame overlaps a little
+
+
+def test_the_space_asked_for_is_the_played_length_not_the_jumped_clock(tmp_path, monkeypatch):
+    """The clock jump inflates the container's duration; the room asked for is that of the 8 s
+    the recording plays (its timing map, read first in a run): mono, 16 kHz, 4 bytes a sample."""
+    a = make_recording(tmp_path / "a.ts", 4, [(0, None)], off=100)
+    b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
+    src = join_parts(tmp_path / "joined.ts", a, b)
+    timing.read(src)
+    need = sound.FREE_FACTOR * 8 * 16000 * 1 * 4
+    free = [0.97 * need]
+    monkeypatch.setattr(sound.shutil, "disk_usage", lambda _p: type("U", (), {"free": free[0]})())
+
+    assert sound.ensure(src) is None
+    free[0] = 1.03 * need
+    assert sound.ensure(src) is not None
 
 
 def test_a_second_run_waits_for_the_files(tmp_path):
