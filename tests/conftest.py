@@ -144,6 +144,22 @@ class _NoNvidiaSmi:
 
 
 @pytest.fixture(autouse=True)
+def one_export_worker(isolated_env: Path):
+    """One export worker in every test, whatever the host's encoder.
+
+    Auto (:func:`cutpoint.clips.parallel_workers`) probes the encoder with a real ffmpeg
+    encode and picks two workers on a GPU (NVENC); tests that record the fake encoder's calls
+    in order would then see them in any order. A test of two workers, or of the choice itself,
+    sets or deletes ``CUTPOINT_EXPORT_WORKERS`` itself.
+
+    It runs after ``isolated_env`` (which drops every CUTPOINT_ variable) and patches through
+    a context of its own, as that does (#1607)."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("CUTPOINT_EXPORT_WORKERS", "1")
+        yield
+
+
+@pytest.fixture(autouse=True)
 def no_host_probes():
     """Keep the host out of the tests: no ``nvidia-smi`` spawn (the GPU probes see no GPU) and no
     gcc/ld/ldconfig run by ``ctypes.util.find_library`` (keyring's macOS backend calls it on

@@ -37,7 +37,10 @@ blind = test_case_blind_folder.blind
 
 @pytest.fixture
 def encoded(monkeypatch):
-    """The faked encoder, writing through the real atomic_output; ``.names``: what it encoded."""
+    """The faked encoder, writing through the real atomic_output; ``.names``: what it encoded.
+
+    One clip at a time (the suite's one export worker, tests/conftest.py): ``.names`` and the
+    stops of :func:`_stopped`, which count calls, say which clip was encoded."""
     fake = install_fake_export(monkeypatch, clips, extend)
     fake.names = []
 
