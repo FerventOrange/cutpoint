@@ -15,7 +15,7 @@ import pytest
 
 from assistant_helpers import CANDS, SEQ, FakeProvider, call, durations, project, run
 from cutpoint import cli
-from cutpoint.assistant import edges, intent, ops, prompting, session
+from cutpoint.assistant import edges, intent, intent_reader, ops, prompting, session
 from test_assistant_cut_range import trims
 
 OUT = {"op": "set_output"}
@@ -477,6 +477,47 @@ def test_vertical_and_captions_are_never_left_out(text: str) -> None:
     turn.intent = replace(turn.intent, output=True)
     ops_ = [{**OUT, "vertical": True, "captions": True}]
     assert turn._asked_output(ops_) == (ops_, [])
+
+
+class _Reads:
+    """An intent reader that reads every message as the reply ``fields``."""
+
+    def __init__(self, **fields: Any) -> None:
+        self.fields = fields
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent | None:
+        reply = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, **self.fields}
+        return intent_reader.parse(reply)
+
+
+def _read_turn(text: str, settings: list[str], sets: dict) -> dict:
+    fake = FakeProvider([call("propose_edit", summary="Done.", ops=[{**OUT, **sets}])])
+    reader = _Reads(output=True, edit=True, settings=settings)
+    turn = session.Turn(fake, project(), text, reader=reader)
+    turn.start()
+    assert turn.done.wait(10)
+    return turn.events[-1]
+
+
+def test_the_settings_the_reader_names_are_kept_and_the_others_left_out() -> None:
+    """#1855: the English words name no setting in another language; the reader does."""
+    text = "mach es hochkant mit Untertiteln"
+    assert intent.output_fields(text) is None
+    sets = {"vertical": True, "captions": True, "loudnorm": True}
+    prop = _read_turn(text, ["vertical", "captions"], sets)
+    assert prop["kind"] == "proposal", prop
+    assert prop["output"] == {"vertical": True, "captions": True}
+    assert "Left out loudness normalization: you didn't ask to change it." in prop["summary"]
+
+
+@pytest.mark.parametrize("named", [[], ["vertical"]])
+def test_a_platform_leaves_nothing_out_whatever_the_reader_names(named: list[str]) -> None:
+    """A platform or the settings as a whole: the model's op stands, also when the reader names
+    vertical for it (local qwen3.5:9b does for "for tiktok", 3 of 3)."""
+    sets = {"vertical": True, "captions": True, "loudnorm": True}
+    prop = _read_turn("export it for tiktok", named, sets)
+    assert prop["kind"] == "proposal", prop
+    assert prop["output"] == sets and "Left out" not in prop["summary"]
 
 
 @pytest.mark.parametrize(

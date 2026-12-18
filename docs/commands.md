@@ -821,7 +821,8 @@ the summary says how far it got. Without search results it adds the best-scoring
 text while the sequence is still short of the length you asked for, Cutpoint builds this fill
 from the current sequence itself and shows it next to the text, labelled "the assistant didn't
 propose an edit" (not for a question). A proposal that
-removes half or more of the clips when you did not ask to remove any is sent back and never used.
+removes half or more of the clips when you did not ask to remove any, or to keep only some of them
+("keep only the kills", in any language), is sent back and never used.
 
 Slips Cutpoint repairs: a few slips in the assistant's ops that would make the proposal fail are
 repaired in code instead of going back to the model, and the summary says what the assistant asked
