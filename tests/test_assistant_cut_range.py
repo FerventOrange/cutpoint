@@ -1194,17 +1194,35 @@ def test_a_trim_on_a_cut_time_turn_comes_with_a_suggestion_to_cut_exactly() -> N
     assert suggestion["summary"].startswith("Cut exactly 6 s. Shortened 3 clips by 6 s in all")
 
 
-def test_a_shorten_by_the_minutes_said_gets_code_s_shorten_of_the_seconds() -> None:
+@pytest.mark.parametrize(
+    ("text", "built", "line"),
+    [
+        (
+            "trim 0.25 minutes",
+            {"op": "shorten", "seconds": 15.0},
+            "Shortened by 15 s as you asked",
+        ),
+        # #2008: the edge is read (cut_from), so code's shorten of the part takes it
+        (
+            "trim 0.25 minutes from the start",
+            {"op": "shorten", "seconds": 15.0, "from": "start"},
+            proposing.SHORTEN_LINE,
+        ),
+    ],
+)
+def test_a_shorten_by_the_minutes_said_gets_code_s_shorten_of_the_seconds(
+    text: str, built: dict, line: str
+) -> None:
     """ "trim 0.25 minutes" read as 15 s, ``"seconds": 0.25`` given: code's 15 s first, the
     model's proposal its second choice (it was sent back before)."""
     slip = {"op": "shorten", "seconds": 0.25}
     fake = FakeProvider([call("propose_edit", summary="Cut", ops=[slip])] * 2)
-    turn = run(fake, "trim 0.25 minutes from the start")
+    turn = run(fake, text)
     assert len(fake.requests) == 1  # code builds the shorten read: nothing sent back
     event = turn.view()["events"][-1]
     assert event["kind"] == "proposal"
-    assert event["ops"] == [{"op": "shorten", "seconds": 15.0}]
-    assert event["summary"].startswith("Shortened by 15 s as you asked"), event["summary"]
+    assert event["ops"] == [built]
+    assert event["summary"].startswith(line), event["summary"]
     assert event["suggestions"][0]["ops"] == [slip]
 
 

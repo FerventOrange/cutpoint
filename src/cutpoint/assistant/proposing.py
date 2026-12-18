@@ -126,8 +126,9 @@ class Proposing(TurnHost):
         did not name are left out (:meth:`_asked_output`); a suggestion's are left alone. A
         proposal with fields left out keeps the model's own, those fields with it, in
         :data:`PROPOSED` (the user may pick it); one that only set them is sent back once where
-        the message asks an edit or other export settings (the ``export_only`` send-back), else
-        no change (:meth:`_no_change`)."""
+        the message asks an edit or other export settings (the ``export_only`` send-back; kept,
+        offered if the turn ends without a proposal: :meth:`_offer_left_out`), else no change
+        (:meth:`_no_change`)."""
         mapped, problem = _real_ops(ops, self.table)
         if mapped is None:
             return None, problem
@@ -141,9 +142,11 @@ class Proposing(TurnHost):
                 and "export_only" not in self._sent_back
                 and self._fires("export_only", {"ops": sets})
             )
-            full = None if again else self._checked_real(sets)[0]
-            if full is None:
+            full = self._checked_real(sets)[0]
+            if again or full is None:
                 self._sent_back.add("export_only")
+                if full is not None:  # offered if the turn ends without a proposal
+                    self._left_out_pending = {**self._no_change(), LEFT_OUT: left, PROPOSED: full}
                 return None, (
                     "the proposal only changed export settings the user did not ask for "
                     f"({_listed(left)}); propose only what was asked"
@@ -802,7 +805,7 @@ class Proposing(TurnHost):
         self._noted(main)
         full = main.pop(PROPOSED, None)  # the model's, with the settings left out of it
         second = self._numbered("s", AS_PROPOSED, full or main)
-        self._unanswered = None
+        self._unanswered = self._left_out_pending = None
         if answer and self.intent.asks:  # the answer to a question asked with the edit
             self._emit({"kind": "reply", "text": answer})
         event = {"kind": "proposal", **self._numbered("p", summary, built)}
@@ -1004,7 +1007,7 @@ class Proposing(TurnHost):
             for key in ("notes", "ignored", "adjustments"):
                 checked.pop(key, None)
             suggestions.append(self._numbered("s", label.strip()[:80], checked))
-        self._unanswered = None
+        self._unanswered = self._left_out_pending = None
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         if answer:  # the answer to a question asked with the edit: a reply line above it, not
             self._emit({"kind": "reply", "text": answer})  # checked for claims (#1713)
@@ -1019,7 +1022,7 @@ class Proposing(TurnHost):
         it."""
         summary = _left_out_line(main.pop(LEFT_OUT, []))
         second = self._numbered("s", AS_PROPOSED, main.pop(PROPOSED))
-        self._unanswered = None
+        self._unanswered = self._left_out_pending = None
         if answer and self.intent.asks:
             self._emit({"kind": "reply", "text": answer})
         event = {"kind": "proposal", **self._numbered("p", summary, main)}
@@ -1741,7 +1744,8 @@ class Proposing(TurnHost):
     def _offer_end(self) -> bool:
         """At the end of a turn with no proposal, offer the first of: what ``best_talk`` picked
         (``ToolCalls._offer_picked``), the proposal sent back for
-        its answer (:meth:`_offer_unanswered`), the closest one sent back for its length
+        its answer (:meth:`_offer_unanswered`), the export-only one sent back
+        (:meth:`_offer_left_out`), the closest one sent back for its length
         (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the clear
         asked for (:meth:`_offer_clear`; before the fill, which would keep the clips) and the
         fill (:meth:`_offer_own`). False for none."""
@@ -1749,6 +1753,7 @@ class Proposing(TurnHost):
         return (
             self._offer_picked()
             or self._offer_unanswered()
+            or self._offer_left_out()
             or self._offer_fallback()
             or self._offer_keep()
             # best_talk found nothing to put there: no clear, no fill of other moments
@@ -1781,6 +1786,19 @@ class Proposing(TurnHost):
         summary, main, full = self._unanswered
         self._unanswered = None
         return self._offer_as_end(summary, main, full)
+
+    def _offer_left_out(self) -> bool:
+        """Show the proposal of only set_output fields left out that was sent back (the
+        ``export_only`` send-back of :meth:`_checked`), when the turn would end without one:
+        no change, with the model's own proposal as :data:`AS_PROPOSED`, as
+        :meth:`_show_left_out` but with no reply line. False when there is none."""
+        if self._left_out_pending is None:
+            return False
+        main, self._left_out_pending = self._left_out_pending, None
+        summary = _left_out_line(main.pop(LEFT_OUT, []))
+        second = self._numbered("s", AS_PROPOSED, main.pop(PROPOSED))
+        event = {"kind": "proposal", **self._numbered("p", summary, main)}
+        return self._emit({**event, "suggestions": [second]})
 
     def _offer_as_end(
         self, summary: str, main: dict[str, Any], full: dict[str, Any] | None

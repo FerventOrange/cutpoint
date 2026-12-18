@@ -253,6 +253,8 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._closing = False  # the closing round is running its calls (no answer send-back)
         # the proposal sent back only for its answer, finished: offered if the turn ends without one
         self._unanswered: tuple[str, dict[str, Any], dict[str, Any] | None] | None = None
+        # the export-only proposal sent back (_checked): offered if the turn ends without one
+        self._left_out_pending: dict[str, Any] | None = None
         self._length_backs = 0  # proposals sent back for their length (up to MAX_LENGTH_BACKS)
         # the valid proposals sent back only for their length ((summary, checked, whether the
         # summary says a change the ops do not make)): the closest to the asked length is

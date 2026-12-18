@@ -615,6 +615,31 @@ def test_an_export_only_proposal_the_reading_does_not_ask_is_shown_never_sent_ba
     assert sug["summary"] == proposing.AS_PROPOSED and sug["output"] == {"vertical": True}
 
 
+def test_an_export_only_proposal_sent_back_is_offered_when_the_model_then_only_talks() -> None:
+    """#2007 F5: the model's proposal stays available: kept when sent back, offered at the end."""
+    sets = [{**OUT, "vertical": True}]
+    said = Reply("Done.", [], {"role": "assistant", "content": "Done."})
+    turn, fake = _read_turn_of("bitte", [*_proposals(sets), said, said, said], settings=[])
+    assert "propose only what was asked" in fake.requests[1]["messages"][-1]["content"]
+    (prop,) = [e for e in turn.events if e["kind"] == "proposal"]
+    assert prop["ops"] == [] and not prop.get("output"), prop
+    assert prop["summary"] == "Left out vertical 9:16: you didn't ask to change it."
+    (sug,) = prop["suggestions"]
+    assert sug["summary"] == proposing.AS_PROPOSED and sug["output"] == {"vertical": True}
+    assert not [e for e in turn.events if e["kind"] == "reply"]
+    assert turn._left_out_pending is None
+
+
+def test_a_later_proposal_does_not_also_get_the_export_only_one_sent_back() -> None:
+    sets = [{**OUT, "vertical": True}]
+    turn, fake = _read_turn_of("bitte", _proposals(sets, [MOVE]), settings=[])
+    assert len(fake.requests) == 2
+    (prop,) = [e for e in turn.events if e["kind"] == "proposal"]
+    assert [o["op"] for o in prop["ops"]] == ["move"], prop
+    assert not [s for s in prop["suggestions"] if s["summary"] == proposing.AS_PROPOSED]
+    assert turn._left_out_pending is None
+
+
 def test_the_export_only_send_back_can_be_switched_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset({"export_only"}))
     sets = [{**OUT, "vertical": True}]
