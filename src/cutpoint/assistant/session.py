@@ -250,10 +250,11 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._proposals = 0
         self._sent_back: set[str] = set()  # summary problem sent back already (once a turn)
         self._searches: list[list[str]] = []  # real ids each search found, in order (top-up)
-        self._output_sent_back = False  # a set_output nobody asked for sent back (once a turn)
         self._closing = False  # the closing round is running its calls (no answer send-back)
         # the proposal sent back only for its answer, finished: offered if the turn ends without one
-        self._unanswered: tuple[str, dict[str, Any]] | None = None
+        self._unanswered: tuple[str, dict[str, Any], dict[str, Any] | None] | None = None
+        # the export-only proposal sent back (_checked): offered if the turn ends without one
+        self._left_out_pending: dict[str, Any] | None = None
         self._length_backs = 0  # proposals sent back for their length (up to MAX_LENGTH_BACKS)
         # the valid proposals sent back only for their length ((summary, checked, whether the
         # summary says a change the ops do not make)): the closest to the asked length is
@@ -499,8 +500,12 @@ class Turn(Prompting, ToolCalls, Proposing):
         (#1870), and when there is no reading of that."""
         model = None
         if self.reader is not None:
+            regex = self.intent
             model = self.reader.read(self.text, cancelled=lambda: self.status != "running")
             self.intent = intent.merge(self.intent, model)
+            if model is not None and "settings" not in model.unread:  # for _asked_output
+                named = set(model.settings or ()) | set(regex.settings or ())
+                self._read_settings = tuple(sorted(named))
         if self.intent.target_seconds or self.intent.length_change or self.intent.change_factor:
             self._styles = []
         if model is not None and model.by_talk is None and "by_talk" not in model.unread:
@@ -563,6 +568,9 @@ class Turn(Prompting, ToolCalls, Proposing):
         # a change to the length ("30 s longer") or a share of it ("half that"): about the
         # planned length plus it, or times it (#1787)
         self.intent = self.intent.with_length(context.sequence_length(self.table))
+        # a length of the range kept's own numbers goes before the prompt is built, so the model
+        # is given no length the proposal drops (#1842)
+        self._keep_wins()
         self._watch = self.viewer is not None and watch.takes_images(self.provider, caps)
         messages = self._messages(json_mode)
         base = len(messages)  # the context built up front; what follows is this turn's exchange

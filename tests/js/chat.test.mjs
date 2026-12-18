@@ -735,6 +735,27 @@ test('card Apply on the previewed proposal applies it', async (t) => {
   assert.equal(m.$('#propPanel').hidden, true);
 });
 
+test('a card that changes nothing has no Apply or Discard; Preview and its suggestions stay (#2007)', async (t) => {
+  const same = AFTER.map((s, i) => ({ id: s.id, label: s.label, changes: [], before: { pos: i + 1, start: s.start, end: s.end, label: s.label }, after: { pos: i + 1, start: s.start, end: s.end, label: s.label } }));
+  const asProposed = proposal({ id: 's1', summary: 'As the assistant proposed', ops: [{ op: 'set_output', vertical: true }], diff: same, output: { vertical: true } });
+  const none = proposal({ ops: [], diff: same, summary: "Left out vertical 9:16: you didn't ask to change it.", suggestions: [asProposed] });
+  const m = await cardPage(t, { events: [none] });
+  assert.deepEqual(acts(m), ['review']);
+  assert.equal(card(m).querySelector('[data-act="review"]').textContent, 'Preview');
+  assert.match(card(m).querySelector('.chips').textContent, /no change/);
+  await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
+  assert.equal(m.$('#propPanel').hidden, false, 'previewed');
+  assert.equal(m.$('#propApply').disabled, true, 'the panel has nothing to apply either');
+  await m.click('#propApply');
+  assert.equal(m.posts('/proposals/pr1/applied').length, 0, 'no empty undo step');
+  const sug = card(m).querySelector('[data-act="suggest0"]');
+  assert.equal(sug.textContent, 'As the assistant proposed');
+  sug.click();
+  await m.page.settle();
+  assert.equal(m.$('#propSummary').textContent, 'As the assistant proposed');
+  assert.equal(m.$('#propApply').disabled, false, 'the suggestion changes the export: it applies');
+});
+
 test('Apply failures from the card show in the chat tab', async (t) => {
   const cases = [
     [409, 'sequence moved on', /Can't apply: sequence moved on/],

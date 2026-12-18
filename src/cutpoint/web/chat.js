@@ -142,6 +142,9 @@ function changeParts(diff, color = null, output = null) {
   return parts;
 }
 
+/** A proposal with no ops and no change (#2007): nothing to apply, so no Apply and no empty undo step. */
+const changesNothing = (p) => !p.ops?.length && !changeParts(p.diff, p.color, p.output).length;
+
 /** The open project's chat, the turn still running (polled on) and the applied changes. */
 export async function loadAssistant() {
   const pid = S.id;
@@ -380,7 +383,7 @@ export function renderProposal({ storyboard = true } = {}) {
 }
 
 function renderPropBar() {
-  $('#propApply').disabled = !S.proposal || S.applying || cutMoved(S.proposal); // it would be refused: ask again
+  $('#propApply').disabled = !S.proposal || S.applying || cutMoved(S.proposal) || changesNothing(S.proposal); // refused (ask again) or nothing to apply
   $('#propApply').textContent = S.applying ? 'Applying…' : 'Apply';
   $('#propDiscard').disabled = !S.proposal || S.applying;
   for (const b of $('#chatLog').querySelectorAll('button[data-act="apply"]')) {
@@ -448,7 +451,7 @@ function replaceSequence(after) {
 
 async function applyProposal() {
   const p = S.proposal;
-  if (!p || S.applying) return;
+  if (!p || S.applying || changesNothing(p)) return;
   const pid = S.id;
   S.applying = true;
   $('#propMsg').textContent = '';
@@ -750,11 +753,12 @@ function addPossible(w) {
   $('#sideLive').textContent = `Added to the sequence: ${w.label}. Ctrl+Z undoes it.`;
 }
 
-/** A proposal as a card: its summary, one chip per change, a strip of the sequence after it, then Apply, Preview and Discard (Apply and Discard are gone once applied or discarded) and up to three suggestions, previewed the same way. */
+/** A proposal as a card: its summary, one chip per change, a strip of the sequence after it, then Apply, Preview and Discard (Apply and Discard are gone once applied or discarded, and on a card that changes nothing, #2007) and up to three suggestions, previewed the same way. */
 function proposalItem(ev, id) {
   const applied = S.history.some((e) => e.proposal === ev.id);
   const previewing = S.proposal?.id === ev.id;
   const dismissed = !applied && !previewing && S.dismissed.has(ev.id);
+  const none = changesNothing(ev); // nothing to apply: only its suggestions
   const sugs = (ev.suggestions ?? []).slice(0, MAX_SUGGESTIONS);
   const note = applied ? 'Applied' : previewing ? 'Previewed in the Sequence tab' : dismissed ? 'Discarded' : '';
   return h('li', { class: `msg ai proposal prop-card${previewing ? ' previewing' : ''}`, 'data-id': id, 'data-pid': ev.id },
@@ -765,9 +769,9 @@ function proposalItem(ev, id) {
     talkPicks(ev.talk),
     note ? h('p', { class: 'msg-meta', text: note }) : null,
     h('span', { class: 'prop-acts' },
-      applied || dismissed ? null : h('button', { type: 'button', class: 'btn primary', 'data-act': 'apply', disabled: !!S.applying, onclick: () => applyFromCard(ev) }, S.applying && previewing ? 'Applying…' : 'Apply'),
+      applied || dismissed || none ? null : h('button', { type: 'button', class: 'btn primary', 'data-act': 'apply', disabled: !!S.applying, onclick: () => applyFromCard(ev) }, S.applying && previewing ? 'Applying…' : 'Apply'),
       h('button', { type: 'button', class: 'btn', 'data-act': 'review', onclick: () => reviewProposal(ev) }, applied ? 'Review again' : 'Preview'),
-      applied || dismissed ? null : h('button', { type: 'button', class: 'btn', 'data-act': 'discard', disabled: !!S.applying, onclick: () => discardFromCard(ev) }, 'Discard')),
+      applied || dismissed || none ? null : h('button', { type: 'button', class: 'btn', 'data-act': 'discard', disabled: !!S.applying, onclick: () => discardFromCard(ev) }, 'Discard')),
     sugs.length ? h('fieldset', { class: 'msg-acts', 'aria-label': 'Suggestions' },
       sugs.map((s, i) => h('button', {
         type: 'button', class: `btn small outline${S.proposal?.id === s.id ? ' on' : ''}`, 'data-act': `suggest${i}`,
