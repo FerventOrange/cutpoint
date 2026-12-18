@@ -23,6 +23,7 @@ from cutpoint.assistant import context
 from cutpoint.assistant.context import _GENERIC
 from cutpoint.assistant.ops import _in_order
 from cutpoint.assistant.topup import Evaluate, _overlaps, _round_robin
+from cutpoint.dialogue_mark import has_dialogue_nomination
 
 ACTION, SCENIC, FUNNY, DIALOGUE, CRASH = "action", "scenic", "funny", "dialogue", "crash"
 RUNS = (ACTION, CRASH)  # the kinds the breakers go between: a crash is footage of the activity
@@ -123,7 +124,7 @@ def moment_kind(
     ):
         return CRASH
     events = (cand.get("signals") or {}).get("events") or {}
-    if any(str(n).startswith("dialogue-") for n in events.get("nominated") or []):
+    if has_dialogue_nomination(events.get("nominated") or []):
         return DIALOGUE  # made from a talk stretch, whatever its title says
     kind = k if isinstance(k := cand.get("kind"), str) else ""
     named = (

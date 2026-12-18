@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from cutpoint.config import path_key
+from cutpoint.dialogue_mark import is_nominated_dialogue, is_widened
 from cutpoint.intervals import overlaps
 
 CLASH_SHARE = (
@@ -56,8 +57,7 @@ def length(c: dict[str, Any]) -> float:
 def is_dialogue(c: dict[str, Any]) -> bool:
     """Whether ``c`` is a dialogue stretch: a candidate a talk stretch widened
     (``widened_from``) or nominated (a ``dialogue-`` entry in ``signals.events.nominated``)."""
-    nominated = ((c.get("signals") or {}).get("events") or {}).get("nominated") or []
-    return bool(c.get("widened_from")) or any(str(n).startswith("dialogue-") for n in nominated)
+    return is_widened(c) or is_nominated_dialogue(c)
 
 
 def pick_best(
