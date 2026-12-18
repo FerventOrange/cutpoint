@@ -151,6 +151,10 @@ CASES: list[tuple[str, dict[str, Any]]] = [
 #   part         a length of the message names a part of the video (names_part, #1807)
 #   trims        it asks to take time off, with or without an amount (trims_time, #1839)
 #   remove clear advice dialogue output rename edit mix color   booleans
+#   adds         it asks to add clips (the reader's clips add or add_one, #1855)
+#   keeps        only some of the clips there stay (clips kept, #1855)
+#   settings     the export settings it names, a sorted tuple, or None for none or every one
+#                (a platform or the settings as a whole: nothing left out; #1821, #1855)
 ROLE_FIELDS = (
     "target",
     "window",
@@ -173,12 +177,16 @@ ROLE_FIELDS = (
     "edit",
     "mix",
     "color",
+    "adds",
+    "keeps",
+    "settings",
 )
 RANGE_TOLERANCE_S = 1.0
 N = None
 # (set, category, language, message, the fields scored); set B from the reader's bug history,
 # set H held out, D3 the change to the length (#1787), D4 its direction with no amount (#1833),
-# F the regex fallback's open issues, closed as "fallback, frozen" (#1749)
+# F the regex fallback's open issues, closed as "fallback, frozen" (#1749), A the clips asked in or
+# kept and the export settings named, read by the model past the English words (#1855)
 ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
     ("D4", "direction", "en", "make it a bit shorter", {"direction": "shorter", "target": N}),
     ("D4", "direction", "de", "mach es etwas kürzer", {"direction": "shorter", "target": N}),
@@ -344,7 +352,13 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
         "tighten it by 20 seconds",
         {"change": -20, "pauses": "none", "target": None},
     ),
-    ("B", "numbers", "en", "a 60-second reel for tiktok", {"target": 60, "output": True}),
+    (
+        "B",
+        "numbers",
+        "en",
+        "a 60-second reel for tiktok",
+        {"target": 60, "output": True, "settings": None},
+    ),
     ("B", "numbers", "en", "forty-five seconds, no more", {"target": 45, "bound": "at_most"}),
     ("B", "ops", "en", "cut the dead air", {"pauses": "dead_air", "remove": False}),
     ("B", "ops", "en", "cut every pause, make it snappy", {"pauses": "every_pause"}),
@@ -355,7 +369,13 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
         "remove pauses longer than 2 seconds",
         {"pauses": "dead_air", "target": None, "change": None},
     ),
-    ("B", "ops", "en", "make it vertical with captions", {"output": True}),
+    (
+        "B",
+        "ops",
+        "en",
+        "make it vertical with captions",
+        {"output": True, "settings": ("captions", "vertical")},
+    ),
     ("B", "ops", "en", "rename the clips", {"rename": True}),
     ("B", "ops", "en", "what would you trim?", {"advice": True}),
     (
@@ -387,7 +407,13 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
         {"change": -300, "change_from": "start", "target": None},
     ),
     ("B", "language", "fr", "rends chaque clip de 4 secondes", {"clip": 4, "target": None}),
-    ("B", "language", "nl", "maak het verticaal met ondertitels", {"output": True}),
+    (
+        "B",
+        "language",
+        "nl",
+        "maak het verticaal met ondertitels",
+        {"output": True, "settings": ("captions", "vertical")},
+    ),
     ("B", "language", "ja", "2分から3分だけ残して", {"range": ("keep", 120, 180), "target": None}),
     ("B", "language", "es", "hazlo de menos de un minuto", {"target": 60, "bound": "at_most"}),
     ("B", "language", "ja", "30秒短くして", {"change": -30, "target": None}),
@@ -500,7 +526,7 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
     ("H", "numbers", "en", "2min 45sec", {"target": 165}),
     ("H", "ops", "en", "kill the silent gaps", {"pauses": "dead_air", "remove": False}),
     ("H", "ops", "en", "jump-cut the whole thing", {"pauses": "every_pause"}),
-    ("H", "ops", "en", "export it as a youtube short", {"output": True}),
+    ("H", "ops", "en", "export it as a youtube short", {"output": True, "settings": None}),
     ("H", "ops", "en", "give each clip a proper name", {"rename": True}),
     ("H", "ops", "en", "how does the ranking work?", {"advice": True}),
     (
@@ -511,7 +537,13 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
         {"remove": True, "advice": False},
     ),
     ("H", "ops", "en", "wipe everything and rebuild it", {"clear": True}),
-    ("H", "ops", "en", "add a fade between the clips", {"output": True, "remove": False}),
+    (
+        "H",
+        "ops",
+        "en",
+        "add a fade between the clips",
+        {"output": True, "remove": False, "settings": ("transition",), "adds": False},
+    ),
     ("H", "language", "de", "mach es eine Minute kürzer", {"change": -60, "target": None}),
     (
         "H",
@@ -524,7 +556,13 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
     ("H", "language", "it", "fai ogni clip di 3 secondi", {"clip": 3, "target": None}),
     ("H", "language", "nl", "maak het precies 60 seconden", {"target": 60, "bound": "exactly"}),
     ("H", "language", "pt", "remova as pausas", {"pauses": "dead_air", "remove": False}),
-    ("H", "language", "ja", "字幕を付けて縦長にして", {"output": True}),
+    (
+        "H",
+        "language",
+        "ja",
+        "字幕を付けて縦長にして",
+        {"output": True, "settings": ("captions", "vertical")},
+    ),
     (
         "H",
         "language",
@@ -535,7 +573,13 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
     ("H", "language", "pt", "renomeie os clipes", {"rename": True}),
     ("H", "language", "de", "maximal anderthalb Minuten", {"target": 90, "bound": "at_most"}),
     ("H", "language", "es", "hazlo 20 segundos más largo", {"change": 20, "target": None}),
-    ("H", "language", "de", "mach es hochkant mit Untertiteln", {"output": True}),
+    (
+        "H",
+        "language",
+        "de",
+        "mach es hochkant mit Untertiteln",
+        {"output": True, "settings": ("captions", "vertical")},
+    ),
     (
         "H",
         "language",
@@ -634,7 +678,89 @@ ROLE_CASES: list[tuple[str, str, str, str, dict[str, Any]]] = [
         "remove clip 2 and cut 1:00 to 1:30",
         {"range": ("cut", 60, 90), "remove": True},
     ),
+    # A: an add asked or not, read by the model past the English words (#1855, #1857): a negated
+    # ask is no add, a question why it is missing is one. The first four rows are the test
+    # messages of contributor jay23606's PR #1856; thanks to him for them
+    ("A", "negation", "en", "make it shorter, I didn't ask you to add clips", {"adds": False}),
+    ("A", "negation", "en", "make it shorter, you shouldn't add more clips", {"adds": False}),
+    ("A", "negation", "en", "make it shorter, why didn't you add the goal", {"adds": True}),
+    ("A", "negation", "en", "make it shorter, why you didn't add the goal", {"adds": True}),
+    ("A", "negation", "en", "you did not add the goal", {"adds": True}),
+    ("A", "negation", "en", "the goal did not show so add it", {"adds": True}),
+    ("A", "negation", "en", "why did you not add the goal", {"adds": True}),
+    ("A", "negation", "en", "I wasn't asking you to add clips", {"adds": False}),
+    ("A", "negation", "en", "I haven't asked you to add clips", {"adds": False}),
+    ("A", "negation", "en", "I didn't ask you to add or insert clips", {"adds": False}),
+    ("A", "negation", "es", "hazlo más corto, no te pedí añadir clips", {"adds": False}),
+    ("A", "negation", "en", "you added too many clips, make it shorter", {"adds": False}),
+    # ... a swap, a replace or a clip put back is an add (the longer check's risk, #1855)
+    ("A", "swap", "en", "swap m3 for the goal and make it a bit shorter", {"adds": True}),
+    ("A", "swap", "en", "replace the second clip with the laugh", {"adds": True}),
+    ("A", "swap", "en", "make it shorter but put the laugh back in", {"adds": True}),
+    ("A", "swap", "en", "make it shorter, then bring in another joke", {"adds": True}),
+    ("A", "swap", "en", "make it shorter and include the goal", {"adds": True}),
+    ("A", "swap", "de", "mach es kürzer, aber nimm das Tor wieder rein", {"adds": True}),
+    ("A", "swap", "fr", "rends-la plus courte et ajoute le but", {"adds": True}),
+    ("A", "swap", "es", "cambia el clip 2 por la caída", {"adds": True}),
+    # ... only some of the clips kept is no add (the half-removed guard)
+    (
+        "A",
+        "kept",
+        "en",
+        "make it shorter and only include the best kills",
+        {"adds": False, "keeps": True},
+    ),
+    ("A", "kept", "en", "keep only the kills", {"keeps": True, "adds": False}),
+    ("A", "kept", "en", "only keep the dialogue clips", {"keeps": True, "adds": False}),
+    ("A", "kept", "de", "behalte nur die Kills", {"keeps": True, "adds": False}),
+    ("A", "kept", "en", "add the goal", {"adds": True, "keeps": False}),
+    # ... the export settings named, in any language; none for a platform or the settings whole
+    (
+        "A",
+        "settings",
+        "en",
+        "turn off smart tails and cut it to 60 s",
+        {"settings": ("smart_tail",)},
+    ),
+    (
+        "A",
+        "settings",
+        "en",
+        "vertical, and level the sound",
+        {"settings": ("loudnorm", "vertical")},
+    ),
+    ("A", "settings", "en", "don't cut people off mid-sentence", {"settings": ("speech_aware",)}),
+    ("A", "settings", "en", "export it for tiktok", {"settings": None}),
+    ("A", "settings", "en", "vertical, and use the best export settings", {"settings": None}),
+    ("A", "settings", "en", "move the crash first", {"settings": None}),
+    # ... a word for what the footage shows names no setting (out-vertical-footage)
+    ("A", "settings", "en", "keep the vertical drop", {"output": False, "settings": None}),
+    ("A", "settings", "fr", "garde la chute verticale", {"output": False, "settings": None}),
+    (
+        "A",
+        "settings",
+        "en",
+        "put the quiet sunset after the jump",
+        {"output": False, "settings": None},
+    ),
+    (
+        "A",
+        "settings",
+        "fr",
+        "mets-la en vertical avec des sous-titres",
+        {"settings": ("captions", "vertical")},
+    ),
+    ("A", "settings", "es", "sin transiciones, cortes directos", {"settings": ("transition",)}),
 ]
+
+
+def _settings(named: Any) -> tuple[str, ...] | None:
+    """The settings a reading names, sorted; None for none or every one (nothing left out)."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    if not named or set(named) >= set(intent_reader.SETTINGS):
+        return None
+    return tuple(sorted(named))
 
 
 def roles(read: dict[str, Any]) -> dict[str, Any]:
@@ -665,6 +791,9 @@ def roles(read: dict[str, Any]) -> dict[str, Any]:
         if read["tightens"]
         else "none",
         "direction": "shorter" if read["shorter"] else "longer" if read["longer"] else "none",
+        "adds": read["adds"],
+        "keeps": read["keeps"],
+        "settings": _settings(read["settings"]),
         "part": read["names_part"],
         "trims": read["trims_time"],
         "remove": read["remove"],
@@ -819,11 +948,14 @@ def _tuple(value: Any) -> Any:
 def reply_of(read: dict[str, Any]) -> dict[str, Any]:
     """A reader reply that parses back to the recorded model reading ``read`` (in the words of
     :data:`ROLE_FIELDS`), for :func:`replay`. It names no subject: the recorded flags already
-    hold what a subject changed."""
+    hold what a subject changed. A reading recorded before ``adds``, ``keeps`` and ``settings``
+    (#1855) leaves ``clips`` and ``settings`` out, so they are unread, as from a provider that
+    drops a field: the regexes' stand there."""
     from cutpoint.assistant import intent_reader  # noqa: PLC0415
 
     window, span, bound = read["window"], read["range"], read["bound"]
-    return {
+    clips = "kept" if read.get("keeps") else "add" if read.get("adds") else "none"
+    reply = {
         "v": intent_reader.INTENT_VERSION,
         **intent_reader.EMPTY,
         "target_seconds": window[0] if window else read["target"],
@@ -839,7 +971,14 @@ def reply_of(read: dict[str, Any]) -> dict[str, Any]:
         "pauses": read["pauses"],
         "length_direction": read["direction"],
         **{flag: read[flag] for flag in intent_reader.FLAGS},
+        "clips": clips,
+        "settings": list(read.get("settings") or ()),
     }
+    if "adds" not in read:
+        del reply["clips"]
+    if "settings" not in read:
+        del reply["settings"]
+    return reply
 
 
 def replay(recorded: list[dict[str, Any]]) -> dict[str, Any]:
@@ -850,8 +989,8 @@ def replay(recorded: list[dict[str, Any]]) -> dict[str, Any]:
     :data:`ROLE_CASES` row (the recorded ones for a message no longer there).
 
     Per reading of :data:`REPLAYED` (``recorded``: the merge as the run recorded it; ``merged``:
-    this checkout's), the rows it gets wholly right; the messages this merge gets wrong, with how
-    many rows; ``rebuilt_differs``, the rows whose model reading does not parse back as recorded
+    this checkout's), the rows it gets wholly right (a recorded reading on the roles it has);
+    the messages this merge gets wrong, with how many rows; ``rebuilt_differs``, the rows whose model reading does not parse back as recorded
     (each one makes the replay less exact)."""
     from cutpoint.assistant import intent, intent_reader  # noqa: PLC0415
 
@@ -877,8 +1016,12 @@ def replay(recorded: list[dict[str, Any]]) -> dict[str, Any]:
             "merged": roles(asdict(intent.merge(regex, model))),
         }
         for name, got in reads.items():
+            # a run recorded before a role was scored (adds, keeps, settings: #1855) is not
+            # scored on it; this checkout's readings always are
             ok = got is not None and all(
-                role_agrees(f, _tuple(got.get(f)), w) for f, w in want.items()
+                role_agrees(f, _tuple(got.get(f)), w)
+                for f, w in want.items()
+                if f in got or name in ("regex", "merged")
             )
             right[name] += ok
             if name == "merged" and not ok:

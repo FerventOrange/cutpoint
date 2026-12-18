@@ -1113,7 +1113,8 @@ _FORGET_ADD = re.compile(r"\b(?:don'?t|do\s+not)\s+forget\s+to\s+(?:add|include|
 def asks_add(text: str) -> bool:
     """Whether ``text`` asks in English to add or swap in clips (:data:`_ADDS`), not negated in
     its clause ("shorter, but don't add anything"; "don't forget to add" asks): such a turn's
-    proposal may add clips that make a shorter edit longer (``Proposing._send_back``, #1852)."""
+    proposal may add clips that make a shorter edit longer (``Proposing._send_back``, #1852).
+    :attr:`Intent.adds` with no model reading of the clips (:func:`merge`, #1855)."""
     text = text.replace("\u2019", "'")  # _NEG reads a straight apostrophe
     return bool(_FORGET_ADD.search(text)) or _wanted(_ADDS, text)
 
@@ -1283,6 +1284,17 @@ _OTHER_LANGUAGE = re.compile(
 )
 
 
+def named_settings(text: str) -> tuple[str, ...] | None:
+    """:attr:`Intent.settings` as the English words read them: every field when the message
+    leaves the settings to the model or an earlier turn (:data:`_OPEN_OUTPUT`), so beside a
+    model's names nothing is left out (a model names vertical for "for tiktok"); else
+    :func:`output_fields`, sorted."""
+    if _OPEN_OUTPUT.search(text):
+        return tuple(sorted(_FIELDS))
+    named = output_fields(text)
+    return tuple(sorted(named)) if named else None
+
+
 def output_fields(text: str) -> frozenset[str] | None:
     """The set_output fields (``ops.OUTPUT_FIELDS``) an English message names, by their words
     (:data:`_FIELD_WORDS`: "vertical", "subtitles", "loudness", "fade", "smart tails",
@@ -1290,7 +1302,8 @@ def output_fields(text: str) -> frozenset[str] | None:
     others from a set_output op (#1821). None when it names none (another language, or no
     setting), leaves the settings to the model or an earlier turn (:data:`_OPEN_OUTPUT`: a
     platform, "the export settings", "what you suggested") or is in part in another language
-    (:data:`_OTHER_LANGUAGE`): then no field is dropped."""
+    (:data:`_OTHER_LANGUAGE`): then no field is dropped. :attr:`Intent.settings` with no model
+    reading of them; beside one, the names it adds (:func:`merge`)."""
     if _OPEN_OUTPUT.search(text) or _OTHER_LANGUAGE.search(text):
         return None
     named = frozenset(k for k, words in _FIELDS.items() if words.search(text))
@@ -1601,6 +1614,12 @@ class Intent:
     - ``output`` (:func:`outputs`) and ``renames`` (:func:`renames`): an export setting, names.
     - ``by_talk`` (the model's alone, #1870): clips chosen by what is said, for ``best_talk``:
       ``new`` for an edit of them, ``add`` to add them to the sequence, None otherwise.
+    - ``adds`` (:func:`asks_add`, or the model's ``clips`` add or add_one): clips asked in, which
+      may make a shorter edit longer (#1852); ``keeps`` (the model's ``clips`` kept): only some
+      of the clips there stay, which may remove half of them (#1855).
+    - ``settings`` (:func:`named_settings`, or the model's): the export settings the message
+      names (``ops.OUTPUT_FIELDS``, sorted), for the turn to leave the others out of a
+      set_output op (#1821); None when it names none or leaves them to the model.
 
     ``remove`` and ``clear`` unlock the removal guards; ``clear_model`` is a clear the model read
     and the regexes did not: it never lets the model's own proposal remove every clip, but code
@@ -1639,6 +1658,9 @@ class Intent:
     shorter: bool = False
     longer: bool = False
     by_talk: str | None = None
+    adds: bool = False
+    keeps: bool = False
+    settings: tuple[str, ...] | None = None  # sorted; a tuple, as unread
     unread: tuple[str, ...] = ()  # sorted; a tuple, so the intent stays JSON-friendly
 
     def with_length(self, length: float) -> Intent:
@@ -1706,6 +1728,8 @@ class Intent:
             renames=renames(text),
             keep_range=kept_range(text),
             shorter=asks_shorter(text),
+            adds=asks_add(text),
+            settings=named_settings(text),
         )
 
 
@@ -1723,7 +1747,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     (:mod:`cutpoint.assistant.intent_reader`; None: no reading, the regexes' alone).
 
     The regexes are the fallback, frozen (#1749): once the model answered they may only switch a
-    flag on; they never set, change or veto a number, a range, a part or a bound. The model's
+    flag on; they never set, change or veto a number, a range or a part. The model's
     reading wins for every number and role it gives (#1787): the length, its bound and window;
     the change and the factor; the time taken off and where; a clip's length; the range kept or
     cut; the pauses, the names and a longer length with no amount (``length_direction``,
@@ -1746,6 +1770,12 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
 
     - mix and by_talk: the model's alone (#1478, #1870); clips added to a sequence the message
       clears, whoever read that, are a new edit of them;
+    - adds and keeps: the model's alone (its ``clips``), the regexes' only when its reply left
+      ``clips`` out: "make it shorter, I didn't ask you to add clips" asks no add (#1855);
+    - settings: the model's names, to which the regexes' may only add (a setting kept that
+      nobody named costs less than one lost; a platform or the settings as a whole name every
+      one, :func:`named_settings`); none when the model names none, the regexes' when its reply
+      left ``settings`` out;
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
       model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
       when the regexes read an export or color setting and no advice, the model's advice does not
@@ -1825,6 +1855,11 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     by_talk = model.by_talk
     if by_talk == "add" and (clear or (model.clear and not off)):
         by_talk = "new"
+    adds, keeps = (model.adds, model.keeps) if given("clips") else (regex.adds, regex.keeps)
+    settings = regex.settings
+    if given("settings"):
+        named = set(model.settings or ()) | set(regex.settings or ())
+        settings = tuple(sorted(named)) if model.settings else None
     return Intent(
         target_seconds=target,
         edit=regex.edit or model.edit,
@@ -1857,4 +1892,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         shorter=regex.shorter or model.shorter,
         longer=longer,
         by_talk=by_talk,
+        adds=adds,
+        keeps=keeps,
+        settings=settings,
     )

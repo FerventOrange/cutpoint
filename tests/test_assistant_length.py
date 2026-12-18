@@ -560,6 +560,36 @@ def test_no_shorter_edit_read_by_either_sends_nothing_back(direction: str) -> No
     assert not any("asked for shorter" in t for t in sent_back(fake))
 
 
+ADD_AND_SHORTEN = ({"op": "add", "id": "m2"}, {"op": "shorten", "seconds": 2})
+
+
+def test_an_add_the_reader_reads_as_not_asked_is_sent_back_once() -> None:
+    """#1855: the English words read an add in "I didn't ask you to add clips"; the reader's
+    clips none does not, so a shorter edit an add makes longer goes back once."""
+    text = "make it shorter, I didn't ask you to add clips"
+    assert intent.asks_add(text)
+    reader = _Direction(length_direction="shorter", edit=True)
+    turn, fake = run_on_read(text, reader, *ADD_AND_SHORTEN)
+    assert turn.status == "done", turn.error
+    assert not turn.intent.adds
+    assert kinds(turn) == ["rejected", "proposal"]
+    assert (
+        "the user asked for shorter. Leave out the adds the user did not ask for"
+        in (sent_back(fake)[0])
+    )
+
+
+@pytest.mark.parametrize("clips", ["add", "add_one"])
+def test_an_add_the_reader_read_may_make_a_shorter_edit_longer(clips: str) -> None:
+    """#1855: an add asked in another language, which the English words do not read."""
+    text = "mach es kürzer, aber nimm das Tor wieder rein"
+    assert not intent.asks_add(text)
+    reader = _Direction(length_direction="shorter", subject_is="event", clips=clips, edit=True)
+    turn, fake = run_on_read(text, reader, *ADD_AND_SHORTEN)
+    assert turn.intent.adds and kinds(turn) == ["proposal"]
+    assert not any("asked for shorter" in t for t in sent_back(fake))
+
+
 def test_a_reader_that_left_the_direction_out_keeps_the_regexes_shorter() -> None:
     class _Unread:
         def read(self, text: str, cancelled: Any = None) -> intent.Intent | None:
@@ -1853,6 +1883,20 @@ def test_a_negated_removal_does_not_loosen_the_half_guard() -> None:  # #1750
     sent = fake.requests[1]["messages"][-1]["content"]
     assert "you removed 2 of 3 clips; the user didn't ask to remove any" in sent
     assert "proposal" not in kinds(turn)
+
+
+def test_clips_the_reader_reads_as_kept_open_the_half_guard() -> None:  # #1855
+    drop = [{"op": "remove", "id": "m2"}, {"op": "remove", "id": "m3"}]
+    reader = _Direction(subject_is="event", clips="kept", edit=True)
+    fake = FakeProvider([propose("Only the kills", *drop)] * 2)
+    turn = session.Turn(fake, project(), "keep only the kills", reader=reader)
+    turn.start()
+    assert turn.done.wait(10)
+    assert turn.intent.keeps and not turn.intent.remove
+    assert kinds(turn) == ["proposal"]
+    # with no reading the guard holds, as before
+    alone = run(FakeProvider([propose("Only the kills", *drop)] * 2), "keep only the kills")
+    assert "proposal" not in kinds(alone)
 
 
 def test_a_range_cut_does_not_let_other_removes_past_the_half_guard() -> None:

@@ -821,7 +821,8 @@ the summary says how far it got. Without search results it adds the best-scoring
 text while the sequence is still short of the length you asked for, Cutpoint builds this fill
 from the current sequence itself and shows it next to the text, labelled "the assistant didn't
 propose an edit" (not for a question). A proposal that
-removes half or more of the clips when you did not ask to remove any is sent back and never used.
+removes half or more of the clips when you did not ask to remove any, or to keep only some of them
+("keep only the kills", in any language), is sent back and never used.
 
 Mixing kinds: when your message asks to break up, mix in or intersperse kinds ("an occasional
 funny moment to break up the action", "sprinkle in", "now and then", "alternate", "vary the
