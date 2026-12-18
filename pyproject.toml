@@ -79,14 +79,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/cutpoint"]
 
-# AGENTS.md stays at the repository root; ship a copy for `cutpoint guide`.
-[tool.hatch.build.targets.wheel.force-include]
-"AGENTS.md" = "cutpoint/AGENTS.md"
-
 [tool.hatch.build.targets.sdist]
 include = [
     "src/cutpoint",
-    "AGENTS.md",
     "LICENSE",
     "README.md",
     "config.example.json",

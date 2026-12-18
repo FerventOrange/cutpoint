@@ -142,6 +142,8 @@ So do these combinations:
 | `timeline_remux_failed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | Such a recording got no stream copy (less free space in the cache folder than 1.05 times its size, or ffmpeg failed; the WARNING says which); `files` names it. It is read as it is, so the footage after its first join may be left out. For too little space, free space and run again; report an ffmpeg failure. `clips` and `events` stop instead for a source the analysis read through a copy |
 | `style_ambiguous` | `analyze`, `detect` (so `edit`) | `--style auto` (the default) could not tell the footage category apart (the message gives the evidence), so the run used its best guess's style when that is gameplay (`gaming`), else the General style (`action`), for `analyze` and `edit` alike (the message names the style used; `funny` for `funny-moments` either way); `files` lists the sources that were not clear. Give `--style` to choose one |
 | `unknown_profile` | `style create`, `style validate` | The style's `profile` or an `applies_to` profile is not in the [activity profile library](#profile); it is stored as written |
+| `invalid_profile` | `profile list` | A file in the profiles folder is not a usable activity profile; the message names it and gives the problems; `files` names the file. Run `profile validate NAME` |
+| `profile_entry_ignored` | `profile create`, `profile validate` | An entry of the profile was dropped (the message says which and why); the rest is saved or checked; `files` names the profile file |
 | `feature_not_computed` | `style create`, `style validate` | A weight names a feature the style's base never measures (for example a telemetry feature over a generic base), so it has no effect |
 | `invalid_style` | `style list` | A file in the styles folder is not a usable style; the message gives the reason. Run `style validate NAME` |
 | `style_sources_disagree` | `analyze`, `detect` (so `edit`) | With `--style auto` (the default), sources making up more than 10% of the footage look like another category than the project's; the whole project still gets one style. `files` names them: analyze them apart, or give `--style` |
@@ -2983,7 +2985,7 @@ pass that fails or is interrupted, or another `cache` run holding the lock is a 
 cutpoint guide
 ```
 
-Prints the guide for AI agents driving Cutpoint ([AGENTS.md](../AGENTS.md)) to stdout. Use it
+Prints the guide for AI agents driving Cutpoint ([guide.md](../src/cutpoint/guide.md)) to stdout. Use it
 when Cutpoint is installed from PyPI and there is no repository to read.
 
 ## skill
