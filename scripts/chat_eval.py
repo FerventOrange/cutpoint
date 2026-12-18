@@ -1237,7 +1237,7 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         metavar="KEY",
         help="switch this send-back check, repair or built proposal off for the run "
-        "(repeatable); keys: fit_to, longer, summary, answer, repair_add_at, repair_remove, "
+        "(repeatable); keys: fit_to, longer, summary, export, answer, repair_add_at, repair_remove, "
         "repair_add_present, built_keep, built_cut, built_shorten, built_fit, built_minutes. "
         "Checks that depend on it go off too (summary needs fit_to)",
     )

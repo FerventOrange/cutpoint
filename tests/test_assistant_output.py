@@ -15,7 +15,7 @@ import pytest
 
 from assistant_helpers import CANDS, SEQ, FakeProvider, call, durations, project, run
 from cutpoint import cli
-from cutpoint.assistant import edges, intent, intent_reader, ops, prompting, session
+from cutpoint.assistant import edges, intent, intent_reader, ops, prompting, proposing, session
 from test_assistant_cut_range import trims
 
 OUT = {"op": "set_output"}
@@ -217,6 +217,7 @@ def test_a_summary_claiming_a_setting_its_ops_do_not_set_gets_the_true_one() -> 
     assert prop["summary"] == "Made it vertical. (Changes: 1 moved; 24 s in all.)"  # #1478
 
 
+BACK = "The user did not ask to change the export settings: leave set_output out, or keep it only if the message asks for it."
 MOVE = {"op": "move", "id": "m3", "to": 1}
 
 
@@ -224,16 +225,39 @@ def _proposals(*ops_lists: list) -> list:
     return [call("propose_edit", summary="Moved the crash first.", ops=o) for o in ops_lists]
 
 
-def test_a_set_output_nobody_asked_for_is_left_out_with_a_line_not_sent_back() -> None:
-    sets = {**OUT, "vertical": True}
-    fake = FakeProvider(_proposals([MOVE, sets], [MOVE, sets]))
-    turn = run(fake, "move the crash first")
-    assert len(fake.requests) == 1
-    assert not [e for e in turn.events if e["kind"] == "rejected"]
+@pytest.mark.parametrize(
+    ("text", "sets"),
+    [
+        ("move the crash first", {"vertical": True}),
+        # #2007 F1: the English words read no setting here; with no reading, code cannot tell
+        (
+            "bitte den Crash zuerst, im Hochformat mit Untertiteln",
+            {"vertical": True, "captions": True},
+        ),
+        ("move the crash first and make it look good on phones", {"vertical": True}),
+    ],
+)
+def test_with_no_reading_a_set_output_nobody_asked_for_is_sent_back_once_then_kept(
+    text: str, sets: dict
+) -> None:
+    fake = FakeProvider(_proposals([MOVE, {**OUT, **sets}], [MOVE, {**OUT, **sets}]))
+    turn = run(fake, text)
+    rejected = [e for e in turn.events if e["kind"] == "rejected"]
+    assert [e["text"] for e in rejected] == [BACK]
+    assert len(fake.requests) == 2
     prop = turn.events[-1]
-    assert prop["kind"] == "proposal" and not prop.get("output"), prop
-    assert [o["op"] for o in prop["ops"]] == ["move"]
-    assert "Left out vertical 9:16: you didn't ask to change it." in prop["summary"]
+    assert prop["kind"] == "proposal" and prop["output"] == sets, prop
+    assert "Left out" not in prop["summary"]
+
+
+def test_with_no_reading_an_export_only_proposal_is_kept_within_two_requests() -> None:
+    """#2007 F1: "bitte im Hochformat" asks vertical in words the English rules do not read."""
+    sets = [{**OUT, "vertical": True}]
+    fake = FakeProvider(_proposals(sets, sets, sets))
+    turn = run(fake, "bitte im Hochformat")
+    assert len(fake.requests) == 2
+    prop = turn.events[-1]
+    assert prop["kind"] == "proposal" and prop["output"] == {"vertical": True}, prop
 
 
 def test_a_proposal_sent_back_for_length_and_the_export_is_never_offered_later() -> None:
@@ -245,6 +269,7 @@ def test_a_proposal_sent_back_for_length_and_the_export_is_never_offered_later()
     turn = run(fake, "build about 4 minutes")
     prop = turn.events[-1]
     assert prop["kind"] == "proposal" and not prop.get("output"), prop
+    assert BACK in fake.requests[1]["messages"][-1]["content"]
 
 
 def test_a_proposal_without_set_output_is_not_sent_back_for_the_export() -> None:
@@ -352,6 +377,19 @@ def test_a_proposal_left_with_no_op_is_refused_saying_why() -> None:
     assert turn.events[-1]["output"] == {"vertical": True}
 
 
+def test_a_proposal_left_with_no_op_twice_is_shown_not_sent_back_again() -> None:
+    """#2007: sent back once; the second is no change, with the model's as the suggestion."""
+    loud = call("propose_edit", summary="Done.", ops=[{**OUT, "loudnorm": True}])
+    fake = FakeProvider([loud, loud, loud])
+    turn = run(fake, "make it vertical")
+    assert len(fake.requests) == 2
+    prop = turn.events[-1]
+    assert prop["kind"] == "proposal" and prop["ops"] == [] and not prop.get("output"), prop
+    assert prop["summary"] == "Left out loudness normalization: you didn't ask to change it."
+    (sug,) = prop["suggestions"]
+    assert sug["summary"] == proposing.AS_PROPOSED and sug["output"] == {"loudnorm": True}
+
+
 @pytest.mark.parametrize(
     ("extra", "note"),
     [
@@ -385,18 +423,12 @@ def test_a_suggestion_keeps_the_fields_the_message_did_not_name() -> None:
     assert shown["output"] == {"vertical": True, "loudnorm": True} and "left_out" not in shown
 
 
-def test_a_turn_that_asks_no_setting_has_every_field_left_out() -> None:
-    """#1385: no export asked, so the whole set_output goes, said in one line."""
+def test_a_turn_that_asks_no_setting_still_gets_the_1385_send_back() -> None:
     sets = {**OUT, "vertical": True, "loudnorm": True}
     fake = FakeProvider(_proposals([MOVE, sets], [MOVE, sets]))
     turn = run(fake, "move the loud crash first")  # "loud" names no setting asked
-    assert not [e for e in turn.events if e["kind"] == "rejected"]
-    prop = turn.events[-1]
-    assert not prop.get("output"), prop
-    assert (
-        "Left out vertical 9:16 and loudness normalization: you didn't ask to change them."
-        in prop["summary"]
-    ), prop["summary"]
+    assert [e["text"] for e in turn.events if e["kind"] == "rejected"] == [BACK]
+    assert turn.events[-1]["output"] == {"vertical": True, "loudnorm": True}  # nothing dropped
 
 
 @pytest.mark.parametrize(
@@ -503,6 +535,67 @@ def _read_turn(text: str, settings: list[str], sets: dict) -> dict:
     turn.start()
     assert turn.done.wait(10)
     return turn.events[-1]
+
+
+def _read_turn_of(text: str, proposals: list, **fields: Any) -> tuple[session.Turn, FakeProvider]:
+    fake = FakeProvider(proposals)
+    turn = session.Turn(fake, project(), text, reader=_Reads(edit=True, **fields))
+    turn.start()
+    assert turn.done.wait(10)
+    return turn, fake
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "move the crash first and make it look good on phones",
+        "bitte den Crash zuerst, im Hochformat",  # only the reading names it
+    ],
+)
+def test_a_setting_the_reading_names_is_kept_on_a_turn_that_asks_no_export(text: str) -> None:
+    """#2007 F1: the reader reads vertical where its output flag and the English words do not."""
+    sets = {**OUT, "vertical": True}
+    turn, fake = _read_turn_of(
+        text,
+        _proposals([MOVE, sets], [MOVE, sets]),
+        settings=["vertical"],
+    )
+    assert len(fake.requests) == 1  # one proposal (the reader is no request here)
+    prop = turn.events[-1]
+    assert prop["kind"] == "proposal" and prop["output"] == {"vertical": True}, prop
+    assert "Left out" not in prop["summary"]
+    assert not [e for e in turn.events if e["kind"] == "rejected"]
+
+
+def test_a_setting_the_reading_does_not_name_is_left_out_and_offered_as_proposed() -> None:
+    sets = {**OUT, "vertical": True}
+    turn, fake = _read_turn_of(
+        "move the crash first", _proposals([MOVE, sets], [MOVE, sets]), settings=[]
+    )
+    assert len(fake.requests) == 1
+    assert not [e for e in turn.events if e["kind"] == "rejected"]
+    prop = turn.events[-1]
+    assert prop["kind"] == "proposal" and not prop.get("output"), prop
+    assert [o["op"] for o in prop["ops"]] == ["move"]
+    assert "Left out vertical 9:16: you didn't ask to change it." in prop["summary"]
+    first = prop["suggestions"][0]
+    assert first["summary"] == proposing.AS_PROPOSED
+    assert first["output"] == {"vertical": True}
+    assert [o["op"] for o in first["ops"]] == ["move", "set_output"]
+    assert "left_out" not in first and "proposed" not in prop
+
+
+def test_an_export_only_proposal_the_reading_does_not_ask_is_shown_never_sent_back() -> None:
+    sets = [{**OUT, "vertical": True}]
+    turn, fake = _read_turn_of("bitte", _proposals(sets, sets, sets), settings=[])
+    assert len(fake.requests) == 1  # one proposal (the reader is no request here)
+    assert not [e for e in turn.events if e["kind"] == "rejected"]
+    prop = turn.events[-1]
+    assert prop["kind"] == "proposal" and prop["ops"] == [] and not prop.get("output"), prop
+    assert prop["summary"] == "Left out vertical 9:16: you didn't ask to change it."
+    assert all(not row["changes"] for row in prop["diff"])
+    (sug,) = prop["suggestions"]
+    assert sug["summary"] == proposing.AS_PROPOSED and sug["output"] == {"vertical": True}
 
 
 def test_the_settings_the_reader_names_are_kept_and_the_others_left_out() -> None:

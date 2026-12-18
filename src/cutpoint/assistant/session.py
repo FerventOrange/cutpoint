@@ -498,8 +498,12 @@ class Turn(Prompting, ToolCalls, Proposing):
         (#1870), and when there is no reading of that."""
         model = None
         if self.reader is not None:
+            regex = self.intent
             model = self.reader.read(self.text, cancelled=lambda: self.status != "running")
             self.intent = intent.merge(self.intent, model)
+            if model is not None and "settings" not in model.unread:  # for _asked_output
+                named = set(model.settings or ()) | set(regex.settings or ())
+                self._read_settings = tuple(sorted(named))
         if self.intent.target_seconds or self.intent.length_change or self.intent.change_factor:
             self._styles = []
         if model is not None and model.by_talk is None and "by_talk" not in model.unread:

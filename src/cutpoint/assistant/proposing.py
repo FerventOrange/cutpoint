@@ -44,6 +44,10 @@ ANSWER_ASKED = (
     "The user asked a question: put your answer to it in the `answer` field of propose_edit "
     "(shown above the proposal), and propose again."
 )
+OUTPUT_NOT_ASKED = (
+    "The user did not ask to change the export settings: leave set_output out, or keep it only "
+    "if the message asks for it."
+)  # with no reading of the settings, a set_output op is sent back once (#1385), as before #2007
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
 KEEPS_TIMES = ("set_output", "color", "rename")  # ops that leave every clip and its times alone
 CUT_BY = ("shorten", "cut_range", "keep_range", "fit_to")  # ops where code picks a cut's edges
@@ -61,9 +65,11 @@ CUT_LINE = "Cut the part you named."
 SHORTEN_LINE = "Took the time off the part you named."
 AS_PROPOSED = "As the assistant proposed"  # the model's own proposal, the second choice
 LEFT_OUT = "left_out"  # a proposal's set_output fields the message did not name (#1821)
+PROPOSED = "proposed"  # ... and the model's proposal with them, offered as AS_PROPOSED
 # set_output's fields a local model adds unasked (#1821), the only ones code leaves out of a
 # message that names other export settings; never vertical or captions, which a message names in
-# more ways than its words read. On a message that asks no export setting every field goes.
+# more ways than its words read. On a message that asks no export setting, every field its reading
+# does not name goes (Proposing._asked_output).
 DROPPABLE = frozenset({"loudnorm", "smart_tail", "speech_aware", "transition"})
 # The user's names of set_output's fields, as the Export panel names them (web/chat.js OUTPUT_NAMES)
 LEFT_OUT_NAMES = {
@@ -100,7 +106,7 @@ LEAVE = "leave"  # ... and (label, ops) of the "leave it" choice: no move made o
 # ops); switched off, the slip is sent back to the model as before the repairs. A key of BUILT is
 # told when code's proposal from the reading takes the place of the model's (told the model's
 # ops); switched off, the model's proposal goes on as if it missed nothing.
-SEND_BACKS = ("fit_to", "longer", "summary", "answer", *REPAIRS, *BUILT)
+SEND_BACKS = ("fit_to", "longer", "summary", "export", "answer", *REPAIRS, *BUILT)
 SEND_BACK_OFF: frozenset[str] = frozenset()
 SEND_BACK_SEEN: Callable[[str, list[Any]], None] | None = None
 
@@ -110,26 +116,61 @@ class Proposing(TurnHost):
     state): ``propose_edit`` and the proposals code offers."""
 
     _start_seconds: float | None = None  # the sequence's length as the turn began (_now_seconds)
+    # the export settings the reader's reading names, with those the regexes add; None with no
+    # reading of them (no reader, no reading or a reply without settings): Turn._read_intent
+    _read_settings: tuple[str, ...] | None = None
 
     def _checked(self, ops: Any, asked: bool = True) -> tuple[dict[str, Any] | None, str]:
         """``ops`` with real ids, applied to the turn's sequence: ``({ops, after, diff}, "")``
         or ``(None, why)``. ``asked``: the main proposal's, whose set_output fields the message
-        did not name are left out (:meth:`_asked_output`); a suggestion's are left alone."""
+        did not name are left out (:meth:`_asked_output`); a suggestion's are left alone. A
+        proposal with fields left out keeps the model's own, those fields with it, in
+        :data:`PROPOSED` (the user may pick it); one that only set them is no change
+        (:meth:`_no_change`), not sent back for them, or sent back once where the message asks
+        other export settings."""
         mapped, problem = _real_ops(ops, self.table)
         if mapped is None:
             return None, problem
+        sets = [op for op in mapped if _sets_output(op)] if isinstance(mapped, list) else []
         mapped, left = self._asked_output(mapped) if asked else (mapped, [])
         if left and mapped == []:  # nothing but the settings left out
-            return None, (
-                "the proposal only changed export settings the user did not ask for "
-                f"({_listed(left)}); propose only what was asked"
-            )
+            # where the message asks other export settings, sent back once first (the model may
+            # have missed the one asked), as before #2007
+            again = self.intent.output and "export_only" not in self._sent_back
+            full = None if again else self._checked_real(sets)[0]
+            if full is None:
+                self._sent_back.add("export_only")
+                return None, (
+                    "the proposal only changed export settings the user did not ask for "
+                    f"({_listed(left)}); propose only what was asked"
+                )
+            self._noted(full)
+            return {**self._no_change(), LEFT_OUT: left, PROPOSED: full}, ""
         checked, problem = self._repaired(mapped) if asked else self._checked_real(mapped)
         if left and checked is None:  # the model learns why its set_output went
             problem = f"{problem} ({_left_out_note(left)})"
         elif left and checked is not None:
             checked[LEFT_OUT] = left
+            rest = [op for op in checked["ops"] if not _sets_output(op)]
+            full = self._checked_real([*rest, *sets])[0]
+            if full is not None:
+                self._noted(full)
+                checked[PROPOSED] = full
         return checked, problem
+
+    def _no_change(self) -> dict[str, Any]:
+        """A proposal that changes nothing: the sequence as it is, for a proposal whose
+        set_output fields were all left out (:meth:`_asked_output`), shown with the model's own
+        as its suggestion instead of being sent back (#2007)."""
+        p = self.project
+        planned = p.edges.plan(p.segments) if p.edges is not None else None
+        rows = [dict(s) for s in p.segments]
+        return {
+            "ops": [],
+            "after": rows,
+            "diff": diff(p.segments, rows),
+            "length": round(length(p.segments, planned), 1),
+        }
 
     def _repaired(self, mapped: Any) -> tuple[dict[str, Any] | None, str]:
         """:meth:`_checked_real` of ``mapped``, with the slips of :data:`REPAIRS` repaired by
@@ -291,19 +332,24 @@ class Proposing(TurnHost):
         """``(ops, left out)``: ``ops`` with the :data:`DROPPABLE` set_output fields the message
         does not name (:attr:`intent.Intent.settings`) taken out of its set_output op, and the op
         dropped when none is left (#1821); the fields taken out, in the op's order. On a turn
-        that asks no export setting (:attr:`intent.Intent.output`) every field goes, so the op
-        does (#1385: it was sent back to the model). As they are when the message's words name
-        no setting or leave them to the model."""
+        that asks no export setting (:attr:`intent.Intent.output`) with a reading of the
+        settings (:attr:`_read_settings`), every field it does not name goes, vertical and
+        captions too ("make it look good on phones" read as vertical keeps it). With no such
+        reading, code cannot tell what was asked in every language: the ops are as they are and
+        the set_output op is sent back once (:meth:`_send_back`, #1385). As they are when the
+        message's words name no setting or leave them to the model."""
         if not isinstance(ops, list):
             return ops, []
-        named = self.intent.settings if self.intent.output else ()
+        if self.intent.output:
+            named, droppable = self.intent.settings, DROPPABLE
+        else:
+            named, droppable = self._read_settings, LEFT_OUT_NAMES
         if named is None:
             return ops, []
         out: list[Any] = []
         left: list[str] = []
         for op in ops:
             if isinstance(op, dict) and op.get("op") == "set_output":
-                droppable = DROPPABLE if self.intent.output else LEFT_OUT_NAMES
                 gone = [k for k in op if k in droppable and k not in named]
                 left += gone
                 op = {k: v for k, v in op.items() if k not in gone}
@@ -740,7 +786,8 @@ class Proposing(TurnHost):
         """Show code's proposal ``built`` (:meth:`_built_from_reading`) with ``line``, the slips
         repaired in the model's ``main`` and the settings left out of it, and its own edge note;
         with no fill or pacing of code's ops. ``main``, the model's proposal, stays under it as
-        the first suggestion, :data:`AS_PROPOSED`. ``answer``: the answer to a question asked
+        the first suggestion, :data:`AS_PROPOSED` (with the set_output fields left out of it,
+        :data:`PROPOSED`). ``answer``: the answer to a question asked
         with the edit, a reply line above it."""
         lines = [line, *main.pop(REPAIRED, []), _left_out_line(main.pop(LEFT_OUT, []))]
         summary = " ".join(x for x in lines if x)
@@ -749,7 +796,8 @@ class Proposing(TurnHost):
         summary = f"{summary} {note}".strip()
         main.pop(LEAVE, None)
         self._noted(main)
-        second = self._numbered("s", AS_PROPOSED, main)
+        full = main.pop(PROPOSED, None)  # the model's, with the settings left out of it
+        second = self._numbered("s", AS_PROPOSED, full or main)
         self._unanswered = None
         if answer and self.intent.asks:  # the answer to a question asked with the edit
             self._emit({"kind": "reply", "text": answer})
@@ -884,6 +932,8 @@ class Proposing(TurnHost):
                 problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
         main = proposed
+        if PROPOSED in main and not main["ops"]:  # only set_output fields left out: no send-back
+            return self._show_left_out(main, answer)
         leave = main.get(LEAVE)  # the "leave it where it is" choice of a repaired add
         if (built := self._built_from_reading(main)) is not None:  # code's, the model's second
             return self._show_built(*built, main, answer)
@@ -916,6 +966,7 @@ class Proposing(TurnHost):
         ):  # over the length asked: fit_to
             self._length_backs += 1
             return self._rejected(self._over_line(main["length"]), self._fit_note(main["length"]))
+        full = main.pop(PROPOSED, None)  # the model's, with the settings left out of it
         summary, main = self._finished(summary, main, changed)
         if (
             unanswered
@@ -936,6 +987,8 @@ class Proposing(TurnHost):
         suggestions = [own] if own is not None else []
         if (left_as := self._leave_suggestion(leave)) is not None:  # first: the model's reading
             suggestions.insert(0, left_as)
+        if full is not None:  # before it, the model's own proposal with the settings left out
+            suggestions.insert(0, self._numbered("s", AS_PROPOSED, full))
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
             label = sug.get("label") if isinstance(sug, dict) else None
             checked = (
@@ -952,6 +1005,21 @@ class Proposing(TurnHost):
         if answer:  # the answer to a question asked with the edit: a reply line above it, not
             self._emit({"kind": "reply", "text": answer})  # checked for claims (#1713)
         self._emit({**event, "suggestions": suggestions})
+        return "", True
+
+    def _show_left_out(self, main: dict[str, Any], answer: str) -> tuple[str, bool]:
+        """Show the proposal ``main`` whose ops were only set_output fields left out
+        (:meth:`_checked`): no change, the user's line on them, and the model's own proposal as
+        the suggestion :data:`AS_PROPOSED`. Not sent back, so the model cannot loop on it
+        (#2007). ``answer``: the answer to a question asked with the edit, a reply line above
+        it."""
+        summary = _left_out_line(main.pop(LEFT_OUT, []))
+        second = self._numbered("s", AS_PROPOSED, main.pop(PROPOSED))
+        self._unanswered = None
+        if answer and self.intent.asks:
+            self._emit({"kind": "reply", "text": answer})
+        event = {"kind": "proposal", **self._numbered("p", summary, main)}
+        self._emit({**event, "suggestions": [second]})
         return "", True
 
     def _leave_suggestion(self, leave: tuple[str, list[Any]] | None) -> dict[str, Any] | None:
@@ -1069,6 +1137,7 @@ class Proposing(TurnHost):
         lines = [*main.pop(REPAIRED, []), _left_out_line(main.pop(LEFT_OUT, []))]
         left = " ".join(line for line in lines if line)
         main.pop(LEAVE, None)
+        main.pop(PROPOSED, None)
         code = ""
         if not self._as_is(main):  # the fill's and the pace's notes
             code, main = self._paced(*self._filled("", main))
@@ -1403,7 +1472,9 @@ class Proposing(TurnHost):
         make (once a turn: a summary alone sends nothing back, it gets the ops' changes next to it
         instead); and once a turn for a proposal that makes the edit longer when the user asked
         for a shorter one with no length, unless it adds clips and the message asks to add
-        (:attr:`intent.Intent.adds`, #1852, #1855). A proposal that misses a part, a length or
+        (:attr:`intent.Intent.adds`, #1852, #1855); and, once a turn with no reading of the
+        export settings (:attr:`_read_settings`), for a set_output op the message did not ask
+        for (#1385). A proposal that misses a part, a length or
         an amount the reading names in full is not sent back: code builds its own in its place
         (:meth:`_built_from_reading`). The page's line for a proposal over the length is a plain
         one."""
@@ -1455,8 +1526,23 @@ class Proposing(TurnHost):
             self._sent_back.add("summary")
             notes.append(gap)
             page.append(gap)
-        # a candidate to offer later, with the ops' changes next to a summary that says more
-        if by_length:
+        # a set_output op on a turn that did not ask to change the export, with no reading of the
+        # settings (_asked_output leaves them alone then): asked once, the second proposal goes
+        # through
+        unasked = (
+            bool(main.get("output"))
+            and not self.intent.output
+            and self._read_settings is None
+            and "export" not in self._sent_back
+            and self._fires("export", main)
+        )
+        if unasked:
+            self._sent_back.add("export")
+            notes.append(OUTPUT_NOT_ASKED)
+            page.append(OUTPUT_NOT_ASKED)
+        # a candidate to offer later, with the ops' changes next to a summary that says more;
+        # never one with the export change nobody asked for
+        if by_length and not unasked:
             self._candidates.append((summary, main, bool(gap)))
         return (" ".join(notes), " ".join(page)) if notes else None
 
@@ -1713,6 +1799,11 @@ class Proposing(TurnHost):
             # the settings it was planned with: Apply plans it again under others (#1385)
             "timing": (edges.timing if edges is not None else Timing()).to_json(),
         }
+
+
+def _sets_output(op: Any) -> bool:
+    """Whether ``op`` is a set_output op."""
+    return isinstance(op, dict) and op.get("op") == "set_output"
 
 
 def _left_out_note(fields: list[str]) -> str:
