@@ -706,6 +706,15 @@ TRIMS_TIME = [
     ("delete the opening 40 seconds", True),
     ("drop the last minute", True),
     ("don't delete the opening 40 seconds", False),
+    # a negation of another clause leaves the trim (F1 of #1839)
+    ("don't move clips and trim 30 s", True),
+    ("no transitions and trim 30 s", True),
+    ("it's not great so trim 30 s", True),
+    ("not too much - trim 30 s", True),
+    # another removal besides the edge's: a removal, no time off (F2 of #1839)
+    ("remove the first 5 minutes and drop the crowd shot", False),
+    ("drop the last minute and delete the blurry shot", False),
+    ("remove the first 2 minutes then remove the crowd shot", False),
 ]
 
 
@@ -789,6 +798,11 @@ CUT_SECONDS = [
     ("please don't trim 45 seconds", None),
     ("never cut 3 minutes from the opener", None),
     ("don't trim the crowd shot, trim 20 s", 20.0),  # the second trim is not negated
+    # a negation of another clause leaves the cut (F1 of #1839)
+    ("don't move clips and trim 30 s", 30.0),
+    ("no transitions and trim 30 s", 30.0),
+    ("it's not great so trim 30 s", 30.0),
+    ("not too much - trim 30 s", 30.0),
 ]
 
 
@@ -832,6 +846,9 @@ CUT_EDGES = [
     ("trim 8 s off the end of the video", 8.0, "end"),
     ("trim 8 s off the end of the warmup", 8.0, None),
     ("cut 2 minutes from the intro", 120.0, None),
+    ("trim 20 s from the start and the end", 20.0, None),  # both edges (F3 of #1839)
+    ("the end is not good so trim 10 s off the end", 10.0, "end"),  # another clause's "not"
+    ("don't move clips and trim the first 5 minutes", 300.0, "start"),
     ("trim the next 5 minutes", 300.0, None),  # no edge of the video
     ("trim the first 5 minutes and the last minute", 300.0, None),  # two edges
     ("don't trim the first 5 minutes", None, None),  # negated: no cut (#1839)
@@ -853,6 +870,10 @@ CUT_EDGES = [
     ("remove the first 4 minutes of the warmup", None, None),  # a part: a removal
     ("don't remove the first 4 minutes", None, None),
     ("remove the crowd shot and the last 30 seconds", None, None),  # no edge right after it
+    # another removal besides the edge's: no cut (F2 of #1839)
+    ("remove the first 5 minutes and drop the crowd shot", None, None),
+    ("drop the last minute and delete the blurry shot", None, None),
+    ("remove the first 2 minutes then remove the crowd shot", None, None),
     # a part of the video after the length: not the whole edit's edge; of the video is
     ("trim the last minute of the intro", None, None),
     ("trim the first 5 minutes of the interview", 300.0, None),

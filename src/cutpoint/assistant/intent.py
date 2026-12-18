@@ -553,6 +553,24 @@ _NEG = re.compile(
 _CLAUSE_BREAK = re.compile(r"[,;:.!?]|(?<![\w-])(?:but|just|instead|rather|then)(?![\w-])", re.I)
 
 
+# A negation right before a verb, at most one softening word between ("don't trim", "please do
+# not just cut"): unlike _NEG, not one of another clause ("don't move clips and trim 30 s", "it's
+# not great so trim 30 s"), #1839
+_NEG_VERB = re.compile(
+    r"(?<![\w-])(?:don'?t|do\s+not|never|not)\s+(?:(?:please|just|even|ever|really)\s+)?$", re.I
+)
+
+
+def _verb_negated(text: str, start: int) -> bool:
+    """Whether the verb at ``start`` in ``text`` is negated right before it (:data:`_NEG_VERB`)."""
+    return bool(_NEG_VERB.search(text, max(0, start - 30), start))
+
+
+def _verb_wanted(pattern: re.Pattern[str], text: str) -> bool:
+    """Whether ``pattern`` (a verb) matches ``text`` somewhere not negated right before it."""
+    return any(not _verb_negated(text, m.start()) for m in pattern.finditer(text))
+
+
 def _wanted(pattern: re.Pattern[str], text: str) -> bool:
     """Whether ``pattern`` matches ``text`` somewhere that the words before it do not negate."""
     return any(not _negated(text, m.start()) for m in pattern.finditer(text))
@@ -1052,13 +1070,13 @@ def trims_time(text: str) -> bool:
     an edge of the video (:func:`_removes_edge`: "remove the first 5 minutes"). Not where the words
     before the verb negate it ("don't trim the first 5 minutes", #1839). Such a turn gets a late
     rule to cut with ``shorten`` or ``cut_range`` (``Prompting._messages``)."""
-    if _wanted(_TRIMS_TIME, text):
+    if _verb_wanted(_TRIMS_TIME, text):
         return True
     if not _set_aside(text)[0]:
         return False
     return (
-        _wanted(_TRIMS, text)
-        or (_wanted(_TAKES_OFF, text) and not _LONGER.search(text))
+        _verb_wanted(_TRIMS, text)
+        or (_verb_wanted(_TAKES_OFF, text) and not _LONGER.search(text))
         or _removes_edge(text) is not None
     )
 
@@ -1469,14 +1487,25 @@ _CUT_VERB = re.compile(rf"\b(?:{_TRIM_VERBS}|cut(?:s|ting)?)\b|{_REMOVE_VERB}", 
 # first 5 minutes", "tighten the last minute"; #1839)
 _SHORTENS = re.compile(r"(?:shorten|tighten)\w*", re.I)
 # An edge after the length it takes off ("trim 10 s off the end", "cut 30 s from the beginning")
-_EDGE_AFTER = re.compile(r"\s+(?:off|from)\s+the\s+(?:(start|beginning)|end)\b", re.I)
+# ("trim 20 s from the start and the end" names both: none)
+_EDGE_AFTER = re.compile(
+    r"\s+(?:off|from)\s+the\s+(?:(start|beginning)|end)\b"
+    r"(?!\s+(?:and|or|&)\s+(?:the\s+)?(?:start|beginning|end)\b)",
+    re.I,
+)
 
 
 def _removes_edge(text: str) -> re.Match[str] | None:
-    """The first :data:`_REMOVES_EDGE` of ``text`` that is not negated and names no part of the
-    video after it ("remove the first 5 minutes of the intro" removes, as before), else None."""
+    """The first :data:`_REMOVES_EDGE` of ``text`` that is not negated (:func:`_verb_negated`),
+    names no part of the video after it ("remove the first 5 minutes of the intro" removes, as
+    before) and is the message's only removal ("remove the first 5 minutes and drop the crowd
+    shot" removes a clip too: no cut), else None."""
     for m in _REMOVES_EDGE.finditer(text):
-        if not _negated(text, m.start()) and not _EDGE_OF_PART.match(text, m.end()):
+        if (
+            not _verb_negated(text, m.start())
+            and not _EDGE_OF_PART.match(text, m.end())
+            and not _wanted(_REMOVES, f"{text[: m.start()]} {text[m.end() :]}")
+        ):
             return m
     return None
 
@@ -1494,7 +1523,7 @@ def _not_cut(text: str, start: int, edge: bool) -> bool:
     verb = _cut_verb(text, start)
     if verb is None:
         return False
-    return _negated(text, verb.start()) or (edge and bool(_SHORTENS.fullmatch(verb.group(0))))
+    return _verb_negated(text, verb.start()) or (edge and bool(_SHORTENS.fullmatch(verb.group(0))))
 
 
 def cut_seconds(text: str) -> float | None:
