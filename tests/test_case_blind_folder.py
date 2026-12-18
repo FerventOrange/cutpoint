@@ -391,27 +391,6 @@ def test_a_name_that_cannot_be_looked_up_stops_the_run(project, monkeypatch, enc
     assert _files(out) == before
 
 
-def test_a_found_name_like_no_listed_one_is_a_conflict(tmp_path, monkeypatch):
-    out = tmp_path / "clips"
-    write(out / "other.mp4", "mine")
-    monkeypatch.setattr(Path, "lstat", lambda _self: os.stat_result([0] * 10))
-    with pytest.raises(FileExistsError, match=r"001_a\.mp4"):
-        planning.check_unlisted_clips(out, ["001_a.mp4"], ["001_a.mp4"])
-
-
-def test_unicode_forms_the_folder_merges(tmp_path, blind):
-    """A folder that merges composed and decomposed names but not case."""
-    nfc, nfd = (unicodedata.normalize(f, "001_é.mp4") for f in ("NFC", "NFD"))
-    out = tmp_path / "clips"
-    write(out / nfd, "x")
-    write(out / unicodedata.normalize("NFC", "001_É.mp4"), "another clip")
-    blind(out, lambda n: unicodedata.normalize("NFC", n))
-    with pytest.raises(FileExistsError) as err:  # the other case is listed, this file is not
-        planning.check_unlisted_clips(out, [nfc], [unicodedata.normalize("NFC", "001_É.mp4")])
-    assert f"Cannot replace {nfd} in" in str(err.value)
-    planning.check_unlisted_clips(out, [nfc], [nfc])  # exported by cutpoint
-
-
 @pytest.mark.parametrize("same_stat", [False, True])
 def test_a_clip_in_another_case_beside_the_listed_one_in_another_form(tmp_path, blind, same_stat):
     """A folder that ignores case but keeps Unicode forms apart."""

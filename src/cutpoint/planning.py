@@ -8,7 +8,7 @@
 * :class:`PlanMemo` / :func:`source_inputs`: tails and speech maps of earlier plans, keyed by
   every input they read, for a caller that plans the same rows again and again;
 * :func:`report_clips`: the ``--json`` outputs of the clips folder written.
-* :func:`manifest_entries` / :func:`check_own_manifest`: which clips and which
+* :func:`manifest_entries` / :func:`foreign_manifest`: which clips and which
   manifest.json a clips folder's run made (renamed clips by size; ``generator``).
 * :func:`replace_plan` / :func:`warn_kept`: what ``clips --force`` and ``extend`` may
   replace in a clips folder (only what an earlier run made, never a source) and the
@@ -23,7 +23,6 @@ import hashlib
 import itertools
 import json
 import logging
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
@@ -649,9 +648,9 @@ def file_size(path: Path) -> int | None:
 
 
 def foreign_manifest(folder: Path) -> str | None:
-    """Why ``folder``'s manifest.json may not be one cutpoint wrote, or None: it is, or there
+    """Why ``folder``'s manifest.json may not be one Cutpoint wrote, or None: it is, or there
     is none. One with ``generator`` ``"cutpoint"`` is; one without (written before that key
-    existed) is when it lists clips as cutpoint does, a ``clips`` list of entries with a
+    existed) is when it lists clips as Cutpoint does, a ``clips`` list of entries with a
     ``file`` name."""
     path = folder / MANIFEST
     if not (path.exists() or path.is_symlink()):
@@ -669,7 +668,7 @@ def foreign_manifest(folder: Path) -> str | None:
         isinstance(e, dict) and isinstance(e.get("file"), str) for e in entries
     ):
         return None
-    return "it does not list clips as cutpoint does"
+    return "it does not list clips as Cutpoint does"
 
 
 def _has_range(e: dict[str, Any]) -> bool:
@@ -707,21 +706,6 @@ def manifest_parts(
     ):
         raise err
     return fmt, entries
-
-
-def check_own_manifest(folder: Path, shown: str = MANIFEST) -> None:
-    """Fail before any export if ``--force`` would replace a manifest.json in ``folder``
-    (listed there as ``shown``) that cutpoint did not write (:func:`foreign_manifest`).
-
-    Raises:
-        FileExistsError: Naming it and saying what to do.
-    """
-    if (why := foreign_manifest(folder)) is not None:
-        raise FileExistsError(
-            f"{folder / shown} may not be one cutpoint wrote ({why}), so --force does "
-            "not replace it. Move or rename it, or export into another folder (--out), then "
-            "run again."
-        )
 
 
 def warn_pano_sources(clips: list[tuple[str, dict[str, Any] | None]], out_dir: Path | None) -> None:
@@ -850,96 +834,6 @@ def listed_files(out_dir: Path) -> list[str] | None:
     return [f for pair in pairs for f in pair if f is not None]
 
 
-def unlisted_srts(out_dir: Path, listed: list[str] | None) -> set[str]:
-    """:func:`~cutpoint.config.path_key` of the ``.srt`` files (and links) in ``out_dir`` that
-    ``listed`` (:func:`listed_files`) does not name: no subtitles are written under them."""
-    ours = {path_key(n, out_dir) for n in listed or []}
-    return {
-        k
-        for f in out_dir.iterdir()  # not glob: it misses .SRT on a Mac
-        if f.suffix.lower() == ".srt"
-        and not folders.is_folder(f)
-        and (k := path_key(f.name, out_dir)) not in ours
-    }
-
-
-def _is_ours(out_dir: Path, name: str, shown: list[str], listed: list[str] | None) -> bool:
-    """Whether ``name``, found in ``out_dir`` under the listed names ``shown``
-    (:func:`~cutpoint.folders.hidden_spellings`), is one file that ``listed``
-    (:func:`listed_files`) names in either spelling. False in doubt, and if only ``name`` is
-    listed but another file there has that name in another Unicode form: that one is listed."""
-    if len(shown) != 1:
-        return False
-    ours = {unicodedata.normalize("NFC", n) for n in listed or []}
-    f = out_dir / shown[0]
-    if unicodedata.normalize("NFC", f.name) not in ours:
-        nfc = unicodedata.normalize("NFC", name)
-        there = {unicodedata.normalize("NFC", p.name) for p in out_dir.iterdir()}
-        if nfc not in ours or nfc in there:
-            return False
-    return f.is_file() or f.is_symlink()
-
-
-def check_unlisted_clips(
-    out_dir: Path,
-    new: list[str],
-    listed: list[str] | None,
-    hidden: dict[str, list[str]] | None = None,
-    no_srt: Collection[str] = (),
-) -> None:
-    """Fail before any export if writing the clip names ``new`` into ``out_dir`` would
-    replace a ``.mp4`` that ``listed`` (:func:`listed_files`) does not name: renamed during
-    review or added by hand (every one, without a readable manifest.json). A folder with the
-    name of a new clip or of its ``.srt`` is never replaced, listed or not.
-
-    ``hidden``: :func:`~cutpoint.folders.hidden_spellings` of ``new`` and their ``.srt`` names
-    (None: looked up), the names only the folder itself takes for another spelling of a file
-    in it. ``no_srt``: clips in ``new`` that get no ``.srt`` (no cached transcript), whose
-    ``.srt`` names are not checked.
-
-    Raises:
-        FileExistsError: Naming them, as they are listed in the folder.
-    """
-    if not out_dir.is_dir():
-        return
-    srts = [Path(n).with_suffix(".srt").name for n in new if n not in no_srt]
-    if hidden is None:
-        shown = [p.name for p in out_dir.iterdir()]
-        hidden = folders.hidden_spellings(out_dir, [*new, *srts], shown)
-    ours = {path_key(n, out_dir) for n in listed or []}
-    names = {path_key(n, out_dir) for n in new}
-    names_and_srts = names | {path_key(n, out_dir) for n in srts}
-    hits = [
-        p.name
-        for p in sorted(out_dir.iterdir())
-        if ((k := path_key(p.name, out_dir)) in names and k not in ours)
-        or (k in names_and_srts and folders.is_folder(p))
-    ]
-    for n in new:
-        if n in hidden and not _is_ours(out_dir, n, hidden[n], listed):
-            hits += [s for s in hidden[n] or [n] if s not in hits]
-    for n in srts:
-        if n in hidden and folders.is_folder(out_dir / n):
-            hits += [s for s in hidden[n] or [n] if s not in hits]
-    if hits:
-        dirs = [n for n in hits if folders.is_folder(out_dir / n)]
-        why = []
-        if len(dirs) < len(hits):
-            why.append(
-                "the old manifest.json does not list them (renamed during review or added by hand)"
-                if listed is not None
-                else "there is no readable manifest.json, so they may not be clips cutpoint "
-                "exported"
-            )
-        if dirs:
-            which = f" ({', '.join(dirs)})" if why else ""
-            why.append(f"a folder has the name of a new clip or its subtitles{which}")
-        raise FileExistsError(
-            f"Cannot replace {', '.join(hits)} in {out_dir}: {'; '.join(why)}. Move or rename "
-            "them, then run again."
-        )
-
-
 @dataclass(frozen=True)
 class ReplacePlan:
     """What ``clips --force`` or ``extend`` replaces in a clips folder and what it keeps
@@ -951,7 +845,7 @@ class ReplacePlan:
     had_manifest: bool  # whether the old manifest.json was readable
     protected_srts: set[str]  # path_key of the .srt names no subtitles are written under
     renamed: dict[str, str]  # the exported name of each kept clip renamed during review
-    # folders.entry_stamp of each file in replace and of the old manifest.json
+    # folders.entry_stamp of each file in replace
     stamps: dict[str, tuple[int, int, int] | None] = field(default_factory=dict)
     # names an earlier run listed, and manifest.json, that are not there: a file that takes one
     # while the run exports is the user's
@@ -1061,7 +955,6 @@ def replace_plan(
     entries = manifest_entries(out_dir, [out_dir / n for n in kept])
     listed_keys = {path_key(n, out_dir) for n in listed or []}
     changed = [n for n in kept if (k := path_key(n, out_dir)) in listed_keys and k not in ours]
-    stamped = replace
     return ReplacePlan(
         replace,
         kept_sources,
@@ -1069,7 +962,7 @@ def replace_plan(
         listed is not None,
         protected,
         {n: e["file"] for n, e in entries.items() if e["file"] != n} | cased,
-        {n: folders.entry_stamp(out_dir / n) for n in stamped},
+        {n: folders.entry_stamp(out_dir / n) for n in replace},
         [n for n in (*(listed or []), MANIFEST) if folders.entry_stamp(out_dir / n) is None],
         changed,
     )
