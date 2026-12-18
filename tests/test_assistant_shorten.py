@@ -404,14 +404,15 @@ def test_a_clip_whose_every_cut_is_refused_passes_the_rest_to_the_next(
 @pytest.mark.script
 @pytest.mark.parametrize(
     ("seed", "near"),
-    [(9, amounts.tolerance(59.63)), (572, 0.05), (519, 0.05)],
-    ids=["seed9-plain-start", "seed572-exact-start", "seed519-exact-end"],
+    [(9, amounts.tolerance(59.63)), (572, 0.05), (519, 0.05), (195, 1e-3)],
+    ids=["seed9-plain-start", "seed572-exact-start", "seed519-exact-end", "seed195-exact-end"],
 )
 def test_near_shortens_from_the_reviews_of_1999_land(seed: int, near: float) -> None:
     """Review of #1999 on fit_eval's ``shorten_near`` worlds. Seed 9 (F2): c08 was passed over,
     its one cut tried just past its planned end, and the op came 3.8 s short. Seeds 572 and 519
     (F7, exact): main lands each to the hundredth, the exact share's cut past a row's own edge
-    (519: past c07's own start, and the clip next to it pinned gives seconds of its own)."""
+    (519: past c07's own start, and the clip next to it pinned gives seconds of its own).
+    Seed 195 (exact, from the end): a try 2.2 s over is asked again, not taken as landed."""
     fe = load_script("fit_eval")
     rows, cands, said_, events, *_ = fe.near_world(seed)
     planner = fe.make_planner("near", said_, events)

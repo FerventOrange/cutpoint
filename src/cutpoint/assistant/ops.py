@@ -2483,7 +2483,7 @@ def _shortened(
                 within=None if exact else {rows[i]["id"]: (ps, pe)},
             )  # fmt: skip
             before = {id(c) for c in fixed.values()}  # the cuts of the clips before
-            if exact and made and all(abs(now_s - m.total - left) > tol for m in made):
+            if exact and made and all(abs(now_s - m.total - left) > 1e-3 for m in made):
                 # an exact cut pins the clip next to it, which may give seconds of its own past
                 # the cut's: ask again, aimed by what the nearest try gave past its cut
                 near = min(made, key=lambda m: abs(now_s - m.total - left))
@@ -2492,7 +2492,7 @@ def _shortened(
                     ns, ne = planner.plan(cur)[rows[i]["id"]] if planner is not None else (ps, pe)
                     own = cut[0].t - ns if side == "start" else ne - cut[0].t
                     want = left - (now_s - near.total - own)
-                    if abs(want - left) > tol and want > 0.0:
+                    if abs(want - left) > 1e-3 and want > 0.0:
                         made += cutmenu.shorten(
                             cur, planner, words, (now_s - want - tol, now_s - want + tol),
                             now_s - want, cut_rows, held, exact=True, aimed=True, from_aim=True,
