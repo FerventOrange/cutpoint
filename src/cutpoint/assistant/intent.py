@@ -553,17 +553,20 @@ _NEG = re.compile(
 _CLAUSE_BREAK = re.compile(r"[,;:.!?]|(?<![\w-])(?:but|just|instead|rather|then)(?![\w-])", re.I)
 
 
-# A negation right before a verb, at most one softening word between ("don't trim", "please do
-# not just cut"): unlike _NEG, not one of another clause ("don't move clips and trim 30 s", "it's
-# not great so trim 30 s"), #1839
+# A negation before a verb, up to three words between and no "and", "so", "but" or "then" ("don't
+# trim", "I don't want to remove", "no need to trim", "don't trim or cut"): unlike _NEG, not one of
+# another clause ("don't move clips and trim 30 s", "it's not great so trim 30 s"), nor "why not"
+# or "don't forget to", which ask for it (#1839)
 _NEG_VERB = re.compile(
-    r"(?<![\w-])(?:don'?t|do\s+not|never|not)\s+(?:(?:please|just|even|ever|really)\s+)?$", re.I
+    r"(?<![\w-])(?<!\bwhy\s)(?:don['\u2019]?t|do\s+not|never|not|no\s+need\s+to)\s+(?!forget\b)"
+    r"(?:(?!(?:and|so|but|then)\b)[\w']+\s+){0,3}$",
+    re.I,
 )
 
 
 def _verb_negated(text: str, start: int) -> bool:
-    """Whether the verb at ``start`` in ``text`` is negated right before it (:data:`_NEG_VERB`)."""
-    return bool(_NEG_VERB.search(text, max(0, start - 30), start))
+    """Whether the verb at ``start`` in ``text`` is negated before it (:data:`_NEG_VERB`)."""
+    return bool(_NEG_VERB.search(text, max(0, start - 40), start))
 
 
 def _verb_wanted(pattern: re.Pattern[str], text: str) -> bool:
@@ -1490,7 +1493,7 @@ _SHORTENS = re.compile(r"(?:shorten|tighten)\w*", re.I)
 # ("trim 20 s from the start and the end" names both: none)
 _EDGE_AFTER = re.compile(
     r"\s+(?:off|from)\s+the\s+(?:(start|beginning)|end)\b"
-    r"(?!\s+(?:and|or|&)\s+(?:the\s+)?(?:start|beginning|end)\b)",
+    r"(?!,?\s+(?:and|or|&)\s+(?:(?:off|from)\s+)?(?:the\s+)?(?:start|beginning|end)\b)",
     re.I,
 )
 

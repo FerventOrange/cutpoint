@@ -715,6 +715,22 @@ TRIMS_TIME = [
     ("remove the first 5 minutes and drop the crowd shot", False),
     ("drop the last minute and delete the blurry shot", False),
     ("remove the first 2 minutes then remove the crowd shot", False),
+    # negated a few words before the verb, also with a curly apostrophe; not "why not" or "don't
+    # forget to", which ask for it (F4-F6 of #1839)
+    ("I don't want to trim 30 s", False),
+    ("I don't want to cut 30 s", False),
+    ("no need to trim 30 s", False),
+    ("don't trim or cut 30 s", False),
+    ("don't trim or shorten it by 30 s", False),
+    ("don\u2019t trim 30 s", False),
+    ("I don't want to remove the first 5 minutes", False),
+    ("don't really want to drop the last minute", False),
+    ("don\u2019t trim the first 5 minutes", False),
+    ("why not trim 30 s?", True),
+    ("why not just trim 30 s", True),
+    ("don't forget to trim 30 s", True),
+    ("why not trim the first 5 minutes", True),
+    ("why not remove the first 5 minutes", True),
 ]
 
 
@@ -803,6 +819,16 @@ CUT_SECONDS = [
     ("no transitions and trim 30 s", 30.0),
     ("it's not great so trim 30 s", 30.0),
     ("not too much - trim 30 s", 30.0),
+    # negated a few words before the verb; "why not" and "don't forget to" ask (F4-F6 of #1839)
+    ("I don't want to trim 30 s", None),
+    ("I don't want to cut 30 s", None),
+    ("no need to trim 30 s", None),
+    ("don't trim or cut 30 s", None),
+    ("don't trim or shorten it by 30 s", None),
+    ("don\u2019t trim 30 s", None),
+    ("why not trim 30 s?", 30.0),
+    ("why not just trim 30 s", 30.0),
+    ("don't forget to trim 30 s", 30.0),
 ]
 
 
@@ -847,6 +873,14 @@ CUT_EDGES = [
     ("trim 8 s off the end of the warmup", 8.0, None),
     ("cut 2 minutes from the intro", 120.0, None),
     ("trim 20 s from the start and the end", 20.0, None),  # both edges (F3 of #1839)
+    ("trim 20 s from the start and from the end", 20.0, None),
+    ("trim 20 s off the start and off the end", 20.0, None),
+    ("trim 20 s from the start, and the end", 20.0, None),
+    ("I don't want to remove the first 5 minutes", None, None),
+    ("don't really want to drop the last minute", None, None),
+    ("don\u2019t trim the first 5 minutes", None, None),
+    ("why not trim the first 5 minutes", 300.0, "start"),
+    ("why not remove the first 5 minutes", 300.0, "start"),
     ("the end is not good so trim 10 s off the end", 10.0, "end"),  # another clause's "not"
     ("don't move clips and trim the first 5 minutes", 300.0, "start"),
     ("trim the next 5 minutes", 300.0, None),  # no edge of the video
