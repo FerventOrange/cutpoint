@@ -2134,10 +2134,14 @@ Notes:
   them (a sequence whose every segment sets `"smart_tail": false` or a `tail`, or
   `"speech_aware": false`, records `false`). `extend` and
   `assemble` read it. Manifests without `size` or `generator` (written by earlier versions)
-  still work; their clips are matched by name only.
+  still work for `assemble` and for `extend --out` into a new folder, where their clips are
+  matched by name only; a manifest without stamps stops `clips --force`, `extend` and `edit`
+  into its folder before exporting: rename the folder, or use `--out` with a new one.
   Each clip entry also has `stamp` (`size` and `mtime_ns`, the clip's modification time set to an
   even second when written) and one with an `.srt` has `srt_stamp`, the same for it.
-  The manifest records its own as `stamp` at the top. Nothing reads them yet.
+  The manifest records its own as `stamp` at the top.
+  `clips --force`, `extend` and `edit` go by them: a file is Cutpoint's only while its size and
+  time are as recorded (see [Replacing clips](#replacing-clips---force)).
 - **Subtitles.** Each clip gets `001_<label>.srt` next to it, from the source's cached
   transcript (the one `analyze` made; no transcription runs), timed to the clip's padded start.
   A source without a cached transcript gets no `.srt` (one INFO line); a transcript without

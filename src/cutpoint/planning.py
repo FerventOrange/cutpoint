@@ -955,7 +955,6 @@ def replace_plan(
     entries = manifest_entries(out_dir, [out_dir / n for n in kept])
     listed_keys = {path_key(n, out_dir) for n in listed or []}
     changed = [n for n in kept if (k := path_key(n, out_dir)) in listed_keys and k not in ours]
-    stamped = replace
     return ReplacePlan(
         replace,
         kept_sources,
@@ -963,7 +962,7 @@ def replace_plan(
         listed is not None,
         protected,
         {n: e["file"] for n, e in entries.items() if e["file"] != n} | cased,
-        {n: folders.entry_stamp(out_dir / n) for n in stamped},
+        {n: folders.entry_stamp(out_dir / n) for n in replace},
         [n for n in (*(listed or []), MANIFEST) if folders.entry_stamp(out_dir / n) is None],
         changed,
     )
