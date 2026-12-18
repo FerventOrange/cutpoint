@@ -4,12 +4,14 @@ the current readers."""
 from __future__ import annotations
 
 import json
+import subprocess
 
 import numpy as np
 import pytest
 
 from _tsmedia import make_recording
 from conftest import ffmpeg_found, load_script
+from cutpoint.ffmpeg_utils import find_tool
 
 pytestmark = pytest.mark.script
 soundcheck = load_script("soundcheck")
@@ -78,6 +80,28 @@ def test_the_report_of_a_recording_with_one_whole_track(tmp_path, ext, capsys):
     assert whole["start_ms"] == pytest.approx(0, abs=100)
     assert whole["end_ms"] == pytest.approx(0, abs=100)
     assert code == (0 if report["verdict"] == "agree" else 1)
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not ffmpeg_found(), reason="ffmpeg not found")
+def test_a_window_is_compared_where_the_reader_read_it(tmp_path):
+    # 133 pictures at 30 fps: 1/4 and 1/2 of 4.4333 s are not a whole ms (the readers seek to
+    # one), 3/4 is 3.325 s, half-way between two samples at 44.1 kHz; white noise, sample-exact
+    src = tmp_path / "noise.mov"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+         "testsrc=size=128x96:rate=30:duration=4.4333334", "-f", "lavfi", "-i",
+         "anoisesrc=r=44100:a=0.3:d=4.4333334:seed=3", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+         "-c:a", "pcm_s16le", str(src)],
+        check=True,
+    )  # fmt: skip
+
+    report = soundcheck.check(src)
+
+    windows = [r for r in report["rows"] if r["length_s"] == soundcheck.WINDOW_S]
+    assert {r["step"] for r in windows} == {"decode_pcm", "read_pcm_window", "decode_tracks"}
+    assert [(r["step"], r["t0"], r["offset_ms"]) for r in windows if r["offset_ms"]] == []
+    assert all(r["residual_db"] <= -40 for r in windows), windows
 
 
 def test_the_text_report_has_a_row_per_comparison():

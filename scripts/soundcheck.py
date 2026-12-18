@@ -13,7 +13,8 @@ runs on its own, each step in a fresh Python process, so its wall time and peak 
 - ``extract_tracks``: each track as a 16 kHz mono WAV, whole;
 - ``extract_audio``: the analysis WAV, every track mixed (compared with the sum of the files);
 - ``decode_pcm`` (each track) and ``read_pcm_window`` (the mix) of :data:`WINDOW_S` at the
-  seek points: just after the start, just after each track's end, and at 1/4, 1/2 and 3/4;
+  seek points (on a 10 ms grid): just after the start, just after each track's end, and at 1/4,
+  1/2 and 3/4;
 - ``decode_tracks`` of every track at just after the start, just after the earliest end and
   the middle.
 
@@ -426,8 +427,8 @@ def _rows(src: Path, files: Any, shift: float, duration: float, tmp: Path) -> li
     add("extract_audio", rec, "mix", 0.0, duration, **cmp)
 
     ends = sorted({t.end + shift for t in files.tracks if t.file is not None})
-    points = sorted({0.5, *(e + 0.5 for e in ends), duration / 4, duration / 2, 3 * duration / 4})
-    points = [p for p in points if p < duration]
+    points = {0.5, *(e + 0.5 for e in ends), duration / 4, duration / 2, 3 * duration / 4}
+    points = sorted(p for p in map(_seek, points) if p < duration)
     for i, t0 in enumerate(points):
         out = tmp / f"w{i}.npy"
         for n in numbers:
@@ -438,7 +439,7 @@ def _rows(src: Path, files: Any, shift: float, duration: float, tmp: Path) -> li
         cmp = _window_cmp(out, 0, t0, ours(numbers)) if not rec.get("error") else {}
         add("read_pcm_window", rec, "mix", t0, WINDOW_S, **cmp)
     earliest = min(ends, default=duration / 2)
-    for t0 in sorted({0.5, earliest + 0.5, duration / 2}):
+    for t0 in sorted(map(_seek, {0.5, earliest + 0.5, duration / 2})):
         if t0 >= duration:
             continue
         out = tmp / "dt.npy"
@@ -447,6 +448,14 @@ def _rows(src: Path, files: Any, shift: float, duration: float, tmp: Path) -> li
             cmp = _window_cmp(out, n, t0, ours([n])) if not rec.get("error") else {}
             add("decode_tracks", rec, n, t0, WINDOW_S, **cmp)
     return rows
+
+
+def _seek(t: float) -> float:
+    """A seek point at ``t``, on a 10 ms grid. The readers seek to a whole ms (``-ss`` with three
+    decimals), so their window starts there, not at ``t``; and a whole 10 ms is a whole sample
+    at 44.1, 48, 32 and 16 kHz, where the files and ffmpeg start on the same sample (half-way
+    between two, ffmpeg takes the later and :func:`cutpoint.sound.read` the even one)."""
+    return round(t, 2)
 
 
 def _window_cmp(out: Path, row: int, t0: float, ours: Callable) -> dict[str, Any]:
