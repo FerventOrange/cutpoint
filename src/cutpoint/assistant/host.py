@@ -89,6 +89,83 @@ class TurnHost(Protocol):
         """A checked proposal with its id (``Proposing._numbered``)."""
         ...
 
+    def _rank(self, main: dict[str, Any]) -> tuple[bool, bool, float]:
+        """Sort key of a proposal against the asked length (``Proposing._rank``)."""
+        ...
+
+    def _short(self, seconds: float) -> bool:
+        """Whether ``seconds`` is under the length asked (``Proposing._short``)."""
+        ...
+
+    def _over(self, seconds: float) -> bool:
+        """Whether ``seconds`` is over the length asked (``Proposing._over``)."""
+        ...
+
+    def _as_is(self, main: dict[str, Any]) -> bool:
+        """Whether ``main`` is the rest of a message best_talk found nothing for
+        (``Proposing._as_is``)."""
+        ...
+
+    def _window(self) -> tuple[float | None, float | None]:
+        """The lengths a proposal may have for the length asked (``Proposing._window``)."""
+        ...
+
+    def _asked(self, spec: str = ".0f") -> str:
+        """The length asked, for a line (``Proposing._asked``)."""
+        ...
+
+    def _now_seconds(self) -> float:
+        """The sequence's planned length as the turn began (``Proposing._now_seconds``)."""
+        ...
+
+    def _filled(
+        self, summary: str, main: dict[str, Any], why: str = ""
+    ) -> tuple[str, dict[str, Any]]:
+        """A proposal topped up by code (``Proposing._filled``)."""
+        ...
+
+    def _paced(self, summary: str, main: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """A proposal with the kinds spread by code (``Proposing._paced``)."""
+        ...
+
+    def _finished(
+        self, summary: str, main: dict[str, Any], changed: bool
+    ) -> tuple[str, dict[str, Any]]:
+        """A proposal and its summary as shown (``Proposing._finished``)."""
+        ...
+
+    def _closest(self) -> tuple[str, dict[str, Any], bool] | None:
+        """The sent-back proposal closest to the asked length (``Proposing._closest``)."""
+        ...
+
+    @staticmethod
+    def _edge_note(main: dict[str, Any], room: int) -> str:
+        """The user's note on a proposal's edges (``Proposing._edge_note``)."""
+        ...
+
+    @staticmethod
+    def _noted(main: dict[str, Any]) -> None:
+        """A proposal without its notes (``Proposing._noted``)."""
+        ...
+
+    def _built_fires(self, key: str, main: dict[str, Any]) -> bool:
+        """Whether code's proposal of the key is on (``Proposing._built_fires``)."""
+        ...
+
+    def _outside_edge(self, main: dict[str, Any]) -> bool:
+        """Whether ``main`` shortens a clip outside the edge named
+        (``Proposing._outside_edge``)."""
+        ...
+
+    def _outside_range(self, main: dict[str, Any]) -> bool:
+        """Whether ``main`` shortens a clip outside the range cut
+        (``Proposing._outside_range``)."""
+        ...
+
+    def _missed_cut(self, main: dict[str, Any]) -> bool:
+        """Whether ``main``'s cuts miss what the message cuts (``Proposing._missed_cut``)."""
+        ...
+
     def _names(self) -> list[str]:
         """The names of the tools offered (``Prompting._names``)."""
         ...
